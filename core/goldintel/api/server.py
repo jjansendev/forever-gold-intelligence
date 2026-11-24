@@ -132,18 +132,24 @@ class App:
         return st
 
     def version(self, s, q, b):
-        """Cheap fingerprint of the data; the dashboard polls it and refreshes when it changes."""
+        """Cheap fingerprints the dashboard polls. `game` changes when your own addon data arrives;
+        `market` when prices change (scans, Blizzard sync, auctionhouse.fyi backfill)."""
         r = s.repo.one(
-            """SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch) b,
-                      (SELECT IFNULL(MAX(tx_id),0) FROM gold_transaction) t,
+            """SELECT (SELECT IFNULL(MAX(tx_id),0) FROM gold_transaction) t,
                       (SELECT IFNULL(MAX(session_id),0) FROM farming_session) f,
                       (SELECT COUNT(*) FROM character) c,
                       (SELECT COUNT(*) FROM recipe) r,
-                      (SELECT IFNULL(MAX(computed_at),0) FROM price_daily) p,
-                      (SELECT IFNULL(MAX(observed_at),0) FROM gold_snapshot) g""")
+                      (SELECT IFNULL(MAX(observed_at),0) FROM gold_snapshot) g,
+                      (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source='addon') a,
+                      (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch) b,
+                      (SELECT IFNULL(MAX(computed_at),0) FROM price_daily) p""")
         aw = s.repo.get_setting("autowatch") or {}
-        return {"version": "-".join(str(r[k]) for k in ("b", "t", "f", "c", "r", "p", "g")),
-                "last_import": aw.get("imported_at"), "watch_state": aw.get("state")}
+        bf = s.repo.get_setting("ahfyi_backfill") or {}
+        game = "-".join(str(r[k]) for k in ("t", "f", "c", "r", "g", "a"))
+        market = f"{r['b']}-{r['p']}"
+        return {"version": f"{game}|{market}", "game": game, "market": market,
+                "last_import": aw.get("imported_at"), "watch_state": aw.get("state"),
+                "backfill": {"state": bf.get("state"), "done": bf.get("done"), "total": bf.get("total")}}
 
     def flips(self, s, q, b):
         st = q.get("strategy", "balanced")

@@ -211,11 +211,19 @@ function paintFreshness() {
 }
 
 // ── live updates ─────────────────────────────────────────────────────────────
-let dataVersion = null;
+// Game data (your addon imports) refreshes immediately. Market data (scans, Blizzard sync, the
+// auctionhouse.fyi backfill) arrives in bursts, so it never refreshes mid-burst and at most once a minute.
+let seen = null;            // last versions rendered: {game, market}
+let marketDirty = false;
+let lastMarketRefresh = Date.now();
+const MARKET_REFRESH_MS = 60000;
+
 function toast(text, action) {
   let t = $("#toast");
   if (!t) { t = h("div", { id: "toast", role: "status" }); document.body.append(t); }
-  t.replaceChildren(h("span", {}, text), action ? h("button", { class: "primary", onclick: () => { t.classList.remove("show"); action.fn(); } }, action.label) : null);
+  const kids = [h("span", {}, text)];
+  if (action) kids.push(h("button", { class: "primary", onclick: () => { t.classList.remove("show"); action.fn(); } }, action.label));
+  t.replaceChildren(...kids);
   t.classList.add("show");
   clearTimeout(t._timer);
   if (!action) t._timer = setTimeout(() => t.classList.remove("show"), 4000);
@@ -224,20 +232,37 @@ function userIsEditing() {
   const a = document.activeElement;
   return a && (a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && a.type !== "checkbox") || a.tagName === "SELECT");
 }
-async function refreshAll() {
+async function refreshAll(message) {
+  const y = window.scrollY;
   try { state.status = await api("/api/status"); state.chars = null; paintChrome(); } catch { /* keep old */ }
-  render();
+  await new Promise((res) => { render(); setTimeout(res, 600); });
+  window.scrollTo(0, y);
+  if (message) toast(message);
+}
+function paintBackfill(bf) {
+  let el = $("#backfill-pill");
+  const running = bf && bf.state && /running|paused/.test(bf.state);
+  if (!running) { if (el) el.remove(); return; }
+  if (!el) { el = h("span", { id: "backfill-pill", class: "pill warn" }); $("#freshness").before(el); }
+  el.textContent = `Fetching price history ${bf.done || 0}/${bf.total || 0}`;
 }
 async function pollVersion() {
   if (document.visibilityState !== "visible") return;
-  try {
-    const v = await api("/api/version");
-    if (dataVersion !== null && v.version !== dataVersion) {
-      if (userIsEditing()) toast("New game data arrived.", { label: "Refresh", fn: refreshAll });
-      else { await refreshAll(); toast("Updated with new game data."); }
-    }
-    dataVersion = v.version;
-  } catch { /* server restarting; try again next tick */ }
+  let v;
+  try { v = await api("/api/version"); } catch { return; /* server restarting */ }
+  paintBackfill(v.backfill);
+  if (seen === null) { seen = { game: v.game, market: v.market }; return; }
+  const gameChanged = v.game !== seen.game;
+  if (v.market !== seen.market) marketDirty = true;
+  const backfillRunning = v.backfill && v.backfill.state && /running|paused/.test(v.backfill.state);
+  const marketDue = marketDirty && !backfillRunning && Date.now() - lastMarketRefresh >= MARKET_REFRESH_MS;
+  if (!gameChanged && !marketDue) return;
+  const message = gameChanged ? "Updated with new game data." : "Prices updated.";
+  if (userIsEditing()) { toast(gameChanged ? "New game data arrived." : "New prices arrived.", { label: "Refresh", fn: () => refreshAll() }); }
+  else { await refreshAll(message); }
+  seen = { game: v.game, market: v.market };
+  marketDirty = false;
+  lastMarketRefresh = Date.now();
 }
 function startLiveUpdates() {
   pollVersion();
