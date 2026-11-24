@@ -22,9 +22,10 @@ healthy() { /usr/bin/curl -s -m 2 "http://127.0.0.1:$PORT/healthz" 2>/dev/null |
 # Make sure the service is loaded.
 /bin/launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || /bin/launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null
 
-# Restart the service if the code changed since it started (e.g. after `git pull`).
+# Restart the service if the code changed since it started (e.g. after `git pull`),
+# or if settings.env was edited since then (new API keys, sync interval, ...).
 HEAD="$(/usr/bin/git -C "$REPO" rev-parse HEAD 2>/dev/null || echo none)"
-if [ "$HEAD" != "$(cat "$STATE/running-commit" 2>/dev/null)" ]; then
+if [ "$HEAD" != "$(cat "$STATE/running-commit" 2>/dev/null)" ] || [ "$STATE/settings.env" -nt "$STATE/running-commit" ]; then
   /bin/launchctl kickstart -k "$DOMAIN/$LABEL" 2>/dev/null
   echo "$HEAD" > "$STATE/running-commit"
 fi
