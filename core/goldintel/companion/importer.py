@@ -269,8 +269,21 @@ def _import_scan(repo, ing: IngestService, sc: dict, ruleset: str, default_regio
     rep.scan_rows_rejected += res.rejected + rejected
 
 
-def watch(repo_path: str, sv_path: str, interval_s: float = 5.0, once: bool = False) -> None:
-    """Poll the SavedVariables file and import whenever WoW rewrites it (logout or /reload)."""
+def push_export(url: str, token: str, data: bytes, http=None) -> dict:
+    """Send a SavedVariables export to a hosted Gold Intel server (HTTPS + bearer token)."""
+    from ..sources.http import HttpClient
+    if not url.startswith("https://") and not url.startswith("http://127.0.0.1") and not url.startswith("http://localhost"):
+        raise ValueError("remote URL must use https://")
+    http = http or HttpClient(timeout=300, retries=2)
+    return http.request("POST", url.rstrip("/") + "/api/import/savedvariables", body=data,
+                        headers={"Authorization": f"Bearer {token}",
+                                 "Content-Type": "application/octet-stream"}).json()
+
+
+def watch(repo_path: str, sv_path: str, interval_s: float = 5.0, once: bool = False,
+          remote: str | None = None, token: str | None = None) -> None:
+    """Poll the SavedVariables file and import whenever WoW rewrites it (logout or /reload).
+    With `remote`, the file is pushed to a hosted server instead of a local database."""
     last = None
     while True:
         try:
@@ -279,12 +292,15 @@ def watch(repo_path: str, sv_path: str, interval_s: float = 5.0, once: bool = Fa
             if sig != last:
                 time.sleep(1.0)                      # let WoW finish writing
                 data = Path(sv_path).read_bytes()
-                repo = SQLiteRepository(repo_path)
-                try:
-                    rep = import_export(repo, data)
-                    log.info("imported %s: %s", sv_path, rep)
-                finally:
-                    repo.close()
+                if remote:
+                    log.info("pushed to %s: %s", remote, push_export(remote, token or "", data))
+                else:
+                    repo = SQLiteRepository(repo_path)
+                    try:
+                        rep = import_export(repo, data)
+                        log.info("imported %s: %s", sv_path, rep)
+                    finally:
+                        repo.close()
                 last = sig
         except FileNotFoundError:
             log.warning("waiting for %s", sv_path)

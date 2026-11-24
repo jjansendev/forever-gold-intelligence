@@ -173,7 +173,10 @@ function mq(extra = "") { return "market=" + encodeURIComponent(state.market || 
 async function boot() {
   try {
     state.status = await api("/api/status");
-  } catch (e) { view().replaceChildren(errorBox(e)); return; }
+  } catch (e) {
+    if (/unauthori[sz]ed/i.test(e.message)) { view().replaceChildren(tokenPrompt()); return; }
+    view().replaceChildren(errorBox(e)); return;
+  }
   $("#sample-banner").hidden = !state.status.sample_data;
   const sel = $("#market-select");
   const markets = state.status.markets || [];
@@ -190,6 +193,15 @@ async function boot() {
     h("div", {}, "Not affiliated with Blizzard."));
   window.addEventListener("hashchange", render);
   render();
+}
+
+function tokenPrompt() {
+  $("#page-title").textContent = "Sign in";
+  const tok = h("input", { type: "password", placeholder: "GOLDINTEL_API_TOKEN", autocomplete: "current-password", style: { width: "320px" } });
+  return h("div", { class: "card", style: { maxWidth: "520px" } }, h("h3", {}, "This server requires an access token"),
+    h("p", { class: "note" }, "Enter the GOLDINTEL_API_TOKEN you set on your host. It is stored only in this browser."),
+    h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value.trim()); location.reload(); } },
+      tok, h("button", { class: "primary" }, "Sign in")));
 }
 
 function render() {

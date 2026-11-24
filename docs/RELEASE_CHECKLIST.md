@@ -5,7 +5,7 @@
 ## Automated (verified 2026-11-24)
 | # | Check | Result |
 |---|---|---|
-| T1 | `pytest` — 103 tests: AH prices, fees, deposits, crafting (multi-output, price changes, missing data), farming GPH, flips/investments, history/volatility, ledger, imports, dedup, characters, API, advisor, security | ✅ pass |
+| T1 | `pytest` — 107 tests: AH prices, fees, deposits, crafting (multi-output, price changes, missing data), farming GPH, flips/investments, history/volatility, ledger, imports, dedup, characters, API, advisor, security | ✅ pass |
 | T2 | End to end: addon SavedVariables → companion → DB → engines → API (`test_e2e_perf.py`) | ✅ pass |
 | T3 | Dashboard: all 13 sections load with no console errors (`tools/ui_smoke.js`, sample DB) | ✅ pass |
 | T4 | Calculations checked against hand-worked examples (smelt profit/ROI/break-even, multi-output break-even, flip 20@15c → 80c, allocation caps, leveling expected cost) | ✅ pass |
@@ -35,6 +35,13 @@
 | N4 | One live Everloot sync (attribution saved and displayed) |
 | N5 | Advisor with a real model: answers cite tool data and the grounding check reports zero unverified amounts on 10 test questions |
 | N6 | Deposit: compare `C_AuctionHouse.CalculateCommodityDeposit` / `CalculateItemDeposit` on a few items against the configured model |
+
+## Open — hosted deployment
+| # | Check |
+|---|---|
+| D1 | Docker image builds on the host (not buildable here: no Docker engine). The container layout and env were simulated locally: health check open, API 401 without token, dashboard sign-in works |
+| D2 | Volume mounted at `/data`; the database survives a redeploy |
+| D3 | Scheduled sync (`GOLDINTEL_SYNC_MINUTES`) runs and `last_scheduled_sync` shows no error |
 
 ## Known limitations (documented, not bugs)
 - Demand is an upper-bound estimate (cancellations look like sales).

@@ -11,6 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(Path(__file__).parent))
 
 from make_sample_db import build  # noqa: E402
 
@@ -184,3 +185,44 @@ def test_provider_adapters_request_shapes():
         "sys", [{"role": "user", "content": "q"}], [{"name": "list_farms", "description": "", "input_schema": {}}])
     assert t.tool_calls == [{"id": "c1", "name": "list_farms", "input": {"limit": 2}}]
     assert seen["body"]["messages"][0] == {"role": "system", "content": "sys"}
+
+
+# ── hosted deployment ──────────────────────────────────────────────────────
+def test_healthz_is_open_but_reveals_nothing(server):
+    code, body, _ = _get(server + "/healthz")
+    assert code == 200 and json.loads(body) == {"ok": True}
+
+
+def test_public_bind_requires_long_token(monkeypatch, db):
+    from goldintel.api.server import serve
+    monkeypatch.setenv("GOLDINTEL_API_TOKEN", "short")
+    with pytest.raises(SystemExit, match="24"):
+        serve(db, host="0.0.0.0", port=0)
+
+
+def test_scheduled_sync_cycle(tmp_path):
+    from goldintel.api.server import sync_once
+    from goldintel.sources.blizzard import BlizzardClient
+    from test_sources import FakeTransport, J  # noqa: E402
+    routes = [("https://oauth.battle.net/token", J({"access_token": "t", "expires_in": 3600})),
+              ("https://us.api.blizzard.com/data/wow/ruleset/1/auctions/?", J({"auctions": [{"id": 110, "name": "Horde Auction House"}]})),
+              ("https://us.api.blizzard.com/data/wow/ruleset/1/auctions/110/commodities",
+               J({"auctions": [{"id": 1, "item": {"id": 2589}, "quantity": 20, "unit_price": 150, "time_left": "LONG"}]})),
+              ("https://us.api.blizzard.com/data/wow/ruleset/1/auctions/110", J({}))]
+    client = BlizzardClient(http=HttpClient(FakeTransport(routes), sleep=lambda s: None), client_id="a", client_secret="b")
+    dbp = str(tmp_path / "sync.db")
+    out = sync_once(dbp, client, now=lambda: 1_795_000_000_000)
+    assert out["batches"] == 2 and out["accepted"] == 1
+    assert SQLiteRepository(dbp).get_setting("last_scheduled_sync")["accepted"] == 1
+    # failure is recorded, not raised
+    bad = BlizzardClient(http=HttpClient(FakeTransport([]), sleep=lambda s: None), client_id="a", client_secret="b")
+    assert "error" in sync_once(dbp, bad)
+
+
+def test_push_export_to_hosted_server(server):
+    from goldintel.companion.importer import push_export
+    data = (Path(__file__).parent / "fixtures" / "GoldIntel_sample.lua").read_bytes()
+    with pytest.raises(ValueError):
+        push_export("http://example.com", "s3cret", data)          # plain http to a remote host refused
+    rep = push_export(server, "s3cret", data)
+    assert "characters" in rep

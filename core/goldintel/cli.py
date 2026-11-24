@@ -1,7 +1,7 @@
 """Command line: python -m goldintel.cli <command> [options]
 
   import-sv   <GoldIntel.lua>          import an addon SavedVariables export
-  watch       <GoldIntel.lua>          re-import whenever WoW rewrites the file
+  watch       <GoldIntel.lua> [--remote https://host]   re-import (or push) whenever WoW rewrites the file
   import-obs  <file> --format csv|json|blizzard_api|ahfyi --market M [--observed-at MS]
   sync-blizzard [--region us] [--ruleset pvp]       needs BLIZZARD_CLIENT_ID/SECRET
   sync-items  [--limit 500]            item names/quality for unnamed auctioned items (Blizzard)
@@ -30,6 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("import-sv"); p.add_argument("file")
     p = sub.add_parser("watch"); p.add_argument("file"); p.add_argument("--interval", type=float, default=5)
+    p.add_argument("--remote", help="hosted server URL (https://...); token from GOLDINTEL_API_TOKEN")
     p = sub.add_parser("import-obs"); p.add_argument("file"); p.add_argument("--format", required=True,
                                                                               choices=["csv", "json", "blizzard_api", "ahfyi"])
     p.add_argument("--market", required=True); p.add_argument("--observed-at", type=int)
@@ -39,7 +40,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--market", action="append", default=None)
     sub.add_parser("sync-everloot")
     p = sub.add_parser("rollup"); p.add_argument("--days", type=float, default=2)
-    p = sub.add_parser("serve"); p.add_argument("--host", default="127.0.0.1"); p.add_argument("--port", type=int, default=8765)
+    p = sub.add_parser("serve")
+    p.add_argument("--host", default=os.environ.get("GOLDINTEL_HOST", "127.0.0.1"))
+    p.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))   # PORT is set by Railway/Render
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
@@ -51,7 +54,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.cmd == "watch":
         from .companion.importer import watch
-        watch(a.db, a.file, a.interval)
+        watch(a.db, a.file, a.interval, remote=a.remote, token=os.environ.get("GOLDINTEL_API_TOKEN"))
         return 0
 
     repo = SQLiteRepository(a.db)

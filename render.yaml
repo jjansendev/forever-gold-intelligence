@@ -1,0 +1,27 @@
+# Render Blueprint: one Docker web service with a persistent disk for the SQLite database.
+# Values marked sync: false are prompted once when you create the Blueprint.
+services:
+  - type: web
+    runtime: docker
+    name: forever-gold
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    plan: 0.5c-512mb          # check Render's pricing page; persistent disks need a plan that supports them
+    region: ohio
+    disk:
+      name: data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: GOLDINTEL_API_TOKEN
+        generateValue: true     # copy it from the Render dashboard to sign in
+      - key: GOLDINTEL_SYNC_MINUTES
+        value: "60"
+      - key: BLIZZARD_CLIENT_ID
+        sync: false
+      - key: BLIZZARD_CLIENT_SECRET
+        sync: false
+      - key: GOLDINTEL_LLM_PROVIDER
+        value: none
+      - key: ANTHROPIC_API_KEY
+        sync: false

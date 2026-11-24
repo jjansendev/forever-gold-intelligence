@@ -17,6 +17,7 @@ import mimetypes
 import os
 import re
 import threading
+import time
 import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -359,6 +360,8 @@ def make_handler(app: App, token: str | None):
 
         def _handle(self, method: str) -> None:
             u = urllib.parse.urlsplit(self.path)
+            if u.path == "/healthz":                      # for the host's health check; reveals nothing
+                return self._send(200, b'{"ok":true}')
             if not u.path.startswith("/api/"):
                 return self._static(u.path)
             if not self._authorised():
@@ -394,13 +397,66 @@ def make_handler(app: App, token: str | None):
     return Handler
 
 
+MIN_TOKEN_LEN = 24
+
+
 def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
     token = os.environ.get("GOLDINTEL_API_TOKEN")
-    if host not in ("127.0.0.1", "localhost", "::1") and not token:
-        raise SystemExit("Refusing to bind to a non-local address without GOLDINTEL_API_TOKEN set.")
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        if not token:
+            raise SystemExit("Refusing to bind to a non-local address without GOLDINTEL_API_TOKEN set.")
+        if len(token) < MIN_TOKEN_LEN:
+            raise SystemExit(f"GOLDINTEL_API_TOKEN must be at least {MIN_TOKEN_LEN} characters for a public bind.")
     app = App(db_path)
     srv = ThreadingHTTPServer((host, port), make_handler(app, token))
+    start_background_sync(db_path)
     return srv
+
+
+def sync_once(db_path: str, client=None, now=now_ms) -> dict:
+    """One scheduled cycle: Blizzard auctions -> rollups -> alerts. Errors are logged, never raised."""
+    from ..flipping.engine import check_alerts
+    from ..sources.blizzard import BlizzardClient, sync_auctions
+    repo = SQLiteRepository(db_path)
+    try:
+        svc = Services(repo, now)
+        client = client or BlizzardClient(os.environ.get("GOLDINTEL_REGION", "us"))
+        res = sync_auctions(repo, client, repo.get_setting("ruleset", "pvp"))
+        rolled = svc.refresh_rollups(now() - 86_400_000)
+        fired = check_alerts(repo, svc.h, now())
+        out = {"batches": len(res), "accepted": sum(r.accepted for *_, r in res), "rollups": rolled,
+               "alerts_fired": len(fired), "at": now()}
+        repo.set_setting("last_scheduled_sync", out)
+        return out
+    except Exception as e:  # noqa: BLE001 - a failed cycle must not kill the server
+        log.error("scheduled sync failed: %s", e)
+        try:
+            repo.set_setting("last_scheduled_sync", {"error": str(e), "at": now()})
+        except Exception:  # noqa: BLE001
+            pass
+        return {"error": str(e)}
+    finally:
+        repo.close()
+
+
+def start_background_sync(db_path: str) -> threading.Thread | None:
+    """Enabled by GOLDINTEL_SYNC_MINUTES (>= 15) when Blizzard credentials are present."""
+    minutes = os.environ.get("GOLDINTEL_SYNC_MINUTES")
+    if not minutes:
+        return None
+    if not (os.environ.get("BLIZZARD_CLIENT_ID") and os.environ.get("BLIZZARD_CLIENT_SECRET")):
+        log.warning("GOLDINTEL_SYNC_MINUTES set but Blizzard credentials missing; scheduled sync disabled")
+        return None
+    interval = max(15.0, float(minutes)) * 60
+
+    def loop():
+        while True:
+            log.info("scheduled sync: %s", sync_once(db_path))
+            time.sleep(interval)
+
+    t = threading.Thread(target=loop, name="goldintel-sync", daemon=True)
+    t.start()
+    return t
 
 
 def main() -> None:
