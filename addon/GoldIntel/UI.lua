@@ -40,7 +40,7 @@ local function build()
   f:SetBackdropColor(0.06, 0.07, 0.09, 0.95)
   f:SetBackdropBorderColor(0.83, 0.69, 0.22, 0.8)
   f:Hide()
-  tinsert(UISpecialFrames, "GoldIntelFrame")   -- Esc closes it
+  ns.closeOnEscape(f)                          -- Esc closes it (see Core.lua for why not UISpecialFrames)
 
   local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
   title:SetPoint("TOPLEFT", 12, -10)

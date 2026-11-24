@@ -49,6 +49,7 @@ Item names come from the AH data when the game already has them. For the rest, t
 Data is written to `WTF/Account/<ACCOUNT>/SavedVariables/GoldIntel.lua` when you log out, exit, or `/reload` (there's a "Save now" button). The companion imports that file. The export format is versioned (`schema = 1`).
 
 ## Troubleshooting
+- **"GoldIntel has been blocked from an action only available to the Blizzard UI" when pressing Esc:** fixed in 0.3.1. Earlier versions used Blizzard's shared popup and Esc-to-close lists, which taints Blizzard's Escape handling on Forever's client. Update the addon and restart WoW.
 - **"Out of date":** after a patch, update `## Interface:` in `GoldIntel.toc` to the new value (`/dump select(4, GetBuildInfo())`), or enable out-of-date addons.
 - **No recipes:** open each profession window once per character.
 - **Scanner button disabled:** the AH must be open and the cooldown must be at zero.

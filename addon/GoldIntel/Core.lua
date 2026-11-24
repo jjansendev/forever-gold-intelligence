@@ -1,7 +1,7 @@
 -- Gold Intel: core namespace, saved data, events, safe-call helpers.
 -- Target: WoW: Forever 1.60.1 (TOC 16001). Lua 5.1. No network, no automation, records only.
 local ADDON, ns = ...
-ns.VERSION = "0.3.0"
+ns.VERSION = "0.3.1"
 ns.EXPORT_SCHEMA = 1
 
 local frame = CreateFrame("Frame")
@@ -146,23 +146,68 @@ function ns.saveNow()
   if C_UI and C_UI.Reload then C_UI.Reload() else ReloadUI() end
 end
 
-StaticPopupDialogs = StaticPopupDialogs or {}
-StaticPopupDialogs["GOLDINTEL_SAVE"] = {
-  text = "%s\n\nSave it to Gold Intel now? Your UI will reload for a moment.",
-  button1 = "Save now",
-  button2 = "Later",
-  OnAccept = function() ns.saveNow() end,
-  timeout = 0,
-  whileDead = true,
-  hideOnEscape = true,
-  preferredIndex = 3,
-}
+-- Esc closes our windows without touching Blizzard's shared UI tables (UISpecialFrames,
+-- StaticPopupDialogs). Writing to those taints Blizzard's Escape handling, and the game then
+-- blames GoldIntel for "an action only available to the Blizzard UI".
+function ns.closeOnEscape(f, onEscape)
+  if InCombatLockdown() then                  -- keyboard settings can't change in combat; do it afterwards
+    local w = CreateFrame("Frame")
+    w:RegisterEvent("PLAYER_REGEN_ENABLED")
+    w:SetScript("OnEvent", function(self) self:UnregisterAllEvents(); ns.closeOnEscape(f, onEscape) end)
+    return
+  end
+  f:EnableKeyboard(true)
+  f:SetPropagateKeyboardInput(true)
+  f:SetScript("OnKeyDown", function(self, key)
+    if key == "ESCAPE" and not InCombatLockdown() then
+      self:SetPropagateKeyboardInput(false)   -- keep this Esc from also opening the game menu
+      if onEscape then onEscape(self) else self:Hide() end
+    end
+  end)
+  f:HookScript("OnHide", function(self)
+    if not InCombatLockdown() then self:SetPropagateKeyboardInput(true) end
+  end)
+end
+
+-- Our own small "Save now?" window (Blizzard's StaticPopup system is shared, secure UI).
+local prompt
+local function savePrompt()
+  if prompt then return prompt end
+  local f = CreateFrame("Frame", "GoldIntelSavePrompt", UIParent, "BackdropTemplate")
+  f:SetSize(380, 130)
+  f:SetPoint("TOP", 0, -160)
+  f:SetFrameStrata("DIALOG")
+  f:EnableMouse(true)
+  f:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
+  f:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
+  f:SetBackdropBorderColor(0.83, 0.69, 0.22, 0.9)
+  f:Hide()
+  f.text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  f.text:SetPoint("TOPLEFT", 14, -14)
+  f.text:SetPoint("TOPRIGHT", -14, -14)
+  f.text:SetJustifyH("CENTER")
+  local yes = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+  yes:SetSize(120, 24)
+  yes:SetPoint("BOTTOMRIGHT", f, "BOTTOM", -6, 14)
+  yes:SetText("Save now")
+  yes:SetScript("OnClick", function() f:Hide(); ns.saveNow() end)
+  local later = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+  later:SetSize(120, 24)
+  later:SetPoint("BOTTOMLEFT", f, "BOTTOM", 6, 14)
+  later:SetText("Later")
+  later:SetScript("OnClick", function() f:Hide() end)
+  ns.closeOnEscape(f)
+  prompt = f
+  return f
+end
 
 function ns.offerSave(summary)
-  if not (GoldIntelDB.settings.promptSave and StaticPopup_Show) then return end
+  if not GoldIntelDB.settings.promptSave then return end
   if InCombatLockdown and InCombatLockdown() then
     ns.print(summary .. " Type /gi save to send it to Gold Intel.")
     return
   end
-  StaticPopup_Show("GOLDINTEL_SAVE", summary)
+  local f = savePrompt()
+  f.text:SetText("|cffd4af37Gold Intel|r\n" .. summary .. "\n\nSave it to Gold Intel now? Your UI will reload for a moment.")
+  f:Show()
 end
