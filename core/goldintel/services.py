@@ -163,6 +163,84 @@ class Services:
                 "rejection_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common(6)],
                 "fees": {"cut_rate": FEES.cut_rate, "house_type": ht}}
 
+    # ── farming routes ──────────────────────────────────────────────────────
+    def _valuer(self, market_id):
+        from .farming.route_value import ItemValuer
+        return ItemValuer(self.repo, self.h, market_id, self.clock(), FEES,
+                          self.house_type(market_id) if market_id else "faction")
+
+    def world(self, map_id: int | None, market_id: str | None) -> dict:
+        from .farming.route_value import drop_tables, visit_value
+        maps = self.repo.query(
+            """SELECT w.map_id, n.name, COUNT(*) points, COUNT(DISTINCT w.kind || w.ref_id) things,
+                      b.left_ IS NOT NULL has_bounds
+               FROM world_position w LEFT JOIN map_name n USING (map_id) LEFT JOIN map_bounds b USING (map_id)
+               GROUP BY w.map_id ORDER BY n.name IS NULL, n.name, points DESC""")
+        things = []
+        if map_id is not None:
+            things = self.repo.query(
+                """SELECT kind, ref_id, MAX(name) name, COUNT(*) points, GROUP_CONCAT(DISTINCT source) sources,
+                          MIN(level) min_level, MAX(level) max_level
+                   FROM world_position WHERE map_id=? GROUP BY kind, ref_id ORDER BY points DESC LIMIT 500""",
+                (map_id,))
+            tables = drop_tables(self.repo, [(t["kind"], t["ref_id"]) for t in things])
+            valuer = self._valuer(market_id)
+            for t in things:
+                v = visit_value(tables.get((t["kind"], t["ref_id"]), []), valuer)
+                t["value_per_visit"] = v["value"] if any(m["used"] for m in v["materials"]) else None
+                t["materials"] = v["materials"][:6]
+        return {"maps": maps, "things": things, "market": market_id}
+
+    def farm_route(self, market_id: str | None, map_id: int, refs: list[tuple[str, int]], *, w=None, h=None,
+                   speed=None, gather_s=None, kill_s=None) -> dict:
+        from .farming.engine import plan_route
+        from .farming.route_value import drop_tables, evaluate
+        where = " OR ".join("(kind=? AND ref_id=?)" for _ in refs)
+        rows = self.repo.query(f"SELECT kind, ref_id, name, x, y, source FROM world_position WHERE map_id=? AND ({where})",
+                               (map_id, *[v for r in refs for v in r]))
+        if not rows:
+            return {"points": [], "route": None, "note": "no positions for these on this map"}
+        # merge sightings that are practically the same spot (within ~1% of the map)
+        cells: dict[tuple, dict] = {}
+        for p in rows:
+            c = cells.setdefault((p["kind"], p["ref_id"], round(p["x"]), round(p["y"])),
+                                 {**p, "sightings": 0, "_x": 0.0, "_y": 0.0})
+            c["sightings"] += 1
+            c["_x"] += p["x"]
+            c["_y"] += p["y"]
+        pts = []
+        for c in cells.values():
+            c["x"], c["y"] = round(c.pop("_x") / c["sightings"], 2), round(c.pop("_y") / c["sightings"], 2)
+            pts.append(c)
+        pts.sort(key=lambda p: -p["sightings"])
+        dropped = max(0, len(pts) - 250)
+        pts = pts[:250]
+        size_source = "you" if w and h else None
+        if not (w and h):
+            bnd = self.repo.one("SELECT left_, top_, right_, bottom_ FROM map_bounds WHERE map_id=?", (map_id,))
+            if bnd:
+                w, h = abs(bnd["right_"] - bnd["left_"]), abs(bnd["bottom_"] - bnd["top_"])
+                size_source = "Everloot map bounds (player-reported)"
+        route = plan_route([(p["x"], p["y"]) for p in pts], map_width_yards=w, map_height_yards=h,
+                           speed_yards_per_s=speed)
+        if size_source:
+            route.setdefault("assumptions", []).append(f"map size {round(w)} x {round(h)} yd from {size_source}")
+        if dropped:
+            route.setdefault("assumptions", []).append(f"{dropped} rarely-seen spots left out (250 busiest kept)")
+        names = {(p["kind"], p["ref_id"]): p["name"] for p in rows if p["name"]}
+        ev = evaluate(pts, route, drop_tables(self.repo, refs), self._valuer(market_id), gather_s=gather_s,
+                      kill_s=kill_s, speed=speed, names=names)
+        mn = self.repo.one("SELECT name FROM map_name WHERE map_id=?", (map_id,))
+        observed = None
+        if mn:
+            sessions = [x for x in self.farming(market_id)["sessions"] if (x.get("zone") or "") == mn["name"]] \
+                if market_id else []
+            if sessions:
+                gph = sorted(x["gph_net_estimated"] for x in sessions)
+                observed = {"zone": mn["name"], "sessions": len(sessions), "median_gph": round(gph[len(gph) // 2])}
+        ev["your_sessions_here"] = observed
+        return {"points": pts, "route": route, "raw_sightings": len(rows), "evaluation": ev, "market": market_id}
+
     # ── neutral <-> faction auction house flips ──────────────────────────────
     def house_pairs(self, market_id: str) -> list[tuple[str, str]]:
         """(faction market, neutral market) pairs on the same region and ruleset."""

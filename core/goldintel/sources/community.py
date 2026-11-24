@@ -105,21 +105,35 @@ class Everloot:
             url, p = nxt, None
 
 
-def sync_everloot_drops(repo: SQLiteRepository, ev: Everloot) -> int:
+def save_drop_rates(repo: SQLiteRepository, rates: list[dict]) -> int:
+    """Everloot drop rates: drops per loot window opened (their 'kills' counts loot windows)."""
     n = 0
-    for doc, rates in ev.pages("/api/rollups/drops", list_key="rates"):
+    for r in rates:
+        if not r.get("itemId") or not r.get("kills") or r.get("rate") is None:
+            continue
+        npc, obj = r.get("sourceNpcId"), r.get("sourceObjectId")
+        repo.conn.execute(
+            "DELETE FROM loot_table_entry WHERE COALESCE(npc_id,-1)=? AND COALESCE(object_id,-1)=? AND item_id=? "
+            "AND source LIKE 'everloot:%'", (npc if npc is not None else -1, obj if obj is not None else -1,
+                                             int(r["itemId"])))
+        repo.conn.execute(
+            """INSERT INTO loot_table_entry (npc_id, object_id, item_id, drop_rate, sample_size, source, verification)
+               VALUES (?,?,?,?,?,?,?)""",
+            (npc, obj, int(r["itemId"]), float(r["rate"]), int(r["kills"]),
+             "everloot:rate=drops/loot_windows", r.get("tier") or "reported"))
+        if r.get("sourceName") and (npc is not None or obj is not None):
+            repo.conn.execute("UPDATE world_position SET name=? WHERE name IS NULL AND kind=? AND ref_id=?",
+                              (str(r["sourceName"])[:120], "npc" if npc is not None else "object",
+                               npc if npc is not None else obj))
+        n += 1
+    return n
+
+
+def sync_everloot_drops(repo: SQLiteRepository, ev: Everloot, max_pages: int = 20) -> int:
+    n = 0
+    for doc, rates in ev.pages("/api/rollups/drops", list_key="rates", max_pages=max_pages):
         _save_attribution(repo, doc)
-        for r in rates:
-            if not r.get("itemId") or not r.get("kills"):
-                continue
-            repo.conn.execute(
-                """INSERT INTO loot_table_entry (npc_id, object_id, item_id, drop_rate, sample_size, source, verification)
-                   VALUES (?,?,?,?,?,?,?)""",
-                (r.get("sourceNpcId"), r.get("sourceObjectId"), int(r["itemId"]), float(r["rate"]),
-                 int(r["kills"]), "everloot:rate=drops/loot_windows", r.get("tier") or "reported"))
-            n += 1
-    repo.conn.execute("DELETE FROM loot_table_entry WHERE rowid NOT IN (SELECT MAX(rowid) FROM loot_table_entry "
-                      "GROUP BY COALESCE(npc_id,-1), COALESCE(object_id,-1), item_id, source)")
+        n += save_drop_rates(repo, rates)
     repo.commit()
     return n
 

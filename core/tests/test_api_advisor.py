@@ -302,8 +302,18 @@ def test_world_positions_from_addon_and_route_planning(app):
     assert {(t["kind"], t["ref_id"]) for t in things} == {("object", 9800001), ("npc", 9700001)}
     r = call(app, "GET", "/api/farming/route", {"map_id": "9901", "refs": "object:9800001,npc:9700001"})
     assert r["raw_sightings"] == 4 and len(r["points"]) == 4 and r["route"]["distance_yards"] is None
+    assert r["evaluation"]["gold_per_hour"] is None and any("speed" in n for n in r["evaluation"]["notes"])
     r = call(app, "GET", "/api/farming/route", {"map_id": "9901", "refs": "object:9800001", "w": "3000", "h": "2000",
-                                                "speed": "7"})
+                                                "speed": "7", "gather_s": "5"})
     assert r["route"]["distance_yards"] > 0 and r["route"]["minutes_per_loop"] > 0
+    ev = r["evaluation"]
+    herb = next(m for m in ev["materials"] if m["item_id"] == 9000005)
+    assert herb["per_loop_qty"] == 3 * 2.5                              # 3 spots x 100% x 2.5 per gather (your loot)
+    assert ev["loop_value"] > 0 and abs(ev["gold_per_hour"] - ev["loop_value"] * 60 / ev["loop_minutes"]) < 0.01 * ev["gold_per_hour"]
+    assert ev["loop_minutes"] == round(r["route"]["distance_yards"] / 7 / 60 + 3 * 5 / 60, 1)
+    # the mob's 4 loot windows are below the sample threshold: shown, not counted
+    things = {t["ref_id"]: t for t in call(app, "GET", "/api/world", {"map_id": "9901"})["things"]}
+    assert things[9700001]["value_per_visit"] is None and things[9700001]["materials"][0]["used"] is False
+    assert things[9800001]["value_per_visit"] > 0
     with pytest.raises(ApiError):
         call(app, "GET", "/api/farming/route", {"map_id": "9901", "refs": "bogus"})

@@ -33,7 +33,7 @@ When a tool shows nothing, the Flipping page lists why (e.g. "needs 7+ days of h
 | Crafting Profits | Ranked crafts for current, 30-day or your own reagent costs; click a row for the full calculation |
 | Profession Planner | Cheapest expected route to a target skill. Enter verified skill thresholds for recipes that lack them |
 | Farming Rankings | Zones ranked by your recorded sessions; per-session observed vs estimated GPH |
-| Farming Routes | Pick a map, tick mobs and nodes, get a loop through their recorded spots. Positions come from Everloot (downloaded in the background, hourly, resumable) and from your own looting (addon 0.4.0+). Loop length in yards when the map size is known; time when you enter your speed |
+| Farming Routes | Pick a map, tick mobs and nodes, get a loop through their recorded spots. Positions come from Everloot (downloaded in the background, hourly, resumable) and from your own looting (addon 0.4.0+). Loop length in yards when the map size is known. Each mob/node shows what it drops and its value per kill/gather; a planned route shows the materials per loop, minutes per loop and an estimated gold per hour (enter speed and seconds per gather/kill), next to your own recorded sessions in that zone as a reality check |
 | Gold Ledger | Income, expenses, categories, balances per character, manual adjustments |
 | Investment Portfolio | Positions you're holding, with live value (stale prices show no value) |
 | Characters | Each character's gold, professions, recipes, inventory, 30-day net |

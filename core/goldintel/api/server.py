@@ -92,6 +92,7 @@ class App:
         r("GET", r"/api/farming/route", self.route_plan)
         r("GET", r"/api/world", self.world)
         r("GET", r"/api/everloot", lambda s, q, b: {"sync": s.repo.get_setting("everloot_sync"),
+                                                    "drops": s.repo.get_setting("everloot_drops"),
                                                     "enabled": App.everloot_worker is not None,
                                                     "has_key": bool(os.environ.get("EVERLOOT_API_KEY")),
                                                     "attribution": s.repo.get_setting("attribution.everloot")})
@@ -220,24 +221,10 @@ class App:
         return {"ok": True}
 
     def world(self, s, q, b):
-        """Maps that have positions, and what can be farmed on each (mobs/nodes with position counts)."""
-        maps = s.repo.query(
-            """SELECT w.map_id, n.name, COUNT(*) points, COUNT(DISTINCT w.kind || w.ref_id) things,
-                      b.left_ IS NOT NULL has_bounds
-               FROM world_position w LEFT JOIN map_name n USING (map_id) LEFT JOIN map_bounds b USING (map_id)
-               GROUP BY w.map_id ORDER BY n.name IS NULL, n.name, points DESC""")
-        map_id = _int(q, "map_id")
-        things = []
-        if map_id is not None:
-            things = s.repo.query(
-                """SELECT kind, ref_id, MAX(name) name, COUNT(*) points, GROUP_CONCAT(DISTINCT source) sources,
-                          MIN(level) min_level, MAX(level) max_level
-                   FROM world_position WHERE map_id=? GROUP BY kind, ref_id ORDER BY points DESC LIMIT 500""",
-                (map_id,))
-        return {"maps": maps, "things": things}
+        """Maps that have positions, and what can be farmed on each with its materials."""
+        return s.world(_int(q, "map_id"), self.market(s, q, False) if q.get("market") else s.default_market())
 
     def route_plan(self, s, q, b):
-        from ..farming.engine import plan_route
         map_id = _int(q, "map_id")
         refs = []
         for part in q.get("refs", "").split(","):
@@ -246,41 +233,20 @@ class App:
                 refs.append((kind, int(ref)))
         if map_id is None or not refs:
             raise ApiError(400, "map_id and refs are required")
-        where = " OR ".join("(kind=? AND ref_id=?)" for _ in refs)
-        rows = s.repo.query(f"SELECT kind, ref_id, name, x, y, source FROM world_position WHERE map_id=? AND ({where})",
-                            (map_id, *[v for r in refs for v in r]))
-        if not rows:
-            return {"points": [], "route": None, "note": "no positions for these on this map"}
-        # merge sightings that are practically the same spot (within 1% of the map) so a loop
-        # visits each spawn area once
-        cells: dict[tuple[int, int], dict] = {}
-        for p in rows:
-            c = cells.setdefault((round(p["x"]), round(p["y"])), {**p, "sightings": 0, "_x": 0.0, "_y": 0.0})
-            c["sightings"] += 1
-            c["_x"] += p["x"]
-            c["_y"] += p["y"]
-        pts = []
-        for c in cells.values():
-            c["x"], c["y"] = round(c.pop("_x") / c["sightings"], 2), round(c.pop("_y") / c["sightings"], 2)
-            pts.append(c)
-        pts.sort(key=lambda p: -p["sightings"])
-        dropped = max(0, len(pts) - 250)
-        pts = pts[:250]
-        w = float(q["w"]) if q.get("w") else None
-        h = float(q["h"]) if q.get("h") else None
-        size_source = "you" if w and h else None
-        if not (w and h):
-            bnd = s.repo.one("SELECT left_, top_, right_, bottom_ FROM map_bounds WHERE map_id=?", (map_id,))
-            if bnd:
-                w, h = abs(bnd["right_"] - bnd["left_"]), abs(bnd["bottom_"] - bnd["top_"])
-                size_source = "Everloot map bounds (player-reported)"
-        r = plan_route([(p["x"], p["y"]) for p in pts], map_width_yards=w, map_height_yards=h,
-                       speed_yards_per_s=float(q["speed"]) if q.get("speed") else None)
-        if size_source:
-            r.setdefault("assumptions", []).append(f"map size {round(w)} x {round(h)} yd from {size_source}")
-        if dropped:
-            r.setdefault("assumptions", []).append(f"{dropped} rarely-seen spots left out (250 busiest kept)")
-        return {"points": pts, "route": r, "raw_sightings": len(rows)}
+
+        def num(k):
+            v = q.get(k)
+            if v in (None, ""):
+                return None
+            try:
+                f = float(v)
+            except ValueError:
+                raise ApiError(400, f"{k} must be a number") from None
+            if not 0 < f < 1_000_000:
+                raise ApiError(400, f"{k} out of range")
+            return f
+        return s.farm_route(self.market(s, q, False) if q.get("market") else s.default_market(), map_id, refs,
+                            w=num("w"), h=num("h"), speed=num("speed"), gather_s=num("gather_s"), kill_s=num("kill_s"))
 
     def manual_tx(self, s, q, b):
         d = _json(b)

@@ -1,6 +1,7 @@
 -- World positions for farming routes, recorded from your own play.
 -- When you loot a gathering node (herb, ore, chest...) or a mob, the addon stores the node/mob id and
 -- YOUR position on the map at that moment (close to the node; a few yards off for mobs).
+-- It also counts what each node/mob dropped (your own drop rates and stack sizes).
 -- Also records the names of maps you visit so the companion can show "Tanaris" instead of a number.
 -- Everything is pcall-protected; positions are unavailable inside instances and are then skipped.
 local _, ns = ...
@@ -57,30 +58,83 @@ local function record(kind, id, name)
                         y = math.floor(y * 100 + 0.5) / 100, t = ns.now(), n = 1, name = name }
 end
 
+-- Your own drop data: per source (node/mob), how many loot windows you opened and how often /
+-- how many of each item were in them. Lets the companion show real rates and stack sizes.
+local function recordDrops(sources, slotItems)
+  local db = GoldIntelDB
+  db.drops = db.drops or {}
+  for key, corpses in pairs(sources) do      -- one loot window per corpse/node (AoE loot merges several)
+    local e = db.drops[key]
+    if not e then e = { w = 0, items = {} }; db.drops[key] = e end
+    e.w = e.w + corpses
+  end
+  for _, si in ipairs(slotItems) do
+    local e = db.drops[si.src]
+    if e then
+      local it = e.items[si.item] or { d = 0, q = 0 }
+      e.items[si.item] = it
+      if not si.counted then it.d = it.d + 1 end
+      it.q = it.q + si.qty
+    end
+  end
+end
+
+-- A corpse or node re-opened (items left behind) must not count as a second loot window.
+local countedGUIDs, countedOrder = {}, {}
+local function firstTime(guid)
+  if countedGUIDs[guid] then return false end
+  countedGUIDs[guid] = true
+  table.insert(countedOrder, guid)
+  if #countedOrder > 300 then countedGUIDs[table.remove(countedOrder, 1)] = nil end
+  return true
+end
+
 ns.on("LOOT_OPENED", function()
   if not (GetNumLootItems and GetLootSourceInfo) then return end
   local okN, n = pcall(GetNumLootItems)
   if not okN or not plain(n) or type(n) ~= "number" then return end
-  local seen = {}
+  local seen, sources, slotItems, perSrcItem, fresh = {}, {}, {}, {}, {}
   for slot = 1, n do
-    local okS, guid = pcall(GetLootSourceInfo, slot)
-    local kind, id = parseGUID(okS and guid or nil)
-    if kind and not seen[kind .. id] then
-      seen[kind .. id] = true
-      local name
-      if kind == "npc" and UnitGUID then
-        local okT, tg = pcall(UnitGUID, "target")
-        if okT and plain(tg) and tg == guid then
-          local okU, un = pcall(UnitName, "target")
-          if okU and plain(un) then name = un end
+    -- GetLootSourceInfo returns guid1, qty1, guid2, qty2, ... (stacks merged from several corpses)
+    local okS, info = pcall(function() return { GetLootSourceInfo(slot) } end)
+    local itemID
+    if GetLootSlotLink then
+      local okL, link = pcall(GetLootSlotLink, slot)
+      if okL and plain(link) and type(link) == "string" then itemID = tonumber(link:match("item:(%d+)")) end
+    end
+    if okS and type(info) == "table" then
+      for i = 1, #info, 2 do
+        local guid, qty = info[i], info[i + 1]
+        local kind, id = parseGUID(guid)
+        if kind and fresh[guid] == nil then fresh[guid] = firstTime(guid) end
+        if kind and fresh[guid] then
+          local key = kind .. ":" .. id
+          if not seen[guid] then seen[guid] = true; sources[key] = (sources[key] or 0) + 1 end
+          if not seen[key] then
+            seen[key] = true
+            local name
+            if kind == "npc" and UnitGUID then
+              local okT, tg = pcall(UnitGUID, "target")
+              if okT and plain(tg) and tg == guid then
+                local okU, un = pcall(UnitName, "target")
+                if okU and plain(un) then name = un end
+              end
+            elseif kind == "object" and GetLootSlotInfo then
+              local okI, _, itemName = pcall(GetLootSlotInfo, slot)
+              if okI and plain(itemName) and type(itemName) == "string" then name = "node: " .. itemName end
+            end
+            record(kind, id, name)
+          end
+          if itemID and plain(qty) and type(qty) == "number" and qty > 0 then
+            local pk = guid .. ":" .. itemID
+            table.insert(slotItems, { src = key, item = itemID, qty = qty, counted = perSrcItem[pk] })
+            perSrcItem[pk] = true
+          end
         end
-      elseif kind == "object" and GetLootSlotInfo then
-        local okL, _, itemName = pcall(GetLootSlotInfo, slot)
-        if okL and plain(itemName) and type(itemName) == "string" then name = "node: " .. itemName end
       end
-      record(kind, id, name)
     end
   end
+  if next(sources) then recordDrops(sources, slotItems) end
 end)
 
 local function noteMap()

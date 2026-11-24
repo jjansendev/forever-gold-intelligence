@@ -13,7 +13,8 @@ from ..markets import Market
 from ..models import SOURCE_RELIABILITY, BatchResult, ObservationIn, Rejection
 from .app_repo import AppRepoMixin
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL")]
 
 
 def now_ms() -> int:
@@ -50,6 +51,10 @@ class SQLiteRepository(AppRepoMixin):
     def migrate(self) -> None:
         sql = resources.files("goldintel.db").joinpath("schema.sql").read_text(encoding="utf-8")
         self.conn.executescript(sql)
+        for table, col, decl in ADDED_COLUMNS:          # columns added after a table first shipped
+            have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            if col not in have:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
         cur = self.conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
         if cur is None or cur < SCHEMA_VERSION:
             self.conn.execute("INSERT INTO schema_migrations VALUES (?, ?)", (SCHEMA_VERSION, now_ms()))

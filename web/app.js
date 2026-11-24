@@ -727,10 +727,12 @@ route("routes", "Farming Routes", async () => {
   if (!world.maps.some((m) => String(m.map_id) === String(cur))) cur = String(world.maps[0].map_id);
   const mapSel = h("select", {}, world.maps.map((m) => h("option", { value: m.map_id, selected: String(m.map_id) === cur }, `${mapName(m)} · ${m.things} mobs/nodes`)));
   const filter = h("input", { type: "text", placeholder: "Filter, e.g. node, Peacebloom, Scorpid", value: store.get("route.filter", "") });
-  const list = h("div"), out = h("div");
+  const list = h("div"), out = h("div"), evalOut = h("div");
   const w = h("input", { type: "number", placeholder: "map width (yd)", value: store.get("route.w", ""), style: { width: "130px" } });
   const hh = h("input", { type: "number", placeholder: "map height (yd)", value: store.get("route.h", ""), style: { width: "130px" } });
   const sp = h("input", { type: "number", placeholder: "speed (yd/s)", value: store.get("route.sp", ""), style: { width: "110px" } });
+  const gs = h("input", { type: "number", placeholder: "e.g. 5", value: store.get("route.gs", ""), style: { width: "90px" } });
+  const ks = h("input", { type: "number", placeholder: "e.g. 20", value: store.get("route.ks", ""), style: { width: "90px" } });
   let chosen = new Set(store.get("route.refs", []));
   let things = [];
   const ref = (x) => `${x.kind}:${x.ref_id}`;
@@ -743,8 +745,14 @@ route("routes", "Farming Routes", async () => {
       { key: "name", label: "Name", render: (x) => x.name || (x.kind === "object" ? `object ${x.ref_id}` : `npc ${x.ref_id}`) },
       { key: "kind", label: "Kind", render: (x) => x.kind === "object" ? "node/object" : "mob" },
       { key: "min_level", label: "Level", render: (x) => x.min_level ? (x.min_level === x.max_level ? x.min_level : `${x.min_level}–${x.max_level}`) : "" },
+      { key: "materials", label: "Drops", render: (x) => x.materials && x.materials.length
+          ? x.materials.slice(0, 3).map((m) => `${m.name || "item " + m.item_id} ${pct(m.rate)}`).join(", ") : h("span", { class: "muted" }, "no drop data yet") },
+      { key: "value_per_visit", label: "Value/visit*", num: true, render: (x) => x.value_per_visit === null ? "n/a" : money(Math.round(x.value_per_visit)) },
       { key: "points", label: "Spots", num: true },
-      { key: "sources", label: "Source" }], rows, { id: "world", limit: 300, empty: "Nothing matches the filter." }));
+      { key: "sources", label: "Positions" }], rows, { id: "world", limit: 300, empty: "Nothing matches the filter.",
+        detail: (x) => (x.materials || []).length ? "What it drops (per kill/gather):\n" + x.materials.map((m) =>
+          `- ${m.name || "item " + m.item_id}: ${pct(m.rate, 1)} of loot windows${m.avg_qty ? `, ${m.avg_qty} per drop` : ""} · ${m.source}, ${m.sample} windows${m.used ? "" : " (too few to count)"} · worth ${moneyText(m.unit_value)} each (${m.value_basis})`).join("\n")
+          : "No drop data yet. Everloot rates download in the background; your own loot is recorded by the addon (0.5.0+)." }));
   }
   async function loadMap() {
     store.set("route.map", mapSel.value);
@@ -754,12 +762,12 @@ route("routes", "Farming Routes", async () => {
     showList();
   }
   async function plan() {
-    store.set("route.w", w.value); store.set("route.h", hh.value); store.set("route.sp", sp.value);
+    store.set("route.w", w.value); store.set("route.h", hh.value); store.set("route.sp", sp.value); store.set("route.gs", gs.value); store.set("route.ks", ks.value);
     const refs = [...chosen].filter((r) => things.some((x) => ref(x) === r));
     if (!refs.length) { out.replaceChildren(h("div", { class: "empty" }, "Tick at least one mob or node on this map.")); return; }
     out.replaceChildren(loading());
     try {
-      const d = await api(`/api/farming/route?map_id=${mapSel.value}&refs=${encodeURIComponent(refs.join(","))}&w=${w.value}&h=${hh.value}&speed=${sp.value}`);
+      const d = await api(`/api/farming/route?map_id=${mapSel.value}&refs=${encodeURIComponent(refs.join(","))}&w=${w.value}&h=${hh.value}&speed=${sp.value}&gather_s=${gs.value}&kill_s=${ks.value}&${mq()}`);
       if (!d.route) { out.replaceChildren(h("div", { class: "empty" }, d.note)); return; }
       const NS = "http://www.w3.org/2000/svg";
       const svg = document.createElementNS(NS, "svg"); svg.setAttribute("viewBox", "0 0 100 100"); svg.setAttribute("style", "width:100%;max-width:560px;background:#10131a;border:1px solid #262b38;border-radius:8px");
@@ -769,20 +777,45 @@ route("routes", "Farming Routes", async () => {
       const start = pts[0];
       out.replaceChildren(svg, h("p", { class: "note" }, `${d.points.length} spots (from ${d.raw_sightings} sightings), visited in the order of the gold line. Start anywhere, e.g. at ${start.x.toFixed(0)}, ${start.y.toFixed(0)}. Loop length: ${d.route.distance_yards !== null ? d.route.distance_yards.toLocaleString() + " yd" : d.route.distance_map_units + " map units"}${d.route.minutes_per_loop !== null ? ` · ~${d.route.minutes_per_loop} min per loop` : ""}. ${(d.route.assumptions || []).join("; ")}.`),
         h("p", { class: "note" }, "Green: nodes/objects. Blue: mobs. Bigger dots were seen more often. Coordinates match the in-game map (0–100)."));
+      evalOut.replaceChildren(routeEvaluation(d.evaluation));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
-  mapSel.addEventListener("change", () => { loadMap(); out.replaceChildren(); });
+  mapSel.addEventListener("change", () => { loadMap(); out.replaceChildren(); evalOut.replaceChildren(); });
   filter.addEventListener("input", showList);
   loadMap();
   return h("div", { class: "grid" },
-    h("div", { class: "grid g2" },
-      card("Mobs & nodes on this map", h("div", { class: "toolbar" }, mapSel, filter), list),
+    card("Mobs & nodes on this map", h("div", { class: "toolbar" }, mapSel, filter), list),
+    h("div", {},
       card(["Route", info("Nearest-neighbour + 2-opt loop through recorded positions. Nearby sightings are merged into one spot. Length is in yards when the map size is known (yours, or Everloot's player-reported map bounds); time needs your speed too (run ≈ 7 yd/s, 60% mount ≈ 11 yd/s).")],
         h("div", { class: "toolbar" }, h("label", {}, "Map width (yd)", w), h("label", {}, "Map height (yd)", hh), h("label", {}, "Speed (yd/s)", sp),
+          h("label", {}, "Sec. per gather", gs), h("label", {}, "Sec. per kill", ks),
           h("button", { class: "primary", onclick: plan }, "Plan route")),
         h("p", { class: "note" }, "Leave map size empty to use Everloot's map bounds when known."), out)),
+    evalOut,
+    h("p", { class: "note" }, "* Value/visit = expected value of one kill or gather: drop rate × stack size × the item's value (AH after cut, or vendor, whichever is higher). Click a row for its drop table."),
     sourcesCard);
 });
+
+function routeEvaluation(ev) {
+  if (!ev) return null;
+  const k = (title, v, sub) => card([title], h("div", { class: "kpi" }, v), h("div", { class: "sub" }, sub));
+  const kpis = h("div", { class: "grid g4" },
+    k("Value per loop (estimate)", money(ev.loop_value), "expected materials from one pass"),
+    k("Minutes per loop", ev.loop_minutes ?? "n/a", ev.loop_minutes ? `${ev.travel_minutes} travel + ${ev.action_minutes} gathering/killing` : "needs map size, speed and seconds per action"),
+    k("Gold per hour (estimate)", ev.gold_per_hour !== null ? money(ev.gold_per_hour) : "n/a", "if every spot has a spawn each loop"),
+    k("Your sessions in this zone", ev.your_sessions_here ? money(ev.your_sessions_here.median_gph) + "/h" : "none", ev.your_sessions_here ? `median of ${ev.your_sessions_here.sessions} recorded session(s) — reality check` : "record a farming session with the addon to compare"));
+  const mats = card(["Materials this route farms", info("Expected quantity and value per loop. Drop rates come from your own loot (addon) or Everloot, whichever has more loot windows.")],
+    table([
+      { key: "name", label: "Item", render: (m) => qname(m.name, m.quality, String(m.item_id)) },
+      { key: "per_loop_qty", label: "Per loop", num: true, render: (m) => m.per_loop_qty ? m.per_loop_qty.toFixed(1) : "–" },
+      { key: "unit_value", label: "Worth each", num: true, render: (m) => money(m.unit_value) },
+      { key: "value_basis", label: "Valued at" },
+      { key: "per_loop_value", label: "Value/loop", num: true, render: (m) => money(Math.round(m.per_loop_value)) }],
+      ev.materials, { id: "routemats", sort: { key: "per_loop_value", asc: false }, detail: (m) => "Dropped by:\n- " + m.from.join("\n- "),
+        empty: "No drop data for these mobs/nodes yet." }));
+  const notes = card(["Assumptions and gaps"], h("ul", { class: "note" }, ...ev.notes.map((n) => h("li", {}, n))));
+  return h("div", { class: "grid" }, kpis, mats, notes);
+}
 
 // ── 9. Ledger ────────────────────────────────────────────────────────────────
 route("ledger", "Gold Ledger", async () => {

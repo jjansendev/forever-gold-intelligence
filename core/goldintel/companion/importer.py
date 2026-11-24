@@ -36,6 +36,7 @@ class ImportReport:
     transactions: dict = field(default_factory=lambda: {"inserted": 0, "duplicate": 0, "linked": 0})
     sessions: int = 0
     positions: int = 0
+    drop_rates: int = 0
     warnings: list[str] = field(default_factory=list)
 
 
@@ -144,6 +145,23 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
             rep.positions += 1
         except (KeyError, TypeError, ValueError):
             continue
+    # your own drop data (cumulative totals in the export, so each import replaces the previous one)
+    for key, e in (db.get("drops") or {}).items():
+        kind, _, ref = str(key).partition(":")
+        w = _int((e or {}).get("w")) if isinstance(e, dict) else None
+        if kind not in ("npc", "object") or not ref.isdigit() or not w or w <= 0:
+            continue
+        col = "npc_id" if kind == "npc" else "object_id"
+        repo.conn.execute(f"DELETE FROM loot_table_entry WHERE {col}=? AND source='addon:your-loot'", (int(ref),))
+        for iid, it in (e.get("items") or {}).items():
+            d, q = _int((it or {}).get("d")), _int((it or {}).get("q"))
+            if _int(iid) is None or not d or d <= 0 or q is None:
+                continue
+            repo.conn.execute(
+                f"""INSERT INTO loot_table_entry ({col}, item_id, drop_rate, sample_size, source, verification, avg_quantity)
+                    VALUES (?,?,?,?,?,?,?)""",
+                (int(ref), int(iid), min(1.0, d / w), w, "addon:your-loot", "observed", round(q / d, 3)))
+            rep.drop_rates += 1
     repo.commit()
 
     # ── AH scans ───────────────────────────────────────────────────────────

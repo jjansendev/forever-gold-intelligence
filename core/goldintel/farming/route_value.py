@@ -1,0 +1,172 @@
+"""What a farming route is worth: the materials each mob/node drops, their value, and an estimate
+of gold per loop and per hour.
+
+Inputs and where they come from (nothing is invented):
+- Drop rates: your own loot windows recorded by the addon ('addon:your-loot', with average stack
+  size) and Everloot's player-reported rates ('everloot:...', drops per loot window, no stack size).
+  The source with the larger sample is used; both are shown.
+- Item value: the higher of what it sells for on the AH after the cut (current market value, else the
+  30-day median) and what a vendor pays. Items with neither are listed but valued at 0 and flagged.
+- Time per loop: travel (route length / your speed) + your seconds per gather or kill.
+Unknowns that are stated, not guessed: respawn timers, competition from other players, coin drops
+(Everloot has none), and stack sizes when only Everloot data exists (counted as 1).
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+
+from ..crafting.valuation import CurrentMarketProvider, HistoricalProvider, PricePoint
+from ..db.repository import SQLiteRepository
+from ..fees import FeeModel
+
+MIN_SAMPLE = 10          # loot windows before a rate is used for valuation
+
+
+@dataclass
+class Drop:
+    item_id: int
+    rate: float              # share of loot windows containing the item
+    avg_qty: float | None    # per drop; None = unknown
+    sample: int
+    source: str
+
+
+def drop_tables(repo: SQLiteRepository, refs: list[tuple[str, int]]) -> dict[tuple[str, int], list[Drop]]:
+    """All drop data for the given (kind, id) sources: per source, per item, the best-sampled entry."""
+    if not refs:
+        return {}
+    npcs = [i for k, i in refs if k == "npc"]
+    objs = [i for k, i in refs if k == "object"]
+    rows = []
+    for col, ids in (("npc_id", npcs), ("object_id", objs)):
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            rows += repo.query(f"SELECT * FROM loot_table_entry WHERE {col} IN ({','.join('?' * len(chunk))}) "
+                               "AND drop_rate IS NOT NULL", chunk)
+    best: dict[tuple[str, int], dict[int, Drop]] = defaultdict(dict)
+    for r in rows:
+        key = ("npc", r["npc_id"]) if r["npc_id"] is not None else ("object", r["object_id"])
+        d = Drop(r["item_id"], float(r["drop_rate"]), r["avg_quantity"], int(r["sample_size"] or 0),
+                 "your loot" if str(r["source"]).startswith("addon") else "Everloot")
+        cur = best[key].get(d.item_id)
+        if cur is None or d.sample > cur.sample:
+            best[key][d.item_id] = d
+    return {k: sorted(v.values(), key=lambda d: -d.rate) for k, v in best.items()}
+
+
+class ItemValuer:
+    def __init__(self, repo, history, market_id: str | None, now: int, fee_model: FeeModel, house_type: str) -> None:
+        self.repo, self.fm, self.ht = repo, fee_model, house_type
+        self.cur = CurrentMarketProvider(history, market_id, now) if market_id else None
+        self.hist = HistoricalProvider(history, market_id, now) if market_id else None
+        self.cache: dict[int, dict] = {}
+
+    def value(self, item_id: int) -> dict:
+        if item_id in self.cache:
+            return self.cache[item_id]
+        pp: PricePoint | None = None
+        if self.cur:
+            pp = self.cur.price(item_id) or self.hist.price(item_id)
+        info = self.repo.items([item_id]).get(item_id) or {}
+        cut = self.fm.cut_rate.get(self.ht, max(self.fm.cut_rate.values()))
+        ah_net = int(pp.value * (1 - cut)) if pp else None
+        vendor = info.get("vendor_sell") or None
+        if ah_net is not None and (vendor is None or ah_net >= vendor):
+            out = {"unit": ah_net, "basis": f"AH {'now' if pp.method == 'current_market' else '30-day median'} "
+                                            f"after {cut:.0%} cut", "observed_at": pp.observed_at}
+        elif vendor:
+            out = {"unit": int(vendor), "basis": "vendor", "observed_at": None}
+        else:
+            out = {"unit": 0, "basis": "no price yet", "observed_at": None}
+        out.update(name=info.get("name"), quality=info.get("quality"), ah_gross=pp.value if pp else None)
+        self.cache[item_id] = out
+        return out
+
+
+def visit_value(drops: list[Drop], valuer: ItemValuer) -> dict:
+    """Expected value of one kill/gather of a source, and its material list."""
+    lines, total, unknown_qty, low_sample, unpriced = [], 0.0, False, False, 0
+    for d in drops:
+        v = valuer.value(d.item_id)
+        qty = d.avg_qty if d.avg_qty else 1.0
+        unknown_qty |= d.avg_qty is None
+        usable = d.sample >= MIN_SAMPLE
+        low_sample |= not usable
+        exp = d.rate * qty * v["unit"] if usable else 0.0
+        unpriced += v["unit"] == 0
+        total += exp
+        lines.append({"item_id": d.item_id, "name": v["name"], "quality": v["quality"], "rate": round(d.rate, 4),
+                      "avg_qty": round(d.avg_qty, 2) if d.avg_qty else None, "sample": d.sample, "source": d.source,
+                      "unit_value": v["unit"], "value_basis": v["basis"], "expected_value": round(exp, 1),
+                      "used": usable})
+    return {"value": round(total, 1), "materials": lines, "unknown_qty": unknown_qty, "low_sample": low_sample,
+            "unpriced": unpriced, "has_data": bool(drops)}
+
+
+def evaluate(points: list[dict], route: dict, tables: dict, valuer: ItemValuer, *, gather_s: float | None,
+             kill_s: float | None, speed: float | None, names: dict) -> dict:
+    """Estimate per loop and per hour for a planned route."""
+    per_source: dict[tuple[str, int], dict] = {}
+    spots: dict[tuple[str, int], int] = defaultdict(int)
+    for p in points:
+        spots[(p["kind"], p["ref_id"])] += 1
+    for key in spots:
+        per_source[key] = visit_value(tables.get(key, []), valuer)
+    loop_value = sum(per_source[k]["value"] * n for k, n in spots.items())
+
+    materials: dict[int, dict] = {}
+    for key, n in spots.items():
+        for m in per_source[key]["materials"]:
+            agg = materials.setdefault(m["item_id"], {**{k: m[k] for k in ("item_id", "name", "quality", "unit_value",
+                                                                           "value_basis")},
+                                                      "per_loop_qty": 0.0, "per_loop_value": 0.0, "from": []})
+            if m["used"]:
+                agg["per_loop_qty"] += m["rate"] * (m["avg_qty"] or 1) * n
+                agg["per_loop_value"] += m["expected_value"] * n
+            agg["from"].append(f"{names.get(key) or key[0] + ' ' + str(key[1])} ({m['rate']:.0%}, {m['source']}, "
+                               f"n={m['sample']})")
+
+    notes, minutes = [], None
+    travel_min = None
+    if route.get("distance_yards") and speed:
+        travel_min = route["distance_yards"] / speed / 60
+    action_s = 0.0
+    missing_action = []
+    for (kind, _), n in spots.items():
+        s = gather_s if kind == "object" else kill_s
+        if s is None:
+            missing_action.append("gather" if kind == "object" else "kill")
+        else:
+            action_s += s * n
+    if travel_min is not None and not missing_action:
+        minutes = travel_min + action_s / 60
+    elif travel_min is None:
+        notes.append("enter map size (or wait for Everloot map bounds) and your speed for a per-hour estimate")
+    else:
+        notes.append(f"enter seconds per {' and '.join(sorted(set(missing_action)))} for a per-hour estimate")
+
+    if any(v["unknown_qty"] for v in per_source.values()):
+        notes.append("stack size per drop unknown for Everloot-only items (counted as 1; real yields are often higher)")
+    if any(v["low_sample"] for v in per_source.values()):
+        notes.append(f"drop rates from fewer than {MIN_SAMPLE} loot windows are shown but not counted")
+    no_data = [names.get(k) or f"{k[0]} {k[1]}" for k, v in per_source.items() if not v["has_data"]]
+    if no_data:
+        notes.append(f"no drop data yet for: {', '.join(no_data[:5])}{'…' if len(no_data) > 5 else ''}")
+    notes += ["assumes every spot has a spawn when you arrive (respawn times are unknown)",
+              "other players gathering the same spots lower the real yield",
+              "excludes coin from mobs and anything not in the drop data",
+              "assumes everything sells at the value shown; large quantities can push AH prices down"]
+    gph = round(loop_value * 60 / minutes) if minutes else None
+    return {
+        "estimate": True,
+        "loop_value": round(loop_value),
+        "loop_minutes": round(minutes, 1) if minutes else None,
+        "travel_minutes": round(travel_min, 1) if travel_min is not None else None,
+        "action_minutes": round(action_s / 60, 1) if not missing_action else None,
+        "gold_per_hour": gph,
+        "materials": sorted(materials.values(), key=lambda m: -m["per_loop_value"]),
+        "sources": [{"kind": k[0], "ref_id": k[1], "name": names.get(k), "spots": n,
+                     "value_per_visit": per_source[k]["value"]} for k, n in spots.items()],
+        "notes": notes,
+    }

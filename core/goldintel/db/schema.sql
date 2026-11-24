@@ -196,7 +196,8 @@ CREATE TABLE IF NOT EXISTS loot_table_entry (
     drop_rate   REAL,                             -- NULL = unknown; never guessed
     sample_size INTEGER,
     source      TEXT NOT NULL,
-    verification TEXT NOT NULL DEFAULT 'unverified'
+    verification TEXT NOT NULL DEFAULT 'unverified',
+    avg_quantity REAL                             -- items per drop; NULL = unknown (Everloot has none)
 );
 
 -- ── User data ──────────────────────────────────────────────────────────────

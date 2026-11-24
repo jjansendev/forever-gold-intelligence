@@ -14,7 +14,7 @@ import threading
 from typing import Callable
 
 from ..db.repository import SQLiteRepository, now_ms
-from .community import EVERLOOT_BASE, WORLD_KINDS, _save_attribution, save_world_records
+from .community import EVERLOOT_BASE, WORLD_KINDS, _save_attribution, save_drop_rates, save_world_records
 from .http import HttpClient, HttpError, RateLimited
 
 log = logging.getLogger("goldintel.everloot")
@@ -28,31 +28,45 @@ def enabled() -> bool:
     return os.environ.get("GOLDINTEL_EVERLOOT", "1") != "0"
 
 
-def run_world_sync(db_path: str, *, http: HttpClient | None = None, max_pages: int | None = None,
-                   clock: Callable[[], int] = now_ms, force: bool = False) -> dict:
+FEEDS = {
+    # name: (setting key, path, extra params, list key)
+    "world": (SETTING, "/api/corpus/public", {"kinds": WORLD_KINDS}, "records"),
+    "drops": ("everloot_drops", "/api/rollups/drops", {}, "rates"),
+}
+
+
+def _new_state(clock) -> dict:
+    return {"state": "running", "started_at": clock(), "offset": 0, "total": None, "pages": 0,
+            "counts": {"vendor": 0, "npc_sighting": 0, "object_sighting": 0, "map_bounds": 0, "skipped": 0, "rates": 0}}
+
+
+def run_feed(db_path: str, feed: str, *, http: HttpClient | None = None, max_pages: int | None = None,
+             clock: Callable[[], int] = now_ms, force: bool = False) -> dict:
+    setting, path, extra, list_key = FEEDS[feed]
     key = os.environ.get("EVERLOOT_API_KEY")
     http = http or HttpClient(timeout=60, retries=1, max_wait_s=30)
     pages = max_pages or (PAGES_WITH_KEY if key else PAGES_NO_KEY)
     limit = 5000 if key else 500
     repo = SQLiteRepository(db_path)
+    st = repo.get_setting(setting) or {}
     try:
-        st = repo.get_setting(SETTING) or {}
         if st.get("state") == "complete" and not force and clock() - st.get("finished_at", 0) < REPEAT_AFTER_MS:
             return st
-        if st.get("state") not in ("running", "waiting") or force and st.get("state") == "complete":
-            st = {"state": "running", "started_at": clock(), "offset": 0, "total": None, "pages": 0,
-                  "counts": {"vendor": 0, "npc_sighting": 0, "object_sighting": 0, "map_bounds": 0, "skipped": 0}}
+        if st.get("state") not in ("running", "waiting") or (force and st.get("state") == "complete"):
+            st = _new_state(clock)
         st.update(state="running", message=None, last_run_at=clock())
-        repo.set_setting(SETTING, st)
+        repo.set_setting(setting, st)
         headers = {"Authorization": f"Bearer {key}"} if key else {}
         for _ in range(pages):
-            doc = http.get_json(f"{EVERLOOT_BASE}/api/corpus/public",
-                                {"kinds": WORLD_KINDS, "offset": st["offset"], "limit": limit}, headers)
+            doc = http.get_json(f"{EVERLOOT_BASE}{path}", {**extra, "offset": st["offset"], "limit": limit}, headers)
             if doc.get("unreachable"):
-                raise HttpError(503, "everloot corpus unreachable")
+                raise HttpError(503, "everloot unreachable")
             _save_attribution(repo, doc)
-            recs = doc.get("records") or []
-            save_world_records(repo, recs, st["counts"])
+            recs = doc.get(list_key) or []
+            if feed == "world":
+                save_world_records(repo, recs, st["counts"])
+            else:
+                st["counts"]["rates"] = st["counts"].get("rates", 0) + save_drop_rates(repo, recs)
             repo.commit()
             st["offset"] += len(recs)
             st["pages"] += 1
@@ -60,7 +74,7 @@ def run_world_sync(db_path: str, *, http: HttpClient | None = None, max_pages: i
             if not recs or not doc.get("next"):
                 st.update(state="complete", finished_at=clock())
                 break
-            repo.set_setting(SETTING, st)
+            repo.set_setting(setting, st)
         else:
             st["state"] = "waiting"          # page budget for this hour used; continues next run
             st["message"] = "continues next hour (Everloot allows 30 requests/hour without a key)"
@@ -69,9 +83,22 @@ def run_world_sync(db_path: str, *, http: HttpClient | None = None, max_pages: i
     except (HttpError, OSError, ValueError) as e:
         st.update(state="waiting", message=f"Everloot unavailable ({e}); retrying next hour")
     finally:
-        repo.set_setting(SETTING, st)
+        repo.set_setting(setting, st)
         repo.close()
     return st
+
+
+def run_world_sync(db_path: str, **kw) -> dict:
+    return run_feed(db_path, "world", **kw)
+
+
+def run_everloot(db_path: str, *, force: bool = False, **kw) -> dict:
+    """One hourly cycle within the request budget: positions first, then drop rates."""
+    key = os.environ.get("EVERLOOT_API_KEY")
+    total = PAGES_WITH_KEY if key else PAGES_NO_KEY
+    world = run_feed(db_path, "world", max_pages=total * 3 // 5, force=force, **kw)
+    drops = run_feed(db_path, "drops", max_pages=total - total * 3 // 5, force=force, **kw)
+    return {"world": world, "drops": drops}
 
 
 class EverlootWorker:
@@ -93,8 +120,10 @@ class EverlootWorker:
                 force, self._force = self._force, False
                 with self._lock:
                     try:
-                        st = run_world_sync(self.db_path, force=force)
-                        log.info("everloot world sync: %s offset %s/%s", st.get("state"), st.get("offset"), st.get("total"))
+                        r = run_everloot(self.db_path, force=force)
+                        log.info("everloot sync: world %s %s/%s, drops %s %s/%s",
+                                 r["world"].get("state"), r["world"].get("offset"), r["world"].get("total"),
+                                 r["drops"].get("state"), r["drops"].get("offset"), r["drops"].get("total"))
                     except Exception as e:  # noqa: BLE001 - never kill the server
                         log.error("everloot world sync failed: %s", e)
                 self._wake.wait(self.every_s)
