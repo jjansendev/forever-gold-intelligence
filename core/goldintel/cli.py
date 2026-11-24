@@ -24,7 +24,26 @@ from .db.repository import SQLiteRepository, now_ms
 from .services import Services
 
 
+def load_env_file(path: str | None) -> int:
+    """Load KEY=VALUE lines (e.g. Blizzard credentials) from a private file without overriding
+    variables already set. Used by the macOS background service. Returns the number loaded."""
+    if not path or not os.path.isfile(path):
+        return 0
+    n = 0
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip().strip('"').strip("'")
+        if k.replace("_", "").isalnum() and v and k not in os.environ:
+            os.environ[k] = v
+            n += 1
+    return n
+
+
 def main(argv: list[str] | None = None) -> int:
+    load_env_file(os.environ.get("GOLDINTEL_ENV_FILE"))
     ap = argparse.ArgumentParser(prog="goldintel", description="Forever Gold Intelligence")
     ap.add_argument("--db", default=os.environ.get("GOLDINTEL_DB", "goldintel.db"))
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -43,12 +62,14 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("serve")
     p.add_argument("--host", default=os.environ.get("GOLDINTEL_HOST", "127.0.0.1"))
     p.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))   # PORT is set by Railway/Render
+    p.add_argument("--watch", action="store_true", default=os.environ.get("GOLDINTEL_AUTOWATCH") == "1",
+                   help="also watch GoldIntel.lua and import it automatically (auto-detects the WoW folder)")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     if a.cmd == "serve":
         from .api.server import serve
-        srv = serve(a.db, a.host, a.port)
+        srv = serve(a.db, a.host, a.port, watch=a.watch)
         print(f"Gold Intel dashboard: http://{a.host}:{a.port}/")
         srv.serve_forever()
         return 0

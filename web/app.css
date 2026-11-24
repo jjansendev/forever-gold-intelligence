@@ -78,3 +78,11 @@ tr.detail td { white-space: pre-wrap; background: #11141b; color: var(--muted); 
 form.inline { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
 @media (max-width: 1100px) { .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .g3 { grid-template-columns: 1fr; } }
 @media (max-width: 760px) { .shell { grid-template-columns: 1fr; } nav { position: static; height: auto; display: flex; flex-wrap: wrap; } nav a { padding: 5px 8px; } .g2, .g4 { grid-template-columns: 1fr; } }
+
+#toast { position: fixed; right: 20px; bottom: 20px; background: var(--panel2); border: 1px solid var(--gold-dim); color: var(--text);
+  padding: 10px 14px; border-radius: 8px; display: flex; gap: 12px; align-items: center; box-shadow: 0 6px 24px rgba(0,0,0,.45);
+  opacity: 0; transform: translateY(8px); transition: opacity .2s, transform .2s; pointer-events: none; z-index: 20; }
+#toast.show { opacity: 1; transform: none; pointer-events: auto; }
+.pill.live { animation: pulse 2.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .55; } }
+.muted { color: var(--muted); }

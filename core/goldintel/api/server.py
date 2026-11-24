@@ -64,6 +64,7 @@ class App:
         self.routes: list[tuple[str, re.Pattern, callable]] = []
         r = self.route
         r("GET", r"/api/status", self.status)
+        r("GET", r"/api/version", self.version)
         r("GET", r"/api/markets", lambda s, q, b: s.repo.query("SELECT * FROM market ORDER BY market_id"))
         r("GET", r"/api/overview", lambda s, q, b: s.overview(self.market(s, q)))
         r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), _int(q, "limit", 100)))
@@ -125,7 +126,23 @@ class App:
 
     # handlers ---------------------------------------------------------------
     def status(self, s, q, b):
-        return s.status()
+        st = s.status()
+        st["autowatch"] = s.repo.get_setting("autowatch")
+        return st
+
+    def version(self, s, q, b):
+        """Cheap fingerprint of the data; the dashboard polls it and refreshes when it changes."""
+        r = s.repo.one(
+            """SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch) b,
+                      (SELECT IFNULL(MAX(tx_id),0) FROM gold_transaction) t,
+                      (SELECT IFNULL(MAX(session_id),0) FROM farming_session) f,
+                      (SELECT COUNT(*) FROM character) c,
+                      (SELECT COUNT(*) FROM recipe) r,
+                      (SELECT IFNULL(MAX(computed_at),0) FROM price_daily) p,
+                      (SELECT IFNULL(MAX(observed_at),0) FROM gold_snapshot) g""")
+        aw = s.repo.get_setting("autowatch") or {}
+        return {"version": "-".join(str(r[k]) for k in ("b", "t", "f", "c", "r", "p", "g")),
+                "last_import": aw.get("imported_at"), "watch_state": aw.get("state")}
 
     def flips(self, s, q, b):
         st = q.get("strategy", "balanced")
@@ -400,7 +417,7 @@ def make_handler(app: App, token: str | None):
 MIN_TOKEN_LEN = 24
 
 
-def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool = False) -> ThreadingHTTPServer:
     token = os.environ.get("GOLDINTEL_API_TOKEN")
     if host not in ("127.0.0.1", "localhost", "::1"):
         if not token:
@@ -410,6 +427,11 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> ThreadingH
     app = App(db_path)
     srv = ThreadingHTTPServer((host, port), make_handler(app, token))
     start_background_sync(db_path)
+    if watch:
+        from ..companion.autowatch import AutoWatcher
+        w = AutoWatcher(db_path, os.environ.get("GOLDINTEL_SV") or None, os.environ.get("GOLDINTEL_WOW_DIR") or None)
+        w.start()
+        log.info("watching %s", w.path() or "(no WoW folder found yet)")
     return srv
 
 

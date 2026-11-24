@@ -12,6 +12,7 @@
 | `/gi` | open or close the window |
 | `/gi diag` | run diagnostics and print the results |
 | `/gi start`, `/gi stop` | start or stop a farming session |
+| `/gi save` | save data for Gold Intel now (reloads the UI) |
 
 ## What it records (and when)
 | Data | Trigger | API |
@@ -36,6 +37,12 @@
 - If reading stops advancing for 15 seconds, the scan is saved as `partial` with the row it stopped at. It never hangs.
 - **States:** `requesting` → `receiving` → `complete`; `partial` if you close the AH while it's reading or reading stalls; `failed` if the server doesn't respond within 90 s.
 - Partial scans are imported as partial. They never count as evidence that an item sold out.
+
+## Saving to Gold Intel
+WoW writes addon data to disk only on a UI reload, logout or exit. When a scan or farming session finishes, the addon asks **"Save it to Gold Intel now?"**. Click **Save now** for a one-second UI reload, after which the dashboard updates on its own. The prompt waits until item names have loaded, so both are saved together. Turn the prompt off in the addon's Settings tab; `/gi save` or the Export tab's button do the same thing.
+
+## Item names
+Item names come from the AH data when the game already has them. For the rest, the addon asks the game client in the background (about 250 items per second); the Scanner tab shows how many are left. Older stored scans are backfilled at login.
 
 ## Export
 Data is written to `WTF/Account/<ACCOUNT>/SavedVariables/GoldIntel.lua` when you log out, exit, or `/reload` (there's a "Save now" button). The companion imports that file. The export format is versioned (`schema = 1`).

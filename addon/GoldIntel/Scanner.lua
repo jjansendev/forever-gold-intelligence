@@ -40,9 +40,21 @@ local function finish(state, message)
         current.rowErrors, tostring(current.firstError)))
     end
   end
+  local saved = current and #current.entries or 0
   current = nil
   setState(state, message)
   if state ~= "complete" then ns.print("Scan " .. state .. ": " .. tostring(message)) end
+  if saved > 0 then
+    local summary = string.format("Auction scan %s: %d listings.", state, saved)
+    if ns.namesPending() > 0 then
+      S.message = S.message .. " — loading item names…"
+      ns.emit("SCAN")
+    end
+    ns.whenNamesLoaded(function()
+      if S.state == state then S.message = message; ns.emit("SCAN") end
+      ns.offerSave(summary)
+    end)
+  end
 end
 
 function ns.startScan()
@@ -84,11 +96,20 @@ local function readRow(idx, wantLinks)
   -- returns: name, texture, count, qualityID, usable, level, levelType, minBid, minIncrement,
   --          buyoutPrice, bidAmount, highBidder, bidderFullName, owner, ownerFullName,
   --          saleStatus, itemID, hasAllInfo
-  local _, _, count, quality, _, level, _, minBid, _, buyout, _, _, _, _, _, _, itemID, hasAll =
+  local name, _, count, quality, _, level, _, minBid, _, buyout, _, _, _, _, _, _, itemID, hasAll =
     C_AuctionHouse.GetReplicateItemInfo(idx)
   itemID, count = num(itemID), num(count)
   if not itemID or not count or count <= 0 then return nil end
   buyout, minBid, quality, level = num(buyout) or 0, num(minBid) or 0, num(quality), num(level)
+  -- item names: take them from the row when present, otherwise load them in the background
+  local items = GoldIntelDB.items
+  if not (items[itemID] and items[itemID].name) then
+    if hasAll == true and type(name) == "string" and not ns.isSecret(name) then
+      items[itemID] = { name = name, q = quality, t = ns.now() }
+    else
+      ns.queueName(itemID)
+    end
+  end
   local link = ""
   -- links (for random-suffix variants) only for uncommon+ rows whose data is loaded
   if wantLinks and hasAll == true and quality and quality >= 2 then
@@ -162,4 +183,17 @@ ns.on("AUCTION_HOUSE_CLOSED", function()
   S.ahOpen = false
   if current and (S.state == "requesting") then finish("failed", "Auction House closed before data arrived") end
   ns.emit("SCAN")
+end)
+
+-- Backfill names for items in scans saved before names were collected.
+ns.on("PLAYER_LOGIN", function()
+  C_Timer.After(5, function()
+    local items = GoldIntelDB.items
+    for _, sc in ipairs(GoldIntelDB.scans or {}) do
+      for _, row in ipairs(sc.entries or {}) do
+        local id = tonumber(string.match(row, "^(%d+),"))
+        if id and not (items[id] and items[id].name) then ns.queueName(id) end
+      end
+    end
+  end)
 end)

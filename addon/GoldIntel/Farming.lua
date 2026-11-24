@@ -55,6 +55,7 @@ function ns.stopSession()
   baseline = nil
   ns.print(string.format("Session saved: %d min", math.floor((s.endT - s.startT) / 60)))
   ns.emit("SESSION")
+  ns.offerSave(string.format("Farming session finished (%d min).", math.floor((s.endT - s.startT) / 60)))
 end
 
 ns.on("BAG_UPDATE_DELAYED", function()

@@ -85,7 +85,7 @@ local function build()
 
   -- Export controls
   local ep = ui.pages[6]
-  local rl = button(ep, "Save now (/reload)", 160, function() ReloadUI() end)
+  local rl = button(ep, "Save now (/reload)", 160, function() ns.saveNow() end)
   rl:SetPoint("BOTTOMLEFT", 0, 0)
 
   -- Settings
@@ -94,6 +94,11 @@ local function build()
   diag:SetPoint("BOTTOMLEFT", 0, 0)
   local prune = button(st, "Delete stored scans", 160, function() wipe(GoldIntelDB.scans); ui.refresh() end)
   prune:SetPoint("BOTTOMLEFT", 150, 0)
+  ui.promptBtn = button(st, "", 180, function()
+    GoldIntelDB.settings.promptSave = not GoldIntelDB.settings.promptSave
+    ui.refresh()
+  end)
+  ui.promptBtn:SetPoint("BOTTOMLEFT", 320, 0)
 
   f:SetScript("OnUpdate", function(self, elapsed)
     self.acc = (self.acc or 0) + elapsed
@@ -158,6 +163,7 @@ renderers[4] = function()
     "State: " .. s.state .. (s.message ~= "" and (" — " .. s.message) or ""),
     string.format("Progress: %d / %d", s.progress or 0, s.total or 0),
     "Auction House open: " .. (s.ahOpen and "yes" or "no"),
+    ns.namesPending() > 0 and ("Loading item names: " .. ns.namesPending() .. " left") or "Item names: up to date",
     cd > 0 and string.format("Next full scan allowed in %dm %ds (15-min server throttle)", math.floor(cd / 60), math.floor(cd % 60)) or "Full scan available",
     "",
     "Last scan: " .. (last and string.format("%s, %d listings, status %s%s", date("%Y-%m-%d %H:%M", last.t),
@@ -214,6 +220,7 @@ renderers[6] = function()
 end
 
 renderers[7] = function()
+  ui.promptBtn:SetText(GoldIntelDB.settings.promptSave and "Save prompt: ON" or "Save prompt: OFF")
   local d = GoldIntelDB.diagnostics or {}
   local lines = { "|cffd4af37Settings & diagnostics|r", "Client: " .. tostring(GoldIntelDB.clientBuild) }
   for feature, r in pairs(d.results or {}) do
@@ -242,6 +249,6 @@ function ns.toggleUI()
   ui.refresh()
 end
 
-for _, m in ipairs({ "SCAN", "SESSION", "PROFESSIONS", "RECIPES", "DIAGNOSTICS", "LOGIN" }) do
+for _, m in ipairs({ "SCAN", "SESSION", "PROFESSIONS", "RECIPES", "DIAGNOSTICS", "LOGIN", "NAMES" }) do
   ns.listen(m, function() ui.refresh() end)
 end

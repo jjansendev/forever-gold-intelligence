@@ -11,17 +11,78 @@ local function getItemInfo(itemID)
   return name, quality, itemLevel, reqLevel, stackCount, sellPrice, classID, subclassID
 end
 
+-- Returns true when the item is (now) named in the catalogue. If the client doesn't have the
+-- item cached yet, GetItemInfo starts loading it and GET_ITEM_INFO_RECEIVED fires later.
 function ns.catalogItem(itemID)
-  if not itemID or ns.isSecret(itemID) then return end
+  if not itemID or ns.isSecret(itemID) then return false end
   local items = GoldIntelDB.items
   local e = items[itemID]
-  if e and e.name then return end
+  if e and e.name and e.sell then return true end
   local name, quality, ilvl, req, stack, sell, cls, sub = getItemInfo(itemID)
-  if name then
+  if type(name) == "string" and not ns.isSecret(name) then
     items[itemID] = { name = name, q = quality, ilvl = ilvl, req = req, stack = stack, sell = sell,
                       cls = cls, sub = sub, t = ns.now() }
+    return true
+  end
+  return e and e.name and true or false
+end
+
+-- Background name loader: works through a queue of item ids at a gentle pace and collects
+-- answers as the client receives them. ns.namesPending() reports what's left.
+local nameQueue, queued, pending, ticker = {}, {}, {}, nil
+local pendingCount, onDrained = 0, nil
+local PER_TICK, TICK = 25, 0.1
+local lastAnswerAt = 0
+
+local function drained()
+  return #nameQueue == 0 and (pendingCount == 0 or GetTime() - lastAnswerAt > 20)
+end
+
+local function tick()
+  local n = 0
+  while #nameQueue > 0 and n < PER_TICK do
+    local id = table.remove(nameQueue)
+    queued[id] = nil
+    if not ns.catalogItem(id) and not pending[id] then
+      pending[id] = true
+      pendingCount = pendingCount + 1
+    end
+    n = n + 1
+  end
+  ns.emit("NAMES")
+  if drained() then
+    if ticker then ticker:Cancel(); ticker = nil end
+    wipe(pending); pendingCount = 0
+    local cb = onDrained
+    onDrained = nil
+    if cb then cb() end
   end
 end
+
+function ns.queueName(id)
+  if not id or queued[id] or pending[id] then return end
+  local e = GoldIntelDB.items[id]
+  if e and e.name then return end
+  queued[id] = true
+  table.insert(nameQueue, id)
+  if not ticker then lastAnswerAt = GetTime(); ticker = C_Timer.NewTicker(TICK, tick) end
+end
+
+function ns.namesPending() return #nameQueue + pendingCount end
+
+-- Run cb once the queue is empty (or immediately if nothing is loading).
+function ns.whenNamesLoaded(cb)
+  if not ticker and #nameQueue == 0 then return cb() end
+  onDrained = cb
+end
+
+ns.on("GET_ITEM_INFO_RECEIVED", function(_, itemID, success)
+  if not itemID or not pending[itemID] then return end
+  pending[itemID] = nil
+  pendingCount = math.max(0, pendingCount - 1)
+  lastAnswerAt = GetTime()
+  if success then ns.catalogItem(itemID) end
+end)
 
 -- ── money (with context so the companion can categorise transactions) ───────
 local context, contextUntil = "unknown", 0

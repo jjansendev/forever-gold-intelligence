@@ -1,0 +1,104 @@
+"""In-process SavedVariables watcher used by the server (no separate terminal/process).
+
+Finds GoldIntel.lua automatically (or uses GOLDINTEL_SV), imports it whenever WoW rewrites it,
+refreshes daily aggregates, and records status in settings so the dashboard can show it.
+"""
+from __future__ import annotations
+
+import glob
+import logging
+import os
+import threading
+import time
+from pathlib import Path
+
+from ..db.repository import SQLiteRepository, now_ms
+
+log = logging.getLogger("goldintel.autowatch")
+
+# Default install locations of the Forever client on macOS and Windows.
+WOW_ROOTS = (
+    "/Applications/World of Warcraft/_forever_",
+    "~/Applications/World of Warcraft/_forever_",
+    "/Applications/Games/World of Warcraft/_forever_",
+    "C:/Program Files (x86)/World of Warcraft/_forever_",
+    "C:/Program Files/World of Warcraft/_forever_",
+)
+
+
+def find_saved_variables(wow_dir: str | None = None) -> str | None:
+    """Newest WTF/Account/*/SavedVariables/GoldIntel.lua; if none exists yet, the expected path
+    in the first account folder (WoW creates it on the next logout or /reload)."""
+    roots = [wow_dir] if wow_dir else [os.path.expanduser(r) for r in WOW_ROOTS]
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        files = glob.glob(os.path.join(root, "WTF", "Account", "*", "SavedVariables", "GoldIntel.lua"))
+        if files:
+            return max(files, key=os.path.getmtime)
+        for acct in sorted(glob.glob(os.path.join(root, "WTF", "Account", "*", "SavedVariables"))):
+            return os.path.join(acct, "GoldIntel.lua")
+    return None
+
+
+class AutoWatcher:
+    def __init__(self, db_path: str, sv_path: str | None = None, wow_dir: str | None = None,
+                 interval_s: float = 3.0) -> None:
+        self.db_path, self.fixed_path, self.wow_dir = db_path, sv_path, wow_dir
+        self.interval_s = interval_s
+        self.last_sig: tuple | None = None
+        self._stop = threading.Event()
+        self.thread: threading.Thread | None = None
+
+    def path(self) -> str | None:
+        return self.fixed_path or find_saved_variables(self.wow_dir)
+
+    def check_once(self) -> dict | None:
+        """Import if the file changed since the last check. Returns the import report, if any."""
+        p = self.path()
+        repo = SQLiteRepository(self.db_path)
+        try:
+            if not p or not os.path.isfile(p):
+                repo.set_setting("autowatch", {"path": p, "state": "waiting", "checked_at": now_ms()})
+                return None
+            st = os.stat(p)
+            sig = (p, st.st_mtime_ns, st.st_size)
+            if sig == self.last_sig:
+                return None
+            time.sleep(0.5)                                   # let WoW finish writing
+            st2 = os.stat(p)
+            if (st2.st_mtime_ns, st2.st_size) != (st.st_mtime_ns, st.st_size):
+                return None                                   # still being written; next tick
+            from ..services import Services
+            from .importer import import_export
+            rep = import_export(repo, Path(p).read_bytes())
+            Services(repo).refresh_rollups(now_ms() - 3 * 86_400_000)
+            self.last_sig = sig
+            repo.set_setting("autowatch", {"path": p, "state": "imported", "checked_at": now_ms(),
+                                           "imported_at": now_ms()})
+            log.info("imported %s: %s scans, %s characters", p, rep.scans_imported, rep.characters)
+            return rep.__dict__
+        except Exception as e:  # noqa: BLE001 - a bad file must not stop the watcher
+            log.error("import of %s failed: %s", p, e)
+            try:
+                repo.set_setting("autowatch", {"path": p, "state": "error", "error": str(e), "checked_at": now_ms()})
+            except Exception:  # noqa: BLE001
+                pass
+            if p and os.path.isfile(p):
+                st = os.stat(p)
+                self.last_sig = (p, st.st_mtime_ns, st.st_size)   # don't retry the same broken file
+            return None
+        finally:
+            repo.close()
+
+    def start(self) -> threading.Thread:
+        def loop() -> None:
+            while not self._stop.is_set():
+                self.check_once()
+                self._stop.wait(self.interval_s)
+        self.thread = threading.Thread(target=loop, name="goldintel-autowatch", daemon=True)
+        self.thread.start()
+        return self.thread
+
+    def stop(self) -> None:
+        self._stop.set()

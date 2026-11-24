@@ -63,7 +63,8 @@ function fresh(ms, liveHours = 2) {
 }
 const conf = (c) => h("span", { class: "pill " + (c >= 0.7 ? "ok" : c >= 0.4 ? "warn" : "bad"), title: "Confidence = source reliability × sample size × market depth × age" }, (c ?? 0).toFixed(2));
 const info = (text) => h("i", { class: "info", title: text }, "i");
-const qname = (name, q, key) => h("span", { class: "q" + (q ?? 1) }, name || ("item " + key));
+const qname = (name, q, key) => name ? h("span", { class: "q" + (q ?? 1) }, name)
+  : h("span", { class: "muted", title: "Name not loaded yet. The addon loads names in the background after a scan; they appear after your next save." }, "Item " + String(key).split("|")[0]);
 function flags(list) {
   return (list || []).map((f) => typeof f === "string" ? h("span", { class: "flag" }, f) : h("span", { class: "flag " + (f.severity || ""), title: f.detail }, f.code));
 }
@@ -177,6 +178,14 @@ async function boot() {
     if (/unauthori[sz]ed/i.test(e.message)) { view().replaceChildren(tokenPrompt()); return; }
     view().replaceChildren(errorBox(e)); return;
   }
+  paintChrome();
+  window.addEventListener("hashchange", render);
+  render();
+  startLiveUpdates();
+}
+
+// Market picker, freshness and sidebar counts; re-run whenever status changes.
+function paintChrome() {
   $("#sample-banner").hidden = !state.status.sample_data;
   const sel = $("#market-select");
   const markets = state.status.markets || [];
@@ -184,15 +193,56 @@ async function boot() {
   sel.replaceChildren(...(markets.length ? markets.map((m) => h("option", { value: m.market_id, selected: m.market_id === state.market },
     m.market_id + (m.provisional ? " (provisional)" : ""))) : [h("option", { value: "" }, "no markets yet")]));
   sel.onchange = () => { state.market = sel.value; store.set("market", state.market); render(); };
-  const last = Math.max(0, ...(state.status.sources || []).map((s) => s.at || 0));
-  $("#freshness").replaceChildren("Latest scan: ", fresh(last || null, 2));
+  paintFreshness();
   $("#nav-foot").replaceChildren(
     h("div", {}, `${state.status.counts.observations.toLocaleString()} observations`),
     h("div", {}, `${state.status.counts.recipes} recipes · ${state.status.counts.characters} characters`),
     ...(state.status.attribution && state.status.attribution.everloot ? [h("div", {}, "Game facts: Everloot (CC BY-SA 4.0)")] : []),
     h("div", {}, "Not affiliated with Blizzard."));
-  window.addEventListener("hashchange", render);
+}
+
+function paintFreshness() {
+  const last = Math.max(0, ...(state.status.sources || []).map((s) => s.at || 0));
+  const aw = state.status.autowatch;
+  const live = aw && aw.state !== "error"
+    ? h("span", { class: "pill ok live", title: aw.path ? "Watching " + aw.path : "Waiting for the WoW folder" }, "● Live")
+    : aw && aw.state === "error" ? h("span", { class: "pill bad", title: aw.error }, "Import error") : null;
+  $("#freshness").replaceChildren(...(live ? [live, " "] : []), "Latest scan: ", fresh(last || null, 2));
+}
+
+// ── live updates ─────────────────────────────────────────────────────────────
+let dataVersion = null;
+function toast(text, action) {
+  let t = $("#toast");
+  if (!t) { t = h("div", { id: "toast", role: "status" }); document.body.append(t); }
+  t.replaceChildren(h("span", {}, text), action ? h("button", { class: "primary", onclick: () => { t.classList.remove("show"); action.fn(); } }, action.label) : null);
+  t.classList.add("show");
+  clearTimeout(t._timer);
+  if (!action) t._timer = setTimeout(() => t.classList.remove("show"), 4000);
+}
+function userIsEditing() {
+  const a = document.activeElement;
+  return a && (a.tagName === "TEXTAREA" || (a.tagName === "INPUT" && a.type !== "checkbox") || a.tagName === "SELECT");
+}
+async function refreshAll() {
+  try { state.status = await api("/api/status"); state.chars = null; paintChrome(); } catch { /* keep old */ }
   render();
+}
+async function pollVersion() {
+  if (document.visibilityState !== "visible") return;
+  try {
+    const v = await api("/api/version");
+    if (dataVersion !== null && v.version !== dataVersion) {
+      if (userIsEditing()) toast("New game data arrived.", { label: "Refresh", fn: refreshAll });
+      else { await refreshAll(); toast("Updated with new game data."); }
+    }
+    dataVersion = v.version;
+  } catch { /* server restarting; try again next tick */ }
+}
+function startLiveUpdates() {
+  pollVersion();
+  setInterval(pollVersion, 5000);
+  document.addEventListener("visibilitychange", pollVersion);
 }
 
 function tokenPrompt() {
@@ -331,13 +381,13 @@ route("intel", "Market Intelligence", async () => {
   return h("div", { class: "grid" },
     card(["Signals", info("Each signal comes from an explicit rule; click a row for the explanation.")], table([
       { key: "signal", label: "Signal", sortVal: (r) => order[r.signal], render: (r) => h("span", { class: "sig " + r.signal }, r.signal.replace("_", " ")) },
-      { key: "name", label: "Item", render: (r) => r.name || r.item_key },
+      { key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) },
       { key: "market_value", label: "Now", num: true, render: (r) => money(r.market_value) },
       { key: "median_30d", label: "30d median", num: true, render: (r) => money(r.median_30d) },
       { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
       { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], f.signals, { id: "signals", sort: { key: "signal", asc: true }, detail: (r) => `${r.rule}: ${r.explanation}` })),
     h("div", { class: "grid g2" },
-      card("Watchlist", table([{ key: "name", label: "Item", render: (r) => r.name || r.item_key }, { key: "value", label: "Now", num: true, render: (r) => money(r.value) },
+      card("Watchlist", table([{ key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) }, { key: "value", label: "Now", num: true, render: (r) => money(r.value) },
         { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], watch, { id: "watch", onRow: (r) => { location.hash = "#/item/" + r.item_key; }, empty: "Add items from an item page." })),
       card("Price alerts", table([{ key: "item_key", label: "Item" }, { key: "direction", label: "When" }, { key: "threshold", label: "Threshold", num: true, render: (r) => money(r.threshold) },
         { key: "last_triggered_at", label: "Last fired", render: (r) => r.last_triggered_at ? age(r.last_triggered_at) : "never" },
@@ -369,7 +419,7 @@ route("flips", "Flipping Opportunities", async () => {
         && riskN[o.risk] <= riskN[f.maxRisk] && (!f.minConf || o.confidence >= +f.minConf));
       out.replaceChildren(h("p", { class: "note" }, `${d.evaluated} items evaluated, ${d.opportunities.length} pass the strategy, ${rows.length} pass your filters. AH cut ${pct(d.fees.cut_rate[d.fees.house_type] ?? 0.15)} applied. Click a row for the calculation.`),
         table([
-          { key: "name", label: "Item", render: (r) => r.name || r.item_key },
+          { key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) },
           { key: "buy_below", label: "Buy ≤", num: true, render: (r) => money(r.buy_below) },
           { key: "units_available", label: "Units", num: true },
           { key: "acquisition_cost", label: "Cost", num: true, render: (r) => money(r.acquisition_cost) },
@@ -638,7 +688,7 @@ route("portfolio", "Investment Portfolio", async () => {
   return h("div", { class: "grid" },
     h("div", { class: "grid g3" }, card("Open cost basis", h("div", { class: "kpi" }, money(d.open_cost))), card("Open value (live prices)", h("div", { class: "kpi" }, money(d.open_value_live)), h("div", { class: "sub" }, d.note)),
       card("Unrealized", h("div", { class: "kpi" }, money(d.open_value_live - d.open_cost)), h("div", { class: "sub" }, "Before AH cut; stale positions excluded"))),
-    card("Positions", table([{ key: "name", label: "Item", render: (r) => r.name || r.item_key }, { key: "quantity", label: "Qty", num: true }, { key: "unit_cost", label: "Unit cost", num: true, render: (r) => money(r.unit_cost) },
+    card("Positions", table([{ key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) }, { key: "quantity", label: "Qty", num: true }, { key: "unit_cost", label: "Unit cost", num: true, render: (r) => money(r.unit_cost) },
       { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) }, { key: "current_value", label: "Value now", num: true, render: (r) => money(r.current_value) },
       { key: "unrealized", label: "Unrealized", num: true, render: (r) => money(r.unrealized) }, { key: "status", label: "Status" }, { key: "price_observed_at", label: "Price seen", render: (r) => fresh(r.price_observed_at) }], d.positions, { id: "pos", empty: "No positions. Add purchases you're holding as investments." })),
     card("Add position", h("form", { class: "inline", onsubmit: async (e) => { e.preventDefault(); try { await post("/api/portfolio", { market_id: state.market, item_key: item.value, quantity: +qty.value, unit_cost: cost.value }); render(); } catch (err) { alert(err.message); } } }, item, qty, cost, h("button", {}, "Add"))));
@@ -647,7 +697,7 @@ route("portfolio", "Investment Portfolio", async () => {
 // ── 11. Characters ───────────────────────────────────────────────────────────
 route("characters", "Characters", async () => {
   state.chars = await api("/api/characters");
-  if (!state.chars.length) return h("div", { class: "card empty" }, "No characters yet. Install the addon, log in, then import GoldIntel.lua in Settings.");
+  if (!state.chars.length) return h("div", { class: "card empty" }, "No characters yet. Install the addon, log in, and click Save now (or /reload) in game. Your data appears here automatically.");
   return h("div", { class: "grid g2" }, state.chars.map((c) => card([`${c.name}`, h("span", { class: "pill" }, `${c.level ?? "?"} ${c.race ?? ""} ${c.class ?? ""} · ${c.faction ?? "?"}`)],
     h("div", { class: "row" }, h("div", { class: "kpi" }, money(c.gold)), h("div", { class: "sub" }, "observed ", age(c.gold_observed_at))),
     h("div", { class: "sub" }, `${c.known_recipes} known recipes · ${c.sessions} farming sessions · 30-day net `, money(c.income_30d)),

@@ -1,7 +1,7 @@
 -- Gold Intel: core namespace, saved data, events, safe-call helpers.
 -- Target: WoW: Forever 1.60.1 (TOC 16001). Lua 5.1. No network, no automation, records only.
 local ADDON, ns = ...
-ns.VERSION = "0.1.2"
+ns.VERSION = "0.2.0"
 ns.EXPORT_SCHEMA = 1
 
 local frame = CreateFrame("Frame")
@@ -95,6 +95,7 @@ ns.on("ADDON_LOADED", function(_, name)
   db.sessions = db.sessions or {}    -- farming sessions
   db.diagnostics = db.diagnostics or {}
   db.settings = db.settings or { keepScans = 10, scanBatch = 500, sessionAutoStop = false }
+  if db.settings.promptSave == nil then db.settings.promptSave = true end
   db.account = db.account or {}      -- account-wide state, e.g. lastReplicateT
   GoldIntelCharDB = GoldIntelCharDB or {}
   local version, build = GetBuildInfo()
@@ -130,7 +131,38 @@ SlashCmdList.GOLDINTEL = function(msg)
     ns.startSession()
   elseif msg == "stop" then
     ns.stopSession()
+  elseif msg == "save" then
+    ns.saveNow()
   else
     ns.toggleUI()
   end
+end
+
+-- ── one-click save ─────────────────────────────────────────────────────────
+-- WoW writes SavedVariables only on reload/logout/exit, so "save" means a UI reload.
+-- The popup is shown only after a finished scan or farming session, and only reloads
+-- when the player clicks the button (never automatically).
+function ns.saveNow()
+  if C_UI and C_UI.Reload then C_UI.Reload() else ReloadUI() end
+end
+
+StaticPopupDialogs = StaticPopupDialogs or {}
+StaticPopupDialogs["GOLDINTEL_SAVE"] = {
+  text = "%s\n\nSave it to Gold Intel now? Your UI will reload for a moment.",
+  button1 = "Save now",
+  button2 = "Later",
+  OnAccept = function() ns.saveNow() end,
+  timeout = 0,
+  whileDead = true,
+  hideOnEscape = true,
+  preferredIndex = 3,
+}
+
+function ns.offerSave(summary)
+  if not (GoldIntelDB.settings.promptSave and StaticPopup_Show) then return end
+  if InCombatLockdown and InCombatLockdown() then
+    ns.print(summary .. " Type /gi save to send it to Gold Intel.")
+    return
+  end
+  StaticPopup_Show("GOLDINTEL_SAVE", summary)
 end

@@ -12,19 +12,35 @@ python3 -m pip install pytest        # tests only
 python3 -m pytest -q                 # all tests should pass
 ```
 
-## Mac: one double-click
+## Mac: install as an app (recommended)
 1. Install Python 3.11+ from python.org or with `brew install python`. The `python3` that ships with macOS is too old.
-2. Clone the repo: `git clone https://github.com/jjansendev/forever-gold-intelligence.git`
-3. Double-click **`start-mac.command`** in the repo folder. It:
-   - finds Python 3.11+ (Homebrew, python.org or system);
-   - finds `/Applications/World of Warcraft/_forever_`, or asks you to drag the folder in;
-   - offers to install or update the Gold Intel addon in `_forever_/Interface/AddOns`;
-   - stores your database in `~/Library/Application Support/GoldIntel/goldintel.db`, so it's safe from repo updates;
-   - starts the dashboard and watches the newest `WTF/Account/*/SavedVariables/GoldIntel.lua`;
-   - opens http://127.0.0.1:8765. Close the Terminal window or press Ctrl-C to stop everything.
-4. If macOS says the file "can't be opened" (it happens when you downloaded the repo as a ZIP): right-click → **Open** once. If it isn't executable: `chmod +x start-mac.command`.
+2. Clone the repo somewhere permanent (not inside another git folder):
+   ```bash
+   mkdir -p ~/Projects && cd ~/Projects
+   git clone https://github.com/jjansendev/forever-gold-intelligence.git
+   ```
+3. Double-click **`macos/install.command`**, once. It:
+   - installs a background service that starts at login, restarts itself if it crashes, and imports `GoldIntel.lua` automatically (no Terminal windows);
+   - installs or updates the in-game addon if you say yes;
+   - creates **Gold Intel.app** in Applications with its own icon. Drag it to your Dock.
+4. Open **Gold Intel** like any app. If Chrome, Edge or Brave is installed, the dashboard opens in its own window; otherwise it opens in your default browser. In Safari you can use **File → Add to Dock** to get a standalone window.
 
-Overrides: `GOLDINTEL_WOW_DIR`, `GOLDINTEL_SV`, `GOLDINTEL_DB`, `GOLDINTEL_PORT`.
+**Day to day:** scan in game → click **Save now** in the popup → the dashboard updates itself within seconds.
+
+**Updating:** `cd ~/Projects/forever-gold-intelligence && git pull`, then open Gold Intel. The app notices the new code, restarts the service, and offers to update the addon.
+
+**Optional secrets** (Blizzard API for hourly data without scanning, AI provider keys) go in `~/Library/Application Support/GoldIntel/settings.env`. Only your user can read that file. Edit it, then quit and reopen Gold Intel.
+
+**Where things live:**
+| What | Where |
+|---|---|
+| Database | `~/Library/Application Support/GoldIntel/goldintel.db` |
+| Logs | `~/Library/Logs/GoldIntel/server.log` (opens in Console if the app can't start) |
+| Service | `~/Library/LaunchAgents/com.goldintel.server.plist` |
+
+**Uninstall:** double-click `macos/uninstall.command`. Your data is kept.
+
+**Without installing:** `start-mac.command` runs everything in a Terminal window until you close it.
 
 ## Configure (environment variables; never commit them)
 | Variable | Purpose |

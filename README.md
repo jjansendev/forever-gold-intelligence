@@ -17,7 +17,7 @@ A personal gold-making intelligence platform for **World of Warcraft: Forever** 
 | `Dockerfile`, `render.yaml` | Hosted deployment (Railway auto-detects the Dockerfile; Render reads the Blueprint) |
 
 ## Quick start
-**Mac:** double-click `start-mac.command`. It finds Python, offers to install the addon, starts the dashboard and the importer, and opens your browser. Details in `docs/INSTALLATION.md`.
+**Mac:** double-click `macos/install.command` once. You get **Gold Intel.app** plus a background service that imports your game data automatically, and the dashboard updates live. Details in `docs/INSTALLATION.md`.
 
 **Any OS:**
 ```bash
