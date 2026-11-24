@@ -1,0 +1,133 @@
+"""API keys and credentials, entered once in the dashboard and kept out of the repo and the database.
+
+On macOS they go in the login Keychain (service "GoldIntel", one item per key) using Apple's
+`security` tool, so they survive updates, reinstalls and moving the repo. Elsewhere they are
+written to the private settings file (GOLDINTEL_ENV_FILE, permissions 600).
+
+Values are never returned by the API: only whether a key is set, where it lives, and (for the
+non-secret client id) the last 4 characters.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+SERVICE = "GoldIntel"
+SECURITY = "/usr/bin/security"
+
+# key -> (label, is_secret)
+KEYS: dict[str, tuple[str, bool]] = {
+    "BLIZZARD_CLIENT_ID": ("Blizzard API client ID", False),
+    "BLIZZARD_CLIENT_SECRET": ("Blizzard API client secret", True),
+    "EVERLOOT_API_KEY": ("Everloot API key", True),
+    "ANTHROPIC_API_KEY": ("Anthropic (Claude) API key", True),
+    "OPENAI_API_KEY": ("OpenAI-compatible API key", True),
+}
+
+
+def _keychain() -> bool:
+    return sys.platform == "darwin" and os.path.exists(SECURITY) and os.environ.get("GOLDINTEL_NO_KEYCHAIN") != "1"
+
+
+def _run(*args: str, input_: str | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run([SECURITY, *args], capture_output=True, text=True, timeout=10, input=input_)
+
+
+def keychain_get(name: str) -> str | None:
+    if not _keychain():
+        return None
+    r = _run("find-generic-password", "-s", SERVICE, "-a", name, "-w")
+    return r.stdout.rstrip("\n") if r.returncode == 0 and r.stdout.strip() else None
+
+
+def _env_file() -> Path | None:
+    p = os.environ.get("GOLDINTEL_ENV_FILE")
+    return Path(p) if p else None
+
+
+def _env_file_value(name: str) -> str | None:
+    f = _env_file()
+    if not f or not f.is_file():
+        return None
+    for line in f.read_text(encoding="utf-8").splitlines():
+        k, sep, v = line.strip().partition("=")
+        if sep and k.strip() == name and not line.lstrip().startswith("#"):
+            return v.strip().strip('"').strip("'") or None
+    return None
+
+
+def _write_env_file(name: str, value: str | None) -> None:
+    f = _env_file()
+    if not f:
+        raise RuntimeError("no private settings file configured (GOLDINTEL_ENV_FILE)")
+    lines = f.read_text(encoding="utf-8").splitlines() if f.is_file() else []
+    out, done = [], False
+    for line in lines:
+        k = line.strip().lstrip("#").partition("=")[0].strip()
+        if k == name:
+            if value and not done:
+                out.append(f"{name}={value}")
+                done = True
+            continue                     # drop old (and commented) copies
+        out.append(line)
+    if value and not done:
+        out.append(f"{name}={value}")
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("\n".join(out) + "\n", encoding="utf-8")
+    os.chmod(f, 0o600)
+
+
+def load_into_env() -> int:
+    """At startup: fill missing environment variables from the Keychain."""
+    n = 0
+    for name in KEYS:
+        if not os.environ.get(name):
+            v = keychain_get(name)
+            if v:
+                os.environ[name] = v
+                n += 1
+    return n
+
+
+def status() -> dict:
+    out = {}
+    for name, (label, secret) in KEYS.items():
+        v = os.environ.get(name)
+        if keychain_get(name):
+            src = "Keychain"
+        elif _env_file_value(name):
+            src = "settings.env"
+        else:
+            src = "environment" if v else None
+        out[name] = {"label": label, "set": bool(v), "source": src,
+                     "hint": (v[-4:] if v and not secret and len(v) > 8 else None)}
+    return {"keys": out, "store": "macOS Keychain" if _keychain() else "settings.env"}
+
+
+def save(name: str, value: str | None) -> dict:
+    if name not in KEYS:
+        raise ValueError(f"unknown key {name}")
+    value = (value or "").strip() or None
+    if value is not None and (len(value) > 512 or any(c in value for c in "\r\n\0")):
+        raise ValueError("value looks invalid")
+    if _keychain():
+        if value:
+            # -U updates an existing item. `security` only takes the password as an argument (or from a
+            # terminal prompt); it is passed straight to Apple's tool and never logged.
+            r = _run("add-generic-password", "-U", "-s", SERVICE, "-a", name, "-l", f"Gold Intel: {KEYS[name][0]}",
+                     "-w", value)
+            if r.returncode != 0:
+                raise RuntimeError(f"Keychain refused the save: {r.stderr.strip()[:200]}")
+        else:
+            _run("delete-generic-password", "-s", SERVICE, "-a", name)
+        if _env_file_value(name) is not None:
+            _write_env_file(name, None)  # one place only: the Keychain
+    else:
+        _write_env_file(name, value)
+    if value:
+        os.environ[name] = value
+    else:
+        os.environ.pop(name, None)
+    return status()["keys"][name]

@@ -117,6 +117,44 @@ def test_http_auth_static_and_traversal(server):
         assert _get(server + evil)[0] == 404
 
 
+def test_cross_site_and_rebinding_requests_refused(server):
+    def req(headers):
+        r = urllib.request.Request(server + "/api/settings", data=b'{"ruleset":"pvp"}', method="POST",
+                                   headers={"Authorization": "Bearer s3cret", **headers})
+        try:
+            with urllib.request.urlopen(r, timeout=10) as resp:
+                return resp.status
+        except urllib.error.HTTPError as e:
+            return e.code
+    port = server.rsplit(":", 1)[1]
+    assert req({"Origin": "https://evil.example"}) == 403
+    assert req({"Host": f"evil.example:{port}"}) == 403
+    assert req({"Origin": server}) == 200                          # the dashboard itself
+
+
+def test_secrets_saved_outside_repo_and_never_returned(app, tmp_path, monkeypatch):
+    envf = tmp_path / "settings.env"
+    envf.write_text("# private\n#BLIZZARD_CLIENT_ID=\nGOLDINTEL_SYNC_MINUTES=60\n")
+    monkeypatch.setenv("GOLDINTEL_ENV_FILE", str(envf))
+    monkeypatch.setenv("GOLDINTEL_NO_KEYCHAIN", "1")
+    for k in ("BLIZZARD_CLIENT_ID", "BLIZZARD_CLIENT_SECRET"):
+        monkeypatch.delenv(k, raising=False)
+    import goldintel.api.server as srvmod
+    monkeypatch.setattr(srvmod, "start_background_sync", lambda db: None)
+    r = call(app, "POST", "/api/secrets", body={"name": "BLIZZARD_CLIENT_ID", "value": "4b4faacbd3f3490eb0446d9cd975b421"})
+    assert r["saved"]["set"] and r["saved"]["hint"] == "b421"
+    call(app, "POST", "/api/secrets", body={"name": "BLIZZARD_CLIENT_SECRET", "value": "topsecretvalue123"})
+    st = call(app, "GET", "/api/secrets")
+    assert "topsecretvalue123" not in json.dumps(st) and st["keys"]["BLIZZARD_CLIENT_SECRET"]["hint"] is None
+    text = envf.read_text()
+    assert "BLIZZARD_CLIENT_ID=4b4faacbd3f3490eb0446d9cd975b421" in text and "#BLIZZARD_CLIENT_ID" not in text
+    assert "GOLDINTEL_SYNC_MINUTES=60" in text and oct(envf.stat().st_mode)[-3:] == "600"
+    call(app, "POST", "/api/secrets", body={"name": "BLIZZARD_CLIENT_SECRET", "value": ""})   # remove
+    assert "BLIZZARD_CLIENT_SECRET" not in envf.read_text()
+    with pytest.raises(ApiError):
+        call(app, "POST", "/api/secrets", body={"name": "PATH", "value": "/tmp"})
+
+
 def test_refuses_public_bind_without_token(monkeypatch, db):
     from goldintel.api.server import serve
     monkeypatch.delenv("GOLDINTEL_API_TOKEN", raising=False)

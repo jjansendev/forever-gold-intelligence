@@ -964,6 +964,38 @@ function aiCard(settings) {
     h("p", { class: "note" }, "Ollama setup: install from ollama.com, open it, then run ", h("code", {}, "ollama pull qwen3:14b"), " in Terminal (or qwen3:8b on Macs with 8 GB of memory). Qwen models handle the advisor's data tools best; others still work through a fallback."));
 }
 
+function keysCard() {
+  const body = h("div", {}, loading());
+  async function load() {
+    let st;
+    try { st = await api("/api/secrets"); } catch (e) { body.replaceChildren(errorBox(e)); return; }
+    const rows = Object.entries(st.keys).map(([name, k]) => {
+      const input = h("input", { type: k.hint === null && name !== "BLIZZARD_CLIENT_ID" ? "password" : "text", autocomplete: "off",
+        placeholder: k.set ? (k.hint ? `saved (…${k.hint}) — type to replace` : "saved — type to replace") : "not set", style: { width: "300px" } });
+      const msg = h("span", { class: "note" });
+      async function save(value) {
+        msg.textContent = "Saving…";
+        try {
+          const r = await post("/api/secrets", { name, value });
+          msg.textContent = value ? "Saved." + (r.blizzard_sync_started ? " Blizzard sync started." : "") : "Removed.";
+          input.value = "";
+          setTimeout(load, 800);
+        } catch (e) { msg.textContent = e.message; }
+      }
+      return h("div", { class: "row", style: { gap: "8px", margin: "6px 0", alignItems: "center", flexWrap: "wrap" } },
+        h("span", { style: { width: "220px" } }, k.label),
+        h("span", { class: "pill " + (k.set ? "ok" : "") }, k.set ? `set · ${k.source}` : "not set"),
+        input,
+        h("button", { class: "primary", onclick: () => input.value.trim() && save(input.value.trim()) }, "Save"),
+        k.set && k.source !== "environment" ? h("button", { onclick: () => save("") }, "Remove") : null, msg);
+    });
+    body.replaceChildren(...rows,
+      h("p", { class: "note" }, `Saved in your ${st.store}, outside the Gold Intel folder, so updates never touch them. Values are never shown again or sent anywhere except the service they belong to. Blizzard sync starts as soon as both Blizzard fields are saved (hourly).`));
+  }
+  load();
+  return card(["API keys", info("Blizzard API: hourly auction data and demand estimates (develop.battle.net → API Access → create a client). Everloot: optional free key for faster position downloads. Claude/OpenAI: only if you use them for the AI Advisor.")], body);
+}
+
 function houseCard(st) {
   const hm = st.house_match;
   const rows = ((hm && hm.report) || []).flatMap((e) => (e.candidates || [{ house: "—", overlap: null }]).map((c) => ({ market: e.market, result: e.result, ...c })));
@@ -1023,6 +1055,7 @@ route("settings", "Settings & Data", async () => {
       card("Data quality", table([{ key: "kind", label: "Issue" }, { key: "n", label: "Count", num: true }], st.quality_issues, { id: "dq", empty: "No data-quality issues recorded." })),
       card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); msg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save")),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),
+    keysCard(),
     aiCard(settings),
     backfillCard(st),
     houseCard(st),

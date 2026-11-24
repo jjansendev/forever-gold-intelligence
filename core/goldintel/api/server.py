@@ -96,6 +96,8 @@ class App:
                                                     "has_key": bool(os.environ.get("EVERLOOT_API_KEY")),
                                                     "attribution": s.repo.get_setting("attribution.everloot")})
         r("POST", r"/api/everloot/sync", self.trigger_everloot)
+        r("GET", r"/api/secrets", lambda s, q, b: __import__("goldintel.secrets_store", fromlist=["status"]).status())
+        r("POST", r"/api/secrets", self.save_secret)
         r("GET", r"/api/ledger",lambda s, q, b: s.ledger(_int(q, "days", 30), _int(q, "character")))
         r("POST", r"/api/ledger/manual", self.manual_tx)
         r("GET", r"/api/characters", lambda s, q, b: s.characters())
@@ -409,6 +411,21 @@ class App:
 
     backfill_worker = None
     everloot_worker = None
+    db_path = None
+
+    def save_secret(self, s, q, b):
+        from .. import secrets_store
+        d = _json(b)
+        try:
+            out = secrets_store.save(str(d.get("name", "")), d.get("value"))
+        except ValueError as e:
+            raise ApiError(400, str(e)) from None
+        except RuntimeError as e:
+            raise ApiError(500, str(e)) from None
+        started = False
+        if App.db_path and str(d.get("name", "")).startswith("BLIZZARD_"):
+            started = start_background_sync(App.db_path) is not None
+        return {"saved": out, "blizzard_sync_started": started}
 
     def trigger_everloot(self, s, q, b):
         if App.everloot_worker is None:
@@ -450,7 +467,7 @@ def _json(b: bytes) -> dict:
     return d
 
 
-def make_handler(app: App, token: str | None):
+def make_handler(app: App, token: str | None, local_only: bool = True):
     class Handler(BaseHTTPRequestHandler):
         server_version = "GoldIntel/0.2"
 
@@ -472,6 +489,18 @@ def make_handler(app: App, token: str | None):
             got = self.headers.get("Authorization", "")
             return hmac.compare_digest(got, f"Bearer {token}")
 
+        def _same_site(self) -> bool:
+            """Refuse requests a web page on another site makes to this local server (CSRF), and
+            DNS-rebinding requests that reach 127.0.0.1 under a foreign host name."""
+            host = (self.headers.get("Host") or "").lower()
+            if local_only and host.rsplit(":", 1)[0].strip("[]") not in ("127.0.0.1", "localhost", "::1"):
+                return False
+            origin = self.headers.get("Origin")
+            if origin and origin != "null":
+                o = urllib.parse.urlsplit(origin)
+                return o.netloc.lower() == host
+            return True
+
         def _handle(self, method: str) -> None:
             u = urllib.parse.urlsplit(self.path)
             if u.path == "/healthz":                      # for the host's health check; reveals nothing
@@ -480,6 +509,8 @@ def make_handler(app: App, token: str | None):
                 return self._static(u.path)
             if not self._authorised():
                 return self._send(401, b'{"error":"unauthorised"}')
+            if not self._same_site():
+                return self._send(403, b'{"error":"cross-site request refused"}')
             q = {k: v[-1] for k, v in urllib.parse.parse_qs(u.query).items()}
             n = int(self.headers.get("Content-Length") or 0)
             if n > MAX_BODY:
@@ -522,7 +553,8 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
         if len(token) < MIN_TOKEN_LEN:
             raise SystemExit(f"GOLDINTEL_API_TOKEN must be at least {MIN_TOKEN_LEN} characters for a public bind.")
     app = App(db_path)
-    srv = ThreadingHTTPServer((host, port), make_handler(app, token))
+    srv = ThreadingHTTPServer((host, port), make_handler(app, token, local_only=host in ("127.0.0.1", "localhost", "::1")))
+    App.db_path = db_path
     start_background_sync(db_path)
     from ..sources.backfill import BackfillWorker, enabled as backfill_enabled
     if backfill_enabled():
@@ -568,24 +600,27 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
         repo.close()
 
 
+_sync_thread: threading.Thread | None = None
+
+
 def start_background_sync(db_path: str) -> threading.Thread | None:
-    """Enabled by GOLDINTEL_SYNC_MINUTES (>= 15) when Blizzard credentials are present."""
-    minutes = os.environ.get("GOLDINTEL_SYNC_MINUTES")
-    if not minutes:
-        return None
+    """Hourly Blizzard sync whenever Blizzard credentials are present (GOLDINTEL_SYNC_MINUTES,
+    minimum 15, changes the interval). Starts at most once; safe to call again after keys are saved."""
+    global _sync_thread
+    if _sync_thread is not None:
+        return _sync_thread
     if not (os.environ.get("BLIZZARD_CLIENT_ID") and os.environ.get("BLIZZARD_CLIENT_SECRET")):
-        log.warning("GOLDINTEL_SYNC_MINUTES set but Blizzard credentials missing; scheduled sync disabled")
         return None
-    interval = max(15.0, float(minutes)) * 60
+    interval = max(15.0, float(os.environ.get("GOLDINTEL_SYNC_MINUTES") or 60)) * 60
 
     def loop():
         while True:
             log.info("scheduled sync: %s", sync_once(db_path))
             time.sleep(interval)
 
-    t = threading.Thread(target=loop, name="goldintel-sync", daemon=True)
-    t.start()
-    return t
+    _sync_thread = threading.Thread(target=loop, name="goldintel-sync", daemon=True)
+    _sync_thread.start()
+    return _sync_thread
 
 
 def main() -> None:

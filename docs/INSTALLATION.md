@@ -31,7 +31,7 @@ python3 -m pytest -q                 # all tests should pass
 
 **Updating:** `cd ~/Projects/forever-gold-intelligence && git pull`, then open Gold Intel. (Re-run `macos/install.command` only when the release notes say the app itself changed.) The app notices the new code, restarts the service, and offers to update the addon.
 
-**Optional secrets** (Blizzard API for hourly data without scanning, AI provider keys) go in `~/Library/Application Support/GoldIntel/settings.env`. Only your user can read that file. Edit it, then quit and reopen Gold Intel. `start-mac.command` reads the same file.
+**API keys** (Blizzard API for hourly data and demand, Everloot, Claude/OpenAI): enter them in the dashboard under **Settings → API keys**. On a Mac they're stored in your login Keychain (items named "Gold Intel: …"), outside the repo and the database, so `git pull`, reinstalling or moving the folder never touches them. They take effect immediately; the Blizzard sync starts as soon as both Blizzard fields are saved. The dashboard never displays a saved secret again. `~/Library/Application Support/GoldIntel/settings.env` still works for the same keys (and for options like `GOLDINTEL_SYNC_MINUTES`); the installer never overwrites it.
 
 **Blizzard data and your market:** Blizzard's API lists 15 numbered houses without saying which realm type each belongs to. After your first in-game scan taken within 2 hours of a Blizzard sync, Gold Intel matches your house by comparing listings and merges it into your market automatically (Settings → Blizzard houses shows the result). Until then, Blizzard data sits in separate "provisional" markets.
 

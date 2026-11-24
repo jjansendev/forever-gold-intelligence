@@ -44,6 +44,8 @@ def load_env_file(path: str | None) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     load_env_file(os.environ.get("GOLDINTEL_ENV_FILE"))
+    from .secrets_store import load_into_env
+    load_into_env()                      # keys saved from the dashboard (macOS Keychain)
     ap = argparse.ArgumentParser(prog="goldintel", description="Forever Gold Intelligence")
     ap.add_argument("--db", default=os.environ.get("GOLDINTEL_DB", "goldintel.db"))
     sub = ap.add_subparsers(dest="cmd", required=True)
