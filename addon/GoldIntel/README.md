@@ -31,8 +31,10 @@
 ## Scanner
 - Open the Auction House, go to the **Scanner** tab, and click **Start scan**.
 - The full scan uses `ReplicateItems`. On Mainline that call allows one scan per 15 minutes per account, so the addon tracks your last successful scan and shows a countdown. The Forever throttle hasn't been verified; diagnostics will reveal it.
-- Results are read 500 per frame (configurable) to avoid freezing the game. The progress bar shows rows read out of the total.
-- **States:** `requesting` → `receiving` → `complete`; `partial` if you close the AH while it's reading; `failed` if the server doesn't respond within 90 s.
+- Results are read in small chunks (up to 500 rows and about 8 ms per frame) so the game stays smooth. The progress bar shows rows read out of the total.
+- A row that can't be read (unexpected or hidden "secret" value) is skipped and counted, never fatal. When the scan ends, chat shows how many rows were skipped and the first error, so it can be reported.
+- If reading stops advancing for 15 seconds, the scan is saved as `partial` with the row it stopped at. It never hangs.
+- **States:** `requesting` → `receiving` → `complete`; `partial` if you close the AH while it's reading or reading stalls; `failed` if the server doesn't respond within 90 s.
 - Partial scans are imported as partial. They never count as evidence that an item sold out.
 
 ## Export

@@ -22,8 +22,11 @@ function ns.scanCooldown()
   return math.max(0, THROTTLE - (ns.now() - last))
 end
 
+local watchdog
+
 local function finish(state, message)
   if timeoutHandle then timeoutHandle:Cancel(); timeoutHandle = nil end
+  if watchdog then watchdog:Cancel(); watchdog = nil end
   if current then
     current.status = state
     current.complete = (state == "complete")
@@ -32,9 +35,14 @@ local function finish(state, message)
     table.insert(GoldIntelDB.scans, current)
     local keep = GoldIntelDB.settings.keepScans or 10
     while #GoldIntelDB.scans > keep do table.remove(GoldIntelDB.scans, 1) end
+    if (current.rowErrors or 0) > 0 then
+      ns.print(string.format("%d row(s) could not be read and were skipped. First: %s",
+        current.rowErrors, tostring(current.firstError)))
+    end
   end
   current = nil
   setState(state, message)
+  if state ~= "complete" then ns.print("Scan " .. state .. ": " .. tostring(message)) end
 end
 
 function ns.startScan()
@@ -46,16 +54,16 @@ function ns.startScan()
   local cd = ns.scanCooldown()
   if cd > 0 then return setState("idle", string.format("Throttled: wait %dm %ds", math.floor(cd / 60), math.floor(cd % 60))) end
   current = {
-    id = string.format("%s-%d", ns.charKey(), ns.now()), t = ns.now(), mode = "replicate",
+    id = ns.charKey() .. "-" .. tostring(ns.now()), t = ns.now(), mode = "replicate",
     faction = string.lower(UnitFactionGroup("player") or "unknown"),
     zone = GetZoneText(), subzone = GetSubZoneText(),
-    entries = {}, status = "requesting",
+    entries = {}, status = "requesting", rowErrors = 0, skipped = 0,
   }
   current.neutral = NEUTRAL_SUBZONES[current.subzone or ""] or NEUTRAL_SUBZONES[current.zone or ""] or false
   local ok, err = ns.safe(C_AuctionHouse.ReplicateItems)
   if not ok then
     current.error = tostring(err)
-    return finish("failed", "ReplicateItems call failed")
+    return finish("failed", "ReplicateItems call failed: " .. tostring(err))
   end
   setState("requesting", "Waiting for the server…")
   timeoutHandle = C_Timer.NewTimer(TIMEOUT, function()
@@ -63,36 +71,72 @@ function ns.startScan()
   end)
 end
 
+-- A plain, non-secret number (secret values can't be compared or formatted by addons).
+local function num(v)
+  if type(v) == "number" and not ns.isSecret(v) then return v end
+  return nil
+end
+
+local function int(v) return tostring(math.floor(v + 0.5)) end
+
+-- Reads one row; raises on unexpected data (caller wraps it in pcall).
+local function readRow(idx, wantLinks)
+  -- returns: name, texture, count, qualityID, usable, level, levelType, minBid, minIncrement,
+  --          buyoutPrice, bidAmount, highBidder, bidderFullName, owner, ownerFullName,
+  --          saleStatus, itemID, hasAllInfo
+  local _, _, count, quality, _, level, _, minBid, _, buyout, _, _, _, _, _, _, itemID, hasAll =
+    C_AuctionHouse.GetReplicateItemInfo(idx)
+  itemID, count = num(itemID), num(count)
+  if not itemID or not count or count <= 0 then return nil end
+  buyout, minBid, quality, level = num(buyout) or 0, num(minBid) or 0, num(quality), num(level)
+  local link = ""
+  -- links (for random-suffix variants) only for uncommon+ rows whose data is loaded
+  if wantLinks and hasAll == true and quality and quality >= 2 then
+    local l = C_AuctionHouse.GetReplicateItemLink(idx)
+    if type(l) == "string" and not ns.isSecret(l) then link = string.match(l, "|H(item:[^|]+)|h") or "" end
+  end
+  -- compact row: itemID,count,buyoutTotal,minBid,quality,level,itemString
+  return table.concat({ int(itemID), int(count), int(buyout), int(minBid),
+    quality and int(quality) or "", level and int(level) or "", link }, ",")
+end
+
+local FRAME_BUDGET_MS = 8      -- keep each frame's work small so the game stays smooth
+local STALL_SECONDS = 15
+
 local function processBatch(i, total)
   if not current then return end
-  if not S.ahOpen then return finish("partial", "Auction House closed during processing") end
-  local batch = GoldIntelDB.settings.scanBatch or 500
-  local last = math.min(total - 1, i + batch - 1)
+  if not S.ahOpen then return finish("partial", string.format("Auction House closed at row %d of %d", i, total)) end
+  local cap = GoldIntelDB.settings.scanBatch or 500
   local wantLinks = ns.features.auctionLinks
-  for idx = i, last do
-    -- returns: name, texture, count, qualityID, usable, level, levelType, minBid, minIncrement,
-    --          buyoutPrice, bidAmount, highBidder, bidderFullName, owner, ownerFullName,
-    --          saleStatus, itemID, hasAllInfo
-    local ok, _, _, count, quality, _, level, _, minBid, _, buyout, _, _, _, _, _, _, itemID, hasAll =
-      ns.safe(C_AuctionHouse.GetReplicateItemInfo, idx)
-    if ok and itemID and count and not ns.isSecret(itemID) then
-      local link = ""
-      -- links (for random-suffix variants) only for uncommon+ equipment-quality rows
-      if wantLinks and hasAll and quality and quality >= 2 then
-        local okL, l = ns.safe(C_AuctionHouse.GetReplicateItemLink, idx)
-        if okL and l and not ns.isSecret(l) then link = string.match(l, "|H(item:[^|]+)|h") or "" end
-      end
-      -- compact row: itemID,count,buyoutTotal,minBid,quality,level,itemString
-      current.entries[#current.entries + 1] = string.format("%d,%d,%d,%d,%s,%s,%s",
-        itemID, count, buyout or 0, minBid or 0, tostring(quality or ""), tostring(level or ""), link)
+  local clock = debugprofilestop
+  local t0 = clock and clock() or 0
+  local idx = i
+  while idx < total and idx < i + cap do
+    local ok, row = pcall(readRow, idx, wantLinks)
+    if ok then
+      if row then current.entries[#current.entries + 1] = row else current.skipped = current.skipped + 1 end
+    else
+      current.rowErrors = current.rowErrors + 1
+      if not current.firstError then current.firstError = "row " .. idx .. ": " .. tostring(row) end
     end
+    idx = idx + 1
+    if clock and clock() - t0 > FRAME_BUDGET_MS then break end
   end
-  S.progress = last + 1
+  S.progress = idx
+  S.lastProgressAt = GetTime()
+  current.lastIndex = idx
   ns.emit("SCAN")
-  if last + 1 >= total then
-    finish("complete", string.format("Scan complete: %d listings", #current.entries))
+  if idx >= total then
+    finish("complete", string.format("Scan complete: %d listings (%d skipped, %d unreadable)",
+      #current.entries, current.skipped, current.rowErrors))
   else
-    C_Timer.After(0, function() processBatch(last + 1, total) end)
+    C_Timer.After(0, function()
+      local ok, err = pcall(processBatch, idx, total)
+      if not ok and current then
+        current.firstError = current.firstError or ("batch at row " .. idx .. ": " .. tostring(err))
+        finish("partial", "Stopped at row " .. idx .. " of " .. total .. " (" .. tostring(err) .. ")")
+      end
+    end)
   end
 end
 
@@ -100,10 +144,16 @@ ns.on("REPLICATE_ITEM_LIST_UPDATE", function()
   if not current or S.state ~= "requesting" then return end
   GoldIntelDB.account.lastReplicateT = ns.now()
   local ok, total = ns.safe(C_AuctionHouse.GetNumReplicateItems)
-  if not ok or type(total) ~= "number" then return finish("failed", "Could not read result count") end
+  if not ok or not num(total) then return finish("failed", "Could not read result count") end
   current.serverTotal = total
-  S.total, S.progress = total, 0
+  S.total, S.progress, S.lastProgressAt = total, 0, GetTime()
   setState("receiving", "Reading listings…")
+  -- Watchdog: if reading stops advancing, save what we have as a partial scan instead of hanging.
+  watchdog = C_Timer.NewTicker(3, function()
+    if S.state == "receiving" and current and GetTime() - (S.lastProgressAt or 0) > STALL_SECONDS then
+      finish("partial", string.format("Stalled at row %d of %d", S.progress or 0, S.total or 0))
+    end
+  end)
   processBatch(0, total)
 end)
 
