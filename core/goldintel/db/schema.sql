@@ -413,3 +413,20 @@ CREATE TABLE IF NOT EXISTS external_fetch (
     status     TEXT NOT NULL,                     -- ok | no_data | error
     PRIMARY KEY (source, market_id, item_key)
 );
+
+-- Map extents in world coordinates (yards) reported by Everloot installs (map_bounds records);
+-- used to turn 0-100 map coordinates into yards for route lengths.
+CREATE TABLE IF NOT EXISTS map_bounds (
+    map_id      INTEGER PRIMARY KEY,
+    continent_id INTEGER,
+    left_       REAL NOT NULL, top_ REAL NOT NULL, right_ REAL NOT NULL, bottom_ REAL NOT NULL,
+    source      TEXT NOT NULL,
+    captured_at INTEGER NOT NULL
+);
+
+-- Map names seen in-game by the addon (C_Map.GetMapInfo).
+CREATE TABLE IF NOT EXISTS map_name (
+    map_id   INTEGER PRIMARY KEY,
+    name     TEXT NOT NULL,
+    source   TEXT NOT NULL
+);

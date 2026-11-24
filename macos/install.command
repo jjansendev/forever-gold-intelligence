@@ -66,6 +66,8 @@ if [ ! -f "$ENVF" ]; then
 #BLIZZARD_CLIENT_ID=
 #BLIZZARD_CLIENT_SECRET=
 #GOLDINTEL_SYNC_MINUTES=60
+# Optional free key from everloot.app (faster position/vendor downloads):
+#EVERLOOT_API_KEY=
 # Optional: AI advisor model
 #GOLDINTEL_LLM_PROVIDER=anthropic
 #ANTHROPIC_API_KEY=

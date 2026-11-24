@@ -705,40 +705,83 @@ route("farming", "Farming Rankings", async () => {
 
 // ── 8. Farming routes ────────────────────────────────────────────────────────
 route("routes", "Farming Routes", async () => {
-  const world = await api("/api/world");
-  if (!world.length) return h("div", { class: "card empty" }, "No verified positions yet. Positions come from Everloot sightings (sync) — none are invented.");
-  const maps = [...new Set(world.map((w) => w.map_id))];
-  const mapSel = h("select", {}, maps.map((m) => h("option", { value: m, selected: String(m) === String(store.get("route.map", "")) }, "Map " + m)));
+  const [world, ev] = await Promise.all([api("/api/world"), api("/api/everloot").catch(() => null)]);
+  const sync = ev && ev.sync;
+  const syncNote = () => {
+    if (!ev) return null;
+    if (!ev.enabled) return "Everloot sync is turned off (GOLDINTEL_EVERLOOT=0).";
+    if (!sync) return "Downloading positions from Everloot starts about a minute after Gold Intel starts.";
+    const done = sync.total ? ` ${Math.min(100, Math.round(100 * sync.offset / sync.total))}% (${sync.offset.toLocaleString()} of ${sync.total.toLocaleString()} records)` : "";
+    return sync.state === "complete" ? `Everloot positions up to date (last full pass ${age(sync.finished_at)}).`
+      : `Downloading positions from Everloot:${done}. ${sync.message || "Runs hourly."}${ev.has_key ? "" : " A free Everloot API key (EVERLOOT_API_KEY in settings.env) makes this much faster."}`;
+  };
+  const syncBtn = ev && ev.enabled ? h("button", { onclick: async (e) => { e.target.disabled = true; try { await post("/api/everloot/sync", {}); toast("Everloot sync started."); } catch (err) { toast(err.message); } } }, "Sync now") : null;
+  const sourcesCard = card(["Where positions come from", info("Positions are never invented. Everloot: player-reported mob and node sightings (CC BY-SA 4.0). Your addon (0.4.0+): where you stood when you looted a node or mob.")],
+    h("p", { class: "note" }, syncNote()), syncBtn,
+    ev && ev.attribution ? h("p", { class: "note" }, "Everloot data: CC BY-SA 4.0, everloot.app") : null);
+  if (!world.maps.length) {
+    return h("div", { class: "grid" }, h("div", { class: "card empty" }, "No positions yet. They arrive from Everloot in the background, and from your own looting once the addon is updated to 0.4.0 (save with the popup or /reload)."), sourcesCard);
+  }
+  const mapName = (m) => m.name ? `${m.name} (${m.map_id})` : `Map ${m.map_id}`;
+  let cur = store.get("route.map", "");
+  if (!world.maps.some((m) => String(m.map_id) === String(cur))) cur = String(world.maps[0].map_id);
+  const mapSel = h("select", {}, world.maps.map((m) => h("option", { value: m.map_id, selected: String(m.map_id) === cur }, `${mapName(m)} · ${m.things} mobs/nodes`)));
+  const filter = h("input", { type: "text", placeholder: "Filter, e.g. node, Peacebloom, Scorpid", value: store.get("route.filter", "") });
   const list = h("div"), out = h("div");
-  const w = h("input", { type: "number", placeholder: "map width (yd)", value: store.get("route.w", "") });
-  const hh = h("input", { type: "number", placeholder: "map height (yd)", value: store.get("route.h", "") });
-  const sp = h("input", { type: "number", placeholder: "speed (yd/s)", value: store.get("route.sp", "") });
-  let chosen = new Set(store.get("route.ids", []));
+  const w = h("input", { type: "number", placeholder: "map width (yd)", value: store.get("route.w", ""), style: { width: "130px" } });
+  const hh = h("input", { type: "number", placeholder: "map height (yd)", value: store.get("route.h", ""), style: { width: "130px" } });
+  const sp = h("input", { type: "number", placeholder: "speed (yd/s)", value: store.get("route.sp", ""), style: { width: "110px" } });
+  let chosen = new Set(store.get("route.refs", []));
+  let things = [];
+  const ref = (x) => `${x.kind}:${x.ref_id}`;
   function showList() {
-    const here = world.filter((x) => String(x.map_id) === mapSel.value);
-    list.replaceChildren(table([{ key: "pick", label: "", render: (x) => h("input", { type: "checkbox", checked: chosen.has(x.ref_id), onclick: (e) => { e.stopPropagation(); e.target.checked ? chosen.add(x.ref_id) : chosen.delete(x.ref_id); } }) },
-      { key: "kind", label: "Kind" }, { key: "name", label: "Name" }, { key: "ref_id", label: "Id", num: true }, { key: "points", label: "Positions", num: true }], here, { id: "world", limit: 300 }));
+    const q = filter.value.trim().toLowerCase();
+    store.set("route.filter", filter.value);
+    const rows = things.filter((x) => !q || `${x.name || ""} ${x.kind} ${x.ref_id}`.toLowerCase().includes(q));
+    list.replaceChildren(table([
+      { key: "pick", label: "", render: (x) => h("input", { type: "checkbox", checked: chosen.has(ref(x)), onclick: (e) => { e.stopPropagation(); e.target.checked ? chosen.add(ref(x)) : chosen.delete(ref(x)); store.set("route.refs", [...chosen]); } }) },
+      { key: "name", label: "Name", render: (x) => x.name || (x.kind === "object" ? `object ${x.ref_id}` : `npc ${x.ref_id}`) },
+      { key: "kind", label: "Kind", render: (x) => x.kind === "object" ? "node/object" : "mob" },
+      { key: "min_level", label: "Level", render: (x) => x.min_level ? (x.min_level === x.max_level ? x.min_level : `${x.min_level}–${x.max_level}`) : "" },
+      { key: "points", label: "Spots", num: true },
+      { key: "sources", label: "Source" }], rows, { id: "world", limit: 300, empty: "Nothing matches the filter." }));
+  }
+  async function loadMap() {
+    store.set("route.map", mapSel.value);
+    list.replaceChildren(loading());
+    const d = await api("/api/world?map_id=" + mapSel.value);
+    things = d.things;
+    showList();
   }
   async function plan() {
-    store.set("route.map", mapSel.value); store.set("route.ids", [...chosen]); store.set("route.w", w.value); store.set("route.h", hh.value); store.set("route.sp", sp.value);
-    if (!chosen.size) { out.replaceChildren(h("div", { class: "empty" }, "Tick at least one node or mob type.")); return; }
-    const kinds = [...new Set(world.filter((x) => chosen.has(x.ref_id)).map((x) => x.kind))];
+    store.set("route.w", w.value); store.set("route.h", hh.value); store.set("route.sp", sp.value);
+    const refs = [...chosen].filter((r) => things.some((x) => ref(x) === r));
+    if (!refs.length) { out.replaceChildren(h("div", { class: "empty" }, "Tick at least one mob or node on this map.")); return; }
     out.replaceChildren(loading());
     try {
-      const d = await api(`/api/farming/route?map_id=${mapSel.value}&kind=${kinds[0]}&ref_ids=${[...chosen].join(",")}&w=${w.value}&h=${hh.value}&speed=${sp.value}`);
+      const d = await api(`/api/farming/route?map_id=${mapSel.value}&refs=${encodeURIComponent(refs.join(","))}&w=${w.value}&h=${hh.value}&speed=${sp.value}`);
       if (!d.route) { out.replaceChildren(h("div", { class: "empty" }, d.note)); return; }
       const NS = "http://www.w3.org/2000/svg";
       const svg = document.createElementNS(NS, "svg"); svg.setAttribute("viewBox", "0 0 100 100"); svg.setAttribute("style", "width:100%;max-width:560px;background:#10131a;border:1px solid #262b38;border-radius:8px");
       const pts = d.route.order.map((i) => d.points[i]);
       const poly = document.createElementNS(NS, "polygon"); poly.setAttribute("points", pts.map((p) => `${p.x},${p.y}`).join(" ")); poly.setAttribute("fill", "none"); poly.setAttribute("stroke", "#d4af37"); poly.setAttribute("stroke-width", "0.4"); svg.append(poly);
-      for (const p of d.points) { const c = document.createElementNS(NS, "circle"); c.setAttribute("cx", p.x); c.setAttribute("cy", p.y); c.setAttribute("r", "0.9"); c.setAttribute("fill", "#5b9be0"); const t = document.createElementNS(NS, "title"); t.textContent = `${p.name || p.ref_id} (${p.x.toFixed(1)}, ${p.y.toFixed(1)}) — ${p.source}`; c.append(t); svg.append(c); }
-      out.replaceChildren(svg, h("p", { class: "note" }, `${d.points.length} verified positions. Loop length: ${d.route.distance_yards !== null ? d.route.distance_yards + " yd" : d.route.distance_map_units + " map units"}${d.route.minutes_per_loop !== null ? ` · ~${d.route.minutes_per_loop} min per loop` : ""}. ${(d.route.assumptions || []).join(" ")}`));
+      for (const p of d.points) { const c = document.createElementNS(NS, "circle"); c.setAttribute("cx", p.x); c.setAttribute("cy", p.y); c.setAttribute("r", String(Math.min(2, 0.7 + p.sightings * 0.1))); c.setAttribute("fill", p.kind === "object" ? "#3fb97a" : "#5b9be0"); const t = document.createElementNS(NS, "title"); t.textContent = `${p.name || p.ref_id} (${p.x.toFixed(1)}, ${p.y.toFixed(1)}) — seen ${p.sightings}× · ${p.source}`; c.append(t); svg.append(c); }
+      const start = pts[0];
+      out.replaceChildren(svg, h("p", { class: "note" }, `${d.points.length} spots (from ${d.raw_sightings} sightings), visited in the order of the gold line. Start anywhere, e.g. at ${start.x.toFixed(0)}, ${start.y.toFixed(0)}. Loop length: ${d.route.distance_yards !== null ? d.route.distance_yards.toLocaleString() + " yd" : d.route.distance_map_units + " map units"}${d.route.minutes_per_loop !== null ? ` · ~${d.route.minutes_per_loop} min per loop` : ""}. ${(d.route.assumptions || []).join("; ")}.`),
+        h("p", { class: "note" }, "Green: nodes/objects. Blue: mobs. Bigger dots were seen more often. Coordinates match the in-game map (0–100)."));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
-  mapSel.addEventListener("change", () => { chosen = new Set(); showList(); });
-  showList();
-  return h("div", { class: "grid g2" }, card("Nodes & mobs on map", h("div", { class: "toolbar" }, mapSel), list),
-    card(["Route", info("Nearest-neighbour + 2-opt loop through verified positions. Time is shown only if you enter map size and speed.")], h("div", { class: "toolbar" }, w, hh, sp, h("button", { class: "primary", onclick: plan }, "Plan route")), out));
+  mapSel.addEventListener("change", () => { loadMap(); out.replaceChildren(); });
+  filter.addEventListener("input", showList);
+  loadMap();
+  return h("div", { class: "grid" },
+    h("div", { class: "grid g2" },
+      card("Mobs & nodes on this map", h("div", { class: "toolbar" }, mapSel, filter), list),
+      card(["Route", info("Nearest-neighbour + 2-opt loop through recorded positions. Nearby sightings are merged into one spot. Length is in yards when the map size is known (yours, or Everloot's player-reported map bounds); time needs your speed too (run ≈ 7 yd/s, 60% mount ≈ 11 yd/s).")],
+        h("div", { class: "toolbar" }, h("label", {}, "Map width (yd)", w), h("label", {}, "Map height (yd)", hh), h("label", {}, "Speed (yd/s)", sp),
+          h("button", { class: "primary", onclick: plan }, "Plan route")),
+        h("p", { class: "note" }, "Leave map size empty to use Everloot's map bounds when known."), out)),
+    sourcesCard);
 });
 
 // ── 9. Ledger ────────────────────────────────────────────────────────────────

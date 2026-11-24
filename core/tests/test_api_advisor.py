@@ -254,3 +254,18 @@ def test_push_export_to_hosted_server(server):
         push_export("http://example.com", "s3cret", data)          # plain http to a remote host refused
     rep = push_export(server, "s3cret", data)
     assert "characters" in rep
+
+
+def test_world_positions_from_addon_and_route_planning(app):
+    w = call(app, "GET", "/api/world")
+    m = next(x for x in w["maps"] if x["map_id"] == 9901)
+    assert m["name"] == "Sample Valley" and m["things"] == 2            # out-of-range position was rejected
+    things = call(app, "GET", "/api/world", {"map_id": "9901"})["things"]
+    assert {(t["kind"], t["ref_id"]) for t in things} == {("object", 9800001), ("npc", 9700001)}
+    r = call(app, "GET", "/api/farming/route", {"map_id": "9901", "refs": "object:9800001,npc:9700001"})
+    assert r["raw_sightings"] == 4 and len(r["points"]) == 4 and r["route"]["distance_yards"] is None
+    r = call(app, "GET", "/api/farming/route", {"map_id": "9901", "refs": "object:9800001", "w": "3000", "h": "2000",
+                                                "speed": "7"})
+    assert r["route"]["distance_yards"] > 0 and r["route"]["minutes_per_loop"] > 0
+    with pytest.raises(ApiError):
+        call(app, "GET", "/api/farming/route", {"map_id": "9901", "refs": "bogus"})

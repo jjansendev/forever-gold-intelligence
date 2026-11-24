@@ -35,6 +35,7 @@ class ImportReport:
     scan_rows_rejected: int = 0
     transactions: dict = field(default_factory=lambda: {"inserted": 0, "duplicate": 0, "linked": 0})
     sessions: int = 0
+    positions: int = 0
     warnings: list[str] = field(default_factory=list)
 
 
@@ -124,6 +125,26 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
                                       max(1, _int(row[1], 1)), bool(_int(row[2], 0)) if len(row) > 2 else False,
                                       ts, "addon", zone=v.get("zone"))
         rep.vendors += 1
+
+    # ── world positions (where you looted nodes/mobs) and map names ────────
+    for mid, name in (db.get("maps") or {}).items():
+        if _int(mid) is not None and isinstance(name, str) and name:
+            repo.conn.execute("INSERT INTO map_name VALUES (?,?,?) ON CONFLICT(map_id) DO UPDATE SET name=excluded.name",
+                              (int(mid), name[:120], "addon"))
+    for p in (db.get("positions") or {}).values():
+        if not isinstance(p, dict) or p.get("k") not in ("npc", "object"):
+            continue
+        try:
+            x, y = float(p["x"]), float(p["y"])
+            if not (0 <= x <= 100 and 0 <= y <= 100):
+                continue
+            repo.conn.execute("INSERT OR IGNORE INTO world_position VALUES (?,?,?,?,?,?,?,?,?)",
+                              (p["k"], int(p["id"]), p.get("name"), int(p["map"]), x, y, None, "addon",
+                               _ms(p.get("t") or 0)))
+            rep.positions += 1
+        except (KeyError, TypeError, ValueError):
+            continue
+    repo.commit()
 
     # ── AH scans ───────────────────────────────────────────────────────────
     ing = IngestService(repo)

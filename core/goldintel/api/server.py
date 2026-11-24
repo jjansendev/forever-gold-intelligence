@@ -90,9 +90,12 @@ class App:
         r("POST", r"/api/recipes/(?P<rid>\d+)/bands", self.set_bands)
         r("GET", r"/api/farming", lambda s, q, b: s.farming(self.market(s, q, True)))
         r("GET", r"/api/farming/route", self.route_plan)
-        r("GET", r"/api/world", lambda s, q, b: s.repo.query(
-            "SELECT map_id, kind, ref_id, name, COUNT(*) points FROM world_position GROUP BY map_id, kind, ref_id "
-            "ORDER BY map_id, points DESC LIMIT 2000"))
+        r("GET", r"/api/world", self.world)
+        r("GET", r"/api/everloot", lambda s, q, b: {"sync": s.repo.get_setting("everloot_sync"),
+                                                    "enabled": App.everloot_worker is not None,
+                                                    "has_key": bool(os.environ.get("EVERLOOT_API_KEY")),
+                                                    "attribution": s.repo.get_setting("attribution.everloot")})
+        r("POST", r"/api/everloot/sync", self.trigger_everloot)
         r("GET", r"/api/ledger",lambda s, q, b: s.ledger(_int(q, "days", 30), _int(q, "character")))
         r("POST", r"/api/ledger/manual", self.manual_tx)
         r("GET", r"/api/characters", lambda s, q, b: s.characters())
@@ -214,21 +217,68 @@ class App:
             raise ApiError(404, "recipe not found")
         return {"ok": True}
 
+    def world(self, s, q, b):
+        """Maps that have positions, and what can be farmed on each (mobs/nodes with position counts)."""
+        maps = s.repo.query(
+            """SELECT w.map_id, n.name, COUNT(*) points, COUNT(DISTINCT w.kind || w.ref_id) things,
+                      b.left_ IS NOT NULL has_bounds
+               FROM world_position w LEFT JOIN map_name n USING (map_id) LEFT JOIN map_bounds b USING (map_id)
+               GROUP BY w.map_id ORDER BY n.name IS NULL, n.name, points DESC""")
+        map_id = _int(q, "map_id")
+        things = []
+        if map_id is not None:
+            things = s.repo.query(
+                """SELECT kind, ref_id, MAX(name) name, COUNT(*) points, GROUP_CONCAT(DISTINCT source) sources,
+                          MIN(level) min_level, MAX(level) max_level
+                   FROM world_position WHERE map_id=? GROUP BY kind, ref_id ORDER BY points DESC LIMIT 500""",
+                (map_id,))
+        return {"maps": maps, "things": things}
+
     def route_plan(self, s, q, b):
         from ..farming.engine import plan_route
         map_id = _int(q, "map_id")
-        ids = [int(x) for x in q.get("ref_ids", "").split(",") if x.strip().isdigit()]
-        if map_id is None or not ids:
-            raise ApiError(400, "map_id and ref_ids are required")
-        pts = s.repo.query(f"SELECT ref_id, name, x, y, source FROM world_position WHERE map_id=? AND ref_id IN "
-                           f"({','.join('?' * len(ids))}) AND kind=?", (map_id, *ids, q.get("kind", "object")))
-        if not pts:
-            return {"points": [], "route": None, "note": "no verified positions for these ids on this map"}
-        r = plan_route([(p["x"], p["y"]) for p in pts],
-                       map_width_yards=float(q["w"]) if q.get("w") else None,
-                       map_height_yards=float(q["h"]) if q.get("h") else None,
+        refs = []
+        for part in q.get("refs", "").split(","):
+            kind, _, ref = part.partition(":")
+            if kind in ("npc", "object", "node") and ref.isdigit():
+                refs.append((kind, int(ref)))
+        if map_id is None or not refs:
+            raise ApiError(400, "map_id and refs are required")
+        where = " OR ".join("(kind=? AND ref_id=?)" for _ in refs)
+        rows = s.repo.query(f"SELECT kind, ref_id, name, x, y, source FROM world_position WHERE map_id=? AND ({where})",
+                            (map_id, *[v for r in refs for v in r]))
+        if not rows:
+            return {"points": [], "route": None, "note": "no positions for these on this map"}
+        # merge sightings that are practically the same spot (within 1% of the map) so a loop
+        # visits each spawn area once
+        cells: dict[tuple[int, int], dict] = {}
+        for p in rows:
+            c = cells.setdefault((round(p["x"]), round(p["y"])), {**p, "sightings": 0, "_x": 0.0, "_y": 0.0})
+            c["sightings"] += 1
+            c["_x"] += p["x"]
+            c["_y"] += p["y"]
+        pts = []
+        for c in cells.values():
+            c["x"], c["y"] = round(c.pop("_x") / c["sightings"], 2), round(c.pop("_y") / c["sightings"], 2)
+            pts.append(c)
+        pts.sort(key=lambda p: -p["sightings"])
+        dropped = max(0, len(pts) - 250)
+        pts = pts[:250]
+        w = float(q["w"]) if q.get("w") else None
+        h = float(q["h"]) if q.get("h") else None
+        size_source = "you" if w and h else None
+        if not (w and h):
+            bnd = s.repo.one("SELECT left_, top_, right_, bottom_ FROM map_bounds WHERE map_id=?", (map_id,))
+            if bnd:
+                w, h = abs(bnd["right_"] - bnd["left_"]), abs(bnd["bottom_"] - bnd["top_"])
+                size_source = "Everloot map bounds (player-reported)"
+        r = plan_route([(p["x"], p["y"]) for p in pts], map_width_yards=w, map_height_yards=h,
                        speed_yards_per_s=float(q["speed"]) if q.get("speed") else None)
-        return {"points": pts, "route": r}
+        if size_source:
+            r.setdefault("assumptions", []).append(f"map size {round(w)} x {round(h)} yd from {size_source}")
+        if dropped:
+            r.setdefault("assumptions", []).append(f"{dropped} rarely-seen spots left out (250 busiest kept)")
+        return {"points": pts, "route": r, "raw_sightings": len(rows)}
 
     def manual_tx(self, s, q, b):
         d = _json(b)
@@ -358,6 +408,13 @@ class App:
         return {**res.__dict__, "rejections": [r.__dict__ for r in res.rejections[:200]]}
 
     backfill_worker = None
+    everloot_worker = None
+
+    def trigger_everloot(self, s, q, b):
+        if App.everloot_worker is None:
+            raise ApiError(409, "Everloot sync is disabled (GOLDINTEL_EVERLOOT=0)")
+        App.everloot_worker.trigger()
+        return {"ok": True, "sync": s.repo.get_setting("everloot_sync")}
 
     def trigger_backfill(self, s, q, b):
         if App.backfill_worker is None:
@@ -471,6 +528,10 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
     if backfill_enabled():
         App.backfill_worker = BackfillWorker(db_path)
         App.backfill_worker.start()
+    from ..sources.everloot_sync import EverlootWorker, enabled as everloot_enabled
+    if everloot_enabled():
+        App.everloot_worker = EverlootWorker(db_path)
+        App.everloot_worker.start()
     if watch:
         from ..companion.autowatch import AutoWatcher
         w = AutoWatcher(db_path, os.environ.get("GOLDINTEL_SV") or None, os.environ.get("GOLDINTEL_WOW_DIR") or None)

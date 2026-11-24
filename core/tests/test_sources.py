@@ -159,13 +159,47 @@ def test_everloot_unreachable_is_not_treated_as_empty():
 
 
 def test_everloot_world_positions_and_vendors():
+    """Record shapes per everloot.app/docs/api/records/* (capturedAt is an ISO string)."""
     http, _ = client([("https://everloot.app/api/corpus/public", J({"records": [
-        {"kind": "vendor", "vendorNpcId": 1, "capturedAt": 1, "items": [{"itemId": 3371, "priceCopper": 4, "limitedStock": False}]},
-        {"kind": "npc_sighting", "npcId": 9, "name": "Boar", "mapId": 1411, "x": 50.1, "y": 40.2, "level": 5},
-        {"kind": "object_sighting", "objectId": 1731, "name": "Copper Vein", "mapId": 1411, "x": 10, "y": 20},
-        {"kind": "npc_sighting", "npcId": 10},              # no coordinates -> skipped, never guessed
+        {"kind": "vendor", "vendorNpcId": 1, "capturedAt": "2026-11-04T12:00:00.000Z", "items": [{"itemId": 3371, "priceCopper": 4}]},
+        {"kind": "npc_sighting", "npcId": 9, "name": "Boar", "mapId": 1411, "x": 50.1, "y": 40.2, "level": 5,
+         "positionKind": "npc", "reaction": "hostile", "capturedAt": "2026-11-04T12:00:00.000Z"},
+        {"kind": "npc_sighting", "npcId": 11, "name": "Guard", "mapId": 1411, "x": 5, "y": 5,
+         "positionKind": "npc", "reaction": "friendly", "capturedAt": "2026-11-04T12:00:00.000Z"},   # not farmable
+        {"kind": "npc_sighting", "npcId": 12, "name": "Old", "mapId": 1411, "x": 5, "y": 5,
+         "capturedAt": "2026-11-04T12:00:00.000Z"},         # legacy unknown position kind -> not a spawn point
+        {"kind": "object_sighting", "objectId": 1731, "name": "Copper Vein", "mapId": 1411, "x": 10, "y": 20,
+         "capturedAt": "2026-11-04T12:00:00.000Z"},
+        {"kind": "map_bounds", "mapId": 1411, "continentId": 1, "left": -2000, "top": 1000, "right": 1500, "bottom": -1350,
+         "capturedAt": "2026-11-04T12:00:00.000Z"},
+        {"kind": "npc_sighting", "npcId": 10, "capturedAt": "2026-11-04T12:00:00.000Z"},  # no coordinates -> skipped
     ], "next": None}))])
     repo = SQLiteRepository()
     c = sync_everloot_world(repo, Everloot(http))
-    assert c == {"vendor": 1, "npc_sighting": 1, "object_sighting": 1}
+    assert c == {"vendor": 1, "npc_sighting": 1, "object_sighting": 1, "map_bounds": 1, "skipped": 0}
     assert repo.vendor_buy_prices()[3371][0] == 4
+    row = repo.one("SELECT captured_at FROM world_position WHERE ref_id=9")
+    assert row["captured_at"] == 1_793_793_600_000
+    assert repo.one("SELECT right_ - left_ w FROM map_bounds WHERE map_id=1411")["w"] == 3500
+
+
+def test_everloot_world_sync_resumes_within_rate_budget(tmp_path):
+    import os
+    from goldintel.sources.everloot_sync import run_world_sync
+    db = str(tmp_path / "w.db")
+    SQLiteRepository(db).close()
+    rec = lambda i: {"kind": "object_sighting", "objectId": i, "name": "Vein", "mapId": 1, "x": i % 100, "y": 1,  # noqa: E731
+                     "capturedAt": "2026-11-04T12:00:00.000Z"}
+
+    def page(url):
+        off = int(url.split("offset=")[1].split("&")[0])
+        recs = [rec(off + i) for i in range(2)] if off < 6 else []
+        return J({"records": recs, "total": 6, "next": f"https://everloot.app/api/corpus/public?offset={off + 2}" if off + 2 < 6 else None})
+    http, t = client([("https://everloot.app/api/corpus/public", page)])
+    os.environ.pop("EVERLOOT_API_KEY", None)
+    st = run_world_sync(db, http=http, max_pages=2, clock=lambda: 1000)
+    assert st["state"] == "waiting" and st["offset"] == 4 and len(t.calls) == 2      # budget used; resumes later
+    st = run_world_sync(db, http=http, max_pages=2, clock=lambda: 2000)
+    assert st["state"] == "complete" and st["offset"] == 6 and st["counts"]["object_sighting"] == 6
+    assert run_world_sync(db, http=http, max_pages=2, clock=lambda: 3000)["state"] == "complete"
+    assert len(t.calls) == 3                                                          # no refetch within a day

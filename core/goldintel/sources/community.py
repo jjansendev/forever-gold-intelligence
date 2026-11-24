@@ -124,14 +124,28 @@ def sync_everloot_drops(repo: SQLiteRepository, ev: Everloot) -> int:
     return n
 
 
-def sync_everloot_world(repo: SQLiteRepository, ev: Everloot) -> dict[str, int]:
-    """Vendor prices and NPC/object positions (coordinates 0-100 per map)."""
-    counts = {"vendor": 0, "npc_sighting": 0, "object_sighting": 0}
-    for doc, recs in ev.pages("/api/corpus/public", {"kinds": "vendor,npc_sighting,object_sighting"}):
-        _save_attribution(repo, doc)
-        for r in recs:
-            k = r.get("kind")
-            ts = int(r.get("capturedAt") or now_ms())
+def _iso_ms(v) -> int:
+    """Everloot timestamps are ISO strings ('2026-11-04T12:00:00.000Z'); older data used epoch numbers."""
+    if v is None:
+        return now_ms()
+    if isinstance(v, (int, float)):
+        return int(v if v > 1e11 else v * 1000)
+    try:
+        from datetime import datetime
+        return int(datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp() * 1000)
+    except ValueError:
+        return now_ms()
+
+
+WORLD_KINDS = "vendor,npc_sighting,object_sighting,map_bounds"
+POSITION_KINDS = {"npc", "interaction", "vignette", "player"}   # Everloot positionKind values we accept
+
+
+def save_world_records(repo: SQLiteRepository, recs: list[dict], counts: dict[str, int]) -> None:
+    for r in recs:
+        k = r.get("kind")
+        ts = _iso_ms(r.get("capturedAt"))
+        try:
             if k == "vendor" and r.get("vendorNpcId"):
                 for it in r.get("items") or []:
                     if it.get("itemId") and it.get("priceCopper") is not None:
@@ -140,13 +154,35 @@ def sync_everloot_world(repo: SQLiteRepository, ev: Everloot) -> dict[str, int]:
                 counts["vendor"] += 1
             elif k in ("npc_sighting", "object_sighting"):
                 ref = r.get("npcId") if k == "npc_sighting" else r.get("objectId")
-                if ref is None or r.get("mapId") is None or r.get("x") is None:
+                if ref is None or r.get("mapId") is None or r.get("x") is None or r.get("y") is None:
                     continue
+                if k == "npc_sighting" and r.get("positionKind") not in POSITION_KINDS:
+                    continue                    # Everloot: legacy unknown positions are not spawn points
+                if k == "npc_sighting" and r.get("reaction") == "friendly":
+                    continue                    # farming routes are about mobs and nodes
                 repo.conn.execute(
                     "INSERT OR IGNORE INTO world_position VALUES (?,?,?,?,?,?,?,?,?)",
                     ("npc" if k == "npc_sighting" else "object", int(ref), r.get("name"), int(r["mapId"]),
-                     float(r["x"]), float(r["y"]), r.get("level"), "everloot", ts))
+                     round(float(r["x"]), 2), round(float(r["y"]), 2), r.get("level"), "everloot", ts))
                 counts[k] += 1
+            elif k == "map_bounds" and r.get("mapId") is not None:
+                repo.conn.execute(
+                    """INSERT INTO map_bounds VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(map_id) DO UPDATE SET
+                       left_=excluded.left_, top_=excluded.top_, right_=excluded.right_, bottom_=excluded.bottom_,
+                       captured_at=excluded.captured_at""",
+                    (int(r["mapId"]), r.get("continentId"), float(r["left"]), float(r["top"]), float(r["right"]),
+                     float(r["bottom"]), "everloot", ts))
+                counts["map_bounds"] += 1
+        except (TypeError, ValueError, KeyError):
+            counts["skipped"] += 1
+
+
+def sync_everloot_world(repo: SQLiteRepository, ev: Everloot, max_pages: int = 20) -> dict[str, int]:
+    """Vendor prices, mob/node positions (coordinates 0-100 per map) and map extents."""
+    counts = {"vendor": 0, "npc_sighting": 0, "object_sighting": 0, "map_bounds": 0, "skipped": 0}
+    for doc, recs in ev.pages("/api/corpus/public", {"kinds": WORLD_KINDS}, max_pages=max_pages):
+        _save_attribution(repo, doc)
+        save_world_records(repo, recs, counts)
     repo.commit()
     return counts
 
