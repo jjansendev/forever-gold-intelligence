@@ -2,7 +2,7 @@
 # Gold Intel — one-time installer for macOS. Double-click it.
 #  • installs a background service (LaunchAgent) that starts at login, restarts if it crashes,
 #    serves the dashboard on http://127.0.0.1:8765 and imports GoldIntel.lua automatically
-#  • creates "Gold Intel.app" (Applications) with its own icon
+#  • builds "Gold Intel.app" (Applications): native WebKit window, own icon
 #  • offers to install the in-game addon
 # Run it again any time (e.g. after moving the folder). Undo with macos/uninstall.command.
 set -u
@@ -107,8 +107,25 @@ mkdir -p "$APPDIR"
 APP="$APPDIR/Gold Intel.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-sed -e "s#__REPO__#$(printf '%s' "$REPO" | sed 's/[#&]/\\&/g')#" "$HERE/app-launcher.sh" > "$APP/Contents/MacOS/GoldIntel"
-chmod +x "$APP/Contents/MacOS/GoldIntel"
+sed -e "s#__REPO__#$(printf '%s' "$REPO" | sed 's/[#&]/\\&/g')#" "$HERE/app-launcher.sh" > "$APP/Contents/Resources/prelaunch.sh"
+chmod +x "$APP/Contents/Resources/prelaunch.sh"
+# Native window app (WebKit, ~200 KB). Needs Apple's Command Line Tools (the same ones git uses).
+NATIVE=0
+if xcrun --find swiftc >/dev/null 2>&1; then
+  say "Building the Gold Intel app (takes ~30 seconds the first time)…"
+  if xcrun swiftc -O -o "$APP/Contents/MacOS/GoldIntel" "$HERE/GoldIntelApp.swift" \
+       -framework Cocoa -framework WebKit 2>"$LOGS/app-build.log"; then
+    NATIVE=1
+  else
+    say "(native app build failed — details in $LOGS/app-build.log; using the browser window instead)"
+  fi
+else
+  say "(Swift compiler not found — run 'xcode-select --install' and re-run this installer for the native app; using the browser window for now)"
+fi
+if [ "$NATIVE" = 0 ]; then
+  cp "$APP/Contents/Resources/prelaunch.sh" "$APP/Contents/MacOS/GoldIntel"
+  chmod +x "$APP/Contents/MacOS/GoldIntel"
+fi
 "$PY" - "$APP/Contents/Info.plist" <<'EOF'
 import plistlib, sys
 with open(sys.argv[1], "wb") as f:
@@ -116,8 +133,10 @@ with open(sys.argv[1], "wb") as f:
         "CFBundleName": "Gold Intel", "CFBundleDisplayName": "Gold Intel",
         "CFBundleIdentifier": "com.goldintel.app", "CFBundleExecutable": "GoldIntel",
         "CFBundleIconFile": "GoldIntel", "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "0.3.0", "CFBundleVersion": "3",
+        "CFBundleShortVersionString": "0.4.0", "CFBundleVersion": "4",
         "LSMinimumSystemVersion": "11.0", "NSHighResolutionCapable": True,
+        "NSPrincipalClass": "NSApplication",
+        "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
     }, f)
 EOF
 ICONSET="$(mktemp -d)/GoldIntel.iconset"; mkdir -p "$ICONSET"
@@ -127,6 +146,7 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/GoldIntel.icns" || say "(icon conversion failed; the app still works)"
 touch "$APP"
+codesign --force --deep -s - "$APP" >/dev/null 2>&1 || true   # ad-hoc signature so macOS runs it cleanly
 say "Created $APP"
 
 say "Done. Opening Gold Intel… (tip: drag it to your Dock)"

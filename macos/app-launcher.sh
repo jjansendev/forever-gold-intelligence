@@ -2,6 +2,7 @@
 # Executable inside "Gold Intel.app". Makes sure the background service is running (and running
 # the current code), offers to update the in-game addon, then opens the dashboard in its own window.
 # __REPO__ is filled in by macos/install.command.
+# With --prepare (used by the native app) it only starts/updates things and exits; the app shows the window.
 REPO="__REPO__"
 LABEL="com.goldintel.server"
 PORT="8765"
@@ -36,6 +37,8 @@ if [ -n "$WOW" ] && [ -d "$WOW/Interface/AddOns/GoldIntel" ] && \
     /bin/rm -rf "$WOW/Interface/AddOns/GoldIntel" && /bin/cp -R "$REPO/addon/GoldIntel" "$WOW/Interface/AddOns/"
   fi
 fi
+
+[ "$1" = "--prepare" ] && exit 0
 
 for _ in $(seq 1 40); do healthy && break; sleep 0.25; done
 healthy || { dialog "Gold Intel didn't start. Details are in $LOG"; /usr/bin/open -a Console "$LOG" 2>/dev/null; exit 1; }
