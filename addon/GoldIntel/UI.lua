@@ -217,7 +217,7 @@ renderers[7] = function()
   local d = GoldIntelDB.diagnostics or {}
   local lines = { "|cffd4af37Settings & diagnostics|r", "Client: " .. tostring(GoldIntelDB.clientBuild) }
   for feature, r in pairs(d.results or {}) do
-    table.insert(lines, string.format("%s %s", r.ok and "|cff00ff00OK|r " or "|cffff4040NO|r ", feature))
+    table.insert(lines, string.format("%s %s", r.ok and "|cff00ff00OK|r " or (r.optional and "|cff888888n/a|r " or "|cffff4040NO|r "), feature))
   end
   local errs = GoldIntelDB.errors or {}
   if #errs > 0 then table.insert(lines, "|cffff4040Recent errors: " .. #errs .. "|r (exported for debugging)") end

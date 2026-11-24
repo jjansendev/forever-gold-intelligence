@@ -103,7 +103,22 @@ local function collectProfessions()
       end
     end
   end
-  -- Classic-style skill list: catches First Aid, which Mainline's GetProfessions no longer returns.
+  -- Modern profession lines (present in Forever): catches First Aid and other secondaries that
+  -- Mainline's GetProfessions no longer returns.
+  if ns.features.professionLines then
+    local okL, lines = ns.safe(C_TradeSkillUI.GetAllProfessionTradeSkillLines)
+    if okL and type(lines) == "table" then
+      for _, sl in ipairs(lines) do
+        local okI, info = ns.safe(C_TradeSkillUI.GetProfessionInfoBySkillLineID, sl)
+        if okI and type(info) == "table" and info.professionName and type(info.skillLevel) == "number"
+            and not ns.isSecret(info.skillLevel) and info.skillLevel > 0 and not profs[info.professionName] then
+          profs[info.professionName] = { skill = info.skillLevel, max = info.maxSkillLevel, skillLine = sl,
+            parent = info.parentProfessionName, t = t, via = "GetProfessionInfoBySkillLineID" }
+        end
+      end
+    end
+  end
+  -- Classic-style skill list (absent on Forever; kept only as a harmless fallback).
   if ns.features.skillLines then
     local ok, n = ns.safe(GetNumSkillLines)
     if ok and type(n) == "number" then

@@ -155,8 +155,10 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
     d = db.get("diagnostics") or {}
     for check, r in (d.get("results") or {}).items():
         if isinstance(r, dict):
-            repo.set_diagnostic(None, str(check), bool(r.get("ok")), r.get("missing") or None,
-                                d.get("clientBuild"), _ms(d.get("t") or 0))
+            detail = r.get("missing") or None
+            if r.get("optional"):
+                detail = "optional fallback" + (f" (absent: {detail})" if detail else "")
+            repo.set_diagnostic(None, str(check), bool(r.get("ok")), detail, d.get("clientBuild"), _ms(d.get("t") or 0))
     if db.get("errors"):
         rep.warnings.append(f"addon recorded {len(as_list(db['errors']))} runtime error(s); see /gi in game")
     repo.commit()
@@ -174,6 +176,8 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
         if not isinstance(p, dict):
             continue
         pid = repo.profession_id(str(name))
+        if pid is None and p.get("parent"):
+            pid = repo.profession_id(str(p["parent"]))       # e.g. an expansion sub-line of a profession
         if pid is None:
             rep.warnings.append(f"unknown profession name {name!r} (non-English client?)")
             continue

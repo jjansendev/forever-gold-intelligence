@@ -2,7 +2,7 @@
 -- Results are exported so the companion knows what the data can and cannot contain.
 local _, ns = ...
 
--- feature -> list of required global paths
+-- feature -> list of global paths the feature needs
 local REQUIRED = {
   auctionScan   = { "C_AuctionHouse.ReplicateItems", "C_AuctionHouse.GetNumReplicateItems",
                     "C_AuctionHouse.GetReplicateItemInfo" },
@@ -10,16 +10,23 @@ local REQUIRED = {
   recipes       = { "C_TradeSkillUI.GetAllRecipeIDs", "C_TradeSkillUI.GetRecipeInfo",
                     "C_TradeSkillUI.GetRecipeSchematic" },
   professions   = { "GetProfessions", "GetProfessionInfo" },
-  skillLines    = { "GetNumSkillLines", "GetSkillLineInfo" },   -- classic fallback (First Aid)
+  professionLines = { "C_TradeSkillUI.GetAllProfessionTradeSkillLines",
+                      "C_TradeSkillUI.GetProfessionInfoBySkillLineID" },   -- First Aid and other secondaries
   bags          = { "C_Container.GetContainerNumSlots", "C_Container.GetContainerItemInfo" },
   merchant      = { "GetMerchantNumItems", "GetMerchantItemID" },
-  merchantInfo  = { "GetMerchantItemInfo" },
   merchantInfo2 = { "C_MerchantFrame.GetItemInfo" },
   money         = { "GetMoney" },
   serverTime    = { "GetServerTime" },
   itemInfo      = { "C_Item.GetItemInfo" },
-  itemInfoOld   = { "GetItemInfo" },
   timers        = { "C_Timer.After" },
+}
+
+-- Older APIs used only as fallbacks. Missing is expected on Forever (confirmed in client
+-- 2026-11-24: GetItemInfo, GetSkillLineInfo and GetMerchantItemInfo are absent).
+local OPTIONAL = {
+  skillLines    = { "GetNumSkillLines", "GetSkillLineInfo" },
+  merchantInfo  = { "GetMerchantItemInfo" },
+  itemInfoOld   = { "GetItemInfo" },
 }
 
 local function resolve(path)
@@ -36,16 +43,18 @@ ns.features = {}
 function ns.runDiagnostics(verbose)
   local db = GoldIntelDB
   local results = {}
-  for feature, paths in pairs(REQUIRED) do
-    local ok, missing = true, {}
-    for _, p in ipairs(paths) do
-      if type(resolve(p)) ~= "function" then
-        ok = false
-        table.insert(missing, p)
+  for set, optional in pairs({ [REQUIRED] = false, [OPTIONAL] = true }) do
+    for feature, paths in pairs(set) do
+      local ok, missing = true, {}
+      for _, p in ipairs(paths) do
+        if type(resolve(p)) ~= "function" then
+          ok = false
+          table.insert(missing, p)
+        end
       end
+      ns.features[feature] = ok
+      results[feature] = { ok = ok, missing = table.concat(missing, ","), optional = optional or nil }
     end
-    ns.features[feature] = ok
-    results[feature] = { ok = ok, missing = table.concat(missing, ",") }
   end
   -- secret-value check on data we rely on
   local okMoney, money = ns.safe(GetMoney)
@@ -60,8 +69,9 @@ function ns.runDiagnostics(verbose)
   db.diagnostics = { t = ns.now(), clientBuild = db.clientBuild, addonVersion = ns.VERSION, results = results }
   if verbose then
     for feature, r in pairs(results) do
-      ns.print(string.format("%s: %s%s", feature, r.ok and "|cff00ff00ok|r" or "|cffff4040unavailable|r",
-        (r.missing and r.missing ~= "") and (" (missing " .. r.missing .. ")") or ""))
+      local state = r.ok and "|cff00ff00ok|r" or (r.optional and "|cff888888fallback not needed|r" or "|cffff4040unavailable|r")
+      ns.print(string.format("%s: %s%s", feature, state,
+        (not r.ok and not r.optional and r.missing ~= "") and (" (missing " .. r.missing .. ")") or ""))
     end
   end
   ns.emit("DIAGNOSTICS")

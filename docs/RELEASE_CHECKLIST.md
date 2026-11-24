@@ -17,11 +17,11 @@
 ## Open — requires the game client (do these first)
 | # | Check | Why it matters |
 |---|---|---|
-| A1 | Addon loads on 1.60.1 with no Lua errors; `/gi diag` all green, or the failures understood | Not executable here (no Lua or WoW) |
+| A1 | Addon loads on 1.60.1 with no Lua errors; `/gi diag` all green, or the failures understood | **Partly done 2026-11-24:** loads in the client; diag showed only `GetItemInfo`, `GetSkillLineInfo` and `GetMerchantItemInfo` absent, all fallbacks (now marked optional in v0.1.1) |
 | A2 | `ReplicateItems` works on Forever; real throttle; `buyoutPrice` is the **whole-auction** total (the addon divides by count) | Unit price correctness |
 | A3 | `GetRecipeSchematic` returns `outputItemID`, `quantityMin/Max`, `reagentSlotSchematics[].quantityRequired` on Forever | Recipe database correctness |
-| A4 | First Aid appears (`GetSkillLineInfo` fallback) and skill-line IDs match the classic IDs (a mismatch raises a data-quality issue) | Profession mapping |
-| A5 | `C_MerchantFrame.GetItemInfo` field names, or the fallback to `GetMerchantItemInfo` | Vendor prices |
+| A4 | First Aid appears in the Professions tab via `C_TradeSkillUI.GetProfessionInfoBySkillLineID` (v0.1.1; `GetSkillLineInfo` is absent on Forever), and skill-line IDs match the classic IDs | Profession mapping |
+| A5 | ✅ API present in the client; field names (`price`, `stackCount`, `numAvailable`, `hasExtendedCost`) match the wiki's MerchantItemInfo. Still to see: a vendor's prices appearing after an import | Vendor prices |
 | A6 | Bank container indexes (tabbed vs classic) | Bank inventory |
 | A7 | Money and item IDs aren't "secret" values outside combat | Ledger/scanner |
 | A8 | Neutral-AH detection by subzone name (non-English clients need localised names) | Market attribution |

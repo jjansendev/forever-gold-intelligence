@@ -2,7 +2,7 @@
 ## Title: Gold Intel
 ## Notes: Records economic observations (AH scans, prices, professions, inventory, farming) for the Forever Gold Intelligence companion. Records only: never buys, posts or sends data.
 ## Author: (you)
-## Version: 0.1.0
+## Version: 0.1.1
 ## SavedVariables: GoldIntelDB
 ## SavedVariablesPerCharacter: GoldIntelCharDB
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01

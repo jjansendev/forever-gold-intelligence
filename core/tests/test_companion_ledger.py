@@ -152,3 +152,20 @@ def test_addon_category_mapping():
     assert ledger.addon_category("vendor", 10)[0] == "vendor_sale"
     assert ledger.addon_category("auction", -10)[0] == "auction_spend"
     assert ledger.addon_category("weird", -1) == ("unknown_out", 0.5)
+
+
+def test_optional_fallbacks_and_parent_profession():
+    src = b'''GoldIntelDB = { ["schema"] = 1,
+      ["characters"] = { ["P1"] = { ["info"] = { ["name"] = "Alt", ["faction"] = "horde", ["region"] = "us" },
+        ["professions"] = {
+          ["First Aid"] = { ["skill"] = 120, ["max"] = 150, ["skillLine"] = 129, ["via"] = "GetProfessionInfoBySkillLineID" },
+          ["Classic Tailoring"] = { ["skill"] = 50, ["max"] = 75, ["skillLine"] = 2540, ["parent"] = "Tailoring" } } } },
+      ["diagnostics"] = { ["t"] = 1, ["results"] = {
+          ["skillLines"] = { ["ok"] = false, ["missing"] = "GetNumSkillLines", ["optional"] = true },
+          ["professionLines"] = { ["ok"] = true, ["missing"] = "" } } } }'''
+    repo = SQLiteRepository()
+    rep = import_export(repo, src)
+    profs = {p["name"]: p["skill"] for p in repo.character_professions(1)}
+    assert profs == {"First Aid": 120, "Tailoring": 50} and not rep.warnings
+    diag = {d["check_name"]: d for d in repo.query("SELECT * FROM addon_diagnostic")}
+    assert diag["skillLines"]["detail"].startswith("optional fallback") and diag["professionLines"]["ok"] == 1
