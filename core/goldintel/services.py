@@ -1,0 +1,322 @@
+"""Service facade used by the HTTP API and the AI advisor. Every function returns plain JSON-able
+data with provenance (observed_at / source / confidence / assumptions)."""
+from __future__ import annotations
+
+import time
+from statistics import median
+
+from .crafting.leveling import SkillBands, plan as level_plan
+from .crafting.ranking import rank
+from .crafting.valuation import (Cheapest, CurrentMarketProvider, FirstAvailable, HistoricalProvider,
+                                 UserCostProvider, VendorProvider)
+from .db.repository import SQLiteRepository, now_ms
+from .farming.engine import rankings as farm_rankings, session_gph
+from .fees import FeeModel
+from .flipping.engine import STRATEGIES, CapitalRules, allocate, check_alerts, evaluate_flip, signal_for
+from .ledger import ledger
+from .market.analysis import analyse_item, current_listings
+from .market.history import DAY_MS, HistoryService, epoch_day
+from .models import split_item_key
+
+FEES = FeeModel()
+
+
+class Services:
+    def __init__(self, repo: SQLiteRepository, clock=now_ms) -> None:
+        self.repo, self.h, self.clock = repo, HistoryService(repo), clock
+
+    # ── helpers ─────────────────────────────────────────────────────────────
+    def default_market(self) -> str | None:
+        m = self.repo.get_setting("default_market")
+        if m and self.repo.get_market(m):
+            return m
+        r = self.repo.one("SELECT market_id, COUNT(*) n FROM auction_observation GROUP BY market_id ORDER BY n DESC LIMIT 1")
+        return r["market_id"] if r else None
+
+    def house_type(self, market_id: str) -> str:
+        m = self.repo.get_market(market_id)
+        return m.house_type if m else "unknown"
+
+    def names(self, keys) -> dict[str, str | None]:
+        ids = {split_item_key(k)[0] for k in keys}
+        info = self.repo.items(ids)
+        return {k: (info.get(split_item_key(k)[0]) or {}).get("name") for k in keys}
+
+    def item_meta(self, item_id: int) -> dict:
+        return self.repo.items([item_id]).get(item_id) or {}
+
+    # ── maintenance ─────────────────────────────────────────────────────────
+    def refresh_rollups(self, since_ms: int | None = None) -> int:
+        since = since_ms if since_ms is not None else self.clock() - 2 * DAY_MS
+        rows = self.repo.query("SELECT DISTINCT market_id, item_key, observed_at / ? AS day FROM auction_observation "
+                               "WHERE observed_at >= ?", (DAY_MS, since))
+        for r in rows:
+            self.h.rollup_day(r["market_id"], r["item_key"], int(r["day"]))
+        return len(rows)
+
+    # ── status ──────────────────────────────────────────────────────────────
+    def status(self) -> dict:
+        q = self.repo.one
+        last_batches = self.repo.query("SELECT market_id, source, scope, MAX(observed_at) at, COUNT(*) batches "
+                                       "FROM ingest_batch GROUP BY market_id, source, scope ORDER BY at DESC")
+        return {
+            "now": self.clock(),
+            "counts": {
+                "observations": q("SELECT COUNT(*) n FROM auction_observation")["n"],
+                "items": q("SELECT COUNT(*) n FROM item")["n"],
+                "recipes": q("SELECT COUNT(*) n FROM recipe")["n"],
+                "characters": q("SELECT COUNT(*) n FROM character")["n"],
+                "transactions": q("SELECT COUNT(*) n FROM gold_transaction")["n"],
+                "sessions": q("SELECT COUNT(*) n FROM farming_session")["n"],
+            },
+            "markets": [m for m in self.repo.query("SELECT * FROM market ORDER BY market_id")],
+            "default_market": self.default_market(),
+            "sources": last_batches,
+            "diagnostics": self.repo.query("SELECT * FROM addon_diagnostic ORDER BY check_name"),
+            "quality_issues": self.repo.query("SELECT kind, COUNT(*) n FROM data_quality_issue GROUP BY kind"),
+            "attribution": {"everloot": self.repo.get_setting("attribution.everloot")},
+            "last_addon_import": self.repo.get_setting("last_addon_import"),
+            "sample_data": bool(self.repo.get_setting("sample_data", False)),
+        }
+
+    # ── items ───────────────────────────────────────────────────────────────
+    def search_items(self, market_id: str, q: str = "", limit: int = 100) -> list[dict]:
+        today = epoch_day(self.clock())
+        rows = self.repo.query(
+            """SELECT p.item_key, p.market_value, p.units_listed, p.day, p.confidence, i.name, i.quality
+               FROM price_daily p LEFT JOIN item i ON i.item_id = CAST(p.item_key AS INTEGER)
+               WHERE p.market_id=? AND p.day=(SELECT MAX(day) FROM price_daily x WHERE x.market_id=p.market_id
+                                               AND x.item_key=p.item_key)
+                 AND (?='' OR i.name LIKE ? OR p.item_key=?)
+               ORDER BY p.units_listed DESC LIMIT ?""",
+            (market_id, q, f"%{q}%", q, int(limit)))
+        out = []
+        for r in rows:
+            a = analyse_item(self.repo, self.h, market_id, r["item_key"], self.clock(), r["name"])
+            out.append({"item_key": r["item_key"], "name": r["name"], "quality": r["quality"],
+                        "current": a.market_value, "live": a.live, "observed_at": a.observed_at,
+                        "avg_30d": a.hist_avg_30d, "trend_7d": a.trends["7d"], "units": a.units,
+                        "demand_per_day": a.demand.get("units_per_day"), "deviation": a.deviation_from_avg,
+                        "confidence": a.confidence, "flags": [f.code for f in a.flags],
+                        "profit_potential": _potential(a), "last_rollup_day": r["day"], "today": today})
+        return out
+
+    def item_detail(self, market_id: str, item_key: str, days: int = 60) -> dict:
+        now = self.clock()
+        iid, variant = split_item_key(item_key)
+        meta = self.item_meta(iid)
+        a = analyse_item(self.repo, self.h, market_id, item_key, now, meta.get("name"))
+        hist = self.repo.price_daily(market_id, item_key, epoch_day(now) - days, epoch_day(now))
+        listings = []
+        if a.observed_at:
+            listings = sorted(({"unit": l.unit, "quantity": l.quantity, "listings": l.listings}
+                               for l in current_listings(self.repo, market_id, item_key, a.observed_at)),
+                              key=lambda x: x["unit"])[:200]
+        obs = self.repo.query(
+            """SELECT observed_at, source, COUNT(*) rows, SUM(quantity) units, MIN(unit_buyout) min_unit
+               FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at>=?
+               GROUP BY observed_at, source ORDER BY observed_at DESC LIMIT 100""",
+            (market_id, item_key, now - days * DAY_MS))
+        held = sum(r["quantity"] for r in self.repo.query(
+            "SELECT quantity FROM inventory_snapshot WHERE item_id=? AND observed_at=(SELECT MAX(observed_at) "
+            "FROM inventory_snapshot s2 WHERE s2.character_id=inventory_snapshot.character_id "
+            "AND s2.location=inventory_snapshot.location)", (iid,)))
+        sig = signal_for(a, held_units=held)
+        return {"analysis": a.to_dict(), "meta": meta, "variant": variant, "history": hist,
+                "listings": listings, "snapshots": obs, "held_units": held, "signal": sig.__dict__}
+
+    # ── flips / signals / capital ───────────────────────────────────────────
+    def flips(self, market_id: str, strategy: str = "balanced", limit_items: int = 400) -> dict:
+        st = STRATEGIES[strategy]
+        ht = self.house_type(market_id)
+        keys = [r["item_key"] for r in self.repo.query(
+            "SELECT item_key FROM price_daily WHERE market_id=? GROUP BY item_key HAVING COUNT(*)>=? "
+            "ORDER BY MAX(units_listed) DESC LIMIT ?", (market_id, min(st.min_history_days, 3), limit_items))]
+        names = self.names(keys)
+        opps, signals, rejected = [], [], 0
+        for k in keys:
+            a = analyse_item(self.repo, self.h, market_id, k, self.clock(), names.get(k))
+            o, _ = evaluate_flip(self.repo, a, st, house_type=ht, fee_model=FEES)
+            if o:
+                opps.append(o.to_dict())
+            else:
+                rejected += 1
+            s = signal_for(a, flip=o)
+            if s.signal != "WATCH" or a.live:
+                signals.append({"item_key": k, "name": names.get(k), **s.__dict__, "market_value": a.market_value,
+                                "median_30d": a.hist_median_30d, "observed_at": a.observed_at})
+        opps.sort(key=lambda o: -o["expected_net_profit"])
+        return {"strategy": st.__dict__, "opportunities": opps, "signals": signals, "evaluated": len(keys),
+                "rejected": rejected, "fees": {"cut_rate": FEES.cut_rate, "house_type": ht}}
+
+    def capital_plan(self, market_id: str, strategy: str, rules: CapitalRules) -> dict:
+        from .flipping.engine import FlipOpportunity
+        f = self.flips(market_id, strategy)
+        opps = [FlipOpportunity(**o) for o in f["opportunities"]]
+        allocs, summ = allocate(opps, rules)
+        return {"allocations": [a.__dict__ for a in allocs], "summary": summ, "strategy": strategy}
+
+    # ── crafting ────────────────────────────────────────────────────────────
+    def _providers(self, market_id: str, method: str, user_costs: dict[int, int] | None = None):
+        now = self.clock()
+        vendor = VendorProvider(self.repo.vendor_buy_prices())
+        cur = CurrentMarketProvider(self.h, market_id, now)
+        if method == "historical":
+            reag = Cheapest([vendor, HistoricalProvider(self.h, market_id, now)])
+        elif method == "user":
+            reag = FirstAvailable([UserCostProvider(user_costs or {}), Cheapest([vendor, cur])])
+        else:
+            reag = Cheapest([vendor, cur])
+        return reag, cur
+
+    def crafting(self, market_id: str, *, character_id: int | None = None, method: str = "current",
+                 capital: int | None = None, user_costs: dict[int, int] | None = None) -> dict:
+        recipes = self.repo.recipes()
+        if character_id:
+            known = self.repo.known_recipe_ids(character_id)
+            recipes = [r for r in recipes if r.recipe_id in known]
+        reag, out = self._providers(market_id, method, user_costs)
+        res = rank(self.repo, self.h, recipes, market_id=market_id, now=self.clock(), reagent_prices=reag,
+                   output_prices=out, fee_model=FEES, house_type=self.house_type(market_id), capital=capital)
+        names = self.names({str(x["item_id"]) for r in res["all"] for x in r["reagents"] + r["outputs"]})
+        res["item_names"] = names
+        res["method"] = method
+        res["recipes_considered"] = len(recipes)
+        return res
+
+    def leveling(self, market_id: str, character_id: int, profession: str, target: int) -> dict:
+        pid = self.repo.profession_id(profession)
+        if pid is None:
+            raise ValueError("unknown profession")
+        prof = {p["profession_id"]: p for p in self.repo.character_professions(character_id)}.get(pid)
+        if not prof:
+            raise ValueError("character does not have this profession recorded")
+        recipes = self.repo.recipes(pid)
+        rows = self.repo.recipe_rows()
+        bands = {r.recipe_id: SkillBands(rows[r.recipe_id]["skill_orange"], rows[r.recipe_id]["skill_yellow"],
+                                         rows[r.recipe_id]["skill_green"], rows[r.recipe_id]["skill_grey"])
+                 for r in recipes if all(rows[r.recipe_id].get(k) is not None
+                                         for k in ("skill_orange", "skill_yellow", "skill_green", "skill_grey"))}
+        reag, _ = self._providers(market_id, "current")
+        cost = {}
+        for r in recipes:
+            total = 0
+            for rg in r.reagents:
+                pp = reag.price(rg.item_id)
+                if pp is None:
+                    total = None
+                    break
+                total += pp.value * rg.quantity
+            cost[r.recipe_id] = total
+        p = level_plan(recipes, bands, cost, current=prof["skill"], target=target,
+                       known=self.repo.known_recipe_ids(character_id))
+        names = self.names({str(i) for i in p.shopping_list})
+        return {"plan": {**p.__dict__, "steps": [s.__dict__ for s in p.steps]}, "item_names": names,
+                "profession": profession, "current": prof["skill"],
+                "note": "Skill thresholds (yellow/green/grey) come from your own data: enter verified values in "
+                        "the thresholds form on this page. The planner never guesses them."}
+
+    # ── farming ─────────────────────────────────────────────────────────────
+    def farming(self, market_id: str) -> dict:
+        cur = CurrentMarketProvider(self.h, market_id, self.clock())
+        sessions = []
+        for s in self.repo.query("SELECT session_id FROM farming_session WHERE ended_at IS NOT NULL ORDER BY started_at DESC LIMIT 200"):
+            try:
+                sessions.append(session_gph(self.repo, s["session_id"], cur, fee_model=FEES,
+                                            house_type=self.house_type(market_id)).__dict__)
+            except ValueError:
+                pass
+        return {"rankings": farm_rankings(self.repo, cur, fee_model=FEES, house_type=self.house_type(market_id)),
+                "sessions": sessions}
+
+    # ── ledger / characters / portfolio ─────────────────────────────────────
+    def ledger(self, days: int = 30, character_id: int | None = None) -> dict:
+        now = self.clock()
+        out = {}
+        for label, d in (("day", 1), ("week", 7), ("month", 30), ("range", days)):
+            out[label] = ledger.summary(self.repo, since=now - d * DAY_MS, until=now + 1, character_id=character_id)
+        out["lifetime"] = ledger.summary(self.repo, since=0, until=now + 1, character_id=character_id)
+        out["balances"] = ledger.balances(self.repo)
+        out["balance_history"] = ledger.balance_history(self.repo, character_id)
+        out["recent"] = self.repo.query(
+            "SELECT t.*, c.name AS character FROM gold_transaction t LEFT JOIN character c USING (character_id) "
+            "ORDER BY occurred_at DESC LIMIT 200")
+        hours = self.repo.one("SELECT SUM(ended_at-started_at) ms FROM farming_session WHERE ended_at IS NOT NULL")["ms"]
+        farm_income = out["lifetime"]["by_group"].get("Farming (in)", 0)
+        out["farming_gph_observed_raw"] = round(farm_income / (hours / 3_600_000)) if hours else None
+        return out
+
+    def characters(self) -> list[dict]:
+        out = []
+        bal = {b["character_id"]: b for b in ledger.balances(self.repo)}
+        for c in self.repo.characters():
+            cid = c["character_id"]
+            out.append({**c, "gold": bal.get(cid, {}).get("copper"), "gold_observed_at": bal.get(cid, {}).get("observed_at"),
+                        "professions": self.repo.character_professions(cid),
+                        "known_recipes": len(self.repo.known_recipe_ids(cid)),
+                        "inventory": self.repo.latest_inventory(cid),
+                        "sessions": self.repo.one("SELECT COUNT(*) n FROM farming_session WHERE character_id=?", (cid,))["n"],
+                        "income_30d": ledger.summary(self.repo, since=self.clock() - 30 * DAY_MS, until=self.clock() + 1,
+                                                     character_id=cid)["net"]})
+        return out
+
+    def portfolio(self) -> dict:
+        rows = self.repo.query("SELECT * FROM portfolio_position ORDER BY acquired_at DESC")
+        now = self.clock()
+        out, invested, value = [], 0, 0
+        for r in rows:
+            pv = self.h.live_price(r["market_id"], r["item_key"], now)
+            cost = r["quantity"] * r["unit_cost"]
+            cur = pv.value * r["quantity"] if (r["status"] == "open" and pv.is_live) else None
+            realized = (r["unit_sale"] * r["quantity"] - cost) if r["status"] == "sold" and r["unit_sale"] else None
+            if r["status"] == "open":
+                invested += cost
+                value += cur or 0
+            out.append({**r, "cost": cost, "current_value": cur, "unrealized": (cur - cost) if cur is not None else None,
+                        "realized": realized, "price_live": pv.is_live, "price_observed_at": pv.observed_at})
+        names = self.names({r["item_key"] for r in rows})
+        for r in out:
+            r["name"] = names.get(r["item_key"])
+        return {"positions": out, "open_cost": invested, "open_value_live": value,
+                "note": "Open value uses live prices only; stale positions show no value (not zero)."}
+
+    # ── overview ────────────────────────────────────────────────────────────
+    def overview(self, market_id: str | None) -> dict:
+        led = self.ledger(30)
+        res: dict = {"market_id": market_id, "total_gold": sum((b["copper"] or 0) for b in led["balances"]),
+                     "gold_observed_at": max((b["observed_at"] or 0 for b in led["balances"]), default=None),
+                     "daily_net": led["day"]["net"], "weekly_net": led["week"]["net"], "monthly_net": led["month"]["net"],
+                     "best_farm": None, "best_craft": None, "best_flip": None, "alerts": [], "movers": [],
+                     "profession_performance": []}
+        if not market_id:
+            return res
+        res["alerts"] = check_alerts(self.repo, self.h, self.clock())
+        an = self.names({a["item_key"] for a in res["alerts"]})
+        for a in res["alerts"]:
+            a["name"] = an.get(a["item_key"])
+        fr = self.farming(market_id)["rankings"]["highest_gph"]
+        res["best_farm"] = fr[0] if fr else None
+        try:
+            cr = self.crafting(market_id)
+            res["best_craft"] = cr["best_immediate"][0] if cr["best_immediate"] else None
+            perf: dict[str, list] = {}
+            for r in cr["all"]:
+                if r["profit"] is not None:
+                    perf.setdefault(r["profession"], []).append(r["profit"])
+            res["profession_performance"] = [{"profession": p, "recipes": len(v), "median_profit": round(median(v)),
+                                              "profitable": sum(1 for x in v if x > 0)} for p, v in perf.items()]
+        except Exception as e:  # noqa: BLE001 - overview must render even if one panel fails
+            res["errors"] = [f"crafting: {e}"]
+        fl = self.flips(market_id, "balanced")
+        res["best_flip"] = fl["opportunities"][0] if fl["opportunities"] else None
+        movers = [s for s in self.search_items(market_id, limit=200) if s["live"] and s["trend_7d"] is not None]
+        movers.sort(key=lambda s: -abs(s["trend_7d"]))
+        res["movers"] = movers[:10]
+        return res
+
+
+def _potential(a) -> str | None:
+    if not a.live or not a.hist_median_30d or not a.market_value:
+        return None
+    r = a.market_value / a.hist_median_30d
+    return "buy-side" if r < 0.85 else "sell-side" if r > 1.15 else "neutral"

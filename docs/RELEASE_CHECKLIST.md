@@ -1,0 +1,45 @@
+# Release checklist — v0.2.0
+
+**Verdict: NOT production-ready.** Everything that could be verified in the build environment passes. Several critical checks need a real WoW: Forever client or live API credentials, and are still **open**. This build is suitable for personal testing with the caveats below.
+
+## Automated (verified 2026-11-24)
+| # | Check | Result |
+|---|---|---|
+| T1 | `pytest` — 103 tests: AH prices, fees, deposits, crafting (multi-output, price changes, missing data), farming GPH, flips/investments, history/volatility, ledger, imports, dedup, characters, API, advisor, security | ✅ pass |
+| T2 | End to end: addon SavedVariables → companion → DB → engines → API (`test_e2e_perf.py`) | ✅ pass |
+| T3 | Dashboard: all 13 sections load with no console errors (`tools/ui_smoke.js`, sample DB) | ✅ pass |
+| T4 | Calculations checked against hand-worked examples (smelt profit/ROI/break-even, multi-output break-even, flip 20@15c → 80c, allocation caps, leveling expected cost) | ✅ pass |
+| T5 | Performance: 70,000-auction house (6.8 MB) imports in ~0.9 s (budget 10 s); 1,500-item daily rollup ~1 s; overview 0.05 s on the sample DB | ✅ pass |
+| T6 | Security: hostile SavedVariables rejected (code, deep nesting, bad escapes, 3,000-case fuzz); path traversal blocked; token auth with constant-time compare; refuses a public bind without a token; secrets kept out of URLs and logs | ✅ pass |
+| T7 | Lua structural lint of the addon (`tools/lua_lint.py`, self-tested against 7 broken samples) | ✅ pass |
+| T8 | Production screens contain no fabricated data. Sample data only through `make_sample_db.py`, which sets `sample_data` and shows a banner | ✅ by design + test |
+
+## Open — requires the game client (do these first)
+| # | Check | Why it matters |
+|---|---|---|
+| A1 | Addon loads on 1.60.1 with no Lua errors; `/gi diag` all green, or the failures understood | Not executable here (no Lua or WoW) |
+| A2 | `ReplicateItems` works on Forever; real throttle; `buyoutPrice` is the **whole-auction** total (the addon divides by count) | Unit price correctness |
+| A3 | `GetRecipeSchematic` returns `outputItemID`, `quantityMin/Max`, `reagentSlotSchematics[].quantityRequired` on Forever | Recipe database correctness |
+| A4 | First Aid appears (`GetSkillLineInfo` fallback) and skill-line IDs match the classic IDs (a mismatch raises a data-quality issue) | Profession mapping |
+| A5 | `C_MerchantFrame.GetItemInfo` field names, or the fallback to `GetMerchantItemInfo` | Vendor prices |
+| A6 | Bank container indexes (tabbed vs classic) | Bank inventory |
+| A7 | Money and item IDs aren't "secret" values outside combat | Ledger/scanner |
+| A8 | Neutral-AH detection by subzone name (non-English clients need localised names) | Market attribution |
+
+## Open — requires credentials or network
+| # | Check |
+|---|---|
+| N1 | One live `sync-blizzard --ruleset pvp`: houses, item and commodity payloads parse with zero rejections; record the response headers' update cadence |
+| N2 | Map Blizzard house IDs → (ruleset, faction) by comparing an in-game scan with house snapshots, then mark aliases verified and merge provisional markets |
+| N3 | One live auctionhouse.fyi read for `forever.pvp.horde.us`; check their terms before scheduled polling |
+| N4 | One live Everloot sync (attribution saved and displayed) |
+| N5 | Advisor with a real model: answers cite tool data and the grounding check reports zero unverified amounts on 10 test questions |
+| N6 | Deposit: compare `C_AuctionHouse.CalculateCommodityDeposit` / `CalculateItemDeposit` on a few items against the configured model |
+
+## Known limitations (documented, not bugs)
+- Demand is an upper-bound estimate (cancellations look like sales).
+- The skill-up model is the classic community formula and is unverified for Forever. Recipes need user-entered thresholds.
+- Farming rankings use only your own sessions. Theoretical GPH requires your own kills/hour input.
+- Realized sales aren't yet matched to farming sessions ("Realized: not matched yet").
+- Item icons aren't shown (quality-coloured names instead).
+- The dashboard is plain JS and the API is stdlib, chosen deliberately for zero dependencies (see ARCHITECTURE §3).

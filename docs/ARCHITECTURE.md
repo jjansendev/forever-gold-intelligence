@@ -1,0 +1,92 @@
+# Forever Gold Intelligence — Architecture
+
+Status: **v0.2 (2026-11-24), as built.** Facts about the game and data sources were checked on 2026-11-24 and are listed with their sources in §2. Anything not verified is marked **UNVERIFIED** and tracked in `RISKS.md`.
+
+---
+
+## 1. Goals and principles
+
+**Goal.** Find, rank and explain gold-making opportunities in World of Warcraft: Forever (client 1.60.1, TOC `16001`) for one player's own use. The target is the US PvP markets.
+
+**Principles (enforced in code and tests):**
+1. **No fabricated data.** Missing prices, recipes, drop rates and coordinates stay missing. Estimates are labelled as estimates, with their assumptions listed.
+2. **Provenance on every number:** `source`, `observed_at`, `market_id` and `confidence`.
+3. **Raw observations are append-only.** Daily aggregates can be rebuilt from them.
+4. **Stale data is never shown as current.** A stale price comes back as `value=None` with `last_value` filled in.
+5. **Integer copper** for all money.
+6. **Respect the client and the ToS.** The addon only records. No automation, no memory reading, no network from the addon.
+
+## 2. Verified environment facts
+
+| Fact | Source |
+|---|---|
+| Forever launched 2026-11-04. It uses the modern (Mainline) client architecture; TOC interface is **16001**; `_Forever` is a TOC suffix alias for `_Camelot`. | warcraft.wiki.gg (WoW Forever; Patch 1.60.1 API notes) |
+| Midnight "secrets" (addon disarmament) are active in Forever. | wiki.gg API notes (2026-09-15) |
+| These APIs list the `forever 1.60.1` game type: `C_AuctionHouse.ReplicateItems`, `C_TradeSkillUI.GetAllRecipeIDs` / `GetRecipeSchematic` / `GetRecipeItemLink` / `IsRecipeInSkillLine`, `GetProfessions`. | wiki.gg API pages (checked 2026-11-24) |
+| `ReplicateItems` has a 15-minute account-wide throttle on Mainline, and roughly 2,000 events per frame. **Forever value UNVERIFIED.** | wiki.gg |
+| Mainline `GetProfessions` no longer returns First Aid (removed in 8.0.1), but Forever has First Aid. The addon falls back to `GetSkillLineInfo`. | wiki.gg GetProfessions |
+| `GetRecipeSchematic` gives reagents through `reagentSlotSchematics[i].quantityRequired` and `reagents[1].itemID`. | wiki.gg GetRecipeSchematic |
+| 12 professions: 9 primary and 3 secondary (Cooking, First Aid, Fishing). No Jewelcrafting or Inscription. | Icy Veins, games.gg, seemeta |
+| AH cut is **5% at faction houses and 15% at neutral (Blackwater) houses**, checked in-client on 2026-11-13. **The deposit formula is unpublished.** | ConquestCapped; kami-labs; iggm |
+| **Blizzard Game Data API serves Forever auctions (undocumented).** Namespace `dynamic-forever-{region}`. Rulesets: 1 PvP, 2 Normal, 3 RP, 15 RP-PvP. `/data/wow/ruleset/{id}/auctions/` (trailing slash required) lists 15 houses; `/auctions/{house}` and `/auctions/{house}/commodities` use the Retail entry shape. All rulesets return the same houses. About 43% of item IDs are missing from Forever static data. | blizzard.pinta.land/forever/auctions; Blizzard forum thread 60334; Everloot PR #867 |
+| auctionhouse.fyi: player scans, public reads. Markets `forever.{normal,pvp,rp}.{alliance,horde}.us`; ItemKey = `itemId + 2^31·variant`. | auctionhouse.fyi/openapi.json |
+| Everloot: crowd-sourced drops (rate = drops ÷ loot windows, with reported/verified/confirmed tiers), vendors and positions (x, y 0–100). CC BY-SA 4.0. 30 requests/hour without a key. | everloot.app/api/openapi.json |
+
+## 3. System overview (as built)
+
+```
+WoW: Forever client
+  addon/GoldIntel (Lua, TOC 16001): Diagnostics · Collectors · Scanner · Farming · UI
+      └─ SavedVariables GoldIntel.lua (export schema v1), written on logout or /reload
+                 │
+core/goldintel (Python 3.11+, stdlib only)
+  companion/   svparser (safe Lua-data parser) · importer (idempotent) · watch
+  sources/     http (retry, Retry-After) · blizzard (OAuth, ruleset houses) · community (ahfyi, Everloot)
+  ingest/      parsers → validate → dedup → batches        db/  schema.sql v2 · SQLiteRepository
+  market/      stats (outliers, floor value) · history (freshness, rollups, trends) · analysis (flags, demand est.)
+  fees         5%/15% cut (verified) · deposit unknown unless observed or configured
+  crafting/    profit (multi-output, break-even) · valuation (current/historical/user/vendor) · ranking · leveling
+  flipping/    strategies · flip evaluation · signals · capital allocation · alerts
+  farming/     session GPH (observed vs estimated) · theoretical GPH (user rate required) · rankings · routes
+  ledger/      transactions · cross-source dedup · alt-transfer detection · analytics
+  advisor/     read-only tools · grounding check · Anthropic/OpenAI-compatible providers · rule-based fallback
+  services     facade used by the API and the advisor
+  api/server   stdlib HTTP JSON API + static dashboard (localhost only; token required otherwise)
+  cli          import-sv · watch · import-obs · sync-* · rollup · serve
+                 │
+web/ (plain JS, no build step): 12 sections + AI Advisor
+```
+
+**Dependency rule:** `api/advisor → services → {crafting, flipping, farming, ledger} → market → db`. The engines are pure functions over dataclasses wherever practical.
+
+**Deviations from the draft plan, and why:** FastAPI and React were planned, but this environment has no package network. So the API uses `http.server` and the dashboard is plain JS. Both are dependency-free and fully tested. The FastAPI/React upgrade path is unchanged, because routes and payloads are framework-neutral.
+
+## 4. Key design decisions
+
+### Market identity
+The canonical ID is `forever.{region}.{ruleset}.{faction}`. Blizzard houses are stored as **provisional** markets (`forever.us.house-110`) until someone verifies the house → ruleset/faction mapping, and they are never merged silently. Addon scans go to the ruleset you configure (default `pvp`). Neutral houses are detected from the subzone name (Gadgetzan, Booty Bay, Everlook), and that detection is flagged as unverified.
+
+### Prices
+- **Market value** is the quantity-weighted mean of the cheapest 15% of units, after removing outliers. Outliers are found with a unit-weighted modified z-score on log price; a near-zero MAD triggers a 10× fallback rule. One listing can never set the market value.
+- **Freshness windows:** Blizzard 2 h, addon/ahfyi 6 h, files and manual entries 24 h. An item missing from a *newer complete scan of the same source and scope* is reported as possibly sold out.
+- **Confidence** = source reliability × sample factor × depth × age, and is shown with its components.
+- **Demand** is estimated: units disappearing with ≥12 h left between Blizzard snapshots, which counts sales *or* cancellations. It is an upper bound.
+
+### Recipes (risk R3, resolved)
+Recipes come from the addon's `GetRecipeSchematic` capture for the user's own characters. They are stored as `source=addon:GetRecipeSchematic`, `verification=confirmed`. Skill-colour thresholds are never guessed: the planner excludes recipes without them and tells you why.
+
+### Fees
+The cut is verified. The deposit is **unknown by default**: it is left out of the cost and an assumption is added to every result. It is included only if an observed deposit or a user-configured formula is supplied. The cut is rounded up (conservative), and that rounding is stated.
+
+### Ledger
+The addon records every money change with its UI context (vendor, AH, mail, loot, quest, trainer, repair, trade). Categories inferred from context carry lower confidence. Cross-source duplicates (same character and amount within 60 s) are linked; the higher-priority source wins and the original is kept. Mail between your own characters becomes `transfer` and is excluded from income.
+
+### Advisor
+The model sees data only through read-only tools. A grounding check extracts every gold/silver/copper amount from the answer and compares it against all numbers in that turn's tool results. Anything that doesn't match is marked `[unverified]`. Without a configured provider, a rule-based mode answers from the same tools.
+
+## 5. Security
+- The server binds to localhost. Any other bind requires `GOLDINTEL_API_TOKEN`, checked with a constant-time comparison.
+- Request bodies are capped, JSON is validated, SQL is always parameterised, and static files are served from `web/` only (path-traversal tests included).
+- SavedVariables are parsed by a whitelist data parser that never executes code, with size, depth and node limits and fuzz tests.
+- Secrets come from environment variables only. URLs are redacted in logs, and the Blizzard token is sent in a header, never in a URL.
+- The dashboard inserts data with `textContent` only, and the CSP is `default-src 'self'`.

@@ -1,0 +1,261 @@
+"""Flipping, investment signals, capital allocation, watchlists and price alerts.
+
+Expected resale is anchored to the 30-day median (never to a current spike), all fees are
+deducted, and every recommendation carries the rule that produced it plus its inputs.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+from ..db.repository import SQLiteRepository
+from ..fees import FeeModel, ah_cut
+from ..market.analysis import ItemAnalysis, current_listings
+from ..market.history import HistoryService
+
+
+@dataclass(frozen=True)
+class Strategy:
+    name: str
+    min_roi: float
+    max_volatility: float
+    min_confidence: float
+    min_history_days: int
+    max_days_to_sell: float | None
+    require_demand: bool
+    description: str
+
+
+STRATEGIES: dict[str, Strategy] = {s.name: s for s in (
+    Strategy("conservative", 0.30, 0.10, 0.6, 14, 3, True, "Liquid items, low volatility, 30%+ ROI after fees"),
+    Strategy("balanced", 0.20, 0.20, 0.5, 7, 7, True, "Moderate ROI and volatility"),
+    Strategy("aggressive", 0.10, 0.40, 0.4, 7, 14, False, "Lower margins, more volatile items"),
+    Strategy("commodity", 0.08, 0.15, 0.6, 7, 2, True, "High-volume stackables, thin margins, fast turnover"),
+    Strategy("rare", 0.50, 0.60, 0.3, 3, 30, False, "Slow, expensive items; big margins required"),
+    Strategy("long_term", 0.25, 0.30, 0.4, 30, None, False, "Buy below long-run median and hold"),
+)}
+
+
+@dataclass
+class FlipOpportunity:
+    market_id: str
+    item_key: str
+    name: str | None
+    strategy: str
+    buy_below: int                 # max unit price worth paying
+    units_available: int
+    acquisition_cost: int
+    expected_resale_unit: int
+    ah_cut_total: int
+    expected_net_profit: int
+    margin: float
+    roi: float
+    est_days_to_sell: float | None
+    liquidity: str
+    risk: str
+    confidence: float
+    data_as_of: int | None
+    explanation: list[str]
+    assumptions: list[str]
+
+    def to_dict(self) -> dict:
+        return self.__dict__.copy()
+
+
+def _risk(a: ItemAnalysis) -> str:
+    score = 0
+    vol = a.volatility_30d if a.volatility_30d is not None else 0.5
+    score += 2 if vol > 0.3 else 1 if vol > 0.12 else 0
+    score += 2 if any(f.code in ("possible_manipulation", "thin_market") for f in a.flags) else 0
+    score += 1 if a.confidence < 0.5 else 0
+    score += 1 if a.days_of_history < 14 else 0
+    return "high" if score >= 4 else "medium" if score >= 2 else "low"
+
+
+def _liquidity(a: ItemAnalysis) -> str:
+    d = a.demand.get("units_per_day")
+    if d is None:
+        return "unknown"
+    return "high" if d >= 100 else "medium" if d >= 10 else "low"
+
+
+def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *, house_type: str,
+                  fee_model: FeeModel) -> tuple[FlipOpportunity | None, list[str]]:
+    """Return (opportunity or None, reasons it was rejected)."""
+    why: list[str] = []
+    if not a.live or a.observed_at is None:
+        return None, ["no current price"]
+    if a.hist_median_30d is None or a.days_of_history < strategy.min_history_days:
+        return None, [f"needs {strategy.min_history_days}+ days of history (have {a.days_of_history})"]
+    if a.volatility_30d is not None and a.volatility_30d > strategy.max_volatility:
+        why.append(f"volatility {a.volatility_30d:.2f} > {strategy.max_volatility}")
+    if a.confidence < strategy.min_confidence:
+        why.append(f"confidence {a.confidence:.2f} < {strategy.min_confidence}")
+    if any(f.code == "possible_manipulation" for f in a.flags):
+        why.append("possible manipulation flagged")
+    if strategy.require_demand and a.demand.get("units_per_day") is None:
+        why.append("demand cannot be estimated (needs Blizzard snapshots)")
+    if why:
+        return None, why
+    resale = a.hist_median_30d
+    if a.trends.get("30d") is not None and a.trends["30d"] < -0.15:
+        resale = min(resale, a.market_value or resale)  # falling market: don't assume recovery
+    cut_rate = fee_model.cut_rate.get(house_type, max(fee_model.cut_rate.values()))
+    net_unit = resale * (1 - cut_rate)
+    buy_below = math.floor(net_unit / (1 + strategy.min_roi))
+    listings = sorted(current_listings(repo, a.market_id, a.item_key, a.observed_at), key=lambda l: l.unit)
+    units, cost = 0, 0
+    for l in listings:
+        if l.unit > buy_below:
+            break
+        units += l.quantity
+        cost += l.unit * l.quantity
+    if units == 0:
+        return None, [f"no listings at or below {buy_below}c (cheapest {listings[0].unit if listings else 'n/a'}c)"]
+    days = None
+    demand = a.demand.get("units_per_day")
+    if demand:
+        days = round(units / (demand * 0.25), 1)  # assume we capture 25% of demand while competing sellers exist
+        if strategy.max_days_to_sell and days > strategy.max_days_to_sell:
+            # scale down to what we can sell in time
+            max_units = int(demand * 0.25 * strategy.max_days_to_sell)
+            if max_units <= 0:
+                return None, ["demand too low to sell within the strategy horizon"]
+            units, cost = _take_cheapest(listings, buy_below, max_units)
+            days = strategy.max_days_to_sell
+    gross = resale * units
+    cut, _ = ah_cut(gross, house_type, fee_model)
+    profit = gross - cut - cost
+    if profit <= 0:
+        return None, ["no profit after fees"]
+    roi = profit / cost
+    expl = [
+        f"Current listings at or below {buy_below}c: {units} units for {cost}c total.",
+        f"Resale anchored to the 30-day median {a.hist_median_30d}c ({a.days_of_history} days of data), not today's price.",
+        f"After the {cut_rate:.0%} AH cut ({cut}c), expected profit {profit}c (ROI {roi:.0%}).",
+    ]
+    if days is not None:
+        expl.append(f"Estimated {days} day(s) to sell, assuming you capture 25% of estimated demand "
+                    f"({demand} units/day, {a.demand['method']}).")
+    return FlipOpportunity(
+        a.market_id, a.item_key, a.name, strategy.name, buy_below, units, cost, resale, cut, profit,
+        round(profit / gross, 4), round(roi, 4), days, _liquidity(a), _risk(a), a.confidence, a.observed_at, expl,
+        ["deposit excluded (formula unverified)", "resale price may not hold if many sellers react",
+         "demand estimate counts cancellations as sales (upper bound)"]), []
+
+
+def _take_cheapest(listings, limit_price: int, max_units: int) -> tuple[int, int]:
+    units = cost = 0
+    for l in listings:
+        if l.unit > limit_price or units >= max_units:
+            break
+        take = min(l.quantity, max_units - units)
+        units += take
+        cost += take * l.unit
+    return units, cost
+
+
+# ── signals ────────────────────────────────────────────────────────────────
+@dataclass
+class Signal:
+    signal: str           # BUY_NOW | SELL_NOW | HOLD | STOCKPILE | AVOID | WATCH
+    rule: str
+    explanation: str
+    confidence: float
+
+
+def signal_for(a: ItemAnalysis, *, held_units: int = 0, flip: FlipOpportunity | None = None) -> Signal:
+    med, mv, conf = a.hist_median_30d, a.market_value, a.confidence
+    if any(f.code == "possible_manipulation" for f in a.flags):
+        return Signal("AVOID", "manipulation_flag", "Price spike with thin or short supply; wait for it to settle.", conf)
+    if a.volatility_30d is not None and a.volatility_30d > 0.5 and any(f.code == "thin_market" for f in a.flags):
+        return Signal("AVOID", "volatile_thin", f"Volatility {a.volatility_30d:.2f} in a thin market.", conf)
+    if not a.live or med is None or mv is None:
+        return Signal("WATCH", "insufficient_data", "Not enough current or historical data to act on.", conf)
+    ratio = mv / med
+    if held_units > 0 and ratio >= 1.25:
+        return Signal("SELL_NOW", "above_median_held",
+                      f"You hold {held_units}; current {mv}c is {ratio - 1:.0%} above the 30-day median {med}c.", conf)
+    if flip is not None:
+        return Signal("BUY_NOW", f"flip_{flip.strategy}", " ".join(flip.explanation), conf)
+    t30 = a.trends.get("30d")
+    if ratio <= 0.8 and a.days_of_history >= 14 and (t30 is None or t30 > -0.1) and (a.volatility_30d or 1) < 0.3:
+        return Signal("STOCKPILE", "below_long_run_median",
+                      f"Current {mv}c is {1 - ratio:.0%} below the 30-day median {med}c and the trend is not falling.", conf)
+    if held_units > 0:
+        return Signal("HOLD", "held_below_target", f"You hold {held_units}; price {mv}c vs median {med}c.", conf)
+    return Signal("WATCH", "no_edge", f"Current {mv}c vs 30-day median {med}c: no edge after fees.", conf)
+
+
+# ── capital allocation ─────────────────────────────────────────────────────
+@dataclass
+class CapitalRules:
+    bankroll: int
+    reserve: int = 0
+    max_total: int | None = None
+    max_per_item: int | None = None
+    max_per_item_pct: float = 0.25        # never more than 25% of investable gold in one item
+    min_profit: int = 0
+    min_roi: float = 0.0
+    risk_tolerance: str = "medium"        # low | medium | high
+
+
+@dataclass
+class Allocation:
+    item_key: str
+    market_id: str
+    units: int
+    cost: int
+    expected_profit: int
+    roi: float
+    risk: str
+
+
+def allocate(opps: list[FlipOpportunity], rules: CapitalRules) -> tuple[list[Allocation], dict]:
+    if rules.bankroll < 0 or rules.reserve < 0:
+        raise ValueError("bankroll and reserve must be >= 0")
+    investable = max(0, rules.bankroll - rules.reserve)
+    if rules.max_total is not None:
+        investable = min(investable, rules.max_total)
+    per_item = int(investable * rules.max_per_item_pct)
+    if rules.max_per_item is not None:
+        per_item = min(per_item, rules.max_per_item)
+    allowed_risk = {"low": {"low"}, "medium": {"low", "medium"}, "high": {"low", "medium", "high"}}[rules.risk_tolerance]
+    penalty = {"low": 1.0, "medium": 0.7, "high": 0.4}
+    cands = [o for o in opps if o.risk in allowed_risk and o.roi >= rules.min_roi]
+    cands.sort(key=lambda o: o.roi * penalty[o.risk], reverse=True)
+    out, left = [], investable
+    for o in cands:
+        budget = min(per_item, left)
+        if budget <= 0:
+            break
+        unit = o.acquisition_cost / o.units_available
+        units = min(o.units_available, int(budget // unit)) if unit > 0 else 0
+        if units <= 0:
+            continue
+        cost = round(unit * units)
+        profit = round(o.expected_net_profit * units / o.units_available)
+        if profit < rules.min_profit:
+            continue
+        out.append(Allocation(o.item_key, o.market_id, units, cost, profit, o.roi, o.risk))
+        left -= cost
+    return out, {"investable": investable, "allocated": investable - left, "unallocated": left,
+                 "per_item_cap": per_item, "reserve_kept": rules.reserve,
+                 "expected_profit": sum(a.expected_profit for a in out)}
+
+
+# ── alerts ─────────────────────────────────────────────────────────────────
+def check_alerts(repo: SQLiteRepository, history: HistoryService, now: int) -> list[dict]:
+    """Trigger alerts only on *live* prices; stale data never fires an alert."""
+    fired = []
+    for al in repo.query("SELECT * FROM price_alert WHERE active=1"):
+        pv = history.live_price(al["market_id"], al["item_key"], now)
+        if not pv.is_live:
+            continue
+        hit = pv.value <= al["threshold"] if al["direction"] == "below" else pv.value >= al["threshold"]
+        if hit:
+            repo.conn.execute("UPDATE price_alert SET last_triggered_at=?, last_value=? WHERE alert_id=?",
+                              (now, pv.value, al["alert_id"]))
+            fired.append({**al, "value": pv.value, "observed_at": pv.observed_at, "source": pv.source})
+    repo.commit()
+    return fired

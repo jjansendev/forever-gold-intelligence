@@ -1,0 +1,99 @@
+"""Auction House fee model for WoW: Forever.
+
+VERIFIED (ConquestCapped, in-client check 2026-11-13): cut 5% at faction houses, 15% at neutral
+(Blackwater: Gadgetzan, Booty Bay, Everlook).
+UNVERIFIED: the deposit formula (Blizzard has not published it for Forever), cut rounding,
+and the minimum deposit (announced 1s -> 1c, deferred to the 2026-11-17 maintenance).
+
+So the default deposit model is "unknown": it is *excluded* and an assumption is reported,
+unless the caller provides an observed deposit (e.g. captured by the addon from
+C_AuctionHouse.CalculateItemDeposit) or explicitly configures a formula.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from .money import ceil_copper
+
+
+@dataclass(frozen=True)
+class DepositRule:
+    """Optional, user-configured deposit formula: rate x vendor sell price per duration (hours)."""
+    rate_by_duration_h: dict[int, float]
+    min_deposit: int
+    verified: bool = False
+    note: str = "user-configured deposit formula"
+
+
+@dataclass(frozen=True)
+class FeeModel:
+    version: str = "forever-1.60.1/2026-11-24"
+    cut_rate: dict[str, float] = field(default_factory=lambda: {"faction": 0.05, "neutral": 0.15})
+    cut_verified: bool = True
+    deposit_rule: DepositRule | None = None   # None = unknown
+
+
+@dataclass
+class FeeQuote:
+    sale_price: int                  # gross copper the buyer pays
+    cut: int
+    deposit: int | None              # None = unknown
+    deposit_refunded_on_sale: bool
+    expected_deposit_loss: int       # deposit x P(not sold); 0 if deposit unknown (and flagged)
+    net_if_sold: int
+    assumptions: list[str]
+
+
+def ah_cut(sale_price: int, house_type: str, model: FeeModel) -> tuple[int, list[str]]:
+    notes: list[str] = []
+    if house_type not in model.cut_rate:
+        # unknown house type: be conservative and use the highest known rate
+        rate = max(model.cut_rate.values())
+        notes.append(f"house type '{house_type}' unknown; using highest cut rate {rate:.0%}")
+    else:
+        rate = model.cut_rate[house_type]
+    notes.append("cut rounding unverified; rounded up (conservative)")
+    if not model.cut_verified:
+        notes.append("AH cut rate unverified")
+    return ceil_copper(sale_price * rate), notes
+
+
+def deposit(vendor_sell: int | None, quantity: int, duration_h: int, model: FeeModel,
+            observed_deposit: int | None = None) -> tuple[int | None, list[str]]:
+    if observed_deposit is not None:
+        return observed_deposit, ["deposit taken from in-game observation"]
+    rule = model.deposit_rule
+    if rule is None:
+        return None, ["deposit formula unknown for Forever; deposit excluded from expected cost"]
+    if vendor_sell is None:
+        return None, ["item vendor price unknown; deposit cannot be computed"]
+    if duration_h not in rule.rate_by_duration_h:
+        raise ValueError(f"no deposit rate configured for {duration_h}h")
+    amt = max(rule.min_deposit, ceil_copper(vendor_sell * quantity * rule.rate_by_duration_h[duration_h]))
+    notes = [rule.note] + ([] if rule.verified else ["deposit formula unverified"])
+    return amt, notes
+
+
+def quote(sale_price: int, *, house_type: str, model: FeeModel, vendor_sell: int | None = None,
+          quantity: int = 1, duration_h: int = 24, sell_probability: float | None = None,
+          observed_deposit: int | None = None) -> FeeQuote:
+    """Fees for selling one posting (stack) at `sale_price` (total, copper).
+
+    sell_probability: chance the posting sells before expiry. If None, 1.0 is assumed *and stated*.
+    The deposit is refunded on sale (classic and modern behaviour; Forever UNVERIFIED -> stated)."""
+    if sale_price < 0:
+        raise ValueError("sale_price must be >= 0")
+    cut, notes = ah_cut(sale_price, house_type, model)
+    dep, dnotes = deposit(vendor_sell, quantity, duration_h, model, observed_deposit)
+    notes += dnotes
+    if sell_probability is None:
+        p = 1.0
+        notes.append("sell-through probability unknown; assumed 100% (optimistic)")
+    else:
+        if not 0 <= sell_probability <= 1:
+            raise ValueError("sell_probability must be in [0,1]")
+        p = sell_probability
+    if dep is not None:
+        notes.append("deposit assumed refunded on sale (unverified for Forever)")
+    exp_loss = ceil_copper((dep or 0) * (1 - p))
+    return FeeQuote(sale_price, cut, dep, True, exp_loss, sale_price - cut, notes)

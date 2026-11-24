@@ -1,0 +1,48 @@
+# Gold Intel addon — setup and reference
+
+## Install
+1. Copy `addon/GoldIntel/` into `World of Warcraft/_forever_/Interface/AddOns/`, so the folder contains `GoldIntel.toc`.
+2. Fully restart the game. New addon files are read at launch, not on `/reload`.
+3. In the AddOns list, make sure **Gold Intel** is enabled. If the client says it's out of date, the TOC interface number has changed; see Troubleshooting.
+4. Log in and type `/gi diag`. This prints which game APIs are available on your client.
+
+## Commands
+| Command | Does |
+|---|---|
+| `/gi` | open or close the window |
+| `/gi diag` | run diagnostics and print the results |
+| `/gi start`, `/gi stop` | start or stop a farming session |
+
+## What it records (and when)
+| Data | Trigger | API |
+|---|---|---|
+| Character: name, class, race, level, faction, region | login | `UnitName`, `UnitClass`, `UnitRace`, `UnitFactionGroup`, `GetCurrentRegion` |
+| Gold and every change, with context (vendor, AH, mail, loot, quest, trainer, repair, trade) | `PLAYER_MONEY` | `GetMoney` |
+| Professions and skill | login, `SKILL_LINES_CHANGED` | `GetProfessions` + `GetProfessionInfo`; `GetSkillLineInfo` fallback (First Aid) |
+| Known recipes with **exact reagents and quantities** | when you open a profession window | `C_TradeSkillUI.GetAllRecipeIDs`, `GetRecipeInfo`, `GetRecipeSchematic` |
+| Bags (login/logout); bank (when opened) | — | `C_Container.*` (modern tabbed bank or classic containers, detected) |
+| Vendor prices | when a merchant opens | `GetMerchantItemID` + `C_MerchantFrame.GetItemInfo` / `GetMerchantItemInfo` |
+| Item names, quality, vendor price, class | whenever an item is seen | `C_Item.GetItemInfo` / `GetItemInfo` |
+| AH scan | **only when you click "Start scan"** | `C_AuctionHouse.ReplicateItems` + `GetReplicateItemInfo` |
+| Farming loot | during a session, as bag-count increases (not while a vendor/mail/AH/trade/bank window is open) | `BAG_UPDATE_DELAYED` |
+
+**It never:** buys, posts, cancels, sends mail or addon messages, reads other players' names, or makes network calls. Auction owner and bidder fields are not read.
+
+## Scanner
+- Open the Auction House, go to the **Scanner** tab, and click **Start scan**.
+- The full scan uses `ReplicateItems`. On Mainline that call allows one scan per 15 minutes per account, so the addon tracks your last successful scan and shows a countdown. The Forever throttle hasn't been verified; diagnostics will reveal it.
+- Results are read 500 per frame (configurable) to avoid freezing the game. The progress bar shows rows read out of the total.
+- **States:** `requesting` → `receiving` → `complete`; `partial` if you close the AH while it's reading; `failed` if the server doesn't respond within 90 s.
+- Partial scans are imported as partial. They never count as evidence that an item sold out.
+
+## Export
+Data is written to `WTF/Account/<ACCOUNT>/SavedVariables/GoldIntel.lua` when you log out, exit, or `/reload` (there's a "Save now" button). The companion imports that file. The export format is versioned (`schema = 1`).
+
+## Troubleshooting
+- **"Out of date":** after a patch, update `## Interface:` in `GoldIntel.toc` to the new value (`/dump select(4, GetBuildInfo())`), or enable out-of-date addons.
+- **No recipes:** open each profession window once per character.
+- **Scanner button disabled:** the AH must be open and the cooldown must be at zero.
+- **Errors:** the last 50 are stored in the export (`errors`) and counted in the Settings tab.
+
+## Verification status
+The addon passes a structural Lua lint (`tools/lua_lint.py`). It has **not yet been run in the game client.** See `RELEASE_CHECKLIST.md`, items A1–A8, for the in-client checks to do before relying on it.

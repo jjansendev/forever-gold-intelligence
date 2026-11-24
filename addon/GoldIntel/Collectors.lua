@@ -1,0 +1,261 @@
+-- Collectors: money, professions, recipes (with exact reagent quantities), inventory, vendors.
+-- Every observation carries a server timestamp `t`.
+local _, ns = ...
+
+-- ── item catalogue ─────────────────────────────────────────────────────────
+local function getItemInfo(itemID)
+  local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+  local ok, name, _, quality, itemLevel, reqLevel, _, _, stackCount, _, _, sellPrice, classID, subclassID =
+    ns.safe(fn, itemID)
+  if not ok or not name then return nil end
+  return name, quality, itemLevel, reqLevel, stackCount, sellPrice, classID, subclassID
+end
+
+function ns.catalogItem(itemID)
+  if not itemID or ns.isSecret(itemID) then return end
+  local items = GoldIntelDB.items
+  local e = items[itemID]
+  if e and e.name then return end
+  local name, quality, ilvl, req, stack, sell, cls, sub = getItemInfo(itemID)
+  if name then
+    items[itemID] = { name = name, q = quality, ilvl = ilvl, req = req, stack = stack, sell = sell,
+                      cls = cls, sub = sub, t = ns.now() }
+  end
+end
+
+-- ── money (with context so the companion can categorise transactions) ───────
+local context, contextUntil = "unknown", 0
+local openFrames = {}
+local function setOpen(name, open) openFrames[name] = open or nil end
+
+local function currentContext()
+  if ns.now() <= contextUntil then return context end
+  if openFrames.auction then return "auction" end
+  if openFrames.mail then return "mail" end
+  if openFrames.merchant then return "vendor" end
+  if openFrames.trainer then return "trainer" end
+  if openFrames.loot then return "loot" end
+  if openFrames.trade then return "trade" end
+  return "unknown"
+end
+
+local function pulse(ctx, seconds) context, contextUntil = ctx, ns.now() + (seconds or 2) end
+
+ns.on("AUCTION_HOUSE_SHOW", function() setOpen("auction", true) end)
+ns.on("AUCTION_HOUSE_CLOSED", function() setOpen("auction", false) end)
+ns.on("MAIL_SHOW", function() setOpen("mail", true) end)
+ns.on("MAIL_CLOSED", function() setOpen("mail", false) end)
+ns.on("MERCHANT_SHOW", function() setOpen("merchant", true) end)
+ns.on("MERCHANT_CLOSED", function() setOpen("merchant", false) end)
+ns.on("TRAINER_SHOW", function() setOpen("trainer", true) end)
+ns.on("TRAINER_CLOSED", function() setOpen("trainer", false) end)
+ns.on("LOOT_OPENED", function() setOpen("loot", true) end)
+ns.on("LOOT_CLOSED", function() setOpen("loot", false); pulse("loot", 1) end)
+ns.on("TRADE_SHOW", function() setOpen("trade", true) end)
+ns.on("TRADE_CLOSED", function() setOpen("trade", false) end)
+ns.on("QUEST_TURNED_IN", function() pulse("quest", 3) end)
+if hooksecurefunc and RepairAllItems then
+  hooksecurefunc("RepairAllItems", function() pulse("repair", 2) end)   -- post-hook only; no taint
+end
+
+local lastMoney
+local function readMoney()
+  local ok, m = ns.safe(GetMoney)
+  if ok and type(m) == "number" and not ns.isSecret(m) then return m end
+  return nil
+end
+
+ns.on("PLAYER_LOGIN", function()
+  lastMoney = readMoney()
+  local c = ns.char()
+  if lastMoney then c.money = { copper = lastMoney, t = ns.now() } end
+end)
+
+ns.on("PLAYER_MONEY", function()
+  local m = readMoney()
+  if not m then return end
+  local c = ns.char()
+  if lastMoney and m ~= lastMoney then
+    c.moneyLog = c.moneyLog or {}
+    c.seq = (c.seq or 0) + 1
+    table.insert(c.moneyLog, { seq = c.seq, t = ns.now(), delta = m - lastMoney, bal = m, ctx = currentContext() })
+    while #c.moneyLog > 5000 do table.remove(c.moneyLog, 1) end
+    ns.emit("MONEY", m - lastMoney, currentContext())
+  end
+  lastMoney = m
+  c.money = { copper = m, t = ns.now() }
+end)
+
+-- ── professions ────────────────────────────────────────────────────────────
+local function collectProfessions()
+  local c = ns.char()
+  local profs, t = {}, ns.now()
+  if ns.features.professions then
+    local ok, p1, p2, arch, fish, cook = ns.safe(GetProfessions)
+    if ok then
+      for _, idx in ipairs({ p1 or false, p2 or false, arch or false, fish or false, cook or false }) do
+        if idx then
+          local ok2, name, _, rank, maxRank, _, _, skillLine = ns.safe(GetProfessionInfo, idx)
+          if ok2 and name then
+            profs[name] = { skill = rank, max = maxRank, skillLine = skillLine, t = t, via = "GetProfessionInfo" }
+          end
+        end
+      end
+    end
+  end
+  -- Classic-style skill list: catches First Aid, which Mainline's GetProfessions no longer returns.
+  if ns.features.skillLines then
+    local ok, n = ns.safe(GetNumSkillLines)
+    if ok and type(n) == "number" then
+      for i = 1, n do
+        local ok2, name, isHeader, _, rank, _, _, maxRank = ns.safe(GetSkillLineInfo, i)
+        if ok2 and name and not isHeader and not profs[name] and maxRank and maxRank > 1 then
+          profs[name] = { skill = rank, max = maxRank, t = t, via = "GetSkillLineInfo" }
+        end
+      end
+    end
+  end
+  c.professions = profs
+  ns.emit("PROFESSIONS")
+end
+
+ns.on("PLAYER_LOGIN", collectProfessions)
+ns.on("SKILL_LINES_CHANGED", collectProfessions)
+
+-- ── recipes: exact reagents from the client's own schematic ─────────────────
+local function collectRecipes()
+  if not ns.features.recipes then return end
+  local okIds, ids = ns.safe(C_TradeSkillUI.GetAllRecipeIDs)
+  if not okIds or type(ids) ~= "table" then return end
+  local c, t = ns.char(), ns.now()
+  local profName
+  if C_TradeSkillUI.GetBaseProfessionInfo then
+    local okP, info = ns.safe(C_TradeSkillUI.GetBaseProfessionInfo)
+    if okP and type(info) == "table" then profName = info.professionName end
+  end
+  local n = 0
+  for _, id in ipairs(ids) do
+    local okI, info = ns.safe(C_TradeSkillUI.GetRecipeInfo, id)
+    if okI and type(info) == "table" and info.learned then
+      local rec = { name = info.name, prof = profName, diff = info.relativeDifficulty, t = t, reagents = {} }
+      local okS, sch = ns.safe(C_TradeSkillUI.GetRecipeSchematic, id, false)
+      if okS and type(sch) == "table" then
+        rec.out = sch.outputItemID
+        rec.qmin, rec.qmax = sch.quantityMin, sch.quantityMax
+        for _, slot in ipairs(sch.reagentSlotSchematics or {}) do
+          local r1 = slot.reagents and slot.reagents[1]
+          if r1 and r1.itemID and slot.quantityRequired and slot.quantityRequired > 0 then
+            table.insert(rec.reagents, { r1.itemID, slot.quantityRequired })
+            ns.catalogItem(r1.itemID)
+          end
+        end
+        if rec.out then ns.catalogItem(rec.out) end
+      end
+      c.recipes[id] = rec
+      n = n + 1
+    end
+  end
+  ns.emit("RECIPES", n)
+end
+
+ns.on("TRADE_SKILL_SHOW", collectRecipes)
+ns.on("TRADE_SKILL_LIST_UPDATE", collectRecipes)
+
+-- ── inventory ──────────────────────────────────────────────────────────────
+local function readContainers(indexes)
+  local counts = {}
+  for _, bag in ipairs(indexes) do
+    local okN, slots = ns.safe(C_Container.GetContainerNumSlots, bag)
+    if okN and type(slots) == "number" then
+      for slot = 1, slots do
+        local okI, info = ns.safe(C_Container.GetContainerItemInfo, bag, slot)
+        if okI and type(info) == "table" and info.itemID and not ns.isSecret(info.itemID) then
+          counts[info.itemID] = (counts[info.itemID] or 0) + (info.stackCount or 1)
+        end
+      end
+    end
+  end
+  return counts
+end
+
+function ns.bagCounts()
+  if not ns.features.bags then return nil end
+  local idx = {}
+  for b = 0, (NUM_BAG_SLOTS or 4) do table.insert(idx, b) end
+  return readContainers(idx)
+end
+
+local function bankIndexes()
+  local idx = {}
+  if ns.features.bankTabs then
+    local first = Enum.BagIndex.CharacterBankTab_1
+    for i = 0, 5 do table.insert(idx, first + i) end
+  else
+    table.insert(idx, BANK_CONTAINER or -1)
+    local nb, nbank = NUM_BAG_SLOTS or 4, NUM_BANKBAGSLOTS or 6
+    for b = nb + 1, nb + nbank do table.insert(idx, b) end
+  end
+  return idx
+end
+
+local function snapshotBags()
+  local counts = ns.bagCounts()
+  if not counts then return end
+  local c = ns.char()
+  c.inventory.bags = { t = ns.now(), items = counts }
+  for id in pairs(counts) do ns.catalogItem(id) end
+end
+
+ns.on("PLAYER_LOGIN", snapshotBags)
+ns.on("PLAYER_LOGOUT", snapshotBags)
+ns.on("BANKFRAME_OPENED", function()
+  if not ns.features.bags then return end
+  C_Timer.After(0.5, function()
+    local counts = readContainers(bankIndexes())
+    ns.char().inventory.bank = { t = ns.now(), items = counts }
+    for id in pairs(counts) do ns.catalogItem(id) end
+  end)
+end)
+
+-- ── vendor prices ──────────────────────────────────────────────────────────
+local function npcIdFromGUID(guid)
+  if not guid or ns.isSecret(guid) then return nil end
+  local kind, _, _, _, _, npcId = strsplit("-", guid)
+  if kind == "Creature" or kind == "Vehicle" then return tonumber(npcId) end
+  return nil
+end
+
+local function merchantItem(i)
+  if ns.features.merchantInfo2 then
+    local ok, info = ns.safe(C_MerchantFrame.GetItemInfo, i)
+    -- field names UNVERIFIED on Forever; fall through to the classic API if price is absent
+    if ok and type(info) == "table" and type(info.price) == "number" then
+      return info.price, info.stackCount, info.numAvailable, info.hasExtendedCost
+    end
+  end
+  if ns.features.merchantInfo then
+    local ok, _, _, price, qty, numAvail, _, _, extCost = ns.safe(GetMerchantItemInfo, i)
+    if ok then return price, qty, numAvail, extCost end
+  end
+  return nil
+end
+
+ns.on("MERCHANT_SHOW", function()
+  if not ns.features.merchant then return end
+  C_Timer.After(0.3, function()
+    local npcId = npcIdFromGUID(UnitGUID("npc"))
+    if not npcId then return end
+    local okN, n = ns.safe(GetMerchantNumItems)
+    if not okN or type(n) ~= "number" then return end
+    local v = { name = UnitName("npc"), zone = GetZoneText(), sub = GetSubZoneText(), t = ns.now(), items = {} }
+    for i = 1, n do
+      local okId, itemID = ns.safe(GetMerchantItemID, i)
+      local price, qty, avail, ext = merchantItem(i)
+      if okId and itemID and price and not ext then
+        v.items[itemID] = { price, qty or 1, (avail and avail >= 0) and 1 or 0 }   -- numAvailable -1 = unlimited
+        ns.catalogItem(itemID)
+      end
+    end
+    GoldIntelDB.vendors[npcId] = v
+  end)
+end)

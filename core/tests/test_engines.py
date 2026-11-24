@@ -1,0 +1,202 @@
+"""M5/M8/M9/M10 tests: market analysis, flipping, signals, allocation, alerts, crafting ranking,
+leveling planner, farming GPH, rankings and routes. All ids/prices are SYNTHETIC."""
+import json
+
+import pytest
+
+from goldintel.crafting.leveling import SkillBands, plan
+from goldintel.crafting.profit import Output, Reagent, Recipe
+from goldintel.crafting.ranking import rank
+from goldintel.crafting.valuation import CurrentMarketProvider, UserCostProvider
+from goldintel.db.repository import SQLiteRepository
+from goldintel.farming.engine import plan_route, rankings, session_gph, theoretical_gph
+from goldintel.fees import FeeModel
+from goldintel.flipping.engine import (STRATEGIES, CapitalRules, FlipOpportunity, allocate, check_alerts,
+                                       evaluate_flip, signal_for)
+from goldintel.ingest.service import IngestService
+from goldintel.market.analysis import analyse_item
+from goldintel.market.history import DAY_MS, HistoryService, epoch_day
+from goldintel.markets import canonical_market
+
+T0 = 1_795_000_000_000
+H = 3_600_000
+MKT = "forever.us.pvp.horde"
+FM = FeeModel()
+ORE, BAR = 9_000_001, 9_000_002
+
+
+class Market:
+    """Builds Blizzard-style snapshots with stable auction ids so demand can be estimated."""
+    def __init__(self):
+        self.repo = SQLiteRepository()
+        self.repo.upsert_market(canonical_market("us", "pvp", "horde"))
+        self.svc = IngestService(self.repo, clock=lambda: T0 + 400 * DAY_MS)
+        self.h = HistoryService(self.repo)
+        self.next_id = 1
+
+    def snap(self, ts, item, price, n=10, qty=20, sold_ids=(), keep=None):
+        auctions = []
+        ids = keep if keep is not None else []
+        for _ in range(n - len(ids)):
+            ids.append(self.next_id); self.next_id += 1
+        for i, aid in enumerate(ids):
+            auctions.append({"id": aid, "item": {"id": item}, "quantity": qty, "unit_price": price + i,
+                             "time_left": "VERY_LONG"})
+        self.svc.import_bytes("blizzard_api", json.dumps({"auctions": auctions}).encode(), market_id=MKT,
+                              observed_at=ts, scope="commodities")
+        return ids
+
+    def history(self, item, days, price_fn, n=10):
+        for d in range(days):
+            self.snap(T0 + d * DAY_MS, item, price_fn(d), n=n)
+            self.h.rollup_day(MKT, str(item), epoch_day(T0) + d)
+
+
+@pytest.fixture
+def mk():
+    return Market()
+
+
+def test_analysis_detects_spike_shortage_manipulation(mk):
+    mk.history(ORE, 20, lambda d: 1000 + (d % 3) * 10)
+    now = T0 + 20 * DAY_MS
+    mk.snap(now, ORE, 2500, n=2, qty=2)       # tiny supply at 2.5x price
+    a = analyse_item(mk.repo, mk.h, MKT, str(ORE), now + H)
+    codes = {f.code for f in a.flags}
+    assert {"price_spike", "supply_shortage", "possible_manipulation"} <= codes
+    assert a.hist_median_30d == pytest.approx(1010, abs=15)
+    assert signal_for(a).signal == "AVOID"
+
+
+def test_demand_estimate_from_disappearing_auctions(mk):
+    ids = mk.snap(T0, ORE, 1000, n=10)
+    mk.snap(T0 + 6 * H, ORE, 1000, n=10, keep=ids[4:])     # 4 auctions x 20 units vanished early
+    a = analyse_item(mk.repo, mk.h, MKT, str(ORE), T0 + 7 * H)
+    assert a.demand["method"] == "removed_early_upper_bound"
+    assert a.demand["units_per_day"] == pytest.approx(80 / 0.25, rel=0.01)
+
+
+def _flip_market(mk):
+    ids = None
+    for d in range(20):
+        ids = mk.snap(T0 + d * DAY_MS, ORE, 1000, n=10)
+        mk.h.rollup_day(MKT, str(ORE), epoch_day(T0) + d)
+    now = T0 + 20 * DAY_MS
+    mk.snap(now - 6 * H, ORE, 1000, n=10, keep=list(ids))
+    # some cheap listings appear today; 3 old auctions sold
+    cheap = [{"id": 90000 + i, "item": {"id": ORE}, "quantity": 20, "unit_price": 600, "time_left": "VERY_LONG"} for i in range(3)]
+    rest = [{"id": a, "item": {"id": ORE}, "quantity": 20, "unit_price": 1000, "time_left": "VERY_LONG"} for a in ids[3:]]
+    mk.svc.import_bytes("blizzard_api", json.dumps({"auctions": cheap + rest}).encode(), market_id=MKT,
+                        observed_at=now, scope="commodities")
+    return now
+
+
+def test_flip_found_and_explained(mk):
+    now = _flip_market(mk)
+    a = analyse_item(mk.repo, mk.h, MKT, str(ORE), now + H)
+    opp, why = evaluate_flip(mk.repo, a, STRATEGIES["aggressive"], house_type="faction", fee_model=FM)
+    assert opp is not None, why
+    assert opp.expected_resale_unit == 1000 and opp.units_available == 60 and opp.acquisition_cost == 36000
+    assert opp.expected_net_profit == 60 * 1000 - 3000 - 36000
+    assert opp.buy_below == int(950 / 1.10)
+    assert any("30-day median" in e for e in opp.explanation)
+    assert signal_for(a, flip=opp).signal == "BUY_NOW"
+
+
+def test_flip_rejected_without_history(mk):
+    mk.snap(T0, ORE, 500)
+    a = analyse_item(mk.repo, mk.h, MKT, str(ORE), T0 + H)
+    opp, why = evaluate_flip(mk.repo, a, STRATEGIES["balanced"], house_type="faction", fee_model=FM)
+    assert opp is None and "history" in why[0]
+
+
+def test_allocation_never_puts_bankroll_in_one_item():
+    def o(k, roi, cost, units=100, risk="low"):
+        return FlipOpportunity(MKT, k, None, "balanced", 0, units, cost, 0, 0, round(cost * roi), 0, roi,
+                               None, "high", risk, 0.9, 0, [], [])
+    opps = [o("a", 0.9, 1_000_000), o("b", 0.5, 1_000_000), o("c", 0.4, 1_000_000, risk="high")]
+    allocs, summ = allocate(opps, CapitalRules(bankroll=1_000_000, reserve=200_000, risk_tolerance="medium"))
+    assert summ["investable"] == 800_000 and summ["per_item_cap"] == 200_000
+    assert all(a.cost <= 200_000 for a in allocs) and len(allocs) == 2
+    assert {a.item_key for a in allocs} == {"a", "b"}             # high-risk excluded
+    assert summ["allocated"] <= 800_000
+
+
+def test_alerts_fire_only_on_live_prices(mk):
+    mk.snap(T0, ORE, 500)
+    mk.repo.conn.execute("INSERT INTO price_alert (market_id, item_key, direction, threshold, created_at) VALUES (?,?,?,?,?)",
+                         (MKT, str(ORE), "below", 600, T0))
+    assert len(check_alerts(mk.repo, mk.h, T0 + H)) == 1
+    assert check_alerts(mk.repo, mk.h, T0 + 10 * H) == []           # stale -> silent
+
+
+SMELT = Recipe(9_100_001, "Synthetic Smelt", "Mining", (Reagent(ORE, 1),), (Output(BAR, 1, 1),), source="synthetic")
+
+
+def test_crafting_rank_lists(mk):
+    mk.history(ORE, 10, lambda d: 1000)
+    mk.history(BAR, 10, lambda d: 1500)
+    now = T0 + 10 * DAY_MS
+    mk.snap(now, ORE, 700)                     # undervalued reagent today
+    mk.snap(now, BAR, 1500)
+    cur = CurrentMarketProvider(mk.h, MKT, now + H)
+    res = rank(mk.repo, mk.h, [SMELT], market_id=MKT, now=now + H, reagent_prices=cur, output_prices=cur,
+               fee_model=FM, house_type="faction", capital=100_000)
+    assert res["best_high_capital"][0]["recipe_id"] == SMELT.recipe_id
+    assert res["best_high_capital"][0]["profit"] == 1500 - 75 - 700
+    assert res["undervalued_materials"][0]["item_id"] == ORE
+    assert res["best_high_capital"][0]["explain"].startswith("Synthetic Smelt")
+
+
+def test_leveling_plan_cheapest_route_and_exclusions():
+    a = Recipe(1, "Cheap Yellow", "X", (Reagent(ORE, 1),), (Output(BAR, 1, 1),))
+    b = Recipe(2, "Pricey Orange", "X", (Reagent(ORE, 3),), (Output(BAR, 1, 1),))
+    c = Recipe(3, "No Bands", "X", (Reagent(ORE, 1),), (Output(BAR, 1, 1),))
+    bands = {1: SkillBands(1, 1, 20, 40), 2: SkillBands(1, 30, 45, 60)}
+    p = plan([a, b, c], bands, {1: 100, 2: 300, 3: 50}, current=1, target=45)
+    assert p.reachable and 3 in p.excluded
+    # at skill 1..: A chance (40-s)/39 -> cost 100/p; B is orange (300) until 30
+    first = p.steps[0]
+    assert first.recipe_id == 1
+    assert any(s.recipe_id == 2 for s in p.steps)
+    assert p.total_expected_cost == round(sum(min(100 / ((40 - s) / 39) if s < 40 else 1e18,
+                                                  300 if s < 30 else 300 / ((60 - s) / 30)) for s in range(1, 45)))
+    blocked = plan([a], bands, {1: 100}, current=1, target=45)
+    assert not blocked.reachable and blocked.blocked_at == 40
+
+
+def test_session_gph_and_rankings(mk):
+    repo = mk.repo
+    cid = repo.upsert_character("Farmer", "us", level=35)
+    repo.upsert_item(ORE, name="Ore", vendor_sell=5, class_id=7, subclass_id=7, source="test", updated_at=0)
+    repo.conn.execute("""INSERT INTO farming_session (character_id, started_at, ended_at, zone, source, notes,
+                         consumables_cost) VALUES (?,?,?,?,?,?,?)""",
+                      (cid, T0, T0 + 2 * H, "Arathi Highlands", "addon", json.dumps({"lootCopper": 20000}), 1000))
+    repo.conn.execute("INSERT INTO farming_session_item VALUES (1, ?, 100)", (ORE,))
+    prices = UserCostProvider({ORE: 1000})
+    g = session_gph(repo, 1, prices, fee_model=FM)
+    assert g.raw_gold == 20000 and g.item_value == 100_000 and g.est_ah_fees == 5000
+    assert g.net_estimated == 20000 + 95000 - 1000 and g.gph_net_estimated == round(114000 / 2)
+    assert g.category == "metal_stone" and any("sell-through" in a for a in g.assumptions)
+    r = rankings(repo, prices, fee_model=FM)
+    assert r["highest_gph"][0]["zone"] == "Arathi Highlands" and r["mid_level"]
+    assert r["highest_gph"][0]["evidence"] == "observed (few sessions)"
+
+
+def test_theoretical_gph_requires_inputs_and_sample(mk):
+    repo = mk.repo
+    repo.conn.execute("INSERT INTO loot_table_entry (npc_id, item_id, drop_rate, sample_size, source, verification) "
+                      "VALUES (5, ?, 0.5, 200, 'everloot', 'confirmed'), (5, ?, 0.9, 3, 'everloot', 'reported')", (ORE, BAR))
+    with pytest.raises(ValueError):
+        theoretical_gph(repo, npc_ids=[5], kills_per_hour=0, prices=UserCostProvider({}), fee_model=FM)
+    t = theoretical_gph(repo, npc_ids=[5], kills_per_hour=100, prices=UserCostProvider({ORE: 1000, BAR: 1}), fee_model=FM)
+    assert t["estimate"] and t["gross_gph"] == 50_000 and t["skipped"][0]["item_id"] == BAR
+
+
+def test_route_planner():
+    pts = [(0, 0), (10, 0), (10, 10), (0, 10), (5, 5)]
+    r = plan_route(pts)
+    assert sorted(r["order"]) == list(range(5)) and r["minutes_per_loop"] is None
+    sq = plan_route([(0, 0), (0, 10), (10, 0), (10, 10)], map_width_yards=1000, map_height_yards=1000,
+                    speed_yards_per_s=10)
+    assert sq["distance_yards"] == 400 and sq["minutes_per_loop"] == pytest.approx(0.7, abs=0.05)

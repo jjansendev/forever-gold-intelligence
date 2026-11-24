@@ -1,0 +1,205 @@
+"""Repository methods for reference and user data (mixed into SQLiteRepository)."""
+from __future__ import annotations
+
+import json
+from typing import Any, Iterable
+
+# Classic skill-line ids (stable since 1.x). Forever values are confirmed at runtime by the
+# addon, which records the skillLine it actually sees; mismatches raise a data-quality issue.
+PROFESSIONS: tuple[tuple[int, str, str], ...] = (
+    (171, "Alchemy", "primary_crafting"), (164, "Blacksmithing", "primary_crafting"),
+    (333, "Enchanting", "primary_crafting"), (202, "Engineering", "primary_crafting"),
+    (182, "Herbalism", "primary_gathering"), (165, "Leatherworking", "primary_crafting"),
+    (186, "Mining", "primary_gathering"), (393, "Skinning", "primary_gathering"),
+    (197, "Tailoring", "primary_crafting"), (185, "Cooking", "secondary"),
+    (129, "First Aid", "secondary"), (356, "Fishing", "secondary"),
+)
+PROFESSION_MAX_SKILL = 300   # verified cap (several guides); some recipes list skill > 300
+
+
+class AppRepoMixin:
+    conn: Any
+
+    # ── generic ─────────────────────────────────────────────────────────────
+    def query(self, sql: str, params: Iterable[Any] = ()) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(sql, tuple(params)).fetchall()]
+
+    def one(self, sql: str, params: Iterable[Any] = ()) -> dict | None:
+        r = self.conn.execute(sql, tuple(params)).fetchone()
+        return dict(r) if r else None
+
+    def seed_professions(self) -> None:
+        self.conn.executemany(
+            "INSERT OR IGNORE INTO profession (profession_id, name, kind, max_skill) VALUES (?,?,?,?)",
+            [(i, n, k, PROFESSION_MAX_SKILL) for i, n, k in PROFESSIONS])
+        self.conn.commit()
+
+    def profession_id(self, name: str) -> int | None:
+        r = self.one("SELECT profession_id FROM profession WHERE lower(name)=lower(?)", (name,))
+        return r["profession_id"] if r else None
+
+    # ── settings ────────────────────────────────────────────────────────────
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        r = self.one("SELECT value FROM user_setting WHERE key=?", (key,))
+        return json.loads(r["value"]) if r else default
+
+    def set_setting(self, key: str, value: Any) -> None:
+        self.conn.execute("INSERT INTO user_setting (key, value) VALUES (?,?) "
+                          "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
+        self.conn.commit()
+
+    # ── items ───────────────────────────────────────────────────────────────
+    def upsert_item(self, item_id: int, *, source: str, updated_at: int, name: str | None = None,
+                    quality: int | None = None, item_level: int | None = None,
+                    required_level: int | None = None, vendor_sell: int | None = None,
+                    stackable: int | None = None, verification: str = "unverified",
+                    class_id: int | None = None, subclass_id: int | None = None) -> None:
+        """Merge: a non-null incoming field overwrites; nulls never erase known values."""
+        self.conn.execute(
+            """INSERT INTO item (item_id, name, quality, item_level, required_level, vendor_sell, stackable,
+                 source, verification, updated_at, class_id, subclass_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(item_id) DO UPDATE SET
+                 name=COALESCE(excluded.name, item.name), quality=COALESCE(excluded.quality, item.quality),
+                 item_level=COALESCE(excluded.item_level, item.item_level),
+                 required_level=COALESCE(excluded.required_level, item.required_level),
+                 vendor_sell=COALESCE(excluded.vendor_sell, item.vendor_sell),
+                 stackable=COALESCE(excluded.stackable, item.stackable),
+                 class_id=COALESCE(excluded.class_id, item.class_id),
+                 subclass_id=COALESCE(excluded.subclass_id, item.subclass_id),
+                 source=excluded.source, verification=excluded.verification, updated_at=excluded.updated_at""",
+            (item_id, name, quality, item_level, required_level, vendor_sell, stackable, source, verification, updated_at,
+             class_id, subclass_id))
+
+    def items(self, ids: Iterable[int]) -> dict[int, dict]:
+        ids = list({int(i) for i in ids})
+        out: dict[int, dict] = {}
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            for r in self.query(f"SELECT * FROM item WHERE item_id IN ({','.join('?' * len(chunk))})", chunk):
+                out[r["item_id"]] = r
+        return out
+
+    # ── characters ──────────────────────────────────────────────────────────
+    def upsert_character(self, name: str, region: str, *, faction: str | None = None, cls: str | None = None,
+                         race: str | None = None, level: int | None = None, home_market_id: str | None = None) -> int:
+        self.conn.execute(
+            """INSERT INTO character (name, region, faction, class, race, level, home_market_id) VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(name, region) DO UPDATE SET faction=COALESCE(excluded.faction, character.faction),
+                 class=COALESCE(excluded.class, character.class), race=COALESCE(excluded.race, character.race),
+                 level=COALESCE(excluded.level, character.level),
+                 home_market_id=COALESCE(excluded.home_market_id, character.home_market_id)""",
+            (name, region, faction, cls, race, level, home_market_id))
+        self.conn.commit()
+        return self.one("SELECT character_id FROM character WHERE name=? AND region=?", (name, region))["character_id"]
+
+    def characters(self) -> list[dict]:
+        return self.query("SELECT * FROM character ORDER BY name")
+
+    def set_profession(self, character_id: int, profession_id: int, skill: int, max_skill: int, observed_at: int) -> None:
+        self.conn.execute(
+            """INSERT INTO character_profession VALUES (?,?,?,?,?) ON CONFLICT(character_id, profession_id)
+               DO UPDATE SET skill=excluded.skill, max_skill=excluded.max_skill, observed_at=excluded.observed_at
+               WHERE excluded.observed_at >= character_profession.observed_at""",
+            (character_id, profession_id, skill, max_skill, observed_at))
+
+    def character_professions(self, character_id: int) -> list[dict]:
+        return self.query("""SELECT p.name, p.profession_id, p.kind, cp.skill, cp.max_skill, cp.observed_at
+                             FROM character_profession cp JOIN profession p USING (profession_id)
+                             WHERE cp.character_id=? ORDER BY p.kind, p.name""", (character_id,))
+
+    def set_known_recipes(self, character_id: int, recipe_ids: Iterable[int], observed_at: int) -> None:
+        self.conn.executemany(
+            """INSERT INTO character_recipe VALUES (?,?,?) ON CONFLICT(character_id, recipe_id)
+               DO UPDATE SET observed_at=MAX(observed_at, excluded.observed_at)""",
+            [(character_id, int(r), observed_at) for r in recipe_ids])
+
+    def known_recipe_ids(self, character_id: int | None = None) -> set[int]:
+        q = "SELECT DISTINCT recipe_id FROM character_recipe" + (" WHERE character_id=?" if character_id else "")
+        return {r["recipe_id"] for r in self.query(q, (character_id,) if character_id else ())}
+
+    def replace_inventory(self, character_id: int, location: str, items: dict[int, int], observed_at: int) -> None:
+        self.conn.executemany("INSERT OR REPLACE INTO inventory_snapshot VALUES (?,?,?,?,?)",
+                              [(character_id, location, i, q, observed_at) for i, q in items.items() if q > 0])
+
+    def latest_inventory(self, character_id: int) -> list[dict]:
+        return self.query(
+            """SELECT s.location, s.item_id, s.quantity, s.observed_at FROM inventory_snapshot s
+               JOIN (SELECT location, MAX(observed_at) t FROM inventory_snapshot WHERE character_id=? GROUP BY location) m
+                 ON s.location=m.location AND s.observed_at=m.t
+               WHERE s.character_id=? ORDER BY s.location, s.item_id""", (character_id, character_id))
+
+    # ── recipes ─────────────────────────────────────────────────────────────
+    def upsert_recipe(self, *, recipe_id: int, name: str, profession_id: int, reagents: list[tuple[int, int]],
+                      outputs: list[tuple[int, int, int]], source: str, verification: str,
+                      required_skill: int | None = None, game_build: str | None = None,
+                      skill_colors: tuple[int | None, int | None, int | None, int | None] | None = None,
+                      learned_from: str | None = None) -> None:
+        o, y, g, gr = skill_colors or (None, None, None, None)
+        self.conn.execute(
+            """INSERT INTO recipe (recipe_id, name, profession_id, required_skill, skill_orange, skill_yellow,
+                 skill_green, skill_grey, learned_from, source, verification, game_build)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(recipe_id) DO UPDATE SET name=excluded.name, profession_id=excluded.profession_id,
+                 required_skill=COALESCE(excluded.required_skill, recipe.required_skill),
+                 skill_orange=COALESCE(excluded.skill_orange, recipe.skill_orange),
+                 skill_yellow=COALESCE(excluded.skill_yellow, recipe.skill_yellow),
+                 skill_green=COALESCE(excluded.skill_green, recipe.skill_green),
+                 skill_grey=COALESCE(excluded.skill_grey, recipe.skill_grey),
+                 learned_from=COALESCE(excluded.learned_from, recipe.learned_from),
+                 source=excluded.source, verification=excluded.verification, game_build=excluded.game_build""",
+            (recipe_id, name, profession_id, required_skill, o, y, g, gr, learned_from, source, verification, game_build))
+        self.conn.execute("DELETE FROM recipe_reagent WHERE recipe_id=?", (recipe_id,))
+        self.conn.execute("DELETE FROM recipe_output WHERE recipe_id=?", (recipe_id,))
+        self.conn.executemany("INSERT INTO recipe_reagent VALUES (?,?,?)", [(recipe_id, i, q) for i, q in reagents])
+        self.conn.executemany("INSERT INTO recipe_output (recipe_id, item_id, qty_min, qty_max) VALUES (?,?,?,?)",
+                              [(recipe_id, i, a, b) for i, a, b in outputs])
+
+    def recipes(self, profession_id: int | None = None) -> list:
+        from ..crafting.profit import Output, Reagent, Recipe
+        rows = self.query("SELECT r.*, p.name AS profession FROM recipe r JOIN profession p USING (profession_id)"
+                          + (" WHERE r.profession_id=?" if profession_id else "") + " ORDER BY r.recipe_id",
+                          (profession_id,) if profession_id else ())
+        reag: dict[int, list] = {}
+        outs: dict[int, list] = {}
+        for r in self.query("SELECT * FROM recipe_reagent"):
+            reag.setdefault(r["recipe_id"], []).append(Reagent(r["item_id"], r["quantity"]))
+        for r in self.query("SELECT * FROM recipe_output"):
+            outs.setdefault(r["recipe_id"], []).append(Output(r["item_id"], r["qty_min"], r["qty_max"], r["qty_expected"]))
+        result = []
+        for r in rows:
+            if r["recipe_id"] not in outs:
+                continue  # enchants without an item output can't be priced on the AH
+            result.append(Recipe(r["recipe_id"], r["name"], r["profession"], tuple(reag.get(r["recipe_id"], [])),
+                                 tuple(outs[r["recipe_id"]]), r["required_skill"], r["source"], r["verification"]))
+        return result
+
+    def recipe_rows(self) -> dict[int, dict]:
+        return {r["recipe_id"]: r for r in self.query("SELECT * FROM recipe")}
+
+    # ── vendors ─────────────────────────────────────────────────────────────
+    def add_vendor_price(self, npc_id: int, vendor_name: str, item_id: int, price: int, unit_qty: int,
+                         limited: bool, observed_at: int, source: str, zone: str | None = None) -> None:
+        self.conn.execute("INSERT OR IGNORE INTO vendor (npc_id, name, zone, source) VALUES (?,?,?,?)",
+                          (npc_id, vendor_name, zone, source))
+        self.conn.execute("INSERT OR IGNORE INTO vendor_price VALUES (?,?,?,?,?,?,?)",
+                          (npc_id, item_id, price, unit_qty, int(limited), observed_at, source))
+
+    def vendor_buy_prices(self) -> dict[int, tuple[int, str, int]]:
+        """Cheapest *unlimited* vendor price per unit, latest observation per vendor/item."""
+        rows = self.query(
+            """SELECT vp.item_id, vp.price, vp.unit_qty, vp.source, vp.observed_at FROM vendor_price vp
+               JOIN (SELECT npc_id, item_id, MAX(observed_at) t FROM vendor_price GROUP BY npc_id, item_id) m
+                 ON vp.npc_id=m.npc_id AND vp.item_id=m.item_id AND vp.observed_at=m.t
+               WHERE vp.limited=0""")
+        best: dict[int, tuple[int, str, int]] = {}
+        for r in rows:
+            per = -(-r["price"] // max(1, r["unit_qty"]))
+            if r["item_id"] not in best or per < best[r["item_id"]][0]:
+                best[r["item_id"]] = (per, r["source"], r["observed_at"])
+        return best
+
+    # ── diagnostics ─────────────────────────────────────────────────────────
+    def set_diagnostic(self, character_id: int | None, check: str, ok: bool, detail: str | None,
+                       build: str | None, observed_at: int) -> None:
+        self.conn.execute("INSERT OR REPLACE INTO addon_diagnostic VALUES (?,?,?,?,?,?)",
+                          (character_id, check, int(ok), detail, build, observed_at))

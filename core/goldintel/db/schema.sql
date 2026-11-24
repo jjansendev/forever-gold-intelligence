@@ -1,0 +1,393 @@
+-- Forever Gold Intelligence schema v2
+-- Conventions: money = INTEGER copper; timestamps = INTEGER unix milliseconds (UTC);
+-- every fact row carries source + verification/confidence. Raw tables are append-only.
+
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version     INTEGER PRIMARY KEY,
+    applied_at  INTEGER NOT NULL
+);
+
+-- ── Markets ────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS market (
+    market_id   TEXT PRIMARY KEY,                 -- forever.us.normal.alliance | forever.us.house-110 (provisional)
+    region      TEXT NOT NULL CHECK (region IN ('us','eu','kr','tw','cn')),
+    ruleset     TEXT,                             -- normal|pvp|rp|rppvp|NULL when unknown
+    faction     TEXT CHECK (faction IN ('alliance','horde','neutral') OR faction IS NULL),
+    house_type  TEXT NOT NULL CHECK (house_type IN ('faction','neutral','unknown')),
+    provisional INTEGER NOT NULL DEFAULT 0,       -- 1 = identity not yet verified
+    note        TEXT
+);
+
+CREATE TABLE IF NOT EXISTS market_alias (
+    source      TEXT NOT NULL,                    -- blizzard | ahfyi | addon | ...
+    external_id TEXT NOT NULL,                    -- e.g. us:house:110 or forever.normal.alliance.us
+    market_id   TEXT NOT NULL REFERENCES market(market_id),
+    verified    INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (source, external_id)
+);
+
+-- ── Items ──────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS item (
+    item_id       INTEGER PRIMARY KEY,
+    name          TEXT,
+    quality       INTEGER,                        -- 0 poor .. 5 legendary
+    item_level    INTEGER,
+    required_level INTEGER,
+    vendor_sell   INTEGER,                        -- copper, NULL = unknown
+    stackable     INTEGER,
+    is_commodity  INTEGER,
+    class_id      INTEGER,                        -- client item class (7 = trade goods)
+    subclass_id   INTEGER,
+    source        TEXT NOT NULL,
+    verification  TEXT NOT NULL DEFAULT 'unverified' CHECK (verification IN ('confirmed','reported','unverified')),
+    updated_at    INTEGER NOT NULL
+);
+
+-- ── Ingestion (raw, append-only) ───────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS ingest_batch (
+    batch_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    source        TEXT NOT NULL,                  -- blizzard_api|ahfyi|addon|csv|json|manual
+    content_sha256 TEXT NOT NULL UNIQUE,          -- batch-level dedup
+    market_id     TEXT REFERENCES market(market_id),
+    observed_at   INTEGER NOT NULL,               -- snapshot time
+    ingested_at   INTEGER NOT NULL,
+    complete      INTEGER NOT NULL DEFAULT 1,     -- 0 = partial scan
+    scope         TEXT NOT NULL DEFAULT 'all',    -- all|items|commodities|item-list: what the batch claims to cover
+    rows_accepted INTEGER NOT NULL DEFAULT 0,
+    rows_rejected INTEGER NOT NULL DEFAULT 0,
+    rows_duplicate INTEGER NOT NULL DEFAULT 0,
+    status        TEXT NOT NULL CHECK (status IN ('ok','partial','failed')),
+    note          TEXT
+);
+
+CREATE TABLE IF NOT EXISTS ingest_rejection (
+    batch_id   INTEGER NOT NULL REFERENCES ingest_batch(batch_id),
+    row_ref    TEXT,
+    reason     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auction_observation (
+    obs_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id      INTEGER NOT NULL REFERENCES ingest_batch(batch_id),
+    source        TEXT NOT NULL,
+    market_id     TEXT NOT NULL REFERENCES market(market_id),
+    item_key      TEXT NOT NULL,                  -- "itemId" or "itemId|variant" (variants never flattened)
+    item_id       INTEGER NOT NULL,
+    item_level    INTEGER,
+    auction_ref   TEXT NOT NULL,                  -- source auction id, or entry hash for aggregated rows
+    quantity      INTEGER NOT NULL CHECK (quantity > 0),
+    unit_buyout   INTEGER CHECK (unit_buyout IS NULL OR unit_buyout > 0),
+    stack_buyout  INTEGER,
+    bid           INTEGER,                        -- whole stack
+    time_left     TEXT,                           -- SHORT|MEDIUM|LONG|VERY_LONG|UNKNOWN
+    listing_count INTEGER NOT NULL DEFAULT 1,     -- >1 when source pre-aggregates identical listings
+    observed_at   INTEGER NOT NULL,
+    confidence    REAL NOT NULL CHECK (confidence BETWEEN 0 AND 1),
+    UNIQUE (source, market_id, auction_ref, observed_at)
+);
+CREATE INDEX IF NOT EXISTS ix_obs_item_time ON auction_observation (market_id, item_key, observed_at);
+CREATE INDEX IF NOT EXISTS ix_obs_batch ON auction_observation (batch_id);
+
+-- ── Derived (rebuildable) ──────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS price_daily (
+    market_id     TEXT NOT NULL,
+    item_key      TEXT NOT NULL,
+    day           INTEGER NOT NULL,               -- UTC epoch day
+    min_unit      INTEGER, p10_unit INTEGER, median_unit INTEGER, mean_unit INTEGER, max_unit INTEGER,
+    market_value  INTEGER,                        -- floor-weighted, outliers removed
+    units_listed  INTEGER NOT NULL,               -- mean units per snapshot that day
+    listings      INTEGER NOT NULL,
+    snapshots     INTEGER NOT NULL,
+    outliers_removed INTEGER NOT NULL,
+    sources       TEXT NOT NULL,                  -- comma list
+    confidence    REAL NOT NULL,
+    computed_at   INTEGER NOT NULL,
+    PRIMARY KEY (market_id, item_key, day)
+);
+
+CREATE TABLE IF NOT EXISTS data_quality_issue (
+    issue_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL,                     -- source_disagreement|stale_market|thin_market|outlier|missing_item
+    market_id  TEXT, item_key TEXT, day INTEGER,
+    detail     TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+-- ── Game reference data ────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS profession (
+    profession_id INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL UNIQUE,
+    kind          TEXT NOT NULL CHECK (kind IN ('primary_gathering','primary_crafting','secondary')),
+    max_skill     INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS recipe (
+    recipe_id       INTEGER PRIMARY KEY,          -- spell id
+    name            TEXT NOT NULL,
+    profession_id   INTEGER NOT NULL REFERENCES profession(profession_id),
+    required_skill  INTEGER,
+    required_level  INTEGER,
+    skill_orange INTEGER, skill_yellow INTEGER, skill_green INTEGER, skill_grey INTEGER,
+    learned_from    TEXT,                         -- trainer|vendor|drop|quest|discovery|unknown
+    learned_from_ref TEXT,
+    specialization  TEXT,
+    source          TEXT NOT NULL,
+    verification    TEXT NOT NULL DEFAULT 'unverified' CHECK (verification IN ('confirmed','reported','unverified')),
+    game_build      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS recipe_reagent (
+    recipe_id  INTEGER NOT NULL REFERENCES recipe(recipe_id),
+    item_id    INTEGER NOT NULL,
+    quantity   INTEGER NOT NULL CHECK (quantity > 0),
+    PRIMARY KEY (recipe_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS recipe_output (
+    recipe_id    INTEGER NOT NULL REFERENCES recipe(recipe_id),
+    item_id      INTEGER NOT NULL,
+    qty_min      INTEGER NOT NULL CHECK (qty_min > 0),
+    qty_max      INTEGER NOT NULL,
+    qty_expected REAL,                            -- NULL = use (min+max)/2, flagged as assumption
+    PRIMARY KEY (recipe_id, item_id),
+    CHECK (qty_max >= qty_min)
+);
+
+CREATE TABLE IF NOT EXISTS vendor (
+    npc_id   INTEGER PRIMARY KEY,
+    name     TEXT NOT NULL,
+    zone     TEXT,
+    faction  TEXT,
+    source   TEXT NOT NULL,
+    verification TEXT NOT NULL DEFAULT 'unverified'
+);
+
+CREATE TABLE IF NOT EXISTS vendor_price (
+    npc_id      INTEGER NOT NULL REFERENCES vendor(npc_id),
+    item_id     INTEGER NOT NULL,
+    price       INTEGER NOT NULL CHECK (price >= 0),  -- copper per purchase unit
+    unit_qty    INTEGER NOT NULL DEFAULT 1,
+    limited     INTEGER NOT NULL DEFAULT 0,
+    observed_at INTEGER NOT NULL,
+    source      TEXT NOT NULL,
+    PRIMARY KEY (npc_id, item_id, observed_at)
+);
+
+CREATE TABLE IF NOT EXISTS farm_location (
+    location_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    zone TEXT NOT NULL, subzone TEXT,
+    map_id INTEGER, x REAL, y REAL,               -- NULL unless verified
+    level_min INTEGER, level_max INTEGER,
+    category TEXT NOT NULL,
+    faction_access TEXT,                          -- alliance|horde|both|contested
+    difficulty TEXT,
+    notes TEXT,
+    source TEXT NOT NULL,
+    verification TEXT NOT NULL DEFAULT 'unverified'
+);
+
+CREATE TABLE IF NOT EXISTS loot_table_entry (
+    location_id INTEGER REFERENCES farm_location(location_id),
+    npc_id      INTEGER,
+    object_id   INTEGER,
+    item_id     INTEGER NOT NULL,
+    drop_rate   REAL,                             -- NULL = unknown; never guessed
+    sample_size INTEGER,
+    source      TEXT NOT NULL,
+    verification TEXT NOT NULL DEFAULT 'unverified'
+);
+
+-- ── User data ──────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS character (
+    character_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name   TEXT NOT NULL,
+    region TEXT NOT NULL,
+    faction TEXT, class TEXT, race TEXT, level INTEGER,
+    home_market_id TEXT REFERENCES market(market_id),
+    UNIQUE (name, region)
+);
+
+CREATE TABLE IF NOT EXISTS character_profession (
+    character_id INTEGER NOT NULL REFERENCES character(character_id),
+    profession_id INTEGER NOT NULL REFERENCES profession(profession_id),
+    skill INTEGER NOT NULL, max_skill INTEGER NOT NULL,
+    observed_at INTEGER NOT NULL,
+    PRIMARY KEY (character_id, profession_id)
+);
+
+CREATE TABLE IF NOT EXISTS character_recipe (
+    character_id INTEGER NOT NULL REFERENCES character(character_id),
+    recipe_id INTEGER NOT NULL,
+    observed_at INTEGER NOT NULL,
+    PRIMARY KEY (character_id, recipe_id)
+);
+
+CREATE TABLE IF NOT EXISTS farming_session (
+    session_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    character_id INTEGER REFERENCES character(character_id),
+    location_id INTEGER REFERENCES farm_location(location_id),
+    started_at INTEGER NOT NULL, ended_at INTEGER,
+    start_money INTEGER, end_money INTEGER,
+    consumables_cost INTEGER NOT NULL DEFAULT 0,
+    zone TEXT,
+    notes TEXT,
+    external_ref TEXT UNIQUE,                     -- addon session id; makes re-import idempotent
+    source TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS farming_session_item (
+    session_id INTEGER NOT NULL REFERENCES farming_session(session_id),
+    item_id INTEGER NOT NULL,
+    quantity INTEGER NOT NULL,
+    PRIMARY KEY (session_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS crafting_session (
+    session_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    character_id INTEGER REFERENCES character(character_id),
+    recipe_id INTEGER NOT NULL,
+    crafts INTEGER NOT NULL,
+    material_cost INTEGER,
+    occurred_at INTEGER NOT NULL,
+    source TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS gold_transaction (
+    tx_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    character_id INTEGER REFERENCES character(character_id),
+    occurred_at INTEGER NOT NULL,
+    amount INTEGER NOT NULL,                      -- signed copper
+    category TEXT NOT NULL,
+    item_id INTEGER, quantity INTEGER,
+    source TEXT NOT NULL, source_ref TEXT,
+    confidence REAL NOT NULL,
+    fingerprint TEXT NOT NULL,
+    duplicate_of INTEGER REFERENCES gold_transaction(tx_id),
+    batch_id INTEGER REFERENCES ingest_batch(batch_id),
+    UNIQUE (source, source_ref)
+);
+CREATE INDEX IF NOT EXISTS ix_tx_fp ON gold_transaction (fingerprint);
+
+CREATE TABLE IF NOT EXISTS market_recommendation (
+    rec_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at INTEGER NOT NULL,
+    kind TEXT NOT NULL,                           -- flip|craft|farm|invest
+    signal TEXT,                                  -- BUY_NOW|SELL_NOW|HOLD|STOCKPILE|AVOID|WATCH
+    market_id TEXT, item_key TEXT, recipe_id INTEGER, location_id INTEGER,
+    payload_json TEXT NOT NULL,                   -- full explainable calculation
+    data_as_of INTEGER NOT NULL,
+    confidence REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS watchlist (
+    market_id TEXT NOT NULL, item_key TEXT NOT NULL,
+    alert_below INTEGER, alert_above INTEGER,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (market_id, item_key)
+);
+
+-- ── v2: addon-derived and app tables ───────────────────────────────────────
+CREATE TABLE IF NOT EXISTS inventory_snapshot (
+    character_id INTEGER NOT NULL REFERENCES character(character_id),
+    location     TEXT NOT NULL CHECK (location IN ('bags','bank','reagentbank','mail')),
+    item_id      INTEGER NOT NULL,
+    quantity     INTEGER NOT NULL CHECK (quantity > 0),
+    observed_at  INTEGER NOT NULL,
+    PRIMARY KEY (character_id, location, item_id, observed_at)
+);
+
+CREATE TABLE IF NOT EXISTS loot_event (
+    character_id INTEGER NOT NULL REFERENCES character(character_id),
+    occurred_at  INTEGER NOT NULL,
+    seq          INTEGER NOT NULL,                -- per-character sequence from the addon
+    item_id      INTEGER,                         -- NULL for money loot
+    quantity     INTEGER NOT NULL,
+    copper       INTEGER NOT NULL DEFAULT 0,
+    session_ref  TEXT,
+    source       TEXT NOT NULL,
+    PRIMARY KEY (character_id, seq, occurred_at)
+);
+
+CREATE TABLE IF NOT EXISTS addon_diagnostic (
+    character_id INTEGER REFERENCES character(character_id),
+    check_name   TEXT NOT NULL,
+    ok           INTEGER NOT NULL,
+    detail       TEXT,
+    client_build TEXT,
+    observed_at  INTEGER NOT NULL,
+    PRIMARY KEY (character_id, check_name)
+);
+
+CREATE TABLE IF NOT EXISTS price_alert (
+    alert_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    market_id  TEXT NOT NULL,
+    item_key   TEXT NOT NULL,
+    direction  TEXT NOT NULL CHECK (direction IN ('below','above')),
+    threshold  INTEGER NOT NULL CHECK (threshold > 0),
+    active     INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    last_triggered_at INTEGER,
+    last_value INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS portfolio_position (
+    position_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    character_id INTEGER REFERENCES character(character_id),
+    market_id   TEXT NOT NULL,
+    item_key    TEXT NOT NULL,
+    quantity    INTEGER NOT NULL CHECK (quantity > 0),
+    unit_cost   INTEGER NOT NULL CHECK (unit_cost >= 0),
+    acquired_at INTEGER NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','sold','written_off')),
+    closed_at   INTEGER,
+    unit_sale   INTEGER,
+    source      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_setting (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS advisor_message (
+    msg_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL,
+    role       TEXT NOT NULL CHECK (role IN ('user','assistant','tool')),
+    content    TEXT NOT NULL,
+    tool_json  TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_advisor_conv ON advisor_message (conversation_id, msg_id);
+
+CREATE TABLE IF NOT EXISTS world_position (
+    kind       TEXT NOT NULL CHECK (kind IN ('npc','object','node')),
+    ref_id     INTEGER NOT NULL,
+    name       TEXT,
+    map_id     INTEGER NOT NULL,
+    x          REAL NOT NULL CHECK (x BETWEEN 0 AND 100),
+    y          REAL NOT NULL CHECK (y BETWEEN 0 AND 100),
+    level      INTEGER,
+    source     TEXT NOT NULL,
+    captured_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, ref_id, map_id, x, y, source)
+);
+CREATE INDEX IF NOT EXISTS ix_world_map ON world_position (map_id, kind);
+
+CREATE TABLE IF NOT EXISTS gold_snapshot (
+    character_id INTEGER NOT NULL REFERENCES character(character_id),
+    observed_at  INTEGER NOT NULL,
+    copper       INTEGER NOT NULL CHECK (copper >= 0),
+    source       TEXT NOT NULL,
+    PRIMARY KEY (character_id, observed_at)
+);
+
+CREATE TABLE IF NOT EXISTS recipe_difficulty_obs (
+    character_id INTEGER NOT NULL REFERENCES character(character_id),
+    recipe_id    INTEGER NOT NULL,
+    skill        INTEGER NOT NULL,                -- character skill when observed
+    difficulty   INTEGER NOT NULL,                -- 0 orange(optimal) 1 yellow 2 green 3 grey (Enum.TradeskillRelativeDifficulty)
+    observed_at  INTEGER NOT NULL,
+    PRIMARY KEY (character_id, recipe_id, skill)
+);

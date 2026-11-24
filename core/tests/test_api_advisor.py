@@ -1,0 +1,186 @@
+"""M11/M13 tests: HTTP API (routing, validation, auth, static safety) and the AI advisor
+(tools, grounding check, provider adapters, history). Uses the SAMPLE database builder."""
+import json
+import sys
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+from make_sample_db import build  # noqa: E402
+
+from goldintel.advisor.advisor import Advisor, ModelTurn, extract_amounts, ground  # noqa: E402
+from goldintel.advisor.providers import AnthropicProvider, OpenAICompatibleProvider  # noqa: E402
+from goldintel.api.server import ApiError, App, make_handler  # noqa: E402
+from goldintel.db.repository import SQLiteRepository  # noqa: E402
+from goldintel.services import Services  # noqa: E402
+from goldintel.sources.http import HttpClient, Response  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def db(tmp_path_factory):
+    return build(str(tmp_path_factory.mktemp("s") / "sample.db"))
+
+
+@pytest.fixture
+def app(db):
+    return App(db)
+
+
+def call(app, method, path, query=None, body=b""):
+    return app.dispatch(method, path, query or {}, body if isinstance(body, bytes) else json.dumps(body).encode())
+
+
+# ── API ────────────────────────────────────────────────────────────────────
+def test_core_routes(app):
+    st = call(app, "GET", "/api/status")
+    assert st["sample_data"] is True and st["default_market"] == "forever.us.pvp.horde"
+    ov = call(app, "GET", "/api/overview")
+    assert ov["best_craft"] and ov["profession_performance"]
+    items = call(app, "GET", "/api/items", {"q": "Sample"})
+    assert items and all("observed_at" in i and "confidence" in i for i in items)
+    d = call(app, "GET", f"/api/items/{items[0]['item_key']}")
+    assert d["history"] and d["signal"]["signal"] in {"BUY_NOW", "SELL_NOW", "HOLD", "STOCKPILE", "AVOID", "WATCH"}
+    assert call(app, "GET", "/api/crafting", {"method": "historical"})["method"] == "historical"
+    assert "opportunities" in call(app, "GET", "/api/flips", {"strategy": "aggressive"})
+    assert call(app, "GET", "/api/farming")["rankings"]["highest_gph"]
+    assert call(app, "GET", "/api/ledger", {"days": "30"})["lifetime"]["transactions"] > 0
+    assert any(c["professions"] for c in call(app, "GET", "/api/characters"))
+    assert call(app, "GET", "/api/portfolio")["positions"]
+
+
+@pytest.mark.parametrize("method,path,query,body,status", [
+    ("GET", "/api/flips", {"strategy": "yolo"}, b"", 400),
+    ("GET", "/api/items", {"market": "forever.eu.rp.horde"}, b"", 404),
+    ("GET", "/api/crafting", {"method": "magic"}, b"", 400),
+    ("GET", "/api/items", {"limit": "abc"}, b"", 400),
+    ("POST", "/api/settings", None, {"ruleset": "hardcore"}, 400),
+    ("POST", "/api/settings", None, {"api_key": "x"}, 400),
+    ("POST", "/api/alerts", None, {"market_id": "forever.us.pvp.horde", "item_key": "1", "direction": "sideways", "threshold": "1g"}, 400),
+    ("POST", "/api/capital-plan", None, {"bankroll": "lots"}, 400),
+    ("POST", "/api/recipes/9100002/bands", None, {"orange": 50, "yellow": 10, "green": 60, "grey": 70}, 400),
+    ("POST", "/api/import/savedvariables", None, b'GoldIntelDB = os.exit()', 400),
+    ("POST", "/api/advisor/chat", None, b"not json", 400),
+    ("GET", "/api/nope", None, b"", 404),
+])
+def test_validation_errors(app, method, path, query, body, status):
+    with pytest.raises(ApiError) as e:
+        call(app, method, path, query, body)
+    assert e.value.status == status
+
+
+def test_capital_plan_respects_reserve(app):
+    r = call(app, "POST", "/api/capital-plan", body={"bankroll": "10g", "reserve": "4g", "strategy": "aggressive"})
+    assert r["summary"]["investable"] == 60000 and r["summary"]["allocated"] <= 60000
+
+
+def test_import_observations_csv(app):
+    r = call(app, "POST", "/api/import/observations", {"format": "csv", "observed_at": "1795000000000"},
+             b"item_id,quantity,unit_buyout\n9000001,5,900\n")
+    assert r["accepted"] == 1
+
+
+@pytest.fixture
+def server(db, monkeypatch):
+    from http.server import ThreadingHTTPServer
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(App(db), "s3cret"))
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.shutdown()
+
+
+def _get(url, token=None):
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"} if token else {})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, r.read(), dict(r.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), dict(e.headers)
+
+
+def test_http_auth_static_and_traversal(server):
+    assert _get(server + "/api/status")[0] == 401
+    assert _get(server + "/api/status", "wrong")[0] == 401
+    code, body, hdr = _get(server + "/api/status", "s3cret")
+    assert code == 200 and json.loads(body)["sample_data"] is True
+    assert "Content-Security-Policy" in hdr and hdr["X-Content-Type-Options"] == "nosniff"
+    code, body, _ = _get(server + "/")
+    assert code == 200 and b"Gold Intel" in body
+    for evil in ("/../core/goldintel/db/schema.sql", "/%2e%2e/%2e%2e/etc/passwd", "/..%2f..%2fREADME.md"):
+        assert _get(server + evil)[0] == 404
+
+
+def test_refuses_public_bind_without_token(monkeypatch, db):
+    from goldintel.api.server import serve
+    monkeypatch.delenv("GOLDINTEL_API_TOKEN", raising=False)
+    with pytest.raises(SystemExit):
+        serve(db, host="0.0.0.0", port=0)
+
+
+# ── advisor ────────────────────────────────────────────────────────────────
+def test_grounding_flags_invented_amounts():
+    text, bad = ground("Buy at 12g 5s and sell for 99g.", [{"price": 120500}])
+    assert bad == ["99g"] and "99g [unverified]" in text and "12g 5s [unverified]" not in text
+    _, ok = ground("Roughly 12g profit.", [{"profit": 123456}])   # rounded display of a real value
+    assert ok == []
+    assert extract_amounts("3,400c and 1.5k gold") == [("3,400c", 3400), ("1.5k gold", 15_000_000)]
+
+
+def test_rule_based_advisor_answers_from_data(db):
+    svc = Services(SQLiteRepository(db))
+    r = Advisor(svc).ask("What should I craft and what should I farm?", character_id=1, profile="low_risk")
+    assert r["mode"] == "rule_based" and r["grounding"]["unverified"] == []
+    assert {"list_crafts", "list_farms"} <= {t["name"] for t in r["tool_calls"]}
+    assert "estimates" in r["answer"]
+    hist = Advisor(svc).history(r["conversation_id"])
+    assert [h["role"] for h in hist] == ["user", "assistant"]
+
+
+class FakeProvider:
+    """Calls one tool, then answers with one grounded and one invented number."""
+    def __init__(self):
+        self.calls = 0
+
+    def complete(self, system, messages, tools):
+        self.calls += 1
+        assert "Use ONLY numbers" in system and any(t["name"] == "list_crafts" for t in tools)
+        if self.calls == 1:
+            return ModelTurn("", [{"id": "t1", "name": "list_crafts", "input": {"limit": 1}}])
+        data = json.loads(messages[-1]["content"])
+        p = data["best"][0]["profit"]
+        return ModelTurn(f"Craft {data['best'][0]['name']} for about {p}c profit. You could make 500g a day.")
+
+
+def test_llm_loop_with_tools_and_grounding(db):
+    svc = Services(SQLiteRepository(db))
+    r = Advisor(svc, FakeProvider()).ask("best craft?", character_id=1)
+    assert r["mode"] == "llm" and r["tool_calls"][0]["name"] == "list_crafts"
+    assert r["grounding"]["unverified"] == ["500g"]
+
+
+def test_provider_adapters_request_shapes():
+    seen = {}
+
+    def transport(method, url, headers, body, timeout):
+        seen["url"], seen["headers"], seen["body"] = url, headers, json.loads(body)
+        if "anthropic" in url:
+            return Response(200, json.dumps({"content": [{"type": "text", "text": "hi"},
+                                                          {"type": "tool_use", "id": "x", "name": "list_flips", "input": {}}]}).encode())
+        return Response(200, json.dumps({"choices": [{"message": {"content": None, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "list_farms", "arguments": "{\"limit\": 2}"}}]}}]}).encode())
+
+    http = HttpClient(transport, sleep=lambda s: None)
+    t = AnthropicProvider(http, api_key="k", model="m").complete("sys", [{"role": "user", "content": "q"}],
+                                                                [{"name": "list_flips", "description": "", "input_schema": {}}])
+    assert t.tool_calls[0]["name"] == "list_flips" and seen["headers"]["x-api-key"] == "k"
+    assert seen["body"]["system"] == "sys" and "k" not in seen["url"]
+    t = OpenAICompatibleProvider(http, api_key="k2", model="m", base_url="https://example.test/v1").complete(
+        "sys", [{"role": "user", "content": "q"}], [{"name": "list_farms", "description": "", "input_schema": {}}])
+    assert t.tool_calls == [{"id": "c1", "name": "list_farms", "input": {"limit": 2}}]
+    assert seen["body"]["messages"][0] == {"role": "system", "content": "sys"}

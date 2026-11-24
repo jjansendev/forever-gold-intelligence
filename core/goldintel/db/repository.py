@@ -1,0 +1,207 @@
+"""Repository abstraction. Engines depend on the `Repository` protocol only; SQLiteRepository
+is the first implementation. SQL is kept to the portable subset (plus INSERT OR IGNORE,
+isolated in `_insert_ignore`) so a PostgreSQL implementation can follow."""
+from __future__ import annotations
+
+import sqlite3
+import time
+from importlib import resources
+from pathlib import Path
+from typing import Iterable, Protocol
+
+from ..markets import Market
+from ..models import SOURCE_RELIABILITY, BatchResult, ObservationIn, Rejection
+from .app_repo import AppRepoMixin
+
+SCHEMA_VERSION = 2
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+class Repository(Protocol):
+    def upsert_market(self, m: Market) -> None: ...
+    def add_market_alias(self, source: str, external_id: str, market_id: str, verified: bool) -> None: ...
+    def resolve_market_alias(self, source: str, external_id: str) -> str | None: ...
+    def get_market(self, market_id: str) -> Market | None: ...
+    def batch_exists(self, content_sha256: str) -> int | None: ...
+    def write_batch(self, *, source: str, content_sha256: str, market_id: str, observed_at: int,
+                    complete: bool, observations: Iterable[ObservationIn],
+                    rejections: list[Rejection], note: str | None = None, scope: str = "all") -> BatchResult: ...
+    def observations(self, market_id: str, item_key: str, since: int, until: int) -> list[dict]: ...
+    def save_price_daily(self, row: dict) -> None: ...
+    def price_daily(self, market_id: str, item_key: str, day_from: int, day_to: int) -> list[dict]: ...
+    def add_quality_issue(self, kind: str, detail: str, market_id: str | None = None,
+                          item_key: str | None = None, day: int | None = None) -> None: ...
+
+
+class SQLiteRepository(AppRepoMixin):
+    def __init__(self, path: str | Path = ":memory:") -> None:
+        self.conn = sqlite3.connect(str(path))
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA busy_timeout = 5000")
+        self.conn.execute("PRAGMA foreign_keys = ON")
+        if str(path) != ":memory:":
+            self.conn.execute("PRAGMA journal_mode = WAL")
+        self.migrate()
+
+    # ── schema ──────────────────────────────────────────────────────────────
+    def migrate(self) -> None:
+        sql = resources.files("goldintel.db").joinpath("schema.sql").read_text(encoding="utf-8")
+        self.conn.executescript(sql)
+        cur = self.conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+        if cur is None or cur < SCHEMA_VERSION:
+            self.conn.execute("INSERT INTO schema_migrations VALUES (?, ?)", (SCHEMA_VERSION, now_ms()))
+        self.conn.commit()
+        self.seed_professions()
+
+    def commit(self) -> None:
+        self.conn.commit()
+
+    def close(self) -> None:
+        self.conn.close()
+
+    # ── markets ─────────────────────────────────────────────────────────────
+    def upsert_market(self, m: Market) -> None:
+        self.conn.execute(
+            """INSERT INTO market (market_id, region, ruleset, faction, house_type, provisional, note)
+               VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(market_id) DO UPDATE SET ruleset=excluded.ruleset, faction=excluded.faction,
+                 house_type=excluded.house_type, provisional=excluded.provisional, note=excluded.note""",
+            (m.market_id, m.region, m.ruleset, m.faction, m.house_type, int(m.provisional), m.note),
+        )
+        self.conn.commit()
+
+    def get_market(self, market_id: str) -> Market | None:
+        r = self.conn.execute("SELECT * FROM market WHERE market_id=?", (market_id,)).fetchone()
+        if not r:
+            return None
+        return Market(r["market_id"], r["region"], r["ruleset"], r["faction"], r["house_type"],
+                      bool(r["provisional"]), r["note"])
+
+    def add_market_alias(self, source: str, external_id: str, market_id: str, verified: bool) -> None:
+        self.conn.execute(
+            """INSERT INTO market_alias (source, external_id, market_id, verified) VALUES (?,?,?,?)
+               ON CONFLICT(source, external_id) DO UPDATE SET market_id=excluded.market_id,
+                 verified=excluded.verified""",
+            (source, external_id, market_id, int(verified)),
+        )
+        self.conn.commit()
+
+    def resolve_market_alias(self, source: str, external_id: str) -> str | None:
+        r = self.conn.execute("SELECT market_id FROM market_alias WHERE source=? AND external_id=?",
+                              (source, external_id)).fetchone()
+        return r[0] if r else None
+
+    # ── ingestion ───────────────────────────────────────────────────────────
+    def batch_exists(self, content_sha256: str) -> int | None:
+        r = self.conn.execute("SELECT batch_id FROM ingest_batch WHERE content_sha256=?",
+                              (content_sha256,)).fetchone()
+        return r[0] if r else None
+
+    def write_batch(self, *, source: str, content_sha256: str, market_id: str, observed_at: int,
+                    complete: bool, observations: Iterable[ObservationIn],
+                    rejections: list[Rejection], note: str | None = None, scope: str = "all") -> BatchResult:
+        """Persist one batch atomically. Row-level duplicates (same source, market, auction_ref,
+        observed_at) are ignored and counted."""
+        conf = SOURCE_RELIABILITY.get(source, 0.3)
+        with self.conn:  # single transaction
+            cur = self.conn.execute(
+                """INSERT INTO ingest_batch (source, content_sha256, market_id, observed_at, ingested_at,
+                       complete, scope, status, note) VALUES (?,?,?,?,?,?,?,?,?)""",
+                (source, content_sha256, market_id, observed_at, now_ms(), int(complete), scope,
+                 "ok" if complete else "partial", note),
+            )
+            batch_id = cur.lastrowid
+            rows = [
+                (batch_id, source, market_id, o.item_key, o.item_id, o.item_level, o.auction_ref,
+                 o.quantity, o.unit_buyout, o.stack_buyout, o.bid, o.time_left, o.listing_count,
+                 observed_at, conf)
+                for o in observations
+            ]
+            before = self.conn.total_changes
+            self._insert_ignore(rows)
+            accepted = self.conn.total_changes - before
+            dup = len(rows) - accepted
+            self.conn.executemany("INSERT INTO ingest_rejection (batch_id, row_ref, reason) VALUES (?,?,?)",
+                                  [(batch_id, r.row_ref, r.reason) for r in rejections])
+            status = "ok" if complete else "partial"
+            if accepted == 0 and rows:
+                status = "partial"
+            self.conn.execute(
+                """UPDATE ingest_batch SET rows_accepted=?, rows_rejected=?, rows_duplicate=?, status=?
+                   WHERE batch_id=?""", (accepted, len(rejections), dup, status, batch_id))
+        return BatchResult(batch_id, accepted, len(rejections), dup, False, status, rejections)
+
+    def _insert_ignore(self, rows: list[tuple]) -> None:
+        self.conn.executemany(
+            """INSERT OR IGNORE INTO auction_observation (batch_id, source, market_id, item_key, item_id,
+                 item_level, auction_ref, quantity, unit_buyout, stack_buyout, bid, time_left,
+                 listing_count, observed_at, confidence) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            rows,
+        )
+
+    def observations(self, market_id: str, item_key: str, since: int, until: int) -> list[dict]:
+        cur = self.conn.execute(
+            """SELECT source, observed_at, quantity, unit_buyout, listing_count, confidence, batch_id
+               FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at>=? AND observed_at<?
+               ORDER BY observed_at""", (market_id, item_key, since, until))
+        return [dict(r) for r in cur.fetchall()]
+
+    def latest_snapshot_time(self, market_id: str, item_key: str, until: int) -> int | None:
+        r = self.conn.execute(
+            "SELECT MAX(observed_at) FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at<=?",
+            (market_id, item_key, until)).fetchone()
+        return r[0]
+
+    def latest_batch_time(self, market_id: str, until: int) -> tuple[int, str] | None:
+        """Most recent complete batch for a market (any scope)."""
+        r = self.conn.execute(
+            """SELECT observed_at, source FROM ingest_batch WHERE market_id=? AND observed_at<=? AND complete=1
+               ORDER BY observed_at DESC LIMIT 1""", (market_id, until)).fetchone()
+        return (r[0], r[1]) if r else None
+
+    def newer_complete_scan_without_item(self, market_id: str, item_key: str, last_seen: int, until: int) -> int | None:
+        """A complete scan newer than `last_seen`, of the same source and scope as the batch that last
+        contained the item, which did NOT contain it. Returns its timestamp (=> item likely sold out)."""
+        r = self.conn.execute(
+            """SELECT b.source, b.scope FROM auction_observation o JOIN ingest_batch b USING (batch_id)
+               WHERE o.market_id=? AND o.item_key=? AND o.observed_at=? LIMIT 1""",
+            (market_id, item_key, last_seen)).fetchone()
+        if not r or r["scope"] == "item-list":
+            return None
+        r2 = self.conn.execute(
+            """SELECT b.observed_at FROM ingest_batch b WHERE b.market_id=? AND b.source=? AND b.scope=?
+               AND b.complete=1 AND b.observed_at>? AND b.observed_at<=?
+               AND NOT EXISTS (SELECT 1 FROM auction_observation o WHERE o.batch_id=b.batch_id AND o.item_key=?)
+               ORDER BY b.observed_at DESC LIMIT 1""",
+            (market_id, r["source"], r["scope"], last_seen, until, item_key)).fetchone()
+        return r2[0] if r2 else None
+
+    # ── derived ─────────────────────────────────────────────────────────────
+    def save_price_daily(self, row: dict) -> None:
+        cols = ", ".join(row)
+        ph = ", ".join("?" for _ in row)
+        upd = ", ".join(f"{k}=excluded.{k}" for k in row if k not in ("market_id", "item_key", "day"))
+        self.conn.execute(
+            f"INSERT INTO price_daily ({cols}) VALUES ({ph}) "
+            f"ON CONFLICT(market_id, item_key, day) DO UPDATE SET {upd}", tuple(row.values()))
+        self.conn.commit()
+
+    def price_daily(self, market_id: str, item_key: str, day_from: int, day_to: int) -> list[dict]:
+        cur = self.conn.execute(
+            "SELECT * FROM price_daily WHERE market_id=? AND item_key=? AND day BETWEEN ? AND ? ORDER BY day",
+            (market_id, item_key, day_from, day_to))
+        return [dict(r) for r in cur.fetchall()]
+
+    def add_quality_issue(self, kind: str, detail: str, market_id: str | None = None,
+                          item_key: str | None = None, day: int | None = None) -> None:
+        self.conn.execute(
+            "INSERT INTO data_quality_issue (kind, market_id, item_key, day, detail, created_at) VALUES (?,?,?,?,?,?)",
+            (kind, market_id, item_key, day, detail, now_ms()))
+        self.conn.commit()
+
+    def quality_issues(self, kind: str | None = None) -> list[dict]:
+        q = "SELECT * FROM data_quality_issue" + (" WHERE kind=?" if kind else "") + " ORDER BY issue_id"
+        return [dict(r) for r in self.conn.execute(q, (kind,) if kind else ()).fetchall()]

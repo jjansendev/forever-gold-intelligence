@@ -1,0 +1,31 @@
+# Forever Gold Intelligence
+
+A personal gold-making intelligence platform for **World of Warcraft: Forever** (client 1.60.1, TOC 16001), set up for the **US PvP** markets. It is functionally inspired by Gold Capped, TradeSkillMaster and Auctionator, with its own architecture and code.
+
+> **Status: v0.2.0, feature-complete for all ten workstreams but NOT production-ready.**
+> 103 automated tests pass, and the dashboard smoke test passes. The addon has not yet been run in the game client, and the live API syncs haven't been run with real credentials. See `docs/RELEASE_CHECKLIST.md`.
+> All profit figures are *estimates* with stated assumptions. Nothing here guarantees profit.
+
+## What's in the box
+| Path | What |
+|---|---|
+| `addon/GoldIntel/` | In-game recorder: API diagnostics, character/gold/professions/recipes (exact reagents)/inventory/vendor prices, manual AH scanner, farming tracker, 7-tab UI, SavedVariables export |
+| `core/goldintel/` | Python (stdlib only): ingestion, market statistics, fees, crafting, leveling, flipping, signals, capital allocation, farming, ledger, AI advisor, HTTP API, CLI |
+| `web/` | Dashboard: Overview, Auction House (+ item pages), Market Intelligence, Flipping, Crafting, Profession Planner, Farming Rankings, Farming Routes, Gold Ledger, Portfolio, Characters, AI Advisor, Settings |
+| `tools/` | Lua lint, sample-data builder (synthetic, flagged), Playwright UI smoke test |
+| `docs/` | ARCHITECTURE, DATABASE, API, ADDON_SETUP, INSTALLATION, USER_GUIDE, CONTRIBUTING, ROADMAP, RISKS, RELEASE_CHECKLIST |
+
+## Quick start
+```bash
+cd core
+python3 -m pytest -q                                          # verify
+python3 -m goldintel.cli import-sv ".../SavedVariables/GoldIntel.lua"
+python3 -m goldintel.cli serve                                # http://127.0.0.1:8765/
+```
+Then see `docs/INSTALLATION.md` for Blizzard, Everloot and AI-provider setup, and `docs/ADDON_SETUP.md` for the addon.
+
+## Data sources
+Your own addon scans; the Blizzard Game Data API (Forever namespace, undocumented); auctionhouse.fyi (player scans); and Everloot for drops, vendors and positions (CC BY-SA 4.0, attribution shown in the app). Game data © Blizzard Entertainment. Not affiliated with Blizzard.
+
+## Principles
+No invented prices, recipes, drop rates or coordinates. Every number carries its source, timestamp, market and confidence. Stale data is never shown as current, missing data stays missing, and the AI advisor flags any amount it can't trace to your data.

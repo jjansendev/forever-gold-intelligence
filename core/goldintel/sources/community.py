@@ -1,0 +1,125 @@
+"""Community data sources.
+
+auctionhouse.fyi (player scans; public reads need no key). Per openapi.json (2026-11-24):
+  GET /api/v1/ah/{market}/{itemKey} -> {market, item, row:[unit|null, qty, observedAtMs]|null,
+                                        days:[[epochDay, low, last, qty]], ...}
+  US PvP markets: forever.pvp.alliance.us, forever.pvp.horde.us
+
+Everloot (CC BY-SA 4.0 — attribution must be shown where its data appears). Per openapi.json:
+  GET /api/rollups/drops   rates[]: sourceNpcId, sourceObjectId, itemId, kills, drops, rate,
+                           rateLow, rateHigh, settled, reporters, tier (reported|verified|confirmed)
+                           NOTE: kills = loot windows opened; rate = drops/loot windows.
+  GET /api/corpus/public?kinds=vendor,npc_sighting,object_sighting
+  Limits: 30 req/h per IP without a key (EVERLOOT_API_KEY raises this).
+"""
+from __future__ import annotations
+
+import json
+import os
+from typing import Iterator
+
+from ..db.repository import SQLiteRepository, now_ms
+from ..ingest.service import IngestService
+from ..markets import parse_ahfyi_market
+from .http import HttpClient, HttpError
+
+AHFYI_BASE = "https://auctionhouse.fyi/api/v1"
+EVERLOOT_BASE = "https://everloot.app"
+US_PVP_MARKETS = ("forever.pvp.alliance.us", "forever.pvp.horde.us")
+
+
+def ahfyi_item_price(http: HttpClient, market: str, item_key: int) -> dict:
+    return http.get_json(f"{AHFYI_BASE}/ah/{market}/{int(item_key)}")
+
+
+def import_ahfyi_item(repo: SQLiteRepository, http: HttpClient, market: str, item_id: int):
+    """Import auctionhouse.fyi's latest observed row for one item as a single aggregated observation."""
+    m = parse_ahfyi_market(market)
+    if repo.get_market(m.market_id) is None:
+        repo.upsert_market(m)
+    repo.add_market_alias("ahfyi", market, m.market_id, verified=True)
+    doc = ahfyi_item_price(http, market, item_id)
+    row = doc.get("row")
+    if not row or row[0] is None:
+        return None
+    unit, qty, at = int(row[0]), int(row[1]), int(row[2])
+    payload = json.dumps({"observed_at": at, "complete": False, "observations": [
+        {"item_id": item_id, "quantity": max(1, qty), "unit_buyout": unit,
+         "auction_ref": f"fyi-api:{market}:{item_id}:{at}", "listing_count": 1}]}).encode()
+    # stored under source 'ahfyi' so that source's reliability/freshness rules apply
+    return IngestService(repo).import_bytes("ahfyi", payload, parser="json", market_id=m.market_id,
+                                            scope="item-list", note=f"auctionhouse.fyi api {market}")
+
+
+class Everloot:
+    def __init__(self, http: HttpClient | None = None, api_key: str | None = None) -> None:
+        self.http = http or HttpClient()
+        self.key = api_key or os.environ.get("EVERLOOT_API_KEY")
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.key}"} if self.key else {}
+
+    def pages(self, path: str, params: dict | None = None, list_key: str = "records",
+              max_pages: int = 20) -> Iterator[tuple[dict, list]]:
+        url = f"{EVERLOOT_BASE}{path}"
+        p = {"limit": 5000 if self.key else 500, **(params or {})}
+        for _ in range(max_pages):
+            doc = self.http.get_json(url, p, self._headers())
+            if doc.get("unreachable"):
+                raise HttpError(503, url)       # Everloot: lists are empty *because unknown*
+            yield doc, doc.get(list_key) or []
+            nxt = doc.get("next")
+            if not nxt:
+                return
+            url, p = nxt, None
+
+
+def sync_everloot_drops(repo: SQLiteRepository, ev: Everloot) -> int:
+    n = 0
+    for doc, rates in ev.pages("/api/rollups/drops", list_key="rates"):
+        _save_attribution(repo, doc)
+        for r in rates:
+            if not r.get("itemId") or not r.get("kills"):
+                continue
+            repo.conn.execute(
+                """INSERT INTO loot_table_entry (npc_id, object_id, item_id, drop_rate, sample_size, source, verification)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (r.get("sourceNpcId"), r.get("sourceObjectId"), int(r["itemId"]), float(r["rate"]),
+                 int(r["kills"]), "everloot:rate=drops/loot_windows", r.get("tier") or "reported"))
+            n += 1
+    repo.conn.execute("DELETE FROM loot_table_entry WHERE rowid NOT IN (SELECT MAX(rowid) FROM loot_table_entry "
+                      "GROUP BY COALESCE(npc_id,-1), COALESCE(object_id,-1), item_id, source)")
+    repo.commit()
+    return n
+
+
+def sync_everloot_world(repo: SQLiteRepository, ev: Everloot) -> dict[str, int]:
+    """Vendor prices and NPC/object positions (coordinates 0-100 per map)."""
+    counts = {"vendor": 0, "npc_sighting": 0, "object_sighting": 0}
+    for doc, recs in ev.pages("/api/corpus/public", {"kinds": "vendor,npc_sighting,object_sighting"}):
+        _save_attribution(repo, doc)
+        for r in recs:
+            k = r.get("kind")
+            ts = int(r.get("capturedAt") or now_ms())
+            if k == "vendor" and r.get("vendorNpcId"):
+                for it in r.get("items") or []:
+                    if it.get("itemId") and it.get("priceCopper") is not None:
+                        repo.add_vendor_price(int(r["vendorNpcId"]), f"npc {r['vendorNpcId']}", int(it["itemId"]),
+                                              int(it["priceCopper"]), 1, bool(it.get("limitedStock")), ts, "everloot")
+                counts["vendor"] += 1
+            elif k in ("npc_sighting", "object_sighting"):
+                ref = r.get("npcId") if k == "npc_sighting" else r.get("objectId")
+                if ref is None or r.get("mapId") is None or r.get("x") is None:
+                    continue
+                repo.conn.execute(
+                    "INSERT OR IGNORE INTO world_position VALUES (?,?,?,?,?,?,?,?,?)",
+                    ("npc" if k == "npc_sighting" else "object", int(ref), r.get("name"), int(r["mapId"]),
+                     float(r["x"]), float(r["y"]), r.get("level"), "everloot", ts))
+                counts[k] += 1
+    repo.commit()
+    return counts
+
+
+def _save_attribution(repo: SQLiteRepository, doc: dict) -> None:
+    if doc.get("attribution"):
+        repo.set_setting("attribution.everloot", doc["attribution"])

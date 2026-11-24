@@ -1,0 +1,183 @@
+"""Historical market data service: daily rollups (rebuildable from raw observations),
+live prices with explicit freshness, trends, volatility and source reconciliation."""
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from statistics import median
+
+from ..db.repository import SQLiteRepository, now_ms
+from ..models import SOURCE_RELIABILITY
+from .stats import Listing, SnapshotStats, snapshot_stats, trend, volatility, Trend
+
+DAY_MS = 86_400_000
+
+# How old a snapshot may be and still be called "current", per source.
+STALE_AFTER_MS: dict[str, int] = {
+    "blizzard_api": 2 * 3_600_000,
+    "addon": 6 * 3_600_000,
+    "ahfyi": 6 * 3_600_000,
+    "csv": 24 * 3_600_000,
+    "json": 24 * 3_600_000,
+    "manual": 24 * 3_600_000,
+}
+DISAGREEMENT_TOLERANCE = 0.25   # >25% gap between sources' daily market values -> quality issue
+
+
+def epoch_day(ms: int) -> int:
+    return ms // DAY_MS
+
+
+@dataclass(frozen=True)
+class Confidence:
+    score: float
+    source_reliability: float
+    sample_factor: float
+    thin_factor: float
+    age_factor: float
+
+    def explain(self) -> str:
+        return (f"{self.score:.2f} = source {self.source_reliability:.2f} × sample {self.sample_factor:.2f}"
+                f" × depth {self.thin_factor:.2f} × age {self.age_factor:.2f}")
+
+
+def confidence(source: str, snapshots: int, thin: bool, age_ms: int, stale_after_ms: int) -> Confidence:
+    rel = SOURCE_RELIABILITY.get(source, 0.3)
+    sample = min(1.0, 0.5 + 0.125 * snapshots)          # 1 snap .625, 4+ snaps 1.0
+    thin_f = 0.5 if thin else 1.0
+    age_f = 1.0 if age_ms <= stale_after_ms else max(0.1, stale_after_ms / age_ms)
+    return Confidence(round(rel * sample * thin_f * age_f, 3), rel, sample, thin_f, age_f)
+
+
+@dataclass
+class PriceView:
+    """A price with its provenance. If stale, `value` is None and `last_value` holds history."""
+    market_id: str
+    item_key: str
+    value: int | None
+    stale: bool
+    observed_at: int | None
+    source: str | None
+    last_value: int | None
+    stats: SnapshotStats | None
+    confidence: Confidence | None
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def is_live(self) -> bool:
+        return self.value is not None and not self.stale
+
+
+class HistoryService:
+    def __init__(self, repo: SQLiteRepository, floor_fraction: float = 0.15) -> None:
+        self.repo, self.floor_fraction = repo, floor_fraction
+
+    # ── snapshots ───────────────────────────────────────────────────────────
+    def _snapshots(self, market_id: str, item_key: str, since: int, until: int) -> dict[tuple[int, str], list[Listing]]:
+        snaps: dict[tuple[int, str], list[Listing]] = defaultdict(list)
+        for r in self.repo.observations(market_id, item_key, since, until):
+            if r["unit_buyout"] is None:
+                continue  # bid-only auctions don't establish a buyout price
+            snaps[(r["observed_at"], r["source"])].append(
+                Listing(r["unit_buyout"], r["quantity"], r["listing_count"]))
+        return snaps
+
+    def live_price(self, market_id: str, item_key: str, now: int | None = None) -> PriceView:
+        now = now if now is not None else now_ms()
+        latest = self.repo.latest_snapshot_time(market_id, item_key, now)
+        if latest is None:
+            batch = self.repo.latest_batch_time(market_id, now)
+            notes = ["no observations of this item in this market"]
+            if batch:
+                notes.append("the most recent complete scan of this market had no listings for it")
+            return PriceView(market_id, item_key, None, True, None, None, None, None, None, notes)
+        snaps = self._snapshots(market_id, item_key, latest, latest + 1)
+        (ts, source), listings = max(snaps.items(), key=lambda kv: SOURCE_RELIABILITY.get(kv[0][1], 0)) \
+            if snaps else ((latest, None), [])
+        st = snapshot_stats(listings, self.floor_fraction) if listings else None
+        stale_after = STALE_AFTER_MS.get(source or "", 24 * 3_600_000)
+        age = now - ts
+        stale = age > stale_after
+        notes: list[str] = []
+        # If a newer complete scan of the same scope exists and this item was absent, it likely sold out.
+        gone_at = self.repo.newer_complete_scan_without_item(market_id, item_key, ts, now)
+        if gone_at:
+            stale = True
+            notes.append("item absent from a newer complete scan (possibly sold out)")
+        if stale:
+            notes.append(f"latest observation is {age / 3_600_000:.1f}h old; not shown as current")
+        if st:
+            notes.extend(st.reasons)
+        mv = st.market_value if st else None
+        conf = confidence(source or "", 1, st.thin if st else True, age, stale_after)
+        return PriceView(market_id, item_key, None if stale else mv, stale, ts, source, mv, st, conf, notes)
+
+    # ── daily rollups ───────────────────────────────────────────────────────
+    def rollup_day(self, market_id: str, item_key: str, day: int) -> dict | None:
+        """Compute (and persist) the daily aggregate for one item/market/day from raw rows."""
+        snaps = self._snapshots(market_id, item_key, day * DAY_MS, (day + 1) * DAY_MS)
+        if not snaps:
+            return None
+        per_snap = {k: snapshot_stats(v, self.floor_fraction) for k, v in snaps.items()}
+        valid = {k: s for k, s in per_snap.items() if s.market_value is not None}
+        if not valid:
+            return None
+        by_source: dict[str, list[int]] = defaultdict(list)
+        for (_, src), s in valid.items():
+            by_source[src].append(s.market_value)  # type: ignore[arg-type]
+        src_meds = {src: median(v) for src, v in by_source.items()}
+        if len(src_meds) > 1:
+            lo, hi = min(src_meds.values()), max(src_meds.values())
+            if lo > 0 and (hi - lo) / lo > DISAGREEMENT_TOLERANCE:
+                self.repo.add_quality_issue(
+                    "source_disagreement",
+                    "; ".join(f"{s}={int(v)}" for s, v in sorted(src_meds.items())),
+                    market_id, item_key, day)
+        stats = list(valid.values())
+        best_source = max(by_source, key=lambda s: SOURCE_RELIABILITY.get(s, 0))
+        thin = median([1 if s.thin else 0 for s in stats]) >= 0.5
+        conf = confidence(best_source, len(stats), thin, 0, 1)
+        row = {
+            "market_id": market_id, "item_key": item_key, "day": day,
+            "min_unit": min(s.min_unit for s in stats),
+            "p10_unit": round(median(s.p10_unit for s in stats)),
+            "median_unit": round(median(s.median_unit for s in stats)),
+            "mean_unit": round(median(s.mean_unit for s in stats)),
+            "max_unit": max(s.max_unit for s in stats),
+            "market_value": round(median(s.market_value for s in stats)),
+            "units_listed": round(sum(s.units for s in stats) / len(stats)),
+            "listings": round(sum(s.listings for s in stats) / len(stats)),
+            "snapshots": len(stats),
+            "outliers_removed": sum(s.outliers_low + s.outliers_high for s in stats),
+            "sources": ",".join(sorted(by_source)),
+            "confidence": conf.score,
+            "computed_at": now_ms(),
+        }
+        self.repo.save_price_daily(row)
+        return row
+
+    # ── history views ───────────────────────────────────────────────────────
+    def summary(self, market_id: str, item_key: str, today: int) -> dict:
+        """Historical stats used by crafting/flipping engines. Every field may be None."""
+        hist = self.repo.price_daily(market_id, item_key, today - 60, today)
+        series = [(r["day"], r["market_value"]) for r in hist if r["market_value"]]
+
+        def window(n: int) -> list[tuple[int, float]]:
+            return [(d, v) for d, v in series if d > today - n]
+
+        def tr(n: int) -> Trend | None:
+            return trend(window(n), n)
+
+        vals30 = [v for _, v in window(30)]
+        return {
+            "days_of_history": len(series),
+            "avg_30d": round(sum(vals30) / len(vals30)) if vals30 else None,
+            "median_30d": round(median(vals30)) if vals30 else None,
+            "trend_7d": tr(7), "trend_14d": tr(14), "trend_30d": tr(30),
+            "trend_60d": tr(60) if len(series) >= 30 else None,
+            "volatility_30d": volatility(vals30),
+            "avg_units_listed_30d": round(median(r["units_listed"] for r in hist if r["day"] > today - 30))
+            if any(r["day"] > today - 30 for r in hist) else None,
+            "first_day": series[0][0] if series else None,
+            "last_day": series[-1][0] if series else None,
+        }

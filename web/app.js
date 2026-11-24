@@ -1,0 +1,719 @@
+/* Gold Intel dashboard — vanilla JS, no build step. All values are inserted as text (no innerHTML
+   with data) so imported names cannot inject markup. Every number shows its source/freshness. */
+"use strict";
+
+// ── tiny DOM helpers ─────────────────────────────────────────────────────────
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k === "style") Object.assign(el.style, v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const $ = (s) => document.querySelector(s);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("gi." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("gi." + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
+};
+
+// ── formatting ───────────────────────────────────────────────────────────────
+function money(c, opts = {}) {
+  if (c === null || c === undefined || Number.isNaN(c)) return h("span", { class: "muted", title: "No trusted value" }, "n/a");
+  const neg = c < 0; c = Math.abs(Math.round(c));
+  const g = Math.floor(c / 10000), s = Math.floor(c / 100) % 100, cc = c % 100;
+  const parts = [];
+  if (g) parts.push(h("span", { class: "g" }, g.toLocaleString() + "g"));
+  if (s || (g && !opts.short)) { if (!(opts.short && g >= 100)) parts.push(h("span", { class: "s" }, s + "s")); }
+  if ((!g && !s) || (!opts.short && cc)) { if (!(opts.short && g)) parts.push(h("span", { class: "c" }, cc + "c")); }
+  const out = h("span", { class: "money" }, neg ? "−" : "", ...parts.flatMap((p, i) => (i ? [" ", p] : [p])));
+  return out;
+}
+function moneyText(c) {
+  if (c === null || c === undefined) return "n/a";
+  const a = Math.abs(c), sg = c < 0 ? "-" : "";
+  if (a >= 10000) return sg + (a / 10000).toFixed(a >= 1e6 ? 0 : a >= 1e5 ? 1 : 2) + "g";
+  if (a >= 100) return sg + (a / 100).toFixed(a >= 1000 ? 0 : 1) + "s";
+  return sg + Math.round(a) + "c";
+}
+const pct = (x, d = 0) => (x === null || x === undefined) ? "n/a" : (x * 100).toFixed(d) + "%";
+function trend(x) {
+  if (x === null || x === undefined) return h("span", { class: "muted" }, "n/a");
+  return h("span", { class: x > 0 ? "up" : x < 0 ? "down" : "" }, (x > 0 ? "+" : "") + (x * 100).toFixed(1) + "%");
+}
+function age(ms) {
+  if (!ms) return "never";
+  const m = (Date.now() - ms) / 60000;
+  if (m < 1) return "just now";
+  if (m < 120) return Math.round(m) + " min ago";
+  if (m < 2880) return (m / 60).toFixed(1) + " h ago";
+  return Math.round(m / 1440) + " d ago";
+}
+function fresh(ms, liveHours = 2) {
+  if (!ms) return h("span", { class: "pill bad" }, "no data");
+  const hrs = (Date.now() - ms) / 3.6e6;
+  return h("span", { class: "pill " + (hrs <= liveHours ? "ok" : hrs <= 24 ? "warn" : "bad"), title: new Date(ms).toLocaleString() }, age(ms));
+}
+const conf = (c) => h("span", { class: "pill " + (c >= 0.7 ? "ok" : c >= 0.4 ? "warn" : "bad"), title: "Confidence = source reliability × sample size × market depth × age" }, (c ?? 0).toFixed(2));
+const info = (text) => h("i", { class: "info", title: text }, "i");
+const qname = (name, q, key) => h("span", { class: "q" + (q ?? 1) }, name || ("item " + key));
+function flags(list) {
+  return (list || []).map((f) => typeof f === "string" ? h("span", { class: "flag" }, f) : h("span", { class: "flag " + (f.severity || ""), title: f.detail }, f.code));
+}
+
+// ── API ──────────────────────────────────────────────────────────────────────
+async function api(path, opts = {}) {
+  const headers = { "Content-Type": opts.raw ? "application/octet-stream" : "application/json" };
+  const tok = store.get("token", "");
+  if (tok) headers.Authorization = "Bearer " + tok;
+  const res = await fetch(path, { method: opts.method || "GET", headers, body: opts.body });
+  let data;
+  try { data = await res.json(); } catch { data = { error: "invalid response" }; }
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+const post = (path, obj) => api(path, { method: "POST", body: JSON.stringify(obj) });
+
+// ── generic components ───────────────────────────────────────────────────────
+function table(cols, rows, opts = {}) {
+  if (!rows || !rows.length) return h("div", { class: "empty" }, opts.empty || "No data yet.");
+  const key = "sort." + (opts.id || "t");
+  let sort = store.get(key, opts.sort || null);
+  const wrap = h("div", { class: "table-wrap" });
+  function render() {
+    const sorted = rows.slice();
+    if (sort) {
+      const col = cols.find((c) => c.key === sort.key);
+      if (col) {
+        const val = col.sortVal || ((r) => r[col.key]);
+        sorted.sort((a, b) => {
+          const x = val(a), y = val(b);
+          if (x === y) return 0; if (x === null || x === undefined) return 1; if (y === null || y === undefined) return -1;
+          return (x < y ? -1 : 1) * (sort.asc ? 1 : -1);
+        });
+      }
+    }
+    const thead = h("thead", {}, h("tr", {}, cols.map((c) => h("th", {
+      class: (c.num ? "num " : "") + (sort && sort.key === c.key ? "sorted" + (sort.asc ? " asc" : "") : ""),
+      title: c.tip || "", onclick: () => { sort = { key: c.key, asc: sort && sort.key === c.key ? !sort.asc : false }; store.set(key, sort); render(); },
+    }, c.label))));
+    const tbody = h("tbody");
+    for (const r of sorted.slice(0, opts.limit || 500)) {
+      const tr = h("tr", { class: (opts.onRow || opts.detail) ? "clickable" : "" },
+        cols.map((c) => h("td", { class: c.num ? "num" : "" }, c.render ? c.render(r) : (r[c.key] ?? ""))));
+      tbody.append(tr);
+      if (opts.onRow) tr.addEventListener("click", () => opts.onRow(r));
+      else if (opts.detail) {
+        tr.addEventListener("click", () => {
+          if (tr.nextSibling && tr.nextSibling.classList && tr.nextSibling.classList.contains("detail")) { tr.nextSibling.remove(); return; }
+          tr.after(h("tr", { class: "detail" }, h("td", { colspan: cols.length }, opts.detail(r))));
+        });
+      }
+    }
+    wrap.replaceChildren(h("table", {}, thead, tbody));
+  }
+  render();
+  return wrap;
+}
+
+function lineChart(series, opts = {}) {
+  const pts = series.flatMap((s) => s.points.filter((p) => p[1] !== null && p[1] !== undefined));
+  if (pts.length < 2) return h("div", { class: "empty" }, opts.empty || "Not enough history to chart yet.");
+  const W = 800, H = opts.height || 260, P = { l: 70, r: 14, t: 12, b: 28 };
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs);
+  let y0 = Math.min(...ys, opts.zero ? 0 : Infinity), y1 = Math.max(...ys);
+  if (y0 === y1) { y0 -= 1; y1 += 1; }
+  const sx = (x) => P.l + ((x - x0) / Math.max(1, x1 - x0)) * (W - P.l - P.r);
+  const sy = (y) => H - P.b - ((y - y0) / (y1 - y0)) * (H - P.t - P.b);
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("class", "chart"); svg.setAttribute("role", "img");
+  const el = (t, a) => { const e = document.createElementNS(NS, t); for (const [k, v] of Object.entries(a)) e.setAttribute(k, v); return e; };
+  for (let i = 0; i <= 4; i++) {
+    const y = y0 + ((y1 - y0) * i) / 4;
+    svg.append(el("line", { x1: P.l, x2: W - P.r, y1: sy(y), y2: sy(y), class: "axis" }));
+    const t = el("text", { x: P.l - 6, y: sy(y) + 3, "text-anchor": "end" }); t.textContent = (opts.fmt || moneyText)(y); svg.append(t);
+  }
+  for (const xv of [x0, x1]) {
+    const t = el("text", { x: sx(xv), y: H - 6, "text-anchor": xv === x0 ? "start" : "end" });
+    t.textContent = (opts.xfmt || ((v) => new Date(v).toLocaleDateString()))(xv); svg.append(t);
+  }
+  for (const s of series) {
+    const p = s.points.filter((q) => q[1] !== null && q[1] !== undefined);
+    if (!p.length) continue;
+    svg.append(el("polyline", { points: p.map((q) => `${sx(q[0])},${sy(q[1])}`).join(" "), fill: "none", stroke: s.color, "stroke-width": 2 }));
+    for (const q of p) {
+      const c = el("circle", { cx: sx(q[0]), cy: sy(q[1]), r: 2.5, fill: s.color });
+      const tt = document.createElementNS(NS, "title"); tt.textContent = `${s.name}: ${(opts.fmt || moneyText)(q[1])} — ${(opts.xfmt || ((v) => new Date(v).toLocaleString()))(q[0])}`;
+      c.append(tt); svg.append(c);
+    }
+  }
+  return h("div", {}, svg, h("div", { class: "legend" }, series.map((s) => h("span", {}, h("i", { style: { background: s.color } }), s.name))));
+}
+
+function card(title, ...body) { return h("div", { class: "card" }, h("h3", {}, ...[].concat(title)), ...body); }
+const loading = (t = "Loading…") => h("div", { class: "loading" }, t);
+const errorBox = (e) => h("div", { class: "error" }, "Could not load: " + e.message);
+
+// ── app state & routing ──────────────────────────────────────────────────────
+const state = { market: store.get("market", ""), status: null, chars: null };
+const view = () => $("#view");
+const routes = {};
+function route(name, title, fn) { routes[name] = { title, fn }; }
+function mq(extra = "") { return "market=" + encodeURIComponent(state.market || "") + extra; }
+
+async function boot() {
+  try {
+    state.status = await api("/api/status");
+  } catch (e) { view().replaceChildren(errorBox(e)); return; }
+  $("#sample-banner").hidden = !state.status.sample_data;
+  const sel = $("#market-select");
+  const markets = state.status.markets || [];
+  if (!state.market || !markets.some((m) => m.market_id === state.market)) state.market = state.status.default_market || (markets[0] && markets[0].market_id) || "";
+  sel.replaceChildren(...(markets.length ? markets.map((m) => h("option", { value: m.market_id, selected: m.market_id === state.market },
+    m.market_id + (m.provisional ? " (provisional)" : ""))) : [h("option", { value: "" }, "no markets yet")]));
+  sel.onchange = () => { state.market = sel.value; store.set("market", state.market); render(); };
+  const last = Math.max(0, ...(state.status.sources || []).map((s) => s.at || 0));
+  $("#freshness").replaceChildren("Latest scan: ", fresh(last || null, 2));
+  $("#nav-foot").replaceChildren(
+    h("div", {}, `${state.status.counts.observations.toLocaleString()} observations`),
+    h("div", {}, `${state.status.counts.recipes} recipes · ${state.status.counts.characters} characters`),
+    ...(state.status.attribution && state.status.attribution.everloot ? [h("div", {}, "Game facts: Everloot (CC BY-SA 4.0)")] : []),
+    h("div", {}, "Not affiliated with Blizzard."));
+  window.addEventListener("hashchange", render);
+  render();
+}
+
+function render() {
+  const hash = location.hash.replace(/^#\//, "") || "overview";
+  const [name, ...rest] = hash.split("/");
+  const r = routes[name] || routes.overview;
+  document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#/" + (name === "item" ? "auction" : name)));
+  $("#page-title").textContent = r.title;
+  view().replaceChildren(loading());
+  Promise.resolve(r.fn(decodeURIComponent(rest.join("/")))).then((node) => { if (node) view().replaceChildren(node); })
+    .catch((e) => view().replaceChildren(errorBox(e)));
+}
+
+function noMarket() {
+  return h("div", { class: "card empty" }, "No auction data yet. Import an addon export or a scan in Settings, or run a Blizzard sync from the command line.");
+}
+
+// ── 1. Overview ──────────────────────────────────────────────────────────────
+route("overview", "Overview", async () => {
+  const o = await api("/api/overview?" + mq());
+  const k = (title, v, sub, tip) => card([title, tip ? info(tip) : null], h("div", { class: "kpi" }, v), h("div", { class: "sub" }, sub));
+  const best = (title, item, body) => card(title, item ? body(item) : h("div", { class: "empty" }, "Nothing qualifies with current data."));
+  return h("div", { class: "grid" },
+    h("div", { class: "grid g4" },
+      k("Total gold", money(o.total_gold), ["Observed ", age(o.gold_observed_at)], "Sum of the latest observed gold snapshot of each character (from the addon)."),
+      k("Daily net", money(o.daily_net), "Last 24 h, excluding transfers between your characters", "Income minus expenses from recorded transactions; duplicates and alt transfers excluded."),
+      k("Weekly net", money(o.weekly_net), "Last 7 days"),
+      k("Monthly net", money(o.monthly_net), "Last 30 days")),
+    h("div", { class: "grid g3" },
+      best("Best farming (observed)", o.best_farm, (f) => h("div", {}, h("div", { class: "kpi" }, money(f.median_net_gph), h("small", {}, " /h")),
+        h("div", { class: "sub" }, `${f.zone} · ${f.sessions} session(s) · ${f.hours} h recorded · ${f.evidence}`))),
+      best("Best crafting", o.best_craft, (c) => h("div", {}, h("div", { class: "kpi" }, money(c.profit)),
+        h("div", { class: "sub" }, `${c.name} · ROI ${pct(c.roi)} · data `, fresh(c.data_as_of)), h("div", { class: "sub" }, "Estimate after AH cut"))),
+      best("Best flip", o.best_flip, (f) => h("div", {}, h("div", { class: "kpi" }, money(f.expected_net_profit)),
+        h("div", { class: "sub" }, `${f.name || f.item_key} · buy ≤ `, money(f.buy_below), ` · ROI ${pct(f.roi)} · risk ${f.risk}`)))),
+    h("div", { class: "grid g2" },
+      card("Market alerts", o.alerts.length ? table([
+        { key: "item_key", label: "Item", render: (r) => r.name || r.item_key }, { key: "direction", label: "When" },
+        { key: "threshold", label: "Threshold", num: true, render: (r) => money(r.threshold) },
+        { key: "value", label: "Now", num: true, render: (r) => money(r.value) },
+        { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], o.alerts, { id: "alerts" })
+        : h("div", { class: "empty" }, "No alerts triggered. Alerts only fire on current (non-stale) prices.")),
+      card(["Price movement (7-day)", info("Largest 7-day trend among items with current prices")], table([
+        { key: "name", label: "Item", render: (r) => qname(r.name, r.quality, r.item_key) },
+        { key: "current", label: "Now", num: true, render: (r) => money(r.current) },
+        { key: "trend_7d", label: "7d", num: true, render: (r) => trend(r.trend_7d) }], o.movers, { id: "movers", onRow: (r) => { location.hash = "#/item/" + r.item_key; }, empty: "Needs at least 3 days of history." }))),
+    card("Profession performance (current prices)", table([
+      { key: "profession", label: "Profession" }, { key: "recipes", label: "Priced recipes", num: true },
+      { key: "profitable", label: "Profitable", num: true }, { key: "median_profit", label: "Median profit / craft", num: true, render: (r) => money(r.median_profit) }],
+      o.profession_performance, { id: "profperf", empty: "Open your profession windows in game so the addon records your recipes." })),
+    o.errors ? h("div", { class: "error" }, o.errors.join("; ")) : null);
+});
+
+// ── 2. Auction House + item detail ───────────────────────────────────────────
+route("auction", "Auction House", async () => {
+  if (!state.market) return noMarket();
+  const q = store.get("ah.q", "");
+  const input = h("input", { type: "search", placeholder: "Search item name or id", value: q, style: { width: "280px" } });
+  const out = h("div", {}, loading());
+  async function load() {
+    store.set("ah.q", input.value);
+    out.replaceChildren(loading());
+    try {
+      const rows = await api("/api/items?" + mq("&limit=200&q=" + encodeURIComponent(input.value)));
+      out.replaceChildren(table([
+        { key: "name", label: "Item", render: (r) => qname(r.name, r.quality, r.item_key) },
+        { key: "current", label: "Current", num: true, render: (r) => money(r.current), tip: "Floor-weighted market value of the latest current scan; outliers removed" },
+        { key: "avg_30d", label: "30d avg", num: true, render: (r) => money(r.avg_30d) },
+        { key: "trend_7d", label: "7d", num: true, render: (r) => trend(r.trend_7d) },
+        { key: "units", label: "Supply", num: true },
+        { key: "demand_per_day", label: "Demand/day*", num: true, tip: "Estimate (upper bound): units removed early between Blizzard snapshots — sold or cancelled", render: (r) => r.demand_per_day ?? "n/a" },
+        { key: "profit_potential", label: "Potential", render: (r) => r.profit_potential || "n/a" },
+        { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
+        { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) },
+        { key: "flags", label: "Flags", sortVal: (r) => r.flags.length, render: (r) => flags(r.flags) }],
+        rows, { id: "ah", onRow: (r) => { location.hash = "#/item/" + r.item_key; }, empty: "No items match. Items appear after daily rollups of imported scans." }));
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  }
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") load(); });
+  load();
+  return h("div", {}, h("div", { class: "toolbar" }, input, h("button", { onclick: load }, "Search")), out,
+    h("p", { class: "note" }, "* Demand is estimated, never observed directly. Prices older than the source's freshness window are shown as n/a, not as current."));
+});
+
+route("item", "Item market analysis", async (key) => {
+  const d = await api("/api/items/" + encodeURIComponent(key) + "?" + mq("&days=60"));
+  const a = d.analysis, m = d.meta || {};
+  const hist = d.history.map((r) => [r.day * 86400000, r.market_value]);
+  const mins = d.history.map((r) => [r.day * 86400000, r.min_unit]);
+  const add = async (kind) => {
+    try {
+      if (kind === "watch") await post("/api/watchlist", { market_id: state.market, item_key: key });
+      else {
+        const thr = prompt("Alert when price is BELOW (e.g. 12s 50c):");
+        if (!thr) return;
+        await post("/api/alerts", { market_id: state.market, item_key: key, direction: "below", threshold: thr });
+      }
+      alert("Saved.");
+    } catch (e) { alert(e.message); }
+  };
+  return h("div", { class: "grid" },
+    h("div", { class: "row" }, h("h2", { style: { margin: 0 } }, qname(a.name || m.name, m.quality, key)), d.variant ? h("span", { class: "pill" }, "variant " + d.variant) : null,
+      h("span", { class: "sig " + d.signal.signal, title: d.signal.rule }, d.signal.signal.replace("_", " ")),
+      h("button", { onclick: () => add("watch") }, "Watch"), h("button", { onclick: () => add("alert") }, "Price alert")),
+    h("p", { class: "note" }, d.signal.explanation),
+    h("div", { class: "grid g4" },
+      card("Current market value", h("div", { class: "kpi" }, money(a.market_value)), h("div", { class: "sub" }, a.live ? ["Source ", a.source, " · ", age(a.observed_at)] : "Stale or missing — not shown as current")),
+      card("30-day median / avg", h("div", { class: "kpi" }, money(a.hist_median_30d)), h("div", { class: "sub" }, "avg ", money(a.hist_avg_30d), ` · ${a.days_of_history} days`)),
+      card("Current min / median", h("div", { class: "kpi" }, money(a.current_min)), h("div", { class: "sub" }, "median ", money(a.current_median), ` · ${a.listings ?? 0} listings, ${a.units ?? 0} units`)),
+      card(["Trend & risk", info("Trends: OLS slope of daily log market value. Volatility: stdev of daily log returns (30d).")],
+        h("div", {}, "7d ", trend(a.trends["7d"]), " · 14d ", trend(a.trends["14d"]), " · 30d ", trend(a.trends["30d"]), " · 60d ", trend(a.trends["60d"])),
+        h("div", { class: "sub" }, `volatility ${a.volatility_30d === null ? "n/a" : a.volatility_30d.toFixed(3)} · deviation ${pct(a.deviation_from_avg, 1)} · confidence `, conf(a.confidence)))),
+    card("Price history (daily)", lineChart([{ name: "Market value", color: "#d4af37", points: hist }, { name: "Minimum", color: "#5b9be0", points: mins }])),
+    card("Flags", a.flags.length ? h("div", {}, ...a.flags.map((f) => h("div", {}, h("span", { class: "flag " + f.severity }, f.code), " ", f.detail))) : h("div", { class: "sub" }, "No flags.")),
+    card(["Demand estimate", info(a.demand.caveat)], h("div", {}, a.demand.units_per_day === null ? "Unavailable — " + a.demand.caveat : `${a.demand.units_per_day} units/day (${a.demand.method}, ${a.demand.snapshots} snapshots over ${a.demand.span_days} d)`)),
+    h("div", { class: "grid g2" },
+      card("Current listings (latest snapshot)", table([{ key: "unit", label: "Unit price", num: true, render: (r) => money(r.unit) }, { key: "quantity", label: "Qty", num: true }, { key: "listings", label: "Listings", num: true }], d.listings, { id: "listings", sort: { key: "unit", asc: true } })),
+      card("Individual observations", table([{ key: "observed_at", label: "When", render: (r) => new Date(r.observed_at).toLocaleString(), sortVal: (r) => r.observed_at },
+        { key: "source", label: "Source" }, { key: "rows", label: "Rows", num: true }, { key: "units", label: "Units", num: true }, { key: "min_unit", label: "Min", num: true, render: (r) => money(r.min_unit) }], d.snapshots, { id: "snaps" }))));
+});
+
+// ── 3. Market intelligence ───────────────────────────────────────────────────
+route("intel", "Market Intelligence", async () => {
+  if (!state.market) return noMarket();
+  const [f, watch, alerts] = await Promise.all([api("/api/flips?" + mq("&strategy=balanced")), api("/api/watchlist"), api("/api/alerts")]);
+  const order = { BUY_NOW: 0, SELL_NOW: 1, STOCKPILE: 2, HOLD: 3, AVOID: 4, WATCH: 5 };
+  return h("div", { class: "grid" },
+    card(["Signals", info("Each signal comes from an explicit rule; click a row for the explanation.")], table([
+      { key: "signal", label: "Signal", sortVal: (r) => order[r.signal], render: (r) => h("span", { class: "sig " + r.signal }, r.signal.replace("_", " ")) },
+      { key: "name", label: "Item", render: (r) => r.name || r.item_key },
+      { key: "market_value", label: "Now", num: true, render: (r) => money(r.market_value) },
+      { key: "median_30d", label: "30d median", num: true, render: (r) => money(r.median_30d) },
+      { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
+      { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], f.signals, { id: "signals", sort: { key: "signal", asc: true }, detail: (r) => `${r.rule}: ${r.explanation}` })),
+    h("div", { class: "grid g2" },
+      card("Watchlist", table([{ key: "name", label: "Item", render: (r) => r.name || r.item_key }, { key: "value", label: "Now", num: true, render: (r) => money(r.value) },
+        { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], watch, { id: "watch", onRow: (r) => { location.hash = "#/item/" + r.item_key; }, empty: "Add items from an item page." })),
+      card("Price alerts", table([{ key: "item_key", label: "Item" }, { key: "direction", label: "When" }, { key: "threshold", label: "Threshold", num: true, render: (r) => money(r.threshold) },
+        { key: "last_triggered_at", label: "Last fired", render: (r) => r.last_triggered_at ? age(r.last_triggered_at) : "never" },
+        { key: "alert_id", label: "", render: (r) => h("button", { onclick: async (e) => { e.stopPropagation(); await post(`/api/alerts/${r.alert_id}/delete`, {}); render(); } }, "Delete") }], alerts, { id: "alertlist", empty: "No alerts. Create one from an item page." }))));
+});
+
+// ── 4. Flipping ──────────────────────────────────────────────────────────────
+route("flips", "Flipping Opportunities", async () => {
+  if (!state.market) return noMarket();
+  const meta = await api("/api/meta");
+  const fs = store.get("flip.filters", { strategy: "balanced", minProfit: "", minRoi: "", maxRisk: "high", minConf: "" });
+  const strat = h("select", {}, Object.keys(meta.strategies).map((s) => h("option", { value: s, selected: s === fs.strategy }, s)));
+  const minProfit = h("input", { type: "text", placeholder: "e.g. 5g", value: fs.minProfit });
+  const minRoi = h("input", { type: "number", step: "1", placeholder: "%", value: fs.minRoi });
+  const maxRisk = h("select", {}, ["low", "medium", "high"].map((r) => h("option", { value: r, selected: r === fs.maxRisk }, r)));
+  const minConf = h("input", { type: "number", step: "0.1", min: 0, max: 1, placeholder: "0–1", value: fs.minConf });
+  const out = h("div", {}, loading());
+  const desc = h("p", { class: "note" });
+  async function load() {
+    const f = { strategy: strat.value, minProfit: minProfit.value, minRoi: minRoi.value, maxRisk: maxRisk.value, minConf: minConf.value };
+    store.set("flip.filters", f);
+    desc.textContent = meta.strategies[f.strategy].description;
+    out.replaceChildren(loading("Evaluating items…"));
+    try {
+      const d = await api("/api/flips?" + mq("&strategy=" + f.strategy));
+      const riskN = { low: 0, medium: 1, high: 2 };
+      const mp = f.minProfit ? parseMoney(f.minProfit) : 0;
+      const rows = d.opportunities.filter((o) => o.expected_net_profit >= mp && (!f.minRoi || o.roi * 100 >= +f.minRoi)
+        && riskN[o.risk] <= riskN[f.maxRisk] && (!f.minConf || o.confidence >= +f.minConf));
+      out.replaceChildren(h("p", { class: "note" }, `${d.evaluated} items evaluated, ${d.opportunities.length} pass the strategy, ${rows.length} pass your filters. AH cut ${pct(d.fees.cut_rate[d.fees.house_type] ?? 0.15)} applied. Click a row for the calculation.`),
+        table([
+          { key: "name", label: "Item", render: (r) => r.name || r.item_key },
+          { key: "buy_below", label: "Buy ≤", num: true, render: (r) => money(r.buy_below) },
+          { key: "units_available", label: "Units", num: true },
+          { key: "acquisition_cost", label: "Cost", num: true, render: (r) => money(r.acquisition_cost) },
+          { key: "expected_resale_unit", label: "Resale/unit", num: true, render: (r) => money(r.expected_resale_unit) },
+          { key: "ah_cut_total", label: "AH cut", num: true, render: (r) => money(r.ah_cut_total) },
+          { key: "expected_net_profit", label: "Net profit", num: true, render: (r) => money(r.expected_net_profit) },
+          { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
+          { key: "est_days_to_sell", label: "Days to sell*", num: true, render: (r) => r.est_days_to_sell ?? "n/a" },
+          { key: "liquidity", label: "Liquidity" }, { key: "risk", label: "Risk" },
+          { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
+          { key: "data_as_of", label: "Data", render: (r) => fresh(r.data_as_of) }],
+          rows, { id: "flips", sort: { key: "expected_net_profit", asc: false }, detail: (r) => r.explanation.join("\n") + "\n\nAssumptions:\n- " + r.assumptions.join("\n- "),
+            empty: "No opportunities with current data. Strategies need several days of history and fresh scans." }));
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  }
+  [strat, maxRisk].forEach((x) => x.addEventListener("change", load));
+  // capital planner
+  const cp = store.get("capital", { bankroll: "", reserve: "", risk: "medium" });
+  const bank = h("input", { type: "text", placeholder: "e.g. 50g", value: cp.bankroll });
+  const reserve = h("input", { type: "text", placeholder: "e.g. 10g", value: cp.reserve });
+  const risk = h("select", {}, ["low", "medium", "high"].map((r) => h("option", { value: r, selected: r === cp.risk }, r)));
+  const plan = h("div");
+  async function runPlan(e) {
+    e.preventDefault();
+    store.set("capital", { bankroll: bank.value, reserve: reserve.value, risk: risk.value });
+    plan.replaceChildren(loading());
+    try {
+      const p = await post("/api/capital-plan?" + mq(), { bankroll: bank.value || "0", reserve: reserve.value || "0", risk_tolerance: risk.value, strategy: strat.value });
+      plan.replaceChildren(h("p", { class: "note" }, "Investable ", money(p.summary.investable), " · per-item cap ", money(p.summary.per_item_cap), " · allocated ", money(p.summary.allocated), " · kept in reserve ", money(p.summary.reserve_kept), " · expected profit (estimate) ", money(p.summary.expected_profit)),
+        table([{ key: "item_key", label: "Item" }, { key: "units", label: "Units", num: true }, { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
+          { key: "expected_profit", label: "Exp. profit", num: true, render: (r) => money(r.expected_profit) }, { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) }, { key: "risk", label: "Risk" }],
+          p.allocations, { id: "alloc", empty: "Nothing to allocate under these rules." }));
+    } catch (err) { plan.replaceChildren(errorBox(err)); }
+  }
+  load();
+  return h("div", { class: "grid" },
+    h("div", { class: "toolbar" }, h("label", {}, "Strategy", strat), h("label", {}, "Min profit", minProfit), h("label", {}, "Min ROI %", minRoi),
+      h("label", {}, "Max risk", maxRisk), h("label", {}, "Min confidence", minConf), h("button", { class: "primary", onclick: load }, "Apply")),
+    desc, out,
+    card(["Capital allocation", info("Greedy by risk-adjusted ROI with a 25% per-item cap; your reserve is never allocated.")],
+      h("form", { class: "inline", onsubmit: runPlan }, h("label", {}, "Available gold ", bank), h("label", {}, "Emergency reserve ", reserve), h("label", {}, "Risk tolerance ", risk), h("button", { class: "primary" }, "Plan")), plan),
+    h("p", { class: "note" }, "* Days to sell assumes you capture 25% of estimated demand. Resale is anchored to the 30-day median, never to a current spike."));
+});
+
+function parseMoney(s) {
+  s = String(s).trim();
+  if (/^\d+$/.test(s)) return +s;
+  const m = s.match(/^(?:(\d+)\s*g)?\s*(?:(\d+)\s*s)?\s*(?:(\d+)\s*c)?$/i);
+  return m ? (+(m[1] || 0)) * 10000 + (+(m[2] || 0)) * 100 + (+(m[3] || 0)) : 0;
+}
+
+// ── 5. Crafting ──────────────────────────────────────────────────────────────
+async function charSelect(key, allowAll = true) {
+  state.chars = state.chars || await api("/api/characters");
+  const byLevel = state.chars.slice().sort((a, b) => (b.level || 0) - (a.level || 0));
+  const cur = store.get(key, allowAll ? "" : (byLevel[0] ? byLevel[0].character_id : ""));
+  return h("select", {}, allowAll ? h("option", { value: "" }, "All known recipes") : null,
+    byLevel.map((c) => h("option", { value: c.character_id, selected: String(c.character_id) === String(cur) }, `${c.name} (${c.level ?? "?"})`)));
+}
+
+route("crafting", "Crafting Profits", async () => {
+  if (!state.market) return noMarket();
+  const ch = await charSelect("craft.char");
+  const method = h("select", {}, [["current", "Current AH cost"], ["historical", "30-day median cost"], ["user", "My acquisition costs"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("craft.method", "current") }, l)));
+  const capital = h("input", { type: "text", placeholder: "e.g. 100g", value: store.get("craft.capital", "") });
+  const tabsEl = h("div", { class: "tabs" });
+  const out = h("div", {}, loading());
+  let data = null, tab = store.get("craft.tab", "best_immediate");
+  const TABS = [["best_immediate", "Immediate profit"], ["best_bulk", "Bulk"], ["best_low_capital", "Low capital"], ["best_high_capital", "High capital"], ["unprofitable", "Unprofitable"], ["incomplete", "Missing prices"], ["undervalued_materials", "Undervalued materials"]];
+  const nm = (id) => (data && data.item_names[String(id)]) || "item " + id;
+  function show() {
+    tabsEl.replaceChildren(...TABS.map(([k, l]) => h("button", { class: tab === k ? "on" : "", onclick: () => { tab = k; store.set("craft.tab", k); show(); } }, l, " ", h("span", { class: "sub" }, `(${(data[k] || []).length})`))));
+    if (tab === "undervalued_materials") {
+      out.replaceChildren(table([{ key: "item_id", label: "Material", render: (r) => nm(r.item_id) }, { key: "market_value", label: "Now", num: true, render: (r) => money(r.market_value) },
+        { key: "median_30d", label: "30d median", num: true, render: (r) => money(r.median_30d) }, { key: "discount", label: "Discount", num: true, render: (r) => pct(r.discount) },
+        { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], data.undervalued_materials, { id: "underv", empty: "No reagents trade 20%+ below their 30-day median." }));
+      return;
+    }
+    out.replaceChildren(table([
+      { key: "name", label: "Recipe" }, { key: "profession", label: "Profession" },
+      { key: "material_cost", label: "Materials", num: true, render: (r) => money(r.material_cost) },
+      { key: "net_revenue", label: "Net revenue", num: true, render: (r) => money(r.net_revenue), tip: "Sale value minus AH cut (and deposit if known)" },
+      { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
+      { key: "margin", label: "Margin", num: true, render: (r) => pct(r.margin) },
+      { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
+      { key: "break_even_unit_price", label: "Break-even", num: true, render: (r) => money(r.break_even_unit_price) },
+      { key: "liquidity_units_per_day", label: "Demand/day*", num: true, render: (r) => r.liquidity_units_per_day ?? "n/a" },
+      { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
+      { key: "data_as_of", label: "Data", render: (r) => fresh(r.data_as_of) }], data[tab], { id: "craft." + tab, detail: (r) => r.explain + (r.reasons.length ? "\n\nMarket flags: " + r.reasons.join("; ") : ""),
+        empty: tab === "incomplete" ? "Every recipe is fully priced." : "No recipes in this list. Recipes come from your characters' profession windows (addon)." }));
+  }
+  async function load() {
+    store.set("craft.char", ch.value); store.set("craft.method", method.value); store.set("craft.capital", capital.value);
+    out.replaceChildren(loading("Pricing recipes…"));
+    try {
+      const cap = capital.value ? parseMoney(capital.value) : "";
+      data = await api("/api/crafting?" + mq(`&method=${method.value}&character=${ch.value}&capital=${cap}`));
+      show();
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  }
+  [ch, method].forEach((x) => x.addEventListener("change", load));
+  load();
+  return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Reagent valuation", method), h("label", {}, "Available capital", capital), h("button", { class: "primary", onclick: load }, "Apply")),
+    tabsEl, out, h("p", { class: "note" }, "Click a row for the full calculation with each price's source and age. Missing prices are never treated as zero. * Demand is an estimate."));
+});
+
+// ── 6. Profession planner ────────────────────────────────────────────────────
+route("planner", "Profession Planner", async () => {
+  if (!state.market) return noMarket();
+  const ch = await charSelect("plan.char", false);
+  const profs = ["Alchemy", "Blacksmithing", "Enchanting", "Engineering", "Leatherworking", "Tailoring", "Mining", "Cooking", "First Aid"];
+  const prof = h("select", {}, profs.map((p) => h("option", { value: p, selected: p === store.get("plan.prof", "") }, p)));
+  const target = h("input", { type: "number", min: 1, max: 350, value: store.get("plan.target", 300) });
+  const out = h("div");
+  async function load() {
+    store.set("plan.char", ch.value); store.set("plan.prof", prof.value); store.set("plan.target", target.value);
+    if (!ch.value) { out.replaceChildren(h("div", { class: "empty" }, "Import a character first.")); return; }
+    out.replaceChildren(loading("Planning…"));
+    try {
+      const d = await api("/api/leveling?" + mq(`&character=${ch.value}&profession=${encodeURIComponent(prof.value)}&target=${target.value}`));
+      const p = d.plan;
+      const nm = (id) => d.item_names[String(id)] || "item " + id;
+      out.replaceChildren(
+        h("div", { class: "grid g3" }, card("Current skill", h("div", { class: "kpi" }, d.current)), card("Expected cost", h("div", { class: "kpi" }, p.reachable ? money(p.total_expected_cost) : "—"), h("div", { class: "sub" }, p.reachable ? "Expected value; actual varies with luck" : `Blocked at skill ${p.blocked_at}`)),
+          card("Excluded recipes", h("div", { class: "kpi" }, Object.keys(p.excluded).length), h("div", { class: "sub" }, "Missing skill thresholds, prices or not known"))),
+        card("Route", table([{ key: "skill_from", label: "From", num: true }, { key: "skill_to", label: "To", num: true }, { key: "recipe_name", label: "Craft" },
+          { key: "expected_crafts", label: "Exp. crafts", num: true }, { key: "cost_per_craft", label: "Cost/craft", num: true, render: (r) => money(r.cost_per_craft) },
+          { key: "expected_cost", label: "Exp. cost", num: true, render: (r) => money(r.expected_cost) }], p.steps, { id: "plan", sort: { key: "skill_from", asc: true }, empty: "No usable recipes yet — add skill thresholds below." })),
+        card("Shopping list (expected)", table([{ key: "item", label: "Material", render: (r) => nm(r.item) }, { key: "qty", label: "Qty", num: true }], Object.entries(p.shopping_list).map(([item, qty]) => ({ item, qty })), { id: "shop" })),
+        card("Assumptions", h("ul", {}, p.assumptions.map((a) => h("li", {}, a))), h("p", { class: "note" }, d.note)),
+        card("Excluded", table([{ key: "id", label: "Recipe id" }, { key: "why", label: "Reason" }], Object.entries(p.excluded).map(([id, why]) => ({ id, why })), { id: "excl" })));
+    } catch (e) {
+      out.replaceChildren(/profession|character/i.test(e.message) ? h("div", { class: "card empty" }, e.message + ". Pick another character or profession.") : errorBox(e));
+    }
+  }
+  // thresholds form
+  const rid = h("input", { type: "number", placeholder: "recipe id" });
+  const band = ["orange", "yellow", "green", "grey"].map((k) => h("input", { type: "number", placeholder: k, style: { width: "80px" } }));
+  async function saveBands(e) {
+    e.preventDefault();
+    try { await post(`/api/recipes/${rid.value}/bands`, { orange: band[0].value, yellow: band[1].value, green: band[2].value, grey: band[3].value }); load(); }
+    catch (err) { alert(err.message); }
+  }
+  load();
+  return h("div", { class: "grid" }, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Profession", prof), h("label", {}, "Target skill", target), h("button", { class: "primary", onclick: load }, "Plan")), out,
+    card(["Recipe skill thresholds", info("The colours at which a recipe turns yellow, green and grey. Enter verified values from your trainer/recipe tooltips; the planner never guesses them.")],
+      h("form", { class: "inline", onsubmit: saveBands }, rid, ...band, h("button", {}, "Save"))));
+});
+
+// ── 7. Farming rankings ──────────────────────────────────────────────────────
+route("farming", "Farming Rankings", async () => {
+  if (!state.market) return noMarket();
+  const d = await api("/api/farming?" + mq());
+  const r = d.rankings;
+  const tabsEl = h("div", { class: "tabs" }), out = h("div");
+  const T = [["highest_gph", "Highest GPH"], ["low_level", "Low level"], ["mid_level", "Mid level"], ["level_60", "Level 60"], ["cloth", "Cloth"], ["profession_materials", "Profession mats"], ["raw_gold", "Raw gold"]];
+  let tab = store.get("farm.tab", "highest_gph");
+  const cols = [{ key: "zone", label: "Zone" }, { key: "median_net_gph", label: "Net GPH (est.)", num: true, render: (x) => money(x.median_net_gph), tip: "Median over your sessions: coin + items at market value − AH cut − consumables" },
+    { key: "median_raw_gph", label: "Raw coin GPH", num: true, render: (x) => money(x.median_raw_gph), tip: "Observed looted coin only" },
+    { key: "sessions", label: "Sessions", num: true }, { key: "hours", label: "Hours", num: true }, { key: "category", label: "Type" },
+    { key: "levels", label: "Levels", render: (x) => x.levels.join(", ") || "?" }, { key: "evidence", label: "Evidence" }, { key: "data_as_of", label: "Prices", render: (x) => fresh(x.data_as_of) }];
+  function show() {
+    tabsEl.replaceChildren(...T.map(([k, l]) => h("button", { class: tab === k ? "on" : "", onclick: () => { tab = k; store.set("farm.tab", k); show(); } }, l)));
+    out.replaceChildren(table(cols, r[tab], { id: "farm." + tab, empty: "No recorded sessions in this category. Record sessions in game with /gi start and /gi stop." }));
+  }
+  show();
+  return h("div", { class: "grid" }, h("p", { class: "note" }, r.note), tabsEl, out,
+    card(["Recorded sessions", info("Observed = what happened. Estimated = items valued at current market prices, assuming they sell.")], table([
+      { key: "zone", label: "Zone" }, { key: "hours", label: "Hours", num: true },
+      { key: "raw_gold", label: "Coin looted (observed)", num: true, render: (x) => money(x.raw_gold) },
+      { key: "item_value", label: "Item value (market)", num: true, render: (x) => money(x.item_value) },
+      { key: "est_ah_fees", label: "AH fees", num: true, render: (x) => money(x.est_ah_fees) },
+      { key: "gph_raw", label: "Raw GPH", num: true, render: (x) => money(x.gph_raw) },
+      { key: "gph_net_estimated", label: "Net GPH (est.)", num: true, render: (x) => money(x.gph_net_estimated) },
+      { key: "realized_sales", label: "Realized", render: () => "not matched yet" },
+      { key: "item_value_priced_share", label: "Priced", num: true, render: (x) => pct(x.item_value_priced_share) }], d.sessions,
+      { id: "sessions", detail: (x) => "Assumptions:\n- " + x.assumptions.join("\n- ") + (x.unpriced_items.length ? "\nUnpriced items: " + x.unpriced_items.join(", ") : "") })));
+});
+
+// ── 8. Farming routes ────────────────────────────────────────────────────────
+route("routes", "Farming Routes", async () => {
+  const world = await api("/api/world");
+  if (!world.length) return h("div", { class: "card empty" }, "No verified positions yet. Positions come from Everloot sightings (sync) — none are invented.");
+  const maps = [...new Set(world.map((w) => w.map_id))];
+  const mapSel = h("select", {}, maps.map((m) => h("option", { value: m, selected: String(m) === String(store.get("route.map", "")) }, "Map " + m)));
+  const list = h("div"), out = h("div");
+  const w = h("input", { type: "number", placeholder: "map width (yd)", value: store.get("route.w", "") });
+  const hh = h("input", { type: "number", placeholder: "map height (yd)", value: store.get("route.h", "") });
+  const sp = h("input", { type: "number", placeholder: "speed (yd/s)", value: store.get("route.sp", "") });
+  let chosen = new Set(store.get("route.ids", []));
+  function showList() {
+    const here = world.filter((x) => String(x.map_id) === mapSel.value);
+    list.replaceChildren(table([{ key: "pick", label: "", render: (x) => h("input", { type: "checkbox", checked: chosen.has(x.ref_id), onclick: (e) => { e.stopPropagation(); e.target.checked ? chosen.add(x.ref_id) : chosen.delete(x.ref_id); } }) },
+      { key: "kind", label: "Kind" }, { key: "name", label: "Name" }, { key: "ref_id", label: "Id", num: true }, { key: "points", label: "Positions", num: true }], here, { id: "world", limit: 300 }));
+  }
+  async function plan() {
+    store.set("route.map", mapSel.value); store.set("route.ids", [...chosen]); store.set("route.w", w.value); store.set("route.h", hh.value); store.set("route.sp", sp.value);
+    if (!chosen.size) { out.replaceChildren(h("div", { class: "empty" }, "Tick at least one node or mob type.")); return; }
+    const kinds = [...new Set(world.filter((x) => chosen.has(x.ref_id)).map((x) => x.kind))];
+    out.replaceChildren(loading());
+    try {
+      const d = await api(`/api/farming/route?map_id=${mapSel.value}&kind=${kinds[0]}&ref_ids=${[...chosen].join(",")}&w=${w.value}&h=${hh.value}&speed=${sp.value}`);
+      if (!d.route) { out.replaceChildren(h("div", { class: "empty" }, d.note)); return; }
+      const NS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(NS, "svg"); svg.setAttribute("viewBox", "0 0 100 100"); svg.setAttribute("style", "width:100%;max-width:560px;background:#10131a;border:1px solid #262b38;border-radius:8px");
+      const pts = d.route.order.map((i) => d.points[i]);
+      const poly = document.createElementNS(NS, "polygon"); poly.setAttribute("points", pts.map((p) => `${p.x},${p.y}`).join(" ")); poly.setAttribute("fill", "none"); poly.setAttribute("stroke", "#d4af37"); poly.setAttribute("stroke-width", "0.4"); svg.append(poly);
+      for (const p of d.points) { const c = document.createElementNS(NS, "circle"); c.setAttribute("cx", p.x); c.setAttribute("cy", p.y); c.setAttribute("r", "0.9"); c.setAttribute("fill", "#5b9be0"); const t = document.createElementNS(NS, "title"); t.textContent = `${p.name || p.ref_id} (${p.x.toFixed(1)}, ${p.y.toFixed(1)}) — ${p.source}`; c.append(t); svg.append(c); }
+      out.replaceChildren(svg, h("p", { class: "note" }, `${d.points.length} verified positions. Loop length: ${d.route.distance_yards !== null ? d.route.distance_yards + " yd" : d.route.distance_map_units + " map units"}${d.route.minutes_per_loop !== null ? ` · ~${d.route.minutes_per_loop} min per loop` : ""}. ${(d.route.assumptions || []).join(" ")}`));
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  }
+  mapSel.addEventListener("change", () => { chosen = new Set(); showList(); });
+  showList();
+  return h("div", { class: "grid g2" }, card("Nodes & mobs on map", h("div", { class: "toolbar" }, mapSel), list),
+    card(["Route", info("Nearest-neighbour + 2-opt loop through verified positions. Time is shown only if you enter map size and speed.")], h("div", { class: "toolbar" }, w, hh, sp, h("button", { class: "primary", onclick: plan }, "Plan route")), out));
+});
+
+// ── 9. Ledger ────────────────────────────────────────────────────────────────
+route("ledger", "Gold Ledger", async () => {
+  const ch = await charSelect("ledger.char");
+  ch.firstChild.textContent = "All characters";
+  const out = h("div", {}, loading());
+  async function load() {
+    store.set("ledger.char", ch.value);
+    out.replaceChildren(loading());
+    try {
+      const d = await api("/api/ledger?days=90&character=" + ch.value);
+      const s = (x, t) => card(t, h("div", { class: "kpi" }, money(x.net)), h("div", { class: "sub" }, "in ", money(x.income), " · out ", money(x.expense)));
+      const daily = d.range.daily.map((r) => [Date.parse(r.day), r.income]);
+      const exp = d.range.daily.map((r) => [Date.parse(r.day), r.expense]);
+      const palette = ["#d4af37", "#5b9be0", "#3fb97a", "#c678dd", "#e0605e", "#56b6c2"];
+      const names = Object.fromEntries(d.balances.map((b) => [b.character_id, b.name]));
+      const byChar = {};
+      for (const r of d.balance_history) (byChar[r.character_id] = byChar[r.character_id] || []).push([r.observed_at, r.copper]);
+      const balSeries = Object.entries(byChar).map(([cid, pts], i) => ({ name: names[cid] || "char " + cid, color: palette[i % palette.length], points: pts }));
+      const groups = Object.entries(d.lifetime.by_group);
+      const maxg = Math.max(1, ...groups.map((g) => g[1]));
+      out.replaceChildren(h("div", { class: "grid" },
+        h("div", { class: "grid g4" }, s(d.day, "Today"), s(d.week, "7 days"), s(d.month, "30 days"), s(d.lifetime, "Lifetime")),
+        h("div", { class: "grid g2" }, card("Income vs expenditure (90 days)", lineChart([{ name: "Income", color: "#3fb97a", points: daily }, { name: "Expenses", color: "#e0605e", points: exp }], { zero: true })),
+          card("Gold balance per character (observed snapshots)", lineChart(balSeries))),
+        h("div", { class: "grid g2" }, card(["Lifetime by category", info("Transfers between your own characters and cross-source duplicates are excluded.")],
+          ...groups.map(([k, v]) => h("div", { style: { margin: "4px 0" } }, h("div", { class: "row", style: { justifyContent: "space-between" } }, k, money(v)), h("div", { class: "bar", style: { width: (100 * v / maxg) + "%", background: k.endsWith("(in)") ? "#2f7d57" : "#8a3a39" } }))),
+          h("p", { class: "note" }, `${d.lifetime.duplicates_excluded} duplicate(s) excluded · ${d.lifetime.low_confidence_transactions} transaction(s) with an inferred category`)),
+          card("Balances", table([{ key: "name", label: "Character" }, { key: "copper", label: "Gold", num: true, render: (r) => money(r.copper) }, { key: "observed_at", label: "Observed", render: (r) => fresh(r.observed_at, 24) }], d.balances, { id: "bal" }))),
+        card("Recent transactions", table([{ key: "occurred_at", label: "When", render: (r) => new Date(r.occurred_at).toLocaleString(), sortVal: (r) => r.occurred_at },
+          { key: "character", label: "Character" }, { key: "category", label: "Category" }, { key: "amount", label: "Amount", num: true, render: (r) => money(r.amount) },
+          { key: "source", label: "Source" }, { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) }, { key: "duplicate_of", label: "Dup of", render: (r) => r.duplicate_of ?? "" }], d.recent, { id: "tx" })),
+        card("Manual adjustment", manualForm())));
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  }
+  function manualForm() {
+    const amt = h("input", { type: "text", placeholder: "-2g 50s or 10g" }), cat = h("select", {}, ["adjustment", "auction_sale", "auction_purchase", "vendor_sale", "vendor_purchase", "crafting_expense", "consumable", "repair", "training"].map((c) => h("option", { value: c }, c)));
+    return h("form", { class: "inline", onsubmit: async (e) => { e.preventDefault(); try { await post("/api/ledger/manual", { amount: amt.value, category: cat.value, character_id: ch.value || null }); load(); } catch (err) { alert(err.message); } } },
+      h("label", {}, "Amount ", amt), h("label", {}, "Category ", cat), h("button", {}, "Add"));
+  }
+  ch.addEventListener("change", load);
+  load();
+  return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch)), out);
+});
+
+// ── 10. Portfolio ────────────────────────────────────────────────────────────
+route("portfolio", "Investment Portfolio", async () => {
+  const d = await api("/api/portfolio");
+  const item = h("input", { type: "text", placeholder: "item id" }), qty = h("input", { type: "number", placeholder: "qty" }), cost = h("input", { type: "text", placeholder: "unit cost e.g. 12s" });
+  return h("div", { class: "grid" },
+    h("div", { class: "grid g3" }, card("Open cost basis", h("div", { class: "kpi" }, money(d.open_cost))), card("Open value (live prices)", h("div", { class: "kpi" }, money(d.open_value_live)), h("div", { class: "sub" }, d.note)),
+      card("Unrealized", h("div", { class: "kpi" }, money(d.open_value_live - d.open_cost)), h("div", { class: "sub" }, "Before AH cut; stale positions excluded"))),
+    card("Positions", table([{ key: "name", label: "Item", render: (r) => r.name || r.item_key }, { key: "quantity", label: "Qty", num: true }, { key: "unit_cost", label: "Unit cost", num: true, render: (r) => money(r.unit_cost) },
+      { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) }, { key: "current_value", label: "Value now", num: true, render: (r) => money(r.current_value) },
+      { key: "unrealized", label: "Unrealized", num: true, render: (r) => money(r.unrealized) }, { key: "status", label: "Status" }, { key: "price_observed_at", label: "Price seen", render: (r) => fresh(r.price_observed_at) }], d.positions, { id: "pos", empty: "No positions. Add purchases you're holding as investments." })),
+    card("Add position", h("form", { class: "inline", onsubmit: async (e) => { e.preventDefault(); try { await post("/api/portfolio", { market_id: state.market, item_key: item.value, quantity: +qty.value, unit_cost: cost.value }); render(); } catch (err) { alert(err.message); } } }, item, qty, cost, h("button", {}, "Add"))));
+});
+
+// ── 11. Characters ───────────────────────────────────────────────────────────
+route("characters", "Characters", async () => {
+  state.chars = await api("/api/characters");
+  if (!state.chars.length) return h("div", { class: "card empty" }, "No characters yet. Install the addon, log in, then import GoldIntel.lua in Settings.");
+  return h("div", { class: "grid g2" }, state.chars.map((c) => card([`${c.name}`, h("span", { class: "pill" }, `${c.level ?? "?"} ${c.race ?? ""} ${c.class ?? ""} · ${c.faction ?? "?"}`)],
+    h("div", { class: "row" }, h("div", { class: "kpi" }, money(c.gold)), h("div", { class: "sub" }, "observed ", age(c.gold_observed_at))),
+    h("div", { class: "sub" }, `${c.known_recipes} known recipes · ${c.sessions} farming sessions · 30-day net `, money(c.income_30d)),
+    table([{ key: "name", label: "Profession" }, { key: "skill", label: "Skill", num: true, render: (p) => `${p.skill} / ${p.max_skill}` }, { key: "observed_at", label: "Seen", render: (p) => age(p.observed_at) }], c.professions, { id: "prof" + c.character_id, empty: "No professions recorded." }),
+    h("details", {}, h("summary", {}, `Inventory (${c.inventory.length} item types)`), table([{ key: "location", label: "Where" }, { key: "item_id", label: "Item", num: true }, { key: "quantity", label: "Qty", num: true }], c.inventory, { id: "inv" + c.character_id })))));
+});
+
+// ── 12. Advisor ──────────────────────────────────────────────────────────────
+route("advisor", "AI Gold Advisor", async () => {
+  const ch = await charSelect("adv.char", false);
+  const meta = await api("/api/meta");
+  const prof = h("select", {}, meta.profiles.map((p) => h("option", { value: p, selected: p === store.get("adv.profile", "balanced") }, p.replace("_", " "))));
+  let conv = store.get("adv.conv", null);
+  const log = h("div", { class: "chat" });
+  const box = h("textarea", { rows: 2, style: { width: "100%" }, placeholder: "e.g. What should I flip today? What's the best way to turn 50 gold into 100?" });
+  const addMsg = (role, text, metaInfo) => {
+    const m = h("div", { class: "msg " + role });
+    for (const line of String(text).split(/(\[unverified\])/)) m.append(line === "[unverified]" ? h("span", { class: "unverified", title: "This amount was not found in any tool result" }, line) : line);
+    if (metaInfo) m.append(h("div", { class: "meta" }, metaInfo));
+    log.append(m); log.scrollTop = log.scrollHeight;
+  };
+  if (conv) {
+    try { for (const m of await api("/api/advisor/history?conversation_id=" + conv)) if (m.role !== "tool") addMsg(m.role, m.content); } catch { /* new conversation */ }
+  }
+  async function send(e) {
+    e && e.preventDefault();
+    const text = box.value.trim(); if (!text) return;
+    box.value = ""; addMsg("user", text);
+    store.set("adv.char", ch.value); store.set("adv.profile", prof.value);
+    const wait = h("div", { class: "loading" }, "Analysing your data…"); log.append(wait);
+    try {
+      const r = await post("/api/advisor/chat", { message: text, conversation_id: conv, character_id: ch.value || null, market_id: state.market || null, profile: prof.value });
+      conv = r.conversation_id; store.set("adv.conv", conv); wait.remove();
+      addMsg("assistant", r.answer, `${r.mode === "llm" ? "Model" : "Rule-based (no model configured)"} · tools: ${r.tool_calls.map((t) => t.name).join(", ") || "none"}${r.grounding.unverified.length ? ` · ${r.grounding.unverified.length} unverified amount(s)` : " · all amounts grounded in your data"}`);
+    } catch (err) { wait.remove(); addMsg("assistant", "Error: " + err.message); }
+  }
+  box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) send(e); });
+  return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Investment profile", prof),
+    h("button", { onclick: () => { conv = null; store.set("adv.conv", null); log.replaceChildren(); } }, "New conversation")),
+    h("p", { class: "note" }, "The advisor reads only your imported data through tools. Every gold amount in an answer is checked against the data it retrieved; anything else is marked [unverified]."),
+    log, h("form", { onsubmit: send }, box, h("div", { class: "row", style: { marginTop: "6px" } }, h("button", { class: "primary" }, "Ask"))));
+});
+
+// ── 13. Settings ─────────────────────────────────────────────────────────────
+route("settings", "Settings & Data", async () => {
+  const [st, settings] = await Promise.all([api("/api/status"), api("/api/settings")]);
+  const ruleset = h("select", {}, ["pvp", "normal", "rp", "rppvp"].map((r) => h("option", { value: r, selected: r === (settings.ruleset || "pvp") }, r)));
+  const msg = h("div", { class: "note" });
+  const file = h("input", { type: "file", accept: ".lua,.csv,.json" });
+  const fmt = h("select", {}, [["savedvariables", "GoldIntel.lua (addon export)"], ["csv", "CSV observations"], ["json", "JSON observations"], ["blizzard_api", "Blizzard API response"], ["ahfyi", "auctionhouse.fyi book"]].map(([v, l]) => h("option", { value: v }, l)));
+  const obsAt = h("input", { type: "datetime-local" });
+  async function doImport(e) {
+    e.preventDefault();
+    if (!file.files[0]) { msg.textContent = "Choose a file first."; return; }
+    msg.textContent = "Importing…";
+    try {
+      const buf = await file.files[0].arrayBuffer();
+      const path = fmt.value === "savedvariables" ? "/api/import/savedvariables" : `/api/import/observations?format=${fmt.value}&${mq()}${obsAt.value ? "&observed_at=" + Date.parse(obsAt.value) : ""}`;
+      const r = await api(path, { method: "POST", body: buf, raw: true });
+      msg.textContent = "Imported: " + JSON.stringify(r, (k, v) => (Array.isArray(v) && v.length > 5 ? v.slice(0, 5) : v));
+      state.status = null; state.chars = null;
+    } catch (err) { msg.textContent = "Import failed: " + err.message; }
+  }
+  const tok = h("input", { type: "password", placeholder: "only if the server requires one", value: store.get("token", "") });
+  return h("div", { class: "grid" },
+    h("div", { class: "grid g2" },
+      card("Your realm type", h("form", { class: "inline", onsubmit: async (e) => { e.preventDefault(); await post("/api/settings", { ruleset: ruleset.value }); msg.textContent = "Saved."; } }, h("label", {}, "Ruleset ", ruleset), h("button", {}, "Save")),
+        h("p", { class: "note" }, "Addon scans are filed under forever.<region>.<ruleset>.<faction>. Neutral (Blackwater) houses are detected from the zone name — unverified.")),
+      card("Import data", h("form", { class: "inline", onsubmit: doImport }, fmt, file, h("label", {}, "Observed at (if not in file) ", obsAt), h("button", { class: "primary" }, "Import")), msg,
+        h("p", { class: "note" }, "SavedVariables are parsed as data only — never executed. Re-importing the same file changes nothing."))),
+    h("div", { class: "grid g2" },
+      card("Data sources", table([{ key: "market_id", label: "Market" }, { key: "source", label: "Source" }, { key: "scope", label: "Scope" }, { key: "batches", label: "Batches", num: true }, { key: "at", label: "Latest", render: (r) => fresh(r.at) }], st.sources, { id: "src", empty: "Nothing imported yet." })),
+      card("Addon diagnostics", table([{ key: "check_name", label: "Feature" }, { key: "ok", label: "Status", render: (r) => h("span", { class: "pill " + (r.ok ? "ok" : "bad") }, r.ok ? "available" : "unavailable") }, { key: "detail", label: "Missing" }, { key: "client_build", label: "Client" }], st.diagnostics, { id: "diag", empty: "Import an addon export to see which game APIs your client supports." }))),
+    h("div", { class: "grid g2" },
+      card("Data quality", table([{ key: "kind", label: "Issue" }, { key: "n", label: "Count", num: true }], st.quality_issues, { id: "dq", empty: "No data-quality issues recorded." })),
+      card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); msg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save")),
+        h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),
+    card("Attribution", h("p", { class: "note" }, "Market data: your own scans, Blizzard Game Data API, auctionhouse.fyi. Game facts (drops, vendors, positions): Everloot, CC BY-SA 4.0. World of Warcraft and game data © Blizzard Entertainment. Not affiliated with Blizzard.")));
+});
+
+boot();

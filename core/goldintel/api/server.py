@@ -1,0 +1,419 @@
+"""Local HTTP API + static dashboard, standard library only.
+
+Security
+- Binds to 127.0.0.1 by default. Binding elsewhere REQUIRES GOLDINTEL_API_TOKEN; requests must
+  then send 'Authorization: Bearer <token>'.
+- Request bodies are size-capped; JSON is validated; SQL is parameterised in the services.
+- Static files are served only from the web directory (no path traversal).
+- Errors are logged without request bodies or headers (no credential leakage).
+"""
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import logging
+import mimetypes
+import os
+import re
+import threading
+import traceback
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from ..advisor.advisor import PROFILES, Advisor
+from ..advisor.providers import provider_from_env
+from ..companion.importer import import_export
+from ..db.repository import SQLiteRepository, now_ms
+from ..flipping.engine import STRATEGIES, CapitalRules
+from ..ingest.service import IngestService
+from ..ledger import ledger
+from ..money import parse_money
+from ..services import Services
+
+log = logging.getLogger("goldintel.api")
+MAX_BODY = 128 * 1024 * 1024
+WEB_DIR = Path(__file__).resolve().parents[3] / "web"
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, msg: str) -> None:
+        super().__init__(msg)
+        self.status = status
+
+
+def _int(q: dict, k: str, default=None):
+    v = q.get(k)
+    if v in (None, ""):
+        return default
+    try:
+        return int(v)
+    except ValueError:
+        raise ApiError(400, f"{k} must be an integer") from None
+
+
+class App:
+    """Routes -> handlers. One SQLite connection per request thread."""
+
+    def __init__(self, db_path: str, clock=now_ms) -> None:
+        self.db_path, self.clock = db_path, clock
+        self.local = threading.local()
+        self.write_lock = threading.Lock()
+        self.routes: list[tuple[str, re.Pattern, callable]] = []
+        r = self.route
+        r("GET", r"/api/status", self.status)
+        r("GET", r"/api/markets", lambda s, q, b: s.repo.query("SELECT * FROM market ORDER BY market_id"))
+        r("GET", r"/api/overview", lambda s, q, b: s.overview(self.market(s, q)))
+        r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), _int(q, "limit", 100)))
+        r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
+        r("GET", r"/api/flips", self.flips)
+        r("POST", r"/api/capital-plan", self.capital_plan)
+        r("GET", r"/api/crafting", self.crafting)
+        r("GET", r"/api/leveling", self.leveling)
+        r("POST", r"/api/recipes/(?P<rid>\d+)/bands", self.set_bands)
+        r("GET", r"/api/farming", lambda s, q, b: s.farming(self.market(s, q, True)))
+        r("GET", r"/api/farming/route", self.route_plan)
+        r("GET", r"/api/world", lambda s, q, b: s.repo.query(
+            "SELECT map_id, kind, ref_id, name, COUNT(*) points FROM world_position GROUP BY map_id, kind, ref_id "
+            "ORDER BY map_id, points DESC LIMIT 2000"))
+        r("GET", r"/api/ledger",lambda s, q, b: s.ledger(_int(q, "days", 30), _int(q, "character")))
+        r("POST", r"/api/ledger/manual", self.manual_tx)
+        r("GET", r"/api/characters", lambda s, q, b: s.characters())
+        r("GET", r"/api/portfolio", lambda s, q, b: s.portfolio())
+        r("POST", r"/api/portfolio", self.add_position)
+        r("GET", r"/api/watchlist", self.watchlist)
+        r("POST", r"/api/watchlist", self.add_watch)
+        r("GET", r"/api/alerts", lambda s, q, b: s.repo.query("SELECT * FROM price_alert ORDER BY created_at DESC"))
+        r("POST", r"/api/alerts", self.add_alert)
+        r("POST", r"/api/alerts/(?P<aid>\d+)/delete", self.del_alert)
+        r("GET", r"/api/settings", self.get_settings)
+        r("POST", r"/api/settings", self.set_settings)
+        r("POST", r"/api/import/savedvariables", self.import_sv)
+        r("POST", r"/api/import/observations", self.import_obs)
+        r("POST", r"/api/advisor/chat", self.chat)
+        r("GET", r"/api/advisor/history", lambda s, q, b: Advisor(s).history(q.get("conversation_id", "")))
+        r("GET", r"/api/meta", lambda s, q, b: {"strategies": {k: v.__dict__ for k, v in STRATEGIES.items()},
+                                                 "profiles": list(PROFILES)})
+
+    def route(self, method: str, pattern: str, fn) -> None:
+        self.routes.append((method, re.compile(f"^{pattern}$"), fn))
+
+    def services(self) -> Services:
+        if not hasattr(self.local, "svc"):
+            self.local.svc = Services(SQLiteRepository(self.db_path), self.clock)
+        return self.local.svc
+
+    def market(self, s: Services, q: dict, required: bool = False) -> str | None:
+        m = q.get("market") or s.default_market()
+        if m and s.repo.get_market(m) is None:
+            raise ApiError(404, f"unknown market {m}")
+        if required and not m:
+            raise ApiError(409, "no market data yet: import a scan or run a sync first")
+        return m
+
+    def dispatch(self, method: str, path: str, query: dict, body: bytes):
+        s = self.services()
+        for m, pat, fn in self.routes:
+            if m != method:
+                continue
+            mt = pat.match(path)
+            if mt:
+                return fn(s, query, body, **mt.groupdict())
+        raise ApiError(404, "not found")
+
+    # handlers ---------------------------------------------------------------
+    def status(self, s, q, b):
+        return s.status()
+
+    def flips(self, s, q, b):
+        st = q.get("strategy", "balanced")
+        if st not in STRATEGIES:
+            raise ApiError(400, "unknown strategy")
+        return s.flips(self.market(s, q, True), st)
+
+    def capital_plan(self, s, q, b):
+        d = _json(b)
+        try:
+            rules = CapitalRules(bankroll=parse_money(d["bankroll"]), reserve=parse_money(d.get("reserve", 0)),
+                                 max_total=parse_money(d["max_total"]) if d.get("max_total") else None,
+                                 max_per_item=parse_money(d["max_per_item"]) if d.get("max_per_item") else None,
+                                 max_per_item_pct=float(d.get("max_per_item_pct", 0.25)),
+                                 min_profit=parse_money(d.get("min_profit", 0)), min_roi=float(d.get("min_roi", 0)),
+                                 risk_tolerance=d.get("risk_tolerance", "medium"))
+        except (KeyError, ValueError) as e:
+            raise ApiError(400, f"invalid capital rules: {e}") from None
+        if not 0 < rules.max_per_item_pct <= 1 or rules.risk_tolerance not in ("low", "medium", "high"):
+            raise ApiError(400, "invalid max_per_item_pct or risk_tolerance")
+        return s.capital_plan(self.market(s, q, True), d.get("strategy", "balanced"), rules)
+
+    def crafting(self, s, q, b):
+        method = q.get("method", "current")
+        if method not in ("current", "historical", "user"):
+            raise ApiError(400, "method must be current|historical|user")
+        costs = {int(k): int(v) for k, v in (s.repo.get_setting("user_costs", {}) or {}).items()}
+        return s.crafting(self.market(s, q, True), character_id=_int(q, "character"), method=method,
+                          capital=_int(q, "capital"), user_costs=costs)
+
+    def leveling(self, s, q, b):
+        try:
+            return s.leveling(self.market(s, q, True), _int(q, "character"), q.get("profession", ""), _int(q, "target", 300))
+        except ValueError as e:
+            raise ApiError(400, str(e)) from None
+
+    def set_bands(self, s, q, b, rid):
+        d = _json(b)
+        vals = [int(d[k]) for k in ("orange", "yellow", "green", "grey")]
+        if not vals[0] <= vals[1] <= vals[2] <= vals[3]:
+            raise ApiError(400, "bands must satisfy orange <= yellow <= green <= grey")
+        with self.write_lock:
+            n = s.repo.conn.execute("UPDATE recipe SET skill_orange=?, skill_yellow=?, skill_green=?, skill_grey=? "
+                                    "WHERE recipe_id=?", (*vals, int(rid))).rowcount
+            s.repo.commit()
+        if not n:
+            raise ApiError(404, "recipe not found")
+        return {"ok": True}
+
+    def route_plan(self, s, q, b):
+        from ..farming.engine import plan_route
+        map_id = _int(q, "map_id")
+        ids = [int(x) for x in q.get("ref_ids", "").split(",") if x.strip().isdigit()]
+        if map_id is None or not ids:
+            raise ApiError(400, "map_id and ref_ids are required")
+        pts = s.repo.query(f"SELECT ref_id, name, x, y, source FROM world_position WHERE map_id=? AND ref_id IN "
+                           f"({','.join('?' * len(ids))}) AND kind=?", (map_id, *ids, q.get("kind", "object")))
+        if not pts:
+            return {"points": [], "route": None, "note": "no verified positions for these ids on this map"}
+        r = plan_route([(p["x"], p["y"]) for p in pts],
+                       map_width_yards=float(q["w"]) if q.get("w") else None,
+                       map_height_yards=float(q["h"]) if q.get("h") else None,
+                       speed_yards_per_s=float(q["speed"]) if q.get("speed") else None)
+        return {"points": pts, "route": r}
+
+    def manual_tx(self, s, q, b):
+        d = _json(b)
+        try:
+            amount = int(d["amount"]) if isinstance(d["amount"], int) else parse_money(str(d["amount"]).lstrip("-"))
+            if str(d["amount"]).startswith("-"):
+                amount = -abs(amount)
+            tx = ledger.TxIn(_int(d, "character_id"), int(d.get("occurred_at") or self.clock()), amount,
+                             d.get("category", "adjustment"), "manual", d.get("ref") or f"manual:{now_ms()}", 1.0,
+                             _int(d, "item_id"), _int(d, "quantity"))
+            with self.write_lock:
+                res = ledger.record(s.repo, tx)
+                s.repo.commit()
+        except (KeyError, ValueError) as e:
+            raise ApiError(400, str(e)) from None
+        return {"result": res}
+
+    def add_position(self, s, q, b):
+        d = _json(b)
+        try:
+            vals = (_int(d, "character_id"), d["market_id"], str(d["item_key"]), int(d["quantity"]),
+                    parse_money(d["unit_cost"]), int(d.get("acquired_at") or self.clock()), "manual")
+        except (KeyError, ValueError) as e:
+            raise ApiError(400, f"invalid position: {e}") from None
+        if s.repo.get_market(vals[1]) is None or vals[3] <= 0:
+            raise ApiError(400, "unknown market or bad quantity")
+        with self.write_lock:
+            s.repo.conn.execute("INSERT INTO portfolio_position (character_id, market_id, item_key, quantity, unit_cost, "
+                                "acquired_at, source) VALUES (?,?,?,?,?,?,?)", vals)
+            s.repo.commit()
+        return {"ok": True}
+
+    def watchlist(self, s, q, b):
+        out = []
+        for w in s.repo.query("SELECT * FROM watchlist ORDER BY created_at DESC"):
+            pv = s.h.live_price(w["market_id"], w["item_key"], self.clock())
+            out.append({**w, "value": pv.value, "live": pv.is_live, "observed_at": pv.observed_at,
+                        "name": s.names([w["item_key"]]).get(w["item_key"])})
+        return out
+
+    def add_watch(self, s, q, b):
+        d = _json(b)
+        if s.repo.get_market(d.get("market_id", "")) is None:
+            raise ApiError(400, "unknown market")
+        with self.write_lock:
+            s.repo.conn.execute("INSERT OR REPLACE INTO watchlist (market_id, item_key, created_at) VALUES (?,?,?)",
+                                (d["market_id"], str(d["item_key"]), self.clock()))
+            s.repo.commit()
+        return {"ok": True}
+
+    def add_alert(self, s, q, b):
+        d = _json(b)
+        try:
+            thr = parse_money(d["threshold"])
+            if d.get("direction") not in ("below", "above") or thr <= 0 or s.repo.get_market(d["market_id"]) is None:
+                raise ValueError("direction must be below|above, threshold > 0, market must exist")
+        except (KeyError, ValueError) as e:
+            raise ApiError(400, str(e)) from None
+        with self.write_lock:
+            s.repo.conn.execute("INSERT INTO price_alert (market_id, item_key, direction, threshold, created_at) "
+                                "VALUES (?,?,?,?,?)", (d["market_id"], str(d["item_key"]), d["direction"], thr, self.clock()))
+            s.repo.commit()
+        return {"ok": True}
+
+    def del_alert(self, s, q, b, aid):
+        with self.write_lock:
+            s.repo.conn.execute("DELETE FROM price_alert WHERE alert_id=?", (int(aid),))
+            s.repo.commit()
+        return {"ok": True}
+
+    SETTINGS = {"ruleset": ("pvp", "normal", "rp", "rppvp"), "default_market": None, "user_costs": None,
+                "capital": None, "reserve": None}
+
+    def get_settings(self, s, q, b):
+        return {k: s.repo.get_setting(k) for k in self.SETTINGS}
+
+    def set_settings(self, s, q, b):
+        d = _json(b)
+        with self.write_lock:
+            for k, v in d.items():
+                if k not in self.SETTINGS:
+                    raise ApiError(400, f"unknown setting {k}")
+                allowed = self.SETTINGS[k]
+                if allowed and v not in allowed:
+                    raise ApiError(400, f"{k} must be one of {allowed}")
+                if k == "default_market" and v and s.repo.get_market(v) is None:
+                    raise ApiError(400, "unknown market")
+                if k == "user_costs":
+                    v = {str(int(i)): parse_money(c) for i, c in (v or {}).items()}
+                s.repo.set_setting(k, v)
+        return self.get_settings(s, q, b)
+
+    def import_sv(self, s, q, b):
+        if not b:
+            raise ApiError(400, "empty body")
+        with self.write_lock:
+            try:
+                rep = import_export(s.repo, b)
+            except ValueError as e:
+                raise ApiError(400, f"import failed: {e}") from None
+            s.refresh_rollups(0)
+        return rep.__dict__
+
+    def import_obs(self, s, q, b):
+        fmt = q.get("format", "csv")
+        if fmt not in ("csv", "json", "blizzard_api", "ahfyi"):
+            raise ApiError(400, "format must be csv|json|blizzard_api|ahfyi")
+        market = self.market(s, q, True)
+        source = {"csv": "csv", "json": "json", "blizzard_api": "blizzard_api", "ahfyi": "ahfyi"}[fmt]
+        with self.write_lock:
+            try:
+                res = IngestService(s.repo, self.clock).import_bytes(source, b, market_id=market,
+                                                                     observed_at=_int(q, "observed_at"))
+            except ValueError as e:
+                raise ApiError(400, str(e)) from None
+            s.refresh_rollups(0)
+        return {**res.__dict__, "rejections": [r.__dict__ for r in res.rejections[:200]]}
+
+    def chat(self, s, q, b):
+        d = _json(b)
+        prof = d.get("profile", "balanced")
+        if prof not in PROFILES:
+            raise ApiError(400, "unknown profile")
+        try:
+            prov = provider_from_env()
+        except RuntimeError as e:
+            raise ApiError(500, str(e)) from None
+        with self.write_lock:
+            try:
+                return Advisor(s, prov).ask(str(d.get("message", "")), conversation_id=d.get("conversation_id"),
+                                            character_id=_int(d, "character_id"), market_id=d.get("market_id"),
+                                            profile=prof)
+            except ValueError as e:
+                raise ApiError(400, str(e)) from None
+
+
+def _json(b: bytes) -> dict:
+    try:
+        d = json.loads(b.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ApiError(400, "invalid JSON") from None
+    if not isinstance(d, dict):
+        raise ApiError(400, "expected a JSON object")
+    return d
+
+
+def make_handler(app: App, token: str | None):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "GoldIntel/0.2"
+
+        def log_message(self, fmt, *args):  # path only; never headers/bodies
+            log.info("%s %s", self.command, urllib.parse.urlsplit(self.path).path)
+
+        def _send(self, status: int, body: bytes, ctype: str = "application/json") -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _authorised(self) -> bool:
+            if not token:
+                return True
+            got = self.headers.get("Authorization", "")
+            return hmac.compare_digest(got, f"Bearer {token}")
+
+        def _handle(self, method: str) -> None:
+            u = urllib.parse.urlsplit(self.path)
+            if not u.path.startswith("/api/"):
+                return self._static(u.path)
+            if not self._authorised():
+                return self._send(401, b'{"error":"unauthorised"}')
+            q = {k: v[-1] for k, v in urllib.parse.parse_qs(u.query).items()}
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > MAX_BODY:
+                return self._send(413, b'{"error":"body too large"}')
+            body = self.rfile.read(n) if n else b""
+            try:
+                out = app.dispatch(method, urllib.parse.unquote(u.path), q, body)
+                self._send(200, json.dumps(out, default=str).encode())
+            except ApiError as e:
+                self._send(e.status, json.dumps({"error": str(e)}).encode())
+            except Exception:  # noqa: BLE001
+                log.error("unhandled error on %s %s\n%s", method, u.path, traceback.format_exc(limit=5))
+                self._send(500, b'{"error":"internal error (see server log)"}')
+
+        def _static(self, path: str) -> None:
+            rel = "index.html" if path in ("/", "") else path.lstrip("/")
+            target = (WEB_DIR / rel).resolve()
+            if WEB_DIR.resolve() not in target.parents and target != WEB_DIR.resolve() or not target.is_file():
+                return self._send(404, b"not found", "text/plain")
+            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            self._send(200, target.read_bytes(), ctype)
+
+        def do_GET(self):  # noqa: N802
+            self._handle("GET")
+
+        def do_POST(self):  # noqa: N802
+            self._handle("POST")
+
+    return Handler
+
+
+def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765) -> ThreadingHTTPServer:
+    token = os.environ.get("GOLDINTEL_API_TOKEN")
+    if host not in ("127.0.0.1", "localhost", "::1") and not token:
+        raise SystemExit("Refusing to bind to a non-local address without GOLDINTEL_API_TOKEN set.")
+    app = App(db_path)
+    srv = ThreadingHTTPServer((host, port), make_handler(app, token))
+    return srv
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Forever Gold Intelligence local server")
+    ap.add_argument("--db", default=os.environ.get("GOLDINTEL_DB", "goldintel.db"))
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8765)
+    a = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    srv = serve(a.db, a.host, a.port)
+    print(f"Gold Intel dashboard: http://{a.host}:{a.port}/")
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

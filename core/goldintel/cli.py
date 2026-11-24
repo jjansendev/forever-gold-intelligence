@@ -1,0 +1,105 @@
+"""Command line: python -m goldintel.cli <command> [options]
+
+  import-sv   <GoldIntel.lua>          import an addon SavedVariables export
+  watch       <GoldIntel.lua>          re-import whenever WoW rewrites the file
+  import-obs  <file> --format csv|json|blizzard_api|ahfyi --market M [--observed-at MS]
+  sync-blizzard [--region us] [--ruleset pvp]       needs BLIZZARD_CLIENT_ID/SECRET
+  sync-items  [--limit 500]            item names/quality for unnamed auctioned items (Blizzard)
+  sync-ahfyi  --items 2589,2592 [--market forever.pvp.horde.us]
+  sync-everloot                         drops, vendors and positions (CC BY-SA 4.0)
+  rollup      [--days 2]               rebuild daily aggregates
+  serve       [--host 127.0.0.1] [--port 8765]
+All commands take --db (default $GOLDINTEL_DB or goldintel.db).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+from pathlib import Path
+
+from .db.repository import SQLiteRepository, now_ms
+from .services import Services
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="goldintel", description="Forever Gold Intelligence")
+    ap.add_argument("--db", default=os.environ.get("GOLDINTEL_DB", "goldintel.db"))
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("import-sv"); p.add_argument("file")
+    p = sub.add_parser("watch"); p.add_argument("file"); p.add_argument("--interval", type=float, default=5)
+    p = sub.add_parser("import-obs"); p.add_argument("file"); p.add_argument("--format", required=True,
+                                                                              choices=["csv", "json", "blizzard_api", "ahfyi"])
+    p.add_argument("--market", required=True); p.add_argument("--observed-at", type=int)
+    p = sub.add_parser("sync-blizzard"); p.add_argument("--region", default="us"); p.add_argument("--ruleset", default="pvp")
+    p = sub.add_parser("sync-items"); p.add_argument("--region", default="us"); p.add_argument("--limit", type=int, default=500)
+    p = sub.add_parser("sync-ahfyi"); p.add_argument("--items", required=True)
+    p.add_argument("--market", action="append", default=None)
+    sub.add_parser("sync-everloot")
+    p = sub.add_parser("rollup"); p.add_argument("--days", type=float, default=2)
+    p = sub.add_parser("serve"); p.add_argument("--host", default="127.0.0.1"); p.add_argument("--port", type=int, default=8765)
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+    if a.cmd == "serve":
+        from .api.server import serve
+        srv = serve(a.db, a.host, a.port)
+        print(f"Gold Intel dashboard: http://{a.host}:{a.port}/")
+        srv.serve_forever()
+        return 0
+    if a.cmd == "watch":
+        from .companion.importer import watch
+        watch(a.db, a.file, a.interval)
+        return 0
+
+    repo = SQLiteRepository(a.db)
+    svc = Services(repo)
+    try:
+        if a.cmd == "import-sv":
+            from .companion.importer import import_export
+            rep = import_export(repo, Path(a.file).read_bytes())
+            svc.refresh_rollups(0)
+            print(json.dumps(rep.__dict__, indent=2))
+        elif a.cmd == "import-obs":
+            from .ingest.service import IngestService
+            res = IngestService(repo).import_bytes(a.format, Path(a.file).read_bytes(), market_id=a.market,
+                                                   observed_at=a.observed_at)
+            svc.refresh_rollups(0)
+            print(json.dumps({**res.__dict__, "rejections": [r.__dict__ for r in res.rejections[:50]]}, indent=2))
+        elif a.cmd == "sync-blizzard":
+            from .sources.blizzard import BlizzardClient, sync_auctions
+            res = sync_auctions(repo, BlizzardClient(a.region), a.ruleset)
+            svc.refresh_rollups(now_ms() - 86_400_000)
+            for m, scope, r in res:
+                print(f"{m:28} {scope:12} accepted={r.accepted} rejected={r.rejected} dup={r.duplicate_batch}")
+        elif a.cmd == "sync-items":
+            from .sources.blizzard import BlizzardClient, sync_item_metadata
+            ids = [r["item_id"] for r in repo.query(
+                "SELECT DISTINCT o.item_id FROM auction_observation o LEFT JOIN item i USING (item_id) "
+                "WHERE i.name IS NULL LIMIT ?", (a.limit,))]
+            print(sync_item_metadata(repo, BlizzardClient(a.region), ids))
+        elif a.cmd == "sync-ahfyi":
+            from .sources.community import US_PVP_MARKETS, import_ahfyi_item
+            from .sources.http import HttpClient
+            http = HttpClient()
+            for m in a.market or US_PVP_MARKETS:
+                for i in a.items.split(","):
+                    r = import_ahfyi_item(repo, http, m, int(i))
+                    print(m, i, "no observation" if r is None else f"accepted={r.accepted} dup={r.duplicate_batch}")
+            svc.refresh_rollups(now_ms() - 86_400_000)
+        elif a.cmd == "sync-everloot":
+            from .sources.community import Everloot, sync_everloot_drops, sync_everloot_world
+            ev = Everloot()
+            print("drops:", sync_everloot_drops(repo, ev))
+            print("world:", sync_everloot_world(repo, ev))
+        elif a.cmd == "rollup":
+            print("rolled up", svc.refresh_rollups(now_ms() - int(a.days * 86_400_000)), "item-days")
+    finally:
+        repo.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
