@@ -37,6 +37,7 @@
 - If reading stops advancing for 15 seconds, the scan is saved as `partial` with the row it stopped at. It never hangs.
 - **States:** `requesting` → `receiving` → `complete`; `partial` if you close the AH while it's reading or reading stalls; `failed` if the server doesn't respond within 90 s.
 - Partial scans are imported as partial. They never count as evidence that an item sold out.
+- **Neutral house:** scans taken at the Neutral auction house (Gadgetzan, Booty Bay, Everlook; 15% cut) are stored as a separate market, e.g. `forever.us.pvp.neutral`. The addon detects it two ways: the town you're in, and whether the auctioneer has no Alliance/Horde faction. The Scanner tab shows **"Neutral house"** when it's detected — check it before scanning. The import note records which signal was used. Neutral prices only come from your own scans; auctionhouse.fyi and the Blizzard API don't cover that house.
 
 ## Saving to Gold Intel
 WoW writes addon data to disk only on a UI reload, logout or exit. When a scan or farming session finishes, the addon asks **"Save it to Gold Intel now?"**. Click **Save now** for a one-second UI reload, after which the dashboard updates on its own. The prompt waits until item names have loaded, so both are saved together. Turn the prompt off in the addon's Settings tab; `/gi save` or the Export tab's button do the same thing.

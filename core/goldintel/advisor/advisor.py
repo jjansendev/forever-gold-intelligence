@@ -104,6 +104,11 @@ def build_tools(svc: Services, market_id: str | None, character_id: int | None, 
         return {"top": f["rankings"]["highest_gph"][:limit], "note": f["rankings"]["note"],
                 "sessions_recorded": len(f["sessions"])}
 
+    def list_cross_ah_flips(limit: int = 5):
+        d = svc.cross_ah(need_market())
+        return {"houses": d["pairs"], "opportunities": d["opportunities"][:limit], "evaluated": d["evaluated"],
+                "skipped_reasons": d["rejection_reasons"], "cut_rate": d["fees"]["cut_rate"]}
+
     def get_character():
         if not character_id:
             return {"selected": False, "characters": [{"id": c["character_id"], "name": c["name"], "level": c["level"]}
@@ -129,6 +134,9 @@ def build_tools(svc: Services, market_id: str | None, character_id: int | None, 
              {"strategy": {"type": "string", "enum": ["conservative", "balanced", "aggressive",
                                                       "commodity", "rare", "long_term"]},
               "limit": {"type": "integer"}}, list_flips),
+        Tool("list_cross_ah_flips", "Items to buy at the neutral auction house and sell at the faction house, "
+             "or the reverse, after the 5%/15% cuts. Includes how old each house's scan is.",
+             {"limit": {"type": "integer"}}, list_cross_ah_flips),
         Tool("list_crafts", "Most profitable crafts for the selected character, undervalued materials.",
              {"limit": {"type": "integer"}}, list_crafts),
         Tool("list_farms", "Farming zones ranked by OBSERVED gold per hour from recorded sessions.",

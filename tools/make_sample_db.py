@@ -72,6 +72,20 @@ def build(path: str, seed: int = 42) -> str:
                 auctions += keep
             svc.import_bytes("blizzard_api", json.dumps({"auctions": auctions}).encode(), market_id=m.market_id,
                              observed_at=ts, scope="commodities", note="SAMPLE")
+    # the neutral house (addon scans only: no third-party source covers it); some items cheaper, some dearer
+    nm = canonical_market("us", "pvp", "neutral")
+    repo.upsert_market(nm)
+    for d in range(6, -1, -1):
+        ts = now - d * DAY - 2 * HOUR
+        obs = []
+        for iid, (_, _, base, _, _) in ITEMS.items():
+            factor = (0.45, 1.0, 1.9, 0.8, 1.5)[iid % 5]
+            for k in range(3):
+                obs.append({"item_id": iid, "quantity": 5, "unit_buyout": int(base * factor * (1 + 0.04 * k)),
+                            "auction_ref": f"n{d}:{iid}:{k}"})
+        svc.import_bytes("addon", json.dumps({"observed_at": ts, "complete": True, "observations": obs},
+                                             sort_keys=True).encode(), parser="json", market_id=nm.market_id,
+                         scope="all", note="SAMPLE neutral")
     # characters, recipes, sessions, ledger via the addon fixture format
     fixture = (ROOT / "core" / "tests" / "fixtures" / "GoldIntel_sample.lua").read_text()
     shift = (now // 1000) - 1795003600

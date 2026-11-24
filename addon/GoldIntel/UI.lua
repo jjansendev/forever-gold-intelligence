@@ -162,7 +162,9 @@ renderers[4] = function()
     "|cffd4af37Auction House scanner|r",
     "State: " .. s.state .. (s.message ~= "" and (" — " .. s.message) or ""),
     string.format("Progress: %d / %d", s.progress or 0, s.total or 0),
-    "Auction House open: " .. (s.ahOpen and "yes" or "no"),
+    "Auction House open: " .. (s.ahOpen and ((s.house and s.house.neutral)
+      and ("yes — |cffe0a63cNeutral house|r (" .. (s.house.place or "?") .. ", 15% cut)")
+      or "yes — faction house (5% cut)") or "no"),
     ns.namesPending() > 0 and ("Loading item names: " .. ns.namesPending() .. " left") or "Item names: up to date",
     cd > 0 and string.format("Next full scan allowed in %dm %ds (15-min server throttle)", math.floor(cd / 60), math.floor(cd % 60)) or "Full scan available",
     "",

@@ -191,7 +191,7 @@ function paintChrome() {
   const markets = state.status.markets || [];
   if (!state.market || !markets.some((m) => m.market_id === state.market)) state.market = state.status.default_market || (markets[0] && markets[0].market_id) || "";
   sel.replaceChildren(...(markets.length ? markets.map((m) => h("option", { value: m.market_id, selected: m.market_id === state.market },
-    m.market_id + (m.provisional ? " (provisional)" : ""))) : [h("option", { value: "" }, "no markets yet")]));
+    marketLabel(m.market_id) + (m.provisional ? " (provisional)" : ""))) : [h("option", { value: "" }, "no markets yet")]));
   sel.onchange = () => { state.market = sel.value; store.set("market", state.market); render(); };
   paintFreshness();
   $("#nav-foot").replaceChildren(
@@ -493,6 +493,79 @@ route("flips", "Flipping Opportunities", async () => {
     card(["Capital allocation", info("Greedy by risk-adjusted ROI with a 25% per-item cap; your reserve is never allocated.")],
       h("form", { class: "inline", onsubmit: runPlan }, h("label", {}, "Available gold ", bank), h("label", {}, "Emergency reserve ", reserve), h("label", {}, "Risk tolerance ", risk), h("button", { class: "primary" }, "Plan")), plan),
     h("p", { class: "note" }, "* Days to sell assumes you capture 25% of estimated demand. Resale is anchored to the 30-day median, never to a current spike."));
+});
+
+// ── 4b. Neutral <-> faction auction house flips ─────────────────────────────
+function marketLabel(id) {
+  const m = String(id || "").match(/^forever\.(\w+)\.(\w+)\.(alliance|horde|neutral)$/);
+  if (!m) return id;
+  const rs = { pvp: "PvP", normal: "Normal", rp: "RP", rppvp: "RP-PvP" }[m[2]] || m[2];
+  return `${m[1].toUpperCase()} ${rs} · ${m[3] === "neutral" ? "Neutral (Gadgetzan/Booty Bay/Everlook)" : m[3][0].toUpperCase() + m[3].slice(1)}`;
+}
+
+route("cross", "Neutral ⇄ Faction Flips", async () => {
+  if (!state.market) return noMarket();
+  const fs = store.get("cross.filters", { dir: "both", minProfit: "", minRoi: "15" });
+  const dir = h("select", {}, [["both", "Both directions"], ["neutral_to_faction", "Buy at Neutral → sell at faction"], ["faction_to_neutral", "Buy at faction → sell at Neutral"]]
+    .map(([v, l]) => h("option", { value: v, selected: v === fs.dir }, l)));
+  const minProfit = h("input", { type: "text", placeholder: "e.g. 5g", value: fs.minProfit });
+  const minRoi = h("input", { type: "number", step: "1", min: 0, placeholder: "%", value: fs.minRoi });
+  const out = h("div", {}, loading());
+  const scanLine = (label, s) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
+    h("span", {}, label), s ? fresh(s.observed_at, 6) : h("span", { class: "pill bad" }, "never scanned"));
+  async function load() {
+    const f = { dir: dir.value, minProfit: minProfit.value, minRoi: minRoi.value };
+    store.set("cross.filters", f);
+    out.replaceChildren(loading("Comparing auction houses…"));
+    try {
+      const roi = f.minRoi === "" ? "" : String(Math.max(0, +f.minRoi) / 100);
+      const d = await api("/api/cross-ah?" + mq("&min_roi=" + roi));
+      if (!d.pairs.length) {
+        out.replaceChildren(h("div", { class: "card empty" }, "Choose your faction or neutral market in the market selector (top right). Provisional Blizzard houses can't be paired until they're matched to your market."));
+        return;
+      }
+      const houses = card(["Your auction house data", info("Both houses need recent scans. You can only buy what's listed now, so the buy side must be scanned within the last 6 hours; prices also move while you travel.")],
+        ...d.pairs.flatMap((p) => [scanLine(`Last ${p.faction ? p.faction[0].toUpperCase() + p.faction.slice(1) : "faction"} house scan`, p.faction_last_scan),
+          scanLine("Last Neutral house scan", p.neutral_last_scan)]),
+        d.pairs.some((p) => !p.neutral_last_scan)
+          ? h("p", { class: "note" }, "No neutral scan yet. Visit the auctioneer in Gadgetzan, Booty Bay or Everlook and run a scan with the addon; the Scanner tab shows \"Neutral house\" when it's detected. auctionhouse.fyi and the Blizzard API don't cover the neutral house, so its prices only come from your scans.")
+          : null);
+      const mp = f.minProfit ? parseMoney(f.minProfit) : 0;
+      const rows = d.opportunities.filter((o) => o.profit >= mp
+        && (f.dir === "both" || (f.dir === "neutral_to_faction") === o.direction.startsWith("neutral")));
+      const why = (d.rejection_reasons || []).length
+        ? card(["Why items were skipped"], ...d.rejection_reasons.map((r) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
+            h("span", {}, r.reason), h("span", { class: "pill" }, r.count + " item" + (r.count === 1 ? "" : "s")))))
+        : null;
+      const dirLabel = (o) => o.direction.split(" -> ").map((x) => x[0].toUpperCase() + x.slice(1)).join(" → ");
+      out.replaceChildren(houses,
+        h("p", { class: "note" }, `${d.evaluated} items seen at both houses, ${d.opportunities.length} profitable at ${pct(d.min_roi)}+ ROI, ${rows.length} pass your filters. Cut: ${pct(d.fees.cut_rate.faction)} when selling at a faction house, ${pct(d.fees.cut_rate.neutral)} at the Neutral house. Click a row for the calculation.`),
+        why,
+        table([
+          { key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) },
+          { key: "direction", label: "Buy → Sell", render: dirLabel },
+          { key: "buy_below", label: "Buy ≤", num: true, render: (r) => money(r.buy_below) },
+          { key: "units", label: "Units", num: true },
+          { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
+          { key: "sell_unit", label: "Sell at", num: true, render: (r) => money(r.sell_unit) },
+          { key: "cut_total", label: "AH cut", num: true, render: (r) => money(r.cut_total) },
+          { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
+          { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
+          { key: "liquidity", label: "Liquidity" }, { key: "risk", label: "Risk" },
+          { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
+          { key: "buy_observed_at", label: "Buy data", render: (r) => fresh(r.buy_observed_at, 6) },
+          { key: "sell_observed_at", label: "Sell data", render: (r) => fresh(r.sell_observed_at, 6) }],
+          rows, { id: "cross", sort: { key: "profit", asc: false }, detail: (r) => r.explanation.join("\n") + "\n\nAssumptions:\n- " + r.assumptions.join("\n- "),
+            empty: "No profitable transfers with current data. Scan both houses within a few hours of each other for the best results." }));
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  }
+  dir.addEventListener("change", load);
+  load();
+  return h("div", { class: "grid" },
+    h("div", { class: "toolbar" }, h("label", {}, "Direction", dir), h("label", {}, "Min profit", minProfit), h("label", {}, "Min ROI %", minRoi),
+      h("button", { class: "primary", onclick: load }, "Apply")),
+    h("p", { class: "note" }, "Buy at one auction house, carry the items to the other and sell. Any character can use the Neutral house in Gadgetzan, Booty Bay or Everlook; it keeps 15% of each sale, faction houses keep 5%. Sell prices use the lower of the other house's current lowest listing and its 30-day median, and quantities are capped at what that house can absorb."),
+    out);
 });
 
 function parseMoney(s) {

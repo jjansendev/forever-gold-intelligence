@@ -163,6 +163,60 @@ class Services:
                 "rejection_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common(6)],
                 "fees": {"cut_rate": FEES.cut_rate, "house_type": ht}}
 
+    # ── neutral <-> faction auction house flips ──────────────────────────────
+    def house_pairs(self, market_id: str) -> list[tuple[str, str]]:
+        """(faction market, neutral market) pairs on the same region and ruleset."""
+        m = self.repo.get_market(market_id)
+        if not m or m.provisional or not m.ruleset:
+            return []
+        base = f"forever.{m.region}.{m.ruleset}"
+        if m.faction == "neutral":
+            return [(f"{base}.{f}", market_id) for f in ("alliance", "horde") if self.repo.get_market(f"{base}.{f}")]
+        return [(market_id, f"{base}.neutral")]
+
+    def last_scan(self, market_id: str) -> dict | None:
+        r = self.repo.one("""SELECT observed_at, source, complete FROM ingest_batch WHERE market_id=? AND status!='failed'
+                             AND scope='all' ORDER BY observed_at DESC LIMIT 1""", (market_id,))
+        return dict(r) if r else None
+
+    def cross_ah(self, market_id: str, min_roi: float | None = None, limit_items: int = 600) -> dict:
+        import re
+        from collections import Counter
+        from .flipping.crossah import MIN_ROI, evaluate_cross
+        roi = MIN_ROI if min_roi is None else min_roi
+        today, now = epoch_day(self.clock()), self.clock()
+        pairs_out, opps, reasons, evaluated = [], [], Counter(), 0
+        for fac, neu in self.house_pairs(market_id):
+            fm = self.repo.get_market(fac)
+            info = {"faction_market": fac, "neutral_market": neu, "faction": fm.faction if fm else None,
+                    "faction_last_scan": self.last_scan(fac), "neutral_last_scan": self.last_scan(neu)}
+            pairs_out.append(info)
+            if not self.repo.get_market(neu) or not info["neutral_last_scan"]:
+                continue
+            q = """SELECT item_key FROM price_daily WHERE market_id=? AND day>=?
+                   UNION SELECT item_key FROM external_daily WHERE market_id=? AND day>=?"""
+            fk = {r["item_key"] for r in self.repo.query(q, (fac, today - 30, fac, today - 30))}
+            nk = {r["item_key"] for r in self.repo.query(q, (neu, today - 30, neu, today - 30))}
+            keys = sorted(fk & nk)[:limit_items]
+            names = self.names(keys)
+            for k in keys:
+                evaluated += 1
+                af = analyse_item(self.repo, self.h, fac, k, now, names.get(k))
+                an = analyse_item(self.repo, self.h, neu, k, now, names.get(k))
+                for buy, sell, bf, sf in ((an, af, "neutral", info["faction"]), (af, an, info["faction"], "neutral")):
+                    o, why = evaluate_cross(self.repo, buy, sell, buy_faction=bf, sell_faction=sf,
+                                            sell_house_type=self.house_type(sell.market_id), fee_model=FEES,
+                                            now=now, min_roi=roi)
+                    if o:
+                        opps.append(o.to_dict())
+                    else:
+                        for w in why[:1]:
+                            reasons[re.sub(r"\s*\((cheapest)[^)]*\)", "", w)] += 1
+        opps.sort(key=lambda o: -o["profit"])
+        return {"pairs": pairs_out, "opportunities": opps, "evaluated": evaluated, "min_roi": roi,
+                "rejection_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common(6)],
+                "fees": {"cut_rate": FEES.cut_rate}}
+
     def capital_plan(self, market_id: str, strategy: str, rules: CapitalRules) -> dict:
         from .flipping.engine import FlipOpportunity
         f = self.flips(market_id, strategy)

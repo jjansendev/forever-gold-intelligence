@@ -264,7 +264,7 @@ def _import_scan(repo, ing: IngestService, sc: dict, ruleset: str, default_regio
                           "observations": observations}, sort_keys=True).encode()
     res = ing.import_bytes("addon", payload, parser="json", market_id=m.market_id, scope="all",
                            note=f"addon scan {sc.get('id')} ({sc.get('subzone') or sc.get('zone')})"
-                                + ("; neutral house detected by subzone (unverified)" if faction == "neutral" else ""))
+                                + (f"; neutral house (detected by {sc.get('houseBy') or 'town'})" if faction == "neutral" else ""))
     if res.duplicate_batch:
         rep.scans_skipped += 1
         return

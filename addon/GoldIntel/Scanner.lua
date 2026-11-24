@@ -6,7 +6,8 @@ local _, ns = ...
 
 local THROTTLE = 15 * 60
 local TIMEOUT = 90
-local NEUTRAL_SUBZONES = { ["Gadgetzan"] = true, ["Booty Bay"] = true, ["Everlook"] = true }
+-- Neutral (Blackwater) houses: Gadgetzan, Booty Bay, Everlook. 15% cut instead of 5%.
+local NEUTRAL_TOWNS = { ["Gadgetzan"] = true, ["Booty Bay"] = true, ["Everlook"] = true }
 
 ns.scan = { state = "idle", progress = 0, total = 0, message = "" }
 local S = ns.scan
@@ -71,7 +72,9 @@ function ns.startScan()
     zone = GetZoneText(), subzone = GetSubZoneText(),
     entries = {}, status = "requesting", rowErrors = 0, skipped = 0,
   }
-  current.neutral = NEUTRAL_SUBZONES[current.subzone or ""] or NEUTRAL_SUBZONES[current.zone or ""] or false
+  local house = ns.detectHouse()
+  current.neutral = house.neutral
+  current.houseBy = house.by
   local ok, err = ns.safe(C_AuctionHouse.ReplicateItems)
   if not ok then
     current.error = tostring(err)
@@ -178,7 +181,29 @@ ns.on("REPLICATE_ITEM_LIST_UPDATE", function()
   processBatch(0, total)
 end)
 
-ns.on("AUCTION_HOUSE_SHOW", function() S.ahOpen = true; ns.emit("SCAN") end)
+-- Which auction house is open? Two independent signals:
+--   town: the player is in Gadgetzan / Booty Bay / Everlook
+--   auctioneer: the auctioneer has no Alliance/Horde faction (goblin auctioneers are neutral)
+function ns.detectHouse()
+  local sub, zone = GetSubZoneText() or "", GetZoneText() or ""
+  local town = NEUTRAL_TOWNS[sub] or NEUTRAL_TOWNS[zone] or false
+  local npcKnown, npcNeutral = false, false
+  local okE, exists = pcall(UnitExists, "npc")
+  if okE and exists == true then
+    local okF, fac = pcall(UnitFactionGroup, "npc")
+    if okF and not ns.isSecret(fac) then
+      npcKnown = true
+      npcNeutral = (fac == nil or fac == "Neutral")
+    end
+  end
+  local neutral = town or (npcKnown and npcNeutral)
+  local by = town and (npcKnown and (npcNeutral and "town+auctioneer" or "town (auctioneer disagrees)") or "town")
+             or (neutral and "auctioneer") or (npcKnown and "auctioneer" or "town")
+  S.house = { neutral = neutral and true or false, by = by, place = (sub ~= "" and sub) or zone }
+  return S.house
+end
+
+ns.on("AUCTION_HOUSE_SHOW", function() S.ahOpen = true; ns.detectHouse(); ns.emit("SCAN") end)
 ns.on("AUCTION_HOUSE_CLOSED", function()
   S.ahOpen = false
   if current and (S.state == "requesting") then finish("failed", "Auction House closed before data arrived") end

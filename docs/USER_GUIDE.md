@@ -29,6 +29,7 @@ When a tool shows nothing, the Flipping page lists why (e.g. "needs 7+ days of h
 | Auction House | Search items, then click through for history, listings, raw observations, signal, watch or alert |
 | Market Intelligence | All BUY/SELL/HOLD/STOCKPILE/AVOID/WATCH signals with the rule behind each one; your watchlist and alerts |
 | Flipping | Opportunities per strategy, filters for profit/ROI/risk/confidence, and the capital planner (reserve protected, 25% per-item cap) |
+| Neutral ⇄ Faction | Items to buy at the Neutral house and sell at your faction house, or the reverse, after the 15%/5% cuts. Needs a recent scan of both houses; the buy side must be under 6 hours old. Quantities are capped at what the other house can absorb |
 | Crafting Profits | Ranked crafts for current, 30-day or your own reagent costs; click a row for the full calculation |
 | Profession Planner | Cheapest expected route to a target skill. Enter verified skill thresholds for recipes that lack them |
 | Farming Rankings | Zones ranked by your recorded sessions; per-session observed vs estimated GPH |
@@ -36,7 +37,7 @@ When a tool shows nothing, the Flipping page lists why (e.g. "needs 7+ days of h
 | Gold Ledger | Income, expenses, categories, balances per character, manual adjustments |
 | Investment Portfolio | Positions you're holding, with live value (stale prices show no value) |
 | Characters | Each character's gold, professions, recipes, inventory, 30-day net |
-| AI Advisor | Ask questions; answers use only your data, and invented amounts are marked [unverified] |
+| AI Advisor | Ask questions; answers use only your data. Invented amounts trigger a rewrite, and suggestions that still rely on them are removed |
 | Settings | Ruleset, imports, data sources and freshness, addon diagnostics, data-quality issues |
 
 ## Turning on the AI model

@@ -1,0 +1,137 @@
+"""Flips between the neutral auction house and a faction auction house.
+
+Buy at one house, carry the items (bags or mail on the same character), sell at the other.
+Forever has one neutral house per ruleset, reached from Gadgetzan, Booty Bay and Everlook,
+with a 15% cut; faction houses keep 5% (fees.py, verified in-client).
+
+Honest-by-construction rules:
+- You can only buy what is listed NOW, so the buy side needs a current scan of that house.
+- The sell price is the LOWER of the destination's current lowest listing (you match it to sell)
+  and its 30-day median, so a temporary spike at the destination is never treated as the price.
+- Quantity is capped by what the destination can absorb (estimated demand, otherwise half of
+  what is normally listed there) so the plan doesn't flood the other market.
+- Both houses are scanned at different times; prices move while you travel. Every result says
+  how old each side's data is.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+from ..db.repository import SQLiteRepository
+from ..fees import FeeModel, ah_cut
+from ..market.analysis import ItemAnalysis, current_listings
+from ..money import format_copper as g
+from .engine import _liquidity, _risk
+
+MIN_ROI = 0.15                 # profit must be at least 15% of what you pay
+MIN_HISTORY_FOR_MEDIAN = 3     # days of destination history before its median is trusted
+SELL_HORIZON_DAYS = 3
+DEMAND_SHARE = 0.25            # share of estimated destination demand you can expect to capture
+
+
+@dataclass
+class CrossFlip:
+    item_key: str
+    name: str | None
+    direction: str               # e.g. "neutral -> alliance"
+    buy_market: str
+    sell_market: str
+    buy_below: int               # highest unit price worth paying at the buy house
+    units: int
+    cost: int
+    sell_unit: int
+    sell_basis: str
+    cut_rate: float
+    cut_total: int
+    profit: int
+    profit_per_unit: int
+    roi: float
+    risk: str
+    liquidity: str
+    confidence: float
+    buy_observed_at: int | None
+    sell_observed_at: int | None
+    explanation: list[str]
+    assumptions: list[str]
+
+    def to_dict(self) -> dict:
+        return self.__dict__.copy()
+
+
+def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis, *, buy_faction: str,
+                   sell_faction: str, sell_house_type: str, fee_model: FeeModel, now: int,
+                   min_roi: float = MIN_ROI) -> tuple[CrossFlip | None, list[str]]:
+    """Return (opportunity or None, reasons it was rejected)."""
+    bname, sname = buy_faction.capitalize(), sell_faction.capitalize()
+    if not buy.live or buy.observed_at is None:
+        return None, [f"no current scan of the {bname} house"]
+    candidates = []
+    if sell.live and sell.current_min:
+        candidates.append((sell.current_min, f"matches the current lowest listing at the {sname} house"))
+    if sell.hist_median_30d and sell.days_of_history >= MIN_HISTORY_FOR_MEDIAN:
+        candidates.append((sell.hist_median_30d, f"{sname} house 30-day median ({sell.days_of_history} days of data)"))
+    if not candidates:
+        return None, [f"no current or historical price at the {sname} house"]
+    if any(f.code == "possible_manipulation" for f in sell.flags):
+        return None, [f"possible manipulation at the {sname} house"]
+    sell_unit, basis = min(candidates, key=lambda c: c[0])
+
+    cut_rate = fee_model.cut_rate.get(sell_house_type, max(fee_model.cut_rate.values()))
+    net_unit = sell_unit * (1 - cut_rate)
+    buy_below = math.floor(net_unit / (1 + min_roi))
+    listings = sorted(current_listings(repo, buy.market_id, buy.item_key, buy.observed_at), key=lambda l: l.unit)
+    if not listings or listings[0].unit > buy_below:
+        cheapest = listings[0].unit if listings else None
+        return None, [f"not cheap enough at the {bname} house"
+                      + (f" (cheapest {cheapest}c, needs {buy_below}c or less)" if cheapest else "")]
+
+    demand = sell.demand.get("units_per_day")
+    if demand:
+        cap = int(demand * DEMAND_SHARE * SELL_HORIZON_DAYS)
+        cap_note = (f"capped at {cap} units: {DEMAND_SHARE:.0%} of estimated demand at the {sname} house "
+                    f"({demand}/day, upper bound) over {SELL_HORIZON_DAYS} days")
+    else:
+        typical = sell.supply_units_typical or sell.units or 0
+        cap = int(typical * 0.5)
+        cap_note = (f"capped at {cap} units: half of what is normally listed at the {sname} house "
+                    "(no demand estimate available)")
+    if cap <= 0:
+        return None, [f"too little trade at the {sname} house to sell into"]
+
+    units = cost = 0
+    for l in listings:
+        if l.unit > buy_below or units >= cap:
+            break
+        take = min(l.quantity, cap - units)
+        units += take
+        cost += take * l.unit
+    gross = sell_unit * units
+    cut, _ = ah_cut(gross, sell_house_type, fee_model)
+    profit = gross - cut - cost
+    if profit <= 0 or cost <= 0:
+        return None, ["no profit after the AH cut"]
+    roi = profit / cost
+    def age(ts):
+        return f"{max(0, (now - ts) // 3_600_000)}h" if ts else "n/a"
+    expl = [
+        f"Buy {units} at the {bname} house at {g(buy_below)} each or less: {g(cost)} total "
+        f"(scan {age(buy.observed_at)} old).",
+        f"Sell at the {sname} house for {g(sell_unit)} each: {basis}.",
+        f"After the {cut_rate:.0%} {sname} AH cut ({g(cut)}): profit {g(profit)}, ROI {roi:.0%}.",
+        cap_note[0].upper() + cap_note[1:] + ".",
+    ]
+    conf = min(buy.confidence, sell.confidence)
+    assumptions = [
+        "prices can move while you travel between houses; recheck before buying",
+        "deposit excluded (formula unverified)",
+        f"the {sname} price assumes you match the lowest listing; other sellers may undercut",
+    ]
+    if not sell.live:
+        assumptions.append(f"no current scan of the {sname} house; sell price is its 30-day median")
+        conf = round(conf * 0.7, 3)
+    return CrossFlip(buy.item_key, buy.name, f"{buy_faction} -> {sell_faction}", buy.market_id, sell.market_id, buy_below,
+                     units, cost, sell_unit, basis, cut_rate, cut, profit, profit // units, round(roi, 4),
+                     _risk(sell), _liquidity(sell), round(conf, 3), buy.observed_at, sell.observed_at,
+                     expl, assumptions), []
+
