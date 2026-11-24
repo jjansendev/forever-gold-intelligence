@@ -140,7 +140,7 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
             if not (0 <= x <= 100 and 0 <= y <= 100):
                 continue
             repo.conn.execute("INSERT OR IGNORE INTO world_position VALUES (?,?,?,?,?,?,?,?,?)",
-                              (p["k"], int(p["id"]), p.get("name"), int(p["map"]), x, y, None, "addon",
+                              (p["k"], int(p["id"]), p.get("name"), int(p["map"]), x, y, _int(p.get("lv")), "addon",
                                _ms(p.get("t") or 0)))
             rep.positions += 1
         except (KeyError, TypeError, ValueError):

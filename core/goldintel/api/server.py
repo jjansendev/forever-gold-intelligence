@@ -222,7 +222,9 @@ class App:
 
     def world(self, s, q, b):
         """Maps that have positions, and what can be farmed on each with its materials."""
-        return s.world(_int(q, "map_id"), self.market(s, q, False) if q.get("market") else s.default_market())
+        return s.world(_int(q, "map_id"), self.market(s, q, False) if q.get("market") else s.default_market(),
+                       level_min=_int(q, "level_min"), level_max=_int(q, "level_max"),
+                       include_unknown_level=q.get("unknown_level", "1") != "0", drops_only=q.get("drops_only") == "1")
 
     def route_plan(self, s, q, b):
         map_id = _int(q, "map_id")

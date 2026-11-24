@@ -317,3 +317,14 @@ def test_world_positions_from_addon_and_route_planning(app):
     assert things[9800001]["value_per_visit"] > 0
     with pytest.raises(ApiError):
         call(app, "GET", "/api/farming/route", {"map_id": "9901", "refs": "bogus"})
+
+
+def test_world_filters_by_mob_level_and_drop_data(app):
+    q = lambda **kw: call(app, "GET", "/api/world", {"map_id": "9901", **kw})["things"]  # noqa: E731
+    ids = lambda rows: {t["ref_id"] for t in rows}  # noqa: E731
+    assert ids(q(level_min="10", level_max="14")) == {9800001, 9700001}          # boar is level 12; nodes always pass
+    assert ids(q(level_min="20", level_max="25")) == {9800001}
+    assert ids(q(drops_only="1")) == {9800001}                                   # boar has only 4 loot windows
+    maps = call(app, "GET", "/api/world", {"level_min": "20", "level_max": "25", "drops_only": "1"})["maps"]
+    m = next(x for x in maps if x["map_id"] == 9901)
+    assert m["things"] == 1 and m["with_drops"] == 1

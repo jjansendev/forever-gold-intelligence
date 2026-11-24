@@ -705,7 +705,20 @@ route("farming", "Farming Rankings", async () => {
 
 // ── 8. Farming routes ────────────────────────────────────────────────────────
 route("routes", "Farming Routes", async () => {
-  const [world, ev] = await Promise.all([api("/api/world"), api("/api/everloot").catch(() => null)]);
+  // filters: character level range, unknown-level mobs, only sources with drop data
+  const charSel = await charSelect("route.char", true);
+  charSel.firstChild.textContent = "Any level";
+  const rf = store.get("route.filters", { min: "", max: "", unknown: true, drops: false });
+  const lvMin = h("input", { type: "number", min: 1, max: 100, placeholder: "min", value: rf.min, style: { width: "70px" } });
+  const lvMax = h("input", { type: "number", min: 1, max: 100, placeholder: "max", value: rf.max, style: { width: "70px" } });
+  const unknownChk = h("input", { type: "checkbox", checked: rf.unknown });
+  const dropsChk = h("input", { type: "checkbox", checked: rf.drops });
+  const filterQS = () => {
+    store.set("route.filters", { min: lvMin.value, max: lvMax.value, unknown: unknownChk.checked, drops: dropsChk.checked });
+    return `level_min=${lvMin.value}&level_max=${lvMax.value}&unknown_level=${unknownChk.checked ? 1 : 0}&drops_only=${dropsChk.checked ? 1 : 0}&${mq()}`;
+  };
+  const filtersOn = () => lvMin.value !== "" || lvMax.value !== "" || dropsChk.checked;
+  const [world, ev] = await Promise.all([api("/api/world?" + filterQS()), api("/api/everloot").catch(() => null)]);
   const sync = ev && ev.sync;
   const syncNote = () => {
     if (!ev) return null;
@@ -719,13 +732,18 @@ route("routes", "Farming Routes", async () => {
   const sourcesCard = card(["Where positions come from", info("Positions are never invented. Everloot: player-reported mob and node sightings (CC BY-SA 4.0). Your addon (0.4.0+): where you stood when you looted a node or mob.")],
     h("p", { class: "note" }, syncNote()), syncBtn,
     ev && ev.attribution ? h("p", { class: "note" }, "Everloot data: CC BY-SA 4.0, everloot.app") : null);
-  if (!world.maps.length) {
+  if (!world.maps.length && !filtersOn()) {
     return h("div", { class: "grid" }, h("div", { class: "card empty" }, "No positions yet. They arrive from Everloot in the background, and from your own looting once the addon is updated to 0.4.0 (save with the popup or /reload)."), sourcesCard);
   }
   const mapName = (m) => m.name ? `${m.name} (${m.map_id})` : `Map ${m.map_id}`;
-  let cur = store.get("route.map", "");
-  if (!world.maps.some((m) => String(m.map_id) === String(cur))) cur = String(world.maps[0].map_id);
-  const mapSel = h("select", {}, world.maps.map((m) => h("option", { value: m.map_id, selected: String(m.map_id) === cur }, `${mapName(m)} · ${m.things} mobs/nodes`)));
+  const mapSel = h("select", {});
+  function fillMaps(maps) {
+    let cur = store.get("route.map", "");
+    if (!maps.some((m) => String(m.map_id) === String(cur))) cur = maps.length ? String(maps[0].map_id) : "";
+    mapSel.replaceChildren(...(maps.length ? maps.map((m) => h("option", { value: m.map_id, selected: String(m.map_id) === cur },
+      `${mapName(m)} · ${m.things} mobs/nodes · ${m.with_drops} with drop data`)) : [h("option", { value: "" }, "no maps match these filters")]));
+  }
+  fillMaps(world.maps);
   const filter = h("input", { type: "text", placeholder: "Filter, e.g. node, Peacebloom, Scorpid", value: store.get("route.filter", "") });
   const list = h("div"), out = h("div"), evalOut = h("div");
   const w = h("input", { type: "number", placeholder: "map width (yd)", value: store.get("route.w", ""), style: { width: "130px" } });
@@ -755,12 +773,27 @@ route("routes", "Farming Routes", async () => {
           : "No drop data yet. Everloot rates download in the background; your own loot is recorded by the addon (0.5.0+)." }));
   }
   async function loadMap() {
+    if (!mapSel.value) { things = []; list.replaceChildren(h("div", { class: "empty" }, "No mobs or nodes match these filters. Widen the level range, include unknown-level mobs, or untick “only with drop data” (drop rates arrive in the background from Everloot and from your own looting).")); return; }
     store.set("route.map", mapSel.value);
     list.replaceChildren(loading());
-    const d = await api("/api/world?map_id=" + mapSel.value);
+    const d = await api("/api/world?map_id=" + mapSel.value + "&" + filterQS());
     things = d.things;
     showList();
   }
+  async function applyFilters() {
+    const d = await api("/api/world?" + filterQS());
+    fillMaps(d.maps);
+    out.replaceChildren(); evalOut.replaceChildren();
+    await loadMap();
+  }
+  charSel.addEventListener("change", () => {
+    store.set("route.char", charSel.value);
+    const c = (state.chars || []).find((x) => String(x.character_id) === charSel.value);
+    if (c && c.level) { lvMin.value = Math.max(1, c.level - 3); lvMax.value = c.level + 3; } else { lvMin.value = ""; lvMax.value = ""; }
+    applyFilters();
+  });
+  [lvMin, lvMax].forEach((x) => x.addEventListener("change", applyFilters));
+  [unknownChk, dropsChk].forEach((x) => x.addEventListener("change", applyFilters));
   async function plan() {
     store.set("route.w", w.value); store.set("route.h", hh.value); store.set("route.sp", sp.value); store.set("route.gs", gs.value); store.set("route.ks", ks.value);
     const refs = [...chosen].filter((r) => things.some((x) => ref(x) === r));
@@ -784,7 +817,11 @@ route("routes", "Farming Routes", async () => {
   filter.addEventListener("input", showList);
   loadMap();
   return h("div", { class: "grid" },
-    card("Mobs & nodes on this map", h("div", { class: "toolbar" }, mapSel, filter), list),
+    card(["Mobs & nodes", info("Level filter applies to mobs; gathering nodes have no level and always show. Choosing a character sets the range to its level −3 to +3; edit it freely.")],
+      h("div", { class: "toolbar" }, h("label", {}, "Character", charSel), h("label", {}, "Mob level from", lvMin), h("label", {}, "to", lvMax),
+        h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" } }, unknownChk, "Include mobs with unknown level"),
+        h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" } }, dropsChk, "Only with drop data")),
+      h("div", { class: "toolbar" }, h("label", {}, "Map", mapSel), h("label", {}, "Search", filter)), list),
     h("div", {},
       card(["Route", info("Nearest-neighbour + 2-opt loop through recorded positions. Nearby sightings are merged into one spot. Length is in yards when the map size is known (yours, or Everloot's player-reported map bounds); time needs your speed too (run ≈ 7 yd/s, 60% mount ≈ 11 yd/s).")],
         h("div", { class: "toolbar" }, h("label", {}, "Map width (yd)", w), h("label", {}, "Map height (yd)", hh), h("label", {}, "Speed (yd/s)", sp),

@@ -169,20 +169,41 @@ class Services:
         return ItemValuer(self.repo, self.h, market_id, self.clock(), FEES,
                           self.house_type(market_id) if market_id else "faction")
 
-    def world(self, map_id: int | None, market_id: str | None) -> dict:
-        from .farming.route_value import drop_tables, visit_value
+    def world(self, map_id: int | None, market_id: str | None, *, level_min: int | None = None,
+              level_max: int | None = None, include_unknown_level: bool = True, drops_only: bool = False) -> dict:
+        """Maps with positions and the mobs/nodes on them, optionally only mobs in a level range
+        (nodes have no level and always pass) and only sources with usable drop data."""
+        from .farming.route_value import MIN_SAMPLE, drop_tables, visit_value
+        cte = f"""WITH t AS (SELECT map_id, kind, ref_id, MAX(name) name, COUNT(*) points,
+                                 GROUP_CONCAT(DISTINCT source) sources, MIN(level) lo, MAX(level) hi
+                          FROM world_position {"WHERE map_id=?" if map_id is not None else ""}
+                          GROUP BY map_id, kind, ref_id),
+                     d AS (SELECT DISTINCT CASE WHEN npc_id IS NOT NULL THEN 'npc' ELSE 'object' END kind,
+                                  COALESCE(npc_id, object_id) ref_id
+                           FROM loot_table_entry WHERE drop_rate IS NOT NULL AND sample_size >= {MIN_SAMPLE})"""
+        cond, params = ["1=1"], ([map_id] if map_id is not None else [])
+        if level_min is not None or level_max is not None:
+            lo, hi = level_min if level_min is not None else 0, level_max if level_max is not None else 999
+            cond.append("(t.kind != 'npc' OR (t.lo IS NULL AND ?) OR (t.hi >= ? AND t.lo <= ?))")
+            params += [1 if include_unknown_level else 0, lo, hi]
+        if drops_only:
+            cond.append("d.ref_id IS NOT NULL")
+        where = " AND ".join(cond)
         maps = self.repo.query(
-            """SELECT w.map_id, n.name, COUNT(*) points, COUNT(DISTINCT w.kind || w.ref_id) things,
-                      b.left_ IS NOT NULL has_bounds
-               FROM world_position w LEFT JOIN map_name n USING (map_id) LEFT JOIN map_bounds b USING (map_id)
-               GROUP BY w.map_id ORDER BY n.name IS NULL, n.name, points DESC""")
+            f"""{cte.replace("WHERE map_id=?", "")}
+                SELECT t.map_id, n.name, SUM(t.points) points, COUNT(*) things,
+                       SUM(d.ref_id IS NOT NULL) with_drops, b.left_ IS NOT NULL has_bounds
+                FROM t LEFT JOIN d ON d.kind=t.kind AND d.ref_id=t.ref_id
+                       LEFT JOIN map_name n ON n.map_id=t.map_id LEFT JOIN map_bounds b ON b.map_id=t.map_id
+                WHERE {where} GROUP BY t.map_id ORDER BY n.name IS NULL, n.name, points DESC""",
+            params[1:] if map_id is not None else params)
         things = []
         if map_id is not None:
             things = self.repo.query(
-                """SELECT kind, ref_id, MAX(name) name, COUNT(*) points, GROUP_CONCAT(DISTINCT source) sources,
-                          MIN(level) min_level, MAX(level) max_level
-                   FROM world_position WHERE map_id=? GROUP BY kind, ref_id ORDER BY points DESC LIMIT 500""",
-                (map_id,))
+                f"""{cte} SELECT t.kind, t.ref_id, t.name, t.points, t.sources, t.lo min_level, t.hi max_level,
+                                 d.ref_id IS NOT NULL has_drops
+                       FROM t LEFT JOIN d ON d.kind=t.kind AND d.ref_id=t.ref_id
+                       WHERE {where} ORDER BY t.points DESC LIMIT 500""", params)
             tables = drop_tables(self.repo, [(t["kind"], t["ref_id"]) for t in things])
             valuer = self._valuer(market_id)
             for t in things:

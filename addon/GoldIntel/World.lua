@@ -42,7 +42,7 @@ local function parseGUID(guid)
   if kind == "Creature" then return "npc", id end
 end
 
-local function record(kind, id, name)
+local function record(kind, id, name, level)
   local mapID, x, y = playerPosition()
   if not mapID then return end
   rememberMap(mapID)
@@ -51,11 +51,11 @@ local function record(kind, id, name)
   -- one entry per id per ~1% map cell; later sightings refresh the time
   local key = string.format("%s:%d:%d:%d:%d", kind, id, mapID, math.floor(x + 0.5), math.floor(y + 0.5))
   local e = db.positions[key]
-  if e then e.t = ns.now(); e.n = (e.n or 1) + 1; return end
+  if e then e.t = ns.now(); e.n = (e.n or 1) + 1; e.lv = e.lv or level; return end
   local count = 0
   for _ in pairs(db.positions) do count = count + 1; if count >= MAX_POINTS then return end end
   db.positions[key] = { k = kind, id = id, map = mapID, x = math.floor(x * 100 + 0.5) / 100,
-                        y = math.floor(y * 100 + 0.5) / 100, t = ns.now(), n = 1, name = name }
+                        y = math.floor(y * 100 + 0.5) / 100, t = ns.now(), n = 1, name = name, lv = level }
 end
 
 -- Your own drop data: per source (node/mob), how many loot windows you opened and how often /
@@ -112,18 +112,20 @@ ns.on("LOOT_OPENED", function()
           if not seen[guid] then seen[guid] = true; sources[key] = (sources[key] or 0) + 1 end
           if not seen[key] then
             seen[key] = true
-            local name
+            local name, level
             if kind == "npc" and UnitGUID then
               local okT, tg = pcall(UnitGUID, "target")
               if okT and plain(tg) and tg == guid then
                 local okU, un = pcall(UnitName, "target")
                 if okU and plain(un) then name = un end
+                local okV, lv = pcall(UnitLevel, "target")
+                if okV and plain(lv) and type(lv) == "number" and lv > 0 then level = lv end
               end
             elseif kind == "object" and GetLootSlotInfo then
               local okI, _, itemName = pcall(GetLootSlotInfo, slot)
               if okI and plain(itemName) and type(itemName) == "string" then name = "node: " .. itemName end
             end
-            record(kind, id, name)
+            record(kind, id, name, level)
           end
           if itemID and plain(qty) and type(qty) == "number" and qty > 0 then
             local pk = guid .. ":" .. itemID
