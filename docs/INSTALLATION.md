@@ -29,7 +29,9 @@ python3 -m pytest -q                 # all tests should pass
 
 **Updating:** `cd ~/Projects/forever-gold-intelligence && git pull`, then open Gold Intel. The app notices the new code, restarts the service, and offers to update the addon.
 
-**Optional secrets** (Blizzard API for hourly data without scanning, AI provider keys) go in `~/Library/Application Support/GoldIntel/settings.env`. Only your user can read that file. Edit it, then quit and reopen Gold Intel.
+**Optional secrets** (Blizzard API for hourly data without scanning, AI provider keys) go in `~/Library/Application Support/GoldIntel/settings.env`. Only your user can read that file. Edit it, then quit and reopen Gold Intel. `start-mac.command` reads the same file.
+
+**Blizzard data and your market:** Blizzard's API lists 15 numbered houses without saying which realm type each belongs to. After your first in-game scan taken within 2 hours of a Blizzard sync, Gold Intel matches your house by comparing listings and merges it into your market automatically (Settings → Blizzard houses shows the result). Until then, Blizzard data sits in separate "provisional" markets.
 
 **Where things live:**
 | What | Where |

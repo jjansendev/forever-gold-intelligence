@@ -773,6 +773,16 @@ route("advisor", "AI Gold Advisor", async () => {
 });
 
 // ── 13. Settings ─────────────────────────────────────────────────────────────
+function houseCard(st) {
+  const hm = st.house_match;
+  const rows = ((hm && hm.report) || []).flatMap((e) => (e.candidates || [{ house: "—", overlap: null }]).map((c) => ({ market: e.market, result: e.result, ...c })));
+  return card(["Blizzard houses", info("Blizzard's API numbers its 15 houses without saying which realm type they belong to. Gold Intel compares each house's listings with your own in-game scan from around the same time; a clear match is merged into your market automatically.")],
+    hm ? table([{ key: "market", label: "Your market" }, { key: "house", label: "Blizzard house" },
+      { key: "overlap", label: "Shared listings", num: true, render: (r) => r.overlap === null ? "n/a" : pct(r.overlap) },
+      { key: "result", label: "Result" }], rows, { id: "houses" })
+      : h("div", { class: "sub" }, "Waiting for Blizzard data and an in-game scan taken within 2 hours of a Blizzard snapshot."));
+}
+
 function backfillCard(st) {
   const b = st.ahfyi_backfill;
   const msg = h("div", { class: "note" });
@@ -823,6 +833,7 @@ route("settings", "Settings & Data", async () => {
       card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); msg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save")),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),
     backfillCard(st),
+    houseCard(st),
     card("Attribution", h("p", { class: "note" }, "Market data: your own scans, Blizzard Game Data API, auctionhouse.fyi (player-contributed scans; price history uses their daily 'last' value). Game facts (drops, vendors, positions): Everloot, CC BY-SA 4.0. World of Warcraft and game data © Blizzard Entertainment. Not affiliated with Blizzard.")));
 });
 

@@ -111,16 +111,23 @@ def sync_auctions(repo: SQLiteRepository, client: BlizzardClient, ruleset: str =
     out = []
     ing = IngestService(repo)
     for h in client.list_houses(rid):
-        m = provisional_blizzard_house(client.region, h.house_id, h.name)
-        if repo.get_market(m.market_id) is None:
-            repo.upsert_market(m)
-        repo.add_market_alias("blizzard", f"{client.region}:house:{h.house_id}", m.market_id, verified=False)
+        alias = f"{client.region}:house:{h.house_id}"
+        known = repo.one("SELECT market_id FROM market_alias WHERE source='blizzard' AND external_id=? AND verified=1",
+                         (alias,))
+        if known and repo.get_market(known["market_id"]):
+            target = known["market_id"]                      # matched to one of your markets
+        else:
+            m = provisional_blizzard_house(client.region, h.house_id, h.name)
+            if repo.get_market(m.market_id) is None:
+                repo.upsert_market(m)
+            repo.add_market_alias("blizzard", alias, m.market_id, verified=False)
+            target = m.market_id
         for commodities in (False, True):
             raw, ts = client.house_raw(rid, h.house_id, commodities)
-            res = ing.import_bytes("blizzard_api", raw, market_id=m.market_id, observed_at=ts,
+            res = ing.import_bytes("blizzard_api", raw, market_id=target, observed_at=ts,
                                    scope="commodities" if commodities else "items",
                                    note=f"ruleset {rid} house {h.house_id} {h.name}")
-            out.append((m.market_id, "commodities" if commodities else "items", res))
+            out.append((target, "commodities" if commodities else "items", res))
     return out
 
 

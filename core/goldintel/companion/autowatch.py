@@ -73,6 +73,9 @@ class AutoWatcher:
             from .importer import import_export
             rep = import_export(repo, Path(p).read_bytes())
             Services(repo).refresh_rollups(now_ms() - 3 * 86_400_000)
+            if rep.scans_imported and repo.one("SELECT 1 FROM market WHERE provisional=1"):
+                from ..sources.house_match import match_houses
+                match_houses(repo)
             self.last_sig = sig
             repo.set_setting("autowatch", {"path": p, "state": "imported", "checked_at": now_ms(),
                                            "imported_at": now_ms()})

@@ -463,6 +463,8 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
         svc = Services(repo, now)
         client = client or BlizzardClient(os.environ.get("GOLDINTEL_REGION", "us"))
         res = sync_auctions(repo, client, repo.get_setting("ruleset", "pvp"))
+        from ..sources.house_match import match_houses
+        match_houses(repo, now())
         rolled = svc.refresh_rollups(now() - 86_400_000)
         fired = check_alerts(repo, svc.h, now())
         out = {"batches": len(res), "accepted": sum(r.accepted for *_, r in res), "rollups": rolled,

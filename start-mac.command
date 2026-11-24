@@ -32,6 +32,22 @@ say "Using $("$PY" --version) at $PY"
 
 mkdir -p "$DATA_DIR" || fail "Cannot create $DATA_DIR"
 say "Database: $GOLDINTEL_DB"
+# Private settings (Blizzard API, AI keys): same file the installed app uses.
+export GOLDINTEL_ENV_FILE="$DATA_DIR/settings.env"
+if [ ! -f "$GOLDINTEL_ENV_FILE" ]; then
+  cat > "$GOLDINTEL_ENV_FILE" <<'EOF2'
+# Gold Intel private settings (only your user can read this file).
+# Optional: hourly Blizzard auction data without scanning in game (https://develop.battle.net)
+#BLIZZARD_CLIENT_ID=
+#BLIZZARD_CLIENT_SECRET=
+#GOLDINTEL_SYNC_MINUTES=60
+# Optional: AI advisor model
+#GOLDINTEL_LLM_PROVIDER=anthropic
+#ANTHROPIC_API_KEY=
+EOF2
+  say "Created $GOLDINTEL_ENV_FILE (add Blizzard API credentials there)"
+fi
+chmod 600 "$GOLDINTEL_ENV_FILE"
 
 # ── 2. Find the WoW: Forever folder ────────────────────────────────────────
 WOW="${GOLDINTEL_WOW_DIR:-}"

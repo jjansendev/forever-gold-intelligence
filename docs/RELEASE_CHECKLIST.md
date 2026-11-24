@@ -30,7 +30,7 @@
 | # | Check |
 |---|---|
 | N1 | One live `sync-blizzard --ruleset pvp`: houses, item and commodity payloads parse with zero rejections; record the response headers' update cadence |
-| N2 | Map Blizzard house IDs → (ruleset, faction) by comparing an in-game scan with house snapshots, then mark aliases verified and merge provisional markets |
+| N2 | Automatic now (`sources/house_match.py`): verify on the real data that your PvP Horde house matches with a clear margin (Settings → Blizzard houses) |
 | N3 | One live auctionhouse.fyi read for `forever.pvp.horde.us`; check their terms before scheduled polling |
 | N4 | One live Everloot sync (attribution saved and displayed) |
 | N5 | Advisor with a real model: answers cite tool data and the grounding check reports zero unverified amounts on 10 test questions |

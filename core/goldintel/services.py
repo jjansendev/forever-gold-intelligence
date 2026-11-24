@@ -30,7 +30,9 @@ class Services:
         m = self.repo.get_setting("default_market")
         if m and self.repo.get_market(m):
             return m
-        r = self.repo.one("SELECT market_id, COUNT(*) n FROM auction_observation GROUP BY market_id ORDER BY n DESC LIMIT 1")
+        r = self.repo.one(
+            """SELECT o.market_id, COUNT(*) n FROM auction_observation o JOIN market m USING (market_id)
+               GROUP BY o.market_id ORDER BY m.provisional ASC, n DESC LIMIT 1""")
         return r["market_id"] if r else None
 
     def house_type(self, market_id: str) -> str:
@@ -69,7 +71,8 @@ class Services:
                 "transactions": q("SELECT COUNT(*) n FROM gold_transaction")["n"],
                 "sessions": q("SELECT COUNT(*) n FROM farming_session")["n"],
             },
-            "markets": [m for m in self.repo.query("SELECT * FROM market ORDER BY market_id")],
+            "markets": [m for m in self.repo.query("SELECT * FROM market ORDER BY provisional, market_id")],
+            "house_match": self.repo.get_setting("house_match"),
             "default_market": self.default_market(),
             "sources": last_batches,
             "diagnostics": self.repo.query("SELECT * FROM addon_diagnostic ORDER BY check_name"),
