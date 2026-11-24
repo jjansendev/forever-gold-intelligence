@@ -12,6 +12,20 @@ python3 -m pip install pytest        # tests only
 python3 -m pytest -q                 # all tests should pass
 ```
 
+## Mac: one double-click
+1. Install Python 3.11+ from python.org or with `brew install python`. The `python3` that ships with macOS is too old.
+2. Clone the repo: `git clone https://github.com/jjansendev/forever-gold-intelligence.git`
+3. Double-click **`start-mac.command`** in the repo folder. It:
+   - finds Python 3.11+ (Homebrew, python.org or system);
+   - finds `/Applications/World of Warcraft/_forever_`, or asks you to drag the folder in;
+   - offers to install or update the Gold Intel addon in `_forever_/Interface/AddOns`;
+   - stores your database in `~/Library/Application Support/GoldIntel/goldintel.db`, so it's safe from repo updates;
+   - starts the dashboard and watches the newest `WTF/Account/*/SavedVariables/GoldIntel.lua`;
+   - opens http://127.0.0.1:8765. Close the Terminal window or press Ctrl-C to stop everything.
+4. If macOS says the file "can't be opened" (it happens when you downloaded the repo as a ZIP): right-click → **Open** once. If it isn't executable: `chmod +x start-mac.command`.
+
+Overrides: `GOLDINTEL_WOW_DIR`, `GOLDINTEL_SV`, `GOLDINTEL_DB`, `GOLDINTEL_PORT`.
+
 ## Configure (environment variables; never commit them)
 | Variable | Purpose |
 |---|---|

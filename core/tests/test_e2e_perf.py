@@ -53,3 +53,25 @@ def test_large_house_import_budget(tmp_path):
     elapsed = time.perf_counter() - t
     assert r.accepted == 70_000
     assert elapsed < 10, f"70k-auction import took {elapsed:.1f}s (budget 10s)"
+
+
+def test_watch_once_imports_and_rolls_up(tmp_path):
+    import re
+    from goldintel.companion.importer import watch
+    from goldintel.db.repository import now_ms
+    # shift fixture timestamps to "now" so the 3-day rollup window covers the scan
+    shift = now_ms() // 1000 - 1795003600
+    text = re.sub(r'(\["(?:t|startT|endT)"\] = )(\d+)', lambda m: f"{m.group(1)}{int(m.group(2)) + shift}", FIX.read_text())
+    sv = tmp_path / "GoldIntel.lua"
+    sv.write_text(text)
+    db = str(tmp_path / "w.db")
+    watch(db, str(sv), interval_s=0, once=True)
+    repo = SQLiteRepository(db)
+    assert repo.one("SELECT COUNT(*) n FROM price_daily")["n"] > 0
+    assert repo.one("SELECT COUNT(*) n FROM character")["n"] == 2
+
+
+def test_watch_missing_file_waits_quietly(tmp_path, caplog):
+    from goldintel.companion.importer import watch
+    watch(str(tmp_path / "x.db"), str(tmp_path / "nope.lua"), interval_s=0, once=True)
+    assert "waiting for" in caplog.text

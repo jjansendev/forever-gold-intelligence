@@ -285,6 +285,7 @@ def watch(repo_path: str, sv_path: str, interval_s: float = 5.0, once: bool = Fa
     """Poll the SavedVariables file and import whenever WoW rewrites it (logout or /reload).
     With `remote`, the file is pushed to a hosted server instead of a local database."""
     last = None
+    warned = False
     while True:
         try:
             st = os.stat(sv_path)
@@ -297,13 +298,17 @@ def watch(repo_path: str, sv_path: str, interval_s: float = 5.0, once: bool = Fa
                 else:
                     repo = SQLiteRepository(repo_path)
                     try:
+                        from ..services import Services
                         rep = import_export(repo, data)
+                        Services(repo).refresh_rollups(now_ms() - 3 * 86_400_000)   # daily aggregates for new scans
                         log.info("imported %s: %s", sv_path, rep)
                     finally:
                         repo.close()
                 last = sig
         except FileNotFoundError:
-            log.warning("waiting for %s", sv_path)
+            if not warned:
+                log.warning("waiting for %s (written when you log out or /reload)", sv_path)
+                warned = True
         if once:
             return
         time.sleep(interval_s)

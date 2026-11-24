@@ -1,0 +1,137 @@
+#!/bin/bash
+# Gold Intel — double-click to start on macOS.
+# Starts the dashboard and the SavedVariables watcher, opens your browser, and stops both
+# when you close this window or press Ctrl-C. Written for macOS's bash 3.2 (no bash 4 features).
+#
+# Optional overrides (export before running, or edit here):
+#   GOLDINTEL_WOW_DIR   path to the Forever client folder (default: auto-detect ..._forever_)
+#   GOLDINTEL_SV        full path to GoldIntel.lua (default: newest one under WTF/Account)
+#   GOLDINTEL_DB        database path (default: ~/Library/Application Support/GoldIntel/goldintel.db)
+#   GOLDINTEL_PORT      dashboard port (default: 8765)
+
+set -u
+HERE="$(cd "$(dirname "$0")" && pwd)"
+PORT="${GOLDINTEL_PORT:-8765}"
+DATA_DIR="$HOME/Library/Application Support/GoldIntel"
+export GOLDINTEL_DB="${GOLDINTEL_DB:-$DATA_DIR/goldintel.db}"
+# Finder-launched scripts don't load your shell profile, so add the usual Python locations.
+export PATH="/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/Current/bin:$PATH"
+
+say()  { printf '\033[1;33m[Gold Intel]\033[0m %s\n' "$*"; }
+fail() { printf '\033[1;31m[Gold Intel]\033[0m %s\n' "$*"; echo; read -r -p "Press Return to close." _; exit 1; }
+
+# ── 1. Python 3.11+ ────────────────────────────────────────────────────────
+PY=""
+for c in python3.13 python3.12 python3.11 python3; do
+  if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+    PY="$(command -v "$c")"; break
+  fi
+done
+[ -n "$PY" ] || fail "Python 3.11 or newer is required. Install it from https://www.python.org/downloads/ (or: brew install python), then double-click this file again."
+say "Using $("$PY" --version) at $PY"
+
+mkdir -p "$DATA_DIR" || fail "Cannot create $DATA_DIR"
+say "Database: $GOLDINTEL_DB"
+
+# ── 2. Find the WoW: Forever folder ────────────────────────────────────────
+WOW="${GOLDINTEL_WOW_DIR:-}"
+if [ -z "$WOW" ]; then
+  for cand in "/Applications/World of Warcraft/_forever_" "$HOME/Applications/World of Warcraft/_forever_" \
+              "/Applications/Games/World of Warcraft/_forever_"; do
+    if [ -d "$cand" ]; then WOW="$cand"; break; fi
+  done
+fi
+if [ -z "$WOW" ] || [ ! -d "$WOW" ]; then
+  say "Could not find your World of Warcraft/_forever_ folder."
+  say "In Battle.net: gear icon next to Play -> Show in Finder, then drag the _forever_ folder onto this window and press Return"
+  read -r -p "(or just press Return to start the dashboard without the watcher): " WOW
+  WOW="${WOW%/}"; WOW="${WOW%\'}"; WOW="${WOW#\'}"; WOW="$(echo "$WOW" | sed 's/\\ / /g')"
+fi
+
+# ── 3. Install or update the addon ─────────────────────────────────────────
+if [ -n "$WOW" ] && [ -d "$WOW" ]; then
+  ADDONS="$WOW/Interface/AddOns"
+  SRC="$HERE/addon/GoldIntel"
+  if [ ! -d "$ADDONS/GoldIntel" ]; then
+    read -r -p "[Gold Intel] The addon isn't installed. Install it into $ADDONS now? [Y/n] " ans
+    case "$ans" in [nN]*) ;; *) mkdir -p "$ADDONS" && cp -R "$SRC" "$ADDONS/" && say "Addon installed. Fully restart WoW to load it." ;; esac
+  elif ! diff -rq "$SRC" "$ADDONS/GoldIntel" >/dev/null 2>&1; then
+    read -r -p "[Gold Intel] A newer addon version is in this repo. Update the installed copy? [Y/n] " ans
+    case "$ans" in [nN]*) ;; *) rm -rf "$ADDONS/GoldIntel" && cp -R "$SRC" "$ADDONS/" && say "Addon updated. Fully restart WoW to load it." ;; esac
+  fi
+fi
+
+# ── 4. Find GoldIntel.lua ──────────────────────────────────────────────────
+SV="${GOLDINTEL_SV:-}"
+if [ -z "$SV" ] && [ -n "$WOW" ] && [ -d "$WOW/WTF/Account" ]; then
+  shopt -s nullglob
+  newest=""
+  for f in "$WOW"/WTF/Account/*/SavedVariables/GoldIntel.lua; do
+    if [ -z "$newest" ] || [ "$f" -nt "$newest" ]; then newest="$f"; fi
+  done
+  if [ -n "$newest" ]; then
+    SV="$newest"
+  else
+    # Not written yet (it appears after your first logout or /reload with the addon enabled).
+    for d in "$WOW"/WTF/Account/*/; do
+      case "$d" in *SavedVariables*) continue ;; esac
+      if [ -d "${d}SavedVariables" ]; then SV="${d}SavedVariables/GoldIntel.lua"; break; fi
+    done
+  fi
+  shopt -u nullglob
+fi
+
+# ── 5. Start everything ────────────────────────────────────────────────────
+cd "$HERE/core" || fail "Can't find the core folder next to this script."
+PIDS=""
+cleanup() {
+  trap - INT TERM EXIT
+  say "Stopping..."
+  for p in $PIDS; do kill "$p" 2>/dev/null; done
+  wait 2>/dev/null
+  say "Stopped. You can close this window."
+}
+trap cleanup INT TERM EXIT
+
+port_busy() { "$PY" - "$1" <<'EOF'
+import socket, sys
+s = socket.socket()
+try:
+    s.bind(("127.0.0.1", int(sys.argv[1]))); print("free")
+except OSError:
+    print("busy")
+finally:
+    s.close()
+EOF
+}
+healthy() { curl -s -m 2 "http://127.0.0.1:$1/healthz" 2>/dev/null | grep -q '"ok"'; }
+
+if [ "$(port_busy "$PORT")" = "busy" ]; then
+  if healthy "$PORT"; then
+    say "Gold Intel is already running on port $PORT; opening it."
+    command -v open >/dev/null && open "http://127.0.0.1:$PORT/"
+    trap - INT TERM EXIT; exit 0
+  fi
+  fail "Port $PORT is used by another program. Set GOLDINTEL_PORT to another number and try again."
+fi
+
+"$PY" -m goldintel.cli serve --host 127.0.0.1 --port "$PORT" &
+PIDS="$PIDS $!"
+
+if [ -n "$SV" ]; then
+  say "Watching: $SV"
+  [ -f "$SV" ] || say "(It doesn't exist yet: log in with the addon enabled, then log out or /reload.)"
+  "$PY" -m goldintel.cli watch "$SV" &
+  PIDS="$PIDS $!"
+else
+  say "No SavedVariables to watch; dashboard only. You can still import files under Settings."
+fi
+
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  if healthy "$PORT"; then break; fi
+  sleep 0.5
+done
+healthy "$PORT" || fail "The dashboard did not start. Scroll up for the error."
+say "Dashboard: http://127.0.0.1:$PORT/   (close this window or press Ctrl-C to stop)"
+command -v open >/dev/null && open "http://127.0.0.1:$PORT/"
+wait
