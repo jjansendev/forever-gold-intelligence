@@ -131,7 +131,9 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
     roi = profit / cost
     expl = [
         f"Current listings at or below {buy_below}c: {units} units for {cost}c total.",
-        f"Resale anchored to the 30-day median {a.hist_median_30d}c ({a.days_of_history} days of data), not today's price.",
+        f"Resale anchored to the 30-day median {a.hist_median_30d}c ({a.days_of_history} days of data"
+        + (f", {a.history_sources['auctionhouse.fyi']} from auctionhouse.fyi" if a.history_sources.get("auctionhouse.fyi") else "")
+        + "), not today's price.",
         f"After the {cut_rate:.0%} AH cut ({cut}c), expected profit {profit}c (ROI {roi:.0%}).",
     ]
     if days is not None:

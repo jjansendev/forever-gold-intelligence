@@ -31,5 +31,7 @@ Errors look like `{"error": "..."}` with status 400 (bad input), 401, 404, 409 (
 | POST | `/api/import/savedvariables` | raw `GoldIntel.lua` bytes | import report |
 | POST | `/api/import/observations` | raw file; query `format=csv\|json\|blizzard_api\|ahfyi, market, observed_at?` | batch result and rejections |
 | POST | `/api/advisor/chat` | `{message, conversation_id?, character_id?, market_id?, profile}` (profiles: `low_risk`, `balanced`, `high_risk`, `max_profit`, `minimal_time`, `no_capital`) | `{answer, mode: llm\|rule_based, tool_calls, grounding:{unverified}}` |
+| POST | `/api/backfill/ahfyi` | — | start an auctionhouse.fyi history backfill now (status in `/api/status` → `ahfyi_backfill`) |
+| GET | `/api/version` | — | data fingerprint; the dashboard polls it for live updates |
 | GET | `/api/advisor/history` | `conversation_id` | stored messages |
 | GET | `/api/meta` | — | strategies and advisor profiles |

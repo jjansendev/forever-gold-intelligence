@@ -391,3 +391,25 @@ CREATE TABLE IF NOT EXISTS recipe_difficulty_obs (
     observed_at  INTEGER NOT NULL,
     PRIMARY KEY (character_id, recipe_id, skill)
 );
+
+-- ── v3: third-party daily history (kept apart from raw scans; own data wins per day) ──
+CREATE TABLE IF NOT EXISTS external_daily (
+    source     TEXT NOT NULL,                     -- ahfyi
+    market_id  TEXT NOT NULL,
+    item_key   TEXT NOT NULL,
+    day        INTEGER NOT NULL,                  -- UTC epoch day
+    low        INTEGER,                           -- semantics per source docs (ahfyi: undocumented)
+    last       INTEGER,
+    quantity   INTEGER,
+    fetched_at INTEGER NOT NULL,
+    PRIMARY KEY (source, market_id, item_key, day)
+);
+
+CREATE TABLE IF NOT EXISTS external_fetch (
+    source     TEXT NOT NULL,
+    market_id  TEXT NOT NULL,
+    item_key   TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    status     TEXT NOT NULL,                     -- ok | no_data | error
+    PRIMARY KEY (source, market_id, item_key)
+);

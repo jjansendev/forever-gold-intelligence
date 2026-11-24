@@ -76,6 +76,7 @@ class Services:
             "quality_issues": self.repo.query("SELECT kind, COUNT(*) n FROM data_quality_issue GROUP BY kind"),
             "attribution": {"everloot": self.repo.get_setting("attribution.everloot")},
             "last_addon_import": self.repo.get_setting("last_addon_import"),
+            "ahfyi_backfill": self.repo.get_setting("ahfyi_backfill"),
             "sample_data": bool(self.repo.get_setting("sample_data", False)),
         }
 
@@ -127,27 +128,37 @@ class Services:
 
     # ── flips / signals / capital ───────────────────────────────────────────
     def flips(self, market_id: str, strategy: str = "balanced", limit_items: int = 400) -> dict:
+        import re
+        from collections import Counter
         st = STRATEGIES[strategy]
         ht = self.house_type(market_id)
+        today = epoch_day(self.clock())
         keys = [r["item_key"] for r in self.repo.query(
-            "SELECT item_key FROM price_daily WHERE market_id=? GROUP BY item_key HAVING COUNT(*)>=? "
-            "ORDER BY MAX(units_listed) DESC LIMIT ?", (market_id, min(st.min_history_days, 3), limit_items))]
+            """SELECT item_key, MAX(u) u FROM (
+                 SELECT item_key, units_listed u FROM price_daily WHERE market_id=? AND day>=?
+                 UNION ALL
+                 SELECT item_key, quantity u FROM external_daily WHERE market_id=? AND day>=?)
+               GROUP BY item_key ORDER BY u DESC LIMIT ?""",
+            (market_id, today - 30, market_id, today - 30, limit_items))]
         names = self.names(keys)
-        opps, signals, rejected = [], [], 0
+        opps, signals, reasons = [], [], Counter()
         for k in keys:
             a = analyse_item(self.repo, self.h, market_id, k, self.clock(), names.get(k))
-            o, _ = evaluate_flip(self.repo, a, st, house_type=ht, fee_model=FEES)
+            o, why = evaluate_flip(self.repo, a, st, house_type=ht, fee_model=FEES)
             if o:
                 opps.append(o.to_dict())
             else:
-                rejected += 1
+                for w in why[:1]:
+                    reasons[re.sub(r"\s*\((have|cheapest)[^)]*\)", "", w)] += 1
             s = signal_for(a, flip=o)
             if s.signal != "WATCH" or a.live:
                 signals.append({"item_key": k, "name": names.get(k), **s.__dict__, "market_value": a.market_value,
                                 "median_30d": a.hist_median_30d, "observed_at": a.observed_at})
         opps.sort(key=lambda o: -o["expected_net_profit"])
         return {"strategy": st.__dict__, "opportunities": opps, "signals": signals, "evaluated": len(keys),
-                "rejected": rejected, "fees": {"cut_rate": FEES.cut_rate, "house_type": ht}}
+                "rejected": sum(reasons.values()),
+                "rejection_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common(6)],
+                "fees": {"cut_rate": FEES.cut_rate, "house_type": ht}}
 
     def capital_plan(self, market_id: str, strategy: str, rules: CapitalRules) -> dict:
         from .flipping.engine import FlipOpportunity

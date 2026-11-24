@@ -6,6 +6,14 @@
 3. Optionally run `sync-blizzard` hourly to get every house without visiting the AH.
 4. Open the dashboard at `http://127.0.0.1:8765/`.
 
+## Where the history comes from
+Flipping, signals and trends compare today's prices with each item's own daily history. Strategies need 3–30 days of it, depending on the strategy. History comes from:
+- **Your scans:** one data point per day you scan. This always wins for any day.
+- **auctionhouse.fyi:** up to 7 days of daily history and the latest price, fetched automatically in the background for items seen in your markets (Settings shows progress). Their docs don't define their `low`/`last` fields; the app uses `last` and labels such days on item pages.
+- **Blizzard API (optional credentials):** hourly snapshots of every house, which also enable demand estimates.
+
+When a tool shows nothing, the Flipping page lists why (e.g. "needs 7+ days of history").
+
 ## Reading the numbers
 - **Current** prices exist only while data is fresh (Blizzard ≤ 2 h, addon or auctionhouse.fyi ≤ 6 h). Older prices show as **n/a**, never as stale numbers.
 - **Market value** is the average of the cheapest 15% of units after removing abnormal listings. One 1-copper listing can't move it.

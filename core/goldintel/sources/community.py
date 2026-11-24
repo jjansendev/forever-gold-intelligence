@@ -32,23 +32,54 @@ def ahfyi_item_price(http: HttpClient, market: str, item_key: int) -> dict:
     return http.get_json(f"{AHFYI_BASE}/ah/{market}/{int(item_key)}")
 
 
-def import_ahfyi_item(repo: SQLiteRepository, http: HttpClient, market: str, item_id: int):
-    """Import auctionhouse.fyi's latest observed row for one item as a single aggregated observation."""
+def fetch_ahfyi_item(repo: SQLiteRepository, http: HttpClient, market: str, item_id: int,
+                     now: int | None = None) -> dict:
+    """One auctionhouse.fyi read: stores the latest observed row as an observation (source 'ahfyi')
+    and the daily history in external_daily. Returns {"observation": BatchResult|None, "days": n}."""
+    now = now or now_ms()
     m = parse_ahfyi_market(market)
     if repo.get_market(m.market_id) is None:
         repo.upsert_market(m)
     repo.add_market_alias("ahfyi", market, m.market_id, verified=True)
     doc = ahfyi_item_price(http, market, item_id)
+    key = str(item_id)
+    days = 0
+    for d in doc.get("days") or []:
+        if not isinstance(d, list) or len(d) < 4 or d[0] is None:
+            continue
+        day, low, last, qty = (int(x) if x is not None else None for x in d[:4])
+        repo.conn.execute(
+            """INSERT INTO external_daily VALUES (?,?,?,?,?,?,?,?)
+               ON CONFLICT(source, market_id, item_key, day) DO UPDATE SET low=excluded.low, last=excluded.last,
+                 quantity=excluded.quantity, fetched_at=excluded.fetched_at""",
+            ("ahfyi", m.market_id, key, day, low, last, qty, now))
+        days += 1
+        own = repo.one("SELECT market_value FROM price_daily WHERE market_id=? AND item_key=? AND day=?",
+                       (m.market_id, key, day))
+        if own and own["market_value"] and last and abs(last - own["market_value"]) / own["market_value"] > 0.25:
+            if not repo.one("SELECT 1 FROM data_quality_issue WHERE kind='source_disagreement' AND market_id=? "
+                            "AND item_key=? AND day=?", (m.market_id, key, day)):
+                repo.add_quality_issue("source_disagreement",
+                                       f"own={own['market_value']}; ahfyi_last={last}", m.market_id, key, day)
     row = doc.get("row")
-    if not row or row[0] is None:
-        return None
-    unit, qty, at = int(row[0]), int(row[1]), int(row[2])
-    payload = json.dumps({"observed_at": at, "complete": False, "observations": [
-        {"item_id": item_id, "quantity": max(1, qty), "unit_buyout": unit,
-         "auction_ref": f"fyi-api:{market}:{item_id}:{at}", "listing_count": 1}]}).encode()
-    # stored under source 'ahfyi' so that source's reliability/freshness rules apply
-    return IngestService(repo).import_bytes("ahfyi", payload, parser="json", market_id=m.market_id,
-                                            scope="item-list", note=f"auctionhouse.fyi api {market}")
+    obs = None
+    if row and row[0] is not None:
+        unit, qty, at = int(row[0]), int(row[1]), int(row[2])
+        payload = json.dumps({"observed_at": at, "complete": False, "observations": [
+            {"item_id": item_id, "quantity": max(1, qty), "unit_buyout": unit,
+             "auction_ref": f"fyi-api:{market}:{item_id}:{at}", "listing_count": 1}]}).encode()
+        # stored under source 'ahfyi' so that source's reliability/freshness rules apply
+        obs = IngestService(repo).import_bytes("ahfyi", payload, parser="json", market_id=m.market_id,
+                                               scope="item-list", note=f"auctionhouse.fyi api {market}")
+    repo.conn.execute("INSERT OR REPLACE INTO external_fetch VALUES (?,?,?,?,?)",
+                      ("ahfyi", m.market_id, key, now, "ok" if (days or obs) else "no_data"))
+    repo.commit()
+    return {"observation": obs, "days": days}
+
+
+def import_ahfyi_item(repo: SQLiteRepository, http: HttpClient, market: str, item_id: int):
+    """Backwards-compatible wrapper: returns the observation BatchResult (or None)."""
+    return fetch_ahfyi_item(repo, http, market, item_id)["observation"]
 
 
 class Everloot:

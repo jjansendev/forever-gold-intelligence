@@ -52,6 +52,7 @@ class ItemAnalysis:
     demand: dict                      # estimate + method + caveat
     confidence: float
     flags: list[Flag] = field(default_factory=list)
+    history_sources: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         d = self.__dict__.copy()
@@ -104,7 +105,12 @@ def analyse_item(repo: SQLiteRepository, history: HistoryService, market_id: str
         st.units if st else None, avg30, s["median_30d"], s["days_of_history"], trends, s["volatility_30d"],
         round(dev, 4) if dev is not None else None, s["avg_units_listed_30d"], demand,
         pv.confidence.score if pv.confidence else 0.0)
+    a.history_sources = s.get("history_sources", {})
     a.flags = _flags(a, pv, st)
+    if a.history_sources.get("auctionhouse.fyi"):
+        a.flags.append(Flag("third_party_history", "info",
+                            f"{a.history_sources['auctionhouse.fyi']} day(s) of history from auctionhouse.fyi "
+                            "(their daily 'last' price; player-contributed scans)"))
     return a
 
 

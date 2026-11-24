@@ -417,7 +417,13 @@ route("flips", "Flipping Opportunities", async () => {
       const mp = f.minProfit ? parseMoney(f.minProfit) : 0;
       const rows = d.opportunities.filter((o) => o.expected_net_profit >= mp && (!f.minRoi || o.roi * 100 >= +f.minRoi)
         && riskN[o.risk] <= riskN[f.maxRisk] && (!f.minConf || o.confidence >= +f.minConf));
-      out.replaceChildren(h("p", { class: "note" }, `${d.evaluated} items evaluated, ${d.opportunities.length} pass the strategy, ${rows.length} pass your filters. AH cut ${pct(d.fees.cut_rate[d.fees.house_type] ?? 0.15)} applied. Click a row for the calculation.`),
+      const why = (d.rejection_reasons || []).length
+        ? h("div", { class: "card", style: { marginBottom: "10px" } }, h("h3", {}, "Why items were skipped"),
+            ...d.rejection_reasons.map((r) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
+              h("span", {}, r.reason), h("span", { class: "pill" }, r.count + " item" + (r.count === 1 ? "" : "s")))),
+            h("p", { class: "note" }, "History builds up with every scan, and auctionhouse.fyi backfills the last 7 days automatically (Settings). Strategies that need a demand estimate also need Blizzard API data."))
+        : null;
+      out.replaceChildren(h("p", { class: "note" }, `${d.evaluated} items evaluated, ${d.opportunities.length} pass the strategy, ${rows.length} pass your filters. AH cut ${pct(d.fees.cut_rate[d.fees.house_type] ?? 0.15)} applied. Click a row for the calculation.`), why,
         table([
           { key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) },
           { key: "buy_below", label: "Buy ≤", num: true, render: (r) => money(r.buy_below) },
@@ -742,6 +748,21 @@ route("advisor", "AI Gold Advisor", async () => {
 });
 
 // ── 13. Settings ─────────────────────────────────────────────────────────────
+function backfillCard(st) {
+  const b = st.ahfyi_backfill;
+  const msg = h("div", { class: "note" });
+  const body = b
+    ? [h("div", { class: "row" }, h("span", { class: "pill " + (b.state === "idle" ? "ok" : /stopped/.test(b.state) ? "bad" : "warn") }, b.state),
+        h("span", {}, `${b.done} / ${b.total} items · ${b.days} days of history added · ${b.errors} errors`)),
+       h("div", { class: "sub" }, "Last run ", age(b.finished_at || b.started_at), b.markets && b.markets.length ? " · markets: " + b.markets.join(", ") : "")]
+    : [h("div", { class: "sub" }, "No backfill has run yet. It starts about 20 seconds after the app starts, then hourly.")];
+  return card(["Price history from auctionhouse.fyi", info("Fetches 7 days of daily history and the latest price for items seen in your markets, busiest first, at about 48 requests/minute (their anonymous limit is 60). Your own scans always win for any day.")],
+    ...body,
+    h("div", { class: "row", style: { marginTop: "8px" } }, h("button", { onclick: async () => {
+      try { await post("/api/backfill/ahfyi", {}); msg.textContent = "Started. Progress updates here; tools refresh automatically as history arrives."; }
+      catch (e) { msg.textContent = e.message; } } }, "Fetch history now")), msg);
+}
+
 route("settings", "Settings & Data", async () => {
   const [st, settings] = await Promise.all([api("/api/status"), api("/api/settings")]);
   const ruleset = h("select", {}, ["pvp", "normal", "rp", "rppvp"].map((r) => h("option", { value: r, selected: r === (settings.ruleset || "pvp") }, r)));
@@ -776,7 +797,8 @@ route("settings", "Settings & Data", async () => {
       card("Data quality", table([{ key: "kind", label: "Issue" }, { key: "n", label: "Count", num: true }], st.quality_issues, { id: "dq", empty: "No data-quality issues recorded." })),
       card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); msg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save")),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),
-    card("Attribution", h("p", { class: "note" }, "Market data: your own scans, Blizzard Game Data API, auctionhouse.fyi. Game facts (drops, vendors, positions): Everloot, CC BY-SA 4.0. World of Warcraft and game data © Blizzard Entertainment. Not affiliated with Blizzard.")));
+    backfillCard(st),
+    card("Attribution", h("p", { class: "note" }, "Market data: your own scans, Blizzard Game Data API, auctionhouse.fyi (player-contributed scans; price history uses their daily 'last' value). Game facts (drops, vendors, positions): Everloot, CC BY-SA 4.0. World of Warcraft and game data © Blizzard Entertainment. Not affiliated with Blizzard.")));
 });
 
 boot();

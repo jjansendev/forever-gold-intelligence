@@ -13,7 +13,7 @@ from ..markets import Market
 from ..models import SOURCE_RELIABILITY, BatchResult, ObservationIn, Rejection
 from .app_repo import AppRepoMixin
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def now_ms() -> int:

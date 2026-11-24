@@ -52,6 +52,7 @@ python3 -m pytest -q                 # all tests should pass
 | `ANTHROPIC_API_KEY`, `GOLDINTEL_ANTHROPIC_MODEL` | for `anthropic` (model default `claude-sonnet-5-5`) |
 | `OPENAI_API_KEY`, `GOLDINTEL_OPENAI_BASE_URL`, `GOLDINTEL_OPENAI_MODEL` | for `openai` or any OpenAI-compatible endpoint |
 | `GOLDINTEL_API_TOKEN` | required only if you bind the server to a non-local address |
+| `GOLDINTEL_AHFYI_BACKFILL` | `0` turns off the automatic auctionhouse.fyi history backfill (on by default) |
 
 A `.env.example` lists these. Put real values in your shell profile or OS keychain, not in the repo.
 

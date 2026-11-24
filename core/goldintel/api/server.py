@@ -94,6 +94,7 @@ class App:
         r("POST", r"/api/import/savedvariables", self.import_sv)
         r("POST", r"/api/import/observations", self.import_obs)
         r("POST", r"/api/advisor/chat", self.chat)
+        r("POST", r"/api/backfill/ahfyi", self.trigger_backfill)
         r("GET", r"/api/advisor/history", lambda s, q, b: Advisor(s).history(q.get("conversation_id", "")))
         r("GET", r"/api/meta", lambda s, q, b: {"strategies": {k: v.__dict__ for k, v in STRATEGIES.items()},
                                                  "profiles": list(PROFILES)})
@@ -325,6 +326,14 @@ class App:
             s.refresh_rollups(0)
         return {**res.__dict__, "rejections": [r.__dict__ for r in res.rejections[:200]]}
 
+    backfill_worker = None
+
+    def trigger_backfill(self, s, q, b):
+        if App.backfill_worker is None:
+            raise ApiError(409, "history backfill is disabled (GOLDINTEL_AHFYI_BACKFILL=0)")
+        App.backfill_worker.trigger()
+        return {"ok": True, "status": s.repo.get_setting("ahfyi_backfill")}
+
     def chat(self, s, q, b):
         d = _json(b)
         prof = d.get("profile", "balanced")
@@ -427,6 +436,10 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
     app = App(db_path)
     srv = ThreadingHTTPServer((host, port), make_handler(app, token))
     start_background_sync(db_path)
+    from ..sources.backfill import BackfillWorker, enabled as backfill_enabled
+    if backfill_enabled():
+        App.backfill_worker = BackfillWorker(db_path)
+        App.backfill_worker.start()
     if watch:
         from ..companion.autowatch import AutoWatcher
         w = AutoWatcher(db_path, os.environ.get("GOLDINTEL_SV") or None, os.environ.get("GOLDINTEL_WOW_DIR") or None)

@@ -160,7 +160,15 @@ class HistoryService:
     def summary(self, market_id: str, item_key: str, today: int) -> dict:
         """Historical stats used by crafting/flipping engines. Every field may be None."""
         hist = self.repo.price_daily(market_id, item_key, today - 60, today)
-        series = [(r["day"], r["market_value"]) for r in hist if r["market_value"]]
+        own = {r["day"]: r["market_value"] for r in hist if r["market_value"]}
+        # Third-party daily history fills only days we have no own data for. auctionhouse.fyi's
+        # `last` field is used (their docs don't define low/last; stated as an assumption).
+        ext = {r["day"]: r["last"] for r in self.repo.query(
+            "SELECT day, last FROM external_daily WHERE source='ahfyi' AND market_id=? AND item_key=? "
+            "AND day BETWEEN ? AND ? AND last IS NOT NULL", (market_id, item_key, today - 60, today))
+            if r["day"] not in own}
+        merged = {**ext, **own}
+        series = sorted(merged.items())
 
         def window(n: int) -> list[tuple[int, float]]:
             return [(d, v) for d, v in series if d > today - n]
@@ -180,4 +188,5 @@ class HistoryService:
             if any(r["day"] > today - 30 for r in hist) else None,
             "first_day": series[0][0] if series else None,
             "last_day": series[-1][0] if series else None,
+            "history_sources": {"own": len(own), "auctionhouse.fyi": len(ext)},
         }
