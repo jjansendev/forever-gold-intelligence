@@ -736,6 +736,47 @@ route("characters", "Characters", async () => {
     h("details", {}, h("summary", {}, `Inventory (${c.inventory.length} item types)`), table([{ key: "location", label: "Where" }, { key: "item_id", label: "Item", num: true }, { key: "quantity", label: "Qty", num: true }], c.inventory, { id: "inv" + c.character_id })))));
 });
 
+// Minimal, safe Markdown for advisor answers (text nodes only — never innerHTML).
+function mdInline(text) {
+  const out = [];
+  const re = /(\*\*([^*]+)\*\*|`([^`]+)`|\[unverified\]|(?<![\w*])\*([^*\n]+)\*(?!\w))/g;
+  let pos = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > pos) out.push(text.slice(pos, m.index));
+    if (m[2] !== undefined) out.push(h("strong", {}, mdInline(m[2])));
+    else if (m[3] !== undefined) out.push(h("code", {}, m[3]));
+    else if (m[0] === "[unverified]") out.push(h("span", { class: "unverified", title: "This amount was not found in your data" }, "unverified"));
+    else out.push(h("em", {}, m[4]));
+    pos = re.lastIndex;
+  }
+  if (pos < text.length) out.push(text.slice(pos));
+  return out;
+}
+function renderMarkdown(src) {
+  const nodes = [];
+  let list = null, para = [];
+  const flushPara = () => { if (para.length) { nodes.push(h("p", {}, mdInline(para.join(" ")))); para = []; } };
+  const flushList = () => { if (list) { nodes.push(list); list = null; } };
+  for (const raw of String(src).split("\n")) {
+    const line = raw.trimEnd();
+    let m;
+    if (!line.trim()) { flushPara(); flushList(); continue; }
+    if ((m = line.match(/^\s*#{1,6}\s+(.*)$/))) { flushPara(); flushList(); nodes.push(h("h4", {}, mdInline(m[1].replace(/\*\*/g, "")))); continue; }
+    if ((m = line.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)$/))) {
+      flushPara();
+      const ordered = /^\s*\d/.test(line);
+      const nested = /^\s{2,}/.test(line) && list;
+      if (!list || (!nested && (list.tagName === "OL") !== ordered)) { flushList(); list = h(ordered ? "ol" : "ul", {}); if (ordered) list.start = parseInt(line, 10) || 1; }
+      list.append(h("li", { class: nested ? "sub" : "" }, mdInline(m[1])));
+      continue;
+    }
+    if (list && /^\s+/.test(raw) || (list && /^\*\*/.test(line))) { list.lastChild.append(h("br"), ...mdInline(line.trim())); continue; }
+    flushList(); para.push(line.trim());
+  }
+  flushPara(); flushList();
+  return nodes;
+}
+
 // ── 12. Advisor ──────────────────────────────────────────────────────────────
 route("advisor", "AI Gold Advisor", async () => {
   const ch = await charSelect("adv.char", false);
@@ -745,8 +786,8 @@ route("advisor", "AI Gold Advisor", async () => {
   const log = h("div", { class: "chat" });
   const box = h("textarea", { rows: 2, style: { width: "100%" }, placeholder: "e.g. What should I flip today? What's the best way to turn 50 gold into 100?" });
   const addMsg = (role, text, metaInfo) => {
-    const m = h("div", { class: "msg " + role });
-    for (const line of String(text).split(/(\[unverified\])/)) m.append(line === "[unverified]" ? h("span", { class: "unverified", title: "This amount was not found in any tool result" }, line) : line);
+    const m = h("div", { class: "msg " + role + (role === "assistant" ? " md" : "") });
+    if (role === "assistant") m.append(...renderMarkdown(text)); else m.append(String(text));
     if (metaInfo) m.append(h("div", { class: "meta" }, metaInfo));
     log.append(m); log.scrollTop = log.scrollHeight;
   };
@@ -762,13 +803,13 @@ route("advisor", "AI Gold Advisor", async () => {
     try {
       const r = await post("/api/advisor/chat", { message: text, conversation_id: conv, character_id: ch.value || null, market_id: state.market || null, profile: prof.value });
       conv = r.conversation_id; store.set("adv.conv", conv); wait.remove();
-      addMsg("assistant", r.answer, `${r.mode === "llm" ? "AI model" : r.mode === "llm_context" ? "AI model (data fetched by Gold Intel)" : r.mode === "rule_based_fallback" ? "AI model unavailable — answered from data (see Settings → AI model)" : "Rule-based (no AI model configured)"} · tools: ${r.tool_calls.map((t) => t.name).join(", ") || "none"}${r.grounding.unverified.length ? ` · ${r.grounding.unverified.length} unverified amount(s)` : " · all amounts grounded in your data"}`);
+      addMsg("assistant", r.answer, `${r.mode === "llm" ? "AI model" : r.mode === "llm_context" ? "AI model (data fetched by Gold Intel)" : r.mode === "rule_based_fallback" ? "AI model unavailable — answered from data (see Settings → AI model)" : "Rule-based (no AI model configured)"} · tools: ${r.tool_calls.map((t) => t.name).join(", ") || "none"}${r.grounding.unverified.length ? ` · ${r.grounding.unverified.length} unverified amount(s)` : " · all amounts checked against your data"}${r.grounding.removed_suggestions ? ` · ${r.grounding.removed_suggestions} unsupported suggestion(s) removed` : ""}`);
     } catch (err) { wait.remove(); addMsg("assistant", "Error: " + err.message); }
   }
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) send(e); });
   return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Investment profile", prof),
     h("button", { onclick: () => { conv = null; store.set("adv.conv", null); log.replaceChildren(); } }, "New conversation")),
-    h("p", { class: "note" }, "Choose a free local model (Ollama) or an API model in Settings → AI model. The advisor reads only your imported data through tools. Every gold amount in an answer is checked against the data it retrieved; anything else is marked [unverified]."),
+    h("p", { class: "note" }, "Choose a free local model (Ollama) or an API model in Settings → AI model. The advisor reads only your imported data through tools. Every gold amount in an answer is checked against your data. If the model invents a price, it's asked to fix it, and suggestions that still rely on invented prices are removed."),
     log, h("form", { onsubmit: send }, box, h("div", { class: "row", style: { marginTop: "6px" } }, h("button", { class: "primary" }, "Ask"))));
 });
 
@@ -787,7 +828,12 @@ function aiCard(settings) {
       list.replaceChildren(...(st.installed_models || []).map((m) => h("option", { value: m })));
       const pill = h("span", { class: "pill " + (st.ready ? "ok" : "bad") }, st.ready ? "ready" : "not ready");
       const extra = st.provider === "ollama" && st.running ? ` · installed: ${(st.installed_models || []).join(", ") || "none"}` : "";
-      status.replaceChildren(pill, " ", `${st.provider}${st.model ? " · " + st.model : ""}${extra}`, st.note ? h("div", {}, st.note) : null);
+      const rec = st.provider === "ollama" && st.recommended_model && st.recommended_model !== st.model
+        ? h("div", {}, `Your Mac has ${st.memory_gb} GB of memory, enough for ${st.recommended_model}, which gives noticeably more accurate advice. `,
+            (st.installed_models || []).some((m) => m.startsWith(st.recommended_model)) ? "It's installed — choose it above and Save."
+              : h("span", {}, "Run ", h("code", {}, "ollama pull " + st.recommended_model), " in Terminal, then choose it above and Save."))
+        : null;
+      status.replaceChildren(pill, " ", `${st.provider}${st.model ? " · " + st.model : ""}${extra}`, st.note ? h("div", {}, st.note) : null, rec);
     } catch (e) { status.textContent = e.message; }
   }
   async function save(e) {
@@ -799,7 +845,7 @@ function aiCard(settings) {
   return card(["AI model", info("Used by the AI Advisor. With Ollama everything stays on your Mac. API keys for Claude/OpenAI go in settings.env, never in the database.")],
     h("form", { class: "inline", onsubmit: save }, prov, model, list, h("button", { class: "primary" }, "Save"), h("button", { type: "button", onclick: check }, "Check")),
     status,
-    h("p", { class: "note" }, "Ollama setup: install from ollama.com, open it, then run ", h("code", {}, "ollama pull qwen3:8b"), " in Terminal. Qwen models handle the advisor's data tools best; others still work through a fallback."));
+    h("p", { class: "note" }, "Ollama setup: install from ollama.com, open it, then run ", h("code", {}, "ollama pull qwen3:14b"), " in Terminal (or qwen3:8b on Macs with 8 GB of memory). Qwen models handle the advisor's data tools best; others still work through a fallback."));
 }
 
 function houseCard(st) {

@@ -32,26 +32,30 @@ def client(handler):
 
 
 def chat(content=None, tool_calls=None):
-    return Response(200, json.dumps({"choices": [{"message": {"content": content, "tool_calls": tool_calls}}]}).encode())
+    """Ollama native /api/chat response."""
+    return Response(200, json.dumps({"message": {"role": "assistant", "content": content or "",
+                                                 "tool_calls": tool_calls}, "done": True}).encode())
 
 
 def test_ollama_tool_calling_round_trip(db):
     step = {"n": 0}
 
     def handler(url, req):
-        assert url == "http://localhost:11434/v1/chat/completions" and req["model"] == "qwen3:8b"
+        assert url == "http://localhost:11434/api/chat" and req["model"] == "qwen3:8b"
+        assert req["options"]["num_ctx"] >= 16384 and req["stream"] is False    # big enough to see the data
         step["n"] += 1
         if step["n"] == 1:
-            assert req["tools"]
-            return chat(None, [{"id": "c1", "type": "function", "function": {"name": "list_crafts", "arguments": "{\"limit\": 1}"}}])
+            assert req["tools"] and "DATA ALREADY FETCHED" in req["messages"][-1]["content"]
+            return chat(None, [{"function": {"name": "list_crafts", "arguments": {"limit": 1}}}])
+        assert req["messages"][-1]["role"] == "tool" and req["messages"][-1]["tool_name"] == "list_crafts"
         data = json.loads(req["messages"][-1]["content"])
         return chat(f"<think>internal reasoning</think>Craft {data['best'][0]['name']}.")
 
     http, calls = client(handler)
-    prov = OllamaProvider(http=http)
+    prov = OllamaProvider(http=http, model="qwen3:8b")
     r = Advisor(Services(SQLiteRepository(db)), prov).ask("best craft?", character_id=1)
     assert r["mode"] == "llm" and "<think>" not in r["answer"] and r["answer"].startswith("Craft ")
-    assert calls[0][1]["Authorization"] == "Bearer ollama"            # placeholder key; Ollama ignores it
+    assert step["n"] == 2                                             # grounded answer: no repair round
 
 
 def test_model_without_tools_falls_back_to_context_mode(db):
@@ -59,13 +63,15 @@ def test_model_without_tools_falls_back_to_context_mode(db):
         if "tools" in req:
             return Response(400, b'{"error":{"message":"registry.ollama.ai/library/gemma3 does not support tools"}}')
         assert "DATA FROM THE USER'S GOLD INTEL DATABASE" in req["messages"][-1]["content"]
-        return chat("Here is what your data shows. You could also earn 777g easily.")
+        return chat("Your crafting data is below.\n\nYou could also earn 777g easily by farming.")
 
-    http, _ = client(handler)
+    http, calls = client(handler)
     prov = OllamaProvider(http=http, model="gemma3")
     r = Advisor(Services(SQLiteRepository(db)), prov).ask("What should I craft?", character_id=1)
     assert r["mode"] == "llm_context" and prov.supports_tools is False
-    assert r["grounding"]["unverified"] == ["777g"]                    # invented amount is still flagged
+    assert "NOT in the data: 777g" in calls[-1][2]["messages"][-1]["content"]   # model asked to fix it once
+    assert "777g" not in r["answer"] and r["grounding"]["removed_suggestions"] == 1  # still invented -> removed
+    assert r["grounding"]["unverified"] == []
     assert r["tool_calls"]                                            # data was fetched by Gold Intel
 
 

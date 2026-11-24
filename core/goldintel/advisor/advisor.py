@@ -34,14 +34,19 @@ PROFILES = {
 
 SYSTEM_PROMPT = """You are the gold-making advisor inside the user's personal WoW: Forever economy tool.
 Rules you must follow:
-1. Use ONLY numbers that appear in tool results from this conversation turn. Never use prior knowledge
-   for prices, drop rates, profits or recipes. If data is missing or stale, say so plainly.
+1. Use ONLY numbers that appear in the data you were given or in tool results from this turn. Never use
+   prior knowledge for prices, drop rates, profits or recipes. If data is missing or stale, say so plainly.
+   It is better to give two well-supported suggestions than five guesses.
 2. For every recommendation give: what to do, why, expected investment, expected revenue, expected net
    profit, time commitment, market risk, data freshness (observed_at), and confidence.
 3. Distinguish OBSERVED data (scans, recorded sessions) from ESTIMATES (projections, demand estimates).
 4. Never claim a purchase, sale or transaction happened unless the ledger tool shows it.
 5. Profits are estimates, never guarantees. Respect the character's level, faction, professions and capital.
-Money is in copper in tool results (1g = 10000c); present it as g/s/c."""
+6. A flip means buying an item below its usual price and reselling the SAME item; only suggest one when the
+   flips data lists it. Crafting turns materials into a DIFFERENT item; farming gathers items for free.
+7. Money in the data is in copper per single item (1g = 100s = 10000c). Write amounts as gold/silver/copper,
+   e.g. 150 copper -> "1s 50c each", 160000 copper -> "16g". Never write forms like "150/c".
+Keep answers short and plain; use simple bullet lists, no tables."""
 
 
 # ── tools ──────────────────────────────────────────────────────────────────
@@ -148,10 +153,19 @@ class Provider(Protocol):
 
 
 # ── grounding ──────────────────────────────────────────────────────────────
-_MONEY = re.compile(r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s*(k\s*)?(g|gold|s|silver|c|copper)\b", re.I)
+_MONEY = re.compile(r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s*(k\s*)?(/\s*)?(g|gold|s|silver|c|copper)\b", re.I)
 
 
-def extract_amounts(text: str) -> list[tuple[str, int]]:
+@dataclass
+class Amount:
+    start: int
+    end: int
+    span: str
+    copper: int
+    per_unit: bool      # written like '150/c' -> a price per item
+
+
+def find_amounts(text: str) -> list[Amount]:
     out = []
     i = 0
     while i < len(text):
@@ -159,18 +173,22 @@ def extract_amounts(text: str) -> list[tuple[str, int]]:
         if not m:
             break
         # merge sequences like '12g 5s 3c'
-        total, span_start, end = 0, m.start(), m.end()
+        total, span_start, end, per_unit = 0, m.start(), m.end(), bool(m.group(3))
         cur = m
         while cur:
             num = float(cur.group(1).replace(",", "")) * (1000 if cur.group(2) else 1)
-            unit = cur.group(3).lower()[0]
+            unit = cur.group(4).lower()[0]
             total += num * {"g": 10000, "s": 100, "c": 1}[unit]
             end = cur.end()
             nxt = _MONEY.match(text, end + (1 if end < len(text) and text[end] == " " else 0))
-            cur = nxt if nxt and nxt.group(3).lower()[0] != unit else None
-        out.append((text[span_start:end], int(round(total))))
+            cur = nxt if nxt and nxt.group(4).lower()[0] != unit else None
+        out.append(Amount(span_start, end, text[span_start:end], int(round(total)), per_unit))
         i = end
     return out
+
+
+def extract_amounts(text: str) -> list[tuple[str, int]]:
+    return [(a.span, a.copper) for a in find_amounts(text)]
 
 
 def _numbers(obj: Any, acc: set[int]) -> set[int]:
@@ -209,9 +227,81 @@ def ground(text: str, tool_results: list[Any]) -> tuple[str, list[str]]:
     return text, unverified
 
 
+def _grounded(copper: int, nums: set[int]) -> bool:
+    return any(_matches(copper, n) for n in nums)
+
+
+def tool_numbers(results: list[Any]) -> set[int]:
+    nums: set[int] = set()
+    for r in results:
+        _numbers(r, nums)
+    return nums
+
+
+def render_amounts(text: str, nums: set[int]) -> tuple[str, list[str]]:
+    """Rewrite every money amount in one consistent style ('1s 50c each', '16g') and mark the ones
+    that aren't in the data with '[unverified]'."""
+    out, unverified, pos = [], [], 0
+    for a in find_amounts(text):
+        out.append(text[pos:a.start])
+        shown = format_copper(a.copper)
+        if a.per_unit and not re.match(r"\s*(each|per|/|a piece|apiece)", text[a.end:a.end + 12], re.I):
+            shown += " each"
+        out.append(shown)
+        if not _grounded(a.copper, nums):
+            out.append(" [unverified]")
+            unverified.append(shown)
+        pos = a.end
+    out.append(text[pos:])
+    return "".join(out), unverified
+
+
+_SECTION_START = re.compile(r"^(#{1,6}\s|\*{0,2}\d+[.)]\s|\*\*[^*\n]{2,80}\*\*:?\s*$)")
+_CONTINUATION = re.compile(r"^(\s|[-*•]\s|\*\*)")
+
+
+def split_blocks(text: str) -> list[str]:
+    """Split an answer into suggestions: numbered items / headings with everything under them,
+    otherwise paragraphs."""
+    blocks: list[list[str]] = []
+    cur: list[str] = []
+    in_section = blank = False
+    for line in text.split("\n"):
+        if _SECTION_START.match(line):
+            if cur:
+                blocks.append(cur)
+            cur, in_section, blank = [line], True, False
+            continue
+        if not line.strip():
+            blank = True
+            cur.append(line)
+            continue
+        if blank and not (in_section and _CONTINUATION.match(line)):
+            if any(x.strip() for x in cur):
+                blocks.append(cur)
+            cur, in_section = [], False
+        blank = False
+        cur.append(line)
+    if cur:
+        blocks.append(cur)
+    return ["\n".join(b).strip("\n") for b in blocks if any(x.strip() for x in b)]
+
+
+def prune_unverified(text: str, nums: set[int]) -> tuple[str, int]:
+    """Drop every suggestion (block) that contains an amount not found in the data."""
+    kept, removed = [], 0
+    for b in split_blocks(text):
+        if any(not _grounded(a.copper, nums) for a in find_amounts(b)):
+            removed += 1
+        else:
+            kept.append(b)
+    return "\n\n".join(kept), removed
+
+
 # ── advisor ────────────────────────────────────────────────────────────────
 class Advisor:
     MAX_TOOL_ROUNDS = 5
+    DATA_CHARS = 15_000          # keeps prompts inside a local model's context window
 
     def __init__(self, svc: Services, provider: Provider | None = None) -> None:
         self.svc, self.provider = svc, provider
@@ -236,12 +326,16 @@ class Advisor:
         tools = build_tools(self.svc, market_id, character_id, profile)
         results: list[Any] = []
         calls_made: list[dict] = []
+        removed, repaired = 0, False
         if self.provider is None:
             text = self._rule_based(question, tools, results, calls_made, profile)
             mode = "rule_based"
         else:
             from ..sources.http import HttpError
             from .providers import ToolsUnsupported
+            # Gold Intel fetches the data the question obviously needs up front, so even a small model
+            # starts from real numbers; it can still call tools for anything else.
+            draft = self._rule_based(question, tools, results, calls_made, profile)
             try:
                 if getattr(self.provider, "supports_tools", True):
                     try:
@@ -249,10 +343,10 @@ class Advisor:
                         mode = "llm"
                     except ToolsUnsupported:
                         self.provider.supports_tools = False
-                        results.clear(); calls_made.clear()
-                        text, mode = self._context_mode(question, tools, results, calls_made, profile)
+                        text, mode = self._context_mode(question, results, draft)
                 else:
-                    text, mode = self._context_mode(question, tools, results, calls_made, profile)
+                    text, mode = self._context_mode(question, results, draft)
+                text, removed, repaired = self._enforce_grounding(question, text, results, draft)
             except (HttpError, OSError, ValueError, KeyError) as e:
                 # model unreachable or returned something unusable: answer from the data directly
                 results.clear(); calls_made.clear()
@@ -260,10 +354,38 @@ class Advisor:
                 text = (f"(The AI model {reason}, so this answer comes straight from your data.)\n"
                         + self._rule_based(question, tools, results, calls_made, profile))
                 mode = "rule_based_fallback"
-        text, unverified = ground(text, results)
-        self._save(conv, "assistant", text, {"tool_calls": calls_made, "unverified": unverified})
+        text, unverified = render_amounts(text, tool_numbers(results))
+        self._save(conv, "assistant", text, {"tool_calls": calls_made, "unverified": unverified,
+                                             "removed_suggestions": removed})
         return {"conversation_id": conv, "answer": text, "mode": mode, "tool_calls": calls_made,
-                "grounding": {"checked": True, "unverified": unverified}}
+                "grounding": {"checked": True, "unverified": unverified, "removed_suggestions": removed,
+                              "repaired": repaired}}
+
+    def _enforce_grounding(self, question: str, text: str, results: list[Any], draft: str) -> tuple[str, int, bool]:
+        """If the model used amounts that aren't in the data: ask it once to rewrite using only the data,
+        then remove any suggestion that still relies on an invented amount."""
+        nums = tool_numbers(results)
+        bad = [a.span for a in find_amounts(text) if not _grounded(a.copper, nums)]
+        if not bad:
+            return text, 0, False
+        prompt = (f"Question: {question}\n\nDATA FROM THE USER'S GOLD INTEL DATABASE (JSON; money in copper per item):\n"
+                  f"{json.dumps(results, default=str)[:self.DATA_CHARS]}\n\nYOUR DRAFT ANSWER:\n{text}\n\n"
+                  f"These amounts in the draft are NOT in the data: {', '.join(dict.fromkeys(bad))}.\n"
+                  "Rewrite the answer using only amounts that appear in the data. Remove any suggestion the data "
+                  "doesn't support instead of guessing. Reply with the rewritten answer only.")
+        try:
+            turn = self.provider.complete(SYSTEM_PROMPT, [{"role": "user", "content": prompt}], [])
+            text = turn.text or text
+        except Exception:  # noqa: BLE001 - keep the draft; pruning below still applies
+            pass
+        kept, removed = prune_unverified(text, nums)
+        if len(kept.strip()) < 40:
+            return ("(The AI model's suggestions relied on prices that aren't in your data, "
+                    "so this answer comes straight from your data.)\n" + draft), removed, True
+        if removed:
+            kept += (f"\n\n(Removed {removed} suggestion{'s' if removed > 1 else ''} that relied on prices "
+                     "not found in your data.)")
+        return kept, removed, True
 
     def _call(self, tools, name, args, results, calls_made):
         if name not in tools:
@@ -280,7 +402,14 @@ class Advisor:
     def _llm(self, question, conv, tools, results, calls_made) -> str:
         prior = [{"role": r["role"], "content": r["content"]} for r in self.history(conv)
                  if r["role"] in ("user", "assistant")][-10:]
-        messages = prior if prior and prior[-1]["content"] == question else prior + [{"role": "user", "content": question}]
+        if prior and prior[-1]["content"] == question:
+            prior = prior[:-1]
+        content = question
+        if results:
+            content += ("\n\nDATA ALREADY FETCHED FROM THE USER'S GOLD INTEL DATABASE (JSON; money in copper per item):\n"
+                        + json.dumps(results, default=str)[:self.DATA_CHARS]
+                        + "\n\nUse the tools if you need anything else.")
+        messages = prior + [{"role": "user", "content": content}]
         specs = [{"name": t.name, "description": t.description,
                   "input_schema": {"type": "object", "properties": t.params}} for t in tools.values()]
         for _ in range(self.MAX_TOOL_ROUNDS):
@@ -291,15 +420,14 @@ class Advisor:
             for tc in turn.tool_calls:
                 out = self._call(tools, tc["name"], tc.get("input"), results, calls_made)
                 messages.append({"role": "tool", "tool_call_id": tc["id"], "name": tc["name"],
-                                 "content": json.dumps(out, default=str)[:60_000]})
+                                 "content": json.dumps(out, default=str)[:self.DATA_CHARS]})
         return "I could not finish the analysis within the tool-call limit. Please narrow the question."
 
-    def _context_mode(self, question, tools, results, calls_made, profile) -> tuple[str, str]:
-        """For models without tool calling: fetch the data ourselves (same routing as the
-        rule-based advisor), then let the model write the answer from that data only."""
-        draft = self._rule_based(question, tools, results, calls_made, profile)
-        data = json.dumps(results, default=str)[:40_000]
-        prompt = (f"{question}\n\nDATA FROM THE USER'S GOLD INTEL DATABASE (JSON; money in copper):\n{data}\n\n"
+    def _context_mode(self, question, results, draft) -> tuple[str, str]:
+        """For models without tool calling: Gold Intel fetched the data (same routing as the
+        rule-based advisor); the model writes the answer from that data only."""
+        data = json.dumps(results, default=str)[:self.DATA_CHARS]
+        prompt = (f"{question}\n\nDATA FROM THE USER'S GOLD INTEL DATABASE (JSON; money in copper per item):\n{data}\n\n"
                   "Answer using only this data. If it doesn't contain what's needed, say so.")
         try:
             turn = self.provider.complete(SYSTEM_PROMPT, [{"role": "user", "content": prompt}], [])

@@ -131,6 +131,26 @@ def test_grounding_flags_invented_amounts():
     _, ok = ground("Roughly 12g profit.", [{"profit": 123456}])   # rounded display of a real value
     assert ok == []
     assert extract_amounts("3,400c and 1.5k gold") == [("3,400c", 3400), ("1.5k gold", 15_000_000)]
+    assert extract_amounts("Tasty Fish (150/c)") == [("150/c", 150)]   # odd per-item notation is still checked
+
+
+def test_amounts_rendered_consistently():
+    from goldintel.advisor.advisor import render_amounts
+    text, bad = render_amounts("Fish (150/c), invest 16,000c, profit 12g 5s.", {150, 120500})
+    assert text == "Fish (1s 50c each), invest 1g 60s [unverified], profit 12g 5s."
+    assert bad == ["1g 60s"]
+
+
+def test_pruning_removes_only_unsupported_suggestions():
+    from goldintel.advisor.advisor import prune_unverified, split_blocks
+    answer = ("Here are three ideas:\n"
+              "1. **Flip Linen Cloth**\n**Action**: buy at 21c\n**Why**: below median\n"
+              "2. Fishing\n**Action**: catch fish at 150/c and sell at 250/c\n\n- **Investment**: 16,000c\n"
+              "3. Craft Bandages for 5s\n\nData is from today.")
+    assert len(split_blocks(answer)) == 5
+    kept, removed = prune_unverified(answer, {21, 500})
+    assert removed == 1 and "Fishing" not in kept and "16,000c" not in kept
+    assert "Linen" in kept and "Bandages" in kept and "Data is from today." in kept
 
 
 def test_rule_based_advisor_answers_from_data(db):
@@ -144,13 +164,19 @@ def test_rule_based_advisor_answers_from_data(db):
 
 
 class FakeProvider:
-    """Calls one tool, then answers with one grounded and one invented number."""
+    """Calls one tool, answers with one grounded and one invented number, then (asked to fix it)
+    drops the invented one."""
     def __init__(self):
         self.calls = 0
+        self.repair_prompt = None
 
     def complete(self, system, messages, tools):
         self.calls += 1
-        assert "Use ONLY numbers" in system and any(t["name"] == "list_crafts" for t in tools)
+        assert "Use ONLY numbers" in system
+        if not tools:
+            self.repair_prompt = messages[-1]["content"]
+            return ModelTurn(self.repair_prompt.split("YOUR DRAFT ANSWER:\n")[1].split(" You could")[0])
+        assert any(t["name"] == "list_crafts" for t in tools)
         if self.calls == 1:
             return ModelTurn("", [{"id": "t1", "name": "list_crafts", "input": {"limit": 1}}])
         data = json.loads(messages[-1]["content"])
@@ -160,9 +186,11 @@ class FakeProvider:
 
 def test_llm_loop_with_tools_and_grounding(db):
     svc = Services(SQLiteRepository(db))
-    r = Advisor(svc, FakeProvider()).ask("best craft?", character_id=1)
-    assert r["mode"] == "llm" and r["tool_calls"][0]["name"] == "list_crafts"
-    assert r["grounding"]["unverified"] == ["500g"]
+    fake = FakeProvider()
+    r = Advisor(svc, fake).ask("best craft?", character_id=1)
+    assert r["mode"] == "llm" and any(t["name"] == "list_crafts" for t in r["tool_calls"])
+    assert "NOT in the data: 500g" in fake.repair_prompt
+    assert r["grounding"]["repaired"] and r["grounding"]["unverified"] == [] and "500g" not in r["answer"]
 
 
 def test_provider_adapters_request_shapes():

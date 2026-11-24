@@ -48,10 +48,17 @@ python3 -m pytest -q                 # all tests should pass
 
 ## Free local AI (Ollama)
 1. Install Ollama from https://ollama.com/download and open it (it runs in the menu bar).
-2. In Terminal: `ollama pull qwen3:8b` (about 5 GB; needs roughly 8 GB of free memory while answering).
-3. Dashboard → Settings → AI model → **Ollama**, model `qwen3:8b`, Save. The status shows **ready** when it can reach the model.
+2. In Terminal, pull the model that fits your Mac's memory (Settings → AI model suggests one):
+   | Memory | Model | Download |
+   |---|---|---|
+   | 8–15 GB | `qwen3:8b` | ~5 GB |
+   | 16–47 GB | `qwen3:14b` (recommended; far fewer mistakes than 8b) | ~9 GB |
+   | 48 GB+ | `qwen3:32b` | ~20 GB |
+3. Dashboard → Settings → AI model → **Ollama**, enter the model name, Save. The status shows **ready** when it can reach the model.
 
-Local models are slower than cloud models (often 10–60 seconds per answer on a laptop). Qwen models call the advisor's data tools reliably. Models without tool support still work: Gold Intel fetches the data and the model writes the answer. In every mode, gold amounts that don't appear in your data are marked [unverified].
+Local models are slower than cloud models (often 10–60 seconds per answer on a laptop). Gold Intel fetches the data a question needs before asking the model and gives Ollama a 16k-token context window (`GOLDINTEL_OLLAMA_CTX`) so the data isn't cut off. Qwen models can also call the advisor's data tools for more; models without tool support still work from the fetched data.
+
+**How invented numbers are handled:** every gold amount in an answer is checked against your data. If the model used a price that isn't there, it's asked once to rewrite using only the data; any suggestion that still relies on an invented price is removed, and the answer says how many were removed. Amounts are always shown as g/s/c (e.g. "1s 50c each").
 
 ## Configure (environment variables; never commit them)
 | Variable | Purpose |
@@ -60,7 +67,7 @@ Local models are slower than cloud models (often 10–60 seconds per answer on a
 | `BLIZZARD_CLIENT_ID`, `BLIZZARD_CLIENT_SECRET` | official auction data. Create a client at develop.battle.net (client-credentials flow) |
 | `EVERLOOT_API_KEY` | optional; raises Everloot's limit from 30 to 2,000 requests/hour |
 | `GOLDINTEL_LLM_PROVIDER` | `ollama`, `anthropic`, `openai` or `none` (default). Easier: choose it in Settings → AI model |
-| `GOLDINTEL_OLLAMA_URL`, `GOLDINTEL_OLLAMA_MODEL` | Ollama address (default `http://localhost:11434`) and model (default `qwen3:8b`) |
+| `GOLDINTEL_OLLAMA_URL`, `GOLDINTEL_OLLAMA_MODEL`, `GOLDINTEL_OLLAMA_CTX` | Ollama address (default `http://localhost:11434`), model (default `qwen3:8b`) and context window in tokens (default 16384) |
 | `ANTHROPIC_API_KEY`, `GOLDINTEL_ANTHROPIC_MODEL` | for `anthropic` (model default `claude-sonnet-5-5`) |
 | `OPENAI_API_KEY`, `GOLDINTEL_OPENAI_BASE_URL`, `GOLDINTEL_OPENAI_MODEL` | for `openai` or any OpenAI-compatible endpoint |
 | `GOLDINTEL_API_TOKEN` | required only if you bind the server to a non-local address |

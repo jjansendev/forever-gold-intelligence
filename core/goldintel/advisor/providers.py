@@ -2,7 +2,8 @@
 
 Choose the provider in the dashboard (Settings -> AI model) or with environment variables:
   GOLDINTEL_LLM_PROVIDER = ollama | anthropic | openai | none (default none -> rule-based advisor)
-  Ollama (free, local): GOLDINTEL_OLLAMA_URL (default http://localhost:11434), GOLDINTEL_OLLAMA_MODEL
+  Ollama (free, local): GOLDINTEL_OLLAMA_URL (default http://localhost:11434), GOLDINTEL_OLLAMA_MODEL,
+    GOLDINTEL_OLLAMA_CTX (context window in tokens, default 16384)
   ANTHROPIC_API_KEY, GOLDINTEL_ANTHROPIC_MODEL (default claude-sonnet-5-5)
   OPENAI_API_KEY, GOLDINTEL_OPENAI_BASE_URL (default https://api.openai.com/v1), GOLDINTEL_OPENAI_MODEL
 API keys are only ever read from the environment / private settings.env, never stored in the database.
@@ -12,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 
 from ..sources.http import HttpClient, HttpError
 from .advisor import ModelTurn
@@ -109,10 +111,36 @@ class OpenAICompatibleProvider:
         return ModelTurn(clean(msg.get("content")), calls)
 
 
+def system_memory_gb() -> float | None:
+    """Physical memory of this computer (the server runs on the user's own Mac)."""
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1024 ** 3
+    except (ValueError, OSError, AttributeError):
+        pass
+    try:
+        out = subprocess.run(["/usr/sbin/sysctl", "-n", "hw.memsize"], capture_output=True, text=True, timeout=3).stdout
+        return int(out.strip()) / 1024 ** 3
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def recommended_model(mem_gb: float | None) -> str:
+    """Largest Qwen 3 model that leaves room for WoW and the rest of the Mac."""
+    if mem_gb is None or mem_gb < 15:
+        return "qwen3:8b"
+    if mem_gb < 47:
+        return "qwen3:14b"
+    return "qwen3:32b"
+
+
 class OllamaProvider(OpenAICompatibleProvider):
-    """Free local models through Ollama's OpenAI-compatible API (http://localhost:11434/v1).
-    Ollama ignores the API key, but the client must send one."""
+    """Free local models through Ollama's native chat API (http://localhost:11434/api/chat).
+
+    The native API is used instead of the OpenAI-compatible one because it lets us set the context
+    window: Ollama's default (a few thousand tokens) silently cuts off the market data the advisor
+    sends, and a model that can't see the data starts inventing numbers."""
     DEFAULT_MODEL = "qwen3:8b"     # Qwen models have reliable tool-call parsing in Ollama
+    CONTEXT_TOKENS = 16384
 
     def __init__(self, http: HttpClient | None = None, model: str | None = None, url: str | None = None,
                  status_http: HttpClient | None = None) -> None:
@@ -121,11 +149,47 @@ class OllamaProvider(OpenAICompatibleProvider):
         super().__init__(http or HttpClient(timeout=600, retries=0), api_key="ollama",
                          model=model or os.environ.get("GOLDINTEL_OLLAMA_MODEL", self.DEFAULT_MODEL),
                          base_url=f"{self.root}/v1")
+        self.num_ctx = int(os.environ.get("GOLDINTEL_OLLAMA_CTX", self.CONTEXT_TOKENS))
         self.supports_tools = True
 
     def installed_models(self) -> list[str]:
         doc = self.status_http.get_json(f"{self.root}/api/tags")
         return sorted(m.get("name", "") for m in doc.get("models", []) if m.get("name"))
+
+    def complete(self, system: str, messages: list[dict], tools: list[dict]) -> ModelTurn:
+        msgs = [{"role": "system", "content": system}]
+        for m in messages:
+            if m["role"] == "assistant" and m.get("tool_calls"):
+                msgs.append({"role": "assistant", "content": m.get("content") or "", "tool_calls": [
+                    {"function": {"name": t["name"], "arguments": t.get("input") or {}}} for t in m["tool_calls"]]})
+            elif m["role"] == "tool":
+                msgs.append({"role": "tool", "content": m["content"], "tool_name": m.get("name", "")})
+            else:
+                msgs.append({"role": m["role"], "content": m["content"]})
+        payload = {"model": self.model, "messages": msgs, "stream": False,
+                   "options": {"num_ctx": self.num_ctx, "temperature": 0.2}}
+        if tools:
+            payload["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
+                                                                  "parameters": t["input_schema"]}} for t in tools]
+        try:
+            r = self.http.request("POST", f"{self.root}/api/chat", body=json.dumps(payload).encode(),
+                                  headers={"content-type": "application/json"}).json()
+        except HttpError as e:
+            if tools and e.status == 400 and b"support" in (e.body or b"") and b"tool" in (e.body or b""):
+                raise ToolsUnsupported(self.model) from None
+            raise
+        msg = r.get("message") or {}
+        calls = []
+        for i, t in enumerate(msg.get("tool_calls") or []):
+            fn = t.get("function") or {}
+            args = fn.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+            calls.append({"id": t.get("id") or f"call_{i}", "name": fn.get("name", ""), "input": args})
+        return ModelTurn(clean(msg.get("content")), calls)
 
 
 def provider_from_settings(repo=None):
@@ -150,6 +214,9 @@ def provider_status(repo, status_http: HttpClient | None = None) -> dict:
     if p == "ollama":
         prov = OllamaProvider(model=cfg.get("model"), url=cfg.get("url"), status_http=status_http)
         out["model"] = prov.model
+        mem = system_memory_gb()
+        out["memory_gb"] = round(mem) if mem else None
+        out["recommended_model"] = recommended_model(mem)
         try:
             models = prov.installed_models()
             out["installed_models"] = models
