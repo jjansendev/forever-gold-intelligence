@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from ..advisor.advisor import PROFILES, Advisor
-from ..advisor.providers import provider_from_env
+from ..advisor.providers import provider_from_settings, provider_status
 from ..companion.importer import import_export
 from ..db.repository import SQLiteRepository, now_ms
 from ..flipping.engine import STRATEGIES, CapitalRules
@@ -95,6 +95,7 @@ class App:
         r("POST", r"/api/import/observations", self.import_obs)
         r("POST", r"/api/advisor/chat", self.chat)
         r("POST", r"/api/backfill/ahfyi", self.trigger_backfill)
+        r("GET", r"/api/advisor/status", lambda s, q, b: provider_status(s.repo))
         r("GET", r"/api/advisor/history", lambda s, q, b: Advisor(s).history(q.get("conversation_id", "")))
         r("GET", r"/api/meta", lambda s, q, b: {"strategies": {k: v.__dict__ for k, v in STRATEGIES.items()},
                                                  "profiles": list(PROFILES)})
@@ -285,7 +286,7 @@ class App:
         return {"ok": True}
 
     SETTINGS = {"ruleset": ("pvp", "normal", "rp", "rppvp"), "default_market": None, "user_costs": None,
-                "capital": None, "reserve": None}
+                "capital": None, "reserve": None, "llm": None}
 
     def get_settings(self, s, q, b):
         return {k: s.repo.get_setting(k) for k in self.SETTINGS}
@@ -303,6 +304,16 @@ class App:
                     raise ApiError(400, "unknown market")
                 if k == "user_costs":
                     v = {str(int(i)): parse_money(c) for i, c in (v or {}).items()}
+                if k == "llm":
+                    if not isinstance(v, dict) or v.get("provider") not in ("none", "ollama", "anthropic", "openai"):
+                        raise ApiError(400, "llm.provider must be none|ollama|anthropic|openai")
+                    if any(x in v for x in ("api_key", "key", "secret")):
+                        raise ApiError(400, "API keys belong in settings.env, not in the database")
+                    url = str(v.get("url") or "")
+                    if url and not re.match(r"^http://(localhost|127\.0\.0\.1)(:\d+)?$", url):
+                        raise ApiError(400, "Ollama URL must be a local http://localhost:<port> address")
+                    v = {"provider": v["provider"], "model": (str(v.get("model") or "").strip() or None),
+                         **({"url": url} if url else {})}
                 s.repo.set_setting(k, v)
         return self.get_settings(s, q, b)
 
@@ -346,9 +357,9 @@ class App:
         if prof not in PROFILES:
             raise ApiError(400, "unknown profile")
         try:
-            prov = provider_from_env()
+            prov = provider_from_settings(s.repo)
         except RuntimeError as e:
-            raise ApiError(500, str(e)) from None
+            raise ApiError(400, f"AI model not configured: {e}") from None
         with self.write_lock:
             try:
                 return Advisor(s, prov).ask(str(d.get("message", "")), conversation_id=d.get("conversation_id"),

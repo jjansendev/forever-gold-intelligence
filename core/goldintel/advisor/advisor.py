@@ -240,8 +240,26 @@ class Advisor:
             text = self._rule_based(question, tools, results, calls_made, profile)
             mode = "rule_based"
         else:
-            text = self._llm(question, conv, tools, results, calls_made)
-            mode = "llm"
+            from ..sources.http import HttpError
+            from .providers import ToolsUnsupported
+            try:
+                if getattr(self.provider, "supports_tools", True):
+                    try:
+                        text = self._llm(question, conv, tools, results, calls_made)
+                        mode = "llm"
+                    except ToolsUnsupported:
+                        self.provider.supports_tools = False
+                        results.clear(); calls_made.clear()
+                        text, mode = self._context_mode(question, tools, results, calls_made, profile)
+                else:
+                    text, mode = self._context_mode(question, tools, results, calls_made, profile)
+            except (HttpError, OSError, ValueError, KeyError) as e:
+                # model unreachable or returned something unusable: answer from the data directly
+                results.clear(); calls_made.clear()
+                reason = "isn't running or reachable" if isinstance(e, OSError) else f"returned an error ({e})"
+                text = (f"(The AI model {reason}, so this answer comes straight from your data.)\n"
+                        + self._rule_based(question, tools, results, calls_made, profile))
+                mode = "rule_based_fallback"
         text, unverified = ground(text, results)
         self._save(conv, "assistant", text, {"tool_calls": calls_made, "unverified": unverified})
         return {"conversation_id": conv, "answer": text, "mode": mode, "tool_calls": calls_made,
@@ -275,6 +293,19 @@ class Advisor:
                 messages.append({"role": "tool", "tool_call_id": tc["id"], "name": tc["name"],
                                  "content": json.dumps(out, default=str)[:60_000]})
         return "I could not finish the analysis within the tool-call limit. Please narrow the question."
+
+    def _context_mode(self, question, tools, results, calls_made, profile) -> tuple[str, str]:
+        """For models without tool calling: fetch the data ourselves (same routing as the
+        rule-based advisor), then let the model write the answer from that data only."""
+        draft = self._rule_based(question, tools, results, calls_made, profile)
+        data = json.dumps(results, default=str)[:40_000]
+        prompt = (f"{question}\n\nDATA FROM THE USER'S GOLD INTEL DATABASE (JSON; money in copper):\n{data}\n\n"
+                  "Answer using only this data. If it doesn't contain what's needed, say so.")
+        try:
+            turn = self.provider.complete(SYSTEM_PROMPT, [{"role": "user", "content": prompt}], [])
+            return (turn.text or draft), "llm_context"
+        except Exception:  # noqa: BLE001 - fall back to the deterministic answer
+            return draft, "rule_based"
 
     # deterministic fallback -------------------------------------------------
     def _rule_based(self, q: str, tools, results, calls, profile) -> str:

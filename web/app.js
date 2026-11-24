@@ -762,17 +762,46 @@ route("advisor", "AI Gold Advisor", async () => {
     try {
       const r = await post("/api/advisor/chat", { message: text, conversation_id: conv, character_id: ch.value || null, market_id: state.market || null, profile: prof.value });
       conv = r.conversation_id; store.set("adv.conv", conv); wait.remove();
-      addMsg("assistant", r.answer, `${r.mode === "llm" ? "Model" : "Rule-based (no model configured)"} · tools: ${r.tool_calls.map((t) => t.name).join(", ") || "none"}${r.grounding.unverified.length ? ` · ${r.grounding.unverified.length} unverified amount(s)` : " · all amounts grounded in your data"}`);
+      addMsg("assistant", r.answer, `${r.mode === "llm" ? "AI model" : r.mode === "llm_context" ? "AI model (data fetched by Gold Intel)" : r.mode === "rule_based_fallback" ? "AI model unavailable — answered from data (see Settings → AI model)" : "Rule-based (no AI model configured)"} · tools: ${r.tool_calls.map((t) => t.name).join(", ") || "none"}${r.grounding.unverified.length ? ` · ${r.grounding.unverified.length} unverified amount(s)` : " · all amounts grounded in your data"}`);
     } catch (err) { wait.remove(); addMsg("assistant", "Error: " + err.message); }
   }
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) send(e); });
   return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Investment profile", prof),
     h("button", { onclick: () => { conv = null; store.set("adv.conv", null); log.replaceChildren(); } }, "New conversation")),
-    h("p", { class: "note" }, "The advisor reads only your imported data through tools. Every gold amount in an answer is checked against the data it retrieved; anything else is marked [unverified]."),
+    h("p", { class: "note" }, "Choose a free local model (Ollama) or an API model in Settings → AI model. The advisor reads only your imported data through tools. Every gold amount in an answer is checked against the data it retrieved; anything else is marked [unverified]."),
     log, h("form", { onsubmit: send }, box, h("div", { class: "row", style: { marginTop: "6px" } }, h("button", { class: "primary" }, "Ask"))));
 });
 
 // ── 13. Settings ─────────────────────────────────────────────────────────────
+function aiCard(settings) {
+  const cfg = settings.llm || { provider: "none" };
+  const prov = h("select", {}, [["none", "None (rule-based answers)"], ["ollama", "Ollama (free, runs on your Mac)"],
+    ["anthropic", "Claude (Anthropic API key)"], ["openai", "OpenAI-compatible (API key)"]]
+    .map(([v, l]) => h("option", { value: v, selected: v === cfg.provider }, l)));
+  const model = h("input", { type: "text", list: "ollama-models", placeholder: "qwen3:8b", value: cfg.model || "", style: { width: "200px" } });
+  const list = h("datalist", { id: "ollama-models" });
+  const status = h("div", { class: "note" }, "Checking…");
+  async function check() {
+    try {
+      const st = await api("/api/advisor/status");
+      list.replaceChildren(...(st.installed_models || []).map((m) => h("option", { value: m })));
+      const pill = h("span", { class: "pill " + (st.ready ? "ok" : "bad") }, st.ready ? "ready" : "not ready");
+      const extra = st.provider === "ollama" && st.running ? ` · installed: ${(st.installed_models || []).join(", ") || "none"}` : "";
+      status.replaceChildren(pill, " ", `${st.provider}${st.model ? " · " + st.model : ""}${extra}`, st.note ? h("div", {}, st.note) : null);
+    } catch (e) { status.textContent = e.message; }
+  }
+  async function save(e) {
+    e.preventDefault();
+    try { await post("/api/settings", { llm: { provider: prov.value, model: model.value.trim() || null } }); status.textContent = "Saved."; check(); }
+    catch (err) { status.textContent = err.message; }
+  }
+  check();
+  return card(["AI model", info("Used by the AI Advisor. With Ollama everything stays on your Mac. API keys for Claude/OpenAI go in settings.env, never in the database.")],
+    h("form", { class: "inline", onsubmit: save }, prov, model, list, h("button", { class: "primary" }, "Save"), h("button", { type: "button", onclick: check }, "Check")),
+    status,
+    h("p", { class: "note" }, "Ollama setup: install from ollama.com, open it, then run ", h("code", {}, "ollama pull qwen3:8b"), " in Terminal. Qwen models handle the advisor's data tools best; others still work through a fallback."));
+}
+
 function houseCard(st) {
   const hm = st.house_match;
   const rows = ((hm && hm.report) || []).flatMap((e) => (e.candidates || [{ house: "—", overlap: null }]).map((c) => ({ market: e.market, result: e.result, ...c })));
@@ -832,6 +861,7 @@ route("settings", "Settings & Data", async () => {
       card("Data quality", table([{ key: "kind", label: "Issue" }, { key: "n", label: "Count", num: true }], st.quality_issues, { id: "dq", empty: "No data-quality issues recorded." })),
       card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); msg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save")),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),
+    aiCard(settings),
     backfillCard(st),
     houseCard(st),
     card("Attribution", h("p", { class: "note" }, "Market data: your own scans, Blizzard Game Data API, auctionhouse.fyi (player-contributed scans; price history uses their daily 'last' value). Game facts (drops, vendors, positions): Everloot, CC BY-SA 4.0. World of Warcraft and game data © Blizzard Entertainment. Not affiliated with Blizzard.")));
