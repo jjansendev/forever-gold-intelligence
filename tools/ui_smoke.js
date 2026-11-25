@@ -8,7 +8,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_PATH || 'playwright');
   let failed = false;
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', e => errors.push('PAGEERROR ' + e.message));
-  const routes = ['overview','auction','item/9000001','intel','flips','cross','crafting','planner','farming','routes','ledger','portfolio','characters','advisor','settings'];
+  const routes = ['overview','auction','item/9000001','intel','flips','cross','crafting','planner','farming','routes','ledger','portfolio','characters','guides','advisor','settings'];
   for (const r of routes) {
     await page.goto((process.env.BASE || 'http://127.0.0.1:8765') + '/#/' + r);
     await page.waitForTimeout(900);

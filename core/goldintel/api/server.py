@@ -97,6 +97,15 @@ class App:
                                                     "has_key": bool(os.environ.get("EVERLOOT_API_KEY")),
                                                     "attribution": s.repo.get_setting("attribution.everloot")})
         r("POST", r"/api/everloot/sync", self.trigger_everloot)
+        r("GET", r"/api/guides", lambda s, q, b: s.guides(
+            self.market(s, q, False) if q.get("market") else s.default_market(), category=q.get("category") or None,
+            state=q.get("state") or None, level=_int(q, "level"), q=q.get("q", "")[:100],
+            include_hidden=q.get("hidden") == "1"))
+        r("GET", r"/api/guides/check", self.guide_check)
+        r("POST", r"/api/guides/state", self.guide_state)
+        r("POST", r"/api/guides/link", self.guide_link)
+        r("POST", r"/api/guides/follow", self.guide_follow)
+        r("POST", r"/api/guides/refresh", self.guide_refresh)
         r("GET", r"/api/secrets", lambda s, q, b: __import__("goldintel.secrets_store", fromlist=["status"]).status())
         r("POST", r"/api/secrets", self.save_secret)
         r("GET", r"/api/ledger",lambda s, q, b: s.ledger(_int(q, "days", 30), _int(q, "character")))
@@ -379,7 +388,63 @@ class App:
 
     backfill_worker = None
     everloot_worker = None
+    guide_worker = None
     db_path = None
+
+    def guide_check(self, s, q, b):
+        try:
+            return s.guide_check(self.market(s, q, False) if q.get("market") else s.default_market(), q.get("id", ""))
+        except ValueError as e:
+            raise ApiError(404, str(e)) from None
+
+    def guide_state(self, s, q, b):
+        d = _json(b)
+        gph = d.get("user_gph")
+        if gph not in (None, ""):
+            gph = gph if isinstance(gph, int) else parse_money(str(gph))
+        else:
+            gph = None
+        try:
+            with self.write_lock:
+                return s.set_guide_state(str(d.get("guide_id", "")), state=d.get("state"), notes=d.get("notes"),
+                                         user_gph=gph, status=d.get("status"))
+        except ValueError as e:
+            raise ApiError(400, str(e)) from None
+
+    def guide_link(self, s, q, b):
+        d = _json(b)
+        try:
+            with self.write_lock:
+                return s.add_guide_link(str(d.get("url", "")), d.get("title"), d.get("category"))
+        except ValueError as e:
+            raise ApiError(400, str(e)) from None
+
+    def guide_follow(self, s, q, b):
+        from ..guides.service import follow_channel
+        from ..sources.http import HttpClient, HttpError
+        d = _json(b)
+        if "source_key" in d:                       # follow / unfollow an existing source
+            with self.write_lock:
+                s.repo.conn.execute("UPDATE guide_source SET follow=? WHERE source_key=?",
+                                    (1 if d.get("follow") else 0, str(d["source_key"])))
+                s.repo.commit()
+            if d.get("follow") and App.guide_worker:
+                App.guide_worker.trigger()
+            return {"ok": True}
+        try:
+            with self.write_lock:
+                src = follow_channel(s.repo, HttpClient(timeout=20, retries=1), str(d.get("url", "")))
+        except (ValueError, HttpError, OSError) as e:
+            raise ApiError(400, f"couldn't follow that channel: {e}") from None
+        if App.guide_worker:
+            App.guide_worker.trigger()
+        return src
+
+    def guide_refresh(self, s, q, b):
+        if App.guide_worker is None:
+            raise ApiError(409, "guide feed is disabled (GOLDINTEL_GUIDES_FEED=0)")
+        App.guide_worker.trigger()
+        return {"ok": True}
 
     def save_secret(self, s, q, b):
         from .. import secrets_store
@@ -528,6 +593,10 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
     if backfill_enabled():
         App.backfill_worker = BackfillWorker(db_path)
         App.backfill_worker.start()
+    from ..guides.service import GuideFeedWorker, enabled as guides_enabled
+    if guides_enabled():
+        App.guide_worker = GuideFeedWorker(db_path)
+        App.guide_worker.start()
     from ..sources.everloot_sync import EverlootWorker, enabled as everloot_enabled
     if everloot_enabled():
         App.everloot_worker = EverlootWorker(db_path)

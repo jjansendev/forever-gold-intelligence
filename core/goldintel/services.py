@@ -2,6 +2,8 @@
 data with provenance (observed_at / source / confidence / assumptions)."""
 from __future__ import annotations
 
+import json
+import re
 import time
 from statistics import median
 
@@ -162,6 +164,140 @@ class Services:
                 "rejected": sum(reasons.values()),
                 "rejection_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common(6)],
                 "fees": {"cut_rate": FEES.cut_rate, "house_type": ht}}
+
+    # ── gold guides ─────────────────────────────────────────────────────────
+    def guides(self, market_id: str | None, *, category: str | None = None, state: str | None = None,
+               level: int | None = None, q: str = "", include_hidden: bool = False) -> dict:
+        from .guides.service import load_library
+        if not self.repo.one("SELECT 1 FROM guide WHERE origin='curated' LIMIT 1"):
+            load_library(self.repo)
+        cond, params = ["1=1"], []
+        if category:
+            cond.append("g.category=?"); params.append(category)
+        if state:
+            cond.append("g.user_state=?"); params.append(state)
+        elif not include_hidden:
+            cond.append("g.user_state!='hidden'")
+        if level is not None:
+            cond.append("(g.level_min IS NULL OR g.level_min<=?) AND (g.level_max IS NULL OR g.level_max>=?)")
+            params += [level, level]
+        if q:
+            cond.append("(g.title LIKE ? OR g.summary LIKE ? OR s.name LIKE ?)"); params += [f"%{q}%"] * 3
+        rows = self.repo.query(
+            f"""SELECT g.*, s.name creator, s.platform FROM guide g LEFT JOIN guide_source s USING (source_key)
+                WHERE {' AND '.join(cond)} ORDER BY g.published_at IS NULL, g.published_at DESC, g.added_at DESC LIMIT 300""", params)
+        for r in rows:
+            r["details"] = json.loads(r.pop("details_json") or "{}")
+        sources = self.repo.query("SELECT * FROM guide_source ORDER BY follow DESC, name")
+        cats = [r["category"] for r in self.repo.query("SELECT DISTINCT category FROM guide WHERE category IS NOT NULL")]
+        return {"guides": rows, "sources": sources, "categories": sorted(cats),
+                "feed": self.repo.get_setting("guides.feed"), "about": self.repo.get_setting("guides.library_about"),
+                "market": market_id}
+
+    def guide_check(self, market_id: str | None, guide_id: str) -> dict:
+        """Check a guide against YOUR data: its items' prices now, its zones on the routes map, your own
+        sessions there, and for vendor-flip guides the vendor items that currently beat the AH."""
+        g = self.repo.one("SELECT * FROM guide WHERE guide_id=?", (guide_id,))
+        if not g:
+            raise ValueError("unknown guide")
+        d = json.loads(g["details_json"] or "{}")
+        ht = self.house_type(market_id) if market_id else "faction"
+        cut = FEES.cut_rate.get(ht, 0.15)
+        items = []
+        for name in d.get("items") or []:
+            r = self.repo.one("SELECT item_id, name, quality, vendor_sell FROM item WHERE lower(name)=lower(?)", (name,))
+            if not r:
+                items.append({"name": name, "found": False}); continue
+            a = analyse_item(self.repo, self.h, market_id, str(r["item_id"]), self.clock(), r["name"]) if market_id else None
+            items.append({"name": r["name"], "found": True, "item_id": r["item_id"], "quality": r["quality"],
+                          "vendor_sell": r["vendor_sell"],
+                          "market_value": a.market_value if a else None, "live": a.live if a else False,
+                          "median_30d": a.hist_median_30d if a else None, "trend_7d": a.trends.get("7d") if a else None,
+                          "observed_at": a.observed_at if a else None,
+                          "demand_per_day": a.demand.get("units_per_day") if a else None,
+                          "net_after_cut": int((a.market_value or a.hist_median_30d) * (1 - cut))
+                          if a and (a.market_value or a.hist_median_30d) else None})
+        zones = []
+        for z in d.get("zones") or []:
+            m = self.repo.one("SELECT map_id, name FROM map_name WHERE lower(name)=lower(?)", (z,))
+            sess = self.repo.query("SELECT session_id FROM farming_session WHERE lower(zone)=lower(?) AND ended_at IS NOT NULL",
+                                   (z,))
+            zones.append({"name": z, "map_id": m["map_id"] if m else None, "your_sessions": len(sess)})
+        observed = None
+        zone_names = {z.lower() for z in d.get("zones") or []}
+        if zone_names and market_id:
+            mine = [x for x in self.farming(market_id)["sessions"] if (x.get("zone") or "").lower() in zone_names]
+            if mine:
+                gph = sorted(x["gph_net_estimated"] for x in mine)
+                observed = {"sessions": len(mine), "median_gph": round(gph[len(gph) // 2])}
+        out = {"guide_id": guide_id, "items": items, "zones": zones, "your_result": observed,
+               "claimed_gph": g["claimed_gph"], "claim_note": g["claim_note"], "user_gph": g["user_gph"],
+               "cut_rate": cut, "market": market_id}
+        if d.get("check") == "vendor_flips" and market_id:
+            out["vendor_flips"] = self.vendor_flips(market_id)
+        return out
+
+    def vendor_flips(self, market_id: str, limit: int = 25) -> list[dict]:
+        """Unlimited vendor items that sell on the AH for more than they cost, after the cut."""
+        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        vend = self.repo.vendor_buy_prices()
+        if not vend:
+            return []
+        have = {int(r["item_key"]) for r in self.repo.query(
+            "SELECT DISTINCT item_key FROM price_daily WHERE market_id=? AND instr(item_key,'|')=0", (market_id,))}
+        names = self.repo.items([i for i in vend if i in have])
+        out = []
+        for iid, (price, source, _) in vend.items():
+            if iid not in have:
+                continue
+            a = analyse_item(self.repo, self.h, market_id, str(iid), self.clock(), (names.get(iid) or {}).get("name"))
+            sell = a.market_value if a.live and a.market_value else a.hist_median_30d
+            if not sell:
+                continue
+            net = int(sell * (1 - cut))
+            if net <= price:
+                continue
+            out.append({"item_id": iid, "name": a.name, "vendor_price": price, "vendor_source": source,
+                        "ah_value": sell, "basis": "now" if a.live and a.market_value else "30-day median",
+                        "profit_per_unit": net - price, "roi": round((net - price) / price, 3) if price else None,
+                        "demand_per_day": a.demand.get("units_per_day"), "units_listed": a.units,
+                        "observed_at": a.observed_at})
+        return sorted(out, key=lambda x: -x["profit_per_unit"])[:limit]
+
+    def set_guide_state(self, guide_id: str, *, state: str | None = None, notes: str | None = None,
+                        user_gph: int | None = None, status: str | None = None) -> dict:
+        if not self.repo.one("SELECT 1 FROM guide WHERE guide_id=?", (guide_id,)):
+            raise ValueError("unknown guide")
+        if state is not None:
+            if state not in ("new", "saved", "tried", "hidden"):
+                raise ValueError("state must be new|saved|tried|hidden")
+            self.repo.conn.execute("UPDATE guide SET user_state=? WHERE guide_id=?", (state, guide_id))
+        if notes is not None:
+            self.repo.conn.execute("UPDATE guide SET user_notes=? WHERE guide_id=?", (notes[:4000], guide_id))
+        if user_gph is not None:
+            self.repo.conn.execute("UPDATE guide SET user_gph=? WHERE guide_id=?", (max(0, int(user_gph)), guide_id))
+        if status is not None:
+            if status not in ("active", "caution", "exploit_banned", "nerfed", "unreviewed"):
+                raise ValueError("bad status")
+            self.repo.conn.execute("UPDATE guide SET status=? WHERE guide_id=?", (status, guide_id))
+        self.repo.commit()
+        return self.repo.one("SELECT guide_id, user_state, user_notes, user_gph, status FROM guide WHERE guide_id=?",
+                             (guide_id,))
+
+    def add_guide_link(self, url: str, title: str | None, category: str | None) -> dict:
+        from .guides.service import guess_category, video_id
+        url = url.strip()
+        if not re.match(r"^https://", url):
+            raise ValueError("link must start with https://")
+        vid = video_id(url)
+        gid = f"yt:{vid}" if vid else "web:" + re.sub(r"[^a-z0-9]+", "-", url.lower())[8:90]
+        title = (title or "").strip() or url
+        self.repo.conn.execute(
+            """INSERT OR IGNORE INTO guide (guide_id, kind, title, url, category, status, details_json, origin, added_at,
+                                            user_state) VALUES (?,?,?,?,?,'unreviewed','{}','user',?,'saved')""",
+            (gid, "video" if vid else "article", title[:300], url, category or guess_category(title), self.clock()))
+        self.repo.commit()
+        return self.repo.one("SELECT * FROM guide WHERE guide_id=?", (gid,))
 
     # ── farming routes ──────────────────────────────────────────────────────
     def _valuer(self, market_id):

@@ -1018,6 +1018,148 @@ route("advisor", "AI Gold Advisor", async () => {
     log, h("form", { onsubmit: send }, box, h("div", { class: "row", style: { marginTop: "6px" } }, h("button", { class: "primary" }, "Ask"))));
 });
 
+// ── 12b. Gold Guides ─────────────────────────────────────────────────────────
+const GUIDE_CATS = { farming: "Farming", dungeon: "Dungeon farm", gathering: "Gathering", fishing: "Fishing", crafting: "Crafting",
+  flipping: "Flipping", auction_house: "Auction House", vendor_flip: "Vendor flip", strategy: "Strategy", warning: "Warning" };
+const GUIDE_STATUS = { active: ["ok", "Active"], caution: ["warn", "Caution"], exploit_banned: ["bad", "Exploit · accounts suspended"],
+  nerfed: ["warn", "Nerfed"], unreviewed: ["", "New · not reviewed"] };
+const APP_LINKS = { routes: "Farming Routes", farming: "Farming Rankings", crafting: "Crafting Profits", flips: "Flipping", auction: "Auction House", ledger: "Gold Ledger" };
+
+route("guides", "Gold Guides", async () => {
+  const gf = store.get("guides.filters", { q: "", cat: "", state: "", char: "" });
+  const q = h("input", { type: "text", placeholder: "Search titles, creators, summaries", value: gf.q, style: { width: "240px" } });
+  const cat = h("select", {}, h("option", { value: "" }, "All topics"), Object.entries(GUIDE_CATS).map(([v, l]) => h("option", { value: v, selected: v === gf.cat }, l)));
+  const stateSel = h("select", {}, [["", "All (not hidden)"], ["new", "New"], ["saved", "Saved"], ["tried", "Tried"], ["hidden", "Hidden"]].map(([v, l]) => h("option", { value: v, selected: v === gf.state }, l)));
+  const charSel = await charSelect("guides.char", true);
+  charSel.firstChild.textContent = "Any level";
+  const list = h("div", { class: "grid" }, loading());
+  const side = h("div", { class: "grid" });
+  let data = null;
+
+  async function load() {
+    store.set("guides.filters", { q: q.value, cat: cat.value, state: stateSel.value });
+    store.set("guides.char", charSel.value);
+    const c = (state.chars || []).find((x) => String(x.character_id) === charSel.value);
+    const qs = new URLSearchParams({ q: q.value, category: cat.value, state: stateSel.value, level: c && c.level ? c.level : "", hidden: stateSel.value === "hidden" ? "1" : "" });
+    try { data = await api("/api/guides?" + qs + "&" + mq()); } catch (e) { list.replaceChildren(errorBox(e)); return; }
+    list.replaceChildren(...(data.guides.length ? data.guides.map(guideCard) : [h("div", { class: "card empty" }, "No guides match. New videos from followed channels arrive automatically.")]));
+    paintSide();
+  }
+
+  async function setState(g, body) {
+    try { await post("/api/guides/state", { guide_id: g.guide_id, ...body }); toast("Saved."); load(); } catch (e) { toast(e.message); }
+  }
+
+  function guideCard(g) {
+    const [scls, slabel] = GUIDE_STATUS[g.status] || ["", g.status];
+    const check = h("div");
+    const notes = h("textarea", { rows: 2, style: { width: "100%", display: g.user_notes ? "" : "none", marginTop: "8px" }, placeholder: "Your notes (saved when you click away)",
+      onchange: () => setState(g, { notes: notes.value }) }, g.user_notes || "");
+    const level = g.level_min || g.level_max ? `Level ${g.level_min ?? "?"}${g.level_max && g.level_max !== g.level_min ? "–" + g.level_max : ""}` : null;
+    const d = g.details || {};
+    return h("div", { class: "card guide" + (g.status === "exploit_banned" ? " danger" : "") },
+      h("div", { class: "row", style: { justifyContent: "space-between", gap: "10px", alignItems: "flex-start" } },
+        h("div", {},
+          h("a", { href: g.url, target: "_blank", rel: "noopener", class: "guide-title" }, g.title),
+          h("div", { class: "sub" }, [g.creator || "you added", g.published_at ? new Date(g.published_at).toLocaleDateString() : null, g.kind].filter(Boolean).join(" · "))),
+        h("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", justifyContent: "flex-end" } },
+          g.category ? h("span", { class: "pill" }, GUIDE_CATS[g.category] || g.category) : null,
+          level ? h("span", { class: "pill" }, level) : null,
+          h("span", { class: "pill " + scls }, slabel),
+          g.user_state !== "new" ? h("span", { class: "pill ok" }, g.user_state) : null)),
+      g.claimed_gph ? h("p", { class: "note" }, h("strong", {}, `Creator's claim: ~${Math.round(g.claimed_gph / 10000)}g/hour`), g.claim_note ? ` (${g.claim_note.replace(/^creator's claim:?\s*/i, "")})` : "", g.user_gph ? ` · You measured: ${moneyText(g.user_gph)}/hour` : "") : (g.user_gph ? h("p", { class: "note" }, `You measured: ${moneyText(g.user_gph)}/hour`) : null),
+      g.summary ? h("p", {}, g.summary) : null,
+      g.how_to_check ? h("p", { class: "note" }, "Check it here: ", g.how_to_check) : null,
+      (d.links || []).length ? h("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } }, ...d.links.map((l) => h("a", { class: "pill", href: "#/" + l }, APP_LINKS[l] || l))) : null,
+      h("div", { class: "row", style: { gap: "6px", marginTop: "8px", flexWrap: "wrap" } },
+        (d.items || []).length || (d.zones || []).length || d.check ? h("button", { class: "primary", onclick: () => runCheck(g, check) }, "Check with my data") : null,
+        h("button", { onclick: () => setState(g, { state: g.user_state === "saved" ? "new" : "saved" }) }, g.user_state === "saved" ? "Unsave" : "Save"),
+        h("button", { onclick: () => { const v = prompt("What did it make you per hour? (e.g. 35g) — leave empty to skip", g.user_gph ? moneyText(g.user_gph) : ""); setState(g, { state: "tried", ...(v ? { user_gph: v } : {}) }); } }, "I tried it"),
+        h("button", { onclick: () => { notes.style.display = notes.style.display === "none" ? "" : "none"; } }, "Notes"),
+        h("button", { onclick: () => setState(g, { state: g.user_state === "hidden" ? "new" : "hidden" }) }, g.user_state === "hidden" ? "Unhide" : "Hide"),
+        g.origin === "feed" && g.status === "unreviewed" ? h("button", { onclick: () => setState(g, { status: "active" }) }, "Mark reviewed") : null,
+        g.status !== "exploit_banned" ? h("button", { title: "Flag as a bug/exploit farm (ban risk)", onclick: () => setState(g, { status: "exploit_banned" }) }, "Flag exploit") : null),
+      notes, check);
+  }
+
+  async function runCheck(g, el) {
+    el.replaceChildren(loading("Checking your market…"));
+    try {
+      const c = await api(`/api/guides/check?id=${encodeURIComponent(g.guide_id)}&${mq()}`);
+      const parts = [];
+      if (c.items.length) parts.push(h("h4", {}, "Items in this guide — your market now"), table([
+        { key: "name", label: "Item", render: (r) => r.found ? h("a", { href: "#/item/" + r.item_id }, qname(r.name, r.quality, String(r.item_id))) : h("span", { class: "muted" }, `${r.name} (not seen yet)`) },
+        { key: "market_value", label: "AH now", num: true, render: (r) => r.found ? (r.market_value ? money(r.market_value) : "n/a") : "" },
+        { key: "median_30d", label: "30-day median", num: true, render: (r) => r.median_30d ? money(r.median_30d) : "n/a" },
+        { key: "net_after_cut", label: `After ${pct(c.cut_rate)} cut`, num: true, render: (r) => r.net_after_cut ? money(r.net_after_cut) : "n/a" },
+        { key: "vendor_sell", label: "Vendor pays", num: true, render: (r) => r.vendor_sell ? money(r.vendor_sell) : "n/a" },
+        { key: "trend_7d", label: "7-day trend", num: true, render: (r) => r.trend_7d === null || r.trend_7d === undefined ? "n/a" : pct(r.trend_7d) },
+        { key: "demand_per_day", label: "Demand/day*", num: true, render: (r) => r.demand_per_day ?? "n/a" },
+        { key: "observed_at", label: "Data", render: (r) => r.observed_at ? fresh(r.observed_at) : "" }], c.items, { id: "gcheck" }));
+      if (c.zones.length) parts.push(h("p", { class: "note" }, "Zones: ", ...c.zones.flatMap((z, i) => [i ? ", " : "",
+        z.map_id ? h("a", { href: "#/routes", onclick: () => store.set("route.map", String(z.map_id)) }, z.name + " (open in Farming Routes)") : z.name,
+        z.your_sessions ? ` · ${z.your_sessions} of your sessions` : ""])));
+      if (c.claimed_gph || c.your_result) parts.push(h("p", { class: "note" },
+        c.claimed_gph ? `Claimed ~${Math.round(c.claimed_gph / 10000)}g/h` : "", c.claimed_gph && c.your_result ? " vs " : "",
+        c.your_result ? `your recorded sessions there: ${moneyText(c.your_result.median_gph)}/h (median of ${c.your_result.sessions})` : (c.claimed_gph ? " · no sessions of yours there yet — /gi start in game to measure it" : "")));
+      if (c.vendor_flips) parts.push(h("h4", {}, "Vendor items that beat the AH right now"), table([
+        { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || "item " + r.item_id) },
+        { key: "vendor_price", label: "Vendor price", num: true, render: (r) => money(r.vendor_price) },
+        { key: "ah_value", label: "AH value", num: true, render: (r) => money(r.ah_value) },
+        { key: "basis", label: "Basis" },
+        { key: "profit_per_unit", label: "Profit/unit after cut", num: true, render: (r) => money(r.profit_per_unit) },
+        { key: "roi", label: "ROI", num: true, render: (r) => r.roi === null ? "n/a" : pct(r.roi) },
+        { key: "demand_per_day", label: "Demand/day*", num: true, render: (r) => r.demand_per_day ?? "n/a" }],
+        c.vendor_flips, { id: "vflips", sort: { key: "profit_per_unit", asc: false }, empty: "No vendor item currently sells on your AH for more than it costs (needs vendor prices from the addon or Everloot, and AH prices)." }));
+      if (!parts.length) parts.push(h("p", { class: "note" }, "Nothing in this guide can be checked automatically yet."));
+      parts.push(h("p", { class: "note" }, "* Demand is an upper-bound estimate (see Reading the numbers)."));
+      el.replaceChildren(h("div", { class: "card", style: { marginTop: "8px" } }, ...parts));
+    } catch (e) { el.replaceChildren(errorBox(e)); }
+  }
+
+  function paintSide() {
+    const followUrl = h("input", { type: "text", placeholder: "Paste a YouTube channel or video link", style: { width: "100%" } });
+    const msg = h("div", { class: "note" });
+    const follow = async (e) => {
+      e.preventDefault(); msg.textContent = "Looking up the channel…";
+      try { const s = await post("/api/guides/follow", { url: followUrl.value }); msg.textContent = `Following ${s.name}. New videos appear within a minute.`; followUrl.value = ""; setTimeout(load, 1500); }
+      catch (err) { msg.textContent = err.message; }
+    };
+    const toggle = async (src, on) => { try { await post("/api/guides/follow", { source_key: src.source_key, follow: on }); load(); } catch (e) { toast(e.message); } };
+    const yt = data.sources.filter((s) => s.platform === "youtube");
+    const followed = yt.filter((s) => s.follow), suggested = yt.filter((s) => !s.follow);
+    const f = data.feed;
+    side.replaceChildren(
+      card(["Channels you follow", info("Gold Intel checks each followed channel's public YouTube feed every few hours and adds new WoW Forever gold videos here, marked “New · not reviewed”. Only the title, link, date and a short excerpt of the description are kept.")],
+        h("form", { onsubmit: follow }, followUrl, h("div", { class: "row", style: { marginTop: "6px", gap: "6px" } }, h("button", { class: "primary" }, "Follow"),
+          h("button", { type: "button", onclick: async () => { try { await post("/api/guides/refresh", {}); toast("Checking for new videos…"); setTimeout(load, 8000); } catch (e) { toast(e.message); } } }, "Check now"))), msg,
+        ...followed.map((s) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "4px 0", gap: "6px" } },
+          h("span", { title: s.last_error || "" }, s.name, s.last_error ? h("span", { class: "pill bad", style: { marginLeft: "6px" } }, "error") : null),
+          h("button", { onclick: () => toggle(s, false) }, "Unfollow"))),
+        f ? h("p", { class: "note" }, `Last check ${age(f.at)}: ${f.added} new video(s) from ${f.channels_checked} channel(s)${f.search_enabled ? ` and ${f.searches} YouTube search(es)` : ""}.`) : h("p", { class: "note" }, "First check runs about a minute after Gold Intel starts."),
+        f && !f.search_enabled ? h("p", { class: "note" }, "Optional: add a free YouTube Data API key in Settings → API keys to also search all of YouTube for new WoW Forever gold videos.") : null),
+      suggested.length ? card(["Suggested channels", info("Found by YouTube search; not followed until you choose.")],
+        ...suggested.slice(0, 15).map((s) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "4px 0" } }, h("a", { href: s.url, target: "_blank" }, s.name), h("button", { onclick: () => toggle(s, true) }, "Follow")))) : null,
+      card(["Add a guide yourself"], addLinkForm()),
+      h("p", { class: "note" }, data.about || ""));
+  }
+
+  function addLinkForm() {
+    const url = h("input", { type: "text", placeholder: "https://… (video or article)", style: { width: "100%" } });
+    const title = h("input", { type: "text", placeholder: "Title (optional)", style: { width: "100%", marginTop: "6px" } });
+    return h("form", { onsubmit: async (e) => { e.preventDefault(); try { await post("/api/guides/link", { url: url.value, title: title.value }); url.value = title.value = ""; toast("Added to Saved."); load(); } catch (err) { toast(err.message); } } },
+      url, title, h("button", { class: "primary", style: { marginTop: "6px" } }, "Add"));
+  }
+
+  [cat, stateSel, charSel].forEach((x) => x.addEventListener("change", load));
+  let t; q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(load, 300); });
+  load();
+  return h("div", { class: "grid" },
+    h("div", { class: "toolbar" }, h("label", {}, "Search", q), h("label", {}, "Topic", cat), h("label", {}, "For character", charSel), h("label", {}, "Show", stateSel)),
+    h("p", { class: "note" }, "Gold-making guides from WoW Forever creators, with a one-click check against your own market. Summaries are ours (from titles, descriptions and chapters) — watch the original for the full method. Gold-per-hour figures are the creator's claims until you measure them yourself."),
+    h("div", { class: "guides-layout" }, list, side));
+});
+
 // ── 13. Settings ─────────────────────────────────────────────────────────────
 function aiCard(settings) {
   const cfg = settings.llm || { provider: "none" };

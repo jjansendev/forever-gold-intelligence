@@ -431,3 +431,41 @@ CREATE TABLE IF NOT EXISTS map_name (
     name     TEXT NOT NULL,
     source   TEXT NOT NULL
 );
+
+-- ── Gold guides ────────────────────────────────────────────────────────────
+-- Creators and channels followed for gold guides (YouTube channel RSS, websites).
+CREATE TABLE IF NOT EXISTS guide_source (
+    source_key  TEXT PRIMARY KEY,
+    platform    TEXT NOT NULL CHECK (platform IN ('youtube','web')),
+    name        TEXT NOT NULL,
+    url         TEXT,                         -- channel or site URL, or a video used to find the channel
+    channel_id  TEXT,                         -- YouTube UC... id once resolved
+    follow      INTEGER NOT NULL DEFAULT 1,
+    origin      TEXT NOT NULL,                -- curated | user | discovered
+    last_checked_at INTEGER,
+    last_error  TEXT
+);
+
+-- Guides: curated summaries (our own words), feed items from followed channels, user-added links.
+CREATE TABLE IF NOT EXISTS guide (
+    guide_id    TEXT PRIMARY KEY,             -- 'yt:<videoId>' or 'web:<slug>'
+    source_key  TEXT REFERENCES guide_source(source_key),
+    kind        TEXT NOT NULL,                -- video | article | news
+    title       TEXT NOT NULL,
+    url         TEXT NOT NULL,
+    published_at INTEGER,
+    category    TEXT,                         -- farming | dungeon | gathering | crafting | flipping | auction_house | vendor_flip | strategy | warning | ...
+    level_min   INTEGER, level_max INTEGER,
+    status      TEXT NOT NULL DEFAULT 'unreviewed',  -- active | caution | exploit_banned | nerfed | unreviewed
+    claimed_gph INTEGER,                      -- copper/hour as CLAIMED by the creator; never treated as verified
+    claim_note  TEXT,
+    summary     TEXT,                         -- our paraphrase (curated) or a short excerpt of the description (feed)
+    how_to_check TEXT,
+    details_json TEXT,                        -- items, zones, classes, links, check
+    origin      TEXT NOT NULL,                -- curated | feed | user
+    added_at    INTEGER NOT NULL,
+    user_state  TEXT NOT NULL DEFAULT 'new',  -- new | saved | tried | hidden
+    user_notes  TEXT,
+    user_gph    INTEGER                       -- what it actually made for you (copper/hour)
+);
+CREATE INDEX IF NOT EXISTS ix_guide_pub ON guide (published_at);

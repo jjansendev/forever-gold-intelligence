@@ -1,0 +1,110 @@
+{
+  "about": "Curated starter library. Summaries are written in our own words from each video's title, description and chapter list (not transcripts); claims are the creator's, not verified. Watch the original for the full method. Researched 2026-11-24.",
+  "sources": [
+    {"key": "merchant-class-gaming", "platform": "youtube", "name": "Merchant Class Gaming", "seed_url": "https://www.youtube.com/watch?v=WVi47vMfX3I"},
+    {"key": "ninjaloot", "platform": "youtube", "name": "Ninjaloot", "seed_url": "https://www.youtube.com/watch?v=JZ0f71_mMSw"},
+    {"key": "civerste", "platform": "youtube", "name": "Civerste", "seed_url": "https://www.youtube.com/watch?v=1eEBjOPVWPY"},
+    {"key": "itry-gaming", "platform": "youtube", "name": "Itry Gaming", "seed_url": "https://www.youtube.com/watch?v=AOkm9fw26ms"},
+    {"key": "venruki", "platform": "youtube", "name": "Venruki", "seed_url": "https://www.youtube.com/watch?v=XVbYLQzUKTw"},
+    {"key": "gillee", "platform": "youtube", "name": "Gillee", "seed_url": "https://www.youtube.com/watch?v=BEZJxNYR-SU"},
+    {"key": "chaoticjono", "platform": "youtube", "name": "ChaoticJono", "seed_url": "https://www.youtube.com/watch?v=dsqLT8gwR8k"},
+    {"key": "jirentheret", "platform": "youtube", "name": "JirenTheRet", "seed_url": "https://www.youtube.com/watch?v=2CP44i3pe0E"},
+    {"key": "blizzard", "platform": "web", "name": "Blizzard (official forums)", "seed_url": "https://us.forums.blizzard.com/en/wow/t/2419757"}
+  ],
+  "guides": [
+    {
+      "id": "yt:WVi47vMfX3I", "source": "merchant-class-gaming", "kind": "video",
+      "title": "Find Your Own Gold Farm in WoW Forever (Any Level)",
+      "url": "https://www.youtube.com/watch?v=WVi47vMfX3I", "published": "2026-11-23",
+      "category": "strategy", "level_min": 1, "level_max": 60, "status": "active",
+      "summary": "Instead of copying a viral farm that gets crowded, build your own: list your level, gathering skills, gear and class strengths; pick activities you enjoy; shortlist zones using a zone addon that shows mob levels and gathering ranges; then test each option and measure gold per hour with a tracking addon. Tested on a level 33 druid (dungeon, fishing, herbing). Also cautions that fishing farms need a lot of setup (300 skill, Legacy perks, camp racks, lures, alts) and crowded pools.",
+      "how_to_check": "Farming Routes ranks mobs and nodes on any map by expected value, and your recorded farming sessions give the real gold per hour to compare options.",
+      "links": ["routes", "farming"], "items": [], "zones": []
+    },
+    {
+      "id": "yt:JZ0f71_mMSw", "source": "ninjaloot", "kind": "video",
+      "title": "WoW Forever: Solo ZF Farm – 50 Gold Per Hour + XP While Leveling!",
+      "url": "https://www.youtube.com/watch?v=JZ0f71_mMSw", "published": "2026-11-10",
+      "category": "dungeon", "level_min": 40, "level_max": 50, "classes": ["Mage"], "status": "active",
+      "claimed_gph_copper": 500000, "claim_note": "creator's claim: about 40-50 gold/hour plus XP",
+      "summary": "Solo Zul'Farrak as a level 40+ Mage using AoE pulls, careful positioning and safe spots, as a way to earn gold while still levelling 40-50. Compared against normal open-world levelling.",
+      "how_to_check": "Record a farming session in Zul'Farrak with the addon to see your own gold per hour; Gold Ledger shows what actually reached your bags.",
+      "links": ["farming"], "items": [], "zones": ["Zul'Farrak", "Tanaris"]
+    },
+    {
+      "id": "yt:1eEBjOPVWPY", "source": "civerste", "kind": "video",
+      "title": "WoW Forever: Best Gold Farms for Dads! (Level 43–60) | 80G/Hour",
+      "url": "https://www.youtube.com/watch?v=1eEBjOPVWPY", "published": "2026-11-20",
+      "category": "farming", "level_min": 43, "level_max": 60, "status": "active",
+      "claimed_gph_copper": 800000, "claim_note": "creator's claim: up to 80 gold/hour; Uldaman part about 30 gold/hour; depends on drops and AH prices",
+      "summary": "Four relaxed farms from level 43: Uldaman back-door boss runs, and three elemental farms for Essence of Air, Essence of Water and Essence of Earth (crafting materials plus BoE drops). The creator quotes Essence of Air at roughly 7-8 gold each on an EU realm; spots are shown on a map in the video.",
+      "how_to_check": "The item prices below are from YOUR market right now. Farming Routes shows which mobs drop each essence and how often.",
+      "links": ["routes", "auction"], "items": ["Essence of Air", "Essence of Water", "Essence of Earth"], "zones": ["Uldaman"]
+    },
+    {
+      "id": "yt:AOkm9fw26ms", "source": "itry-gaming", "kind": "video",
+      "title": "I Tried This Gold Farm for 4 Hours. Was It Worth It? | WoW Forever",
+      "url": "https://www.youtube.com/watch?v=AOkm9fw26ms", "published": "2026-11-18",
+      "category": "farming", "level_min": null, "level_max": null, "status": "active",
+      "claim_note": "tests someone else's claim of about 10 gold/hour from killing tigers; the measured result is in the video",
+      "summary": "A reality check: the creator runs a popular 'kill tigers for 10 gold an hour' farm for four hours over two sessions, selling to vendors and on the AH, and reports whether it was worth the time.",
+      "how_to_check": "Do the same with your own farms: start a session in the addon (/gi start) and compare its gold per hour with the claim.",
+      "links": ["farming"], "items": [], "zones": []
+    },
+    {
+      "id": "web:blackmaw-hold-2026-11-17", "source": "blizzard", "kind": "news",
+      "title": "Actions For Blackmaw Hold Abuse - November 17",
+      "url": "https://us.forums.blizzard.com/en/wow/t/2419757", "published": "2026-11-17",
+      "category": "warning", "level_min": null, "level_max": null, "status": "exploit_banned",
+      "summary": "Blackmaw Hold's regular enemies were dropping elite-level loot and could be farmed repeatedly by resetting the instance (reported around 100+ gold/hour). Blizzard removed the loot, took back gold earned by deliberate abusers and suspended the heaviest farmers. Treat any farm built on a loot bug or instance-reset abuse as a ban risk.",
+      "how_to_check": "Nothing to check: avoid. Videos about 'farms that still exist after the bans' carry the same risk.",
+      "links": [], "items": [], "zones": ["Blackmaw Hold"]
+    },
+    {
+      "id": "yt:XVbYLQzUKTw", "source": "venruki", "kind": "video",
+      "title": "This 100g/hr Gold Farm Still Exists In WoW: Forever... Even After The Blackmaw Hold Bans",
+      "url": "https://www.youtube.com/watch?v=XVbYLQzUKTw", "published": "2026-11-19",
+      "category": "dungeon", "level_min": null, "level_max": null, "status": "caution",
+      "claimed_gph_copper": 1000000, "claim_note": "creator's claim: about 100 gold/hour",
+      "summary": "Discusses another high-yield farm in the wake of the Blackmaw Hold bans. The description doesn't explain the method; if it relies on bugged loot tables or instance resets, it carries the same suspension risk as Blackmaw Hold.",
+      "how_to_check": "Check Blizzard's posts before using any farm described as an oversight.",
+      "links": [], "items": [], "zones": []
+    },
+    {
+      "id": "yt:BEZJxNYR-SU", "source": "gillee", "kind": "video",
+      "title": "The Foolproof Way to Get Rich in WoW Forever | Complete Gold Guide Ep. 2",
+      "url": "https://www.youtube.com/watch?v=BEZJxNYR-SU", "published": "2026-10-15",
+      "category": "strategy", "level_min": 60, "level_max": 60, "status": "active",
+      "summary": "A five-step system: reach max level first (don't stop at 40 to farm), build a nest egg (gathering, raw gold, fishing and cooking, flipping, enchanting, class-specific farms), turn it into working capital, craft or flip only what passes the math (deposit costs included), and reinvest profits without spending the principal. Also: use a bank alt, buy profitable recipes, scale flips, and pay others to craft.",
+      "how_to_check": "Crafting Profits and Flipping do the math on your market, fees included; the capital planner on the Flipping page keeps a reserve you never invest.",
+      "links": ["crafting", "flips", "ledger"], "items": [], "zones": []
+    },
+    {
+      "id": "yt:yORZsDUltek", "source": "gillee", "kind": "video",
+      "title": "WoW Forever Auction House Guide | Commodities, Auctionator & Undercutting",
+      "url": "https://www.youtube.com/watch?v=yORZsDUltek", "published": "2026-09-28",
+      "category": "auction_house", "level_min": null, "level_max": null, "status": "active",
+      "summary": "How Forever's auction house works: stackables (ore, bars, herbs, cloth) are commodities bought by quantity from the cheapest supply; gear is listed individually and random-stat suffixes matter. On commodities the newest listing at a price goes to the front, so matching the lowest price is enough and 1-copper undercuts are pointless. Recorded during the beta.",
+      "how_to_check": "Gold Intel already prices commodities by the cheapest units (floor-weighted market value) and assumes you match the lowest listing when selling.",
+      "links": ["auction"], "items": [], "zones": []
+    },
+    {
+      "id": "yt:dsqLT8gwR8k", "source": "chaoticjono", "kind": "video",
+      "title": "My 100X Vendor Flip Plan for WoW Forever",
+      "url": "https://www.youtube.com/watch?v=dsqLT8gwR8k", "published": "2026-10-13",
+      "category": "vendor_flip", "level_min": 1, "level_max": 60, "status": "active",
+      "summary": "A daily vendor route from Classic (a Stormwind vendor and the Mage Quarter scroll vendor) where items bought from NPCs resell on the AH for far more. The creator notes it was proven in Classic and that Forever prices must be checked before buying.",
+      "how_to_check": "The vendor-flip check below lists items whose vendor price is below what they sell for on your AH after the cut, using vendor prices the addon or Everloot recorded.",
+      "links": ["auction"], "items": [], "zones": ["Stormwind City"], "check": "vendor_flips"
+    },
+    {
+      "id": "yt:2CP44i3pe0E", "source": "jirentheret", "kind": "video",
+      "title": "WoW Forever Gold at Launch: The Auction House Floor Rule That Stops You Losing Money",
+      "url": "https://www.youtube.com/watch?v=2CP44i3pe0E", "published": "2026-11-02",
+      "category": "crafting", "level_min": 1, "level_max": 60, "status": "active",
+      "summary": "Before crafting, compare three prices: what the inputs cost, what the vendor pays for the result (the floor) and what the AH pays. Craft only when the AH beats the inputs plus the floor you would otherwise take. Worked example: Linen Cloth to Bolt of Linen Cloth to Red Linen Bag. Also covers bank alts, first-time Journeyman Legacy points and crate hand-ins.",
+      "how_to_check": "Crafting Profits compares each recipe's inputs with its AH value after fees, and the items below show your market's prices against vendor values.",
+      "links": ["crafting"], "items": ["Linen Cloth", "Bolt of Linen Cloth", "Red Linen Bag"], "zones": []
+    }
+  ]
+}

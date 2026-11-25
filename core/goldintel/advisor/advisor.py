@@ -109,6 +109,13 @@ def build_tools(svc: Services, market_id: str | None, character_id: int | None, 
         return {"houses": d["pairs"], "opportunities": d["opportunities"][:limit], "evaluated": d["evaluated"],
                 "skipped_reasons": d["rejection_reasons"], "cut_rate": d["fees"]["cut_rate"]}
 
+    def list_gold_guides(topic: str | None = None, limit: int = 6):
+        d = svc.guides(m, category=topic or None)
+        return {"guides": [{k: g.get(k) for k in ("guide_id", "title", "creator", "category", "level_min", "level_max",
+                                                  "status", "claimed_gph", "claim_note", "summary", "url")}
+                           for g in d["guides"][:limit]],
+                "note": "summaries are Gold Intel's paraphrase; gold/hour figures are the creators' claims, not verified"}
+
     def get_character():
         if not character_id:
             return {"selected": False, "characters": [{"id": c["character_id"], "name": c["name"], "level": c["level"]}
@@ -137,6 +144,11 @@ def build_tools(svc: Services, market_id: str | None, character_id: int | None, 
         Tool("list_cross_ah_flips", "Items to buy at the neutral auction house and sell at the faction house, "
              "or the reverse, after the 5%/15% cuts. Includes how old each house's scan is.",
              {"limit": {"type": "integer"}}, list_cross_ah_flips),
+        Tool("list_gold_guides", "Gold-making guides by WoW Forever creators (curated + followed YouTube channels). "
+             "Claims are the creators', not verified; status 'exploit_banned' means avoid.",
+             {"topic": {"type": "string", "enum": ["farming", "dungeon", "gathering", "fishing", "crafting", "flipping",
+                                                   "auction_house", "vendor_flip", "strategy", "warning"]},
+              "limit": {"type": "integer"}}, list_gold_guides),
         Tool("list_crafts", "Most profitable crafts for the selected character, undervalued materials.",
              {"limit": {"type": "integer"}}, list_crafts),
         Tool("list_farms", "Farming zones ranked by OBSERVED gold per hour from recorded sessions.",

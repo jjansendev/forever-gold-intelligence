@@ -24,6 +24,7 @@ KEYS: dict[str, tuple[str, bool]] = {
     "EVERLOOT_API_KEY": ("Everloot API key", True),
     "ANTHROPIC_API_KEY": ("Anthropic (Claude) API key", True),
     "OPENAI_API_KEY": ("OpenAI-compatible API key", True),
+    "YOUTUBE_API_KEY": ("YouTube Data API key (guide search)", True),
 }
 
 

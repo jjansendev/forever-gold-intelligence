@@ -38,6 +38,7 @@ When a tool shows nothing, the Flipping page lists why (e.g. "needs 7+ days of h
 | Gold Ledger | Income, expenses, categories, balances per character, manual adjustments |
 | Investment Portfolio | Positions you're holding, with live value (stale prices show no value) |
 | Characters | Each character's gold, professions, recipes, inventory, 30-day net |
+| Gold Guides | Gold-making guides from WoW Forever creators: a curated starter library (our own summaries, creator's gold/hour claims labelled as claims, exploit farms flagged) plus new videos from YouTube channels you follow (checked every few hours via their public feeds; optional YouTube API key adds a YouTube-wide search). **Check with my data** prices a guide's items in your market, links its zones to Farming Routes, compares claims with your recorded sessions, and for vendor-flip guides lists vendor items that beat your AH right now. Save, mark tried (with your real g/h), take notes, hide |
 | AI Advisor | Ask questions; answers use only your data. Invented amounts trigger a rewrite, and suggestions that still rely on them are removed |
 | Settings | Ruleset, imports, data sources and freshness, addon diagnostics, data-quality issues |
 
