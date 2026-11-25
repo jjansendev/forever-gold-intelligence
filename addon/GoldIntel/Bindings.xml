@@ -5,4 +5,5 @@
   <Binding name="GOLDINTEL_CANCEL" category="ADDONS">GoldIntel_CancelNext()</Binding>
   <Binding name="GOLDINTEL_BUY" category="ADDONS">GoldIntel_BuyNext()</Binding>
   <Binding name="GOLDINTEL_SEARCH" category="ADDONS">GoldIntel_SearchNext()</Binding>
+  <Binding name="GOLDINTEL_SNIPER" category="ADDONS">GoldIntel_SniperToggle()</Binding>
 </Bindings>

@@ -15,6 +15,7 @@ local DEFAULTS = {
   tooltip = true, tooltipDemand = true, tooltipNeutral = true, tooltipCraft = true, tooltipVendor = true,
   sellJunk = true, neutralReminder = true, neutralStaleHours = 6, undercutWarning = true,
   tooltipVerdict = true, tooltipDisenchant = true, undercut1c = false, buyConfirmPct = 10,
+  sniperPct = 40, sniperRoi = 20, sniperMinProfit = 2000, sniperSound = true,
   ahPanel = true, profPanel = true, minimap = { hide = false, angle = 205 },
 }
 
@@ -212,6 +213,18 @@ end
 function D.resetSeen(itemID) ns.live.min[itemID], ns.live.t[itemID], ns.live.kind[itemID] = nil, nil, nil end
 
 -- ── money text ─────────────────────────────────────────────────────────────
+-- "1g 20s 5c", "20s", "1500" -> copper (nil if it doesn't read as money)
+function ns.parseMoney(text)
+  text = string.lower(tostring(text or "")):gsub("%s+", "")
+  if text:match("^%d+$") then return tonumber(text) end
+  local total, any = 0, false
+  for n, unit in text:gmatch("(%d+)([gsc])") do
+    total = total + tonumber(n) * (unit == "g" and 10000 or unit == "s" and 100 or 1)
+    any = true
+  end
+  return any and total or nil
+end
+
 function ns.money(c)
   if not c then return "n/a" end
   c = math.floor(c + 0.5)

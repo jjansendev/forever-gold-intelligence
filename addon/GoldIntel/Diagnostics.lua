@@ -19,6 +19,8 @@ local REQUIRED = {
   serverTime    = { "GetServerTime" },
   itemInfo      = { "C_Item.GetItemInfo" },
   timers        = { "C_Timer.After" },
+  sniper        = { "C_AuctionHouse.SendBrowseQuery", "C_AuctionHouse.GetBrowseResults",
+                    "C_AuctionHouse.RequestMoreBrowseResults", "C_AuctionHouse.HasFullBrowseResults" },
 }
 
 -- Older APIs used only as fallbacks. Missing is expected on Forever (confirmed in client

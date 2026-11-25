@@ -425,6 +425,7 @@ function ns.nextAction()
   local tab = A.currentTab and A.currentTab() or "Deals"
   if tab == "Sell" then return ns.postNext() end
   if tab == "Mine" then return ns.cancelNext() end
+  if tab == "Snipe" then return ns.sniperNext() end
   if S.buy or ns.buyPlan() then return ns.buyNext() end
   return ns.searchNext()
 end

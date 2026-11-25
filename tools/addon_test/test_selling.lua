@@ -147,7 +147,7 @@ end
 function T.one_key_does_the_right_thing_per_tab(ns)
   setup()
   ns.ah.build()
-  GoldIntelAHPanel.tabs:Select(5)                     -- Sell
+  GoldIntelAHPanel.tabs:Select(6)                     -- Sell
   expectEq(ns.ah.currentTab(), "Sell")
   GoldIntel_NextAction()
   expect(contains(MOCK.calls, "SendSearchQuery 6000"), "Sell: post next (searching first)")

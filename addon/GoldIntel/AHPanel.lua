@@ -341,7 +341,7 @@ local function hookSellFrames()
 end
 
 -- ── the panel ──────────────────────────────────────────────────────────────
-local TABS = { "Deals", "Flips", "Vendor", "Shopping", "Sell", "Mine" }
+local TABS = { "Deals", "Flips", "Vendor", "Shopping", "Snipe", "Sell", "Mine" }
 local panel, tab = nil, 1
 
 local function rowsFor(which)
@@ -374,6 +374,8 @@ local function rowsFor(which)
       out[#out + 1] = { id = s.id, max = s.src ~= "vendor" and s.max or nil, want = s.q, left = s.q .. "x " .. ns.itemName(s.id),
                         right = (s.src == "vendor" and "vendor " or "<= ") .. ns.money(s.max) }
     end
+  elseif which == "Snipe" then
+    return ns.sniperRows()
   elseif which == "Sell" then
     for _, r in ipairs(ns.sellRows()) do
       local p = r.plan
@@ -407,6 +409,7 @@ ns.ahRows = rowsFor
 local function status()
   local C = ns.ui.C
   if ns.sell and ns.sell.message then return ns.sell.message end
+  if TABS[tab] == "Snipe" then return ns.sniperStatus() end
   if A.quick then
     return string.format("Quick scan: %d of %d · %s", A.quick.i, #A.quick.items, A.quick.waiting and ns.itemName(A.quick.waiting) or "waiting…")
   end
@@ -429,6 +432,7 @@ function A.nextLabel(name)
   local S = ns.sell
   if name == "Sell" then return "Post next" end
   if name == "Mine" then return "Cancel next" end
+  if name == "Snipe" then return ns.sniperLabel() end
   if S.buy and S.buy.state == "quoted" then return "Confirm buy" end
   if ns.buyPlan() then return "Buy" end
   return "Search next"
@@ -445,6 +449,7 @@ function A.wantFor(id) local _, w = A.targetFor(id); return w end
 
 local SUB = { Deals = "Buy signals from the app (~ = provisional)", Flips = "Buy here, sell at the other house", Vendor = "Vendor resale and vendor stock",
               Shopping = "Your shopping list (app → Shopping List)", Sell = "Your bags, priced by your posting rules",
+              Snipe = "Listings you can profit from now: vendor, flip to the other house, resale",
               Mine = "Your listings someone undercut or matched" }
 
 local function refresh()
@@ -459,6 +464,7 @@ local function refresh()
   panel.lastTab = tab
   panel.list:SetEmptyText(name == "Mine" and "Nobody has undercut you since your last scan or search."
     or name == "Sell" and "Nothing in your bags with a price here yet. Scan or search first."
+    or name == "Snipe" and (ns.sniper.running and "Watching... hits appear here with a sound." or "Press Start sniper: it reads every listing round after round.")
     or name == "Shopping" and "Add crafts on the app's Shopping List page; they appear here after your next save."
     or "Nothing here right now.")
   local here = D.currentKind()
@@ -471,6 +477,9 @@ local function refresh()
   if name == "Sell" then
     panel.quick:SetText("Skip")
     panel.quick:SetEnabled(true)
+  elseif name == "Snipe" then
+    panel.quick:SetText(ns.sniper.running and "Stop sniper" or "Start sniper")
+    panel.quick:SetEnabled(ns.features.sniper and true or false)
   else
     panel.quick:SetText(A.quick and "Stop" or ("Quick scan (" .. q .. ")"))
     panel.quick:SetEnabled(A.quick ~= nil or q > 0)
@@ -484,7 +493,7 @@ ns.listen("SCAN", refresh)
 local function build()
   if panel then return panel end
   local ui = ns.ui
-  local f = ui.window("GoldIntelAHPanel", AuctionHouseFrame or UIParent, 340, 470, "Gold Intel",
+  local f = ui.window("GoldIntelAHPanel", AuctionHouseFrame or UIParent, 392, 470, "Gold Intel",
     { movable = false, escape = false, onClose = function(self) self.closedThisVisit = true end })
   if AuctionHouseFrame then f:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 4, -56) else f:SetPoint("CENTER") end
   f.tabs = ui.tabs(f.body, TABS, function(i) tab = i; if ns.sell then ns.sell.message = nil end; refresh() end, 54)
@@ -493,6 +502,7 @@ local function build()
   f.hint = ui.text(f.body, "tiny", ui.C.muted)
   f.hint:SetPoint("TOPLEFT", 2, -30)
   f.list = ui.list(f.body, 26, { onClick = function(d)
+    if d.hit then return ns.sniperTake(d.hit) end
     A.search(d.id, d.max)
     if A.target then A.target.want = d.want end
     if ns.sell then ns.sell.message = nil end
@@ -509,10 +519,12 @@ local function build()
   f.quick = ui.button(f.body, "Quick scan", 110, 26)
   f.quick:SetPoint("LEFT", f.next, "RIGHT", 4, 0)
   f.quick:SetScript("OnClick", function()
-    if TABS[tab] == "Sell" then ns.skipNext() elseif A.quick then A.quickStop() else A.quickStart() end
+    if TABS[tab] == "Sell" then ns.skipNext()
+    elseif TABS[tab] == "Snipe" then ns.sniperToggle()
+    elseif A.quick then A.quickStop() else A.quickStart() end
   end)
   f.quick:SetTip("Quick scan / Skip", "Quick scan: searches your watchlist, shopping list, deals, flips and undercut items one by one. On the Sell tab: skip the next item for this visit.")
-  local open = ui.button(f.body, "Gold Intel", 86, 26)
+  local open = ui.button(f.body, "Gold Intel", 90, 26)
   open:SetPoint("BOTTOMRIGHT", 0, 2)
   open:SetScript("OnClick", function() ns.toggleUI(1) end)
   f.tabs:Select(tab, true)

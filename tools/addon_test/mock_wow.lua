@@ -236,7 +236,21 @@ C_AuctionHouse = {
   GetOwnedAuctionInfo = function(i) return MOCK.owned[i] end,
   MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
   SendSearchQuery = function(key) table.insert(MOCK.calls, "SendSearchQuery " .. key.itemID); MOCK.lastSearch = key.itemID end,
-  SendBrowseQuery = function(q) table.insert(MOCK.calls, "SendBrowseQuery " .. tostring(q.searchString)) end,
+  SendBrowseQuery = function(q)
+    table.insert(MOCK.calls, "SendBrowseQuery " .. tostring(q.searchString))
+    if MOCK.blockBrowse then fire("ADDON_ACTION_BLOCKED", "GoldIntel", "C_AuctionHouse.SendBrowseQuery()") return end
+    MOCK.browseShown = math.min(#(MOCK.browse or {}), 2)
+  end,
+  GetBrowseResults = function()
+    local out = {}
+    for i = 1, (MOCK.browseShown or 0) do out[i] = MOCK.browse[i] end
+    return out
+  end,
+  HasFullBrowseResults = function() return (MOCK.browseShown or 0) >= #(MOCK.browse or {}) end,
+  RequestMoreBrowseResults = function()
+    table.insert(MOCK.calls, "RequestMoreBrowseResults")
+    MOCK.browseShown = math.min(#(MOCK.browse or {}), (MOCK.browseShown or 0) + 2)
+  end,
   IsThrottledMessageSystemReady = function() return true end,
   -- selling, cancelling, buying (each records its call; tests fire the result events)
   PostItem = function(loc, dur, qty, bid, buyout) table.insert(MOCK.calls, string.format("PostItem %d,%d %d %d %d", loc.bag, loc.slot, dur, qty, buyout)) end,
