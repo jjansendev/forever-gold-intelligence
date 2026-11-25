@@ -1,20 +1,48 @@
 name: Build Windows installer
 
 on:
+  schedule:
+    - cron: "17 8 * * *"         # nightly, ~3:17 AM Toronto: publishes a new version only if the app changed
   workflow_dispatch:             # Actions tab -> "Build Windows installer" -> Run workflow
     inputs:
       release:
-        description: "Publish as version (e.g. 0.7.1). Leave empty for a test build that isn't published."
+        description: "Publish as version (e.g. 0.8.1). Empty = publish the next version if the app changed (same as the nightly run). 'test' = build only, don't publish."
         required: false
         default: ""
   push:
-    tags: ["v*"]                 # pushing a tag like v0.7.0 publishes that version to Gold-Intel-Database releases
+    tags: ["v*"]                 # pushing a tag like v0.9.0 publishes exactly that version
 
 permissions:
   contents: read                 # publishing uses DATA_REPO_TOKEN (scoped to the public data repo only)
 
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+
 jobs:
+  # Cheap Linux job: is there anything new to ship, and as which version?
+  decide:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.d.outputs.build }}
+      publish: ${{ steps.d.outputs.publish }}
+      version: ${{ steps.d.outputs.version }}
+      notes: ${{ steps.d.outputs.notes }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - id: d
+        name: Decide
+        env:
+          GH_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+          RELEASE_INPUT: ${{ github.event.inputs.release }}
+        run: bash windows/release_decide.sh
+
   build:
+    needs: decide
+    if: needs.decide.outputs.build == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -27,21 +55,13 @@ jobs:
       - name: Version
         shell: pwsh
         env:
-          RELEASE_INPUT: ${{ github.event.inputs.release }}
+          V: ${{ needs.decide.outputs.version }}
+          PUB: ${{ needs.decide.outputs.publish }}
         run: |
-          $rel = "$env:RELEASE_INPUT".Trim().TrimStart('v')
-          if ($env:GITHUB_REF -like 'refs/tags/v*') { $rel = $env:GITHUB_REF_NAME.TrimStart('v') }
-          if ($rel) {
-            if ($rel -notmatch '^\d+\.\d+\.\d+$') { Write-Error "Version must look like 1.2.3 (got '$rel')"; exit 1 }
-            $v = $rel                                              # release build: published below
-            "PUBLISH=1" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-          } else {
-            $base = (Select-String -Path addon/GoldIntel/GoldIntel.toc -Pattern '^## Version:\s*(.+)$').Matches[0].Groups[1].Value.Trim()
-            $v = "$base.$env:GITHUB_RUN_NUMBER"                    # test build: addon version + run number
-          }
-          "VERSION = `"$v`"" | Out-File -Encoding utf8 windows/_version.py
-          "APP_VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-          Write-Host "Building Gold Intel $v"
+          "VERSION = `"$env:V`"" | Out-File -Encoding utf8 windows/_version.py
+          "APP_VERSION=$env:V" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          if ($env:PUB -eq 'true') { "PUBLISH=1" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
+          Write-Host "Building Gold Intel $env:V (publish: $env:PUB)"
 
       - name: Tests
         continue-on-error: true      # informational on Windows; the self-test below gates the build
@@ -97,6 +117,7 @@ jobs:
         if: env.PUBLISH == '1'
         env:
           GH_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+          CHANGES: ${{ needs.decide.outputs.notes }}
         shell: pwsh
         run: |
           if (-not $env:GH_TOKEN) {
@@ -104,7 +125,9 @@ jobs:
             exit 1
           }
           $exe = (Get-ChildItem dist-installer/*.exe).FullName
+          $changes = "$env:CHANGES".Trim()
           $notes = "Gold Intel $env:APP_VERSION for Windows. Installed copies offer this update on their own; " +
-                   "new installs: download GoldIntel-Setup-$env:APP_VERSION.exe below. Built from $env:GITHUB_SHA."
+                   "new installs: download GoldIntel-Setup-$env:APP_VERSION.exe below.`n`n" +
+                   ($(if ($changes) { "What's new:`n$changes`n`n" } else { "" })) + "Built from $env:GITHUB_SHA."
           gh release create "app-v$env:APP_VERSION" $exe "$exe.sha256" --repo jjansendev/Gold-Intel-Database `
             --title "Gold Intel $env:APP_VERSION" --notes $notes --target main --latest

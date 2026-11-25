@@ -31,7 +31,11 @@ One-time setup (lets the private build publish to the public repo):
    Repository access: **Only select repositories → Gold-Intel-Database**. Permissions → Repository permissions → **Contents: Read and write**. Pick an expiry (up to a year; GitHub emails before it lapses).
 2. In **forever-gold-intelligence → Settings → Secrets and variables → Actions → New repository secret**: name `DATA_REPO_TOKEN`, value the token.
 
-Shipping: **Actions → Build Windows installer → Run workflow**, type the new version (e.g. `0.7.1`) in "Publish as version", Run. (Pushing a tag `v0.7.1` does the same.) The build (~10 min) self-tests the program, then publishes **Gold Intel 0.7.1** with `GoldIntel-Setup-0.7.1.exe` and its `.sha256` as the latest release of Gold-Intel-Database; installed copies pick it up within 6 hours or on their next start. Version numbers must go up (`vMAJOR.MINOR.PATCH`).
+Shipping is automatic: every night (~3:17 AM Toronto) the workflow checks whether anything that goes into the Windows app (`core/goldintel`, `web`, `addon/GoldIntel`, `windows`) changed since the last release. If so it builds, self-tests and publishes the next version, with the changes as release notes; installed copies pick it up within 6 hours. If only docs or tests changed, nothing is built (a quick Linux check, no Windows minutes).
+
+Version numbers: when the addon's version (in `GoldIntel.toc`) moves to a new MAJOR.MINOR, the next release is that version (e.g. 0.9.0); otherwise the patch number goes up (0.8.1, 0.8.2, ...).
+
+Doing it by hand: **Actions → Build Windows installer → Run workflow**. Leave the box empty to release now if the app changed (same as the nightly run), type a version (e.g. `0.9.0`) to publish exactly that, or `test` for a build that isn't published. Pushing a tag `v0.9.0` also publishes that version.
 
 Copies installed before 0.7.0 have no updater: send that one installer by hand (Releases page of Gold-Intel-Database).
 
