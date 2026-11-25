@@ -147,3 +147,40 @@ def test_busy_database_postpones_import_instead_of_failing(tmp_path, monkeypatch
     r = SQLiteRepository(db)
     assert r.get_setting("autowatch")["state"] == "imported"
     r.close()
+
+
+def test_rollups_let_other_writers_in(tmp_path):
+    """A long rollup must not hold the write lock for its whole run: another connection with a
+    short busy timeout still gets to write while it's going."""
+    import sqlite3
+    import threading
+    import time as _t
+    db, repo, ing = setup(tmp_path)
+    ids = [scan(ing, "forever.us.pvp.horde", NOW - H - i * 60_000, range(1, 400), f"x{i}").batch_id for i in range(8)]
+    repo.commit()
+    done, errors = [], []
+
+    def work():
+        try:
+            r2 = SQLiteRepository(db)
+            svc = Services(r2, clock=lambda: NOW)
+            real = svc.h.rollup_day
+
+            def slow(*a, **k):
+                _t.sleep(0.004)
+                return real(*a, **k)
+            svc.h.rollup_day = slow
+            done.append(svc.refresh_rollups(batch_ids=ids))
+            r2.close()
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+    t = threading.Thread(target=work)
+    t.start()
+    _t.sleep(0.5)
+    assert t.is_alive(), "rollup should still be running"
+    other = sqlite3.connect(db, timeout=0.4)
+    other.execute("INSERT INTO user_setting (key, value) VALUES ('probe', '1')")
+    other.commit()                                     # "database is locked" before the fix
+    other.close()
+    t.join()
+    assert not errors and done and done[0] >= 300

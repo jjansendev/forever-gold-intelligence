@@ -85,8 +85,15 @@ class Services:
             since = since_ms if since_ms is not None else self.clock() - 2 * DAY_MS
             rows = self.repo.query("SELECT DISTINCT market_id, item_key, observed_at / ? AS day FROM auction_observation "
                                    f"WHERE observed_at >= ?{prov}", (DAY_MS, since))
+        # Commit in short slices: other jobs (your addon import above all) get a turn to write in
+        # between instead of waiting for the whole rebuild, which can take minutes after a catch-up.
+        last = time.monotonic()
         for r in rows:
             self.h.rollup_day(r["market_id"], r["item_key"], int(r["day"]))
+            if time.monotonic() - last > 0.25:
+                self.repo.commit()
+                last = time.monotonic()
+        self.repo.commit()
         if rows:
             self.repo.set_setting("rollup_version", self.clock())   # cheap change marker for /api/version
         return len(rows)

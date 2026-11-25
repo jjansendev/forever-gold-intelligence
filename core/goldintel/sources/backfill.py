@@ -77,6 +77,7 @@ def run_backfill(db_path: str, *, http: HttpClient | None = None, budget: int = 
                 status["errors"] += 1
                 repo.conn.execute("INSERT OR REPLACE INTO external_fetch VALUES (?,?,?,?,?)",
                                   ("ahfyi", m.market_id, str(item_id), clock(), "error"))
+                repo.commit()          # never hold the write lock across the pause and the next download
                 if status["errors"] >= 20 and status["errors"] > n // 2:
                     status["state"] = "stopped (too many errors)"
                     status["last_error"] = str(e)

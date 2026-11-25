@@ -153,5 +153,6 @@ def sync_item_metadata(repo: SQLiteRepository, client: BlizzardClient, item_ids:
             repo.add_quality_issue("missing_item", f"item {iid} not in Forever or Retail static data", item_key=str(iid))
             continue
         item_record(repo, iid, doc, src, now_ms())
+        repo.commit()          # one item at a time: no write lock held while the next item downloads
     repo.commit()
     return counts

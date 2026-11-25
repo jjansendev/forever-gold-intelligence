@@ -104,3 +104,25 @@ def test_flips_explain_rejections(tmp_path):
     f = Services(SQLiteRepository(db), clock=lambda: NOW).flips(MKT, "aggressive")
     assert f["evaluated"] == 2 and f["rejection_reasons"]
     assert f["rejection_reasons"][0]["reason"].startswith("needs 7+ days of history")
+
+
+def test_failing_downloads_never_hold_the_database(tmp_path):
+    """auctionhouse.fyi errors used to leave a write transaction open through the pause and the next
+    download: your addon import then failed with 'database is locked'."""
+    import sqlite3
+    db = str(tmp_path / "b.db")
+    seed(db)
+    probes = []
+
+    def pause(_s):
+        other = sqlite3.connect(db, timeout=0.2)            # another job writing during the pause
+        other.execute("INSERT OR REPLACE INTO user_setting (key, value) VALUES ('probe', '1')")
+        other.commit()
+        other.close()
+        probes.append(1)
+
+    def transport(method, url, headers, body, timeout):
+        return Response(500, b"down")
+
+    st = run_backfill(db, http=HttpClient(transport, sleep=lambda s: None, retries=0), sleep=pause, clock=lambda: NOW)
+    assert st["errors"] == 2 and len(probes) == 2
