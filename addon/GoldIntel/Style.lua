@@ -122,9 +122,9 @@ function ui.window(name, parent, w, h, title, opts)
 end
 
 -- ── button ─────────────────────────────────────────────────────────────────
-function ui.button(parent, text, w, h, kind)
+function ui.button(parent, text, w, h, kind, template)
   kind = kind or "secondary"
-  local b = CreateFrame("Button", nil, parent)
+  local b = CreateFrame("Button", nil, parent, template)
   b:SetSize(w or 110, h or 24)
   local base = kind == "primary" and C.gold or kind == "ghost" and { 0, 0, 0, 0 } or C.btn
   local hover = kind == "primary" and { 0.92, 0.78, 0.3, 1 } or kind == "ghost" and C.ghostHover or C.btnHover
@@ -152,6 +152,19 @@ function ui.button(parent, text, w, h, kind)
     self:SetAlpha(on and 1 or 0.45)
   end
   function b:SetTip(title, body) self.tip = title and { title, body } or nil end
+  return b
+end
+
+-- "Save now": a secure button that runs /reload exactly as if you typed it. The addon never calls
+-- the reload itself, so newer clients can't block it ("Interface action failed because of an
+-- AddOn") and nothing is left half-broken. Never SetScript("OnClick") on it (that would replace
+-- the secure handler); use HookScript("PreClick", ...) for anything extra.
+function ui.saveButton(parent, text, w, h)
+  local b = ui.button(parent, text or "Save now", w, h, "primary", "SecureActionButtonTemplate")
+  b:SetAttribute("type", "macro")
+  b:SetAttribute("macrotext", "/reload")
+  b:RegisterForClicks("AnyUp", "AnyDown")     -- fires once, honouring the "cast on key down" setting
+  b.secure = true
   return b
 end
 

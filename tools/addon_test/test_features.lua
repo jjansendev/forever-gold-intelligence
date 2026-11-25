@@ -118,4 +118,35 @@ function T.minimap_drag_angle(ns)
   expect(math.abs(a - 90) < 0.01, "above = 90")
 end
 
+function T.save_prompt_uses_secure_reload_button(ns)
+  ns.offerSave("Auction scan complete: 10 listings.")
+  local f = GoldIntelSavePrompt
+  expect(f and f:IsShown(), "prompt shown")
+  expect(f.yes.secure and f.yes._attrs.type == "macro" and f.yes._attrs.macrotext == "/reload", "secure /reload")
+  expect(f.yes._template == "SecureActionButtonTemplate", "secure template")
+  fire("PLAYER_REGEN_DISABLED")
+  expect(not f:IsShown(), "closed as combat starts")
+  MOCK.combat = true
+  ns.askSave()
+  expect(not f:IsShown() and contains(MOCK.printed, "Save after combat"), "never shown in combat")
+end
+
+function T.window_save_buttons_open_the_prompt(ns)
+  ns.toggleUI(5)
+  ns.markDirty("scans")
+  ns.askSave()
+  expect(GoldIntelSavePrompt:IsShown() and GoldIntelSavePrompt.text:GetText():find("1 scan"), "prompt with what's new")
+end
+
+function T.reset_and_errors_commands(ns)
+  GoldIntelDB.settings.pos = { GoldIntelFrame = { "TOPLEFT", "TOPLEFT", 9999, 9999 } }
+  ns.toggleUI(1)
+  SlashCmdList.GOLDINTEL("reset")
+  expect(GoldIntelDB.settings.pos == nil and not GoldIntelFrame:IsShown(), "positions cleared, window closed")
+  expect(contains(MOCK.printed, "Windows reset"), "told")
+  ns.logError("TEST", "boom")
+  SlashCmdList.GOLDINTEL("errors")
+  expect(contains(MOCK.printed, "TEST: boom"), "errors listed")
+end
+
 return T

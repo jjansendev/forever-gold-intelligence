@@ -57,7 +57,7 @@ P[1] = {
     p.bannerText:SetPoint("LEFT", 8, 0)
     p.save = ui.button(p.banner, "Save now", 90, 22, "primary")
     p.save:SetPoint("RIGHT", -4, 0)
-    p.save:SetScript("OnClick", function() ns.saveNow() end)
+    p.save:SetScript("OnClick", function() ns.askSave() end)
     p.save:SetTip("Save now", "Reloads your UI for a moment: WoW writes your data for the Gold Intel app and loads its newest prices.")
     p.stats = {}
     local labels = { "Gold", "Prices", "Last AH scan", "Sales (7 days)", "Undercut", "Farming" }
@@ -240,7 +240,7 @@ P[5] = {
     opt:SetScript("OnClick", function() ns.openOptions() end)
     local save = ui.button(p, "Save now", 100, 26)
     save:SetPoint("LEFT", opt, "RIGHT", 8, 0)
-    save:SetScript("OnClick", function() ns.saveNow() end)
+    save:SetScript("OnClick", function() ns.askSave() end)
     local diag = ui.button(p, "Run diagnostics", 130, 26)
     diag:SetPoint("LEFT", save, "RIGHT", 8, 0)
     diag:SetScript("OnClick", function() ns.runDiagnostics(true); ns.emit("DIAGNOSTICS") end)

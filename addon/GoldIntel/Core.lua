@@ -2,7 +2,7 @@
 -- Target: WoW: Forever 1.60.1 (TOC 16001). Lua 5.1. No network. Never buys, posts or cancels auctions;
 -- the only action it takes for you is selling grey junk at a vendor (optional, Helpers.lua).
 local ADDON, ns = ...
-ns.VERSION = "0.8.0"
+ns.VERSION = "0.8.1"
 ns.EXPORT_SCHEMA = 1
 
 local frame = CreateFrame("Frame")
@@ -194,9 +194,9 @@ local function savePrompt()
   f.note:SetPoint("TOPLEFT", 0, -26)
   f.note:SetPoint("TOPRIGHT", 0, -26)
   f.note:SetText("Your UI reloads for a moment. You also get the app's newest prices.")
-  local yes = ui.button(f.body, "Save now", 130, 26, "primary")
+  local yes = ui.saveButton(f.body, "Save now", 130, 26)
   yes:SetPoint("BOTTOMRIGHT", f.body, "BOTTOM", -4, 0)
-  yes:SetScript("OnClick", function() f:Hide(); ns.saveNow() end)
+  f.yes = yes
   local later = ui.button(f.body, "Later", 130, 26)
   later:SetPoint("BOTTOMLEFT", f.body, "BOTTOM", 4, 0)
   later:SetScript("OnClick", function() f:Hide() end)
@@ -204,13 +204,31 @@ local function savePrompt()
   return f
 end
 
-function ns.offerSave(summary)
-  if not GoldIntelDB.settings.promptSave then return end
+local function showPrompt(text)
   if InCombatLockdown and InCombatLockdown() then
-    ns.print(summary .. " Type /gi save to send it to Gold Intel.")
+    ns.print(text .. " Save after combat (or type /reload).")
     return
   end
   local f = savePrompt()
-  f.text:SetText(summary .. " Save it to Gold Intel now?")
+  f.text:SetText(text)
   f:Show()
 end
+
+-- After a scan or farming session (can be turned off in Options).
+function ns.offerSave(summary)
+  if not GoldIntelDB.settings.promptSave then return end
+  showPrompt(summary .. " Save it to Gold Intel now?")
+end
+
+-- The "Save now" buttons in our windows: same prompt, whatever the setting. The prompt's button is
+-- the secure /reload; the windows themselves stay free of secure buttons so they can open and
+-- close in combat.
+function ns.askSave()
+  local n, what = 0, ""
+  if ns.dirtySummary then n, what = ns.dirtySummary() end
+  showPrompt(n > 0 and ("New since your last save: " .. what .. ".") or "Save your data for Gold Intel and load the app's newest prices?")
+end
+
+-- A window holding a secure button can't be shown or hidden during combat: close the prompt as
+-- combat starts (this event fires just before the lockdown begins).
+ns.on("PLAYER_REGEN_DISABLED", function() if prompt and prompt:IsShown() then prompt:Hide() end end)

@@ -143,6 +143,26 @@ ns.on("PLAYER_LOGIN", function()
   ns.minimapButton = b
 end)
 
+-- /gi reset: put every Gold Intel window back to its default place and state (nothing is deleted).
+function ns.resetUI()
+  local s = GoldIntelDB.settings
+  s.pos, s.uiTab = nil, 1
+  if ns.route and ns.route.active then ns.route.stop() end
+  for _, name in ipairs({ "GoldIntelFrame", "GoldIntelSavePrompt", "GoldIntelRouteTracker", "GoldIntelPostHelper" }) do
+    local f = _G[name]
+    if f and f.Hide and not (InCombatLockdown and InCombatLockdown() and name == "GoldIntelSavePrompt") then
+      f:Hide()
+      if f.ClearAllPoints and name ~= "GoldIntelPostHelper" then
+        f:ClearAllPoints()
+        f:SetPoint(name == "GoldIntelSavePrompt" and "TOP" or "CENTER", UIParent, name == "GoldIntelSavePrompt" and "TOP" or "CENTER",
+          0, name == "GoldIntelSavePrompt" and -160 or 0)
+      end
+    end
+  end
+  if GoldIntelDB.settings.minimap then GoldIntelDB.settings.minimap.angle = 205 end
+  ns.print("Windows reset to their default places. Your data and settings are untouched.")
+end
+
 -- ── more slash commands (/gi options, panel, quick, junk, tooltip, minimap) ──
 local base = SlashCmdList.GOLDINTEL
 SlashCmdList.GOLDINTEL = function(msg)
@@ -154,6 +174,15 @@ SlashCmdList.GOLDINTEL = function(msg)
     ns.ah.toggle()
   elseif cmd == "quick" then
     if ns.scan.ahOpen then ns.ah.quickStart() else ns.print("Open the Auction House first.") end
+  elseif cmd == "reset" then
+    ns.resetUI()
+  elseif cmd == "errors" then
+    local errs = GoldIntelDB.errors or {}
+    if #errs == 0 then ns.print("No errors recorded.") end
+    for i = math.max(1, #errs - 4), #errs do
+      local e = errs[i]
+      ns.print(string.format("%s ago, %s: %s", ns.ago(ns.now() - (e.t or 0)), tostring(e.where), tostring(e.err)))
+    end
   elseif cmd == "selljunk" then
     ns.sellJunk(true)
   elseif toggles[cmd] then

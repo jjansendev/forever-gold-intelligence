@@ -68,8 +68,11 @@ function Obj:SetRotation(r) self._rotation = r end
 function Obj:SetPoint(a, b, c, d, e) self._point = { a, b, c, d, e } end
 function Obj:GetAmount() return self._amount end
 
+function Obj:SetAttribute(k, v) self._attrs = self._attrs or {}; self._attrs[k] = v end
+function Obj:GetAttribute(k) return self._attrs and self._attrs[k] end
 function CreateFrame(kind, name, parent, template)
   local o = Obj.new(kind, name, parent)
+  o._template = template
   if template and template:find("EditBox") then o._kind = "EditBox" end
   return o
 end

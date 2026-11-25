@@ -17,6 +17,8 @@
 | `/gi panel` | show or hide the Gold Intel panel at the AH |
 | `/gi quick` | quick scan at the AH (your watchlist, shopping list, deals, flips and undercut items) |
 | `/gi selljunk` | sell grey items now (at a vendor) |
+| `/gi reset` | put every Gold Intel window back in its default place (nothing is deleted) |
+| `/gi errors` | show the addon's last few errors in chat (useful when something misbehaves) |
 | `/gi route` | start the farming route from the app (again: open the Route tab); `/gi route next`, `/gi route stop`, `/gi route map` |
 | `/gi tooltip`, `/gi junk`, `/gi minimap`, `/gi reminder` | turn tooltip prices, automatic junk selling, the minimap button or the Neutral reminder on/off |
 
