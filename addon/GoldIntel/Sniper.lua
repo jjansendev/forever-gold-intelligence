@@ -12,7 +12,8 @@ local _, ns = ...
 local D = ns.data
 local A = ns.ah
 
-local SN = { running = false, hits = {}, byId = {}, round = 0, done = 0, manual = false, lastSound = 0, seen = {} }
+local SN = { running = false, hits = {}, byId = {}, round = 0, done = 0, manual = false, lastSound = 0, seen = {},
+             stats = { read = 0, priced = 0 } }
 ns.sniper = SN
 
 local CUT = { neutral = 0.15, horde = 0.05, alliance = 0.05 }
@@ -21,26 +22,39 @@ local function num(v) if type(v) == "number" and not ns.isSecret(v) then return 
 local function setting(k, d) local v = GoldIntelDB.settings[k]; if v == nil then return d end; return v end
 
 -- The best way to profit from one unit at `price` here: { kind, profit, max, sellAt, where } or nil.
-function ns.snipeValue(itemID, price)
+function ns.snipeValue(itemID, price, qty)
   local here = D.currentKind()
   local minRoi = setting("sniperRoi", 20) / 100
   local minProfit = setting("sniperMinProfit", 2000)
   local best
+  -- the minimum profit is for the whole hit (up to 100 units of what's listed), not per unit: cheap
+  -- trade goods flip for copper a unit but by the stack
+  local lot = math.max(1, math.min(qty or 1, 100))
   local function consider(kind, net, where, sellAt)
     if not net or net <= price then return end
     local profit = net - price
-    if profit < minProfit or profit / price < minRoi then return end
+    if profit < 1 or profit / price < minRoi or profit * lot < minProfit then
+      if SN.stats and (not SN.stats.bestRoi or profit / price > SN.stats.bestRoi) then
+        SN.stats.bestRoi, SN.stats.bestId = profit / price, itemID
+      end
+      return
+    end
     if not best or profit > best.profit then
-      best = { kind = kind, profit = math.floor(profit), max = math.floor(net / (1 + minRoi)), where = where, sellAt = sellAt }
+      best = { kind = kind, profit = math.floor(profit), max = math.floor(net / (1 + minRoi)), where = where, sellAt = sellAt,
+               lot = lot }
     end
   end
   local kinds = GoldIntelDB.settings.sniperKinds or {}
   local cat = GoldIntelDB.items[itemID]
-  if kinds.vendor ~= false and cat and cat.sell and cat.sell > 0 then
-    -- a vendor flip has no risk: any profit counts (still above the minimum)
+  if not (cat and cat.sell) and ns.catalogItem then
+    ns.catalogItem(itemID)                     -- the game loads its vendor price; next round knows it
+    cat = GoldIntelDB.items[itemID]
+  end
+  if kinds.vendor ~= false and cat and cat.sell and cat.sell > price then
+    -- a vendor flip has no risk: any profit counts, but the hit must be worth the trip
     local profit = cat.sell - price
-    if profit >= math.min(minProfit, 100) then
-      best = { kind = "vendor", profit = profit, max = cat.sell - 1, where = "vendor", sellAt = cat.sell }
+    if profit * lot >= math.min(minProfit, 500) then
+      best = { kind = "vendor", profit = profit, max = cat.sell - 1, where = "vendor", sellAt = cat.sell, lot = lot }
     end
   end
   local e = D.item(itemID, here)
@@ -58,6 +72,7 @@ function ns.snipeValue(itemID, price)
 end
 
 local function alert(hit)
+  hit = hit or {}
   if not setting("sniperSound", true) then return end
   if ns.now() - SN.lastSound < 10 then return end
   SN.lastSound = ns.now()
@@ -66,25 +81,28 @@ local function alert(hit)
   ns.print(string.format("Snipe: %s at %s (+%s, %s).", ns.itemName(hit.id), ns.money(hit.price), ns.money(hit.profit), hit.kind))
 end
 
--- Read browse results from index `from` on.
-local function readResults(from)
-  local ok, list = ns.safe(C_AuctionHouse.GetBrowseResults)
-  if not ok or type(list) ~= "table" then return 0 end
+-- Evaluate browse results (list[from..]).
+local readList
+readList = function(list, from)
   local new = 0
-  for i = from, #list do
+  local st = SN.stats
+  for i = from or 1, #list do
     local r = list[i]
     local key = type(r) == "table" and r.itemKey
     local id = key and num(key.itemID)
     local price = num(r and r.minPrice)
     if id and price and price > 0 then
       SN.seen[id] = true
+      st.read = st.read + 1
       D.seen(id, price)
+      if D.item(id) then st.priced = st.priced + 1 end
       local mine = r.containsOwnerItem and A.mine[id] and A.mine[id] <= price
       local ignored = GoldIntelDB.settings.sniperIgnore and GoldIntelDB.settings.sniperIgnore[id]
-      local v = not mine and not ignored and ns.snipeValue(id, price)
+      local qty = num(r.totalQuantity) or 1
+      local v = not mine and not ignored and ns.snipeValue(id, price, qty)
       if v then
         local prev = SN.byId[id]
-        local hit = { id = id, price = price, qty = num(r.totalQuantity) or 1, kind = v.kind, profit = v.profit,
+        local hit = { id = id, price = price, qty = qty, kind = v.kind, profit = v.profit,
                       max = v.max, where = v.where, sellAt = v.sellAt, t = ns.now(), key = key }
         if not prev or prev.price ~= price then
           new = new + 1
@@ -96,8 +114,16 @@ local function readResults(from)
       end
     end
   end
-  SN.done = #list
   return new
+end
+
+-- All results so far (first page), from index `from`.
+local function readResults(from)
+  local ok, list = ns.safe(C_AuctionHouse.GetBrowseResults)
+  if not ok or type(list) ~= "table" then return 0 end
+  local n = readList(list, from)
+  SN.done = #list
+  return n
 end
 
 local function rebuild()
@@ -117,6 +143,8 @@ local function ready() return not C_AuctionHouse.IsThrottledMessageSystemReady o
 
 local function query()
   SN.done, SN.state, SN.seen = 0, "waiting", {}
+  SN.last = SN.stats
+  SN.stats = { read = 0, priced = 0 }
   local sorts = { { sortOrder = (Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0, reverseSort = false } }
   local ok = ns.safe(C_AuctionHouse.SendBrowseQuery, { searchString = "", sorts = sorts, filters = {}, itemClassFilters = {} })
   if not ok then SN.state = "error" end
@@ -147,14 +175,22 @@ function ns.sniperRound()
   query()
 end
 
-local function onResults(first)
+local onResults
+onResults = function(first, added)
   if not SN.running or SN.state == "idle" then return end
-  readResults(first and 1 or (SN.done + 1))
+  if not first and type(added) == "table" then
+    -- the event carries just the new page: no need to copy the whole (growing) list each time
+    readList(added, 1)
+    SN.done = SN.done + #added
+  else
+    readResults(first and 1 or (SN.done + 1))
+  end
   rebuild()
   more()
 end
+onResults = ns.timed("sniper page", onResults)
 ns.on("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", function() onResults(true) end)
-ns.on("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", function() onResults(false) end)
+ns.on("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", function(_, added) onResults(false, added) end)
 ns.on("AUCTION_HOUSE_BROWSE_FAILURE", function()
   if SN.running and not SN.manual then SN.timer = C_Timer.NewTimer(ROUND_GAP, ns.sniperRound) end
 end)
@@ -185,8 +221,16 @@ end
 
 function ns.sniperStatus()
   if not SN.running then return SN.round > 0 and string.format("Sniper stopped after %d round(s).", SN.round) or "Sniper off: Start it to watch every listing." end
-  return string.format("Sniping: round %d, %d listing(s) read, %d hit(s)%s.", SN.round + 1, SN.done, #SN.hits,
-    SN.manual and " (one round per press)" or "")
+  local st = (SN.state == "done" and SN.stats) or SN.last or SN.stats
+  local best = st.bestRoi and string.format(" · best seen %d%% (%s)", math.floor(st.bestRoi * 100), ns.itemName(st.bestId)) or ""
+  local line = string.format("Round %d: %d listings read, %d with Gold Intel prices, %d hit(s)%s%s.", SN.round + 1, st.read or 0,
+    st.priced or 0, #SN.hits, best, SN.manual and " · one round per press" or "")
+  if SN.round >= 1 and (st.read or 0) == 0 then
+    line = line .. "\nThe AH returned no listings to the sniper's query: tell me, this client may need a search term."
+  elseif SN.round >= 1 and (st.priced or 0) == 0 then
+    line = line .. "\nNo prices to compare: let the app write its data file, then /reload."
+  end
+  return line
 end
 
 function ns.sniperStart()

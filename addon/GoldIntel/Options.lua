@@ -195,9 +195,16 @@ SlashCmdList.GOLDINTEL = function(msg)
     elseif key == "min" and val ~= "" then S.sniperMinProfit = ns.parseMoney(val) or S.sniperMinProfit
     elseif key == "sound" then S.sniperSound = not (S.sniperSound ~= false)
     elseif key == "clear" then S.sniperIgnore = {}; ns.print("Sniper: ignored items cleared.")
-    elseif key then ns.print("Usage: /gi snipe pct <n> | roi <n> | min <amount, e.g. 20s> | sound | clear") end
-    ns.print(string.format("Sniper: resale under %d%% of usual, at least %d%% return and %s profit per item, sound %s.",
+    elseif key then ns.print("Usage: /gi snipe pct <n> | roi <n> | min <amount per hit, e.g. 20s> | sound | clear") end
+    ns.print(string.format("Sniper: resale under %d%% of usual, at least %d%% return and %s profit per hit, sound %s.",
       S.sniperPct or 40, S.sniperRoi or 20, ns.money(S.sniperMinProfit or 2000), S.sniperSound == false and "off" or "on"))
+  elseif cmd == "perf" then
+    local any = false
+    for name, p in pairs(ns.perf) do
+      any = true
+      ns.print(string.format("%s: %d times, last %.1f ms, average %.1f ms, worst %.1f ms", name, p.n, p.last or 0, p.total / p.n, p.worst))
+    end
+    if not any then ns.print("No timings yet: open the AH panel or the Gold Intel window first.") end
   elseif cmd == "selljunk" then
     ns.sellJunk(true)
   elseif toggles[cmd] then

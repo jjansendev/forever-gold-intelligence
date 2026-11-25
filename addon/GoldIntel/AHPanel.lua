@@ -487,8 +487,11 @@ local function refresh()
   panel.next:SetText(A.nextLabel(name))
 end
 A.refresh = refresh
-ns.listen("AHPANEL", refresh)
-ns.listen("SCAN", refresh)
+refresh = ns.timed("AH panel refresh", refresh)
+A.refresh = refresh
+local soon = ns.coalesce(refresh, 0.15)          -- the sniper and scans send many updates a second
+ns.listen("AHPANEL", soon)
+ns.listen("SCAN", soon)
 
 local function build()
   if panel then return panel end

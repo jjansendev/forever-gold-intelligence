@@ -811,7 +811,7 @@ function sniperCard() {
       h("div", { class: "toolbar", style: { flexWrap: "wrap" } },
         h("label", {}, vend, " Vendor (a vendor pays more)"), h("label", {}, flip, " Flip to the other house"), h("label", {}, res, " Resale here"),
         h("label", { title: "Resale: how far under this house's usual price" }, "Resale under usual by ", pctI, "%"),
-        h("label", {}, "Min return ", roiI, "%"), h("label", {}, "Min profit per item ", minI), h("label", {}, snd, " Sound")),
+        h("label", {}, "Min return ", roiI, "%"), h("label", { title: "For the whole hit (up to 100 units of what's listed): cheap trade goods flip for copper a unit but by the stack" }, "Min profit per hit ", minI), h("label", {}, snd, " Sound")),
       h("div", { class: "row" }, h("button", { class: "primary", onclick: async () => {
         try {
           await post("/api/sniper-settings", { pct: +pctI.value, roi: +roiI.value, min_profit: parseMoney(minI.value), vendor: vend.checked, flip: flip.checked, resale: res.checked, sound: snd.checked });

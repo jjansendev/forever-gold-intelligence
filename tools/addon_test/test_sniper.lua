@@ -133,6 +133,36 @@ function T.app_settings_apply_once_then_slash_can_change_them(ns)
   expectEq(S.sniperPct, 50, "same app settings aren't re-applied over your slash change")
 end
 
+function T.cheap_trade_goods_count_by_the_stack(ns)
+  setup()
+  GoldIntelDB.settings.sniperMinProfit = 2000                  -- 20s for the whole hit
+  -- Linen at 600: 505-635c a unit (flip or resale). One unit: under 20s. 30 listed: well over.
+  expect(ns.snipeValue(2589, 600, 1) == nil, "one unit isn't worth 20s")
+  local v = ns.snipeValue(2589, 600, 30)
+  expect(v and v.profit >= 505 and v.lot == 30, "the stack is")
+end
+
+function T.added_pages_use_the_event_payload_and_status_explains(ns)
+  setup()
+  ns.sniperStart()
+  local all = MOCK.browse
+  MOCK.browse = { all[1], all[2] }
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", { all[3], all[4], all[5] })
+  expectEq(ns.sniper.done, 5)
+  local ids = {}
+  for _, h in ipairs(ns.sniper.hits) do ids[h.id] = true end
+  expect(ids[6000] and ids[2772], "hits from the added page too")
+  expect(ns.sniperStatus():find("listings read"), ns.sniperStatus())
+end
+
+function T.perf_report(ns)
+  setup()
+  ns.ah.build(); GoldIntelAHPanel:Show(); ns.emit("AHPANEL"); advance(1)
+  SlashCmdList.GOLDINTEL("perf")
+  expect(contains(MOCK.printed, "AH panel refresh"), "timings printed")
+end
+
 function T.slash_settings(ns)
   SlashCmdList.GOLDINTEL("snipe min 1g 50s")
   expectEq(GoldIntelDB.settings.sniperMinProfit, 15000)

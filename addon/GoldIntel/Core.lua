@@ -3,7 +3,7 @@
 -- on your own press, one action per press (Selling.lua); otherwise the only action it takes for you is
 -- selling grey junk at a vendor (optional, Helpers.lua).
 local ADDON, ns = ...
-ns.VERSION = "0.9.3"
+ns.VERSION = "0.9.4"
 ns.EXPORT_SCHEMA = 1
 
 local frame = CreateFrame("Frame")
@@ -68,6 +68,33 @@ function ns.emit(msg, ...)
   for _, fn in ipairs(listeners[msg] or {}) do
     local ok, err = pcall(fn, ...)
     if not ok then ns.logError(msg, err) end
+  end
+end
+
+-- Collapse bursts of calls into one, `delay` seconds after the first (e.g. a window refresh when a
+-- scan or the sniper sends dozens of updates a second).
+-- Timing for /gi perf: how long each window refresh and sniper page takes (ms; last and worst).
+ns.perf = {}
+function ns.timed(name, fn)
+  return function(...)
+    local clock = debugprofilestop
+    if not clock then return fn(...) end
+    local t0 = clock()
+    local a, b, c = fn(...)
+    local ms = clock() - t0
+    local p = ns.perf[name] or { n = 0, total = 0, worst = 0 }
+    p.n, p.total, p.last, p.worst = p.n + 1, p.total + ms, ms, math.max(p.worst, ms)
+    ns.perf[name] = p
+    return a, b, c
+  end
+end
+
+function ns.coalesce(fn, delay)
+  local pending = false
+  return function()
+    if pending then return end
+    pending = true
+    C_Timer.After(delay or 0.15, function() pending = false; fn() end)
   end
 end
 

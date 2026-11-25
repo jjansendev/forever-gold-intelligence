@@ -261,7 +261,7 @@ P[5] = {
   end,
   refresh = function(p)
     local rows = 0
-    for _, sc in ipairs(GoldIntelDB.scans) do rows = rows + #(sc.entries or {}) end
+    for _, sc in ipairs(GoldIntelDB.scans) do rows = rows + (sc.count or #(sc.entries or {})) end
     local errs = GoldIntelDB.errors or {}
     local pr = GoldIntelDB.account.pruned
     p.info:SetText(table.concat({
@@ -340,6 +340,9 @@ function ns.toggleUI(tab)
 end
 function ns.uiShown() return win and win:IsShown() end
 
+refresh = ns.timed("Gold Intel window refresh", refresh)
+ns.refreshUI = refresh
+local soon = ns.coalesce(refresh, 0.2)
 for _, m in ipairs({ "SCAN", "SESSION", "PROFESSIONS", "RECIPES", "DIAGNOSTICS", "LOGIN", "NAMES", "DIRTY", "AHPANEL", "ROUTE" }) do
-  ns.listen(m, refresh)
+  ns.listen(m, soon)
 end
