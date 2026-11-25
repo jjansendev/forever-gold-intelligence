@@ -141,13 +141,13 @@ def test_secrets_saved_outside_repo_and_never_returned(app, tmp_path, monkeypatc
         monkeypatch.delenv(k, raising=False)
     import goldintel.api.server as srvmod
     monkeypatch.setattr(srvmod, "start_background_sync", lambda db: None)
-    r = call(app, "POST", "/api/secrets", body={"name": "BLIZZARD_CLIENT_ID", "value": "4b4faacbd3f3490eb0446d9cd975b421"})
+    r = call(app, "POST", "/api/secrets", body={"name": "BLIZZARD_CLIENT_ID", "value": "0123456789abcdef0123456789abb421"})
     assert r["saved"]["set"] and r["saved"]["hint"] == "b421"
     call(app, "POST", "/api/secrets", body={"name": "BLIZZARD_CLIENT_SECRET", "value": "topsecretvalue123"})
     st = call(app, "GET", "/api/secrets")
     assert "topsecretvalue123" not in json.dumps(st) and st["keys"]["BLIZZARD_CLIENT_SECRET"]["hint"] is None
     text = envf.read_text()
-    assert "BLIZZARD_CLIENT_ID=4b4faacbd3f3490eb0446d9cd975b421" in text and "#BLIZZARD_CLIENT_ID" not in text
+    assert "BLIZZARD_CLIENT_ID=0123456789abcdef0123456789abb421" in text and "#BLIZZARD_CLIENT_ID" not in text
     assert "GOLDINTEL_SYNC_MINUTES=60" in text and oct(envf.stat().st_mode)[-3:] == "600"
     call(app, "POST", "/api/secrets", body={"name": "BLIZZARD_CLIENT_SECRET", "value": ""})   # remove
     assert "BLIZZARD_CLIENT_SECRET" not in envf.read_text()
