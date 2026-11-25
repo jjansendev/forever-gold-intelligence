@@ -47,10 +47,12 @@ fi
 if [ -n "$WOW" ] && [ -d "$WOW" ]; then
   printf '%s' "$WOW" > "$STATE/wow-dir"
   say "WoW: $WOW"
-  if ! diff -rq "$REPO/addon/GoldIntel" "$WOW/Interface/AddOns/GoldIntel" >/dev/null 2>&1; then
+  if ! diff -rq -x GoldIntelData.lua "$REPO/addon/GoldIntel" "$WOW/Interface/AddOns/GoldIntel" >/dev/null 2>&1; then
     read -r -p "[Gold Intel] Install/update the in-game addon? [Y/n] " ans
-    case "$ans" in [nN]*) ;; *) mkdir -p "$WOW/Interface/AddOns" && rm -rf "$WOW/Interface/AddOns/GoldIntel" \
-      && cp -R "$REPO/addon/GoldIntel" "$WOW/Interface/AddOns/" && say "Addon installed (fully restart WoW to load it)." ;; esac
+    case "$ans" in [nN]*) ;; *) KEEP="$(mktemp)"; cp "$WOW/Interface/AddOns/GoldIntel/GoldIntelData.lua" "$KEEP" 2>/dev/null
+      mkdir -p "$WOW/Interface/AddOns" && rm -rf "$WOW/Interface/AddOns/GoldIntel" \
+      && cp -R "$REPO/addon/GoldIntel" "$WOW/Interface/AddOns/" && say "Addon installed (fully restart WoW to load it)."
+      [ -s "$KEEP" ] && cp "$KEEP" "$WOW/Interface/AddOns/GoldIntel/GoldIntelData.lua"; rm -f "$KEEP" ;; esac
   fi
 else
   WOW=""

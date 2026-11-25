@@ -1,0 +1,146 @@
+local T = {}
+
+function T._data()
+  return { v = 1, t = MOCK.time, vendor = {},
+    markets = {
+      horde = { t = MOCK.time - 600, items = { [2589] = "120,110,40,130,B", [2772] = "500,480,10,520,H" },
+                deals = { { id = 2589, n = "Linen Cloth", b = 100, u = 20, s = 130, p = 400 } },
+                cross = { { id = 2772, n = "Iron Ore", from = "n", b = 300, s = 500, u = 10, p = 1200 },
+                          { id = 2589, n = "Linen Cloth", from = "h", b = 90, s = 200, u = 5, p = 300 } },
+                toVendor = { { id = 4306, n = "Silk Cloth", b = 50, s = 60, u = 3 } },
+                vendorFlips = { { id = 2320, n = "Coarse Thread", v = "Vendor X", c = 10, s = 40, p = 25 } },
+                shopping = { { id = 2840, q = 12, max = 70, src = "AH" }, { id = 2320, q = 4, max = 10, src = "vendor" } },
+                watch = { 3575 }, recipes = {} },
+      neutral = { t = MOCK.time - 3600, items = { [2772] = "520,510,5,540," }, deals = {}, watch = {} },
+    } }
+end
+
+local function openAH() MOCK.items[2589] = { name = "Linen Cloth", sell = 13 }; fire("AUCTION_HOUSE_SHOW") end
+
+function T.rows_per_tab_at_faction_and_neutral_house(ns)
+  openAH()
+  expectEq(#ns.ahRows("Deals"), 1)
+  local flips = ns.ahRows("Flips")
+  expectEq(#flips, 1, "only flips you buy here")
+  expect(flips[1].left == "Linen Cloth" and flips[1].right:find("Neutral"), "buy here, sell at Neutral")
+  expectEq(#ns.ahRows("Vendor"), 2)
+  expectEq(#ns.ahRows("Shopping"), 2)
+  fire("AUCTION_HOUSE_CLOSED")
+  MOCK.subzone = "Gadgetzan"
+  fire("AUCTION_HOUSE_SHOW")
+  flips = ns.ahRows("Flips")
+  expect(#flips == 1 and flips[1].left == "Iron Ore" and flips[1].right:find("Horde"), "at Neutral: buy here, sell at Horde")
+end
+
+function T.click_searches_and_counts_listings_under_target(ns)
+  openAH()
+  ns.ah.search(2589, 100)
+  expect(contains(MOCK.calls, "SendSearchQuery 2589"), "searched")
+  MOCK.commodity[2589] = { { unitPrice = 95, quantity = 10 }, { unitPrice = 100, quantity = 5 },
+                           { unitPrice = 105, quantity = 50 }, { unitPrice = 90, quantity = 3, numOwnerItems = 1 } }
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+  local r = ns.ah.results[2589]
+  expectEq(r.under, 15, "units at or under 100c, not counting your own")
+  expectEq(r.cost, 10 * 95 + 5 * 100)
+  expectEq(r.lowest, 90)
+  expectEq(ns.data.item(2589).min, 95, "session price = cheapest other seller")
+  expectEq(#ns.ah.undercuts, 0, "yours (90) is the cheapest")
+end
+
+function T.searches_are_saved_as_partial_scan_on_close(ns)
+  openAH()
+  MOCK.commodity[2589] = { { unitPrice = 95, quantity = 10 } }
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+  local before = #GoldIntelDB.scans
+  fire("AUCTION_HOUSE_CLOSED")
+  local sc = GoldIntelDB.scans[#GoldIntelDB.scans]
+  expectEq(#GoldIntelDB.scans, before + 1)
+  expect(sc.mode == "search" and sc.status == "partial" and sc.entries[1] == "2589,10,950,0,,,", tostring(sc.entries[1]))
+end
+
+function T.quick_scan_walks_the_list_and_saves(ns)
+  openAH()
+  local items = ns.ah.quickList()
+  expect(#items >= 3, "watch + shopping + deals + flips: " .. #items)
+  ns.ah.quickStart()
+  for _, id in ipairs(items) do
+    expectEq(MOCK.lastSearch, id, "searching in order")
+    MOCK.commodity[id] = { { unitPrice = 77, quantity = 2 } }
+    fire("COMMODITY_SEARCH_RESULTS_UPDATED", id)
+  end
+  expect(ns.ah.quick == nil, "finished")
+  local sc = GoldIntelDB.scans[#GoldIntelDB.scans]
+  expectEq(sc.items, #items, "one partial scan with every item")
+  expect(contains(MOCK.printed, "Quick scan done"), "told the player")
+end
+
+function T.quick_scan_skips_items_without_answer(ns)
+  openAH()
+  ns.ah.quickStart()
+  local n = #ns.ah.quick.items
+  advance(4.1 * n)
+  expect(ns.ah.quick == nil, "timed out through the list")
+end
+
+function T.blocked_search_stops_quick_scan(ns)
+  openAH()
+  ns.ah.quickStart()
+  fire("ADDON_ACTION_BLOCKED", "GoldIntel", "SendSearchQuery()")
+  expect(ns.ah.quick == nil and GoldIntelDB.settings.quickScanBlocked, "stopped and remembered")
+  expect(contains(MOCK.printed, "one search per click"), "explained")
+end
+
+function T.undercuts_from_full_scan(ns)
+  MOCK.items[2589] = { name = "Linen Cloth", sell = 13 }
+  MOCK.replicate = {
+    { itemID = 2589, name = "Linen Cloth", count = 10, buyout = 1000, owner = "Tester" },   -- mine: 100c
+    { itemID = 2589, name = "Linen Cloth", count = 10, buyout = 900, owner = "Rival" },    -- 90c
+    { itemID = 2772, name = "Iron Ore", count = 1, buyout = 500, owner = "Tester" },
+  }
+  GoldIntelDB.settings.autoScan = false
+  fire("AUCTION_HOUSE_SHOW")
+  ns.startScan()
+  fire("REPLICATE_ITEM_LIST_UPDATE")
+  advance(3)
+  expectEq(#ns.ah.undercuts, 1)
+  expect(ns.ah.undercuts[1].id == 2589 and ns.ah.undercuts[1].lowest == 90, "undercut on linen")
+  expect(contains(MOCK.printed, "undercut on 1 item"), "warned")
+  expectEq(#ns.ahRows("Mine"), 1)
+end
+
+function T.post_price_suggestions(ns)
+  openAH()
+  local s = ns.postPrice(2589)
+  expectEq(s.price, 109, "1c under the cheapest (110)")
+  MOCK.commodity[2589] = { { unitPrice = 50, quantity = 10 } }      -- dump far below the median 130
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+  s = ns.postPrice(2589)
+  expect(s.price >= 91 and s.warn, "won't follow a dump below 70% of the median: " .. s.price)
+  local h = ns.postPrice(2772)
+  expect(h.warn and h.warn:find("Hold"), "signal noted")
+  expect(ns.postPrice(999999) == nil, "unknown item: no suggestion")
+end
+
+function T.post_helper_fills_blizzard_price(ns)
+  openAH()
+  local sell = { PriceInput = MockObj.new("Frame") }
+  ns.showPostHelper(sell, 2589)
+  GoldIntelPostHelper.use:Click()
+  expectEq(sell.PriceInput:GetAmount(), 109)
+end
+
+function T.sell_frame_hook_shows_helper(ns)
+  local sf = { PriceInput = MockObj.new("Frame"), _loc = nil }
+  function sf:SetItem(loc) self._loc = loc end
+  function sf:GetItem() return self._loc end
+  AuctionHouseFrame.CommoditiesSellFrame = sf
+  openAH()
+  sf:SetItem({ itemID = 2589 })
+  advance(0.5)
+  expect(GoldIntelPostHelper and GoldIntelPostHelper:IsShown(), "helper shown")
+  expect(GoldIntelPostHelper.text:GetText():find("post at"), "suggestion text")
+  GoldIntelPostHelper.use:Click()
+  expectEq(sf.PriceInput:GetAmount(), 109)
+end
+
+return T

@@ -33,9 +33,11 @@ fi
 # Offer to update the in-game addon when the repo has a newer copy.
 WOW="$(cat "$STATE/wow-dir" 2>/dev/null)"
 if [ -n "$WOW" ] && [ -d "$WOW/Interface/AddOns/GoldIntel" ] && \
-   ! /usr/bin/diff -rq "$REPO/addon/GoldIntel" "$WOW/Interface/AddOns/GoldIntel" >/dev/null 2>&1; then
+   ! /usr/bin/diff -rq -x GoldIntelData.lua "$REPO/addon/GoldIntel" "$WOW/Interface/AddOns/GoldIntel" >/dev/null 2>&1; then
   if [ "$(ask "A newer version of the Gold Intel addon is available. Update it now? Restart WoW afterwards." "Update addon")" = "Update addon" ]; then
+    KEEP="$(/usr/bin/mktemp)"; /bin/cp "$WOW/Interface/AddOns/GoldIntel/GoldIntelData.lua" "$KEEP" 2>/dev/null   # app-written prices
     /bin/rm -rf "$WOW/Interface/AddOns/GoldIntel" && /bin/cp -R "$REPO/addon/GoldIntel" "$WOW/Interface/AddOns/"
+    [ -s "$KEEP" ] && /bin/cp "$KEEP" "$WOW/Interface/AddOns/GoldIntel/GoldIntelData.lua"; /bin/rm -f "$KEEP"
   fi
 fi
 

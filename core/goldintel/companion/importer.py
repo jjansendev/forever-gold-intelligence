@@ -35,6 +35,7 @@ class ImportReport:
     scan_rows_rejected: int = 0
     transactions: dict = field(default_factory=lambda: {"inserted": 0, "duplicate": 0, "linked": 0})
     sessions: int = 0
+    mail: int = 0
     positions: int = 0
     drop_rates: int = 0
     batch_ids: list[int] = field(default_factory=list)       # new scan batches (for scoped rollups)
@@ -114,6 +115,7 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
         char_ids[str(key)] = cid
         rep.characters += 1
         _import_character(repo, cid, c, rep)
+        _import_mail(repo, cid, c, region, ruleset, rep)
 
     # ── vendors ────────────────────────────────────────────────────────────
     for npc, v in (db.get("vendors") or {}).items():
@@ -277,6 +279,40 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
         if _int(ev.get("bal")) is not None:
             repo.conn.execute("INSERT OR IGNORE INTO gold_snapshot VALUES (?,?,?,?)",
                               (cid, _ms(ev.get("t") or 0), int(ev["bal"]), "addon"))
+
+
+def _mail_market(house: str | None, region: str, ruleset: str) -> str | None:
+    h = (house or "").lower()
+    if not h:
+        return None
+    faction = "horde" if "horde" in h else "alliance" if "alliance" in h else "neutral"
+    return canonical_market(region, ruleset, faction).market_id
+
+
+def _import_mail(repo: SQLiteRepository, cid: int, c: dict, region: str, ruleset: str, rep: ImportReport) -> None:
+    """Sales, purchases and expired/cancelled auctions the addon read from the mailbox (0.7.0+)."""
+    by_name = None
+    for list_name, kind_of in (("sales", lambda r: "sale"), ("purchases", lambda r: "purchase"),
+                               ("returns", lambda r: "cancelled" if r.get("why") == "cancelled" else "expired")):
+        for r in as_list(c.get(list_name)):
+            if not isinstance(r, dict) or _int(r.get("t")) is None:
+                continue
+            kind = kind_of(r)
+            qty = max(1, _int(r.get("qty"), 1))
+            item_id = _int(r.get("id"))
+            if item_id is None and r.get("name"):
+                if by_name is None:
+                    by_name = {x["name"]: x["item_id"] for x in repo.query("SELECT item_id, name FROM item WHERE name IS NOT NULL")}
+                item_id = by_name.get(str(r["name"]))
+            amount = _int(r.get("gross")) if kind == "sale" else _int(r.get("paid")) if kind == "purchase" else None
+            fp = f"{cid}|{kind}|{r.get('name')}|{qty}|{amount or 0}|{int(r['t']) // 600}"
+            cur = repo.conn.execute(
+                "INSERT OR IGNORE INTO auction_mail (character_id, kind, occurred_at, market_id, item_id, item_name, quantity,"
+                " gross, cut, deposit, net, counterparty, fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (cid, kind, _ms(r["t"]), _mail_market(r.get("house"), region, ruleset), item_id, r.get("name"), qty,
+                 amount, _int(r.get("cut")), _int(r.get("deposit")), _int(r.get("net")),
+                 r.get("buyer") or r.get("seller"), fp))
+            rep.mail += cur.rowcount
 
 
 def _import_scan(repo, ing: IngestService, sc: dict, ruleset: str, default_region: str,

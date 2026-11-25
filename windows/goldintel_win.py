@@ -182,10 +182,14 @@ def sync_addon(wow: Path, ask=message) -> str:
     if not ask(q, yes_no=True):
         return "declined"
     try:
+        data = dst / "GoldIntelData.lua"
+        keep = data.read_bytes() if data.is_file() else None          # prices the app wrote; keep them
         if dst.exists():
             shutil.rmtree(dst)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(src, dst)
+        if keep:
+            data.write_bytes(keep)
     except OSError as e:
         message(f"Couldn't copy the addon:\n{e}\n\nCopy this folder by hand:\n{src}\ninto\n{dst.parent}", warn=True)
         return "failed"

@@ -1,0 +1,256 @@
+"""GoldIntelData.lua: what the in-game addon knows about prices.
+
+Addons can't read files or the network while WoW runs, but WoW loads every file listed in the TOC
+at login and on each UI reload (which is what the addon's "Save now" does). So the app writes this
+file into Interface/AddOns/GoldIntel/ whenever its data changes; the next reload picks it up.
+
+Per market (faction houses and the Neutral house) it carries, for every item with recent prices:
+  "mv,min,dpd,med,sig"  market value, current cheapest (copper; blank if no current scan),
+                        demand units/day (blank if unknown), 30-day median, signal letter
+plus short lists for the AH panel (deals, Neutral/faction flips, vendor flips, the shopping list,
+the watchlist) and crafting cost/profit per known recipe. Every number has the same meaning and
+caveats as on the dashboard; the file is regenerated, never edited by hand.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+import threading
+import time
+from pathlib import Path
+
+from ..db.repository import SQLiteRepository, now_ms
+from ..market.analysis import analyse_item
+from ..market.history import epoch_day
+
+log = logging.getLogger("goldintel.datafile")
+FILE = "GoldIntelData.lua"
+FORMAT = 1
+SIG = {"BUY_NOW": "B", "SELL_NOW": "S", "STOCKPILE": "K", "AVOID": "A", "HOLD": "H"}
+MAX_ITEMS = 8000
+_ID = re.compile(r"^\d+$")
+
+
+def addon_dir(sv_path: str | None) -> Path | None:
+    """.../_forever_/WTF/Account/X/SavedVariables/GoldIntel.lua -> .../_forever_/Interface/AddOns/GoldIntel"""
+    if not sv_path:
+        return None
+    p = Path(sv_path).resolve()
+    if len(p.parents) < 5:
+        return None
+    d = p.parents[4] / "Interface" / "AddOns" / "GoldIntel"
+    return d if d.is_dir() else None
+
+
+def _n(v) -> str:
+    return "" if v is None else str(int(round(v)))
+
+
+def _kind(market_id: str) -> str | None:
+    tail = market_id.rsplit(".", 1)[-1]
+    return tail if tail in ("horde", "alliance", "neutral") else None
+
+
+def build(svc, now: int | None = None) -> dict:
+    from ..flipping.engine import signal_for
+    now = now or svc.clock()
+    repo = svc.repo
+    today = epoch_day(now)
+    out: dict = {"v": FORMAT, "t": now // 1000, "markets": {}, "vendor": {}, "recipes": {}}
+    markets = [r["market_id"] for r in repo.query(
+        "SELECT DISTINCT market_id FROM price_daily WHERE day>=? AND market_id NOT LIKE '%.provisional%'", (today - 14,))]
+    for m in markets:
+        kind = _kind(m)
+        if not kind:
+            continue
+        keys = [r["item_key"] for r in repo.query(
+            "SELECT item_key, MAX(units_listed) u FROM price_daily WHERE market_id=? AND day>=? GROUP BY item_key "
+            "ORDER BY u DESC LIMIT ?", (m, today - 30, MAX_ITEMS)) if _ID.match(r["item_key"])]
+        names = svc.names(keys)
+        try:
+            fl = svc.flips(m)
+        except Exception as e:  # noqa: BLE001 - one failing list must not cost the whole file
+            log.warning("datafile flips %s: %s", m, e)
+            fl = {"opportunities": [], "signals": []}
+        sig = {s["item_key"]: s["signal"] for s in fl["signals"]}
+        items, latest = {}, 0
+        for k in keys:
+            a = analyse_item(repo, svc.h, m, k, now, names.get(k))
+            if a.market_value is None and a.hist_median_30d is None:
+                continue
+            s = sig.get(k) or signal_for(a).signal
+            items[int(k)] = ",".join((_n(a.market_value), _n(a.current_min if a.live else None),
+                                      _n((a.demand or {}).get("units_per_day")), _n(a.hist_median_30d), SIG.get(s, "")))
+            latest = max(latest, a.observed_at or 0)
+        mk: dict = {"id": m, "t": latest // 1000, "items": items,
+                    "deals": [{"id": int(o["item_key"]), "n": o.get("name") or "", "b": o["buy_below"],
+                               "u": o["units_available"], "s": o["expected_resale_unit"], "p": o["expected_net_profit"]}
+                              for o in fl["opportunities"][:25] if _ID.match(o["item_key"])],
+                    "watch": [int(r["item_key"]) for r in repo.query("SELECT item_key FROM watchlist WHERE market_id=?", (m,))
+                              if _ID.match(r["item_key"])]}
+        if kind != "neutral":
+            try:
+                cx = svc.cross_ah(m)["opportunities"][:30]
+            except Exception as e:  # noqa: BLE001
+                log.warning("datafile cross %s: %s", m, e)
+                cx = []
+            mk["cross"] = [{"id": int(o["item_key"]), "n": o.get("name") or "",
+                            "from": "n" if o["direction"].startswith("neutral") else kind[0],
+                            "b": o["buy_below"], "s": o["sell_unit"], "u": o["units"], "p": o["profit"]}
+                           for o in cx if _ID.match(o["item_key"])]
+        try:
+            vf = svc.vendor_flips_both(m)
+        except Exception as e:  # noqa: BLE001
+            log.warning("datafile vendor %s: %s", m, e)
+            vf = {"vendor_to_ah": [], "ah_to_vendor": []}
+        mk["vendorFlips"] = [{"id": int(o["item_id"]), "n": o.get("name") or "", "v": o.get("vendor_source") or "",
+                              "c": o.get("vendor_price") or 0, "s": o.get("ah_value") or 0, "p": o.get("profit_per_unit") or 0}
+                             for o in (vf.get("vendor_to_ah") or [])[:15] if o.get("item_id")]
+        mk["toVendor"] = [{"id": int(o["item_id"]), "n": o.get("name") or "", "b": o.get("max_unit") or o.get("cheapest") or 0,
+                           "s": o.get("vendor_sell") or 0, "u": o.get("units") or 0}
+                          for o in (vf.get("ah_to_vendor") or [])[:15] if o.get("item_id")]
+        wants = [(int(w["rid"]), int(w["n"])) for w in (repo.get_setting("shopping.list") or [])
+                 if str(w.get("rid", "")).isdigit() and int(w.get("n") or 0) > 0]
+        if wants:
+            try:
+                sl = svc.shopping_list(m, wants, craft_intermediates=bool(repo.get_setting("shopping.craft", True)))
+                mk["shopping"] = [{"id": int(x["item"]), "q": x["qty"], "max": x.get("max_unit") or 0,
+                                   "src": x.get("source") or ""} for x in sl["buy"]]
+            except Exception as e:  # noqa: BLE001
+                log.warning("datafile shopping %s: %s", m, e)
+        try:
+            cr = svc.crafting(m)["all"]
+        except Exception as e:  # noqa: BLE001
+            log.warning("datafile crafting %s: %s", m, e)
+            cr = []
+        rec = {}
+        for r in cr:
+            if r.get("complete") and r.get("material_cost") is not None:
+                out_id = (r.get("outputs") or [{}])[0].get("item_id") or 0
+                rec[int(r["recipe_id"])] = f"{int(r['material_cost'])},{int(r['profit'] or 0)},{int(out_id)}"
+        mk["recipes"] = rec
+        out["markets"][kind] = mk
+    for r in repo.query("SELECT item_id, MIN(price) p FROM vendor_price GROUP BY item_id"):
+        if r["p"]:
+            out["vendor"][int(r["item_id"])] = int(r["p"])
+    return out
+
+
+# ── Lua rendering ──────────────────────────────────────────────────────────
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _lua_str(s: str) -> str:
+    out = []
+    for ch in s:
+        o = ord(ch)
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif o < 32 or o == 127:
+            out.append(f"\\{o:03d}")
+        else:
+            out.append(ch)
+    return '"' + "".join(out).replace("\n", "\\n") + '"'
+
+
+def to_lua(v, indent: int = 0) -> str:
+    if v is None:
+        return "nil"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        return repr(round(v, 4))
+    if isinstance(v, str):
+        return _lua_str(v)
+    if isinstance(v, (list, tuple)):
+        return "{" + ",".join(to_lua(x, indent + 1) for x in v) + "}"
+    if isinstance(v, dict):
+        parts = []
+        for k, x in v.items():
+            if isinstance(k, int):
+                key = f"[{k}]"
+            elif _IDENT.match(str(k)):
+                key = str(k)
+            else:
+                key = "[" + _lua_str(str(k)) + "]"
+            parts.append(f"{key}={to_lua(x, indent + 1)}")
+        sep = ",\n" if indent == 0 else ","
+        return "{" + ("\n" if indent == 0 else "") + sep.join(parts) + ("\n" if indent == 0 else "") + "}"
+    raise TypeError(f"can't write {type(v).__name__} to Lua")
+
+
+def render(data: dict) -> str:
+    return ("-- Written by the Gold Intel app. Regenerated whenever prices change; edits are overwritten.\n"
+            f"GoldIntelData = {to_lua(data)}\n")
+
+
+def write(path: Path, data: dict) -> int:
+    text = render(data).encode("utf-8")
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(text)
+    os.replace(tmp, path)
+    return len(text)
+
+
+# ── background writer ──────────────────────────────────────────────────────
+class DataFileWorker:
+    """Rewrites the file when the data changes (checked every 2 minutes; at most every 5)."""
+
+    def __init__(self, db_path: str, sv_path_fn, every_s: float = 120, min_gap_s: float = 300) -> None:
+        self.db_path, self.sv_path_fn, self.every_s, self.min_gap_s = db_path, sv_path_fn, every_s, min_gap_s
+        self._wake = threading.Event()
+        self._last_token = None
+        self._last_at = 0.0
+
+    def trigger(self) -> None:
+        self._last_at = 0.0
+        self._wake.set()
+
+    def run_once(self, force: bool = False) -> dict:
+        from ..market.analysis import data_token
+        from ..services import Services
+        repo = SQLiteRepository(self.db_path)
+        try:
+            target = addon_dir(self.sv_path_fn())
+            if target is None:
+                st = {"state": "no_addon", "checked_at": now_ms()}
+                repo.set_setting("addon_data", st)
+                return st
+            token = data_token(repo)[1:] + (repr(repo.get_setting("shopping.list")),)
+            if not force and token == self._last_token:
+                return {"state": "unchanged"}
+            if not force and time.monotonic() - self._last_at < self.min_gap_s:
+                return {"state": "waiting"}
+            t0 = time.monotonic()
+            data = build(Services(repo))
+            size = write(target / FILE, data)
+            self._last_token, self._last_at = token, time.monotonic()
+            st = {"state": "ok", "path": str(target / FILE), "written_at": now_ms(), "bytes": size,
+                  "markets": {k: len(v["items"]) for k, v in data["markets"].items()},
+                  "seconds": round(time.monotonic() - t0, 1)}
+            repo.set_setting("addon_data", st)
+            return st
+        except Exception as e:  # noqa: BLE001
+            log.warning("addon data file: %s", e)
+            st = {"state": "error", "error": str(e)[:300], "checked_at": now_ms()}
+            try:
+                repo.set_setting("addon_data", st)
+            except Exception:  # noqa: BLE001
+                pass
+            return st
+        finally:
+            repo.close()
+
+    def start(self) -> threading.Thread:
+        def loop() -> None:
+            self._wake.wait(30)
+            while True:
+                self._wake.clear()
+                self.run_once()
+                self._wake.wait(self.every_s)
+        t = threading.Thread(target=loop, name="goldintel-addondata", daemon=True)
+        t.start()
+        return t

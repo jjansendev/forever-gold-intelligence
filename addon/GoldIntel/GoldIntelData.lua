@@ -1,0 +1,2 @@
+-- Replaced by the Gold Intel app with current prices (Settings -> In-game data). Until then the
+-- addon works without price data.

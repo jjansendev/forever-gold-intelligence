@@ -107,6 +107,10 @@ class App:
                                                     "attribution": s.repo.get_setting("attribution.everloot")})
         r("POST", r"/api/everloot/sync", self.trigger_everloot)
         r("GET", r"/api/hub", self.hub_status)
+        r("GET", r"/api/sales", lambda s, q, b: s.sales(_int(q, "days") or 30))
+        r("GET", r"/api/addon-data", lambda s, q, b: s.repo.get_setting("addon_data") or {"state": "not_written"})
+        r("POST", r"/api/addon-data", self.addon_data_now)
+        r("POST", r"/api/shopping-list/save", self.save_shopping_list)
         r("GET", r"/api/app-update", self.app_update)
         r("POST", r"/api/app-update/check", self.app_update_check)
         r("POST", r"/api/app-update/install", self.app_update_install)
@@ -179,9 +183,10 @@ class App:
     # Heavy read-only pages are cached until the data changes (new batch, rollup or game data) or for
     # CACHE_TTL_S at most, so switching between sections is instant. Any POST clears the cache.
     CACHEABLE = re.compile(r"^/api/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|"
-                           r"characters|portfolio|vendor-flips|shopping-list|best-days|my-items|scorecard|briefing)(/|$)")
+                           r"characters|portfolio|vendor-flips|shopping-list|best-days|my-items|scorecard|briefing|sales)(/|$)")
     CACHE_TTL_S = 300
-    _cache_epoch = 0          # bumped by background jobs that change results without a new batch
+    _cache_epoch = 0
+    NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/deals/seen", "/api/addon-data"})   # change no page data          # bumped by background jobs that change results without a new batch
 
     def _fingerprint(self, s) -> str:
         r = s.repo.one("""SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b,
@@ -194,7 +199,7 @@ class App:
 
     def dispatch(self, method: str, path: str, query: dict, body: bytes, *, warming: bool = False):
         s = self.services()
-        if method != "GET":
+        if method != "GET" and path not in self.NO_INVALIDATE:
             self._cache.clear()
             if self.warmer:
                 self.warmer.poke()                       # rebuild what the dashboard just showed
@@ -478,6 +483,7 @@ class App:
     backfill_worker = None
     everloot_worker = None
     hub_worker = None
+    datafile_worker = None
     update_checker = None
     guide_worker = None
     db_path = None
@@ -652,6 +658,23 @@ class App:
         subprocess.Popen([sys.executable, "--update"], creationflags=0x00000008 | 0x08000000,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
         return {"ok": True, "installing": info.get("latest")}
+
+    def addon_data_now(self, s, q, b):
+        if App.datafile_worker is None:
+            raise ApiError(409, "The in-game data file is turned off (GOLDINTEL_ADDON_DATA=0).")
+        return App.datafile_worker.run_once(force=True)
+
+    def save_shopping_list(self, s, q, b):
+        """The Shopping List page's recipes, kept here too so the in-game AH panel can show them."""
+        b = _json(b) or {}
+        items = [{"rid": int(w["rid"]), "n": max(1, min(10_000, int(w["n"])))} for w in b.get("items", [])
+                 if str(w.get("rid", "")).isdigit() and str(w.get("n", "")).isdigit()][:200]
+        s.repo.set_setting("shopping.list", items)
+        s.repo.set_setting("shopping.craft", bool(b.get("craft", True)))
+        s.repo.commit()
+        if App.datafile_worker:
+            App.datafile_worker.trigger()
+        return {"saved": len(items)}
 
     def hub_status(self, s, q, b):
         from ..sources.hub import hub_settings
@@ -856,6 +879,12 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
         w = AutoWatcher(db_path, os.environ.get("GOLDINTEL_SV") or None, os.environ.get("GOLDINTEL_WOW_DIR") or None)
         w.start()
         log.info("watching %s", w.path() or "(no WoW folder found yet)")
+    if os.environ.get("GOLDINTEL_ADDON_DATA", "1") != "0":
+        from ..companion.autowatch import find_saved_variables
+        from ..companion.datafile import DataFileWorker
+        sv = lambda: os.environ.get("GOLDINTEL_SV") or find_saved_variables(os.environ.get("GOLDINTEL_WOW_DIR") or None)  # noqa: E731
+        App.datafile_worker = DataFileWorker(db_path, sv)
+        App.datafile_worker.start()
     return srv
 
 

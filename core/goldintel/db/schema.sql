@@ -515,3 +515,22 @@ CREATE TABLE IF NOT EXISTS demand_daily (
     PRIMARY KEY (market_id, item_key, day)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_batch_market_src_time ON ingest_batch (market_id, source, scope, observed_at);
+
+-- ── Auction mail read by the addon (Mail.lua): sales, purchases, expired/cancelled ─────────────
+CREATE TABLE IF NOT EXISTS auction_mail (
+    mail_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    character_id INTEGER NOT NULL REFERENCES character(character_id),
+    kind         TEXT NOT NULL CHECK (kind IN ('sale','purchase','expired','cancelled')),
+    occurred_at  INTEGER NOT NULL,               -- when the mail arrived (from days left, +-1 min)
+    market_id    TEXT,                           -- from the sender: Horde/Alliance/Neutral auction house
+    item_id      INTEGER,
+    item_name    TEXT,
+    quantity     INTEGER NOT NULL,
+    gross        INTEGER,                        -- sale price / price paid (copper, whole auction)
+    cut          INTEGER,                        -- AH cut taken from a sale
+    deposit      INTEGER,
+    net          INTEGER,                        -- money attached to the sale mail
+    counterparty TEXT,
+    fingerprint  TEXT NOT NULL UNIQUE
+);
+CREATE INDEX IF NOT EXISTS ix_mail_item ON auction_mail (item_id, kind, occurred_at);

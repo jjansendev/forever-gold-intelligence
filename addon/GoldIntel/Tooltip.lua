@@ -1,0 +1,95 @@
+-- Item tooltips: market value, cheapest listing, demand, signal, the Neutral house, crafting and
+-- vendor prices from the Gold Intel app's data. Adds lines only; never changes anything else.
+-- Hold Shift for a full stack's value.
+local _, ns = ...
+local D = ns.data
+
+local GOLD = { 0.83, 0.69, 0.22 }
+local LABEL, VALUE = { 0.8, 0.8, 0.8 }, { 1, 1, 1 }
+local KIND = { horde = "Horde AH", alliance = "Alliance AH", neutral = "Neutral AH" }
+
+-- Pure: the lines for an item, as { left, right } pairs (right may be nil). Tested offline.
+function ns.tooltipLines(itemID, stack)
+  local s = GoldIntelDB.settings
+  if not s.tooltip or not D.ok() then return {} end
+  local kind = D.currentKind()
+  local e = D.item(itemID, kind)
+  local lines = {}
+  local mult = (stack and stack > 1) and stack or 1
+  local function amt(c) if not c then return nil end; return ns.money(c * mult) end
+  if e then
+    local age = D.age(kind)
+    table.insert(lines, { "Gold Intel" .. (mult > 1 and (" (x" .. mult .. ")") or ""),
+                          KIND[kind] .. (age and (", " .. ns.ago(age)) or ""), header = true })
+    if e.mv then table.insert(lines, { "Market value", amt(e.mv) }) end
+    if e.min then
+      table.insert(lines, { e.minLive and "Lowest (your search)" or "Lowest listed", amt(e.min) })
+    end
+    if e.med and e.med ~= e.mv then table.insert(lines, { "30-day median", amt(e.med) }) end
+    if s.tooltipDemand and e.dpd then
+      table.insert(lines, { "Demand", string.format("~%s/day (upper bound)", e.dpd >= 10 and tostring(math.floor(e.dpd + 0.5)) or tostring(e.dpd)) })
+    end
+    if e.sig and D.SIGNALS[e.sig] then table.insert(lines, { "Signal", D.SIGNALS[e.sig] }) end
+  end
+  if s.tooltipNeutral and kind ~= "neutral" then
+    local n = D.item(itemID, "neutral")
+    if n and (n.min or n.mv) then
+      if not e then table.insert(lines, { "Gold Intel", "", header = true }) end
+      table.insert(lines, { "Neutral AH", amt(n.min or n.mv) .. (n.min and "" or " (value)") })
+    end
+  end
+  if s.tooltipCraft then
+    local c = D.craftFor(itemID, kind)
+    if c then
+      if #lines == 0 then table.insert(lines, { "Gold Intel", "", header = true }) end
+      table.insert(lines, { "Craft cost", ns.money(c.cost) .. "  (profit " .. ns.money(c.profit) .. ")" })
+    end
+  end
+  if s.tooltipVendor then
+    local vb = D.vendorBuy(itemID)
+    if vb then
+      if #lines == 0 then table.insert(lines, { "Gold Intel", "", header = true }) end
+      table.insert(lines, { "Vendor sells for", amt(vb) })
+    end
+  end
+  return lines
+end
+
+local function add(tt, itemID)
+  if not itemID or ns.isSecret(itemID) or type(itemID) ~= "number" then return end
+  local stack
+  if IsShiftKeyDown and IsShiftKeyDown() then
+    local e = GoldIntelDB.items[itemID]
+    stack = e and e.stack
+  end
+  local ok, lines = pcall(ns.tooltipLines, itemID, stack)
+  if not ok then ns.logError("tooltip", lines); return end
+  if #lines == 0 then return end
+  for _, l in ipairs(lines) do
+    if l.header then
+      tt:AddDoubleLine(l[1], l[2] or "", GOLD[1], GOLD[2], GOLD[3], LABEL[1], LABEL[2], LABEL[3])
+    else
+      tt:AddDoubleLine(l[1], l[2] or "", LABEL[1], LABEL[2], LABEL[3], VALUE[1], VALUE[2], VALUE[3])
+    end
+  end
+  tt:Show()
+end
+
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+  TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tt, data)
+    if type(data) ~= "table" or not tt or not tt.AddDoubleLine then return end
+    local id = data.id
+    if ns.isSecret(id) then return end
+    add(tt, id)
+  end)
+elseif GameTooltip and GameTooltip.HookScript then
+  -- older clients: OnTooltipSetItem + the link's item id
+  local function onSet(tt)
+    local ok, _, link = pcall(tt.GetItem, tt)
+    if ok and type(link) == "string" and not ns.isSecret(link) then
+      add(tt, tonumber(string.match(link, "item:(%d+)")))
+    end
+  end
+  GameTooltip:HookScript("OnTooltipSetItem", onSet)
+  if ItemRefTooltip then ItemRefTooltip:HookScript("OnTooltipSetItem", onSet) end
+end

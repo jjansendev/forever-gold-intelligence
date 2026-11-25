@@ -183,6 +183,40 @@ class Services:
                 "items": sum(1 for r in series.values() if len(r) >= 14), "days": n_days,
                 "labels": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]}
 
+    def sales(self, days: int = 30, item_id: int | None = None) -> dict:
+        """Your auction sales, purchases and expiries from the mail the addon read (0.7.0+)."""
+        since = self.clock() - days * DAY_MS
+        where, args = "occurred_at>=?", [since]
+        if item_id is not None:
+            where += " AND item_id=?"
+            args.append(item_id)
+        items = self.repo.query(f"""
+            SELECT item_id, MAX(item_name) name,
+                   SUM(CASE WHEN kind='sale' THEN quantity ELSE 0 END) sold,
+                   SUM(CASE WHEN kind='sale' THEN gross ELSE 0 END) gross,
+                   SUM(CASE WHEN kind='sale' THEN cut ELSE 0 END) cut,
+                   SUM(CASE WHEN kind='sale' THEN net ELSE 0 END) net,
+                   SUM(CASE WHEN kind='sale' THEN 1 ELSE 0 END) sales,
+                   SUM(CASE WHEN kind='expired' THEN quantity ELSE 0 END) expired,
+                   SUM(CASE WHEN kind='cancelled' THEN quantity ELSE 0 END) cancelled,
+                   SUM(CASE WHEN kind='purchase' THEN quantity ELSE 0 END) bought,
+                   SUM(CASE WHEN kind='purchase' THEN gross ELSE 0 END) paid,
+                   MAX(CASE WHEN kind='sale' THEN occurred_at END) last_sale
+            FROM auction_mail WHERE {where} GROUP BY COALESCE(item_id, item_name) ORDER BY net DESC""", tuple(args))
+        for r in items:
+            r["avg_unit"] = round(r["gross"] / r["sold"]) if r["sold"] else None
+            listed = (r["sold"] or 0) + (r["expired"] or 0)
+            r["sell_through"] = round(r["sold"] / listed, 3) if listed else None
+        tot = {k: sum((r[k] or 0) for r in items) for k in ("sold", "gross", "cut", "net", "sales", "expired", "bought", "paid")}
+        listed = tot["sold"] + tot["expired"]
+        tot["sell_through"] = round(tot["sold"] / listed, 3) if listed else None
+        recent = self.repo.query(
+            f"SELECT m.*, c.name AS character FROM auction_mail m LEFT JOIN character c USING (character_id) "
+            f"WHERE {where.replace('occurred_at', 'm.occurred_at').replace('item_id', 'm.item_id')} "
+            "ORDER BY m.occurred_at DESC LIMIT 100", tuple(args))
+        return {"days": days, "totals": tot, "items": items, "recent": recent,
+                "note": "From your auction mail (addon 0.7.0+), recorded when you open the mailbox. Sell-through = sold / (sold + expired)."}
+
     def item_detail(self, market_id: str, item_key: str, days: int = 60) -> dict:
         now = self.clock()
         iid, variant = split_item_key(item_key)
@@ -205,7 +239,9 @@ class Services:
             "AND s2.location=inventory_snapshot.location)", (iid,)))
         sig = signal_for(a, held_units=held)
         depth = depth_costs(current_listings(self.repo, market_id, item_key, a.observed_at)) if a.observed_at else None
+        your_sales = self.sales(30, item_id=iid)["items"]
         return {"analysis": a.to_dict(), "meta": meta, "variant": variant, "history": hist,
+                "your_sales": your_sales[0] if your_sales else None,
                 "listings": listings, "snapshots": obs, "held_units": held, "signal": sig.__dict__, "depth": depth,
                 "weekdays": self.weekday_profile(market_id, item_key)}
 

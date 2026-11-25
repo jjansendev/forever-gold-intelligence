@@ -1,0 +1,266 @@
+-- A small stand-in for the WoW API, enough to load Gold Intel and drive its logic offline.
+-- Tests set mock state (MOCK.*) and fire events with fire(event, ...).
+MOCK = {
+  time = 1795600000, gametime = 1000, player = "Tester", faction = "Horde", zone = "Orgrimmar", subzone = "",
+  money = 1000000, bags = {}, items = {}, merchant = nil, inbox = {}, owned = {}, replicate = {},
+  commodity = {}, itemResults = {}, calls = {}, printed = {}, blocked = {}, combat = false, npcFaction = "Horde",
+}
+local frames, timers = {}, {}
+
+-- ── generic UI objects ────────────────────────────────────────────────────
+local Obj = {}
+Obj.__index = function(t, k)
+  local v = rawget(Obj, k)
+  if v then return v end
+  return function() return nil end            -- any other widget method: harmless no-op
+end
+function Obj.new(kind, name, parent)
+  local o = setmetatable({ _kind = kind, _name = name, _parent = parent, _scripts = {}, _events = {},
+                           _shown = true, _text = nil, _children = {} }, Obj)
+  if name then _G[name] = o end
+  return o
+end
+function Obj:SetScript(s, fn) self._scripts[s] = fn end
+function Obj:GetScript(s) return self._scripts[s] end
+function Obj:HookScript(s, fn)
+  local old = self._scripts[s]
+  self._scripts[s] = function(...) if old then old(...) end; fn(...) end
+end
+function Obj:RegisterEvent(e) self._events[e] = true; frames[self] = true end
+function Obj:UnregisterEvent(e) self._events[e] = nil end
+function Obj:UnregisterAllEvents() self._events = {} end
+function Obj:RegisterForClicks() end
+function Obj:Show() self._shown = true end
+function Obj:Hide() self._shown = false; if self._scripts.OnHide then self._scripts.OnHide(self) end end
+function Obj:IsShown() return self._shown end
+function Obj:IsVisible() return self._shown end
+function Obj:SetShown(v) if v then self:Show() else self:Hide() end end
+function Obj:SetText(t) self._text = t end
+function Obj:GetText() return self._text end
+function Obj:SetFormattedText(f, ...) self._text = string.format(f, ...) end
+function Obj:SetChecked(v) self._checked = v and true or false end
+function Obj:GetChecked() return self._checked end
+function Obj:GetWidth() return 100 end
+function Obj:GetHeight() return 20 end
+function Obj:GetStringWidth() return 50 end
+function Obj:GetName() return self._name end
+function Obj:GetParent() return self._parent end
+function Obj:CreateFontString(name) local o = Obj.new("FontString", name, self); table.insert(self._children, o); return o end
+function Obj:CreateTexture(name) return Obj.new("Texture", name, self) end
+function Obj:CreateAnimationGroup() return Obj.new("AnimationGroup") end
+function Obj:IsOwned(o) return self._owner == o end
+function Obj:SetOwner(o) self._owner = o; self._lines = {} end
+function Obj:AddLine(t) self._lines = self._lines or {}; table.insert(self._lines, t) end
+function Obj:AddDoubleLine(l, r) self._lines = self._lines or {}; table.insert(self._lines, tostring(l) .. " = " .. tostring(r)) end
+function Obj:NumLines() return #(self._lines or {}) end
+function Obj:GetMinimapShape() return "ROUND" end
+function Obj:GetCenter() return 50, 50 end
+function Obj:GetEffectiveScale() return 1 end
+function Obj:Click() if self._scripts.OnClick then self._scripts.OnClick(self, "LeftButton") end end
+function Obj:SetAmount(v) self._amount = v end
+function Obj:GetAmount() return self._amount end
+
+function CreateFrame(kind, name, parent, template)
+  local o = Obj.new(kind, name, parent)
+  if template and template:find("EditBox") then o._kind = "EditBox" end
+  return o
+end
+
+MockObj = Obj
+UIParent = Obj.new("Frame", "UIParent")
+Minimap = Obj.new("Frame", "Minimap")
+GameTooltip = Obj.new("GameTooltip", "GameTooltip")
+ItemRefTooltip = Obj.new("GameTooltip", "ItemRefTooltip")
+DEFAULT_CHAT_FRAME = { AddMessage = function(_, m) table.insert(MOCK.printed, m) end }
+UIErrorsFrame = { AddMessage = function(_, m) table.insert(MOCK.printed, "[err] " .. m) end }
+
+-- fire an event at every frame that registered it
+function fire(event, ...)
+  for f in pairs(frames) do
+    if f._events[event] and f._scripts.OnEvent then f._scripts.OnEvent(f, event, ...) end
+  end
+end
+
+-- ── timers ────────────────────────────────────────────────────────────────
+local function addTimer(delay, fn, iterations)
+  local t = { at = MOCK.gametime + delay, fn = fn, every = delay, left = iterations, cancelled = false }
+  function t:Cancel() self.cancelled = true end
+  function t:IsCancelled() return self.cancelled end
+  table.insert(timers, t)
+  return t
+end
+C_Timer = {
+  After = function(d, fn) addTimer(d, fn, 1) end,
+  NewTimer = function(d, fn) return addTimer(d, fn, 1) end,
+  NewTicker = function(d, fn, n) return addTimer(d, fn, n or math.huge) end,
+}
+-- run timers due within `seconds` of mock time (also advances server time)
+function advance(seconds)
+  local stop = MOCK.gametime + seconds
+  while true do
+    table.sort(timers, function(a, b) return a.at < b.at end)
+    local t = timers[1]
+    if not t or t.at > stop then break end
+    table.remove(timers, 1)
+    MOCK.time = MOCK.time + (t.at - MOCK.gametime)
+    MOCK.gametime = t.at
+    if not t.cancelled then
+      t.fn(t)
+      t.left = t.left - 1
+      if t.left > 0 and not t.cancelled then t.at = MOCK.gametime + math.max(t.every, 0.001); table.insert(timers, t) end
+    end
+  end
+  MOCK.time = MOCK.time + (stop - MOCK.gametime)
+  MOCK.gametime = stop
+end
+
+-- ── globals and helpers WoW provides ──────────────────────────────────────
+unpack = table.unpack
+function wipe(t) for k in pairs(t) do t[k] = nil end; return t end
+tinsert, tremove = table.insert, table.remove
+format = string.format
+function strsplit(sep, s)
+  local out = {}
+  for part in string.gmatch(s .. sep, "(.-)" .. sep:gsub("%p", "%%%0")) do table.insert(out, part) end
+  return table.unpack(out)
+end
+function strtrim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
+function hooksecurefunc(a, b, c)
+  if type(a) == "table" then
+    local old = a[b]; a[b] = function(...) local r = { old(...) }; c(...); return table.unpack(r) end
+  else
+    local old = _G[a]; _G[a] = function(...) local r = { old(...) }; b(...); return table.unpack(r) end
+  end
+end
+function debugprofilestop() return os.clock() * 1000 end
+function GetTime() return MOCK.gametime end
+function GetServerTime() return MOCK.time end
+function time() return MOCK.time end
+function GetBuildInfo() return "1.60.1", "99999" end
+function GetCurrentRegion() return 1 end
+function GetRealmName() return "Forever" end
+function UnitName(u) if u == "player" then return MOCK.player end; return MOCK.npcName end
+function UnitGUID(u) if u == "player" then return "Player-1-00000001" end; return MOCK.npcGUID end
+function UnitClass() return "Mage", "MAGE" end
+function UnitRace() return "Orc", "Orc" end
+function UnitLevel() return 60 end
+function UnitExists(u) return u == "player" or MOCK.npcGUID ~= nil end
+function UnitFactionGroup(u) if u == "player" then return MOCK.faction end; return MOCK.npcFaction end
+function GetZoneText() return MOCK.zone end
+function GetSubZoneText() return MOCK.subzone end
+function GetRealZoneText() return MOCK.zone end
+function GetMoney() return MOCK.money end
+function InCombatLockdown() return MOCK.combat end
+function IsShiftKeyDown() return MOCK.shift end
+function GetCursorPosition() return 0, 0 end
+function ReloadUI() MOCK.reloaded = true end
+C_UI = { Reload = function() MOCK.reloaded = true end }
+issecretvalue = function(v) return type(v) == "table" and v.__secret == true end
+function GetMoneyString(c) return string.format("%dg %ds %dc", c // 10000, (c // 100) % 100, c % 100) end
+NUM_BAG_SLOTS = 4
+Enum = { TooltipDataType = { Item = 0 }, AuctionHouseSortOrder = { Price = 0 }, ItemQuality = { Poor = 0 },
+         BagIndex = { CharacterBankTab_1 = 6 } }
+SOUNDKIT = {}
+function PlaySound() end
+
+-- items: MOCK.items[id] = { name, quality, sell, stack, classID }
+local function itemInfo(id)
+  local i = MOCK.items[id]
+  if not i then return nil end
+  return i.name, "|cffffffff|Hitem:" .. id .. "|h[" .. i.name .. "]|h|r", i.quality or 1, i.ilvl or 10, 1, "", "", i.stack or 20, "",
+         134400, i.sell or 0, i.classID or 7, 0
+end
+C_Item = { GetItemInfo = itemInfo, GetItemID = function(loc) return loc and loc.itemID end,
+           GetItemInfoInstant = function(id) return id end, RequestLoadItemDataByID = function() end }
+
+-- bags: MOCK.bags[bag][slot] = { itemID, stackCount, quality, hasNoValue }
+C_Container = {
+  GetContainerNumSlots = function(bag) return MOCK.bags[bag] and 16 or 0 end,
+  GetContainerItemInfo = function(bag, slot) return MOCK.bags[bag] and MOCK.bags[bag][slot] end,
+  UseContainerItem = function(bag, slot)
+    table.insert(MOCK.calls, "UseContainerItem " .. bag .. "," .. slot)
+    if MOCK.blockUse then fire("ADDON_ACTION_BLOCKED", "GoldIntel", "UseContainerItem()"); return end
+    local it = MOCK.bags[bag] and MOCK.bags[bag][slot]
+    if it then MOCK.money = MOCK.money + (MOCK.items[it.itemID].sell or 0) * (it.stackCount or 1); MOCK.bags[bag][slot] = nil end
+  end,
+}
+
+-- merchant
+function GetMerchantNumItems() return MOCK.merchant and #MOCK.merchant or 0 end
+function GetMerchantItemID(i) return MOCK.merchant and MOCK.merchant[i] and MOCK.merchant[i].itemID end
+C_MerchantFrame = { GetItemInfo = function(i) local m = MOCK.merchant and MOCK.merchant[i]; return m and { price = m.price, stackCount = 1, numAvailable = -1 } end }
+MerchantFrame = Obj.new("Frame", "MerchantFrame")
+
+-- mail: MOCK.inbox[i] = { sender, subject, money, daysLeft, invoice = { type, itemName, buyer, bid, buyout, deposit, cut, count } }
+function GetInboxNumItems() return #MOCK.inbox, #MOCK.inbox end
+function GetInboxHeaderInfo(i)
+  local m = MOCK.inbox[i]
+  if not m then return nil end
+  --       packageIcon, stationeryIcon, sender, subject, money, CODAmount, daysLeft, hasItem, wasRead, wasReturned, textCreated, canReply, isGM
+  return nil, nil, m.sender, m.subject, m.money or 0, 0, m.daysLeft or 29.9, m.hasItem, false, false, true, false, false
+end
+function GetInboxInvoiceInfo(i)
+  local inv = MOCK.inbox[i] and MOCK.inbox[i].invoice
+  if not inv then return nil end
+  return inv.type, inv.itemName, inv.buyer, inv.bid, inv.buyout, inv.deposit, inv.cut, 0, 0, 0, inv.count
+end
+function GetInboxItem(i) local m = MOCK.inbox[i]; if m and m.item then return m.item.name, m.item.itemID, nil, m.item.count end end
+
+-- auction house
+AuctionHouseFrameDisplayMode = { Buy = "Buy", ItemSell = "ItemSell", CommoditiesSell = "CommoditiesSell" }
+C_AuctionHouse = {
+  ReplicateItems = function() table.insert(MOCK.calls, "ReplicateItems") end,
+  GetNumReplicateItems = function() return #MOCK.replicate end,
+  GetReplicateItemInfo = function(i)
+    local r = MOCK.replicate[i + 1]
+    -- name, texture, count, quality, usable, level, levelType, minBid, minIncrement, buyout, bidAmount,
+    -- highBidder, bidderFullName, owner, ownerFullName, saleStatus, itemID, hasAllInfo
+    return r.name, 0, r.count, r.quality or 1, true, 1, "", 0, 0, r.buyout, 0, false, nil, r.owner, r.owner, 0, r.itemID, true
+  end,
+  GetReplicateItemLink = function() return nil end,
+  QueryOwnedAuctions = function() end,
+  GetNumOwnedAuctions = function() return #MOCK.owned end,
+  GetOwnedAuctionInfo = function(i) return MOCK.owned[i] end,
+  MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
+  SendSearchQuery = function(key) table.insert(MOCK.calls, "SendSearchQuery " .. key.itemID); MOCK.lastSearch = key.itemID end,
+  SendBrowseQuery = function(q) table.insert(MOCK.calls, "SendBrowseQuery " .. tostring(q.searchString)) end,
+  IsThrottledMessageSystemReady = function() return true end,
+  GetNumCommoditySearchResults = function(id) return #(MOCK.commodity[id] or {}) end,
+  GetCommoditySearchResultInfo = function(id, i) return MOCK.commodity[id] and MOCK.commodity[id][i] end,
+  HasFullCommoditySearchResults = function() return true end,
+  GetNumItemSearchResults = function(key) return #(MOCK.itemResults[key.itemID] or {}) end,
+  GetItemSearchResultInfo = function(key, i) return MOCK.itemResults[key.itemID] and MOCK.itemResults[key.itemID][i] end,
+}
+
+-- tooltips (modern data-driven API)
+TooltipDataProcessor = { calls = {} }
+function TooltipDataProcessor.AddTooltipPostCall(kind, fn) TooltipDataProcessor.calls[kind] = fn end
+function showItemTooltip(itemID)
+  GameTooltip:SetOwner(UIParent)
+  local fn = TooltipDataProcessor.calls[Enum.TooltipDataType.Item]
+  if fn then fn(GameTooltip, { type = 0, id = itemID }) end
+  return GameTooltip._lines or {}
+end
+
+-- settings panel API
+Settings = { categories = {} }
+function Settings.RegisterCanvasLayoutCategory(frame, name) local c = { frame = frame, name = name, ID = name }; return c end
+function Settings.RegisterAddOnCategory(c) table.insert(Settings.categories, c) end
+function Settings.OpenToCategory(id) MOCK.openedSettings = id end
+
+-- trade skills
+C_TradeSkillUI = {
+  GetAllRecipeIDs = function() return MOCK.recipeIDs or {} end,
+  GetRecipeInfo = function(id) return MOCK.recipeInfo and MOCK.recipeInfo[id] end,
+  GetRecipeSchematic = function() return nil end,
+  GetBaseProfessionInfo = function() return MOCK.openProfession end,
+  GetChildProfessionInfo = function() return MOCK.openProfession end,
+  OpenRecipe = function(id) table.insert(MOCK.calls, "OpenRecipe " .. id) end,
+  GetAllProfessionTradeSkillLines = function() return {} end,
+}
+EventRegistry = { callbacks = {} }
+function EventRegistry:RegisterCallback(ev, fn, owner) self.callbacks[ev] = function(...) fn(owner, ...) end end
+function EventRegistry:TriggerEvent(ev, ...) if self.callbacks[ev] then self.callbacks[ev](...) end end
+SlashCmdList = {}
+BANK_CONTAINER, NUM_BANKBAGSLOTS = -1, 6
+AuctionHouseFrame = Obj.new("Frame", "AuctionHouseFrame")

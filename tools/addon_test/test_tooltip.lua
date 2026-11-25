@@ -1,0 +1,59 @@
+local T = {}
+
+function T._data()
+  return { v = 1, t = MOCK.time, vendor = { [2320] = 10 },
+    markets = {
+      horde = { t = MOCK.time - 7200, items = { [2589] = "120,110,45.5,130,B", [2320] = "15,,,14," },
+                recipes = { [3275] = "220,180,1251" } },
+      neutral = { t = MOCK.time - 3600, items = { [2589] = "190,185,8,200," } },
+    } }
+end
+
+function T.lines_for_a_priced_item(ns)
+  local lines = ns.tooltipLines(2589)
+  expect(lines[1].header and lines[1][2]:find("Horde AH, 2 h ago"), "header with house and age")
+  local text = {}
+  for _, l in ipairs(lines) do text[#text + 1] = l[1] .. "=" .. tostring(l[2]) end
+  local all = table.concat(text, "\n")
+  expect(all:find("Market value=|cffc7c7cf1s|r |cffeda55f20c|r", 1, true), all)
+  expect(all:find("Lowest listed"), "lowest")
+  expect(all:find("Demand=~46/day"), "demand rounded")
+  expect(all:find("Signal=Buy"), "signal")
+  expect(all:find("Neutral AH=|cffc7c7cf1s|r |cffeda55f85c|r", 1, true), "neutral price: " .. all)
+end
+
+function T.stack_multiplies_and_vendor_and_craft(ns)
+  local lines = ns.tooltipLines(2320, 20)
+  local all = {}
+  for _, l in ipairs(lines) do all[#all + 1] = l[1] .. "=" .. tostring(l[2]) end
+  all = table.concat(all, "\n")
+  expect(all:find("(x20)", 1, true), "stack header")
+  expect(all:find("Market value=|cffc7c7cf3s|r", 1, true), "15c x 20 = 3s: " .. all)
+  expect(all:find("Vendor sells for=|cffc7c7cf2s|r", 1, true), "vendor 10c x 20")
+  local craft = ns.tooltipLines(1251)
+  expect(contains({ craft[2][1] }, "Craft cost") and craft[2][2]:find("profit"), "craft line")
+end
+
+function T.hooked_into_tooltips_and_session_prices_win(ns)
+  local shown = showItemTooltip(2589)
+  expect(contains(shown, "Market value"), "lines added to GameTooltip")
+  ns.data.seen(2589, 99, "horde")
+  local e = ns.data.item(2589, "horde")
+  expectEq(e.min, 99, "this session's search beats the file")
+  expect(e.minLive, "marked live")
+end
+
+function T.no_data_no_lines(ns)
+  GoldIntelData = nil
+  expectEq(#ns.tooltipLines(2589), 0)
+end
+
+function T.neutral_house_when_standing_there(ns)
+  MOCK.subzone = "Booty Bay"
+  fire("AUCTION_HOUSE_SHOW")
+  expectEq(ns.data.currentKind(), "neutral")
+  local lines = ns.tooltipLines(2589)
+  expect(lines[1][2]:find("Neutral AH"), "neutral header")
+end
+
+return T

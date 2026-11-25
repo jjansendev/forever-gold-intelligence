@@ -1,0 +1,165 @@
+-- Minimap button (drag it around the minimap) and the options panel (Game Menu > Options > AddOns >
+-- Gold Intel, or /gi options).
+local _, ns = ...
+
+-- ── options panel ──────────────────────────────────────────────────────────
+local OPTIONS = {
+  { key = "tooltip", label = "Show Gold Intel prices in item tooltips" },
+  { key = "tooltipDemand", label = "  ...including demand (units/day)", indent = true },
+  { key = "tooltipNeutral", label = "  ...including the Neutral AH price", indent = true },
+  { key = "tooltipCraft", label = "  ...including craft cost and profit", indent = true },
+  { key = "tooltipVendor", label = "  ...including vendor prices", indent = true },
+  { key = "ahPanel", label = "Show the Gold Intel panel at the Auction House" },
+  { key = "autoScan", label = "Scan automatically when the Auction House opens (every 15 min at most)" },
+  { key = "undercutWarning", label = "Warn when you've been undercut (after a scan)" },
+  { key = "profPanel", label = "Show the profit panel next to the profession window" },
+  { key = "neutralReminder", label = "Remind me to scan in Gadgetzan / Booty Bay / Everlook when Neutral prices are stale" },
+  { key = "sellJunk", label = "Sell grey junk automatically at vendors" },
+  { key = "promptSave", label = "Offer to save after a scan or farming session" },
+  { key = "minimapShown", label = "Show the minimap button" },
+}
+
+local category
+
+local function getOpt(key)
+  local s = GoldIntelDB.settings
+  if key == "minimapShown" then return not (s.minimap and s.minimap.hide) end
+  return s[key] and true or false
+end
+
+local function setOpt(key, v)
+  local s = GoldIntelDB.settings
+  if key == "minimapShown" then
+    s.minimap.hide = not v
+    if ns.minimapButton then ns.minimapButton:SetShown(v) end
+  else
+    s[key] = v
+    if key == "sellJunk" and v then s.sellJunkBlocked = nil end
+  end
+end
+ns.setOption, ns.getOption = setOpt, getOpt
+
+local function buildPanel()
+  local p = CreateFrame("Frame", "GoldIntelOptionsPanel")
+  p.name = "Gold Intel"
+  local title = p:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+  title:SetPoint("TOPLEFT", 16, -16)
+  title:SetText("Gold Intel |cff888888v" .. ns.VERSION .. "|r")
+  local sub = p:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+  sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
+  sub:SetText("Prices come from the Gold Intel app (GoldIntelData.lua); they refresh when you log in or save (/gi save).")
+  p.checks = {}
+  for i, o in ipairs(OPTIONS) do
+    local cb = CreateFrame("CheckButton", nil, p, "UICheckButtonTemplate")
+    cb:SetPoint("TOPLEFT", o.indent and 36 or 16, -56 - (i - 1) * 26)
+    local label = cb:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    label:SetPoint("LEFT", cb, "RIGHT", 4, 0)
+    label:SetText(o.label)
+    cb:SetScript("OnClick", function(self) setOpt(o.key, self:GetChecked() and true or false) end)
+    cb.key = o.key
+    p.checks[i] = cb
+  end
+  p:SetScript("OnShow", function(self) for _, cb in ipairs(self.checks) do cb:SetChecked(getOpt(cb.key)) end end)
+  return p
+end
+
+ns.on("PLAYER_LOGIN", function()
+  local p = buildPanel()
+  ns.optionsPanel = p
+  if Settings and Settings.RegisterCanvasLayoutCategory then
+    category = Settings.RegisterCanvasLayoutCategory(p, "Gold Intel")
+    Settings.RegisterAddOnCategory(category)
+  elseif InterfaceOptions_AddCategory then
+    InterfaceOptions_AddCategory(p)
+  end
+end)
+
+function ns.openOptions()
+  if Settings and Settings.OpenToCategory and category then
+    Settings.OpenToCategory(category.ID or category:GetID())
+  elseif InterfaceOptionsFrame_OpenToCategory and ns.optionsPanel then
+    InterfaceOptionsFrame_OpenToCategory(ns.optionsPanel)
+    InterfaceOptionsFrame_OpenToCategory(ns.optionsPanel)
+  else
+    ns.print("Options: /gi tooltip, /gi junk, /gi panel, /gi minimap (each toggles).")
+  end
+end
+
+-- ── minimap button ─────────────────────────────────────────────────────────
+local RADIUS = 80
+local atan2 = math.atan2 or function(y, x) return math.atan(y, x) end   -- 5.1 has atan2 (WoW)
+
+local function place(b)
+  local a = math.rad(GoldIntelDB.settings.minimap.angle or 205)
+  b:ClearAllPoints()
+  b:SetPoint("CENTER", Minimap, "CENTER", math.cos(a) * RADIUS, math.sin(a) * RADIUS)
+end
+
+function ns.minimapAngleFromCursor(cx, cy, mx, my, scale)
+  return math.deg(atan2(cy / scale - my, cx / scale - mx)) % 360
+end
+
+ns.on("PLAYER_LOGIN", function()
+  if not Minimap then return end
+  local b = CreateFrame("Button", "GoldIntelMinimapButton", Minimap)
+  b:SetSize(31, 31)
+  b:SetFrameStrata("MEDIUM")
+  b:SetFrameLevel(8)
+  local icon = b:CreateTexture(nil, "BACKGROUND")
+  icon:SetTexture("Interface\\Icons\\INV_Misc_Coin_01")
+  icon:SetSize(20, 20)
+  icon:SetPoint("CENTER", 0, 1)
+  local border = b:CreateTexture(nil, "OVERLAY")
+  border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+  border:SetSize(53, 53)
+  border:SetPoint("TOPLEFT")
+  b:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+  b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  b:RegisterForDrag("LeftButton")
+  b:SetScript("OnClick", function(_, mouse)
+    if mouse == "RightButton" then ns.openOptions() else ns.toggleUI() end
+  end)
+  b:SetScript("OnDragStart", function(self)
+    self:SetScript("OnUpdate", function()
+      local mx, my = Minimap:GetCenter()
+      local cx, cy = GetCursorPosition()
+      GoldIntelDB.settings.minimap.angle = ns.minimapAngleFromCursor(cx, cy, mx, my, Minimap:GetEffectiveScale())
+      place(self)
+    end)
+  end)
+  b:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+  b:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:AddLine("Gold Intel")
+    local age = ns.data.age(ns.data.playerKind())
+    GameTooltip:AddLine(ns.data.ok() and ("Prices from " .. ns.ago(age)) or "No price data yet", 1, 1, 1)
+    GameTooltip:AddLine("Left-click: open  ·  Right-click: options  ·  Drag: move", 0.6, 0.8, 1)
+    GameTooltip:Show()
+  end)
+  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  place(b)
+  b:SetShown(not GoldIntelDB.settings.minimap.hide)
+  ns.minimapButton = b
+end)
+
+-- ── more slash commands (/gi options, panel, quick, junk, tooltip, minimap) ──
+local base = SlashCmdList.GOLDINTEL
+SlashCmdList.GOLDINTEL = function(msg)
+  local cmd = string.lower(strtrim(msg or ""))
+  local toggles = { tooltip = "tooltip", junk = "sellJunk", minimap = "minimapShown", reminder = "neutralReminder" }
+  if cmd == "options" or cmd == "config" then
+    ns.openOptions()
+  elseif cmd == "panel" then
+    ns.ah.toggle()
+  elseif cmd == "quick" then
+    if ns.scan.ahOpen then ns.ah.quickStart() else ns.print("Open the Auction House first.") end
+  elseif cmd == "selljunk" then
+    ns.sellJunk(true)
+  elseif toggles[cmd] then
+    local k = toggles[cmd]
+    setOpt(k, not getOpt(k))
+    ns.print(cmd .. ": " .. (getOpt(k) and "on" or "off"))
+  else
+    base(msg)
+  end
+end

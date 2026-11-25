@@ -1,0 +1,84 @@
+"""GoldIntelData.lua: built from the database, valid Lua, written next to the addon, kept on updates."""
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+from goldintel.companion import datafile
+from goldintel.db.repository import SQLiteRepository
+from goldintel.services import Services
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import luarun  # noqa: E402
+
+
+def test_lua_rendering_escapes_and_keys():
+    s = datafile.render({"a": 'x"y\\z\nq', 5: [1, None, True], "bad key": 1.5})
+    assert '\\"' in s and "\\\\" in s and "\\010" in s and "[5]={1,nil,true}" in s and '["bad key"]=1.5' in s
+    if luarun.find_lib():
+        L = luarun.Lua()
+        assert L.run((s + 'assert(GoldIntelData.a == "x\\"y\\\\z\\nq")').encode(), "t") is None
+
+
+def test_addon_dir_from_saved_variables_path(tmp_path):
+    sv = tmp_path / "_forever_" / "WTF" / "Account" / "ACC" / "SavedVariables" / "GoldIntel.lua"
+    sv.parent.mkdir(parents=True)
+    assert datafile.addon_dir(str(sv)) is None                        # addon not installed
+    (tmp_path / "_forever_" / "Interface" / "AddOns" / "GoldIntel").mkdir(parents=True)
+    assert datafile.addon_dir(str(sv)).name == "GoldIntel"
+
+
+@pytest.fixture
+def market_db(tmp_path):
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_cross_ah import build
+    svc = build()
+    return svc
+
+
+def test_build_has_items_lists_and_loads_in_lua(market_db):
+    svc = market_db
+    svc.repo.set_setting("shopping.list", [{"rid": 1, "n": 2}])
+    d = datafile.build(svc)
+    assert {"horde", "neutral"} <= set(d["markets"])
+    h = d["markets"]["horde"]
+    assert h["items"] and all(isinstance(k, int) for k in h["items"])
+    mv, mn, dpd, med, sig = next(iter(h["items"].values())).split(",")
+    assert mv.isdigit() and sig in ("", "B", "S", "K", "A", "H")
+    assert h["cross"] and {"id", "n", "from", "b", "s", "u", "p"} <= set(h["cross"][0])
+    if luarun.find_lib():
+        L = luarun.Lua()
+        assert L.run((datafile.render(d) + "assert(type(GoldIntelData.markets.horde.items) == 'table')").encode(), "d") is None
+
+
+def test_worker_writes_file_and_skips_when_unchanged(tmp_path, market_db):
+    import shutil
+    db = tmp_path / "w.db"
+    market_db.repo.conn.commit()
+    market_db.repo.conn.execute(f"VACUUM INTO '{db}'")
+    sv = tmp_path / "_forever_" / "WTF" / "Account" / "A" / "SavedVariables" / "GoldIntel.lua"
+    sv.parent.mkdir(parents=True)
+    addon = tmp_path / "_forever_" / "Interface" / "AddOns" / "GoldIntel"
+    addon.mkdir(parents=True)
+    w = datafile.DataFileWorker(str(db), lambda: str(sv), min_gap_s=0)
+    st = w.run_once()
+    assert st["state"] == "ok" and (addon / "GoldIntelData.lua").read_text().startswith("-- Written by the Gold Intel app")
+    assert w.run_once()["state"] == "unchanged"
+    shutil.rmtree(addon)
+    assert datafile.DataFileWorker(str(db), lambda: str(sv)).run_once()["state"] == "no_addon"
+
+
+def test_windows_addon_update_keeps_the_data_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    spec = importlib.util.spec_from_file_location("gw2", ROOT / "windows" / "goldintel_win.py")
+    win = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(win)
+    wow = tmp_path / "_forever_"
+    dst = wow / "Interface" / "AddOns" / "GoldIntel"
+    dst.mkdir(parents=True)
+    (dst / "GoldIntel.toc").write_text("## Version: 0.0.1\n")
+    (dst / "GoldIntelData.lua").write_text("GoldIntelData = {v=1}\n")
+    assert win.sync_addon(wow, lambda q, yes_no=False: True) == "updated"
+    assert (dst / "GoldIntelData.lua").read_text() == "GoldIntelData = {v=1}\n"

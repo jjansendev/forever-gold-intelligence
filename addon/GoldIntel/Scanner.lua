@@ -42,6 +42,7 @@ local function finish(state, message)
     end
   end
   local saved = current and #current.entries or 0
+  if current and state == "complete" and ns.afterFullScan then ns.afterFullScan() end
   current = nil
   setState(state, message)
   if state ~= "complete" then ns.print("Scan " .. state .. ": " .. tostring(message)) end
@@ -70,11 +71,12 @@ function ns.startScan()
     id = ns.charKey() .. "-" .. tostring(ns.now()), t = ns.now(), mode = "replicate",
     faction = string.lower(UnitFactionGroup("player") or "unknown"),
     zone = GetZoneText(), subzone = GetSubZoneText(),
-    entries = {}, status = "requesting", rowErrors = 0, skipped = 0,
+    entries = {}, status = "requesting", rowErrors = 0, skipped = 0, me = UnitName("player"),
   }
   local house = ns.detectHouse()
   current.neutral = house.neutral
   current.houseBy = house.by
+  if ns.beforeFullScan then ns.beforeFullScan() end
   local ok, err = ns.safe(C_AuctionHouse.ReplicateItems)
   if not ok then
     current.error = tostring(err)
@@ -99,11 +101,15 @@ local function readRow(idx, wantLinks)
   -- returns: name, texture, count, qualityID, usable, level, levelType, minBid, minIncrement,
   --          buyoutPrice, bidAmount, highBidder, bidderFullName, owner, ownerFullName,
   --          saleStatus, itemID, hasAllInfo
-  local name, _, count, quality, _, level, _, minBid, _, buyout, _, _, _, _, _, _, itemID, hasAll =
+  local name, _, count, quality, _, level, _, minBid, _, buyout, _, _, _, owner, _, _, itemID, hasAll =
     C_AuctionHouse.GetReplicateItemInfo(idx)
   itemID, count = num(itemID), num(count)
   if not itemID or not count or count <= 0 then return nil end
   buyout, minBid, quality, level = num(buyout) or 0, num(minBid) or 0, num(quality), num(level)
+  if buyout > 0 and ns.noteListing then
+    local mine = type(owner) == "string" and not ns.isSecret(owner) and owner == current.me
+    ns.noteListing(itemID, buyout / count, mine, current.neutral and "neutral" or nil)
+  end
   -- item names: take them from the row when present, otherwise load them in the background
   local items = GoldIntelDB.items
   if not (items[itemID] and items[itemID].name) then

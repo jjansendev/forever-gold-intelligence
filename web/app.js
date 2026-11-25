@@ -76,7 +76,7 @@ function flags(list) {
 // Pages you've already opened come back instantly: GET responses for the heavy pages are kept in
 // memory until you click "New prices — refresh" (the version you're looking at changes), you save
 // something, or 3 minutes pass. Pages never change content by themselves.
-const CLIENT_CACHEABLE = /^\/api\/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|characters|portfolio|vendor-flips|shopping-list|best-days|my-items|scorecard|briefing|meta|guides)(\/|\?|$)/;
+const CLIENT_CACHEABLE = /^\/api\/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|characters|portfolio|vendor-flips|shopping-list|best-days|my-items|scorecard|briefing|meta|guides|sales)(\/|\?|$)/;
 const clientCache = new Map();
 const CLIENT_TTL_MS = 180_000;
 function clientCacheClear() { clientCache.clear(); }
@@ -479,6 +479,12 @@ route("item", "Item market analysis", async (key) => {
           ["5", "20", "100"].map((n) => ({ n, c: d.depth[n] })), { id: "depth" }) : h("div", { class: "empty" }, "Needs a current full scan."),
         d.depth ? h("div", { class: "sub" }, `${d.depth.available} units listed in total`) : null),
       card(["Best days to buy / sell", info("Average price per weekday compared with this item's average over the last 90 days (from daily market values).")], weekdayStrip(d.weekdays))),
+    d.your_sales ? card(["Your sales (30 days)", info("From your auction mail (addon 0.7.0+).")],
+      h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap" } },
+        h("div", {}, h("div", { class: "sub" }, "Sold"), h("div", { class: "kpi" }, String(d.your_sales.sold))),
+        h("div", {}, h("div", { class: "sub" }, "Average price"), h("div", { class: "kpi" }, money(d.your_sales.avg_unit))),
+        h("div", {}, h("div", { class: "sub" }, "Sell-through"), h("div", { class: "kpi" }, d.your_sales.sell_through == null ? "n/a" : pct(d.your_sales.sell_through))),
+        h("div", {}, h("div", { class: "sub" }, "Received"), h("div", { class: "kpi" }, money(d.your_sales.net))))) : null,
     card("Flags", a.flags.length ? h("div", {}, ...a.flags.map((f) => h("div", {}, h("span", { class: "flag " + f.severity }, f.code), " ", f.detail))) : h("div", { class: "sub" }, "No flags.")),
     card(["Demand estimate", info(a.demand.caveat)], h("div", {}, a.demand.units_per_day === null ? "Unavailable — " + a.demand.caveat : `${a.demand.units_per_day} units/day (${a.demand.method}, ${a.demand.snapshots} snapshots over ${a.demand.span_days} d)`)),
     h("div", { class: "grid g2" },
@@ -1029,7 +1035,7 @@ route("ledger", "Gold Ledger", async () => {
     store.set("ledger.char", ch.value);
     out.replaceChildren(loading());
     try {
-      const d = await api("/api/ledger?days=90&character=" + ch.value);
+      const [d, sl] = await Promise.all([api("/api/ledger?days=90&character=" + ch.value), api("/api/sales?days=30").catch(() => null)]);
       const s = (x, t) => card(t, h("div", { class: "kpi" }, money(x.net)), h("div", { class: "sub" }, "in ", money(x.income), " · out ", money(x.expense)));
       const daily = d.range.daily.map((r) => [Date.parse(r.day), r.income]);
       const exp = d.range.daily.map((r) => [Date.parse(r.day), r.expense]);
@@ -1042,6 +1048,7 @@ route("ledger", "Gold Ledger", async () => {
       const maxg = Math.max(1, ...groups.map((g) => g[1]));
       out.replaceChildren(h("div", { class: "grid" },
         h("div", { class: "grid g4" }, s(d.day, "Today"), s(d.week, "7 days"), s(d.month, "30 days"), s(d.lifetime, "Lifetime")),
+        salesCard(sl),
         h("div", { class: "grid g2" }, card("Income vs expenditure (90 days)", lineChart([{ name: "Income", color: "#3fb97a", points: daily }, { name: "Expenses", color: "#e0605e", points: exp }], { zero: true })),
           card("Gold balance per character (observed snapshots)", lineChart(balSeries))),
         h("div", { class: "grid g2" }, card(["Lifetime by category", info("Transfers between your own characters and cross-source duplicates are excluded.")],
@@ -1063,6 +1070,28 @@ route("ledger", "Gold Ledger", async () => {
   load();
   return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch)), out);
 });
+
+function salesCard(sl) {
+  if (!sl) return null;
+  const t = sl.totals;
+  const head = ["Auction sales (30 days)", info(sl.note)];
+  if (!sl.items.length) return card(head, h("div", { class: "empty" }, "No auction mail yet. With addon 0.7.0+, sales, purchases and expired auctions are recorded when you open your mailbox; save (/gi save) to send them here."));
+  return card(head,
+    h("div", { class: "grid g4" },
+      h("div", {}, h("div", { class: "sub" }, "Sold"), h("div", { class: "kpi" }, `${t.sold.toLocaleString()} units`), h("div", { class: "sub" }, `${t.sales} sales`)),
+      h("div", {}, h("div", { class: "sub" }, "Received (after AH cut)"), h("div", { class: "kpi" }, money(t.net)), h("div", { class: "sub" }, "cut ", money(t.cut))),
+      h("div", {}, h("div", { class: "sub" }, "Sell-through"), h("div", { class: "kpi" }, t.sell_through == null ? "n/a" : pct(t.sell_through)), h("div", { class: "sub" }, `${t.expired} expired`)),
+      h("div", {}, h("div", { class: "sub" }, "Bought on the AH"), h("div", { class: "kpi" }, money(t.paid)), h("div", { class: "sub" }, `${t.bought} units`))),
+    table([
+      { key: "name", label: "Item", render: (r) => r.item_id ? qname(r.name, null, String(r.item_id)) : (r.name || "?") },
+      { key: "sold", label: "Sold", num: true },
+      { key: "avg_unit", label: "Avg price", num: true, render: (r) => money(r.avg_unit) },
+      { key: "net", label: "Received", num: true, render: (r) => money(r.net) },
+      { key: "expired", label: "Expired", num: true },
+      { key: "sell_through", label: "Sell-through", num: true, render: (r) => r.sell_through == null ? "" : pct(r.sell_through) },
+      { key: "last_sale", label: "Last sale", render: (r) => r.last_sale ? age(r.last_sale) : "", sortVal: (r) => r.last_sale || 0 }],
+      sl.items, { id: "sales", sort: { key: "net", asc: false } }));
+}
 
 // ── 10. Portfolio ────────────────────────────────────────────────────────────
 route("portfolio", "Investment Portfolio", async () => {
@@ -1358,8 +1387,14 @@ route("shopping", "Shopping List", async () => {
   const craftChk = h("input", { type: "checkbox", checked: store.get("shopping.craft", true) });
   const listEl = h("div"), out = h("div");
   const rname = (id) => (recipes.find((r) => r.recipe_id === id) || {}).name || "recipe " + id;
+  let saveTimer;
+  const saveServer = () => {                  // the in-game AH panel shows this list too
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => apiFetch("/api/shopping-list/save", { method: "POST", body: JSON.stringify({ items: list, craft: craftChk.checked }) }).catch(() => {}), 800);
+  };
   function paintList() {
     store.set("shopping.list", list);
+    saveServer();
     listEl.replaceChildren(...(list.length ? list.map((w, i) => h("div", { class: "row", style: { gap: "8px", margin: "4px 0", alignItems: "center" } },
       h("input", { type: "number", min: 1, value: w.n, style: { width: "70px" }, onchange: (e) => { w.n = Math.max(1, +e.target.value || 1); paintList(); compute(); } }),
       h("span", {}, "× " + rname(w.rid)),
@@ -1367,6 +1402,7 @@ route("shopping", "Shopping List", async () => {
   }
   async function compute() {
     store.set("shopping.craft", craftChk.checked);
+    saveServer();
     if (!list.length) { out.replaceChildren(); return; }
     out.replaceChildren(loading("Pricing materials…"));
     try {
@@ -1662,6 +1698,28 @@ function aiCard(settings) {
     h("p", { class: "note" }, "Ollama setup: install from ollama.com, open it, then run ", h("code", {}, "ollama pull qwen3:14b"), " in Terminal (or qwen3:8b on Macs with 8 GB of memory). Qwen models handle the advisor's data tools best; others still work through a fallback."));
 }
 
+function addonDataCard() {
+  const body = h("div", {}, loading());
+  async function load(r) {
+    let st = r;
+    try { st = st || await apiFetch("/api/addon-data"); } catch (e) { body.replaceChildren(errorBox(e)); return; }
+    const msg = h("span", { class: "note" });
+    const counts = st.markets ? Object.entries(st.markets).map(([k, n]) => `${k[0].toUpperCase() + k.slice(1)} ${n.toLocaleString()}`).join(" · ") : "";
+    body.replaceChildren(
+      h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+        st.state === "ok" ? h("span", { class: "pill ok" }, "written") : st.state === "error" ? h("span", { class: "pill bad" }, "problem")
+          : h("span", { class: "pill warn" }, st.state === "no_addon" ? "addon not found" : "not written yet"),
+        st.written_at ? h("span", {}, "Updated ", age(st.written_at), counts ? ` · items: ${counts}` : "") : null,
+        h("button", { onclick: async () => { msg.textContent = "Writing…"; try { load(await post("/api/addon-data", {})); } catch (e) { msg.textContent = e.message; } } }, "Write now"),
+        msg),
+      st.state === "error" ? h("div", { class: "note" }, st.error) : null,
+      st.state === "no_addon" ? h("div", { class: "note" }, "Install the Gold Intel addon (and log in once) so Gold Intel can find your AddOns folder.") : null,
+      h("p", { class: "note" }, "Prices, demand, signals, flips, your shopping list and crafting profit for the addon's tooltips, AH panel and profession window. It's rewritten when prices change; WoW reads it when you log in or save (/gi save), so in game you see the data as of your last save."));
+  }
+  load();
+  return card(["In-game data", info("GoldIntelData.lua in your GoldIntel addon folder. Addons can't fetch data while WoW runs, so the app writes this file and WoW loads it on login and on every UI reload.")], body);
+}
+
 function appUpdateCard() {
   const body = h("div", {}, loading());
   const box = card(["App updates", info("New versions are published by the Gold Intel build. This copy checks every 6 hours and when it opens, verifies each download against its published checksum, and installs silently, keeping your data, keys and settings.")], body);
@@ -1813,6 +1871,7 @@ route("settings", "Settings & Data", async () => {
       card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); msg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save")),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),
     appUpdateCard(),
+    addonDataCard(),
     hubCard(),
     keysCard(),
     notifyCard(),

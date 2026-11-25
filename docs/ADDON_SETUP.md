@@ -12,7 +12,12 @@
 | `/gi` | open or close the window |
 | `/gi diag` | run diagnostics and print the results |
 | `/gi start`, `/gi stop` | start or stop a farming session |
-| `/gi save` | save data for Gold Intel now (reloads the UI) |
+| `/gi save` | save data for Gold Intel now (reloads the UI); also loads the app's newest prices |
+| `/gi options` | open the options panel (also Game Menu > Options > AddOns > Gold Intel, or right-click the minimap button) |
+| `/gi panel` | show or hide the Gold Intel panel at the AH |
+| `/gi quick` | quick scan at the AH (your watchlist, shopping list, deals, flips and undercut items) |
+| `/gi selljunk` | sell grey items now (at a vendor) |
+| `/gi tooltip`, `/gi junk`, `/gi minimap`, `/gi reminder` | turn tooltip prices, automatic junk selling, the minimap button or the Neutral reminder on/off |
 
 ## What it records (and when)
 | Data | Trigger | API |
@@ -26,9 +31,25 @@
 | Item names, quality, vendor price, class | whenever an item is seen | `C_Item.GetItemInfo` / `GetItemInfo` |
 | AH scan | when you click Scan / Start scan, or on opening the AH if auto-scan is on | `C_AuctionHouse.ReplicateItems` + `GetReplicateItemInfo` |
 | Your active auctions (0.6.0+) | when the AH opens | `C_AuctionHouse.QueryOwnedAuctions` + `OWNED_AUCTIONS_UPDATED` |
+| Auction mail (0.7.0+): sales with price, AH cut and buyer; purchases; expired/cancelled auctions | when you open the mailbox (nothing is taken or deleted) | `GetInboxHeaderInfo`, `GetInboxInvoiceInfo`, `GetInboxItem` |
+| Listings from any AH search (0.7.0+), saved as a partial scan | when search results arrive (yours, Blizzard's, quick scan) | `COMMODITY_SEARCH_RESULTS_UPDATED`, `ITEM_SEARCH_RESULTS_UPDATED` |
 | Farming loot | during a session, as bag-count increases (not while a vendor/mail/AH/trade/bank window is open) | `BAG_UPDATE_DELAYED` |
 
 **It never:** buys, posts, cancels, sends mail or addon messages, reads other players' names, or makes network calls. Auction owner and bidder fields are not read.
+
+## In game (0.7.0)
+The app writes **GoldIntelData.lua** into this addon's folder whenever prices change (Settings → In-game data shows when). WoW reads it at login and every UI reload, so after `/gi save` you see the newest data.
+
+- **Tooltips:** market value, the cheapest listing (from the app or your own search this session), the 30-day median, demand (units/day, an upper bound), the signal, the Neutral AH price, craft cost/profit for items you can make, and vendor prices. Hold **Shift** for a full stack. At a Neutral AH the tooltip switches to Neutral prices.
+- **Gold Intel panel at the AH** (right of the AH window): tabs **Deals** (BUY signals), **Flips** (Neutral ⇄ Faction items to buy at *this* house), **Vendor** (AH → vendor and vendor → AH), **Shopping** (the list from the app's Shopping List page) and **Mine** (where you've been undercut). Click a row: the AH searches for it, and the panel shows how many are listed at or below the target price and what they'd cost. You buy with Blizzard's buttons.
+- **Quick scan** (button in the panel, or `/gi quick`): searches your important items one after another, when the full scan is on its 15-minute cooldown. If this client only allows one search per click, the quick scan stops and says so; click the rows instead.
+- **Posting helper:** put an item in Blizzard's sell form and a box next to the AH suggests a price (1c under the cheapest other seller, but never chasing a dump far below the usual price) with **Use** to fill it in. You click Post.
+- **Undercuts:** after a full scan or a search, your listings that someone has undercut are listed under **Mine** (and mentioned in chat).
+- **Profession window:** a panel beside it lists your recipes by profit, with cost and profit; click one to open it.
+- **Mail:** sales, purchases and expired auctions are recorded when you open the mailbox and appear in the app (Gold Ledger → Auction sales, and on item pages).
+- **Neutral reminder:** entering Gadgetzan, Booty Bay or Everlook with Neutral prices older than 6 hours prints a reminder to scan.
+- **Junk:** grey items are sold when you open a vendor (total in chat). If the client blocks this, it turns itself off and says so.
+- **Minimap button:** left-click opens the window, right-click opens options, drag to move.
 
 ## Scanner
 - **From 0.6.0:** a **Scan** button sits next to the Auction House window. Left-click scans; right-click turns **auto-scan** on or off (on by default: a scan starts by itself when you open the AH and the 15-minute cooldown has passed). Hover it for the cooldown.
