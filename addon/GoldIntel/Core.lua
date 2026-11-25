@@ -1,7 +1,7 @@
 -- Gold Intel: core namespace, saved data, events, safe-call helpers.
 -- Target: WoW: Forever 1.60.1 (TOC 16001). Lua 5.1. No network, no automation, records only.
 local ADDON, ns = ...
-ns.VERSION = "0.5.1"
+ns.VERSION = "0.5.2"
 ns.EXPORT_SCHEMA = 1
 
 local frame = CreateFrame("Frame")

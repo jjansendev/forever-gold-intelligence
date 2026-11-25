@@ -27,6 +27,8 @@ local OPTIONAL = {
   skillLines    = { "GetNumSkillLines", "GetSkillLineInfo" },
   merchantInfo  = { "GetMerchantItemInfo" },
   itemInfoOld   = { "GetItemInfo" },
+  recipeProfession = { "C_TradeSkillUI.GetProfessionInfoByRecipeID" },     -- per-recipe profession
+  recipeSkillLine  = { "C_TradeSkillUI.GetTradeSkillLineForRecipe" },      -- its fallback
 }
 
 local function resolve(path)

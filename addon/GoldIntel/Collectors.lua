@@ -199,6 +199,36 @@ ns.on("PLAYER_LOGIN", collectProfessions)
 ns.on("SKILL_LINES_CHANGED", collectProfessions)
 
 -- ── recipes: exact reagents from the client's own schematic ─────────────────
+-- The profession is asked PER RECIPE. The open window's profession (GetBaseProfessionInfo) can
+-- lag behind when you switch between profession windows, which mislabelled recipes in <=0.5.1.
+local function plainName(v) return type(v) == "string" and v ~= "" and not ns.isSecret(v) end
+
+function ns.recipeProfession(id, fallback)
+  local T = C_TradeSkillUI
+  if T.GetProfessionInfoByRecipeID then
+    local ok, info = ns.safe(T.GetProfessionInfoByRecipeID, id)
+    if ok and type(info) == "table" then
+      if plainName(info.parentProfessionName) then return info.parentProfessionName, "recipe" end
+      if plainName(info.professionName) then return info.professionName, "recipe" end
+    end
+  end
+  if T.GetTradeSkillLineForRecipe then
+    local ok, skillLineID, skillLineName, parentID = ns.safe(T.GetTradeSkillLineForRecipe, id)
+    if ok then
+      local line = (type(parentID) == "number" and parentID > 0) and parentID or skillLineID
+      if type(line) == "number" and T.GetProfessionInfoBySkillLineID then
+        local ok2, info = ns.safe(T.GetProfessionInfoBySkillLineID, line)
+        if ok2 and type(info) == "table" then
+          if plainName(info.parentProfessionName) then return info.parentProfessionName, "skillLine" end
+          if plainName(info.professionName) then return info.professionName, "skillLine" end
+        end
+      end
+      if plainName(skillLineName) then return skillLineName, "skillLine" end
+    end
+  end
+  return fallback, "window"
+end
+
 local function collectRecipes()
   if not ns.features.recipes then return end
   local okIds, ids = ns.safe(C_TradeSkillUI.GetAllRecipeIDs)
@@ -213,7 +243,8 @@ local function collectRecipes()
   for _, id in ipairs(ids) do
     local okI, info = ns.safe(C_TradeSkillUI.GetRecipeInfo, id)
     if okI and type(info) == "table" and info.learned then
-      local rec = { name = info.name, prof = profName, diff = info.relativeDifficulty, t = t, reagents = {} }
+      local prof, via = ns.recipeProfession(id, profName)
+      local rec = { name = info.name, prof = prof, profVia = via, diff = info.relativeDifficulty, t = t, reagents = {} }
       local okS, sch = ns.safe(C_TradeSkillUI.GetRecipeSchematic, id, false)
       if okS and type(sch) == "table" then
         rec.out = sch.outputItemID
@@ -236,6 +267,25 @@ end
 
 ns.on("TRADE_SKILL_SHOW", collectRecipes)
 ns.on("TRADE_SKILL_LIST_UPDATE", collectRecipes)
+
+-- Fix professions on recipes saved by older versions (no profession window needs to be open).
+ns.on("PLAYER_LOGIN", function()
+  C_Timer.After(8, function()
+    local c = ns.char()
+    if not (c and c.recipes and ns.features.recipes) then return end
+    local fixed = 0
+    for id, rec in pairs(c.recipes) do
+      if type(rec) == "table" and rec.profVia ~= "recipe" and rec.profVia ~= "skillLine" then
+        local prof, via = ns.recipeProfession(id, nil)
+        if prof then
+          if prof ~= rec.prof then fixed = fixed + 1 end
+          rec.prof, rec.profVia = prof, via
+        end
+      end
+    end
+    if fixed > 0 then ns.print(fixed .. " recipe(s) re-labelled with the correct profession. Save (/gi save) to update Gold Intel.") end
+  end)
+end)
 
 -- ── inventory ──────────────────────────────────────────────────────────────
 local function readContainers(indexes)

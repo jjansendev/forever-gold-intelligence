@@ -244,6 +244,11 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
         repo.upsert_recipe(recipe_id=rid, name=r.get("name") or f"recipe {rid}", profession_id=pid,
                            reagents=reagents, outputs=outputs, source="addon:GetRecipeSchematic",
                            verification="confirmed")
+        if prof_skill and (r.get("prof") or "") not in prof_skill and r.get("profVia") not in ("recipe", "skillLine"):
+            # older addon versions took the profession from the open window, which could lag
+            repo.add_quality_issue("recipe_profession_suspect",
+                                   f"recipe {rid} {r.get('name')!r} labelled {r.get('prof')!r}, which this character "
+                                   "doesn't have; update the addon to 0.5.2+ and log in to fix")
         rep.recipes += 1
         diff = _int(r.get("diff"))
         skill = prof_skill.get(r.get("prof") or "")
