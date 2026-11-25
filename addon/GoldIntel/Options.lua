@@ -9,6 +9,7 @@ local OPTIONS = {
   { key = "tooltipNeutral", label = "  ...including the Neutral AH price", indent = true },
   { key = "tooltipCraft", label = "  ...including craft cost and profit", indent = true },
   { key = "tooltipVendor", label = "  ...including vendor prices", indent = true },
+  { key = "tooltipDisenchant", label = "  ...including disenchant value (average materials at market)", indent = true },
   { key = "tooltipVerdict", label = "  ...including an auction-or-vendor verdict", indent = true },
   { key = "ahPanel", label = "Show the Gold Intel panel at the Auction House" },
   { key = "autoScan", label = "Scan automatically when the Auction House opens (every 15 min at most)" },

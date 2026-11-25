@@ -198,3 +198,36 @@ def test_my_items_says_auction_or_vendor(db):
     assert v["verdict"] == "vendor" and v["net_each"] is None          # no AH price: vendor
     assert mi["best_total"] - before["best_total"] == a["net_each"] * 4 + 77 * 4
     assert mi["to_vendor"] == before["to_vendor"] + 1
+
+
+def test_disenchant_value_and_my_items_verdict(db):
+    from goldintel.market.disenchant import DisenchantTable
+    repo = SQLiteRepository(db)
+    svc = Services(repo)
+    mats = [r["item_key"] for r in repo.query("SELECT DISTINCT item_key FROM price_daily WHERE market_id=? "
+                                              "AND instr(item_key,'|')=0 LIMIT 2", (MKT,))]
+    repo.conn.execute("INSERT INTO disenchant_band VALUES ('b1',4,2,5,20,'Uncommon armour 5-20',120,'everloot',1)")
+    repo.conn.executemany("INSERT INTO disenchant_material VALUES ('b1',?,?,?)", [(int(mats[0]), 0.9, 1.5), (int(mats[1]), 0.3, 0.4)])
+    now = svc.clock()
+    repo.upsert_item(88_000_001, name="Green Bracers", quality=2, item_level=12, class_id=4, vendor_sell=1,
+                     source="addon", updated_at=now)
+    repo.upsert_item(88_000_002, name="Grey Bracers", quality=0, item_level=12, class_id=4, vendor_sell=1,
+                     source="addon", updated_at=now)
+    repo.commit()
+    d = svc.disenchant_value(MKT, 88_000_001)
+    p0, p1 = svc.unit_price(MKT, int(mats[0])), svc.unit_price(MKT, int(mats[1]))
+    assert d["value"] == round(1.5 * p0 + 0.4 * p1) and d["net"] < d["value"] and d["windows"] == 120
+    assert svc.disenchant_value(MKT, 88_000_002) is None
+    assert DisenchantTable(repo).export()[0][:4] == [4, 2, 5, 20]
+    # Not an enchanter: never "disenchant"; with Enchanting it beats the 1c vendor price.
+    cid = repo.upsert_character("Me", "us", faction="horde")
+    repo.conn.execute("INSERT INTO inventory_snapshot VALUES (?,?,?,?,?)", (cid, "bags", 88_000_001, 2, now))
+    repo.commit()
+    v = {e["item_id"]: e for e in svc.my_items(MKT)["items"]}[88_000_001]
+    assert v["verdict"] == "vendor" and v["disenchant_net"] == d["net"]
+    pid = repo.one("SELECT profession_id FROM profession WHERE name='Enchanting'")["profession_id"]
+    repo.conn.execute("INSERT INTO character_profession (character_id, profession_id, skill, max_skill, observed_at) "
+                      "VALUES (?,?,?,?,?)", (cid, pid, 50, 75, now))
+    repo.commit()
+    assert {e["item_id"]: e for e in svc.my_items(MKT)["items"]}[88_000_001]["verdict"] == "disenchant"
+    assert svc.item_detail(MKT, "88000001")["disenchant"]["value"] == d["value"]

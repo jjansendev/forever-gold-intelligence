@@ -89,6 +89,7 @@ class App:
         r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), _int(q, "limit", 100)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
         r("GET", r"/api/flips", self.flips)
+        r("GET", r"/api/swing", lambda s, q, b: s.swing(self.market(s, q, True), _int(q, "horizon", 3)))
         r("GET", r"/api/cross-ah", lambda s, q, b: s.cross_ah(self.market(s, q, True), _float(q, "min_roi"),
                                                             capital=_int(q, "capital"), max_share=_float(q, "max_share"),
                                                             plan_filter={"dir": q.get("dir"), "min_profit": _int(q, "min_profit"),
@@ -186,7 +187,7 @@ class App:
     # Heavy read-only pages are cached until the data changes (new batch, rollup or game data) or for
     # CACHE_TTL_S at most, so switching between sections is instant. Any POST clears the cache.
     CACHEABLE = re.compile(r"^/api/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|"
-                           r"characters|portfolio|vendor-flips|shopping-list|best-days|my-items|scorecard|briefing|sales)(/|$)")
+                           r"characters|portfolio|vendor-flips|swing|shopping-list|best-days|my-items|scorecard|briefing|sales)(/|$)")
     CACHE_TTL_S = 300
     _cache_epoch = 0
     NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/deals/seen", "/api/addon-data"})   # change no page data          # bumped by background jobs that change results without a new batch

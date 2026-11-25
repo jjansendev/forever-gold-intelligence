@@ -124,7 +124,15 @@ def item_record(repo: SQLiteRepository, iid: int, doc: dict, src: str, updated_a
     repo.upsert_item(iid, name=doc.get("name"), quality=quality if isinstance(quality, int) else None,
                      item_level=doc.get("level"), required_level=doc.get("required_level"),
                      vendor_sell=doc.get("sell_price"), source=src, updated_at=updated_at,
-                     verification="reported" if src == "blizzard_static_forever" else "unverified")
+                     verification="reported" if src == "blizzard_static_forever" else "unverified",
+                     class_id=_cls(doc.get("class", doc.get("item_class"))),
+                     subclass_id=_cls(doc.get("subclass", doc.get("item_subclass"))))
+
+
+def _cls(v) -> int | None:
+    """Item class/subclass id from the data repo (an int) or a Blizzard item document ({'id': n})."""
+    v = v.get("id") if isinstance(v, dict) else v
+    return v if isinstance(v, int) else None
 
 
 def sync_auctions(repo: SQLiteRepository, client: BlizzardClient, ruleset: str = "pvp") -> list[tuple[str, str, BatchResult]]:

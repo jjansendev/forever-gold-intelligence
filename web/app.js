@@ -165,7 +165,8 @@ function table(cols, rows, opts = {}) {
 }
 
 function lineChart(series, opts = {}) {
-  const pts = series.flatMap((s) => s.points.filter((p) => p[1] !== null && p[1] !== undefined));
+  const pts = series.flatMap((s) => s.points.filter((p) => p[1] !== null && p[1] !== undefined)
+    .concat((s.band || []).flatMap((b) => [[b[0], b[1]], [b[0], b[2]]])));
   if (pts.length < 2) return h("div", { class: "empty" }, opts.empty || "Not enough history to chart yet.");
   const W = 800, H = opts.height || 260, P = { l: 70, r: 14, t: 12, b: 28 };
   const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
@@ -188,9 +189,13 @@ function lineChart(series, opts = {}) {
     t.textContent = (opts.xfmt || ((v) => new Date(v).toLocaleDateString()))(xv); svg.append(t);
   }
   for (const s of series) {
+    if (s.band && s.band.length > 1) {          // shaded range, e.g. a forecast's 80% interval
+      const top = s.band.map((b) => `${sx(b[0])},${sy(b[2])}`), bot = s.band.slice().reverse().map((b) => `${sx(b[0])},${sy(b[1])}`);
+      svg.append(el("polygon", { points: top.concat(bot).join(" "), fill: s.color, "fill-opacity": 0.15, stroke: "none" }));
+    }
     const p = s.points.filter((q) => q[1] !== null && q[1] !== undefined);
     if (!p.length) continue;
-    svg.append(el("polyline", { points: p.map((q) => `${sx(q[0])},${sy(q[1])}`).join(" "), fill: "none", stroke: s.color, "stroke-width": 2 }));
+    svg.append(el("polyline", { points: p.map((q) => `${sx(q[0])},${sy(q[1])}`).join(" "), fill: "none", stroke: s.color, "stroke-width": 2, ...(s.dash ? { "stroke-dasharray": "6 4" } : {}) }));
     for (const q of p) {
       const c = el("circle", { cx: sx(q[0]), cy: sy(q[1]), r: 2.5, fill: s.color });
       const tt = document.createElementNS(NS, "title"); tt.textContent = `${s.name}: ${(opts.fmt || moneyText)(q[1])} — ${(opts.xfmt || ((v) => new Date(v).toLocaleString()))(q[0])}`;
@@ -481,7 +486,12 @@ route("item", "Item market analysis", async (key) => {
       card(["Trend & risk", info("Trends: OLS slope of daily log market value. Volatility: stdev of daily log returns (30d).")],
         h("div", {}, "7d ", trend(a.trends["7d"]), " · 14d ", trend(a.trends["14d"]), " · 30d ", trend(a.trends["30d"]), " · 60d ", trend(a.trends["60d"])),
         h("div", { class: "sub" }, `volatility ${a.volatility_30d === null ? "n/a" : a.volatility_30d.toFixed(3)} · deviation ${pct(a.deviation_from_avg, 1)} · confidence `, conf(a.confidence)))),
-    card("Price history (daily)", lineChart([{ name: "Market value", color: "#d4af37", points: hist }, { name: "Minimum", color: "#5b9be0", points: mins }])),
+    card(["Price history (daily)" + (d.forecast ? " and forecast" : ""), info("Forecast: a Kalman filter fitted to this item's daily market values (model chosen per item). Dashed line = expected value, shaded = 80% range. An estimate, not a guarantee.")],
+      lineChart([{ name: "Market value", color: "#d4af37", points: hist }, { name: "Minimum", color: "#5b9be0", points: mins }]
+        .concat(d.forecast ? [{ name: "Forecast (80% range)", color: "#b38cf0", dash: true,
+          points: [[d.forecast.from_day * 86400000, hist.length ? hist[hist.length - 1][1] : null]].concat(d.forecast.days.map((x) => [(d.forecast.from_day + x.h) * 86400000, x.mid])),
+          band: d.forecast.days.map((x) => [(d.forecast.from_day + x.h) * 86400000, x.lo, x.hi]) }] : [])),
+      d.forecast ? forecastNote(d.forecast) : null),
     h("div", { class: "grid g2" },
       card(["Cost by quantity", info("What buying N units costs right now, walking the cheapest listings of the latest full scan.")],
         d.depth ? table([{ key: "n", label: "Buy", render: (r) => r.n + " units" },
@@ -497,12 +507,79 @@ route("item", "Item market analysis", async (key) => {
         h("div", {}, h("div", { class: "sub" }, "Average price"), h("div", { class: "kpi" }, money(d.your_sales.avg_unit))),
         h("div", {}, h("div", { class: "sub" }, "Sell-through"), h("div", { class: "kpi" }, d.your_sales.sell_through == null ? "n/a" : pct(d.your_sales.sell_through))),
         h("div", {}, h("div", { class: "sub" }, "Received"), h("div", { class: "kpi" }, money(d.your_sales.net))))) : null,
+    d.disenchant ? card(["Disenchant value", info("Average materials per disenchant for this item's class, quality and item-level band (Everloot's player-reported data, " + (d.disenchant.windows ?? "?") + " disenchants observed), valued at this house. One disenchant can give more or less.")],
+      h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap", alignItems: "baseline" } },
+        h("div", {}, h("div", { class: "sub" }, "Average value"), h("div", { class: "kpi" }, money(d.disenchant.value))),
+        h("div", {}, h("div", { class: "sub" }, "After the AH cut"), h("div", { class: "kpi" }, money(d.disenchant.net))),
+        h("div", { class: "sub" }, d.disenchant.band)),
+      table([{ key: "name", label: "Material", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || String(r.item_id)) },
+        { key: "per", label: "Per disenchant", num: true }, { key: "unit", label: "Price each", num: true, render: (r) => money(r.unit) },
+        { key: "value", label: "Value", num: true, render: (r) => money(r.value) }], d.disenchant.materials, { id: "demats" })) : null,
     card("Flags", a.flags.length ? h("div", {}, ...a.flags.map((f) => h("div", {}, h("span", { class: "flag " + f.severity }, f.code), " ", f.detail))) : h("div", { class: "sub" }, "No flags.")),
     card(["Demand estimate", info(a.demand.caveat)], h("div", {}, a.demand.units_per_day === null ? "Unavailable — " + a.demand.caveat : `${a.demand.units_per_day} units/day (${a.demand.method}, ${a.demand.snapshots} snapshots over ${a.demand.span_days} d)`)),
     h("div", { class: "grid g2" },
       card("Current listings (latest snapshot)", table([{ key: "unit", label: "Unit price", num: true, render: (r) => money(r.unit) }, { key: "quantity", label: "Qty", num: true }, { key: "listings", label: "Listings", num: true }], d.listings, { id: "listings", sort: { key: "unit", asc: true } })),
       card("Individual observations", table([{ key: "observed_at", label: "When", render: (r) => new Date(r.observed_at).toLocaleString(), sortVal: (r) => r.observed_at },
         { key: "source", label: "Source" }, { key: "rows", label: "Rows", num: true }, { key: "units", label: "Units", num: true }, { key: "min_unit", label: "Min", num: true, render: (r) => money(r.min_unit) }], d.snapshots, { id: "snaps" }))));
+});
+
+function forecastNote(f) {
+  const b = f.backtest;
+  const kind = f.model === "reversion"
+    ? `Model: drifts back toward about ${moneyText(f.fair_value)}` + (f.half_life_days ? `, a gap halves in ~${f.half_life_days} day(s)` : "")
+    : "Model: follows the current trend";
+  const check = !b ? "Not enough history to check it yet."
+    : `Checked on the last ${b.points} days: ${b.horizon_days}-day forecasts were off by ${b.mae_pct}% on average vs ${b.naive_mae_pct}% for "price stays the same"`
+      + (b.skill < 1 ? ` (better).` : ` (no better: don't trade on it).`) + ` ${pct(b.coverage80)} of actual prices fell inside the 80% range.`;
+  return h("p", { class: "note" }, `${kind}. 7 days ahead: ${moneyText(f.days[6]?.mid)} (80% range ${moneyText(f.days[6]?.lo)} to ${moneyText(f.days[6]?.hi)}). ${check}`);
+}
+
+// ── Swing trades (Kalman forecasts) ──────────────────────────────────────────
+route("swing", "Swing Trades", async () => {
+  if (!state.market) return noMarket();
+  const hz = h("select", {}, [1, 2, 3, 4, 5, 7].map((n) => h("option", { value: n, selected: n === store.get("swing.h", 3) }, n + (n === 1 ? " day" : " days"))));
+  const out = h("div", {}, loading());
+  async function load() {
+    store.set("swing.h", +hz.value);
+    out.replaceChildren(loading("Forecasting… (a few seconds the first time)"));
+    try {
+      const d = await api("/api/swing?" + mq("&horizon=" + hz.value));
+      const bt = d.backtest;
+      out.replaceChildren(
+        bt ? h("div", { class: "grid g3" },
+          card(["Forecast accuracy (this house)", info("Walk-forward: each item's model was fitted on older days only, then its forecasts were scored on the most recent days against 'the price stays the same'.")],
+            h("div", { class: "kpi" }, bt.skill < 1 ? `${Math.round((1 - bt.skill) * 100)}% better` : `${Math.round((bt.skill - 1) * 100)}% worse`),
+            h("div", { class: "sub" }, `than "price stays the same", ${d.horizon_days}-day forecasts, ${bt.points} checks`)),
+          card("Items where it helps", h("div", { class: "kpi" }, `${bt.beats_naive} of ${bt.items}`), h("div", { class: "sub" }, "only these can produce a trade below")),
+          card(["Range honesty", info("Share of actual prices that landed inside the forecast's 80% range. Near 80% means the ranges are about right; much lower means they're too narrow.")],
+            h("div", { class: "kpi" }, pct(bt.coverage80)), h("div", { class: "sub" }, "of prices fell inside the 80% range"))) : null,
+        h("p", { class: "note" }, `${d.evaluated} busiest items forecast. A trade needs: a forecast that beat "price stays the same" on this item's own recent days, at least ${pct(d.rules.min_prob)} chance of a profit after the ${pct(d.cut_rate)} AH cut, ${pct(d.rules.min_roi)} expected return, and enough sales to exit (you're assumed to capture ${pct(d.rules.capture)} of demand).`),
+        (d.skipped || []).length ? card("Why items were skipped", ...d.skipped.map((r) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } }, h("span", {}, r.reason), h("span", { class: "pill" }, String(r.count))))) : null,
+        table([
+          { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_key }, qname(r.name, null, r.item_key)) },
+          { key: "buy_below", label: "Buy ≤", num: true, render: (r) => money(r.buy_below) },
+          { key: "units", label: "Units", num: true },
+          { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
+          { key: "expected_sell", label: `Sell in ${d.horizon_days}d (est.)`, num: true, render: (r) => money(r.expected_sell) },
+          { key: "sell_lo", label: "80% range", render: (r) => h("span", {}, money(r.sell_lo), " – ", money(r.sell_hi)) },
+          { key: "expected_profit", label: "Exp. profit", num: true, render: (r) => money(r.expected_profit) },
+          { key: "prob_profit", label: "Chance of profit", num: true, render: (r) => pct(r.prob_profit) },
+          { key: "model", label: "Model", render: (r) => r.model === "reversion" ? `reverts (½ in ${r.half_life_days ?? "?"}d)` : "trend" },
+          { key: "skill", label: "Beat naive by", num: true, sortVal: (r) => r.backtest.skill, render: (r) => `${Math.round((1 - r.backtest.skill) * 100)}%` },
+          { key: "data_as_of", label: "Data", render: (r) => fresh(r.data_as_of) }],
+          d.opportunities, { id: "swing", sort: { key: "expected_profit", asc: false },
+            detail: (r) => `Buy up to ${r.units} at or below ${moneyText(r.buy_below)} (avg ${moneyText(r.avg_cost)}), list in ${d.horizon_days} day(s) near ${moneyText(r.expected_sell)}.\n`
+              + `Chance the price then beats your cost after the AH cut: ${pct(r.prob_profit)} (model's own estimate).\n`
+              + `Backtest on this item: ${r.backtest.horizon_days}-day forecasts off by ${r.backtest.mae_pct}% vs ${r.backtest.naive_mae_pct}% for "price stays the same", ${r.backtest.points} checks; ${pct(r.backtest.coverage80)} inside the 80% range.\n`
+              + `Assumes you capture 25% of ~${r.demand_per_day} units/day of demand (an upper bound: cancellations count as sales).`,
+            empty: "No swing trades right now. That's common: most items' prices are close to a random walk, and a trade only shows when the forecast has proven itself on that item." }),
+        h("p", { class: "note" }, "Forecasts are estimates from past prices, never guarantees. A patch, a new player wave or one big seller can break any pattern."));
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  }
+  hz.addEventListener("change", load);
+  load();
+  return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Hold for ", hz)),
+    h("p", { class: "note" }, "Buy now, sell a few days later: a Kalman filter forecasts each item's market value from its daily history, and only items where the forecast has beaten \"price stays the same\" on that item's recent days are shown."), out);
 });
 
 function weekdayStrip(w) {
@@ -1531,7 +1608,7 @@ route("myitems", "My Items", async () => {
       card("Worth at today's prices", h("div", { class: "kpi" }, money(d.total_value)), h("div", { class: "sub" }, "bags, bank and your auctions, all characters")),
       card("Change over 7 days", h("div", { class: "kpi" }, d.change_7d === null ? "n/a" : trend(d.change_7d)), h("div", { class: "sub" }, "same items, last week's prices")),
       card(["If you sell it all", info("Each item sold the better way: on the AH after the " + pct(d.cut_rate) + " cut (deposit excluded) or to a vendor. An estimate, not a guarantee: big stacks take time to sell.")],
-        h("div", { class: "kpi" }, money(d.best_total)), h("div", { class: "sub" }, `${d.to_auction} items to auction · ${d.to_vendor} to vendor`))),
+        h("div", { class: "kpi" }, money(d.best_total)), h("div", { class: "sub" }, `${d.to_auction} items to auction · ${d.to_vendor} to vendor` + (d.enchanter ? ` · ${d.to_disenchant} to disenchant` : "")))),
     h("p", { class: "note" }, "Locations recorded: " + (d.locations.join(", ") || "none yet (open bags, bank and the AH in game)")),
     table([
       { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, qname(r.name, r.quality, String(r.item_id))) },
@@ -1543,8 +1620,9 @@ route("myitems", "My Items", async () => {
       { key: "signal", label: "Signal", render: (r) => r.signal ? h("span", { class: "sig " + r.signal }, r.signal.replace("_", " ")) : "" },
       { key: "verdict", label: "Sell where", render: (r) => !r.verdict ? "" : h("span", {
           class: "pill " + (r.verdict === "auction" ? "ok" : ""),
-          title: r.verdict === "auction" ? `${moneyText(r.net_each)} each after the cut` + (r.over_vendor ? `, ${moneyText(r.over_vendor)} more than a vendor` : "") : "a vendor pays at least as much as the AH after the cut" },
-          r.verdict === "auction" ? "Auction" : "Vendor") },
+          title: r.verdict === "auction" ? `${moneyText(r.net_each)} each after the cut` + (r.over_vendor ? `, ${moneyText(r.over_vendor)} more than a vendor` : "")
+            : r.verdict === "disenchant" ? `materials worth ~${moneyText(r.disenchant_net)} after the cut (average outcome)` : "a vendor pays at least as much as the AH after the cut" },
+          r.verdict === "auction" ? "Auction" : r.verdict === "disenchant" ? "Disenchant" : "Vendor") },
       { key: "days_to_sell", label: "Days to sell*", num: true, render: (r) => r.days_to_sell ?? "" },
       { key: "where", label: "Where", sortVal: (r) => Object.keys(r.where).length, render: (r) => h("span", { class: "pii" }, Object.entries(r.where).map(([k, v]) => `${k}: ${v}`).join(" · ")) }],
       d.items, { id: "myitems", sort: { key: "value", asc: false }, empty: "Nothing recorded yet. The addon records bags at login/logout, the bank when you open it and your auctions when you open the AH." }),

@@ -62,6 +62,24 @@ function T.auction_or_vendor_verdict(ns)
   expect(not contains(all, "Verdict"), "can be turned off")
 end
 
+function T.disenchant_value_and_verdict(ns)
+  GoldIntelData.de = { ench = false, bands = { { 4, 2, 5, 15, "10940:1.5;10938:0.4" } } }
+  GoldIntelData.markets.horde.items[10940] = "100,,,,"           -- Strange Dust 1s
+  GoldIntelData.markets.horde.items[10938] = "500,,,,"           -- Lesser Magic Essence 5s
+  GoldIntelDB.items[6000] = { name = "Green Bracers", q = 2, ilvl = 12, cls = 4, sell = 30 }
+  GoldIntelDB.items[6001] = { name = "Grey Bracers", q = 0, ilvl = 12, cls = 4, sell = 5 }
+  local de = ns.data.disenchant(6000, "horde")
+  expect(de and de.value == 350 and de.net == 332, "1.5 x 100 + 0.4 x 500 = 350; 332 after 5%")
+  expect(ns.data.disenchant(6001, "horde") == nil, "grey items can't be disenchanted")
+  local all = {}
+  for _, l in ipairs(ns.tooltipLines(6000)) do all[#all + 1] = l[1] .. "=" .. tostring(l[2]) end
+  all = table.concat(all, "\n")
+  expect(all:find("Disenchant (avg)=", 1, true), "tooltip line: " .. all)
+  expect(all:find("Verdict=Vendor it", 1, true), "not an enchanter: no disenchant verdict")
+  GoldIntelData.de.ench = true
+  expect(ns.data.verdict(6000, "horde").disenchant, "enchanter: disenchant beats the vendor's 30c")
+end
+
 function T.no_data_no_lines(ns)
   GoldIntelData = nil
   expectEq(#ns.tooltipLines(2589), 0)

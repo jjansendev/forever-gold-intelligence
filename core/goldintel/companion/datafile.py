@@ -59,6 +59,11 @@ def build(svc, now: int | None = None) -> dict:
     today = epoch_day(now)
     out: dict = {"v": FORMAT, "t": now // 1000, "markets": {}, "vendor": {}, "recipes": {},
                  "ack": {str(k): int(v) for k, v in (repo.get_setting("sv_ack", {}) or {}).items()}}
+    from ..market.disenchant import DisenchantTable
+    de_table = DisenchantTable(repo)
+    de_mats = sorted({m for mats in de_table.mats.values() for m, _ in mats})
+    if de_table:
+        out["de"] = {"bands": de_table.export(), "ench": svc.has_enchanter()}
     markets = [r["market_id"] for r in repo.query(
         "SELECT DISTINCT market_id FROM price_daily WHERE day>=? AND market_id NOT LIKE '%.provisional%'", (today - 14,))]
     for m in markets:
@@ -68,6 +73,7 @@ def build(svc, now: int | None = None) -> dict:
         keys = [r["item_key"] for r in repo.query(
             "SELECT item_key, MAX(units_listed) u FROM price_daily WHERE market_id=? AND day>=? GROUP BY item_key "
             "ORDER BY u DESC LIMIT ?", (m, today - 30, MAX_ITEMS)) if _ID.match(r["item_key"])]
+        keys += [str(i) for i in de_mats if str(i) not in set(keys)]      # disenchant values need the materials
         names = svc.names(keys)
         try:
             fl = svc.flips(m)

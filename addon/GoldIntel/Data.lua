@@ -14,7 +14,7 @@ D.SIGNALS = SIGNALS
 local DEFAULTS = {
   tooltip = true, tooltipDemand = true, tooltipNeutral = true, tooltipCraft = true, tooltipVendor = true,
   sellJunk = true, neutralReminder = true, neutralStaleHours = 6, undercutWarning = true,
-  tooltipVerdict = true, undercut1c = false,
+  tooltipVerdict = true, tooltipDisenchant = true, undercut1c = false,
   ahPanel = true, profPanel = true, minimap = { hide = false, angle = 205 },
 }
 
@@ -87,9 +87,58 @@ function D.item(itemID, kind)
   return e or nil
 end
 
+-- Disenchanting: average materials per disenchant for the item's class/quality/item-level band
+-- (Everloot's player-reported bands, sent by the app), valued at this house. { value, net, mats } or nil.
+local deFor, deBands = nil, nil
+local function bands()
+  if deFor == GoldIntelData then return deBands end
+  deFor, deBands = GoldIntelData, false
+  local de = D.ok() and GoldIntelData.de
+  if type(de) == "table" and type(de.bands) == "table" then
+    deBands = {}
+    for _, b in ipairs(de.bands) do
+      local mats = {}
+      for id, per in string.gmatch(b[5] or "", "(%d+):([%d%.]+)") do mats[#mats + 1] = { tonumber(id), tonumber(per) } end
+      deBands[#deBands + 1] = { cls = b[1], q = b[2], lo = b[3], hi = b[4], mats = mats }
+    end
+  end
+  return deBands
+end
+
+function D.isEnchanter()
+  return D.ok() and type(GoldIntelData.de) == "table" and GoldIntelData.de.ench == true
+end
+
+local CUT = { neutral = 0.15, horde = 0.05, alliance = 0.05 }
+function D.disenchant(itemID, kind)
+  local bs = bands()
+  if not bs then return nil end
+  kind = kind or D.currentKind()
+  local cat = GoldIntelDB.items and GoldIntelDB.items[itemID]
+  if not (cat and cat.cls and cat.ilvl) and ns.catalogItem then
+    ns.catalogItem(itemID)
+    cat = GoldIntelDB.items[itemID]
+  end
+  if not cat or not cat.cls or not cat.q or not cat.ilvl then return nil end
+  for _, b in ipairs(bs) do
+    if b.cls == cat.cls and b.q == cat.q and cat.ilvl >= b.lo and cat.ilvl <= b.hi then
+      local total, priced = 0, false
+      for _, m in ipairs(b.mats) do
+        local e = D.item(m[1], kind)
+        local v = e and (e.mv or e.med)
+        if v then total, priced = total + m[2] * v, true end
+      end
+      if not priced then return nil end
+      local value = math.floor(total + 0.5)
+      return { value = value, net = math.floor(value * (1 - (CUT[kind] or 0.05))), mats = b.mats }
+    end
+  end
+  return nil
+end
+
 -- Auction it or vendor it? { auction = bool, text } for one unit at this house, or nil with no prices.
 -- Net AH value = market value (or 30-day median) after the house cut; deposit not included.
-local CUT = { neutral = 0.15, horde = 0.05, alliance = 0.05 }
+-- Disenchanting is an option only when one of your characters has Enchanting (from the app).
 function D.verdict(itemID, kind)
   kind = kind or D.currentKind()
   local e = D.item(itemID, kind)
@@ -97,10 +146,18 @@ function D.verdict(itemID, kind)
   local vendor = cat and cat.sell or 0
   local value = e and (e.mv or e.med)
   if not value then
+    local de = D.isEnchanter() and D.disenchant(itemID, kind)
+    if de and de.net > vendor then
+      return { auction = false, disenchant = true, text = "Disenchant it (mats ~" .. ns.money(de.net) .. " after the cut)" }
+    end
     if vendor > 0 then return { auction = false, text = "Vendor it (no AH price)" } end
     return nil
   end
   local net = math.floor(value * (1 - (CUT[kind] or 0.05)))
+  local de = D.isEnchanter() and D.disenchant(itemID, kind)
+  if de and de.net > net and de.net > vendor then
+    return { auction = false, disenchant = true, text = "Disenchant it (mats ~" .. ns.money(de.net) .. " after the cut)" }
+  end
   if vendor > 0 and net <= vendor then
     return { auction = false, text = "Vendor it (vendor pays " .. ns.money(vendor) .. ")" }
   end

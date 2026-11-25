@@ -224,6 +224,124 @@ class Services:
         return {"days": days, "totals": tot, "items": items, "recent": recent,
                 "note": "From your auction mail (addon 0.7.0+), recorded when you open the mailbox. Sell-through = sold / (sold + expired)."}
 
+    # ── forecasts / swing trades ────────────────────────────────────────────
+    def price_forecast(self, market_id: str, item_key: str, horizon: int = 7, check_h: int = 3,
+                       history_days: int = 60) -> dict | None:
+        """Kalman-filter forecast of the daily market value (market/forecast.py), with its backtest."""
+        from .market import forecast as fc
+        today = epoch_day(self.clock())
+        rows = self.repo.price_daily(market_id, item_key, today - history_days + 1, today)
+        ys, ws, _ = fc.series(rows, today - history_days + 1, today)
+        f = fc.forecast(ys, ws, horizon, check_h)
+        if f:
+            f["from_day"] = today
+        return f
+
+    def swing(self, market_id: str, horizon: int = 3, limit: int = 150, min_prob: float = 0.6,
+              min_roi: float = 0.10) -> dict:
+        """Buy now, sell in `horizon` days: items whose forecast (and its backtest) say the price should
+        recover enough to pay the AH cut. Estimates, never guarantees: every row carries its backtest."""
+        import math
+        from collections import Counter
+        from .market import forecast as fc
+        horizon = max(1, min(7, int(horizon)))
+        now = self.clock()
+        today = epoch_day(now)
+        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        keys = [r["item_key"] for r in self.repo.query(
+            "SELECT item_key, AVG(units_listed) u, COUNT(*) n FROM price_daily WHERE market_id=? AND day>=? "
+            "AND instr(item_key,'|')=0 GROUP BY item_key HAVING n>=? ORDER BY u DESC LIMIT ?",
+            (market_id, today - 30, fc.MIN_OBS, limit))]
+        names = self.names(keys)
+        opps, skipped, skills = [], Counter(), []
+        for k in keys:
+            f = self.price_forecast(market_id, k, horizon, horizon)
+            if not f:
+                skipped["needs 10+ days of history"] += 1
+                continue
+            bt = f["backtest"]
+            if bt and bt["skill"] is not None:
+                skills.append((bt["skill"], bt["points"], bt["coverage80"]))
+            if not bt or bt["points"] < 5 or bt["skill"] is None or bt["skill"] >= 1:
+                skipped["forecast no better than 'price stays the same' for this item"] += 1
+                continue
+            a = analyse_item(self.repo, self.h, market_id, k, now, names.get(k))
+            if not a.live or a.observed_at is None:
+                skipped["no current price"] += 1
+                continue
+            dpd = (a.demand or {}).get("units_per_day")
+            if not dpd or dpd < 1:
+                skipped["sells too slowly to exit in time"] += 1
+                continue
+            d = f["days"][horizon - 1]
+            mu, sd = d["mu"], d["sd"]
+            exp_sell = math.exp(mu)          # the forecast's middle (median), not the skew-inflated mean
+            buy_below = math.floor(exp_sell * (1 - cut) / (1 + min_roi))
+            listings = sorted(current_listings(self.repo, market_id, k, a.observed_at), key=lambda l: l.unit)
+            cap = max(1, int(dpd * 0.25 * horizon))        # what you can sell in the window at 25% of demand
+            units = cost = 0
+            for l in listings:
+                if l.unit > buy_below or units >= cap:
+                    break
+                take = min(l.quantity, cap - units)
+                units += take
+                cost += take * l.unit
+            if not units:
+                skipped["nothing listed cheap enough"] += 1
+                continue
+            avg = cost / units
+            p = fc.prob_above(mu, sd, avg / (1 - cut))
+            if p < min_prob:
+                skipped[f"under {min_prob:.0%} chance of a profit"] += 1
+                continue
+            profit = round(exp_sell * (1 - cut) * units - cost)
+            opps.append({"item_key": k, "name": names.get(k), "buy_below": buy_below, "units": units, "cost": cost,
+                         "avg_cost": round(avg), "expected_sell": round(exp_sell), "sell_lo": d["lo"], "sell_hi": d["hi"],
+                         "expected_profit": profit, "roi": round(profit / cost, 4) if cost else None,
+                         "prob_profit": round(p, 3), "horizon_days": horizon, "model": f["model"],
+                         "half_life_days": f["half_life_days"], "fair_value": f["fair_value"],
+                         "market_value": a.market_value, "demand_per_day": dpd, "backtest": bt,
+                         "data_as_of": a.observed_at})
+        opps.sort(key=lambda o: -o["expected_profit"])
+        tot = sum(n for _, n, _ in skills)
+        summary = None
+        if tot:
+            summary = {"items": len(skills), "beats_naive": sum(1 for sk, _, _ in skills if sk < 1),
+                       "skill": round(sum(sk * n for sk, n, _ in skills) / tot, 3),
+                       "coverage80": round(sum(c * n for _, n, c in skills) / tot, 3), "points": tot}
+        return {"horizon_days": horizon, "cut_rate": cut, "evaluated": len(keys), "opportunities": opps,
+                "skipped": [{"reason": r, "count": n} for r, n in skipped.most_common()], "backtest": summary,
+                "rules": {"min_prob": min_prob, "min_roi": min_roi, "capture": 0.25}}
+
+    # ── disenchanting ───────────────────────────────────────────────────────
+    def has_enchanter(self) -> bool:
+        return self.repo.one("SELECT 1 FROM character_profession cp JOIN profession p USING (profession_id) "
+                             "WHERE p.name='Enchanting' LIMIT 1") is not None
+
+    def unit_price(self, market_id: str, item_id: int, _cache: dict | None = None) -> int | None:
+        """Market value now if live, else the 30-day median (what a material is worth)."""
+        if _cache is not None and item_id in _cache:
+            return _cache[item_id]
+        a = analyse_item(self.repo, self.h, market_id, str(item_id), self.clock())
+        v = a.market_value if a.live and a.market_value else a.hist_median_30d
+        if _cache is not None:
+            _cache[item_id] = v
+        return v
+
+    def disenchant_value(self, market_id: str, item_id: int, table=None, _cache: dict | None = None) -> dict | None:
+        from .market.disenchant import DisenchantTable
+        table = table if table is not None else DisenchantTable(self.repo)
+        info = self.repo.items([item_id]).get(item_id) or {}
+        cache = _cache if _cache is not None else {}
+        d = table.value(info, lambda m: self.unit_price(market_id, m, cache))
+        if d:
+            cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+            d["net"] = round(d["value"] * (1 - cut))
+            names = self.names([str(m["item_id"]) for m in d["materials"]])
+            for m in d["materials"]:
+                m["name"] = names.get(str(m["item_id"]))
+        return d
+
     def item_detail(self, market_id: str, item_key: str, days: int = 60) -> dict:
         now = self.clock()
         iid, variant = split_item_key(item_key)
@@ -247,7 +365,12 @@ class Services:
         sig = signal_for(a, held_units=held)
         depth = depth_costs(current_listings(self.repo, market_id, item_key, a.observed_at)) if a.observed_at else None
         your_sales = self.sales(30, item_id=iid)["items"]
-        return {"analysis": a.to_dict(), "meta": meta, "variant": variant, "history": hist,
+        de = self.disenchant_value(market_id, iid)
+        try:
+            fcast = self.price_forecast(market_id, item_key)
+        except Exception:  # noqa: BLE001 - a forecast must never break the item page
+            fcast = None
+        return {"forecast": fcast, "analysis": a.to_dict(), "meta": meta, "variant": variant, "history": hist, "disenchant": de,
                 "your_sales": your_sales[0] if your_sales else None,
                 "listings": listings, "snapshots": obs, "held_units": held, "signal": sig.__dict__, "depth": depth,
                 "weekdays": self.weekday_profile(market_id, item_key)}
@@ -1024,6 +1147,10 @@ class Services:
         today = epoch_day(now)
         cut = FEES.cut_rate.get(self.house_type(market_id), 0.15) if market_id else 0.15
         best_total = 0
+        from .market.disenchant import DisenchantTable
+        de_table = DisenchantTable(self.repo) if market_id else None
+        enchanter = bool(de_table) and self.has_enchanter()
+        mat_prices: dict[int, int | None] = {}
         for e in by_item.values():
             a = analyse_item(self.repo, self.h, market_id, str(e["item_id"]), now) if market_id else None
             unit = (a.market_value if a and a.live and a.market_value else (a.hist_median_30d if a else None))
@@ -1032,14 +1159,19 @@ class Services:
             vend = e["vendor_sell"] or 0
             net = round(unit * (1 - cut)) if unit else None
             dpd = (a.demand or {}).get("units_per_day") if a else None
+            de = self.disenchant_value(market_id, e["item_id"], de_table, mat_prices) if de_table else None
+            de_net = de["net"] if de else None
+            e["disenchant_net"] = de_net
             if net is None:
                 e["verdict"] = "vendor" if vend else None
             else:
                 e["verdict"] = "vendor" if vend and net <= vend else "auction"
+            if enchanter and de_net and de_net > max(net or 0, vend):
+                e["verdict"] = "disenchant"
             e["net_each"], e["over_vendor"] = net, (net - vend) if net is not None and vend else None
             e["demand_per_day"] = dpd
             e["days_to_sell"] = round(e["total"] / (dpd * 0.25), 1) if e["verdict"] == "auction" and dpd else None
-            best_total += max(net or 0, vend) * e["total"]
+            best_total += max(net or 0, vend, (de_net or 0) if enchanter else 0) * e["total"]
             e["value"] = (e["unit_value"] or 0) * e["total"]
             e["trend_7d"] = a.trends.get("7d") if a else None
             e["signal"] = signal_for(a, held_units=e["total"]).signal if a and unit else None
@@ -1054,6 +1186,7 @@ class Services:
         return {"items": items, "total_value": total, "best_total": best_total, "cut_rate": cut,
                 "to_auction": sum(1 for e in items if e["verdict"] == "auction"),
                 "to_vendor": sum(1 for e in items if e["verdict"] == "vendor"),
+                "to_disenchant": sum(1 for e in items if e["verdict"] == "disenchant"), "enchanter": enchanter,
                 "change_7d": round(total / total_7d - 1, 4) if total_7d else None,
                 "locations": sorted({r["location"] for r in rows})}
 
