@@ -31,11 +31,11 @@ One-time setup (lets the private build publish to the public repo):
    Repository access: **Only select repositories → Gold-Intel-Database**. Permissions → Repository permissions → **Contents: Read and write**. Pick an expiry (up to a year; GitHub emails before it lapses).
 2. In **forever-gold-intelligence → Settings → Secrets and variables → Actions → New repository secret**: name `DATA_REPO_TOKEN`, value the token.
 
-Shipping: push a tag with the new version number, e.g. `git tag v0.7.1 && git push origin v0.7.1` (or ask Claude to). The build (~10 min) self-tests the program, then publishes **Gold Intel 0.7.1** with `GoldIntel-Setup-0.7.1.exe` and its `.sha256` as the latest release of Gold-Intel-Database; installed copies pick it up within 6 hours or on their next start. Version numbers must go up (`vMAJOR.MINOR.PATCH`).
+Shipping: **Actions → Build Windows installer → Run workflow**, type the new version (e.g. `0.7.1`) in "Publish as version", Run. (Pushing a tag `v0.7.1` does the same.) The build (~10 min) self-tests the program, then publishes **Gold Intel 0.7.1** with `GoldIntel-Setup-0.7.1.exe` and its `.sha256` as the latest release of Gold-Intel-Database; installed copies pick it up within 6 hours or on their next start. Version numbers must go up (`vMAJOR.MINOR.PATCH`).
 
 Copies installed before 0.7.0 have no updater: send that one installer by hand (Releases page of Gold-Intel-Database).
 
 ## For the maintainer: building the installer
-GitHub Actions builds it on a Windows machine: **Actions → Build Windows installer → Run workflow**. When it finishes, download **GoldIntel-Setup-…** from the run's Artifacts (kept 30 days) and send the .exe. A test build from the Run workflow button is not published; only tags are.
+GitHub Actions builds it on a Windows machine: **Actions → Build Windows installer → Run workflow**. When it finishes, download **GoldIntel-Setup-…** from the run's Artifacts (kept 30 days) and send the .exe. Leave the version empty for a test build: it's kept as a run artifact and not published.
 
 The workflow runs the tests, builds `GoldIntel.exe` with PyInstaller (`windows/goldintel_win.py`: launcher, background service, addon installer), **self-tests the built program** (starts its server, loads the dashboard and API, checks the bundled addon), then packages it with Inno Setup (`windows/installer.iss`). Tagged builds use the tag as the version (`v0.7.1` → `0.7.1`); test builds use the addon version plus the run number (`0.6.0.3`), which never counts as newer than a release.

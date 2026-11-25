@@ -1,7 +1,12 @@
 name: Build Windows installer
 
 on:
-  workflow_dispatch: {}          # Actions tab -> "Build Windows installer" -> Run workflow
+  workflow_dispatch:             # Actions tab -> "Build Windows installer" -> Run workflow
+    inputs:
+      release:
+        description: "Publish as version (e.g. 0.7.1). Leave empty for a test build that isn't published."
+        required: false
+        default: ""
   push:
     tags: ["v*"]                 # pushing a tag like v0.7.0 publishes that version to Gold-Intel-Database releases
 
@@ -21,10 +26,15 @@ jobs:
 
       - name: Version
         shell: pwsh
+        env:
+          RELEASE_INPUT: ${{ github.event.inputs.release }}
         run: |
-          if ($env:GITHUB_REF -like 'refs/tags/v*') {
-            $v = $env:GITHUB_REF_NAME.TrimStart('v')            # release: the tag, e.g. v0.7.0 -> 0.7.0
-            if ($v -notmatch '^\d+\.\d+\.\d+$') { Write-Error "Tag must look like v1.2.3 (got $env:GITHUB_REF_NAME)"; exit 1 }
+          $rel = "$env:RELEASE_INPUT".Trim().TrimStart('v')
+          if ($env:GITHUB_REF -like 'refs/tags/v*') { $rel = $env:GITHUB_REF_NAME.TrimStart('v') }
+          if ($rel) {
+            if ($rel -notmatch '^\d+\.\d+\.\d+$') { Write-Error "Version must look like 1.2.3 (got '$rel')"; exit 1 }
+            $v = $rel                                              # release build: published below
+            "PUBLISH=1" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           } else {
             $base = (Select-String -Path addon/GoldIntel/GoldIntel.toc -Pattern '^## Version:\s*(.+)$').Matches[0].Groups[1].Value.Trim()
             $v = "$base.$env:GITHUB_RUN_NUMBER"                    # test build: addon version + run number
@@ -83,8 +93,8 @@ jobs:
           path: dist-installer/*
           retention-days: 30
 
-      - name: Publish to the public data repo (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish to the public data repo (release builds only)
+        if: env.PUBLISH == '1'
         env:
           GH_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
         shell: pwsh
