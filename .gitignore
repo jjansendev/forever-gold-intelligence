@@ -5,3 +5,9 @@
 __pycache__/
 .pytest_cache/
 *.pyc
+/build/
+/dist/
+/dist-installer/
+/windows/_version.py
+/GoldIntel.spec
+/selftest.json

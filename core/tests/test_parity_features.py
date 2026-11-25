@@ -87,6 +87,22 @@ def test_deals_are_announced_once_and_notified(db):
     assert repo.one("SELECT notified FROM deal_alert WHERE alert_key=?", (first[0]["alert_key"],))["notified"] == "mac,discord"
 
 
+def test_windows_toast_passes_text_via_environment(db):
+    repo = SQLiteRepository(db)
+    deals = find_deals(Services(repo))
+    import goldintel.alerts as al
+    calls = []
+    saved = al.sys.platform
+    al.sys.platform = "win32"
+    try:
+        sent = notify(repo, [{**deals[0], "title": 'Evil"; Remove-Item C:\\ #'}], runner=lambda *a, **k: calls.append((a[0], k)))
+    finally:
+        al.sys.platform = saved
+    cmd, kw = calls[0]
+    assert sent == ["windows"] and cmd[0] == "powershell"
+    assert "Remove-Item" not in cmd[-1] and "Remove-Item" in kw["env"]["GI_TITLE"]
+
+
 def test_scorecard_scores_old_signals(db):
     repo = SQLiteRepository(db)
     svc = Services(repo)

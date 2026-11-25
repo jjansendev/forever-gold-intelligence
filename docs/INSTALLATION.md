@@ -1,5 +1,7 @@
 # Installation
 
+**On Windows?** Use the installer instead; see [WINDOWS.md](WINDOWS.md).
+
 ## Requirements
 - Python **3.11+** (developed on 3.13). The core has no third-party dependencies; `pytest` is only needed for tests.
 - A modern browser for the dashboard.

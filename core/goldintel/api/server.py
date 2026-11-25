@@ -35,7 +35,7 @@ from ..services import Services
 
 log = logging.getLogger("goldintel.api")
 MAX_BODY = 128 * 1024 * 1024
-WEB_DIR = Path(__file__).resolve().parents[3] / "web"
+WEB_DIR = Path(os.environ.get("GOLDINTEL_WEB_DIR") or Path(__file__).resolve().parents[3] / "web")
 
 
 class ApiError(Exception):

@@ -1249,7 +1249,7 @@ route("alerts", "Alerts", async () => {
   const d = await api("/api/deals");
   if (d.unseen) { post("/api/deals/seen", {}).then(paintDealBadge).catch(() => {}); }
   return h("div", { class: "grid" },
-    h("p", { class: "note" }, "Deals found after each scan, announced once: BUY signals, your price alerts, AH listings below vendor price and vendor items that beat the AH. New ones also arrive as a Mac notification (and on Discord if you set it up) — see Settings → Notifications."),
+    h("p", { class: "note" }, "Deals found after each scan, announced once: BUY signals, your price alerts, AH listings below vendor price and vendor items that beat the AH. New ones also arrive as a desktop notification (and on Discord if you set it up) — see Settings → Notifications."),
     table([
       { key: "created_at", label: "When", sortVal: (r) => r.created_at, render: (r) => h("span", { class: r.seen_at ? "" : "unseen" }, age(r.created_at)) },
       { key: "kind", label: "Type", render: (r) => { const [c, l] = DEAL_KIND[r.kind] || ["", r.kind]; return h("span", { class: "pill " + c }, l); } },
@@ -1399,7 +1399,7 @@ function notifyCard() {
     const chk = (k, label) => h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", display: "flex", margin: "4px 0" } },
       h("input", { type: "checkbox", checked: c[k], onchange: (e) => post("/api/alert-settings", { [k]: e.target.checked }).then(() => toast("Saved.")) }), label);
     const minp = h("input", { type: "text", value: moneyText(c.min_profit), style: { width: "90px" }, onchange: (e) => post("/api/alert-settings", { min_profit: e.target.value }).then(() => toast("Saved.")) });
-    body.replaceChildren(chk("enabled", "Look for deals after each scan"), chk("mac", "Mac notification"),
+    body.replaceChildren(chk("enabled", "Look for deals after each scan"), chk("mac", "Desktop notification (Mac or Windows)"),
       chk("discord", c.discord_configured ? "Discord message (webhook saved)" : "Discord message (add the webhook URL under API keys)"),
       chk("buy_signals", "BUY signals"), chk("price_alerts", "My price alerts"), chk("vendor_flips", "Vendor flips"),
       h("label", { style: { display: "flex", gap: "6px", alignItems: "center" } }, "Minimum vendor-flip profit", minp),
@@ -1420,7 +1420,7 @@ function remoteCard() {
         r.enabled ? h("button", { onclick: async () => { const x = await post("/api/remote", { enabled: true, new_pin: true }); paint(x, x.pin); } }, "New PIN (unpairs devices)") : null));
   }
   api("/api/remote").then((r) => paint(r)).catch((e) => body.replaceChildren(errorBox(e)));
-  return card(["Remote view", info("A read-only copy of the dashboard for other devices on your home network. macOS may ask once whether Python can accept incoming connections: allow it.")], body);
+  return card(["Remote view", info("A read-only copy of the dashboard for other devices on your home network. Your computer's firewall may ask once whether Gold Intel (or Python) can accept incoming connections: allow it for private networks.")], body);
 }
 function streamerCard() {
   const c = h("input", { type: "checkbox", checked: !!store.get("streamer", false), onchange: (e) => { store.set("streamer", e.target.checked); applyStreamer(); } });
@@ -1573,7 +1573,7 @@ route("guides", "Gold Guides", async () => {
 // ── 13. Settings ─────────────────────────────────────────────────────────────
 function aiCard(settings) {
   const cfg = settings.llm || { provider: "none" };
-  const prov = h("select", {}, [["none", "None (rule-based answers)"], ["ollama", "Ollama (free, runs on your Mac)"],
+  const prov = h("select", {}, [["none", "None (rule-based answers)"], ["ollama", "Ollama (free, runs on this computer)"],
     ["anthropic", "Claude (Anthropic API key)"], ["openai", "OpenAI-compatible (API key)"]]
     .map(([v, l]) => h("option", { value: v, selected: v === cfg.provider }, l)));
   const model = h("input", { type: "text", list: "ollama-models", placeholder: "qwen3:8b", value: cfg.model || "", style: { width: "200px" } });
@@ -1586,7 +1586,7 @@ function aiCard(settings) {
       const pill = h("span", { class: "pill " + (st.ready ? "ok" : "bad") }, st.ready ? "ready" : "not ready");
       const extra = st.provider === "ollama" && st.running ? ` · installed: ${(st.installed_models || []).join(", ") || "none"}` : "";
       const rec = st.provider === "ollama" && st.recommended_model && st.recommended_model !== st.model
-        ? h("div", {}, `Your Mac has ${st.memory_gb} GB of memory, enough for ${st.recommended_model}, which gives noticeably more accurate advice. `,
+        ? h("div", {}, `This computer has ${st.memory_gb} GB of memory, enough for ${st.recommended_model}, which gives noticeably more accurate advice. `,
             (st.installed_models || []).some((m) => m.startsWith(st.recommended_model)) ? "It's installed — choose it above and Save."
               : h("span", {}, "Run ", h("code", {}, "ollama pull " + st.recommended_model), " in Terminal, then choose it above and Save."))
         : null;
@@ -1599,7 +1599,7 @@ function aiCard(settings) {
     catch (err) { status.textContent = err.message; }
   }
   check();
-  return card(["AI model", info("Used by the AI Advisor. With Ollama everything stays on your Mac. API keys for Claude/OpenAI go in settings.env, never in the database.")],
+  return card(["AI model", info("Used by the AI Advisor. With Ollama everything stays on this computer. API keys for Claude/OpenAI go in settings.env, never in the database.")],
     h("form", { class: "inline", onsubmit: save }, prov, model, list, h("button", { class: "primary" }, "Save"), h("button", { type: "button", onclick: check }, "Check")),
     status,
     h("p", { class: "note" }, "Ollama setup: install from ollama.com, open it, then run ", h("code", {}, "ollama pull qwen3:14b"), " in Terminal (or qwen3:8b on Macs with 8 GB of memory). Qwen models handle the advisor's data tools best; others still work through a fallback."));

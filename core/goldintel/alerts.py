@@ -86,6 +86,21 @@ def find_deals(svc, now: int | None = None) -> list[dict]:
     return new
 
 
+# Windows 10/11 toast via the built-in WinRT API; text comes in through environment variables so
+# nothing in a deal title can break out of the script. Shown under PowerShell's app identity.
+_WIN_TOAST = r"""
+$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$n = $t.GetElementsByTagName('text')
+$n.Item(0).AppendChild($t.CreateTextNode('Gold Intel: ' + $env:GI_TITLE)) | Out-Null
+$n.Item(1).AppendChild($t.CreateTextNode($env:GI_BODY)) | Out-Null
+$app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($app).Show([Windows.UI.Notifications.ToastNotification]::new($t))
+"""
+
+
 def notify(repo, deals: list[dict], *, runner=subprocess.run, poster=None) -> list[str]:
     cfg = settings(repo)
     if not deals or not cfg["enabled"]:
@@ -101,6 +116,14 @@ def notify(repo, deals: list[dict], *, runner=subprocess.run, poster=None) -> li
             sent.append("mac")
         except (OSError, subprocess.SubprocessError) as e:
             log.warning("mac notification failed: %s", e)
+    if cfg["mac"] and sys.platform == "win32":
+        try:
+            runner(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+                    _WIN_TOAST], timeout=15, capture_output=True, creationflags=0x08000000,
+                   env={**os.environ, "GI_TITLE": head[:120], "GI_BODY": body[:240]})
+            sent.append("windows")
+        except (OSError, subprocess.SubprocessError) as e:
+            log.warning("windows notification failed: %s", e)
     hook = os.environ.get("DISCORD_WEBHOOK_URL")
     if cfg["discord"] and hook and hook.startswith("https://discord.com/api/webhooks/"):
         text = "\n".join(f"**{d['title']}** — {d['detail']}" for d in deals[:10])

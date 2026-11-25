@@ -1,0 +1,78 @@
+name: Build Windows installer
+
+on:
+  workflow_dispatch: {}          # Actions tab -> "Build Windows installer" -> Run workflow
+  push:
+    tags: ["v*"]                 # pushing a tag like v0.6.1 also publishes a GitHub release
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Version
+        shell: pwsh
+        run: |
+          $base = (Select-String -Path addon/GoldIntel/GoldIntel.toc -Pattern '^## Version:\s*(.+)$').Matches[0].Groups[1].Value.Trim()
+          $v = "$base.$env:GITHUB_RUN_NUMBER"
+          "VERSION = `"$v`"" | Out-File -Encoding utf8 windows/_version.py
+          "APP_VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Write-Host "Building Gold Intel $v"
+
+      - name: Tests
+        continue-on-error: true      # informational on Windows; the self-test below gates the build
+        run: |
+          python -m pip install --quiet pytest
+          cd core
+          python -m pytest -q tests -x
+
+      - name: Build the program (PyInstaller)
+        env:
+          PYTHONPATH: core;windows
+        run: |
+          python -m pip install --quiet "pyinstaller>=6,<7"
+          pyinstaller --noconfirm --clean --windowed --name GoldIntel --icon windows/icon.ico `
+            --paths core --paths windows `
+            --collect-submodules goldintel --collect-data goldintel --hidden-import _version `
+            --add-data "web;web" --add-data "addon/GoldIntel;addon/GoldIntel" `
+            windows/goldintel_win.py
+
+      - name: Self-test the built program
+        shell: pwsh
+        run: |
+          $out = Join-Path $PWD "selftest.json"
+          $p = Start-Process -FilePath dist/GoldIntel/GoldIntel.exe -ArgumentList "--selftest", "`"$out`"" -Wait -PassThru
+          if (Test-Path $out) { Get-Content $out } else { Write-Host "no self-test output" }
+          if ($p.ExitCode -ne 0) { Write-Error "self-test failed (exit $($p.ExitCode))"; exit 1 }
+
+      - name: Build the installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /Q "/DAppVersion=$env:APP_VERSION" windows/installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist-installer
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GoldIntel-Setup-${{ env.APP_VERSION }}
+          path: dist-installer/*.exe
+          retention-days: 30
+
+      - name: Publish release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist-installer/*.exe).FullName --title "Gold Intel $env:GITHUB_REF_NAME" --notes "Windows installer. On a Mac, update with git pull."
