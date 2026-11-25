@@ -36,6 +36,8 @@ label { color: var(--muted); }
 .card h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; display: flex; justify-content: space-between; gap: 8px; }
 .kpi { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .sub { color: var(--muted); font-size: 11px; margin-top: 4px; }
+a.card { color: inherit; } a.card:hover { border-color: var(--gold-dim); } .card.selected { border-color: var(--gold); }
+.warn { color: var(--warn); }
 .money .g { color: var(--gold); } .money .s { color: #c7ccd6; } .money .c { color: #c98a52; }
 .up { color: var(--up); } .down { color: var(--down); }
 .pill { border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; font-size: 11px; color: var(--muted); white-space: nowrap; }

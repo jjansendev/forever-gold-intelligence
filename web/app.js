@@ -582,6 +582,110 @@ route("swing", "Swing Trades", async () => {
     h("p", { class: "note" }, "Buy now, sell a few days later: a Kalman filter forecasts each item's market value from its daily history, and only items where the forecast has beaten \"price stays the same\" on that item's recent days are shown."), out);
 });
 
+// ── Content events (raid unlocks, fishing tournament, Darkmoon Faire) ────────
+const EVENT_CATS = { raid_consumables: "Raid consumables", consumable_mats: "Consumable materials", fishing_gear: "Fishing poles & lures", darkmoon_turnins: "Darkmoon turn-ins" };
+const dayDate = (d) => new Date(d * 86400000).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+const offWords = (o) => o === 0 ? "on the day" : o < 0 ? `${-o} day${o === -1 ? "" : "s"} before` : `${o} day${o === 1 ? "" : "s"} after`;
+route("events", "Content Events", async (eid) => {
+  if (!state.market) return noMarket();
+  const evs = await api("/api/events");
+  const pick = +(eid || store.get("event", 0)) || (evs.find((e) => !e.recurs && e.day >= Math.floor(Date.now() / 86400000)) || evs[0] || {}).event_id;
+  store.set("event", pick);
+  const list = h("div", { class: "grid g3" }, ...evs.map((e) => h("a", { href: "#/events/" + e.event_id, class: "card" + (e.event_id === pick ? " selected" : ""), style: { textDecoration: "none" } },
+    h("h3", {}, e.name), h("div", { class: "sub" }, e.recurs ? (e.recurs === "dmf" ? "monthly" : "weekly") : dayDate(e.day)),
+    h("div", { class: "sub" }, (e.categories || "").split(",").map((c) => EVENT_CATS[c] || c).join(" · ")))));
+  const rise = h("input", { type: "number", min: 0, max: 300, step: 5, value: store.get("event.rise", 20), style: { width: "70px" } });
+  const days = h("input", { type: "number", min: 1, max: 30, step: 1, value: store.get("event.days", 7), style: { width: "60px" } });
+  const out = h("div", {}, loading());
+  async function load() {
+    store.set("event.rise", +rise.value); store.set("event.days", +days.value);
+    out.replaceChildren(loading());
+    try {
+      const d = await api(`/api/events/${pick}/plan?` + mq(`&rise=${rise.value}&days=${days.value}`));
+      out.replaceChildren(d.recurring ? recurringView(d) : oneOffView(d));
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  }
+  function head(d) {
+    const e = d.event;
+    const when = d.recurring ? (d.next_day != null ? `Next: ${dayDate(d.next_day)} (${d.days_until === 0 ? "today" : "in " + d.days_until + " days"})` : "")
+      : d.started ? `Started ${dayDate(e.day)}` : `${dayDate(e.day)} · in ${d.days_until} day${d.days_until === 1 ? "" : "s"}`;
+    return h("div", {}, h("h2", { style: { margin: "6px 0" } }, e.name), h("div", { class: "sub" }, when),
+      e.note ? h("p", { class: "note" }, e.note) : null, e.source ? h("div", { class: "sub" }, "Date source: " + e.source) : null);
+  }
+  function oneOffView(d) {
+    if (d.started) {
+      return h("div", {}, head(d),
+        h("div", { class: "grid g3" }, ...Object.entries(d.categories).map(([k, c]) => card(EVENT_CATS[k] || k,
+          h("div", { class: "kpi" }, c.median_change == null ? "n/a" : trend(c.median_change)), h("div", { class: "sub" }, `median change, ${c.measured_items} of ${c.items} items measured`)))),
+        h("p", { class: "note" }, "Measured: median daily market value in the 7 days from the event vs the 7 days before. Use these numbers for the next event's scenario."),
+        table([{ key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || String(r.item_id)) },
+          { key: "category", label: "Category", render: (r) => EVENT_CATS[r.category] || r.category },
+          { key: "before", label: "Before", num: true, sortVal: (r) => r.measured?.before, render: (r) => money(r.measured?.before) },
+          { key: "after", label: "After", num: true, sortVal: (r) => r.measured?.after, render: (r) => money(r.measured?.after) },
+          { key: "change", label: "Change", num: true, sortVal: (r) => r.measured?.change ?? -9, render: (r) => r.measured ? trend(r.measured.change) : "n/a" }],
+          d.items, { id: "evmeasured", sort: { key: "change", asc: false }, empty: "No items in these categories have prices at this house." }));
+    }
+    return h("div", {}, head(d),
+      h("div", { class: "toolbar" }, h("label", {}, "If prices settle ", rise, "% above their usual level"), h("label", {}, " and I stock ", days, " days of sales"), h("button", { class: "primary", onclick: load }, "Update")),
+      h("div", { class: "grid g3" },
+        card("Stock everything worth it", h("div", { class: "kpi" }, money(d.totals.cost)), h("div", { class: "sub" }, `${d.totals.items} items`)),
+        card(["Profit in your scenario", info("Only as good as the scenario: Forever has no earlier raid launch to learn the rise from. After the event this page shows what really happened.")],
+          h("div", { class: "kpi" }, money(d.totals.profit)), h("div", { class: "sub" }, `if they settle ${Math.round(d.rise * 100)}% above usual`)),
+        card(["Break-even", info("The rise above the usual (30-day median) price needed just to cover what you pay now plus the AH cut. Low or negative = cheap now.")],
+          h("div", { class: "sub" }, "sort the table by Break-even to find items you can buy below their usual price"))),
+      table([{ key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || String(r.item_id)) },
+        { key: "category", label: "Category", render: (r) => EVENT_CATS[r.category] || r.category },
+        { key: "avg_cost", label: "Buy now (avg)", num: true, render: (r) => money(r.avg_cost) },
+        { key: "median_30d", label: "Usual", num: true, render: (r) => money(r.median_30d) },
+        { key: "now_vs_usual", label: "Now vs usual", num: true, render: (r) => trend(r.now_vs_usual) },
+        { key: "stock_units", label: "Stock", num: true, render: (r) => h("span", { title: r.stock_units < r.wanted_units ? `only ${r.stock_units} of ${r.wanted_units} listed` : `${r.demand_per_day}/day × 25% × ${d.stock_days} days` }, String(r.stock_units)) },
+        { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
+        { key: "breakeven_rise", label: "Break-even", num: true, render: (r) => trend(r.breakeven_rise) },
+        { key: "scenario_profit", label: "Profit (scenario)", num: true, render: (r) => money(r.scenario_profit) },
+        { key: "demand_per_day", label: "Sold/day*", num: true }],
+        d.items, { id: "evplan", sort: { key: "scenario_profit", asc: false }, empty: "No items in these categories with prices and sales at this house yet." }),
+      d.skipped.length ? h("div", { class: "sub" }, "Skipped: " + d.skipped.map((r) => `${r.reason} (${r.count})`).join(" · ")) : null,
+      h("p", { class: "note" }, "Assumes: " + d.assumptions.join("; ") + "."));
+  }
+  function recurringView(d) {
+    return h("div", {}, head(d),
+      h("p", { class: "note" }, `Measured from past occurrences at this house: each item's daily price from ${d.window.before} days before ${d.window.after ? "to " + d.window.after + " days after " : "to the day of "}the event, relative to its usual level. Spread = from its cheapest day to its dearest day before the event, after the ${pct(d.cut_rate)} AH cut.`),
+      table([{ key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || String(r.item_id)) },
+        { key: "category", label: "Category", render: (r) => EVENT_CATS[r.category] || r.category },
+        { key: "market_value", label: "Now", num: true, render: (r) => money(r.market_value) },
+        { key: "median_30d", label: "Usual", num: true, render: (r) => money(r.median_30d) },
+        { key: "cycles", label: "Cycles", num: true, sortVal: (r) => r.profile?.cycles ?? 0, render: (r) => String(r.profile?.cycles ?? 0) },
+        { key: "buy", label: "Cheapest", sortVal: (r) => r.profile?.buy_offset ?? 99, render: (r) => r.profile?.buy_offset != null ? offWords(r.profile.buy_offset) : "not enough cycles" },
+        { key: "sell", label: "Dearest", sortVal: (r) => r.profile?.sell_offset ?? 99, render: (r) => r.profile?.sell_offset != null ? offWords(r.profile.sell_offset) : "" },
+        { key: "net_spread", label: "Spread after cut", num: true, render: (r) => r.net_spread == null ? "" : trend(r.net_spread) },
+        { key: "buy_on", label: "Next buy / sell", sortVal: (r) => r.buy_on ?? r.sell_on ?? 1e9, render: (r) => r.sell_on == null ? "" : (r.buy_on != null ? dayDate(r.buy_on) : "now") + " → " + dayDate(r.sell_on) }],
+        d.items, { id: "evrec", sort: { key: "net_spread", asc: false }, detail: (r) => r.profile && Object.keys(r.profile.offsets || {}).length
+          ? "Average price vs usual by day:\n" + Object.entries(r.profile.offsets).map(([o, v]) => `${offWords(+o)}: ${pct(v - 1, 1)}`).join("\n") : "Needs at least 2 past occurrences with prices.",
+          empty: "No items in these categories have prices at this house yet." }),
+      h("p", { class: "note" }, "Assumes: " + d.assumptions.join("; ") + "."));
+  }
+  // add your own event
+  const nm = h("input", { type: "text", placeholder: "e.g. Spring raids", style: { width: "200px" } });
+  const dt = h("input", { type: "date" });
+  const wk = h("input", { type: "checkbox" });
+  const cats = Object.entries(EVENT_CATS).map(([k, l]) => [k, h("input", { type: "checkbox", checked: k.startsWith("raid") || k === "consumable_mats" }), l]);
+  const msg = h("span", { class: "note" });
+  const form = card("Add an event", h("form", { class: "inline", onsubmit: async (e) => {
+    e.preventDefault();
+    try {
+      await post("/api/events", { name: nm.value, date: dt.value, weekly: wk.checked, categories: cats.filter((c) => c[1].checked).map((c) => c[0]) });
+      location.hash = "#/events"; render();
+    } catch (err) { msg.textContent = err.message; }
+  } }, h("label", {}, "Name ", nm), h("label", {}, "Date ", dt), h("label", {}, wk, " repeats weekly"),
+    ...cats.map((c) => h("label", {}, c[1], " " + c[2])), h("button", { class: "primary" }, "Add"), msg),
+    h("div", { class: "sub" }, "Events you add can be removed; the built-in ones (raid unlock, fishing tournament, Darkmoon Faire) stay."),
+    ...evs.filter((e) => !e.key).map((e) => h("div", { class: "row" }, h("span", {}, `${e.name} (${dayDate(e.day)})`),
+      h("button", { onclick: async () => { await post(`/api/events/${e.event_id}/delete`, {}); render(); } }, "Remove"))));
+  [rise, days].forEach((x) => x.addEventListener("change", load));
+  load();
+  return h("div", { class: "grid" }, list, out, form);
+});
+
 function weekdayStrip(w) {
   if (!w || !w.available) return h("div", { class: "empty" }, (w && w.note) || "Not enough history yet.");
   const max = Math.max(...w.relative.filter((v) => v !== null).map(Math.abs), 0.01);

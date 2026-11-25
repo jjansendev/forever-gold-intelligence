@@ -15,7 +15,8 @@ from .app_repo import AppRepoMixin
 
 SCHEMA_VERSION = 6
 ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL"),
-                 ("ingest_batch", "demand_prev", "INTEGER")]   # market/demand.py: paired batch, -1 = none
+                 ("ingest_batch", "demand_prev", "INTEGER"),   # market/demand.py: paired batch, -1 = none
+                 ("content_event", "recurs", "TEXT")]          # events.py: None, 'weekly:<weekday>' or 'dmf'
 
 
 _MEM_IDS = __import__("itertools").count(1)
@@ -112,6 +113,8 @@ class SQLiteRepository(AppRepoMixin):
             self.conn.execute("INSERT INTO schema_migrations VALUES (?, ?)", (SCHEMA_VERSION, now_ms()))
         self.conn.commit()
         self.seed_professions()
+        from ..events import seed as seed_events
+        seed_events(self, now_ms())
 
     def commit(self) -> None:
         self.conn.commit()

@@ -89,6 +89,10 @@ class App:
         r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), _int(q, "limit", 100)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
         r("GET", r"/api/flips", self.flips)
+        r("GET", r"/api/events", lambda s, q, b: s.repo.query("SELECT * FROM content_event ORDER BY day"))
+        r("POST", r"/api/events", self.add_event)
+        r("POST", r"/api/events/(?P<eid>\d+)/delete", self.del_event)
+        r("GET", r"/api/events/(?P<eid>\d+)/plan", self.event_plan)
         r("GET", r"/api/swing", lambda s, q, b: s.swing(self.market(s, q, True), _int(q, "horizon", 3)))
         r("GET", r"/api/cross-ah", lambda s, q, b: s.cross_ah(self.market(s, q, True), _float(q, "min_roi"),
                                                             capital=_int(q, "capital"), max_share=_float(q, "max_share"),
@@ -187,7 +191,7 @@ class App:
     # Heavy read-only pages are cached until the data changes (new batch, rollup or game data) or for
     # CACHE_TTL_S at most, so switching between sections is instant. Any POST clears the cache.
     CACHEABLE = re.compile(r"^/api/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|"
-                           r"characters|portfolio|vendor-flips|swing|shopping-list|best-days|my-items|scorecard|briefing|sales)(/|$)")
+                           r"characters|portfolio|vendor-flips|swing|events/\d+/plan|shopping-list|best-days|my-items|scorecard|briefing|sales)(/|$)")
     CACHE_TTL_S = 300
     _cache_epoch = 0
     NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/deals/seen", "/api/addon-data"})   # change no page data          # bumped by background jobs that change results without a new batch
@@ -680,6 +684,44 @@ class App:
         if App.db_path and str(d.get("name", "")).startswith("BLIZZARD_"):
             started = start_background_sync(App.db_path) is not None
         return {"saved": out, "blizzard_sync_started": started}
+
+    def add_event(self, s, q, b):
+        import datetime
+        from ..events import CATEGORIES
+        d = _json(b)
+        try:
+            day = datetime.date.fromisoformat(str(d["date"])).toordinal() - datetime.date(1970, 1, 1).toordinal()
+            name = str(d["name"]).strip()[:120]
+            cats = [c for c in (d.get("categories") or ["raid_consumables", "consumable_mats"]) if c in CATEGORIES]
+            if not name or not cats:
+                raise ValueError("a name and at least one category are needed")
+        except (KeyError, ValueError) as e:
+            raise ApiError(400, f"bad event: {e}") from None
+        with self.write_lock:
+            recurs = f"weekly:{datetime.date.fromisoformat(str(d['date'])).weekday()}" if d.get("weekly") else None
+            s.repo.conn.execute("INSERT INTO content_event (name, day, categories, note, source, created_at, recurs) "
+                                "VALUES (?,?,?,?,?,?,?)",
+                                (name, day, ",".join(cats), (d.get("note") or "")[:300] or None, "you", self.clock(), recurs))
+            s.repo.commit()
+        return {"ok": True}
+
+    def del_event(self, s, q, b, eid):
+        with self.write_lock:
+            s.repo.conn.execute("DELETE FROM content_event WHERE event_id=? AND key IS NULL", (int(eid),))
+            s.repo.commit()
+        return {"ok": True}
+
+    def event_plan(self, s, q, b, eid):
+        from ..events import plan
+        try:
+            rise = float(q.get("rise", 20)) / 100
+            days = float(q.get("days", 7))
+        except ValueError:
+            raise ApiError(400, "rise and days must be numbers") from None
+        try:
+            return plan(s, self.market(s, q, True), int(eid), max(0.0, min(rise, 5.0)), max(1.0, min(days, 30.0)))
+        except KeyError:
+            raise ApiError(404, "no such event") from None
 
     def app_update(self, s, q, b):
         from ..appupdate import STALE_AFTER_MS, current_version

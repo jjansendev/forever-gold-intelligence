@@ -546,3 +546,15 @@ CREATE TABLE IF NOT EXISTS auction_mail (
     fingerprint  TEXT NOT NULL UNIQUE
 );
 CREATE INDEX IF NOT EXISTS ix_mail_item ON auction_mail (item_id, kind, occurred_at);
+
+-- Content events (raid unlocks, patches): dates you can plan stockpiles around (events.py).
+CREATE TABLE IF NOT EXISTS content_event (
+    event_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    key        TEXT UNIQUE,                     -- set for built-in events, so they're added once
+    name       TEXT NOT NULL,
+    day        INTEGER NOT NULL,                -- UTC epoch day it starts
+    categories TEXT NOT NULL,                   -- comma list of events.CATEGORIES keys
+    note       TEXT,
+    source     TEXT,                            -- where the date comes from
+    created_at INTEGER NOT NULL
+);
