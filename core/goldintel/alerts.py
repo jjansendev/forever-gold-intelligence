@@ -65,9 +65,18 @@ def find_deals(svc, now: int | None = None) -> list[dict]:
     if cfg["price_alerts"]:
         for a in check_alerts(repo, svc.h, now):
             nm = (repo.items([int(a["item_key"].split("|")[0])]).get(int(a["item_key"].split("|")[0])) or {}).get("name")
+            nm = nm or a["item_key"]
+            if a["direction"] == "pct_under_median":
+                title = f"{nm} is {a['threshold']}%+ under its 30-day median"
+                body = f"now {format_copper(a['value'])}, median {format_copper(a['median_30d'])} ({a['source']})"
+            elif a["direction"] == "supply_below":
+                title = f"{nm}: only {a['value']} listed (alert under {a['threshold']})"
+                body = f"cheapest {format_copper(a['price'])} ({a['source']})"
+            else:
+                title = f"{nm} is {a['direction']} {format_copper(a['threshold'])}"
+                body = f"now {format_copper(a['value'])} ({a['source']})"
             _add(repo, now, new, f"price:{a['alert_id']}:{now // DAY_MS}", "price_alert", a["market_id"], a["item_key"],
-                 f"{nm or a['item_key']} is {a['direction']} {format_copper(a['threshold'])}",
-                 f"now {format_copper(a['value'])} ({a['source']})", a["value"])
+                 title, body, a["value"] if a["direction"] != "supply_below" else a.get("price"))
     if cfg["vendor_flips"]:
         vf = svc.vendor_flips_both(market, 50)
         for v in vf["ah_to_vendor"]:

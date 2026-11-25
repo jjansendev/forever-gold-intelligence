@@ -441,14 +441,24 @@ class App:
     def add_alert(self, s, q, b):
         d = _json(b)
         try:
-            thr = parse_money(d["threshold"])
-            if d.get("direction") not in ("below", "above") or thr <= 0 or s.repo.get_market(d["market_id"]) is None:
-                raise ValueError("direction must be below|above, threshold > 0, market must exist")
+            direction = d.get("direction")
+            if direction in ("below", "above"):
+                thr = parse_money(d["threshold"])
+            elif direction == "pct_under_median":
+                thr = int(str(d["threshold"]).strip().rstrip("%"))
+                if not 1 <= thr <= 95:
+                    raise ValueError("percent under the median must be 1-95")
+            elif direction == "supply_below":
+                thr = int(str(d["threshold"]).strip())
+            else:
+                raise ValueError("direction must be below, above, pct_under_median or supply_below")
+            if thr <= 0 or s.repo.get_market(d["market_id"]) is None:
+                raise ValueError("threshold must be > 0 and the market must exist")
         except (KeyError, ValueError) as e:
             raise ApiError(400, str(e)) from None
         with self.write_lock:
             s.repo.conn.execute("INSERT INTO price_alert (market_id, item_key, direction, threshold, created_at) "
-                                "VALUES (?,?,?,?,?)", (d["market_id"], str(d["item_key"]), d["direction"], thr, self.clock()))
+                                "VALUES (?,?,?,?,?)", (d["market_id"], str(d["item_key"]), direction, thr, self.clock()))
             s.repo.commit()
         return {"ok": True}
 

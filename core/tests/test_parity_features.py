@@ -175,3 +175,26 @@ def test_remote_view_is_paired_and_read_only(db, monkeypatch):
         assert b"Enter the PIN" in page
     finally:
         rc.enable(repo, False)
+
+
+def test_my_items_says_auction_or_vendor(db):
+    repo = SQLiteRepository(db)
+    svc = Services(repo)
+    k = repo.one("SELECT item_key, market_value FROM price_daily WHERE market_id=? AND instr(item_key,'|')=0 "
+                 "ORDER BY day DESC, market_value DESC LIMIT 1", (MKT,))
+    iid = int(k["item_key"])
+    before = svc.my_items(MKT)
+    char = repo.conn.execute("INSERT INTO character (name, region, faction) VALUES ('Me','us','horde')").lastrowid
+    now = svc.clock()
+    for item, vend in ((iid, 1), (90_000_001, 77)):
+        repo.upsert_item(item, name=f"i{item}", source="addon", updated_at=now, vendor_sell=vend)
+        repo.conn.execute("INSERT INTO inventory_snapshot (character_id, location, item_id, quantity, observed_at) "
+                          "VALUES (?,?,?,?,?)", (char, "bags", item, 4, now))
+    repo.commit()
+    mi = svc.my_items(MKT)
+    by = {e["item_id"]: e for e in mi["items"]}
+    a, v = by[iid], by[90_000_001]
+    assert a["verdict"] == "auction" and a["net_each"] < a["unit_value"] and a["over_vendor"] == a["net_each"] - 1
+    assert v["verdict"] == "vendor" and v["net_each"] is None          # no AH price: vendor
+    assert mi["best_total"] - before["best_total"] == a["net_each"] * 4 + 77 * 4
+    assert mi["to_vendor"] == before["to_vendor"] + 1

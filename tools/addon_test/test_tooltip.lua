@@ -43,6 +43,25 @@ function T.hooked_into_tooltips_and_session_prices_win(ns)
   expect(e.minLive, "marked live")
 end
 
+function T.auction_or_vendor_verdict(ns)
+  GoldIntelDB.items[2589] = { sell = 13 }
+  local v = ns.data.verdict(2589, "horde")
+  expect(v.auction and v.text:find("^Auction it") and v.net == 114, "120 after 5% = 114: " .. v.text)
+  GoldIntelDB.items[2320] = { sell = 20 }
+  v = ns.data.verdict(2320, "horde")
+  expect(not v.auction and v.text:find("^Vendor it"), "vendor pays more than 15c after the cut")
+  GoldIntelDB.items[4306] = { sell = 50 }
+  expect(not ns.data.verdict(4306, "horde").auction, "no AH price, vendor price known")
+  expect(ns.data.verdict(999999, "horde") == nil, "nothing known")
+  local all = {}
+  for _, l in ipairs(ns.tooltipLines(2320)) do all[#all + 1] = l[1] .. "=" .. tostring(l[2]) end
+  expect(table.concat(all, "\n"):find("Verdict=Vendor it"), "verdict line in the tooltip")
+  GoldIntelDB.settings.tooltipVerdict = false
+  all = {}
+  for _, l in ipairs(ns.tooltipLines(2320)) do all[#all + 1] = l[1] end
+  expect(not contains(all, "Verdict"), "can be turned off")
+end
+
 function T.no_data_no_lines(ns)
   GoldIntelData = nil
   expectEq(#ns.tooltipLines(2589), 0)

@@ -226,3 +226,33 @@ def test_short_history_mode_gives_provisional_flips(mk):
         mk2.h.rollup_day(MKT, str(ORE), epoch_day(T0) + d)
     a2 = analyse_item(mk2.repo, mk2.h, MKT, str(ORE), T0 + DAY_MS + H)
     assert evaluate_flip(mk2.repo, a2, st, house_type="faction", fee_model=FM, short_history=True)[1][0].startswith("needs 3+")
+
+
+def test_alerts_on_percent_under_median_and_low_supply(mk):
+    mk.history(ORE, 10, lambda d: 1000)
+    now = T0 + 10 * DAY_MS
+    mk.snap(now, ORE, 700, n=3, qty=2)           # 30% under the median, 6 units listed
+    for direction, thr in (("pct_under_median", 25), ("pct_under_median", 40), ("supply_below", 10), ("supply_below", 5)):
+        mk.repo.conn.execute("INSERT INTO price_alert (market_id, item_key, direction, threshold, created_at) "
+                             "VALUES (?,?,?,?,?)", (MKT, str(ORE), direction, thr, now))
+    fired = {(a["direction"], a["threshold"]): a for a in check_alerts(mk.repo, mk.h, now + H)}
+    assert set(fired) == {("pct_under_median", 25), ("supply_below", 10)}
+    assert fired[("pct_under_median", 25)]["median_30d"] == 1000 and fired[("supply_below", 10)]["value"] == 6
+
+
+def test_old_alert_table_is_migrated(tmp_path):
+    import sqlite3
+    p = str(tmp_path / "old.db")
+    SQLiteRepository(p).close()
+    c = sqlite3.connect(p)
+    c.executescript("""DROP TABLE price_alert;
+        CREATE TABLE price_alert (alert_id INTEGER PRIMARY KEY AUTOINCREMENT, market_id TEXT NOT NULL,
+          item_key TEXT NOT NULL, direction TEXT NOT NULL CHECK (direction IN ('below','above')),
+          threshold INTEGER NOT NULL CHECK (threshold > 0), active INTEGER NOT NULL DEFAULT 1,
+          created_at INTEGER NOT NULL, last_triggered_at INTEGER, last_value INTEGER);
+        INSERT INTO price_alert (market_id, item_key, direction, threshold, created_at) VALUES ('m','1','below',5,1);""")
+    c.commit(); c.close()
+    r = SQLiteRepository(p)
+    r.conn.execute("INSERT INTO price_alert (market_id, item_key, direction, threshold, created_at) "
+                   "VALUES ('m','1','supply_below',3,1)")
+    assert [x["direction"] for x in r.query("SELECT direction FROM price_alert ORDER BY alert_id")] == ["below", "supply_below"]

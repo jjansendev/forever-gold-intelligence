@@ -325,7 +325,8 @@ CREATE TABLE IF NOT EXISTS price_alert (
     alert_id   INTEGER PRIMARY KEY AUTOINCREMENT,
     market_id  TEXT NOT NULL,
     item_key   TEXT NOT NULL,
-    direction  TEXT NOT NULL CHECK (direction IN ('below','above')),
+    -- below/above: copper; pct_under_median: percent under the 30-day median; supply_below: units listed
+    direction  TEXT NOT NULL CHECK (direction IN ('below','above','pct_under_median','supply_below')),
     threshold  INTEGER NOT NULL CHECK (threshold > 0),
     active     INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,

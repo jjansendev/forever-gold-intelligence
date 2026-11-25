@@ -108,6 +108,13 @@ function T.undercuts_from_full_scan(ns)
   expectEq(#ns.ahRows("Mine"), 1)
 end
 
+function T.matched_price_counts_as_undercut(ns)
+  local u = ns.computeUndercuts({ [1] = 100, [2] = 100, [3] = 100 }, { [1] = 90, [2] = 100, [3] = 110 })
+  expectEq(#u, 2)
+  expect(u[1].id == 1 and not u[1].tie, "undercut first")
+  expect(u[2].id == 2 and u[2].tie, "matched price flagged as a tie")
+end
+
 function T.post_price_suggestions(ns)
   openAH()
   local s = ns.postPrice(2589)

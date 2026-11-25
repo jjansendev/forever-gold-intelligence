@@ -268,10 +268,24 @@ def check_alerts(repo: SQLiteRepository, history: HistoryService, now: int) -> l
         pv = history.live_price(al["market_id"], al["item_key"], now)
         if not pv.is_live:
             continue
-        hit = pv.value <= al["threshold"] if al["direction"] == "below" else pv.value >= al["threshold"]
+        d, thr, extra = al["direction"], al["threshold"], {}
+        if d == "below":
+            hit, value = pv.value <= thr, pv.value
+        elif d == "above":
+            hit, value = pv.value >= thr, pv.value
+        elif d == "pct_under_median":
+            med = history.summary(al["market_id"], al["item_key"], now // 86_400_000).get("median_30d")
+            hit = bool(med) and pv.value <= med * (1 - thr / 100)
+            value, extra = pv.value, {"median_30d": med}
+        elif d == "supply_below":
+            value = pv.stats.units if pv.stats else None
+            hit = value is not None and value < thr
+            extra = {"price": pv.value}
+        else:
+            continue
         if hit:
             repo.conn.execute("UPDATE price_alert SET last_triggered_at=?, last_value=? WHERE alert_id=?",
-                              (now, pv.value, al["alert_id"]))
-            fired.append({**al, "value": pv.value, "observed_at": pv.observed_at, "source": pv.source})
+                              (now, value, al["alert_id"]))
+            fired.append({**al, "value": value, "observed_at": pv.observed_at, "source": pv.source, **extra})
     repo.commit()
     return fired

@@ -79,6 +79,22 @@ class SQLiteRepository(AppRepoMixin):
                     PRIMARY KEY (character_id, location, item_id, observed_at));
                 INSERT INTO inventory_snapshot SELECT * FROM inventory_snapshot_old;
                 DROP TABLE inventory_snapshot_old;""")
+        pa_sql = (self.conn.execute("SELECT sql FROM sqlite_master WHERE name='price_alert'").fetchone() or [""])[0]
+        if pa_sql and "pct_under_median" not in pa_sql:   # v7: alerts on % under the median and on low supply
+            self.conn.executescript("""
+                ALTER TABLE price_alert RENAME TO price_alert_old;
+                CREATE TABLE price_alert (
+                    alert_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+                    market_id  TEXT NOT NULL,
+                    item_key   TEXT NOT NULL,
+                    direction  TEXT NOT NULL CHECK (direction IN ('below','above','pct_under_median','supply_below')),
+                    threshold  INTEGER NOT NULL CHECK (threshold > 0),
+                    active     INTEGER NOT NULL DEFAULT 1,
+                    created_at INTEGER NOT NULL,
+                    last_triggered_at INTEGER,
+                    last_value INTEGER);
+                INSERT INTO price_alert SELECT * FROM price_alert_old;
+                DROP TABLE price_alert_old;""")
         if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='ux_quality_issue_day'").fetchone():
             # v6: one row per issue/item/day (rollup re-runs used to add the same issue again each time)
             self.conn.executescript("""

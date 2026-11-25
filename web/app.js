@@ -458,9 +458,13 @@ route("item", "Item market analysis", async (key) => {
     try {
       if (kind === "watch") await post("/api/watchlist", { market_id: state.market, item_key: key });
       else {
-        const thr = prompt("Alert when price is BELOW (e.g. 12s 50c):");
-        if (!thr) return;
-        await post("/api/alerts", { market_id: state.market, item_key: key, direction: "below", threshold: thr });
+        const raw = prompt("Alert me when…\n• the price is below an amount: 12s 50c\n• it's a percent under its 30-day median: 25%\n• fewer than N are listed: supply 5");
+        if (!raw) return;
+        const t = raw.trim().toLowerCase();
+        const body = t.endsWith("%") ? { direction: "pct_under_median", threshold: t }
+          : t.startsWith("supply") ? { direction: "supply_below", threshold: t.replace(/[^0-9]/g, "") }
+          : { direction: "below", threshold: raw };
+        await post("/api/alerts", { market_id: state.market, item_key: key, ...body });
       }
       alert("Saved.");
     } catch (e) { alert(e.message); }
@@ -468,7 +472,7 @@ route("item", "Item market analysis", async (key) => {
   return h("div", { class: "grid" },
     h("div", { class: "row" }, h("h2", { style: { margin: 0 } }, qname(a.name || m.name, m.quality, key)), d.variant ? h("span", { class: "pill" }, "variant " + d.variant) : null,
       h("span", { class: "sig " + d.signal.signal, title: d.signal.rule }, d.signal.signal.replace("_", " ")),
-      h("button", { onclick: () => add("watch") }, "Watch"), h("button", { onclick: () => add("alert") }, "Price alert")),
+      h("button", { onclick: () => add("watch") }, "Watch"), h("button", { onclick: () => add("alert"), title: "Below a price, a percent under the 30-day median, or fewer than N listed" }, "Alert…")),
     h("p", { class: "note" }, d.signal.explanation),
     h("div", { class: "grid g4" },
       card("Current market value", h("div", { class: "kpi" }, money(a.market_value)), h("div", { class: "sub" }, a.live ? ["Source ", a.source, " · ", age(a.observed_at)] : "Stale or missing — not shown as current")),
@@ -527,7 +531,9 @@ route("intel", "Market Intelligence", async () => {
     h("div", { class: "grid g2" },
       card("Watchlist", table([{ key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) }, { key: "value", label: "Now", num: true, render: (r) => money(r.value) },
         { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], watch, { id: "watch", onRow: (r) => { location.hash = "#/item/" + r.item_key; }, empty: "Add items from an item page." })),
-      card("Price alerts", table([{ key: "item_key", label: "Item" }, { key: "direction", label: "When" }, { key: "threshold", label: "Threshold", num: true, render: (r) => money(r.threshold) },
+      card("Price alerts", table([{ key: "item_key", label: "Item" },
+        { key: "direction", label: "When", render: (r) => ({ below: "price below", above: "price above", pct_under_median: "under 30-day median by", supply_below: "fewer listed than" })[r.direction] || r.direction },
+        { key: "threshold", label: "Threshold", num: true, render: (r) => r.direction === "pct_under_median" ? r.threshold + "%" : r.direction === "supply_below" ? String(r.threshold) : money(r.threshold) },
         { key: "last_triggered_at", label: "Last fired", render: (r) => r.last_triggered_at ? age(r.last_triggered_at) : "never" },
         { key: "alert_id", label: "", render: (r) => h("button", { onclick: async (e) => { e.stopPropagation(); await post(`/api/alerts/${r.alert_id}/delete`, {}); render(); } }, "Delete") }], alerts, { id: "alertlist", empty: "No alerts. Create one from an item page." }))));
 });
@@ -1524,7 +1530,9 @@ route("myitems", "My Items", async () => {
     h("div", { class: "grid g3" },
       card("Worth at today's prices", h("div", { class: "kpi" }, money(d.total_value)), h("div", { class: "sub" }, "bags, bank and your auctions, all characters")),
       card("Change over 7 days", h("div", { class: "kpi" }, d.change_7d === null ? "n/a" : trend(d.change_7d)), h("div", { class: "sub" }, "same items, last week's prices")),
-      card("Locations recorded", h("div", { class: "kpi" }, String(d.locations.length)), h("div", { class: "sub" }, d.locations.join(", ") || "open bags/bank/AH in game"))),
+      card(["If you sell it all", info("Each item sold the better way: on the AH after the " + pct(d.cut_rate) + " cut (deposit excluded) or to a vendor. An estimate, not a guarantee: big stacks take time to sell.")],
+        h("div", { class: "kpi" }, money(d.best_total)), h("div", { class: "sub" }, `${d.to_auction} items to auction · ${d.to_vendor} to vendor`))),
+    h("p", { class: "note" }, "Locations recorded: " + (d.locations.join(", ") || "none yet (open bags, bank and the AH in game)")),
     table([
       { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, qname(r.name, r.quality, String(r.item_id))) },
       { key: "total", label: "Qty", num: true },
@@ -1533,8 +1541,14 @@ route("myitems", "My Items", async () => {
       { key: "value", label: "Value", num: true, render: (r) => money(r.value) },
       { key: "trend_7d", label: "7d", num: true, render: (r) => trend(r.trend_7d) },
       { key: "signal", label: "Signal", render: (r) => r.signal ? h("span", { class: "sig " + r.signal }, r.signal.replace("_", " ")) : "" },
+      { key: "verdict", label: "Sell where", render: (r) => !r.verdict ? "" : h("span", {
+          class: "pill " + (r.verdict === "auction" ? "ok" : ""),
+          title: r.verdict === "auction" ? `${moneyText(r.net_each)} each after the cut` + (r.over_vendor ? `, ${moneyText(r.over_vendor)} more than a vendor` : "") : "a vendor pays at least as much as the AH after the cut" },
+          r.verdict === "auction" ? "Auction" : "Vendor") },
+      { key: "days_to_sell", label: "Days to sell*", num: true, render: (r) => r.days_to_sell ?? "" },
       { key: "where", label: "Where", sortVal: (r) => Object.keys(r.where).length, render: (r) => h("span", { class: "pii" }, Object.entries(r.where).map(([k, v]) => `${k}: ${v}`).join(" · ")) }],
-      d.items, { id: "myitems", sort: { key: "value", asc: false }, empty: "Nothing recorded yet. The addon records bags at login/logout, the bank when you open it and your auctions when you open the AH." }));
+      d.items, { id: "myitems", sort: { key: "value", asc: false }, empty: "Nothing recorded yet. The addon records bags at login/logout, the bank when you open it and your auctions when you open the AH." }),
+    h("p", { class: "note" }, "* Days to sell the quantity you hold, assuming you capture 25% of estimated demand (which counts cancellations as sales, so it's optimistic)."));
 });
 
 // ── Signal scorecard ─────────────────────────────────────────────────────────

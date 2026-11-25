@@ -1022,10 +1022,24 @@ class Services:
             e["where"][k] = e["where"].get(k, 0) + r["quantity"]
         total, total_7d, now = 0, 0, self.clock()
         today = epoch_day(now)
+        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15) if market_id else 0.15
+        best_total = 0
         for e in by_item.values():
             a = analyse_item(self.repo, self.h, market_id, str(e["item_id"]), now) if market_id else None
             unit = (a.market_value if a and a.live and a.market_value else (a.hist_median_30d if a else None))
             e["unit_value"], e["basis"] = (unit, "AH") if unit else (e["vendor_sell"], "vendor") if e["vendor_sell"] else (None, None)
+            # Auction it or vendor it: net after the AH cut (deposit excluded) vs what a vendor pays.
+            vend = e["vendor_sell"] or 0
+            net = round(unit * (1 - cut)) if unit else None
+            dpd = (a.demand or {}).get("units_per_day") if a else None
+            if net is None:
+                e["verdict"] = "vendor" if vend else None
+            else:
+                e["verdict"] = "vendor" if vend and net <= vend else "auction"
+            e["net_each"], e["over_vendor"] = net, (net - vend) if net is not None and vend else None
+            e["demand_per_day"] = dpd
+            e["days_to_sell"] = round(e["total"] / (dpd * 0.25), 1) if e["verdict"] == "auction" and dpd else None
+            best_total += max(net or 0, vend) * e["total"]
             e["value"] = (e["unit_value"] or 0) * e["total"]
             e["trend_7d"] = a.trends.get("7d") if a else None
             e["signal"] = signal_for(a, held_units=e["total"]).signal if a and unit else None
@@ -1037,7 +1051,9 @@ class Services:
             else:
                 total_7d += e["value"]
         items = sorted(by_item.values(), key=lambda e: -e["value"])
-        return {"items": items, "total_value": total,
+        return {"items": items, "total_value": total, "best_total": best_total, "cut_rate": cut,
+                "to_auction": sum(1 for e in items if e["verdict"] == "auction"),
+                "to_vendor": sum(1 for e in items if e["verdict"] == "vendor"),
                 "change_7d": round(total / total_7d - 1, 4) if total_7d else None,
                 "locations": sorted({r["location"] for r in rows})}
 
