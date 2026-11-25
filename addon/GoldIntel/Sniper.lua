@@ -34,8 +34,9 @@ function ns.snipeValue(itemID, price)
       best = { kind = kind, profit = math.floor(profit), max = math.floor(net / (1 + minRoi)), where = where, sellAt = sellAt }
     end
   end
+  local kinds = GoldIntelDB.settings.sniperKinds or {}
   local cat = GoldIntelDB.items[itemID]
-  if cat and cat.sell and cat.sell > 0 then
+  if kinds.vendor ~= false and cat and cat.sell and cat.sell > 0 then
     -- a vendor flip has no risk: any profit counts (still above the minimum)
     local profit = cat.sell - price
     if profit >= math.min(minProfit, 100) then
@@ -44,13 +45,13 @@ function ns.snipeValue(itemID, price)
   end
   local e = D.item(itemID, here)
   local usual = e and (e.med or e.mv)
-  if usual and e.dpd and e.dpd >= 1 and price <= usual * (1 - setting("sniperPct", 40) / 100) then
+  if kinds.resale ~= false and usual and e.dpd and e.dpd >= 1 and price <= usual * (1 - setting("sniperPct", 40) / 100) then
     consider("resale", usual * (1 - (CUT[here] or 0.05)), "here", usual)
   end
   local other = here == "neutral" and D.playerKind() or "neutral"
   local o = D.item(itemID, other)
   local ov = o and (o.med or o.mv)
-  if ov and o.dpd and o.dpd >= 0.5 then
+  if kinds.flip ~= false and ov and o.dpd and o.dpd >= 0.5 then
     consider("flip", ov * (1 - (CUT[other] or 0.05)), other == "neutral" and "Neutral AH" or "faction AH", ov)
   end
   return best
@@ -270,7 +271,18 @@ ns.on("ADDON_ACTION_BLOCKED", function(_, addon, fn)
   end
 end)
 ns.on("ADDON_LOADED", function(_, name)
-  if name == "GoldIntel" then SN.manual = GoldIntelDB.settings.sniperManual and true or false end
+  if name ~= "GoldIntel" then return end
+  local S = GoldIntelDB.settings
+  SN.manual = S.sniperManual and true or false
+  -- settings saved in the app (Posting Rules > Sniper) apply once each time they change there;
+  -- /gi snipe ... changes them here until the app's are changed again
+  local A = D.ok() and type(GoldIntelData.snipe) == "table" and GoldIntelData.snipe or nil
+  if A and (A.t or 0) > (S.sniperAppliedT or 0) then
+    S.sniperPct, S.sniperRoi, S.sniperMinProfit = A.pct or S.sniperPct, A.roi or S.sniperRoi, A.min_profit or S.sniperMinProfit
+    if A.sound ~= nil then S.sniperSound = A.sound end
+    S.sniperKinds = { vendor = A.vendor ~= false, flip = A.flip ~= false, resale = A.resale ~= false }
+    S.sniperAppliedT = A.t or 0
+  end
 end)
 
 -- Right-click a hit: never show this item again (/gi snipe clear brings them all back).

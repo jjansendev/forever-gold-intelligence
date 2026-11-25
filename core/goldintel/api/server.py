@@ -89,7 +89,10 @@ class App:
         r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), _int(q, "limit", 100)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
         r("GET", r"/api/flips", self.flips)
+        r("GET", r"/api/flip-tracker", lambda s, q, b: __import__("goldintel.flipping.tracker", fromlist=["track"]).track(s, _int(q, "days", 60)))
         r("GET", r"/api/item-names", lambda s, q, b: s.item_names(q.get("q", ""), q.get("market") or None))
+        r("GET", r"/api/sniper-settings", lambda s, q, b: __import__("goldintel.posting", fromlist=["x"]).sniper_load(s.repo))
+        r("POST", r"/api/sniper-settings", self.set_sniper)
         r("GET", r"/api/posting-rules", self.get_post_rules)
         r("POST", r"/api/posting-rules", self.set_post_rules)
         r("GET", r"/api/events", lambda s, q, b: s.repo.query("SELECT * FROM content_event ORDER BY day"))
@@ -194,7 +197,7 @@ class App:
     # Heavy read-only pages are cached until the data changes (new batch, rollup or game data) or for
     # CACHE_TTL_S at most, so switching between sections is instant. Any POST clears the cache.
     CACHEABLE = re.compile(r"^/api/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|"
-                           r"characters|portfolio|vendor-flips|swing|events/\d+/plan|shopping-list|best-days|my-items|scorecard|briefing|sales)(/|$)")
+                           r"characters|portfolio|vendor-flips|swing|flip-tracker|events/\d+/plan|shopping-list|best-days|my-items|scorecard|briefing|sales)(/|$)")
     CACHE_TTL_S = 300
     _cache_epoch = 0
     NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/deals/seen", "/api/addon-data"})   # change no page data          # bumped by background jobs that change results without a new batch
@@ -705,6 +708,17 @@ class App:
             s.repo.set_setting(posting.SETTING, rules)
             s.repo.commit()
         return {"ok": True, "rules": rules}
+
+    def set_sniper(self, s, q, b):
+        from .. import posting
+        try:
+            v = posting.sniper_validate(_json(b), self.clock())
+        except (ValueError, TypeError) as e:
+            raise ApiError(400, str(e)) from None
+        with self.write_lock:
+            s.repo.set_setting(posting.SNIPER_SETTING, v)
+            s.repo.commit()
+        return {"ok": True, "settings": v}
 
     def add_event(self, s, q, b):
         import datetime

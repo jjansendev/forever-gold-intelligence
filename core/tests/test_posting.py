@@ -46,3 +46,19 @@ def test_api_and_data_file(tmp_path):
         app.dispatch("POST", "/api/posting-rules", {}, json.dumps({"default": {"mode": "x"}}).encode())
     out = build(app.services())
     assert out["post"]["d"]["min"] == 80 and out["post"]["i"] == {2589: {"hold": True}}
+
+
+def test_sniper_settings_api_and_data_file(tmp_path):
+    from goldintel.api.server import App
+    from goldintel.companion.datafile import build
+    from goldintel.db.repository import SQLiteRepository
+    db = str(tmp_path / "s.db")
+    SQLiteRepository(db).close()
+    app = App(db)
+    assert app.dispatch("GET", "/api/sniper-settings", {}, b"")["pct"] == 40
+    assert "snipe" not in build(app.services())                   # untouched: the addon keeps its own
+    app.dispatch("POST", "/api/sniper-settings", {}, json.dumps({"pct": 30, "roi": 25, "min_profit": 15000, "resale": False}).encode())
+    with pytest.raises(Exception):
+        app.dispatch("POST", "/api/sniper-settings", {}, json.dumps({"vendor": False, "flip": False, "resale": False}).encode())
+    sn = build(app.services())["snipe"]
+    assert sn["pct"] == 30 and sn["min_profit"] == 15000 and sn["resale"] is False and sn["t"] > 0

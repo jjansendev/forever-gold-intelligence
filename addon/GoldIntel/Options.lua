@@ -13,6 +13,7 @@ local OPTIONS = {
   { key = "tooltipVerdict", label = "  ...including an auction-or-vendor verdict", indent = true },
   { key = "ahPanel", label = "Show the Gold Intel panel at the Auction House" },
   { key = "autoScan", label = "Scan automatically when the Auction House opens (every 15 min at most)" },
+  { key = "autoRescan", label = "  ...and again every 15 minutes while you stay at the Auction House", indent = true },
   { key = "undercutWarning", label = "Warn when you've been undercut (after a scan)" },
   { key = "undercut1c", label = "Price 1c under the cheapest listing (off: match it). Your Posting Rules in the app take over once set" },
   { key = "profPanel", label = "Show the profit panel next to the profession window" },

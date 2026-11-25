@@ -169,4 +169,25 @@ function T.closing_the_ah_drops_an_unconfirmed_quote(ns)
   expect(contains(MOCK.calls, "CancelCommoditiesPurchase") and ns.sell.buy == nil, "no purchase left pending")
 end
 
+function T.full_scan_repeats_while_you_stay_at_the_ah(ns)
+  GoldIntelDB.settings.autoScan = true
+  GoldIntelDB.account.lastReplicateT = ns.now()          -- just scanned: cooldown running
+  setup()
+  local function scans() local n = 0; for _, c in ipairs(MOCK.calls) do if c == "ReplicateItems" then n = n + 1 end end; return n end
+  advance(10)
+  expectEq(scans(), 0, "cooldown: no scan")
+  GoldIntelDB.account.lastReplicateT = ns.now() - 16 * 60
+  ns.sell.buy = { state = "quoted" }
+  advance(10)
+  expectEq(scans(), 0, "never in the middle of a purchase")
+  ns.sell.buy = nil
+  advance(10)
+  expectEq(scans(), 1, "cooldown over: scans again on its own")
+  GoldIntelDB.settings.autoRescan = false
+  GoldIntelDB.account.lastReplicateT = ns.now() - 16 * 60
+  ns.scan.state = "complete"
+  advance(70)
+  expectEq(scans(), 1, "can be turned off")
+end
+
 return T

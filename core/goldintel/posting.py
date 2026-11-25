@@ -125,3 +125,29 @@ def step(p: int) -> int:
 
 def step_down(p: int, _unused: int = 0) -> int:
     return max(1, int(p))
+
+
+# ── sniper settings (the addon's Snipe tab) ──────────────────────────────────
+SNIPER_SETTING = "sniper.settings"
+SNIPER_DEFAULT = {"pct": 40, "roi": 20, "min_profit": 2000, "sound": True, "vendor": True, "flip": True, "resale": True}
+
+
+def sniper_validate(d: dict, now: int) -> dict:
+    out = dict(SNIPER_DEFAULT)
+    for k, lo, hi in (("pct", 5, 95), ("roi", 1, 500), ("min_profit", 1, 10_000_000)):
+        if d.get(k) not in (None, ""):
+            v = int(float(d[k]))
+            if not lo <= v <= hi:
+                raise ValueError(f"{k} must be {lo}-{hi}")
+            out[k] = v
+    for k in ("sound", "vendor", "flip", "resale"):
+        if d.get(k) is not None:
+            out[k] = bool(d[k])
+    if not (out["vendor"] or out["flip"] or out["resale"]):
+        raise ValueError("turn on at least one kind of snipe")
+    out["t"] = now // 1000                       # the addon applies settings newer than what it last applied
+    return out
+
+
+def sniper_load(repo) -> dict:
+    return repo.get_setting(SNIPER_SETTING) or dict(SNIPER_DEFAULT)

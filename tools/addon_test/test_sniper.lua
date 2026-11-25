@@ -117,6 +117,22 @@ function T.right_click_ignores_an_item(ns)
   expect(next(GoldIntelDB.settings.sniperIgnore) == nil, "cleared")
 end
 
+function T.app_settings_apply_once_then_slash_can_change_them(ns)
+  GoldIntelData.snipe = { pct = 30, roi = 25, min_profit = 15000, sound = false, vendor = true, flip = true, resale = false, t = 100 }
+  fire("ADDON_LOADED", "GoldIntel")
+  local S = GoldIntelDB.settings
+  expect(S.sniperPct == 30 and S.sniperRoi == 25 and S.sniperMinProfit == 15000 and S.sniperSound == false, "applied")
+  expect(S.sniperKinds.resale == false, "kinds applied")
+  S.sniperMinProfit = 100
+  setup()
+  S.sniperMinProfit = 100
+  local v = ns.snipeValue(2589, 600)
+  expect(v and v.kind == "flip", "resale switched off in the app: only the flip remains")
+  SlashCmdList.GOLDINTEL("snipe pct 50")
+  fire("ADDON_LOADED", "GoldIntel")
+  expectEq(S.sniperPct, 50, "same app settings aren't re-applied over your slash change")
+end
+
 function T.slash_settings(ns)
   SlashCmdList.GOLDINTEL("snipe min 1g 50s")
   expectEq(GoldIntelDB.settings.sniperMinProfit, 15000)

@@ -37,6 +37,7 @@ function money(c, opts = {}) {
   if (s || (g && !opts.short)) { if (!(opts.short && g >= 100)) parts.push(h("span", { class: "s" }, s + "s")); }
   if ((!g && !s) || (!opts.short && cc)) { if (!(opts.short && g)) parts.push(h("span", { class: "c" }, cc + "c")); }
   const out = h("span", { class: "money" }, neg ? "−" : "", ...parts.flatMap((p, i) => (i ? [" ", p] : [p])));
+  out.dataset.copper = String(neg ? -c : c);          // CSV export writes the number, not "1g 2s"
   return out;
 }
 function moneyText(c) {
@@ -152,11 +153,22 @@ function table(cols, rows, opts = {}) {
     wrap._sorted = sorted;
   }
   render();
-  // CSV export of what the table shows (current sort, rendered text)
+  // CSV export of what the table shows (current sort). Prices go out as plain numbers in gold
+  // (1g 2s 50c -> 1.025) so a spreadsheet can add them up; the header says "(gold)".
   const csv = () => {
-    const cell = (c, r) => { const v = c.render ? c.render(r) : (r[c.key] ?? ""); return v instanceof Node ? v.textContent : String(v ?? ""); };
+    const data = (wrap._sorted || rows);
+    const cells = data.map((r) => cols.map((c) => {
+      const v = c.render ? c.render(r) : (r[c.key] ?? "");
+      if (!(v instanceof Node)) return { text: String(v ?? "") };
+      const m = v.matches && v.matches(".money") ? v : (v.querySelectorAll ? (v.querySelectorAll(".money").length === 1 ? v.querySelector(".money") : null) : null);
+      const text = v.textContent.replace(/\s+/g, " ").trim();
+      if (m && m.dataset.copper !== undefined && m.textContent.replace(/\s+/g, " ").trim() === text) return { text, gold: +m.dataset.copper / 10000 };
+      return { text };
+    }));
+    const goldCol = cols.map((_, i) => cells.some((row) => row[i].gold !== undefined) && cells.every((row) => row[i].gold !== undefined || row[i].text === "" || row[i].text === "n/a"));
     const esc = (t) => /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
-    const lines = [cols.map((c) => esc(c.label)).join(",")].concat((wrap._sorted || rows).map((r) => cols.map((c) => esc(cell(c, r).replace(/\s+/g, " ").trim())).join(",")));
+    const lines = [cols.map((c, i) => esc(c.label + (goldCol[i] ? " (gold)" : ""))).join(",")].concat(cells.map((row) =>
+      row.map((x, i) => esc(goldCol[i] ? (x.gold === undefined ? "" : String(Math.round(x.gold * 10000) / 10000)) : x.text)).join(",")));
     const a = h("a", { href: URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })), download: `gold-intel-${opts.id || "table"}-${new Date().toISOString().slice(0, 10)}.csv` });
     document.body.append(a); a.click(); a.remove();
   };
@@ -631,6 +643,57 @@ route("swing", "Swing Trades", async () => {
     h("p", { class: "note" }, "Buy now, sell a few days later: a Kalman filter forecasts each item's market value from its daily history, and only items where the forecast has beaten \"price stays the same\" on that item's recent days are shown."), out);
 });
 
+// ── Flip tracker: open positions and realised flips from your auction mail ──
+route("tracker", "Flip Tracker", async () => {
+  const days = h("select", {}, [14, 30, 60, 90].map((n) => h("option", { value: n, selected: n === store.get("tracker.days", 60) }, n + " days")));
+  const out = h("div", {}, loading());
+  async function load() {
+    store.set("tracker.days", +days.value);
+    out.replaceChildren(loading());
+    try {
+      const d = await api("/api/flip-tracker?days=" + days.value);
+      const c = d.cross;
+      out.replaceChildren(
+        h("div", { class: "grid g4" },
+          card(["Realised (Neutral ⇄ Faction)", info("Units you bought at one house and sold at another: what the sale paid after the cut, minus what you paid.")],
+            h("div", { class: "kpi" }, money(c.profit)), h("div", { class: "sub" }, `${c.units} units in ${c.flips} sale(s) · ROI ${c.roi == null ? "n/a" : pct(c.roi)}`)),
+          card("Hit rate", h("div", { class: "kpi" }, c.flips ? pct(c.wins / c.flips) : "n/a"), h("div", { class: "sub" }, `${c.wins} of ${c.flips} made money · held ${c.avg_days_held ?? "n/a"} days on average`)),
+          card(["Open positions", info("Bought, not sold yet: still in your bags, bank, mail or on the AH.")],
+            h("div", { class: "kpi" }, money(d.open_cost)), h("div", { class: "sub" }, `${d.open.length} item(s) at cost`)),
+          card(["If sold at the best house", info("Usual (30-day median) price at the best other house after its cut, minus what you paid. An estimate.")],
+            h("div", { class: "kpi" }, money(d.open_expected)), h("div", { class: "sub" }, "expected profit on what's open"))),
+        card(["Open: bought, not sold yet", info("Sell list: carry these to the house shown. Items you used or vendored drop off once the addon records your bags.")],
+          table([{ key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || String(r.item_id)) },
+            { key: "qty", label: "Qty", num: true, render: (r) => h("span", { title: r.on_ah ? `${r.on_ah} on the AH now` : "" }, String(r.qty), r.on_ah ? " *" : "") },
+            { key: "avg_cost", label: "Paid each", num: true, render: (r) => money(r.avg_cost) },
+            { key: "bought_at", label: "Bought at", sortVal: (r) => r.bought_at.join(), render: (r) => r.bought_at.map(marketLabel).join(", ") },
+            { key: "sell", label: "Sell at", sortVal: (r) => r.sell?.market_id, render: (r) => r.sell ? marketLabel(r.sell.market_id) : "no price elsewhere" },
+            { key: "usual", label: "Usual there", num: true, sortVal: (r) => r.sell?.usual, render: (r) => money(r.sell?.usual) },
+            { key: "cheapest", label: "Cheapest there now", num: true, sortVal: (r) => r.sell?.cheapest_now, render: (r) => money(r.sell?.cheapest_now) },
+            { key: "expected_profit", label: "Expected profit", num: true, render: (r) => r.expected_profit == null ? "" : h("span", { class: r.expected_profit >= 0 ? "up" : "down" }, money(r.expected_profit)) },
+            { key: "days_held", label: "Days held", num: true }],
+            d.open, { id: "trackopen", sort: { key: "expected_profit", asc: false }, empty: "Nothing open: everything you bought on the AH has been sold (or used)." }),
+          h("p", { class: "note" }, "* some of it is on the Auction House now.")),
+        card("Realised flips", table([
+          { key: "sold", label: "Sold", sortVal: (r) => r.sold, render: (r) => new Date(r.sold).toLocaleDateString() },
+          { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || String(r.item_id)) },
+          { key: "kind", label: "Type", render: (r) => r.kind === "flip" ? "flip" : "resale" },
+          { key: "route", label: "Route", sortVal: (r) => r.bought_at + r.sold_at, render: (r) => `${marketLabel(r.bought_at)} → ${marketLabel(r.sold_at)}` },
+          { key: "qty", label: "Qty", num: true },
+          { key: "cost", label: "Paid", num: true, render: (r) => money(r.cost) },
+          { key: "proceeds", label: "Got (after cut)", num: true, render: (r) => money(r.proceeds) },
+          { key: "profit", label: "Profit", num: true, render: (r) => h("span", { class: r.profit >= 0 ? "up" : "down" }, money(r.profit)) },
+          { key: "roi", label: "ROI", num: true, render: (r) => r.roi == null ? "" : pct(r.roi) },
+          { key: "days_held", label: "Days held", num: true }],
+          d.flips, { id: "trackflips", sort: { key: "sold", asc: false }, empty: "No sales matched to purchases yet. Open your mailbox in game after things sell." })),
+        h("p", { class: "note" }, d.notes.join(" · ") + "."));
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  }
+  days.addEventListener("change", load);
+  load();
+  return h("div", { class: "grid" }, h("div", { class: "toolbar" }, h("label", {}, "Look back ", days)), out);
+});
+
 // ── Content events (raid unlocks, fishing tournament, Darkmoon Faire) ────────
 const EVENT_CATS = { raid_consumables: "Raid consumables", consumable_mats: "Consumable materials", fishing_gear: "Fishing poles & lures", darkmoon_turnins: "Darkmoon turn-ins" };
 const dayDate = (d) => new Date(d * 86400000).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
@@ -735,8 +798,32 @@ route("events", "Content Events", async (eid) => {
   return h("div", { class: "grid" }, list, out, form);
 });
 
+function sniperCard() {
+  const body = h("div", {}, loading());
+  (async () => {
+    const v = await api("/api/sniper-settings");
+    const n = (x, w = 80) => h("input", { type: "number", value: x, style: { width: w + "px" } });
+    const pctI = n(v.pct), roiI = n(v.roi), minI = h("input", { type: "text", value: moneyText(v.min_profit), style: { width: "90px" } });
+    const chk = (on) => h("input", { type: "checkbox", checked: on !== false });
+    const vend = chk(v.vendor), flip = chk(v.flip), res = chk(v.resale), snd = chk(v.sound);
+    const msg = h("span", { class: "note" });
+    body.replaceChildren(
+      h("div", { class: "toolbar", style: { flexWrap: "wrap" } },
+        h("label", {}, vend, " Vendor (a vendor pays more)"), h("label", {}, flip, " Flip to the other house"), h("label", {}, res, " Resale here"),
+        h("label", { title: "Resale: how far under this house's usual price" }, "Resale under usual by ", pctI, "%"),
+        h("label", {}, "Min return ", roiI, "%"), h("label", {}, "Min profit per item ", minI), h("label", {}, snd, " Sound")),
+      h("div", { class: "row" }, h("button", { class: "primary", onclick: async () => {
+        try {
+          await post("/api/sniper-settings", { pct: +pctI.value, roi: +roiI.value, min_profit: parseMoney(minI.value), vendor: vend.checked, flip: flip.checked, resale: res.checked, sound: snd.checked });
+          msg.textContent = "Saved. The addon applies them at your next /reload.";
+        } catch (e) { msg.textContent = e.message; }
+      } }, "Save sniper settings"), msg));
+  })().catch((e) => body.replaceChildren(errorBox(e)));
+  return card(["Sniper (the addon's Snipe tab)", info("What the sniper flags while you stand at the AH. Vendor: a vendor pays more than the listing. Flip: the other house (your faction's or Neutral) sells it for more after its cut. Resale: well under this house's usual price, and it sells here.")], body);
+}
+
 // ── Posting rules (the addon's Sell tab, Post next and Cancel next follow these) ─
-route("posting", "Posting Rules", async () => {
+route("posting", "Posting & Sniper Rules", async () => {
   const d = await api("/api/posting-rules");
   const rules = JSON.parse(JSON.stringify(d.rules));
   const msg = h("span", { class: "note" });
@@ -787,6 +874,7 @@ route("posting", "Posting Rules", async () => {
     h("p", { class: "note" }, "How the addon prices what you sell. On the Auction House, the Sell tab lists your bags with these prices; Post next posts one auction per press, Cancel next cancels one undercut auction per press. Each item: its own rule, else its type's rule, else the default. Floors always apply: a vendor's price + 1c and, if you craft it, its material cost."),
     card(["Default", info("Min: never post below this % of the usual price; if the cheapest listing is lower you hold. Normal: the price when nobody else lists the item. Max: never above this. Match: post at the cheapest listing's price; on Forever the newest listing at a price sells first.")], def.row),
     card("By item type (blank = use the default)", ...cls.map((c) => h("div", {}, h("div", { class: "sub" }, c.label), c.e.row))),
+    sniperCard(),
     card("Single items", itemRows, h("div", { class: "row" }, newId, h("button", { onclick: () => { if (newId.value) { items.push({ id: String(+newId.value), e: editor({}, true) }); newId.value = ""; paintItems(); } } }, "Add item rule"))),
     h("div", { class: "row" }, h("button", { class: "primary", onclick: save }, "Save rules"), msg));
 });

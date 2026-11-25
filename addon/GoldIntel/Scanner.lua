@@ -53,14 +53,16 @@ local function finish(state, message)
       S.message = S.message .. " — loading item names…"
       ns.emit("SCAN")
     end
+    local auto = S.autoRun
     ns.whenNamesLoaded(function()
       if S.state == state then S.message = message; ns.emit("SCAN") end
-      ns.offerSave(summary)
+      if not auto then ns.offerSave(summary) end      -- repeat scans at the AH don't nag; save when you're done
     end)
   end
 end
 
-function ns.startScan()
+function ns.startScan(auto)
+  S.autoRun = auto and true or false
   if not ns.features.auctionScan then
     return setState("failed", "ReplicateItems is not available on this client (see /gi diag)")
   end

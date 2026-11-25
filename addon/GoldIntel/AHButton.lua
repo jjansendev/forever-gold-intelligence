@@ -87,6 +87,19 @@ end
 
 ns.listen("SCAN", label)
 
+-- While you stay at the AH (sniping, posting), run the full scan again whenever its 15-minute
+-- cooldown is over, so prices stay current. Never while you're in the middle of buying.
+function ns.maybeRescan()
+  local st = GoldIntelDB.settings
+  if not (st.autoScan and st.autoRescan ~= false) or not ns.scan.ahOpen or not ns.features.auctionScan then return end
+  if ns.scanCooldown() > 0 or ns.scan.state == "requesting" or ns.scan.state == "receiving" then return end
+  if (ns.sell and ns.sell.buy) or (ns.ah and ns.ah.quick) then return end
+  if not ns.scan.lastAutoAt or ns.now() - ns.scan.lastAutoAt > 60 then
+    ns.scan.lastAutoAt = ns.now()
+    ns.startScan(true)
+  end
+end
+
 -- ── your own auctions ──────────────────────────────────────────────────────
 local function readOwned()
   local A = C_AuctionHouse
@@ -112,7 +125,12 @@ end
 
 ns.on("OWNED_AUCTIONS_UPDATED", readOwned)
 
+local rescanTicker
+ns.on("AUCTION_HOUSE_CLOSED", function() if rescanTicker then rescanTicker:Cancel(); rescanTicker = nil end end)
+
 ns.on("AUCTION_HOUSE_SHOW", function()
+  if rescanTicker then rescanTicker:Cancel() end
+  rescanTicker = C_Timer.NewTicker(5, function() ns.maybeRescan() end)
   create():Show()
   label()
   if C_AuctionHouse and C_AuctionHouse.QueryOwnedAuctions then ns.safe(C_AuctionHouse.QueryOwnedAuctions, {}) end
