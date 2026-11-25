@@ -2,7 +2,7 @@
 -- Target: WoW: Forever 1.60.1 (TOC 16001). Lua 5.1. No network. Never buys, posts or cancels auctions;
 -- the only action it takes for you is selling grey junk at a vendor (optional, Helpers.lua).
 local ADDON, ns = ...
-ns.VERSION = "0.7.0"
+ns.VERSION = "0.8.0"
 ns.EXPORT_SCHEMA = 1
 
 local frame = CreateFrame("Frame")
@@ -99,6 +99,8 @@ ns.on("ADDON_LOADED", function(_, name)
   if db.settings.promptSave == nil then db.settings.promptSave = true end
   if db.settings.autoScan == nil then db.settings.autoScan = true end
   db.account = db.account or {}      -- account-wide state, e.g. lastReplicateT
+  -- identifies this WoW account's saved data, so the app's "imported" note never prunes another account's
+  if not db.accountKey then db.accountKey = string.format("%x-%x", ns.now(), math.random(0, 0x7fffffff)) end
   GoldIntelCharDB = GoldIntelCharDB or {}
   local version, build = GetBuildInfo()
   db.clientBuild = tostring(version) .. "." .. tostring(build)
@@ -121,6 +123,10 @@ ns.on("PLAYER_LOGIN", function()
   }
   ns.emit("LOGIN")
 end)
+
+-- WoW writes SavedVariables right after PLAYER_LOGOUT (logout, exit or reload): stamp the save so the
+-- app can say "imported everything up to here" and the addon can drop what the app already has.
+ns.on("PLAYER_LOGOUT", function() GoldIntelDB.savedAt = ns.now() end)
 
 -- ── slash command ──────────────────────────────────────────────────────────
 SLASH_GOLDINTEL1 = "/gi"
@@ -178,30 +184,22 @@ end
 local prompt
 local function savePrompt()
   if prompt then return prompt end
-  local f = CreateFrame("Frame", "GoldIntelSavePrompt", UIParent, "BackdropTemplate")
-  f:SetSize(380, 130)
+  local ui = ns.ui
+  local f = ui.window("GoldIntelSavePrompt", UIParent, 380, 128, "Gold Intel", { movable = true, strata = "DIALOG" })
   f:SetPoint("TOP", 0, -160)
-  f:SetFrameStrata("DIALOG")
-  f:EnableMouse(true)
-  f:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-  f:SetBackdropColor(0.06, 0.07, 0.09, 0.97)
-  f:SetBackdropBorderColor(0.83, 0.69, 0.22, 0.9)
-  f:Hide()
-  f.text = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-  f.text:SetPoint("TOPLEFT", 14, -14)
-  f.text:SetPoint("TOPRIGHT", -14, -14)
-  f.text:SetJustifyH("CENTER")
-  local yes = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-  yes:SetSize(120, 24)
-  yes:SetPoint("BOTTOMRIGHT", f, "BOTTOM", -6, 14)
-  yes:SetText("Save now")
+  f.text = ui.text(f.body, "normal", ui.C.text, "CENTER")
+  f.text:SetPoint("TOPLEFT", 0, -2)
+  f.text:SetPoint("TOPRIGHT", 0, -2)
+  f.note = ui.text(f.body, "tiny", ui.C.muted, "CENTER")
+  f.note:SetPoint("TOPLEFT", 0, -26)
+  f.note:SetPoint("TOPRIGHT", 0, -26)
+  f.note:SetText("Your UI reloads for a moment. You also get the app's newest prices.")
+  local yes = ui.button(f.body, "Save now", 130, 26, "primary")
+  yes:SetPoint("BOTTOMRIGHT", f.body, "BOTTOM", -4, 0)
   yes:SetScript("OnClick", function() f:Hide(); ns.saveNow() end)
-  local later = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-  later:SetSize(120, 24)
-  later:SetPoint("BOTTOMLEFT", f, "BOTTOM", 6, 14)
-  later:SetText("Later")
+  local later = ui.button(f.body, "Later", 130, 26)
+  later:SetPoint("BOTTOMLEFT", f.body, "BOTTOM", 4, 0)
   later:SetScript("OnClick", function() f:Hide() end)
-  ns.closeOnEscape(f)
   prompt = f
   return f
 end
@@ -213,6 +211,6 @@ function ns.offerSave(summary)
     return
   end
   local f = savePrompt()
-  f.text:SetText("|cffd4af37Gold Intel|r\n" .. summary .. "\n\nSave it to Gold Intel now? Your UI will reload for a moment.")
+  f.text:SetText(summary .. " Save it to Gold Intel now?")
   f:Show()
 end

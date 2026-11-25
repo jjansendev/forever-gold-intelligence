@@ -264,7 +264,7 @@ local function collectRecipes()
       if okP and type(info) == "table" and plainName(info.professionName) then profName = info.professionName end
     end
   end
-  local n = 0
+  local n, changed = 0, 0
   for _, id in ipairs(ids) do
     local okI, info = ns.safe(C_TradeSkillUI.GetRecipeInfo, id)
     if okI and type(info) == "table" and info.learned then
@@ -284,15 +284,23 @@ local function collectRecipes()
         end
         if rec.out then ns.catalogItem(rec.out) end
       end
+      if not c.recipes[id] then changed = changed + 1 end
       c.recipes[id] = rec
       n = n + 1
     end
   end
+  if changed > 0 and ns.markDirty then ns.markDirty("recipes", changed) end
   ns.emit("RECIPES", n)
 end
 
-ns.on("TRADE_SKILL_SHOW", collectRecipes)
-ns.on("TRADE_SKILL_LIST_UPDATE", collectRecipes)
+-- TRADE_SKILL_LIST_UPDATE fires in bursts while the window fills or filters change: read once it settles.
+local recipeTimer
+local function collectSoon()
+  if recipeTimer then recipeTimer:Cancel() end
+  recipeTimer = C_Timer.NewTimer(0.4, function() recipeTimer = nil; collectRecipes() end)
+end
+ns.on("TRADE_SKILL_SHOW", collectSoon)
+ns.on("TRADE_SKILL_LIST_UPDATE", collectSoon)
 
 -- Fix professions on recipes saved by older versions (no profession window needs to be open).
 ns.on("PLAYER_LOGIN", function()

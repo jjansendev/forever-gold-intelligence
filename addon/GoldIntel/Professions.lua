@@ -4,8 +4,7 @@
 local _, ns = ...
 local D = ns.data
 
-local ROWS, ROW_H = 14, 20
-local panel, offset, selected = nil, 0, nil
+local panel, selected = nil, nil
 
 -- Pure: profitable-first rows for the given recipe ids (only those the app has prices for).
 function ns.profRows(recipeIDs)
@@ -37,82 +36,44 @@ local function host() return ProfessionsFrame or TradeSkillFrame end
 
 local function refresh()
   if not panel or not panel:IsShown() then return end
+  local C = ns.ui.C
   local rows = ns.profRows(learnedIDs())
-  offset = math.max(0, math.min(offset, #rows - ROWS))
-  for i = 1, ROWS do
-    local b, d = panel.rows[i], rows[i + offset]
-    if d then
-      b.left:SetText(d.name)
-      b.right:SetText((d.profit >= 0 and "|cff40ff40+" or "|cffff6060") .. ns.money(d.profit) .. "|r")
-      b.data = d
-      b:Show()
-    else
-      b.data = nil
-      b:Hide()
-    end
+  local list = {}
+  for _, d in ipairs(rows) do
+    local r = D.recipe(d.id, D.playerKind())
+    list[#list + 1] = { id = r and r.out ~= 0 and r.out or nil, left = d.name,
+      right = ns.ui.hex(d.profit >= 0 and C.good or C.bad) .. (d.profit >= 0 and "+" or "") .. ns.money(d.profit) .. "|r",
+      tip = { "Materials: " .. ns.money(d.cost), "Profit after the AH cut: " .. ns.money(d.profit) },
+      hint = "Click to open the recipe", recipe = d.id }
   end
+  panel.list:SetRows(list, true)
+  panel.list:SetEmptyText(D.ok() and "No priced recipes for this profession yet." or "No price data yet: let the app run, then Save now.")
   local sel = selected and D.recipe(selected, D.playerKind())
   if sel then
-    panel.selected:SetText("Selected: cost " .. ns.money(sel.cost) .. ", profit " .. ns.money(sel.profit))
-  elseif not D.ok() then
-    panel.selected:SetText("No price data yet: let the app run, then /gi save.")
-  elseif #rows == 0 then
-    panel.selected:SetText("No priced recipes for this profession yet.")
+    panel.selected:SetText("Selected recipe:  cost " .. ns.money(sel.cost) .. "   ·   profit " ..
+      ns.ui.hex(sel.profit >= 0 and C.good or C.bad) .. ns.money(sel.profit) .. "|r")
   else
     local age = D.age(D.playerKind())
-    panel.selected:SetText("Prices from " .. ns.ago(age) .. " (" .. D.playerKind() .. " AH)")
+    panel.selected:SetText(age and ("Prices from " .. ns.ago(age) .. ", your faction's AH") or "")
   end
 end
 ns.refreshProfPanel = refresh
 
 local function build()
   if panel then return panel end
-  local f = CreateFrame("Frame", "GoldIntelProfPanel", host() or UIParent, "BackdropTemplate")
-  f:SetSize(280, 70 + ROWS * ROW_H)
+  local ui = ns.ui
+  local f = ui.window("GoldIntelProfPanel", host() or UIParent, 300, 420, "Most profitable", { movable = false, escape = false })
   if host() then f:SetPoint("TOPLEFT", host(), "TOPRIGHT", 4, -24) else f:SetPoint("CENTER") end
-  f:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-  f:SetBackdropColor(0.06, 0.07, 0.09, 0.95)
-  f:SetBackdropBorderColor(0.83, 0.69, 0.22, 0.8)
-  f:EnableMouseWheel(true)
-  f:SetScript("OnMouseWheel", function(_, delta) offset = math.max(0, offset - delta * 3); refresh() end)
-  local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  title:SetPoint("TOPLEFT", 8, -8)
-  title:SetText("Gold Intel: most profitable")
-  local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-  close:SetPoint("TOPRIGHT", 2, 2)
-  f.rows = {}
-  for i = 1, ROWS do
-    local r = CreateFrame("Button", nil, f)
-    r:SetSize(268, ROW_H)
-    r:SetPoint("TOPLEFT", 6, -30 - (i - 1) * ROW_H)
-    r.left = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    r.left:SetPoint("LEFT", 2, 0)
-    r.left:SetWidth(170)
-    r.left:SetJustifyH("LEFT")
-    r.right = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    r.right:SetPoint("RIGHT", -2, 0)
-    r:SetScript("OnClick", function(self)
-      if not self.data then return end
-      selected = self.data.id
-      if C_TradeSkillUI.OpenRecipe then pcall(C_TradeSkillUI.OpenRecipe, self.data.id) end
-      refresh()
-    end)
-    r:SetScript("OnEnter", function(self)
-      if not self.data then return end
-      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-      GameTooltip:AddLine(self.data.name)
-      GameTooltip:AddDoubleLine("Materials", ns.money(self.data.cost), 0.8, 0.8, 0.8, 1, 1, 1)
-      GameTooltip:AddDoubleLine("Profit after AH cut", ns.money(self.data.profit), 0.8, 0.8, 0.8, 1, 1, 1)
-      GameTooltip:AddLine("Click to open the recipe", 0.6, 0.8, 1)
-      GameTooltip:Show()
-    end)
-    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    f.rows[i] = r
-  end
-  f.selected = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  f.selected:SetPoint("BOTTOMLEFT", 8, 10)
-  f.selected:SetPoint("RIGHT", -8, 0)
-  f.selected:SetJustifyH("LEFT")
+  f.list = ui.list(f.body, 26, { onClick = function(d)
+    selected = d.recipe
+    if C_TradeSkillUI.OpenRecipe then pcall(C_TradeSkillUI.OpenRecipe, d.recipe) end
+    refresh()
+  end })
+  f.list:SetPoint("TOPLEFT")
+  f.list:SetPoint("BOTTOMRIGHT", 0, 30)
+  f.selected = ui.text(f.body, "small", ui.C.text)
+  f.selected:SetPoint("BOTTOMLEFT", 2, 6)
+  f.selected:SetPoint("RIGHT", -2, 0)
   panel = f
   return f
 end

@@ -1,0 +1,81 @@
+local T = {}
+
+function T._data()
+  return { v = 1, t = MOCK.time, markets = {},
+    route = { map = 1438, name = "Peacebloom loop", zone = "Durotar", yards = { 3000, 2000 }, loopYards = 2400, minutes = 4.2,
+              stops = { { 40, 40, 3, "Peacebloom" }, { 60, 40, 2, "Peacebloom, Silverleaf" }, { 60, 60, 1, "Silverleaf" } } } }
+end
+
+function T.start_picks_nearest_stop_and_sets_game_waypoint(ns)
+  MOCK.pos = { map = 1438, x = 59, y = 58 }
+  expect(ns.route.start(), "started")
+  expectEq(ns.route.step, 3, "nearest stop")
+  expect(MOCK.waypoint and MOCK.waypoint.m == 1438 and math.abs(MOCK.waypoint.x - 0.6) < 1e-9, "Blizzard waypoint set")
+  expect(MOCK.supertrack, "super-tracked")
+  expect(GoldIntelRouteTracker and GoldIntelRouteTracker:IsShown(), "tracker shown")
+end
+
+function T.distance_in_yards_and_arrival_moves_on(ns)
+  MOCK.pos = { map = 1438, x = 40, y = 50 }
+  ns.route.start()
+  expectEq(ns.route.step, 1)
+  advance(0.3)
+  expectEq(math.floor(ns.route.dist + 0.5), 200, "10% of 2000 yd")
+  expectEq(ns.route.unit, "yd")
+  -- target is due north: bearing 0; facing west (pi/2) -> arrow turned -pi/2
+  expect(math.abs(ns.route.bearing) < 1e-9, "north")
+  MOCK.facing = math.pi / 2
+  advance(0.3)
+  expect(math.abs(GoldIntelRouteTracker.arrow._rotation + math.pi / 2) < 1e-9, "arrow relative to facing")
+  MOCK.pos = { map = 1438, x = 40.5, y = 40.5 }                  -- within 35 yd of stop 1
+  advance(0.3)
+  expectEq(ns.route.step, 2, "arrived: next stop")
+  expect(math.abs(MOCK.waypoint.x - 0.6) < 1e-9, "waypoint moved on")
+end
+
+function T.loop_wraps_and_stop_clears(ns)
+  MOCK.pos = { map = 1438, x = 60, y = 61 }
+  ns.route.start()
+  ns.route.next()
+  expectEq(ns.route.step, 1, "after the last stop comes the first")
+  ns.route.stop()
+  expect(MOCK.waypoint == nil and not ns.route.active, "cleared")
+  expect(not GoldIntelRouteTracker:IsShown(), "tracker hidden")
+end
+
+function T.off_the_map_says_where_to_go(ns)
+  MOCK.pos = { map = 1, x = 50, y = 50 }
+  ns.route.start()
+  expectEq(ns.route.step, 1, "no position: start at stop 1")
+  advance(0.3)
+  expect(GoldIntelRouteTracker.sub:GetText():find("Go to Durotar"), GoldIntelRouteTracker.sub:GetText())
+end
+
+function T.world_map_overlay_draws_on_the_route_map_only(ns)
+  ns.route.showMap()
+  expectEq(MOCK.openedMap, 1438)
+  local n = ns.route.drawMap()
+  expectEq(n, 3, "three pins")
+  expect(GoldIntelRouteOverlay:IsShown(), "overlay visible")
+  local p = GoldIntelRouteOverlay._children and nil
+  MOCK.worldMapID = 1411
+  expectEq(ns.route.drawMap(), 0, "other map: nothing drawn")
+  expect(not GoldIntelRouteOverlay:IsShown(), "hidden")
+end
+
+function T.route_tab_and_slash(ns)
+  ns.toggleUI(4)
+  SlashCmdList.GOLDINTEL("route")
+  expect(ns.route.active, "/gi route starts it")
+  SlashCmdList.GOLDINTEL("route stop")
+  expect(not ns.route.active, "/gi route stop")
+end
+
+function T.no_route_no_crash(ns)
+  GoldIntelData.route = nil
+  expect(not ns.route.start(), "nothing to start")
+  expect(contains(MOCK.printed, "No route yet"), "told how to get one")
+  expectEq(ns.route.drawMap(), 0)
+end
+
+return T

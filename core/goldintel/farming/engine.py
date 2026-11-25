@@ -211,3 +211,60 @@ def plan_route(points: list[tuple[float, float]], *, map_width_yards: float | No
         "minutes_per_loop": round(length / speed_yards_per_s / 60, 1) if has_scale and speed_yards_per_s else None,
         "assumptions": [] if has_scale else ["map size unknown: distance in map-percent units, no time estimate"],
     }
+
+
+def route_stops(points: list[dict], order: list[int], *, map_width_yards: float | None = None,
+                map_height_yards: float | None = None, max_stops: int = 30) -> list[dict]:
+    """Turn a tour through many spots into a short list of stops to walk to (in tour order).
+
+    Consecutive spots closer than a radius are merged into one stop at their centre; the radius
+    grows until there are at most `max_stops`. Each stop says how many spots it covers and what's
+    there, so "go to stop 4" means "work the spots around here". Coordinates stay map % (0-100)."""
+    if not order:
+        return []
+    sx = (map_width_yards or 100) / 100
+    sy = (map_height_yards or 100) / 100
+    seq = [points[i] for i in order]
+
+    def build(radius: float) -> list[dict]:
+        stops, cur = [], None
+        for p in seq:
+            if cur and math.hypot((p["x"] - cur["x"]) * sx, (p["y"] - cur["y"]) * sy) <= radius:
+                cur["_pts"].append(p)
+                k = len(cur["_pts"])
+                cur["x"] += (p["x"] - cur["x"]) / k
+                cur["y"] += (p["y"] - cur["y"]) / k
+            else:
+                cur = {"x": p["x"], "y": p["y"], "_pts": [p]}
+                stops.append(cur)
+        # neighbouring stops that ended up close together (e.g. the tour clipped a patch twice): one stop
+        merged = []
+        for st in stops:
+            prev = merged[-1] if merged else None
+            if prev and math.hypot((st["x"] - prev["x"]) * sx, (st["y"] - prev["y"]) * sy) <= radius:
+                k1, k2 = len(prev["_pts"]), len(st["_pts"])
+                prev["x"] = (prev["x"] * k1 + st["x"] * k2) / (k1 + k2)
+                prev["y"] = (prev["y"] * k1 + st["y"] * k2) / (k1 + k2)
+                prev["_pts"] += st["_pts"]
+            else:
+                merged.append(st)
+        stops = merged
+        # a loop: the last stop may sit on top of the first
+        if len(stops) > 2 and math.hypot((stops[-1]["x"] - stops[0]["x"]) * sx, (stops[-1]["y"] - stops[0]["y"]) * sy) <= radius:
+            stops[0]["_pts"] += stops.pop()["_pts"]
+        return stops
+
+    radius = 80.0 if map_width_yards else 3.5          # yards (about a gathering patch), or map % if size unknown
+    stops = build(radius)
+    while len(stops) > max_stops:
+        radius *= 1.3
+        stops = build(radius)
+    out = []
+    for i, s in enumerate(stops, 1):
+        names: dict[str, int] = {}
+        for p in s["_pts"]:
+            nm = p.get("name") or ("node" if p.get("kind") == "object" else "mob")
+            names[nm] = names.get(nm, 0) + 1
+        what = ", ".join(n for n, _ in sorted(names.items(), key=lambda kv: -kv[1])[:2])
+        out.append({"n": i, "x": round(s["x"], 1), "y": round(s["y"], 1), "spots": len(s["_pts"]), "what": what})
+    return out

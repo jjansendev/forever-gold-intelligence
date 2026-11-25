@@ -47,6 +47,7 @@ local function finish(state, message)
   setState(state, message)
   if state ~= "complete" then ns.print("Scan " .. state .. ": " .. tostring(message)) end
   if saved > 0 then
+    if ns.markDirty then ns.markDirty("scans") end
     local summary = string.format("Auction scan %s: %d listings.", state, saved)
     if ns.namesPending() > 0 then
       S.message = S.message .. " — loading item names…"
@@ -220,8 +221,10 @@ end)
 ns.on("PLAYER_LOGIN", function()
   C_Timer.After(5, function()
     local items = GoldIntelDB.items
-    for _, sc in ipairs(GoldIntelDB.scans or {}) do
-      for _, row in ipairs(sc.entries or {}) do
+    local scans = GoldIntelDB.scans or {}
+    for i = math.max(1, #scans - 1), #scans do                      -- newest two scans only: cheap at login
+      local sc = scans[i]
+      for _, row in ipairs(sc and sc.entries or {}) do
         local id = tonumber(string.match(row, "^(%d+),"))
         if id and not (items[id] and items[id].name) then ns.queueName(id) end
       end

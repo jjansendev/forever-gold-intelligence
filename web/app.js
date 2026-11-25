@@ -876,6 +876,44 @@ route("farming", "Farming Rankings", async () => {
 });
 
 // ── 8. Farming routes ────────────────────────────────────────────────────────
+// Route drawn in the world map's proportions (3:2), with a coordinate grid matching the in-game map.
+function routeMapSvg(d) {
+  const NS = "http://www.w3.org/2000/svg";
+  const el = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text !== undefined) e.textContent = text; return e; };
+  const X = (x) => x * 1.5, Y = (y) => y;
+  const svg = el("svg", { viewBox: "-6 -6 162 112", style: "width:100%;max-width:820px;background:#0d1016;border:1px solid #262b38;border-radius:10px" });
+  const defs = el("defs", {});
+  const mk = el("marker", { id: "rt-arrow", viewBox: "0 0 10 10", refX: "5", refY: "5", markerWidth: "4", markerHeight: "4", orient: "auto-start-reverse" });
+  mk.append(el("path", { d: "M0,0 L10,5 L0,10 z", fill: "#d4af37" }));
+  defs.append(mk); svg.append(defs);
+  svg.append(el("rect", { x: 0, y: 0, width: 150, height: 100, fill: "#121620", stroke: "#2a3040", "stroke-width": "0.3" }));
+  for (let g = 10; g < 100; g += 10) {
+    svg.append(el("line", { x1: X(g), y1: 0, x2: X(g), y2: 100, stroke: "#1f2533", "stroke-width": "0.2" }));
+    svg.append(el("line", { x1: 0, y1: Y(g), x2: 150, y2: Y(g), stroke: "#1f2533", "stroke-width": "0.2" }));
+    svg.append(el("text", { x: X(g), y: -1.5, "font-size": "2.2", fill: "#5d6678", "text-anchor": "middle" }, String(g)));
+    svg.append(el("text", { x: -1.5, y: Y(g) + 0.8, "font-size": "2.2", fill: "#5d6678", "text-anchor": "end" }, String(g)));
+  }
+  for (const p of d.points) {
+    const c = el("circle", { cx: X(p.x), cy: Y(p.y), r: "0.7", fill: p.kind === "object" ? "#3fb97a" : "#5b9be0", opacity: "0.55" });
+    c.append(el("title", {}, `${p.name || p.ref_id} (${p.x.toFixed(1)}, ${p.y.toFixed(1)}), seen ${p.sightings}x`)); svg.append(c);
+  }
+  const st = d.stops || [];
+  for (let i = 0; i < st.length; i++) {
+    const a = st[i], b = st[(i + 1) % st.length];
+    if (st.length > 1) svg.append(el("line", { x1: X(a.x), y1: Y(a.y), x2: X((a.x + b.x) / 2), y2: Y((a.y + b.y) / 2), stroke: "#d4af37", "stroke-width": "0.6", "marker-end": "url(#rt-arrow)", opacity: "0.95" }),
+      el("line", { x1: X((a.x + b.x) / 2), y1: Y((a.y + b.y) / 2), x2: X(b.x), y2: Y(b.y), stroke: "#d4af37", "stroke-width": "0.6", opacity: "0.95" }));
+  }
+  for (const s of st) {
+    const g = el("g", {});
+    g.append(el("circle", { cx: X(s.x), cy: Y(s.y), r: "2.6", fill: s.n === 1 ? "#3fb97a" : "#d4af37", stroke: "#0d1016", "stroke-width": "0.5" }));
+    g.append(el("text", { x: X(s.x), y: Y(s.y) + 0.95, "font-size": "2.6", "font-weight": "700", fill: "#0d1016", "text-anchor": "middle" }, String(s.n)));
+    g.append(el("title", {}, `Stop ${s.n}${s.n === 1 ? " (start)" : ""}: ${s.what} · ${s.spots} spot(s) · ${s.x.toFixed(1)}, ${s.y.toFixed(1)}`));
+    svg.append(g);
+  }
+  if (d.zone) svg.append(el("text", { x: 2, y: 4, "font-size": "3", fill: "#8b93a5" }, d.zone));
+  return svg;
+}
+
 route("routes", "Farming Routes", async () => {
   // filters: character level range, unknown-level mobs, only sources with drop data
   const charSel = await charSelect("route.char", true);
@@ -974,21 +1012,43 @@ route("routes", "Farming Routes", async () => {
     try {
       const d = await api(`/api/farming/route?map_id=${mapSel.value}&refs=${encodeURIComponent(refs.join(","))}&w=${w.value}&h=${hh.value}&speed=${sp.value}&gather_s=${gs.value}&kill_s=${ks.value}&${mq()}`);
       if (!d.route) { out.replaceChildren(h("div", { class: "empty" }, d.note)); return; }
-      const NS = "http://www.w3.org/2000/svg";
-      const svg = document.createElementNS(NS, "svg"); svg.setAttribute("viewBox", "0 0 100 100"); svg.setAttribute("style", "width:100%;max-width:560px;background:#10131a;border:1px solid #262b38;border-radius:8px");
-      const pts = d.route.order.map((i) => d.points[i]);
-      const poly = document.createElementNS(NS, "polygon"); poly.setAttribute("points", pts.map((p) => `${p.x},${p.y}`).join(" ")); poly.setAttribute("fill", "none"); poly.setAttribute("stroke", "#d4af37"); poly.setAttribute("stroke-width", "0.4"); svg.append(poly);
-      for (const p of d.points) { const c = document.createElementNS(NS, "circle"); c.setAttribute("cx", p.x); c.setAttribute("cy", p.y); c.setAttribute("r", String(Math.min(2, 0.7 + p.sightings * 0.1))); c.setAttribute("fill", p.kind === "object" ? "#3fb97a" : "#5b9be0"); const t = document.createElementNS(NS, "title"); t.textContent = `${p.name || p.ref_id} (${p.x.toFixed(1)}, ${p.y.toFixed(1)}) — seen ${p.sightings}× · ${p.source}`; c.append(t); svg.append(c); }
-      const start = pts[0];
-      out.replaceChildren(svg, h("p", { class: "note" }, `${d.points.length} spots (from ${d.raw_sightings} sightings), visited in the order of the gold line. Start anywhere, e.g. at ${start.x.toFixed(0)}, ${start.y.toFixed(0)}. Loop length: ${d.route.distance_yards !== null ? d.route.distance_yards.toLocaleString() + " yd" : d.route.distance_map_units + " map units"}${d.route.minutes_per_loop !== null ? ` · ~${d.route.minutes_per_loop} min per loop` : ""}. ${(d.route.assumptions || []).join("; ")}.`),
-        h("p", { class: "note" }, "Green: nodes/objects. Blue: mobs. Bigger dots were seen more often. Coordinates match the in-game map (0–100)."));
+      const mapLabel = mapSel.selectedOptions[0] ? mapSel.selectedOptions[0].textContent.split(" · ")[0] : "";
+      const routeName = (d.zone || mapLabel) + ": " + [...new Set(d.points.map((p) => p.name).filter(Boolean))].slice(0, 2).join(", ");
+      const showBtn = h("button", { class: "primary", onclick: async () => {
+        showBtn.disabled = true;
+        try {
+          await post("/api/farming/route/active", { map_id: +mapSel.value, refs, name: routeName, w: w.value, h: hh.value, speed: sp.value });
+          toast("Route sent to the addon. In WoW: Save now (or /reload), then /gi route.");
+          paintActive();
+        } catch (err) { toast(err.message); }
+        showBtn.disabled = false;
+      } }, "Show in game");
+      out.replaceChildren(
+        h("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap", marginBottom: "8px" } }, showBtn,
+          h("span", { class: "note" }, "Draws this route on WoW's own world map and guides you stop by stop with the game's waypoint arrow.")),
+        routeMapSvg(d),
+        h("p", { class: "note" }, `${d.stops.length} stops covering ${d.points.length} spots (from ${d.raw_sightings} sightings), in walking order; the loop returns to stop 1. Loop length: ${d.route.distance_yards !== null ? d.route.distance_yards.toLocaleString() + " yd" : d.route.distance_map_units + " map units"}${d.route.minutes_per_loop !== null ? ` · ~${d.route.minutes_per_loop} min per loop` : ""}. ${(d.route.assumptions || []).join("; ")}.`),
+        table([{ key: "n", label: "Stop", num: true }, { key: "what", label: "What's there" }, { key: "spots", label: "Spots", num: true },
+          { key: "x", label: "Coordinates", render: (r) => `${r.x.toFixed(1)}, ${r.y.toFixed(1)}`, sortVal: (r) => r.n }], d.stops, { id: "stops", limit: 40 }));
       evalOut.replaceChildren(routeEvaluation(d.evaluation));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
   mapSel.addEventListener("change", () => { loadMap(); out.replaceChildren(); evalOut.replaceChildren(); });
   filter.addEventListener("input", showList);
   loadMap();
-  return h("div", { class: "grid" },
+  const activeBar = h("div");
+  async function paintActive() {
+    let a = null;
+    try { a = (await apiFetch("/api/farming/route/active")).active; } catch { /* ignore */ }
+    if (!a) { activeBar.replaceChildren(); return; }
+    activeBar.replaceChildren(h("div", { class: "card", style: { display: "flex", gap: "12px", alignItems: "center", flexWrap: "wrap", padding: "10px 14px" } },
+      h("span", { class: "pill ok" }, "in game"),
+      h("span", {}, `${a.name} · ${a.stops} stops · set ${age(a.set_at)}`),
+      h("span", { class: "note" }, "In WoW: Save now (or /reload), then /gi route or the Route tab. The route also shows on your world map."),
+      h("button", { style: { marginLeft: "auto" }, onclick: async () => { await post("/api/farming/route/active", { clear: true }); paintActive(); } }, "Stop showing")));
+  }
+  paintActive();
+  return h("div", { class: "grid" }, activeBar,
     card(["Mobs & nodes", info("Level filter applies to mobs; gathering nodes have no level and always show. Choosing a character sets the range to its level −3 to +3; edit it freely.")],
       h("div", { class: "toolbar" }, h("label", {}, "Character", charSel), h("label", {}, "Mob level from", lvMin), h("label", {}, "to", lvMax),
         h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" } }, unknownChk, "Include mobs with unknown level"),

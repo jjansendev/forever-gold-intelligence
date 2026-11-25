@@ -13,6 +13,7 @@ local OPTIONS = {
   { key = "autoScan", label = "Scan automatically when the Auction House opens (every 15 min at most)" },
   { key = "undercutWarning", label = "Warn when you've been undercut (after a scan)" },
   { key = "profPanel", label = "Show the profit panel next to the profession window" },
+  { key = "routeOnMap", label = "Show your farming route on the world map" },
   { key = "neutralReminder", label = "Remind me to scan in Gadgetzan / Booty Bay / Everlook when Neutral prices are stale" },
   { key = "sellJunk", label = "Sell grey junk automatically at vendors" },
   { key = "promptSave", label = "Offer to save after a scan or farming session" },

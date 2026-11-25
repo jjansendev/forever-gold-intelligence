@@ -57,7 +57,8 @@ def build(svc, now: int | None = None) -> dict:
     now = now or svc.clock()
     repo = svc.repo
     today = epoch_day(now)
-    out: dict = {"v": FORMAT, "t": now // 1000, "markets": {}, "vendor": {}, "recipes": {}}
+    out: dict = {"v": FORMAT, "t": now // 1000, "markets": {}, "vendor": {}, "recipes": {},
+                 "ack": {str(k): int(v) for k, v in (repo.get_setting("sv_ack", {}) or {}).items()}}
     markets = [r["market_id"] for r in repo.query(
         "SELECT DISTINCT market_id FROM price_daily WHERE day>=? AND market_id NOT LIKE '%.provisional%'", (today - 14,))]
     for m in markets:
@@ -131,6 +132,20 @@ def build(svc, now: int | None = None) -> dict:
                 rec[int(r["recipe_id"])] = f"{int(r['material_cost'])},{int(r['profit'] or 0)},{int(out_id)}"
         mk["recipes"] = rec
         out["markets"][kind] = mk
+    act = repo.get_setting("route.active")
+    if act:
+        try:
+            d = svc.farm_route(None, int(act["map_id"]), [tuple(x) for x in act["refs"]], w=act.get("w"), h=act.get("h"),
+                               speed=act.get("speed"))
+            if d.get("stops"):
+                rt = d["route"]
+                out["route"] = {"map": int(act["map_id"]), "name": act.get("name") or "", "zone": d.get("zone") or "",
+                                "yards": d.get("map_yards") or [0, 0], "loopYards": rt.get("distance_yards") or 0,
+                                "minutes": rt.get("minutes_per_loop") or 0,
+                                "stops": [[s["x"], s["y"], s["spots"], s["what"]] for s in d["stops"]],
+                                "set": int((act.get("set_at") or 0) // 1000)}
+        except Exception as e:  # noqa: BLE001
+            log.warning("datafile route: %s", e)
     for r in repo.query("SELECT item_id, MIN(price) p FROM vendor_price GROUP BY item_id"):
         if r["p"]:
             out["vendor"][int(r["item_id"])] = int(r["p"])
@@ -219,7 +234,7 @@ class DataFileWorker:
                 st = {"state": "no_addon", "checked_at": now_ms()}
                 repo.set_setting("addon_data", st)
                 return st
-            token = data_token(repo)[1:] + (repr(repo.get_setting("shopping.list")),)
+            token = data_token(repo)[1:] + tuple(repr(repo.get_setting(k)) for k in ("shopping.list", "sv_ack", "route.active"))
             if not force and token == self._last_token:
                 return {"state": "unchanged"}
             if not force and time.monotonic() - self._last_at < self.min_gap_s:

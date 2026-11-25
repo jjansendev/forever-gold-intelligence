@@ -17,6 +17,7 @@
 | `/gi panel` | show or hide the Gold Intel panel at the AH |
 | `/gi quick` | quick scan at the AH (your watchlist, shopping list, deals, flips and undercut items) |
 | `/gi selljunk` | sell grey items now (at a vendor) |
+| `/gi route` | start the farming route from the app (again: open the Route tab); `/gi route next`, `/gi route stop`, `/gi route map` |
 | `/gi tooltip`, `/gi junk`, `/gi minimap`, `/gi reminder` | turn tooltip prices, automatic junk selling, the minimap button or the Neutral reminder on/off |
 
 ## What it records (and when)
@@ -36,6 +37,24 @@
 | Farming loot | during a session, as bag-count increases (not while a vendor/mail/AH/trade/bank window is open) | `BAG_UPDATE_DELAYED` |
 
 **It never:** buys, posts, cancels, sends mail or addon messages, reads other players' names, or makes network calls. Auction owner and bidder fields are not read.
+
+## The Gold Intel window (0.8.0)
+`/gi` or the minimap button. Tabs:
+- **Overview:** gold, how old your prices are (your faction's AH and Neutral), last scan and when the next full scan is allowed, sales this week, undercuts, farming status, and the best deals right now (click one at the AH to search for it). A gold bar appears when there's **new data since your last save**, with a **Save now** button.
+- **Scanner:** which house you're at, scan progress, **Start full scan**, **Quick scan**, auto-scan on/off, and the scans waiting to be saved.
+- **Farming:** start/stop a session; loot with what it's worth at market value and an estimated gold per hour.
+- **Route:** the farming route from the app (below).
+- **More:** options, save, diagnostics, and what this client supports.
+
+## Farming route on your world map (0.8.0)
+In the app: **Farming Routes** → tick mobs/nodes → **Plan route** → **Show in game**. In WoW: **Save now** (or `/reload`), then `/gi route` or **Start route** on the Route tab.
+- The world map shows the route on the zone's own map: numbered stops in walking order joined by a gold line; the stop you're heading to is green. Hover a stop for what's there; click it to go there next.
+- You get the game's own waypoint arrow and distance to the next stop (where this client has it), plus a small tracker with a direction arrow, the distance and **Skip stop** / **Map**. Arriving within ~35 yards moves you to the next stop, round the loop. It starts at the stop nearest to you.
+- A stop covers the spots within about 80 yards of it: work them, then follow the arrow.
+- Turn the world-map drawing off in Options ("Show your farming route on the world map").
+
+## Fast loading (0.8.0)
+WoW reads and writes the whole saved-data file at every login, `/reload` and save. Once the app has imported a save, it tells the addon (through GoldIntelData.lua) and the addon drops what the app already has: AH scans, gold changes, finished farming sessions, recorded mail and positions. Item names, vendors, drop counts and settings stay. In a test with 10 stored full scans the file went from 3.6 MB to 0.3 MB (parsing 93 ms → 8 ms). Each WoW account's data is tracked separately, and nothing is dropped unless the app confirmed it imported that save. **More** shows what was cleaned up.
 
 ## In game (0.7.0)
 The app writes **GoldIntelData.lua** into this addon's folder whenever prices change (Settings → In-game data shows when). WoW reads it at login and every UI reload, so after `/gi save` you see the newest data.

@@ -670,7 +670,7 @@ class Services:
 
     def farm_route(self, market_id: str | None, map_id: int, refs: list[tuple[str, int]], *, w=None, h=None,
                    speed=None, gather_s=None, kill_s=None) -> dict:
-        from .farming.engine import plan_route
+        from .farming.engine import plan_route, route_stops
         from .farming.route_value import drop_tables, evaluate
         where = " OR ".join("(kind=? AND ref_id=?)" for _ in refs)
         rows = self.repo.query(f"SELECT kind, ref_id, name, x, y, source FROM world_position WHERE map_id=? AND ({where})",
@@ -716,7 +716,31 @@ class Services:
                 gph = sorted(x["gph_net_estimated"] for x in sessions)
                 observed = {"zone": mn["name"], "sessions": len(sessions), "median_gph": round(gph[len(gph) // 2])}
         ev["your_sessions_here"] = observed
-        return {"points": pts, "route": route, "raw_sightings": len(rows), "evaluation": ev, "market": market_id}
+        stops = route_stops(pts, route["order"], map_width_yards=w, map_height_yards=h)
+        return {"points": pts, "route": route, "stops": stops, "raw_sightings": len(rows), "evaluation": ev,
+                "market": market_id, "map_id": map_id, "zone": mn["name"] if mn else None,
+                "map_yards": [round(w), round(h)] if w and h else None}
+
+    def active_route(self) -> dict | None:
+        return self.repo.get_setting("route.active")
+
+    def set_active_route(self, spec: dict | None) -> dict | None:
+        """The route shown on the in-game world map (via GoldIntelData.lua). spec: map_id, refs, name."""
+        if not spec:
+            self.repo.set_setting("route.active", None)
+            self.repo.commit()
+            return None
+        refs = [(str(k), int(v)) for k, v in spec["refs"]][:60]
+        mid = int(spec["map_id"])
+        d = self.farm_route(None, mid, refs, w=spec.get("w"), h=spec.get("h"), speed=spec.get("speed"))
+        if not d.get("route"):
+            raise ValueError(d.get("note") or "no positions for that route")
+        val = {"map_id": mid, "refs": [list(r) for r in refs], "name": str(spec.get("name") or d.get("zone") or f"map {mid}")[:80],
+               "w": spec.get("w"), "h": spec.get("h"), "speed": spec.get("speed"), "set_at": self.clock(),
+               "stops": len(d["stops"])}
+        self.repo.set_setting("route.active", val)
+        self.repo.commit()
+        return val
 
     # ── neutral <-> faction auction house flips ──────────────────────────────
     def house_pairs(self, market_id: str) -> list[tuple[str, str]]:

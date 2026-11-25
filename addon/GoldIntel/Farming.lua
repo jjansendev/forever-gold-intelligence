@@ -50,6 +50,7 @@ function ns.stopSession()
   s.endT = ns.now()
   s.endMoney = money()
   table.insert(GoldIntelDB.sessions, s)
+  if ns.markDirty then ns.markDirty("sessions") end
   ns.session = nil
   GoldIntelCharDB.activeSession = nil
   baseline = nil

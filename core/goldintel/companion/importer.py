@@ -206,6 +206,14 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
     repo.commit()
     ledger.mark_transfers(repo)
     repo.set_setting("last_addon_import", {"at": t_import, "report": rep.__dict__})
+    # Everything in this file is now stored here: tell the addon (via GoldIntelData.lua) it may drop
+    # records up to this save, which keeps its SavedVariables small and WoW's loading fast.
+    key, saved = db.get("accountKey"), _int(db.get("savedAt"))
+    if isinstance(key, str) and 0 < len(key) <= 40 and saved:
+        ack = repo.get_setting("sv_ack", {}) or {}
+        ack[key] = max(saved, int(ack.get(key) or 0))
+        repo.set_setting("sv_ack", ack)
+        repo.commit()
     return rep
 
 

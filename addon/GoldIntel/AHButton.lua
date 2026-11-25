@@ -56,8 +56,8 @@ end
 local function create()
   if button then return button end
   local parent = AuctionHouseFrame or UIParent
-  button = CreateFrame("Button", "GoldIntelAHScanButton", parent, "UIPanelButtonTemplate")
-  button:SetSize(140, 24)
+  button = ns.ui.button(parent, "Gold Intel scan", 160, 24, "primary")
+  _G.GoldIntelAHScanButton = button
   if AuctionHouseFrame then
     button:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 4, -28)   -- just outside the frame: never covers Blizzard UI
   else
@@ -74,8 +74,8 @@ local function create()
     end
     label()
   end)
-  button:SetScript("OnEnter", tooltip)
-  button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  button:HookScript("OnEnter", tooltip)
+  button:HookScript("OnLeave", function() GameTooltip:Hide() end)
   -- keep the cooldown text current while the AH is open
   local acc = 0
   button:SetScript("OnUpdate", function(_, dt)

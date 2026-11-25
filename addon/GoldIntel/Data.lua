@@ -160,3 +160,45 @@ function ns.itemName(itemID)
   e = GoldIntelDB.items[itemID]
   return e and e.name or ("item " .. tostring(itemID))
 end
+
+-- ── clean-up of data the app already imported ──────────────────────────────
+-- GoldIntelData.ack[accountKey] = the save stamp of the newest SavedVariables file the app imported
+-- successfully. Everything recorded up to then is in the app, so it can go: the saved file stays
+-- small, which keeps login, /reload and every save fast. Cumulative records (drop counts, item
+-- names, vendors, settings) are kept.
+function ns.pruneImported()
+  local db = GoldIntelDB
+  local ack = D.ok() and type(GoldIntelData.ack) == "table" and GoldIntelData.ack[db.accountKey]
+  if type(ack) ~= "number" or ack <= 0 then return 0 end
+  if db.savedAt and ack > db.savedAt then return 0 end     -- can't have imported a save we never made
+  local n = 0
+  local function keepNewer(list, field, alt)
+    if type(list) ~= "table" then return list end
+    local out = {}
+    for _, e in ipairs(list) do
+      local t = type(e) == "table" and (e[field] or (alt and e[alt]))
+      if t and t <= ack then n = n + 1 else out[#out + 1] = e end
+    end
+    return out
+  end
+  db.scans = keepNewer(db.scans, "tEnd", "t")
+  db.sessions = keepNewer(db.sessions, "endT")
+  for _, c in pairs(db.characters or {}) do
+    c.moneyLog = keepNewer(c.moneyLog, "t")
+    c.sales = keepNewer(c.sales, "rt")
+    c.purchases = keepNewer(c.purchases, "rt")
+    c.returns = keepNewer(c.returns, "rt")
+  end
+  for key, p in pairs(db.positions or {}) do
+    if type(p) == "table" and (p.t or 0) <= ack then db.positions[key] = nil; n = n + 1 end
+  end
+  ns.positionCount = nil
+  if n > 0 then db.account.pruned = { n = n, t = ns.now(), upTo = ack } end
+  return n
+end
+
+ns.on("ADDON_LOADED", function(_, name)
+  if name ~= "GoldIntel" then return end
+  local ok, err = pcall(ns.pruneImported)
+  if not ok then ns.logError("prune", err) end
+end)

@@ -12,7 +12,8 @@ local Obj = {}
 Obj.__index = function(t, k)
   local v = rawget(Obj, k)
   if v then return v end
-  return function() return nil end            -- any other widget method: harmless no-op
+  if type(k) == "string" and (k:sub(1, 1) == "_" or not k:match("^%u")) then return nil end   -- data fields
+  return function() return nil end            -- any other widget method (Capitalised): harmless no-op
 end
 function Obj.new(kind, name, parent)
   local o = setmetatable({ _kind = kind, _name = name, _parent = parent, _scripts = {}, _events = {},
@@ -58,6 +59,13 @@ function Obj:GetCenter() return 50, 50 end
 function Obj:GetEffectiveScale() return 1 end
 function Obj:Click() if self._scripts.OnClick then self._scripts.OnClick(self, "LeftButton") end end
 function Obj:SetAmount(v) self._amount = v end
+function Obj:GetFrameLevel() return self._level or 1 end
+function Obj:SetFrameLevel(l) self._level = l end
+function Obj:CreateLine() local o = Obj.new("Line", nil, self); self._lines2 = (self._lines2 or 0) + 1; return o end
+function Obj:SetStartPoint(_, _, x, y) self._start = { x, y } end
+function Obj:SetEndPoint(_, _, x, y) self._end = { x, y } end
+function Obj:SetRotation(r) self._rotation = r end
+function Obj:SetPoint(a, b, c, d, e) self._point = { a, b, c, d, e } end
 function Obj:GetAmount() return self._amount end
 
 function CreateFrame(kind, name, parent, template)
@@ -264,3 +272,25 @@ function EventRegistry:TriggerEvent(ev, ...) if self.callbacks[ev] then self.cal
 SlashCmdList = {}
 BANK_CONTAINER, NUM_BANKBAGSLOTS = -1, 6
 AuctionHouseFrame = Obj.new("Frame", "AuctionHouseFrame")
+-- world map + waypoints
+WorldMapFrame = Obj.new("Frame", "WorldMapFrame")
+WorldMapFrame._shown = false
+WorldMapFrame.ScrollContainer = { Child = Obj.new("Frame") }
+function WorldMapFrame.ScrollContainer.Child:GetWidth() return 1000 end
+function WorldMapFrame.ScrollContainer.Child:GetHeight() return 660 end
+function WorldMapFrame:GetMapID() return MOCK.worldMapID end
+function WorldMapFrame:OnMapChanged() end
+UiMapPoint = { CreateFromCoordinates = function(m, x, y) return { m = m, x = x, y = y } end }
+C_Map = {
+  SetUserWaypoint = function(p) MOCK.waypoint = p end,
+  ClearUserWaypoint = function() MOCK.waypoint = nil end,
+  GetPlayerMapPosition = function(map)
+    if not MOCK.pos or MOCK.pos.map ~= map then return nil end
+    return { GetXY = function() return MOCK.pos.x / 100, MOCK.pos.y / 100 end }
+  end,
+  GetBestMapForUnit = function() return MOCK.pos and MOCK.pos.map end,
+  GetMapInfo = function(id) return { name = "Map " .. id } end,
+}
+C_SuperTrack = { SetSuperTrackedUserWaypoint = function(v) MOCK.supertrack = v end }
+function GetPlayerFacing() return MOCK.facing or 0 end
+function OpenWorldMap(id) MOCK.openedMap = id; WorldMapFrame:Show(); MOCK.worldMapID = id end

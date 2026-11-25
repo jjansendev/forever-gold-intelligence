@@ -35,6 +35,7 @@ local function store(c, key, rec)
   c.mailSeen[key] = rec.t
   local list = c[rec.list]
   rec.list = nil
+  rec.rt = ns.now()                     -- when recorded (for clean-up after the app imported it)
   table.insert(list, rec)
   while #list > MAX do table.remove(list, 1) end
   return true
@@ -100,6 +101,7 @@ function ns.scanMailbox()
   -- forget fingerprints of mail that can no longer be in the box (older than 31 days)
   for k, t in pairs(c.mailSeen or {}) do if ns.now() - t > 31 * DAY then c.mailSeen[k] = nil end end
   local total = added.sales + added.purchases + added.returns
+  if total > 0 and ns.markDirty then ns.markDirty("sales", total) end
   if total > 0 then
     ns.print(string.format("Recorded %d sale(s)%s, %d purchase(s), %d expired/cancelled from your mail.",
       added.sales, added.sales > 0 and (" (" .. ns.money(gold) .. ")") or "", added.purchases, added.returns))

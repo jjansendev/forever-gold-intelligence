@@ -139,6 +139,7 @@ local function flushSearches()
   local keep = GoldIntelDB.settings.keepScans or 10
   while #GoldIntelDB.scans > keep do table.remove(GoldIntelDB.scans, 1) end
   wipe(searchRows); wipe(searchMeta)
+  if ns.markDirty then ns.markDirty("searches", n) end
   return n
 end
 A.flushSearches = flushSearches
@@ -290,26 +291,23 @@ end
 
 local function showHelper(sellFrame, itemID)
   if not helper then
-    helper = CreateFrame("Frame", "GoldIntelPostHelper", AuctionHouseFrame or UIParent, "BackdropTemplate")
-    helper:SetSize(300, 64)
-    helper:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-    helper:SetBackdropColor(0.06, 0.07, 0.09, 0.95)
-    helper:SetBackdropBorderColor(0.83, 0.69, 0.22, 0.8)
-    helper.text = helper:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    helper.text:SetPoint("TOPLEFT", 8, -6)
-    helper.text:SetPoint("RIGHT", -78, 0)
-    helper.text:SetJustifyH("LEFT")
-    helper.use = CreateFrame("Button", nil, helper, "UIPanelButtonTemplate")
-    helper.use:SetSize(64, 22)
-    helper.use:SetPoint("RIGHT", -6, 0)
-    helper.use:SetText("Use")
+    local ui = ns.ui
+    helper = ui.window("GoldIntelPostHelper", AuctionHouseFrame or UIParent, 340, 96, "Suggested price",
+      { movable = false, escape = false })
+    helper.price = ui.text(helper.body, "large", ui.C.text)
+    helper.price:SetPoint("TOPLEFT", 0, 0)
+    helper.text = ui.text(helper.body, "small", ui.C.muted)
+    helper.text:SetPoint("TOPLEFT", 0, -22)
+    helper.text:SetPoint("RIGHT", -84, 0)
+    helper.use = ui.button(helper.body, "Use price", 76, 26, "primary")
+    helper.use:SetPoint("RIGHT", 0, 4)
   end
   local s = itemID and ns.postPrice(itemID)
   if not s then helper:Hide(); return end
   helper:ClearAllPoints()
-  if AuctionHouseFrame then helper:SetPoint("BOTTOMLEFT", AuctionHouseFrame, "BOTTOMRIGHT", 4, 4) else helper:SetPoint("CENTER") end
-  helper.text:SetText("|cffd4af37Gold Intel|r: post at " .. ns.money(s.price) .. "\n|cffaaaaaa" .. s.why .. "|r" ..
-    (s.warn and ("\n|cffffa040" .. s.warn .. "|r") or ""))
+  if AuctionHouseFrame then helper:SetPoint("BOTTOMLEFT", AuctionHouseFrame, "BOTTOMRIGHT", 4, 0) else helper:SetPoint("CENTER") end
+  helper.price:SetText(ns.money(s.price) .. ns.ui.hex(ns.ui.C.muted) .. " each|r")
+  helper.text:SetText(s.why .. (s.warn and ("\n" .. ns.ui.hex(ns.ui.C.warn) .. s.warn .. "|r") or ""))
   helper.use:SetScript("OnClick", function()
     local ok = pcall(function() sellFrame.PriceInput:SetAmount(s.price) end)
     if not ok then ns.print("Couldn't fill in the price; enter " .. ns.money(s.price) .. " yourself.") end
@@ -332,8 +330,7 @@ end
 
 -- ── the panel ──────────────────────────────────────────────────────────────
 local TABS = { "Deals", "Flips", "Vendor", "Shopping", "Mine" }
-local ROWS, ROW_H = 14, 22
-local panel, tab, offset = nil, 1, 0
+local panel, tab = nil, 1
 
 local function rowsFor(which)
   local here, home = D.currentKind(), D.playerKind()
@@ -373,40 +370,44 @@ end
 ns.ahRows = rowsFor
 
 local function status()
+  local C = ns.ui.C
   if A.quick then
-    return string.format("Quick scan: %d of %d (%s)…", A.quick.i, #A.quick.items, A.quick.waiting and ns.itemName(A.quick.waiting) or "waiting")
+    return string.format("Quick scan: %d of %d · %s", A.quick.i, #A.quick.items, A.quick.waiting and ns.itemName(A.quick.waiting) or "waiting…")
   end
   local r = A.target and A.results[A.target.id]
   if r and r.t and ns.now() - r.t < 120 then
     if r.target then
-      return string.format("%s: %d at or under %s (cost %s); cheapest %s", ns.itemName(r.id), r.under, ns.money(r.target),
-        ns.money(r.cost), ns.money(r.lowest))
+      local good = r.under > 0
+      return string.format("%s: %s%d at or under %s|r (%s) · cheapest %s", ns.itemName(r.id),
+        ns.ui.hex(good and C.good or C.warn), r.under, ns.money(r.target), ns.money(r.cost), ns.money(r.lowest))
     end
     return ns.itemName(r.id) .. ": cheapest " .. ns.money(r.lowest)
   end
-  if not D.ok() then return "No price data yet: let the Gold Intel app run, then save (/gi save)." end
-  local age = D.age()
-  return (D.currentKind() == "neutral" and "Neutral AH" or "Your faction's AH") .. " data from " .. ns.ago(age)
+  if not D.ok() then return ns.ui.hex(C.warn) .. "No price data yet|r: let the app run, then Save now." end
+  return "Click a row to search for it at the Auction House."
 end
+
+local SUB = { Deals = "Buy signals from the app", Flips = "Buy here, sell at the other house", Vendor = "Vendor resale and vendor stock",
+              Shopping = "Your shopping list (app → Shopping List)", Mine = "Your listings someone undercut" }
 
 local function refresh()
   if not panel or not panel:IsShown() then return end
-  for i, b in ipairs(panel.tabs) do b:SetEnabled(i ~= tab) end
-  local list = rowsFor(TABS[tab])
-  offset = math.max(0, math.min(offset, #list - ROWS))
-  for i = 1, ROWS do
-    local row, d = panel.rows[i], list[i + offset]
-    if d then
-      row.left:SetText((d.warn and "|cffff8040" or "") .. (d.left or "?") .. (d.warn and "|r" or ""))
-      row.right:SetText(d.right or "")
-      row.data = d
-      row:Show()
-    else
-      row.data = nil
-      row:Hide()
-    end
+  local name = TABS[tab]
+  local list = rowsFor(name)
+  for _, d in ipairs(list) do
+    if d.warn then d.color = ns.ui.C.warn end
+    if d.note and d.note ~= "" then d.tip = { d.note } end
   end
-  panel.empty:SetShown(#list == 0)
+  panel.list:SetRows(list, panel.lastTab == tab)
+  panel.lastTab = tab
+  panel.list:SetEmptyText(name == "Mine" and "Nobody has undercut you since your last scan or search."
+    or name == "Shopping" and "Add crafts on the app's Shopping List page; they appear here after your next save."
+    or "Nothing here right now.")
+  local here = D.currentKind()
+  local age = D.age(here)
+  panel.subtitle:SetText((here == "neutral" and "Neutral" or (here:sub(1, 1):upper() .. here:sub(2))) .. " AH" ..
+    (age and (" · " .. ns.ago(age)) or ""))
+  panel.hint:SetText(SUB[name] or "")
   panel.status:SetText(status())
   local q = #A.quickList()
   panel.quick:SetText(A.quick and "Stop" or ("Quick scan (" .. q .. ")"))
@@ -418,72 +419,29 @@ ns.listen("SCAN", refresh)
 
 local function build()
   if panel then return panel end
-  local parent = AuctionHouseFrame or UIParent
-  local f = CreateFrame("Frame", "GoldIntelAHPanel", parent, "BackdropTemplate")
-  f:SetSize(320, 64 + ROWS * ROW_H + 40)
+  local ui = ns.ui
+  local f = ui.window("GoldIntelAHPanel", AuctionHouseFrame or UIParent, 340, 470, "Gold Intel",
+    { movable = false, escape = false, onClose = function(self) self.closedThisVisit = true end })
   if AuctionHouseFrame then f:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 4, -56) else f:SetPoint("CENTER") end
-  f:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Buttons\\WHITE8x8", edgeSize = 1 })
-  f:SetBackdropColor(0.06, 0.07, 0.09, 0.95)
-  f:SetBackdropBorderColor(0.83, 0.69, 0.22, 0.8)
-  f:EnableMouseWheel(true)
-  f:SetScript("OnMouseWheel", function(_, delta) offset = math.max(0, offset - delta * 3); refresh() end)
-  local title = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  title:SetPoint("TOPLEFT", 8, -8)
-  title:SetText("Gold Intel")
-  local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
-  close:SetPoint("TOPRIGHT", 2, 2)
-  close:SetScript("OnClick", function() f:Hide(); f.closedThisVisit = true end)
-  f.tabs = {}
-  for i, name in ipairs(TABS) do
-    local b = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-    b:SetSize(60, 20)
-    b:SetPoint("TOPLEFT", 6 + (i - 1) * 62, -28)
-    b:SetText(name)
-    b:SetScript("OnClick", function() tab, offset = i, 0; refresh() end)
-    f.tabs[i] = b
-  end
-  f.rows = {}
-  for i = 1, ROWS do
-    local r = CreateFrame("Button", nil, f)
-    r:SetSize(308, ROW_H)
-    r:SetPoint("TOPLEFT", 6, -52 - (i - 1) * ROW_H)
-    r.left = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    r.left:SetPoint("LEFT", 2, 0)
-    r.left:SetWidth(130)
-    r.left:SetJustifyH("LEFT")
-    r.right = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    r.right:SetPoint("RIGHT", -2, 0)
-    r.right:SetJustifyH("RIGHT")
-    r:SetScript("OnClick", function(self) if self.data then A.search(self.data.id, self.data.max) end end)
-    r:SetScript("OnEnter", function(self)
-      if not self.data then return end
-      GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-      if C_Item and GameTooltip.SetItemByID then pcall(GameTooltip.SetItemByID, GameTooltip, self.data.id) end
-      if self.data.note and self.data.note ~= "" then GameTooltip:AddLine(self.data.note, 0.8, 0.8, 0.8, true) end
-      GameTooltip:AddLine("Click: search the Auction House", 0.6, 0.8, 1)
-      GameTooltip:Show()
-    end)
-    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    f.rows[i] = r
-  end
-  f.empty = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  f.empty:SetPoint("TOP", 0, -80)
-  f.empty:SetText("Nothing here right now.")
-  f.status = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  f.status:SetPoint("BOTTOMLEFT", 8, 34)
-  f.status:SetPoint("RIGHT", -8, 0)
-  f.status:SetJustifyH("LEFT")
-  f.quick = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
-  f.quick:SetSize(130, 22)
-  f.quick:SetPoint("BOTTOMLEFT", 6, 8)
+  f.tabs = ui.tabs(f.body, TABS, function(i) tab = i; refresh() end)
+  f.tabs:SetPoint("TOPLEFT")
+  f.tabs:SetPoint("TOPRIGHT")
+  f.hint = ui.text(f.body, "tiny", ui.C.muted)
+  f.hint:SetPoint("TOPLEFT", 2, -30)
+  f.list = ui.list(f.body, 26, { onClick = function(d) A.search(d.id, d.max) end, hint = "Click: search the Auction House" })
+  f.list:SetPoint("TOPLEFT", 0, -46)
+  f.list:SetPoint("BOTTOMRIGHT", 0, 64)
+  f.status = ui.text(f.body, "small", ui.C.text)
+  f.status:SetPoint("BOTTOMLEFT", 2, 36)
+  f.status:SetPoint("RIGHT", -2, 0)
+  f.quick = ui.button(f.body, "Quick scan", 140, 26, "primary")
+  f.quick:SetPoint("BOTTOMLEFT", 0, 2)
   f.quick:SetScript("OnClick", function() if A.quick then A.quickStop() else A.quickStart() end end)
-  f.quick:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_TOP")
-    GameTooltip:AddLine("Quick scan")
-    GameTooltip:AddLine("Searches your watchlist, shopping list, deals, flips and undercut items one by one: fresh prices without waiting for the 15-minute full scan.", 1, 1, 1, true)
-    GameTooltip:Show()
-  end)
-  f.quick:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  f.quick:SetTip("Quick scan", "Searches your watchlist, shopping list, deals, flips and undercut items one by one: fresh prices without waiting for the 15-minute full scan.")
+  local open = ui.button(f.body, "Open Gold Intel", 130, 26)
+  open:SetPoint("BOTTOMRIGHT", 0, 2)
+  open:SetScript("OnClick", function() ns.toggleUI(1) end)
+  f.tabs:Select(tab, true)
   panel = f
   return f
 end

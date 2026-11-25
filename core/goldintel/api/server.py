@@ -99,6 +99,8 @@ class App:
         r("POST", r"/api/recipes/(?P<rid>\d+)/bands", self.set_bands)
         r("GET", r"/api/farming", lambda s, q, b: s.farming(self.market(s, q, True)))
         r("GET", r"/api/farming/route", self.route_plan)
+        r("GET", r"/api/farming/route/active", lambda s, q, b: {"active": s.active_route()})
+        r("POST", r"/api/farming/route/active", self.route_active)
         r("GET", r"/api/world", self.world)
         r("GET", r"/api/everloot", lambda s, q, b: {"sync": s.repo.get_setting("everloot_sync"),
                                                     "drops": s.repo.get_setting("everloot_drops"),
@@ -328,6 +330,33 @@ class App:
         return s.world(_int(q, "map_id"), self.market(s, q, False) if q.get("market") else s.default_market(),
                        level_min=_int(q, "level_min"), level_max=_int(q, "level_max"),
                        include_unknown_level=q.get("unknown_level", "1") != "0", drops_only=q.get("drops_only") == "1")
+
+    def route_active(self, s, q, b):
+        b = _json(b) or {}
+        if b.get("clear"):
+            s.set_active_route(None)
+        else:
+            refs = []
+            for part in b.get("refs") or []:
+                kind, _, ref = str(part).partition(":")
+                if kind in ("npc", "object", "node") and ref.isdigit():
+                    refs.append((kind, int(ref)))
+            if _int(b, "map_id") is None or not refs:
+                raise ApiError(400, "map_id and refs are required")
+
+            def f(k):
+                try:
+                    return float(b[k]) if b.get(k) not in (None, "") else None
+                except (TypeError, ValueError):
+                    return None
+            try:
+                s.set_active_route({"map_id": int(b["map_id"]), "refs": refs, "name": b.get("name"),
+                                    "w": f("w"), "h": f("h"), "speed": f("speed")})
+            except ValueError as e:
+                raise ApiError(400, str(e)) from None
+        if App.datafile_worker:
+            App.datafile_worker.trigger()
+        return {"active": s.active_route()}
 
     def route_plan(self, s, q, b):
         map_id = _int(q, "map_id")

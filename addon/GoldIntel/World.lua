@@ -52,8 +52,12 @@ local function record(kind, id, name, level)
   local key = string.format("%s:%d:%d:%d:%d", kind, id, mapID, math.floor(x + 0.5), math.floor(y + 0.5))
   local e = db.positions[key]
   if e then e.t = ns.now(); e.n = (e.n or 1) + 1; e.lv = e.lv or level; return end
-  local count = 0
-  for _ in pairs(db.positions) do count = count + 1; if count >= MAX_POINTS then return end end
+  if not ns.positionCount then
+    ns.positionCount = 0
+    for _ in pairs(db.positions) do ns.positionCount = ns.positionCount + 1 end
+  end
+  if ns.positionCount >= MAX_POINTS then return end
+  ns.positionCount = ns.positionCount + 1
   db.positions[key] = { k = kind, id = id, map = mapID, x = math.floor(x * 100 + 0.5) / 100,
                         y = math.floor(y * 100 + 0.5) / 100, t = ns.now(), n = 1, name = name, lv = level }
 end
