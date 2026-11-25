@@ -321,7 +321,7 @@ async function pollVersion() {
   paintBackfill(v.backfill);
   if (seen === null) { seen = { game: v.game, market: v.market }; paintDealBadge(); return; }
   if (++pollCount % 12 === 0) paintDealBadge();          // about once a minute
-  if (pollCount % 120 === 1) paintAppUpdate();           // about every 10 minutes (server checks GitHub every 6 h)
+  if (pollCount % 120 === 1) paintAppUpdate();           // about every 10 minutes (server checks GitHub hourly, and again when the app opens)
   const gameChanged = v.game !== seen.game, marketChanged = v.market !== seen.market;
   if (!gameChanged && !marketChanged) return;
   pendingVersion = { game: v.game, market: v.market };
@@ -1383,9 +1383,11 @@ async function installAppUpdate(latest) {
   try { await post("/api/app-update/install", {}); toast("Downloading the update… Gold Intel will close and reopen in about a minute."); }
   catch (e) { toast(e.message); }
 }
-async function paintAppUpdate() {
+async function paintAppUpdate(again = true) {
   let u;
   try { u = await apiFetch("/api/app-update"); } catch { return; }
+  // A stale result starts a fresh check in the background; look again once it has had time to finish.
+  if (again && u.enabled && (!u.checked_at || Date.now() - u.checked_at > 15 * 60_000)) setTimeout(() => paintAppUpdate(false), 8000);
   let el = $("#app-update-pill");
   if (!u.enabled || !u.newer) { if (el) el.remove(); return; }
   if (!el) { el = h("button", { id: "app-update-pill", class: "pill-button" }); $("#freshness").before(el); }

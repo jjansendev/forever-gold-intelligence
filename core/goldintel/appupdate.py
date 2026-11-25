@@ -18,7 +18,8 @@ from .sources.http import HttpClient
 
 log = logging.getLogger("goldintel.appupdate")
 API = "https://api.github.com/repos/{repo}/releases/latest"
-CHECK_EVERY_S = 6 * 3600
+CHECK_EVERY_S = 3600              # hourly; GitHub allows 60 unauthenticated calls/hour per IP
+STALE_AFTER_MS = 15 * 60_000       # opening the app re-checks when the last check is older than this
 
 
 def parse_version(v: str | None) -> tuple[int, ...]:
@@ -65,6 +66,11 @@ class UpdateChecker:
 
     def trigger(self) -> None:
         self._wake.set()
+
+    def check_soon(self) -> None:
+        """Re-check in the background now (the service keeps running when the window is closed, so
+        reopening Gold Intel would otherwise show the last scheduled check)."""
+        threading.Thread(target=self.run_once, name="goldintel-appupdate-now", daemon=True).start()
 
     def start(self) -> threading.Thread:
         def loop() -> None:

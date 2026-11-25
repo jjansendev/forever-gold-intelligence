@@ -30,13 +30,18 @@ function ns.noteListing(itemID, unit, mine, kind)
 end
 
 -- your listings priced above someone else's cheapest: { id, mine, lowest }
+-- Undercut: someone lists below you. Tied: someone lists at your price; on Forever the newest listing
+-- at a price sells first, so a tie posted after yours is effectively ahead of you.
 local function computeUndercuts(mine, others)
   local out = {}
   for id, m in pairs(mine) do
     local o = others[id]
-    if o and o < m then table.insert(out, { id = id, mine = m, lowest = o }) end
+    if o and o <= m then table.insert(out, { id = id, mine = m, lowest = o, tie = (o == m) or nil }) end
   end
-  table.sort(out, function(a, b) return (a.mine - a.lowest) > (b.mine - b.lowest) end)
+  table.sort(out, function(a, b)
+    if (a.mine - a.lowest) ~= (b.mine - b.lowest) then return (a.mine - a.lowest) > (b.mine - b.lowest) end
+    return a.id < b.id
+  end)
   return out
 end
 ns.computeUndercuts = computeUndercuts
@@ -47,7 +52,12 @@ function ns.afterFullScan()
   for k, v in pairs(scanOthers) do A.others[k] = v end
   A.undercuts = computeUndercuts(A.mine, A.others)
   if #A.undercuts > 0 and GoldIntelDB.settings.undercutWarning then
-    ns.print(string.format("You've been undercut on %d item(s): see Mine in the Gold Intel panel.", #A.undercuts))
+    local ties = 0
+    for _, u in ipairs(A.undercuts) do if u.tie then ties = ties + 1 end end
+    local under = #A.undercuts - ties
+    ns.print((under > 0 and string.format("You've been undercut on %d item(s)", under) or "Someone matched your price")
+      .. (under > 0 and ties > 0 and string.format(" and matched on %d", ties) or (under == 0 and string.format(" on %d item(s)", ties) or ""))
+      .. ": see Mine in the Gold Intel panel.")
   end
   ns.emit("AHPANEL")
 end
@@ -260,17 +270,25 @@ function ns.postPrice(itemID, kind)
   local vendor = cat and cat.sell or 0
   local floor = math.max(vendor + 1, ref and math.floor(ref * 0.7) or 0)
   local out
-  if lowest and lowest - 1 >= floor then
-    out = { price = lowest - 1, why = "1c under the cheapest listing (" .. ns.money(lowest) .. ")" }
+  local under = GoldIntelDB.settings.undercut1c
+  if lowest and lowest >= floor and (not under or lowest - 1 >= floor) then
+    out = under and { price = lowest - 1, why = "1c under the cheapest listing (" .. ns.money(lowest) .. ")" }
+      or { price = lowest, why = "matches the cheapest listing; on Forever the newest listing at a price sells first" }
   elseif lowest and ref then
     out = { price = math.max(floor, ref), why = "the cheapest listing (" .. ns.money(lowest) .. ") is far below the usual price; posting at the 30-day level",
             warn = "Consider holding until the cheap listings sell." }
   elseif ref then
     out = { price = ref, why = "no current listings seen; market value" }
   elseif lowest then
-    out = { price = math.max(lowest - 1, vendor + 1), why = "1c under the cheapest listing" }
+    out = under and { price = math.max(lowest - 1, vendor + 1), why = "1c under the cheapest listing" }
+      or { price = math.max(lowest, vendor + 1), why = "matches the cheapest listing" }
   else
     return nil
+  end
+  if e.dpd then
+    out.why = out.why .. string.format("\nSells about %s a day here (estimate, upper bound)%s",
+      e.dpd >= 10 and tostring(math.floor(e.dpd + 0.5)) or tostring(e.dpd),
+      e.dpd < 1 and ": post a few at a time" or (e.dpd >= 1 and string.format(": up to ~%d covers 2 days", math.max(1, math.floor(e.dpd * 2 * 0.25 + 0.5))) or ""))
   end
   if e.sig == "H" or e.sig == "A" then
     out.warn = (out.warn and (out.warn .. " ") or "") .. "Gold Intel's signal: " .. D.SIGNALS[e.sig] .. "."
@@ -364,7 +382,9 @@ local function rowsFor(which)
     end
   elseif which == "Mine" then
     for _, u in ipairs(A.undercuts) do
-      out[#out + 1] = { id = u.id, left = ns.itemName(u.id), right = "yours " .. ns.money(u.mine) .. ", lowest " .. ns.money(u.lowest), warn = true }
+      out[#out + 1] = { id = u.id, left = ns.itemName(u.id), warn = true,
+                        right = u.tie and ("matched at " .. ns.money(u.mine)) or ("yours " .. ns.money(u.mine) .. ", lowest " .. ns.money(u.lowest)),
+                        note = u.tie and "Another seller lists at your price. On Forever the newest listing at a price sells first." or nil }
     end
   end
   return out
@@ -390,7 +410,7 @@ local function status()
 end
 
 local SUB = { Deals = "Buy signals from the app (~ = provisional)", Flips = "Buy here, sell at the other house", Vendor = "Vendor resale and vendor stock",
-              Shopping = "Your shopping list (app → Shopping List)", Mine = "Your listings someone undercut" }
+              Shopping = "Your shopping list (app → Shopping List)", Mine = "Your listings someone undercut or matched" }
 
 local function refresh()
   if not panel or not panel:IsShown() then return end

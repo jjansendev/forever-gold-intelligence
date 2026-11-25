@@ -14,6 +14,7 @@ D.SIGNALS = SIGNALS
 local DEFAULTS = {
   tooltip = true, tooltipDemand = true, tooltipNeutral = true, tooltipCraft = true, tooltipVendor = true,
   sellJunk = true, neutralReminder = true, neutralStaleHours = 6, undercutWarning = true,
+  tooltipVerdict = true, undercut1c = false,
   ahPanel = true, profPanel = true, minimap = { hide = false, angle = 205 },
 }
 
@@ -84,6 +85,28 @@ function D.item(itemID, kind)
     return out
   end
   return e or nil
+end
+
+-- Auction it or vendor it? { auction = bool, text } for one unit at this house, or nil with no prices.
+-- Net AH value = market value (or 30-day median) after the house cut; deposit not included.
+local CUT = { neutral = 0.15, horde = 0.05, alliance = 0.05 }
+function D.verdict(itemID, kind)
+  kind = kind or D.currentKind()
+  local e = D.item(itemID, kind)
+  local cat = GoldIntelDB.items and GoldIntelDB.items[itemID]
+  local vendor = cat and cat.sell or 0
+  local value = e and (e.mv or e.med)
+  if not value then
+    if vendor > 0 then return { auction = false, text = "Vendor it (no AH price)" } end
+    return nil
+  end
+  local net = math.floor(value * (1 - (CUT[kind] or 0.05)))
+  if vendor > 0 and net <= vendor then
+    return { auction = false, text = "Vendor it (vendor pays " .. ns.money(vendor) .. ")" }
+  end
+  local text = "Auction it" .. (vendor > 0 and (" (+" .. ns.money(net - vendor) .. " over vendor)") or "")
+  if e.dpd and e.dpd < 1 then text = text .. ", slow seller" end
+  return { auction = true, text = text, net = net }
 end
 
 function D.vendorBuy(itemID)

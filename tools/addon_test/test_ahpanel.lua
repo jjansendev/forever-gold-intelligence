@@ -111,7 +111,10 @@ end
 function T.post_price_suggestions(ns)
   openAH()
   local s = ns.postPrice(2589)
-  expectEq(s.price, 109, "1c under the cheapest (110)")
+  expectEq(s.price, 110, "matches the cheapest (110)")
+  GoldIntelDB.settings.undercut1c = true
+  expectEq(ns.postPrice(2589).price, 109, "1c under when asked")
+  GoldIntelDB.settings.undercut1c = false
   MOCK.commodity[2589] = { { unitPrice = 50, quantity = 10 } }      -- dump far below the median 130
   fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
   s = ns.postPrice(2589)
@@ -126,7 +129,7 @@ function T.post_helper_fills_blizzard_price(ns)
   local sell = { PriceInput = MockObj.new("Frame") }
   ns.showPostHelper(sell, 2589)
   GoldIntelPostHelper.use:Click()
-  expectEq(sell.PriceInput:GetAmount(), 109)
+  expectEq(sell.PriceInput:GetAmount(), 110)
 end
 
 function T.sell_frame_hook_shows_helper(ns)
@@ -141,7 +144,7 @@ function T.sell_frame_hook_shows_helper(ns)
   expect(GoldIntelPostHelper.price:GetText():find("each"), "suggested price shown")
   expect(GoldIntelPostHelper.text:GetText():find("cheapest"), "reason shown")
   GoldIntelPostHelper.use:Click()
-  expectEq(sf.PriceInput:GetAmount(), 109)
+  expectEq(sf.PriceInput:GetAmount(), 110)
 end
 
 return T

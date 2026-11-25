@@ -671,8 +671,11 @@ class App:
         return {"saved": out, "blizzard_sync_started": started}
 
     def app_update(self, s, q, b):
-        from ..appupdate import current_version
+        from ..appupdate import STALE_AFTER_MS, current_version
         cur = current_version()
+        last = s.repo.get_setting("app_update") or {}
+        if cur and App.update_checker is not None and now_ms() - int(last.get("checked_at") or 0) > STALE_AFTER_MS:
+            App.update_checker.check_soon()      # answer now from the last check; the page asks again shortly
         return {"enabled": bool(cur), "current": cur, **({k: v for k, v in (s.repo.get_setting("app_update") or {}).items()
                                                           if k != "current"} if cur else {})}
 

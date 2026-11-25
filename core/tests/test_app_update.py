@@ -101,3 +101,28 @@ def test_api_reports_disabled_on_mac(tmp_path, monkeypatch):
     s = app.services()
     s.repo.set_setting("app_update", {"current": "0.7.0", "latest": "0.8.0", "newer": True})
     assert app.dispatch("GET", "/api/app-update", {}, b"")["newer"] is True
+
+
+def test_opening_the_app_rechecks_a_stale_result(tmp_path, monkeypatch):
+    """The Windows service keeps running when the window closes, so reopening Gold Intel must not
+    just show the last scheduled check (a release published since then would go unnoticed)."""
+    from goldintel.api.server import App
+    from goldintel.db.repository import SQLiteRepository, now_ms
+    db = str(tmp_path / "a.db")
+    SQLiteRepository(db).close()
+    monkeypatch.setenv("GOLDINTEL_APP_VERSION", "0.7.0")
+    app = App(db)
+    calls = []
+
+    class Checker:
+        def check_soon(self):
+            calls.append(1)
+    monkeypatch.setattr(App, "update_checker", Checker())
+    s = app.services()
+    s.repo.set_setting("app_update", {"latest": "0.7.0", "newer": False, "checked_at": now_ms() - 2 * 3600_000})
+    s.repo.commit()
+    app.dispatch("GET", "/api/app-update", {}, b"")
+    assert calls == [1]
+    s.repo.set_setting("app_update", {"latest": "0.8.0", "newer": True, "checked_at": now_ms()})
+    s.repo.commit()
+    assert app.dispatch("GET", "/api/app-update", {}, b"")["newer"] is True and calls == [1]

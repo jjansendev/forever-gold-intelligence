@@ -31,6 +31,13 @@ function ns.tooltipLines(itemID, stack)
     end
     if e.sig and D.SIGNALS[e.sig] then table.insert(lines, { "Signal", D.SIGNALS[e.sig] }) end
   end
+  if s.tooltipVerdict and (e or (GoldIntelDB.items[itemID] or {}).sell) then
+    local v = D.verdict(itemID, kind)
+    if v and (e or not v.auction) then
+      if #lines == 0 then table.insert(lines, { "Gold Intel", "", header = true }) end
+      table.insert(lines, { "Verdict", v.text })
+    end
+  end
   if s.tooltipNeutral and kind ~= "neutral" then
     local n = D.item(itemID, "neutral")
     if n and (n.min or n.mv) then
