@@ -684,11 +684,16 @@ class Services:
                              AND scope='all' ORDER BY observed_at DESC LIMIT 1""", (market_id,))
         return dict(r) if r else None
 
-    def cross_ah(self, market_id: str, min_roi: float | None = None, limit_items: int = 600) -> dict:
+    def cross_ah(self, market_id: str, min_roi: float | None = None, limit_items: int = 600,
+                 capital: int | None = None, max_share: float | None = None) -> dict:
+        """capital (copper): units per row are what that much gold buys; also returns a plan that
+        splits it across rows (best return per gold first, at most max_share of it per item)."""
         import re
         from collections import Counter
-        from .flipping.crossah import MIN_ROI, evaluate_cross
+        from .flipping.crossah import MIN_ROI, evaluate_cross, plan_capital
         roi = MIN_ROI if min_roi is None else min_roi
+        if capital is not None and capital <= 0:
+            capital = None
         today, now = epoch_day(self.clock()), self.clock()
         pairs_out, opps, reasons, evaluated = [], [], Counter(), 0
         for fac, neu in self.house_pairs(market_id):
@@ -711,14 +716,19 @@ class Services:
                 for buy, sell, bf, sf in ((an, af, "neutral", info["faction"]), (af, an, info["faction"], "neutral")):
                     o, why = evaluate_cross(self.repo, buy, sell, buy_faction=bf, sell_faction=sf,
                                             sell_house_type=self.house_type(sell.market_id), fee_model=FEES,
-                                            now=now, min_roi=roi)
+                                            now=now, min_roi=roi, capital=capital)
                     if o:
                         opps.append(o.to_dict())
                     else:
                         for w in why[:1]:
                             reasons[re.sub(r"\s*\((cheapest)[^)]*\)", "", w)] += 1
         opps.sort(key=lambda o: -o["profit"])
+        share = min(1.0, max(0.05, max_share)) if max_share else 1.0
+        plan = plan_capital(opps, capital, share) if capital else None
+        for o in opps:
+            o.pop("tiers", None)
         return {"pairs": pairs_out, "opportunities": opps, "evaluated": evaluated, "min_roi": roi,
+                "capital": capital, "plan": plan,
                 "rejection_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common(6)],
                 "fees": {"cut_rate": FEES.cut_rate}}
 

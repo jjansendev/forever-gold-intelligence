@@ -84,7 +84,8 @@ class App:
         r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), _int(q, "limit", 100)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
         r("GET", r"/api/flips", self.flips)
-        r("GET", r"/api/cross-ah", lambda s, q, b: s.cross_ah(self.market(s, q, True), _float(q, "min_roi")))
+        r("GET", r"/api/cross-ah", lambda s, q, b: s.cross_ah(self.market(s, q, True), _float(q, "min_roi"),
+                                                            capital=_int(q, "capital"), max_share=_float(q, "max_share")))
         r("POST", r"/api/capital-plan", self.capital_plan)
         r("GET", r"/api/crafting", self.crafting)
         r("GET", r"/api/leveling", self.leveling)

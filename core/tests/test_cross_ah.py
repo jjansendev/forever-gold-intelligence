@@ -99,3 +99,35 @@ def test_demand_from_scan_churn_and_markers():
     assert m["days_to_sell"] == round(o["units"] / (m["units_per_day"] * 0.25), 1)
     assert "your scans" in m["method"] and o["buy_demand"]["level"]
     assert any("Demand at the Horde house" in e for e in o["explanation"])
+
+
+def test_capital_limits_units_to_what_you_can_buy():
+    svc = build()
+    full = {(o["item_key"], o["direction"]): o for o in svc.cross_ah(HORDE)["opportunities"]}
+    a_full = full[(str(CHEAP_AT_NEUTRAL), "neutral -> horde")]
+    assert a_full["limited_by"] in ("demand", "listings") and a_full["units_max"] == a_full["units"]
+
+    r = svc.cross_ah(HORDE, capital=25_000)          # 2g 50s
+    by = {(o["item_key"], o["direction"]): o for o in r["opportunities"]}
+    a = by[(str(CHEAP_AT_NEUTRAL), "neutral -> horde")]
+    assert a["limited_by"] == "capital" and a["cost"] <= 25_000 and a["units"] == 24   # 1000c each, cheapest 20 + 4 at 1001c
+    assert a["units_max"] == a_full["units"] and "tiers" not in a
+    assert any("Your capital" in line for line in a["explanation"])
+
+    p = r["plan"]
+    assert p["spent"] + p["left"] == 25_000 and p["spent"] <= 25_000
+    assert sum(x["cost"] for x in p["rows"]) == p["spent"]
+    # Best return per gold first: 1000c -> 4000c less 15% (+2400c/unit) beats 1000c -> 3000c less 5% (+1850c).
+    assert p["rows"][0]["direction"] == "horde -> neutral"
+
+
+def test_capital_plan_respects_share_per_item():
+    svc = build()
+    p = svc.cross_ah(HORDE, capital=40_000, max_share=0.5)["plan"]
+    assert all(x["cost"] <= 20_000 for x in p["rows"]) and len(p["rows"]) == 2
+
+
+def test_capital_too_small_for_one_unit():
+    svc = build()
+    r = svc.cross_ah(HORDE, capital=500)
+    assert r["opportunities"] == [] and any("capital" in x["reason"] for x in r["rejection_reasons"])

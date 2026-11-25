@@ -54,6 +54,9 @@ class CrossFlip:
     sell_observed_at: int | None
     explanation: list[str]
     assumptions: list[str]
+    units_max: int = 0                   # what the destination can absorb, ignoring your capital
+    limited_by: str = "demand"           # capital | demand | listings: what set `units`
+    tiers: list | None = None            # [(unit price, qty)] worth buying, up to units_max (for capital plans)
     sell_demand: dict | None = None      # demand marker at the house you sell to
     buy_demand: dict | None = None       # ... and at the house you buy from (how fast cheap stock refills)
 
@@ -83,8 +86,9 @@ def demand_marker(a: ItemAnalysis, units: int | None = None) -> dict:
 
 def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis, *, buy_faction: str,
                    sell_faction: str, sell_house_type: str, fee_model: FeeModel, now: int,
-                   min_roi: float = MIN_ROI) -> tuple[CrossFlip | None, list[str]]:
-    """Return (opportunity or None, reasons it was rejected)."""
+                   min_roi: float = MIN_ROI, capital: int | None = None) -> tuple[CrossFlip | None, list[str]]:
+    """Return (opportunity or None, reasons it was rejected). With `capital` (copper), the units are
+    what that much gold actually buys, walking the cheapest listings first."""
     bname, sname = buy_faction.capitalize(), sell_faction.capitalize()
     if not buy.live or buy.observed_at is None:
         return None, [f"no current scan of the {bname} house"]
@@ -121,13 +125,23 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
     if cap <= 0:
         return None, [f"too little trade at the {sname} house to sell into"]
 
-    units = cost = 0
+    tiers, avail = [], 0
     for l in listings:
-        if l.unit > buy_below or units >= cap:
+        if l.unit > buy_below or avail >= cap:
             break
-        take = min(l.quantity, cap - units)
+        take = min(l.quantity, cap - avail)
+        tiers.append((l.unit, take))
+        avail += take
+    units = cost = 0
+    for unit, qty in tiers:
+        take = qty if capital is None else min(qty, (capital - cost) // unit)
         units += take
-        cost += take * l.unit
+        cost += take * unit
+        if take < qty:
+            break
+    if units == 0:
+        return None, [f"your capital doesn't cover one unit at the {bname} house (cheapest {g(tiers[0][0])})"]
+    limited_by = ("capital" if units < avail else "demand" if avail >= cap else "listings")
     gross = sell_unit * units
     cut, _ = ah_cut(gross, sell_house_type, fee_model)
     profit = gross - cut - cost
@@ -143,6 +157,11 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
         f"After the {cut_rate:.0%} {sname} AH cut ({g(cut)}): profit {g(profit)}, ROI {roi:.0%}.",
         cap_note[0].upper() + cap_note[1:] + ".",
     ]
+    if limited_by == "capital":
+        expl.insert(1, f"Your capital ({g(capital)}) buys {units} of the {avail} worth buying "
+                       f"({g(sum(u * q for u, q in tiers))} for all {avail}).")
+    elif limited_by == "listings":
+        expl.insert(1, f"Only {avail} are listed at or below {g(buy_below)}.")
     conf = min(buy.confidence, sell.confidence)
     assumptions = [
         "prices can move while you travel between houses; recheck before buying",
@@ -165,5 +184,47 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
     return CrossFlip(buy.item_key, buy.name, f"{buy_faction} -> {sell_faction}", buy.market_id, sell.market_id, buy_below,
                      units, cost, sell_unit, basis, cut_rate, cut, profit, profit // units, round(roi, 4),
                      _risk(sell), _liquidity(sell), round(conf, 3), buy.observed_at, sell.observed_at,
-                     expl, assumptions, sd, bd), []
+                     expl, assumptions, avail, limited_by, tiers, sd, bd), []
+
+
+def plan_capital(opps: list[dict], capital: int, max_share: float = 1.0) -> dict:
+    """Split `capital` across flips, buying the units with the best return per gold first
+    (cheapest listings of the best-margin items), at most `max_share` of capital per item.
+    Each unit's return: sell price after the cut minus what that unit costs."""
+    per_item_cap = int(capital * max_share)
+    units = []
+    for i, o in enumerate(opps):
+        net = o["sell_unit"] * (1 - o["cut_rate"])
+        for unit, qty in o.get("tiers") or []:
+            if net > unit:
+                units.append(((net - unit) / unit, i, unit, qty))
+    units.sort(key=lambda u: -u[0])
+    left, spent_item, plan = capital, {}, {}
+    for _, i, unit, qty in units:
+        room = min(left, per_item_cap - spent_item.get(i, 0))
+        take = min(qty, room // unit)
+        if take <= 0:
+            continue
+        p = plan.setdefault(i, {"units": 0, "cost": 0, "max_unit": 0})
+        p["max_unit"] = max(p["max_unit"], unit)
+        p["units"] += take
+        p["cost"] += take * unit
+        spent_item[i] = spent_item.get(i, 0) + take * unit
+        left -= take * unit
+        if left < min((u[2] for u in units), default=1):
+            break
+    rows = []
+    for i, p in plan.items():
+        o = opps[i]
+        gross = o["sell_unit"] * p["units"]
+        cut = math.ceil(gross * o["cut_rate"])
+        rows.append({"item_key": o["item_key"], "name": o["name"], "direction": o["direction"],
+                     "units": p["units"], "cost": p["cost"], "sell_unit": o["sell_unit"], "cut_total": cut,
+                     "profit": gross - cut - p["cost"], "roi": round((gross - cut - p["cost"]) / p["cost"], 4),
+                     "max_buy": p["max_unit"],
+                     "sell_demand": o.get("sell_demand")})
+    rows.sort(key=lambda r: -r["profit"])
+    spent = capital - left
+    return {"capital": capital, "spent": spent, "left": left, "max_share": max_share,
+            "profit": sum(r["profit"] for r in rows), "rows": rows}
 

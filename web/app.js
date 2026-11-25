@@ -586,23 +586,30 @@ function marketLabel(id) {
 
 route("cross", "Neutral ⇄ Faction Flips", async () => {
   if (!state.market) return noMarket();
-  const fs = store.get("cross.filters", { dir: "both", minProfit: "", minRoi: "15", demand: "any" });
+  const fs = store.get("cross.filters", { dir: "both", minProfit: "", minRoi: "15", demand: "any", capital: "", share: "100" });
   const demandSel = h("select", {}, [["any", "Any (incl. unknown)"], ["known", "Known demand only"], ["low", "Low or better"], ["medium", "Medium or better"], ["high", "High"]]
     .map(([v, l]) => h("option", { value: v, selected: v === (fs.demand || "any") }, l)));
   const dir = h("select", {}, [["both", "Both directions"], ["neutral_to_faction", "Buy at Neutral → sell at faction"], ["faction_to_neutral", "Buy at faction → sell at Neutral"]]
     .map(([v, l]) => h("option", { value: v, selected: v === fs.dir }, l)));
   const minProfit = h("input", { type: "text", placeholder: "e.g. 5g", value: fs.minProfit });
   const minRoi = h("input", { type: "number", step: "1", min: 0, placeholder: "%", value: fs.minRoi });
+  const capital = h("input", { type: "text", placeholder: "e.g. 500g (blank = no limit)", value: fs.capital || "", style: { width: "170px" } });
+  const share = h("input", { type: "number", step: "5", min: 5, max: 100, value: fs.share || "100", style: { width: "70px" } });
+  const useGold = h("button", { title: "Fill in the gold all your characters hold", onclick: async () => {
+    try { const o = await api("/api/overview?" + mq()); capital.value = fmtGold(o.total_gold || 0); load(); } catch (e) { toast(e.message); } } }, "All my gold");
   const out = h("div", {}, loading());
   const scanLine = (label, s) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
     h("span", {}, label), s ? fresh(s.observed_at, 6) : h("span", { class: "pill bad" }, "never scanned"));
   async function load() {
-    const f = { dir: dir.value, minProfit: minProfit.value, minRoi: minRoi.value, demand: demandSel.value };
+    const f = { dir: dir.value, minProfit: minProfit.value, minRoi: minRoi.value, demand: demandSel.value, capital: capital.value, share: share.value };
     store.set("cross.filters", f);
     out.replaceChildren(loading("Comparing auction houses…"));
     try {
       const roi = f.minRoi === "" ? "" : String(Math.max(0, +f.minRoi) / 100);
-      const d = await api("/api/cross-ah?" + mq("&min_roi=" + roi));
+      const cap = f.capital.trim() ? parseMoney(f.capital) : 0;
+      if (f.capital.trim() && !cap) { out.replaceChildren(h("div", { class: "card empty" }, "Couldn't read the capital. Use e.g. 500g, 120g 50s or 25000 (copper).")); return; }
+      const sh = Math.min(100, Math.max(5, +f.share || 100)) / 100;
+      const d = await api("/api/cross-ah?" + mq("&min_roi=" + roi + (cap ? `&capital=${cap}&max_share=${sh}` : "")));
       if (!d.pairs.length) {
         out.replaceChildren(h("div", { class: "card empty" }, "Choose your faction or neutral market in the market selector (top right). Provisional Blizzard houses can't be paired until they're matched to your market."));
         return;
@@ -624,14 +631,35 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
             h("span", {}, r.reason), h("span", { class: "pill" }, r.count + " item" + (r.count === 1 ? "" : "s")))))
         : null;
       const dirLabel = (o) => o.direction.split(" -> ").map((x) => x[0].toUpperCase() + x.slice(1)).join(" → ");
-      out.replaceChildren(houses,
+      const p = d.plan;
+      const planCard = p ? card(["Spending plan for " + fmtGold(p.capital), info("Your capital split across these flips: the units that return the most per gold are bought first (the cheapest listings of the best-margin items), up to what each house can absorb" + (p.max_share < 1 ? ` and ${pct(p.max_share)} of your capital per item` : "") + ". Expected profit assumes every unit sells at the price shown.")],
+        h("div", { class: "grid g4" },
+          h("div", {}, h("div", { class: "sub" }, "Spend"), h("div", { class: "kpi" }, money(p.spent))),
+          h("div", {}, h("div", { class: "sub" }, "Left over"), h("div", { class: "kpi" }, money(p.left))),
+          h("div", {}, h("div", { class: "sub" }, "Expected profit"), h("div", { class: "kpi" }, money(p.profit))),
+          h("div", {}, h("div", { class: "sub" }, "Return"), h("div", { class: "kpi" }, p.spent ? pct(p.profit / p.spent) : "n/a"))),
+        p.rows.length ? table([
+          { key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) },
+          { key: "direction", label: "Buy → Sell", render: dirLabel },
+          { key: "units", label: "Buy", num: true },
+          { key: "max_buy", label: "Pay up to", num: true, render: (r) => money(r.max_buy) },
+          { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
+          { key: "sell_unit", label: "Sell at", num: true, render: (r) => money(r.sell_unit) },
+          { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
+          { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
+          { key: "sell_demand", label: "Demand (sell side)", sortVal: (r) => (r.sell_demand && r.sell_demand.units_per_day) ?? -1, render: (r) => demandPill(r.sell_demand, r.units) }],
+          p.rows.filter((r) => rows.some((o) => o.item_key === r.item_key && o.direction === r.direction)), { id: "crossplan", sort: { key: "profit", asc: false } })
+          : h("div", { class: "empty" }, "Nothing to buy with this amount.")) : null;
+      out.replaceChildren(houses, planCard,
         h("p", { class: "note" }, `${d.evaluated} items seen at both houses, ${d.opportunities.length} profitable at ${pct(d.min_roi)}+ ROI, ${rows.length} pass your filters. Cut: ${pct(d.fees.cut_rate.faction)} when selling at a faction house, ${pct(d.fees.cut_rate.neutral)} at the Neutral house. Click a row for the calculation.`),
         why,
         table([
           { key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) },
           { key: "direction", label: "Buy → Sell", render: dirLabel },
           { key: "buy_below", label: "Buy ≤", num: true, render: (r) => money(r.buy_below) },
-          { key: "units", label: "Units", num: true },
+          { key: "units", label: "Units", num: true, render: (r) => r.limited_by === "capital"
+              ? h("span", { title: `Your capital buys ${r.units}; ${r.units_max} are worth buying` }, `${r.units} `, h("span", { class: "sub" }, `/ ${r.units_max}`))
+              : h("span", { title: r.limited_by === "listings" ? "All listings at or below the buy price" : "What the other house can absorb" }, String(r.units)) },
           { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
           { key: "sell_unit", label: "Sell at", num: true, render: (r) => money(r.sell_unit) },
           { key: "cut_total", label: "AH cut", num: true, render: (r) => money(r.cut_total) },
@@ -652,10 +680,19 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
   load();
   return h("div", { class: "grid" },
     h("div", { class: "toolbar" }, h("label", {}, "Direction", dir), h("label", {}, "Min profit", minProfit), h("label", {}, "Min ROI %", minRoi),
-      h("label", {}, "Demand", demandSel), h("button", { class: "primary", onclick: load }, "Apply")),
-    h("p", { class: "note" }, "Buy at one auction house, carry the items to the other and sell. Any character can use the Neutral house in Gadgetzan, Booty Bay or Everlook; it keeps 15% of each sale, faction houses keep 5%. Sell prices use the lower of the other house's current lowest listing and its 30-day median, and quantities are capped at what that house can absorb."),
+      h("label", {}, "Demand", demandSel),
+      h("label", { title: "How much gold you'll spend. Each row then shows what that amount buys, and a plan splits it across rows." }, "Capital", capital), useGold,
+      h("label", { title: "Most of your capital to put into one item in the plan" }, "Max per item %", share),
+      h("button", { class: "primary", onclick: load }, "Apply")),
+    h("p", { class: "note" }, "Buy at one auction house, carry the items to the other and sell. Any character can use the Neutral house in Gadgetzan, Booty Bay or Everlook; it keeps 15% of each sale, faction houses keep 5%. Sell prices use the lower of the other house's current lowest listing and its 30-day median, and quantities are capped at what that house can absorb. Enter your capital to see what you can actually afford: each row then shows units your gold buys (of the total worth buying), and a spending plan splits it across the best rows."),
     out);
 });
+
+function fmtGold(c) {
+  c = Math.max(0, Math.round(c || 0));
+  const g = Math.floor(c / 10000), sv = Math.floor(c / 100) % 100, cc = c % 100;
+  return [g ? g + "g" : "", sv ? sv + "s" : "", cc || (!g && !sv) ? cc + "c" : ""].filter(Boolean).join(" ");
+}
 
 function parseMoney(s) {
   s = String(s).trim();
