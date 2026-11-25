@@ -313,6 +313,7 @@ async function pollVersion() {
   paintBackfill(v.backfill);
   if (seen === null) { seen = { game: v.game, market: v.market }; paintDealBadge(); return; }
   if (++pollCount % 12 === 0) paintDealBadge();          // about once a minute
+  if (pollCount % 120 === 1) paintAppUpdate();           // about every 10 minutes (server checks GitHub every 6 h)
   const gameChanged = v.game !== seen.game, marketChanged = v.market !== seen.market;
   if (!gameChanged && !marketChanged) return;
   pendingVersion = { game: v.game, market: v.market };
@@ -1274,6 +1275,23 @@ route("shuffles", "Profession Shuffles", async () => {
 
 // ── Alerts (deals announced once) ────────────────────────────────────────────
 const DEAL_KIND = { buy_signal: ["ok", "BUY signal"], price_alert: ["warn", "Price alert"], vendor_flip: ["ok", "Vendor flip"], test: ["", "Test"] };
+// Windows app: a top-bar button when a newer version is published.
+async function installAppUpdate(latest) {
+  if (!confirm(`Install Gold Intel ${latest} now?\n\nIt takes about a minute. Gold Intel closes, updates and reopens by itself; your data and keys are kept.`)) return;
+  try { await post("/api/app-update/install", {}); toast("Downloading the update… Gold Intel will close and reopen in about a minute."); }
+  catch (e) { toast(e.message); }
+}
+async function paintAppUpdate() {
+  let u;
+  try { u = await apiFetch("/api/app-update"); } catch { return; }
+  let el = $("#app-update-pill");
+  if (!u.enabled || !u.newer) { if (el) el.remove(); return; }
+  if (!el) { el = h("button", { id: "app-update-pill", class: "pill-button" }); $("#freshness").before(el); }
+  el.textContent = `⬆ Update to ${u.latest}`;
+  el.title = "A new version of Gold Intel is available";
+  el.onclick = () => installAppUpdate(u.latest);
+}
+
 async function paintDealBadge() {
   try {
     const d = await api("/api/deals");
@@ -1644,6 +1662,28 @@ function aiCard(settings) {
     h("p", { class: "note" }, "Ollama setup: install from ollama.com, open it, then run ", h("code", {}, "ollama pull qwen3:14b"), " in Terminal (or qwen3:8b on Macs with 8 GB of memory). Qwen models handle the advisor's data tools best; others still work through a fallback."));
 }
 
+function appUpdateCard() {
+  const body = h("div", {}, loading());
+  const box = card(["App updates", info("New versions are published by the Gold Intel build. This copy checks every 6 hours and when it opens, verifies each download against its published checksum, and installs silently, keeping your data, keys and settings.")], body);
+  async function load(r) {
+    let u = r;
+    try { u = u || await apiFetch("/api/app-update"); } catch (e) { body.replaceChildren(errorBox(e)); return; }
+    if (!u.enabled) { box.remove(); return; }            // Mac: updated with git pull
+    const msg = h("span", { class: "note" });
+    body.replaceChildren(
+      h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+        h("span", {}, `Installed: ${u.current}`),
+        u.newer ? h("span", { class: "pill warn" }, `${u.latest} available`) : u.latest ? h("span", { class: "pill ok" }, "up to date") : null,
+        u.newer ? h("button", { class: "primary", onclick: () => installAppUpdate(u.latest) }, "Update now") : null,
+        h("button", { onclick: async () => { msg.textContent = "Checking…"; try { load(await post("/api/app-update/check", {})); paintAppUpdate(); } catch (e) { msg.textContent = e.message; } } }, "Check now"),
+        msg),
+      u.checked_at ? h("div", { class: "sub" }, "Last checked ", age(u.checked_at), u.error ? ` · couldn't reach GitHub (${u.error})` : "") : null,
+      u.newer && u.notes ? h("p", { class: "note" }, u.notes) : null);
+  }
+  load();
+  return box;
+}
+
 function hubCard() {
   const body = h("div", {}, loading());
   async function load(result) {
@@ -1772,6 +1812,7 @@ route("settings", "Settings & Data", async () => {
       card("Data quality", table([{ key: "kind", label: "Issue" }, { key: "n", label: "Count", num: true }], st.quality_issues, { id: "dq", empty: "No data-quality issues recorded." })),
       card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); msg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save")),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),
+    appUpdateCard(),
     hubCard(),
     keysCard(),
     notifyCard(),

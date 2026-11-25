@@ -9,7 +9,7 @@
 
 **Day to day:** scan at the AH in game → click **Save now** in the popup → the dashboard updates within seconds. Open Gold Intel from the Start menu.
 
-**Updating:** run the newer installer over the old one. Your data and keys stay. It offers to update the addon when it changed; restart WoW afterwards.
+**Updating:** automatic. Gold Intel checks for a new version when it opens and every 6 hours; when there is one it asks (or shows **⬆ Update to x.y.z** in the top bar, and Settings → App updates). Click it and Gold Intel downloads the installer, checks it against its published checksum, installs silently and reopens in about a minute. Your data, keys and choices are kept. It then offers to update the addon when that changed; restart WoW afterwards. Saying "No" is remembered for 3 days per version.
 
 **Where things live**
 | What | Where |
@@ -25,7 +25,17 @@ The dashboard opens in an Edge app window (Chrome or Brave if Edge is missing, e
 
 **Uninstall:** Settings → Apps → Gold Intel. Your data folder is kept; delete `%LOCALAPPDATA%\GoldIntel` to remove it.
 
-## For the maintainer: building the installer
-GitHub Actions builds it on a Windows machine: **Actions → Build Windows installer → Run workflow**. When it finishes, download **GoldIntel-Setup-…** from the run's Artifacts (kept 30 days) and send the .exe. Pushing a tag such as `v0.6.1` also creates a GitHub release with the installer attached.
+## For the maintainer: shipping a version
+One-time setup (lets the private build publish to the public repo):
+1. GitHub → your avatar → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**.
+   Repository access: **Only select repositories → Gold-Intel-Database**. Permissions → Repository permissions → **Contents: Read and write**. Pick an expiry (up to a year; GitHub emails before it lapses).
+2. In **forever-gold-intelligence → Settings → Secrets and variables → Actions → New repository secret**: name `DATA_REPO_TOKEN`, value the token.
 
-The workflow runs the tests, builds `GoldIntel.exe` with PyInstaller (`windows/goldintel_win.py`: launcher, background service, addon installer), **self-tests the built program** (starts its server, loads the dashboard and API, checks the bundled addon), then packages it with Inno Setup (`windows/installer.iss`). The version is the addon version plus the run number, e.g. `0.6.0.3`.
+Shipping: push a tag with the new version number, e.g. `git tag v0.7.1 && git push origin v0.7.1` (or ask Claude to). The build (~10 min) self-tests the program, then publishes **Gold Intel 0.7.1** with `GoldIntel-Setup-0.7.1.exe` and its `.sha256` as the latest release of Gold-Intel-Database; installed copies pick it up within 6 hours or on their next start. Version numbers must go up (`vMAJOR.MINOR.PATCH`).
+
+Copies installed before 0.7.0 have no updater: send that one installer by hand (Releases page of Gold-Intel-Database).
+
+## For the maintainer: building the installer
+GitHub Actions builds it on a Windows machine: **Actions → Build Windows installer → Run workflow**. When it finishes, download **GoldIntel-Setup-…** from the run's Artifacts (kept 30 days) and send the .exe. A test build from the Run workflow button is not published; only tags are.
+
+The workflow runs the tests, builds `GoldIntel.exe` with PyInstaller (`windows/goldintel_win.py`: launcher, background service, addon installer), **self-tests the built program** (starts its server, loads the dashboard and API, checks the bundled addon), then packages it with Inno Setup (`windows/installer.iss`). Tagged builds use the tag as the version (`v0.7.1` → `0.7.1`); test builds use the addon version plus the run number (`0.6.0.3`), which never counts as newer than a release.

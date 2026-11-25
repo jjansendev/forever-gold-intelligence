@@ -5,6 +5,8 @@
   GoldIntel.exe --service    the background service: local web server + automatic import of
                              GoldIntel.lua whenever WoW saves it (started at sign-in by the installer)
   GoldIntel.exe --stop       stop the background service (used by the installer before upgrading)
+  GoldIntel.exe --update     download the newest release, verify it and install it silently
+                             (the installer reopens Gold Intel); also offered on start-up
   GoldIntel.exe --selftest F start the server on a spare port, check it end to end, write JSON to F
 
 Everything the user owns lives in %LOCALAPPDATA%\\GoldIntel (database, settings.env with API keys,
@@ -198,6 +200,7 @@ def service_env() -> None:
     os.environ.setdefault("GOLDINTEL_ENV_FILE", str(STATE / "settings.env"))
     os.environ.setdefault("GOLDINTEL_WEB_DIR", str(resource("web")))
     os.environ.setdefault("PYTHONUNBUFFERED", "1")
+    os.environ["GOLDINTEL_APP_VERSION"] = VERSION         # turns on update checks in the service
     wow = load_config().get("wow_dir")
     if wow:
         os.environ.setdefault("GOLDINTEL_WOW_DIR", wow)
@@ -255,6 +258,86 @@ def ensure_service() -> bool:
     return True
 
 
+# ── updates ────────────────────────────────────────────────────────────────
+UPDATE_EVERY_S = 6 * 3600
+ASK_AGAIN_S = 3 * 86400
+
+
+def _core() -> None:
+    sys.path.insert(0, str(resource("core")))
+
+
+def download_verified(info: dict, dest_dir: Path, fetch=None) -> Path:
+    """Download the installer and check it against the published sha256. Raises on any mismatch."""
+    import hashlib
+    fetch = fetch or (lambda url: urllib.request.urlopen(urllib.request.Request(
+        url, headers={"User-Agent": "GoldIntel-Updater"}), timeout=120).read())
+    if not info.get("installer_url") or not info.get("sha256_url"):
+        raise RuntimeError("the release has no installer or checksum")
+    want = fetch(info["sha256_url"]).decode("ascii", "replace").split()[0].strip().lower()
+    data = fetch(info["installer_url"])
+    got = hashlib.sha256(data).hexdigest()
+    if len(want) != 64 or got != want:
+        raise RuntimeError(f"checksum mismatch (expected {want[:12]}…, got {got[:12]}…); not installing")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    out = dest_dir / (info.get("installer_name") or "GoldIntel-Setup.exe")
+    out.write_bytes(data)
+    return out
+
+
+def run_update(info: dict | None = None, *, quiet: bool = False, fetch=None, launch=None) -> bool:
+    """Download + verify + start the silent installer. Returns True when the installer was started."""
+    _core()
+    from goldintel.appupdate import check
+    try:
+        info = info or check(VERSION)
+        if not info.get("newer"):
+            if not quiet:
+                message(f"You have the latest version ({VERSION}).")
+            return False
+        exe = download_verified(info, STATE / "updates", fetch)
+    except Exception as e:  # noqa: BLE001
+        if not quiet:
+            message(f"Couldn't update Gold Intel:\n{e}\n\nYou can download the installer from:\n"
+                    f"{(info or {}).get('page') or 'github.com/jjansendev/Gold-Intel-Database/releases'}", warn=True)
+        return False
+    launch = launch or (lambda cmd: subprocess.Popen(cmd, creationflags=DETACHED if sys.platform == "win32" else 0,
+                                                     close_fds=True, cwd=str(STATE)))
+    # Silent: no wizard; the installer stops the service, keeps the user's choices, then reopens the app.
+    launch([str(exe), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"])
+    return True
+
+
+def maybe_offer_update(ask=None, checker=None, now=time.time) -> str:
+    """On start-up, at most every 6 hours: if a newer release exists, offer it (a 'No' is remembered
+    for 3 days per version). Returns what happened, for tests and logs."""
+    cfg = load_config()
+    if cfg.get("updates") == "off" or VERSION == "dev":
+        return "off"
+    if now() - cfg.get("update_checked", 0) < UPDATE_EVERY_S:
+        return "recent"
+    _core()
+    from goldintel.appupdate import check
+    try:
+        info = (checker or check)(VERSION)
+    except Exception:  # noqa: BLE001 - offline etc.: try again next start
+        return "unreachable"
+    cfg["update_checked"] = now()
+    save_config(cfg)
+    if not info.get("newer"):
+        return "current"
+    declined = cfg.get("update_declined") or {}
+    if declined.get("version") == info["latest"] and now() - declined.get("at", 0) < ASK_AGAIN_S:
+        return "declined"
+    ask = ask or message
+    if not ask(f"Gold Intel {info['latest']} is available (you have {VERSION}).\n\nUpdate now? It takes about a "
+               "minute; your data and keys are kept and Gold Intel reopens when it's done.", yes_no=True):
+        cfg["update_declined"] = {"version": info["latest"], "at": now()}
+        save_config(cfg)
+        return "declined"
+    return "installing" if run_update(info) else "failed"
+
+
 # ── the window ─────────────────────────────────────────────────────────────
 def browsers() -> list[str]:
     pf = [os.environ.get(k) for k in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA")]
@@ -279,6 +362,8 @@ def open_window() -> None:
 
 def open_app() -> int:
     STATE.mkdir(parents=True, exist_ok=True)
+    if maybe_offer_update() == "installing":
+        return 0                                         # the installer reopens Gold Intel
     cfg = load_config()
     wow = find_wow()
     if wow is None and not cfg.get("wow_asked"):
@@ -346,6 +431,8 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["--stop"]:
         stop_service()
         return 0
+    if argv[:1] == ["--update"]:
+        return 0 if run_update() else 1
     if argv[:1] == ["--selftest"]:
         return selftest(argv[1] if len(argv) > 1 else "selftest.json")
     try:

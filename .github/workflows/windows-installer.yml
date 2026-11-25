@@ -3,10 +3,10 @@ name: Build Windows installer
 on:
   workflow_dispatch: {}          # Actions tab -> "Build Windows installer" -> Run workflow
   push:
-    tags: ["v*"]                 # pushing a tag like v0.6.1 also publishes a GitHub release
+    tags: ["v*"]                 # pushing a tag like v0.7.0 publishes that version to Gold-Intel-Database releases
 
 permissions:
-  contents: write
+  contents: read                 # publishing uses DATA_REPO_TOKEN (scoped to the public data repo only)
 
 jobs:
   build:
@@ -22,8 +22,13 @@ jobs:
       - name: Version
         shell: pwsh
         run: |
-          $base = (Select-String -Path addon/GoldIntel/GoldIntel.toc -Pattern '^## Version:\s*(.+)$').Matches[0].Groups[1].Value.Trim()
-          $v = "$base.$env:GITHUB_RUN_NUMBER"
+          if ($env:GITHUB_REF -like 'refs/tags/v*') {
+            $v = $env:GITHUB_REF_NAME.TrimStart('v')            # release: the tag, e.g. v0.7.0 -> 0.7.0
+            if ($v -notmatch '^\d+\.\d+\.\d+$') { Write-Error "Tag must look like v1.2.3 (got $env:GITHUB_REF_NAME)"; exit 1 }
+          } else {
+            $base = (Select-String -Path addon/GoldIntel/GoldIntel.toc -Pattern '^## Version:\s*(.+)$').Matches[0].Groups[1].Value.Trim()
+            $v = "$base.$env:GITHUB_RUN_NUMBER"                    # test build: addon version + run number
+          }
           "VERSION = `"$v`"" | Out-File -Encoding utf8 windows/_version.py
           "APP_VERSION=$v" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           Write-Host "Building Gold Intel $v"
@@ -63,16 +68,33 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist-installer
 
+      - name: Checksum
+        shell: pwsh
+        run: |
+          Get-ChildItem dist-installer/*.exe | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)" | Out-File -Encoding ascii -NoNewline "$($_.FullName).sha256"
+            Write-Host "$h  $($_.Name)"
+          }
+
       - uses: actions/upload-artifact@v4
         with:
           name: GoldIntel-Setup-${{ env.APP_VERSION }}
-          path: dist-installer/*.exe
+          path: dist-installer/*
           retention-days: 30
 
-      - name: Publish release (tags only)
+      - name: Publish to the public data repo (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
         shell: pwsh
         run: |
-          gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist-installer/*.exe).FullName --title "Gold Intel $env:GITHUB_REF_NAME" --notes "Windows installer. On a Mac, update with git pull."
+          if (-not $env:GH_TOKEN) {
+            Write-Error "DATA_REPO_TOKEN secret is missing: a fine-grained token with Contents read/write on jjansendev/Gold-Intel-Database (see docs/WINDOWS.md)."
+            exit 1
+          }
+          $exe = (Get-ChildItem dist-installer/*.exe).FullName
+          $notes = "Gold Intel $env:APP_VERSION for Windows. Installed copies offer this update on their own; " +
+                   "new installs: download GoldIntel-Setup-$env:APP_VERSION.exe below. Built from $env:GITHUB_SHA."
+          gh release create "app-v$env:APP_VERSION" $exe "$exe.sha256" --repo jjansendev/Gold-Intel-Database `
+            --title "Gold Intel $env:APP_VERSION" --notes $notes --target main --latest

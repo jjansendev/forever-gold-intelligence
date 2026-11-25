@@ -43,6 +43,8 @@ Name: "{userstartup}\Gold Intel service"; Filename: "{app}\GoldIntel.exe"; Param
 
 [Run]
 Filename: "{app}\GoldIntel.exe"; Description: "Open Gold Intel"; Flags: postinstall nowait skipifsilent
+; In-app updates run this installer with /VERYSILENT: reopen Gold Intel when it's done.
+Filename: "{app}\GoldIntel.exe"; Flags: nowait; Check: WizardSilent
 
 [Code]
 procedure StopService();

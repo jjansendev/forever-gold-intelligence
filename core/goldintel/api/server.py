@@ -107,6 +107,9 @@ class App:
                                                     "attribution": s.repo.get_setting("attribution.everloot")})
         r("POST", r"/api/everloot/sync", self.trigger_everloot)
         r("GET", r"/api/hub", self.hub_status)
+        r("GET", r"/api/app-update", self.app_update)
+        r("POST", r"/api/app-update/check", self.app_update_check)
+        r("POST", r"/api/app-update/install", self.app_update_install)
         r("POST", r"/api/hub", self.hub_update)
         r("GET", r"/api/shuffles", lambda s, q, b: s.shuffles(
             self.market(s, q, True), character_id=_int(q, "character"), depth=_int(q, "depth", 3) or 3,
@@ -475,6 +478,7 @@ class App:
     backfill_worker = None
     everloot_worker = None
     hub_worker = None
+    update_checker = None
     guide_worker = None
     db_path = None
 
@@ -622,6 +626,32 @@ class App:
         if App.db_path and str(d.get("name", "")).startswith("BLIZZARD_"):
             started = start_background_sync(App.db_path) is not None
         return {"saved": out, "blizzard_sync_started": started}
+
+    def app_update(self, s, q, b):
+        from ..appupdate import current_version
+        cur = current_version()
+        return {"enabled": bool(cur), "current": cur, **({k: v for k, v in (s.repo.get_setting("app_update") or {}).items()
+                                                          if k != "current"} if cur else {})}
+
+    def app_update_check(self, s, q, b):
+        if App.update_checker is None:
+            raise ApiError(409, "App updates apply to the Windows version; on a Mac, update with git pull.")
+        App.update_checker.run_once()
+        return self.app_update(s, q, b)
+
+    def app_update_install(self, s, q, b):
+        import subprocess
+        import sys
+        info = self.app_update(s, q, b)
+        if not info.get("enabled") or not getattr(sys, "frozen", False):
+            raise ApiError(409, "App updates apply to the installed Windows version.")
+        if not info.get("newer"):
+            raise ApiError(409, "You already have the latest version.")
+        # The launcher downloads and verifies the installer, then runs it; the installer stops this
+        # service, replaces the program and reopens Gold Intel.
+        subprocess.Popen([sys.executable, "--update"], creationflags=0x00000008 | 0x08000000,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+        return {"ok": True, "installing": info.get("latest")}
 
     def hub_status(self, s, q, b):
         from ..sources.hub import hub_settings
@@ -792,6 +822,17 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
     from ..maintenance import MaintenanceWorker
     MaintenanceWorker(db_path).start()
     threading.Thread(target=_demand_backfill, args=(db_path,), name="goldintel-demand", daemon=True).start()
+    from ..appupdate import UpdateChecker, current_version
+    if current_version():                                 # Windows build only
+        def save(r, _db=db_path):
+            repo = SQLiteRepository(_db)
+            try:
+                repo.set_setting("app_update", {**r, "checked_at": now_ms()})
+                repo.commit()
+            finally:
+                repo.close()
+        App.update_checker = UpdateChecker(save)
+        App.update_checker.start()
     if os.environ.get("GOLDINTEL_WARM", "1") != "0":
         app.warmer = CacheWarmer(app)
         app.warmer.start()
