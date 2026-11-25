@@ -10,7 +10,7 @@
 Flipping, signals and trends compare today's prices with each item's own daily history. Strategies need 3–30 days of it, depending on the strategy. History comes from:
 - **Your scans:** one data point per day you scan. This always wins for any day.
 - **auctionhouse.fyi:** up to 7 days of daily history and the latest price, fetched automatically in the background for items seen in your markets (Settings shows progress). Their docs don't define their `low`/`last` fields; the app uses `last` and labels such days on item pages.
-- **Blizzard API (optional credentials):** hourly snapshots of every house, which also enable demand estimates.
+- **Blizzard API:** hourly snapshots of every house, which also enable demand estimates. Comes from the shared data repo (no keys; Settings → Shared data repo) or from your own Blizzard keys.
 
 When a tool shows nothing, the Flipping page lists why (e.g. "needs 7+ days of history").
 
@@ -46,7 +46,7 @@ When a tool shows nothing, the Flipping page lists why (e.g. "needs 7+ days of h
 | Characters | Each character's gold, professions, recipes, inventory, 30-day net |
 | Gold Guides | Gold-making guides from WoW Forever creators: a curated starter library (our own summaries, creator's gold/hour claims labelled as claims, exploit farms flagged) plus new videos from YouTube channels you follow (checked every few hours via their public feeds; optional YouTube API key adds a YouTube-wide search). **Check with my data** prices a guide's items in your market, links its zones to Farming Routes, compares claims with your recorded sessions, and for vendor-flip guides lists vendor items that beat your AH right now. Save, mark tried (with your real g/h), take notes, hide |
 | AI Advisor | Ask questions; answers use only your data. Invented amounts trigger a rewrite, and suggestions that still rely on them are removed |
-| Settings | Keys, notifications (Mac + Discord), **remote view** (read-only dashboard for your phone or another computer on your home network, paired with a 6-digit PIN; macOS asks once to allow incoming connections), **streamer mode** (blurs gold amounts and character names), ruleset, imports, data sources and freshness, addon diagnostics, data-quality issues |
+| Settings | Shared data repo status, keys, notifications (Mac + Discord), **remote view** (read-only dashboard for your phone or another computer on your home network, paired with a 6-digit PIN; macOS asks once to allow incoming connections), **streamer mode** (blurs gold amounts and character names), ruleset, imports, data sources and freshness, addon diagnostics, data-quality issues |
 
 ## Tables
 Every table has **Export CSV** under it.

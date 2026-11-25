@@ -98,6 +98,8 @@ class App:
                                                     "has_key": bool(os.environ.get("EVERLOOT_API_KEY")),
                                                     "attribution": s.repo.get_setting("attribution.everloot")})
         r("POST", r"/api/everloot/sync", self.trigger_everloot)
+        r("GET", r"/api/hub", self.hub_status)
+        r("POST", r"/api/hub", self.hub_update)
         r("GET", r"/api/shuffles", lambda s, q, b: s.shuffles(
             self.market(s, q, True), character_id=_int(q, "character"), depth=_int(q, "depth", 3) or 3,
             min_roi=(_float(q, "min_roi") if q.get("min_roi") else 0.05), disenchant=q.get("disenchant", "1") != "0"))
@@ -434,6 +436,7 @@ class App:
 
     backfill_worker = None
     everloot_worker = None
+    hub_worker = None
     guide_worker = None
     db_path = None
 
@@ -581,6 +584,35 @@ class App:
         if App.db_path and str(d.get("name", "")).startswith("BLIZZARD_"):
             started = start_background_sync(App.db_path) is not None
         return {"saved": out, "blizzard_sync_started": started}
+
+    def hub_status(self, s, q, b):
+        from ..sources.hub import hub_settings
+        return {**hub_settings(s.repo), "last": s.repo.get_setting("hub.last"),
+                "running": App.hub_worker is not None,
+                "local_keys": bool(os.environ.get("BLIZZARD_CLIENT_ID") and os.environ.get("BLIZZARD_CLIENT_SECRET"))}
+
+    def hub_update(self, s, q, b):
+        from ..sources.hub import base_url, hub_settings
+        b = _json(b) or {}
+        if "repo" in b or "enabled" in b:
+            if hub_settings(s.repo)["from_env"]:
+                raise ApiError(409, "The data repo is set by GOLDINTEL_HUB in settings.env; change it there.")
+            spec = str(b.get("repo", s.repo.get_setting("hub.repo", "")) or "").strip()
+            if b.get("enabled") is False or not spec:
+                s.repo.set_setting("hub.repo", "off")
+            else:
+                try:
+                    base_url(spec)
+                except ValueError as e:
+                    raise ApiError(400, str(e)) from None
+                s.repo.set_setting("hub.repo", spec)
+                s.repo.set_setting("hub.imported", [])
+                s.repo.set_setting("hub.items_sha", None)
+            s.repo.commit()
+        result = None
+        if b.get("sync_now") and App.hub_worker is not None:
+            result = App.hub_worker.run_now()
+        return {**self.hub_status(s, q, None), "result": result}
 
     def trigger_everloot(self, s, q, b):
         if App.everloot_worker is None:
@@ -732,6 +764,10 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
     if everloot_enabled():
         App.everloot_worker = EverlootWorker(db_path)
         App.everloot_worker.start()
+    if os.environ.get("GOLDINTEL_HUB_WORKER", "1") != "0":
+        from ..sources.hub import HubWorker
+        App.hub_worker = HubWorker(db_path)
+        App.hub_worker.start()
     if watch:
         from ..companion.autowatch import AutoWatcher
         w = AutoWatcher(db_path, os.environ.get("GOLDINTEL_SV") or None, os.environ.get("GOLDINTEL_WOW_DIR") or None)
@@ -746,6 +782,11 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
     from ..sources.blizzard import BlizzardClient, sync_auctions
     repo = SQLiteRepository(db_path)
     try:
+        from ..sources.hub import hub_is_fresh
+        if client is None and hub_is_fresh(repo, now()):
+            out = {"skipped": "the shared data repo is delivering the same Blizzard data", "at": now()}
+            repo.set_setting("last_scheduled_sync", out)
+            return out
         svc = Services(repo, now)
         client = client or BlizzardClient(os.environ.get("GOLDINTEL_REGION", "us"))
         res = sync_auctions(repo, client, repo.get_setting("ruleset", "pvp"))

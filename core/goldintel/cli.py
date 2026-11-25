@@ -4,6 +4,7 @@
   watch       <GoldIntel.lua> [--remote https://host]   re-import (or push) whenever WoW rewrites the file
   import-obs  <file> --format csv|json|blizzard_api|ahfyi --market M [--observed-at MS]
   sync-blizzard [--region us] [--ruleset pvp]       needs BLIZZARD_CLIENT_ID/SECRET
+  sync-hub [--repo owner/name]                       hourly Blizzard snapshots from the shared data repo, no keys
   sync-items  [--limit 500]            item names/quality for unnamed auctioned items (Blizzard)
   sync-ahfyi  --items 2589,2592 [--market forever.pvp.horde.us]
   sync-everloot                         drops, vendors and positions (CC BY-SA 4.0)
@@ -60,6 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("sync-ahfyi"); p.add_argument("--items", required=True)
     p.add_argument("--market", action="append", default=None)
     sub.add_parser("sync-everloot")
+    p = sub.add_parser("sync-hub"); p.add_argument("--repo", help="owner/name of the shared data repo (default: Settings)")
     p = sub.add_parser("rollup"); p.add_argument("--days", type=float, default=2)
     p = sub.add_parser("serve")
     p.add_argument("--host", default=os.environ.get("GOLDINTEL_HOST", "127.0.0.1"))
@@ -120,6 +122,14 @@ def main(argv: list[str] | None = None) -> int:
             ev = Everloot()
             print("drops:", sync_everloot_drops(repo, ev))
             print("world:", sync_everloot_world(repo, ev))
+        elif a.cmd == "sync-hub":
+            from .sources.hub import hub_settings, sync_hub
+            spec = a.repo or hub_settings(repo)["repo"]
+            if not spec:
+                print("No data repo set. Use --repo owner/name or Settings -> Shared data repo."); return 2
+            r = sync_hub(repo, spec)
+            svc.refresh_rollups(batch_ids=r.pop("batch_ids"))
+            print(json.dumps(r, indent=2))
         elif a.cmd == "rollup":
             print("rolled up", svc.refresh_rollups(now_ms() - int(a.days * 86_400_000)), "item-days")
     finally:

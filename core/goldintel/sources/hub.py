@@ -1,0 +1,190 @@
+"""Shared data repo: hourly Blizzard auction snapshots published by a GitHub Action
+(see data-repo/ in this repo). Lets Gold Intel get every house without Blizzard API keys.
+
+Layout on the repo's `data` branch (format 1): manifest.json, snapshots/<house>/<scope>-<ms>.json.gz
+(the Blizzard payload byte-for-byte), items.json.gz. Each payload's sha256 is checked before import,
+and it is stored exactly like a local `sync-blizzard` (source blizzard_api, observed at Blizzard's
+Last-Modified time), so batch de-duplication works across both paths.
+"""
+from __future__ import annotations
+
+import gzip
+import hashlib
+import json
+import logging
+import os
+import re
+import threading
+import time
+
+from ..db.repository import SQLiteRepository, now_ms
+from ..ingest.service import IngestService
+from .blizzard import house_market, item_record
+from .http import HttpClient
+
+log = logging.getLogger("goldintel.hub")
+DEFAULT_REPO = "jjansendev/forever-gold-data"
+FORMAT = 1
+MAX_FILES_PER_RUN = 120
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def hub_settings(repo: SQLiteRepository) -> dict:
+    env = os.environ.get("GOLDINTEL_HUB")
+    spec = env if env is not None else repo.get_setting("hub.repo", DEFAULT_REPO)
+    enabled = bool(spec) and spec.lower() not in ("off", "none", "0")
+    return {"repo": spec if enabled else "", "enabled": enabled, "from_env": env is not None}
+
+
+def base_url(spec: str) -> str:
+    """'owner/repo' -> raw URL of its data branch; a full https URL is used as given."""
+    spec = spec.strip().rstrip("/")
+    if spec.startswith("https://"):
+        return spec + "/"
+    if not _REPO_RE.match(spec):
+        raise ValueError("enter the data repo as owner/name, e.g. jjansendev/forever-gold-data")
+    return f"https://raw.githubusercontent.com/{spec}/data/"
+
+
+def _gunzip(data: bytes) -> bytes:
+    return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
+
+
+def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, now=now_ms) -> dict:
+    """Download snapshots not imported yet. Returns a summary; raises on an unusable manifest."""
+    http = http or HttpClient(retries=2)
+    base = base_url(spec)
+    # Query string sidesteps the raw CDN's ~5 min cache for the small manifest only.
+    m = json.loads(_gunzip(http.get(base + "manifest.json", {"t": now() // 60_000}).body))
+    if m.get("format") != FORMAT:
+        raise ValueError(f"data repo uses format {m.get('format')!r}; this Gold Intel reads format {FORMAT}. Update Gold Intel.")
+    region = str(m.get("region") or "us")
+    done = set(repo.get_setting("hub.imported", []) or [])
+    listed = {s["sha256"] for s in m.get("snapshots", [])}
+    todo = [s for s in sorted(m.get("snapshots", []), key=lambda s: s["last_modified"]) if s["sha256"] not in done]
+    ing = IngestService(repo)
+    results, errors, accepted = [], [], 0
+    for s in todo[:MAX_FILES_PER_RUN]:
+        try:
+            raw = _gunzip(http.get(base + s["path"]).body)
+            if hashlib.sha256(raw).hexdigest() != s["sha256"]:
+                raise ValueError("checksum mismatch")
+            target = house_market(repo, region, int(s["house_id"]), str(s.get("house_name") or ""))
+            res = ing.import_bytes("blizzard_api", raw, market_id=target, observed_at=int(s["last_modified"]),
+                                   scope=s["scope"], note=f"data repo {spec} · house {s['house_id']} {s.get('house_name', '')}")
+            results.append(res)
+            accepted += res.accepted
+            done.add(s["sha256"])
+        except Exception as e:  # noqa: BLE001 - one bad file must not stop the rest
+            errors.append(f"{s.get('path')}: {e}")
+    # Remember only what's still listed, so the setting stays small.
+    repo.set_setting("hub.imported", sorted(done & listed))
+
+    items_added = 0
+    meta = m.get("items") or {}
+    if meta.get("sha256") and meta["sha256"] != repo.get_setting("hub.items_sha"):
+        try:
+            raw = _gunzip(http.get(base + meta.get("path", "items.json.gz")).body)
+            if hashlib.sha256(raw).hexdigest() != meta["sha256"]:
+                raise ValueError("items checksum mismatch")
+            items_added = _import_items(repo, json.loads(raw))
+            repo.set_setting("hub.items_sha", meta["sha256"])
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"items: {e}")
+    repo.commit()
+    return {"manifest_at": m.get("generated_at"), "listed": len(listed), "new_files": len(results),
+            "remaining": max(0, len(todo) - MAX_FILES_PER_RUN), "accepted": accepted, "items_updated": items_added,
+            "errors": errors[:20], "repo_errors": (m.get("errors") or [])[:10],
+            "batch_ids": [r.batch_id for r in results if r.batch_id], "attribution": m.get("attribution")}
+
+
+def _import_items(repo: SQLiteRepository, items: dict) -> int:
+    """Fill names/vendor prices without overwriting what the addon saw in-game."""
+    have = {r["item_id"]: r for r in repo.query("SELECT item_id, name, source FROM item")}
+    n = 0
+    for k, d in items.items():
+        if not isinstance(d, dict) or d.get("missing") or not d.get("source"):
+            continue
+        iid = int(k)
+        cur = have.get(iid)
+        if cur and cur["name"] and not str(cur["source"] or "").startswith("blizzard_static"):
+            continue
+        item_record(repo, iid, d, d["source"], int(d.get("fetched_at") or now_ms()))
+        n += 1
+    return n
+
+
+def hub_sync_once(db_path: str, http: HttpClient | None = None, now=now_ms) -> dict:
+    """One cycle: import new snapshots -> match houses -> rollups -> prune -> alerts. Never raises."""
+    from ..flipping.engine import check_alerts
+    from ..maintenance import prune
+    from ..services import Services
+    from .house_match import match_houses
+    repo = SQLiteRepository(db_path)
+    try:
+        cfg = hub_settings(repo)
+        if not cfg["enabled"]:
+            return {"state": "off"}
+        r = sync_hub(repo, cfg["repo"], http, now)
+        rolled = 0
+        if r["batch_ids"]:
+            match_houses(repo, now())
+            svc = Services(repo, now)
+            rolled = svc.refresh_rollups(batch_ids=r["batch_ids"])
+            prune(repo, now())
+            check_alerts(repo, svc.h, now())
+        out = {**{k: v for k, v in r.items() if k != "batch_ids"}, "rollups": rolled, "at": now(), "state": "ok"}
+        repo.set_setting("hub.last", out)
+        return out
+    except Exception as e:  # noqa: BLE001
+        msg = str(e)
+        if "HTTP 404" in msg:
+            msg = "data repo not found or not public yet (no data branch). Check the name, or run its workflow once."
+        elif "urlopen error" in msg or "timed out" in msg:
+            msg = "couldn't reach raw.githubusercontent.com (offline or blocked); will retry in 15 minutes"
+        log.warning("data repo sync failed: %s", msg)
+        out = {"state": "error", "error": msg, "at": now()}
+        try:
+            repo.set_setting("hub.last", out)
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+    finally:
+        repo.close()
+
+
+def hub_is_fresh(repo: SQLiteRepository, now: int, within_ms: int = 2 * 3_600_000) -> bool:
+    """True when the data repo delivered recently, so a local Blizzard sync would only duplicate it."""
+    last = repo.get_setting("hub.last") or {}
+    return last.get("state") == "ok" and last.get("manifest_at") is not None and now - int(last["manifest_at"]) < within_ms
+
+
+class HubWorker:
+    """Checks the data repo every 15 minutes (the manifest is a few KB; files download once)."""
+
+    def __init__(self, db_path: str, every_s: float = 900, first_delay_s: float = 20) -> None:
+        self.db_path, self.every_s, self.first_delay_s = db_path, every_s, first_delay_s
+        self._wake = threading.Event()
+        self._lock = threading.Lock()
+
+    def trigger(self) -> None:
+        self._wake.set()
+
+    def run_now(self) -> dict:
+        with self._lock:
+            return hub_sync_once(self.db_path)
+
+    def start(self) -> threading.Thread:
+        def loop() -> None:
+            self._wake.wait(self.first_delay_s)
+            while True:
+                self._wake.clear()
+                r = self.run_now()
+                if r.get("state") == "ok":
+                    log.info("data repo: %s new files, %s observations", r.get("new_files"), r.get("accepted"))
+                self._wake.wait(self.every_s)
+                time.sleep(0.5)
+
+        t = threading.Thread(target=loop, name="goldintel-hub", daemon=True)
+        t.start()
+        return t

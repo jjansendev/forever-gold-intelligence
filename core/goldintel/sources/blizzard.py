@@ -104,6 +104,29 @@ def _last_modified_ms(v: str | None) -> int | None:
         return None
 
 
+def house_market(repo: SQLiteRepository, region: str, house_id: int, name: str) -> str:
+    """Market a Blizzard house's data goes to: your verified market if matched, else a provisional one."""
+    alias = f"{region}:house:{house_id}"
+    known = repo.one("SELECT market_id FROM market_alias WHERE source='blizzard' AND external_id=? AND verified=1",
+                     (alias,))
+    if known and repo.get_market(known["market_id"]):
+        return known["market_id"]
+    m = provisional_blizzard_house(region, house_id, name)
+    if repo.get_market(m.market_id) is None:
+        repo.upsert_market(m)
+    repo.add_market_alias("blizzard", alias, m.market_id, verified=False)
+    return m.market_id
+
+
+def item_record(repo: SQLiteRepository, iid: int, doc: dict, src: str, updated_at: int) -> None:
+    q = (doc.get("quality") or {}).get("type") if isinstance(doc.get("quality"), dict) else doc.get("quality")
+    quality = {"POOR": 0, "COMMON": 1, "UNCOMMON": 2, "RARE": 3, "EPIC": 4, "LEGENDARY": 5}.get(q, q)
+    repo.upsert_item(iid, name=doc.get("name"), quality=quality if isinstance(quality, int) else None,
+                     item_level=doc.get("level"), required_level=doc.get("required_level"),
+                     vendor_sell=doc.get("sell_price"), source=src, updated_at=updated_at,
+                     verification="reported" if src == "blizzard_static_forever" else "unverified")
+
+
 def sync_auctions(repo: SQLiteRepository, client: BlizzardClient, ruleset: str = "pvp") -> list[tuple[str, str, BatchResult]]:
     """Fetch every house (items + commodities) and import it. Houses are stored as provisional
     markets (forever.us.house-<id>) because the house -> ruleset/faction mapping is unverified."""
@@ -111,17 +134,7 @@ def sync_auctions(repo: SQLiteRepository, client: BlizzardClient, ruleset: str =
     out = []
     ing = IngestService(repo)
     for h in client.list_houses(rid):
-        alias = f"{client.region}:house:{h.house_id}"
-        known = repo.one("SELECT market_id FROM market_alias WHERE source='blizzard' AND external_id=? AND verified=1",
-                         (alias,))
-        if known and repo.get_market(known["market_id"]):
-            target = known["market_id"]                      # matched to one of your markets
-        else:
-            m = provisional_blizzard_house(client.region, h.house_id, h.name)
-            if repo.get_market(m.market_id) is None:
-                repo.upsert_market(m)
-            repo.add_market_alias("blizzard", alias, m.market_id, verified=False)
-            target = m.market_id
+        target = house_market(repo, client.region, h.house_id, h.name)
         for commodities in (False, True):
             raw, ts = client.house_raw(rid, h.house_id, commodities)
             res = ing.import_bytes("blizzard_api", raw, market_id=target, observed_at=ts,
@@ -139,11 +152,6 @@ def sync_item_metadata(repo: SQLiteRepository, client: BlizzardClient, item_ids:
         if doc is None:
             repo.add_quality_issue("missing_item", f"item {iid} not in Forever or Retail static data", item_key=str(iid))
             continue
-        q = (doc.get("quality") or {}).get("type")
-        quality = {"POOR": 0, "COMMON": 1, "UNCOMMON": 2, "RARE": 3, "EPIC": 4, "LEGENDARY": 5}.get(q)
-        repo.upsert_item(iid, name=doc.get("name"), quality=quality, item_level=doc.get("level"),
-                         required_level=doc.get("required_level"), vendor_sell=doc.get("sell_price"),
-                         source=src, updated_at=now_ms(),
-                         verification="reported" if src == "blizzard_static_forever" else "unverified")
+        item_record(repo, iid, doc, src, now_ms())
     repo.commit()
     return counts

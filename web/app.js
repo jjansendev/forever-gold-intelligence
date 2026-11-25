@@ -1568,6 +1568,43 @@ function aiCard(settings) {
     h("p", { class: "note" }, "Ollama setup: install from ollama.com, open it, then run ", h("code", {}, "ollama pull qwen3:14b"), " in Terminal (or qwen3:8b on Macs with 8 GB of memory). Qwen models handle the advisor's data tools best; others still work through a fallback."));
 }
 
+function hubCard() {
+  const body = h("div", {}, loading());
+  async function load(result) {
+    let st;
+    try { st = await api("/api/hub"); } catch (e) { body.replaceChildren(errorBox(e)); return; }
+    const input = h("input", { type: "text", value: st.repo || "", placeholder: "owner/name, e.g. jjansendev/forever-gold-data", style: { width: "320px" }, disabled: st.from_env });
+    const msg = h("span", { class: "note" });
+    const last = st.last || {};
+    const pill = !st.enabled ? h("span", { class: "pill" }, "off")
+      : last.state === "ok" ? h("span", { class: "pill ok" }, "working")
+      : last.state === "error" ? h("span", { class: "pill bad" }, "problem") : h("span", { class: "pill warn" }, "waiting");
+    const act = async (payload, text) => {
+      msg.textContent = text;
+      try { const r = await post("/api/hub", payload); load(r.result); } catch (e) { msg.textContent = e.message; }
+    };
+    const info1 = last.state === "ok"
+      ? [h("div", { class: "sub" }, "Data repo updated ", age(last.manifest_at), " · checked ", age(last.at), ` · ${last.listed} snapshots available, ${last.new_files} new last check (${(last.accepted || 0).toLocaleString()} observations)`,
+          last.items_updated ? ` · ${last.items_updated} item names` : "", last.remaining ? ` · ${last.remaining} more next check` : ""),
+         (last.errors || []).length ? h("div", { class: "note" }, "Some files failed: " + last.errors.slice(0, 3).join("; ")) : null,
+         (last.repo_errors || []).length ? h("div", { class: "note" }, "The data repo's last run reported: " + last.repo_errors.slice(0, 3).join("; ")) : null]
+      : last.state === "error" ? [h("div", { class: "note" }, last.error, " (", age(last.at), ")")] : [];
+    body.replaceChildren(
+      h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } }, pill, input,
+        h("button", { class: "primary", disabled: st.from_env, onclick: () => act({ repo: input.value.trim(), enabled: true, sync_now: true }, "Saving and checking…") }, "Save"),
+        st.enabled ? h("button", { onclick: () => act({ sync_now: true }, "Checking…") }, "Check now") : null,
+        st.enabled && !st.from_env ? h("button", { onclick: () => act({ enabled: false }, "Turning off…") }, "Turn off") : null, msg),
+      ...info1,
+      result && result.state === "ok" ? h("div", { class: "note" }, `Imported ${result.new_files} new snapshot(s).`) : null,
+      h("p", { class: "note" }, "Every Blizzard auction house, every hour, with no API keys: a GitHub Action fetches the snapshots into a public repo and Gold Intel downloads the new ones every 15 minutes. ",
+        st.local_keys ? "You also have Blizzard keys saved: while the data repo is current, the local hourly Blizzard sync is skipped so the same data isn't fetched twice; it takes over if the repo goes stale for 2 hours. " : "",
+        st.from_env ? "Set by GOLDINTEL_HUB in settings.env. " : "",
+        "Data from the Blizzard Battle.net API; not affiliated with Blizzard."));
+  }
+  load();
+  return card(["Shared data repo", info("A public GitHub repo (owner/name) whose workflow saves hourly Blizzard auction snapshots. Files are checked against their sha256 before import and stored exactly like a local Blizzard sync, so nothing is counted twice.")], body);
+}
+
 function keysCard() {
   const body = h("div", {}, loading());
   async function load() {
@@ -1659,6 +1696,7 @@ route("settings", "Settings & Data", async () => {
       card("Data quality", table([{ key: "kind", label: "Issue" }, { key: "n", label: "Count", num: true }], st.quality_issues, { id: "dq", empty: "No data-quality issues recorded." })),
       card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); msg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save")),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),
+    hubCard(),
     keysCard(),
     notifyCard(),
     remoteCard(),

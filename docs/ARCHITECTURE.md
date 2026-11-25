@@ -41,7 +41,8 @@ WoW: Forever client
                  │
 core/goldintel (Python 3.11+, stdlib only)
   companion/   svparser (safe Lua-data parser) · importer (idempotent) · watch
-  sources/     http (retry, Retry-After) · blizzard (OAuth, ruleset houses) · community (ahfyi, Everloot)
+  sources/     http (retry, Retry-After) · blizzard (OAuth, ruleset houses) · hub (shared data repo: hourly
+               snapshots from data-repo/fetch.py via GitHub Actions, sha256-checked) · community (ahfyi, Everloot)
   ingest/      parsers → validate → dedup → batches        db/  schema.sql v2 · SQLiteRepository
   market/      stats (outliers, floor value) · history (freshness, rollups, trends) · analysis (flags, demand est.)
   fees         5%/15% cut (verified) · deposit unknown unless observed or configured
