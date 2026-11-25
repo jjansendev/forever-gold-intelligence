@@ -1520,17 +1520,20 @@ route("vendorflips", "Vendor Flips", async () => {
         { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
         { key: "roi", label: "ROI", num: true, render: (r) => r.roi === null ? "n/a" : pct(r.roi) }],
         d.ah_to_vendor, { id: "tovendor", sort: { key: "profit", asc: false }, empty: "Nothing listed below vendor price in the latest scan." })),
-    card(["Buy from a vendor, sell on the AH", info(`Unlimited-stock vendor items worth more on the AH after the ${pct(d.cut_rate)} cut. Vendor prices come from the addon (open merchants) or Everloot.`)],
+    card(["Buy from a vendor, sell on the AH", info(`Unlimited-stock vendor items that actually sell on the AH for more than they cost after the ${pct(d.cut_rate)} cut. Sell price = what the item left the AH at over the last 7 days (auctions bought, or cancelled, between hourly snapshots), never above today's asking price. Vendor prices come from the addon (open merchants) or Everloot.`)],
       table([
-        { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || "item " + r.item_id) },
+        { key: "name", label: "Item", render: (r) => h("span", {}, h("a", { href: "#/item/" + r.item_id }, r.name || "item " + r.item_id), r.warn ? h("span", { class: "pill warn", title: r.warn }, " check") : null) },
         { key: "vendor_price", label: "Vendor price", num: true, render: (r) => money(r.vendor_price) },
-        { key: "ah_value", label: "AH value", num: true, render: (r) => money(r.ah_value) },
-        { key: "basis", label: "Basis" },
+        { key: "ah_value", label: "Sells for", num: true, render: (r) => h("span", { title: `${r.basis}; asking now ${moneyText(r.ask)}` }, money(r.ah_value)) },
         { key: "profit_per_unit", label: "Profit each", num: true, render: (r) => money(r.profit_per_unit) },
-        { key: "roi", label: "ROI", num: true, render: (r) => r.roi === null ? "n/a" : pct(r.roi) },
-        { key: "demand_per_day", label: "Demand/day*", num: true, render: (r) => r.demand_per_day ?? "n/a" },
-        { key: "units_listed", label: "Listed", num: true }],
-        d.vendor_to_ah, { id: "fromvendor", sort: { key: "profit_per_unit", asc: false }, empty: "No vendor item currently beats the AH." })),
+        { key: "sold_per_day", label: "Sold/day*", num: true },
+        { key: "profit_per_day", label: "Profit/day*", num: true, render: (r) => money(r.profit_per_day) },
+        { key: "suggest_units", label: "Stock", num: true, render: (r) => h("span", { title: "about 3 days of sales at 25% of the pace" }, String(r.suggest_units)) },
+        { key: "supply_days", label: "Stock listed", num: true, render: (r) => r.supply_days == null ? "" : h("span", { title: `${r.units_listed ?? 0} listed ÷ ${r.sold_per_day}/day` }, r.supply_days + " d") },
+        { key: "cheapest_age_h", label: "Cheapest up for", num: true, render: (r) => r.cheapest_age_h == null ? "" : h("span", { class: r.cheapest_age_h >= 24 ? "warn" : "" }, Math.round(r.cheapest_age_h) + " h") }],
+        d.vendor_to_ah, { id: "fromvendor", sort: { key: "profit_per_day", asc: false }, empty: "No vendor item currently sells on the AH for more than it costs." }),
+      (d.vendor_to_ah_skipped || []).length ? h("div", { class: "sub" }, "Skipped: " + d.vendor_to_ah_skipped.map((r) => `${r.reason} (${r.count})`).join(" · ")) : null,
+      h("p", { class: "note" }, "* Sold/day counts auctions gone early with 12h+ left: bought or cancelled, so it's an upper bound. Profit/day assumes you get 25% of those sales.")),
     h("p", { class: "note" }, d.notes.join(" · ")));
 });
 

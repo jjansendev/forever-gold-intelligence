@@ -256,3 +256,51 @@ def test_old_alert_table_is_migrated(tmp_path):
     r.conn.execute("INSERT INTO price_alert (market_id, item_key, direction, threshold, created_at) "
                    "VALUES ('m','1','supply_below',3,1)")
     assert [x["direction"] for x in r.query("SELECT direction FROM price_alert ORDER BY alert_id")] == ["below", "supply_below"]
+
+
+def test_vendor_flips_use_what_actually_sells_not_asking_prices(mk):
+    """A white axe a vendor sells for 3s, listed at 20g for days and never bought, is no flip.
+    An item that really sells is valued at the price it sold at, not at a higher ask."""
+    from goldintel.services import Services
+    AXE, CLOTH = 9_200_001, 9_200_002
+    now = T0 + 10 * DAY_MS
+    svc = Services(mk.repo, lambda: now)
+    mk.repo.upsert_item(AXE, name="Axe", quality=1, class_id=2, item_level=20, vendor_sell=60, source="addon", updated_at=T0)
+    mk.repo.upsert_item(CLOTH, name="Cloth", quality=1, class_id=7, vendor_sell=5, source="addon", updated_at=T0)
+    mk.repo.add_vendor_price(1, "Smith", AXE, 300, 1, False, T0, "addon")
+    mk.repo.add_vendor_price(2, "Supplier", CLOTH, 100, 1, False, T0, "addon")
+    mk.repo.commit()
+    for d in range(8):
+        t = now - (8 - d) * 6 * H
+        axe = [{"id": 70000 + i, "item": {"id": AXE}, "quantity": 1, "unit_price": 200000, "time_left": "VERY_LONG"} for i in range(3)]
+        # cloth: 4 old auctions at 400c sell every 6 h; fresh ones listed at 600c
+        cloth = [{"id": 80000 + d * 10 + i, "item": {"id": CLOTH}, "quantity": 5, "unit_price": 400, "time_left": "VERY_LONG"} for i in range(4)]
+        cloth += [{"id": 90000 + i, "item": {"id": CLOTH}, "quantity": 5, "unit_price": 600, "time_left": "VERY_LONG"} for i in range(3)]
+        mk.svc.import_bytes("blizzard_api", json.dumps({"auctions": axe + cloth}).encode(), market_id=MKT,
+                            observed_at=t, scope="all")
+        mk.h.rollup_day(MKT, str(AXE), epoch_day(t)); mk.h.rollup_day(MKT, str(CLOTH), epoch_day(t))
+    out, skipped = svc.vendor_flips(MKT, with_skipped=True)
+    ids = {v["item_id"]: v for v in out}
+    assert AXE not in ids and any("none sold" in s["reason"] for s in skipped)
+    c = ids[CLOTH]
+    assert c["ah_value"] == 400 and c["ask"] >= 400 and c["basis"].startswith("sold price")
+    assert c["profit_per_unit"] == int(400 * 0.95) - 100 and c["sold_per_day"] > 0 and c["profit_per_day"] > 0
+
+
+def test_vendor_flip_skips_a_flooded_market(mk):
+    from goldintel.services import Services
+    CLOTH = 9_200_002
+    now = T0 + 10 * DAY_MS
+    svc = Services(mk.repo, lambda: now)
+    mk.repo.upsert_item(CLOTH, name="Cloth", quality=1, class_id=7, vendor_sell=5, source="addon", updated_at=T0)
+    mk.repo.add_vendor_price(2, "Supplier", CLOTH, 100, 1, False, T0, "addon")
+    for d in range(8):
+        t = now - (8 - d) * 6 * H
+        sold = [{"id": 80000 + d, "item": {"id": CLOTH}, "quantity": 1, "unit_price": 400, "time_left": "VERY_LONG"}]
+        wall = [{"id": 90000 + i, "item": {"id": CLOTH}, "quantity": 200, "unit_price": 450, "time_left": "VERY_LONG"} for i in range(5)]
+        mk.svc.import_bytes("blizzard_api", json.dumps({"auctions": sold + wall}).encode(), market_id=MKT,
+                            observed_at=t, scope="all")
+        mk.h.rollup_day(MKT, str(CLOTH), epoch_day(t))
+    out, skipped = svc.vendor_flips(MKT, with_skipped=True)
+    assert out == [] and any("14+ days of stock" in s["reason"] for s in skipped)
+    assert svc.cheapest_listing_age_h(MKT, str(CLOTH), now - 6 * H) == 0      # the cheap one is new each time

@@ -86,7 +86,7 @@ def find_deals(svc, now: int | None = None) -> list[dict]:
                      f"buy {v['units']} on the AH up to {format_copper(v['max_unit'])}, a vendor pays "
                      f"{format_copper(v['vendor_sell'])} each: +{format_copper(v['profit'])}", v["profit"])
         for v in vf["vendor_to_ah"]:
-            if v["profit_per_unit"] * 20 >= cfg["min_profit"]:
+            if v["profit_per_day"] * 3 >= cfg["min_profit"]:      # ~3 days of realistic sales
                 _add(repo, now, new, f"fromvendor:{market}:{v['item_id']}", "vendor_flip", market, str(v["item_id"]),
                      f"Vendor → AH: {v['name'] or v['item_id']}",
                      f"vendor {format_copper(v['vendor_price'])}, AH {format_copper(v['ah_value'])} "

@@ -565,12 +565,72 @@ class Services:
             out["vendor_flips"] = self.vendor_flips(market_id)
         return out
 
-    def vendor_flips(self, market_id: str, limit: int = 25) -> list[dict]:
-        """Unlimited vendor items that sell on the AH for more than they cost, after the cut."""
+    def cleared(self, market_id: str, item_key: str, days: int = 7) -> dict | None:
+        """What actually left the AH: auctions with 12h+ left that were gone by the next Blizzard snapshot
+        (bought, or cancelled: an upper bound on sales), with the prices they were listed at.
+        {units, per_day, median_unit, low_unit, high_unit, pairs} or None without Blizzard snapshots."""
+        from .market.stats import weighted_median, weighted_quantile
+        now = self.clock()
+        since = now - days * DAY_MS
+        rows = self.repo.query(
+            """SELECT o.observed_at, o.auction_ref, o.quantity, o.unit_buyout, o.time_left, b.scope
+               FROM auction_observation o JOIN ingest_batch b USING (batch_id)
+               WHERE o.market_id=? AND o.item_key=? AND o.source='blizzard_api' AND o.observed_at>=?
+               ORDER BY o.observed_at""",
+            (market_id, item_key, since))
+        if not rows:
+            return None
+        scope = rows[-1]["scope"]
+        snaps: dict[int, dict] = {}
+        for r in rows:
+            snaps.setdefault(r["observed_at"], {})[r["auction_ref"]] = (r["quantity"], r["unit_buyout"], r["time_left"])
+        times = [t["observed_at"] for t in self.repo.query(
+            "SELECT observed_at FROM ingest_batch WHERE market_id=? AND source='blizzard_api' AND complete=1 "
+            "AND status='ok' AND scope=? AND observed_at>=? ORDER BY observed_at", (market_id, scope, since))]
+        prices, weights, pairs = [], [], 0
+        for a, b in zip(times, times[1:]):
+            if b - a > 48 * 3_600_000:
+                continue
+            pairs += 1
+            before, after = snaps.get(a, {}), snaps.get(b, {})
+            for ref, (qty, unit, tl) in before.items():
+                if ref not in after and tl in ("LONG", "VERY_LONG") and unit:
+                    prices.append(unit)
+                    weights.append(qty)
+        if not pairs:
+            return None
+        span = (times[-1] - times[0]) / DAY_MS or 1
+        units = sum(weights)
+        out = {"units": units, "per_day": round(units / span, 2), "pairs": pairs, "span_days": round(span, 2)}
+        if units:
+            out.update(median_unit=round(weighted_median(prices, weights)), low_unit=round(weighted_quantile(prices, weights, 0.25)),
+                       high_unit=max(prices))
+        return out
+
+    def cheapest_listing_age_h(self, market_id: str, item_key: str, at: int) -> float | None:
+        """How long the cheapest listing in the latest snapshot has been up unsold (by auction id)."""
+        r = self.repo.one("SELECT auction_ref FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at=? "
+                          "AND unit_buyout IS NOT NULL ORDER BY unit_buyout LIMIT 1", (market_id, item_key, at))
+        if not r or not r["auction_ref"]:
+            return None
+        first = self.repo.one("SELECT MIN(observed_at) t FROM auction_observation WHERE market_id=? AND item_key=? "
+                              "AND auction_ref=?", (market_id, item_key, r["auction_ref"]))
+        return round((at - first["t"]) / 3_600_000, 1) if first and first["t"] else None
+
+    def vendor_flips(self, market_id: str, limit: int = 25, with_skipped: bool = False):
+        """Unlimited vendor items that sell on the AH for more than they cost, after the cut.
+
+        Asking prices aren't sales: anyone can list a white axe at 20g. So the sell price is what the
+        item actually leaves the AH at (auctions gone early between Blizzard snapshots, median over 7
+        days), never above today's market value or the 30-day median, and an item needs that evidence
+        of selling, no more than 14 days of stock already listed at that pace, and is flagged when its
+        cheapest listing has sat unsold for a day. Ranked by profit per day at 25% of that pace."""
+        from collections import Counter
         cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
         vend = self.repo.vendor_buy_prices()
+        skipped: Counter = Counter()
         if not vend:
-            return []
+            return ([], []) if with_skipped else []
         have = {int(r["item_key"]) for r in self.repo.query(
             "SELECT DISTINCT item_key FROM price_daily WHERE market_id=? AND instr(item_key,'|')=0", (market_id,))}
         names = self.repo.items([i for i in vend if i in have])
@@ -579,23 +639,60 @@ class Services:
             if iid not in have:
                 continue
             a = analyse_item(self.repo, self.h, market_id, str(iid), self.clock(), (names.get(iid) or {}).get("name"))
-            sell = a.market_value if a.live and a.market_value else a.hist_median_30d
-            if not sell:
+            asks = [v for v in (a.market_value if a.live else None, a.hist_median_30d) if v]
+            if not asks:
                 continue
+            ask = min(asks)
+            if int(ask * (1 - cut)) <= price:
+                continue                                   # not even the asking price pays
+            cl = self.cleared(market_id, str(iid))
+            if cl is not None:
+                if not cl["units"]:
+                    skipped["listed above vendor price, but none sold in 7 days"] += 1
+                    continue
+                sell, per_day, basis = min(ask, cl["median_unit"]), cl["per_day"], "sold price (7d median)"
+            else:
+                per_day = a.demand.get("units_per_day")
+                if not per_day:
+                    skipped["no sign it sells (needs Blizzard snapshots or two full scans)"] += 1
+                    continue
+                sell, basis = ask, "market value (no sale prices yet)"
+            if per_day < 0.5:
+                skipped["sells under one every two days"] += 1
+                continue
+            supply_days = round((a.units or 0) / per_day, 1) if per_day else None
+            if supply_days is not None and supply_days > 14:
+                skipped["already 14+ days of stock listed at the current sales pace"] += 1
+                continue
+            stuck_h = self.cheapest_listing_age_h(market_id, str(iid), a.observed_at) if a.observed_at else None
             net = int(sell * (1 - cut))
             if net <= price:
+                skipped["sells, but not for more than the vendor price after the cut"] += 1
                 continue
+            daily_units = per_day * 0.25
+            info = names.get(iid) or {}
+            warn = None
+            if (info.get("class_id") in (2, 4) and (info.get("quality") or 0) <= 1 and sell > 5 * price):
+                warn = "white/grey gear far above its vendor price: check the item page before stocking up"
+            if stuck_h is not None and stuck_h >= 24:
+                warn = (warn + "; " if warn else "") + f"the cheapest listing has sat unsold for {int(stuck_h)}h"
             out.append({"item_id": iid, "name": a.name, "vendor_price": price, "vendor_source": source,
-                        "ah_value": sell, "basis": "now" if a.live and a.market_value else "30-day median",
+                        "ah_value": sell, "ask": ask, "basis": basis,
                         "profit_per_unit": net - price, "roi": round((net - price) / price, 3) if price else None,
+                        "sold_per_day": per_day, "profit_per_day": round((net - price) * daily_units),
+                        "supply_days": supply_days, "cheapest_age_h": stuck_h,
+                        "suggest_units": max(1, round(daily_units * 3)),
                         "demand_per_day": a.demand.get("units_per_day"), "units_listed": a.units,
-                        "observed_at": a.observed_at})
-        return sorted(out, key=lambda x: -x["profit_per_unit"])[:limit]
+                        "warn": warn, "observed_at": a.observed_at})
+        out = sorted(out, key=lambda x: -x["profit_per_day"])[:limit]
+        if with_skipped:
+            return out, [{"reason": r, "count": n} for r, n in skipped.most_common()]
+        return out
 
     def vendor_flips_both(self, market_id: str, limit: int = 100) -> dict:
         """Both directions: buy from a vendor (unlimited stock) and sell on the AH, and buy AH listings
         priced below what a vendor pays for them."""
-        to_ah = self.vendor_flips(market_id, limit)
+        to_ah, skipped = self.vendor_flips(market_id, limit, with_skipped=True)
         last = self.repo.one("""SELECT batch_id, observed_at FROM ingest_batch WHERE market_id=? AND complete=1
                                 AND scope='all' AND status='ok' AND source!='ahfyi' ORDER BY observed_at DESC LIMIT 1""",
                              (market_id,))
@@ -619,10 +716,11 @@ class Services:
                 a["profit"] = a["units"] * a["vendor_sell"] - a["cost"]
                 a["roi"] = round(a["profit"] / a["cost"], 3) if a["cost"] else None
             to_vendor = sorted(agg.values(), key=lambda a: -a["profit"])[:limit]
-        return {"vendor_to_ah": to_ah, "ah_to_vendor": to_vendor,
+        return {"vendor_to_ah": to_ah, "vendor_to_ah_skipped": skipped, "ah_to_vendor": to_vendor,
                 "scan_at": last["observed_at"] if last else None,
                 "cut_rate": FEES.cut_rate.get(self.house_type(market_id), 0.15),
                 "notes": ["vendor prices: unlimited stock only, as recorded by the addon or Everloot",
+                          "vendor -> AH sells at what the item actually left the AH at (7 days), never at the asking price alone",
                           "AH -> vendor uses the listings in your latest full scan; others may buy them first"]}
 
     def shopping_list(self, market_id: str, wants: list[tuple[int, int]], *, character_id: int | None = None,
