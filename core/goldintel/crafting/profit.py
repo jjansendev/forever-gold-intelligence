@@ -86,7 +86,7 @@ class CraftResult:
     complete: bool
     missing: list[str]
     assumptions: list[str]
-    data_as_of: int | None            # oldest market observation used (ms)
+    data_as_of: int | None            # oldest auction-house observation used (ms); vendor prices don't age
     confidence: float
 
     def explain(self) -> str:
@@ -182,7 +182,9 @@ def calculate(recipe: Recipe, *, reagent_prices: PriceProvider, output_prices: P
         margin = profit / gross if gross else None
         roi = profit / material if material else None
         be = _break_even(olines, material, fee_model, house_type)  # type: ignore[arg-type]
-    ts = [p.observed_at for p in used if p.observed_at is not None]
+    # Freshness = the oldest AUCTION price used. Vendor prices are fixed in the game, so when the addon
+    # last saw the merchant (often days ago) says nothing about how current the result is.
+    ts = [p.observed_at for p in used if p.observed_at is not None and p.method != "vendor"]
     conf = min((p.confidence for p in used), default=0.0) if complete else 0.0
     return CraftResult(recipe, crafts, rlines, olines, material, gross, cut, dep, net, profit, margin, roi,
                        be, complete, missing, assumptions, min(ts) if ts else None, round(conf, 3))

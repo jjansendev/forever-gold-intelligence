@@ -163,3 +163,17 @@ def test_three_valuation_methods_and_price_changes(market):
     stale = CurrentMarketProvider(h, MKT, now + 10 * 3_600_000)
     r_stale = calculate(SMELT, reagent_prices=stale, output_prices=stale, fee_model=FM, house_type="faction")
     assert not r_stale.complete and r_stale.profit is None
+
+
+def test_old_vendor_price_doesnt_make_a_craft_look_stale():
+    """A vendor price recorded 13 days ago (the merchant's price doesn't change) must not set the
+    result's 'data as of': only auction prices age."""
+    from goldintel.crafting.valuation import PricePoint
+
+    class Market:
+        def price(self, item_id, variant=None):
+            return {HERB: PricePoint(100, "current_market", "blizzard_api", 5_000, 0.9),
+                    POT: PricePoint(400, "current_market", "blizzard_api", 6_000, 0.9)}.get(item_id)
+    reag = Cheapest([VendorProvider({VIAL: (20, "addon", 1_000)}), Market()])
+    r = calculate(POTION, reagent_prices=reag, output_prices=Market(), fee_model=FM, house_type="faction")
+    assert r.reagents[1].price.method == "vendor" and r.data_as_of == 5_000
