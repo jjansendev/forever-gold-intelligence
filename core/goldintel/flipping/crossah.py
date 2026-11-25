@@ -54,9 +54,31 @@ class CrossFlip:
     sell_observed_at: int | None
     explanation: list[str]
     assumptions: list[str]
+    sell_demand: dict | None = None      # demand marker at the house you sell to
+    buy_demand: dict | None = None       # ... and at the house you buy from (how fast cheap stock refills)
 
     def to_dict(self) -> dict:
         return self.__dict__.copy()
+
+
+DEMAND_LABELS = {"removed_early_upper_bound": "Blizzard API: listings removed early (sold or cancelled)",
+                 "scan_churn_upper_bound": "your scans: listings gone between scans (sold, cancelled or relisted)"}
+
+
+def demand_marker(a: ItemAnalysis, units: int | None = None) -> dict:
+    """A compact demand marker: level, estimated units/day (upper bound), how it was measured and,
+    for a planned quantity, roughly how many days selling it would take."""
+    d = a.demand or {}
+    upd = d.get("units_per_day")
+    if upd is None:
+        return {"level": "unknown", "units_per_day": None, "method": None,
+                "note": d.get("caveat") or "no demand estimate", "days_to_sell": None,
+                "units_listed": a.units, "typical_listed": a.supply_units_typical}
+    level = "high" if upd >= 100 else "medium" if upd >= 10 else "low" if upd > 0 else "none seen"
+    days = round(units / (upd * DEMAND_SHARE), 1) if units and upd > 0 else None
+    return {"level": level, "units_per_day": upd, "method": DEMAND_LABELS.get(d.get("method"), d.get("method")),
+            "note": d.get("caveat"), "days_to_sell": days, "span_days": d.get("span_days"),
+            "units_listed": a.units, "typical_listed": a.supply_units_typical}
 
 
 def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis, *, buy_faction: str,
@@ -130,8 +152,18 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
     if not sell.live:
         assumptions.append(f"no current scan of the {sname} house; sell price is its 30-day median")
         conf = round(conf * 0.7, 3)
+    sd, bd = demand_marker(sell, units), demand_marker(buy)
+    if sd["days_to_sell"] is not None:
+        expl.append(f"Demand at the {sname} house: {sd['level']} (~{sd['units_per_day']}/day, upper bound); "
+                    f"selling {units} at {DEMAND_SHARE:.0%} of that takes about {sd['days_to_sell']} day(s).")
+    elif sd["level"] == "none seen":
+        expl.append(f"Demand at the {sname} house: none seen — no listings of this item disappeared over "
+                    f"{sd.get('span_days')} day(s) of data there, so it may sell slowly or not at all.")
+        conf = round(conf * 0.7, 3)
+    else:
+        expl.append(f"Demand at the {sname} house: unknown ({sd['note']}).")
     return CrossFlip(buy.item_key, buy.name, f"{buy_faction} -> {sell_faction}", buy.market_id, sell.market_id, buy_below,
                      units, cost, sell_unit, basis, cut_rate, cut, profit, profit // units, round(roi, 4),
                      _risk(sell), _liquidity(sell), round(conf, 3), buy.observed_at, sell.observed_at,
-                     expl, assumptions), []
+                     expl, assumptions, sd, bd), []
 

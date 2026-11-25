@@ -77,3 +77,25 @@ def test_neutral_market_pairs_with_faction_markets_and_no_neutral_data_is_report
     repo.upsert_market(canonical_market("us", "pvp", "alliance"))
     r = Services(repo, clock=lambda: NOW).cross_ah("forever.us.pvp.alliance")
     assert r["pairs"][0]["neutral_last_scan"] is None and r["opportunities"] == []
+
+
+def test_demand_from_scan_churn_and_markers():
+    from goldintel.market.analysis import estimate_demand
+    svc = build()
+    ing = IngestService(svc.repo, clock=lambda: NOW)
+    # two more Horde scans 6h apart: two of the three 20-stacks of CHEAP_AT_NEUTRAL disappear
+    ts1, ts2 = NOW - 7 * H, NOW - H // 2
+    for ts, n, tag in ((ts1, 3, "c1"), (ts2, 1, "c2")):
+        obs = [{"item_id": CHEAP_AT_NEUTRAL, "quantity": 20, "unit_buyout": 3000 + i, "auction_ref": f"{tag}:{i}"}
+               for i in range(n)]
+        ing.import_bytes("addon", json.dumps({"observed_at": ts, "complete": True, "observations": obs},
+                                             sort_keys=True).encode(), parser="json", market_id=HORDE, scope="all")
+    d = estimate_demand(svc.repo, HORDE, str(CHEAP_AT_NEUTRAL), NOW)
+    assert d["method"] == "scan_churn_upper_bound" and d["units_per_day"] > 0
+    svc.refresh_rollups(NOW - 10 * DAY_MS)
+    o = next(o for o in svc.cross_ah(HORDE)["opportunities"] if o["item_key"] == str(CHEAP_AT_NEUTRAL))
+    m = o["sell_demand"]
+    assert m["level"] in ("low", "medium", "high") and m["units_per_day"] == d["units_per_day"]
+    assert m["days_to_sell"] == round(o["units"] / (m["units_per_day"] * 0.25), 1)
+    assert "your scans" in m["method"] and o["buy_demand"]["level"]
+    assert any("Demand at the Horde house" in e for e in o["explanation"])

@@ -15,6 +15,7 @@ Flipping, signals and trends compare today's prices with each item's own daily h
 When a tool shows nothing, the Flipping page lists why (e.g. "needs 7+ days of history").
 
 ## Reading the numbers
+- **Demand** is never observed directly. With Blizzard API data it counts listings removed early (sold or cancelled). Without it, it compares your full scans of the same house taken within 48 hours: listings that disappeared were sold, cancelled, expired or relisted. Both are upper bounds.
 - **Current** prices exist only while data is fresh (Blizzard ≤ 2 h, addon or auctionhouse.fyi ≤ 6 h). Older prices show as **n/a**, never as stale numbers.
 - **Market value** is the average of the cheapest 15% of units after removing abnormal listings. One 1-copper listing can't move it.
 - **Confidence (0–1)** combines source, number of snapshots, market depth and age. Hover it for the formula.
@@ -29,7 +30,7 @@ When a tool shows nothing, the Flipping page lists why (e.g. "needs 7+ days of h
 | Auction House | Search items, then click through for history, listings, raw observations, signal, watch or alert |
 | Market Intelligence | All BUY/SELL/HOLD/STOCKPILE/AVOID/WATCH signals with the rule behind each one; your watchlist and alerts |
 | Flipping | Opportunities per strategy, filters for profit/ROI/risk/confidence, and the capital planner (reserve protected, 25% per-item cap) |
-| Neutral ⇄ Faction | Items to buy at the Neutral house and sell at your faction house, or the reverse, after the 15%/5% cuts. Needs a recent scan of both houses; the buy side must be under 6 hours old. Quantities are capped at what the other house can absorb |
+| Neutral ⇄ Faction | Items to buy at the Neutral house and sell at your faction house, or the reverse, after the 15%/5% cuts. Needs a recent scan of both houses; the buy side must be under 6 hours old. Quantities are capped at what the other house can absorb. Demand markers show how fast the item moves at the house you sell to (and buy from): high/medium/low/none seen/unknown, units per day (an upper bound) and days to sell your quantity; hover for how it was measured |
 | Crafting Profits | Ranked crafts for current, 30-day or your own reagent costs; click a row for the full calculation |
 | Profession Planner | Cheapest expected route to a target skill. Enter verified skill thresholds for recipes that lack them |
 | Farming Rankings | Zones ranked by your recorded sessions; per-session observed vs estimated GPH |

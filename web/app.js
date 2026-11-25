@@ -495,6 +495,17 @@ route("flips", "Flipping Opportunities", async () => {
     h("p", { class: "note" }, "* Days to sell assumes you capture 25% of estimated demand. Resale is anchored to the 30-day median, never to a current spike."));
 });
 
+// Demand marker: level pill + units/day; tooltip says how it was measured and days to sell.
+function demandPill(m, units) {
+  if (!m) return "n/a";
+  const cls = { high: "ok", medium: "ok", low: "warn", "none seen": "bad", unknown: "" }[m.level] ?? "";
+  const tip = m.units_per_day === null
+    ? `No estimate: ${m.note || "not enough data"}.${m.units_listed ? ` ${m.units_listed} listed now` : ""}${m.typical_listed ? `, ~${m.typical_listed} typically` : ""}.`
+    : `~${m.units_per_day} units/day (upper bound) over ${m.span_days} day(s). ${m.method}.${m.days_to_sell !== null ? ` Selling ${units} at 25% of that: ~${m.days_to_sell} day(s).` : ""}${m.units_listed ? ` ${m.units_listed} listed now.` : ""}`;
+  return h("span", { title: tip }, h("span", { class: "pill " + cls }, m.level),
+    m.units_per_day !== null ? h("span", { class: "muted" }, ` ${m.units_per_day}/d${m.days_to_sell !== null ? ` · ${m.days_to_sell}d` : ""}`) : null);
+}
+
 // ── 4b. Neutral <-> faction auction house flips ─────────────────────────────
 function marketLabel(id) {
   const m = String(id || "").match(/^forever\.(\w+)\.(\w+)\.(alliance|horde|neutral)$/);
@@ -505,7 +516,9 @@ function marketLabel(id) {
 
 route("cross", "Neutral ⇄ Faction Flips", async () => {
   if (!state.market) return noMarket();
-  const fs = store.get("cross.filters", { dir: "both", minProfit: "", minRoi: "15" });
+  const fs = store.get("cross.filters", { dir: "both", minProfit: "", minRoi: "15", demand: "any" });
+  const demandSel = h("select", {}, [["any", "Any (incl. unknown)"], ["known", "Known demand only"], ["low", "Low or better"], ["medium", "Medium or better"], ["high", "High"]]
+    .map(([v, l]) => h("option", { value: v, selected: v === (fs.demand || "any") }, l)));
   const dir = h("select", {}, [["both", "Both directions"], ["neutral_to_faction", "Buy at Neutral → sell at faction"], ["faction_to_neutral", "Buy at faction → sell at Neutral"]]
     .map(([v, l]) => h("option", { value: v, selected: v === fs.dir }, l)));
   const minProfit = h("input", { type: "text", placeholder: "e.g. 5g", value: fs.minProfit });
@@ -514,7 +527,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
   const scanLine = (label, s) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
     h("span", {}, label), s ? fresh(s.observed_at, 6) : h("span", { class: "pill bad" }, "never scanned"));
   async function load() {
-    const f = { dir: dir.value, minProfit: minProfit.value, minRoi: minRoi.value };
+    const f = { dir: dir.value, minProfit: minProfit.value, minRoi: minRoi.value, demand: demandSel.value };
     store.set("cross.filters", f);
     out.replaceChildren(loading("Comparing auction houses…"));
     try {
@@ -531,8 +544,11 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
           ? h("p", { class: "note" }, "No neutral scan yet. Visit the auctioneer in Gadgetzan, Booty Bay or Everlook and run a scan with the addon; the Scanner tab shows \"Neutral house\" when it's detected. auctionhouse.fyi and the Blizzard API don't cover the neutral house, so its prices only come from your scans.")
           : null);
       const mp = f.minProfit ? parseMoney(f.minProfit) : 0;
+      const rank = { unknown: -1, "none seen": 0, low: 1, medium: 2, high: 3 };
+      const need = { any: -2, known: 0, low: 1, medium: 2, high: 3 }[f.demand || "any"];
       const rows = d.opportunities.filter((o) => o.profit >= mp
-        && (f.dir === "both" || (f.dir === "neutral_to_faction") === o.direction.startsWith("neutral")));
+        && (f.dir === "both" || (f.dir === "neutral_to_faction") === o.direction.startsWith("neutral"))
+        && rank[(o.sell_demand || {}).level || "unknown"] >= need);
       const why = (d.rejection_reasons || []).length
         ? card(["Why items were skipped"], ...d.rejection_reasons.map((r) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
             h("span", {}, r.reason), h("span", { class: "pill" }, r.count + " item" + (r.count === 1 ? "" : "s")))))
@@ -551,7 +567,9 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
           { key: "cut_total", label: "AH cut", num: true, render: (r) => money(r.cut_total) },
           { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
           { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
-          { key: "liquidity", label: "Liquidity" }, { key: "risk", label: "Risk" },
+          { key: "sell_demand", label: "Demand (sell side)", sortVal: (r) => (r.sell_demand && r.sell_demand.units_per_day) ?? -1, render: (r) => demandPill(r.sell_demand, r.units) },
+          { key: "buy_demand", label: "Buy side", sortVal: (r) => (r.buy_demand && r.buy_demand.units_per_day) ?? -1, render: (r) => demandPill(r.buy_demand) },
+          { key: "risk", label: "Risk" },
           { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
           { key: "buy_observed_at", label: "Buy data", render: (r) => fresh(r.buy_observed_at, 6) },
           { key: "sell_observed_at", label: "Sell data", render: (r) => fresh(r.sell_observed_at, 6) }],
@@ -560,10 +578,11 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
   dir.addEventListener("change", load);
+  demandSel.addEventListener("change", load);
   load();
   return h("div", { class: "grid" },
     h("div", { class: "toolbar" }, h("label", {}, "Direction", dir), h("label", {}, "Min profit", minProfit), h("label", {}, "Min ROI %", minRoi),
-      h("button", { class: "primary", onclick: load }, "Apply")),
+      h("label", {}, "Demand", demandSel), h("button", { class: "primary", onclick: load }, "Apply")),
     h("p", { class: "note" }, "Buy at one auction house, carry the items to the other and sell. Any character can use the Neutral house in Gadgetzan, Booty Bay or Everlook; it keeps 15% of each sale, faction houses keep 5%. Sell prices use the lower of the other house's current lowest listing and its 30-day median, and quantities are capped at what that house can absorb."),
     out);
 });

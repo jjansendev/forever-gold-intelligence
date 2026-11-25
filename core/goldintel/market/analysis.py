@@ -84,8 +84,48 @@ def estimate_demand(repo: SQLiteRepository, market_id: str, item_key: str, now: 
             return {"units_per_day": round(removed / span_days, 1), "method": "removed_early_upper_bound",
                     "snapshots": len(times), "span_days": round(span_days, 2),
                     "caveat": "listings removed with >=12h left: sold OR cancelled; upper bound on sales"}
+    churn = _scan_churn(repo, market_id, item_key, now, days)
+    if churn:
+        return churn
     return {"units_per_day": None, "method": "unavailable", "snapshots": len(times), "span_days": 0,
-            "caveat": "needs >=2 Blizzard snapshots with auction ids"}
+            "caveat": "needs 2+ full scans of this house within 48 hours of each other (or Blizzard API data)"}
+
+
+MAX_SCAN_GAP_MS = 48 * 3_600_000
+
+
+def _scan_churn(repo: SQLiteRepository, market_id: str, item_key: str, now: int, days: int) -> dict | None:
+    """Demand proxy from consecutive FULL scans without auction ids (your addon scans, the neutral
+    house): listings present in one scan and gone from the next, matched by (stack size, unit price).
+    Gone = sold, cancelled or expired, so this is an upper bound; relisting at a new price also counts.
+    Only pairs of complete scans of the whole house taken within 48 hours are used."""
+    batches = repo.query(
+        """SELECT batch_id, observed_at FROM ingest_batch WHERE market_id=? AND complete=1 AND scope='all'
+           AND status='ok' AND source NOT IN ('ahfyi','blizzard_api') AND observed_at BETWEEN ? AND ?
+           ORDER BY observed_at""", (market_id, now - days * DAY_MS, now))
+    if len(batches) < 2:
+        return None
+    rows = repo.query(
+        """SELECT batch_id, quantity, unit_buyout, listing_count FROM auction_observation
+           WHERE market_id=? AND item_key=? AND observed_at BETWEEN ? AND ?""",
+        (market_id, item_key, batches[0]["observed_at"], batches[-1]["observed_at"]))
+    by_batch: dict[int, dict[tuple, int]] = defaultdict(lambda: defaultdict(int))
+    for r in rows:
+        by_batch[r["batch_id"]][(r["quantity"], r["unit_buyout"])] += r["listing_count"] or 1
+    removed, span, pairs = 0, 0, 0
+    for a, b in zip(batches, batches[1:]):
+        gap = b["observed_at"] - a["observed_at"]
+        if gap <= 0 or gap > MAX_SCAN_GAP_MS:
+            continue
+        before, after = by_batch.get(a["batch_id"], {}), by_batch.get(b["batch_id"], {})
+        removed += sum(max(0, n - after.get(k, 0)) * k[0] for k, n in before.items())
+        span += gap
+        pairs += 1
+    if not pairs or span < 0.04 * DAY_MS:
+        return None
+    return {"units_per_day": round(removed / (span / DAY_MS), 1), "method": "scan_churn_upper_bound",
+            "snapshots": pairs + 1, "span_days": round(span / DAY_MS, 2),
+            "caveat": "listings gone between your full scans (sold, cancelled, expired or relisted); upper bound"}
 
 
 def analyse_item(repo: SQLiteRepository, history: HistoryService, market_id: str, item_key: str,
