@@ -199,34 +199,56 @@ ns.on("PLAYER_LOGIN", collectProfessions)
 ns.on("SKILL_LINES_CHANGED", collectProfessions)
 
 -- ── recipes: exact reagents from the client's own schematic ─────────────────
--- The profession is asked PER RECIPE. The open window's profession (GetBaseProfessionInfo) can
--- lag behind when you switch between profession windows, which mislabelled recipes in <=0.5.1.
+-- The profession is asked PER RECIPE (see ns.recipeProfession).
 local function plainName(v) return type(v) == "string" and v ~= "" and not ns.isSecret(v) end
 
+-- Returns name, parentName, via. The recipe's OWN profession name comes first: on Forever the
+-- "parent"/"base" profession fields point elsewhere for some trades (Blacksmithing recipes report
+-- Mining as parent, First Aid reports Fishing...), which mislabelled recipes in <=0.5.2. The
+-- companion only falls back to the parent name when it doesn't recognise the own name.
 function ns.recipeProfession(id, fallback)
   local T = C_TradeSkillUI
   if T.GetProfessionInfoByRecipeID then
     local ok, info = ns.safe(T.GetProfessionInfoByRecipeID, id)
-    if ok and type(info) == "table" then
-      if plainName(info.parentProfessionName) then return info.parentProfessionName, "recipe" end
-      if plainName(info.professionName) then return info.professionName, "recipe" end
+    if ok and type(info) == "table" and plainName(info.professionName) then
+      return info.professionName, plainName(info.parentProfessionName) and info.parentProfessionName or nil, "recipe"
     end
   end
   if T.GetTradeSkillLineForRecipe then
-    local ok, skillLineID, skillLineName, parentID = ns.safe(T.GetTradeSkillLineForRecipe, id)
+    local ok, skillLineID, skillLineName = ns.safe(T.GetTradeSkillLineForRecipe, id)
     if ok then
-      local line = (type(parentID) == "number" and parentID > 0) and parentID or skillLineID
-      if type(line) == "number" and T.GetProfessionInfoBySkillLineID then
-        local ok2, info = ns.safe(T.GetProfessionInfoBySkillLineID, line)
-        if ok2 and type(info) == "table" then
-          if plainName(info.parentProfessionName) then return info.parentProfessionName, "skillLine" end
-          if plainName(info.professionName) then return info.professionName, "skillLine" end
+      if type(skillLineID) == "number" and T.GetProfessionInfoBySkillLineID then
+        local ok2, info = ns.safe(T.GetProfessionInfoBySkillLineID, skillLineID)
+        if ok2 and type(info) == "table" and plainName(info.professionName) then
+          return info.professionName, plainName(info.parentProfessionName) and info.parentProfessionName or nil, "skillLine"
         end
       end
-      if plainName(skillLineName) then return skillLineName, "skillLine" end
+      if plainName(skillLineName) then return skillLineName, nil, "skillLine" end
     end
   end
-  return fallback, "window"
+  return fallback, nil, "window"
+end
+
+-- /gi recipe <text>: show what the game reports for matching known recipes (for bug reports).
+function ns.debugRecipe(text)
+  local c = ns.char()
+  text = string.lower(text or "")
+  local shown = 0
+  for id, rec in pairs(c and c.recipes or {}) do
+    if type(rec) == "table" and rec.name and string.find(string.lower(rec.name), text, 1, true) then
+      local T = C_TradeSkillUI
+      local ok, info = ns.safe(T.GetProfessionInfoByRecipeID or function() end, id)
+      local okL, slID, slName, parentID = ns.safe(T.GetTradeSkillLineForRecipe or function() end, id)
+      ns.print(string.format("%s (%d): saved as %s via %s | byRecipe: %s / parent %s | skillLine: %s %s parent %s",
+        rec.name, id, tostring(rec.prof), tostring(rec.profVia),
+        ok and type(info) == "table" and tostring(info.professionName) or "n/a",
+        ok and type(info) == "table" and tostring(info.parentProfessionName) or "n/a",
+        okL and tostring(slID) or "n/a", okL and tostring(slName) or "", okL and tostring(parentID) or ""))
+      shown = shown + 1
+      if shown >= 5 then break end
+    end
+  end
+  if shown == 0 then ns.print("No saved recipe matches '" .. text .. "'.") end
 end
 
 local function collectRecipes()
@@ -235,16 +257,20 @@ local function collectRecipes()
   if not okIds or type(ids) ~= "table" then return end
   local c, t = ns.char(), ns.now()
   local profName
-  if C_TradeSkillUI.GetBaseProfessionInfo then
-    local okP, info = ns.safe(C_TradeSkillUI.GetBaseProfessionInfo)
-    if okP and type(info) == "table" then profName = info.professionName end
+  -- last-resort label: the open window's own profession (GetChildProfessionInfo), not its "base"
+  for _, fn in ipairs({ C_TradeSkillUI.GetChildProfessionInfo, C_TradeSkillUI.GetBaseProfessionInfo }) do
+    if not profName and fn then
+      local okP, info = ns.safe(fn)
+      if okP and type(info) == "table" and plainName(info.professionName) then profName = info.professionName end
+    end
   end
   local n = 0
   for _, id in ipairs(ids) do
     local okI, info = ns.safe(C_TradeSkillUI.GetRecipeInfo, id)
     if okI and type(info) == "table" and info.learned then
-      local prof, via = ns.recipeProfession(id, profName)
-      local rec = { name = info.name, prof = prof, profVia = via, diff = info.relativeDifficulty, t = t, reagents = {} }
+      local prof, parent, via = ns.recipeProfession(id, profName)
+      local rec = { name = info.name, prof = prof, profParent = parent, profVia = via, profFix = 2,
+                    diff = info.relativeDifficulty, t = t, reagents = {} }
       local okS, sch = ns.safe(C_TradeSkillUI.GetRecipeSchematic, id, false)
       if okS and type(sch) == "table" then
         rec.out = sch.outputItemID
@@ -275,11 +301,11 @@ ns.on("PLAYER_LOGIN", function()
     if not (c and c.recipes and ns.features.recipes) then return end
     local fixed = 0
     for id, rec in pairs(c.recipes) do
-      if type(rec) == "table" and rec.profVia ~= "recipe" and rec.profVia ~= "skillLine" then
-        local prof, via = ns.recipeProfession(id, nil)
+      if type(rec) == "table" and rec.profFix ~= 2 then
+        local prof, parent, via = ns.recipeProfession(id, nil)
         if prof then
           if prof ~= rec.prof then fixed = fixed + 1 end
-          rec.prof, rec.profVia = prof, via
+          rec.prof, rec.profParent, rec.profVia, rec.profFix = prof, parent, via, 2
         end
       end
     end

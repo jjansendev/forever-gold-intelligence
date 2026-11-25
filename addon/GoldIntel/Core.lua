@@ -1,7 +1,7 @@
 -- Gold Intel: core namespace, saved data, events, safe-call helpers.
 -- Target: WoW: Forever 1.60.1 (TOC 16001). Lua 5.1. No network, no automation, records only.
 local ADDON, ns = ...
-ns.VERSION = "0.5.2"
+ns.VERSION = "0.5.3"
 ns.EXPORT_SCHEMA = 1
 
 local frame = CreateFrame("Frame")
@@ -124,7 +124,10 @@ end)
 SLASH_GOLDINTEL1 = "/gi"
 SLASH_GOLDINTEL2 = "/goldintel"
 SlashCmdList.GOLDINTEL = function(msg)
-  msg = string.lower(msg or "")
+  msg = msg or ""
+  local cmd, rest = msg:match("^(%S*)%s*(.-)$")
+  if string.lower(cmd or "") == "recipe" then return ns.debugRecipe(rest) end
+  msg = string.lower(msg)
   if msg == "diag" then
     ns.runDiagnostics(true)
   elseif msg == "start" then
