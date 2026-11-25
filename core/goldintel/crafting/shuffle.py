@@ -27,6 +27,7 @@ class Price:
     basis: str
     observed_at: int | None = None
     demand_per_day: float | None = None
+    units_listed: int | None = None
 
 
 @dataclass
@@ -74,7 +75,7 @@ class ShuffleEngine:
         if p:
             consider(Plan("sell", item, p.value * (1 - self.cut),
                           {"price": p.value, "basis": p.basis, "cut": self.cut, "observed_at": p.observed_at,
-                           "demand_per_day": p.demand_per_day}))
+                           "demand_per_day": p.demand_per_day, "units_listed": p.units_listed}))
         if self.vsell.get(item):
             consider(Plan("vendor", item, float(self.vsell[item]), {"price": self.vsell[item]}))
         if depth > 0 and item not in path:
@@ -127,7 +128,8 @@ class ShuffleEngine:
         best: Plan | None = None
         p = self.ah(item)
         if p:
-            best = Plan("ah", item, float(p.value), {"price": p.value, "basis": p.basis, "observed_at": p.observed_at})
+            best = Plan("ah", item, float(p.value), {"price": p.value, "basis": p.basis, "observed_at": p.observed_at,
+                                                     "units_listed": p.units_listed, "demand_per_day": p.demand_per_day})
         if self.vbuy.get(item) and (best is None or self.vbuy[item] < best.value):
             best = Plan("vendor_buy", item, float(self.vbuy[item]), {"price": self.vbuy[item]})
         if depth > 0 and item not in path:
@@ -163,10 +165,12 @@ class ShuffleEngine:
             profit = best.value - buy.value
             if profit <= 0 or profit / buy.value < min_roi:
                 continue
+            sells = _final_sales(best)
             found.append({"start_item": item, "buy": _plan_dict(buy), "route": _plan_dict(best),
+                          "demand": demand_summary(sells, buy),
                           "profit_per_unit": round(profit, 1), "roi": round(profit / buy.value, 4),
                           "steps": _count_steps(best), "professions": sorted(_professions(best)),
-                          "needs_enchanting": _has(best, "disenchant"), "sells": _final_sales(best),
+                          "needs_enchanting": _has(best, "disenchant"), "sells": sells,
                           "uses_disenchant_data": _has(best, "disenchant")})
         # The same chain shows up once per reagent you could "start" from; keep one row per chain,
         # starting from the input you spend the most on.
@@ -179,6 +183,35 @@ class ShuffleEngine:
             if sig not in by_sig or f["spend_per_run"] > by_sig[sig]["spend_per_run"]:
                 by_sig[sig] = f
         return sorted(by_sig.values(), key=lambda s: -s["profit_per_run"])
+
+
+DEMAND_SHARE = 0.25          # share of a market's estimated sales you can expect to win
+
+
+def demand_summary(sells: list[dict], buy: Plan) -> dict:
+    """How much of this shuffle the markets can take per day. For each product sold on the AH: its
+    estimated demand (upper bound) x 25% you might capture, divided by how many units one input
+    yields -> inputs per day that product can absorb. The tightest product is the bottleneck.
+    Vendor sales have unlimited demand."""
+    limits, unknown = [], []
+    for s in sells:
+        if s["how"] == "vendor" or s["qty"] <= 0:
+            continue
+        d = s.get("demand_per_day")
+        if d is None:
+            unknown.append(s["item"])
+        else:
+            limits.append((d * DEMAND_SHARE / s["qty"], s["item"], d))
+    if unknown:
+        level, per_day, bottleneck = "unknown", None, unknown[0]
+    elif not limits:
+        level, per_day, bottleneck = "unlimited (vendor)", None, None
+    else:
+        per_day, bottleneck, d = min(limits)
+        level = "high" if d >= 100 else "medium" if d >= 10 else "low" if d > 0 else "none seen"
+        per_day = round(per_day, 1)
+    return {"level": level, "inputs_per_day": per_day, "bottleneck_item": bottleneck, "share": DEMAND_SHARE,
+            "input_listed": buy.detail.get("units_listed"), "input_demand_per_day": buy.detail.get("demand_per_day")}
 
 
 def _signature(d: dict) -> tuple:
@@ -229,8 +262,8 @@ def _final_sales(p: Plan, mult: float = 1.0) -> list[dict]:
     """What you end up selling per unit of the starting item."""
     out: list[dict] = []
     if p.kind in ("sell", "vendor"):
-        return [{"item": p.item, "qty": round(mult, 3), "how": "AH" if p.kind == "sell" else "vendor",
-                 "demand_per_day": p.detail.get("demand_per_day")}]
+        return [{"item": p.item, "qty": round(mult, 6), "how": "AH" if p.kind == "sell" else "vendor",
+                 "demand_per_day": p.detail.get("demand_per_day"), "units_listed": p.detail.get("units_listed")}]
     per = 1.0 / p.detail["uses"] if p.kind == "craft" else 1.0
     for c in p.children:
         out += _final_sales(c, mult * per * c.detail.get("qty", 1))

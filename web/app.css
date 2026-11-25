@@ -105,3 +105,5 @@ a.pill { text-decoration: none; cursor: pointer; }
 .pill-button:hover { background: rgba(212,175,55,.28); }
 .pill-button:disabled { opacity: .6; cursor: default; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 4px rgba(212,175,55,.15); } }
+/* wide tables scroll inside their box instead of widening the whole page */
+main, #view, .grid > *, .card { min-width: 0; }

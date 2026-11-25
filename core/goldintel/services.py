@@ -205,7 +205,7 @@ class Services:
                 a = analyse_item(self.repo, self.h, market_id, str(item), now)
                 v = a.market_value if a.live and a.market_value else a.hist_median_30d
                 cache[item] = Price(v, "AH now" if a.live and a.market_value else "AH 30-day median", a.observed_at,
-                                    a.demand.get("units_per_day")) if v else None
+                                    a.demand.get("units_per_day"), a.units) if v else None
             return cache[item]
 
         items_info: dict[int, dict] = {}

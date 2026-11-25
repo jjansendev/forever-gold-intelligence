@@ -82,3 +82,22 @@ def test_selling_as_is_is_not_reported():
 def test_depth_limits_the_number_of_conversions():
     out = build().shuffles(MKT, depth=1)                   # depth 1: only one conversion
     assert out["shuffles"] and all(s["steps"] <= 1 for s in out["shuffles"])
+
+
+def test_demand_summary_finds_the_bottleneck():
+    from goldintel.crafting.shuffle import Plan, demand_summary
+    buy = Plan("ah", 1, 10.0, {"units_listed": 500, "demand_per_day": 40.0})
+    sells = [{"item": 2, "qty": 0.5, "how": "AH", "demand_per_day": 100.0},     # absorbs 100*.25/.5 = 50 inputs/day
+             {"item": 3, "qty": 2.0, "how": "AH", "demand_per_day": 40.0},      # absorbs 40*.25/2 = 5 inputs/day
+             {"item": 4, "qty": 1.0, "how": "vendor", "demand_per_day": None}]  # vendor: unlimited
+    d = demand_summary(sells, buy)
+    assert d["inputs_per_day"] == 5.0 and d["bottleneck_item"] == 3 and d["level"] == "medium"
+    assert d["input_listed"] == 500
+    assert demand_summary([{"item": 2, "qty": 1, "how": "AH", "demand_per_day": None}], buy)["level"] == "unknown"
+    assert demand_summary([{"item": 4, "qty": 1, "how": "vendor"}], buy)["level"] == "unlimited (vendor)"
+
+
+def test_shuffles_carry_demand():
+    res = build().shuffles(MKT)
+    s = find(res, ORE)
+    assert "demand" in s and s["demand"]["bottleneck_item"] in (DUST, None) and s["demand"]["input_listed"] == 20

@@ -1048,10 +1048,26 @@ route("shuffles", "Profession Shuffles", async () => {
   const de = h("input", { type: "checkbox", checked: sf.de });
   const batch = h("input", { type: "number", min: 1, value: sf.batch, style: { width: "80px" } });
   const multiOnly = h("input", { type: "checkbox", checked: !!sf.multi });
+  const demandSel = h("select", {}, [["any", "Any (incl. unknown)"], ["known", "Known demand only"], ["low", "Low or better"], ["medium", "Medium or better"], ["high", "High"]]
+    .map(([v, l]) => h("option", { value: v, selected: v === (sf.demand || "any") }, l)));
   const out = h("div", {}, loading());
   let names = {};
   const nm = (id) => names[String(id)] || "item " + id;
   const KIND = { ah: "buy on AH", vendor_buy: "buy from vendor", craft: "craft", disenchant: "disenchant", sell: "sell on AH", vendor: "sell to vendor" };
+
+  const demandRank = (d) => ({ unknown: -1, "none seen": 0, low: 1, medium: 2, high: 3 })[d.level] ?? 3;   // vendor = unlimited
+  function shuffleDemand(d, n) {
+    const cls = { high: "ok", medium: "ok", low: "warn", "none seen": "bad", unknown: "" }[d.level] ?? "ok";
+    const days = d.inputs_per_day ? Math.round((n / d.inputs_per_day) * 10) / 10 : null;
+    return h("span", { title: demandText(d, n) }, h("span", { class: "pill " + cls }, d.level),
+      d.inputs_per_day !== null ? h("span", { class: "muted" }, ` ~${d.inputs_per_day} inputs/d${days !== null ? ` · ${days}d for ${n}` : ""}`) : null);
+  }
+  function demandText(d, n) {
+    const input = d.input_listed ? ` ${d.input_listed} of the input listed now${d.input_demand_per_day ? `, ~${d.input_demand_per_day} bought per day` : ""}.` : "";
+    if (d.level === "unknown") return `Demand: unknown for ${nm(d.bottleneck_item)} (needs Blizzard data or 2+ full scans within 48h).${input}`;
+    if (d.level.startsWith("unlimited")) return `Demand: everything ends at a vendor, so there's no market limit.${input}`;
+    return `Demand: the markets can absorb about ${d.inputs_per_day} inputs per day (bottleneck: ${nm(d.bottleneck_item)}, assuming you win ${pct(d.share)} of its estimated sales, an upper bound). A batch of ${n} would take about ${Math.round(n / d.inputs_per_day * 10) / 10} day(s) to sell.${input}`;
+  }
 
   function chain(r) {               // one-line summary of the main path
     const parts = [];
@@ -1086,7 +1102,7 @@ route("shuffles", "Profession Shuffles", async () => {
   }
 
   async function load() {
-    const f = { depth: depth.value, roi: roi.value, de: de.checked, batch: batch.value, multi: multiOnly.checked };
+    const f = { depth: depth.value, roi: roi.value, de: de.checked, batch: batch.value, multi: multiOnly.checked, demand: demandSel.value };
     store.set("shuffle.filters", f); store.set("shuffle.char", charSel.value);
     out.replaceChildren(loading("Searching craft and disenchant chains…"));
     try {
@@ -1106,20 +1122,24 @@ route("shuffles", "Profession Shuffles", async () => {
           { key: "profit_per_run", label: "Profit per run*", num: true, render: (r) => money(Math.round(r.profit_per_run)) },
           { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
           { key: "batch", label: `Profit per ${n} input`, num: true, sortVal: (r) => r.profit_per_unit, render: (r) => money(Math.round(r.profit_per_unit * n)) },
+          { key: "demand", label: "Demand", sortVal: (r) => r.demand.inputs_per_day ?? (r.demand.level.startsWith("unlimited") ? 1e9 : -1), render: (r) => shuffleDemand(r.demand, n) },
           { key: "sells", label: "You end up selling", render: (r) => r.sells.map((x) => `${(Math.round(x.qty * n * 10) / 10).toLocaleString()} ${nm(x.item)}${x.demand_per_day ? ` (~${x.demand_per_day}/d)` : ""}`).join(", ") }],
-          d.shuffles.filter((r) => !multiOnly.checked || r.steps > 1), { id: "shuffles", sort: { key: "profit_per_run", asc: false },
+          d.shuffles.filter((r) => (!multiOnly.checked || r.steps > 1) && demandRank(r.demand) >= ({ any: -2, known: 0, low: 1, medium: 2, high: 3 }[f.demand || "any"])),
+          { id: "shuffles", sort: { key: "profit_per_run", asc: false },
             detail: (r) => [`For ${n} ${nm(r.start_item)} bought at ${moneyText(r.buy.value)} each (${KIND[r.buy.kind]}${r.buy.basis ? ", " + r.buy.basis : ""}) = ${moneyText(r.buy.value * n)}:`,
               ...tree(r.route, n, 0, []), "", `Expected profit: ${moneyText(r.profit_per_unit * n)} (${pct(r.roi)} ROI). Estimates from current prices — check them before buying a large batch.`,
+              demandText(r.demand, n),
               ...d.notes.map((x) => "- " + x)].join("\n"),
             empty: "No profitable shuffles with current prices and your known recipes. Recipes come from the addon (open each profession window once); disenchant data downloads from Everloot in the background." }));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
-  [charSel, depth, de, multiOnly].forEach((x) => x.addEventListener("change", load));
+  [charSel, depth, de, multiOnly, demandSel].forEach((x) => x.addEventListener("change", load));
   [roi, batch].forEach((x) => x.addEventListener("change", load));
   load();
   return h("div", { class: "grid" },
     h("div", { class: "toolbar" }, h("label", {}, "Recipes of", charSel), h("label", {}, "Up to", depth), h("label", {}, "Min ROI %", roi),
       h("label", {}, "Batch size", batch), h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" } }, de, "Include disenchanting"),
+      h("label", {}, "Demand", demandSel),
       h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" }, title: "Single crafts are also on Crafting Profits" }, multiOnly, "Multi-step only")),
     h("p", { class: "note" }, "Shuffles turn something you can buy into something worth more through a chain of conversions you can actually do: crafting with recipes your characters know, and disenchanting if one of them is an enchanter (e.g. ore → bars → gear → disenchant → enchanting materials). Each row is one chain, after the AH cut, starting from the input you spend most on."),
     out);
