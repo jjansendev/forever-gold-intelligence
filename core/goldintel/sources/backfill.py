@@ -19,6 +19,8 @@ from .http import HttpClient, HttpError, RateLimited
 
 log = logging.getLogger("goldintel.backfill")
 REFETCH_AFTER_MS = 6 * 3_600_000      # their public data is hourly with 7 days of history
+EMPTY_REFETCH_MS = 3 * 86_400_000     # an item they had nothing for (or errored on): ask again in 3 days
+SPARSE_DAYS_PER_ITEM = 1.5            # below this, a run is mostly wasted: next run in a day, not an hour
 DEFAULT_SPACING_S = 1.25              # ~48 requests/minute, under the 60/minute anonymous limit
 DEFAULT_BUDGET = 300                  # items per run
 SETTING = "ahfyi_backfill"
@@ -38,9 +40,9 @@ def candidates(repo: SQLiteRepository, market_id: str, now: int, limit: int) -> 
         """SELECT o.item_id, SUM(o.quantity) units FROM auction_observation o
            LEFT JOIN external_fetch f ON f.source='ahfyi' AND f.market_id=o.market_id AND f.item_key=o.item_key
            WHERE o.market_id=? AND o.observed_at>=? AND instr(o.item_key, '|')=0 AND o.source<>'ahfyi'
-             AND (f.fetched_at IS NULL OR f.fetched_at < ?)
+             AND (f.fetched_at IS NULL OR f.fetched_at < CASE WHEN f.status='ok' THEN ? ELSE ? END)
            GROUP BY o.item_id ORDER BY units DESC LIMIT ?""",
-        (market_id, now - 3 * 86_400_000, now - REFETCH_AFTER_MS, limit))
+        (market_id, now - 3 * 86_400_000, now - REFETCH_AFTER_MS, now - EMPTY_REFETCH_MS, limit))
     return [r["item_id"] for r in rows]
 
 
@@ -114,17 +116,28 @@ class BackfillWorker:
             self._wake.wait(self.first_delay_s)
             while True:
                 self._wake.clear()
+                wait = self.every_s
                 with self._lock:
                     try:
                         st = run_backfill(self.db_path)
                         log.info("backfill: %s/%s items, %s days", st["done"], st["total"], st["days"])
+                        wait = next_wait(st, self.every_s)
                     except Exception as e:  # noqa: BLE001 - never kill the server
                         log.error("backfill failed: %s", e)
-                self._wake.wait(self.every_s)
+                self._wake.wait(wait)
 
         self.thread = threading.Thread(target=loop, name="goldintel-backfill", daemon=True)
         self.thread.start()
         return self.thread
+
+
+def next_wait(status: dict, every_s: float) -> float:
+    """auctionhouse.fyi covers Forever thinly (often 0-1 days per item): when a run brings back little,
+    wait a day instead of an hour, so the app isn't making hundreds of near-empty requests hourly."""
+    done = status.get("done") or 0
+    if done >= 20 and (status.get("days") or 0) / done < SPARSE_DAYS_PER_ITEM:
+        return max(every_s, 86_400)
+    return every_s
 
 
 def enabled() -> bool:

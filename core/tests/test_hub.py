@@ -202,3 +202,19 @@ def test_quality_issue_is_recorded_once_per_item_day(tmp_path):
     rows = r.quality_issues("source_disagreement")
     assert len(rows) == 2 and rows[0]["detail"] in ("a=4", "x")
     r.close()
+
+
+def test_next_check_follows_the_publish_schedule():
+    now = T0 + 30 * 60_000
+    assert hub.next_check_s({"state": "ok", "manifest_at": T0}, now, 900) == 900          # 36 min away: cap 15
+    assert hub.next_check_s({"state": "ok", "manifest_at": T0}, T0 + 60 * 60_000, 900) == 360   # 6 min to go
+    assert hub.next_check_s({"state": "ok", "manifest_at": T0}, T0 + 70 * 60_000, 900) == 360   # late: every 10 min
+    assert hub.next_check_s({"state": "ok", "manifest_at": T0, "remaining": 40}, now, 900) == 60
+    assert hub.next_check_s({"state": "error"}, now, 900) == 900
+
+
+def test_sparse_backfill_waits_a_day():
+    from goldintel.sources.backfill import next_wait
+    assert next_wait({"done": 300, "days": 120}, 3600) == 86_400        # 0.4 days per item: not worth hourly
+    assert next_wait({"done": 300, "days": 2000}, 3600) == 3600
+    assert next_wait({"done": 5, "days": 0}, 3600) == 3600

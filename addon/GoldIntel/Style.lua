@@ -245,6 +245,7 @@ function ui.list(parent, rowH, opts)
 
   local function makeRow(i)
     local r = CreateFrame("Button", nil, L)
+    r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     r:SetHeight(rowH)
     r:SetPoint("TOPLEFT", 0, -(i - 1) * rowH)
     r:SetPoint("TOPRIGHT", -6, -(i - 1) * rowH)

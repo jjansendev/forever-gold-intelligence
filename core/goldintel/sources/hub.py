@@ -219,6 +219,26 @@ def hub_is_fresh(repo: SQLiteRepository, now: int, within_ms: int = 2 * 3_600_00
     return last.get("state") == "ok" and last.get("manifest_at") is not None and now - int(last["manifest_at"]) < within_ms
 
 
+PUBLISH_EVERY_MS = 3_600_000
+PUBLISH_SLACK_MS = 6 * 60_000        # GitHub starts scheduled runs a few minutes late; a run takes a few
+
+
+def next_check_s(r: dict, now: int, every_s: float) -> float:
+    """When to look again: just after the repo's next hourly publish rather than on a fixed 15-minute
+    beat (fresher data, fewer requests). Still within [1 min, every_s]; more work left -> soon."""
+    if r.get("state") != "ok":
+        return every_s
+    if r.get("remaining"):
+        return 60
+    at = r.get("manifest_at")
+    if not at:
+        return every_s
+    nxt = int(at) + PUBLISH_EVERY_MS + PUBLISH_SLACK_MS
+    while nxt <= now:
+        nxt += 10 * 60_000                # late publish: keep checking every 10 minutes
+    return max(60.0, min(every_s, (nxt - now) / 1000))
+
+
 class HubWorker:
     """Checks the data repo every 15 minutes (the manifest is a few KB; files download once)."""
 
@@ -242,7 +262,7 @@ class HubWorker:
                 r = self.run_now()
                 if r.get("state") == "ok":
                     log.info("data repo: %s new files, %s observations", r.get("new_files"), r.get("accepted"))
-                self._wake.wait(self.every_s)
+                self._wake.wait(next_check_s(r, now_ms(), self.every_s))
                 time.sleep(0.5)
 
         t = threading.Thread(target=loop, name="goldintel-hub", daemon=True)

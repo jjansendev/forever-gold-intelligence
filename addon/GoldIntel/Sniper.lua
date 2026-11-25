@@ -79,7 +79,8 @@ local function readResults(from)
       SN.seen[id] = true
       D.seen(id, price)
       local mine = r.containsOwnerItem and A.mine[id] and A.mine[id] <= price
-      local v = not mine and ns.snipeValue(id, price)
+      local ignored = GoldIntelDB.settings.sniperIgnore and GoldIntelDB.settings.sniperIgnore[id]
+      local v = not mine and not ignored and ns.snipeValue(id, price)
       if v then
         local prev = SN.byId[id]
         local hit = { id = id, price = price, qty = num(r.totalQuantity) or 1, kind = v.kind, profit = v.profit,
@@ -175,6 +176,7 @@ function ns.sniperRows()
     out[#out + 1] = { id = h.id, left = (h.qty > 1 and (h.qty .. "x ") or "") .. ns.itemName(h.id),
                       right = ns.money(h.price) .. " +" .. ns.money(h.profit), hit = h,
                       note = string.format("%s: %s. Buys at or under %s each. Seen %s.", h.kind, label, ns.money(h.max), ns.ago(ns.now() - h.t)),
+                      hint = "Click: buy it (search first)   Right-click: never snipe this item",
                       color = h.kind == "vendor" and ns.ui.C.good or nil }
   end
   return out
@@ -270,6 +272,17 @@ end)
 ns.on("ADDON_LOADED", function(_, name)
   if name == "GoldIntel" then SN.manual = GoldIntelDB.settings.sniperManual and true or false end
 end)
+
+-- Right-click a hit: never show this item again (/gi snipe clear brings them all back).
+function ns.sniperIgnore(id)
+  local S = GoldIntelDB.settings
+  S.sniperIgnore = S.sniperIgnore or {}
+  S.sniperIgnore[id] = true
+  SN.byId[id] = nil
+  rebuild()
+  if ns.sell then ns.sell.message = ns.itemName(id) .. " won't be sniped again (/gi snipe clear to undo)." end
+  ns.emit("AHPANEL")
+end
 
 function GoldIntel_SniperToggle() ns.sniperToggle() end
 BINDING_NAME_GOLDINTEL_SNIPER = "Sniper on/off"

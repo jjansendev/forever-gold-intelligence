@@ -231,3 +231,17 @@ def test_disenchant_value_and_my_items_verdict(db):
     repo.commit()
     assert {e["item_id"]: e for e in svc.my_items(MKT)["items"]}[88_000_001]["verdict"] == "disenchant"
     assert svc.item_detail(MKT, "88000001")["disenchant"]["value"] == d["value"]
+
+
+def test_item_finder_and_every_house(db):
+    repo = SQLiteRepository(db)
+    svc = Services(repo)
+    k = repo.one("SELECT item_key FROM price_daily WHERE market_id=? AND instr(item_key,'|')=0 LIMIT 1", (MKT,))["item_key"]
+    name = repo.items([int(k)])[int(k)]["name"]
+    hits = svc.item_names(name[:4], MKT)
+    assert any(h["item_id"] == int(k) and h["priced"] for h in hits)
+    assert svc.item_names("a", MKT) == [] and svc.item_names(k, MKT)[0]["item_id"] == int(k)
+    houses = svc.item_houses(MKT, k)
+    assert houses and houses[0]["here"] and houses[0]["market_id"] == MKT
+    ev = svc.upcoming_events()
+    assert ev and all(e["days_until"] >= 0 for e in ev) and ev == sorted(ev, key=lambda e: e["day"])

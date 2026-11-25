@@ -89,6 +89,7 @@ class App:
         r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), _int(q, "limit", 100)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
         r("GET", r"/api/flips", self.flips)
+        r("GET", r"/api/item-names", lambda s, q, b: s.item_names(q.get("q", ""), q.get("market") or None))
         r("GET", r"/api/posting-rules", self.get_post_rules)
         r("POST", r"/api/posting-rules", self.set_post_rules)
         r("GET", r"/api/events", lambda s, q, b: s.repo.query("SELECT * FROM content_event ORDER BY day"))

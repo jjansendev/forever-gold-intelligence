@@ -80,6 +80,20 @@ function T.disenchant_value_and_verdict(ns)
   expect(ns.data.verdict(6000, "horde").disenchant, "enchanter: disenchant beats the vendor's 30c")
 end
 
+function T.other_house_and_flip_margin_both_ways(ns)
+  -- at Horde: Linen lowest 110 here, Neutral usual 200 -> 200 x 0.85 - 110 = 60 a unit
+  local all = {}
+  for _, l in ipairs(ns.tooltipLines(2589)) do all[#all + 1] = l[1] .. "=" .. tostring(l[2]) end
+  all = table.concat(all, "\n")
+  expect(all:find("Flip there=+", 1, true) and all:find("(54%)", 1, true), all)
+  MOCK.subzone = "Booty Bay"
+  fire("AUCTION_HOUSE_SHOW")
+  all = {}
+  for _, l in ipairs(ns.tooltipLines(2589)) do all[#all + 1] = l[1] .. "=" .. tostring(l[2]) end
+  all = table.concat(all, "\n")
+  expect(all:find("Horde AH=", 1, true), "at Neutral: your faction's price: " .. all)
+end
+
 function T.no_data_no_lines(ns)
   GoldIntelData = nil
   expectEq(#ns.tooltipLines(2589), 0)

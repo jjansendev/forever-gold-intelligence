@@ -25,6 +25,8 @@ PAGES = [
     "/api/leveling", "/api/shuffles", "/api/farming", "/api/world", "/api/deals", "/api/my-items",
     "/api/scorecard", "/api/best-days", "/api/shopping-list&items=", "/api/guides", "/api/ledger",
     "/api/characters", "/api/portfolio", "/api/watchlist", "/api/alerts", "/api/settings", "/api/meta",
+    "/api/swing", "/api/events/1/plan", "/api/events/2/plan", "/api/events/3/plan", "/api/posting-rules",
+    "/api/sales", "/api/hub", "/api/version", "/api/flips&short=1",
 ]
 
 

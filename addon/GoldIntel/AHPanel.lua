@@ -496,13 +496,22 @@ local function build()
   local f = ui.window("GoldIntelAHPanel", AuctionHouseFrame or UIParent, 392, 470, "Gold Intel",
     { movable = false, escape = false, onClose = function(self) self.closedThisVisit = true end })
   if AuctionHouseFrame then f:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 4, -56) else f:SetPoint("CENTER") end
-  f.tabs = ui.tabs(f.body, TABS, function(i) tab = i; if ns.sell then ns.sell.message = nil end; refresh() end, 54)
+  f.tabs = ui.tabs(f.body, TABS, function(i)
+    tab = i
+    GoldIntelDB.settings.ahTab = TABS[i]                -- open on the same tab next time
+    if ns.sell then ns.sell.message = nil end
+    refresh()
+  end, 54)
+  for i, n in ipairs(TABS) do if n == GoldIntelDB.settings.ahTab then tab = i end end
   f.tabs:SetPoint("TOPLEFT")
   f.tabs:SetPoint("TOPRIGHT")
   f.hint = ui.text(f.body, "tiny", ui.C.muted)
   f.hint:SetPoint("TOPLEFT", 2, -30)
-  f.list = ui.list(f.body, 26, { onClick = function(d)
-    if d.hit then return ns.sniperTake(d.hit) end
+  f.list = ui.list(f.body, 26, { onClick = function(d, mouse)
+    if d.hit then
+      if mouse == "RightButton" then return ns.sniperIgnore(d.hit.id) end
+      return ns.sniperTake(d.hit)
+    end
     A.search(d.id, d.max)
     if A.target then A.target.want = d.want end
     if ns.sell then ns.sell.message = nil end

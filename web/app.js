@@ -217,7 +217,40 @@ function route(name, title, fn) { routes[name] = { title, fn }; }
 function mq(extra = "") { return "market=" + encodeURIComponent(state.market || "") + extra; }
 
 function applyStreamer() { document.body.classList.toggle("streamer", !!store.get("streamer", false)); }
+// ── item finder (top bar): type a name, Enter or click jumps to its page; "/" focuses it ──
+function setupFinder() {
+  const input = $("#finder"), list = $("#finder-list");
+  if (!input) return;
+  let items = [], on = -1, seq = 0, timer = null;
+  const paint = () => {
+    list.replaceChildren(...items.map((it, i) => h("a", { href: "#/item/" + it.item_id, class: i === on ? "on" : "",
+      onmousedown: (e) => { e.preventDefault(); go(it); } }, qname(it.name, it.quality, String(it.item_id)),
+      it.priced ? null : h("span", { class: "sub" }, " no prices at this house"))));
+    list.hidden = !items.length;
+  };
+  const go = (it) => { location.hash = "#/item/" + it.item_id; input.value = ""; items = []; paint(); input.blur(); };
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const q = input.value.trim(), my = ++seq;
+      if (q.length < 2 && !/^\d+$/.test(q)) { items = []; return paint(); }
+      try { const r = await apiFetch("/api/item-names?" + mq("&q=" + encodeURIComponent(q))); if (my === seq) { items = r; on = r.length ? 0 : -1; paint(); } } catch { /* offline */ }
+    }, 120);
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { on = Math.min(items.length - 1, on + 1); paint(); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { on = Math.max(0, on - 1); paint(); e.preventDefault(); }
+    else if (e.key === "Enter" && items[on]) go(items[on]);
+    else if (e.key === "Escape") { items = []; paint(); input.blur(); }
+  });
+  input.addEventListener("blur", () => setTimeout(() => { list.hidden = true; }, 150));
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); input.focus(); }
+  });
+}
+
 async function boot() {
+  setupFinder();
   applyStreamer();
   try {
     state.status = await api("/api/status");
@@ -405,6 +438,14 @@ route("overview", "Overview", async () => {
       best("Best flip", o.best_flip, (f) => h("div", {}, h("div", { class: "kpi" }, money(f.expected_net_profit)),
         h("div", { class: "sub" }, `${f.name || f.item_key} · buy ≤ `, money(f.buy_below), ` · ROI ${pct(f.roi)} · risk ${f.risk}`)))),
     h("div", { class: "grid g2" },
+      best("Best Neutral ⇄ Faction flip", o.best_cross, (c) => h("a", { href: "#/cross", style: { color: "inherit", textDecoration: "none" } },
+        h("div", { class: "kpi" }, money(c.profit)),
+        h("div", { class: "sub" }, `${c.name || c.item_key} · ${c.direction} · ${c.units} at ≤ `, money(c.buy_below), ` · ROI ${pct(c.roi)}`))),
+      card("Coming up", (o.next_events || []).length ? h("div", {}, ...o.next_events.map((e) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
+        h("a", { href: "#/events/" + e.event_id }, e.name.replace(/\s*\(.*\)$/, "")),
+        h("span", { class: "pill" + (e.days_until <= 3 ? " warn" : "") }, e.days_until === 0 ? "today" : `in ${e.days_until} d`))))
+        : h("div", { class: "empty" }, "No events. Add some on Content Events."))),
+    h("div", { class: "grid g2" },
       card("Market alerts", o.alerts.length ? table([
         { key: "item_key", label: "Item", render: (r) => r.name || r.item_key }, { key: "direction", label: "When" },
         { key: "threshold", label: "Threshold", num: true, render: (r) => money(r.threshold) },
@@ -492,6 +533,14 @@ route("item", "Item market analysis", async (key) => {
           points: [[d.forecast.from_day * 86400000, hist.length ? hist[hist.length - 1][1] : null]].concat(d.forecast.days.map((x) => [(d.forecast.from_day + x.h) * 86400000, x.mid])),
           band: d.forecast.days.map((x) => [(d.forecast.from_day + x.h) * 86400000, x.lo, x.hi]) }] : [])),
       d.forecast ? forecastNote(d.forecast) : null),
+    (d.houses || []).length > 1 ? card(["At every house", info("This item at each house you have prices for. Flip: buy the cheapest listing here, sell at its usual (30-day median) price there, after that house's AH cut. An estimate: prices move, and you have to carry it there.")],
+      table([{ key: "market_id", label: "House", render: (r) => h("span", {}, marketLabel(r.market_id), r.here ? h("span", { class: "pill" }, " here") : null) },
+        { key: "current_min", label: "Cheapest", num: true, render: (r) => money(r.current_min) },
+        { key: "median_30d", label: "Usual", num: true, render: (r) => money(r.median_30d) },
+        { key: "units", label: "Listed", num: true },
+        { key: "demand_per_day", label: "Sold/day*", num: true },
+        { key: "flip_profit", label: "Flip from here", num: true, render: (r) => r.flip_profit == null ? "" : h("span", { class: r.flip_profit > 0 ? "up" : "down" }, money(r.flip_profit), r.flip_roi != null ? ` (${pct(r.flip_roi)})` : "") },
+        { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], d.houses, { id: "houses" })) : null,
     h("div", { class: "grid g2" },
       card(["Cost by quantity", info("What buying N units costs right now, walking the cheapest listings of the latest full scan.")],
         d.depth ? table([{ key: "n", label: "Buy", render: (r) => r.n + " units" },

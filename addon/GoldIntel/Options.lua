@@ -193,7 +193,8 @@ SlashCmdList.GOLDINTEL = function(msg)
     elseif key == "roi" and tonumber(val) then S.sniperRoi = math.max(1, math.min(500, tonumber(val)))
     elseif key == "min" and val ~= "" then S.sniperMinProfit = ns.parseMoney(val) or S.sniperMinProfit
     elseif key == "sound" then S.sniperSound = not (S.sniperSound ~= false)
-    elseif key then ns.print("Usage: /gi snipe pct <n> | roi <n> | min <amount, e.g. 20s> | sound") end
+    elseif key == "clear" then S.sniperIgnore = {}; ns.print("Sniper: ignored items cleared.")
+    elseif key then ns.print("Usage: /gi snipe pct <n> | roi <n> | min <amount, e.g. 20s> | sound | clear") end
     ns.print(string.format("Sniper: resale under %d%% of usual, at least %d%% return and %s profit per item, sound %s.",
       S.sniperPct or 40, S.sniperRoi or 20, ns.money(S.sniperMinProfit or 2000), S.sniperSound == false and "off" or "on"))
   elseif cmd == "selljunk" then

@@ -224,6 +224,45 @@ class Services:
         return {"days": days, "totals": tot, "items": items, "recent": recent,
                 "note": "From your auction mail (addon 0.7.0+), recorded when you open the mailbox. Sell-through = sold / (sold + expired)."}
 
+    # ── quick lookups ───────────────────────────────────────────────────────
+    def item_names(self, q: str, market_id: str | None = None, limit: int = 12) -> list[dict]:
+        """Autocomplete: items whose name contains q (or the id), ones priced at this house first."""
+        q = (q or "").strip()
+        if len(q) < 2 and not q.isdigit():
+            return []
+        rows = self.repo.query(
+            """SELECT i.item_id, i.name, i.quality,
+                      EXISTS(SELECT 1 FROM price_daily p WHERE p.market_id=? AND p.item_key=CAST(i.item_id AS TEXT)) priced
+               FROM item i WHERE i.name LIKE ? OR i.item_id=?
+               ORDER BY priced DESC, (i.name LIKE ?) DESC, length(i.name) LIMIT ?""",
+            (market_id or "", f"%{q}%", int(q) if q.isdigit() else -1, f"{q}%", int(limit)))
+        return [{"item_id": r["item_id"], "name": r["name"], "quality": r["quality"], "priced": bool(r["priced"])} for r in rows]
+
+    def item_houses(self, market_id: str, item_key: str) -> list[dict]:
+        """The item at every house you have prices for, and what buying it here and selling there makes
+        per unit after that house's cut (buy at the cheapest listing here; sell at its usual price there)."""
+        today = epoch_day(self.clock())
+        mids = [r["market_id"] for r in self.repo.query(
+            "SELECT DISTINCT p.market_id FROM price_daily p JOIN market m USING (market_id) WHERE p.item_key=? "
+            "AND p.day>=? AND m.provisional=0", (item_key, today - 14))]
+        here = analyse_item(self.repo, self.h, market_id, item_key, self.clock())
+        buy = here.current_min if here.live else None
+        out = []
+        for m in mids:
+            a = analyse_item(self.repo, self.h, m, item_key, self.clock())
+            cut = FEES.cut_rate.get(self.house_type(m), 0.15)
+            sell = a.hist_median_30d or (a.market_value if a.live else None)
+            row = {"market_id": m, "house_type": self.house_type(m), "here": m == market_id,
+                   "market_value": a.market_value if a.live else None, "median_30d": a.hist_median_30d,
+                   "current_min": a.current_min if a.live else None, "units": a.units if a.live else None,
+                   "demand_per_day": a.demand.get("units_per_day"), "observed_at": a.observed_at, "cut_rate": cut}
+            if m != market_id and buy and sell:
+                net = sell * (1 - cut)
+                row["flip_profit"] = round(net - buy)
+                row["flip_roi"] = round((net - buy) / buy, 4)
+            out.append(row)
+        return sorted(out, key=lambda r: (not r["here"], -(r.get("flip_profit") or -10**12)))
+
     # ── forecasts / swing trades ────────────────────────────────────────────
     def price_forecast(self, market_id: str, item_key: str, horizon: int = 7, check_h: int = 3,
                        history_days: int = 60) -> dict | None:
@@ -370,7 +409,11 @@ class Services:
             fcast = self.price_forecast(market_id, item_key)
         except Exception:  # noqa: BLE001 - a forecast must never break the item page
             fcast = None
-        return {"forecast": fcast, "analysis": a.to_dict(), "meta": meta, "variant": variant, "history": hist, "disenchant": de,
+        try:
+            houses = self.item_houses(market_id, item_key)
+        except Exception:  # noqa: BLE001
+            houses = []
+        return {"forecast": fcast, "houses": houses, "analysis": a.to_dict(), "meta": meta, "variant": variant, "history": hist, "disenchant": de,
                 "your_sales": your_sales[0] if your_sales else None,
                 "listings": listings, "snapshots": obs, "held_units": held, "signal": sig.__dict__, "depth": depth,
                 "weekdays": self.weekday_profile(market_id, item_key)}
@@ -1361,7 +1404,25 @@ class Services:
         movers = [s for s in self.search_items(market_id, limit=200) if s["live"] and s["trend_7d"] is not None]
         movers.sort(key=lambda s: -abs(s["trend_7d"]))
         res["movers"] = movers[:10]
+        try:
+            cx = self.cross_ah(market_id)["opportunities"] if self.house_type(market_id) != "unknown" else []
+            res["best_cross"] = cx[0] if cx else None
+        except Exception as e:  # noqa: BLE001
+            res["best_cross"] = None
+            res.setdefault("errors", []).append(f"cross-AH: {e}")
+        res["next_events"] = self.upcoming_events(3)
         return res
+
+    def upcoming_events(self, n: int = 3) -> list[dict]:
+        from .events import next_occurrence
+        today = epoch_day(self.clock())
+        out = []
+        for e in self.repo.query("SELECT * FROM content_event"):
+            nxt = next_occurrence(dict(e), today)
+            if nxt is not None:
+                out.append({"event_id": e["event_id"], "name": e["name"], "day": nxt, "days_until": nxt - today,
+                            "recurring": bool(e["recurs"])})
+        return sorted(out, key=lambda x: x["day"])[:n]
 
 
 def _potential(a) -> str | None:

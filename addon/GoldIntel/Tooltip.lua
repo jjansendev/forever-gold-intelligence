@@ -45,11 +45,20 @@ function ns.tooltipLines(itemID, stack)
       table.insert(lines, { "Verdict", v.text })
     end
   end
-  if s.tooltipNeutral and kind ~= "neutral" then
-    local n = D.item(itemID, "neutral")
+  if s.tooltipNeutral then
+    -- the other house: Neutral when you're at your faction's, your faction's when you're at Neutral,
+    -- with what one unit makes there after its cut if you bought it at the cheapest listing here
+    local other = kind == "neutral" and D.playerKind() or "neutral"
+    local n = D.item(itemID, other)
     if n and (n.min or n.mv) then
-      if not e then table.insert(lines, { "Gold Intel", "", header = true }) end
-      table.insert(lines, { "Neutral AH", amt(n.min or n.mv) .. (n.min and "" or " (value)") })
+      if #lines == 0 then table.insert(lines, { "Gold Intel", "", header = true }) end
+      table.insert(lines, { KIND[other] or other, amt(n.min or n.mv) .. (n.min and "" or " (value)") })
+      local sell = n.med or n.mv
+      local buy = e and e.min
+      if sell and buy then
+        local net = math.floor(sell * (1 - (other == "neutral" and 0.15 or 0.05)) - buy)
+        if net > 0 then table.insert(lines, { "Flip there", "+" .. amt(net) .. string.format(" (%d%%)", math.floor(net / buy * 100)) }) end
+      end
     end
   end
   if s.tooltipCraft then

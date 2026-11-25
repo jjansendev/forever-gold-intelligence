@@ -105,6 +105,18 @@ function T.one_round_per_press_when_the_client_requires_it(ns)
   expect(contains(MOCK.calls, "SendBrowseQuery "), "a press runs a round")
 end
 
+function T.right_click_ignores_an_item(ns)
+  setup()
+  ns.sniperStart()
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED"); fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED"); fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
+  ns.sniperIgnore(6000)
+  for _, h in ipairs(ns.sniper.hits) do expect(h.id ~= 6000, "gone") end
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED"); fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED"); fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
+  for _, h in ipairs(ns.sniper.hits) do expect(h.id ~= 6000, "stays gone next round") end
+  SlashCmdList.GOLDINTEL("snipe clear")
+  expect(next(GoldIntelDB.settings.sniperIgnore) == nil, "cleared")
+end
+
 function T.slash_settings(ns)
   SlashCmdList.GOLDINTEL("snipe min 1g 50s")
   expectEq(GoldIntelDB.settings.sniperMinProfit, 15000)
