@@ -13,7 +13,7 @@ from ..markets import Market
 from ..models import SOURCE_RELIABILITY, BatchResult, ObservationIn, Rejection
 from .app_repo import AppRepoMixin
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL")]
 
 
@@ -64,6 +64,14 @@ class SQLiteRepository(AppRepoMixin):
                     PRIMARY KEY (character_id, location, item_id, observed_at));
                 INSERT INTO inventory_snapshot SELECT * FROM inventory_snapshot_old;
                 DROP TABLE inventory_snapshot_old;""")
+        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='ux_quality_issue_day'").fetchone():
+            # v6: one row per issue/item/day (rollup re-runs used to add the same issue again each time)
+            self.conn.executescript("""
+                DELETE FROM data_quality_issue WHERE day IS NOT NULL AND issue_id NOT IN (
+                    SELECT MAX(issue_id) FROM data_quality_issue WHERE day IS NOT NULL
+                    GROUP BY kind, market_id, item_key, day);
+                CREATE UNIQUE INDEX ux_quality_issue_day
+                    ON data_quality_issue (kind, market_id, item_key, day) WHERE day IS NOT NULL;""")
         for table, col, decl in ADDED_COLUMNS:          # columns added after a table first shipped
             have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             if col not in have:
@@ -216,7 +224,9 @@ class SQLiteRepository(AppRepoMixin):
     def add_quality_issue(self, kind: str, detail: str, market_id: str | None = None,
                           item_key: str | None = None, day: int | None = None) -> None:
         self.conn.execute(
-            "INSERT INTO data_quality_issue (kind, market_id, item_key, day, detail, created_at) VALUES (?,?,?,?,?,?)",
+            "INSERT INTO data_quality_issue (kind, market_id, item_key, day, detail, created_at) VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT (kind, market_id, item_key, day) WHERE day IS NOT NULL "
+            "DO UPDATE SET detail=excluded.detail, created_at=excluded.created_at",
             (kind, market_id, item_key, day, detail, now_ms()))
         self.conn.commit()
 

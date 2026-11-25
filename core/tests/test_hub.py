@@ -191,3 +191,14 @@ def test_local_blizzard_sync_skipped_while_repo_is_fresh(tmp_path, monkeypatch):
     assert "skipped" in out
     out2 = sync_once(db, now=lambda: T0 + 3 * H)          # repo stale -> local sync tries (no keys here)
     assert "skipped" not in out2
+
+
+def test_quality_issue_is_recorded_once_per_item_day(tmp_path):
+    db = tmp_path / "q.db"
+    r = SQLiteRepository(str(db))
+    for i in range(5):
+        r.add_quality_issue("source_disagreement", f"a={i}", "m", "1", 20000)
+    r.add_quality_issue("source_disagreement", "x", "m", "1", 20001)
+    rows = r.quality_issues("source_disagreement")
+    assert len(rows) == 2 and rows[0]["detail"] in ("a=4", "x")
+    r.close()
