@@ -292,7 +292,7 @@ CREATE TABLE IF NOT EXISTS watchlist (
 -- ── v2: addon-derived and app tables ───────────────────────────────────────
 CREATE TABLE IF NOT EXISTS inventory_snapshot (
     character_id INTEGER NOT NULL REFERENCES character(character_id),
-    location     TEXT NOT NULL CHECK (location IN ('bags','bank','reagentbank','mail')),
+    location     TEXT NOT NULL CHECK (location IN ('bags','bank','reagentbank','mail','auctions')),
     item_id      INTEGER NOT NULL,
     quantity     INTEGER NOT NULL CHECK (quantity > 0),
     observed_at  INTEGER NOT NULL,
@@ -488,3 +488,18 @@ CREATE TABLE IF NOT EXISTS disenchant_material (
     per_disenchant REAL,                       -- mean units per disenchant
     PRIMARY KEY (band_id, item_id)
 );
+
+-- Deal alerts: each deal is announced once (alert_key dedupes); seen = opened in the dashboard.
+CREATE TABLE IF NOT EXISTS deal_alert (
+    alert_key   TEXT PRIMARY KEY,               -- kind:market:item[:bucket]
+    kind        TEXT NOT NULL,                  -- buy_signal | price_alert | vendor_flip | flip | watch
+    market_id   TEXT,
+    item_key    TEXT,
+    title       TEXT NOT NULL,
+    detail      TEXT,
+    value       INTEGER,                        -- copper: profit or price, depending on kind
+    created_at  INTEGER NOT NULL,
+    seen_at     INTEGER,
+    notified    TEXT                            -- channels it was sent to: mac,discord
+);
+CREATE INDEX IF NOT EXISTS ix_deal_alert_time ON deal_alert (created_at);

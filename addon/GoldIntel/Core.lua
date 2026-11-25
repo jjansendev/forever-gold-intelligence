@@ -1,7 +1,7 @@
 -- Gold Intel: core namespace, saved data, events, safe-call helpers.
 -- Target: WoW: Forever 1.60.1 (TOC 16001). Lua 5.1. No network, no automation, records only.
 local ADDON, ns = ...
-ns.VERSION = "0.5.3"
+ns.VERSION = "0.6.0"
 ns.EXPORT_SCHEMA = 1
 
 local frame = CreateFrame("Frame")
@@ -96,6 +96,7 @@ ns.on("ADDON_LOADED", function(_, name)
   db.diagnostics = db.diagnostics or {}
   db.settings = db.settings or { keepScans = 10, scanBatch = 500, sessionAutoStop = false }
   if db.settings.promptSave == nil then db.settings.promptSave = true end
+  if db.settings.autoScan == nil then db.settings.autoScan = true end
   db.account = db.account or {}      -- account-wide state, e.g. lastReplicateT
   GoldIntelCharDB = GoldIntelCharDB or {}
   local version, build = GetBuildInfo()

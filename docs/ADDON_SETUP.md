@@ -24,13 +24,15 @@
 | Bags (login/logout); bank (when opened) | — | `C_Container.*` (modern tabbed bank or classic containers, detected) |
 | Vendor prices | when a merchant opens | `GetMerchantItemID` + `C_MerchantFrame.GetItemInfo` |
 | Item names, quality, vendor price, class | whenever an item is seen | `C_Item.GetItemInfo` / `GetItemInfo` |
-| AH scan | **only when you click "Start scan"** | `C_AuctionHouse.ReplicateItems` + `GetReplicateItemInfo` |
+| AH scan | when you click Scan / Start scan, or on opening the AH if auto-scan is on | `C_AuctionHouse.ReplicateItems` + `GetReplicateItemInfo` |
+| Your active auctions (0.6.0+) | when the AH opens | `C_AuctionHouse.QueryOwnedAuctions` + `OWNED_AUCTIONS_UPDATED` |
 | Farming loot | during a session, as bag-count increases (not while a vendor/mail/AH/trade/bank window is open) | `BAG_UPDATE_DELAYED` |
 
 **It never:** buys, posts, cancels, sends mail or addon messages, reads other players' names, or makes network calls. Auction owner and bidder fields are not read.
 
 ## Scanner
-- Open the Auction House, go to the **Scanner** tab, and click **Start scan**.
+- **From 0.6.0:** a **Scan** button sits next to the Auction House window. Left-click scans; right-click turns **auto-scan** on or off (on by default: a scan starts by itself when you open the AH and the 15-minute cooldown has passed). Hover it for the cooldown.
+- Or open the **Scanner** tab in the addon window and click **Start scan**.
 - The full scan uses `ReplicateItems`. On Mainline that call allows one scan per 15 minutes per account, so the addon tracks your last successful scan and shows a countdown. The Forever throttle hasn't been verified; diagnostics will reveal it.
 - Results are read in small chunks (up to 500 rows and about 8 ms per frame) so the game stays smooth. The progress bar shows rows read out of the total.
 - A row that can't be read (unexpected or hidden "secret" value) is skipped and counted, never fatal. When the scan ends, chat shows how many rows were skipped and the first error, so it can be reported.

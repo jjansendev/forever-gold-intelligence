@@ -101,6 +101,20 @@ class App:
         r("GET", r"/api/shuffles", lambda s, q, b: s.shuffles(
             self.market(s, q, True), character_id=_int(q, "character"), depth=_int(q, "depth", 3) or 3,
             min_roi=(_float(q, "min_roi") if q.get("min_roi") else 0.05), disenchant=q.get("disenchant", "1") != "0"))
+        r("GET", r"/api/deals", self.deals)
+        r("POST", r"/api/deals/seen", self.deals_seen)
+        r("GET", r"/api/alert-settings", lambda s, q, b: {**__import__("goldintel.alerts", fromlist=["settings"]).settings(s.repo),
+                                                         "discord_configured": bool(os.environ.get("DISCORD_WEBHOOK_URL"))})
+        r("POST", r"/api/alert-settings", self.save_alert_settings)
+        r("POST", r"/api/deals/test", self.test_notify)
+        r("GET", r"/api/briefing", self.briefing)
+        r("GET", r"/api/remote", lambda s, q, b: App.remote.status(s.repo) if App.remote else {"enabled": False})
+        r("POST", r"/api/remote", self.remote_toggle)
+        r("GET", r"/api/my-items", lambda s, q, b: s.my_items(self.market(s, q, False) if q.get("market") else s.default_market()))
+        r("GET", r"/api/scorecard", lambda s, q, b: s.scorecard(self.market(s, q, True), _int(q, "days", 7) or 7))
+        r("GET", r"/api/vendor-flips", lambda s, q, b: s.vendor_flips_both(self.market(s, q, True)))
+        r("GET", r"/api/shopping-list", self.shopping)
+        r("GET", r"/api/best-days", lambda s, q, b: s.weekday_profile(self.market(s, q, True), q.get("item") or None))
         r("GET", r"/api/guides", lambda s, q, b: s.guides(
             self.market(s, q, False) if q.get("market") else s.default_market(), category=q.get("category") or None,
             state=q.get("state") or None, level=_int(q, "level"), q=q.get("q", "")[:100],
@@ -152,7 +166,7 @@ class App:
     # Heavy read-only pages are cached until the data changes (new batch, rollup or game data) or for
     # CACHE_TTL_S at most, so switching between sections is instant. Any POST clears the cache.
     CACHEABLE = re.compile(r"^/api/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|"
-                           r"characters|portfolio)(/|$)")
+                           r"characters|portfolio|vendor-flips|shopping-list|best-days|my-items|scorecard|briefing)(/|$)")
     CACHE_TTL_S = 300
 
     def _fingerprint(self, s) -> str:
@@ -423,6 +437,82 @@ class App:
     guide_worker = None
     db_path = None
 
+    remote = None
+
+    def remote_toggle(self, s, q, b):
+        if App.remote is None:
+            raise ApiError(409, "remote view isn't available in this mode")
+        d = _json(b)
+        try:
+            with self.write_lock:
+                if d.get("new_pin"):
+                    return App.remote.new_pin(s.repo)
+                return App.remote.enable(s.repo, bool(d.get("enabled")))
+        except ValueError as e:
+            raise ApiError(400, str(e)) from None
+
+    def briefing(self, s, q, b):
+        out = s.briefing(self.market(s, q, True))
+        if q.get("ai") != "1":
+            return out
+        from ..advisor.advisor import SYSTEM_PROMPT, render_amounts, tool_numbers
+        from ..advisor.providers import provider_from_settings
+        prov = provider_from_settings(s.repo)
+        if prov is None:
+            return {**out, "ai_note": "No AI model configured (Settings → AI model)."}
+        try:
+            turn = prov.complete(SYSTEM_PROMPT, [{"role": "user", "content":
+                "Write a short, friendly market briefing (4-6 bullet points) for a WoW: Forever gold maker from these facts "
+                "only. Money values are copper.\n" + json.dumps(out["facts"], default=str)}], [])
+            text, unverified = render_amounts(turn.text, tool_numbers([out["facts"]]))
+            return {**out, "ai_text": text, "ai_unverified": unverified}
+        except Exception as e:  # noqa: BLE001 - the rule-based briefing is always there
+            return {**out, "ai_note": f"AI model unavailable ({e}); showing the rule-based briefing."}
+
+    def deals(self, s, q, b):
+        rows = s.repo.query("SELECT * FROM deal_alert ORDER BY created_at DESC LIMIT 200")
+        return {"deals": rows, "unseen": sum(1 for r in rows if not r["seen_at"])}
+
+    def deals_seen(self, s, q, b):
+        with self.write_lock:
+            s.repo.conn.execute("UPDATE deal_alert SET seen_at=? WHERE seen_at IS NULL", (self.clock(),))
+            s.repo.commit()
+        return {"ok": True}
+
+    def save_alert_settings(self, s, q, b):
+        from ..alerts import DEFAULTS, settings
+        d = _json(b)
+        cur = settings(s.repo)
+        for k in ("enabled", "mac", "discord", "buy_signals", "vendor_flips", "price_alerts"):
+            if k in d:
+                cur[k] = bool(d[k])
+        if "min_profit" in d:
+            v = d["min_profit"]
+            cur["min_profit"] = max(0, v if isinstance(v, int) else (parse_money(str(v)) or DEFAULTS["min_profit"]))
+        with self.write_lock:
+            s.repo.set_setting("alerts", cur)
+        return cur
+
+    def test_notify(self, s, q, b):
+        from ..alerts import notify
+        s.repo.conn.execute("INSERT OR REPLACE INTO deal_alert (alert_key, kind, title, detail, created_at) "
+                            "VALUES ('test','test','Test alert','Notifications from Gold Intel are working.',?)",
+                            (self.clock(),))
+        sent = notify(s.repo, [{"alert_key": "test", "title": "Test alert",
+                                "detail": "Notifications from Gold Intel are working."}])
+        return {"sent": sent}
+
+    def shopping(self, s, q, b):
+        wants = []
+        for part in (q.get("items") or "").split(","):
+            rid, _, n = part.partition(":")
+            if rid.isdigit() and n.isdigit() and 0 < int(n) <= 10000:
+                wants.append((int(rid), int(n)))
+        if not wants:
+            raise ApiError(400, "items=recipeId:count,... is required")
+        return s.shopping_list(self.market(s, q, True), wants[:50], character_id=_int(q, "character"),
+                               craft_intermediates=q.get("craft", "1") != "0")
+
     def guide_check(self, s, q, b):
         try:
             return s.guide_check(self.market(s, q, False) if q.get("market") else s.default_market(), q.get("id", ""))
@@ -619,6 +709,10 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
             raise SystemExit(f"GOLDINTEL_API_TOKEN must be at least {MIN_TOKEN_LEN} characters for a public bind.")
     app = App(db_path)
     srv = ThreadingHTTPServer((host, port), make_handler(app, token, local_only=host in ("127.0.0.1", "localhost", "::1")))
+    if host in ("127.0.0.1", "localhost", "::1"):
+        from .remote import RemoteControl
+        App.remote = RemoteControl(app, make_handler)
+        App.remote.apply(app.services().repo)
     App.db_path = db_path
     start_background_sync(db_path)
     from ..sources.backfill import BackfillWorker, enabled as backfill_enabled
@@ -627,6 +721,9 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
         App.backfill_worker.start()
     from ..maintenance import MaintenanceWorker
     MaintenanceWorker(db_path).start()
+    if os.environ.get("GOLDINTEL_ALERTS", "1") != "0":
+        from ..alerts import DealWatcher
+        DealWatcher(db_path).start()
     from ..guides.service import GuideFeedWorker, enabled as guides_enabled
     if guides_enabled():
         App.guide_worker = GuideFeedWorker(db_path)

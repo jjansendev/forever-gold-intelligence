@@ -260,10 +260,12 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
                               (cid, rid, skill, diff, _ms(r.get("t") or 0)))
     repo.set_known_recipes(cid, known, now_ms())
     inv = c.get("inventory") or {}
-    for loc in ("bags", "bank"):
+    for loc in ("bags", "bank", "auctions"):
         snap = inv.get(loc)
         if isinstance(snap, dict) and isinstance(snap.get("items"), dict):
             items = {int(i): int(q) for i, q in snap["items"].items() if _int(i) and _int(q, 0) > 0}
+            if not items:          # e.g. all your auctions sold: the location is empty now
+                repo.conn.execute("DELETE FROM inventory_snapshot WHERE character_id=? AND location=?", (cid, loc))
             repo.replace_inventory(cid, loc, items, _ms(snap.get("t") or 0))
     for ev in as_list(c.get("moneyLog")):
         if not isinstance(ev, dict) or not _int(ev.get("delta")):

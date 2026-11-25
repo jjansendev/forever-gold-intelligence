@@ -3,6 +3,7 @@ data with provenance (observed_at / source / confidence / assumptions)."""
 from __future__ import annotations
 
 import json
+from .money import format_copper
 import re
 import time
 from statistics import median
@@ -16,7 +17,7 @@ from .farming.engine import rankings as farm_rankings, session_gph
 from .fees import FeeModel
 from .flipping.engine import STRATEGIES, CapitalRules, allocate, check_alerts, evaluate_flip, signal_for
 from .ledger import ledger
-from .market.analysis import analyse_item, current_listings
+from .market.analysis import depth_costs, analyse_item, current_listings
 from .market.history import DAY_MS, HistoryService, epoch_day
 from .models import split_item_key
 
@@ -117,13 +118,56 @@ class Services:
         out = []
         for r in rows:
             a = analyse_item(self.repo, self.h, market_id, r["item_key"], self.clock(), r["name"])
+            d20 = depth_costs(current_listings(self.repo, market_id, r["item_key"], a.observed_at), (20,)) \
+                if a.observed_at else {}
             out.append({"item_key": r["item_key"], "name": r["name"], "quality": r["quality"],
+                        "buy20_avg": (d20.get("20") or {}).get("avg"),
                         "current": a.market_value, "live": a.live, "observed_at": a.observed_at,
                         "avg_30d": a.hist_avg_30d, "trend_7d": a.trends["7d"], "units": a.units,
                         "demand_per_day": a.demand.get("units_per_day"), "deviation": a.deviation_from_avg,
                         "confidence": a.confidence, "flags": [f.code for f in a.flags],
                         "profit_potential": _potential(a), "last_rollup_day": r["day"], "today": today})
         return out
+
+    def weekday_profile(self, market_id: str, item_key: str | None = None, days: int = 90) -> dict:
+        """Best days: average price per weekday relative to the item's average over the period
+        (from daily market values). For the whole market, the median across the most-listed items.
+        Needs at least 2 weeks of history to say anything."""
+        today = epoch_day(self.clock())
+        if item_key:
+            rows = self.repo.query("SELECT day, market_value v FROM price_daily WHERE market_id=? AND item_key=? "
+                                   "AND day>=? AND market_value IS NOT NULL", (market_id, item_key, today - days))
+            series = {item_key: rows}
+        else:
+            keys = [r["item_key"] for r in self.repo.query(
+                """SELECT item_key FROM price_daily WHERE market_id=? AND day>=? GROUP BY item_key
+                   HAVING COUNT(*)>=14 ORDER BY SUM(units_listed) DESC LIMIT 200""", (market_id, today - days))]
+            series = {k: self.repo.query("SELECT day, market_value v FROM price_daily WHERE market_id=? AND item_key=? "
+                                         "AND day>=? AND market_value IS NOT NULL", (market_id, k, today - days))
+                      for k in keys}
+        per_day: dict[int, list[float]] = {i: [] for i in range(7)}
+        n_days = 0
+        for rows in series.values():
+            if len(rows) < 14:
+                continue
+            avg = sum(r["v"] for r in rows) / len(rows)
+            by: dict[int, list[float]] = {i: [] for i in range(7)}
+            for r in rows:
+                by[(r["day"] + 3) % 7].append(r["v"] / avg)      # epoch day 0 was a Thursday -> 0 = Monday
+            for i in range(7):
+                if by[i]:
+                    per_day[i].append(sum(by[i]) / len(by[i]))
+            n_days = max(n_days, len(rows))
+        if not any(per_day.values()):
+            return {"available": False, "note": "needs at least 14 days of price history"}
+        def med(xs):
+            xs = sorted(xs)
+            return xs[len(xs) // 2] if xs else None
+        idx = [round(med(per_day[i]) - 1, 4) if per_day[i] else None for i in range(7)]
+        valid = [(v, i) for i, v in enumerate(idx) if v is not None]
+        return {"available": True, "relative": idx, "cheapest_day": min(valid)[1], "dearest_day": max(valid)[1],
+                "items": sum(1 for r in series.values() if len(r) >= 14), "days": n_days,
+                "labels": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]}
 
     def item_detail(self, market_id: str, item_key: str, days: int = 60) -> dict:
         now = self.clock()
@@ -146,8 +190,10 @@ class Services:
             "FROM inventory_snapshot s2 WHERE s2.character_id=inventory_snapshot.character_id "
             "AND s2.location=inventory_snapshot.location)", (iid,)))
         sig = signal_for(a, held_units=held)
+        depth = depth_costs(current_listings(self.repo, market_id, item_key, a.observed_at)) if a.observed_at else None
         return {"analysis": a.to_dict(), "meta": meta, "variant": variant, "history": hist,
-                "listings": listings, "snapshots": obs, "held_units": held, "signal": sig.__dict__}
+                "listings": listings, "snapshots": obs, "held_units": held, "signal": sig.__dict__, "depth": depth,
+                "weekdays": self.weekday_profile(market_id, item_key)}
 
     # ── flips / signals / capital ───────────────────────────────────────────
     def flips(self, market_id: str, strategy: str = "balanced", limit_items: int = 400) -> dict:
@@ -360,6 +406,133 @@ class Services:
                         "demand_per_day": a.demand.get("units_per_day"), "units_listed": a.units,
                         "observed_at": a.observed_at})
         return sorted(out, key=lambda x: -x["profit_per_unit"])[:limit]
+
+    def vendor_flips_both(self, market_id: str, limit: int = 100) -> dict:
+        """Both directions: buy from a vendor (unlimited stock) and sell on the AH, and buy AH listings
+        priced below what a vendor pays for them."""
+        to_ah = self.vendor_flips(market_id, limit)
+        last = self.repo.one("""SELECT batch_id, observed_at FROM ingest_batch WHERE market_id=? AND complete=1
+                                AND scope='all' AND status='ok' AND source!='ahfyi' ORDER BY observed_at DESC LIMIT 1""",
+                             (market_id,))
+        to_vendor = []
+        if last:
+            rows = self.repo.query(
+                """SELECT o.item_id, i.name, i.quality, i.vendor_sell, o.unit_buyout, SUM(o.quantity) qty, COUNT(*) n
+                   FROM auction_observation o JOIN item i ON i.item_id=o.item_id
+                   WHERE o.batch_id=? AND o.unit_buyout IS NOT NULL AND i.vendor_sell > o.unit_buyout
+                   GROUP BY o.item_id, o.unit_buyout ORDER BY o.item_id, o.unit_buyout""", (last["batch_id"],))
+            agg: dict[int, dict] = {}
+            for r in rows:
+                a = agg.setdefault(r["item_id"], {"item_id": r["item_id"], "name": r["name"], "quality": r["quality"],
+                                                  "vendor_sell": r["vendor_sell"], "units": 0, "cost": 0,
+                                                  "cheapest": r["unit_buyout"], "max_unit": 0, "listings": 0})
+                a["units"] += r["qty"]
+                a["cost"] += r["qty"] * r["unit_buyout"]
+                a["max_unit"] = max(a["max_unit"], r["unit_buyout"])
+                a["listings"] += r["n"]
+            for a in agg.values():
+                a["profit"] = a["units"] * a["vendor_sell"] - a["cost"]
+                a["roi"] = round(a["profit"] / a["cost"], 3) if a["cost"] else None
+            to_vendor = sorted(agg.values(), key=lambda a: -a["profit"])[:limit]
+        return {"vendor_to_ah": to_ah, "ah_to_vendor": to_vendor,
+                "scan_at": last["observed_at"] if last else None,
+                "cut_rate": FEES.cut_rate.get(self.house_type(market_id), 0.15),
+                "notes": ["vendor prices: unlimited stock only, as recorded by the addon or Everloot",
+                          "AH -> vendor uses the listings in your latest full scan; others may buy them first"]}
+
+    def shopping_list(self, market_id: str, wants: list[tuple[int, int]], *, character_id: int | None = None,
+                      craft_intermediates: bool = True) -> dict:
+        """Materials for several crafts at once: totals, the cheapest source of each (AH, vendor or
+        crafting it yourself from a known recipe), and the real AH cost of buying that many from the
+        current listings."""
+        import math
+        from collections import Counter
+        from .crafting.shuffle import Price, ShuffleEngine
+        from .market.analysis import depth_costs
+        now = self.clock()
+        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        all_recipes = {r.recipe_id: r for r in self.repo.recipes()}
+        chars = {c["character_id"]: c["name"] for c in self.repo.characters()}
+        owner: dict[int, str] = {}
+        for cid in ([character_id] if character_id else list(chars)):
+            for rid in self.repo.known_recipe_ids(cid):
+                owner.setdefault(rid, chars.get(cid, str(cid)))
+        cache: dict[int, Price | None] = {}
+
+        def ah(item: int) -> Price | None:
+            if item not in cache:
+                a = analyse_item(self.repo, self.h, market_id, str(item), now)
+                v = a.market_value if a.live and a.market_value else a.hist_median_30d
+                cache[item] = Price(v, "AH now" if a.live and a.market_value else "AH 30-day median", a.observed_at,
+                                    a.demand.get("units_per_day"), a.units) if v else None
+            return cache[item]
+        vbuy = {i: v[0] for i, v in self.repo.vendor_buy_prices().items()}
+        eng = ShuffleEngine(recipes=[r for rid, r in all_recipes.items() if rid in owner], ah_price=ah,
+                            vendor_buy=vbuy, vendor_sell={}, disenchant=lambda i: None, cut=cut,
+                            can_disenchant=False, recipe_owner=owner)
+        need: Counter = Counter()
+        crafts, produce, missing = [], [], []
+        for rid, n in wants:
+            r = all_recipes.get(rid)
+            if not r or n <= 0:
+                missing.append(rid)
+                continue
+            crafts.append({"recipe_id": rid, "recipe": r.name, "profession": r.profession, "crafts": n,
+                           "known_by": owner.get(rid), "kind": "requested"})
+            for g in r.reagents:
+                need[g.item_id] += g.quantity * n
+            for o in r.outputs:
+                q, _ = o.expected()
+                produce.append({"item": o.item_id, "qty": round(q * n, 2), "price": (ah(o.item_id) or Price(0, "")).value})
+        # replace materials that are cheaper to craft yourself (one level at a time, at most 3)
+        buy: Counter = Counter()
+        for _ in range(3):
+            nxt: Counter = Counter()
+            for item, qty in need.items():
+                plan = eng.acquire(item, 1) if craft_intermediates else None
+                if plan is not None and plan.kind == "craft":
+                    r = all_recipes[plan.detail["recipe_id"]]
+                    q, _ = r.outputs[0].expected()
+                    times = math.ceil(qty / q) if q else 0
+                    crafts.append({"recipe_id": r.recipe_id, "recipe": r.name, "profession": r.profession,
+                                   "crafts": times, "known_by": owner.get(r.recipe_id), "kind": "intermediate",
+                                   "makes": item, "qty": qty, "cost_each": round(plan.value, 1),
+                                   "buy_each": (ah(item) or Price(None, "")).value})
+                    for g in r.reagents:
+                        nxt[g.item_id] += g.quantity * times
+                else:
+                    buy[item] += qty
+            need = nxt
+            if not need:
+                break
+        buy.update(need)
+        lines, total = [], 0
+        for item, qty in sorted(buy.items()):
+            p, v = ah(item), vbuy.get(item)
+            line = {"item": item, "qty": qty, "vendor_price": v, "ah_price": p.value if p else None,
+                    "ah_basis": p.basis if p else None, "units_listed": p.units_listed if p else None}
+            d = None
+            if p and p.observed_at:
+                d = depth_costs(current_listings(self.repo, market_id, str(item), p.observed_at), (qty,)).get(str(qty))
+            ah_total = d["total"] if d else (p.value * qty if p else None)
+            if v is not None and (ah_total is None or v * qty <= ah_total):
+                line.update(source="vendor", total=v * qty, max_unit=v)
+            elif ah_total is not None:
+                line.update(source="AH", total=ah_total, max_unit=d["max_unit"] if d else p.value,
+                            depth_ok=d is not None, from_listings=d is not None)
+            else:
+                line.update(source="unknown", total=None, max_unit=None)
+            total += line["total"] or 0
+            lines.append(line)
+        value = sum(x["qty"] * (x["price"] or 0) for x in produce)
+        ids = {x["item"] for x in lines} | {x["item"] for x in produce} | {c.get("makes") for c in crafts if c.get("makes")}
+        names = {str(i): (self.repo.items([i]).get(i) or {}).get("name") for i in ids if i}
+        return {"buy": lines, "crafts": crafts, "produce": produce, "total_cost": total,
+                "produce_value": round(value), "produce_net": round(value * (1 - cut)), "cut_rate": cut,
+                "missing_recipes": missing, "names": names,
+                "notes": ["AH totals walk the current listings (the real cost of buying that many), else market value x qty",
+                          "a material is crafted instead of bought only with a recipe one of your characters knows",
+                          "vendor prices count only for unlimited stock"]}
 
     def set_guide_state(self, guide_id: str, *, state: str | None = None, notes: str | None = None,
                         user_gph: int | None = None, status: str | None = None) -> dict:
@@ -681,6 +854,138 @@ class Services:
                 "note": "Open value uses live prices only; stale positions show no value (not zero)."}
 
     # ── overview ────────────────────────────────────────────────────────────
+    # ── briefing, scorecard, my items ───────────────────────────────────────
+    def briefing(self, market_id: str) -> dict:
+        """A short written summary of the latest scan, built from fixed rules over your data."""
+        now = self.clock()
+        last = self.repo.query("""SELECT batch_id, observed_at, source, rows_accepted FROM ingest_batch
+                                  WHERE market_id=? AND complete=1 AND scope='all' AND status='ok' AND source!='ahfyi'
+                                  ORDER BY observed_at DESC LIMIT 2""", (market_id,))
+        items = [x for x in self.search_items(market_id, limit=300) if x["live"]]
+        drops = sorted((x for x in items if x["deviation"] is not None and x["deviation"] <= -0.15
+                        and "thin_market" not in x["flags"]), key=lambda x: x["deviation"])[:5]
+        rises = sorted((x for x in items if x["deviation"] is not None and x["deviation"] >= 0.25
+                        and "thin_market" not in x["flags"]), key=lambda x: -x["deviation"])[:5]
+        fl = self.flips(market_id, self.repo.get_setting("flip_strategy") or "balanced")
+        buys = [x for x in fl["signals"] if x.get("signal") == "BUY_NOW"]
+        vf = self.vendor_flips_both(market_id, 5)
+        mine = self.my_items(market_id)
+        facts = {"scan": {"at": last[0]["observed_at"], "listings": last[0]["rows_accepted"], "source": last[0]["source"]}
+                 if last else None,
+                 "previous_scan_at": last[1]["observed_at"] if len(last) > 1 else None,
+                 "live_items": len(items), "buy_signals": len(buys), "flip_opportunities": len(fl["opportunities"]),
+                 "best_flip": {k: fl["opportunities"][0].get(k) for k in ("name", "expected_net_profit", "roi")}
+                 if fl["opportunities"] else None,
+                 "drops": [{"name": x["name"] or x["item_key"], "price": x["current"], "vs_30d_avg": x["deviation"]}
+                           for x in drops],
+                 "rises": [{"name": x["name"] or x["item_key"], "price": x["current"], "vs_30d_avg": x["deviation"]}
+                           for x in rises],
+                 "ah_to_vendor": [{"name": v["name"], "profit": v["profit"]} for v in vf["ah_to_vendor"][:3]],
+                 "your_items_value": mine["total_value"], "your_items_change_7d": mine["change_7d"]}
+        lines = []
+        if facts["scan"]:
+            lines.append(f"Latest full scan {round((now - facts['scan']['at']) / 3_600_000, 1)} h ago: "
+                         f"{facts['scan']['listings']:,} listings; {len(items)} items have live prices.")
+        else:
+            lines.append("No full scan of this house yet: open the Auction House with the addon to scan.")
+        if buys:
+            lines.append(f"{len(buys)} BUY signal(s): " + ", ".join(x.get("name") or x["item_key"] for x in buys[:5]) + ".")
+        if facts["best_flip"]:
+            b = facts["best_flip"]
+            lines.append(f"Best flip: {b['name']} (expected +{format_copper(b['expected_net_profit'])}, ROI {b['roi']:.0%}).")
+        if drops:
+            lines.append("Cheaper than usual: " + ", ".join(
+                f"{d['name']} {format_copper(d['price'])} ({d['vs_30d_avg']:+.0%} vs 30-day avg)" for d in facts["drops"]) + ".")
+        if rises:
+            lines.append("Pricier than usual (sell?): " + ", ".join(
+                f"{d['name']} {format_copper(d['price'])} ({d['vs_30d_avg']:+.0%})" for d in facts["rises"]) + ".")
+        if facts["ah_to_vendor"]:
+            lines.append("Listed below vendor price: " + ", ".join(
+                f"{v['name']} (+{format_copper(v['profit'])})" for v in facts["ah_to_vendor"]) + ".")
+        if mine["total_value"]:
+            ch = mine["change_7d"]
+            lines.append(f"Your items are worth about {format_copper(mine['total_value'])} at today's prices"
+                         + (f" ({ch:+.0%} over 7 days)." if ch is not None else "."))
+        return {"lines": lines, "facts": facts, "generated_at": now, "method": "rules"}
+
+    def my_items(self, market_id: str | None) -> dict:
+        """Everything you hold (bags, bank, your auctions, all characters) valued at today's prices."""
+        rows = self.repo.query(
+            """SELECT c.name character, s.location, s.item_id, s.quantity, s.observed_at, i.name, i.quality, i.vendor_sell
+               FROM inventory_snapshot s JOIN character c USING (character_id) LEFT JOIN item i USING (item_id)
+               JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
+                     GROUP BY character_id, location) m
+                 ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at""")
+        by_item: dict[int, dict] = {}
+        for r in rows:
+            e = by_item.setdefault(r["item_id"], {"item_id": r["item_id"], "name": r["name"], "quality": r["quality"],
+                                                  "vendor_sell": r["vendor_sell"], "total": 0, "where": {}})
+            e["total"] += r["quantity"]
+            k = f"{r['character']} · {r['location']}"
+            e["where"][k] = e["where"].get(k, 0) + r["quantity"]
+        total, total_7d, now = 0, 0, self.clock()
+        today = epoch_day(now)
+        for e in by_item.values():
+            a = analyse_item(self.repo, self.h, market_id, str(e["item_id"]), now) if market_id else None
+            unit = (a.market_value if a and a.live and a.market_value else (a.hist_median_30d if a else None))
+            e["unit_value"], e["basis"] = (unit, "AH") if unit else (e["vendor_sell"], "vendor") if e["vendor_sell"] else (None, None)
+            e["value"] = (e["unit_value"] or 0) * e["total"]
+            e["trend_7d"] = a.trends.get("7d") if a else None
+            e["signal"] = signal_for(a, held_units=e["total"]).signal if a and unit else None
+            total += e["value"]
+            if e["basis"] == "AH" and market_id:
+                old = self.repo.one("SELECT market_value FROM price_daily WHERE market_id=? AND item_key=? AND day<=? "
+                                    "ORDER BY day DESC LIMIT 1", (market_id, str(e["item_id"]), today - 7))
+                total_7d += (old["market_value"] if old and old["market_value"] else e["unit_value"]) * e["total"]
+            else:
+                total_7d += e["value"]
+        items = sorted(by_item.values(), key=lambda e: -e["value"])
+        return {"items": items, "total_value": total,
+                "change_7d": round(total / total_7d - 1, 4) if total_7d else None,
+                "locations": sorted({r["location"] for r in rows})}
+
+    def scorecard(self, market_id: str, horizon_days: int = 7) -> dict:
+        """How past BUY signals turned out: price after `horizon_days` vs the price when the signal fired,
+        after the AH cut. Signals newer than the horizon are 'pending'."""
+        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        now = self.clock()
+        rows = self.repo.query("SELECT * FROM deal_alert WHERE kind='buy_signal' AND market_id=? ORDER BY created_at DESC "
+                               "LIMIT 500", (market_id,))
+        out, wins, done, rets = [], 0, 0, []
+        for r in rows:
+            age = (now - r["created_at"]) / DAY_MS
+            entry = r["value"]
+            d0 = epoch_day(r["created_at"])
+            res = {"item_key": r["item_key"], "title": r["title"], "at": r["created_at"], "entry": entry}
+            if not entry:
+                continue
+            if age < horizon_days:
+                later = self.repo.one("SELECT MAX(market_value) hi FROM price_daily WHERE market_id=? AND item_key=? "
+                                      "AND day>?", (market_id, r["item_key"], d0))
+                res.update(status="pending", best_so_far=later["hi"] if later else None)
+            else:
+                later = self.repo.one("""SELECT MAX(market_value) hi, (SELECT market_value FROM price_daily
+                                         WHERE market_id=? AND item_key=? AND day<=? ORDER BY day DESC LIMIT 1) at_h
+                                         FROM price_daily WHERE market_id=? AND item_key=? AND day>? AND day<=?""",
+                                      (market_id, r["item_key"], d0 + horizon_days, market_id, r["item_key"], d0,
+                                       d0 + horizon_days))
+                if not later or not later["at_h"]:
+                    res.update(status="no data")
+                else:
+                    ret = later["at_h"] * (1 - cut) / entry - 1
+                    best = later["hi"] * (1 - cut) / entry - 1
+                    res.update(status="win" if best > 0 else "loss", return_at_horizon=round(ret, 4),
+                               best_return=round(best, 4), price_at_horizon=later["at_h"], best_price=later["hi"])
+                    done += 1
+                    wins += best > 0
+                    rets.append(ret)
+            out.append(res)
+        rets.sort()
+        return {"signals": out, "evaluated": done, "wins": wins, "hit_rate": round(wins / done, 3) if done else None,
+                "median_return": rets[len(rets) // 2] if rets else None, "horizon_days": horizon_days, "cut_rate": cut,
+                "note": "A win = the price rose above the signal price after the AH cut at some point within the "
+                        "horizon. Signals are recorded from when the alerts feature started running."}
+
     def overview(self, market_id: str | None) -> dict:
         led = self.ledger(30)
         res: dict = {"market_id": market_id, "total_gold": sum((b["copper"] or 0) for b in led["balances"]),

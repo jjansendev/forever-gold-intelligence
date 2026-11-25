@@ -65,6 +65,28 @@ def current_listings(repo: SQLiteRepository, market_id: str, item_key: str, at: 
             for r in repo.observations(market_id, item_key, at, at + 1) if r["unit_buyout"]]
 
 
+DEPTH_SIZES = (5, 20, 100)
+
+
+def depth_costs(listings: list[Listing], sizes=DEPTH_SIZES) -> dict:
+    """Cost of buying N units from the cheapest listings of the latest full scan (stacks treated as
+    divisible, as for commodities; gear stacks are 1). None when fewer than N are listed."""
+    ordered = sorted((l for l in listings if l.unit), key=lambda l: l.unit)
+    out = {}
+    for n in sizes:
+        left, cost, top = n, 0, None
+        for l in ordered:
+            take = min(left, l.quantity)
+            cost += take * l.unit
+            top = l.unit
+            left -= take
+            if left == 0:
+                break
+        out[str(n)] = None if left else {"total": cost, "avg": round(cost / n), "max_unit": top}
+    out["available"] = sum(l.quantity for l in ordered)
+    return out
+
+
 def estimate_demand(repo: SQLiteRepository, market_id: str, item_key: str, now: int, days: int = 7) -> dict:
     rows = repo.query(
         """SELECT observed_at, auction_ref, quantity, time_left FROM auction_observation

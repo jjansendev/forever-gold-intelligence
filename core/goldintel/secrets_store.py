@@ -25,6 +25,7 @@ KEYS: dict[str, tuple[str, bool]] = {
     "ANTHROPIC_API_KEY": ("Anthropic (Claude) API key", True),
     "OPENAI_API_KEY": ("OpenAI-compatible API key", True),
     "YOUTUBE_API_KEY": ("YouTube Data API key (guide search)", True),
+    "DISCORD_WEBHOOK_URL": ("Discord webhook URL (deal alerts to your phone)", True),
 }
 
 

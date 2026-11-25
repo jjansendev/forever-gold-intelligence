@@ -13,7 +13,7 @@ from ..markets import Market
 from ..models import SOURCE_RELIABILITY, BatchResult, ObservationIn, Rejection
 from .app_repo import AppRepoMixin
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL")]
 
 
@@ -51,6 +51,19 @@ class SQLiteRepository(AppRepoMixin):
     def migrate(self) -> None:
         sql = resources.files("goldintel.db").joinpath("schema.sql").read_text(encoding="utf-8")
         self.conn.executescript(sql)
+        inv_sql = (self.conn.execute("SELECT sql FROM sqlite_master WHERE name='inventory_snapshot'").fetchone() or [""])[0]
+        if inv_sql and "'auctions'" not in inv_sql:    # v5: your own auctions are an inventory location
+            self.conn.executescript("""
+                ALTER TABLE inventory_snapshot RENAME TO inventory_snapshot_old;
+                CREATE TABLE inventory_snapshot (
+                    character_id INTEGER NOT NULL REFERENCES character(character_id),
+                    location     TEXT NOT NULL CHECK (location IN ('bags','bank','reagentbank','mail','auctions')),
+                    item_id      INTEGER NOT NULL,
+                    quantity     INTEGER NOT NULL CHECK (quantity > 0),
+                    observed_at  INTEGER NOT NULL,
+                    PRIMARY KEY (character_id, location, item_id, observed_at));
+                INSERT INTO inventory_snapshot SELECT * FROM inventory_snapshot_old;
+                DROP TABLE inventory_snapshot_old;""")
         for table, col, decl in ADDED_COLUMNS:          # columns added after a table first shipped
             have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             if col not in have:

@@ -26,22 +26,30 @@ When a tool shows nothing, the Flipping page lists why (e.g. "needs 7+ days of h
 ## Sections
 | Section | What to use it for |
 |---|---|
-| Overview | Account gold, net profit, best current farm, craft and flip, alerts, biggest movers |
-| Auction House | Search items, then click through for history, listings, raw observations, signal, watch or alert |
+| Overview | A market briefing (latest scan, BUY signals, best flip, unusually cheap items, what your items are worth; **Write with AI** rewords it with amounts checked against your data), account gold, net profit, best current farm, craft and flip, alerts, biggest movers |
+| Alerts | Deals found in the background every few minutes: BUY signals, your price alerts, and vendor items cheaper than the AH. Each one is announced once (sidebar badge, Mac notification, and Discord if a webhook is set in Settings), then stays listed until it no longer applies. Turn kinds on or off in Settings → Notifications; **Test** sends a sample |
+| Auction House | Search items (with the cost of buying 20), then click through for history, **cost by quantity** (5/20/100 units from the current listings), **best days** to buy/sell (weekday averages vs the 90-day mean), listings, raw observations, signal, watch or alert |
 | Market Intelligence | All BUY/SELL/HOLD/STOCKPILE/AVOID/WATCH signals with the rule behind each one; your watchlist and alerts |
+| Signal Scorecard | How BUY signals turned out: for each past signal, the price after 7 days vs the price when it fired. A record of what happened, not a promise about the next one |
 | Flipping | Opportunities per strategy, filters for profit/ROI/risk/confidence, and the capital planner (reserve protected, 25% per-item cap) |
 | Neutral ⇄ Faction | Items to buy at the Neutral house and sell at your faction house, or the reverse, after the 15%/5% cuts. Needs a recent scan of both houses; the buy side must be under 6 hours old. Quantities are capped at what the other house can absorb. Demand markers show how fast the item moves at the house you sell to (and buy from): high/medium/low/none seen/unknown, units per day (an upper bound) and days to sell your quantity; hover for how it was measured |
+| Vendor Flips | Both directions: vendor items listed below the AH price (buy from the NPC, sell on the AH), and AH listings below the vendor sell price (buy on the AH, sell to any vendor). Limited-stock vendor items are labelled |
 | Crafting Profits | Ranked crafts for current, 30-day or your own reagent costs; click a row for the full calculation |
 | Profession Planner | Cheapest expected route to a target skill. Enter verified skill thresholds for recipes that lack them |
 | Profession Shuffles | Multi-step chains you can actually run: buy on the AH or from a vendor, craft with recipes your characters know, disenchant (when one of them has Enchanting; Everloot's per-band disenchant averages), sell on the AH or to a vendor. Up to 4 steps; each row shows the route, professions needed, profit per run and per batch, what you end up selling, a demand marker (how many inputs per day the markets can absorb, the bottleneck product, and days to sell your batch; filterable), and every step's numbers on click |
+| Shopping List | Pick recipes and how many times to craft them. You get one combined buy list (AH or vendor, whichever is cheaper; AH totals walk the actual listings, so buying 100 costs what 100 really cost), optional crafting of intermediates your characters know, and the expected profit |
 | Farming Rankings | Zones ranked by your recorded sessions; per-session observed vs estimated GPH |
 | Farming Routes | Pick a map, tick mobs and nodes, get a loop through their recorded spots. Positions come from Everloot (downloaded in the background, hourly, resumable) and from your own looting (addon 0.4.0+). Loop length in yards when the map size is known. Each mob/node shows what it drops and its value per kill/gather; a planned route shows the materials per loop, minutes per loop and an estimated gold per hour (enter speed and seconds per gather/kill), next to your own recorded sessions in that zone as a reality check. Filter by character (mob level ±3, editable) and to only mobs/nodes with drop data |
 | Gold Ledger | Income, expenses, categories, balances per character, manual adjustments |
 | Investment Portfolio | Positions you're holding, with live value (stale prices show no value) |
+| My Items | Everything you own across bags, bank and your active auctions (addon 0.6.0+), valued at current prices, with the 7-day change |
 | Characters | Each character's gold, professions, recipes, inventory, 30-day net |
 | Gold Guides | Gold-making guides from WoW Forever creators: a curated starter library (our own summaries, creator's gold/hour claims labelled as claims, exploit farms flagged) plus new videos from YouTube channels you follow (checked every few hours via their public feeds; optional YouTube API key adds a YouTube-wide search). **Check with my data** prices a guide's items in your market, links its zones to Farming Routes, compares claims with your recorded sessions, and for vendor-flip guides lists vendor items that beat your AH right now. Save, mark tried (with your real g/h), take notes, hide |
 | AI Advisor | Ask questions; answers use only your data. Invented amounts trigger a rewrite, and suggestions that still rely on them are removed |
-| Settings | Ruleset, imports, data sources and freshness, addon diagnostics, data-quality issues |
+| Settings | Keys, notifications (Mac + Discord), **remote view** (read-only dashboard for your phone or another computer on your home network, paired with a 6-digit PIN; macOS asks once to allow incoming connections), **streamer mode** (blurs gold amounts and character names), ruleset, imports, data sources and freshness, addon diagnostics, data-quality issues |
+
+## Tables
+Every table has **Export CSV** under it.
 
 ## Turning on the AI model
 Set `GOLDINTEL_LLM_PROVIDER=anthropic` with `ANTHROPIC_API_KEY` (or `openai` with `OPENAI_API_KEY`), then restart `serve`. Without that, the advisor answers in rule-based mode from the same data.
