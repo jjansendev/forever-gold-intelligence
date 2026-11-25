@@ -73,7 +73,34 @@ function flags(list) {
 }
 
 // ── API ──────────────────────────────────────────────────────────────────────
+// Pages you've already opened come back instantly: GET responses for the heavy pages are kept in
+// memory until you click "New prices — refresh" (the version you're looking at changes), you save
+// something, or 3 minutes pass. Pages never change content by themselves.
+const CLIENT_CACHEABLE = /^\/api\/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|characters|portfolio|vendor-flips|shopping-list|best-days|my-items|scorecard|briefing|meta|guides)(\/|\?|$)/;
+const clientCache = new Map();
+const CLIENT_TTL_MS = 180_000;
+function clientCacheClear() { clientCache.clear(); }
+
 async function api(path, opts = {}) {
+  const method = opts.method || "GET";
+  const cacheable = method === "GET" && CLIENT_CACHEABLE.test(path) && !/[?&]ai=1/.test(path);
+  let ver = "null";
+  try { ver = JSON.stringify(seen); } catch { /* not initialised yet during start-up */ }
+  if (cacheable) {
+    const hit = clientCache.get(path);
+    if (hit && hit.ver === ver && Date.now() - hit.at < CLIENT_TTL_MS) return structuredClone(hit.data);
+  } else if (method !== "GET") {
+    clientCacheClear();
+  }
+  const data = await apiFetch(path, opts);
+  if (cacheable) {
+    if (clientCache.size > 80) clientCache.delete(clientCache.keys().next().value);
+    clientCache.set(path, { ver, at: Date.now(), data: structuredClone(data) });
+  }
+  return data;
+}
+
+async function apiFetch(path, opts = {}) {
   const headers = { "Content-Type": opts.raw ? "application/octet-stream" : "application/json" };
   const tok = store.get("token", "");
   if (tok) headers.Authorization = "Bearer " + tok;
@@ -246,6 +273,7 @@ function userIsEditing() {
 }
 async function refreshAll(message) {
   const y = window.scrollY;
+  clientCacheClear();
   try { state.status = await api("/api/status"); state.chars = null; paintChrome(); } catch { /* keep old */ }
   await render({ quiet: true });            // keeps the current page on screen until the new one is ready
   window.scrollTo(0, y);

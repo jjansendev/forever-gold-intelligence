@@ -9,6 +9,7 @@ UPPER-BOUND estimate. Without ids, only net supply change is available (labelled
 from __future__ import annotations
 
 import math
+import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 
@@ -88,6 +89,20 @@ def depth_costs(listings: list[Listing], sizes=DEPTH_SIZES) -> dict:
 
 
 def estimate_demand(repo: SQLiteRepository, market_id: str, item_key: str, now: int, days: int = 7) -> dict:
+    from .demand import pending, summed
+    if not pending(repo, market_id, now - days * DAY_MS):
+        s = summed(repo, market_id, item_key, epoch_day(now - days * DAY_MS), epoch_day(now))
+        if s and s["span"] / DAY_MS >= 0.04:
+            span_days = s["span"] / DAY_MS
+            return {"units_per_day": round(s["removed"] / span_days, 1), "method": "removed_early_upper_bound",
+                    "snapshots": s["pairs"] + 1, "span_days": round(span_days, 2),
+                    "caveat": "listings removed with >=12h left: sold OR cancelled; upper bound on sales"}
+        churn = _scan_churn(repo, market_id, item_key, now, days)
+        if churn:
+            return churn
+        return {"units_per_day": None, "method": "unavailable", "snapshots": 0, "span_days": 0,
+                "caveat": "needs 2+ full scans of this house within 48 hours of each other (or Blizzard API data)"}
+    # Older Blizzard snapshots not paired yet (first start after updating): the slow exact path.
     rows = repo.query(
         """SELECT observed_at, auction_ref, quantity, time_left FROM auction_observation
            WHERE market_id=? AND item_key=? AND source='blizzard_api' AND observed_at BETWEEN ? AND ?
@@ -150,8 +165,45 @@ def _scan_churn(repo: SQLiteRepository, market_id: str, item_key: str, now: int,
             "caveat": "listings gone between your full scans (sold, cancelled, expired or relisted); upper bound"}
 
 
+# Analyses are shared between pages (Overview, Flipping, Neutral/Faction, briefing, crafting...) until
+# the data changes: new batch or rollup (checked at most once a second) or the minute rolls over.
+_CACHE: dict = {}
+_TOKENS: dict = {}
+_CACHE_MAX = 20_000
+
+
+def data_token(repo: SQLiteRepository) -> tuple:
+    db = getattr(repo, "cache_id", None) or f"obj:{id(repo)}"
+    t = _TOKENS.get(db)
+    mono = time.monotonic()
+    if t is None or mono - t[0] > 1.0:
+        r = repo.one("SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch) b, "
+                     "(SELECT value FROM user_setting WHERE key='rollup_version') v")
+        t = (mono, (db, r["b"], r["v"]) if r else (db,))
+        _TOKENS[db] = t
+    return t[1]
+
+
+def invalidate() -> None:
+    _CACHE.clear()
+    _TOKENS.clear()
+
+
 def analyse_item(repo: SQLiteRepository, history: HistoryService, market_id: str, item_key: str,
                  now: int, name: str | None = None) -> ItemAnalysis:
+    key = (data_token(repo), market_id, item_key, name, now // 60_000)
+    hit = _CACHE.get(key)
+    if hit is not None:
+        return hit
+    a = _analyse_item(repo, history, market_id, item_key, now, name)
+    if len(_CACHE) >= _CACHE_MAX:
+        _CACHE.clear()
+    _CACHE[key] = a
+    return a
+
+
+def _analyse_item(repo: SQLiteRepository, history: HistoryService, market_id: str, item_key: str,
+                  now: int, name: str | None = None) -> ItemAnalysis:
     pv = history.live_price(market_id, item_key, now)
     st = pv.stats
     s = history.summary(market_id, item_key, epoch_day(now))

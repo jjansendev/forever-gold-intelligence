@@ -14,7 +14,11 @@ from ..models import SOURCE_RELIABILITY, BatchResult, ObservationIn, Rejection
 from .app_repo import AppRepoMixin
 
 SCHEMA_VERSION = 6
-ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL")]
+ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL"),
+                 ("ingest_batch", "demand_prev", "INTEGER")]   # market/demand.py: paired batch, -1 = none
+
+
+_MEM_IDS = __import__("itertools").count(1)
 
 
 def now_ms() -> int:
@@ -39,12 +43,21 @@ class Repository(Protocol):
 
 class SQLiteRepository(AppRepoMixin):
     def __init__(self, path: str | Path = ":memory:") -> None:
+        self.path = str(path)
+        # Cache identity: the file for on-disk databases (shared by all threads), unique for in-memory ones.
+        self.cache_id = self.path if self.path != ":memory:" else f"mem:{next(_MEM_IDS)}"
         self.conn = sqlite3.connect(str(path))
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA busy_timeout = 5000")
         self.conn.execute("PRAGMA foreign_keys = ON")
         if str(path) != ":memory:":
             self.conn.execute("PRAGMA journal_mode = WAL")
+            # WAL + NORMAL is still crash-safe (a power cut can lose only the last commit, never corrupt);
+            # a larger page cache and memory-mapped reads make the big observation table quicker to scan.
+            self.conn.execute("PRAGMA synchronous = NORMAL")
+            self.conn.execute("PRAGMA cache_size = -65536")          # 64 MB
+            self.conn.execute("PRAGMA mmap_size = 268435456")        # 256 MB
+            self.conn.execute("PRAGMA temp_store = MEMORY")
         self.migrate()
 
     # ── schema ──────────────────────────────────────────────────────────────

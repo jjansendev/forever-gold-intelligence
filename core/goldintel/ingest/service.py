@@ -95,6 +95,10 @@ class IngestService:
             else:
                 good.append(o)
         is_complete = parsed.complete if complete is None else complete
-        return self.repo.write_batch(source=source, content_sha256=sha, market_id=market_id,
-                                     observed_at=ts, complete=is_complete, observations=good,
-                                     rejections=rejections, note=note, scope=scope)
+        res = self.repo.write_batch(source=source, content_sha256=sha, market_id=market_id,
+                                    observed_at=ts, complete=is_complete, observations=good,
+                                    rejections=rejections, note=note, scope=scope)
+        if res.batch_id and not res.duplicate_batch and hasattr(self.repo, "conn"):
+            from ..market.demand import record_pair
+            record_pair(self.repo, res.batch_id)        # demand is worked out once, here, not per page view
+        return res

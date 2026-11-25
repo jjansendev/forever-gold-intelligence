@@ -503,3 +503,15 @@ CREATE TABLE IF NOT EXISTS deal_alert (
     notified    TEXT                            -- channels it was sent to: mac,discord
 );
 CREATE INDEX IF NOT EXISTS ix_deal_alert_time ON deal_alert (created_at);
+
+-- ── Pre-computed demand (market/demand.py) ─────────────────────────────────
+CREATE TABLE IF NOT EXISTS demand_daily (
+    market_id     TEXT NOT NULL,
+    item_key      TEXT NOT NULL,
+    day           INTEGER NOT NULL,
+    removed_units INTEGER NOT NULL,     -- units of auctions gone early between consecutive snapshots
+    span_ms       INTEGER NOT NULL,     -- time covered by those snapshot pairs
+    pairs         INTEGER NOT NULL,
+    PRIMARY KEY (market_id, item_key, day)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_batch_market_src_time ON ingest_batch (market_id, source, scope, observed_at);

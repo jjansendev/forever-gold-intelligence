@@ -71,3 +71,52 @@ def test_response_cache_invalidates_on_new_data_and_posts(tmp_path):
     assert app.dispatch("GET", "/api/items", q, b"") is not again                  # any write clears it
     st = app.dispatch("GET", "/api/status", {}, b"")
     assert st["counts"]["observations"] == 30
+
+
+def test_warmer_rebuilds_recent_pages_after_new_data(tmp_path):
+    from goldintel.api.server import CacheWarmer
+    db, repo, ing = setup(tmp_path)
+    b = scan(ing, "forever.us.pvp.horde", NOW - H, range(1, 21), "a")
+    Services(repo, clock=lambda: NOW).refresh_rollups(batch_ids=[b.batch_id])
+    app = App(db, clock=lambda: NOW)
+    w = CacheWarmer(app)
+    q = {"market": "forever.us.pvp.horde", "q": ""}
+    app.dispatch("GET", "/api/items", q, b"")                                      # the user opened it once
+    assert w.run_once() == 0                                                        # already warm: nothing to do
+    b2 = scan(ing, "forever.us.pvp.horde", NOW, range(21, 31), "b")                # new data arrives
+    Services(repo, clock=lambda: NOW).refresh_rollups(batch_ids=[b2.batch_id])
+    assert w.run_once() >= 1
+    calls = []
+    real = app.routes
+    app.routes = [(m, p, (lambda f: (lambda *a, **k: calls.append(1) or f(*a, **k)))(fn)) for m, p, fn in real]
+    assert len(app.dispatch("GET", "/api/items", q, b"")) == 30 and calls == []    # served pre-built
+
+
+def test_simultaneous_requests_compute_once(tmp_path):
+    import threading
+    import time as _t
+    db, repo, ing = setup(tmp_path)
+    app = App(db, clock=lambda: NOW)
+    calls = []
+
+    def slow():
+        calls.append(1)
+        _t.sleep(0.3)
+        return {"ok": 1}
+    out = []
+    ts = [threading.Thread(target=lambda: out.append(app._cached(app.services(), "/api/x", {"m": "1"}, slow, False)))
+          for _ in range(4)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(calls) == 1 and len(out) == 4 and all(o == {"ok": 1} for o in out)
+
+
+def test_warmer_seeds_default_pages_on_a_fresh_start(tmp_path):
+    from goldintel.api.server import CacheWarmer
+    db, repo, ing = setup(tmp_path)
+    b = scan(ing, "forever.us.pvp.horde", NOW - H, range(1, 21), "a")
+    Services(repo, clock=lambda: NOW).refresh_rollups(batch_ids=[b.batch_id])
+    app = App(db, clock=lambda: NOW)
+    assert CacheWarmer(app).run_once() == 4                                        # overview, flips, briefing, neutral flips

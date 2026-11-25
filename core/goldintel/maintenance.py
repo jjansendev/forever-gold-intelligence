@@ -52,6 +52,8 @@ def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False
         repo, "market_id IN (SELECT market_id FROM market WHERE provisional=1) AND observed_at < ? "
               "AND observed_at >= ?", (now - PROVISIONAL_KEEP_MS, since if last.get("prov_done") else 0))
     removed_old = _delete_batches(repo, "observed_at < ? AND observed_at >= ?", (cutoff, max(0, since - keep_days * DAY_MS)))
+    repo.conn.execute("DELETE FROM demand_daily WHERE day < ?", (int((now - 90 * DAY_MS) // DAY_MS),))
+    repo.conn.commit()
     out = {"at": now, "removed_provisional": removed_prov, "removed_old": removed_old, "retention_days": keep_days,
            "pruned_until": now, "prov_done": True}
     if removed_prov or removed_old:

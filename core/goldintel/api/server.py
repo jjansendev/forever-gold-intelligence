@@ -10,6 +10,7 @@ Security
 from __future__ import annotations
 
 import argparse
+import collections
 import hmac
 import json
 import logging
@@ -75,6 +76,10 @@ class App:
         self.local = threading.local()
         self.write_lock = threading.Lock()
         self._cache: dict = {}
+        self._recent: "collections.OrderedDict" = collections.OrderedDict()
+        self._inflight: dict = {}
+        self._lock = threading.Lock()
+        self.warmer = None
         self.routes: list[tuple[str, re.Pattern, callable]] = []
         r = self.route
         r("GET", r"/api/status", self.status)
@@ -173,6 +178,7 @@ class App:
     CACHEABLE = re.compile(r"^/api/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|"
                            r"characters|portfolio|vendor-flips|shopping-list|best-days|my-items|scorecard|briefing)(/|$)")
     CACHE_TTL_S = 300
+    _cache_epoch = 0          # bumped by background jobs that change results without a new batch
 
     def _fingerprint(self, s) -> str:
         r = s.repo.one("""SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b,
@@ -181,30 +187,59 @@ class App:
                                  (SELECT IFNULL(MAX(session_id),0) FROM farming_session) f,
                                  (SELECT COUNT(*) FROM recipe) r,
                                  (SELECT IFNULL(MAX(observed_at),0) FROM gold_snapshot) g""")
-        return "|".join(str(r[k]) for k in ("b", "p", "t", "f", "r", "g"))
+        return "|".join(str(r[k]) for k in ("b", "p", "t", "f", "r", "g")) + f"|{App._cache_epoch}"
 
-    def dispatch(self, method: str, path: str, query: dict, body: bytes):
+    def dispatch(self, method: str, path: str, query: dict, body: bytes, *, warming: bool = False):
         s = self.services()
         if method != "GET":
             self._cache.clear()
+            if self.warmer:
+                self.warmer.poke()                       # rebuild what the dashboard just showed
         for m, pat, fn in self.routes:
             if m != method:
                 continue
             mt = pat.match(path)
             if mt:
-                if method == "GET" and self.CACHEABLE.match(path):
-                    key = (path, tuple(sorted(query.items())))
-                    fp = self._fingerprint(s)
-                    hit = self._cache.get(key)
-                    if hit and hit[0] == fp and time.monotonic() - hit[1] < self.CACHE_TTL_S:
-                        return hit[2]
-                    out = fn(s, query, body, **mt.groupdict())
-                    if len(self._cache) > 300:
-                        self._cache.clear()
-                    self._cache[key] = (fp, time.monotonic(), out)
-                    return out
+                if method == "GET" and self.CACHEABLE.match(path) and query.get("ai") != "1":
+                    return self._cached(s, path, query, lambda: fn(s, query, body, **mt.groupdict()), warming)
                 return fn(s, query, body, **mt.groupdict())
         raise ApiError(404, "not found")
+
+    def _cached(self, s, path: str, query: dict, compute, warming: bool):
+        key = (path, tuple(sorted(query.items())))
+        if not warming:
+            with self._lock:                              # the warmer recomputes these after new data
+                self._recent[key] = (path, dict(query))
+                self._recent.move_to_end(key)
+                while len(self._recent) > 30:
+                    self._recent.popitem(last=False)
+        fp = self._fingerprint(s)
+        for _ in range(2):
+            hit = self._cache.get(key)
+            if hit and hit[0] == fp and time.monotonic() - hit[1] < self.CACHE_TTL_S:
+                return hit[2]
+            with self._lock:
+                ev = self._inflight.get(key)
+                mine = ev is None
+                if mine:
+                    ev = self._inflight[key] = threading.Event()
+            if mine:
+                break
+            ev.wait(60)                                  # someone (often the warmer) is computing it
+        try:
+            out = compute()
+            if len(self._cache) > 300:
+                self._cache.clear()
+            self._cache[key] = (fp, time.monotonic(), out)
+            return out
+        finally:
+            with self._lock:
+                self._inflight.pop(key, None)
+            ev.set()
+
+    def is_warm(self, key, fp) -> bool:
+        hit = self._cache.get(key)
+        return bool(hit and hit[0] == fp and time.monotonic() - hit[1] < self.CACHE_TTL_S - 60)
 
     # handlers ---------------------------------------------------------------
     def status(self, s, q, b):
@@ -756,6 +791,10 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
         App.backfill_worker.start()
     from ..maintenance import MaintenanceWorker
     MaintenanceWorker(db_path).start()
+    threading.Thread(target=_demand_backfill, args=(db_path,), name="goldintel-demand", daemon=True).start()
+    if os.environ.get("GOLDINTEL_WARM", "1") != "0":
+        app.warmer = CacheWarmer(app)
+        app.warmer.start()
     if os.environ.get("GOLDINTEL_ALERTS", "1") != "0":
         from ..alerts import DealWatcher
         DealWatcher(db_path).start()
@@ -777,6 +816,78 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
         w.start()
         log.info("watching %s", w.path() or "(no WoW folder found yet)")
     return srv
+
+
+class CacheWarmer:
+    """Keeps the heavy pages ready: whenever the data changes (new snapshot, scan, rollup) or a
+    cached page is about to expire, recompute the pages the dashboard asked for recently, so
+    opening them is instant. Starts with Overview and Flipping for the default market."""
+
+    def __init__(self, app: "App", every_s: float = 10.0) -> None:
+        self.app, self.every_s = app, every_s
+        self._wake = threading.Event()
+
+    def poke(self) -> None:
+        self._wake.set()
+
+    def seed(self, s) -> None:
+        m = s.default_market()
+        if m and not self.app._recent:
+            with self.app._lock:
+                for path, q in (("/api/overview", {"market": m}), ("/api/flips", {"market": m, "strategy": "balanced"}),
+                                ("/api/briefing", {"market": m}), ("/api/cross-ah", {"market": m, "min_roi": "0.15"})):
+                    self.app._recent[(path, tuple(sorted(q.items())))] = (path, q)
+
+    def run_once(self) -> int:
+        s = self.app.services()
+        self.seed(s)
+        fp = self.app._fingerprint(s)
+        n = 0
+        with self.app._lock:
+            todo = list(self.app._recent.items())
+        for key, (path, q) in reversed(todo):                                  # most recent first
+            if self.app.is_warm(key, fp):
+                continue
+            try:
+                self.app.dispatch("GET", path, q, b"", warming=True)
+                n += 1
+            except Exception as e:  # noqa: BLE001 - a page that errors is just not pre-built
+                log.debug("warm %s failed: %s", path, e)
+        return n
+
+    def start(self) -> threading.Thread:
+        def loop() -> None:
+            time.sleep(3)
+            while True:
+                try:
+                    t = time.monotonic()
+                    n = self.run_once()
+                    if n:
+                        log.info("pre-built %s page(s) in %.1fs", n, time.monotonic() - t)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("cache warmer: %s", e)
+                self._wake.wait(self.every_s)
+                self._wake.clear()
+
+        t = threading.Thread(target=loop, name="goldintel-warmer", daemon=True)
+        t.start()
+        return t
+
+
+def _demand_backfill(db_path: str) -> None:
+    """One-off after updating: pair Blizzard snapshots imported before demand was pre-computed."""
+    from ..market.demand import backfill
+    repo = SQLiteRepository(db_path)
+    try:
+        t = time.monotonic()
+        n = backfill(repo)
+        if n:
+            log.info("demand: paired %s older snapshots in %.1fs", n, time.monotonic() - t)
+            App._cache_epoch += 1
+    except Exception as e:  # noqa: BLE001
+        log.warning("demand backfill failed: %s", e)
+    finally:
+        repo.close()
 
 
 def sync_once(db_path: str, client=None, now=now_ms) -> dict:

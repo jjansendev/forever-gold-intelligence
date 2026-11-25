@@ -85,6 +85,23 @@ The addon records every money change with its UI context (vendor, AH, mail, loot
 ### Advisor
 The model sees data only through read-only tools. A grounding check extracts every gold/silver/copper amount from the answer and compares it against all numbers in that turn's tool results. Anything that doesn't match is marked `[unverified]`. Without a configured provider, a rule-based mode answers from the same tools.
 
+## 4b. Performance
+Measured with `tools/make_perf_db.py` (2,500 items, two faction houses hourly with ~8k listings for 7 days, Neutral scans every 4 h: 2.8M observations, 680 MB) and `tools/bench_api.py` (every page's request, cold).
+
+- **Demand is pre-computed at import** (`market/demand.py`): each Blizzard snapshot is compared once with the previous one of the same house and scope, and per-item removed units and covered time go into `demand_daily`. Pages sum a few rows instead of re-reading a week of snapshots per item. Older snapshots are paired once in the background after updating (about 10 s per 500 snapshots); until then the exact slow path is used.
+- **Item analyses are shared** between pages (`analyse_item` cache, keyed by data version and minute), so Overview, Flipping, Neutral/Faction, the briefing and crafting reuse each other's work, and changing a filter or capital doesn't recompute anything.
+- **Pages are pre-built**: the server remembers the dashboard's 30 most recent heavy requests and recomputes them in the background whenever data changes; simultaneous requests for the same page compute it once.
+- **The dashboard keeps pages it has shown** until you click "New prices — refresh", save something or 3 minutes pass, so going back is instant. Pages never change by themselves.
+- SQLite: WAL with `synchronous=NORMAL`, 64 MB page cache, 256 MB memory-mapped reads.
+
+| | before | after |
+|---|---|---|
+| All pages, cold, total | 8.0 s | 0.6 s |
+| Neutral ⇄ Faction | 1.9 s | 0.33 s cold, 25 ms after a filter or capital change |
+| Overview / briefing / Flipping | 1.4 / 1.5 / 0.9 s | 0.16 s / 56 ms / 9 ms |
+| Page switch in the dashboard (pre-built) | | 35–140 ms |
+| Import one 7.5k-listing snapshot + rollup | | 0.4 s + 0.5 s |
+
 ## 5. Security
 - The server binds to localhost. Any other bind requires `GOLDINTEL_API_TOKEN`, checked with a constant-time comparison.
 - Request bodies are capped, JSON is validated, SQL is always parameterised, and static files are served from `web/` only (path-traversal tests included).
