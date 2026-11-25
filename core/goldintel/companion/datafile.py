@@ -64,6 +64,8 @@ def build(svc, now: int | None = None) -> dict:
     de_mats = sorted({m for mats in de_table.mats.values() for m, _ in mats})
     if de_table:
         out["de"] = {"bands": de_table.export(), "ench": svc.has_enchanter()}
+    from .. import posting
+    out["post"] = posting.for_addon(posting.load(repo))
     markets = [r["market_id"] for r in repo.query(
         "SELECT DISTINCT market_id FROM price_daily WHERE day>=? AND market_id NOT LIKE '%.provisional%'", (today - 14,))]
     for m in markets:
@@ -242,7 +244,7 @@ class DataFileWorker:
                 repo.set_setting("addon_data", st)
                 return st
             token = data_token(repo)[1:] + tuple(repr(repo.get_setting(k)) for k in ("shopping.list", "sv_ack", "route.active",
-                                                                                     "flip.short_history"))
+                                                                                     "flip.short_history", "post.rules"))
             if not force and token == self._last_token:
                 return {"state": "unchanged"}
             if not force and time.monotonic() - self._last_at < self.min_gap_s:

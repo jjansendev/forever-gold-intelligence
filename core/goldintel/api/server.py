@@ -89,6 +89,8 @@ class App:
         r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), _int(q, "limit", 100)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
         r("GET", r"/api/flips", self.flips)
+        r("GET", r"/api/posting-rules", self.get_post_rules)
+        r("POST", r"/api/posting-rules", self.set_post_rules)
         r("GET", r"/api/events", lambda s, q, b: s.repo.query("SELECT * FROM content_event ORDER BY day"))
         r("POST", r"/api/events", self.add_event)
         r("POST", r"/api/events/(?P<eid>\d+)/delete", self.del_event)
@@ -684,6 +686,24 @@ class App:
         if App.db_path and str(d.get("name", "")).startswith("BLIZZARD_"):
             started = start_background_sync(App.db_path) is not None
         return {"saved": out, "blizzard_sync_started": started}
+
+    def get_post_rules(self, s, q, b):
+        from .. import posting
+        rules = posting.load(s.repo)
+        names = s.names(list(rules["items"]))
+        return {"rules": rules, "classes": {str(k): v for k, v in posting.CLASSES.items()}, "defaults": posting.DEFAULT,
+                "item_names": names}
+
+    def set_post_rules(self, s, q, b):
+        from .. import posting
+        try:
+            rules = posting.validate(_json(b))
+        except (ValueError, TypeError) as e:
+            raise ApiError(400, str(e)) from None
+        with self.write_lock:
+            s.repo.set_setting(posting.SETTING, rules)
+            s.repo.commit()
+        return {"ok": True, "rules": rules}
 
     def add_event(self, s, q, b):
         import datetime

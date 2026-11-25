@@ -1,0 +1,8 @@
+<Bindings>
+  <!-- Each key press is a real hardware event: one post, cancel, buy or search per press. -->
+  <Binding name="GOLDINTEL_NEXT" header="GOLDINTEL" category="ADDONS">GoldIntel_NextAction()</Binding>
+  <Binding name="GOLDINTEL_POST" category="ADDONS">GoldIntel_PostNext()</Binding>
+  <Binding name="GOLDINTEL_CANCEL" category="ADDONS">GoldIntel_CancelNext()</Binding>
+  <Binding name="GOLDINTEL_BUY" category="ADDONS">GoldIntel_BuyNext()</Binding>
+  <Binding name="GOLDINTEL_SEARCH" category="ADDONS">GoldIntel_SearchNext()</Binding>
+</Bindings>

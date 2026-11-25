@@ -14,7 +14,7 @@ local OPTIONS = {
   { key = "ahPanel", label = "Show the Gold Intel panel at the Auction House" },
   { key = "autoScan", label = "Scan automatically when the Auction House opens (every 15 min at most)" },
   { key = "undercutWarning", label = "Warn when you've been undercut (after a scan)" },
-  { key = "undercut1c", label = "Suggest 1c under the cheapest listing (off: match it; on Forever the newest listing at a price sells first)" },
+  { key = "undercut1c", label = "Price 1c under the cheapest listing (off: match it). Your Posting Rules in the app take over once set" },
   { key = "profPanel", label = "Show the profit panel next to the profession window" },
   { key = "routeOnMap", label = "Show your farming route on the world map" },
   { key = "neutralReminder", label = "Remind me to scan in Gadgetzan / Booty Bay / Everlook when Neutral prices are stale" },

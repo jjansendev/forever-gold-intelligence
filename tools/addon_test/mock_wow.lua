@@ -169,7 +169,7 @@ C_UI = { Reload = function() MOCK.reloaded = true end }
 issecretvalue = function(v) return type(v) == "table" and v.__secret == true end
 function GetMoneyString(c) return string.format("%dg %ds %dc", c // 10000, (c // 100) % 100, c % 100) end
 NUM_BAG_SLOTS = 4
-Enum = { TooltipDataType = { Item = 0 }, AuctionHouseSortOrder = { Price = 0 }, ItemQuality = { Poor = 0 },
+Enum = { TooltipDataType = { Item = 0 }, ItemCommodityStatus = { Unknown = 0, Item = 1, Commodity = 2 }, AuctionHouseSortOrder = { Price = 0 }, ItemQuality = { Poor = 0 },
          BagIndex = { CharacterBankTab_1 = 6 } }
 SOUNDKIT = {}
 function PlaySound() end
@@ -218,6 +218,8 @@ end
 function GetInboxItem(i) local m = MOCK.inbox[i]; if m and m.item then return m.item.name, m.item.itemID, nil, m.item.count end end
 
 -- auction house
+ItemLocation = {}
+function ItemLocation:CreateFromBagAndSlot(bag, slot) return { bag = bag, slot = slot } end
 AuctionHouseFrameDisplayMode = { Buy = "Buy", ItemSell = "ItemSell", CommoditiesSell = "CommoditiesSell" }
 C_AuctionHouse = {
   ReplicateItems = function() table.insert(MOCK.calls, "ReplicateItems") end,
@@ -236,6 +238,21 @@ C_AuctionHouse = {
   SendSearchQuery = function(key) table.insert(MOCK.calls, "SendSearchQuery " .. key.itemID); MOCK.lastSearch = key.itemID end,
   SendBrowseQuery = function(q) table.insert(MOCK.calls, "SendBrowseQuery " .. tostring(q.searchString)) end,
   IsThrottledMessageSystemReady = function() return true end,
+  -- selling, cancelling, buying (each records its call; tests fire the result events)
+  PostItem = function(loc, dur, qty, bid, buyout) table.insert(MOCK.calls, string.format("PostItem %d,%d %d %d %d", loc.bag, loc.slot, dur, qty, buyout)) end,
+  PostCommodity = function(loc, dur, qty, unit) table.insert(MOCK.calls, string.format("PostCommodity %d,%d %d %d %d", loc.bag, loc.slot, dur, qty, unit)) end,
+  GetItemCommodityStatus = function(loc)
+    local it = MOCK.bags[loc.bag] and MOCK.bags[loc.bag][loc.slot]
+    local i = it and MOCK.items[it.itemID]
+    return (i and (i.stack or 20) > 1) and 2 or 1
+  end,
+  GetItemKeyInfo = function(key) local i = MOCK.items[key.itemID]; return { isCommodity = (i and (i.stack or 20) > 1) or false } end,
+  CancelAuction = function(id) table.insert(MOCK.calls, "CancelAuction " .. id) end,
+  GetCancelCost = function() return 50 end,
+  StartCommoditiesPurchase = function(id, qty) table.insert(MOCK.calls, "StartCommoditiesPurchase " .. id .. " " .. qty) end,
+  ConfirmCommoditiesPurchase = function(id, qty) table.insert(MOCK.calls, "ConfirmCommoditiesPurchase " .. id .. " " .. qty) end,
+  CancelCommoditiesPurchase = function() table.insert(MOCK.calls, "CancelCommoditiesPurchase") end,
+  PlaceBid = function(id, amount) table.insert(MOCK.calls, "PlaceBid " .. id .. " " .. amount) end,
   GetNumCommoditySearchResults = function(id) return #(MOCK.commodity[id] or {}) end,
   GetCommoditySearchResultInfo = function(id, i) return MOCK.commodity[id] and MOCK.commodity[id][i] end,
   HasFullCommoditySearchResults = function() return true end,

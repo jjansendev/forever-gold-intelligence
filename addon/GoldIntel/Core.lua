@@ -1,8 +1,9 @@
 -- Gold Intel: core namespace, saved data, events, safe-call helpers.
--- Target: WoW: Forever 1.60.1 (TOC 16001). Lua 5.1. No network. Never buys, posts or cancels auctions;
--- the only action it takes for you is selling grey junk at a vendor (optional, Helpers.lua).
+-- Target: WoW: Forever 1.60.1 (TOC 16001). Lua 5.1. No network. Posts, cancels and buys auctions only
+-- on your own press, one action per press (Selling.lua); otherwise the only action it takes for you is
+-- selling grey junk at a vendor (optional, Helpers.lua).
 local ADDON, ns = ...
-ns.VERSION = "0.8.4"
+ns.VERSION = "0.9.0"
 ns.EXPORT_SCHEMA = 1
 
 local frame = CreateFrame("Frame")

@@ -686,6 +686,62 @@ route("events", "Content Events", async (eid) => {
   return h("div", { class: "grid" }, list, out, form);
 });
 
+// ── Posting rules (the addon's Sell tab, Post next and Cancel next follow these) ─
+route("posting", "Posting Rules", async () => {
+  const d = await api("/api/posting-rules");
+  const rules = JSON.parse(JSON.stringify(d.rules));
+  const msg = h("span", { class: "note" });
+  const num = (v, w = 70) => h("input", { type: "number", value: v ?? "", style: { width: w + "px" } });
+  function editor(r, partial) {
+    const f = {
+      min: num(r.min), normal: num(r.normal), max: num(r.max),
+      mode: h("select", {}, (partial ? [["", "same"]] : []).concat([["match", "match the cheapest"], ["undercut", "one step under"]]).map(([v, l]) => h("option", { value: v, selected: (r.mode ?? "") === v }, l))),
+      below: h("select", {}, (partial ? [["", "same"]] : []).concat([["hold", "hold"], ["min", "post at min"]]).map(([v, l]) => h("option", { value: v, selected: (r.below ?? "") === v }, l))),
+      keep: num(r.keep, 60), cap: num(r.cap, 60),
+      dur: h("select", {}, (partial ? [["", "same"]] : []).concat([["1", "12 h"], ["2", "24 h"], ["3", "48 h"]]).map(([v, l]) => h("option", { value: v, selected: String(r.dur ?? "") === v }, l))),
+      hold: h("input", { type: "checkbox", checked: !!r.hold }),
+    };
+    const read = () => {
+      const o = {};
+      for (const k of ["min", "normal", "max", "keep", "cap"]) if (f[k].value !== "") o[k] = +f[k].value;
+      for (const k of ["mode", "below"]) if (f[k].value) o[k] = f[k].value;
+      if (f.dur.value) o.dur = +f.dur.value;
+      if (f.hold.checked) o.hold = true;
+      if (!partial) o.craft_floor = r.craft_floor !== false;
+      return o;
+    };
+    const row = h("div", { class: "toolbar", style: { flexWrap: "wrap" } },
+      h("label", { title: "% of the usual (30-day median) price" }, "Min % ", f.min), h("label", {}, "Normal % ", f.normal), h("label", {}, "Max % ", f.max),
+      h("label", {}, "Price ", f.mode), h("label", {}, "Under min ", f.below), h("label", { title: "leave this many in your bags" }, "Keep ", f.keep),
+      h("label", { title: "post at most this many (0 = all)" }, "Post up to ", f.cap), h("label", {}, "Duration ", f.dur), h("label", {}, f.hold, " never post"));
+    return { row, read };
+  }
+  const def = editor(rules.default, false);
+  const cls = Object.entries(d.classes).map(([id, label]) => ({ id, label, e: editor(rules.classes[id] || {}, true) }));
+  const itemRows = h("div");
+  const items = Object.entries(rules.items).map(([id, r]) => ({ id, e: editor(r, true) }));
+  function paintItems() {
+    itemRows.replaceChildren(...items.map((it, i) => h("div", { class: "card", style: { marginBottom: "6px" } },
+      h("div", { class: "row", style: { justifyContent: "space-between" } }, h("a", { href: "#/item/" + it.id }, d.item_names[it.id] || "item " + it.id),
+        h("button", { onclick: () => { items.splice(i, 1); paintItems(); } }, "Remove")), it.e.row)));
+  }
+  paintItems();
+  const newId = h("input", { type: "number", placeholder: "item id", style: { width: "110px" } });
+  async function save() {
+    const out = { default: def.read(), classes: {}, items: {} };
+    for (const c of cls) { const r = c.e.read(); if (Object.keys(r).length) out.classes[c.id] = r; }
+    for (const it of items) { const r = it.e.read(); if (Object.keys(r).length) out.items[it.id] = r; }
+    try { await post("/api/posting-rules", out); msg.textContent = "Saved. The addon picks them up at your next /reload (the app rewrites its data file)."; }
+    catch (e) { msg.textContent = e.message; }
+  }
+  return h("div", { class: "grid" },
+    h("p", { class: "note" }, "How the addon prices what you sell. On the Auction House, the Sell tab lists your bags with these prices; Post next posts one auction per press, Cancel next cancels one undercut auction per press. Each item: its own rule, else its type's rule, else the default. Floors always apply: a vendor's price + 1c and, if you craft it, its material cost."),
+    card(["Default", info("Min: never post below this % of the usual price; if the cheapest listing is lower you hold. Normal: the price when nobody else lists the item. Max: never above this. Match: post at the cheapest listing's price; on Forever the newest listing at a price sells first.")], def.row),
+    card("By item type (blank = use the default)", ...cls.map((c) => h("div", {}, h("div", { class: "sub" }, c.label), c.e.row))),
+    card("Single items", itemRows, h("div", { class: "row" }, newId, h("button", { onclick: () => { if (newId.value) { items.push({ id: String(+newId.value), e: editor({}, true) }); newId.value = ""; paintItems(); } } }, "Add item rule"))),
+    h("div", { class: "row" }, h("button", { class: "primary", onclick: save }, "Save rules"), msg));
+});
+
 function weekdayStrip(w) {
   if (!w || !w.available) return h("div", { class: "empty" }, (w && w.note) || "Not enough history yet.");
   const max = Math.max(...w.relative.filter((v) => v !== null).map(Math.abs), 0.01);

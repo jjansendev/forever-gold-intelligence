@@ -7,7 +7,7 @@
 --   flips, undercuts) when the full scan is on its 15-minute cooldown.
 --   Posting helper: a suggested price next to Blizzard's sell form; "Use" fills it in. You post.
 --   Undercuts: after a full scan or search, your listings that are no longer the cheapest.
--- Never buys, posts or cancels anything itself.
+-- Posting, cancelling and buying happen only on your press (Selling.lua: Post next, Cancel next, Buy).
 local _, ns = ...
 local D = ns.data
 
@@ -48,6 +48,7 @@ ns.computeUndercuts = computeUndercuts
 
 function ns.afterFullScan()
   A.mine, A.others = {}, {}
+  A.fullAt = ns.now()
   for k, v in pairs(scanMine) do A.mine[k] = v end
   for k, v in pairs(scanOthers) do A.others[k] = v end
   A.undercuts = computeUndercuts(A.mine, A.others)
@@ -265,34 +266,27 @@ function ns.postPrice(itemID, kind)
   kind = kind or D.currentKind()
   local e = D.item(itemID, kind) or {}
   local lowest = A.others[itemID] or (e.minLive and e.min) or e.min
-  local ref = e.med or e.mv
-  local cat = GoldIntelDB.items[itemID]
-  local vendor = cat and cat.sell or 0
-  local floor = math.max(vendor + 1, ref and math.floor(ref * 0.7) or 0)
+  local sp = ns.sellPrice(itemID, lowest)
   local out
-  local under = GoldIntelDB.settings.undercut1c
-  if lowest and lowest >= floor and (not under or lowest - 1 >= floor) then
-    out = under and { price = lowest - 1, why = "1c under the cheapest listing (" .. ns.money(lowest) .. ")" }
-      or { price = lowest, why = "matches the cheapest listing; on Forever the newest listing at a price sells first" }
-  elseif lowest and ref then
-    out = { price = math.max(floor, ref), why = "the cheapest listing (" .. ns.money(lowest) .. ") is far below the usual price; posting at the 30-day level",
-            warn = "Consider holding until the cheap listings sell." }
-  elseif ref then
-    out = { price = ref, why = "no current listings seen; market value" }
-  elseif lowest then
-    out = under and { price = math.max(lowest - 1, vendor + 1), why = "1c under the cheapest listing" }
-      or { price = math.max(lowest, vendor + 1), why = "matches the cheapest listing" }
+  if sp.action == "post" then
+    out = { price = sp.price, why = sp.why .. (lowest and (" (" .. ns.money(lowest) .. ")") or "") }
   else
-    return nil
+    local usual = e.med or e.mv
+    if not usual then return nil end
+    local cat = GoldIntelDB.items[itemID]
+    out = { price = math.max(usual, (cat and cat.sell or 0) + 1), why = "the cheapest listing is far below the usual price; posting at the 30-day level",
+            warn = "Your rules say hold: consider waiting until the cheap listings sell." }
   end
   if e.dpd then
     out.why = out.why .. string.format("\nSells about %s a day here (estimate, upper bound)%s",
       e.dpd >= 10 and tostring(math.floor(e.dpd + 0.5)) or tostring(e.dpd),
-      e.dpd < 1 and ": post a few at a time" or (e.dpd >= 1 and string.format(": up to ~%d covers 2 days", math.max(1, math.floor(e.dpd * 2 * 0.25 + 0.5))) or ""))
+      e.dpd < 1 and ": post a few at a time" or string.format(": up to ~%d covers 2 days", math.max(1, math.floor(e.dpd * 2 * 0.25 + 0.5))))
   end
   if e.sig == "H" or e.sig == "A" then
     out.warn = (out.warn and (out.warn .. " ") or "") .. "Gold Intel's signal: " .. D.SIGNALS[e.sig] .. "."
   end
+  local cat = GoldIntelDB.items[itemID]
+  local vendor = cat and cat.sell or 0
   if vendor > 0 and out.price <= vendor then out.warn = "A vendor pays " .. ns.money(vendor) .. "; consider vendoring." end
   return out
 end
@@ -347,7 +341,7 @@ local function hookSellFrames()
 end
 
 -- ── the panel ──────────────────────────────────────────────────────────────
-local TABS = { "Deals", "Flips", "Vendor", "Shopping", "Mine" }
+local TABS = { "Deals", "Flips", "Vendor", "Shopping", "Sell", "Mine" }
 local panel, tab = nil, 1
 
 local function rowsFor(which)
@@ -356,7 +350,7 @@ local function rowsFor(which)
   local out = {}
   if which == "Deals" then
     for _, d in ipairs(m and m.deals or {}) do
-      out[#out + 1] = { id = d.id, max = d.b, left = (d.pv and "~ " or "") .. d.n,
+      out[#out + 1] = { id = d.id, max = d.b, want = d.u, left = (d.pv and "~ " or "") .. d.n,
                         right = "buy <= " .. ns.money(d.b) .. "  +" .. ns.money(d.p),
                         note = d.pv and "Provisional: under 7 days of price history. Check the price before buying." or nil }
     end
@@ -365,26 +359,45 @@ local function rowsFor(which)
       local buyHere = (here == "neutral") == (c.from == "n")
       local where = c.from == "n" and (home == "horde" and "Horde" or "Alliance") or "Neutral"
       if buyHere then
-        out[#out + 1] = { id = c.id, max = c.b, left = c.n, right = "buy <= " .. ns.money(c.b) .. " -> " .. where .. " " .. ns.money(c.s) }
+        out[#out + 1] = { id = c.id, max = c.b, want = c.u, left = c.n, right = "buy <= " .. ns.money(c.b) .. " -> " .. where .. " " .. ns.money(c.s) }
       end
     end
   elseif which == "Vendor" then
     for _, v in ipairs(m and m.toVendor or {}) do
-      out[#out + 1] = { id = v.id, max = v.b, left = v.n, right = "buy <= " .. ns.money(v.b) .. ", vendor pays " .. ns.money(v.s) }
+      out[#out + 1] = { id = v.id, max = v.b, want = v.u, left = v.n, right = "buy <= " .. ns.money(v.b) .. ", vendor pays " .. ns.money(v.s) }
     end
     for _, v in ipairs(m and m.vendorFlips or {}) do
       out[#out + 1] = { id = v.id, left = v.n, right = "vendor " .. ns.money(v.c) .. " -> AH " .. ns.money(v.s), note = v.v }
     end
   elseif which == "Shopping" then
     for _, s in ipairs(hm and hm.shopping or {}) do
-      out[#out + 1] = { id = s.id, max = s.max, left = s.q .. "x " .. ns.itemName(s.id),
+      out[#out + 1] = { id = s.id, max = s.src ~= "vendor" and s.max or nil, want = s.q, left = s.q .. "x " .. ns.itemName(s.id),
                         right = (s.src == "vendor" and "vendor " or "<= ") .. ns.money(s.max) }
     end
+  elseif which == "Sell" then
+    for _, r in ipairs(ns.sellRows()) do
+      local p = r.plan
+      local right = p.action == "post" and ("post " .. ns.money(p.price) .. (r.fresh and "" or " ?")) or "hold"
+      out[#out + 1] = { id = r.id, left = r.qty .. "x " .. ns.itemName(r.id), right = right, sell = true,
+                        color = (p.action ~= "post" or r.skipped) and ns.ui.C.muted or nil,
+                        note = p.why .. (r.fresh and "" or " (price not checked in the last 2 minutes: Post next searches it first)")
+                          .. (r.skipped and ". Skipped this visit." or "") }
+    end
   elseif which == "Mine" then
+    local planned = {}
+    for _, c in ipairs(ns.cancelRows()) do
+      planned[c.id] = true
+      out[#out + 1] = { id = c.id, left = ns.itemName(c.id), warn = true,
+                        right = (c.tie and "matched at " or "yours " .. ns.money(c.unit) .. ", lowest ") .. ns.money(c.lowest) .. " -> " .. ns.money(c.repost),
+                        note = "Cancel next cancels this auction; repost at " .. ns.money(c.repost) .. "." }
+    end
     for _, u in ipairs(A.undercuts) do
+      if not planned[u.id] then
       out[#out + 1] = { id = u.id, left = ns.itemName(u.id), warn = true,
                         right = u.tie and ("matched at " .. ns.money(u.mine)) or ("yours " .. ns.money(u.mine) .. ", lowest " .. ns.money(u.lowest)),
-                        note = u.tie and "Another seller lists at your price. On Forever the newest listing at a price sells first." or nil }
+                        note = (u.tie and "Another seller lists at your price. On Forever the newest listing at a price sells first. " or "")
+                          .. "Not offered for cancelling: your rules wouldn't repost it lower (or its price is older than 15 minutes)." }
+      end
     end
   end
   return out
@@ -393,6 +406,7 @@ ns.ahRows = rowsFor
 
 local function status()
   local C = ns.ui.C
+  if ns.sell and ns.sell.message then return ns.sell.message end
   if A.quick then
     return string.format("Quick scan: %d of %d · %s", A.quick.i, #A.quick.items, A.quick.waiting and ns.itemName(A.quick.waiting) or "waiting…")
   end
@@ -409,8 +423,29 @@ local function status()
   return "Click a row to search for it at the Auction House."
 end
 
+function A.currentTab() return TABS[tab] end
+
+function A.nextLabel(name)
+  local S = ns.sell
+  if name == "Sell" then return "Post next" end
+  if name == "Mine" then return "Cancel next" end
+  if S.buy and S.buy.state == "quoted" then return "Confirm buy" end
+  if ns.buyPlan() then return "Buy" end
+  return "Search next"
+end
+
+-- The target price and quantity for an item from the app's lists (for Search next and Buy).
+function A.targetFor(id)
+  for _, n in ipairs({ "Deals", "Flips", "Vendor", "Shopping" }) do
+    for _, r in ipairs(rowsFor(n)) do if r.id == id and r.max then return r.max, r.want end end
+  end
+  return nil
+end
+function A.wantFor(id) local _, w = A.targetFor(id); return w end
+
 local SUB = { Deals = "Buy signals from the app (~ = provisional)", Flips = "Buy here, sell at the other house", Vendor = "Vendor resale and vendor stock",
-              Shopping = "Your shopping list (app → Shopping List)", Mine = "Your listings someone undercut or matched" }
+              Shopping = "Your shopping list (app → Shopping List)", Sell = "Your bags, priced by your posting rules",
+              Mine = "Your listings someone undercut or matched" }
 
 local function refresh()
   if not panel or not panel:IsShown() then return end
@@ -423,6 +458,7 @@ local function refresh()
   panel.list:SetRows(list, panel.lastTab == tab)
   panel.lastTab = tab
   panel.list:SetEmptyText(name == "Mine" and "Nobody has undercut you since your last scan or search."
+    or name == "Sell" and "Nothing in your bags with a price here yet. Scan or search first."
     or name == "Shopping" and "Add crafts on the app's Shopping List page; they appear here after your next save."
     or "Nothing here right now.")
   local here = D.currentKind()
@@ -432,8 +468,14 @@ local function refresh()
   panel.hint:SetText(SUB[name] or "")
   panel.status:SetText(status())
   local q = #A.quickList()
-  panel.quick:SetText(A.quick and "Stop" or ("Quick scan (" .. q .. ")"))
-  panel.quick:SetEnabled(A.quick ~= nil or q > 0)
+  if name == "Sell" then
+    panel.quick:SetText("Skip")
+    panel.quick:SetEnabled(true)
+  else
+    panel.quick:SetText(A.quick and "Stop" or ("Quick scan (" .. q .. ")"))
+    panel.quick:SetEnabled(A.quick ~= nil or q > 0)
+  end
+  panel.next:SetText(A.nextLabel(name))
 end
 A.refresh = refresh
 ns.listen("AHPANEL", refresh)
@@ -445,22 +487,32 @@ local function build()
   local f = ui.window("GoldIntelAHPanel", AuctionHouseFrame or UIParent, 340, 470, "Gold Intel",
     { movable = false, escape = false, onClose = function(self) self.closedThisVisit = true end })
   if AuctionHouseFrame then f:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 4, -56) else f:SetPoint("CENTER") end
-  f.tabs = ui.tabs(f.body, TABS, function(i) tab = i; refresh() end)
+  f.tabs = ui.tabs(f.body, TABS, function(i) tab = i; if ns.sell then ns.sell.message = nil end; refresh() end, 54)
   f.tabs:SetPoint("TOPLEFT")
   f.tabs:SetPoint("TOPRIGHT")
   f.hint = ui.text(f.body, "tiny", ui.C.muted)
   f.hint:SetPoint("TOPLEFT", 2, -30)
-  f.list = ui.list(f.body, 26, { onClick = function(d) A.search(d.id, d.max) end, hint = "Click: search the Auction House" })
+  f.list = ui.list(f.body, 26, { onClick = function(d)
+    A.search(d.id, d.max)
+    if A.target then A.target.want = d.want end
+    if ns.sell then ns.sell.message = nil end
+  end, hint = "Click: search the Auction House" })
   f.list:SetPoint("TOPLEFT", 0, -46)
   f.list:SetPoint("BOTTOMRIGHT", 0, 64)
   f.status = ui.text(f.body, "small", ui.C.text)
   f.status:SetPoint("BOTTOMLEFT", 2, 36)
   f.status:SetPoint("RIGHT", -2, 0)
-  f.quick = ui.button(f.body, "Quick scan", 140, 26, "primary")
-  f.quick:SetPoint("BOTTOMLEFT", 0, 2)
-  f.quick:SetScript("OnClick", function() if A.quick then A.quickStop() else A.quickStart() end end)
-  f.quick:SetTip("Quick scan", "Searches your watchlist, shopping list, deals, flips and undercut items one by one: fresh prices without waiting for the 15-minute full scan.")
-  local open = ui.button(f.body, "Open Gold Intel", 130, 26)
+  f.next = ui.button(f.body, "Search next", 130, 26, "primary")
+  f.next:SetPoint("BOTTOMLEFT", 0, 2)
+  f.next:SetScript("OnClick", function() ns.nextAction() end)
+  f.next:SetTip("Next action (one press each)", "Sell tab: post the next item. Mine: cancel the next undercut auction. Other tabs: buy what's under the target of the row you clicked (then Confirm), or search the next watched item. Bind a key: Options > Key Bindings > AddOns > Gold Intel.")
+  f.quick = ui.button(f.body, "Quick scan", 110, 26)
+  f.quick:SetPoint("LEFT", f.next, "RIGHT", 4, 0)
+  f.quick:SetScript("OnClick", function()
+    if TABS[tab] == "Sell" then ns.skipNext() elseif A.quick then A.quickStop() else A.quickStart() end
+  end)
+  f.quick:SetTip("Quick scan / Skip", "Quick scan: searches your watchlist, shopping list, deals, flips and undercut items one by one. On the Sell tab: skip the next item for this visit.")
+  local open = ui.button(f.body, "Gold Intel", 86, 26)
   open:SetPoint("BOTTOMRIGHT", 0, 2)
   open:SetScript("OnClick", function() ns.toggleUI(1) end)
   f.tabs:Select(tab, true)

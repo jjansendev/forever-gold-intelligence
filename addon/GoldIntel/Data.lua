@@ -14,7 +14,7 @@ D.SIGNALS = SIGNALS
 local DEFAULTS = {
   tooltip = true, tooltipDemand = true, tooltipNeutral = true, tooltipCraft = true, tooltipVendor = true,
   sellJunk = true, neutralReminder = true, neutralStaleHours = 6, undercutWarning = true,
-  tooltipVerdict = true, tooltipDisenchant = true, undercut1c = false,
+  tooltipVerdict = true, tooltipDisenchant = true, undercut1c = false, buyConfirmPct = 10,
   ahPanel = true, profPanel = true, minimap = { hide = false, angle = 205 },
 }
 

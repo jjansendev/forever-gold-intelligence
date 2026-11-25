@@ -1,0 +1,172 @@
+-- Working the AH: Post next, Cancel next, Buy, Search next. One call per press, never on a timer.
+local T = {}
+
+function T._data()
+  return { v = 1, t = MOCK.time, vendor = {},
+    markets = {
+      horde = { t = MOCK.time - 600, items = { [2589] = "120,110,40,130,", [2772] = "500,480,10,520,", [6000] = "5000,4800,2,5200," },
+                deals = { { id = 2589, n = "Linen Cloth", b = 100, u = 20, s = 130, p = 400 } },
+                shopping = {}, watch = { 2772 }, recipes = {} },
+    } }
+end
+
+local function setup()
+  MOCK.items[2589] = { name = "Linen Cloth", sell = 13, stack = 20 }
+  MOCK.items[2772] = { name = "Iron Ore", sell = 50, stack = 20 }
+  MOCK.items[6000] = { name = "Green Bracers", sell = 400, stack = 1, classID = 4 }
+  MOCK.bags[0] = { [1] = { itemID = 2589, stackCount = 20, quality = 1 }, [2] = { itemID = 6000, stackCount = 1, quality = 2 },
+                   [3] = { itemID = 6000, stackCount = 1, quality = 2 }, [4] = { itemID = 9999, stackCount = 1, quality = 2, isBound = true } }
+  MOCK.items[9999] = { name = "Soulbound Thing", sell = 1 }
+  fire("AUCTION_HOUSE_SHOW")
+end
+
+local function calls(prefix)
+  local n = {}
+  for _, c in ipairs(MOCK.calls) do if c:sub(1, #prefix) == prefix then n[#n + 1] = c end end
+  return n
+end
+
+function T.post_next_searches_first_then_posts_at_the_rule_price(ns)
+  setup()
+  local rows = ns.sellRows()
+  expectEq(#rows, 2, "linen and bracers; soulbound items never listed")
+  ns.postNext()                                            -- press 1: the price isn't fresh -> search
+  expect(contains(MOCK.calls, "SendSearchQuery 6000"), "searched the bracers first (2 x ~52s: most to post)")
+  expectEq(#calls("PostItem"), 0, "nothing posted on the search press")
+  MOCK.itemResults[6000] = { { auctionID = 77, buyoutAmount = 4900, quantity = 1 } }
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 6000 })
+  expect(ns.sell.message:find("Press again", 1, true), ns.sell.message)
+  ns.postNext()
+  ns.postNext()
+  local p = calls("PostItem")
+  expectEq(#p, 2, "gear: one auction per press")
+  expectEq(p[1], "PostItem 0,2 2 1 4900", "matching the cheapest (49s), 24 h")
+  expectEq(p[2], "PostItem 0,3 2 1 4900", "the second bracers, not the same slot again")
+  ns.postNext()                                            -- linen: its price isn't fresh -> search
+  expect(contains(MOCK.calls, "SendSearchQuery 2589"), "then the linen")
+  MOCK.commodity[2589] = { { unitPrice = 110, quantity = 40 } }
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+  ns.postNext()
+  expectEq(calls("PostCommodity")[1], "PostCommodity 0,1 2 20 110", "all 20 in one listing, matching 110")
+  ns.postNext()
+  expect(ns.sell.message:find("Nothing to post"), "all posted")
+end
+
+function T.rules_from_the_app_hold_keep_and_undercut(ns)
+  GoldIntelData.post = { d = { min = 70, normal = 100, max = 300, mode = "match", below = "hold", keep = 0, cap = 0, dur = 2 },
+                         c = { [4] = { mode = "undercut", dur = 3 } }, i = { [2589] = { min_c = 120, keep = 5 } } }
+  setup()
+  GoldIntelDB.items[6000] = { name = "Green Bracers", sell = 400, cls = 4 }
+  local linen = ns.sellPrice(2589, 110)
+  expect(linen.action == "hold" and linen.why:find("min"), "item rule: never under 1s 20c")
+  local r = ns.sellRows()
+  local l = (r[1].id == 2589) and r[1] or r[2]
+  expectEq(l.qty, 15, "keep 5 of 20")
+  local br = ns.sellPrice(6000, 4900)
+  expect(br.action == "post" and br.price == 4899 and br.rule.dur == 3, "armour rule: undercut by 1c, 48 h")
+  expectEq(ns.sellPrice(6000, nil).price, 5200, "nobody else lists it: normal = 100% of the usual (5200)")
+  expectEq(ns.sellPrice(6000, 99999).price, 15600, "cheapest far above: max 300%")
+  local low = ns.sellPrice(6000, 500)
+  expect(low.action == "hold", "under min 70% of 5200 = 3640: hold")
+end
+
+function T.cancel_next_only_when_a_repost_would_be_lower(ns)
+  setup()
+  MOCK.owned = { { auctionID = 501, itemKey = { itemID = 2589 }, quantity = 20, buyoutAmount = 150, status = 0 },
+                 { auctionID = 502, itemKey = { itemID = 2772 }, quantity = 5, buyoutAmount = 520, status = 0 },
+                 { auctionID = 503, itemKey = { itemID = 2772 }, quantity = 5, buyoutAmount = 600, status = 1 } }   -- sold
+  fire("OWNED_AUCTIONS_UPDATED")
+  ns.ah.search(2589)
+  MOCK.commodity[2589] = { { unitPrice = 120, quantity = 10 }, { unitPrice = 150, quantity = 20, numOwnerItems = 1 } }
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+  ns.ah.search(2772)
+  MOCK.commodity[2772] = { { unitPrice = 200, quantity = 10 }, { unitPrice = 520, quantity = 5, numOwnerItems = 1 } }   -- a dump under min
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2772)
+  local rows = ns.cancelRows()
+  expectEq(#rows, 1, "ore: the cheapest is a dump under your min, so cancelling would only lose the deposit")
+  expect(rows[1].auctionID == 501 and rows[1].repost == 120, "linen: repost at 120")
+  ns.cancelNext()
+  expectEq(calls("CancelAuction")[1], "CancelAuction 501")
+  expect(ns.sell.message:find("repost at"), ns.sell.message)
+  ns.cancelNext()
+  expectEq(#calls("CancelAuction"), 1, "one per press; nothing else to cancel")
+end
+
+function T.buy_commodity_quote_then_confirm_and_refuse_a_higher_quote(ns)
+  setup()
+  ns.ah.search(2589, 100)
+  ns.ah.target.want = 12
+  MOCK.commodity[2589] = { { unitPrice = 95, quantity = 10 }, { unitPrice = 98, quantity = 5 }, { unitPrice = 140, quantity = 50 } }
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+  local plan = ns.buyPlan()
+  expect(plan.kind == "commodity" and plan.qty == 12, "buy what you need (12), not all 15 under target")
+  ns.buyNext()
+  expectEq(calls("StartCommoditiesPurchase")[1], "StartCommoditiesPurchase 2589 12")
+  ns.buyNext()
+  expectEq(#calls("ConfirmCommoditiesPurchase"), 0, "no confirm before the game's quote")
+  fire("COMMODITY_PRICE_UPDATED", 96, 1146)
+  ns.buyNext()
+  expectEq(calls("ConfirmCommoditiesPurchase")[1], "ConfirmCommoditiesPurchase 2589 12")
+  fire("COMMODITY_PURCHASE_SUCCEEDED")
+  expect(ns.sell.message:find("Bought 12x"), ns.sell.message)
+  -- someone bought the cheap ones: the quote comes back higher -> cancelled, never confirmed
+  ns.buyNext()
+  fire("COMMODITY_PRICE_UPDATED", 140, 1680)
+  expect(contains(MOCK.calls, "CancelCommoditiesPurchase"), "quote above target refused")
+  expect(ns.sell.buy == nil and ns.sell.message:find("Cancelled"), ns.sell.message)
+end
+
+function T.big_purchases_need_one_more_press(ns)
+  setup()
+  MOCK.money = 10000                                   -- 1g: 10% is 10s
+  ns.ah.search(2589, 100)
+  MOCK.commodity[2589] = { { unitPrice = 95, quantity = 20 } }
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+  ns.ah.target.want = 20
+  ns.buyNext()
+  fire("COMMODITY_PRICE_UPDATED", 95, 1900)            -- 19s: 19% of your gold
+  ns.buyNext()
+  expectEq(#calls("ConfirmCommoditiesPurchase"), 0, "asks first")
+  expect(ns.sell.message:find("once more"), ns.sell.message)
+  ns.buyNext()
+  expectEq(#calls("ConfirmCommoditiesPurchase"), 1)
+end
+
+function T.buy_gear_one_auction_per_press(ns)
+  setup()
+  ns.ah.search(6000, 5000)
+  MOCK.itemResults[6000] = { { auctionID = 71, buyoutAmount = 4500, quantity = 1 }, { auctionID = 72, buyoutAmount = 4700, quantity = 1 },
+                             { auctionID = 73, buyoutAmount = 6000, quantity = 1 }, { auctionID = 74, buyoutAmount = 100, quantity = 1, containsOwnerItem = true } }
+  fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 6000 })
+  ns.buyNext(); ns.buyNext(); ns.buyNext()
+  local b = calls("PlaceBid")
+  expectEq(#b, 2, "only the two under 50s; never your own")
+  expect(b[1] == "PlaceBid 71 4500" and b[2] == "PlaceBid 72 4700", table.concat(b, "; "))
+end
+
+function T.one_key_does_the_right_thing_per_tab(ns)
+  setup()
+  ns.ah.build()
+  GoldIntelAHPanel.tabs:Select(5)                     -- Sell
+  expectEq(ns.ah.currentTab(), "Sell")
+  GoldIntel_NextAction()
+  expect(contains(MOCK.calls, "SendSearchQuery 6000"), "Sell: post next (searching first)")
+  GoldIntelAHPanel.tabs:Select(1)                     -- Deals, nothing targeted: search next watched item
+  GoldIntel_NextAction()
+  expect(contains(MOCK.calls, "SendSearchQuery 2772"), "watched ore searched")
+  expect(ns.sell.message:find("Searching Iron Ore"), ns.sell.message)
+  expect(BINDING_NAME_GOLDINTEL_NEXT and GoldIntel_PostNext and GoldIntel_CancelNext and GoldIntel_BuyNext, "key bindings")
+end
+
+function T.closing_the_ah_drops_an_unconfirmed_quote(ns)
+  setup()
+  ns.ah.search(2589, 100)
+  MOCK.commodity[2589] = { { unitPrice = 95, quantity = 5 } }
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+  ns.buyNext()
+  fire("COMMODITY_PRICE_UPDATED", 95, 475)
+  fire("AUCTION_HOUSE_CLOSED")
+  expect(contains(MOCK.calls, "CancelCommoditiesPurchase") and ns.sell.buy == nil, "no purchase left pending")
+end
+
+return T
