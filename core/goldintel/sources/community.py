@@ -138,6 +138,31 @@ def sync_everloot_drops(repo: SQLiteRepository, ev: Everloot, max_pages: int = 2
     return n
 
 
+def save_disenchant_bands(repo: SQLiteRepository, doc: dict) -> int:
+    """Everloot disenchant bands: which materials an item of a class/quality/item-level band gives."""
+    if doc.get("unreachable"):
+        raise HttpError(503, "everloot disenchant data unreachable")
+    n = 0
+    for b in doc.get("bands") or []:
+        bid = str(b.get("bandId") or f"{b.get('itemClass')}:{b.get('quality')}:{b.get('minLevel')}-{b.get('maxLevel')}")
+        mats = [m for m in b.get("materials") or [] if m.get("itemId") and m.get("perDisenchant") is not None]
+        repo.conn.execute(
+            """INSERT INTO disenchant_band VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(band_id) DO UPDATE SET
+               item_class=excluded.item_class, quality=excluded.quality, min_level=excluded.min_level,
+               max_level=excluded.max_level, label=excluded.label, windows=excluded.windows,
+               fetched_at=excluded.fetched_at""",
+            (bid, b.get("itemClass"), b.get("quality"), b.get("minLevel"), b.get("maxLevel"), b.get("label"),
+             b.get("windows"), "everloot", now_ms()))
+        repo.conn.execute("DELETE FROM disenchant_material WHERE band_id=?", (bid,))
+        for m in mats:
+            repo.conn.execute("INSERT INTO disenchant_material VALUES (?,?,?,?)",
+                              (bid, int(m["itemId"]), m.get("chance"), float(m["perDisenchant"])))
+        n += 1
+    _save_attribution(repo, doc)
+    repo.commit()
+    return n
+
+
 def _iso_ms(v) -> int:
     """Everloot timestamps are ISO strings ('2026-11-04T12:00:00.000Z'); older data used epoch numbers."""
     if v is None:

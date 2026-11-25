@@ -97,6 +97,9 @@ class App:
                                                     "has_key": bool(os.environ.get("EVERLOOT_API_KEY")),
                                                     "attribution": s.repo.get_setting("attribution.everloot")})
         r("POST", r"/api/everloot/sync", self.trigger_everloot)
+        r("GET", r"/api/shuffles", lambda s, q, b: s.shuffles(
+            self.market(s, q, True), character_id=_int(q, "character"), depth=_int(q, "depth", 3) or 3,
+            min_roi=(_float(q, "min_roi") if q.get("min_roi") else 0.05), disenchant=q.get("disenchant", "1") != "0"))
         r("GET", r"/api/guides", lambda s, q, b: s.guides(
             self.market(s, q, False) if q.get("market") else s.default_market(), category=q.get("category") or None,
             state=q.get("state") or None, level=_int(q, "level"), q=q.get("q", "")[:100],

@@ -1018,6 +1018,94 @@ route("advisor", "AI Gold Advisor", async () => {
     log, h("form", { onsubmit: send }, box, h("div", { class: "row", style: { marginTop: "6px" } }, h("button", { class: "primary" }, "Ask"))));
 });
 
+// ── 5c. Profession Shuffles ──────────────────────────────────────────────────
+route("shuffles", "Profession Shuffles", async () => {
+  if (!state.market) return noMarket();
+  const sf = store.get("shuffle.filters", { depth: "3", roi: "5", de: true, batch: "100" });
+  const charSel = await charSelect("shuffle.char", true);
+  charSel.firstChild.textContent = "All my characters";
+  const depth = h("select", {}, [1, 2, 3, 4].map((d) => h("option", { value: d, selected: String(d) === sf.depth }, d + (d === 1 ? " step" : " steps"))));
+  const roi = h("input", { type: "number", min: 0, step: 1, value: sf.roi, style: { width: "70px" } });
+  const de = h("input", { type: "checkbox", checked: sf.de });
+  const batch = h("input", { type: "number", min: 1, value: sf.batch, style: { width: "80px" } });
+  const multiOnly = h("input", { type: "checkbox", checked: !!sf.multi });
+  const out = h("div", {}, loading());
+  let names = {};
+  const nm = (id) => names[String(id)] || "item " + id;
+  const KIND = { ah: "buy on AH", vendor_buy: "buy from vendor", craft: "craft", disenchant: "disenchant", sell: "sell on AH", vendor: "sell to vendor" };
+
+  function chain(r) {               // one-line summary of the main path
+    const parts = [];
+    let p = r;
+    while (p) {
+      if (p.kind === "craft") parts.push(`${p.recipe}`);
+      else if (p.kind === "disenchant") parts.push("Disenchant");
+      else if (p.kind === "sell") parts.push(`sell ${nm(p.item)} (AH)`);
+      else if (p.kind === "vendor") parts.push(`vendor ${nm(p.item)}`);
+      p = p.children && p.children.length ? p.children.slice().sort((a, b) => b.value * (b.qty || 1) - a.value * (a.qty || 1))[0] : null;
+    }
+    return parts.join(" → ");
+  }
+
+  function tree(p, mult, depth, lines) {   // indented step list for `mult` units of p.item
+    const pad = "  ".repeat(depth);
+    const q = (x) => (Math.round(x * 100) / 100).toLocaleString();
+    if (p.kind === "craft") {
+      const crafts = mult / p.uses;
+      lines.push(`${pad}• Craft ${p.recipe} ×${q(crafts)} (${p.profession}${p.known_by ? ", known by " + p.known_by : ""}) using ${q(mult)} ${nm(p.item)}`);
+      for (const o of p.other_reagents || []) lines.push(`${pad}    + ${q(crafts * o.qty)} ${nm(o.item)} — ${KIND[o.kind]} @ ${moneyText(o.value)} each`);
+      for (const c of p.children || []) tree(c, crafts * (c.qty || 1), depth + 1, lines);
+    } else if (p.kind === "disenchant") {
+      lines.push(`${pad}• Disenchant ${q(mult)} ${nm(p.item)} (Everloot averages per disenchant)`);
+      for (const c of p.children || []) tree(c, mult * (c.qty || 1), depth + 1, lines);
+    } else if (p.kind === "sell") {
+      lines.push(`${pad}• Sell ${q(mult)} ${nm(p.item)} on the AH @ ${moneyText(p.price)} (${p.basis}) − ${pct(p.cut)} cut = ${moneyText(mult * p.value)}${p.demand_per_day ? ` · demand ~${p.demand_per_day}/day` : ""}`);
+    } else if (p.kind === "vendor") {
+      lines.push(`${pad}• Sell ${q(mult)} ${nm(p.item)} to a vendor @ ${moneyText(p.price)} = ${moneyText(mult * p.value)}`);
+    }
+    return lines;
+  }
+
+  async function load() {
+    const f = { depth: depth.value, roi: roi.value, de: de.checked, batch: batch.value, multi: multiOnly.checked };
+    store.set("shuffle.filters", f); store.set("shuffle.char", charSel.value);
+    out.replaceChildren(loading("Searching craft and disenchant chains…"));
+    try {
+      const d = await api(`/api/shuffles?${mq()}&character=${charSel.value}&depth=${f.depth}&min_roi=${(+f.roi || 0) / 100}&disenchant=${f.de ? 1 : 0}`);
+      names = d.names;
+      const n = Math.max(1, +f.batch || 100);
+      out.replaceChildren(
+        h("p", { class: "note" }, `${d.recipes_known} known recipes, ${d.starts_considered} starting items checked, ${d.shuffles.length} profitable shuffle(s). ` +
+          (d.enchanters.length ? `Disenchanting via ${d.enchanters.join(", ")} (${d.disenchant_bands} Everloot bands).` : "No enchanter among your characters: disenchant routes are off.") +
+          ` AH cut ${pct(d.cut_rate)}. Click a row for every step. * One run = one craft of the first recipe (or one disenchant).`),
+        table([
+          { key: "start_item", label: "Main input", render: (r) => h("a", { href: "#/item/" + r.start_item }, qname(names[String(r.start_item)], null, String(r.start_item))) },
+          { key: "buy", label: "Cost each", num: true, sortVal: (r) => r.buy.value, render: (r) => h("span", { title: KIND[r.buy.kind] }, money(Math.round(r.buy.value))) },
+          { key: "route", label: "Route", sortVal: (r) => r.steps, render: (r) => chain(r.route) },
+          { key: "professions", label: "Needs", render: (r) => r.professions.join(", ") },
+          { key: "steps", label: "Steps", num: true },
+          { key: "profit_per_run", label: "Profit per run*", num: true, render: (r) => money(Math.round(r.profit_per_run)) },
+          { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
+          { key: "batch", label: `Profit per ${n} input`, num: true, sortVal: (r) => r.profit_per_unit, render: (r) => money(Math.round(r.profit_per_unit * n)) },
+          { key: "sells", label: "You end up selling", render: (r) => r.sells.map((x) => `${(Math.round(x.qty * n * 10) / 10).toLocaleString()} ${nm(x.item)}${x.demand_per_day ? ` (~${x.demand_per_day}/d)` : ""}`).join(", ") }],
+          d.shuffles.filter((r) => !multiOnly.checked || r.steps > 1), { id: "shuffles", sort: { key: "profit_per_run", asc: false },
+            detail: (r) => [`For ${n} ${nm(r.start_item)} bought at ${moneyText(r.buy.value)} each (${KIND[r.buy.kind]}${r.buy.basis ? ", " + r.buy.basis : ""}) = ${moneyText(r.buy.value * n)}:`,
+              ...tree(r.route, n, 0, []), "", `Expected profit: ${moneyText(r.profit_per_unit * n)} (${pct(r.roi)} ROI). Estimates from current prices — check them before buying a large batch.`,
+              ...d.notes.map((x) => "- " + x)].join("\n"),
+            empty: "No profitable shuffles with current prices and your known recipes. Recipes come from the addon (open each profession window once); disenchant data downloads from Everloot in the background." }));
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  }
+  [charSel, depth, de, multiOnly].forEach((x) => x.addEventListener("change", load));
+  [roi, batch].forEach((x) => x.addEventListener("change", load));
+  load();
+  return h("div", { class: "grid" },
+    h("div", { class: "toolbar" }, h("label", {}, "Recipes of", charSel), h("label", {}, "Up to", depth), h("label", {}, "Min ROI %", roi),
+      h("label", {}, "Batch size", batch), h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" } }, de, "Include disenchanting"),
+      h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" }, title: "Single crafts are also on Crafting Profits" }, multiOnly, "Multi-step only")),
+    h("p", { class: "note" }, "Shuffles turn something you can buy into something worth more through a chain of conversions you can actually do: crafting with recipes your characters know, and disenchanting if one of them is an enchanter (e.g. ore → bars → gear → disenchant → enchanting materials). Each row is one chain, after the AH cut, starting from the input you spend most on."),
+    out);
+});
+
 // ── 12b. Gold Guides ─────────────────────────────────────────────────────────
 const GUIDE_CATS = { farming: "Farming", dungeon: "Dungeon farm", gathering: "Gathering", fishing: "Fishing", crafting: "Crafting",
   flipping: "Flipping", auction_house: "Auction House", vendor_flip: "Vendor flip", strategy: "Strategy", warning: "Warning" };

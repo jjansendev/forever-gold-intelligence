@@ -165,6 +165,85 @@ class Services:
                 "rejection_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common(6)],
                 "fees": {"cut_rate": FEES.cut_rate, "house_type": ht}}
 
+    # ── profession shuffles ─────────────────────────────────────────────────
+    def shuffles(self, market_id: str, *, character_id: int | None = None, depth: int = 3,
+                 min_roi: float = 0.05, disenchant: bool = True) -> dict:
+        from .crafting.shuffle import DE_CLASSES, DE_QUALITIES, Price, ShuffleEngine
+        now = self.clock()
+        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        chars = {c["character_id"]: c["name"] for c in self.repo.characters()}
+        scope = [character_id] if character_id else list(chars)
+        owner: dict[int, str] = {}
+        for cid in scope:
+            for rid in self.repo.known_recipe_ids(cid):
+                owner.setdefault(rid, chars.get(cid, str(cid)))
+        recipes = [r for r in self.repo.recipes() if r.recipe_id in owner]
+        enchanters = [chars.get(cid) for cid in scope
+                      if any(p["name"] == "Enchanting" for p in self.repo.character_professions(cid))]
+        cache: dict[int, Price | None] = {}
+
+        def ah(item: int) -> Price | None:
+            if item not in cache:
+                a = analyse_item(self.repo, self.h, market_id, str(item), now)
+                v = a.market_value if a.live and a.market_value else a.hist_median_30d
+                cache[item] = Price(v, "AH now" if a.live and a.market_value else "AH 30-day median", a.observed_at,
+                                    a.demand.get("units_per_day")) if v else None
+            return cache[item]
+
+        items_info: dict[int, dict] = {}
+
+        def info(item: int) -> dict:
+            if item not in items_info:
+                items_info[item] = self.repo.items([item]).get(item) or {}
+            return items_info[item]
+
+        bands = self.repo.query("SELECT * FROM disenchant_band")
+        mats: dict[str, list[tuple[int, float]]] = {}
+        for m in self.repo.query("SELECT band_id, item_id, per_disenchant FROM disenchant_material"):
+            mats.setdefault(m["band_id"], []).append((m["item_id"], m["per_disenchant"]))
+
+        def de(item: int):
+            i = info(item)
+            if i.get("class_id") not in DE_CLASSES or i.get("quality") not in DE_QUALITIES or not i.get("item_level"):
+                return None
+            for b in bands:
+                if (b["item_class"] == i["class_id"] and b["quality"] == i["quality"]
+                        and (b["min_level"] or 0) <= i["item_level"] <= (b["max_level"] or 999)):
+                    return mats.get(b["band_id"])
+            return None
+
+        vsell = {r["item_id"]: r["vendor_sell"] for r in self.repo.query(
+            "SELECT item_id, vendor_sell FROM item WHERE vendor_sell > 0")}
+        vbuy = {i: v[0] for i, v in self.repo.vendor_buy_prices().items()}
+        eng = ShuffleEngine(recipes=recipes, ah_price=ah, vendor_buy=vbuy, vendor_sell=vsell, disenchant=de, cut=cut,
+                            can_disenchant=disenchant and bool(enchanters), recipe_owner=owner)
+        # start from anything a known recipe uses, plus disenchantable gear on the AH
+        starts = set(eng.uses)
+        if disenchant and enchanters:
+            starts |= {int(r["item_key"]) for r in self.repo.query(
+                """SELECT DISTINCT p.item_key FROM price_daily p JOIN item i ON i.item_id = CAST(p.item_key AS INTEGER)
+                   WHERE p.market_id=? AND p.day>=? AND instr(p.item_key,'|')=0 AND i.class_id IN (2,4)
+                     AND i.quality IN (2,3,4)""", (market_id, epoch_day(now) - 14))}
+        found = eng.shuffles(sorted(starts), depth=max(1, min(depth, 4)), min_roi=min_roi)
+        ids = {f["start_item"] for f in found}
+        for f in found:
+            for x in f["sells"]:
+                ids.add(x["item"])
+        def collect(d):
+            ids.add(d["item"])
+            for c in d.get("children", []) + d.get("other_reagents", []):
+                collect(c)
+        for f in found:
+            collect(f["route"])
+        names = {i: (self.repo.items([i]).get(i) or {}).get("name") for i in ids}
+        return {"shuffles": found[:200], "names": {str(k): v for k, v in names.items()}, "cut_rate": cut,
+                "recipes_known": len(recipes), "enchanters": enchanters, "starts_considered": len(starts),
+                "disenchant_bands": len(bands), "depth": depth,
+                "notes": ["prices are AH market values (or 30-day medians) and recorded vendor prices; they move",
+                          "crafted outputs use the recipe's expected yield",
+                          "disenchant results are Everloot's player-reported averages per item band",
+                          "skill requirements for disenchanting aren't checked"]}
+
     # ── gold guides ─────────────────────────────────────────────────────────
     def guides(self, market_id: str | None, *, category: str | None = None, state: str | None = None,
                level: int | None = None, q: str = "", include_hidden: bool = False) -> dict:

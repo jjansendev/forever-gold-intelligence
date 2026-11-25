@@ -1,0 +1,237 @@
+"""Profession shuffles: multi-step conversions that turn something you can buy into something worth more.
+
+Conversions considered (all from your own data or labelled third-party data):
+- buy on the AH (market value) or from a vendor (recorded vendor price),
+- craft with a recipe one of your characters KNOWS (reagents -> outputs, expected yield),
+- disenchant (Everloot's player-reported materials per disenchant for the item's class/quality/level band;
+  only when one of your characters has Enchanting),
+- sell on the AH (after the cut) or to a vendor.
+
+For every item you can buy, the engine searches up to MAX_DEPTH conversions deep for the best way to turn
+one unit into gold, and reports it when that beats the buy price. Each step keeps its numbers and where
+they came from, so a shuffle can be followed and checked by hand. Prices move: everything is an estimate.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable
+
+MAX_DEPTH = 3
+DE_CLASSES = (2, 4)            # weapons, armour
+DE_QUALITIES = (2, 3, 4)       # uncommon, rare, epic
+
+
+@dataclass
+class Price:
+    value: int                  # copper per unit (AH market value, or vendor price)
+    basis: str
+    observed_at: int | None = None
+    demand_per_day: float | None = None
+
+
+@dataclass
+class Plan:
+    """How one unit of `item` is turned into gold (kind=sell/vendor/craft/disenchant) or acquired
+    (kind=ah/vendor_buy/craft). value = copper per unit of `item`."""
+    kind: str
+    item: int
+    value: float
+    detail: dict = field(default_factory=dict)
+    children: list["Plan"] = field(default_factory=list)
+
+
+class ShuffleEngine:
+    def __init__(self, *, recipes, ah_price: Callable[[int], Price | None], vendor_buy: dict[int, int],
+                 vendor_sell: dict[int, int], disenchant: Callable[[int], list[tuple[int, float]] | None],
+                 cut: float, can_disenchant: bool, recipe_owner: dict[int, str] | None = None) -> None:
+        self.recipes = recipes
+        self.ah, self.vbuy, self.vsell, self.de = ah_price, vendor_buy, vendor_sell, disenchant
+        self.cut, self.can_de = cut, can_disenchant
+        self.owner = recipe_owner or {}
+        self.uses: dict[int, list] = {}
+        self.makes: dict[int, list] = {}
+        for r in recipes:
+            for g in r.reagents:
+                self.uses.setdefault(g.item_id, []).append(r)
+            if len(r.outputs) == 1:
+                self.makes.setdefault(r.outputs[0].item_id, []).append(r)
+        self._out: dict[tuple[int, int], Plan | None] = {}
+        self._acq: dict[tuple[int, int], Plan | None] = {}
+
+    # ── turning one unit into gold ─────────────────────────────────────────
+    def out(self, item: int, depth: int, path: frozenset = frozenset()) -> Plan | None:
+        key = (item, depth)
+        if key in self._out and not path:
+            return self._out[key]
+        best: Plan | None = None
+
+        def consider(p: Plan | None):
+            nonlocal best
+            if p is not None and (best is None or p.value > best.value):
+                best = p
+
+        p = self.ah(item)
+        if p:
+            consider(Plan("sell", item, p.value * (1 - self.cut),
+                          {"price": p.value, "basis": p.basis, "cut": self.cut, "observed_at": p.observed_at,
+                           "demand_per_day": p.demand_per_day}))
+        if self.vsell.get(item):
+            consider(Plan("vendor", item, float(self.vsell[item]), {"price": self.vsell[item]}))
+        if depth > 0 and item not in path:
+            sub = path | {item}
+            mats = self.de(item) if self.can_de else None
+            if mats:
+                kids, total = [], 0.0
+                for mat, per in mats:
+                    o = self.out(mat, depth - 1, sub)
+                    if o is None:
+                        continue
+                    kids.append(Plan(o.kind, mat, o.value, {**o.detail, "qty": per}, o.children))
+                    total += per * o.value
+                if kids:
+                    consider(Plan("disenchant", item, total, {"materials": [(m, q) for m, q in mats]}, kids))
+            for r in self.uses.get(item, []):
+                consider(self._craft_use(r, item, depth, sub))
+        if not path:
+            self._out[key] = best
+        return best
+
+    def _craft_use(self, r, item: int, depth: int, path: frozenset) -> Plan | None:
+        need = next(g.quantity for g in r.reagents if g.item_id == item)
+        kids, value = [], 0.0
+        for o in r.outputs:
+            q, _ = o.expected()
+            po = self.out(o.item_id, depth - 1, path)
+            if po is None:
+                return None
+            kids.append(Plan(po.kind, o.item_id, po.value, {**po.detail, "qty": q}, po.children))
+            value += q * po.value
+        others = []
+        for g in r.reagents:
+            if g.item_id == item:
+                continue
+            a = self.acquire(g.item_id, depth - 1, path)
+            if a is None:
+                return None
+            others.append(Plan(a.kind, g.item_id, a.value, {**a.detail, "qty": g.quantity}, a.children))
+            value -= g.quantity * a.value
+        return Plan("craft", item, value / need,
+                    {"recipe_id": r.recipe_id, "recipe": r.name, "profession": r.profession, "uses": need,
+                     "known_by": self.owner.get(r.recipe_id), "other_reagents": others}, kids)
+
+    # ── getting one unit ───────────────────────────────────────────────────
+    def acquire(self, item: int, depth: int, path: frozenset = frozenset()) -> Plan | None:
+        key = (item, depth)
+        if key in self._acq and not path:
+            return self._acq[key]
+        best: Plan | None = None
+        p = self.ah(item)
+        if p:
+            best = Plan("ah", item, float(p.value), {"price": p.value, "basis": p.basis, "observed_at": p.observed_at})
+        if self.vbuy.get(item) and (best is None or self.vbuy[item] < best.value):
+            best = Plan("vendor_buy", item, float(self.vbuy[item]), {"price": self.vbuy[item]})
+        if depth > 0 and item not in path:
+            sub = path | {item}
+            for r in self.makes.get(item, []):
+                q, _ = r.outputs[0].expected()
+                kids, cost = [], 0.0
+                for g in r.reagents:
+                    a = self.acquire(g.item_id, depth - 1, sub)
+                    if a is None:
+                        break
+                    kids.append(Plan(a.kind, g.item_id, a.value, {**a.detail, "qty": g.quantity}, a.children))
+                    cost += g.quantity * a.value
+                else:
+                    if q > 0 and (best is None or cost / q < best.value):
+                        best = Plan("craft", item, cost / q, {"recipe_id": r.recipe_id, "recipe": r.name,
+                                                              "profession": r.profession, "yield": q,
+                                                              "known_by": self.owner.get(r.recipe_id)}, kids)
+        if not path:
+            self._acq[key] = best
+        return best
+
+    # ── shuffles ───────────────────────────────────────────────────────────
+    def shuffles(self, start_items, *, depth: int = MAX_DEPTH, min_roi: float = 0.05) -> list[dict]:
+        found = []
+        for item in start_items:
+            buy = self.acquire(item, 0)
+            if buy is None or buy.value <= 0:
+                continue
+            best = self.out(item, depth)
+            if best is None or best.kind in ("sell", "vendor"):
+                continue                                   # nothing beats selling it as is
+            profit = best.value - buy.value
+            if profit <= 0 or profit / buy.value < min_roi:
+                continue
+            found.append({"start_item": item, "buy": _plan_dict(buy), "route": _plan_dict(best),
+                          "profit_per_unit": round(profit, 1), "roi": round(profit / buy.value, 4),
+                          "steps": _count_steps(best), "professions": sorted(_professions(best)),
+                          "needs_enchanting": _has(best, "disenchant"), "sells": _final_sales(best),
+                          "uses_disenchant_data": _has(best, "disenchant")})
+        # The same chain shows up once per reagent you could "start" from; keep one row per chain,
+        # starting from the input you spend the most on.
+        by_sig: dict[tuple, dict] = {}
+        for f in found:
+            f["first_uses"] = f["route"].get("uses", 1) if f["route"]["kind"] == "craft" else 1
+            f["spend_per_run"] = f["buy"]["value"] * f["first_uses"]
+            f["profit_per_run"] = round(f["profit_per_unit"] * f["first_uses"], 1)
+            sig = _signature(f["route"])
+            if sig not in by_sig or f["spend_per_run"] > by_sig[sig]["spend_per_run"]:
+                by_sig[sig] = f
+        return sorted(by_sig.values(), key=lambda s: -s["profit_per_run"])
+
+
+def _signature(d: dict) -> tuple:
+    out = []
+
+    def walk(x):
+        out.append((x["kind"], x.get("recipe_id"), x["item"] if x["kind"] in ("sell", "vendor") else None))
+        for c in x.get("children", []):
+            walk(c)
+    walk(d)
+    return tuple(out)
+
+
+def _plan_dict(p: Plan) -> dict:
+    d = {"kind": p.kind, "item": p.item, "value": round(p.value, 2), **{k: v for k, v in p.detail.items()
+                                                                       if k != "other_reagents"}}
+    if p.detail.get("other_reagents"):
+        d["other_reagents"] = [_plan_dict(x) for x in p.detail["other_reagents"]]
+    if p.children:
+        d["children"] = [_plan_dict(c) for c in p.children]
+    return d
+
+
+def _walk(p: Plan):
+    yield p
+    for c in p.children:
+        yield from _walk(c)
+    for c in p.detail.get("other_reagents") or []:
+        yield from _walk(c)
+
+
+def _count_steps(p: Plan) -> int:
+    return sum(1 for x in _walk(p) if x.kind in ("craft", "disenchant"))
+
+
+def _professions(p: Plan) -> set[str]:
+    out = {x.detail.get("profession") for x in _walk(p) if x.kind == "craft" and x.detail.get("profession")}
+    if _has(p, "disenchant"):
+        out.add("Enchanting")
+    return out
+
+
+def _has(p: Plan, kind: str) -> bool:
+    return any(x.kind == kind for x in _walk(p))
+
+
+def _final_sales(p: Plan, mult: float = 1.0) -> list[dict]:
+    """What you end up selling per unit of the starting item."""
+    out: list[dict] = []
+    if p.kind in ("sell", "vendor"):
+        return [{"item": p.item, "qty": round(mult, 3), "how": "AH" if p.kind == "sell" else "vendor",
+                 "demand_per_day": p.detail.get("demand_per_day")}]
+    per = 1.0 / p.detail["uses"] if p.kind == "craft" else 1.0
+    for c in p.children:
+        out += _final_sales(c, mult * per * c.detail.get("qty", 1))
+    return out

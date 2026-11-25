@@ -469,3 +469,22 @@ CREATE TABLE IF NOT EXISTS guide (
     user_gph    INTEGER                       -- what it actually made for you (copper/hour)
 );
 CREATE INDEX IF NOT EXISTS ix_guide_pub ON guide (published_at);
+
+-- ── Disenchanting (Everloot /api/rollups/disenchant, CC BY-SA 4.0) ─────────
+-- Bands sort items by class, quality and item level (from the game files); materials are
+-- player-reported averages per disenchant.
+CREATE TABLE IF NOT EXISTS disenchant_band (
+    band_id    TEXT PRIMARY KEY,
+    item_class INTEGER, quality INTEGER, min_level INTEGER, max_level INTEGER,
+    label      TEXT,
+    windows    INTEGER,                        -- disenchants observed in this band
+    source     TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS disenchant_material (
+    band_id    TEXT NOT NULL REFERENCES disenchant_band(band_id),
+    item_id    INTEGER NOT NULL,
+    chance     REAL,                           -- chance per disenchant
+    per_disenchant REAL,                       -- mean units per disenchant
+    PRIMARY KEY (band_id, item_id)
+);

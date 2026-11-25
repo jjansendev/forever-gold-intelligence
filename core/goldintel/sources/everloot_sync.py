@@ -14,7 +14,8 @@ import threading
 from typing import Callable
 
 from ..db.repository import SQLiteRepository, now_ms
-from .community import EVERLOOT_BASE, WORLD_KINDS, _save_attribution, save_drop_rates, save_world_records
+from .community import (EVERLOOT_BASE, WORLD_KINDS, _save_attribution, save_disenchant_bands, save_drop_rates,
+                        save_world_records)
 from .http import HttpClient, HttpError, RateLimited
 
 log = logging.getLogger("goldintel.everloot")
@@ -92,13 +93,39 @@ def run_world_sync(db_path: str, **kw) -> dict:
     return run_feed(db_path, "world", **kw)
 
 
+def run_disenchant(db_path: str, *, http: HttpClient | None = None, clock: Callable[[], int] = now_ms,
+                   force: bool = False) -> dict:
+    """Disenchant bands: one request, refreshed daily."""
+    repo = SQLiteRepository(db_path)
+    st = repo.get_setting("everloot_disenchant") or {}
+    try:
+        if not force and st.get("state") == "complete" and clock() - st.get("finished_at", 0) < REPEAT_AFTER_MS:
+            return st
+        key = os.environ.get("EVERLOOT_API_KEY")
+        http = http or HttpClient(timeout=60, retries=1, max_wait_s=30)
+        doc = http.get_json(f"{EVERLOOT_BASE}/api/rollups/disenchant", None,
+                            {"Authorization": f"Bearer {key}"} if key else {})
+        st = {"state": "complete", "finished_at": clock(), "bands": save_disenchant_bands(repo, doc),
+              "data_as_of": doc.get("dataAsOf")}
+    except RateLimited as e:
+        st.update(state="waiting", message=f"rate limited; retrying in about {int(e.retry_after_s // 60) + 1} min")
+    except (HttpError, OSError, ValueError) as e:
+        st.update(state="waiting", message=f"Everloot unavailable ({e})")
+    finally:
+        repo.set_setting("everloot_disenchant", st)
+        repo.close()
+    return st
+
+
 def run_everloot(db_path: str, *, force: bool = False, **kw) -> dict:
-    """One hourly cycle within the request budget: positions first, then drop rates."""
+    """One hourly cycle within the request budget: disenchant bands (daily, 1 request), positions,
+    then drop rates."""
     key = os.environ.get("EVERLOOT_API_KEY")
-    total = PAGES_WITH_KEY if key else PAGES_NO_KEY
+    total = (PAGES_WITH_KEY if key else PAGES_NO_KEY) - 1
+    de = run_disenchant(db_path, force=force, **{k: v for k, v in kw.items() if k in ("http", "clock")})
     world = run_feed(db_path, "world", max_pages=total * 3 // 5, force=force, **kw)
     drops = run_feed(db_path, "drops", max_pages=total - total * 3 // 5, force=force, **kw)
-    return {"world": world, "drops": drops}
+    return {"world": world, "drops": drops, "disenchant": de}
 
 
 class EverlootWorker:
