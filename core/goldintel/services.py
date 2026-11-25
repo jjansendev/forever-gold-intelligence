@@ -24,6 +24,20 @@ from .models import split_item_key
 FEES = FeeModel()
 
 
+_DEMAND_RANK = {"unknown": -1, "none seen": 0, "low": 1, "medium": 2, "high": 3}
+
+
+def _passes(o: dict, f: dict) -> bool:
+    """The Neutral/Faction page filters, applied server-side so the capital plan uses the same rows."""
+    d = f.get("dir") or "both"
+    if d != "both" and (d == "neutral_to_faction") != o["direction"].startswith("neutral"):
+        return False
+    if f.get("min_profit") and o["profit"] < int(f["min_profit"]):
+        return False
+    need = {"any": -2, "known": 0, "low": 1, "medium": 2, "high": 3}.get(f.get("demand") or "any", -2)
+    return _DEMAND_RANK.get((o.get("sell_demand") or {}).get("level") or "unknown", -1) >= need
+
+
 class Services:
     def __init__(self, repo: SQLiteRepository, clock=now_ms) -> None:
         self.repo, self.h, self.clock = repo, HistoryService(repo), clock
@@ -685,7 +699,8 @@ class Services:
         return dict(r) if r else None
 
     def cross_ah(self, market_id: str, min_roi: float | None = None, limit_items: int = 600,
-                 capital: int | None = None, max_share: float | None = None) -> dict:
+                 capital: int | None = None, max_share: float | None = None,
+                 plan_filter: dict | None = None) -> dict:
         """capital (copper): units per row are what that much gold buys; also returns a plan that
         splits it across rows (best return per gold first, at most max_share of it per item)."""
         import re
@@ -724,7 +739,7 @@ class Services:
                             reasons[re.sub(r"\s*\((cheapest)[^)]*\)", "", w)] += 1
         opps.sort(key=lambda o: -o["profit"])
         share = min(1.0, max(0.05, max_share)) if max_share else 1.0
-        plan = plan_capital(opps, capital, share) if capital else None
+        plan = plan_capital([o for o in opps if _passes(o, plan_filter or {})], capital, share) if capital else None
         for o in opps:
             o.pop("tiers", None)
         return {"pairs": pairs_out, "opportunities": opps, "evaluated": evaluated, "min_roi": roi,

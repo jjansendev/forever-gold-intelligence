@@ -609,7 +609,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
       const cap = f.capital.trim() ? parseMoney(f.capital) : 0;
       if (f.capital.trim() && !cap) { out.replaceChildren(h("div", { class: "card empty" }, "Couldn't read the capital. Use e.g. 500g, 120g 50s or 25000 (copper).")); return; }
       const sh = Math.min(100, Math.max(5, +f.share || 100)) / 100;
-      const d = await api("/api/cross-ah?" + mq("&min_roi=" + roi + (cap ? `&capital=${cap}&max_share=${sh}` : "")));
+      const d = await api("/api/cross-ah?" + mq("&min_roi=" + roi + (cap ? `&capital=${cap}&max_share=${sh}&dir=${f.dir}&demand=${f.demand}&min_profit=${f.minProfit ? parseMoney(f.minProfit) : 0}` : "")));
       if (!d.pairs.length) {
         out.replaceChildren(h("div", { class: "card empty" }, "Choose your faction or neutral market in the market selector (top right). Provisional Blizzard houses can't be paired until they're matched to your market."));
         return;
@@ -632,12 +632,20 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
         : null;
       const dirLabel = (o) => o.direction.split(" -> ").map((x) => x[0].toUpperCase() + x.slice(1)).join(" → ");
       const p = d.plan;
+      const CHECK_ROI = 3;   // above 300% something is usually off: a mistyped listing (often already sold), wrong item, stale scan
+      const roiCell = (r) => r.roi >= CHECK_ROI
+        ? h("span", { title: "Unusually high. Common causes: a mistyped or 1-copper listing that may already be gone, a stale scan, or an item with very different variants. Check the listing in game before buying." },
+            pct(r.roi), " ", h("span", { class: "pill warn" }, "check"))
+        : pct(r.roi);
+      const suspect = p ? p.rows.filter((r) => r.roi >= CHECK_ROI) : [];
+      const suspectProfit = suspect.reduce((a, r) => a + r.profit, 0);
       const planCard = p ? card(["Spending plan for " + fmtGold(p.capital), info("Your capital split across these flips: the units that return the most per gold are bought first (the cheapest listings of the best-margin items), up to what each house can absorb" + (p.max_share < 1 ? ` and ${pct(p.max_share)} of your capital per item` : "") + ". Expected profit assumes every unit sells at the price shown.")],
         h("div", { class: "grid g4" },
           h("div", {}, h("div", { class: "sub" }, "Spend"), h("div", { class: "kpi" }, money(p.spent))),
           h("div", {}, h("div", { class: "sub" }, "Left over"), h("div", { class: "kpi" }, money(p.left))),
           h("div", {}, h("div", { class: "sub" }, "Expected profit"), h("div", { class: "kpi" }, money(p.profit))),
           h("div", {}, h("div", { class: "sub" }, "Return"), h("div", { class: "kpi" }, p.spent ? pct(p.profit / p.spent) : "n/a"))),
+        suspect.length ? h("p", { class: "note", style: { color: "var(--warn)" } }, money(suspectProfit), ` of the expected profit comes from ${suspect.length} item${suspect.length === 1 ? "" : "s"} with a return above ${pct(CHECK_ROI)} (marked "check"). Returns that high usually mean a mispriced listing that may already be sold, or a stale scan. Look at the listing in game before buying; click the row for the numbers.`) : null,
         p.rows.length ? table([
           { key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) },
           { key: "direction", label: "Buy → Sell", render: dirLabel },
@@ -646,9 +654,12 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
           { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
           { key: "sell_unit", label: "Sell at", num: true, render: (r) => money(r.sell_unit) },
           { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
-          { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
+          { key: "roi", label: "ROI", num: true, render: roiCell },
           { key: "sell_demand", label: "Demand (sell side)", sortVal: (r) => (r.sell_demand && r.sell_demand.units_per_day) ?? -1, render: (r) => demandPill(r.sell_demand, r.units) }],
-          p.rows.filter((r) => rows.some((o) => o.item_key === r.item_key && o.direction === r.direction)), { id: "crossplan", sort: { key: "profit", asc: false } })
+          p.rows, { id: "crossplan", sort: { key: "profit", asc: false }, detail: (r) => {
+            const o = d.opportunities.find((x) => x.item_key === r.item_key && x.direction === r.direction);
+            return o ? o.explanation.join("\n") + "\n\nAssumptions:\n- " + o.assumptions.join("\n- ") : "";
+          } })
           : h("div", { class: "empty" }, "Nothing to buy with this amount.")) : null;
       out.replaceChildren(houses, planCard,
         h("p", { class: "note" }, `${d.evaluated} items seen at both houses, ${d.opportunities.length} profitable at ${pct(d.min_roi)}+ ROI, ${rows.length} pass your filters. Cut: ${pct(d.fees.cut_rate.faction)} when selling at a faction house, ${pct(d.fees.cut_rate.neutral)} at the Neutral house. Click a row for the calculation.`),
@@ -664,7 +675,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
           { key: "sell_unit", label: "Sell at", num: true, render: (r) => money(r.sell_unit) },
           { key: "cut_total", label: "AH cut", num: true, render: (r) => money(r.cut_total) },
           { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
-          { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
+          { key: "roi", label: "ROI", num: true, render: roiCell },
           { key: "sell_demand", label: "Demand (sell side)", sortVal: (r) => (r.sell_demand && r.sell_demand.units_per_day) ?? -1, render: (r) => demandPill(r.sell_demand, r.units) },
           { key: "buy_demand", label: "Buy side", sortVal: (r) => (r.buy_demand && r.buy_demand.units_per_day) ?? -1, render: (r) => demandPill(r.buy_demand) },
           { key: "risk", label: "Risk" },

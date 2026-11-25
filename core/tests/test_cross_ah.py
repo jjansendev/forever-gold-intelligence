@@ -131,3 +131,12 @@ def test_capital_too_small_for_one_unit():
     svc = build()
     r = svc.cross_ah(HORDE, capital=500)
     assert r["opportunities"] == [] and any("capital" in x["reason"] for x in r["rejection_reasons"])
+
+
+def test_capital_plan_uses_only_rows_that_pass_the_filters():
+    svc = build()
+    p = svc.cross_ah(HORDE, capital=40_000, plan_filter={"dir": "neutral_to_faction"})["plan"]
+    assert p["rows"] and all(r["direction"].startswith("neutral") for r in p["rows"])
+    assert sum(r["cost"] for r in p["rows"]) == p["spent"]
+    none = svc.cross_ah(HORDE, capital=40_000, plan_filter={"demand": "high"})["plan"]
+    assert none["rows"] == [] and none["spent"] == 0 and none["profit"] == 0
