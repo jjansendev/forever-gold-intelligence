@@ -120,3 +120,30 @@ def test_warmer_seeds_default_pages_on_a_fresh_start(tmp_path):
     Services(repo, clock=lambda: NOW).refresh_rollups(batch_ids=[b.batch_id])
     app = App(db, clock=lambda: NOW)
     assert CacheWarmer(app).run_once() == 4                                        # overview, flips, briefing, neutral flips
+
+
+def test_busy_database_postpones_import_instead_of_failing(tmp_path, monkeypatch):
+    import sqlite3
+    from goldintel.companion import autowatch
+    sv = tmp_path / "GoldIntel.lua"
+    sv.write_text("GoldIntelDB = { [\"schema\"] = 1, [\"characters\"] = {} }\n")
+    db = str(tmp_path / "w.db")
+    SQLiteRepository(db).close()
+    w = autowatch.AutoWatcher(db, str(sv))
+    from goldintel.companion.importer import import_export as real
+    calls = []
+
+    def locked(repo, data):
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(repo, data)
+    monkeypatch.setattr("goldintel.companion.importer.import_export", locked)
+    assert w.check_once() is None
+    r = SQLiteRepository(db)
+    assert r.get_setting("autowatch")["state"] == "busy"
+    r.close()
+    assert w.check_once() is not None                     # same file, retried and imported
+    r = SQLiteRepository(db)
+    assert r.get_setting("autowatch")["state"] == "imported"
+    r.close()

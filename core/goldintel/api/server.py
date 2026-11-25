@@ -109,6 +109,7 @@ class App:
                                                     "attribution": s.repo.get_setting("attribution.everloot")})
         r("POST", r"/api/everloot/sync", self.trigger_everloot)
         r("GET", r"/api/hub", self.hub_status)
+        r("POST", r"/api/autowatch/retry", self.autowatch_retry)
         r("GET", r"/api/sales", lambda s, q, b: s.sales(_int(q, "days") or 30))
         r("GET", r"/api/addon-data", lambda s, q, b: s.repo.get_setting("addon_data") or {"state": "not_written"})
         r("POST", r"/api/addon-data", self.addon_data_now)
@@ -513,6 +514,7 @@ class App:
     everloot_worker = None
     hub_worker = None
     datafile_worker = None
+    autowatcher = None
     update_checker = None
     guide_worker = None
     db_path = None
@@ -687,6 +689,12 @@ class App:
         subprocess.Popen([sys.executable, "--update"], creationflags=0x00000008 | 0x08000000,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
         return {"ok": True, "installing": info.get("latest")}
+
+    def autowatch_retry(self, s, q, b):
+        if App.autowatcher is None:
+            raise ApiError(409, "Automatic import isn't running (the app was started without --watch).")
+        rep = App.autowatcher.retry()
+        return {"autowatch": s.repo.get_setting("autowatch"), "imported": rep is not None}
 
     def addon_data_now(self, s, q, b):
         if App.datafile_worker is None:
@@ -907,6 +915,7 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
         from ..companion.autowatch import AutoWatcher
         w = AutoWatcher(db_path, os.environ.get("GOLDINTEL_SV") or None, os.environ.get("GOLDINTEL_WOW_DIR") or None)
         w.start()
+        App.autowatcher = w
         log.info("watching %s", w.path() or "(no WoW folder found yet)")
     if os.environ.get("GOLDINTEL_ADDON_DATA", "1") != "0":
         from ..companion.autowatch import find_saved_variables

@@ -17,3 +17,18 @@ def test_addon_files_parse_and_use_lua51_syntax():
 
 def test_addon_behaviour():
     assert luarun.run_addon_tests() is None
+
+
+def test_addon_save_file_imports_cleanly(tmp_path):
+    """Round trip: the addon's data after every feature, written like WoW writes SavedVariables,
+    must import with the real importer (scans, searches, mail, sessions, positions, ack)."""
+    from goldintel.companion.importer import import_export
+    from goldintel.db.repository import SQLiteRepository
+    sv = tmp_path / "GoldIntel.lua"
+    assert luarun.run_addon_tests(str(sv)) is None
+    repo = SQLiteRepository(str(tmp_path / "gi.db"))
+    rep = import_export(repo, sv.read_bytes())
+    assert rep.characters == 1 and rep.scans_imported == 2 and rep.mail == 2 and rep.sessions == 1, rep.__dict__
+    assert repo.get_setting("sv_ack")
+    kinds = {r["kind"] for r in repo.query("SELECT kind FROM auction_mail")}
+    assert kinds == {"sale", "expired"}

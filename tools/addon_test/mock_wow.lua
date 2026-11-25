@@ -297,3 +297,40 @@ C_Map = {
 C_SuperTrack = { SetSuperTrackedUserWaypoint = function(v) MOCK.supertrack = v end }
 function GetPlayerFacing() return MOCK.facing or 0 end
 function OpenWorldMap(id) MOCK.openedMap = id; WorldMapFrame:Show(); MOCK.worldMapID = id end
+
+-- Write a table the way WoW writes SavedVariables (used by the export round-trip test).
+function serializeSV(name, v)
+  local out = {}
+  local function key(k)
+    if type(k) == "number" then return "[" .. string.format("%.14g", k) .. "]" end
+    return "[" .. string.format("%q", k):gsub("\\\n", "\\n") .. "]"
+  end
+  local function val(x, ind)
+    local t = type(x)
+    if t == "string" then return (string.format("%q", x):gsub("\\\n", "\\n")) end
+    if t == "number" then
+      if x ~= x then return "nan" end
+      if x == math.huge then return "inf" elseif x == -math.huge then return "-inf" end
+      if math.type and math.type(x) == "integer" then return tostring(x) end
+      return string.format("%.14g", x)
+    end
+    if t == "boolean" then return tostring(x) end
+    if t ~= "table" then return "nil" end
+    local lines, n = { "{" }, #x
+    for i = 1, n do table.insert(lines, ind .. "\t" .. val(x[i], ind .. "\t") .. ", -- [" .. i .. "]") end
+    local keys = {}
+    for k in pairs(x) do
+      if not (type(k) == "number" and k >= 1 and k <= n and k % 1 == 0) and (type(k) == "string" or type(k) == "number") then
+        table.insert(keys, k)
+      end
+    end
+    table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+    for _, k in ipairs(keys) do
+      local s = val(x[k], ind .. "\t")
+      if s ~= "nil" then table.insert(lines, ind .. "\t" .. key(k) .. " = " .. s .. ",") end
+    end
+    table.insert(lines, ind .. "}")
+    return table.concat(lines, "\n")
+  end
+  return name .. " = " .. val(v, "") .. "\n"
+end

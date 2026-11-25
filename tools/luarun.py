@@ -97,10 +97,11 @@ def check_addon() -> list[str]:
     return errors
 
 
-def run_addon_tests() -> str | None:
+def run_addon_tests(export_path: str | None = None) -> str | None:
     lua = Lua()
     driver = ROOT / "tools" / "addon_test" / "run.lua"
-    src = (f"ADDON_DIR = {str(ADDON)!r}; TEST_DIR = {str(driver.parent)!r}\n").encode() + driver.read_bytes()
+    src = (f"ADDON_DIR = {str(ADDON)!r}; TEST_DIR = {str(driver.parent)!r}\n"
+           + (f"EXPORT_PATH = {export_path!r}\n" if export_path else "")).encode() + driver.read_bytes()
     err = lua.run(src, "run.lua")
     lua.close()
     return err

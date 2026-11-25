@@ -8,6 +8,7 @@ from __future__ import annotations
 import glob
 import logging
 import os
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -81,6 +82,14 @@ class AutoWatcher:
                                            "imported_at": now_ms()})
             log.info("imported %s: %s scans, %s characters", p, rep.scans_imported, rep.characters)
             return rep.__dict__
+        except sqlite3.OperationalError as e:
+            # The database was busy (another job writing): not the file's fault. Try again next tick.
+            log.warning("import of %s postponed: %s", p, e)
+            try:
+                repo.set_setting("autowatch", {"path": p, "state": "busy", "error": str(e), "checked_at": now_ms()})
+            except Exception:  # noqa: BLE001
+                pass
+            return None
         except Exception as e:  # noqa: BLE001 - a bad file must not stop the watcher
             log.error("import of %s failed: %s", p, e)
             try:
@@ -93,6 +102,11 @@ class AutoWatcher:
             return None
         finally:
             repo.close()
+
+    def retry(self) -> dict | None:
+        """Import the current file now, even if it failed before."""
+        self.last_sig = None
+        return self.check_once()
 
     def start(self) -> threading.Thread:
         def loop() -> None:

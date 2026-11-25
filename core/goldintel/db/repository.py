@@ -46,9 +46,11 @@ class SQLiteRepository(AppRepoMixin):
         self.path = str(path)
         # Cache identity: the file for on-disk databases (shared by all threads), unique for in-memory ones.
         self.cache_id = self.path if self.path != ":memory:" else f"mem:{next(_MEM_IDS)}"
-        self.conn = sqlite3.connect(str(path))
+        self.conn = sqlite3.connect(str(path), timeout=60)
         self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA busy_timeout = 5000")
+        # Background jobs (Blizzard catch-up, rollups, demand, addon imports) take turns writing; wait
+        # for a turn rather than failing with "database is locked".
+        self.conn.execute("PRAGMA busy_timeout = 60000")
         self.conn.execute("PRAGMA foreign_keys = ON")
         if str(path) != ":memory:":
             self.conn.execute("PRAGMA journal_mode = WAL")

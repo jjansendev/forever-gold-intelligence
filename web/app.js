@@ -248,7 +248,15 @@ function paintFreshness() {
   const aw = state.status.autowatch;
   const live = aw && aw.state !== "error"
     ? h("span", { class: "pill ok live", title: aw.path ? "Watching " + aw.path : "Waiting for the WoW folder" }, "● Live")
-    : aw && aw.state === "error" ? h("span", { class: "pill bad", title: aw.error }, "Import error") : null;
+    : aw && aw.state === "error" ? h("button", { class: "pill bad", style: { cursor: "pointer" }, title: "Click for details: " + aw.error, onclick: async () => {
+        if (!confirm(`Gold Intel couldn't import your addon data:\n\n${aw.error}\n\nFile: ${aw.path || "?"}\n\nTry the import again now?`)) return;
+        try {
+          const r = await post("/api/autowatch/retry", {});
+          const st = r.autowatch || {};
+          toast(r.imported ? "Imported." : st.state === "error" ? "Still failing: " + st.error : st.state === "busy" ? "The database is busy; it retries by itself in a few seconds." : "Nothing new to import.");
+          refreshAll();
+        } catch (e) { toast(e.message); }
+      } }, "Import error") : null;
   $("#freshness").replaceChildren(...(live ? [live, " "] : []), "Latest scan: ", fresh(last || null, 2));
 }
 
