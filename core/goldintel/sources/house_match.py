@@ -96,7 +96,14 @@ def match_houses(repo: SQLiteRepository, now: int | None = None) -> list[dict]:
         else:
             entry["result"] = "no clear match yet"
         report.append(entry)
-    if any(str(e.get("result", "")).startswith("matched") for e in report):
-        Services(repo, lambda: now).refresh_rollups(0)
+    matched = [e["market"] for e in report if str(e.get("result", "")).startswith("matched")]
+    if matched:
+        svc = Services(repo, lambda: now)
+        for mk in matched:                    # rebuild the merged market's aggregates only
+            rows = repo.query("SELECT DISTINCT item_key, observed_at / 86400000 AS day FROM auction_observation "
+                              "WHERE market_id=? AND observed_at >= ?", (mk, now - 31 * 86_400_000))
+            for r in rows:
+                svc.h.rollup_day(mk, r["item_key"], int(r["day"]))
+        repo.set_setting("rollup_version", now)
     repo.set_setting("house_match", {"at": now, "report": report})
     return report

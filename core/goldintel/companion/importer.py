@@ -37,6 +37,7 @@ class ImportReport:
     sessions: int = 0
     positions: int = 0
     drop_rates: int = 0
+    batch_ids: list[int] = field(default_factory=list)       # new scan batches (for scoped rollups)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -315,6 +316,8 @@ def _import_scan(repo, ing: IngestService, sc: dict, ruleset: str, default_regio
         rep.scans_skipped += 1
         return
     rep.scans_imported += 1
+    if res.batch_id:
+        rep.batch_ids.append(res.batch_id)
     rep.scan_rows += res.accepted
     rep.scan_rows_rejected += res.rejected + rejected
 
@@ -350,7 +353,7 @@ def watch(repo_path: str, sv_path: str, interval_s: float = 5.0, once: bool = Fa
                     try:
                         from ..services import Services
                         rep = import_export(repo, data)
-                        Services(repo).refresh_rollups(now_ms() - 3 * 86_400_000)   # daily aggregates for new scans
+                        Services(repo).refresh_rollups(batch_ids=rep.batch_ids)     # daily aggregates for new scans
                         log.info("imported %s: %s", sv_path, rep)
                     finally:
                         repo.close()

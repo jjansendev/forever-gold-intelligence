@@ -99,3 +99,9 @@ form.inline { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
 .card.guide.danger { border-color: var(--down); }
 .card h4 { margin: 4px 0 8px; font-size: 13px; color: var(--gold); }
 a.pill { text-decoration: none; cursor: pointer; }
+
+.pill-button { background: rgba(212,175,55,.15); color: var(--gold); border: 1px solid var(--gold-dim); border-radius: 999px;
+  padding: 3px 12px; font-size: 12px; cursor: pointer; animation: pulse 2s ease-in-out 3; }
+.pill-button:hover { background: rgba(212,175,55,.28); }
+.pill-button:disabled { opacity: .6; cursor: default; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 4px rgba(212,175,55,.15); } }

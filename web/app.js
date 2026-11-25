@@ -214,9 +214,6 @@ function paintFreshness() {
 // Game data (your addon imports) refreshes immediately. Market data (scans, Blizzard sync, the
 // auctionhouse.fyi backfill) arrives in bursts, so it never refreshes mid-burst and at most once a minute.
 let seen = null;            // last versions rendered: {game, market}
-let marketDirty = false;
-let lastMarketRefresh = Date.now();
-const MARKET_REFRESH_MS = 60000;
 
 function toast(text, action) {
   let t = $("#toast");
@@ -235,7 +232,7 @@ function userIsEditing() {
 async function refreshAll(message) {
   const y = window.scrollY;
   try { state.status = await api("/api/status"); state.chars = null; paintChrome(); } catch { /* keep old */ }
-  await new Promise((res) => { render(); setTimeout(res, 600); });
+  await render({ quiet: true });            // keeps the current page on screen until the new one is ready
   window.scrollTo(0, y);
   if (message) toast(message);
 }
@@ -246,23 +243,36 @@ function paintBackfill(bf) {
   if (!el) { el = h("span", { id: "backfill-pill", class: "pill warn" }); $("#freshness").before(el); }
   el.textContent = `Fetching price history ${bf.done || 0}/${bf.total || 0}`;
 }
+// New data never re-renders the page by itself (that felt like a forced reload). A "New data" button
+// appears in the top bar instead; it refreshes the page in place, keeping your scroll position.
+function paintUpdatePill(kind) {
+  let el = $("#update-pill");
+  if (!kind) { if (el) el.remove(); return; }
+  if (!el) {
+    el = h("button", { id: "update-pill", class: "pill-button", onclick: async () => {
+      el.disabled = true; el.textContent = "Refreshing…";
+      seen = pendingVersion || seen;
+      await refreshAll();
+      paintUpdatePill(null);
+    } });
+    $("#freshness").before(el);
+  }
+  el.disabled = false;
+  el.textContent = kind === "game" ? "● Your new game data — refresh" : "● New prices — refresh";
+  el.title = "Click to update this page with the latest data";
+}
+let pendingVersion = null;
 async function pollVersion() {
   if (document.visibilityState !== "visible") return;
   let v;
   try { v = await api("/api/version"); } catch { return; /* server restarting */ }
   paintBackfill(v.backfill);
   if (seen === null) { seen = { game: v.game, market: v.market }; return; }
-  const gameChanged = v.game !== seen.game;
-  if (v.market !== seen.market) marketDirty = true;
-  const backfillRunning = v.backfill && v.backfill.state && /running|paused/.test(v.backfill.state);
-  const marketDue = marketDirty && !backfillRunning && Date.now() - lastMarketRefresh >= MARKET_REFRESH_MS;
-  if (!gameChanged && !marketDue) return;
-  const message = gameChanged ? "Updated with new game data." : "Prices updated.";
-  if (userIsEditing()) { toast(gameChanged ? "New game data arrived." : "New prices arrived.", { label: "Refresh", fn: () => refreshAll() }); }
-  else { await refreshAll(message); }
-  seen = { game: v.game, market: v.market };
-  marketDirty = false;
-  lastMarketRefresh = Date.now();
+  const gameChanged = v.game !== seen.game, marketChanged = v.market !== seen.market;
+  if (!gameChanged && !marketChanged) return;
+  pendingVersion = { game: v.game, market: v.market };
+  const cur = $("#update-pill");
+  if (gameChanged || !cur) paintUpdatePill(gameChanged ? "game" : "market");
 }
 function startLiveUpdates() {
   pollVersion();
@@ -279,15 +289,24 @@ function tokenPrompt() {
       tok, h("button", { class: "primary" }, "Sign in")));
 }
 
-function render() {
+let renderSeq = 0;
+async function render(opts = {}) {
   const hash = location.hash.replace(/^#\//, "") || "overview";
   const [name, ...rest] = hash.split("/");
   const r = routes[name] || routes.overview;
+  const seq = ++renderSeq;
   document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#/" + (name === "item" ? "auction" : name)));
   $("#page-title").textContent = r.title;
-  view().replaceChildren(loading());
-  Promise.resolve(r.fn(decodeURIComponent(rest.join("/")))).then((node) => { if (node) view().replaceChildren(node); })
-    .catch((e) => view().replaceChildren(errorBox(e)));
+  // show a spinner only if the page takes a moment; quiet refreshes keep the old page visible
+  const spin = opts && opts.quiet ? null : setTimeout(() => { if (seq === renderSeq) view().replaceChildren(loading()); }, 150);
+  try {
+    const node = await r.fn(decodeURIComponent(rest.join("/")));
+    if (seq === renderSeq && node) view().replaceChildren(node);
+  } catch (e) {
+    if (seq === renderSeq) view().replaceChildren(errorBox(e));
+  } finally {
+    clearTimeout(spin);
+  }
 }
 
 function noMarket() {

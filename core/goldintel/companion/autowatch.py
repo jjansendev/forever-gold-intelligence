@@ -72,7 +72,7 @@ class AutoWatcher:
             from ..services import Services
             from .importer import import_export
             rep = import_export(repo, Path(p).read_bytes())
-            Services(repo).refresh_rollups(now_ms() - 3 * 86_400_000)
+            Services(repo).refresh_rollups(batch_ids=rep.batch_ids)
             if rep.scans_imported and repo.one("SELECT 1 FROM market WHERE provisional=1"):
                 from ..sources.house_match import match_houses
                 match_houses(repo)

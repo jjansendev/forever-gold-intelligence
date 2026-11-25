@@ -60,10 +60,13 @@ def run_backfill(db_path: str, *, http: HttpClient | None = None, budget: int = 
                 for i in candidates(repo, m.market_id, clock(), budget)][:budget]
         status["total"], status["markets"] = len(work), [m.market_id for m in markets]
         repo.set_setting(SETTING, status)
+        batches: list[int] = []
         for n, (m, ext, item_id) in enumerate(work, 1):
             try:
                 res = fetch_ahfyi_item(repo, http, ext, item_id, now=clock())
                 status["days"] += res["days"]
+                if res["observation"] is not None and res["observation"].batch_id:
+                    batches.append(res["observation"].batch_id)
             except RateLimited as e:
                 log.warning("auctionhouse.fyi rate limit; pausing %ss", e.retry_after_s)
                 status["state"] = "paused (rate limited)"
@@ -82,8 +85,8 @@ def run_backfill(db_path: str, *, http: HttpClient | None = None, budget: int = 
             if n % 10 == 0:
                 repo.set_setting(SETTING, status)
             sleep(spacing_s)
-        if status["done"]:
-            Services(repo, clock).refresh_rollups(clock() - 86_400_000)
+        if batches:
+            Services(repo, clock).refresh_rollups(batch_ids=batches)
         if status["state"] == "running":
             status["state"] = "idle"
         status["finished_at"] = clock()

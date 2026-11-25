@@ -50,12 +50,30 @@ class Services:
         return self.repo.items([item_id]).get(item_id) or {}
 
     # ── maintenance ─────────────────────────────────────────────────────────
-    def refresh_rollups(self, since_ms: int | None = None) -> int:
-        since = since_ms if since_ms is not None else self.clock() - 2 * DAY_MS
-        rows = self.repo.query("SELECT DISTINCT market_id, item_key, observed_at / ? AS day FROM auction_observation "
-                               "WHERE observed_at >= ?", (DAY_MS, since))
+    def refresh_rollups(self, since_ms: int | None = None, *, batch_ids: list[int] | None = None,
+                        include_provisional: bool = False) -> int:
+        """Recompute daily aggregates. With batch_ids, only the (market, item, day) cells those batches
+        touched (cheap; used after every import). Provisional Blizzard houses are skipped unless asked:
+        nothing reads their rollups until they are matched to one of your markets."""
+        prov = "" if include_provisional else \
+            " AND market_id NOT IN (SELECT market_id FROM market WHERE provisional=1)"
+        if batch_ids is not None:
+            if not batch_ids:
+                return 0
+            rows = []
+            for i in range(0, len(batch_ids), 500):
+                chunk = batch_ids[i:i + 500]
+                rows += self.repo.query(
+                    f"SELECT DISTINCT market_id, item_key, observed_at / ? AS day FROM auction_observation "
+                    f"WHERE batch_id IN ({','.join('?' * len(chunk))}){prov}", (DAY_MS, *chunk))
+        else:
+            since = since_ms if since_ms is not None else self.clock() - 2 * DAY_MS
+            rows = self.repo.query("SELECT DISTINCT market_id, item_key, observed_at / ? AS day FROM auction_observation "
+                                   f"WHERE observed_at >= ?{prov}", (DAY_MS, since))
         for r in rows:
             self.h.rollup_day(r["market_id"], r["item_key"], int(r["day"]))
+        if rows:
+            self.repo.set_setting("rollup_version", self.clock())   # cheap change marker for /api/version
         return len(rows)
 
     # ── status ──────────────────────────────────────────────────────────────
@@ -66,7 +84,7 @@ class Services:
         return {
             "now": self.clock(),
             "counts": {
-                "observations": q("SELECT COUNT(*) n FROM auction_observation")["n"],
+                "observations": q("SELECT IFNULL(SUM(rows_accepted),0) n FROM ingest_batch")["n"],  # cheap; COUNT(*) scans millions
                 "items": q("SELECT COUNT(*) n FROM item")["n"],
                 "recipes": q("SELECT COUNT(*) n FROM recipe")["n"],
                 "characters": q("SELECT COUNT(*) n FROM character")["n"],

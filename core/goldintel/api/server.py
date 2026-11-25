@@ -74,6 +74,7 @@ class App:
         self.db_path, self.clock = db_path, clock
         self.local = threading.local()
         self.write_lock = threading.Lock()
+        self._cache: dict = {}
         self.routes: list[tuple[str, re.Pattern, callable]] = []
         r = self.route
         r("GET", r"/api/status", self.status)
@@ -148,13 +149,41 @@ class App:
             raise ApiError(409, "no market data yet: import a scan or run a sync first")
         return m
 
+    # Heavy read-only pages are cached until the data changes (new batch, rollup or game data) or for
+    # CACHE_TTL_S at most, so switching between sections is instant. Any POST clears the cache.
+    CACHEABLE = re.compile(r"^/api/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|"
+                           r"characters|portfolio)(/|$)")
+    CACHE_TTL_S = 300
+
+    def _fingerprint(self, s) -> str:
+        r = s.repo.one("""SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b,
+                                 (SELECT value FROM user_setting WHERE key='rollup_version') p,
+                                 (SELECT IFNULL(MAX(tx_id),0) FROM gold_transaction) t,
+                                 (SELECT IFNULL(MAX(session_id),0) FROM farming_session) f,
+                                 (SELECT COUNT(*) FROM recipe) r,
+                                 (SELECT IFNULL(MAX(observed_at),0) FROM gold_snapshot) g""")
+        return "|".join(str(r[k]) for k in ("b", "p", "t", "f", "r", "g"))
+
     def dispatch(self, method: str, path: str, query: dict, body: bytes):
         s = self.services()
+        if method != "GET":
+            self._cache.clear()
         for m, pat, fn in self.routes:
             if m != method:
                 continue
             mt = pat.match(path)
             if mt:
+                if method == "GET" and self.CACHEABLE.match(path):
+                    key = (path, tuple(sorted(query.items())))
+                    fp = self._fingerprint(s)
+                    hit = self._cache.get(key)
+                    if hit and hit[0] == fp and time.monotonic() - hit[1] < self.CACHE_TTL_S:
+                        return hit[2]
+                    out = fn(s, query, body, **mt.groupdict())
+                    if len(self._cache) > 300:
+                        self._cache.clear()
+                    self._cache[key] = (fp, time.monotonic(), out)
+                    return out
                 return fn(s, query, body, **mt.groupdict())
         raise ApiError(404, "not found")
 
@@ -175,7 +204,7 @@ class App:
                       (SELECT IFNULL(MAX(observed_at),0) FROM gold_snapshot) g,
                       (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source='addon') a,
                       (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch) b,
-                      (SELECT IFNULL(MAX(computed_at),0) FROM price_daily) p""")
+                      (SELECT value FROM user_setting WHERE key='rollup_version') p""")
         aw = s.repo.get_setting("autowatch") or {}
         bf = s.repo.get_setting("ahfyi_backfill") or {}
         game = "-".join(str(r[k]) for k in ("t", "f", "c", "r", "g", "a"))
@@ -371,7 +400,7 @@ class App:
                 rep = import_export(s.repo, b)
             except ValueError as e:
                 raise ApiError(400, f"import failed: {e}") from None
-            s.refresh_rollups(0)
+            s.refresh_rollups(batch_ids=rep.batch_ids)
         return rep.__dict__
 
     def import_obs(self, s, q, b):
@@ -386,7 +415,7 @@ class App:
                                                                      observed_at=_int(q, "observed_at"))
             except ValueError as e:
                 raise ApiError(400, str(e)) from None
-            s.refresh_rollups(0)
+            s.refresh_rollups(batch_ids=[res.batch_id] if res.batch_id else [])
         return {**res.__dict__, "rejections": [r.__dict__ for r in res.rejections[:200]]}
 
     backfill_worker = None
@@ -596,6 +625,8 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
     if backfill_enabled():
         App.backfill_worker = BackfillWorker(db_path)
         App.backfill_worker.start()
+    from ..maintenance import MaintenanceWorker
+    MaintenanceWorker(db_path).start()
     from ..guides.service import GuideFeedWorker, enabled as guides_enabled
     if guides_enabled():
         App.guide_worker = GuideFeedWorker(db_path)
@@ -623,7 +654,9 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
         res = sync_auctions(repo, client, repo.get_setting("ruleset", "pvp"))
         from ..sources.house_match import match_houses
         match_houses(repo, now())
-        rolled = svc.refresh_rollups(now() - 86_400_000)
+        rolled = svc.refresh_rollups(batch_ids=[r.batch_id for *_, r in res if r.batch_id])
+        from ..maintenance import prune
+        prune(repo, now())
         fired = check_alerts(repo, svc.h, now())
         out = {"batches": len(res), "accepted": sum(r.accepted for *_, r in res), "rollups": rolled,
                "alerts_fired": len(fired), "at": now()}

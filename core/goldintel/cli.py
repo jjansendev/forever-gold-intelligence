@@ -86,18 +86,18 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "import-sv":
             from .companion.importer import import_export
             rep = import_export(repo, Path(a.file).read_bytes())
-            svc.refresh_rollups(0)
+            svc.refresh_rollups(batch_ids=rep.batch_ids)
             print(json.dumps(rep.__dict__, indent=2))
         elif a.cmd == "import-obs":
             from .ingest.service import IngestService
             res = IngestService(repo).import_bytes(a.format, Path(a.file).read_bytes(), market_id=a.market,
                                                    observed_at=a.observed_at)
-            svc.refresh_rollups(0)
+            svc.refresh_rollups(batch_ids=[res.batch_id] if res.batch_id else [])
             print(json.dumps({**res.__dict__, "rejections": [r.__dict__ for r in res.rejections[:50]]}, indent=2))
         elif a.cmd == "sync-blizzard":
             from .sources.blizzard import BlizzardClient, sync_auctions
             res = sync_auctions(repo, BlizzardClient(a.region), a.ruleset)
-            svc.refresh_rollups(now_ms() - 86_400_000)
+            svc.refresh_rollups(batch_ids=[r.batch_id for *_, r in res if r.batch_id])
             for m, scope, r in res:
                 print(f"{m:28} {scope:12} accepted={r.accepted} rejected={r.rejected} dup={r.duplicate_batch}")
         elif a.cmd == "sync-items":
