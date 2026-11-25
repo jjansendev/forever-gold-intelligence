@@ -48,7 +48,7 @@ jobs:
         run: |
           python -m pip install --quiet pytest
           cd core
-          python -m pytest -q tests -x
+          python -m pytest -q tests -rf
 
       - name: Build the program (PyInstaller)
         env:

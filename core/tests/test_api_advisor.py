@@ -148,7 +148,9 @@ def test_secrets_saved_outside_repo_and_never_returned(app, tmp_path, monkeypatc
     assert "topsecretvalue123" not in json.dumps(st) and st["keys"]["BLIZZARD_CLIENT_SECRET"]["hint"] is None
     text = envf.read_text()
     assert "BLIZZARD_CLIENT_ID=0123456789abcdef0123456789abb421" in text and "#BLIZZARD_CLIENT_ID" not in text
-    assert "GOLDINTEL_SYNC_MINUTES=60" in text and oct(envf.stat().st_mode)[-3:] == "600"
+    assert "GOLDINTEL_SYNC_MINUTES=60" in text
+    if sys.platform != "win32":       # Windows has no Unix modes; %LOCALAPPDATA% is private to the user by ACL
+        assert oct(envf.stat().st_mode)[-3:] == "600"
     call(app, "POST", "/api/secrets", body={"name": "BLIZZARD_CLIENT_SECRET", "value": ""})   # remove
     assert "BLIZZARD_CLIENT_SECRET" not in envf.read_text()
     with pytest.raises(ApiError):
