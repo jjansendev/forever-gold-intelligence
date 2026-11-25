@@ -200,7 +200,10 @@ def refresh_feeds(repo: SQLiteRepository, http: HttpClient | None = None, *, for
         repo.commit()
     key = os.environ.get("YOUTUBE_API_KEY")
     searched = 0
-    if key:
+    last_search = repo.get_setting("guides.search_at") or 0
+    # each search costs 100 of the free 10,000 daily YouTube quota units: at most every 6 hours (or on "Check now")
+    if key and (force or clock() - last_search >= CHECK_EVERY_MS):
+        repo.set_setting("guides.search_at", clock())
         after = datetime.fromtimestamp((clock() - 14 * 86_400_000) / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         for q in SEARCH_QUERIES:
             try:
