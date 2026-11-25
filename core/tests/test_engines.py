@@ -200,3 +200,29 @@ def test_route_planner():
     sq = plan_route([(0, 0), (0, 10), (10, 0), (10, 10)], map_width_yards=1000, map_height_yards=1000,
                     speed_yards_per_s=10)
     assert sq["distance_yards"] == 400 and sq["minutes_per_loop"] == pytest.approx(0.7, abs=0.05)
+
+
+def test_short_history_mode_gives_provisional_flips(mk):
+    ids = None
+    for d in range(4):
+        ids = mk.snap(T0 + d * DAY_MS, ORE, 1000, n=10)
+        mk.h.rollup_day(MKT, str(ORE), epoch_day(T0) + d)
+    now = T0 + 4 * DAY_MS
+    cheap = [{"id": 90000 + i, "item": {"id": ORE}, "quantity": 20, "unit_price": 600, "time_left": "VERY_LONG"} for i in range(3)]
+    rest = [{"id": a, "item": {"id": ORE}, "quantity": 20, "unit_price": 1000, "time_left": "VERY_LONG"} for a in ids[3:]]
+    mk.svc.import_bytes("blizzard_api", json.dumps({"auctions": cheap + rest}).encode(), market_id=MKT,
+                        observed_at=now, scope="commodities")
+    a = analyse_item(mk.repo, mk.h, MKT, str(ORE), now + H)
+    st = STRATEGIES["aggressive"]
+    assert evaluate_flip(mk.repo, a, st, house_type="faction", fee_model=FM)[0] is None
+    opp, why = evaluate_flip(mk.repo, a, st, house_type="faction", fee_model=FM, short_history=True)
+    assert opp is not None, why
+    assert opp.provisional and opp.risk == "high" and opp.explanation[0].startswith("PROVISIONAL")
+    assert opp.confidence == pytest.approx(a.confidence * a.days_of_history / st.min_history_days, abs=1e-3)
+    # Under 3 days stays rejected even in short-history mode.
+    mk2 = Market()
+    for d in range(2):
+        mk2.snap(T0 + d * DAY_MS, ORE, 1000)
+        mk2.h.rollup_day(MKT, str(ORE), epoch_day(T0) + d)
+    a2 = analyse_item(mk2.repo, mk2.h, MKT, str(ORE), T0 + DAY_MS + H)
+    assert evaluate_flip(mk2.repo, a2, st, house_type="faction", fee_model=FM, short_history=True)[1][0].startswith("needs 3+")

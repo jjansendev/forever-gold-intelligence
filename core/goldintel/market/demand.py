@@ -92,6 +92,15 @@ def pending(repo: SQLiteRepository, market_id: str, since: int) -> bool:
 
 
 def summed(repo: SQLiteRepository, market_id: str, item_key: str, day_from: int, day_to: int) -> dict | None:
-    r = repo.one("SELECT SUM(removed_units) removed, SUM(span_ms) span, SUM(pairs) pairs FROM demand_daily "
-                 "WHERE market_id=? AND item_key=? AND day BETWEEN ? AND ?", (market_id, item_key, day_from, day_to))
+    """Per day, this computer's own pairs or the data repo's, whichever covers more of the day."""
+    r = repo.one(
+        """SELECT SUM(removed_units) removed, SUM(span_ms) span, SUM(pairs) pairs FROM (
+             SELECT removed_units, span_ms, pairs,
+                    ROW_NUMBER() OVER (PARTITION BY day ORDER BY pairs DESC, own DESC) rn FROM (
+               SELECT day, removed_units, span_ms, pairs, 1 own FROM demand_daily
+                 WHERE market_id=? AND item_key=? AND day BETWEEN ? AND ?
+               UNION ALL
+               SELECT day, removed_units, span_ms, pairs, 0 own FROM demand_repo_daily
+                 WHERE market_id=? AND item_key=? AND day BETWEEN ? AND ?))
+           WHERE rn=1""", (market_id, item_key, day_from, day_to) * 2)
     return dict(r) if r and r["pairs"] else None

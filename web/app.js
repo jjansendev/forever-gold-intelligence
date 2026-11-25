@@ -536,7 +536,8 @@ route("intel", "Market Intelligence", async () => {
 route("flips", "Flipping Opportunities", async () => {
   if (!state.market) return noMarket();
   const meta = await api("/api/meta");
-  const fs = store.get("flip.filters", { strategy: "balanced", minProfit: "", minRoi: "", maxRisk: "high", minConf: "" });
+  const fs = store.get("flip.filters", { strategy: "balanced", minProfit: "", minRoi: "", maxRisk: "high", minConf: "", short: false });
+  const short = h("input", { type: "checkbox", checked: !!fs.short });
   const strat = h("select", {}, Object.keys(meta.strategies).map((s) => h("option", { value: s, selected: s === fs.strategy }, s)));
   const minProfit = h("input", { type: "text", placeholder: "e.g. 5g", value: fs.minProfit });
   const minRoi = h("input", { type: "number", step: "1", placeholder: "%", value: fs.minRoi });
@@ -545,12 +546,12 @@ route("flips", "Flipping Opportunities", async () => {
   const out = h("div", {}, loading());
   const desc = h("p", { class: "note" });
   async function load() {
-    const f = { strategy: strat.value, minProfit: minProfit.value, minRoi: minRoi.value, maxRisk: maxRisk.value, minConf: minConf.value };
+    const f = { strategy: strat.value, minProfit: minProfit.value, minRoi: minRoi.value, maxRisk: maxRisk.value, minConf: minConf.value, short: short.checked };
     store.set("flip.filters", f);
     desc.textContent = meta.strategies[f.strategy].description;
     out.replaceChildren(loading("Evaluating items…"));
     try {
-      const d = await api("/api/flips?" + mq("&strategy=" + f.strategy));
+      const d = await api("/api/flips?" + mq("&strategy=" + f.strategy + "&short=" + (f.short ? 1 : 0)));
       const riskN = { low: 0, medium: 1, high: 2 };
       const mp = f.minProfit ? parseMoney(f.minProfit) : 0;
       const rows = d.opportunities.filter((o) => o.expected_net_profit >= mp && (!f.minRoi || o.roi * 100 >= +f.minRoi)
@@ -559,11 +560,13 @@ route("flips", "Flipping Opportunities", async () => {
         ? h("div", { class: "card", style: { marginBottom: "10px" } }, h("h3", {}, "Why items were skipped"),
             ...d.rejection_reasons.map((r) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
               h("span", {}, r.reason), h("span", { class: "pill" }, r.count + " item" + (r.count === 1 ? "" : "s")))),
-            h("p", { class: "note" }, "History builds up with every scan, and auctionhouse.fyi backfills the last 7 days automatically (Settings). Strategies that need a demand estimate also need Blizzard API data."))
+            h("p", { class: "note" }, "History builds up every hour from the shared data repo, which also keeps 30 days of daily history for the days this computer was off (auctionhouse.fyi adds little for Forever). Too few days yet? Tick “Short history” for provisional results from 3 days. Strategies that need a demand estimate also need Blizzard API data."))
         : null;
-      out.replaceChildren(h("p", { class: "note" }, `${d.evaluated} items evaluated, ${d.opportunities.length} pass the strategy, ${rows.length} pass your filters. AH cut ${pct(d.fees.cut_rate[d.fees.house_type] ?? 0.15)} applied. Click a row for the calculation.`), why,
+      out.replaceChildren(h("p", { class: "note" }, `${d.evaluated} items evaluated, ${d.opportunities.length} pass the strategy${d.provisional ? ` (${d.provisional} provisional)` : ""}, ${rows.length} pass your filters. AH cut ${pct(d.fees.cut_rate[d.fees.house_type] ?? 0.15)} applied. Click a row for the calculation.`), why,
         table([
-          { key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) },
+          { key: "name", label: "Item", render: (r) => r.provisional
+              ? h("span", {}, qname(r.name, null, r.item_key), " ", h("span", { class: "pill warn", title: "Under the strategy's usual days of history; check the price chart before buying" }, "provisional"))
+              : qname(r.name, null, r.item_key) },
           { key: "buy_below", label: "Buy ≤", num: true, render: (r) => money(r.buy_below) },
           { key: "units_available", label: "Units", num: true },
           { key: "acquisition_cost", label: "Cost", num: true, render: (r) => money(r.acquisition_cost) },
@@ -579,7 +582,7 @@ route("flips", "Flipping Opportunities", async () => {
             empty: "No opportunities with current data. Strategies need several days of history and fresh scans." }));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
-  [strat, maxRisk].forEach((x) => x.addEventListener("change", load));
+  [strat, maxRisk, short].forEach((x) => x.addEventListener("change", load));
   // capital planner
   const cp = store.get("capital", { bankroll: "", reserve: "", risk: "medium" });
   const bank = h("input", { type: "text", placeholder: "e.g. 50g", value: cp.bankroll });
@@ -601,7 +604,9 @@ route("flips", "Flipping Opportunities", async () => {
   load();
   return h("div", { class: "grid" },
     h("div", { class: "toolbar" }, h("label", {}, "Strategy", strat), h("label", {}, "Min profit", minProfit), h("label", {}, "Min ROI %", minRoi),
-      h("label", {}, "Max risk", maxRisk), h("label", {}, "Min confidence", minConf), h("button", { class: "primary", onclick: load }, "Apply")),
+      h("label", {}, "Max risk", maxRisk), h("label", {}, "Min confidence", minConf),
+      h("label", { title: "Let strategies run on 3+ days of history instead of their usual 7–30. Results are marked provisional (lower confidence, high risk). The addon's Deals tab follows this setting." }, short, " Short history"),
+      h("button", { class: "primary", onclick: load }, "Apply")),
     desc, out,
     card(["Capital allocation", info("Greedy by risk-adjusted ROI with a 25% per-item cap; your reserve is never allocated.")],
       h("form", { class: "inline", onsubmit: runPlan }, h("label", {}, "Available gold ", bank), h("label", {}, "Emergency reserve ", reserve), h("label", {}, "Risk tolerance ", risk), h("button", { class: "primary" }, "Plan")), plan),

@@ -282,7 +282,13 @@ class App:
         st = q.get("strategy", "balanced")
         if st not in STRATEGIES:
             raise ApiError(400, "unknown strategy")
-        return s.flips(self.market(s, q, True), st)
+        short = None
+        if q.get("short") in ("0", "1"):
+            short = q["short"] == "1"
+            if bool(s.repo.get_setting("flip.short_history", False)) != short:
+                s.repo.set_setting("flip.short_history", short)   # the addon's Deals tab follows this choice
+                s.repo.commit()
+        return s.flips(self.market(s, q, True), st, short_history=short)
 
     def capital_plan(self, s, q, b):
         d = _json(b)

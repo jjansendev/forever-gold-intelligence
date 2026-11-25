@@ -36,6 +36,9 @@ STRATEGIES: dict[str, Strategy] = {s.name: s for s in (
 )}
 
 
+SHORT_HISTORY_DAYS = 3             # short-history mode: strategies may run on this many days
+
+
 @dataclass
 class FlipOpportunity:
     market_id: str
@@ -57,6 +60,7 @@ class FlipOpportunity:
     data_as_of: int | None
     explanation: list[str]
     assumptions: list[str]
+    provisional: bool = False      # passed only because short-history mode was on
 
     def to_dict(self) -> dict:
         return self.__dict__.copy()
@@ -80,15 +84,19 @@ def _liquidity(a: ItemAnalysis) -> str:
 
 
 def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *, house_type: str,
-                  fee_model: FeeModel) -> tuple[FlipOpportunity | None, list[str]]:
-    """Return (opportunity or None, reasons it was rejected)."""
+                  fee_model: FeeModel, short_history: bool = False) -> tuple[FlipOpportunity | None, list[str]]:
+    """Return (opportunity or None, reasons it was rejected). With short_history, items with at least
+    SHORT_HISTORY_DAYS (but fewer than the strategy's) days pass as provisional, at reduced confidence."""
     why: list[str] = []
     if not a.live or a.observed_at is None:
         return None, ["no current price"]
-    if a.hist_median_30d is None or a.days_of_history < strategy.min_history_days:
-        return None, [f"needs {strategy.min_history_days}+ days of history (have {a.days_of_history})"]
+    need = min(strategy.min_history_days, SHORT_HISTORY_DAYS) if short_history else strategy.min_history_days
+    if a.hist_median_30d is None or a.days_of_history < need:
+        return None, [f"needs {need}+ days of history (have {a.days_of_history})"]
+    provisional = a.days_of_history < strategy.min_history_days
     if a.volatility_30d is not None and a.volatility_30d > strategy.max_volatility:
         why.append(f"volatility {a.volatility_30d:.2f} > {strategy.max_volatility}")
+    conf = a.confidence * (a.days_of_history / strategy.min_history_days if provisional else 1)
     if a.confidence < strategy.min_confidence:
         why.append(f"confidence {a.confidence:.2f} < {strategy.min_confidence}")
     if any(f.code == "possible_manipulation" for f in a.flags):
@@ -136,14 +144,20 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
         + "), not today's price.",
         f"After the {cut_rate:.0%} AH cut ({cut}c), expected profit {profit}c (ROI {roi:.0%}).",
     ]
+    if provisional:
+        expl.insert(0, f"PROVISIONAL: only {a.days_of_history} days of history; this strategy normally needs "
+                       f"{strategy.min_history_days}. A short-lived dip or spike can look like a bargain, so check "
+                       f"the price chart before buying. Confidence scaled down to {conf:.2f}.")
     if days is not None:
         expl.append(f"Estimated {days} day(s) to sell, assuming you capture 25% of estimated demand "
                     f"({demand} units/day, {a.demand['method']}).")
     return FlipOpportunity(
         a.market_id, a.item_key, a.name, strategy.name, buy_below, units, cost, resale, cut, profit,
-        round(profit / gross, 4), round(roi, 4), days, _liquidity(a), _risk(a), a.confidence, a.observed_at, expl,
+        round(profit / gross, 4), round(roi, 4), days, _liquidity(a), "high" if provisional else _risk(a),
+        round(conf, 3), a.observed_at, expl,
         ["deposit excluded (formula unverified)", "resale price may not hold if many sellers react",
-         "demand estimate counts cancellations as sales (upper bound)"]), []
+         "demand estimate counts cancellations as sales (upper bound)"]
+        + ([f"30-day median taken from only {a.days_of_history} days"] if provisional else []), provisional), []
 
 
 def _take_cheapest(listings, limit_price: int, max_units: int) -> tuple[int, int]:

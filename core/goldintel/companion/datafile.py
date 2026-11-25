@@ -86,7 +86,8 @@ def build(svc, now: int | None = None) -> dict:
             latest = max(latest, a.observed_at or 0)
         mk: dict = {"id": m, "t": latest // 1000, "items": items,
                     "deals": [{"id": int(o["item_key"]), "n": o.get("name") or "", "b": o["buy_below"],
-                               "u": o["units_available"], "s": o["expected_resale_unit"], "p": o["expected_net_profit"]}
+                               "u": o["units_available"], "s": o["expected_resale_unit"], "p": o["expected_net_profit"],
+                               **({"pv": 1} if o.get("provisional") else {})}
                               for o in fl["opportunities"][:25] if _ID.match(o["item_key"])],
                     "watch": [int(r["item_key"]) for r in repo.query("SELECT item_key FROM watchlist WHERE market_id=?", (m,))
                               if _ID.match(r["item_key"])]}
@@ -234,7 +235,8 @@ class DataFileWorker:
                 st = {"state": "no_addon", "checked_at": now_ms()}
                 repo.set_setting("addon_data", st)
                 return st
-            token = data_token(repo)[1:] + tuple(repr(repo.get_setting(k)) for k in ("shopping.list", "sv_ack", "route.active"))
+            token = data_token(repo)[1:] + tuple(repr(repo.get_setting(k)) for k in ("shopping.list", "sv_ack", "route.active",
+                                                                                     "flip.short_history"))
             if not force and token == self._last_token:
                 return {"state": "unchanged"}
             if not force and time.monotonic() - self._last_at < self.min_gap_s:

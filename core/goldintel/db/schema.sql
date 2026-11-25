@@ -514,6 +514,17 @@ CREATE TABLE IF NOT EXISTS demand_daily (
     pairs         INTEGER NOT NULL,
     PRIMARY KEY (market_id, item_key, day)
 ) WITHOUT ROWID;
+-- Demand per day from the shared data repo (sources/hub.py), for days this computer has no pairs
+-- of its own (it was off). market/demand.py summed() takes, per day, whichever has more pairs.
+CREATE TABLE IF NOT EXISTS demand_repo_daily (
+    market_id     TEXT NOT NULL,
+    item_key      TEXT NOT NULL,
+    day           INTEGER NOT NULL,
+    removed_units INTEGER NOT NULL,
+    span_ms       INTEGER NOT NULL,
+    pairs         INTEGER NOT NULL,
+    PRIMARY KEY (market_id, item_key, day)
+) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_batch_market_src_time ON ingest_batch (market_id, source, scope, observed_at);
 
 -- ── Auction mail read by the addon (Mail.lua): sales, purchases, expired/cancelled ─────────────

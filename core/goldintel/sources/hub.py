@@ -2,7 +2,9 @@
 (see data-repo/ in this repo). Lets Gold Intel get every house without Blizzard API keys.
 
 Layout on the repo's `data` branch (format 1): manifest.json, snapshots/<house>/<scope>-<ms>.json.gz
-(the Blizzard payload byte-for-byte), items.json.gz. Each payload's sha256 is checked before import,
+(the Blizzard payload byte-for-byte), items.json.gz, and history/<house>/<day>.json.gz: one row per
+item per finished day, computed by the same rules as our own rollups, which fills days this computer
+was off (and gives a new install the repo's whole history window). Each payload's sha256 is checked before import,
 and it is stored exactly like a local `sync-blizzard` (source blizzard_api, observed at Blizzard's
 Last-Modified time), so batch de-duplication works across both paths.
 """
@@ -26,6 +28,8 @@ log = logging.getLogger("goldintel.hub")
 DEFAULT_REPO = "jjansendev/Gold-Intel-Database"
 FORMAT = 1
 MAX_FILES_PER_RUN = 120
+HISTORY_FIELDS = ["min_unit", "p10_unit", "median_unit", "mean_unit", "max_unit", "market_value",
+                  "units_listed", "listings", "snapshots", "outliers_removed", "thin"]
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
@@ -80,6 +84,9 @@ def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, 
     # Remember only what's still listed, so the setting stays small.
     repo.set_setting("hub.imported", sorted(done & listed))
 
+    hist = import_history(repo, m, base, region, http, now())
+    errors += hist.pop("errors")
+
     items_added = 0
     meta = m.get("items") or {}
     if meta.get("sha256") and meta["sha256"] != repo.get_setting("hub.items_sha"):
@@ -94,8 +101,61 @@ def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, 
     repo.commit()
     return {"manifest_at": m.get("generated_at"), "listed": len(listed), "new_files": len(results),
             "remaining": max(0, len(todo) - MAX_FILES_PER_RUN), "accepted": accepted, "items_updated": items_added,
+            "history_days": hist["days"], "history_rows": hist["rows"],
             "errors": errors[:20], "repo_errors": (m.get("errors") or [])[:10],
             "batch_ids": [r.batch_id for r in results if r.batch_id], "attribution": m.get("attribution")}
+
+
+def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http: HttpClient, now: int) -> dict:
+    """Fill price_daily / demand_repo_daily from the repo's finished days. A day this computer already
+    has from its own scans (addon or more Blizzard snapshots) is left alone."""
+    from ..market.history import confidence
+    done = set(repo.get_setting("hub.history_done", []) or [])
+    listed = {h["sha256"] for h in m.get("history") or []}
+    days = rows = 0
+    errors: list[str] = []
+    for h in sorted(m.get("history") or [], key=lambda h: (-int(h["day"]), int(h["house_id"]))):
+        if h["sha256"] in done:
+            continue
+        try:
+            raw = _gunzip(http.get(base + h["path"]).body)
+            if hashlib.sha256(raw).hexdigest() != h["sha256"]:
+                raise ValueError("checksum mismatch")
+            doc = json.loads(raw)
+            if doc.get("fields") != HISTORY_FIELDS:
+                raise ValueError("unknown history layout; update Gold Intel")
+            market = house_market(repo, region, int(h["house_id"]), str(h.get("house_name") or ""))
+            day = int(doc["day"])
+            have = {r["item_key"]: (r["sources"], r["snapshots"] or 0) for r in repo.query(
+                "SELECT item_key, sources, snapshots FROM price_daily WHERE market_id=? AND day=?", (market, day))}
+            put = []
+            for key, v in (doc.get("items") or {}).items():
+                row = dict(zip(HISTORY_FIELDS, v))
+                own = have.get(key)
+                if own and (own[0] != "blizzard_api" or own[1] >= row["snapshots"]):
+                    continue
+                thin = bool(row.pop("thin"))
+                conf = confidence("blizzard_api", row["snapshots"], thin, 0, 1)
+                put.append({"market_id": market, "item_key": key, "day": day, **row,
+                            "sources": "blizzard_api", "confidence": conf.score, "computed_at": now})
+            for r in put:
+                cols = ", ".join(r)
+                upd = ", ".join(f"{k}=excluded.{k}" for k in r if k not in ("market_id", "item_key", "day"))
+                repo.conn.execute(f"INSERT INTO price_daily ({cols}) VALUES ({', '.join('?' for _ in r)}) "
+                                  f"ON CONFLICT(market_id, item_key, day) DO UPDATE SET {upd}", tuple(r.values()))
+            repo.conn.executemany(
+                "INSERT OR REPLACE INTO demand_repo_daily VALUES (?,?,?,?,?,?)",
+                [(market, k, day, int(v[0]), int(v[1]), int(v[2])) for k, v in (doc.get("demand") or {}).items()])
+            repo.commit()                    # one file at a time: never hold the write lock for long
+            done.add(h["sha256"])
+            days += 1
+            rows += len(put)
+        except Exception as e:  # noqa: BLE001 - one bad file must not stop the rest
+            errors.append(f"{h.get('path')}: {e}")
+    repo.set_setting("hub.history_done", sorted(done & listed))
+    if days:
+        repo.set_setting("rollup_version", now)      # tools and caches see the new history
+    return {"days": days, "rows": rows, "errors": errors}
 
 
 def _import_items(repo: SQLiteRepository, items: dict) -> int:

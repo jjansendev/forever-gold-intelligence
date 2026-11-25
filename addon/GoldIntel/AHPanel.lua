@@ -338,7 +338,9 @@ local function rowsFor(which)
   local out = {}
   if which == "Deals" then
     for _, d in ipairs(m and m.deals or {}) do
-      out[#out + 1] = { id = d.id, max = d.b, left = d.n, right = "buy <= " .. ns.money(d.b) .. "  +" .. ns.money(d.p) }
+      out[#out + 1] = { id = d.id, max = d.b, left = (d.pv and "~ " or "") .. d.n,
+                        right = "buy <= " .. ns.money(d.b) .. "  +" .. ns.money(d.p),
+                        note = d.pv and "Provisional: under 7 days of price history. Check the price before buying." or nil }
     end
   elseif which == "Flips" then
     for _, c in ipairs(hm and hm.cross or {}) do
@@ -387,7 +389,7 @@ local function status()
   return "Click a row to search for it at the Auction House."
 end
 
-local SUB = { Deals = "Buy signals from the app", Flips = "Buy here, sell at the other house", Vendor = "Vendor resale and vendor stock",
+local SUB = { Deals = "Buy signals from the app (~ = provisional)", Flips = "Buy here, sell at the other house", Vendor = "Vendor resale and vendor stock",
               Shopping = "Your shopping list (app → Shopping List)", Mine = "Your listings someone undercut" }
 
 local function refresh()

@@ -253,10 +253,14 @@ class Services:
                 "weekdays": self.weekday_profile(market_id, item_key)}
 
     # ── flips / signals / capital ───────────────────────────────────────────
-    def flips(self, market_id: str, strategy: str = "balanced", limit_items: int = 400) -> dict:
+    def flips(self, market_id: str, strategy: str = "balanced", limit_items: int = 400,
+              short_history: bool | None = None) -> dict:
+        """short_history None = the saved choice (Flipping page toggle; the addon's Deals tab follows it)."""
         import re
         from collections import Counter
         st = STRATEGIES[strategy]
+        if short_history is None:
+            short_history = bool(self.repo.get_setting("flip.short_history", False))
         ht = self.house_type(market_id)
         today = epoch_day(self.clock())
         keys = [r["item_key"] for r in self.repo.query(
@@ -270,7 +274,7 @@ class Services:
         opps, signals, reasons = [], [], Counter()
         for k in keys:
             a = analyse_item(self.repo, self.h, market_id, k, self.clock(), names.get(k))
-            o, why = evaluate_flip(self.repo, a, st, house_type=ht, fee_model=FEES)
+            o, why = evaluate_flip(self.repo, a, st, house_type=ht, fee_model=FEES, short_history=short_history)
             if o:
                 opps.append(o.to_dict())
             else:
@@ -282,6 +286,7 @@ class Services:
                                 "median_30d": a.hist_median_30d, "observed_at": a.observed_at})
         opps.sort(key=lambda o: -o["expected_net_profit"])
         return {"strategy": st.__dict__, "opportunities": opps, "signals": signals, "evaluated": len(keys),
+                "short_history": short_history, "provisional": sum(1 for o in opps if o.get("provisional")),
                 "rejected": sum(reasons.values()),
                 "rejection_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common(6)],
                 "fees": {"cut_rate": FEES.cut_rate, "house_type": ht}}
