@@ -1573,7 +1573,7 @@ function hubCard() {
   async function load(result) {
     let st;
     try { st = await api("/api/hub"); } catch (e) { body.replaceChildren(errorBox(e)); return; }
-    const input = h("input", { type: "text", value: st.repo || "", placeholder: "owner/name, e.g. jjansendev/forever-gold-data", style: { width: "320px" }, disabled: st.from_env });
+    const input = h("input", { type: "text", value: st.repo || "", placeholder: "owner/name, e.g. jjansendev/Gold-Intel-Database", style: { width: "320px" }, disabled: st.from_env });
     const msg = h("span", { class: "note" });
     const last = st.last || {};
     const pill = !st.enabled ? h("span", { class: "pill" }, "off")

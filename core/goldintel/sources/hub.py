@@ -23,7 +23,7 @@ from .blizzard import house_market, item_record
 from .http import HttpClient
 
 log = logging.getLogger("goldintel.hub")
-DEFAULT_REPO = "jjansendev/forever-gold-data"
+DEFAULT_REPO = "jjansendev/Gold-Intel-Database"
 FORMAT = 1
 MAX_FILES_PER_RUN = 120
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -42,7 +42,7 @@ def base_url(spec: str) -> str:
     if spec.startswith("https://"):
         return spec + "/"
     if not _REPO_RE.match(spec):
-        raise ValueError("enter the data repo as owner/name, e.g. jjansendev/forever-gold-data")
+        raise ValueError("enter the data repo as owner/name, e.g. jjansendev/Gold-Intel-Database")
     return f"https://raw.githubusercontent.com/{spec}/data/"
 
 

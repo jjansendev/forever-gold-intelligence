@@ -134,7 +134,7 @@ def test_import_from_data_repo_once(tmp_path, repo):
     run_fetch(out, {101: T0, 102: T0}, T0 + 60_000,
               items={2770: {"name": "Copper Ore", "quality": {"type": "COMMON"}, "sell_price": 5}})
     http, calls = raw_server(out)
-    r = hub.sync_hub(repo, "someone/forever-gold-data", http, now=lambda: T0 + 120_000)
+    r = hub.sync_hub(repo, "someone/Gold-Intel-Database", http, now=lambda: T0 + 120_000)
     assert r["new_files"] == 4 and r["accepted"] == 12 and not r["errors"] and r["items_updated"] == 1
     markets = {m["market_id"] for m in repo.query("SELECT market_id FROM market")}
     assert any("house-101" in m for m in markets) and any("house-102" in m for m in markets)
@@ -143,7 +143,7 @@ def test_import_from_data_repo_once(tmp_path, repo):
     assert repo.one("SELECT name FROM item WHERE item_id=2770")["name"] == "Copper Ore"
     # Second check: only the manifest is downloaded.
     n = len(calls)
-    r2 = hub.sync_hub(repo, "someone/forever-gold-data", http, now=lambda: T0 + 180_000)
+    r2 = hub.sync_hub(repo, "someone/Gold-Intel-Database", http, now=lambda: T0 + 180_000)
     assert r2["new_files"] == 0 and len(calls) == n + 1
 
 
@@ -167,7 +167,7 @@ def test_items_do_not_overwrite_addon_names(tmp_path, repo):
 
 
 def test_base_url_validation():
-    assert hub.base_url("jjansendev/forever-gold-data") == "https://raw.githubusercontent.com/jjansendev/forever-gold-data/data/"
+    assert hub.base_url("jjansendev/Gold-Intel-Database") == "https://raw.githubusercontent.com/jjansendev/Gold-Intel-Database/data/"
     with pytest.raises(ValueError):
         hub.base_url("not a repo")
 

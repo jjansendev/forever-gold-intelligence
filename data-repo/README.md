@@ -1,4 +1,4 @@
-# Forever Gold Data
+# Gold Intel Database
 
 Hourly auction-house snapshots for **World of Warcraft: Forever (US)**, fetched from the Blizzard Battle.net API by a GitHub Action. [Gold Intel](https://github.com/jjansendev/forever-gold-intelligence) reads them, so its users don't need their own Blizzard API keys.
 
@@ -16,9 +16,9 @@ Snapshots are kept for 24 hours (`KEEP_HOURS`). Blizzard's API terms require dat
 ## Setup (owner)
 1. **Settings → Secrets and variables → Actions → New repository secret:** add `BLIZZARD_CLIENT_ID` and `BLIZZARD_CLIENT_SECRET` (from develop.battle.net).
 2. **Actions → Auction snapshot → Run workflow** once. After that it runs every hour.
-3. In Gold Intel: **Settings → Shared data repo**, enter `jjansendev/forever-gold-data`.
+3. In Gold Intel: **Settings → Shared data repo**, enter `jjansendev/Gold-Intel-Database`.
 
 Secrets are masked in the public logs, and the script never prints them. If GitHub ever pauses the schedule (it does for repos with no activity for 60 days), re-enable it on the Actions tab.
 
 ## Use from any tool
-`https://raw.githubusercontent.com/jjansendev/forever-gold-data/data/manifest.json`, then each snapshot's `path` under the same base. Blizzard's house → realm type/faction mapping isn't published; Gold Intel works it out by comparing with your own in-game scans.
+`https://raw.githubusercontent.com/jjansendev/Gold-Intel-Database/data/manifest.json`, then each snapshot's `path` under the same base. Blizzard's house → realm type/faction mapping isn't published; Gold Intel works it out by comparing with your own in-game scans.
