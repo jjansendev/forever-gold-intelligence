@@ -26,14 +26,68 @@ function R.distance(r, x1, y1, x2, y2)
   return math.sqrt((x2 - x1) ^ 2 + (y2 - y1) ^ 2), "%"
 end
 
--- where the player is on the route's map (percent), or nil when not on it / position hidden
+-- where the player is on the route's map (percent), or nil when not on it / position hidden.
+-- Tries the route's map directly, then the map you're on converted through world coordinates
+-- (a town or sub-zone map inside the route's zone).
+local function posOn(mapID)
+  local ok, pos = pcall(C_Map.GetPlayerMapPosition, mapID, "player")
+  if not ok or type(pos) ~= "table" then return nil end
+  local okx, x, y = pcall(pos.GetXY, pos)
+  if not okx or type(x) ~= "number" or type(y) ~= "number" or ns.isSecret(x) or ns.isSecret(y) or (x == 0 and y == 0) then return nil end
+  return x, y, pos
+end
+
 function R.playerPos(r)
   if not (C_Map and C_Map.GetPlayerMapPosition) then return nil end
-  local ok, pos = pcall(C_Map.GetPlayerMapPosition, r.map, "player")
-  if not ok or type(pos) ~= "table" or ns.isSecret(pos) then return nil end
-  local okx, x, y = pcall(pos.GetXY, pos)
-  if not okx or type(x) ~= "number" or ns.isSecret(x) or (x == 0 and y == 0) then return nil end
-  return x * 100, y * 100
+  local x, y = posOn(r.map)
+  if x then return x * 100, y * 100 end
+  if not (C_Map.GetBestMapForUnit and C_Map.GetWorldPosFromMapPos and C_Map.GetMapPosFromWorldPos) then return nil end
+  local okB, best = pcall(C_Map.GetBestMapForUnit, "player")
+  if not okB or type(best) ~= "number" or ns.isSecret(best) or best == r.map then return nil end
+  local bx, by, pos = posOn(best)
+  if not bx then return nil end
+  local okW, continent, world = pcall(C_Map.GetWorldPosFromMapPos, best, pos)
+  if not okW or not world then return nil end
+  local okM, _, mpos = pcall(C_Map.GetMapPosFromWorldPos, continent, world, r.map)
+  if not okM or type(mpos) ~= "table" then return nil end
+  local okx, mx, my = pcall(mpos.GetXY, mpos)
+  if okx and type(mx) == "number" and type(my) == "number" and mx >= 0 and mx <= 1 and my >= 0 and my <= 1 then
+    return mx * 100, my * 100
+  end
+  return nil
+end
+
+-- The game's own distance to its waypoint (yards), when it has one: works even where the addon
+-- can't read your position.
+function R.gameDistance()
+  if not (R.usingGame and C_Navigation and C_Navigation.GetDistance) then return nil end
+  local ok, d = pcall(C_Navigation.GetDistance)
+  if ok and type(d) == "number" and not ns.isSecret(d) and d > 0 then return d end
+  return nil
+end
+
+-- Is the player in the route's zone at all (or a map inside it)?
+function R.inZone(r)
+  if not (C_Map and C_Map.GetBestMapForUnit) then return nil end
+  local ok, m = pcall(C_Map.GetBestMapForUnit, "player")
+  if not ok or type(m) ~= "number" or ns.isSecret(m) then return nil end
+  local guard = 0
+  while m and m > 0 and guard < 8 do
+    if m == r.map then return true end
+    local okI, info = pcall(C_Map.GetMapInfo, m)
+    m = okI and type(info) == "table" and info.parentMapID or nil
+    guard = guard + 1
+  end
+  return false
+end
+
+function R.zoneName(r)
+  if r.zone and r.zone ~= "" then return r.zone end
+  if C_Map and C_Map.GetMapInfo then
+    local ok, info = pcall(C_Map.GetMapInfo, r.map)
+    if ok and type(info) == "table" and type(info.name) == "string" then return info.name end
+  end
+  return "the route's zone"
 end
 
 local function nearestStop(r, x, y)
@@ -77,6 +131,21 @@ function R.update()
   if not (R.active and r and R.step) then return end
   local x, y = R.playerPos(r)
   R.here = x ~= nil
+  R.zoneKnown = R.inZone(r)
+  if not x then
+    R.bearing = nil
+    local gd = R.gameDistance()
+    if gd then
+      R.dist, R.unit = gd, "yd"
+      if gd <= ARRIVE_YARDS then
+        if PlaySound and SOUNDKIT and SOUNDKIT.MAP_PING then pcall(PlaySound, SOUNDKIT.MAP_PING) end
+        R.next()
+        return
+      end
+    else
+      R.dist = nil
+    end
+  end
   if x then
     local s = r.stops[R.step]
     local d, unit = R.distance(r, x, y, s[1], s[2])
@@ -236,7 +305,7 @@ local tracker
 
 function ns.showTracker()
   if not tracker then
-    tracker = ui.window("GoldIntelRouteTracker", UIParent, 260, 92, "Route", { save = true, strata = "MEDIUM", escape = false,
+    tracker = ui.window("GoldIntelRouteTracker", UIParent, 300, 118, "Route", { save = true, strata = "MEDIUM", escape = false,
       onClose = function() R.stop() end })
     if not (GoldIntelDB.settings.pos and GoldIntelDB.settings.pos.GoldIntelRouteTracker) then
       tracker:SetPoint("TOP", UIParent, "TOP", 0, -120)
@@ -244,19 +313,31 @@ function ns.showTracker()
     tracker.arrow = tracker.body:CreateTexture(nil, "ARTWORK")
     tracker.arrow:SetTexture("Interface\\Minimap\\MinimapArrow")
     tracker.arrow:SetSize(34, 34)
-    tracker.arrow:SetPoint("LEFT", 0, 4)
+    tracker.arrow:SetPoint("TOPLEFT", 0, 0)
     tracker.text = ui.text(tracker.body, "normal", C.text)
-    tracker.text:SetPoint("TOPLEFT", 42, -2)
-    tracker.text:SetPoint("RIGHT", 0, 0)
+    tracker.text:SetWordWrap(false)
     tracker.sub = ui.text(tracker.body, "tiny", C.muted)
-    tracker.sub:SetPoint("TOPLEFT", 42, -20)
-    tracker.sub:SetPoint("RIGHT", 0, 0)
-    local nxt = ui.button(tracker.body, "Skip stop", 76, 20, "secondary")
-    nxt:SetPoint("BOTTOMRIGHT", -82, 0)
+    tracker.sub:SetWordWrap(true)
+    tracker.sub:SetJustifyV("TOP")
+    local nxt = ui.button(tracker.body, "Skip stop", 90, 22, "secondary")
+    nxt:SetPoint("BOTTOMLEFT", 0, 0)
     nxt:SetScript("OnClick", function() R.next() end)
-    local map = ui.button(tracker.body, "Map", 76, 20, "secondary")
-    map:SetPoint("BOTTOMRIGHT", 0, 0)
+    local map = ui.button(tracker.body, "Map", 70, 22, "secondary")
+    map:SetPoint("LEFT", nxt, "RIGHT", 6, 0)
     map:SetScript("OnClick", function() R.showMap() end)
+    local stop = ui.button(tracker.body, "Stop", 60, 22, "ghost")
+    stop:SetPoint("BOTTOMRIGHT", 0, 0)
+    stop:SetScript("OnClick", function() R.stop() end)
+    tracker.layout = function(withArrow)
+      local x = withArrow and 42 or 0
+      tracker.text:ClearAllPoints()
+      tracker.text:SetPoint("TOPLEFT", x, -2)
+      tracker.text:SetPoint("RIGHT", 0, 0)
+      tracker.sub:ClearAllPoints()
+      tracker.sub:SetPoint("TOPLEFT", x, -20)
+      tracker.sub:SetPoint("BOTTOMRIGHT", 0, 28)          -- always above the buttons
+    end
+    tracker.layout(false)
   end
   tracker:Show()
   ns.refreshTracker()
@@ -268,20 +349,31 @@ function ns.refreshTracker()
   if not (tracker and tracker:IsShown() and r and R.step) then return end
   local s = r.stops[R.step]
   tracker.subtitle:SetText(R.step .. " / " .. #r.stops)
-  tracker.text:SetText("Stop " .. R.step .. (R.dist and string.format("  ·  %d %s", math.floor(R.dist + 0.5), R.unit) or ""))
-  tracker.sub:SetText(R.here == false and ("Go to " .. (r.zone ~= "" and r.zone or "the route's zone") .. " (" .. string.format("%.0f, %.0f", s[1], s[2]) .. ")")
-    or (s[4] ~= "" and s[4] or string.format("%.0f, %.0f", s[1], s[2])))
+  local what = (s[4] and s[4] ~= "") and s[4] or nil
+  tracker.text:SetText("Stop " .. R.step .. (R.dist and string.format("  ·  %d %s", math.floor(R.dist + 0.5), R.unit) or "")
+    .. (what and ("  ·  " .. what) or ""))
+  local coords = string.format("%.0f, %.0f", s[1], s[2])
+  local line
+  if R.here then
+    line = coords .. (s[3] and s[3] > 1 and string.format(" · %d spots", s[3]) or "")
+  elseif R.zoneKnown == false then
+    line = "Go to " .. R.zoneName(r) .. " (" .. coords .. ")"
+  elseif R.dist then
+    line = coords .. " · follow the game's gold arrow (the game hides your exact position from addons here)"
+  else
+    line = coords .. " in " .. R.zoneName(r) .. " · open the map to see the stop"
+  end
+  tracker.sub:SetText(line)
+  local showArrow = false
   if R.bearing and GetPlayerFacing then
     local ok, facing = pcall(GetPlayerFacing)
     if ok and type(facing) == "number" and not ns.isSecret(facing) and tracker.arrow.SetRotation then
       tracker.arrow:SetRotation(R.bearing - facing)
-      tracker.arrow:Show()
-    else
-      tracker.arrow:Hide()
+      showArrow = true
     end
-  else
-    tracker.arrow:Hide()
   end
+  tracker.arrow:SetShown(showArrow)
+  if tracker.arrowShown ~= showArrow then tracker.arrowShown = showArrow; tracker.layout(showArrow) end
 end
 ns.listen("ROUTE", function() ns.refreshTracker() end)
 

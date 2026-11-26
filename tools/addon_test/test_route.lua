@@ -51,6 +51,40 @@ function T.off_the_map_says_where_to_go(ns)
   expect(GoldIntelRouteTracker.sub:GetText():find("Go to Durotar"), GoldIntelRouteTracker.sub:GetText())
 end
 
+function T.position_hidden_uses_the_games_waypoint_distance(ns)
+  MOCK.pos = nil                                   -- the game won't give the addon your position here
+  MOCK.navDist = 180
+  ns.route.start()
+  advance(0.3)
+  expectEq(math.floor(ns.route.dist), 180, "distance from the game's waypoint")
+  local sub = GoldIntelRouteTracker.sub:GetText()
+  expect(sub:find("gold arrow") and not sub:find("Go to"), sub)
+  expect(not GoldIntelRouteTracker.arrow:IsShown(), "no addon arrow without a position (the game's arrow shows)")
+  MOCK.navDist = 20
+  advance(0.3)
+  expectEq(ns.route.step, 2, "arrived by the game's distance: next stop")
+end
+
+function T.town_map_inside_the_zone_still_tracks(ns)
+  MOCK.pos = { map = 1454, x = 10, y = 10 }        -- a city map inside the zone
+  MOCK.mapParents = { [1454] = 1438 }
+  MOCK.convert = { from = 1454, to = 1438, x = 0.59, y = 0.58 }
+  ns.route.start()
+  expectEq(ns.route.step, 3, "nearest stop from the converted position")
+  advance(0.3)
+  expect(ns.route.here and ns.route.dist, "position known")
+  expect(GoldIntelRouteTracker.sub:GetText():find("60, 60"), GoldIntelRouteTracker.sub:GetText())
+  MOCK.mapParents, MOCK.convert = nil, nil
+end
+
+function T.zone_name_falls_back_to_the_map_name(ns)
+  GoldIntelData.route.zone = ""
+  MOCK.pos = { map = 1, x = 50, y = 50 }
+  ns.route.start()
+  advance(0.3)
+  expect(GoldIntelRouteTracker.sub:GetText():find("Go to Map 1438"), GoldIntelRouteTracker.sub:GetText())
+end
+
 function T.world_map_overlay_draws_on_the_route_map_only(ns)
   ns.route.showMap()
   expectEq(MOCK.openedMap, 1438)

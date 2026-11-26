@@ -322,9 +322,17 @@ C_Map = {
     if not MOCK.pos or MOCK.pos.map ~= map then return nil end
     return { GetXY = function() return MOCK.pos.x / 100, MOCK.pos.y / 100 end }
   end,
-  GetBestMapForUnit = function() return MOCK.pos and MOCK.pos.map end,
-  GetMapInfo = function(id) return { name = "Map " .. id } end,
+  GetBestMapForUnit = function() return MOCK.bestMap or (MOCK.pos and MOCK.pos.map) end,
+  GetMapInfo = function(id) return { name = "Map " .. id, parentMapID = MOCK.mapParents and MOCK.mapParents[id] } end,
+  -- world-coordinate conversion: MOCK.convert = { from = map, to = map, x, y } (0..1 on `to`)
+  GetWorldPosFromMapPos = function(map, pos) if MOCK.convert and MOCK.convert.from == map then return 0, { world = true } end end,
+  GetMapPosFromWorldPos = function(cont, world, map)
+    if MOCK.convert and MOCK.convert.to == map then
+      return map, { GetXY = function() return MOCK.convert.x, MOCK.convert.y end }
+    end
+  end,
 }
+C_Navigation = { GetDistance = function() return MOCK.navDist end }
 C_SuperTrack = { SetSuperTrackedUserWaypoint = function(v) MOCK.supertrack = v end }
 function GetPlayerFacing() return MOCK.facing or 0 end
 function OpenWorldMap(id) MOCK.openedMap = id; WorldMapFrame:Show(); MOCK.worldMapID = id end
