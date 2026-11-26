@@ -10,7 +10,7 @@ from statistics import median
 
 from .crafting.leveling import SkillBands, plan as level_plan
 from .crafting.ranking import rank
-from .crafting.valuation import (Cheapest, CurrentMarketProvider, FirstAvailable, HistoricalProvider,
+from .crafting.valuation import (Cheapest, CraftedCost, CurrentMarketProvider, FirstAvailable, HistoricalProvider,
                                  UserCostProvider, VendorProvider)
 from .db.repository import SQLiteRepository, now_ms
 from .farming.engine import rankings as farm_rankings, session_gph
@@ -1131,17 +1131,22 @@ class Services:
         return {"allocations": [a.__dict__ for a in allocs], "summary": summ, "strategy": strategy}
 
     # ── crafting ────────────────────────────────────────────────────────────
-    def _providers(self, market_id: str, method: str, user_costs: dict[int, int] | None = None):
+    def _providers(self, market_id: str, method: str, user_costs: dict[int, int] | None = None, recipes=None):
+        """Reagents: the cheapest way to get each one (vendor or AH); when it isn't listed now, its
+        30-day median; when it can't be bought at all but you can make it, its own material cost.
+        Outputs: the current market value, else the 30-day median. Each line says which was used."""
         now = self.clock()
         vendor = VendorProvider(self.repo.vendor_buy_prices())
         cur = CurrentMarketProvider(self.h, market_id, now)
+        hist = HistoricalProvider(self.h, market_id, now)
         if method == "historical":
-            reag = Cheapest([vendor, HistoricalProvider(self.h, market_id, now)])
+            buy = Cheapest([vendor, FirstAvailable([hist, cur])])
         elif method == "user":
-            reag = FirstAvailable([UserCostProvider(user_costs or {}), Cheapest([vendor, cur])])
+            buy = FirstAvailable([UserCostProvider(user_costs or {}), Cheapest([vendor, FirstAvailable([cur, hist])])])
         else:
-            reag = Cheapest([vendor, cur])
-        return reag, cur
+            buy = Cheapest([vendor, FirstAvailable([cur, hist])])
+        reag = FirstAvailable([buy, CraftedCost(buy, recipes)]) if recipes else buy
+        return reag, FirstAvailable([cur, hist])
 
     def crafting(self, market_id: str, *, character_id: int | None = None, method: str = "current",
                  capital: int | None = None, user_costs: dict[int, int] | None = None) -> dict:
@@ -1149,13 +1154,39 @@ class Services:
         if character_id:
             known = self.repo.known_recipe_ids(character_id)
             recipes = [r for r in recipes if r.recipe_id in known]
-        reag, out = self._providers(market_id, method, user_costs)
+        reag, out = self._providers(market_id, method, user_costs, recipes=self.repo.recipes())
         res = rank(self.repo, self.h, recipes, market_id=market_id, now=self.clock(), reagent_prices=reag,
                    output_prices=out, fee_model=FEES, house_type=self.house_type(market_id), capital=capital)
         names = self.names({str(x["item_id"]) for r in res["all"] for x in r["reagents"] + r["outputs"]})
         res["item_names"] = names
         res["method"] = method
         res["recipes_considered"] = len(recipes)
+        # per profession: how many recipes landed where, and the prices most often missing
+        import re as _re
+        from collections import Counter
+        prof: dict[str, dict] = {}
+        miss = Counter()
+        miss_prof: dict[int, set] = {}
+        for r in res["all"]:
+            p = prof.setdefault(r["profession"], {"profession": r["profession"], "recipes": 0, "profitable": 0,
+                                                  "unprofitable": 0, "missing_prices": 0})
+            p["recipes"] += 1
+            if not r["complete"]:
+                p["missing_prices"] += 1
+                for m in r["missing"]:
+                    hit = _re.search(r"(\d+)$", m)
+                    if hit:
+                        miss[int(hit.group(1))] += 1
+                        miss_prof.setdefault(int(hit.group(1)), set()).add(r["profession"])
+            elif (r["profit"] or 0) > 0:
+                p["profitable"] += 1
+            else:
+                p["unprofitable"] += 1
+        res["by_profession"] = sorted(prof.values(), key=lambda p: p["profession"])
+        top = miss.most_common(15)
+        mnames = self.names({str(i) for i, _ in top})
+        res["missing_items"] = [{"item_id": i, "name": mnames.get(str(i)), "recipes": n,
+                                 "professions": sorted(miss_prof[i])} for i, n in top]
         return res
 
     def leveling(self, market_id: str, character_id: int, profession: str, target: int) -> dict:

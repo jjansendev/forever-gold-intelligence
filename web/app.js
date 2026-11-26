@@ -1184,10 +1184,21 @@ route("crafting", "Crafting Profits", async () => {
   const tabsEl = h("div", { class: "tabs" });
   const out = h("div", {}, loading());
   let data = null, tab = store.get("craft.tab", "best_immediate");
+  const profSel = h("select", {}, h("option", { value: "" }, "All professions"));
+  const summary = h("div", {});
+  const ofProf = (rows) => (rows || []).filter((r) => !profSel.value || r.profession === profSel.value);
   const TABS = [["best_immediate", "Immediate profit"], ["best_bulk", "Bulk"], ["best_low_capital", "Low capital"], ["best_high_capital", "High capital"], ["unprofitable", "Unprofitable"], ["incomplete", "Missing prices"], ["undervalued_materials", "Undervalued materials"]];
   const nm = (id) => (data && data.item_names[String(id)]) || "item " + id;
   function show() {
-    tabsEl.replaceChildren(...TABS.map(([k, l]) => h("button", { class: tab === k ? "on" : "", onclick: () => { tab = k; store.set("craft.tab", k); show(); } }, l, " ", h("span", { class: "sub" }, `(${(data[k] || []).length})`))));
+    tabsEl.replaceChildren(...TABS.map(([k, l]) => h("button", { class: tab === k ? "on" : "", onclick: () => { tab = k; store.set("craft.tab", k); show(); } }, l, " ", h("span", { class: "sub" }, `(${(k === "undervalued_materials" ? (data[k] || []) : ofProf(data[k])).length})`))));
+    const bp = (data.by_profession || []).filter((p) => !profSel.value || p.profession === profSel.value);
+    const miss = (data.missing_items || []).filter((m) => !profSel.value || m.professions.includes(profSel.value));
+    summary.replaceChildren(bp.length ? card(["Recipes by profession", info("Recipes come from your characters' profession windows (addon): open each profession once per character. A recipe lands in Missing prices when one of its materials or its result has no price yet: no listing now, no 30-day history, no vendor price, and (for parts) no recipe of yours to make it.")],
+      table([{ key: "profession", label: "Profession" }, { key: "recipes", label: "Recipes", num: true }, { key: "profitable", label: "Profitable", num: true },
+        { key: "unprofitable", label: "Unprofitable", num: true }, { key: "missing_prices", label: "Missing prices", num: true }], bp, { id: "craftprof", limit: 20 }),
+      miss.length ? h("p", { class: "note" }, "Prices most often missing (search these at the AH, or scan, to price more recipes): ",
+        miss.slice(0, 8).map((m) => `${m.name || "item " + m.item_id} (${m.recipes})`).join(", ")) : null)
+      : h("div", { class: "card empty" }, "No recipes yet. Open each profession window in game once per character (addon), then Save now."));
     if (tab === "undervalued_materials") {
       out.replaceChildren(table([{ key: "item_id", label: "Material", render: (r) => nm(r.item_id) }, { key: "market_value", label: "Now", num: true, render: (r) => money(r.market_value) },
         { key: "median_30d", label: "30d median", num: true, render: (r) => money(r.median_30d) }, { key: "discount", label: "Discount", num: true, render: (r) => pct(r.discount) },
@@ -1204,7 +1215,7 @@ route("crafting", "Crafting Profits", async () => {
       { key: "break_even_unit_price", label: "Break-even", num: true, render: (r) => money(r.break_even_unit_price) },
       { key: "liquidity_units_per_day", label: "Demand/day*", num: true, render: (r) => r.liquidity_units_per_day ?? "n/a" },
       { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
-      { key: "data_as_of", label: "Data", render: (r) => fresh(r.data_as_of) }], data[tab], { id: "craft." + tab, detail: (r) => r.explain + (r.reasons.length ? "\n\nMarket flags: " + r.reasons.join("; ") : ""),
+      { key: "data_as_of", label: "Data", render: (r) => fresh(r.data_as_of) }], ofProf(data[tab]), { id: "craft." + tab, detail: (r) => r.explain + (r.reasons.length ? "\n\nMarket flags: " + r.reasons.join("; ") : ""),
         empty: tab === "incomplete" ? "Every recipe is fully priced." : "No recipes in this list. Recipes come from your characters' profession windows (addon)." }));
   }
   async function load() {
@@ -1213,13 +1224,16 @@ route("crafting", "Crafting Profits", async () => {
     try {
       const cap = capital.value ? parseMoney(capital.value) : "";
       data = await api("/api/crafting?" + mq(`&method=${method.value}&character=${ch.value}&capital=${cap}`));
+      const keep = profSel.value || store.get("craft.prof", "");
+      profSel.replaceChildren(h("option", { value: "" }, "All professions"), ...(data.by_profession || []).map((p) => h("option", { value: p.profession, selected: p.profession === keep }, `${p.profession} (${p.recipes})`)));
       show();
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
   [ch, method].forEach((x) => x.addEventListener("change", load));
+  profSel.addEventListener("change", () => { store.set("craft.prof", profSel.value); if (data) show(); });
   load();
-  return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Reagent valuation", method), h("label", {}, "Available capital", capital), h("button", { class: "primary", onclick: load }, "Apply")),
-    tabsEl, out, h("p", { class: "note" }, "Click a row for the full calculation with each price's source and age. Missing prices are never treated as zero. * Demand is an estimate."));
+  return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Profession", profSel), h("label", {}, "Reagent valuation", method), h("label", {}, "Available capital", capital), h("button", { class: "primary", onclick: load }, "Apply")),
+    summary, tabsEl, out, h("p", { class: "note" }, "Click a row for the full calculation with each price's source and age. Materials not listed right now use their 30-day median, and parts you can make yourself use their own material cost; each line says which. Missing prices are never treated as zero. * Demand is an estimate."));
 });
 
 // ── 6. Profession planner ────────────────────────────────────────────────────

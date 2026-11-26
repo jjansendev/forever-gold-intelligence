@@ -99,3 +99,50 @@ class Cheapest:
     def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
         found = [pp for p in self.providers if (pp := p.price(item_id, variant)) is not None]
         return min(found, key=lambda pp: pp.value) if found else None
+
+
+class CraftedCost:
+    """A reagent you can make yourself (Bronze Tube, Coarse Blasting Powder...): what its own
+    materials cost per unit made, when it can't be bought. Only recipes you know; at most `depth`
+    levels of parts inside parts."""
+    def __init__(self, base: PriceProvider, recipes, depth: int = 3) -> None:
+        self.base, self.depth = base, depth
+        self.by_output: dict[int, list] = {}
+        for r in recipes:
+            for o in r.outputs:
+                self.by_output.setdefault(o.item_id, []).append(r)
+        self._busy: set[int] = set()
+        self._cache: dict[int, PricePoint | None] = {}
+
+    def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
+        if variant is None and item_id in self._cache:
+            return self._cache[item_id]
+        if item_id in self._busy or len(self._busy) >= self.depth or item_id not in self.by_output:
+            return None
+        self._busy.add(item_id)
+        best = None
+        try:
+            for r in self.by_output[item_id]:
+                out = next(o for o in r.outputs if o.item_id == item_id)
+                made, _ = out.expected()
+                total, conf, ts = 0, 1.0, []
+                for rg in r.reagents:
+                    pp = self.base.price(rg.item_id) or self.price(rg.item_id)
+                    if pp is None:
+                        total = None
+                        break
+                    total += pp.value * rg.quantity
+                    conf = min(conf, pp.confidence)
+                    if pp.observed_at:
+                        ts.append(pp.observed_at)
+                if total is None or made <= 0:
+                    continue
+                pp = PricePoint(round(total / made), "crafted_cost", f"your recipe {r.name}", min(ts) if ts else None,
+                                round(conf * 0.9, 3), (f"not for sale: priced at what you'd spend making it ({r.name})",))
+                if best is None or pp.value < best.value:
+                    best = pp
+        finally:
+            self._busy.discard(item_id)
+        if not self._busy:
+            self._cache[item_id] = best
+        return best

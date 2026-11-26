@@ -177,3 +177,31 @@ def test_old_vendor_price_doesnt_make_a_craft_look_stale():
     reag = Cheapest([VendorProvider({VIAL: (20, "addon", 1_000)}), Market()])
     r = calculate(POTION, reagent_prices=reag, output_prices=Market(), fee_model=FM, house_type="faction")
     assert r.reagents[1].price.method == "vendor" and r.data_as_of == 5_000
+
+
+def test_parts_you_make_and_unlisted_materials_get_priced():
+    """Engineering-style chain: Explosive = Part x2 + Powder; Part = Bar x2 (you know that recipe too).
+    Nobody lists Part; Powder isn't listed now but has a 30-day median."""
+    from goldintel.crafting.valuation import CraftedCost, PricePoint
+    BAR, PART, POWDER, BOOM = 9_200_001, 9_200_002, 9_200_003, 9_200_004
+    part_r = Recipe(1, "Make Part", "Engineering", (Reagent(BAR, 2),), (Output(PART, 1, 1),))
+    boom_r = Recipe(2, "Make Boom", "Engineering", (Reagent(PART, 2), Reagent(POWDER, 1)), (Output(BOOM, 1, 1),))
+
+    class Now:
+        def price(self, i, variant=None):
+            return {BAR: PricePoint(100, "current_market", "scan", 5_000, 0.9),
+                    BOOM: PricePoint(2000, "current_market", "scan", 5_000, 0.9)}.get(i)
+
+    class Hist:
+        def price(self, i, variant=None):
+            return {POWDER: PricePoint(300, "historical_median_30d", "price_daily", 4_000, 0.6)}.get(i)
+    buy = FirstAvailable([Now(), Hist()])
+    reag = FirstAvailable([buy, CraftedCost(buy, [part_r, boom_r])])
+    r = calculate(boom_r, reagent_prices=reag, output_prices=Now(), fee_model=FM, house_type="faction")
+    assert r.complete and r.material_cost == 2 * 200 + 300
+    assert r.reagents[0].price.method == "crafted_cost" and "Make Part" in r.reagents[0].price.source
+    assert r.reagents[1].price.method == "historical_median_30d"
+    # a loop (A makes B, B makes A) doesn't recurse forever
+    a = Recipe(3, "A", "X", (Reagent(9_300_002, 1),), (Output(9_300_001, 1, 1),))
+    b = Recipe(4, "B", "X", (Reagent(9_300_001, 1),), (Output(9_300_002, 1, 1),))
+    assert CraftedCost(Now(), [a, b]).price(9_300_001) is None

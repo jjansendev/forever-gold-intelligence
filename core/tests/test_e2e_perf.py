@@ -32,6 +32,8 @@ def test_addon_to_api_pipeline(tmp_path, capsys):
     craft = app.dispatch("GET", "/api/crafting", {}, b"")
     assert craft["recipes_considered"] == 1
     assert craft["incomplete"] and craft["incomplete"][0]["profit"] is None
+    bp = craft["by_profession"][0]
+    assert bp["recipes"] == 1 and bp["missing_prices"] == 1 and craft["missing_items"]
     # ledger: transfer between alts excluded, loot and repair kept
     led = app.dispatch("GET", "/api/ledger", {"days": "100000"}, b"")
     assert led["lifetime"]["income"] == 2500 and led["lifetime"]["expense"] == 500
