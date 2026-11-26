@@ -99,6 +99,7 @@ def build(svc, now: int | None = None) -> dict:
     if de_table:
         out["de"] = {"bands": de_table.export(), "ench": svc.has_enchanter()}
     out["drops"] = drop_data(repo)
+    out["app"] = f"http://127.0.0.1:{int(os.environ.get('GOLDINTEL_PORT') or 8765)}"     # for "Show in the app"
     cart = repo.get_setting("cart") or []
     if cart:
         # house kinds as the addon names them: neutral | alliance | horde

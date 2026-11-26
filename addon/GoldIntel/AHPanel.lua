@@ -191,7 +191,31 @@ local CART_GROUPS = { cross = "Neutral <-> Faction", flip = "Resale flip", swing
                       craft = "Crafting materials", shuffle = "Shuffle", vendor = "AH -> vendor", vendor_ah = "Vendor -> AH",
                       item = "Picked by hand" }
 local CART_ORDER = { "cross", "flip", "swing", "event", "craft", "shuffle", "vendor", "vendor_ah", "item" }
-local function cartList() return D.ok() and type(GoldIntelData.cart) == "table" and GoldIntelData.cart or {} end
+-- the app's cart plus items added in game (right-click > Add to cart) that the app hasn't sent back yet
+local function cartList()
+  local list = D.ok() and type(GoldIntelData.cart) == "table" and GoldIntelData.cart or {}
+  local adds = GoldIntelDB.cartAdd
+  if not adds or #adds == 0 then return list end
+  local seen, out = {}, {}
+  for _, c in ipairs(list) do seen[c.k] = true; out[#out + 1] = c end
+  for _, c in ipairs(adds) do if not seen[c.k] then out[#out + 1] = c end end
+  return out
+end
+ns.cartList = cartList
+-- add to the cart in game; it goes to the app with your next save
+function ns.cartAddLocal(id, qty, max)
+  GoldIntelDB.cartAdd = GoldIntelDB.cartAdd or {}
+  local here = D.currentKind()
+  for _, c in ipairs(GoldIntelDB.cartAdd) do
+    if c.id == id and c.at == here then c.q, c.max = qty, max; ns.emit("AHPANEL"); return c end
+  end
+  local c = { k = "g" .. tostring(ns.now()) .. tostring(id), id = id, q = math.max(1, qty or 1), max = max, at = here, to = "",
+              g = "item", w = "added in game" }
+  table.insert(GoldIntelDB.cartAdd, c)
+  ns.print(string.format("Added %dx %s to your cart (up to %s each). It goes to the app with your next save.", c.q, ns.itemName(id), ns.money(max)))
+  ns.emit("AHPANEL")
+  return c
+end
 local function boughtOf(k)
   GoldIntelDB.cartBought = GoldIntelDB.cartBought or {}
   return GoldIntelDB.cartBought[k] or 0
@@ -217,6 +241,12 @@ function ns.cartNoteBought(id, qty)
   end
 end
 ns.on("PLAYER_LOGIN", function()
+  -- in-game additions the app now sends back are the app's again
+  if GoldIntelDB.cartAdd and D.ok() and type(GoldIntelData.cart) == "table" then
+    local inApp = {}
+    for _, c in ipairs(GoldIntelData.cart) do inApp[c.k] = true end
+    for i = #GoldIntelDB.cartAdd, 1, -1 do if inApp[GoldIntelDB.cartAdd[i].k] then table.remove(GoldIntelDB.cartAdd, i) end end
+  end
   if not GoldIntelDB.cartBought then return end
   local live = {}
   for _, c in ipairs(cartList()) do live[c.k] = true end
@@ -382,9 +412,7 @@ local function hookSellFrames()
   end
 end
 
--- ── the panel ──────────────────────────────────────────────────────────────
-local TABS = { "Deals", "Flips", "Vendor", "Shopping", "Snipe", "Sell", "Mine" }
-local panel, tab = nil, 1
+-- ── the lists (shown by the Gold Intel window's Buy, Cart, Sell, My auctions and Snipe pages) ──
 
 local function rowsFor(which)
   local here, home = D.currentKind(), D.playerKind()
@@ -392,7 +420,7 @@ local function rowsFor(which)
   local out = {}
   if which == "Deals" then
     for _, d in ipairs(m and m.deals or {}) do
-      out[#out + 1] = { id = d.id, max = d.b, want = d.u, left = (d.pv and "~ " or "") .. d.n,
+      out[#out + 1] = { id = d.id, max = d.b, want = d.u, left = (d.pv and "~ " or "") .. d.n, profit = d.p, price = d.b,
                         right = "buy <= " .. ns.money(d.b) .. "  +" .. ns.money(d.p),
                         note = d.pv and "Provisional: under 7 days of price history. Check the price before buying." or nil }
     end
@@ -401,15 +429,17 @@ local function rowsFor(which)
       local buyHere = (here == "neutral") == (c.from == "n")
       local where = c.from == "n" and (home == "horde" and "Horde" or "Alliance") or "Neutral"
       if buyHere then
-        out[#out + 1] = { id = c.id, max = c.b, want = c.u, left = c.n, right = "buy <= " .. ns.money(c.b) .. " -> " .. where .. " " .. ns.money(c.s) }
+        out[#out + 1] = { id = c.id, max = c.b, want = c.u, left = c.n, profit = c.p, price = c.b,
+                          right = "buy <= " .. ns.money(c.b) .. " -> " .. where .. " " .. ns.money(c.s) }
       end
     end
   elseif which == "Vendor" then
     for _, v in ipairs(m and m.toVendor or {}) do
-      out[#out + 1] = { id = v.id, max = v.b, want = v.u, left = v.n, right = "buy <= " .. ns.money(v.b) .. ", vendor pays " .. ns.money(v.s) }
+      out[#out + 1] = { id = v.id, max = v.b, want = v.u, left = v.n, price = v.b, profit = math.max(0, (v.s - v.b)) * (v.u or 1),
+                        right = "buy <= " .. ns.money(v.b) .. ", vendor pays " .. ns.money(v.s) }
     end
     for _, v in ipairs(m and m.vendorFlips or {}) do
-      out[#out + 1] = { id = v.id, left = v.n, right = "vendor " .. ns.money(v.c) .. " -> AH " .. ns.money(v.s), note = v.v }
+      out[#out + 1] = { id = v.id, left = v.n, price = v.c, profit = v.p, right = "vendor " .. ns.money(v.c) .. " -> AH " .. ns.money(v.s), note = v.v }
     end
   elseif which == "Shopping" then
     local C = ns.ui.C
@@ -464,7 +494,8 @@ local function rowsFor(which)
     for _, r in ipairs(ns.sellRows()) do
       local p = r.plan
       local right = p.action == "post" and ("post " .. ns.money(p.price) .. (r.fresh and "" or " ?")) or "hold"
-      out[#out + 1] = { id = r.id, left = r.qty .. "x " .. ns.itemName(r.id), right = right, sell = true,
+      out[#out + 1] = { id = r.id, left = r.qty .. "x " .. ns.itemName(r.id), right = right, sell = true, postable = p.action == "post" and not r.skipped,
+                        price = p.price, profit = p.action == "post" and (p.price or 0) * r.qty or nil,
                         color = (p.action ~= "post" or r.skipped) and ns.ui.C.muted or nil,
                         note = p.why .. (r.fresh and "" or " (price not checked in the last 2 minutes: Post next searches it first)")
                           .. (r.skipped and ". Skipped this visit." or "") }
@@ -487,14 +518,14 @@ local function rowsFor(which)
       local c = planned[g.id]
       local yours = (g.qty > 1 and (g.qty .. "x ") or "") .. ns.itemName(g.id)
       if g.state == "undercut" or g.state == "matched" then
-        out[#out + 1] = { id = g.id, left = yours, warn = true,
+        out[#out + 1] = { id = g.id, left = yours, warn = true, price = g.unit,
                           right = (g.state == "matched" and ("matched at " .. ns.money(g.unit)) or ("yours " .. ns.money(g.unit) .. ", lowest " .. ns.money(g.lowest)))
                             .. (c and (" -> " .. ns.money(c.repost)) or ""),
                           note = (g.state == "matched" and "Another seller lists at your price. On Forever the newest listing at a price sells first. " or "")
                             .. (c and ("Cancel next cancels this auction; repost at " .. ns.money(c.repost) .. ".")
                                   or "Not offered for cancelling: your rules wouldn't repost it lower.") }
       elseif g.state == "unchecked" then
-        out[#out + 1] = { id = g.id, left = yours, color = C.muted,
+        out[#out + 1] = { id = g.id, left = yours, color = C.muted, unchecked = true, price = g.unit,
                           right = "yours " .. ns.money(g.unit) .. " · not checked",
                           note = (g.age and ("Last price read " .. ns.ago(g.age) .. ". ") or "Not searched or scanned this visit. ")
                             .. "Check next (or click the row) searches it; the sniper's rounds also catch undercuts." }
@@ -513,7 +544,7 @@ ns.ahRows = rowsFor
 local function status()
   local C = ns.ui.C
   if ns.sell and ns.sell.message then return ns.sell.message end
-  if TABS[tab] == "Snipe" then return ns.sniperStatus() end
+  if A.currentTab() == "Snipe" then return ns.sniperStatus() end
   if A.quick then
     return string.format("Quick scan: %d of %d · %s", A.quick.i, #A.quick.items, A.quick.waiting and ns.itemName(A.quick.waiting) or "waiting…")
   end
@@ -530,7 +561,8 @@ local function status()
   return "Click a row to search for it at the Auction House."
 end
 
-function A.currentTab() return TABS[tab] end
+-- the list on screen: Deals | Flips | Vendor | Shopping | Snipe | Sell | Mine
+function A.currentTab() return ns.shell and ns.shell.listName() or "Deals" end
 
 function A.nextLabel(name)
   local S = ns.sell
@@ -556,111 +588,29 @@ local SUB = { Deals = "Buy signals from the app (~ = provisional)", Flips = "Buy
               Snipe = "Listings you can profit from now: vendor, flip to the other house, resale",
               Mine = "Your listings: undercut first, then ones not checked yet" }
 
-local function refresh()
-  if not panel or not panel:IsShown() then return end
-  local name = TABS[tab]
-  local list = rowsFor(name)
-  for _, d in ipairs(list) do
-    if d.warn then d.color = ns.ui.C.warn end
-    if d.note and d.note ~= "" then d.tip = { d.note } end
+A.status = status
+A.SUB = SUB
+A.EMPTY = {
+  Mine = "No auctions listed here (or the AH hasn't sent your list yet).",
+  Sell = "Nothing in your bags with a price here yet. Scan or search first.",
+  Shopping = "Nothing to buy. In the app, press + Cart on any page and Send to game, then /gi save.",
+  Deals = "No deals in the latest data. The app refreshes them as prices change.",
+  Flips = "No flips to buy at this house right now.",
+  Vendor = "Nothing to resell to a vendor right now.",
+}
+function A.emptyText(name)
+  if name == "Snipe" then
+    return ns.sniper.running and "Watching... hits appear here with a sound." or "Press Start sniper: it reads every listing round after round."
   end
-  panel.list:SetRows(list, panel.lastTab == tab)
-  panel.lastTab = tab
-  panel.list:SetEmptyText(name == "Mine" and "No auctions listed here (or the AH hasn't sent your list yet)."
-    or name == "Sell" and "Nothing in your bags with a price here yet. Scan or search first."
-    or name == "Snipe" and (ns.sniper.running and "Watching... hits appear here with a sound." or "Press Start sniper: it reads every listing round after round.")
-    or name == "Shopping" and "Nothing to buy. In the app, add flips (any page) to the cart and press Send to game (or add crafts on the Shopping List page), then /gi save."
-    or "Nothing here right now.")
-  local here = D.currentKind()
-  local age = D.age(here)
-  panel.subtitle:SetText((here == "neutral" and "Neutral" or (here:sub(1, 1):upper() .. here:sub(2))) .. " AH" ..
-    (age and (" · " .. ns.ago(age)) or ""))
-  panel.hint:SetText(SUB[name] or "")
-  panel.status:SetText(status())
-  local q = #A.quickList()
-  if name == "Sell" then
-    panel.quick:SetText("Skip")
-    panel.quick:SetEnabled(true)
-  elseif name == "Snipe" then
-    panel.quick:SetText(ns.sniper.running and "Stop sniper" or "Start sniper")
-    panel.quick:SetEnabled(ns.features.sniper and true or false)
-  else
-    panel.quick:SetText(A.quick and "Stop" or ("Quick scan (" .. q .. ")"))
-    panel.quick:SetEnabled(A.quick ~= nil or q > 0)
-  end
-  panel.next:SetText(A.nextLabel(name))
+  return A.EMPTY[name] or "Nothing here right now."
 end
-A.refresh = refresh
-refresh = ns.timed("AH panel refresh", refresh)
-A.refresh = refresh
-local soon = ns.coalesce(refresh, 0.15)          -- the sniper and scans send many updates a second
-ns.listen("AHPANEL", soon)
-ns.listen("SCAN", soon)
 
-local function build()
-  if panel then return panel end
-  local ui = ns.ui
-  local f = ui.window("GoldIntelAHPanel", AuctionHouseFrame or UIParent, 392, 470, "Gold Intel",
-    { movable = false, escape = false, onClose = function(self) self.closedThisVisit = true end })
-  if AuctionHouseFrame then f:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 4, -56) else f:SetPoint("CENTER") end
-  f.tabs = ui.tabs(f.body, TABS, function(i)
-    tab = i
-    GoldIntelDB.settings.ahTab = TABS[i]                -- open on the same tab next time
-    if ns.sell then ns.sell.message = nil end
-    refresh()
-  end, 54)
-  for i, n in ipairs(TABS) do if n == GoldIntelDB.settings.ahTab then tab = i end end
-  f.tabs:SetPoint("TOPLEFT")
-  f.tabs:SetPoint("TOPRIGHT")
-  f.hint = ui.text(f.body, "tiny", ui.C.muted)
-  f.hint:SetPoint("TOPLEFT", 2, -30)
-  f.list = ui.list(f.body, 26, { onClick = function(d, mouse)
-    if d.hit then
-      if mouse == "RightButton" then return ns.sniperIgnore(d.hit.id) end
-      return ns.sniperTake(d.hit)
-    end
-    if not d.id then return end                      -- a group heading
-    A.search(d.id, d.max)
-    if A.target then A.target.want = d.want end
-    if ns.sell then ns.sell.message = nil end
-  end, hint = "Click: search the Auction House" })
-  f.list:SetPoint("TOPLEFT", 0, -46)
-  f.list:SetPoint("BOTTOMRIGHT", 0, 64)
-  f.status = ui.text(f.body, "small", ui.C.text)
-  f.status:SetPoint("BOTTOMLEFT", 2, 36)
-  f.status:SetPoint("RIGHT", -2, 0)
-  f.next = ui.button(f.body, "Search next", 130, 26, "primary")
-  f.next:SetPoint("BOTTOMLEFT", 0, 2)
-  f.next:SetScript("OnClick", function() ns.nextAction() end)
-  f.next:SetTip("Next action (one press each)", "Sell tab: post the next item. Mine: cancel the next undercut auction. Other tabs: buy what's under the target of the row you clicked (then Confirm), or search the next watched item. Bind a key: Options > Key Bindings > AddOns > Gold Intel.")
-  f.quick = ui.button(f.body, "Quick scan", 110, 26)
-  f.quick:SetPoint("LEFT", f.next, "RIGHT", 4, 0)
-  f.quick:SetScript("OnClick", function()
-    if TABS[tab] == "Sell" then ns.skipNext()
-    elseif TABS[tab] == "Snipe" then ns.sniperToggle()
-    elseif A.quick then A.quickStop() else A.quickStart() end
-  end)
-  f.quick:SetTip("Quick scan / Skip", "Quick scan: searches your watchlist, shopping list, deals, flips and undercut items one by one. On the Sell tab: skip the next item for this visit.")
-  local open = ui.button(f.body, "Gold Intel", 90, 26)
-  open:SetPoint("BOTTOMRIGHT", 0, 2)
-  open:SetScript("OnClick", function() ns.toggleUI(1) end)
-  f.tabs:Select(tab, true)
-  panel = f
-  return f
-end
-A.build = build
+-- kept for older code paths: the lists now live in the Gold Intel window
+function A.refresh() ns.emit("AHPANEL") end
+function A.build() return ns.shell.build() end
+function A.toggle() ns.shell.toggleAH() end
 
 ns.on("AUCTION_HOUSE_SHOW", function()
   hookSellFrames()
   A.mine, A.others = {}, {}
-  if not GoldIntelDB.settings.ahPanel then return end
-  local f = build()
-  f.closedThisVisit = false
-  f:Show()
-  refresh()
 end)
-
-function A.toggle()
-  local f = build()
-  if f:IsShown() then f:Hide() else f:Show(); refresh() end
-end

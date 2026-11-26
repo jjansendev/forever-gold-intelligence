@@ -14,7 +14,7 @@ Status: **v0.2 (2026-11-24), as built.** Facts about the game and data sources w
 3. **Raw observations are append-only.** Daily aggregates can be rebuilt from them.
 4. **Stale data is never shown as current.** A stale price comes back as `value=None` with `last_value` filled in.
 5. **Integer copper** for all money.
-6. **Respect the client and the ToS.** The addon records and displays. It never buys, posts or cancels auctions (every purchase and post is your own click on Blizzard's buttons); the one thing it does for you is sell grey junk at a vendor, which you can turn off. No memory reading, no network from the addon: the app passes prices in through `GoldIntelData.lua`, which WoW loads at login and reload.
+6. **Respect the client and the ToS.** The addon records and displays. It buys, posts and cancels only on your press, one action per press, never on a timer; the one thing it does for you is sell grey junk at a vendor, which you can turn off. No memory reading, no network from the addon: the app passes prices in through `GoldIntelData.lua`, which WoW loads at login and reload.
 
 ## 2. Verified environment facts
 

@@ -148,6 +148,22 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
             rep.positions += 1
         except (KeyError, TypeError, ValueError):
             continue
+    # items added to the cart in game (right-click > Add to cart): into the app's cart once
+    adds = db.get("cartAdd")
+    if isinstance(adds, (list, dict)):
+        cart = repo.get_setting("cart") or []
+        have = {c.get("k") for c in cart}
+        for a in as_list(adds):
+            if not isinstance(a, dict):
+                continue
+            k, iid, q, mx, at = str(a.get("k") or "")[:24], _int(a.get("id")), _int(a.get("q")), _int(a.get("max")), a.get("at")
+            if not k or k in have or not iid or not q or q <= 0 or not mx or mx <= 0 or at not in ("neutral", "alliance", "horde"):
+                continue
+            name = (repo.items([iid]).get(iid) or {}).get("name") or ""
+            cart.append({"k": k, "id": iid, "q": min(q, 10_000), "max": mx, "from": at, "to": "", "sell": 0,
+                         "name": name[:80], "group": "item", "why": "added in game"})
+            have.add(k)
+        repo.set_setting("cart", cart[:100])
     # cart purchases the addon counted (per cart entry key; cumulative)
     cb = db.get("cartBought")
     if isinstance(cb, dict):

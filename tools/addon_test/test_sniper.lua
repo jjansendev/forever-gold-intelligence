@@ -74,8 +74,7 @@ function T.taking_a_hit_searches_then_buys_within_its_max(ns)
   setup()
   ns.sniperStart()
   fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED"); fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED"); fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
-  ns.ah.build()
-  GoldIntelAHPanel.tabs:Select(5)
+  ns.shell.go("Snipe")
   expectEq(ns.ah.currentTab(), "Snipe")
   local top = ns.sniper.hits[1]
   GoldIntel_NextAction()                                       -- press 1: take the top hit (search)
@@ -96,8 +95,7 @@ function T.one_round_per_press_when_the_client_requires_it(ns)
   ns.sniperStart()
   expect(ns.sniper.manual and ns.sell.message:find("one AH query per press"), "switched to manual")
   MOCK.blockBrowse = false
-  ns.ah.build()
-  GoldIntelAHPanel.tabs:Select(5)
+  ns.shell.go("Snipe")
   local before = #MOCK.calls
   advance(10)
   expectEq(#MOCK.calls, before, "nothing runs on its own in manual mode")
@@ -158,9 +156,9 @@ end
 
 function T.perf_report(ns)
   setup()
-  ns.ah.build(); GoldIntelAHPanel:Show(); ns.emit("AHPANEL"); advance(1)
+  ns.toggleUI("Buy"); ns.emit("AHPANEL"); advance(1)
   SlashCmdList.GOLDINTEL("perf")
-  expect(contains(MOCK.printed, "AH panel refresh"), "timings printed")
+  expect(contains(MOCK.printed, "Gold Intel window refresh"), "timings printed")
 end
 
 function T.slash_settings(ns)

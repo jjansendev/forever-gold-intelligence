@@ -1,5 +1,6 @@
 -- Auction mail: sales ("Auction successful"), purchases (won/bought), expired and cancelled auctions.
--- Read from the mailbox's invoice info when you open it; nothing is taken or deleted. Each mail is
+-- Read from the mailbox's invoice info when you open it; reading takes nothing (Collect all / Collect
+-- cart items in Extras.lua take mail only when you press them). Each mail is
 -- recorded once (fingerprint: kind, item, quantity, amount and when it arrived to the nearest 10 min).
 -- The app turns sales into real sale prices and your auction profit.
 local _, ns = ...
@@ -28,6 +29,7 @@ local function idForName(name)
   return nameIndex[name]
 end
 ns.listen("NAMES", function() nameIndex = nil end)
+ns.idForName = idForName
 
 local function store(c, key, rec)
   c.mailSeen = c.mailSeen or {}

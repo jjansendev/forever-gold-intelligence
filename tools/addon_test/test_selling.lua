@@ -148,12 +148,11 @@ end
 
 function T.one_key_does_the_right_thing_per_tab(ns)
   setup()
-  ns.ah.build()
-  GoldIntelAHPanel.tabs:Select(6)                     -- Sell
+  ns.shell.go("Sell")
   expectEq(ns.ah.currentTab(), "Sell")
   GoldIntel_NextAction()
   expect(contains(MOCK.calls, "SendSearchQuery 6000"), "Sell: post next (searching first)")
-  GoldIntelAHPanel.tabs:Select(1)                     -- Deals, nothing targeted: search next watched item
+  ns.shell.go("Buy", 1)                               -- Deals, nothing targeted: search next watched item
   GoldIntel_NextAction()
   expect(contains(MOCK.calls, "SendSearchQuery 2772"), "watched ore searched")
   expect(ns.sell.message:find("Searching Iron Ore"), ns.sell.message)

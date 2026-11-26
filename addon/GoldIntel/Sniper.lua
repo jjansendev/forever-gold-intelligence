@@ -212,7 +212,7 @@ function ns.sniperRows()
     local label = h.kind == "vendor" and "vendor " .. ns.money(h.sellAt) or h.kind == "flip" and (h.where .. " " .. ns.money(h.sellAt))
       or ("usual " .. ns.money(h.sellAt))
     out[#out + 1] = { id = h.id, left = (h.qty > 1 and (h.qty .. "x ") or "") .. ns.itemName(h.id),
-                      right = ns.money(h.price) .. " +" .. ns.money(h.profit), hit = h,
+                      right = ns.money(h.price) .. " +" .. ns.money(h.profit), hit = h, profit = h.profit, price = h.price,
                       note = string.format("%s: %s. Buys at or under %s each. Seen %s.", h.kind, label, ns.money(h.max), ns.ago(ns.now() - h.t)),
                       hint = "Click: buy it (search first)   Right-click: never snipe this item",
                       color = h.kind == "vendor" and ns.ui.C.good or nil }

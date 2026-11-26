@@ -113,7 +113,7 @@ function advance(seconds)
     local t = timers[1]
     if not t or t.at > stop then break end
     table.remove(timers, 1)
-    MOCK.time = MOCK.time + (t.at - MOCK.gametime)
+    MOCK.time = math.floor((MOCK.time + (t.at - MOCK.gametime)) * 1000 + 0.5) / 1000
     MOCK.gametime = t.at
     if not t.cancelled then
       t.fn(t)
@@ -122,6 +122,7 @@ function advance(seconds)
     end
   end
   MOCK.time = MOCK.time + (stop - MOCK.gametime)
+  MOCK.time = math.floor(MOCK.time * 1000 + 0.5) / 1000     -- no float drift from sub-second timers
   MOCK.gametime = stop
 end
 
@@ -145,8 +146,8 @@ function hooksecurefunc(a, b, c)
 end
 function debugprofilestop() return os.clock() * 1000 end
 function GetTime() return MOCK.gametime end
-function GetServerTime() return MOCK.time end
-function time() return MOCK.time end
+function GetServerTime() return math.floor(MOCK.time) end
+function time() return math.floor(MOCK.time) end
 function GetBuildInfo() return "1.60.1", "99999" end
 function GetCurrentRegion() return 1 end
 function GetRealmName() return "Forever" end
@@ -218,6 +219,24 @@ function GetInboxInvoiceInfo(i)
   return inv.type, inv.itemName, inv.buyer, inv.bid, inv.buyout, inv.deposit, inv.cut, 0, 0, 0, inv.count
 end
 function GetInboxItem(i) local m = MOCK.inbox[i]; if m and m.item then return m.item.name, m.item.itemID, nil, m.item.count end end
+local function mailGone(i)
+  local m = MOCK.inbox[i]
+  if m and (m.money or 0) == 0 and not m.item then table.remove(MOCK.inbox, i) end
+end
+function TakeInboxMoney(i)
+  table.insert(MOCK.calls, "TakeInboxMoney " .. i)
+  local m = MOCK.inbox[i]
+  if m then MOCK.money = MOCK.money + (m.money or 0); m.money = 0; mailGone(i) end
+end
+function TakeInboxItem(i, a)
+  table.insert(MOCK.calls, "TakeInboxItem " .. i .. " " .. tostring(a))
+  local m = MOCK.inbox[i]
+  if m and MOCK.bagsFull then fire("UI_ERROR_MESSAGE", 0, ERR_INV_FULL); return end
+  if m then m.item, m.hasItem = nil, false; mailGone(i) end
+end
+ERR_INV_FULL = "Inventory is full."
+ERR_AUCTION_SOLD_S = "A buyer has been found for your auction of %s."
+MailFrame = Obj.new("Frame", "MailFrame")
 
 -- auction house
 -- loot window: MOCK.loot = { { itemID = n or nil, money = true|nil, sources = { guid, qty, guid, qty ... } } }

@@ -178,7 +178,10 @@ function ns.postNext()
   if not ns.scan.ahOpen then return ns.print("Open the Auction House first.") end
   local rows = ns.sellRows()
   local row
-  for _, r in ipairs(rows) do if r.plan.action == "post" and not r.skipped then row = r; break end end
+  -- the Sell page's search and chips pick a group to post (ns.sellFilter); one press per post
+  for _, r in ipairs(rows) do
+    if r.plan.action == "post" and not r.skipped and (not ns.sellFilter or ns.sellFilter(r)) then row = r; break end
+  end
   if not row then
     S.message = "Nothing to post: everything is posted, held by your rules or skipped."
     ns.emit("AHPANEL")
@@ -200,7 +203,7 @@ end
 
 function ns.skipNext()
   for _, r in ipairs(ns.sellRows()) do
-    if r.plan.action == "post" and not r.skipped then
+    if r.plan.action == "post" and not r.skipped and (not ns.sellFilter or ns.sellFilter(r)) then
       S.skipped[r.id] = true
       S.message = "Skipped " .. ns.itemName(r.id) .. " for this visit."
       break

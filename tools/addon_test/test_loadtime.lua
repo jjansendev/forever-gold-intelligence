@@ -60,7 +60,9 @@ function T.main_window_tabs_and_save_banner(ns)
   expectEq(n, 4)
   expect(what:find("1 scan") and what:find("3 mail records"), what)
   for i = 1, 5 do ns.toggleUI(i) end
-  expectEq(GoldIntelDB.settings.uiTab, 5, "remembers the tab")
+  expectEq(GoldIntelDB.settings.ui.page, "More", "remembers the page")
+  for _, k in ipairs({ "Buy", "Cart", "Sell", "Auctions", "Snipe", "Scan", "Farm", "Route", "Home" }) do ns.shell.go(k) end
+  expectEq(ns.shell.current(), "Home")
   ns.toggleUI()
   expect(not GoldIntelFrame:IsShown(), "toggled off")
 end

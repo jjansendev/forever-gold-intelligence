@@ -1004,6 +1004,7 @@ MIN_TOKEN_LEN = 24
 
 
 def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool = False) -> ThreadingHTTPServer:
+    os.environ["GOLDINTEL_PORT"] = str(port)          # the in-game data file links back here
     token = os.environ.get("GOLDINTEL_API_TOKEN")
     if host not in ("127.0.0.1", "localhost", "::1"):
         if not token:

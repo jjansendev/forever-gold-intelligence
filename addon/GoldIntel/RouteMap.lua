@@ -443,13 +443,11 @@ function ns.buildRoutePage(p)
   p.info = ui.text(p, "small", C.muted)
   p.info:SetPoint("TOPLEFT", 0, -22)
   p.info:SetPoint("RIGHT", 0, 0)
-  p.go = ui.button(p, "Start route", 120, 26, "primary")
-  p.go:SetPoint("TOPLEFT", 0, -46)
-  p.go:SetScript("OnClick", function() if R.active then R.stop() else R.start() end end)
-  p.map = ui.button(p, "Show on map", 110, 26)
-  p.map:SetPoint("LEFT", p.go, "RIGHT", 8, 0)
+  -- Start/Stop is on the window's action bar
+  p.map = ui.button(p, "Show on map", 110, 24)
+  p.map:SetPoint("TOPLEFT", 0, -46)
   p.map:SetScript("OnClick", function() R.showMap() end)
-  p.skip = ui.button(p, "Skip stop", 100, 26)
+  p.skip = ui.button(p, "Skip stop", 100, 24)
   p.skip:SetPoint("LEFT", p.map, "RIGHT", 8, 0)
   p.skip:SetScript("OnClick", function() R.next() end)
   p.list = ui.list(p, 24, { empty = "No route yet. In the Gold Intel app: Farming Routes > pick mobs/nodes > Plan route > Show in game, then Save now here.",
@@ -460,10 +458,8 @@ end
 
 function ns.refreshRoutePage(p)
   local r = R.get()
-  p.go:SetEnabled(r ~= nil)
   p.map:SetEnabled(r ~= nil)
   p.skip:SetEnabled(R.active)
-  p.go:SetText(R.active and "Stop route" or "Start route")
   if not r then
     p.name:SetText(ui.hex(C.muted) .. "No route|r")
     p.info:SetText("")
@@ -495,6 +491,6 @@ SlashCmdList.GOLDINTEL = function(msg)
   elseif arg == "next" or arg == "skip" then R.next()
   elseif arg == "map" then R.showMap()
   elseif arg == "diag" then R.diag()
-  elseif R.active then ns.toggleUI(4)
+  elseif R.active then ns.toggleUI("Route")
   else R.start() end
 end

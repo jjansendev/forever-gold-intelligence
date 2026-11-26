@@ -12,7 +12,7 @@ local OPTIONS = {
   { key = "tooltipDisenchant", label = "  ...including disenchant value (average materials at market)", indent = true },
   { key = "tooltipDrops", label = "  ...including what mobs and nodes drop, and what a kill is worth", indent = true },
   { key = "tooltipVerdict", label = "  ...including an auction-or-vendor verdict", indent = true },
-  { key = "ahPanel", label = "Show the Gold Intel panel at the Auction House" },
+  { key = "ahPanel", label = "Open the Gold Intel window beside the Auction House" },
   { key = "autoScan", label = "Scan automatically when the Auction House opens (every 15 min at most)" },
   { key = "autoRescan", label = "  ...and again every 15 minutes while you stay at the Auction House", indent = true },
   { key = "undercutWarning", label = "Warn when you've been undercut (after a scan)" },
@@ -123,7 +123,7 @@ ns.on("PLAYER_LOGIN", function()
   b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
   b:RegisterForDrag("LeftButton")
   b:SetScript("OnClick", function(_, mouse)
-    if mouse == "RightButton" then ns.openOptions() else ns.toggleUI() end
+    if mouse == "RightButton" then ns.minimapMenu(b) else ns.toggleUI() end
   end)
   b:SetScript("OnDragStart", function(self)
     self:SetScript("OnUpdate", function()
@@ -139,7 +139,7 @@ ns.on("PLAYER_LOGIN", function()
     GameTooltip:AddLine("Gold Intel")
     local age = ns.data.age(ns.data.playerKind())
     GameTooltip:AddLine(ns.data.ok() and ("Prices from " .. ns.ago(age)) or "No price data yet", 1, 1, 1)
-    GameTooltip:AddLine("Left-click: open  ·  Right-click: options  ·  Drag: move", 0.6, 0.8, 1)
+    GameTooltip:AddLine("Left-click: open  ·  Right-click: quick menu  ·  Drag: move", 0.6, 0.8, 1)
     GameTooltip:Show()
   end)
   b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -148,10 +148,32 @@ ns.on("PLAYER_LOGIN", function()
   ns.minimapButton = b
 end)
 
+-- right-click on the minimap button
+function ns.minimapMenu(anchor)
+  local R, SN = ns.route, ns.sniper
+  local r = R and R.get and R.get()
+  local ah = ns.scan and ns.scan.ahOpen
+  local cartN = 0
+  for _, c in ipairs(ns.cartList and ns.cartList() or {}) do if ns.cartLeft(c) > 0 then cartN = cartN + 1 end end
+  return ns.ui.menu(anchor, {
+    { text = "Open Gold Intel", onClick = function() ns.toggleUI(ns.shell.settings().page or "Home") end },
+    { text = "Cart" .. (cartN > 0 and (" (" .. cartN .. ")") or ""), onClick = function() ns.toggleUI("Cart") end },
+    { text = SN.running and "Stop the sniper" or "Start the sniper", disabled = not ah and not SN.running,
+      onClick = function() ns.sniperToggle(); ns.toggleUI("Snipe") end },
+    { text = R.active and "Stop the route" or "Start the route", disabled = not r and not R.active,
+      onClick = function() if R.active then R.stop() else R.start() end end },
+    { text = ns.session and "Stop farming session" or "Start farming session",
+      onClick = function() if ns.session then ns.stopSession() else ns.startSession() end end },
+    { text = "Save now", onClick = function() ns.askSave() end },
+    { text = "Options", onClick = function() ns.openOptions() end },
+  }, "Gold Intel")
+end
+
 -- /gi reset: put every Gold Intel window back to its default place and state (nothing is deleted).
 function ns.resetUI()
   local s = GoldIntelDB.settings
   s.pos, s.uiTab = nil, 1
+  if s.ui then s.ui.compact, s.ui.scale, s.ui.locked = nil, nil, nil end
   if ns.route and ns.route.active then ns.route.stop() end
   for _, name in ipairs({ "GoldIntelFrame", "GoldIntelSavePrompt", "GoldIntelRouteTracker", "GoldIntelPostHelper" }) do
     local f = _G[name]

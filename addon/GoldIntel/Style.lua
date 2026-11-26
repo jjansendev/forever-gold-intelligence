@@ -7,6 +7,8 @@
 --               hover highlight, stripes, mouse-wheel scrolling with a slim scroll thumb
 --   ui.stat     label + big value + small note
 --   ui.progress slim progress bar
+--   ui.search   search box; ui.chip toggle chip; ui.badge clickable status pill; ui.check checkbox
+--   ui.menu     small right-click / dropdown menu; ui.slider value slider
 -- Plain textures and fonts only (no Blizzard templates that taint or change between clients).
 local _, ns = ...
 
@@ -66,7 +68,7 @@ function ui.window(name, parent, w, h, title, opts)
   f:SetFrameStrata(opts.strata or "HIGH")
   f:SetClampedToScreen(true)
   f:EnableMouse(true)
-  fill(f, C.bg)
+  f.bgTex = fill(f, C.bg)
   border(f, C.border)
   local hd = CreateFrame("Frame", nil, f)
   hd:SetPoint("TOPLEFT", 1, -1)
@@ -104,8 +106,10 @@ function ui.window(name, parent, w, h, title, opts)
     f:SetMovable(true)
     hd:EnableMouse(true)
     hd:RegisterForDrag("LeftButton")
-    hd:SetScript("OnDragStart", function() f:StartMoving() end)
+    hd:SetScript("OnDragStart", function() if not (f.isLocked and f:isLocked()) then f.moving = true; f:StartMoving() end end)
     hd:SetScript("OnDragStop", function()
+      if not f.moving then return end
+      f.moving = nil
       f:StopMovingOrSizing()
       if opts.save and name then
         local p, _, rp, x, y = f:GetPoint()
@@ -264,17 +268,27 @@ function ui.list(parent, rowH, opts)
     r.right:SetPoint("RIGHT", -6, 0)
     r.right:SetWordWrap(false)
     r.left:SetPoint("RIGHT", r.right, "LEFT", -8, 0)
+    r.bar = r:CreateTexture(nil, "ARTWORK")          -- profit bar along the bottom edge
+    r.bar:SetPoint("BOTTOMLEFT", 2, 1)
+    r.bar:SetHeight(2)
+    r.bar:Hide()
     r:SetScript("OnClick", function(self, mouse)
       local d = self.data
-      if d and d.onClick then d.onClick(d, mouse) elseif d and opts.onClick then opts.onClick(d, mouse) end
+      if not d or d.header then return end
+      if mouse == "RightButton" and opts.onRightClick then return opts.onRightClick(d, self) end
+      if d.onClick then d.onClick(d, mouse) elseif opts.onClick then opts.onClick(d, mouse) end
     end)
     r:SetScript("OnEnter", function(self)
       local d = self.data
       if not d then return end
       GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-      if d.id and GameTooltip.SetItemByID then pcall(GameTooltip.SetItemByID, GameTooltip, d.id) else GameTooltip:AddLine(d.left or "") end
+      if d.id and not d.header and GameTooltip.SetItemByID then pcall(GameTooltip.SetItemByID, GameTooltip, d.id) else GameTooltip:AddLine(d.left or "") end
+      if d.card then                                  -- the numbers behind the row
+        GameTooltip:AddLine(" ")
+        for _, l in ipairs(d.card) do GameTooltip:AddDoubleLine(l[1], l[2], 0.6, 0.62, 0.68, 0.93, 0.93, 0.94) end
+      end
       if d.tip then for _, line in ipairs(d.tip) do GameTooltip:AddLine(line, 0.85, 0.85, 0.85, true) end end
-      if d.hint or opts.hint then GameTooltip:AddLine(d.hint or opts.hint, 0.55, 0.75, 1) end
+      if not d.header and (d.hint or opts.hint) then GameTooltip:AddLine(d.hint or opts.hint, 0.55, 0.75, 1) end
       GameTooltip:Show()
     end)
     r:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -293,8 +307,16 @@ function ui.list(parent, rowH, opts)
         if d then
           r.data = d
           r.icon:SetTexture(d.icon or ui.itemIcon(d.id))
-          r.icon:SetShown(d.icon ~= false and (d.icon or d.id) and true or false)
-          local c = d.color or C.text
+          r.icon:SetShown(not d.header and d.icon ~= false and (d.icon or d.id) and true or false)
+          local c = d.color or (opts.quality and d.id and ui.qualityColor(d.quality or ns.itemQuality and ns.itemQuality(d.id))) or C.text
+          if d.bar and d.bar > 0 then
+            r.bar:SetWidth(math.max(2, ((r:GetWidth() or 300) - 4) * math.min(1, d.bar)))
+            ui.paint(r.bar, d.barColor or { C.good[1], C.good[2], C.good[3], 0.55 })
+            r.bar:Show()
+          else
+            r.bar:Hide()
+          end
+          if d.header then r.stripe:Hide() else r.stripe:Show() end
           r.left:SetTextColor(c[1], c[2], c[3])
           r.left:SetText(d.left or "")
           r.right:SetText(d.right or "")
@@ -376,4 +398,224 @@ function ui.progress(parent, w, h)
     self.bar:SetShown(f > 0)
   end
   return p
+end
+
+-- ── item quality colours ───────────────────────────────────────────────────
+local QUALITY = { [0] = { 0.62, 0.62, 0.62 }, [1] = { 0.93, 0.93, 0.94 }, [2] = { 0.12, 1, 0 }, [3] = { 0, 0.44, 0.87 },
+                  [4] = { 0.64, 0.21, 0.93 }, [5] = { 1, 0.5, 0 } }
+function ui.qualityColor(q) return q and QUALITY[q] or nil end
+
+-- ── search box ─────────────────────────────────────────────────────────────
+function ui.search(parent, w, placeholder, onChange)
+  local box = CreateFrame("Frame", nil, parent)
+  box:SetSize(w or 150, 22)
+  fill(box, { 0, 0, 0, 0.35 })
+  border(box, C.line)
+  local e = CreateFrame("EditBox", nil, box)
+  e:SetPoint("TOPLEFT", 6, 0)
+  e:SetPoint("BOTTOMRIGHT", -18, 0)
+  e:SetAutoFocus(false)
+  e:SetFontObject("GameFontHighlightSmall")
+  e:SetMaxLetters(40)
+  local ph = ui.text(box, "small", C.muted)
+  ph:SetPoint("LEFT", 6, 0)
+  ph:SetText(placeholder or "Search")
+  local clear = CreateFrame("Button", nil, box)
+  clear:SetSize(16, 16)
+  clear:SetPoint("RIGHT", -2, 0)
+  clear.label = ui.text(clear, "small", C.muted, "CENTER")
+  clear.label:SetPoint("CENTER")
+  clear.label:SetText("x")
+  clear:Hide()
+  local function changed()
+    local t = e:GetText() or ""
+    ph:SetShown(t == "")
+    clear:SetShown(t ~= "")
+    if onChange then onChange(t) end
+  end
+  e:SetScript("OnTextChanged", changed)
+  e:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  e:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+  clear:SetScript("OnClick", function() e:SetText(""); changed() end)
+  function box:GetText() return e:GetText() or "" end
+  function box:SetText(t) e:SetText(t or ""); ph:SetShown((t or "") == ""); clear:SetShown((t or "") ~= "") end
+  box.edit = e
+  return box
+end
+
+-- ── chip (toggle) ──────────────────────────────────────────────────────────
+function ui.chip(parent, text, onClick)
+  local b = CreateFrame("Button", nil, parent)
+  b.bg = fill(b, { 1, 1, 1, 0.05 })
+  border(b, C.line)
+  b.label = ui.text(b, "tiny", C.muted, "CENTER")
+  b.label:SetPoint("CENTER")
+  function b:SetText(t)
+    self.label:SetText(t)
+    self:SetSize(math.max(34, (self.label:GetStringWidth() or 40) + 16), 20)
+  end
+  function b:SetOn(on)
+    self.on = on and true or false
+    ui.paint(self.bg, on and { C.gold[1], C.gold[2], C.gold[3], 0.22 } or { 1, 1, 1, 0.05 })
+    local c = on and C.gold or C.muted
+    self.label:SetTextColor(c[1], c[2], c[3])
+  end
+  b:SetText(text)
+  b:SetOn(false)
+  b:SetScript("OnClick", function(self) if onClick then onClick(self) end end)
+  b:SetScript("OnEnter", function(self)
+    if self.tip then GameTooltip:SetOwner(self, "ANCHOR_TOP"); GameTooltip:AddLine(self.tip, 1, 1, 1, true); GameTooltip:Show() end
+  end)
+  b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  return b
+end
+
+-- ── badge (status pill, clickable) ─────────────────────────────────────────
+function ui.badge(parent)
+  local b = CreateFrame("Button", nil, parent)
+  b.bg = fill(b, { 1, 1, 1, 0.045 })
+  b.label = ui.text(b, "tiny", C.text, "CENTER")
+  b.label:SetPoint("CENTER")
+  b:SetHeight(18)
+  function b:Set(text, color, tip)
+    self.label:SetText(text or "")
+    local c = color or C.text
+    self.label:SetTextColor(c[1], c[2], c[3])
+    self:SetWidth(math.max(20, (self.label:GetStringWidth() or 30) + 14))
+    self.tip = tip
+    self:SetShown(text ~= nil and text ~= "")
+  end
+  b:SetScript("OnEnter", function(self)
+    ui.paint(self.bg, { 1, 1, 1, 0.1 })
+    if self.tip then GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:AddLine(self.tip, 1, 1, 1, true); GameTooltip:Show() end
+  end)
+  b:SetScript("OnLeave", function(self) ui.paint(self.bg, { 1, 1, 1, 0.045 }); GameTooltip:Hide() end)
+  return b
+end
+
+-- ── checkbox ───────────────────────────────────────────────────────────────
+function ui.check(parent, text, onToggle)
+  local b = CreateFrame("Button", nil, parent)
+  b:SetSize(260, 20)
+  local box = CreateFrame("Frame", nil, b)
+  box:SetSize(14, 14)
+  box:SetPoint("LEFT", 0, 0)
+  fill(box, { 0, 0, 0, 0.4 })
+  border(box, C.line)
+  b.tick = box:CreateTexture(nil, "ARTWORK")
+  b.tick:SetPoint("TOPLEFT", 3, -3)
+  b.tick:SetPoint("BOTTOMRIGHT", -3, 3)
+  ui.paint(b.tick, C.gold)
+  b.label = ui.text(b, "small", C.text)
+  b.label:SetPoint("LEFT", box, "RIGHT", 8, 0)
+  b.label:SetText(text)
+  function b:SetChecked(on) self.checked = on and true or false; self.tick:SetShown(self.checked) end
+  function b:GetChecked() return self.checked end
+  b:SetScript("OnClick", function(self) self:SetChecked(not self.checked); if onToggle then onToggle(self.checked) end end)
+  b:SetChecked(false)
+  return b
+end
+
+-- ── slider ─────────────────────────────────────────────────────────────────
+function ui.slider(parent, label, w, lo, hi, step, fmt, onChange)
+  local f = CreateFrame("Frame", nil, parent)
+  f:SetSize(w or 220, 34)
+  f.label = ui.text(f, "small", C.text)
+  f.label:SetPoint("TOPLEFT", 0, 0)
+  f.value = ui.text(f, "small", C.gold, "RIGHT")
+  f.value:SetPoint("TOPRIGHT", 0, 0)
+  local s = CreateFrame("Slider", nil, f)
+  s:SetPoint("BOTTOMLEFT", 0, 2)
+  s:SetPoint("BOTTOMRIGHT", 0, 2)
+  s:SetHeight(12)
+  s:SetOrientation("HORIZONTAL")
+  s:SetMinMaxValues(lo, hi)
+  s:SetValueStep(step)
+  if s.SetObeyStepOnDrag then s:SetObeyStepOnDrag(true) end
+  local track = s:CreateTexture(nil, "BACKGROUND")
+  track:SetPoint("LEFT")
+  track:SetPoint("RIGHT")
+  track:SetHeight(4)
+  ui.paint(track, { 1, 1, 1, 0.12 })
+  local thumb = s:CreateTexture(nil, "OVERLAY")
+  thumb:SetSize(10, 14)
+  ui.paint(thumb, C.gold)
+  s:SetThumbTexture(thumb)
+  local function show(v) f.label:SetText(label); f.value:SetText(string.format(fmt or "%s", v)) end
+  s:SetScript("OnValueChanged", function(_, v)
+    v = math.floor(v / step + 0.5) * step
+    show(v)
+    if f.ready and onChange then onChange(v) end
+  end)
+  function f:SetValue(v) self.ready = false; s:SetValue(v); show(v); self.ready = true end
+  function f:GetValue() return s:GetValue() end
+  f.slider = s
+  return f
+end
+
+-- ── menu ───────────────────────────────────────────────────────────────────
+-- items: { { text, onClick, disabled = bool, checked = bool }, ... }; a nil text makes a divider
+local menu, catcher
+function ui.menu(anchor, items, title)
+  if not menu then
+    catcher = CreateFrame("Button", nil, UIParent)
+    catcher:SetAllPoints(UIParent)
+    catcher:SetFrameStrata("FULLSCREEN_DIALOG")
+    catcher:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    catcher:SetScript("OnClick", function() menu:Hide(); catcher:Hide() end)
+    catcher:Hide()
+    menu = CreateFrame("Frame", "GoldIntelMenu", UIParent)
+    menu:SetFrameStrata("FULLSCREEN_DIALOG")
+    menu:SetFrameLevel(50)
+    fill(menu, C.header)
+    border(menu, C.border)
+    menu:EnableMouse(true)
+    menu.rows = {}
+    menu:SetScript("OnHide", function() if catcher then catcher:Hide() end end)
+    ns.closeOnEscape(menu)
+  end
+  for _, r in ipairs(menu.rows) do r:Hide() end
+  local y, w = -4, 160
+  local all = {}
+  if title then all[1] = { text = title, title = true } end
+  for _, it in ipairs(items) do all[#all + 1] = it end
+  for i, it in ipairs(all) do
+    local r = menu.rows[i]
+    if not r then
+      r = CreateFrame("Button", nil, menu)
+      r:SetHeight(20)
+      r.hl = r:CreateTexture(nil, "HIGHLIGHT")
+      r.hl:SetAllPoints()
+      ui.paint(r.hl, C.hover)
+      r.label = ui.text(r, "small", C.text)
+      r.label:SetPoint("LEFT", 10, 0)
+      menu.rows[i] = r
+    end
+    r:ClearAllPoints()
+    r:SetPoint("TOPLEFT", 1, y)
+    r:SetPoint("TOPRIGHT", -1, y)
+    local c = it.title and C.gold or (it.disabled and C.muted) or C.text
+    r.label:SetTextColor(c[1], c[2], c[3])
+    r.label:SetText((it.checked and "* " or "") .. (it.text or ""))
+    w = math.max(w, (r.label:GetStringWidth() or 100) + 30)
+    r:SetScript("OnClick", function()
+      if it.title or it.disabled or not it.onClick then return end
+      menu:Hide()
+      it.onClick()
+    end)
+    r:Show()
+    y = y - 20
+  end
+  menu:SetSize(w, -y + 4)
+  menu:ClearAllPoints()
+  local x, cy = GetCursorPosition and GetCursorPosition()
+  if anchor then menu:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2)
+  else
+    local sc = UIParent:GetEffectiveScale()
+    menu:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", (x or 0) / sc, (cy or 0) / sc)
+  end
+  catcher:Show()
+  menu:Show()
+  menu.items = all
+  return menu
 end

@@ -1,13 +1,10 @@
--- The Gold Intel window (/gi or the minimap button): Overview, Scanner, Farming, Route, More.
--- Built on first open (nothing is created at login), refreshed only while visible: on events,
--- plus a light 1-second tick for timers on the tabs that show them.
+-- Pages of the Gold Intel window (Shell.lua): Home, Scan, Farm, Route and Settings.
+-- Each page: build(p) once on first view, refresh(p) while visible; tick = refresh every second.
 local _, ns = ...
 local ui, C = ns.ui, ns.ui.C
 local D = ns.data
 
-local W, H = 560, 430
-local TABS = { "Overview", "Scanner", "Farming", "Route", "More" }
-local win, tabs, pages, current = nil, nil, {}, 1
+local W = 540
 
 -- ── unsaved data ("New since your last save") ─────────────────────────────
 ns.dirty = {}
@@ -102,7 +99,7 @@ P[1] = {
     end
     p.stats[4]:Set(sold > 0 and ns.money(net) or "none yet", sold > 0 and (sold .. " sale" .. (sold == 1 and "" or "s")) or "read when you open your mail")
     local u = #(ns.ah and ns.ah.undercuts or {})
-    p.stats[5]:Set(u > 0 and (u .. " item" .. (u == 1 and "" or "s")) or "none", u > 0 and "see Mine in the AH panel" or "after your last scan",
+    p.stats[5]:Set(u > 0 and (u .. " item" .. (u == 1 and "" or "s")) or "none", u > 0 and "see My auctions" or "after your last scan",
       u > 0 and C.warn or C.text)
     local s = ns.session
     p.stats[6]:Set(s and fmtTime(ns.now() - s.startT) or "idle", s and (s.zone or "") or "start a session on the Farming tab",
@@ -132,21 +129,15 @@ P[2] = {
     p.state:SetPoint("RIGHT", 0, 0)
     p.bar = ui.progress(p, W - 20, 6)
     p.bar:SetPoint("TOPLEFT", 0, -42)
-    p.scan = ui.button(p, "Start full scan", 130, 26, "primary")
-    p.scan:SetPoint("TOPLEFT", 0, -58)
-    p.scan:SetScript("OnClick", function() ns.startScan() end)
-    p.quick = ui.button(p, "Quick scan", 110, 26)
-    p.quick:SetPoint("LEFT", p.scan, "RIGHT", 8, 0)
-    p.quick:SetScript("OnClick", function() if ns.ah.quick then ns.ah.quickStop() else ns.ah.quickStart() end end)
-    p.quick:SetTip("Quick scan", "Searches your watchlist, shopping list, deals, flips and undercut items one by one.")
-    p.auto = ui.button(p, "", 150, 26, "ghost")
-    p.auto:SetPoint("LEFT", p.quick, "RIGHT", 8, 0)
+    -- Start full scan and Quick scan are on the window's action bar
+    p.auto = ui.button(p, "", 150, 22, "ghost")
+    p.auto:SetPoint("TOPLEFT", -6, -54)
     p.auto:SetScript("OnClick", function() GoldIntelDB.settings.autoScan = not GoldIntelDB.settings.autoScan; ns.emit("SCAN") end)
     p.title = ui.text(p, "small", C.muted)
-    p.title:SetPoint("TOPLEFT", 0, -98)
+    p.title:SetPoint("TOPLEFT", 0, -86)
     p.title:SetText("STORED SCANS (sent to the app on your next save)")
     p.list = ui.list(p, 22, { empty = "No scans stored. Open the Auction House to scan." })
-    p.list:SetPoint("TOPLEFT", 0, -114)
+    p.list:SetPoint("TOPLEFT", 0, -102)
     p.list:SetPoint("BOTTOMRIGHT", 0, 0)
   end,
   refresh = function(p)
@@ -163,10 +154,6 @@ P[2] = {
     p.state:SetText((s.message ~= "" and s.message) or (cd > 0 and string.format("Next full scan in %dm %ds (15-minute server limit)",
       math.floor(cd / 60), cd % 60)) or "Full scan available")
     p.bar:SetProgress(busy and (s.total or 0) > 0 and (s.progress or 0) / s.total or (s.state == "complete" and 1 or 0))
-    p.scan:SetEnabled(s.ahOpen and cd == 0 and not busy)
-    p.scan:SetText(busy and "Scanning…" or "Start full scan")
-    p.quick:SetEnabled(s.ahOpen and (ns.ah.quick ~= nil or #ns.ah.quickList() > 0))
-    p.quick:SetText(ns.ah.quick and "Stop quick scan" or "Quick scan")
     p.auto:SetText("Auto-scan: " .. (GoldIntelDB.settings.autoScan and (ui.hex(C.good) .. "on|r") or (ui.hex(C.muted) .. "off|r")))
     local rows = {}
     local scans = GoldIntelDB.scans or {}
@@ -185,22 +172,19 @@ P[2] = {
 -- Farming: session + loot with market values
 P[3] = {
   build = function(p)
-    p.btn = ui.button(p, "Start session", 130, 26, "primary")
-    p.btn:SetPoint("TOPLEFT", 0, 0)
-    p.btn:SetScript("OnClick", function() if ns.session then ns.stopSession() else ns.startSession() end end)
+    -- Start/Stop session is on the window's action bar
     p.stats = {}
     for i, l in ipairs({ "Time", "Looted gold", "Items worth" }) do
       local s = ui.stat(p, l, 172, 54)
-      s:SetPoint("TOPLEFT", (i - 1) * 180, -36)
+      s:SetPoint("TOPLEFT", (i - 1) * 180, 0)
       p.stats[i] = s
     end
-    p.list = ui.list(p, 24, { empty = "Start a session, then farm: loot appears here with what it's worth." })
-    p.list:SetPoint("TOPLEFT", 0, -100)
+    p.list = ui.list(p, 24, { empty = "Start a session, then farm: loot appears here with what it's worth.", quality = true })
+    p.list:SetPoint("TOPLEFT", 0, -64)
     p.list:SetPoint("BOTTOMRIGHT", 0, 0)
   end,
   refresh = function(p)
     local s = ns.session or GoldIntelDB.sessions[#GoldIntelDB.sessions]
-    p.btn:SetText(ns.session and "Stop session" or "Start session")
     if not s then
       for _, st in ipairs(p.stats) do st:Set("–", "") end
       p.list:SetRows({})
@@ -238,7 +222,7 @@ P[4] = {
 -- More: options, data, diagnostics
 P[5] = {
   build = function(p)
-    local opt = ui.button(p, "Options", 110, 26, "primary")
+    local opt = ui.button(p, "All options", 110, 26, "primary")
     opt:SetPoint("TOPLEFT", 0, 0)
     opt:SetScript("OnClick", function() ns.openOptions() end)
     local save = ui.button(p, "Save now", 100, 26)
@@ -251,15 +235,17 @@ P[5] = {
     wipeBtn:SetPoint("LEFT", diag, "RIGHT", 8, 0)
     wipeBtn:SetScript("OnClick", function() wipe(GoldIntelDB.scans); ns.print("Stored scans deleted."); ns.emit("SCAN") end)
     wipeBtn:SetTip("Delete stored scans", "Scans the app has already imported are removed automatically; use this only to start over.")
+    -- look and feel (Shell.lua): size, background, lock, compact, sidebar, bag colours, toasts, guide
+    local y = ns.buildDisplaySettings and ns.buildDisplaySettings(p, -36) or -36
     p.info = ui.text(p, "small", C.text)
-    p.info:SetPoint("TOPLEFT", 0, -40)
+    p.info:SetPoint("TOPLEFT", 0, y - 6)
     p.info:SetPoint("RIGHT", 0, 0)
     p.info:SetJustifyV("TOP")
     p.title = ui.text(p, "small", C.muted)
-    p.title:SetPoint("TOPLEFT", 0, -132)
+    p.title:SetPoint("TOPLEFT", 0, y - 92)
     p.title:SetText("WHAT THIS CLIENT SUPPORTS")
     p.list = ui.list(p, 20, {})
-    p.list:SetPoint("TOPLEFT", 0, -148)
+    p.list:SetPoint("TOPLEFT", 0, y - 108)
     p.list:SetPoint("BOTTOMRIGHT", 0, 0)
   end,
   refresh = function(p)
@@ -287,65 +273,4 @@ P[5] = {
   end,
 }
 
--- ── window ─────────────────────────────────────────────────────────────────
-local function refresh()
-  if not win or not win:IsShown() then return end
-  local pg = pages[current]
-  if not pg then return end
-  local ok, err = pcall(P[current].refresh, pg)
-  if not ok then ns.logError("ui:" .. current, err) end
-  local c = ns.char()
-  win.subtitle:SetText((c and c.info and c.info.name or "") .. (D.ok() and ("  ·  prices " .. ns.ago(D.age(D.playerKind()))) or ""))
-end
-ns.refreshUI = refresh
-
-local function select(i)
-  current = i
-  for j = 1, #TABS do
-    if pages[j] then pages[j]:SetShown(j == i) end
-  end
-  if not pages[i] then
-    local pg = CreateFrame("Frame", nil, win.body)
-    pg:SetPoint("TOPLEFT", 0, -34)
-    pg:SetPoint("BOTTOMRIGHT")
-    P[i].build(pg)
-    pages[i] = pg
-  end
-  pages[i]:Show()
-  GoldIntelDB.settings.uiTab = i
-  refresh()
-end
-
-local function build()
-  win = ui.window("GoldIntelFrame", UIParent, W, H, "Gold Intel", { save = true })
-  if not (GoldIntelDB.settings.pos and GoldIntelDB.settings.pos.GoldIntelFrame) then win:SetPoint("CENTER") end
-  tabs = ui.tabs(win.body, TABS, select, 96)
-  tabs:SetPoint("TOPLEFT")
-  tabs:SetPoint("TOPRIGHT")
-  local acc = 0
-  win:SetScript("OnUpdate", function(_, dt)
-    acc = acc + dt
-    if acc >= 1 then acc = 0; if P[current].tick then refresh() end end
-  end)
-  win:HookScript("OnShow", refresh)
-end
-
-function ns.toggleUI(tab)
-  if not win then build() end
-  if tab or not win:IsShown() then
-    win:Show()
-    local t = tab or GoldIntelDB.settings.uiTab or 1
-    tabs:Select(t, true)
-    select(t)
-  else
-    win:Hide()
-  end
-end
-function ns.uiShown() return win and win:IsShown() end
-
-refresh = ns.timed("Gold Intel window refresh", refresh)
-ns.refreshUI = refresh
-local soon = ns.coalesce(refresh, 0.2)
-for _, m in ipairs({ "SCAN", "SESSION", "PROFESSIONS", "RECIPES", "DIAGNOSTICS", "LOGIN", "NAMES", "DIRTY", "AHPANEL", "ROUTE" }) do
-  ns.listen(m, soon)
-end
+ns.homePages = { Home = P[1], Scan = P[2], Farm = P[3], Route = P[4], More = P[5] }

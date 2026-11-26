@@ -1,0 +1,833 @@
+-- The Gold Intel window: one place for everything.
+--   header      title, what/where, compact and close buttons
+--   badges      gold, this session, sold today, listed, undercut, cart, data age (click to jump)
+--   sidebar     Home, Buy, Cart, Sell, My auctions, Snipe, Scan, Farm, Route, Settings
+--   page        Home/Scan/Farm/Route/Settings come from UI.lua; the AH lists from AHPanel.lua,
+--               with search, filter chips, sorting, hover cards and a right-click menu
+--   action bar  the one next thing to do on this page (one press per action), a second button,
+--               a status line and a progress bar
+-- It docks beside the Auction House when the AH opens and goes back where it was when it closes.
+-- Compact mode shrinks it to the header, badges and action bar.
+local _, ns = ...
+local ui, C = ns.ui, ns.ui.C
+local D = ns.data
+local A = ns.ah
+
+local Sh = {}
+ns.shell = Sh
+
+local W, H = 700, 500
+local NAV_W, NAV_MINI = 122, 38
+local HEAD, BADGES, BAR = 29, 26, 64
+
+local NAV = {
+  { key = "Home", label = "Home", icon = "Interface\\Icons\\INV_Misc_Coin_01" },
+  { key = "Buy", label = "Buy", icon = "Interface\\Icons\\INV_Misc_Bag_10", lists = { "Deals", "Flips", "Vendor" }, ah = true },
+  { key = "Cart", label = "Cart", icon = "Interface\\Icons\\INV_Misc_Bag_08", lists = { "Shopping" }, ah = true },
+  { key = "Sell", label = "Sell", icon = "Interface\\Icons\\INV_Misc_Coin_02", lists = { "Sell" }, ah = true },
+  { key = "Auctions", label = "My auctions", icon = "Interface\\Icons\\INV_Letter_15", lists = { "Mine" }, ah = true },
+  { key = "Snipe", label = "Snipe", icon = "Interface\\Icons\\Ability_Hunter_SniperShot", lists = { "Snipe" }, ah = true },
+  { key = "Scan", label = "Scan", icon = "Interface\\Icons\\INV_Misc_Spyglass_02" },
+  { key = "Farm", label = "Farm", icon = "Interface\\Icons\\INV_Misc_Herb_07" },
+  { key = "Route", label = "Route", icon = "Interface\\Icons\\INV_Misc_Map_01" },
+  { key = "More", label = "Settings", icon = "Interface\\Icons\\Trade_Engineering" },
+}
+local BY = {}
+for _, n in ipairs(NAV) do BY[n.key] = n end
+local LEGACY = { "Home", "Scan", "Farm", "Route", "More" }        -- ns.toggleUI(1..5) from older code
+local SUBLABEL = { Deals = "Deals", Flips = "Neutral <-> Faction", Vendor = "Vendor" }
+
+local win, cur = nil, nil
+local pages = {}
+
+local function S()
+  local s = GoldIntelDB.settings
+  s.ui = s.ui or {}
+  local u = s.ui
+  u.sub, u.filters, u.sort, u.ignore = u.sub or {}, u.filters or {}, u.sort or {}, u.ignore or {}
+  if u.bagColors == nil then u.bagColors = true end
+  if u.toasts == nil then u.toasts = true end
+  return u
+end
+Sh.settings = S
+
+function ns.itemQuality(id)
+  local e = GoldIntelDB.items and GoldIntelDB.items[id]
+  return e and e.q or nil
+end
+
+-- the AH list on screen (Deals | Flips | Vendor | Shopping | Snipe | Sell | Mine)
+function Sh.listName()
+  local n = cur and BY[cur]
+  if n and n.lists then return n.lists[math.min(#n.lists, S().sub[cur] or 1)] end
+  local ah = BY[S().ahPage or "Buy"]
+  return ah and ah.lists and ah.lists[1] or "Deals"
+end
+function Sh.current() return cur end
+
+-- ── filters, sorting and row decoration for the AH lists ───────────────────
+local function cls(r)
+  local e = r.id and GoldIntelDB.items[r.id]
+  return e and e.cls
+end
+local profitChips = {
+  { k = "1g", t = "1g+ profit", f = function(r) return (r.profit or 0) >= 10000 end, group = "p" },
+  { k = "10g", t = "10g+", f = function(r) return (r.profit or 0) >= 100000 end, group = "p" },
+}
+local CHIPS = {
+  Deals = profitChips, Flips = profitChips, Vendor = profitChips,
+  Shopping = { { k = "here", t = "To buy here", f = function(r) return (r.want or 0) > 0 and r.max ~= nil end } },
+  Sell = {
+    { k = "post", t = "To post", f = function(r) return r.postable end },
+    { k = "c7", t = "Trade goods", group = "cls", f = function(r) return cls(r) == 7 end },
+    { k = "c0", t = "Consumables", group = "cls", f = function(r) return cls(r) == 0 end },
+    { k = "gear", t = "Gear", group = "cls", f = function(r) local c = cls(r); return c == 2 or c == 4 end },
+    { k = "other", t = "Other", group = "cls", f = function(r) local c = cls(r); return c ~= 7 and c ~= 0 and c ~= 2 and c ~= 4 end },
+  },
+  Mine = { { k = "todo", t = "Needs attention", f = function(r) return r.warn or r.unchecked end } },
+  Snipe = {
+    { k = "vendor", t = "Vendor", group = "kind", f = function(r) return r.hit and r.hit.kind == "vendor" end },
+    { k = "flip", t = "Flip", group = "kind", f = function(r) return r.hit and r.hit.kind == "flip" end },
+    { k = "resale", t = "Resale", group = "kind", f = function(r) return r.hit and r.hit.kind ~= "vendor" and r.hit.kind ~= "flip" end },
+  },
+}
+local SORTS = { { k = "default", t = "Sort: as listed" }, { k = "profit", t = "Sort: profit" }, { k = "price", t = "Sort: price" },
+                { k = "name", t = "Sort: name" } }
+local NOSORT = { Shopping = true }
+
+local function plain(s) return string.lower((tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))) end
+
+-- does a row pass the list's search text and chips? (chips in one group: any; across groups: all)
+local function passes(name, r, search)
+  if r.header then return true end
+  if search and search ~= "" then
+    local hay = plain(r.left) .. " " .. plain(r.id and ns.itemName(r.id) or "")
+    if not string.find(hay, search, 1, true) then return false end
+  end
+  local on = S().filters[name] or {}
+  local groups = {}
+  for _, c in ipairs(CHIPS[name] or {}) do
+    if on[c.k] then
+      local g = c.group or c.k
+      groups[g] = groups[g] or false
+      if c.f(r) then groups[g] = true end
+    end
+  end
+  for _, ok in pairs(groups) do if not ok then return false end end
+  local ign = S().ignore[name]
+  if ign and r.id and ign[r.id] then return false end
+  return true
+end
+
+local searchText = {}
+function Sh.filterRows(name, rows)
+  local search = searchText[name] and plain(searchText[name]) or ""
+  local out = {}
+  for _, r in ipairs(rows) do if passes(name, r, search) then out[#out + 1] = r end end
+  -- drop group headings left without rows under them
+  local clean = {}
+  for i, r in ipairs(out) do
+    if not r.header or (out[i + 1] and not out[i + 1].header) then clean[#clean + 1] = r end
+  end
+  local mode = not NOSORT[name] and S().sort[name] or "default"
+  if mode ~= "default" then
+    table.sort(clean, function(a, b)
+      if mode == "name" then return plain(a.left) < plain(b.left) end
+      local x, y = a[mode] or -1, b[mode] or -1
+      if x ~= y then if mode == "price" then return x < y end return x > y end
+      return plain(a.left) < plain(b.left)
+    end)
+  end
+  return clean
+end
+
+-- the Post next group: the Sell page's search and item-type chips
+ns.sellFilter = function(r)
+  local row = { id = r.id, left = ns.itemName(r.id), postable = true }
+  local search = searchText.Sell and plain(searchText.Sell) or ""
+  if search ~= "" and not string.find(plain(row.left), search, 1, true) then return false end
+  local on = S().filters.Sell or {}
+  local any, hit = false, false
+  for _, c in ipairs(CHIPS.Sell) do
+    if c.group == "cls" and on[c.k] then any = true; if c.f(row) then hit = true end end
+  end
+  return not any or hit
+end
+function Sh.sellGroupLabel()
+  local parts = {}
+  if searchText.Sell and searchText.Sell ~= "" then parts[#parts + 1] = '"' .. searchText.Sell .. '"' end
+  for _, c in ipairs(CHIPS.Sell) do if c.group == "cls" and (S().filters.Sell or {})[c.k] then parts[#parts + 1] = c.t end end
+  return #parts > 0 and table.concat(parts, ", ") or nil
+end
+
+local function decorate(rows)
+  local top = 0
+  for _, r in ipairs(rows) do if r.profit and r.profit > top then top = r.profit end end
+  for _, r in ipairs(rows) do
+    if r.warn then r.color = C.warn end
+    if r.note and r.note ~= "" then r.tip = { r.note } end
+    if r.header then r.icon = false end
+    if top > 0 and r.profit and r.profit > 0 then r.bar = r.profit / top end
+    if r.id and not r.header then
+      local e = D.item(r.id)
+      local card = {}
+      if r.profit and r.profit > 0 then card[#card + 1] = { "Expected profit", ns.money(r.profit) } end
+      if e then
+        if e.mv then card[#card + 1] = { "Market value", ns.money(e.mv) } end
+        if e.med then card[#card + 1] = { "30-day median", ns.money(e.med) } end
+        if e.min then card[#card + 1] = { "Lowest listed" .. (e.minLive and " (just now)" or ""), ns.money(e.min) } end
+        if e.dpd then card[#card + 1] = { "Sells per day (est.)", tostring(e.dpd) } end
+        if e.sig then card[#card + 1] = { "App signal", e.sig } end
+      end
+      local cat = GoldIntelDB.items[r.id]
+      if cat and cat.sell and cat.sell > 0 then card[#card + 1] = { "Vendor pays", ns.money(cat.sell) } end
+      if #card > 0 then r.card = card end
+    end
+  end
+  return rows
+end
+
+-- ── right-click menu on a list row ─────────────────────────────────────────
+local urlBox
+function Sh.showURL(url, what)
+  if not urlBox then
+    urlBox = ui.window("GoldIntelLink", UIParent, 420, 96, "Open in the Gold Intel app", { strata = "DIALOG" })
+    urlBox:SetPoint("CENTER", 0, 120)
+    urlBox.text = ui.text(urlBox.body, "small", C.muted)
+    urlBox.text:SetPoint("TOPLEFT")
+    urlBox.text:SetPoint("RIGHT")
+    urlBox.edit = ui.search(urlBox.body, 400, "", nil)
+    urlBox.edit:SetPoint("TOPLEFT", 0, -20)
+    urlBox.edit:SetPoint("RIGHT")
+  end
+  urlBox.text:SetText("Copy with Ctrl+C (Cmd+C on a Mac) and paste it into your browser" .. (what and (" for " .. what) or "") .. ".")
+  urlBox.edit:SetText(url)
+  urlBox:Show()
+  if urlBox.edit.edit.SetFocus then urlBox.edit.edit:SetFocus(); urlBox.edit.edit:HighlightText() end
+end
+
+local function appURL(path)
+  local base = D.ok() and GoldIntelData.app or "http://127.0.0.1:8765"
+  return base .. "/#/" .. path
+end
+
+function Sh.rowMenu(name, r)
+  if r.hit then
+    return ui.menu(nil, {
+      { text = "Buy it (search first)", onClick = function() ns.sniperTake(r.hit) end },
+      { text = "Never snipe this item", onClick = function() ns.sniperIgnore(r.hit.id) end },
+      { text = "Show in the app", onClick = function() Sh.showURL(appURL("item/" .. r.id), ns.itemName(r.id)) end },
+    }, ns.itemName(r.id))
+  end
+  local e = D.item(r.id)
+  local price = r.max or (e and (e.min or e.mv))
+  return ui.menu(nil, {
+    { text = "Search the Auction House", disabled = not ns.scan.ahOpen, onClick = function() A.search(r.id, r.max); if A.target then A.target.want = r.want end end },
+    { text = "Add to cart (buy here)", disabled = not price, onClick = function() ns.cartAddLocal(r.id, r.want or 1, price) end },
+    { text = "Hide on this list", onClick = function()
+        local ig = S().ignore
+        ig[name] = ig[name] or {}
+        ig[name][r.id] = true
+        ns.print(ns.itemName(r.id) .. " hidden on this list. Settings > Show hidden items brings it back.")
+        Sh.refresh()
+      end },
+    { text = "Show in the app", onClick = function() Sh.showURL(appURL("item/" .. r.id), ns.itemName(r.id)) end },
+  }, ns.itemName(r.id))
+end
+
+-- ── a list page (Buy, Cart, Sell, My auctions, Snipe) ──────────────────────
+local function buildListPage(p, nav)
+  local y = 0
+  if #nav.lists > 1 then
+    local labels = {}
+    for i, l in ipairs(nav.lists) do labels[i] = SUBLABEL[l] or l end
+    p.subtabs = ui.tabs(p, labels, function(i) S().sub[nav.key] = i; if ns.sell then ns.sell.message = nil end; Sh.refresh() end)
+    p.subtabs:SetPoint("TOPLEFT")
+    p.subtabs:SetPoint("TOPRIGHT")
+    p.subtabs:Select(S().sub[nav.key] or 1, true)
+    y = -30
+  end
+  p.search = ui.search(p, 130, "Search", function(t) searchText[Sh.listName()] = t; Sh.refreshSoon() end)
+  p.search:SetPoint("TOPLEFT", 0, y)
+  p.chips = {}
+  p.sort = ui.chip(p, "Sort", function()
+    local name = Sh.listName()
+    local mode = S().sort[name] or "default"
+    local nxt = 1
+    for i, o in ipairs(SORTS) do if o.k == mode then nxt = i % #SORTS + 1 end end
+    S().sort[name] = SORTS[nxt].k
+    Sh.refresh()
+  end)
+  p.sort:SetPoint("TOPRIGHT", 0, y - 25)
+  p.sort.tip = "Click to change the order. Remembered per list."
+  p.hint = ui.text(p, "tiny", C.muted)
+  p.hint:SetPoint("TOPLEFT", 0, y - 29)
+  p.hint:SetPoint("RIGHT", p.sort, "LEFT", -8, 0)
+  p.hint:SetWordWrap(false)
+  p.list = ui.list(p, 26, { quality = true, hint = "Click: search the AH   Right-click: more",
+    onClick = function(d, mouse)
+      if d.hit then return ns.sniperTake(d.hit) end
+      if not d.id then return end
+      A.search(d.id, d.max)
+      if A.target then A.target.want = d.want end
+      if ns.sell then ns.sell.message = nil end
+    end,
+    onRightClick = function(d) if d.id then Sh.rowMenu(Sh.listName(), d) end end })
+  p.list:SetPoint("TOPLEFT", 0, y - 44)
+  p.list:SetPoint("BOTTOMRIGHT")
+end
+
+local function layoutChips(p, name)
+  for _, c in ipairs(p.chips) do c:Hide() end
+  local defs = CHIPS[name] or {}
+  local on = S().filters[name] or {}
+  local prev
+  for i, def in ipairs(defs) do
+    local c = p.chips[i]
+    if not c then
+      c = ui.chip(p, def.t)
+      p.chips[i] = c
+    end
+    c:SetText(def.t)
+    c:SetOn(on[def.k])
+    c:SetScript("OnClick", function()
+      local f = S().filters
+      f[name] = f[name] or {}
+      f[name][def.k] = not f[name][def.k] or nil
+      Sh.refresh()
+    end)
+    c:ClearAllPoints()
+    if prev then c:SetPoint("LEFT", prev, "RIGHT", 4, 0) else c:SetPoint("LEFT", p.search, "RIGHT", 8, 0) end
+    c:Show()
+    prev = c
+  end
+  p.sort:SetShown(not NOSORT[name])
+  local mode = S().sort[name] or "default"
+  for _, o in ipairs(SORTS) do if o.k == mode then p.sort:SetText(o.t) end end
+  p.sort:SetOn(mode ~= "default")
+end
+
+local function refreshListPage(p, nav)
+  local name = Sh.listName()
+  if p.subtabs then p.subtabs:Select(S().sub[nav.key] or 1, true) end
+  if p.search:GetText() ~= (searchText[name] or "") then p.search:SetText(searchText[name] or "") end
+  layoutChips(p, name)
+  local all = A.ahRowsCached and A.ahRowsCached(name) or ns.ahRows(name)
+  local rows = decorate(Sh.filterRows(name, all))
+  local shown, total = 0, 0
+  for _, r in ipairs(rows) do if not r.header then shown = shown + 1 end end
+  for _, r in ipairs(all) do if not r.header then total = total + 1 end end
+  p.hint:SetText((A.SUB[name] or "") .. (shown < total and (ui.hex(C.gold) .. "   showing " .. shown .. " of " .. total .. "|r") or ""))
+  p.list:SetRows(rows, p.lastName == name)
+  p.lastName = name
+  p.list:SetEmptyText(total > 0 and "Nothing matches the search or filters." or A.emptyText(name))
+end
+
+-- ── what the action bar does on each page ──────────────────────────────────
+-- each returns: label, enabled, run, [second label, second enabled, second run], status, progress (0..1 or nil)
+local function bindHint()
+  local k = GetBindingKey and GetBindingKey("GOLDINTEL_NEXT")
+  return k and ("  [" .. k .. "]") or ""
+end
+
+local function quickAlt()
+  local q = #A.quickList()
+  return A.quick and "Stop" or ("Quick scan (" .. q .. ")"), ns.scan.ahOpen and (A.quick ~= nil or q > 0),
+    function() if A.quick then A.quickStop() else A.quickStart() end end
+end
+
+local function listAction(name)
+  local ah = ns.scan.ahOpen
+  local label = A.nextLabel(name) .. bindHint()
+  local l2, e2, r2
+  if name == "Sell" then l2, e2, r2 = "Skip", ah, ns.skipNext
+  elseif name == "Snipe" then l2, e2, r2 = ns.sniper.running and "Stop sniper" or "Start sniper", ah and ns.features.sniper and true or false, ns.sniperToggle
+  elseif name ~= "Mine" then l2, e2, r2 = quickAlt() end
+  local status = ah and A.status() or "Open the Auction House to buy, post or cancel. The lists still show what to do."
+  local prog
+  if A.quick then prog = A.quick.i / math.max(1, #A.quick.items)
+  elseif name == "Sell" then
+    local posted, left = 0, 0
+    for _, n in pairs(ns.sell.posted) do posted = posted + 1 end
+    for _, r in ipairs(ns.sellRows()) do if r.plan.action == "post" and not r.skipped and ns.sellFilter(r) then left = left + 1 end end
+    if posted + left > 0 then prog = posted / (posted + left) end
+    local g = Sh.sellGroupLabel()
+    if g and ah and not ns.sell.message then status = "Post next posts only: " .. g .. " (" .. left .. " left)" end
+  elseif name == "Mine" then
+    local done, all = 0, 0
+    for _, g in ipairs(ns.mineRows()) do all = all + 1; if g.state ~= "unchecked" then done = done + 1 end end
+    if all > 0 then prog = done / all end
+  elseif name == "Shopping" then
+    local got, want = 0, 0
+    for _, c in ipairs(ns.cartHere()) do want = want + (c.q or 0); got = got + (c.q or 0) - ns.cartLeft(c) end
+    if want > 0 then prog = got / want end
+  end
+  return label, ah, ns.nextAction, l2, e2, r2, status, prog
+end
+
+local ACTIONS = {
+  Home = function()
+    local n, what = ns.dirtySummary()
+    return "Save now", true, ns.askSave,
+      ns.session and "Stop farming" or "Start farming", true, function() if ns.session then ns.stopSession() else ns.startSession() end end,
+      n > 0 and ("Not saved yet: " .. what .. ". Saving reloads your UI for a moment.") or "Everything is saved. Prices: " ..
+        (D.ok() and ns.ago(D.age(D.playerKind()) or 0) or "not loaded yet") .. "."
+  end,
+  Scan = function()
+    local s = ns.scan
+    local cd = ns.scanCooldown()
+    local busy = s.state == "requesting" or s.state == "receiving"
+    local l2, e2, r2 = quickAlt()
+    return busy and "Scanning..." or "Start full scan", s.ahOpen and cd == 0 and not busy, function() ns.startScan() end,
+      l2, e2, r2,
+      not s.ahOpen and "Open the Auction House to scan." or (s.message ~= "" and s.message)
+        or (cd > 0 and string.format("Next full scan in %dm %ds (15-minute server limit).", math.floor(cd / 60), cd % 60)) or "Full scan available.",
+      busy and (s.total or 0) > 0 and (s.progress or 0) / s.total or nil
+  end,
+  Farm = function()
+    local s = ns.session
+    return s and "Stop session" or "Start session", true, function() if ns.session then ns.stopSession() else ns.startSession() end end,
+      nil, nil, nil,
+      s and ("Farming in " .. (s.zone or "?") .. ": loot and coin are counted as you go.") or "Start a session, then farm: loot appears here with what it's worth."
+  end,
+  Route = function()
+    local R = ns.route
+    local r = R.get and R.get()
+    return R.active and "Stop route" or "Start route", r ~= nil, function() if R.active then R.stop() else R.start() end end,
+      "Next stop", R.active, function() R.next() end,
+      r and (R.active and ("Heading to stop " .. tostring(R.step)) or (#r.stops .. " stops ready")) or "No route yet: plan one in the app (Farming Routes > Show in game)."
+  end,
+  More = function()
+    return "Save now", true, ns.askSave, "Show the guide", true, function() Sh.guide(1) end,
+      "Gold Intel " .. ns.VERSION .. ". Everything here is also in /gi options."
+  end,
+}
+
+-- ── badges ─────────────────────────────────────────────────────────────────
+local function auctionsListed()
+  if ns.sell and #ns.sell.owned > 0 then return #ns.sell.owned end
+  local c = ns.char()
+  local a = c and c.inventory and c.inventory.auctions
+  local n = 0
+  for _ in ipairs(a and a.list or {}) do n = n + 1 end
+  return n
+end
+
+local function refreshBadges()
+  local b = win.badges
+  local money = GetMoney and GetMoney() or 0
+  b.gold:Set(ns.money(money), C.gold, "Gold on this character")
+  local delta = Sh.loginMoney and (money - Sh.loginMoney) or 0
+  b.session:Set("Session " .. (delta >= 0 and "+" or "-") .. ns.money(math.abs(delta)), delta > 0 and C.good or delta < 0 and C.bad or C.muted,
+    "Gold gained or spent since you logged in (sales, purchases, loot, repairs: everything).")
+  local n, gold = 0, 0
+  if ns.soldToday then n, gold = ns.soldToday() end
+  b.sold:Set("Sold " .. n .. (gold > 0 and (" ~" .. ns.money(gold)) or ""), n > 0 and C.good or C.muted,
+    "Auctions sold today (from the game's 'A buyer has been found' messages; the amount is what you listed at, before the cut).")
+  local listed = auctionsListed()
+  b.listed:Set("Listed " .. listed, C.text, "Your auctions at this house (as of your last AH visit).")
+  local under = 0
+  if ns.mineRows then for _, g in ipairs(ns.mineRows()) do if g.state == "undercut" or g.state == "matched" then under = under + 1 end end end
+  if under == 0 then under = #A.undercuts end
+  b.under:Set(under > 0 and ("Undercut " .. under) or "", C.warn, "Click: My auctions")
+  local left, here = 0, 0
+  for _, c in ipairs(ns.cartList and ns.cartList() or {}) do
+    local l = ns.cartLeft(c)
+    if l > 0 then left = left + 1; if c.at == D.currentKind() then here = here + 1 end end
+  end
+  b.cart:Set(left > 0 and ("Cart " .. left .. (here > 0 and here < left and (" (" .. here .. " here)") or "")) or "", C.text, "Click: your cart")
+  local age = D.ok() and D.age(D.currentKind())
+  b.data:Set(age and ("Prices " .. ns.ago(age)) or "No prices", (not age or age > 6 * 3600) and C.warn or C.muted,
+    "When the app last wrote prices for this house. Save now (or /reload) loads newer ones.")
+  local prev
+  for _, k in ipairs({ "gold", "session", "sold", "listed", "under", "cart", "data" }) do
+    local x = b[k]
+    x:ClearAllPoints()
+    if x:IsShown() then
+      if prev then x:SetPoint("LEFT", prev, "RIGHT", 4, 0) else x:SetPoint("LEFT", 8, 0) end
+      prev = x
+    end
+  end
+end
+
+-- ── layout ─────────────────────────────────────────────────────────────────
+local function layout()
+  local u = S()
+  local navW = u.navMini and NAV_MINI or NAV_W
+  win.nav:SetWidth(navW)
+  for _, b in ipairs(win.nav.buttons) do b.label:SetShown(not u.navMini) end
+  win.navToggle.label:SetText(u.navMini and ">>" or "<<")
+  win.content:ClearAllPoints()
+  win.content:SetPoint("TOPLEFT", navW + 12, -(HEAD + BADGES + 8))
+  win.content:SetPoint("BOTTOMRIGHT", -10, BAR + 6)
+  local compact = u.compact
+  win.nav:SetShown(not compact)
+  win.content:SetShown(not compact)
+  win:SetHeight(compact and (HEAD + BADGES + BAR + 4) or H)
+  win.compactBtn.label:SetText(compact and "+" or "-")
+  win:SetScale(u.scale or 1)
+  local bg = C.bg
+  ui.paint(win.bgTex, { bg[1], bg[2], bg[3], u.alpha or bg[4] })
+end
+Sh.layout = function() if win then layout(); Sh.refresh() end end
+
+local function setNavSelected()
+  for _, b in ipairs(win.nav.buttons) do
+    local on = b.key == cur
+    b.sel:SetShown(on)
+    local c = on and C.gold or C.text
+    b.label:SetTextColor(c[1], c[2], c[3])
+    b.icon:SetDesaturated(not on and BY[b.key].ah and not ns.scan.ahOpen or false)
+  end
+end
+
+-- ── refresh ────────────────────────────────────────────────────────────────
+local function refresh()
+  if not win or not win:IsShown() then return end
+  local nav = BY[cur]
+  local pg = pages[cur]
+  if pg then
+    local ok, err
+    if nav.lists then ok, err = pcall(refreshListPage, pg, nav)
+    else ok, err = pcall(ns.homePages[cur].refresh, pg) end
+    if not ok then ns.logError("page:" .. cur, err) end
+  end
+  local ok, err = pcall(refreshBadges)
+  if not ok then ns.logError("badges", err) end
+  local l1, e1, r1, l2, e2, r2, status, prog
+  if nav.lists then l1, e1, r1, l2, e2, r2, status, prog = listAction(Sh.listName())
+  else l1, e1, r1, l2, e2, r2, status, prog = ACTIONS[cur]() end
+  local bar = win.bar
+  bar.main:SetText(l1 or "")
+  bar.main:SetEnabled(e1 and true or false)
+  bar.main.run = r1
+  bar.alt:SetShown(l2 ~= nil)
+  bar.alt:SetText(l2 or "")
+  bar.alt:SetEnabled(e2 and true or false)
+  bar.alt.run = r2
+  bar.status:SetText(status or "")
+  bar.progress:SetShown(prog ~= nil)
+  bar.progress:SetProgress(prog or 0)
+  local c = ns.char()
+  local here = D.currentKind()
+  win.subtitle:SetText((c and c.info and c.info.name or "") .. "  ·  " .. (ns.scan.ahOpen and ((here == "neutral" and "Neutral" or (here:sub(1, 1):upper() .. here:sub(2))) .. " AH") or (BY[cur].label)))
+  setNavSelected()
+end
+Sh.refresh = ns.timed("Gold Intel window refresh", refresh)
+Sh.refreshSoon = ns.coalesce(function() Sh.refresh() end, 0.15)
+ns.refreshUI = Sh.refresh
+
+-- ── pages ──────────────────────────────────────────────────────────────────
+function Sh.go(key, sub)
+  if type(key) == "number" then key = LEGACY[key] or "Home" end
+  if not BY[key] then key = "Home" end
+  if not win then Sh.build() end
+  cur = key
+  if sub then S().sub[key] = sub end
+  for k, pg in pairs(pages) do pg:SetShown(k == key) end
+  if not pages[key] then
+    local pg = CreateFrame("Frame", nil, win.content)
+    pg:SetAllPoints()
+    local nav = BY[key]
+    if nav.lists then buildListPage(pg, nav) else ns.homePages[key].build(pg) end
+    pages[key] = pg
+  end
+  pages[key]:Show()
+  S().page = key
+  if BY[key].ah and ns.scan.ahOpen then S().ahPage = key end
+  if ns.sell then ns.sell.message = nil end
+  Sh.refresh()
+end
+
+function Sh.build()
+  if win then return win end
+  win = ui.window("GoldIntelFrame", UIParent, W, H, "Gold Intel", { save = true })
+  win.isLocked = function() return S().locked or Sh.docked end
+  if not (GoldIntelDB.settings.pos and GoldIntelDB.settings.pos.GoldIntelFrame) then win:SetPoint("CENTER") end
+  win.body:Hide()
+  -- header buttons: compact
+  win.compactBtn = ui.button(win.header, "-", 24, 22, "ghost")
+  win.compactBtn:SetPoint("RIGHT", win.close, "LEFT", -2, 0)
+  win.compactBtn:SetScript("OnClick", function() S().compact = not S().compact; Sh.layout() end)
+  win.compactBtn:SetTip("Compact", "Shrink to the badges and the action bar (click again to expand).")
+  win.subtitle:SetPoint("RIGHT", win.compactBtn, "LEFT", -6, 0)
+  -- badges
+  local bs = CreateFrame("Frame", nil, win)
+  bs:SetPoint("TOPLEFT", 1, -HEAD)
+  bs:SetPoint("TOPRIGHT", -1, -HEAD)
+  bs:SetHeight(BADGES)
+  local jump = { under = "Auctions", cart = "Cart", sold = "Auctions", listed = "Auctions", data = "More" }
+  win.badges = {}
+  for _, k in ipairs({ "gold", "session", "sold", "listed", "under", "cart", "data" }) do
+    local x = ui.badge(bs)
+    x:SetScript("OnClick", function() if jump[k] then if S().compact then S().compact = false; layout() end; Sh.go(jump[k]) end end)
+    win.badges[k] = x
+  end
+  win.badgeStrip = bs
+  -- sidebar
+  local nav = CreateFrame("Frame", nil, win)
+  nav:SetPoint("TOPLEFT", 1, -(HEAD + BADGES))
+  nav:SetPoint("BOTTOMLEFT", 1, BAR)
+  local nbg = nav:CreateTexture(nil, "BACKGROUND")
+  nbg:SetAllPoints()
+  ui.paint(nbg, { 1, 1, 1, 0.025 })
+  nav.buttons = {}
+  for i, n in ipairs(NAV) do
+    local b = CreateFrame("Button", nil, nav)
+    b:SetHeight(28)
+    b:SetPoint("TOPLEFT", 0, -6 - (i - 1) * 30)
+    b:SetPoint("TOPRIGHT", 0, -6 - (i - 1) * 30)
+    b.sel = b:CreateTexture(nil, "BACKGROUND")
+    b.sel:SetAllPoints()
+    ui.paint(b.sel, { C.gold[1], C.gold[2], C.gold[3], 0.12 })
+    b.sel:Hide()
+    local edge = b:CreateTexture(nil, "ARTWORK")
+    edge:SetPoint("TOPLEFT")
+    edge:SetPoint("BOTTOMLEFT")
+    edge:SetWidth(2)
+    ui.paint(edge, C.gold)
+    edge:SetShown(false)
+    b.edge = edge
+    b.hl = b:CreateTexture(nil, "HIGHLIGHT")
+    b.hl:SetAllPoints()
+    ui.paint(b.hl, C.hover)
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetSize(18, 18)
+    b.icon:SetPoint("LEFT", 10, 0)
+    b.icon:SetTexture(n.icon)
+    b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    b.label = ui.text(b, "small", C.text)
+    b.label:SetPoint("LEFT", b.icon, "RIGHT", 8, 0)
+    b.label:SetText(n.label)
+    b.key = n.key
+    b:SetScript("OnClick", function() Sh.go(n.key) end)
+    b:SetScript("OnEnter", function(self)
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      GameTooltip:AddLine(n.label)
+      if n.ah then GameTooltip:AddLine("Works at the Auction House", 0.6, 0.62, 0.68) end
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    local sel = b.sel
+    b.sel = { SetShown = function(_, on) sel:SetShown(on); edge:SetShown(on) end }
+    nav.buttons[i] = b
+  end
+  win.navToggle = ui.button(nav, "<<", 28, 20, "ghost")
+  win.navToggle:SetPoint("BOTTOMLEFT", 4, 4)
+  win.navToggle:SetScript("OnClick", function() S().navMini = not S().navMini; Sh.layout() end)
+  win.navToggle:SetTip("Sidebar", "Show or hide the page names.")
+  win.nav = nav
+  -- content
+  win.content = CreateFrame("Frame", nil, win)
+  -- action bar
+  local bar = CreateFrame("Frame", nil, win)
+  bar:SetPoint("BOTTOMLEFT", 1, 1)
+  bar:SetPoint("BOTTOMRIGHT", -1, 1)
+  bar:SetHeight(BAR)
+  local bbg = bar:CreateTexture(nil, "BACKGROUND")
+  bbg:SetAllPoints()
+  ui.paint(bbg, C.header)
+  bar.progress = ui.progress(bar, W - 2, 3)
+  bar.progress:SetPoint("TOPLEFT")
+  bar.progress:SetPoint("TOPRIGHT")
+  bar.status = ui.text(bar, "small", C.text)
+  bar.status:SetPoint("TOPLEFT", 10, -9)
+  bar.status:SetPoint("RIGHT", -10, 0)
+  bar.status:SetWordWrap(false)
+  bar.main = ui.button(bar, "", 220, 28, "primary")
+  bar.main:SetPoint("BOTTOMLEFT", 10, 6)
+  bar.main:SetScript("OnClick", function(self) if self.run then self.run() end end)
+  bar.main:SetTip("Next action", "One press, one action: buy, post, cancel, search or scan, depending on the page. Bind a key: Options > Key Bindings > AddOns > Gold Intel.")
+  bar.alt = ui.button(bar, "", 150, 28)
+  bar.alt:SetPoint("LEFT", bar.main, "RIGHT", 6, 0)
+  bar.alt:SetScript("OnClick", function(self) if self.run then self.run() end end)
+  win.bar = bar
+  -- one-second tick for timers (cooldowns, session clock, scan progress)
+  local acc = 0
+  win:SetScript("OnUpdate", function(_, dt)
+    acc = acc + dt
+    if acc >= 1 then acc = 0; Sh.refresh() end
+  end)
+  win:HookScript("OnShow", function() Sh.refresh() end)
+  layout()
+  return win
+end
+
+-- ── open / close / docking ─────────────────────────────────────────────────
+-- the guide, the first time the window opens
+function Sh.maybeGuide()
+  if S().guideDone or Sh.guideQueued then return end
+  Sh.guideQueued = true
+  C_Timer.After(0.3, function()
+    Sh.guideQueued = nil
+    if win and win:IsShown() and not S().guideDone and not Sh.guideStep() then Sh.guide(1) end
+  end)
+end
+
+function ns.toggleUI(page)
+  if not win then Sh.build() end
+  if page or not win:IsShown() then
+    win:Show()
+    Sh.go(page or S().page or "Home")
+    Sh.maybeGuide()
+  else
+    win:Hide()
+  end
+end
+function ns.uiShown() return win and win:IsShown() end
+
+local function dock()
+  if not AuctionHouseFrame then return end
+  win:ClearAllPoints()
+  win:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 4, -56)     -- under the Scan button
+  Sh.docked = true
+end
+local function undock()
+  if not Sh.docked then return end
+  Sh.docked = false
+  win:ClearAllPoints()
+  local p = GoldIntelDB.settings.pos and GoldIntelDB.settings.pos.GoldIntelFrame
+  if p then win:SetPoint(p[1], UIParent, p[2], p[3], p[4]) else win:SetPoint("CENTER") end
+end
+
+function Sh.toggleAH()
+  if not win then Sh.build() end
+  if win:IsShown() then win:Hide() else win:Show(); Sh.go(S().ahPage or "Buy") end
+end
+
+ns.on("AUCTION_HOUSE_SHOW", function()
+  if not GoldIntelDB.settings.ahPanel then return end
+  Sh.build()
+  Sh.wasShown = win:IsShown()
+  Sh.prevPage = cur
+  dock()
+  win:Show()
+  Sh.go(S().ahPage or "Buy")
+  Sh.maybeGuide()
+end)
+ns.on("AUCTION_HOUSE_CLOSED", function()
+  if not win then return end
+  local was = Sh.wasShown
+  undock()
+  if was then
+    if Sh.prevPage and not BY[Sh.prevPage].ah then Sh.go(Sh.prevPage) else Sh.refresh() end
+  else
+    win:Hide()
+  end
+  Sh.wasShown = nil
+end)
+
+ns.on("PLAYER_LOGIN", function() Sh.loginMoney = GetMoney and GetMoney() or 0 end)
+
+for _, m in ipairs({ "SCAN", "SESSION", "PROFESSIONS", "RECIPES", "DIAGNOSTICS", "LOGIN", "NAMES", "DIRTY", "AHPANEL", "ROUTE", "SOLD" }) do
+  ns.listen(m, Sh.refreshSoon)
+end
+ns.on("PLAYER_MONEY", function() Sh.refreshSoon() end)
+
+-- ── first-run guide ────────────────────────────────────────────────────────
+local GUIDE = {
+  { target = "nav", title = "Everything in one place",
+    text = "Pick a page here. Buy, Cart, Sell, My auctions and Snipe work at the Auction House: this window docks beside it when you open the AH and goes back when you close it. << hides the page names." },
+  { target = "bar", title = "One button for the next thing",
+    text = "The gold button always does the next useful thing on this page: buy, post, cancel, check or scan. One press, one action. Bind a key for it: Options > Key Bindings > AddOns > Gold Intel." },
+  { target = "badges", title = "Your status at a glance",
+    text = "Gold, this session, sales today, undercuts, the cart and how fresh prices are. Click a badge to jump there. In the app, + Cart on any page and Send to game fills the Cart page. - in the header makes the window compact." },
+}
+local guideFrame
+function Sh.guide(step)
+  if not win then return end
+  if not guideFrame then
+    guideFrame = CreateFrame("Frame", nil, win)
+    guideFrame:SetAllPoints()
+    guideFrame:SetFrameLevel((win:GetFrameLevel() or 1) + 30)
+    guideFrame:EnableMouse(true)
+    local dim = guideFrame:CreateTexture(nil, "BACKGROUND")
+    dim:SetAllPoints()
+    ui.paint(dim, { 0, 0, 0, 0.45 })
+    guideFrame.ring = CreateFrame("Frame", nil, guideFrame)
+    for _, side in ipairs({ "TOP", "BOTTOM", "LEFT", "RIGHT" }) do
+      local t = guideFrame.ring:CreateTexture(nil, "OVERLAY")
+      ui.paint(t, C.gold)
+      if side == "TOP" or side == "BOTTOM" then t:SetPoint(side .. "LEFT"); t:SetPoint(side .. "RIGHT"); t:SetHeight(2)
+      else t:SetPoint("TOP" .. side); t:SetPoint("BOTTOM" .. side); t:SetWidth(2) end
+    end
+    local box = CreateFrame("Frame", nil, guideFrame)
+    box:SetSize(330, 120)
+    box:SetPoint("CENTER", 40, 30)
+    local bbg = box:CreateTexture(nil, "BACKGROUND")
+    bbg:SetAllPoints()
+    ui.paint(bbg, C.header)
+    guideFrame.title = ui.text(box, "normal", C.gold)
+    guideFrame.title:SetPoint("TOPLEFT", 12, -10)
+    guideFrame.text = ui.text(box, "small", C.text)
+    guideFrame.text:SetPoint("TOPLEFT", 12, -30)
+    guideFrame.text:SetPoint("RIGHT", -12, 0)
+    guideFrame.step = ui.text(box, "tiny", C.muted)
+    guideFrame.step:SetPoint("BOTTOMLEFT", 12, 12)
+    guideFrame.next = ui.button(box, "Next", 80, 22, "primary")
+    guideFrame.next:SetPoint("BOTTOMRIGHT", -10, 8)
+    guideFrame.skip = ui.button(box, "Skip", 60, 22, "ghost")
+    guideFrame.skip:SetPoint("RIGHT", guideFrame.next, "LEFT", -6, 0)
+    guideFrame.skip:SetScript("OnClick", function() S().guideDone = true; guideFrame:Hide() end)
+    guideFrame.box = box
+  end
+  local g = GUIDE[step]
+  if not g then S().guideDone = true; guideFrame:Hide(); return end
+  if S().compact and g.target == "nav" then S().compact = false; layout() end
+  local target = g.target == "nav" and win.nav or g.target == "bar" and win.bar or win.badgeStrip
+  guideFrame.ring:ClearAllPoints()
+  guideFrame.ring:SetPoint("TOPLEFT", target, "TOPLEFT", -2, 2)
+  guideFrame.ring:SetPoint("BOTTOMRIGHT", target, "BOTTOMRIGHT", 2, -2)
+  guideFrame.title:SetText(g.title)
+  guideFrame.text:SetText(g.text)
+  guideFrame.step:SetText(step .. " of " .. #GUIDE)
+  guideFrame.next:SetText(step == #GUIDE and "Done" or "Next")
+  guideFrame.next:SetScript("OnClick", function() Sh.guide(step + 1) end)
+  guideFrame.current = step
+  guideFrame:Show()
+end
+function Sh.guideStep() return guideFrame and guideFrame:IsShown() and guideFrame.current or nil end
+
+-- ── Settings page: look and feel ───────────────────────────────────────────
+function ns.buildDisplaySettings(p, y)
+  local u = S()
+  local scale = ui.slider(p, "Window size", 200, 0.7, 1.3, 0.05, "%.2fx", function(v) S().scale = v; Sh.layout() end)
+  scale:SetPoint("TOPLEFT", 0, y)
+  scale:SetValue(u.scale or 1)
+  local alpha = ui.slider(p, "Background", 200, 0.5, 1, 0.05, "%.0f%%", function(v) S().alpha = v; Sh.layout() end)
+  alpha:SetPoint("TOPLEFT", 240, y)
+  alpha:SetValue(u.alpha or C.bg[4])
+  alpha.value:SetText(string.format("%d%%", math.floor((u.alpha or C.bg[4]) * 100 + 0.5)))
+  alpha.slider:HookScript("OnValueChanged", function(_, v) alpha.value:SetText(string.format("%d%%", math.floor(v * 100 + 0.5))) end)
+  local checks = {
+    { "locked", "Lock the window in place" },
+    { "compact", "Compact (badges and action bar only)" },
+    { "navMini", "Icons only in the sidebar" },
+    { "bagColors", "Colour bag items: green = auction, gold = vendor, purple = disenchant" },
+    { "toasts", "Pop up when an auction sells" },
+  }
+  local cy = y - 44
+  p.displayChecks = {}
+  for i, c in ipairs(checks) do
+    local cb = ui.check(p, c[2], function(on)
+      S()[c[1]] = on
+      Sh.layout()
+      if c[1] == "bagColors" and ns.paintBags then ns.paintBags() end
+    end)
+    cb:SetWidth(460)
+    cb:SetPoint("TOPLEFT", 0, cy - (i - 1) * 20)
+    cb:SetChecked(u[c[1]])
+    p.displayChecks[c[1]] = cb
+  end
+  cy = cy - #checks * 20 - 6
+  local guideBtn = ui.button(p, "Show the guide", 120, 22)
+  guideBtn:SetPoint("TOPLEFT", 0, cy)
+  guideBtn:SetScript("OnClick", function() Sh.guide(1) end)
+  local unhide = ui.button(p, "Show hidden items", 140, 22)
+  unhide:SetPoint("LEFT", guideBtn, "RIGHT", 6, 0)
+  unhide:SetScript("OnClick", function() S().ignore = {}; ns.print("Hidden list items are shown again."); Sh.refresh() end)
+  p:HookScript("OnShow", function()
+    for k, cb in pairs(p.displayChecks) do cb:SetChecked(S()[k]) end
+  end)
+  return cy - 28
+end

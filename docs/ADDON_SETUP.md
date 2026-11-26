@@ -14,7 +14,7 @@
 | `/gi start`, `/gi stop` | start or stop a farming session |
 | `/gi save` | save data for Gold Intel now (reloads the UI); also loads the app's newest prices |
 | `/gi options` | open the options panel (also Game Menu > Options > AddOns > Gold Intel, or right-click the minimap button) |
-| `/gi panel` | show or hide the Gold Intel panel at the AH |
+| `/gi panel` | show or hide the Gold Intel window at the AH |
 | `/gi quick` | quick scan at the AH (your watchlist, shopping list, deals, flips and undercut items) |
 | `/gi selljunk` | sell grey items now (at a vendor) |
 | `/gi reset` | put every Gold Intel window back in its default place (nothing is deleted) |
@@ -38,15 +38,21 @@
 | Listings from any AH search (0.7.0+), saved as a partial scan | when search results arrive (yours, Blizzard's, quick scan) | `COMMODITY_SEARCH_RESULTS_UPDATED`, `ITEM_SEARCH_RESULTS_UPDATED` |
 | Farming loot | during a session, as bag-count increases (not while a vendor/mail/AH/trade/bank window is open) | `BAG_UPDATE_DELAYED` |
 
-**It never:** buys, posts, cancels, sends mail or addon messages, reads other players' names, or makes network calls. Auction owner and bidder fields are not read.
+**It never:** buys, posts or cancels on its own (each is one press of yours), sends mail or addon messages, reads other players' names, or makes network calls. Auction owner and bidder fields are not read.
 
-## The Gold Intel window (0.8.0)
-`/gi` or the minimap button. Tabs:
-- **Overview:** gold, how old your prices are (your faction's AH and Neutral), last scan and when the next full scan is allowed, sales this week, undercuts, farming status, and the best deals right now (click one at the AH to search for it). A gold bar appears when there's **new data since your last save**, with a **Save now** button.
-- **Scanner:** which house you're at, scan progress, **Start full scan**, **Quick scan**, auto-scan on/off, and the scans waiting to be saved.
-- **Farming:** start/stop a session; loot with what it's worth at market value and an estimated gold per hour.
-- **Route:** the farming route from the app (below).
-- **More:** options, save, diagnostics, and what this client supports.
+## The Gold Intel window (0.10.0)
+One window for everything: `/gi`, the minimap button, or open the Auction House (it docks beside the AH and goes back where it was when you close it). First open shows a 3-step guide (Settings → Show the guide).
+- **Header badges:** gold, this session (+/- since login), auctions sold today, auctions listed, undercuts, cart items left and how old the prices are. Click one to jump to it. **-** makes the window compact (badges and action bar only).
+- **Sidebar:** Home, Buy (Deals, Neutral <-> Faction, Vendor), Cart, Sell, My auctions, Snipe, Scan, Farm, Route, Settings. **<<** shows icons only.
+- **Action bar:** the gold button does the next thing on the page, one press each: buy, post, cancel/check, take a snipe, start a scan, start/stop a session or route. It shows your key binding. The second button: Quick scan, Skip, Start sniper, Next stop... A status line and a progress bar show where you are (checked 3 of 8, bought 10 of 15, posted 4 of 9).
+- **Lists:** a search box, filter chips (e.g. 1g+ profit, To buy here, Trade goods / Consumables / Gear, Needs attention, Vendor / Flip / Resale) and a sort chip, remembered per list. Rows have item icons, quality colours and a profit bar; hover for market value, 30-day median, lowest listed, sales per day, the app's signal and the vendor price. **Right-click** a row: search the AH, add to cart, hide it on this list, or get a link to open it in the app.
+- **Posting a group:** on Sell, filter by search or item type: **Post next** then posts only that group, one press per item.
+- **Cart:** grouped like the app's Cart page (Neutral <-> Faction, Resale flip, Crafting materials...). Items you add in game go to the app with your next save.
+- **Settings:** window size, background, lock, compact, sidebar icons, bag colours, sale pop-ups, the guide, and **Show hidden items**.
+- **Minimap button:** left-click opens; right-click is a quick menu (cart, sniper, route, farming session, save, options).
+- **Sold pop-up:** when the game says an auction sold, a toast shows what you listed it at; it also counts toward Sold today.
+- **Mailbox:** **Collect all** (gold and items, skipping cash-on-delivery mail) or **Collect cart items** (only items on your cart). One press starts it; it stops when bags are full or you close the mailbox.
+- **Bag colours:** a small mark on bag items: green = auction it, gold = vendor it, purple = disenchant it (same verdict as the tooltip).
 
 ## Farming route on your world map (0.8.0)
 In the app: **Farming Routes** → tick mobs/nodes → **Plan route** → **Show in game**. In WoW: **Save now** (or `/reload`), then `/gi route` or **Start route** on the Route tab.
@@ -62,7 +68,7 @@ WoW reads and writes the whole saved-data file at every login, `/reload` and sav
 The app writes **GoldIntelData.lua** into this addon's folder whenever prices change (Settings → In-game data shows when). WoW reads it at login and every UI reload, so after `/gi save` you see the newest data.
 
 - **Tooltips:** market value, the cheapest listing (from the app or your own search this session), the 30-day median, demand (units/day, an upper bound), the signal, the Neutral AH price, craft cost/profit for items you can make, and vendor prices. Hold **Shift** for a full stack. At a Neutral AH the tooltip switches to Neutral prices.
-- **Gold Intel panel at the AH** (right of the AH window): tabs **Deals** (BUY signals), **Flips** (Neutral ⇄ Faction items to buy at *this* house), **Vendor** (AH → vendor and vendor → AH), **Shopping** (the list from the app's Shopping List page) and **Mine** (where you've been undercut). Click a row: the AH searches for it, and the panel shows how many are listed at or below the target price and what they'd cost. You buy with Blizzard's buttons.
+- **At the AH** the Gold Intel window docks beside it (see above). Click a row: the AH searches for it and shows how many are listed at or below the target price and what they'd cost.
 - **Quick scan** (button in the panel, or `/gi quick`): searches your important items one after another, when the full scan is on its 15-minute cooldown. If this client only allows one search per click, the quick scan stops and says so; click the rows instead.
 - **Posting helper:** put an item in Blizzard's sell form and a box next to the AH suggests a price (1c under the cheapest other seller, but never chasing a dump far below the usual price) with **Use** to fill it in. You click Post.
 - **Undercuts:** after a full scan or a search, your listings that someone has undercut are listed under **Mine** (and mentioned in chat).
@@ -70,7 +76,7 @@ The app writes **GoldIntelData.lua** into this addon's folder whenever prices ch
 - **Mail:** sales, purchases and expired auctions are recorded when you open the mailbox and appear in the app (Gold Ledger → Auction sales, and on item pages).
 - **Neutral reminder:** entering Gadgetzan, Booty Bay or Everlook with Neutral prices older than 6 hours prints a reminder to scan.
 - **Junk:** grey items are sold when you open a vendor (total in chat). If the client blocks this, it turns itself off and says so.
-- **Minimap button:** left-click opens the window, right-click opens options, drag to move.
+- **Minimap button:** left-click opens the window, right-click opens the quick menu, drag to move.
 
 ## Scanner
 - **From 0.6.0:** a **Scan** button sits next to the Auction House window. Left-click scans; right-click turns **auto-scan** on or off (on by default: a scan starts by itself when you open the AH and the 15-minute cooldown has passed). Hover it for the cooldown.

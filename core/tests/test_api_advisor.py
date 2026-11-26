@@ -415,3 +415,19 @@ def test_cart_saved_sent_and_counted(app):
     assert r["saved"] == 3 and {i["group"] for i in r["items"]} == {"cross", "craft", "flip"}
     d = build(Services(repo))
     assert {c["g"] for c in d["cart"]} == {"cross", "craft", "flip"} and next(c for c in d["cart"] if c["g"] == "craft")["w"] == "5x Bolt"
+
+
+def test_cart_items_added_in_game_reach_the_app(app):
+    repo = app.services().repo
+    repo.set_setting("cart", [])
+    from goldintel.companion.importer import import_export
+    sv = (b'GoldIntelDB = { ["schema"] = 1, ["cartAdd"] = { { ["k"] = "g1795", ["id"] = 2589, ["q"] = 20, ["max"] = 100, '
+          b'["at"] = "horde", ["to"] = "", ["g"] = "item" }, { ["k"] = "bad", ["id"] = 1, ["q"] = 1, ["max"] = 1, ["at"] = "moon" } } }')
+    import_export(repo, sv)
+    import_export(repo, sv)                                   # imported once, not twice
+    cart = repo.get_setting("cart")
+    assert [(c["k"], c["group"], c["from"], c["q"]) for c in cart] == [("g1795", "item", "horde", 20)]
+    from goldintel.companion.datafile import build
+    from goldintel.services import Services
+    d = build(Services(repo))
+    assert d["cart"][0]["k"] == "g1795" and d["app"].startswith("http://127.0.0.1:")
