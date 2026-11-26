@@ -99,6 +99,11 @@ def build(svc, now: int | None = None) -> dict:
     if de_table:
         out["de"] = {"bands": de_table.export(), "ench": svc.has_enchanter()}
     out["drops"] = drop_data(repo)
+    from ..appupdate import REPO_ROOT, toc_version
+    av = toc_version(REPO_ROOT)
+    if av:                       # the addon version the app installs, so the game can say when to /reload or restart
+        last = repo.get_setting("app_update_result") or {}
+        out["addon"] = {"v": av, "restart": bool((last.get("addon") or {}).get("restart_wow"))}
     out["app"] = f"http://127.0.0.1:{int(os.environ.get('GOLDINTEL_PORT') or 8765)}"     # for "Show in the app"
     cart = repo.get_setting("cart") or []
     if cart:

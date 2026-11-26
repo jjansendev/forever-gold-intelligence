@@ -58,9 +58,10 @@ class UpdateChecker:
 
     def run_once(self) -> dict:
         try:
-            r = check(current_version())
+            r = check(current_version()) if current_version() else git_check()
         except Exception as e:  # noqa: BLE001 - offline, rate limited, no releases yet
-            r = {"current": current_version(), "newer": False, "error": str(e)[:200]}
+            r = {"current": current_version(), "newer": False, "error": str(e)[:200],
+                 **({} if current_version() else {"mode": "git"})}
         self.save(r)
         return r
 
@@ -82,3 +83,115 @@ class UpdateChecker:
         t = threading.Thread(target=loop, name="goldintel-appupdate", daemon=True)
         t.start()
         return t
+
+
+# ── Mac (and any git checkout): update from GitHub with one click ──────────
+# The app checks the repo's upstream hourly (git fetch). "Update now" pulls the new code
+# (fast-forward only, so local edits are never overwritten), copies the new addon into the WoW
+# folder (keeping the app-written GoldIntelData.lua) and restarts the app in place.
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+ADDON = "GoldIntel"
+
+
+def git_mode() -> bool:
+    return not getattr(sys, "frozen", False) and (REPO_ROOT / ".git").exists() and shutil.which("git") is not None
+
+
+def _git(*args: str, timeout: int = 60) -> str:
+    r = subprocess.run(["git", "-C", str(REPO_ROOT), *args], capture_output=True, text=True, timeout=timeout,
+                       env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or r.stdout or "git failed").strip().splitlines()[-1][:200])
+    return r.stdout.strip()
+
+
+def toc_version(root: Path) -> str | None:
+    try:
+        m = re.search(r"^## Version:\s*(\S+)", (root / "addon" / ADDON / f"{ADDON}.toc").read_text(), re.M)
+        return m.group(1) if m else None
+    except OSError:
+        return None
+
+
+def toc_files(path: Path) -> list[str]:
+    try:
+        return [ln.strip() for ln in path.read_text().splitlines() if ln.strip() and not ln.startswith("#")]
+    except OSError:
+        return []
+
+
+def git_check() -> dict:
+    head = _git("rev-parse", "--short", "HEAD")
+    _git("fetch", "--quiet", timeout=90)
+    try:
+        up = _git("rev-parse", "--short", "@{u}")
+    except RuntimeError:
+        return {"mode": "git", "current": head, "newer": False, "error": "this folder isn't tracking a GitHub branch"}
+    behind = int(_git("rev-list", "--count", "HEAD..@{u}") or 0)
+    notes = _git("log", "--format=%s", "-n", "25", "HEAD..@{u}").splitlines() if behind else []
+    dirty = bool(_git("status", "--porcelain", "--untracked-files=no"))
+    return {"mode": "git", "current": head, "latest": up, "newer": behind > 0, "behind": behind,
+            "notes": "\n".join("• " + n for n in notes), "dirty": dirty, "addon_version": toc_version(REPO_ROOT)}
+
+
+def wow_dir() -> Path | None:
+    cand = os.environ.get("GOLDINTEL_WOW_DIR")
+    if not cand:
+        f = Path.home() / "Library" / "Application Support" / "GoldIntel" / "wow-dir"
+        cand = f.read_text().strip() if f.exists() else ""
+    p = Path(cand) if cand else None
+    return p if p and (p / "Interface" / "AddOns").is_dir() else None
+
+
+def install_addon(root: Path | None = None, wow: Path | None = None) -> dict:
+    """Copy the repo's addon into WoW, keeping GoldIntelData.lua. Says whether WoW needs a full
+    restart (the file list changed: WoW reads it only at launch) or a /reload is enough."""
+    root = root or REPO_ROOT
+    wow = wow or wow_dir()
+    if not wow:
+        return {"state": "no_wow"}
+    dst = wow / "Interface" / "AddOns" / ADDON
+    src = root / "addon" / ADDON
+    old_files = toc_files(dst / f"{ADDON}.toc")
+    keep = (dst / "GoldIntelData.lua").read_bytes() if (dst / "GoldIntelData.lua").exists() else None
+    tmp = dst.with_name(ADDON + ".new")
+    shutil.rmtree(tmp, ignore_errors=True)
+    shutil.copytree(src, tmp, ignore=shutil.ignore_patterns("__pycache__"))
+    if keep is not None:
+        (tmp / "GoldIntelData.lua").write_bytes(keep)
+    shutil.rmtree(dst, ignore_errors=True)
+    tmp.rename(dst)
+    new_files = toc_files(dst / f"{ADDON}.toc")
+    restart = sorted(f for f in old_files if f.endswith(".lua")) != sorted(f for f in new_files if f.endswith(".lua"))
+    return {"state": "ok", "version": toc_version(root), "restart_wow": restart or not old_files}
+
+
+def git_install() -> dict:
+    before = _git("rev-parse", "--short", "HEAD")
+    _git("pull", "--ff-only", "--quiet", timeout=120)
+    after = _git("rev-parse", "--short", "HEAD")
+    try:
+        addon = install_addon()
+    except OSError as e:
+        addon = {"state": "error", "error": str(e)[:200]}
+    state = Path.home() / "Library" / "Application Support" / "GoldIntel"
+    try:
+        if state.is_dir():
+            (state / "running-commit").write_text(_git("rev-parse", "HEAD") + "\n")
+    except (OSError, RuntimeError):
+        pass
+    return {"from": before, "to": after, "addon": addon}
+
+
+def restart_in_place(delay_s: float = 1.0) -> None:
+    """Start this same command again with the new code (the browser reconnects by itself)."""
+    def go() -> None:
+        import time
+        time.sleep(delay_s)
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+    threading.Thread(target=go, name="goldintel-restart", daemon=True).start()

@@ -31,7 +31,7 @@ python3 -m pytest -q                 # all tests should pass
 
 **Day to day:** scan in game → click **Save now** in the popup → the dashboard updates itself within seconds.
 
-**Updating:** `cd ~/Projects/forever-gold-intelligence && git pull`, then open Gold Intel. (Re-run `macos/install.command` only when the release notes say the app itself changed.) The app notices the new code, restarts the service, and offers to update the addon.
+**Updating:** when an update is out, an **⬆ Update available** button appears in the top bar (the app checks GitHub hourly; Settings → App updates → Check now checks right away). Click it: the app pulls the new code, copies the new addon into your WoW folder (keeping your price file) and restarts itself in a few seconds. It then tells you whether WoW needs a `/reload` or a full restart (new addon files load only when WoW starts); the addon says the same in game. It never overwrites files you changed by hand. `git pull` in the folder still works too. (Re-run `macos/install.command` only when the release notes say the app itself changed.)
 
 **API keys** (Blizzard API for hourly data and demand, Everloot, Claude/OpenAI, YouTube Data API for guide search): enter them in the dashboard under **Settings → API keys**. On a Mac they're stored in your login Keychain (items named "Gold Intel: …"), outside the repo and the database, so `git pull`, reinstalling or moving the folder never touches them. They take effect immediately; the Blizzard sync starts as soon as both Blizzard fields are saved. The dashboard never displays a saved secret again. `~/Library/Application Support/GoldIntel/settings.env` still works for the same keys (and for options like `GOLDINTEL_SYNC_MINUTES`); the installer never overwrites it.
 

@@ -2003,23 +2003,50 @@ route("shuffles", "Profession Shuffles", async () => {
 
 // ── Alerts (deals announced once) ────────────────────────────────────────────
 const DEAL_KIND = { buy_signal: ["ok", "BUY signal"], price_alert: ["warn", "Price alert"], vendor_flip: ["ok", "Vendor flip"], test: ["", "Test"] };
-// Windows app: a top-bar button when a newer version is published.
-async function installAppUpdate(latest) {
-  if (!confirm(`Install Gold Intel ${latest} now?\n\nIt takes about a minute. Gold Intel closes, updates and reopens by itself; your data and keys are kept.`)) return;
-  try { await post("/api/app-update/install", {}); toast("Downloading the update… Gold Intel will close and reopen in about a minute."); }
-  catch (e) { toast(e.message); }
+// A top-bar button when a newer version is out: Windows (installer) or Mac (git checkout: one click
+// pulls the new code, updates the addon in your WoW folder and restarts the app).
+async function installAppUpdate(latest, u = {}) {
+  const mac = u.mode === "git";
+  const what = mac ? `${u.behind} update${u.behind === 1 ? "" : "s"}` : `Gold Intel ${latest}`;
+  const notes = mac && u.notes ? "\n\nWhat's new:\n" + u.notes.split("\n").slice(0, 12).join("\n") : "";
+  if (!confirm(mac ? `Install ${what} now?${notes}\n\nGold Intel restarts by itself in a few seconds and updates the in-game addon too; your data and keys are kept.`
+    : `Install ${what} now?\n\nIt takes about a minute. Gold Intel closes, updates and reopens by itself; your data and keys are kept.`)) return;
+  if (!mac) {
+    try { await post("/api/app-update/install", {}); toast("Downloading the update… Gold Intel will close and reopen in about a minute."); }
+    catch (e) { toast(e.message); }
+    return;
+  }
+  toast("Updating… Gold Intel restarts in a few seconds.");
+  try { await post("/api/app-update/install", {}); } catch (e) { toast(e.message); return; }
+  // wait for the restarted app, then reload the page with the new code
+  await new Promise((r) => setTimeout(r, 2500));
+  for (let i = 0; i < 60; i++) {
+    try { const r = await fetch("/healthz", { cache: "no-store" }); if (r.ok) { location.reload(); return; } } catch { /* restarting */ }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  toast("Gold Intel is taking a while to restart. Reopen it if this page doesn't come back.");
+}
+// after an update: say what the game needs (once)
+function showUpdateResult(u) {
+  const r = u && u.last_install;
+  if (!r || r.seen) return;
+  const a = r.addon || {};
+  const game = a.state === "ok" ? (a.restart_wow ? ` The addon (${a.version}) adds new files: quit and restart WoW to load it.` : ` In WoW, type /reload to load addon ${a.version}.`)
+    : a.state === "no_wow" ? " The addon wasn't copied: the app doesn't know where WoW is (run macos/install.command once)." : a.state === "error" ? ` The addon couldn't be copied (${a.error}).` : "";
+  toast("Gold Intel updated." + game, { label: "OK", fn: () => post("/api/app-update/seen", {}).catch(() => {}) });
 }
 async function paintAppUpdate(again = true) {
   let u;
   try { u = await apiFetch("/api/app-update"); } catch { return; }
+  showUpdateResult(u);
   // A stale result starts a fresh check in the background; look again once it has had time to finish.
   if (again && u.enabled && (!u.checked_at || Date.now() - u.checked_at > 15 * 60_000)) setTimeout(() => paintAppUpdate(false), 8000);
   let el = $("#app-update-pill");
   if (!u.enabled || !u.newer) { if (el) el.remove(); return; }
   if (!el) { el = h("button", { id: "app-update-pill", class: "pill-button" }); $("#freshness").before(el); }
-  el.textContent = `⬆ Update to ${u.latest}`;
-  el.title = "A new version of Gold Intel is available";
-  el.onclick = () => installAppUpdate(u.latest);
+  el.textContent = u.mode === "git" ? `⬆ Update available (${u.behind})` : `⬆ Update to ${u.latest}`;
+  el.title = u.mode === "git" ? "What's new:\n" + (u.notes || "") : "A new version of Gold Intel is available";
+  el.onclick = () => installAppUpdate(u.latest, u);
 }
 
 async function paintDealBadge() {
@@ -2437,21 +2464,23 @@ function addonDataCard() {
 
 function appUpdateCard() {
   const body = h("div", {}, loading());
-  const box = card(["App updates", info("New versions are published by the Gold Intel build. This copy checks every 6 hours and when it opens, verifies each download against its published checksum, and installs silently, keeping your data, keys and settings.")], body);
+  const box = card(["App updates", info("Windows: new versions are published by the Gold Intel build, checked hourly and when the app opens, verified against their checksum and installed silently. Mac: the app checks GitHub hourly; Update now pulls the new code (never over files you changed by hand), copies the new addon into your WoW folder and restarts. Your data, keys and settings are kept either way.")], body);
   async function load(r) {
     let u = r;
     try { u = u || await apiFetch("/api/app-update"); } catch (e) { body.replaceChildren(errorBox(e)); return; }
-    if (!u.enabled) { box.remove(); return; }            // Mac: updated with git pull
+    if (!u.enabled) { box.remove(); return; }
+    const mac = u.mode === "git";
     const msg = h("span", { class: "note" });
     body.replaceChildren(
       h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
-        h("span", {}, `Installed: ${u.current}`),
-        u.newer ? h("span", { class: "pill warn" }, `${u.latest} available`) : u.latest ? h("span", { class: "pill ok" }, "up to date") : null,
-        u.newer ? h("button", { class: "primary", onclick: () => installAppUpdate(u.latest) }, "Update now") : null,
+        h("span", {}, mac ? `Version ${u.current || "?"}${u.addon_version ? ` · addon ${u.addon_version}` : ""}` : `Installed: ${u.current}`),
+        u.newer ? h("span", { class: "pill warn" }, mac ? `${u.behind} update${u.behind === 1 ? "" : "s"} available` : `${u.latest} available`) : u.latest ? h("span", { class: "pill ok" }, "up to date") : null,
+        u.newer ? h("button", { class: "primary", onclick: () => installAppUpdate(u.latest, u) }, "Update now") : null,
         h("button", { onclick: async () => { msg.textContent = "Checking…"; try { load(await post("/api/app-update/check", {})); paintAppUpdate(); } catch (e) { msg.textContent = e.message; } } }, "Check now"),
         msg),
       u.checked_at ? h("div", { class: "sub" }, "Last checked ", age(u.checked_at), u.error ? ` · couldn't reach GitHub (${u.error})` : "") : null,
-      u.newer && u.notes ? h("p", { class: "note" }, u.notes) : null);
+      u.dirty ? h("p", { class: "note", style: { color: "var(--warn)" } }, "Some Gold Intel files were changed by hand, so an update could stop with an error. Undo those changes, or ask for help.") : null,
+      u.newer && u.notes ? h("pre", { class: "note", style: { whiteSpace: "pre-wrap" } }, u.notes) : null);
   }
   load();
   return box;

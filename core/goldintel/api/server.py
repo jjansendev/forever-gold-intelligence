@@ -128,6 +128,7 @@ class App:
         r("GET", r"/api/app-update", self.app_update)
         r("POST", r"/api/app-update/check", self.app_update_check)
         r("POST", r"/api/app-update/install", self.app_update_install)
+        r("POST", r"/api/app-update/seen", self.app_update_seen)
         r("POST", r"/api/hub", self.hub_update)
         r("GET", r"/api/shuffles", lambda s, q, b: s.shuffles(
             self.market(s, q, True), character_id=_int(q, "character"), depth=_int(q, "depth", 3) or 3,
@@ -761,24 +762,43 @@ class App:
             raise ApiError(404, "no such event") from None
 
     def app_update(self, s, q, b):
-        from ..appupdate import STALE_AFTER_MS, current_version
+        from ..appupdate import STALE_AFTER_MS, current_version, git_mode
         cur = current_version()
+        git = not cur and git_mode()
         last = s.repo.get_setting("app_update") or {}
-        if cur and App.update_checker is not None and now_ms() - int(last.get("checked_at") or 0) > STALE_AFTER_MS:
+        if (cur or git) and App.update_checker is not None and now_ms() - int(last.get("checked_at") or 0) > STALE_AFTER_MS:
             App.update_checker.check_soon()      # answer now from the last check; the page asks again shortly
-        return {"enabled": bool(cur), "current": cur, **({k: v for k, v in (s.repo.get_setting("app_update") or {}).items()
-                                                          if k != "current"} if cur else {})}
+        out = {"enabled": bool(cur or git), "mode": "git" if git else ("windows" if cur else None), "current": cur}
+        if cur or git:
+            out.update({k: v for k, v in last.items() if not (cur and k == "current")})
+        out["last_install"] = s.repo.get_setting("app_update_result")
+        return out
 
     def app_update_check(self, s, q, b):
         if App.update_checker is None:
-            raise ApiError(409, "App updates apply to the Windows version; on a Mac, update with git pull.")
+            raise ApiError(409, "Updates aren't available for this copy (not a git checkout or the Windows app).")
         App.update_checker.run_once()
         return self.app_update(s, q, b)
 
     def app_update_install(self, s, q, b):
         import subprocess
         import sys
+        from ..appupdate import git_install, git_mode, restart_in_place
         info = self.app_update(s, q, b)
+        if info.get("mode") == "git" and git_mode():
+            try:
+                r = git_install()
+            except Exception as e:  # noqa: BLE001 - shown to the user
+                msg = str(e)
+                if "local changes" in msg or "would be overwritten" in msg or "Not possible to fast-forward" in msg:
+                    msg = "files in your Gold Intel folder were changed by hand; undo those changes (or ask for help), then update again"
+                raise ApiError(409, "Couldn't update: " + msg) from None
+            s.repo.set_setting("app_update_result", {**r, "at": now_ms(), "seen": False})
+            s.repo.set_setting("app_update", {**(s.repo.get_setting("app_update") or {}), "newer": False, "behind": 0,
+                                              "current": r["to"]})
+            s.repo.commit()
+            restart_in_place()
+            return {"ok": True, "restarting": True, **r}
         if not info.get("enabled") or not getattr(sys, "frozen", False):
             raise ApiError(409, "App updates apply to the installed Windows version.")
         if not info.get("newer"):
@@ -788,6 +808,12 @@ class App:
         subprocess.Popen([sys.executable, "--update"], creationflags=0x00000008 | 0x08000000,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
         return {"ok": True, "installing": info.get("latest")}
+
+    def app_update_seen(self, s, q, b):
+        r = s.repo.get_setting("app_update_result")
+        if r:
+            s.repo.set_setting("app_update_result", {**r, "seen": True})
+        return {"ok": True}
 
     def autowatch_retry(self, s, q, b):
         if App.autowatcher is None:
@@ -1026,8 +1052,8 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
     from ..maintenance import MaintenanceWorker
     MaintenanceWorker(db_path).start()
     threading.Thread(target=_demand_backfill, args=(db_path,), name="goldintel-demand", daemon=True).start()
-    from ..appupdate import UpdateChecker, current_version
-    if current_version():                                 # Windows build only
+    from ..appupdate import UpdateChecker, current_version, git_mode
+    if current_version() or (git_mode() and os.environ.get("GOLDINTEL_GIT_UPDATES", "1") != "0"):   # Windows build, or a git checkout (Mac)
         def save(r, _db=db_path):
             repo = SQLiteRepository(_db)
             try:

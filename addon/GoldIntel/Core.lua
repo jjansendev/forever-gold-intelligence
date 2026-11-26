@@ -260,3 +260,27 @@ end
 -- A window holding a secure button can't be shown or hidden during combat: close the prompt as
 -- combat starts (this event fires just before the lockdown begins).
 ns.on("PLAYER_REGEN_DISABLED", function() if prompt and prompt:IsShown() then prompt:Hide() end end)
+
+-- A newer addon the app has installed: does it need a /reload or a full restart of WoW?
+-- WoW reads the list of addon files only at launch (the TOC), but the files themselves on every /reload.
+function ns.addonUpdateNote()
+  local a = GoldIntelData and type(GoldIntelData.addon) == "table" and GoldIntelData.addon
+  if not a or not a.v then return nil end
+  local meta = (C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata)
+  local launched = meta and select(2, pcall(meta, "GoldIntel", "Version")) or nil
+  if ns.VERSION ~= a.v then
+    if a.restart then return { short = "Restart WoW for " .. a.v, long = "Gold Intel " .. a.v .. " is installed and adds new files: quit and restart WoW to load it." } end
+    return { short = "/reload for " .. a.v, long = "Gold Intel " .. a.v .. " is installed: type /reload (or press Save now) to load it." }
+  end
+  if a.restart and type(launched) == "string" and launched ~= a.v then
+    return { short = "Restart WoW", long = "Gold Intel " .. a.v .. " adds new files that load only when WoW starts: quit and restart WoW." }
+  end
+  return nil
+end
+
+ns.on("PLAYER_LOGIN", function()
+  C_Timer.After(5, function()
+    local n = ns.addonUpdateNote()
+    if n then ns.print(n.long) end
+  end)
+end)

@@ -93,10 +93,13 @@ def test_api_reports_disabled_on_mac(tmp_path, monkeypatch):
     from goldintel.api.server import App
     from goldintel.db.repository import SQLiteRepository
     monkeypatch.delenv("GOLDINTEL_APP_VERSION", raising=False)
+    import goldintel.appupdate as au
+    monkeypatch.setattr(au, "git_mode", lambda: False)          # not a git checkout either
     db = str(tmp_path / "a.db")
     SQLiteRepository(db).close()
     app = App(db)
-    assert app.dispatch("GET", "/api/app-update", {}, b"") == {"enabled": False, "current": None}
+    r = app.dispatch("GET", "/api/app-update", {}, b"")
+    assert r["enabled"] is False and r["current"] is None
     monkeypatch.setenv("GOLDINTEL_APP_VERSION", "0.7.0")
     s = app.services()
     s.repo.set_setting("app_update", {"current": "0.7.0", "latest": "0.8.0", "newer": True})
@@ -126,3 +129,53 @@ def test_opening_the_app_rechecks_a_stale_result(tmp_path, monkeypatch):
     s.repo.set_setting("app_update", {"latest": "0.8.0", "newer": True, "checked_at": now_ms()})
     s.repo.commit()
     assert app.dispatch("GET", "/api/app-update", {}, b"")["newer"] is True and calls == [1]
+
+
+def test_mac_git_update_pulls_installs_the_addon_and_says_what_wow_needs(tmp_path, monkeypatch):
+    import subprocess
+    import goldintel.appupdate as au
+
+    def git(cwd, *a):
+        subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True,
+                       env={**__import__("os").environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"})
+    origin, work, mine = tmp_path / "origin.git", tmp_path / "work", tmp_path / "mine"
+    git(tmp_path, "init", "-q", "--bare", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(work))
+    addon = work / "addon" / "GoldIntel"
+    addon.mkdir(parents=True)
+    (addon / "GoldIntel.toc").write_text("## Version: 1.0.0\nCore.lua\n")
+    (addon / "Core.lua").write_text("-- v1\n")
+    git(work, "add", "-A"); git(work, "commit", "-qm", "first"); git(work, "push", "-q", "origin", "HEAD")
+    git(tmp_path, "clone", "-q", str(origin), str(mine))
+    wow = tmp_path / "wow"
+    (wow / "Interface" / "AddOns").mkdir(parents=True)
+    monkeypatch.setattr(au, "REPO_ROOT", mine)
+    monkeypatch.setenv("GOLDINTEL_WOW_DIR", str(wow))
+    assert au.git_check()["newer"] is False
+    assert au.install_addon()["restart_wow"] is True                         # first install: start WoW
+    (wow / "Interface" / "AddOns" / "GoldIntel" / "GoldIntelData.lua").write_text("GoldIntelData = {}")
+    # a code-only change: /reload is enough
+    (addon / "Core.lua").write_text("-- v2\n")
+    (addon / "GoldIntel.toc").write_text("## Version: 1.0.1\nCore.lua\n")
+    git(work, "commit", "-qam", "Better things"); git(work, "push", "-q", "origin", "HEAD")
+    c = au.git_check()
+    assert c["newer"] and c["behind"] == 1 and "Better things" in c["notes"] and c["addon_version"] == "1.0.0"
+    r = au.git_install()
+    assert r["addon"]["state"] == "ok" and r["addon"]["version"] == "1.0.1" and r["addon"]["restart_wow"] is False
+    dst = wow / "Interface" / "AddOns" / "GoldIntel"
+    assert (dst / "Core.lua").read_text() == "-- v2\n" and (dst / "GoldIntelData.lua").read_text() == "GoldIntelData = {}"
+    # a new file: restart WoW
+    (addon / "Shell.lua").write_text("-- new\n")
+    (addon / "GoldIntel.toc").write_text("## Version: 1.1.0\nCore.lua\nShell.lua\n")
+    git(work, "add", "-A"); git(work, "commit", "-qm", "New window"); git(work, "push", "-q", "origin", "HEAD")
+    assert au.git_install()["addon"]["restart_wow"] is True
+    # hand-edited files: the pull refuses rather than overwriting them
+    (addon / "Core.lua").write_text("-- v3\n")
+    git(work, "commit", "-qam", "v3"); git(work, "push", "-q", "origin", "HEAD")
+    (mine / "addon" / "GoldIntel" / "Core.lua").write_text("-- my edit\n")
+    try:
+        au.git_install()
+        raise AssertionError("should refuse")
+    except RuntimeError:
+        pass

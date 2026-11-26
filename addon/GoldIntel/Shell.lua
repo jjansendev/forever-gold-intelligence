@@ -436,11 +436,13 @@ local function refreshBadges()
     if l > 0 then left = left + 1; if c.at == D.currentKind() then here = here + 1 end end
   end
   b.cart:Set(left > 0 and ("Cart " .. left .. (here > 0 and here < left and (" (" .. here .. " here)") or "")) or "", C.text, "Click: your cart")
+  local upd = ns.addonUpdateNote and ns.addonUpdateNote()
+  b.update:Set(upd and upd.short or "", C.warn, upd and upd.long)
   local age = D.ok() and D.age(D.currentKind())
   b.data:Set(age and ("Prices " .. ns.ago(age)) or "No prices", (not age or age > 6 * 3600) and C.warn or C.muted,
     "When the app last wrote prices for this house. Save now (or /reload) loads newer ones.")
   local prev
-  for _, k in ipairs({ "gold", "session", "sold", "listed", "under", "cart", "data" }) do
+  for _, k in ipairs({ "update", "gold", "session", "sold", "listed", "under", "cart", "data" }) do
     local x = b[k]
     x:ClearAllPoints()
     if x:IsShown() then
@@ -558,7 +560,7 @@ function Sh.build()
   bs:SetHeight(BADGES)
   local jump = { under = "Auctions", cart = "Cart", sold = "Auctions", listed = "Auctions", data = "More" }
   win.badges = {}
-  for _, k in ipairs({ "gold", "session", "sold", "listed", "under", "cart", "data" }) do
+  for _, k in ipairs({ "update", "gold", "session", "sold", "listed", "under", "cart", "data" }) do
     local x = ui.badge(bs)
     x:SetScript("OnClick", function() if jump[k] then if S().compact then S().compact = false; layout() end; Sh.go(jump[k]) end end)
     win.badges[k] = x
