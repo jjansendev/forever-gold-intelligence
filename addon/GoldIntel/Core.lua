@@ -3,7 +3,7 @@
 -- on your own press, one action per press (Selling.lua); otherwise the only action it takes for you is
 -- selling grey junk at a vendor (optional, Helpers.lua).
 local ADDON, ns = ...
-ns.VERSION = "0.9.5"
+ns.VERSION = "0.9.6"
 ns.EXPORT_SCHEMA = 1
 
 local frame = CreateFrame("Frame")

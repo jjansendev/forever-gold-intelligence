@@ -85,6 +85,18 @@ function T.zone_name_falls_back_to_the_map_name(ns)
   expect(GoldIntelRouteTracker.sub:GetText():find("Go to Map 1438"), GoldIntelRouteTracker.sub:GetText())
 end
 
+function T.map_watcher_draws_when_the_map_switches_to_the_route_zone(ns)
+  WorldMapFrame:Show()
+  MOCK.worldMapID = 1                                -- map opened on another zone
+  ns.route.watch()
+  expect(not (GoldIntelRouteOverlay and GoldIntelRouteOverlay:IsShown()), "not on this map")
+  MOCK.worldMapID = 1438                             -- you switch to the route's zone
+  ns.route.watch()
+  expect(GoldIntelRouteOverlay:IsShown(), "drawn without any hook firing")
+  SlashCmdList.GOLDINTEL("route diag")
+  expect(contains(MOCK.printed, "Drawn: yes"), "diag")
+end
+
 function T.world_map_overlay_draws_on_the_route_map_only(ns)
   ns.route.showMap()
   expectEq(MOCK.openedMap, 1438)

@@ -290,15 +290,58 @@ function R.drawMap()
 end
 
 ns.listen("ROUTE", function() if mapShown() then R.drawMap() end end)
+
+-- Redraw whenever the map shows a different zone or changes size. A small watcher on the map
+-- window checks 5x a second while it's open, so this works whether or not the client calls the
+-- hooks below (and on clients that load the map later).
+local watcher, seenMap, seenW, seenRoute
+function R.watch()
+  local id = mapShown()
+  if not id then seenMap = nil; return end
+  local cv = canvas()
+  local w = cv and cv:GetWidth() or 0
+  local r = R.get()
+  local key = r and (r.map .. ":" .. #r.stops .. ":" .. tostring(r.set or 0)) or "none"
+  if id ~= seenMap or w ~= seenW or key ~= seenRoute then
+    seenMap, seenW, seenRoute = id, w, key
+    R.drawMap()
+  end
+end
+
+local function attach()
+  if watcher or not WorldMapFrame then return end
+  watcher = CreateFrame("Frame", nil, WorldMapFrame)
+  local acc = 0
+  watcher:SetScript("OnUpdate", function(_, dt)
+    acc = acc + dt
+    if acc >= 0.2 then acc = 0; R.watch() end
+  end)
+  WorldMapFrame:HookScript("OnShow", function() seenMap = nil; R.watch() end)
+  if type(WorldMapFrame.OnMapChanged) == "function" then
+    hooksecurefunc(WorldMapFrame, "OnMapChanged", function() seenMap = nil; R.watch() end)
+  end
+end
+
 ns.on("PLAYER_LOGIN", function()
   if GoldIntelDB.settings.routeOnMap == nil then GoldIntelDB.settings.routeOnMap = true end
-  if WorldMapFrame then
-    WorldMapFrame:HookScript("OnShow", function() R.drawMap() end)
-    if type(WorldMapFrame.OnMapChanged) == "function" then
-      hooksecurefunc(WorldMapFrame, "OnMapChanged", function() R.drawMap() end)
-    end
-  end
+  attach()
 end)
+ns.on("ADDON_LOADED", function(_, name) if name == "Blizzard_WorldMap" then attach() end end)
+
+-- /gi route diag: why the route isn't on the map
+function R.diag()
+  local r = R.get()
+  local cv = canvas()
+  local lines = {
+    "Route: " .. (r and string.format("%s, map %d, %d stops", R.zoneName(r), r.map, #r.stops) or "none in the data file (Show in game in the app, then /reload)"),
+    "World map: " .. (WorldMapFrame and (WorldMapFrame:IsShown() and ("open on map " .. tostring(mapShown())) or "closed") or "not loaded"),
+    "Drawing surface: " .. (cv and string.format("%dx%d", cv:GetWidth() or 0, cv:GetHeight() or 0) or "not found"),
+    "Show route on the map (Options): " .. (GoldIntelDB.settings.routeOnMap and "on" or "OFF"),
+    "Drawn: " .. ((overlay and overlay:IsShown()) and "yes" or "no") .. (r and mapShown() and mapShown() ~= r.map
+      and (" (the map shows " .. tostring(mapShown()) .. ", the route is on " .. r.map .. ": press Map on the tracker)") or ""),
+  }
+  for _, l in ipairs(lines) do ns.print(l) end
+end
 
 -- ── tracker (small, movable) ───────────────────────────────────────────────
 local tracker
@@ -428,7 +471,7 @@ function ns.refreshRoutePage(p)
   p.list:SetRows(rows, true)
 end
 
--- /gi route [stop|next|map]
+-- /gi route [stop|next|map|diag]
 local base = SlashCmdList.GOLDINTEL
 SlashCmdList.GOLDINTEL = function(msg)
   local cmd, arg = string.match(string.lower(msg or ""), "^%s*(%S*)%s*(.-)%s*$")
@@ -436,6 +479,7 @@ SlashCmdList.GOLDINTEL = function(msg)
   if arg == "stop" then R.stop()
   elseif arg == "next" or arg == "skip" then R.next()
   elseif arg == "map" then R.showMap()
+  elseif arg == "diag" then R.diag()
   elseif R.active then ns.toggleUI(4)
   else R.start() end
 end
