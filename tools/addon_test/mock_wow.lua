@@ -220,6 +220,12 @@ end
 function GetInboxItem(i) local m = MOCK.inbox[i]; if m and m.item then return m.item.name, m.item.itemID, nil, m.item.count end end
 
 -- auction house
+-- loot window: MOCK.loot = { { itemID = n or nil, money = true|nil, sources = { guid, qty, guid, qty ... } } }
+function GetNumLootItems() return #(MOCK.loot or {}) end
+function GetLootSourceInfo(slot) local l = MOCK.loot[slot]; return unpack(l.sources) end
+function GetLootSlotLink(slot) local l = MOCK.loot[slot]; return l.itemID and ("|Hitem:" .. l.itemID .. "|h") or nil end
+function GetLootSlotType(slot) return MOCK.loot[slot].money and 2 or 1 end
+function GetLootSlotInfo(slot) local l = MOCK.loot[slot]; return 0, l.money and "Coins" or "Thing", 1 end
 ItemLocation = {}
 function ItemLocation:CreateFromBagAndSlot(bag, slot) return { bag = bag, slot = slot } end
 AuctionHouseFrameDisplayMode = { Buy = "Buy", ItemSell = "ItemSell", CommoditiesSell = "CommoditiesSell" }

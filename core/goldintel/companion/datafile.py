@@ -57,7 +57,7 @@ MAX_DROPS_PER_SOURCE = 8
 
 def drop_data(repo) -> dict:
     """What mobs and nodes drop, for the addon's tooltips: {"n": {npc: str}, "o": {object: str}} where str
-    is "<loot windows>|item:rate:avgQty;..." (avgQty 0 = unknown). Only rates with enough loot windows
+    is "<loot windows>|item:rate:avgQty;..." (avgQty 0 = unknown), plus "c": {npc: average copper a kill}. Only rates with enough loot windows
     to trust (route_value.MIN_SAMPLE); the addon values them with its own prices at the house you're at."""
     from ..farming.route_value import MIN_SAMPLE
     rows = repo.query("SELECT npc_id, object_id, item_id, drop_rate, avg_quantity, sample_size, source FROM loot_table_entry "
@@ -71,6 +71,13 @@ def drop_data(repo) -> dict:
         if cur is None or r["sample_size"] > cur[2]:
             best[key][r["item_id"]] = (float(r["drop_rate"]), r["avg_quantity"], int(r["sample_size"]))
     out: dict = {"n": {}, "o": {}}
+    # average coin a kill from your own looting: {"c": {npc: copper}}
+    from ..farming.route_value import MIN_COIN_KILLS
+    coin = {int(r["npc_id"]): round(r["copper"] / r["kills"]) for r in repo.query(
+        "SELECT npc_id, SUM(kills) kills, SUM(copper) copper FROM npc_coin GROUP BY npc_id HAVING SUM(kills) >= ?",
+        (MIN_COIN_KILLS,))}
+    if coin:
+        out["c"] = coin
     for (kind, ref), items in best.items():
         top = sorted(items.items(), key=lambda kv: -kv[1][0])[:MAX_DROPS_PER_SOURCE]
         sample = max(v[2] for _, v in top)

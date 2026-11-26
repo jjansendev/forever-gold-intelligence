@@ -121,9 +121,10 @@ end
 function ns.dropLines(kind, id)
   if not GoldIntelDB.settings.tooltipDrops then return {} end
   local d = D.drops(kind, id)
-  if not d or #d.items == 0 then return {} end
+  if not d or (#d.items == 0 and not d.coin) then return {} end
   local lines = { { "Gold Intel", (kind == "n" and "~" .. ns.money(d.value) .. " a kill" or "~" .. ns.money(d.value) .. " a gather"),
                     header = true } }
+  if d.coin and d.coin > 0 then lines[#lines + 1] = { "Coins", "~" .. ns.money(d.coin) .. " a kill" } end
   for i = 1, math.min(4, #d.items) do
     local it = d.items[i]
     local q = (it.qty and it.qty > 1.05) and string.format(" x%.1f", it.qty) or ""

@@ -116,6 +116,36 @@ function T.mob_levels_from_target_and_mouseover(ns)
   MOCK.npcGUID, MOCK.npcHostile, MOCK.npcLevel = nil, nil, nil
 end
 
+function T.coins_per_kill_from_loot(ns)
+  local g1, g2 = "Creature-0-1-2-3-1036-00A1", "Creature-0-1-2-3-1036-00A2"
+  -- AoE loot of two corpses: coins from both (12c and 30c reported), linen from one
+  MOCK.loot = { { money = true, sources = { g1, 12, g2, 30 } }, { itemID = 2589, sources = { g1, 2 } } }
+  MOCK.money = 1000
+  fire("LOOT_OPENED")
+  MOCK.money = 1042
+  fire("LOOT_CLOSED")
+  local e = GoldIntelDB.drops["npc:1036"]
+  expect(e and e.w == 2 and e.cw == 2 and e.c == 42, "2 kills, 42c")
+  -- a corpse with no coins still counts as a kill for the average
+  MOCK.loot = { { itemID = 2589, sources = { "Creature-0-1-2-3-1036-00A3", 1 } } }
+  fire("LOOT_OPENED"); fire("LOOT_CLOSED")
+  expect(e.cw == 3 and e.c == 42, "3 kills, still 42c")
+  -- group split: you only got 10c of a 40c pile; the client gave no per-corpse amount
+  MOCK.loot = { { money = true, sources = { "Creature-0-1-2-3-1036-00A4", 0 } } }
+  MOCK.money = 2000
+  fire("LOOT_OPENED")
+  MOCK.money = 2010
+  fire("LOOT_CLOSED")
+  expect(e.cw == 4 and e.c == 52, "your share counted")
+  -- reopening the same corpse doesn't count again
+  MOCK.loot = { { money = true, sources = { "Creature-0-1-2-3-1036-00A4", 0 } } }
+  fire("LOOT_OPENED"); MOCK.money = 2050; fire("LOOT_CLOSED")
+  expect(e.cw == 4 and e.c == 52, "not double counted")
+  local d = ns.data.drops("n", 1036, "horde")
+  expect(d and d.coin == 13, "13c a kill on the tooltip data: " .. tostring(d and d.coin))
+  MOCK.loot = nil
+end
+
 function T.world_map_overlay_draws_on_the_route_map_only(ns)
   ns.route.showMap()
   expectEq(MOCK.openedMap, 1438)

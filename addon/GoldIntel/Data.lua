@@ -142,17 +142,19 @@ end
 -- the cut) and vendor. { value, kills, items = { {id, rate, qty, unit} } } or nil.
 local dropCache, dropFor = {}, nil
 function D.drops(kind, id, house)
-  if not D.ok() or type(GoldIntelData.drops) ~= "table" then return nil end
+  if not D.ok() then return nil end
   if dropFor ~= GoldIntelData then dropCache, dropFor = {}, GoldIntelData end
-  local raw = GoldIntelData.drops[kind] and GoldIntelData.drops[kind][id]
+  local fd = type(GoldIntelData.drops) == "table" and GoldIntelData.drops or {}
+  local raw = fd[kind] and fd[kind][id]
   -- your own kills/gathers so far (recorded as you loot, before any save): used when there's no
   -- data from the app for this mob, or when you've now looted it more often than that data covers
   local own = GoldIntelDB.drops and GoldIntelDB.drops[(kind == "n" and "npc:" or "object:") .. id]
   local fileKills = type(raw) == "string" and tonumber(raw:match("^(%d+)|")) or 0
   local useOwn = own and (own.w or 0) > 0 and (own.w >= fileKills)
-  if type(raw) ~= "string" and not useOwn then return nil end
+  local fileCoin = kind == "n" and type(fd.c) == "table" and fd.c[id]
+  if type(raw) ~= "string" and not useOwn and not fileCoin then return nil end
   house = house or D.currentKind()
-  local key = kind .. id .. house .. (useOwn and (":" .. own.w) or "")
+  local key = kind .. id .. house .. (useOwn and (":" .. own.w .. ":" .. (own.cw or 0)) or "")
   if dropCache[key] then return dropCache[key] end
   local cut = house == "neutral" and 0.15 or 0.05
   local entries = {}
@@ -164,7 +166,7 @@ function D.drops(kind, id, house)
     end
     table.sort(entries, function(a, b) if a[2] ~= b[2] then return a[2] > b[2] end return a[1] < b[1] end)
   else
-    local kills, list = raw:match("^(%d+)|(.*)$")
+    local kills, list = (raw or "0|"):match("^(%d+)|(.*)$")
     out = { kills = tonumber(kills) or 0, items = {}, value = 0, priced = 0 }
     for iid, rate, qty in (list or ""):gmatch("(%d+):([%d%.]+):([%d%.]+)") do
       entries[#entries + 1] = { tonumber(iid), tonumber(rate), tonumber(qty) }
@@ -181,6 +183,14 @@ function D.drops(kind, id, house)
     out.value = out.value + rate * q * unit
     out.items[#out.items + 1] = { id = iid, rate = rate, qty = qty, unit = unit }
     if not ns.itemName(iid) or ns.itemName(iid):match("^item ") then ns.catalogItem(iid) end
+  end
+  -- coins per kill: your own (live), else the app's
+  local coin
+  if own and (own.cw or 0) > 0 then coin = (own.c or 0) / own.cw
+  elseif fileCoin then coin = fileCoin end
+  if coin and kind == "n" then
+    out.coin = math.floor(coin + 0.5)
+    out.value = out.value + coin
   end
   out.value = math.floor(out.value + 0.5)
   dropCache[key] = out

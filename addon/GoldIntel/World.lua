@@ -65,6 +65,8 @@ end
 
 -- Your own drop data: per source (node/mob), how many loot windows you opened and how often /
 -- how many of each item were in them. Lets the companion show real rates and stack sizes.
+local pendingCoins, coinSrc, coinAny
+
 local function recordDrops(sources, slotItems)
   local db = GoldIntelDB
   db.drops = db.drops or {}
@@ -99,6 +101,7 @@ ns.on("LOOT_OPENED", function()
   local okN, n = pcall(GetNumLootItems)
   if not okN or not plain(n) or type(n) ~= "number" then return end
   local seen, sources, slotItems, perSrcItem, fresh = {}, {}, {}, {}, {}
+  coinSrc, coinAny = {}, false
   for slot = 1, n do
     -- GetLootSourceInfo returns guid1, qty1, guid2, qty2, ... (stacks merged from several corpses)
     local okS, info = pcall(function() return { GetLootSourceInfo(slot) } end)
@@ -107,11 +110,22 @@ ns.on("LOOT_OPENED", function()
       local okL, link = pcall(GetLootSlotLink, slot)
       if okL and plain(link) and type(link) == "string" then itemID = tonumber(link:match("item:(%d+)")) end
     end
+    local isMoney = false
+    if GetLootSlotType then
+      local okT, st = pcall(GetLootSlotType, slot)
+      isMoney = okT and plain(st) and st == ((Enum and Enum.LootSlotType and Enum.LootSlotType.Money) or 2)
+    end
     if okS and type(info) == "table" then
       for i = 1, #info, 2 do
         local guid, qty = info[i], info[i + 1]
         local kind, id = parseGUID(guid)
         if kind and fresh[guid] == nil then fresh[guid] = firstTime(guid) end
+        if isMoney and kind and fresh[guid] then
+          -- coins: the slot's amount per corpse (copper), if the client gives it; else shared out below
+          local key = kind .. ":" .. id
+          coinSrc[key] = (coinSrc[key] or 0) + ((plain(qty) and type(qty) == "number" and qty > 0) and qty or 0)
+          coinAny = true
+        end
         if kind and fresh[guid] then
           local key = kind .. ":" .. id
           if not seen[guid] then seen[guid] = true; sources[key] = (sources[key] or 0) + 1 end
@@ -142,6 +156,45 @@ ns.on("LOOT_OPENED", function()
     end
   end
   if next(sources) then recordDrops(sources, slotItems) end
+  -- coins: what actually reached your bags (your share in a group), measured when the window closes
+  if next(sources) then
+    local okM, m = pcall(GetMoney)
+    pendingCoins = { start = okM and plain(m) and m or nil, sources = sources, perSource = coinSrc, any = coinAny }
+  end
+end)
+
+-- Coin per kill: every loot window counts (0 when a corpse had no coins); the money you gained while
+-- the window was open is shared out by the slot amounts the client reported (or evenly).
+ns.on("LOOT_CLOSED", function()
+  local p = pendingCoins
+  pendingCoins = nil
+  if not p or not p.start then return end
+  local okM, m = pcall(GetMoney)
+  if not okM or not plain(m) or type(m) ~= "number" then return end
+  local gained = math.max(0, m - p.start)
+  local db = GoldIntelDB
+  local weights, wsum = {}, 0
+  for key, n in pairs(p.sources) do
+    local w = p.perSource[key] or 0
+    if p.any and not p.perSource[key] then w = 0 end
+    weights[key] = w
+    wsum = wsum + w
+  end
+  local coinKeys = 0
+  for key in pairs(p.perSource) do coinKeys = coinKeys + 1 end
+  for key, n in pairs(p.sources) do
+    local e = db.drops and db.drops[key]
+    if e then
+      e.cw = (e.cw or 0) + n
+      local share = 0
+      if gained > 0 then
+        if wsum > 0 then share = gained * weights[key] / wsum
+        elseif coinKeys > 0 then share = p.perSource[key] and gained / coinKeys or 0
+        else share = 0 end
+      end
+      e.c = (e.c or 0) + math.floor(share + 0.5)
+    end
+  end
 end)
 
 -- Mob levels as the game shows them: whenever you target or mouse over a hostile creature, its

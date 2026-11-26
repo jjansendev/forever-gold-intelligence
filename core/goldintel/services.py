@@ -905,7 +905,7 @@ class Services:
               level_max: int | None = None, include_unknown_level: bool = True, drops_only: bool = False) -> dict:
         """Maps with positions and the mobs/nodes on them, optionally only mobs in a level range
         (nodes have no level and always pass) and only sources with usable drop data."""
-        from .farming.route_value import MIN_SAMPLE, drop_tables, visit_value
+        from .farming.route_value import MIN_COIN_KILLS, MIN_SAMPLE, coin_table, drop_tables, visit_value
         # Levels: what you saw in game (npc_level, from target/mouseover) beats levels reported with
         # sightings, which can be wrong or from before Forever changed a zone. Your own loot records
         # (source addon) come next.
@@ -923,7 +923,9 @@ class Services:
                            FROM w LEFT JOIN npc_level l ON w.kind='npc' AND l.npc_id=w.ref_id),
                      d AS (SELECT DISTINCT CASE WHEN npc_id IS NOT NULL THEN 'npc' ELSE 'object' END kind,
                                   COALESCE(npc_id, object_id) ref_id
-                           FROM loot_table_entry WHERE drop_rate IS NOT NULL AND sample_size >= {MIN_SAMPLE})"""
+                           FROM loot_table_entry WHERE drop_rate IS NOT NULL AND sample_size >= {MIN_SAMPLE}
+                           UNION SELECT 'npc', npc_id FROM npc_coin GROUP BY npc_id
+                                 HAVING SUM(kills) >= {MIN_COIN_KILLS})"""
         cond, params = ["1=1"], ([map_id] if map_id is not None else [])
         if level_min is not None or level_max is not None:
             lo, hi = level_min if level_min is not None else 0, level_max if level_max is not None else 999
@@ -947,18 +949,21 @@ class Services:
                                  d.ref_id IS NOT NULL has_drops
                        FROM t LEFT JOIN d ON d.kind=t.kind AND d.ref_id=t.ref_id
                        WHERE {where} ORDER BY t.points DESC LIMIT 500""", params)
-            tables = drop_tables(self.repo, [(t["kind"], t["ref_id"]) for t in things])
+            refs = [(t["kind"], t["ref_id"]) for t in things]
+            tables, coins = drop_tables(self.repo, refs), coin_table(self.repo, refs)
             valuer = self._valuer(market_id)
             for t in things:
-                v = visit_value(tables.get((t["kind"], t["ref_id"]), []), valuer)
-                t["value_per_visit"] = v["value"] if any(m["used"] for m in v["materials"]) else None
+                key = (t["kind"], t["ref_id"])
+                v = visit_value(tables.get(key, []), valuer, coins.get(key))
+                t["value_per_visit"] = v["value"] if v["counted"] else None
                 t["materials"] = v["materials"][:6]
+                t["coin"] = v["coin"]
         return {"maps": maps, "things": things, "market": market_id}
 
     def farm_route(self, market_id: str | None, map_id: int, refs: list[tuple[str, int]], *, w=None, h=None,
                    speed=None, gather_s=None, kill_s=None) -> dict:
         from .farming.engine import plan_route, route_stops
-        from .farming.route_value import drop_tables, evaluate
+        from .farming.route_value import coin_table, drop_tables, evaluate
         where = " OR ".join("(kind=? AND ref_id=?)" for _ in refs)
         rows = self.repo.query(f"SELECT kind, ref_id, name, x, y, source FROM world_position WHERE map_id=? AND ({where})",
                                (map_id, *[v for r in refs for v in r]))
@@ -993,7 +998,7 @@ class Services:
             route.setdefault("assumptions", []).append(f"{dropped} rarely-seen spots left out (250 busiest kept)")
         names = {(p["kind"], p["ref_id"]): p["name"] for p in rows if p["name"]}
         ev = evaluate(pts, route, drop_tables(self.repo, refs), self._valuer(market_id), gather_s=gather_s,
-                      kill_s=kill_s, speed=speed, names=names)
+                      kill_s=kill_s, speed=speed, names=names, coins=coin_table(self.repo, refs))
         mn = self.repo.one("SELECT name FROM map_name WHERE map_id=?", (map_id,))
         observed = None
         if mn:

@@ -348,3 +348,26 @@ def test_levels_you_saw_beat_reported_ones(app):
     assert (t[9700002]["min_level"], t[9700002]["max_level"], t[9700002]["level_source"]) == (26, 29, "you")
     assert {x["ref_id"] for x in call(app, "GET", "/api/world", {"map_id": "9901", "level_min": "20", "level_max": "22"})["things"]} >= {9800001}
     assert 9700002 not in {x["ref_id"] for x in call(app, "GET", "/api/world", {"map_id": "9901", "level_min": "20", "level_max": "22"})["things"]}
+
+
+def test_coin_drops_value_mobs_without_item_data(app):
+    repo = app.services().repo
+    repo.conn.execute("INSERT INTO world_position VALUES ('npc', 9700003, 'Gnoll Mystic', 9901, 60, 60, 22, 'addon', 1)")
+    repo.commit()
+    from goldintel.companion.importer import import_export
+    # 3 kills, 90c: shown, not counted yet
+    import_export(repo, b'GoldIntelDB = { ["schema"] = 1, ["drops"] = { ["npc:9700003"] = { ["w"] = 3, ["cw"] = 3, ["c"] = 90 } } }')
+    app._cache.clear()
+    t = {x["ref_id"]: x for x in call(app, "GET", "/api/world", {"map_id": "9901"})["things"]}
+    assert t[9700003]["coin"]["kills"] == 3 and t[9700003]["coin"]["used"] is False
+    assert t[9700003]["value_per_visit"] is None
+    # cumulative totals: the next import replaces the last one
+    import_export(repo, b'GoldIntelDB = { ["schema"] = 1, ["drops"] = { ["npc:9700003"] = { ["w"] = 8, ["cw"] = 8, ["c"] = 320 } } }')
+    app._cache.clear()
+    t = {x["ref_id"]: x for x in call(app, "GET", "/api/world", {"map_id": "9901", "drops_only": "1"})["things"]}
+    assert t[9700003]["coin"] == {"avg": 40.0, "kills": 8, "used": True, "source": "your loot"}
+    assert t[9700003]["value_per_visit"] == 40 and t[9700003]["materials"] == []
+    ev = call(app, "GET", "/api/farming/route", {"map_id": "9901", "refs": "npc:9700003"})["evaluation"]
+    assert ev["loop_value"] == 40 and ev["coin_per_loop"] == 40
+    from goldintel.companion.datafile import drop_data
+    assert drop_data(repo)["c"] == {9700003: 40}

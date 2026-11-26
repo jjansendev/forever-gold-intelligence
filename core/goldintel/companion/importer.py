@@ -165,6 +165,10 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
         if kind not in ("npc", "object") or not ref.isdigit() or not w or w <= 0:
             continue
         col = "npc_id" if kind == "npc" else "object_id"
+        cw, c = _int(e.get("cw")), _int(e.get("c"))
+        if kind == "npc" and cw and cw > 0 and c is not None and c >= 0:
+            repo.conn.execute(
+                "INSERT OR REPLACE INTO npc_coin VALUES (?,?,?,'addon:your-loot')", (int(ref), cw, c))
         repo.conn.execute(f"DELETE FROM loot_table_entry WHERE {col}=? AND source='addon:your-loot'", (int(ref),))
         for iid, it in (e.get("items") or {}).items():
             d, q = _int((it or {}).get("d")), _int((it or {}).get("q"))

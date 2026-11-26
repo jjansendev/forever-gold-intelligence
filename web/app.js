@@ -1373,12 +1373,16 @@ route("routes", "Farming Routes", async () => {
             : h("span", { title: "As you saw it in game" }, lv);
         } },
       { key: "materials", label: "Drops", render: (x) => x.materials && x.materials.length
-          ? x.materials.slice(0, 3).map((m) => `${m.name || "item " + m.item_id} ${pct(m.rate)}`).join(", ") : h("span", { class: "muted" }, "no drop data yet") },
+          ? x.materials.slice(0, 3).map((m) => `${m.name || "item " + m.item_id} ${pct(m.rate)}`).join(", ") : h("span", { class: "muted" }, x.coin ? "coins only so far" : "no drop data yet") },
+      { key: "coin", label: "Coin/kill", num: true, sortVal: (x) => x.coin ? x.coin.avg : -1, render: (x) => !x.coin ? ""
+          : h("span", { class: x.coin.used ? "" : "muted", title: `Your average over ${x.coin.kills} looted corpses (your share in groups)${x.coin.used ? "" : " · too few kills to count yet"}` }, moneyText(Math.round(x.coin.avg))) },
       { key: "value_per_visit", label: "Value/visit*", num: true, render: (x) => x.value_per_visit === null ? "n/a" : money(Math.round(x.value_per_visit)) },
       { key: "points", label: "Spots", num: true },
       { key: "sources", label: "Positions" }], rows, { id: "world", limit: 300, empty: "Nothing matches the filter.",
         detail: (x) => (x.materials || []).length ? "What it drops (per kill/gather):\n" + x.materials.map((m) =>
           `- ${m.name || "item " + m.item_id}: ${pct(m.rate, 1)} of loot windows${m.avg_qty ? `, ${m.avg_qty} per drop` : ""} · ${m.source}, ${m.sample} windows${m.used ? "" : " (too few to count)"} · worth ${moneyText(m.unit_value)} each (${m.value_basis})`).join("\n")
+          + (x.coin ? `\n- Coins: ${moneyText(Math.round(x.coin.avg))} a kill · your loot, ${x.coin.kills} kills${x.coin.used ? "" : " (too few to count)"}` : "")
+          : x.coin ? `Coins: ${moneyText(Math.round(x.coin.avg))} a kill · your loot, ${x.coin.kills} kills${x.coin.used ? "" : " (too few to count)"}. No item drop data yet.`
           : "No drop data yet. Everloot rates download in the background; your own loot is recorded by the addon (0.5.0+)." }));
   }
   async function loadMap() {
@@ -1468,7 +1472,7 @@ function routeEvaluation(ev) {
   if (!ev) return null;
   const k = (title, v, sub) => card([title], h("div", { class: "kpi" }, v), h("div", { class: "sub" }, sub));
   const kpis = h("div", { class: "grid g4" },
-    k("Value per loop (estimate)", money(ev.loop_value), "expected materials from one pass"),
+    k("Value per loop (estimate)", money(ev.loop_value), ev.coin_per_loop ? `materials + ${moneyText(ev.coin_per_loop)} coin from one pass` : "expected materials from one pass"),
     k("Minutes per loop", ev.loop_minutes ?? "n/a", ev.loop_minutes ? `${ev.travel_minutes} travel + ${ev.action_minutes} gathering/killing` : "needs map size, speed and seconds per action"),
     k("Gold per hour (estimate)", ev.gold_per_hour !== null ? money(ev.gold_per_hour) : "n/a", "if every spot has a spawn each loop"),
     k("Your sessions in this zone", ev.your_sessions_here ? money(ev.your_sessions_here.median_gph) + "/h" : "none", ev.your_sessions_here ? `median of ${ev.your_sessions_here.sessions} recorded session(s) — reality check` : "record a farming session with the addon to compare"));

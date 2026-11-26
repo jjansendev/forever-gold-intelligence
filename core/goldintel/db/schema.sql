@@ -559,6 +559,16 @@ CREATE TABLE IF NOT EXISTS content_event (
     created_at INTEGER NOT NULL
 );
 
+-- Coins mobs drop: your own loot (cumulative totals from the addon; replaced on each import).
+-- copper / kills = average coin a kill. kills counts every corpse you looted, coins or not.
+CREATE TABLE IF NOT EXISTS npc_coin (
+    npc_id      INTEGER NOT NULL,
+    kills       INTEGER NOT NULL,
+    copper      INTEGER NOT NULL,
+    source      TEXT NOT NULL,
+    PRIMARY KEY (npc_id, source)
+);
+
 -- Mob levels you saw in game (the addon notes them on target/mouseover); trusted over reported ones.
 CREATE TABLE IF NOT EXISTS npc_level (
     npc_id      INTEGER PRIMARY KEY,
