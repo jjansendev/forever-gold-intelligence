@@ -94,7 +94,8 @@ function T.map_watcher_draws_when_the_map_switches_to_the_route_zone(ns)
   ns.route.watch()
   expect(GoldIntelRouteOverlay:IsShown(), "drawn without any hook firing")
   SlashCmdList.GOLDINTEL("route diag")
-  expect(contains(MOCK.printed, "Drawn: yes"), "diag")
+  expect(contains(MOCK.printed, "Drawn: yes") and contains(MOCK.printed, "Layer:"), "diag")
+  expect(GoldIntelRouteOverlay:GetFrameLevel() > WorldMapFrame.ScrollContainer.Child:GetFrameLevel(), "above the map's layers")
 end
 
 function T.world_map_overlay_draws_on_the_route_map_only(ns)

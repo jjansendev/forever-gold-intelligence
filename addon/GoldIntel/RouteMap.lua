@@ -248,9 +248,20 @@ function R.drawMap()
   if not overlay then
     overlay = CreateFrame("Frame", "GoldIntelRouteOverlay", cv)
     overlay:SetAllPoints(cv)
-    overlay:SetFrameLevel((cv:GetFrameLevel() or 1) + 40)     -- above the map art, below Blizzard's dialogs
     if cv.HookScript then cv:HookScript("OnSizeChanged", function() R.drawMap() end) end
   end
+  -- Above every layer of the map: the map's art and pins live in child frames of the canvas whose
+  -- levels the map assigns itself (often well above the canvas), so a fixed offset can end up under
+  -- the art: the route counts as drawn but you can't see it.
+  local top = cv:GetFrameLevel() or 1
+  if cv.GetChildren then
+    for _, c in ipairs({ cv:GetChildren() }) do
+      if c ~= overlay and c.GetFrameLevel then top = math.max(top, c:GetFrameLevel() or 0) end
+    end
+  end
+  if cv.GetFrameStrata and overlay.SetFrameStrata then overlay:SetFrameStrata(cv:GetFrameStrata()) end
+  overlay:SetFrameLevel(math.min(9000, top + 20))
+  overlay.levelOver = top
   for _, p in ipairs(pins) do p:Hide() end
   for _, l in ipairs(lines) do l:Hide() end
   if not r or mapShown() ~= r.map or not GoldIntelDB.settings.routeOnMap then overlay:Hide(); return 0 end
@@ -337,6 +348,10 @@ function R.diag()
     "World map: " .. (WorldMapFrame and (WorldMapFrame:IsShown() and ("open on map " .. tostring(mapShown())) or "closed") or "not loaded"),
     "Drawing surface: " .. (cv and string.format("%dx%d", cv:GetWidth() or 0, cv:GetHeight() or 0) or "not found"),
     "Show route on the map (Options): " .. (GoldIntelDB.settings.routeOnMap and "on" or "OFF"),
+    "Layer: " .. (overlay and string.format("%d (highest map layer %d), strata %s", overlay:GetFrameLevel() or 0, overlay.levelOver or 0,
+      tostring(overlay.GetFrameStrata and overlay:GetFrameStrata())) or "none"),
+    "First stop on screen: " .. ((pins[1] and pins[1]:IsShown() and pins[1].GetCenter and pins[1]:GetCenter())
+      and string.format("%.0f, %.0f", pins[1]:GetCenter()) or "not placed"),
     "Drawn: " .. ((overlay and overlay:IsShown()) and "yes" or "no") .. (r and mapShown() and mapShown() ~= r.map
       and (" (the map shows " .. tostring(mapShown()) .. ", the route is on " .. r.map .. ": press Map on the tracker)") or ""),
   }
