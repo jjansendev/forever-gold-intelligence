@@ -154,7 +154,9 @@ function UnitName(u) if u == "player" then return MOCK.player end; return MOCK.n
 function UnitGUID(u) if u == "player" then return "Player-1-00000001" end; return MOCK.npcGUID end
 function UnitClass() return "Mage", "MAGE" end
 function UnitRace() return "Orc", "Orc" end
-function UnitLevel() return 60 end
+function UnitLevel(u) if u == "player" then return 60 end; return MOCK.npcLevel or 60 end
+function UnitCanAttack() return MOCK.npcHostile ~= false end
+function UnitIsPlayer(u) return u == "player" end
 function UnitExists(u) return u == "player" or MOCK.npcGUID ~= nil end
 function UnitFactionGroup(u) if u == "player" then return MOCK.faction end; return MOCK.npcFaction end
 function GetZoneText() return MOCK.zone end

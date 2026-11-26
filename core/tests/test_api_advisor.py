@@ -330,3 +330,21 @@ def test_world_filters_by_mob_level_and_drop_data(app):
     maps = call(app, "GET", "/api/world", {"level_min": "20", "level_max": "25", "drops_only": "1"})["maps"]
     m = next(x for x in maps if x["map_id"] == 9901)
     assert m["things"] == 1 and m["with_drops"] == 1
+
+
+def test_levels_you_saw_beat_reported_ones(app):
+    repo = app.services().repo
+    repo.conn.execute("INSERT INTO world_position VALUES ('npc', 9700002, 'Dragonmaw Grunt', 9901, 40, 40, 20, 'everloot', 1)")
+    repo.commit()
+    t = {x["ref_id"]: x for x in call(app, "GET", "/api/world", {"map_id": "9901"})["things"]}
+    assert t[9700002]["min_level"] == 20 and t[9700002]["level_source"] == "reported"
+    assert t[9700001]["level_source"] == "you"                                    # your own loot record
+    from goldintel.companion.importer import import_export
+    import_export(repo, b'GoldIntelDB = { ["schema"] = 1, ["npcLevels"] = { [9700002] = { ["n"] = "Dragonmaw Grunt", '
+                        b'["lo"] = 26, ["hi"] = 28, ["t"] = 1795000000 } } }')
+    import_export(repo, b'GoldIntelDB = { ["schema"] = 1, ["npcLevels"] = { [9700002] = { ["lo"] = 27, ["hi"] = 29, ["t"] = 1795000100 } } }')
+    app._cache.clear()
+    t = {x["ref_id"]: x for x in call(app, "GET", "/api/world", {"map_id": "9901"})["things"]}
+    assert (t[9700002]["min_level"], t[9700002]["max_level"], t[9700002]["level_source"]) == (26, 29, "you")
+    assert {x["ref_id"] for x in call(app, "GET", "/api/world", {"map_id": "9901", "level_min": "20", "level_max": "22"})["things"]} >= {9800001}
+    assert 9700002 not in {x["ref_id"] for x in call(app, "GET", "/api/world", {"map_id": "9901", "level_min": "20", "level_max": "22"})["things"]}

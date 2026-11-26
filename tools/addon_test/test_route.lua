@@ -98,6 +98,24 @@ function T.map_watcher_draws_when_the_map_switches_to_the_route_zone(ns)
   expect(GoldIntelRouteOverlay:GetFrameLevel() > WorldMapFrame.ScrollContainer.Child:GetFrameLevel(), "above the map's layers")
 end
 
+function T.mob_levels_from_target_and_mouseover(ns)
+  MOCK.npcGUID, MOCK.npcName = "Creature-0-1-2-3-1036-0000", "Dragonmaw Grunt"
+  MOCK.npcLevel = 26
+  fire("PLAYER_TARGET_CHANGED")
+  MOCK.npcLevel = 28
+  fire("UPDATE_MOUSEOVER_UNIT")
+  local e = GoldIntelDB.npcLevels[1036]
+  expect(e and e.lo == 26 and e.hi == 28 and e.n == "Dragonmaw Grunt", "26-28 recorded")
+  MOCK.npcLevel = -1
+  fire("PLAYER_TARGET_CHANGED")
+  expectEq(GoldIntelDB.npcLevels[1036].hi, 28, "'??' (too high to see) isn't a level")
+  MOCK.npcHostile, MOCK.npcLevel = false, 5
+  MOCK.npcGUID = "Creature-0-1-2-3-2000-0000"
+  fire("PLAYER_TARGET_CHANGED")
+  expect(GoldIntelDB.npcLevels[2000] == nil, "friendly NPCs aren't farm targets")
+  MOCK.npcGUID, MOCK.npcHostile, MOCK.npcLevel = nil, nil, nil
+end
+
 function T.world_map_overlay_draws_on_the_route_map_only(ns)
   ns.route.showMap()
   expectEq(MOCK.openedMap, 1438)

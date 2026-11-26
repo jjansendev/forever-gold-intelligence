@@ -143,6 +143,37 @@ ns.on("LOOT_OPENED", function()
   if next(sources) then recordDrops(sources, slotItems) end
 end)
 
+-- Mob levels as the game shows them: whenever you target or mouse over a hostile creature, its
+-- level goes into GoldIntelDB.npcLevels[id] = { n = name, lo, hi, t }. The app trusts these over
+-- the player-reported levels from Everloot (which can be wrong or from before Forever's changes).
+local function noteLevel(unit)
+  if not (UnitExists and UnitGUID and UnitLevel) then return end
+  local okE, exists = pcall(UnitExists, unit)
+  if not okE or not exists then return end
+  if UnitIsPlayer then local okP, isP = pcall(UnitIsPlayer, unit); if okP and isP then return end end
+  if UnitCanAttack then local okA, can = pcall(UnitCanAttack, "player", unit); if okA and plain(can) and not can then return end end
+  local okG, guid = pcall(UnitGUID, unit)
+  if not okG or not plain(guid) then return end
+  local kind, id = parseGUID(guid)
+  if kind ~= "npc" then return end
+  local okL, lv = pcall(UnitLevel, unit)
+  if not okL or not plain(lv) or type(lv) ~= "number" or lv <= 0 then return end   -- -1: "??" (too high to see)
+  local db = GoldIntelDB
+  db.npcLevels = db.npcLevels or {}
+  local e = db.npcLevels[id]
+  if not e then
+    local okN, name = pcall(UnitName, unit)
+    db.npcLevels[id] = { n = (okN and plain(name)) and name or nil, lo = lv, hi = lv, t = ns.now() }
+  else
+    if lv < e.lo then e.lo = lv end
+    if lv > e.hi then e.hi = lv end
+    e.t = ns.now()
+  end
+end
+ns.noteLevel = noteLevel
+ns.on("PLAYER_TARGET_CHANGED", function() noteLevel("target") end)
+ns.on("UPDATE_MOUSEOVER_UNIT", function() noteLevel("mouseover") end)
+
 local function noteMap()
   local ok, mapID = pcall(C_Map and C_Map.GetBestMapForUnit, "player")
   if ok and plain(mapID) and type(mapID) == "number" then rememberMap(mapID) end

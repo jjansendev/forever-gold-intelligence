@@ -148,6 +148,16 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
             rep.positions += 1
         except (KeyError, TypeError, ValueError):
             continue
+    # mob levels you saw (target / mouseover): cumulative min-max per mob
+    for nid, e in (db.get("npcLevels") or {}).items():
+        lo, hi = _int((e or {}).get("lo")) if isinstance(e, dict) else None, _int((e or {}).get("hi")) if isinstance(e, dict) else None
+        if _int(nid) is None or not lo or not hi or lo <= 0 or hi < lo or hi > 200:
+            continue
+        repo.conn.execute(
+            """INSERT INTO npc_level VALUES (?,?,?,?,?,'addon') ON CONFLICT(npc_id) DO UPDATE SET
+               name=COALESCE(excluded.name, npc_level.name), level_min=MIN(npc_level.level_min, excluded.level_min),
+               level_max=MAX(npc_level.level_max, excluded.level_max), observed_at=MAX(npc_level.observed_at, excluded.observed_at)""",
+            (int(nid), e.get("n"), lo, hi, _ms(e.get("t") or 0)))
     # your own drop data (cumulative totals in the export, so each import replaces the previous one)
     for key, e in (db.get("drops") or {}).items():
         kind, _, ref = str(key).partition(":")

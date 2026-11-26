@@ -2,7 +2,7 @@
 ## Title: Gold Intel
 ## Notes: Gold Intel companion: records AH scans, prices, sales mail, professions and inventory, and shows the Gold Intel app's prices in tooltips, at the AH and in profession windows. Never buys, posts or cancels auctions; sells grey junk at vendors if enabled.
 ## Author: (you)
-## Version: 0.9.7
+## Version: 0.9.8
 ## SavedVariables: GoldIntelDB
 ## SavedVariablesPerCharacter: GoldIntelCharDB
 ## IconTexture: Interface\Icons\INV_Misc_Coin_01

@@ -558,3 +558,13 @@ CREATE TABLE IF NOT EXISTS content_event (
     source     TEXT,                            -- where the date comes from
     created_at INTEGER NOT NULL
 );
+
+-- Mob levels you saw in game (the addon notes them on target/mouseover); trusted over reported ones.
+CREATE TABLE IF NOT EXISTS npc_level (
+    npc_id      INTEGER PRIMARY KEY,
+    name        TEXT,
+    level_min   INTEGER NOT NULL,
+    level_max   INTEGER NOT NULL,
+    observed_at INTEGER NOT NULL,
+    source      TEXT NOT NULL
+);

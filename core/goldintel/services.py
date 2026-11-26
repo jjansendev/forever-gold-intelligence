@@ -906,10 +906,21 @@ class Services:
         """Maps with positions and the mobs/nodes on them, optionally only mobs in a level range
         (nodes have no level and always pass) and only sources with usable drop data."""
         from .farming.route_value import MIN_SAMPLE, drop_tables, visit_value
-        cte = f"""WITH t AS (SELECT map_id, kind, ref_id, MAX(name) name, COUNT(*) points,
-                                 GROUP_CONCAT(DISTINCT source) sources, MIN(level) lo, MAX(level) hi
+        # Levels: what you saw in game (npc_level, from target/mouseover) beats levels reported with
+        # sightings, which can be wrong or from before Forever changed a zone. Your own loot records
+        # (source addon) come next.
+        cte = f"""WITH w AS (SELECT map_id, kind, ref_id, MAX(name) name, COUNT(*) points,
+                                 GROUP_CONCAT(DISTINCT source) sources,
+                                 COALESCE(MIN(CASE WHEN source='addon' THEN level END), MIN(level)) lo,
+                                 COALESCE(MAX(CASE WHEN source='addon' THEN level END), MAX(level)) hi,
+                                 MAX(CASE WHEN source='addon' AND level IS NOT NULL THEN 1 ELSE 0 END) own_level
                           FROM world_position {"WHERE map_id=?" if map_id is not None else ""}
                           GROUP BY map_id, kind, ref_id),
+                     t AS (SELECT w.map_id, w.kind, w.ref_id, w.name, w.points, w.sources,
+                                  COALESCE(l.level_min, w.lo) lo, COALESCE(l.level_max, w.hi) hi,
+                                  CASE WHEN l.npc_id IS NOT NULL OR w.own_level=1 THEN 'you' WHEN w.lo IS NOT NULL
+                                       THEN 'reported' END level_source
+                           FROM w LEFT JOIN npc_level l ON w.kind='npc' AND l.npc_id=w.ref_id),
                      d AS (SELECT DISTINCT CASE WHEN npc_id IS NOT NULL THEN 'npc' ELSE 'object' END kind,
                                   COALESCE(npc_id, object_id) ref_id
                            FROM loot_table_entry WHERE drop_rate IS NOT NULL AND sample_size >= {MIN_SAMPLE})"""
@@ -932,7 +943,7 @@ class Services:
         things = []
         if map_id is not None:
             things = self.repo.query(
-                f"""{cte} SELECT t.kind, t.ref_id, t.name, t.points, t.sources, t.lo min_level, t.hi max_level,
+                f"""{cte} SELECT t.kind, t.ref_id, t.name, t.points, t.sources, t.lo min_level, t.hi max_level, t.level_source,
                                  d.ref_id IS NOT NULL has_drops
                        FROM t LEFT JOIN d ON d.kind=t.kind AND d.ref_id=t.ref_id
                        WHERE {where} ORDER BY t.points DESC LIMIT 500""", params)

@@ -1365,7 +1365,13 @@ route("routes", "Farming Routes", async () => {
       { key: "pick", label: "", render: (x) => h("input", { type: "checkbox", checked: chosen.has(ref(x)), onclick: (e) => { e.stopPropagation(); e.target.checked ? chosen.add(ref(x)) : chosen.delete(ref(x)); store.set("route.refs", [...chosen]); } }) },
       { key: "name", label: "Name", render: (x) => x.name || (x.kind === "object" ? `object ${x.ref_id}` : `npc ${x.ref_id}`) },
       { key: "kind", label: "Kind", render: (x) => x.kind === "object" ? "node/object" : "mob" },
-      { key: "min_level", label: "Level", render: (x) => x.min_level ? (x.min_level === x.max_level ? x.min_level : `${x.min_level}–${x.max_level}`) : "" },
+      { key: "min_level", label: "Level", render: (x) => {
+          if (!x.min_level) return "";
+          const lv = x.min_level === x.max_level ? String(x.min_level) : `${x.min_level}–${x.max_level}`;
+          return x.level_source === "reported"
+            ? h("span", { class: "muted", title: "Reported by other players (Everloot): can be wrong or from before Forever changed the zone. Target or mouse over it in game and Gold Intel records the real level." }, lv + " ?")
+            : h("span", { title: "As you saw it in game" }, lv);
+        } },
       { key: "materials", label: "Drops", render: (x) => x.materials && x.materials.length
           ? x.materials.slice(0, 3).map((m) => `${m.name || "item " + m.item_id} ${pct(m.rate)}`).join(", ") : h("span", { class: "muted" }, "no drop data yet") },
       { key: "value_per_visit", label: "Value/visit*", num: true, render: (x) => x.value_per_visit === null ? "n/a" : money(Math.round(x.value_per_visit)) },
