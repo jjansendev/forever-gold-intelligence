@@ -82,3 +82,22 @@ def test_windows_addon_update_keeps_the_data_file(tmp_path, monkeypatch):
     (dst / "GoldIntelData.lua").write_text("GoldIntelData = {v=1}\n")
     assert win.sync_addon(wow, lambda q, yes_no=False: True) == "updated"
     assert (dst / "GoldIntelData.lua").read_text() == "GoldIntelData = {v=1}\n"
+
+
+def test_drop_data_for_tooltips():
+    from goldintel.companion.datafile import drop_data, to_lua
+    from goldintel.db.repository import SQLiteRepository
+    repo = SQLiteRepository()
+    cols = "(npc_id, object_id, item_id, drop_rate, avg_quantity, sample_size, source)"
+    rows = [(1036, None, 2589, 0.5, 1.5, 42, "addon:your-loot"), (1036, None, 2589, 0.3, None, 8, "everloot"),
+            (1036, None, 4306, 0.1, None, 30, "everloot"), (1036, None, 999, 0.9, 1, 3, "addon:your-loot"),
+            (None, 1731, 2770, 1.0, 2.2, 15, "addon:your-loot")]
+    for r in rows:
+        try:
+            repo.conn.execute(f"INSERT INTO loot_table_entry {cols} VALUES (?,?,?,?,?,?,?)", r)
+        except Exception:
+            pass
+    d = drop_data(repo)
+    assert d["n"][1036] == "42|2589:0.5:1.5;4306:0.1:0"        # best-sampled per item; low samples left out
+    assert d["o"][1731] == "15|2770:1.0:2.2"
+    assert "[1036]=" in to_lua(d)

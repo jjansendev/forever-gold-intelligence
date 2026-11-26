@@ -94,6 +94,22 @@ function T.other_house_and_flip_margin_both_ways(ns)
   expect(all:find("Horde AH=", 1, true), "at Neutral: your faction's price: " .. all)
 end
 
+function T.mob_drops_and_value_per_kill(ns)
+  GoldIntelData.drops = { n = { [1036] = "42|2589:0.5:1.5;4306:0.1:0" }, o = {} }
+  GoldIntelDB.items[4306] = { name = "Silk Cloth", sell = 150 }
+  local d = ns.data.drops("n", 1036, "horde")
+  -- linen: 120 market x 0.95 = 114 a unit, 50% x 1.5 = 85.5; silk: no AH price here, vendor 150 x 10% = 15
+  expect(d and d.kills == 42 and #d.items == 2, "parsed")
+  expectEq(d.value, math.floor(0.5 * 1.5 * 114 + 0.1 * 150 + 0.5))
+  local lines = ns.dropLines("n", 1036)
+  expect(lines[1].header and lines[1][2]:find("a kill"), "value per kill in the header")
+  expect(lines[2][2]:find("50%%") and lines[2][2]:find("x1.5"), lines[2][2])
+  expect(lines[#lines][1]:find("42 loots"), "sample size shown")
+  expectEq(#ns.dropLines("n", 999), 0, "no data, no lines")
+  GoldIntelDB.settings.tooltipDrops = false
+  expectEq(#ns.dropLines("n", 1036), 0, "can be turned off")
+end
+
 function T.no_data_no_lines(ns)
   GoldIntelData = nil
   expectEq(#ns.tooltipLines(2589), 0)

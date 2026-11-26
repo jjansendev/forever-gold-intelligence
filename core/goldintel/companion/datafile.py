@@ -52,6 +52,33 @@ def _kind(market_id: str) -> str | None:
     return tail if tail in ("horde", "alliance", "neutral") else None
 
 
+MAX_DROPS_PER_SOURCE = 8
+
+
+def drop_data(repo) -> dict:
+    """What mobs and nodes drop, for the addon's tooltips: {"n": {npc: str}, "o": {object: str}} where str
+    is "<loot windows>|item:rate:avgQty;..." (avgQty 0 = unknown). Only rates with enough loot windows
+    to trust (route_value.MIN_SAMPLE); the addon values them with its own prices at the house you're at."""
+    from ..farming.route_value import MIN_SAMPLE
+    rows = repo.query("SELECT npc_id, object_id, item_id, drop_rate, avg_quantity, sample_size, source FROM loot_table_entry "
+                      "WHERE drop_rate IS NOT NULL AND sample_size >= ?", (MIN_SAMPLE,))
+    best: dict[tuple[str, int], dict[int, tuple]] = {}
+    for r in rows:
+        key = ("n", r["npc_id"]) if r["npc_id"] is not None else ("o", r["object_id"])
+        if key[1] is None:
+            continue
+        cur = best.setdefault(key, {}).get(r["item_id"])
+        if cur is None or r["sample_size"] > cur[2]:
+            best[key][r["item_id"]] = (float(r["drop_rate"]), r["avg_quantity"], int(r["sample_size"]))
+    out: dict = {"n": {}, "o": {}}
+    for (kind, ref), items in best.items():
+        top = sorted(items.items(), key=lambda kv: -kv[1][0])[:MAX_DROPS_PER_SOURCE]
+        sample = max(v[2] for _, v in top)
+        out[kind][int(ref)] = f"{sample}|" + ";".join(
+            f"{iid}:{round(rate, 3)}:{round(qty, 2) if qty else 0}" for iid, (rate, qty, _) in top)
+    return out
+
+
 def build(svc, now: int | None = None) -> dict:
     from ..flipping.engine import signal_for
     now = now or svc.clock()
@@ -64,6 +91,7 @@ def build(svc, now: int | None = None) -> dict:
     de_mats = sorted({m for mats in de_table.mats.values() for m, _ in mats})
     if de_table:
         out["de"] = {"bands": de_table.export(), "ench": svc.has_enchanter()}
+    out["drops"] = drop_data(repo)
     from .. import posting
     out["post"] = posting.for_addon(posting.load(repo))
     if repo.get_setting(posting.SNIPER_SETTING):

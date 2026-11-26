@@ -33,7 +33,8 @@ local function rememberMap(mapID)
 end
 
 -- "GameObject-0-1-2-3-<id>-..." / "Creature-0-1-2-3-<id>-..." -> kind, id
-local function parseGUID(guid)
+local parseGUID
+parseGUID = function(guid)
   if type(guid) ~= "string" or ns.isSecret(guid) then return end
   local kind, _, _, _, _, id = strsplit("-", guid)
   id = tonumber(id)
@@ -146,6 +147,8 @@ end)
 -- Mob levels as the game shows them: whenever you target or mouse over a hostile creature, its
 -- level goes into GoldIntelDB.npcLevels[id] = { n = name, lo, hi, t }. The app trusts these over
 -- the player-reported levels from Everloot (which can be wrong or from before Forever's changes).
+ns.parseGUID = parseGUID
+
 local function noteLevel(unit)
   if not (UnitExists and UnitGUID and UnitLevel) then return end
   local okE, exists = pcall(UnitExists, unit)

@@ -14,7 +14,7 @@ D.SIGNALS = SIGNALS
 local DEFAULTS = {
   tooltip = true, tooltipDemand = true, tooltipNeutral = true, tooltipCraft = true, tooltipVendor = true,
   sellJunk = true, neutralReminder = true, neutralStaleHours = 6, undercutWarning = true,
-  tooltipVerdict = true, tooltipDisenchant = true, undercut1c = false, buyConfirmPct = 10,
+  tooltipVerdict = true, tooltipDisenchant = true, tooltipDrops = true, undercut1c = false, buyConfirmPct = 10,
   autoRescan = true, sniperPct = 40, sniperRoi = 20, sniperMinProfit = 2000, sniperSound = true,
   ahPanel = true, profPanel = true, minimap = { hide = false, angle = 205 },
 }
@@ -135,6 +135,37 @@ function D.disenchant(itemID, kind)
     end
   end
   return nil
+end
+
+-- Drops: what a mob ("n") or node ("o") drops, from your own loot and Everloot (via the app), and what
+-- one kill/gather is worth on average here: each item's chance x stack x the better of AH (after
+-- the cut) and vendor. { value, kills, items = { {id, rate, qty, unit} } } or nil.
+local dropCache, dropFor = {}, nil
+function D.drops(kind, id, house)
+  if not D.ok() or type(GoldIntelData.drops) ~= "table" then return nil end
+  if dropFor ~= GoldIntelData then dropCache, dropFor = {}, GoldIntelData end
+  local raw = GoldIntelData.drops[kind] and GoldIntelData.drops[kind][id]
+  if type(raw) ~= "string" then return nil end
+  house = house or D.currentKind()
+  local key = kind .. id .. house
+  if dropCache[key] then return dropCache[key] end
+  local kills, list = raw:match("^(%d+)|(.*)$")
+  local cut = house == "neutral" and 0.15 or 0.05
+  local out = { kills = tonumber(kills) or 0, items = {}, value = 0, priced = 0 }
+  for iid, rate, qty in (list or ""):gmatch("(%d+):([%d%.]+):([%d%.]+)") do
+    iid, rate, qty = tonumber(iid), tonumber(rate), tonumber(qty)
+    local q = (qty and qty > 0) and qty or 1
+    local e = D.item(iid, house)
+    local cat = GoldIntelDB.items and GoldIntelDB.items[iid]
+    local ah = e and (e.mv or e.med) and math.floor((e.mv or e.med) * (1 - cut)) or 0
+    local unit = math.max(ah, cat and cat.sell or 0)
+    if unit > 0 then out.priced = out.priced + 1 end
+    out.value = out.value + rate * q * unit
+    out.items[#out.items + 1] = { id = iid, rate = rate, qty = qty, unit = unit }
+  end
+  out.value = math.floor(out.value + 0.5)
+  dropCache[key] = out
+  return out
 end
 
 -- Auction it or vendor it? { auction = bool, text } for one unit at this house, or nil with no prices.

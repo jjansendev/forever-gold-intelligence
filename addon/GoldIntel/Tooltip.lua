@@ -116,3 +116,45 @@ elseif GameTooltip and GameTooltip.HookScript then
   GameTooltip:HookScript("OnTooltipSetItem", onSet)
   if ItemRefTooltip then ItemRefTooltip:HookScript("OnTooltipSetItem", onSet) end
 end
+
+-- ── mob and node tooltips: what it drops and what one kill is worth here ────
+function ns.dropLines(kind, id)
+  if not GoldIntelDB.settings.tooltipDrops then return {} end
+  local d = D.drops(kind, id)
+  if not d or #d.items == 0 then return {} end
+  local lines = { { "Gold Intel", (kind == "n" and "~" .. ns.money(d.value) .. " a kill" or "~" .. ns.money(d.value) .. " a gather"),
+                    header = true } }
+  for i = 1, math.min(4, #d.items) do
+    local it = d.items[i]
+    local q = (it.qty and it.qty > 1.05) and string.format(" x%.1f", it.qty) or ""
+    lines[#lines + 1] = { ns.itemName(it.id), string.format("%d%%%s%s", math.floor(it.rate * 100 + 0.5), q,
+      it.unit > 0 and ("  " .. ns.money(it.unit)) or "") }
+  end
+  lines[#lines + 1] = { string.format("from %d loot%s", d.kills, d.kills == 1 and "" or "s"), "" }
+  return lines
+end
+
+local function addDrops(tt, kind, id)
+  local ok, lines = pcall(ns.dropLines, kind, id)
+  if not ok or #lines == 0 then return end
+  for _, l in ipairs(lines) do
+    if l.header then tt:AddDoubleLine(l[1], l[2] or "", GOLD[1], GOLD[2], GOLD[3], LABEL[1], LABEL[2], LABEL[3])
+    else tt:AddDoubleLine(l[1], l[2] or "", LABEL[1], LABEL[2], LABEL[3], VALUE[1], VALUE[2], VALUE[3]) end
+  end
+  tt:Show()
+end
+
+if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType then
+  for _, t in ipairs({ "Unit", "Object" }) do
+    local kindEnum = Enum.TooltipDataType[t]
+    if kindEnum then
+      TooltipDataProcessor.AddTooltipPostCall(kindEnum, function(tt, data)
+        if type(data) ~= "table" or not tt or not tt.AddDoubleLine or not ns.parseGUID then return end
+        local guid = data.guid
+        if ns.isSecret(guid) then return end
+        local kind, id = ns.parseGUID(guid)
+        if kind then addDrops(tt, kind == "npc" and "n" or "o", id) end
+      end)
+    end
+  end
+end
