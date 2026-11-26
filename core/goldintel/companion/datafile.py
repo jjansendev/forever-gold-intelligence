@@ -277,6 +277,21 @@ class DataFileWorker:
         self._last_at = 0.0
         self._wake.set()
 
+    def write_soon(self) -> bool:
+        """Write the file now, in the background (building it can take a while on a big database).
+        Returns False when a write started this way is still running."""
+        if getattr(self, "_writing", False):
+            return False
+        self._writing = True
+
+        def go() -> None:
+            try:
+                self.run_once(force=True)
+            finally:
+                self._writing = False
+        threading.Thread(target=go, name="goldintel-addondata-now", daemon=True).start()
+        return True
+
     def run_once(self, force: bool = False) -> dict:
         from ..market.analysis import data_token
         from ..services import Services

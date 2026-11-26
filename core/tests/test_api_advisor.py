@@ -390,6 +390,24 @@ def test_cart_saved_sent_and_counted(app):
     v = call(app, "GET", "/api/cart")
     assert v["items"][0]["bought"] == 10
     assert repo.get_setting("cart.bought") == {"c1": 10}
+    # send: returns at once; the file is written in the background
+    import time
+    from goldintel.api.server import App as _App
+    calls = []
+
+    class Fake:
+        def write_soon(self):
+            calls.append(1)
+            return True
+
+        def trigger(self):
+            pass
+    old, _App.datafile_worker = _App.datafile_worker, Fake()
+    try:
+        r = call(app, "POST", "/api/cart", None, _j.dumps({"items": items[:1], "send": True}).encode())
+        assert r["sending"] is True and calls == [1]
+    finally:
+        _App.datafile_worker = old
     more = [{"k": "c2", "group": "craft", "id": 2592, "q": 20, "max": 300, "from": "vendor", "to": "", "why": "5x Bolt"},
             {"k": "c3", "group": "flip", "id": 2589, "q": 5, "max": 90, "from": "horde", "to": "horde", "sell": 130},
             {"k": "c4", "group": "bogus", "id": 1, "q": 1, "max": 1, "from": "horde"}]

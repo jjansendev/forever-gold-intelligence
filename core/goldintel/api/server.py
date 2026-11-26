@@ -819,13 +819,17 @@ class App:
             items.append(it)
         s.repo.set_setting("cart", items)
         s.repo.commit()
-        out = {"saved": len(items)}
+        out = {"saved": len(items), "sending": False}
+        view = cart_view(s.repo)
         if App.datafile_worker:
             if b.get("send"):
-                out["addon_data"] = App.datafile_worker.run_once(force=True)
+                App.datafile_worker.write_soon()          # the page polls /api/addon-data for the result
+                out["sending"] = True
             else:
                 App.datafile_worker.trigger()
-        return {**out, **cart_view(s.repo)}
+        else:
+            view["addon_data"] = {"state": "disabled"}
+        return {**view, **out}
 
     def save_shopping_list(self, s, q, b):
         """The Shopping List page's recipes, kept here too so the in-game AH panel can show them."""

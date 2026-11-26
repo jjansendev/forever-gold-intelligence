@@ -1177,11 +1177,31 @@ const Cart = {
     this.changed();
   },
   async save(send) {
+    if (send) { this.sending = true; this.sent = null; this.changed(); }
+    const since = Date.now() - 2000;
     try {
       const r = await post("/api/cart", { items: this.items, send: !!send });
       this.items = r.items;
-      if (send) this.sent = r.addon_data || { state: "not_written" };
-    } catch (e) { toast(e.message); }
+      if (send && !r.sending) { this.sending = false; this.sent = r.addon_data || { state: "disabled" }; }
+      else if (send) this.waitForFile(since);
+    } catch (e) {
+      this.sending = false;
+      if (send) this.sent = { state: "error", error: /not found|404/i.test(e.message) ? "the app is older than this page: quit and restart Gold Intel, then try again" : e.message };
+      toast("Couldn't send the cart: " + e.message);
+    }
+    this.changed();
+  },
+  // the app writes the file in the background; ask until it says it's done (up to 2 minutes)
+  async waitForFile(since) {
+    for (let i = 0; i < 80; i++) {
+      await new Promise((res) => setTimeout(res, 1500));
+      let st;
+      try { st = await apiFetch("/api/addon-data"); } catch { continue; }
+      const done = (st.state === "ok" && st.written_at >= since) || ((st.state === "error" || st.state === "no_addon") && (st.checked_at || 0) >= since);
+      if (done) { this.sending = false; this.sent = st; this.changed(); if (st.state === "ok") toast("Cart sent to the game. In WoW: /gi save"); return; }
+    }
+    this.sending = false;
+    this.sent = { state: "error", error: "the app is still writing the file; check Settings → In-game data" };
     this.changed();
   },
   put(e) {
@@ -1222,8 +1242,11 @@ function cartCard(onlyGroup) {
     const left = (c) => Math.max(0, c.q - (c.bought || 0));
     const cost = items.filter((c) => c.from !== "vendor").reduce((a, c) => a + c.max * left(c), 0);
     const st = Cart.sent;
-    const sent = st ? (st.state === "ok" ? `Sent ${new Date(st.written_at).toLocaleTimeString()}. In WoW: /gi save (or /reload), open the Auction House at the house to buy at: Gold Intel panel → Shopping tab, grouped like here. Click a row, then Buy.`
-      : st.state === "no_addon" ? "Couldn't find the addon folder to write to: check Settings → In-game data." : "The in-game data file isn't turned on (Settings → In-game data).") : "";
+    const sent = Cart.sending ? "Writing the in-game file… (this can take up to a minute with a lot of price data)"
+      : st ? (st.state === "ok" ? `✓ Sent at ${new Date(st.written_at).toLocaleTimeString()}. In WoW: /gi save (or /reload), then open the Auction House at the house to buy at: Gold Intel window → Cart, grouped like here. Click a row, then Buy.`
+      : st.state === "no_addon" ? "Couldn't find the addon folder to write to. Check Settings → In-game data (the app needs to know where WoW is)."
+      : st.state === "disabled" ? "The in-game data file is turned off in this app (GOLDINTEL_ADDON_DATA=0)."
+      : "Couldn't send: " + (st.error || "unknown error")) : "";
     const groups = Object.keys(CART_GROUPS).filter((g) => items.some((c) => c.group === g));
     const sections = groups.map((g) => {
       const rows = items.filter((c) => c.group === g);
@@ -1250,8 +1273,8 @@ function cartCard(onlyGroup) {
         h("span", {}, "Up to ", money(cost), " to spend at auction houses"),
         h("span", { class: "row", style: { gap: "6px" } },
           h("button", { onclick: () => { if (confirm("Empty the whole cart?")) { Cart.items = []; Cart.save(true); } } }, "Clear all"),
-          h("button", { class: "primary", onclick: () => Cart.save(true) }, "Send to game"))),
-      sent ? h("p", { class: "note" }, sent) : null));
+          h("button", { class: "primary", disabled: !!Cart.sending, onclick: () => Cart.save(true) }, Cart.sending ? "Sending…" : "Send to game"))),
+      sent ? h("p", { class: "note", style: { color: st && st.state !== "ok" && !Cart.sending ? "var(--warn)" : "" } }, sent) : null));
   }
   paint.el = el; Cart.subscribe(paint); paint();
   return el;
