@@ -184,3 +184,28 @@ def test_rollups_let_other_writers_in(tmp_path):
     other.close()
     t.join()
     assert not errors and done and done[0] >= 300
+
+
+def test_backfill_top_ups_dont_throw_away_cached_analysis(tmp_path):
+    from goldintel.market.analysis import data_token, invalidate
+    _, repo, ing = setup(tmp_path)
+    scan(ing, "forever.us.pvp.horde", NOW - H, range(1, 11), "a")
+    invalidate()
+    before = data_token(repo)
+    payload = json.dumps({"observed_at": NOW, "complete": False, "observations": [
+        {"item_id": 1, "quantity": 1, "unit_buyout": 5, "auction_ref": "fyi:1", "listing_count": 1}]}).encode()
+    IngestService(repo, clock=lambda: NOW).import_bytes("ahfyi", payload, parser="json", market_id="forever.us.pvp.horde",
+                                                        scope="item-list")
+    invalidate()
+    assert data_token(repo) == before                    # an auctionhouse.fyi item doesn't change the token
+    scan(ing, "forever.us.pvp.horde", NOW, range(1, 3), "b")
+    invalidate()
+    assert data_token(repo) != before                    # your own scan does
+
+
+def test_slow_requests_are_recorded(tmp_path):
+    db, repo, _ = setup(tmp_path)
+    App.note_timing("GET", "/api/overview", 2.5, 4096)
+    App.note_timing("GET", "/api/flips", 0.2, 10)          # fast: not recorded
+    p = App(db).dispatch("GET", "/api/perf", {}, b"")
+    assert p["slow"][0]["path"] == "/api/overview" and all(x["path"] != "/api/flips" for x in p["slow"])

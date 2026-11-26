@@ -177,7 +177,9 @@ def data_token(repo: SQLiteRepository) -> tuple:
     t = _TOKENS.get(db)
     mono = time.monotonic()
     if t is None or mono - t[0] > 1.0:
-        r = repo.one("SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch) b, "
+        # auctionhouse.fyi top-ups arrive one item per second during a backfill; counting them here
+        # threw away every cached analysis each second. They count once the run's rollup lands.
+        r = repo.one("SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b, "
                      "(SELECT value FROM user_setting WHERE key='rollup_version') v")
         t = (mono, (db, r["b"], r["v"]) if r else (db,))
         _TOKENS[db] = t

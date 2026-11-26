@@ -270,6 +270,42 @@ def write(path: Path, data: dict) -> int:
 
 
 # ── background writer ──────────────────────────────────────────────────────
+def _child_main(db_path: str, out_path: str) -> None:
+    """Entry point of the separate build process: build, write, print a JSON summary."""
+    import json as _json
+    from ..services import Services
+    repo = SQLiteRepository(db_path)
+    try:
+        data = build(Services(repo))
+        size = write(Path(out_path), data)
+        print(_json.dumps({"bytes": size, "markets": {k: len(v["items"]) for k, v in data["markets"].items()}}))
+    finally:
+        repo.close()
+
+
+def _build_elsewhere(db_path: str, out_path: Path, timeout_s: int = 600) -> dict | None:
+    """Build the file in its own Python process, so the dashboard keeps all of the app's CPU while it
+    runs (Python threads share one CPU core for Python code). None: do it in-process instead."""
+    import json as _json
+    import subprocess
+    import sys
+    if getattr(sys, "frozen", False) or os.environ.get("GOLDINTEL_ADDON_DATA_PROCESS", "1") == "0":
+        return None
+    core = str(Path(__file__).resolve().parents[2])
+    env = {**os.environ, "PYTHONPATH": core + os.pathsep + os.environ.get("PYTHONPATH", "")}
+    try:
+        r = subprocess.run([sys.executable, "-c", "import sys; from goldintel.companion.datafile import _child_main; "
+                            "_child_main(sys.argv[1], sys.argv[2])", db_path, str(out_path)],
+                           capture_output=True, text=True, timeout=timeout_s, env=env, cwd=core)
+        if r.returncode != 0:
+            log.warning("addon data build process failed: %s", (r.stderr or "").strip()[-400:])
+            return None
+        return _json.loads(r.stdout.strip().splitlines()[-1])
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        log.warning("addon data build process: %s", e)
+        return None
+
+
 class DataFileWorker:
     """Rewrites the file when the data changes (checked every 2 minutes; at most every 5)."""
 
@@ -316,12 +352,15 @@ class DataFileWorker:
             if not force and time.monotonic() - self._last_at < self.min_gap_s:
                 return {"state": "waiting"}
             t0 = time.monotonic()
-            data = build(Services(repo))
-            size = write(target / FILE, data)
+            res = _build_elsewhere(self.db_path, target / FILE)
+            where = "separate process"
+            if res is None:                 # Windows app (frozen) or the child failed: build here
+                data = build(Services(repo))
+                res = {"bytes": write(target / FILE, data), "markets": {k: len(v["items"]) for k, v in data["markets"].items()}}
+                where = "app"
             self._last_token, self._last_at = token, time.monotonic()
-            st = {"state": "ok", "path": str(target / FILE), "written_at": now_ms(), "bytes": size,
-                  "markets": {k: len(v["items"]) for k, v in data["markets"].items()},
-                  "seconds": round(time.monotonic() - t0, 1)}
+            st = {"state": "ok", "path": str(target / FILE), "written_at": now_ms(), "bytes": res["bytes"],
+                  "markets": res["markets"], "seconds": round(time.monotonic() - t0, 1), "where": where}
             repo.set_setting("addon_data", st)
             return st
         except Exception as e:  # noqa: BLE001

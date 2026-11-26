@@ -129,6 +129,7 @@ class App:
         r("POST", r"/api/app-update/check", self.app_update_check)
         r("POST", r"/api/app-update/install", self.app_update_install)
         r("POST", r"/api/app-update/seen", self.app_update_seen)
+        r("GET", r"/api/perf", self.perf)
         r("POST", r"/api/hub", self.hub_update)
         r("GET", r"/api/shuffles", lambda s, q, b: s.shuffles(
             self.market(s, q, True), character_id=_int(q, "character"), depth=_int(q, "depth", 3) or 3,
@@ -203,7 +204,8 @@ class App:
                            r"characters|portfolio|vendor-flips|swing|flip-tracker|events/\d+/plan|shopping-list|best-days|my-items|scorecard|briefing|sales)(/|$)")
     CACHE_TTL_S = 300
     _cache_epoch = 0
-    NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/cart", "/api/deals/seen", "/api/addon-data"})   # change no page data          # bumped by background jobs that change results without a new batch
+    NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/cart", "/api/deals/seen", "/api/addon-data",
+                               "/api/app-update/check", "/api/app-update/seen", "/api/app-update/install"})   # change no page data          # bumped by background jobs that change results without a new batch
 
     def _fingerprint(self, s) -> str:
         r = s.repo.one("""SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b,
@@ -809,6 +811,25 @@ class App:
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
         return {"ok": True, "installing": info.get("latest")}
 
+    _timings: list = []
+
+    @classmethod
+    def note_timing(cls, method: str, path: str, secs: float, size: int) -> None:
+        """Slow requests (over 1 s), newest last, for Settings > Speed and the log."""
+        if secs < 1.0:
+            return
+        log.warning("slow request: %s %s took %.1fs (%d KB)", method, path, secs, size // 1024)
+        cls._timings.append({"at": now_ms(), "path": path, "seconds": round(secs, 2), "kb": size // 1024})
+        del cls._timings[:-40]
+
+    def perf(self, s, q, b):
+        jobs = {k: s.repo.get_setting(k) for k in ("addon_data", "ahfyi_backfill")}
+        return {"slow": list(reversed(App._timings)),
+                "jobs": {"in_game_file_seconds": (jobs["addon_data"] or {}).get("seconds"),
+                         "in_game_file_where": (jobs["addon_data"] or {}).get("where"),
+                         "backfill": (jobs["ahfyi_backfill"] or {}).get("state")},
+                "threads": sorted(t.name for t in threading.enumerate() if t.name.startswith("goldintel"))}
+
     def app_update_seen(self, s, q, b):
         r = s.repo.get_setting("app_update_result")
         if r:
@@ -1000,9 +1021,12 @@ def make_handler(app: App, token: str | None, local_only: bool = True):
             if n > MAX_BODY:
                 return self._send(413, b'{"error":"body too large"}')
             body = self.rfile.read(n) if n else b""
+            t0 = time.monotonic()
             try:
                 out = app.dispatch(method, urllib.parse.unquote(u.path), q, body)
-                self._send(200, json.dumps(out, default=str).encode())
+                data = json.dumps(out, default=str).encode()
+                self._send(200, data)
+                App.note_timing(method, u.path, time.monotonic() - t0, len(data))
             except ApiError as e:
                 self._send(e.status, json.dumps({"error": str(e)}).encode())
             except Exception:  # noqa: BLE001

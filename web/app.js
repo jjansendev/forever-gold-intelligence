@@ -2462,6 +2462,20 @@ function addonDataCard() {
   return card(["In-game data", info("GoldIntelData.lua in your GoldIntel addon folder. Addons can't fetch data while WoW runs, so the app writes this file and WoW loads it on login and on every UI reload.")], body);
 }
 
+function speedCard() {
+  const body = h("div", {}, loading());
+  (async () => {
+    let p;
+    try { p = await apiFetch("/api/perf"); } catch (e) { body.replaceChildren(errorBox(e)); return; }
+    body.replaceChildren(
+      h("div", { class: "sub" }, `In-game file: last build ${p.jobs.in_game_file_seconds ?? "?"} s (${p.jobs.in_game_file_where || "not built yet"}) · price-history top-up: ${p.jobs.backfill || "idle"}`),
+      p.slow.length ? table([{ key: "path", label: "Page data" }, { key: "seconds", label: "Seconds", num: true }, { key: "kb", label: "KB", num: true },
+        { key: "at", label: "When", render: (r) => age(r.at) }], p.slow, { id: "slowreq", limit: 15 })
+        : h("p", { class: "note" }, "No slow requests since the app started (anything over 1 second is listed here)."));
+  })();
+  return card(["Speed", info("Requests that took over a second since the app started, slowest pages first. Send a screenshot of this if pages feel slow.")], body);
+}
+
 function appUpdateCard() {
   const body = h("div", {}, loading());
   const box = card(["App updates", info("Windows: new versions are published by the Gold Intel build, checked hourly and when the app opens, verified against their checksum and installed silently. Mac: the app checks GitHub hourly; Update now pulls the new code (never over files you changed by hand), copies the new addon into your WoW folder and restarts. Your data, keys and settings are kept either way.")], body);
@@ -2614,7 +2628,7 @@ route("settings", "Settings & Data", async () => {
       card("Data quality", table([{ key: "kind", label: "Issue" }, { key: "n", label: "Count", num: true }], st.quality_issues, { id: "dq", empty: "No data-quality issues recorded." })),
       card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); msg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save")),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),
-    appUpdateCard(),
+    appUpdateCard(), speedCard(),
     addonDataCard(),
     hubCard(),
     keysCard(),
