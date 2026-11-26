@@ -202,3 +202,24 @@ def test_quest_sync_weekly_and_failure(tmp_path):
     st = questdb.run_sync(db, http=HttpClient(bad, retries=0), clock=lambda: t[0], force=True)
     assert st["state"] == "waiting" and "unavailable" in st["message"]
     assert SQLiteRepository(db).one("SELECT COUNT(*) n FROM quest_item")["n"] == 3     # old data kept
+
+
+def test_spending_plan_from_the_cart_only(tmp_path):
+    svc = build()
+    full = svc.cross_ah(HORDE)["opportunities"]
+    keys = {(o["item_key"], o["direction"]) for o in full}
+    assert (str(CHEAP_AT_NEUTRAL), "neutral -> horde") in keys and (str(CHEAP_AT_HORDE), "horde -> neutral") in keys
+    # nothing in the cart: an empty plan that says so
+    r = svc.cross_ah(HORDE, capital=1_000_000, plan_filter={"from_cart": True})
+    assert r["plan_cart"]["items"] == 0 and r["plan"]["rows"] == []
+    # only the cart's item, capped at the cart's quantity; a cart item that isn't a flip today is reported
+    svc.repo.set_setting("cart", [
+        {"k": "a", "group": "cross", "id": CHEAP_AT_HORDE, "q": 4, "max": 2000, "from": "horde", "to": "neutral", "name": "B"},
+        {"k": "b", "group": "cross", "id": SAME, "q": 5, "max": 2000, "from": "neutral", "to": "horde", "name": "Same"},
+        {"k": "c", "group": "craft", "id": CHEAP_AT_NEUTRAL, "q": 9, "max": 2000, "from": "horde", "to": ""}])
+    r = svc.cross_ah(HORDE, capital=1_000_000, plan_filter={"from_cart": True})
+    rows = r["plan"]["rows"]
+    assert [x["item_key"] for x in rows] == [str(CHEAP_AT_HORDE)] and rows[0]["units"] == 4
+    assert r["plan_cart"]["used"] == 1 and [m["name"] for m in r["plan_cart"]["missing"]] == ["Same"]
+    # without from_cart the plan picks from every flip as before
+    assert len(svc.cross_ah(HORDE, capital=1_000_000)["plan"]["rows"]) == 2

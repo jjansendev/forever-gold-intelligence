@@ -1033,7 +1033,11 @@ function marketLabel(id) {
 
 route("cross", "Neutral ⇄ Faction Flips", async () => {
   if (!state.market) return noMarket();
-  const fs = store.get("cross.filters", { dir: "both", minProfit: "", minRoi: "15", demand: "any", capital: "", share: "100", quest: "any" });
+  const fs = store.get("cross.filters", { dir: "both", minProfit: "", minRoi: "15", demand: "any", capital: "", share: "100", quest: "any", planFrom: "cart" });
+  const planFrom = h("select", {}, [["cart", "My cart"], ["all", "All flips (best return first)"]]
+    .map(([v, l]) => h("option", { value: v, selected: v === (fs.planFrom || "cart") }, l)));
+  // the cart's Neutral/Faction items, as a short code so a cached plan is never reused after the cart changes
+  const cartSig = () => { let x = 0; for (const c of Cart.items) if (c.group === "cross") for (const ch of `${c.id}${c.from}${c.to}${c.q}`) x = (x * 31 + ch.charCodeAt(0)) | 0; return (x >>> 0).toString(36); };
   const questSel = h("select", {}, [["any", "All items"], ["all", "Quest items only"], ["side", "Quest items wanted on the selling side"]]
     .map(([v, l]) => h("option", { value: v, selected: v === (fs.quest || "any") }, l)));
   const demandSel = h("select", {}, [["any", "Any (incl. unknown)"], ["known", "Known demand only"], ["low", "Low or better"], ["medium", "Medium or better"], ["high", "High"]]
@@ -1053,7 +1057,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
   const scanLine = (label, s) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
     h("span", {}, label), s ? fresh(s.observed_at, 6) : h("span", { class: "pill bad" }, "never scanned"));
   async function load() {
-    const f = { dir: dir.value, minProfit: minProfit.value, minRoi: minRoi.value, demand: demandSel.value, capital: capital.value, share: share.value, quest: questSel.value };
+    const f = { dir: dir.value, minProfit: minProfit.value, minRoi: minRoi.value, demand: demandSel.value, capital: capital.value, share: share.value, quest: questSel.value, planFrom: planFrom.value };
     store.set("cross.filters", f);
     out.replaceChildren(loading("Comparing auction houses…"));
     try {
@@ -1061,7 +1065,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
       const cap = f.capital.trim() ? parseMoney(f.capital) : 0;
       if (f.capital.trim() && !cap) { out.replaceChildren(h("div", { class: "card empty" }, "Couldn't read the capital. Use e.g. 500g, 120g 50s or 25000 (copper).")); return; }
       const sh = Math.min(100, Math.max(5, +f.share || 100)) / 100;
-      const d = await api("/api/cross-ah?" + mq("&min_roi=" + roi + (cap ? `&capital=${cap}&max_share=${sh}&dir=${f.dir}&demand=${f.demand}&min_profit=${f.minProfit ? parseMoney(f.minProfit) : 0}&quest=${f.quest}` : "")));
+      const d = await api("/api/cross-ah?" + mq("&min_roi=" + roi + (cap ? `&capital=${cap}&max_share=${sh}&dir=${f.dir}&demand=${f.demand}&min_profit=${f.minProfit ? parseMoney(f.minProfit) : 0}&quest=${f.quest}&plan_from=${f.planFrom}${f.planFrom === "cart" ? "&cv=" + cartSig() : ""}` : "")));
       if (!d.pairs.length) {
         out.replaceChildren(h("div", { class: "card empty" }, "Choose your faction or neutral market in the market selector (top right). Provisional Blizzard houses can't be paired until they're matched to your market."));
         return;
@@ -1096,7 +1100,13 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
         : pct(r.roi);
       const suspect = p ? p.rows.filter((r) => r.roi >= CHECK_ROI) : [];
       const suspectProfit = suspect.reduce((a, r) => a + r.profit, 0);
-      const planCard = p ? card(["Spending plan for " + fmtGold(p.capital), info("Your capital split across these flips: the units that return the most per gold are bought first (the cheapest listings of the best-margin items), up to what each house can absorb" + (p.max_share < 1 ? ` and ${pct(p.max_share)} of your capital per item` : "") + ". Expected profit assumes every unit sells at the price shown.")],
+      const pc = d.plan_cart;
+      const fromCart = !!pc;
+      const planCard = p && fromCart && pc.items === 0 ? card(["Spending plan for " + fmtGold(p.capital)],
+          h("div", { class: "empty" }, "Your cart has no Neutral ⇄ Faction items yet. Press + Cart on the rows you want to buy (and set how many in the cart); the plan then spends your capital on those only. Or choose “All flips” under Plan from."))
+        : p ? card([fromCart ? `Spending plan for ${fmtGold(p.capital)} from your cart (${pc.used} of ${pc.items} item${pc.items === 1 ? "" : "s"})` : "Spending plan for " + fmtGold(p.capital),
+          info((fromCart ? "Only the Neutral ⇄ Faction items in your cart, up to the quantity set in the cart. " : "") + "Your capital split across these flips: the units that return the most per gold are bought first (the cheapest listings of the best-margin items), up to what each house can absorb" + (p.max_share < 1 ? ` and ${pct(p.max_share)} of your capital per item` : "") + ". Expected profit assumes every unit sells at the price shown.")],
+        fromCart && pc.missing.length ? h("p", { class: "note", style: { color: "var(--warn)" } }, `Not in today's flips (the price moved, it sold out, or it's no longer profitable after the cut): ${pc.missing.map((m) => m.name || "item " + m.item_key).join(", ")}. The plan leaves them out.`) : null,
         h("div", { class: "grid g4" },
           h("div", {}, h("div", { class: "sub" }, "Spend"), h("div", { class: "kpi" }, money(p.spent))),
           h("div", {}, h("div", { class: "sub" }, "Left over"), h("div", { class: "kpi" }, money(p.left))),
@@ -1120,7 +1130,16 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
           } })
           : h("div", { class: "empty" }, "Nothing to buy with this amount."),
         p.rows.length ? h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "8px" } },
-          h("button", { class: "primary", onclick: () => {
+          fromCart ? h("button", { class: "primary", title: "Sets each cart item to the quantity and price limit in this plan, ready to Send to game", onclick: () => {
+            let n = 0;
+            for (const r of p.rows) {
+              const [from, to] = r.direction.split(" -> ");
+              const c = Cart.items.find((x) => x.group === "cross" && String(x.id) === String(r.item_key) && x.from === from && x.to === to);
+              if (c) { c.q = r.units; c.max = r.max_buy; n++; }
+            }
+            Cart.save(false); toast(`Cart updated: ${n} item${n === 1 ? "" : "s"} set to this plan. Items the plan didn't fund keep their quantity.`);
+          } }, "Set cart to this plan")
+          : h("button", { class: "primary", onclick: () => {
             const adds = p.rows.map((r) => { const o = d.opportunities.find((x) => x.item_key === r.item_key && x.direction === r.direction); if (!o) return null;
               const [from, to] = o.direction.split(" -> "); return { group: "cross", id: +o.item_key, name: o.name, q: r.units, max: r.max_buy, from, to, sell: o.sell_unit }; }).filter(Boolean);
             Cart.addMany(adds); toast(`Added ${adds.length} item${adds.length === 1 ? "" : "s"} to the cart`);
@@ -1155,6 +1174,10 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
   dir.addEventListener("change", load);
   demandSel.addEventListener("change", load);
   questSel.addEventListener("change", load);
+  planFrom.addEventListener("change", load);
+  let lastSig = null;
+  const replan = () => { if (planFrom.value !== "cart" || !capital.value.trim()) return; const sig = cartSig(); if (lastSig !== null && sig !== lastSig) load(); lastSig = sig; };
+  replan.el = out; Cart.subscribe(replan);
   load();
   return h("div", { class: "grid" },
     h("div", { class: "toolbar" }, h("label", {}, "Direction", dir), h("label", {}, "Min profit", minProfit), h("label", {}, "Min ROI %", minRoi),
@@ -1162,6 +1185,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
       h("label", { title: "Items quests ask you to bring (QuestieDB's Forever quest data). Questers buy these steadily, and faction-only quests often leave a gap between houses." }, "Items", questSel),
       h("label", { title: "How much gold you'll spend. Each row then shows what that amount buys, and a plan splits it across rows." }, "Capital", capital), useGold,
       h("label", { title: "Most of your capital to put into one item in the plan" }, "Max per item %", share),
+      h("label", { title: "My cart: the plan spends only on the Neutral ⇄ Faction items you added with + Cart. All flips: it picks from every row that passes your filters." }, "Plan from", planFrom),
       h("button", { class: "primary", onclick: load }, "Apply")),
     h("p", { class: "note" }, "Buy at one auction house, carry the items to the other and sell. Any character can use the Neutral house in Gadgetzan, Booty Bay or Everlook; it keeps 15% of each sale, faction houses keep 5%. Sell prices use the lower of the other house's current lowest listing and its 30-day median, and quantities are capped at what that house can absorb. Enter your capital to see what you can actually afford: each row then shows units your gold buys (of the total worth buying), and a spending plan splits it across the best rows."),
     cartEl, out);

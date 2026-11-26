@@ -1130,11 +1130,37 @@ class Services:
                     o["explanation"].append(f"only {sf.title()} quests (plus either-faction ones) ask for it: "
                                             f"buyers at the {sf.title()} house")
         share = min(1.0, max(0.05, max_share)) if max_share else 1.0
-        plan = plan_capital([o for o in opps if _passes(o, plan_filter or {})], capital, share) if capital else None
+        plan_cart = None
+        if capital and (plan_filter or {}).get("from_cart"):
+            # the plan only spends on what you put in the cart (Neutral/Faction rows), up to each
+            # entry's quantity; the page's filters don't apply (you picked these)
+            want = {}
+            for c in self.repo.get_setting("cart") or []:
+                if c.get("group", "cross") == "cross":
+                    want[(str(c["id"]), f"{c['from']} -> {c['to']}")] = (int(c["q"]), c.get("name") or "")
+            chosen = []
+            for o in opps:
+                q = want.get((o["item_key"], o["direction"]))
+                if not q:
+                    continue
+                tiers, left = [], q[0]
+                for unit, qty in o.get("tiers") or []:
+                    if left <= 0:
+                        break
+                    tiers.append((unit, min(qty, left)))
+                    left -= min(qty, left)
+                chosen.append({**o, "tiers": tiers})
+            found = {(o["item_key"], o["direction"]) for o in chosen}
+            plan_cart = {"items": len(want), "used": len(chosen),
+                         "missing": [{"item_key": k[0], "direction": k[1], "name": v[1]}
+                                     for k, v in want.items() if k not in found]}
+            plan = plan_capital(chosen, capital, share)
+        else:
+            plan = plan_capital([o for o in opps if _passes(o, plan_filter or {})], capital, share) if capital else None
         for o in opps:
             o.pop("tiers", None)
         return {"pairs": pairs_out, "opportunities": opps, "evaluated": evaluated, "min_roi": roi,
-                "capital": capital, "plan": plan, "quest_data": self.repo.get_setting("questdb_sync") or None,
+                "capital": capital, "plan": plan, "plan_cart": plan_cart, "quest_data": self.repo.get_setting("questdb_sync") or None,
                 "rejection_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common(6)],
                 "fees": {"cut_rate": FEES.cut_rate}}
 
