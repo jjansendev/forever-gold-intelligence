@@ -367,12 +367,16 @@ function paintUpdatePill(kind) {
 }
 let pendingVersion = null;
 let pollCount = 0;
+let bootSeen = null;
 async function pollVersion() {
   if (document.visibilityState !== "visible") return;
   let v;
   try { v = await api("/api/version"); } catch { return; /* server restarting */ }
   paintBackfill(v.backfill);
-  if (seen === null) { seen = { game: v.game, market: v.market }; paintDealBadge(); return; }
+  // the app restarted (an update installed itself): load the new page code
+  if (v.boot && bootSeen && v.boot !== bootSeen) { location.reload(); return; }
+  bootSeen = v.boot || bootSeen;
+  if (seen === null) { seen = { game: v.game, market: v.market }; paintDealBadge(); paintAppUpdate(); return; }
   if (++pollCount % 12 === 0) paintDealBadge();          // about once a minute
   if (pollCount % 120 === 1) paintAppUpdate();           // about every 10 minutes (server checks GitHub hourly, and again when the app opens)
   const gameChanged = v.game !== seen.game, marketChanged = v.market !== seen.market;
@@ -2493,6 +2497,9 @@ function appUpdateCard() {
         h("button", { onclick: async () => { msg.textContent = "Checking…"; try { load(await post("/api/app-update/check", {})); paintAppUpdate(); } catch (e) { msg.textContent = e.message; } } }, "Check now"),
         msg),
       u.checked_at ? h("div", { class: "sub" }, "Last checked ", age(u.checked_at), u.error ? ` · couldn't reach GitHub (${u.error})` : "") : null,
+      mac ? h("label", { class: "row", style: { gap: "6px", alignItems: "center", marginTop: "6px" } },
+        h("input", { type: "checkbox", checked: !!u.auto, onchange: async (e) => { try { load(await post("/api/app-update/auto", { on: e.target.checked })); } catch (err) { msg.textContent = err.message; } } }),
+        "Install updates automatically (checked hourly; the app restarts by itself in a few seconds, then type /reload in WoW)") : null,
       u.dirty ? h("p", { class: "note", style: { color: "var(--warn)" } }, "Some Gold Intel files were changed by hand, so an update could stop with an error. Undo those changes, or ask for help.") : null,
       u.newer && u.notes ? h("pre", { class: "note", style: { whiteSpace: "pre-wrap" } }, u.notes) : null);
   }

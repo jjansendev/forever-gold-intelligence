@@ -129,6 +129,7 @@ class App:
         r("POST", r"/api/app-update/check", self.app_update_check)
         r("POST", r"/api/app-update/install", self.app_update_install)
         r("POST", r"/api/app-update/seen", self.app_update_seen)
+        r("POST", r"/api/app-update/auto", self.app_update_auto)
         r("GET", r"/api/perf", self.perf)
         r("POST", r"/api/hub", self.hub_update)
         r("GET", r"/api/shuffles", lambda s, q, b: s.shuffles(
@@ -205,7 +206,8 @@ class App:
     CACHE_TTL_S = 300
     _cache_epoch = 0
     NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/cart", "/api/deals/seen", "/api/addon-data",
-                               "/api/app-update/check", "/api/app-update/seen", "/api/app-update/install"})   # change no page data          # bumped by background jobs that change results without a new batch
+                               "/api/app-update/check", "/api/app-update/seen", "/api/app-update/install",
+                               "/api/app-update/auto"})   # change no page data          # bumped by background jobs that change results without a new batch
 
     def _fingerprint(self, s) -> str:
         r = s.repo.one("""SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b,
@@ -284,7 +286,7 @@ class App:
                       (SELECT COUNT(*) FROM recipe) r,
                       (SELECT IFNULL(MAX(observed_at),0) FROM gold_snapshot) g,
                       (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source='addon') a,
-                      (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch) b,
+                      (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b,
                       (SELECT value FROM user_setting WHERE key='rollup_version') p""")
         aw = s.repo.get_setting("autowatch") or {}
         bf = s.repo.get_setting("ahfyi_backfill") or {}
@@ -292,7 +294,8 @@ class App:
         market = f"{r['b']}-{r['p']}"
         return {"version": f"{game}|{market}", "game": game, "market": market,
                 "last_import": aw.get("imported_at"), "watch_state": aw.get("state"),
-                "backfill": {"state": bf.get("state"), "done": bf.get("done"), "total": bf.get("total")}}
+                "backfill": {"state": bf.get("state"), "done": bf.get("done"), "total": bf.get("total")},
+                "boot": App.BOOT}          # changes when the app restarts (e.g. after an update): the page reloads
 
     def flips(self, s, q, b):
         st = q.get("strategy", "balanced")
@@ -774,6 +777,7 @@ class App:
         if cur or git:
             out.update({k: v for k, v in last.items() if not (cur and k == "current")})
         out["last_install"] = s.repo.get_setting("app_update_result")
+        out["auto"] = bool(s.repo.get_setting("app_update_auto", True)) if git else False
         return out
 
     def app_update_check(self, s, q, b):
@@ -785,21 +789,13 @@ class App:
     def app_update_install(self, s, q, b):
         import subprocess
         import sys
-        from ..appupdate import git_install, git_mode, restart_in_place
+        from ..appupdate import git_mode
         info = self.app_update(s, q, b)
         if info.get("mode") == "git" and git_mode():
             try:
-                r = git_install()
-            except Exception as e:  # noqa: BLE001 - shown to the user
-                msg = str(e)
-                if "local changes" in msg or "would be overwritten" in msg or "Not possible to fast-forward" in msg:
-                    msg = "files in your Gold Intel folder were changed by hand; undo those changes (or ask for help), then update again"
-                raise ApiError(409, "Couldn't update: " + msg) from None
-            s.repo.set_setting("app_update_result", {**r, "at": now_ms(), "seen": False})
-            s.repo.set_setting("app_update", {**(s.repo.get_setting("app_update") or {}), "newer": False, "behind": 0,
-                                              "current": r["to"]})
-            s.repo.commit()
-            restart_in_place()
+                r = git_update_now(s.repo)
+            except RuntimeError as e:
+                raise ApiError(409, str(e)) from None
             return {"ok": True, "restarting": True, **r}
         if not info.get("enabled") or not getattr(sys, "frozen", False):
             raise ApiError(409, "App updates apply to the installed Windows version.")
@@ -812,6 +808,7 @@ class App:
         return {"ok": True, "installing": info.get("latest")}
 
     _timings: list = []
+    BOOT = f"{os.getpid()}-{int(time.time())}"
 
     @classmethod
     def note_timing(cls, method: str, path: str, secs: float, size: int) -> None:
@@ -829,6 +826,14 @@ class App:
                          "in_game_file_where": (jobs["addon_data"] or {}).get("where"),
                          "backfill": (jobs["ahfyi_backfill"] or {}).get("state")},
                 "threads": sorted(t.name for t in threading.enumerate() if t.name.startswith("goldintel"))}
+
+    def app_update_auto(self, s, q, b):
+        on = bool((_json(b) or {}).get("on"))
+        s.repo.set_setting("app_update_auto", on)
+        s.repo.commit()
+        if on and App.update_checker is not None:
+            App.update_checker.check_soon()          # installs right away if an update is waiting
+        return self.app_update(s, q, b)
 
     def app_update_seen(self, s, q, b):
         r = s.repo.get_setting("app_update_result")
@@ -962,6 +967,24 @@ def cart_view(repo) -> dict:
     return {"items": items, "addon_data": repo.get_setting("addon_data")}
 
 
+def git_update_now(repo) -> dict:
+    """Pull, update the addon in WoW, note the result and restart this app with the new code."""
+    from ..appupdate import git_install, restart_in_place
+    try:
+        r = git_install()
+    except Exception as e:  # noqa: BLE001 - shown to the user
+        msg = str(e)
+        if "local changes" in msg or "would be overwritten" in msg or "Not possible to fast-forward" in msg:
+            msg = "files in your Gold Intel folder were changed by hand; undo those changes (or ask for help), then update again"
+        raise RuntimeError("Couldn't update: " + msg) from None
+    repo.set_setting("app_update_result", {**r, "at": now_ms(), "seen": False})
+    repo.set_setting("app_update", {**(repo.get_setting("app_update") or {}), "newer": False, "behind": 0, "current": r["to"]})
+    repo.commit()
+    log.info("updated %s -> %s; restarting", r["from"], r["to"])
+    restart_in_place()
+    return r
+
+
 def _json(b: bytes) -> dict:
     try:
         d = json.loads(b.decode("utf-8") or "{}")
@@ -1083,6 +1106,13 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
             try:
                 repo.set_setting("app_update", {**r, "checked_at": now_ms()})
                 repo.commit()
+                # Mac: install by itself when it's on (the default) and nothing was edited by hand
+                if (r.get("mode") == "git" and r.get("newer") and not r.get("dirty")
+                        and repo.get_setting("app_update_auto", True)):
+                    try:
+                        git_update_now(repo)
+                    except RuntimeError as e:
+                        log.warning("automatic update: %s", e)
             finally:
                 repo.close()
         App.update_checker = UpdateChecker(save)
