@@ -140,3 +140,65 @@ def test_capital_plan_uses_only_rows_that_pass_the_filters():
     assert sum(r["cost"] for r in p["rows"]) == p["spent"]
     none = svc.cross_ah(HORDE, capital=40_000, plan_filter={"demand": "high"})["plan"]
     assert none["rows"] == [] and none["spent"] == 0 and none["profit"] == 0
+
+
+QUEST_LUA = r'''-- AUTO GENERATED FILE! DO NOT EDIT!
+QuestieDB.questKeys = { ['name'] = 1 }
+QuestieDB.questData = [[return {
+[9001] = {"Bring the Goods",{{1}},{{1}},12,13,178,nil,{"Bring 10 Synthetic Goods to Grunt Sample."},nil,{nil,nil,{{9100001}}},nil,nil,nil,nil,nil,nil,-141},
+[9002] = {"Donation",{{2}},{{2}},50,60,nil,nil,{"Bring 20 Synthetic Goods."},nil,{nil,nil,{{9100001,"Synthetic Goods"}}},nil,nil,nil,nil,nil,nil,1,nil,nil,nil,nil,nil,8,1},
+[9003] = {"Escort \"Them\"",{{3}},nil,20,22,77,nil,{"Keep them alive."},nil,{{{5,"Rescue"}}},nil,nil,nil,nil,nil,nil,1,nil,nil,nil,{9100002}},
+[9004] = {"Kill only",{{3}},nil,20,22,77,nil,nil,nil,{{{5}}}},
+}]]
+'''
+
+
+def test_quest_data_parse_and_cross_flip_tags():
+    from goldintel.sources import questdb
+    rows = questdb.quest_items(QUEST_LUA)
+    by = {(r[0], r[1]): r for r in rows}
+    assert set(by) == {(9100001, 9001), (9100001, 9002), (9100002, 9003)}       # objectives + required source items
+    assert by[(9100001, 9001)][5] == "horde" and by[(9100001, 9002)][5] == "both" and by[(9100002, 9003)][5] == "alliance"
+    assert by[(9100001, 9002)][6] == 1 and by[(9100002, 9003)][2] == 'Escort "Them"'
+    assert questdb.count_needed("Bring 10 Linen Cloth and the 6 Charged Rift Gems to X.", "Charged Rift Gem") == 6
+    svc = build()
+    svc.repo.upsert_item(CHEAP_AT_NEUTRAL, name="Synthetic Goods", source="test", updated_at=0)
+    questdb.save(svc.repo, rows)
+    r = svc.cross_ah(HORDE)
+    o = next(o for o in r["opportunities"] if o["item_key"] == str(CHEAP_AT_NEUTRAL))
+    u = o["quest"]
+    assert u["quests"] == 2 and u["horde"] == 1 and u["both"] == 1 and u["repeatable"] == 1
+    assert {q["count"] for q in u["examples"]} == {10, 20}
+    assert any("2 quests" in e for e in o["explanation"])
+    other = next(o for o in r["opportunities"] if o["item_key"] == str(CHEAP_AT_HORDE))
+    assert other["quest"]["alliance"] == 1                           # sold at Neutral: anyone can buy it there
+    assert not questdb.favours(other["quest"], "horde") and questdb.favours(u, "horde")
+    p = svc.cross_ah(HORDE, capital=100_000, plan_filter={"quest": "side"})["plan"]
+    assert {x["item_key"] for x in p["rows"]} == {str(CHEAP_AT_NEUTRAL), str(CHEAP_AT_HORDE)}
+    questdb.save(svc.repo, [r for r in rows if r[0] == CHEAP_AT_NEUTRAL])
+    p = svc.cross_ah(HORDE, capital=100_000, plan_filter={"quest": "all"})["plan"]
+    assert {x["item_key"] for x in p["rows"]} == {str(CHEAP_AT_NEUTRAL)}
+
+
+def test_quest_sync_weekly_and_failure(tmp_path):
+    from goldintel.sources import questdb
+    from goldintel.sources.http import HttpClient, Response
+    db = str(tmp_path / "q.db")
+    SQLiteRepository(db).close()
+    calls = []
+
+    def ok(method, url, headers, body, timeout):
+        calls.append(url)
+        return Response(200, QUEST_LUA.encode())
+    t = [NOW]
+    st = questdb.run_sync(db, http=HttpClient(ok, retries=0), clock=lambda: t[0])
+    assert st["state"] == "complete" and st["rows"] == 3 and calls == [questdb.URL]
+    t[0] += 3 * 24 * H
+    questdb.run_sync(db, http=HttpClient(ok, retries=0), clock=lambda: t[0])
+    assert len(calls) == 1                                         # not again within a week
+
+    def bad(method, url, headers, body, timeout):
+        return Response(200, b"nonsense")
+    st = questdb.run_sync(db, http=HttpClient(bad, retries=0), clock=lambda: t[0], force=True)
+    assert st["state"] == "waiting" and "unavailable" in st["message"]
+    assert SQLiteRepository(db).one("SELECT COUNT(*) n FROM quest_item")["n"] == 3     # old data kept

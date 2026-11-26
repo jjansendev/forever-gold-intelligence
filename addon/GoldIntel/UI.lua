@@ -211,7 +211,10 @@ P[3] = {
     for id, n in pairs(s.items or {}) do
       local e = D.item(id, D.playerKind())
       local cat = GoldIntelDB.items[id]
-      local unit = (e and (e.mv or e.med)) or (cat and cat.sell) or 0
+      -- the better of the AH (after the cut) and the vendor; junk with no AH price counts at vendor price
+      local cut = D.playerKind() == "neutral" and 0.15 or 0.05
+      local ah = e and (e.mv or e.med) and math.floor((e.mv or e.med) * (1 - cut)) or 0
+      local unit = math.max(ah, cat and cat.sell or 0)
       total = total + unit * n
       rows[#rows + 1] = { id = id, left = n .. "x " .. ns.itemName(id), right = ns.money(unit * n), _v = unit * n }
     end

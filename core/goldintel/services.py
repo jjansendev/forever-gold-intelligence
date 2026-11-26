@@ -34,6 +34,11 @@ def _passes(o: dict, f: dict) -> bool:
         return False
     if f.get("min_profit") and o["profit"] < int(f["min_profit"]):
         return False
+    qf = f.get("quest") or "any"
+    if qf != "any":
+        from .sources.questdb import favours
+        if not o.get("quest") or (qf == "side" and not favours(o["quest"], o["direction"].split(" -> ")[1])):
+            return False
     need = {"any": -2, "known": 0, "low": 1, "medium": 2, "high": 3}.get(f.get("demand") or "any", -2)
     return _DEMAND_RANK.get((o.get("sell_demand") or {}).get("level") or "unknown", -1) >= need
 
@@ -1074,7 +1079,10 @@ class Services:
                    UNION SELECT item_key FROM external_daily WHERE market_id=? AND day>=?"""
             fk = {r["item_key"] for r in self.repo.query(q, (fac, today - 30, fac, today - 30))}
             nk = {r["item_key"] for r in self.repo.query(q, (neu, today - 30, neu, today - 30))}
-            keys = sorted(fk & nk)[:limit_items]
+            # quest items first so the item cap never drops them
+            both = fk & nk
+            qids = {r["item_id"] for r in self.repo.query("SELECT DISTINCT item_id FROM quest_item")}
+            keys = sorted(both, key=lambda k: (split_item_key(k)[0] not in qids, k))[:limit_items]
             names = self.names(keys)
             for k in keys:
                 evaluated += 1
@@ -1090,12 +1098,28 @@ class Services:
                         for w in why[:1]:
                             reasons[re.sub(r"\s*\((cheapest)[^)]*\)", "", w)] += 1
         opps.sort(key=lambda o: -o["profit"])
+        from .sources import questdb
+        ids = {split_item_key(o["item_key"])[0] for o in opps}
+        quest = questdb.uses(self.repo, ids, {i: n for i, n in ((split_item_key(o["item_key"])[0], o["name"]) for o in opps)})
+        for o in opps:
+            u = quest.get(split_item_key(o["item_key"])[0])
+            o["quest"] = u
+            if u:
+                sf = o["direction"].split(" -> ")[1]
+                sides = ", ".join(f"{u[k]} {k.title() if k != 'both' else 'either-faction'}" for k in ("alliance", "horde", "both") if u[k])
+                lv = (f", levels {u['min_level']}–{u['max_level']}" if u["min_level"] != u["max_level"] else f", level {u['min_level']}") if u["min_level"] else ""
+                o["explanation"].append(f"needed for {u['quests']} quest{'s' if u['quests'] != 1 else ''} ({sides}{lv}"
+                                        f"{', ' + str(u['repeatable']) + ' repeatable' if u['repeatable'] else ''}) "
+                                        f"per QuestieDB quest data")
+                if sf in ("alliance", "horde") and u[sf] and not u["horde" if sf == "alliance" else "alliance"]:
+                    o["explanation"].append(f"only {sf.title()} quests (plus either-faction ones) ask for it: "
+                                            f"buyers at the {sf.title()} house")
         share = min(1.0, max(0.05, max_share)) if max_share else 1.0
         plan = plan_capital([o for o in opps if _passes(o, plan_filter or {})], capital, share) if capital else None
         for o in opps:
             o.pop("tiers", None)
         return {"pairs": pairs_out, "opportunities": opps, "evaluated": evaluated, "min_roi": roi,
-                "capital": capital, "plan": plan,
+                "capital": capital, "plan": plan, "quest_data": self.repo.get_setting("questdb_sync") or None,
                 "rejection_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common(6)],
                 "fees": {"cut_rate": FEES.cut_rate}}
 

@@ -559,6 +559,19 @@ CREATE TABLE IF NOT EXISTS content_event (
     created_at INTEGER NOT NULL
 );
 
+-- Items quests ask for (QuestieDB's Forever quest data, downloaded weekly; replaced on each sync).
+CREATE TABLE IF NOT EXISTS quest_item (
+    item_id        INTEGER NOT NULL,
+    quest_id       INTEGER NOT NULL,
+    name           TEXT,
+    quest_level    INTEGER,
+    min_level      INTEGER,
+    side           TEXT NOT NULL,           -- alliance | horde | both
+    repeatable     INTEGER NOT NULL DEFAULT 0,
+    objective_text TEXT,
+    PRIMARY KEY (item_id, quest_id)
+);
+
 -- Coins mobs drop: your own loot (cumulative totals from the addon; replaced on each import).
 -- copper / kills = average coin a kill. kills counts every corpse you looted, coins or not.
 CREATE TABLE IF NOT EXISTS npc_coin (

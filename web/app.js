@@ -618,6 +618,7 @@ route("swing", "Swing Trades", async () => {
         (d.skipped || []).length ? card("Why items were skipped", ...d.skipped.map((r) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } }, h("span", {}, r.reason), h("span", { class: "pill" }, String(r.count))))) : null,
         table([
           { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_key }, qname(r.name, null, r.item_key)) },
+          { key: "quest", label: "Quest", sortVal: (r) => r.quest ? r.quest.quests : -1, render: (r) => questPill(r.quest, sellSide(r)) },
           { key: "buy_below", label: "Buy ≤", num: true, render: (r) => money(r.buy_below) },
           { key: "units", label: "Units", num: true },
           { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
@@ -1014,7 +1015,9 @@ function marketLabel(id) {
 
 route("cross", "Neutral ⇄ Faction Flips", async () => {
   if (!state.market) return noMarket();
-  const fs = store.get("cross.filters", { dir: "both", minProfit: "", minRoi: "15", demand: "any", capital: "", share: "100" });
+  const fs = store.get("cross.filters", { dir: "both", minProfit: "", minRoi: "15", demand: "any", capital: "", share: "100", quest: "any" });
+  const questSel = h("select", {}, [["any", "All items"], ["all", "Quest items only"], ["side", "Quest items wanted on the selling side"]]
+    .map(([v, l]) => h("option", { value: v, selected: v === (fs.quest || "any") }, l)));
   const demandSel = h("select", {}, [["any", "Any (incl. unknown)"], ["known", "Known demand only"], ["low", "Low or better"], ["medium", "Medium or better"], ["high", "High"]]
     .map(([v, l]) => h("option", { value: v, selected: v === (fs.demand || "any") }, l)));
   const dir = h("select", {}, [["both", "Both directions"], ["neutral_to_faction", "Buy at Neutral → sell at faction"], ["faction_to_neutral", "Buy at faction → sell at Neutral"]]
@@ -1029,7 +1032,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
   const scanLine = (label, s) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
     h("span", {}, label), s ? fresh(s.observed_at, 6) : h("span", { class: "pill bad" }, "never scanned"));
   async function load() {
-    const f = { dir: dir.value, minProfit: minProfit.value, minRoi: minRoi.value, demand: demandSel.value, capital: capital.value, share: share.value };
+    const f = { dir: dir.value, minProfit: minProfit.value, minRoi: minRoi.value, demand: demandSel.value, capital: capital.value, share: share.value, quest: questSel.value };
     store.set("cross.filters", f);
     out.replaceChildren(loading("Comparing auction houses…"));
     try {
@@ -1037,7 +1040,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
       const cap = f.capital.trim() ? parseMoney(f.capital) : 0;
       if (f.capital.trim() && !cap) { out.replaceChildren(h("div", { class: "card empty" }, "Couldn't read the capital. Use e.g. 500g, 120g 50s or 25000 (copper).")); return; }
       const sh = Math.min(100, Math.max(5, +f.share || 100)) / 100;
-      const d = await api("/api/cross-ah?" + mq("&min_roi=" + roi + (cap ? `&capital=${cap}&max_share=${sh}&dir=${f.dir}&demand=${f.demand}&min_profit=${f.minProfit ? parseMoney(f.minProfit) : 0}` : "")));
+      const d = await api("/api/cross-ah?" + mq("&min_roi=" + roi + (cap ? `&capital=${cap}&max_share=${sh}&dir=${f.dir}&demand=${f.demand}&min_profit=${f.minProfit ? parseMoney(f.minProfit) : 0}&quest=${f.quest}` : "")));
       if (!d.pairs.length) {
         out.replaceChildren(h("div", { class: "card empty" }, "Choose your faction or neutral market in the market selector (top right). Provisional Blizzard houses can't be paired until they're matched to your market."));
         return;
@@ -1053,10 +1056,15 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
       const need = { any: -2, known: 0, low: 1, medium: 2, high: 3 }[f.demand || "any"];
       const rows = d.opportunities.filter((o) => o.profit >= mp
         && (f.dir === "both" || (f.dir === "neutral_to_faction") === o.direction.startsWith("neutral"))
-        && rank[(o.sell_demand || {}).level || "unknown"] >= need);
+        && rank[(o.sell_demand || {}).level || "unknown"] >= need
+        && (f.quest === "any" || (o.quest && (f.quest === "all" || questFor(o.quest, sellSide(o))))));
       const why = (d.rejection_reasons || []).length
         ? card(["Why items were skipped"], ...d.rejection_reasons.map((r) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
             h("span", {}, r.reason), h("span", { class: "pill" }, r.count + " item" + (r.count === 1 ? "" : "s")))))
+        : null;
+      const qd = d.quest_data;
+      const questNote = f.quest !== "any" && (!qd || qd.state !== "complete")
+        ? h("p", { class: "note", style: { color: "var(--warn)" } }, qd && qd.message ? `Quest data isn't loaded yet: ${qd.message}. It retries every few hours.` : "Quest data is still downloading (QuestieDB, about 1 MB, a minute or two after the app starts).")
         : null;
       const dirLabel = (o) => o.direction.split(" -> ").map((x) => x[0].toUpperCase() + x.slice(1)).join(" → ");
       const p = d.plan;
@@ -1089,7 +1097,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
             return o ? o.explanation.join("\n") + "\n\nAssumptions:\n- " + o.assumptions.join("\n- ") : "";
           } })
           : h("div", { class: "empty" }, "Nothing to buy with this amount.")) : null;
-      out.replaceChildren(houses, planCard,
+      out.replaceChildren(houses, questNote, planCard,
         h("p", { class: "note" }, `${d.evaluated} items seen at both houses, ${d.opportunities.length} profitable at ${pct(d.min_roi)}+ ROI, ${rows.length} pass your filters. Cut: ${pct(d.fees.cut_rate.faction)} when selling at a faction house, ${pct(d.fees.cut_rate.neutral)} at the Neutral house. Click a row for the calculation.`),
         why,
         table([
@@ -1110,22 +1118,41 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
           { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
           { key: "buy_observed_at", label: "Buy data", render: (r) => fresh(r.buy_observed_at, 6) },
           { key: "sell_observed_at", label: "Sell data", render: (r) => fresh(r.sell_observed_at, 6) }],
-          rows, { id: "cross", sort: { key: "profit", asc: false }, detail: (r) => r.explanation.join("\n") + "\n\nAssumptions:\n- " + r.assumptions.join("\n- "),
+          rows, { id: "cross", sort: { key: "profit", asc: false }, detail: (r) => r.explanation.join("\n") + questDetail(r.quest) + "\n\nAssumptions:\n- " + r.assumptions.join("\n- "),
             empty: "No profitable transfers with current data. Scan both houses within a few hours of each other for the best results." }));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
   dir.addEventListener("change", load);
   demandSel.addEventListener("change", load);
+  questSel.addEventListener("change", load);
   load();
   return h("div", { class: "grid" },
     h("div", { class: "toolbar" }, h("label", {}, "Direction", dir), h("label", {}, "Min profit", minProfit), h("label", {}, "Min ROI %", minRoi),
       h("label", {}, "Demand", demandSel),
+      h("label", { title: "Items quests ask you to bring (QuestieDB's Forever quest data). Questers buy these steadily, and faction-only quests often leave a gap between houses." }, "Items", questSel),
       h("label", { title: "How much gold you'll spend. Each row then shows what that amount buys, and a plan splits it across rows." }, "Capital", capital), useGold,
       h("label", { title: "Most of your capital to put into one item in the plan" }, "Max per item %", share),
       h("button", { class: "primary", onclick: load }, "Apply")),
     h("p", { class: "note" }, "Buy at one auction house, carry the items to the other and sell. Any character can use the Neutral house in Gadgetzan, Booty Bay or Everlook; it keeps 15% of each sale, faction houses keep 5%. Sell prices use the lower of the other house's current lowest listing and its 30-day median, and quantities are capped at what that house can absorb. Enter your capital to see what you can actually afford: each row then shows units your gold buys (of the total worth buying), and a spending plan splits it across the best rows."),
     out);
 });
+
+const sellSide = (o) => o.direction.split(" -> ")[1];
+const questFor = (u, side) => side !== "alliance" && side !== "horde" ? true : u[side] + u.both > 0;
+function questPill(u, side) {
+  if (!u) return "";
+  const parts = [u.alliance ? `${u.alliance} Alliance` : "", u.horde ? `${u.horde} Horde` : "", u.both ? `${u.both} either faction` : ""].filter(Boolean).join(", ");
+  const lv = u.min_level ? (u.min_level === u.max_level ? ` · level ${u.min_level}` : ` · levels ${u.min_level}–${u.max_level}`) : "";
+  const good = questFor(u, side);
+  return h("span", { class: "pill" + (good ? " good" : ""), title: `Quests that ask for it: ${parts}${lv}${u.repeatable ? ` · ${u.repeatable} repeatable` : ""}${good ? "" : ` · none on the ${side} side, so questers there won't be buying`}. Source: ${u.source}.` },
+    `${u.quests} quest${u.quests === 1 ? "" : "s"}`);
+}
+function questDetail(u) {
+  if (!u) return "";
+  return "\n\nQuests that ask for it (QuestieDB quest data; Forever may differ):\n" + u.examples.map((q) =>
+    `- ${q.name} (level ${q.level ?? "?"}, ${q.side === "both" ? "either faction" : q.side[0].toUpperCase() + q.side.slice(1)}${q.count ? `, needs ${q.count}` : ""}${q.repeatable ? ", repeatable" : ""})`).join("\n")
+    + (u.quests > u.examples.length ? `\n- …and ${u.quests - u.examples.length} more` : "");
+}
 
 function fmtGold(c) {
   c = Math.max(0, Math.round(c || 0));

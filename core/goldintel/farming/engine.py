@@ -70,33 +70,40 @@ def session_gph(repo: SQLiteRepository, session_id: int, prices: PriceProvider, 
         "SELECT item_id, quantity FROM farming_session_item WHERE session_id=?", (session_id,))}
     info = repo.items(items)
     value = vendor = fees = 0
+    vendored = 0                          # value sold to a vendor: certain, so sell-through doesn't apply
+    no_sell: list[int] = []
     priced_units = 0
     unpriced: list[int] = []
     stamps: list[int] = []
     for iid, q in items.items():
         vend = (info.get(iid) or {}).get("vendor_sell") or 0
+        if (info.get(iid) or {}).get("vendor_sell") is None:
+            no_sell.append(iid)
         vendor += vend * q
         pp = prices.price(iid)
         if pp is None:
             unpriced.append(iid)
-            value += vend * q             # fall back to vendor value, counted as such
+            vendored += vend * q          # fall back to vendor value, counted as such
             continue
         priced_units += q
         if pp.observed_at:
             stamps.append(pp.observed_at)
         ah_net = pp.value * q - ah_cut(pp.value * q, house_type, fee_model)[0]
         if vend * q >= ah_net:
-            value += vend * q             # better to vendor
+            vendored += vend * q          # better to vendor
         else:
             value += pp.value * q
             fees += ah_cut(pp.value * q, house_type, fee_model)[0]
     st = 1.0 if sell_through is None else sell_through
     total_units = sum(items.values()) or 1
-    net = raw + round((value - fees) * st) - s["consumables_cost"]
+    net = raw + vendored + round((value - fees) * st) - s["consumables_cost"]
+    value += vendored
     assumptions = ["item value = current market value; realized sales may differ",
                    f"sell-through assumed {st:.0%}" + (" (not measured)" if sell_through is None else "")]
     if unpriced:
         assumptions.append(f"{len(unpriced)} item type(s) without a market price valued at vendor price")
+    if no_sell:
+        assumptions.append(f"{len(no_sell)} item type(s) with no known vendor price yet (counted as 0 if not on the AH)")
     if s["consumables_cost"] == 0:
         assumptions.append("consumable costs not recorded (0 used)")
     if notes.get("resumed"):

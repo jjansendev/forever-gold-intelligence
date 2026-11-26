@@ -178,6 +178,11 @@ def test_session_gph_and_rankings(mk):
     assert g.raw_gold == 20000 and g.item_value == 100_000 and g.est_ah_fees == 5000
     assert g.net_estimated == 20000 + 95000 - 1000 and g.gph_net_estimated == round(114000 / 2)
     assert g.category == "metal_stone" and any("sell-through" in a for a in g.assumptions)
+    # junk: no AH price, sells to a vendor for 30c each; sell-through only discounts AH sales
+    repo.upsert_item(9990001, name="Broken Fang", vendor_sell=30, quality=0, source="test", updated_at=0)
+    repo.conn.execute("INSERT INTO farming_session_item VALUES (1, ?, 10)", (9990001,))
+    g = session_gph(repo, 1, prices, fee_model=FM, sell_through=0.5)
+    assert g.item_value == 100_000 + 300 and g.net_estimated == 20000 + 300 + round(95000 * 0.5) - 1000
     r = rankings(repo, prices, fee_model=FM)
     assert r["highest_gph"][0]["zone"] == "Arathi Highlands" and r["mid_level"]
     assert r["highest_gph"][0]["evidence"] == "observed (few sessions)"

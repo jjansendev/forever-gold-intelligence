@@ -29,7 +29,7 @@ python3 -m goldintel.cli serve                                # http://127.0.0.1
 Then see `docs/INSTALLATION.md` for Blizzard, Everloot and AI-provider setup, `docs/ADDON_SETUP.md` for the addon, and `docs/DEPLOYMENT.md` to host it on Railway or Render (token-protected, persistent disk).
 
 ## Data sources
-Your own addon scans; the Blizzard Game Data API (Forever namespace, undocumented); auctionhouse.fyi (player scans); and Everloot for drops, vendors and positions (CC BY-SA 4.0, attribution shown in the app). Game data © Blizzard Entertainment. Not affiliated with Blizzard.
+Your own addon scans; the Blizzard Game Data API (Forever namespace, undocumented); auctionhouse.fyi (player scans); Everloot for drops, vendors and positions (CC BY-SA 4.0, attribution shown in the app); and QuestieDB's Forever quest data for which items quests ask for (downloaded weekly by the app from github.com/Questie/QuestieDB; see its LICENSE.md; set GOLDINTEL_QUESTDB=0 to turn it off). Game data © Blizzard Entertainment. Not affiliated with Blizzard.
 
 ## Principles
 No invented prices, recipes, drop rates or coordinates. Every number carries its source, timestamp, market and confidence. Stale data is never shown as current, missing data stays missing, and the AI advisor flags any amount it can't trace to your data.

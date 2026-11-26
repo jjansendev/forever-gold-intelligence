@@ -103,7 +103,7 @@ class App:
         r("GET", r"/api/cross-ah", lambda s, q, b: s.cross_ah(self.market(s, q, True), _float(q, "min_roi"),
                                                             capital=_int(q, "capital"), max_share=_float(q, "max_share"),
                                                             plan_filter={"dir": q.get("dir"), "min_profit": _int(q, "min_profit"),
-                                                                         "demand": q.get("demand")}))
+                                                                         "demand": q.get("demand"), "quest": q.get("quest")}))
         r("POST", r"/api/capital-plan", self.capital_plan)
         r("GET", r"/api/crafting", self.crafting)
         r("GET", r"/api/leveling", self.leveling)
@@ -1004,6 +1004,10 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
     if everloot_enabled():
         App.everloot_worker = EverlootWorker(db_path)
         App.everloot_worker.start()
+    if os.environ.get("GOLDINTEL_QUESTDB", "1") != "0":
+        from ..sources.questdb import QuestDataWorker
+        App.quest_worker = QuestDataWorker(db_path)
+        App.quest_worker.start()
     if os.environ.get("GOLDINTEL_HUB_WORKER", "1") != "0":
         from ..sources.hub import HubWorker
         App.hub_worker = HubWorker(db_path)
