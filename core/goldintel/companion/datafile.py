@@ -349,7 +349,9 @@ class DataFileWorker:
                                                                                      "sniper.settings"))
             if not force and token == self._last_token:
                 return {"state": "unchanged"}
-            if not force and time.monotonic() - self._last_at < self.min_gap_s:
+            # a big database takes minutes to build: wait at least three builds' time between them
+            gap = max(self.min_gap_s, 3 * float(getattr(self, "_last_secs", 0) or 0))
+            if not force and time.monotonic() - self._last_at < gap:
                 return {"state": "waiting"}
             t0 = time.monotonic()
             res = _build_elsewhere(self.db_path, target / FILE)
@@ -359,6 +361,7 @@ class DataFileWorker:
                 res = {"bytes": write(target / FILE, data), "markets": {k: len(v["items"]) for k, v in data["markets"].items()}}
                 where = "app"
             self._last_token, self._last_at = token, time.monotonic()
+            self._last_secs = time.monotonic() - t0
             st = {"state": "ok", "path": str(target / FILE), "written_at": now_ms(), "bytes": res["bytes"],
                   "markets": res["markets"], "seconds": round(time.monotonic() - t0, 1), "where": where}
             repo.set_setting("addon_data", st)

@@ -20,6 +20,11 @@ ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL"),
 
 
 _MEM_IDS = __import__("itertools").count(1)
+# Databases this process has already brought up to date. Each web request gets its own connection;
+# re-running the schema and seed inserts on every one took a write lock, so a page could wait up to
+# a minute behind a background job that was writing (rollups, Blizzard sync, imports).
+_MIGRATED: set = set()
+_MIGRATE_LOCK = __import__("threading").Lock()
 
 
 def now_ms() -> int:
@@ -61,7 +66,16 @@ class SQLiteRepository(AppRepoMixin):
             self.conn.execute("PRAGMA cache_size = -65536")          # 64 MB
             self.conn.execute("PRAGMA mmap_size = 268435456")        # 256 MB
             self.conn.execute("PRAGMA temp_store = MEMORY")
-        self.migrate()
+        if self.path == ":memory:":
+            self.migrate()
+        else:
+            st = Path(self.path).stat()
+            key = f"{Path(self.path).resolve()}:{st.st_ino}:{st.st_dev}"      # a re-created file is a new database
+            if key not in _MIGRATED:
+                with _MIGRATE_LOCK:
+                    if key not in _MIGRATED:
+                        self.migrate()
+                        _MIGRATED.add(key)
 
     # ── schema ──────────────────────────────────────────────────────────────
     def migrate(self) -> None:

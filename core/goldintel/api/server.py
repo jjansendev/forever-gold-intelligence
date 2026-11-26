@@ -272,7 +272,7 @@ class App:
 
     # handlers ---------------------------------------------------------------
     def status(self, s, q, b):
-        st = s.status()
+        st = s.status(full=q.get("full") != "0")
         st["autowatch"] = s.repo.get_setting("autowatch")
         return st
 

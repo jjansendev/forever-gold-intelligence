@@ -265,7 +265,7 @@ async function boot() {
   setupFinder();
   applyStreamer();
   try {
-    state.status = await api("/api/status");
+    state.status = await api("/api/status?full=0");
   } catch (e) {
     if (/unauthori[sz]ed/i.test(e.message)) { view().replaceChildren(tokenPrompt()); return; }
     view().replaceChildren(errorBox(e)); return;
@@ -332,7 +332,7 @@ function userIsEditing() {
 async function refreshAll(message) {
   const y = window.scrollY;
   clientCacheClear();
-  try { state.status = await api("/api/status"); state.chars = null; paintChrome(); } catch { /* keep old */ }
+  try { state.status = await api("/api/status?full=0"); state.chars = null; paintChrome(); } catch { /* keep old */ }
   await render({ quiet: true });            // keeps the current page on screen until the new one is ready
   window.scrollTo(0, y);
   if (message) toast(message);

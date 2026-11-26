@@ -209,3 +209,20 @@ def test_slow_requests_are_recorded(tmp_path):
     App.note_timing("GET", "/api/flips", 0.2, 10)          # fast: not recorded
     p = App(db).dispatch("GET", "/api/perf", {}, b"")
     assert p["slow"][0]["path"] == "/api/overview" and all(x["path"] != "/api/flips" for x in p["slow"])
+
+
+def test_new_connections_dont_wait_for_a_writer(tmp_path):
+    """A page opening a connection must not need the write lock (it used to re-run the schema and
+    seed inserts every time, so it queued behind any background job that was writing)."""
+    import time as _t
+    db, repo, _ = setup(tmp_path)
+    writer = SQLiteRepository(db)
+    writer.conn.execute("BEGIN IMMEDIATE")                       # a background job mid-write
+    writer.conn.execute("INSERT INTO user_setting (key, value) VALUES ('x', '1')")
+    t = _t.monotonic()
+    page = SQLiteRepository(db)
+    page.query("SELECT COUNT(*) FROM market")
+    assert _t.monotonic() - t < 2
+    writer.conn.rollback()
+    st = Services(page, clock=lambda: NOW).status(full=False)
+    assert "markets" in st and "diagnostics" not in st

@@ -104,10 +104,25 @@ class Services:
         return len(rows)
 
     # ── status ──────────────────────────────────────────────────────────────
-    def status(self) -> dict:
+    def status(self, full: bool = True) -> dict:
+        """full=False: what every page needs (markets, freshness, counts), kept small and quick.
+        full=True adds the Settings page's details (diagnostics, data quality, house matching...)."""
         q = self.repo.one
         last_batches = self.repo.query("SELECT market_id, source, scope, MAX(observed_at) at, COUNT(*) batches "
                                        "FROM ingest_batch GROUP BY market_id, source, scope ORDER BY at DESC")
+        if not full:
+            return {
+                "now": self.clock(),
+                "counts": {"observations": q("SELECT IFNULL(SUM(rows_accepted),0) n FROM ingest_batch")["n"],
+                           "recipes": q("SELECT COUNT(*) n FROM recipe")["n"],
+                           "characters": q("SELECT COUNT(*) n FROM character")["n"]},
+                "attribution": {"everloot": bool(self.repo.get_setting("attribution.everloot"))},
+                "markets": [m for m in self.repo.query("SELECT * FROM market ORDER BY provisional, market_id")],
+                "default_market": self.default_market(),
+                "sources": [{"market_id": r["market_id"], "source": r["source"], "at": r["at"]} for r in last_batches],
+                "last_addon_import": self.repo.get_setting("last_addon_import"),
+                "sample_data": bool(self.repo.get_setting("sample_data", False)),
+            }
         return {
             "now": self.clock(),
             "counts": {

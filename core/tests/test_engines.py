@@ -257,6 +257,8 @@ def test_old_alert_table_is_migrated(tmp_path):
           created_at INTEGER NOT NULL, last_triggered_at INTEGER, last_value INTEGER);
         INSERT INTO price_alert (market_id, item_key, direction, threshold, created_at) VALUES ('m','1','below',5,1);""")
     c.commit(); c.close()
+    from goldintel.db import repository
+    repository._MIGRATED.clear()          # as if the app started on this old database
     r = SQLiteRepository(p)
     r.conn.execute("INSERT INTO price_alert (market_id, item_key, direction, threshold, created_at) "
                    "VALUES ('m','1','supply_below',3,1)")
