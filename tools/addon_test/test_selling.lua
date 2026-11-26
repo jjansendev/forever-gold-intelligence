@@ -190,4 +190,44 @@ function T.full_scan_repeats_while_you_stay_at_the_ah(ns)
   expectEq(scans(), 1, "can be turned off")
 end
 
+function T.mine_lists_every_auction_and_checks_one_per_press(ns)
+  setup()
+  MOCK.owned = { { auctionID = 601, itemKey = { itemID = 2589 }, quantity = 20, buyoutAmount = 150, status = 0 },
+                 { auctionID = 602, itemKey = { itemID = 2772 }, quantity = 5, buyoutAmount = 520, status = 0 } }
+  fire("OWNED_AUCTIONS_UPDATED")
+  local rows = ns.ahRows("Mine")
+  expectEq(#rows, 2, "both listings shown before any search")
+  expect(rows[1].right:find("not checked") and rows[2].right:find("not checked"), "both unchecked")
+  expectEq(ns.ah.nextLabel("Mine"), "Check next")
+  MOCK.calls = {}
+  ns.cancelNext()                                   -- nothing to cancel yet: checks one listing instead
+  expectEq(#calls("SendSearchQuery"), 1, "one search per press")
+  local first = MOCK.lastSearch
+  MOCK.commodity[first] = { { unitPrice = first == 2589 and 150 or 520, quantity = 5, numOwnerItems = 1 },
+                            { unitPrice = 9999, quantity = 10 } }         -- you're the cheapest
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", first)
+  ns.cancelNext()
+  expectEq(#calls("SendSearchQuery"), 2, "second press checks the other one")
+  expect(MOCK.lastSearch ~= first, "the other item")
+  -- a browse (sniper round) shows the other item went cheaper than yours: no search needed
+  local other = MOCK.lastSearch
+  ns.noteBrowse(other, other == 2589 and 110 or 300, true)
+  local by = {}
+  for _, g in ipairs(ns.mineRows()) do by[g.id] = g end
+  expectEq(by[other].state, "undercut", "browse caught the undercut")
+  -- browse shows you're the cheapest again
+  ns.noteBrowse(other, other == 2589 and 150 or 520, true)
+  for _, g in ipairs(ns.mineRows()) do by[g.id] = g end
+  expect(by[other].state == "lowest" and by[other].browse, "cheapest, from a browse")
+  -- a search that shows nobody else any more clears an old undercut
+  MOCK.commodity[first] = { { unitPrice = first == 2589 and 150 or 520, quantity = 5, numOwnerItems = 1 } }
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", first)
+  for _, g in ipairs(ns.mineRows()) do by[g.id] = g end
+  expect(by[first].state == "lowest" and not by[first].lowest, "only seller now")
+  -- sold: gone from the list
+  MOCK.owned[1].status = 1
+  fire("OWNED_AUCTIONS_UPDATED")
+  expectEq(#ns.mineRows(), 1)
+end
+
 return T

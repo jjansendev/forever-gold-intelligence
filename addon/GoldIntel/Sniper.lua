@@ -95,6 +95,7 @@ readList = function(list, from)
       SN.seen[id] = true
       st.read = st.read + 1
       D.seen(id, price)
+      if ns.noteBrowse then ns.noteBrowse(id, price, r.containsOwnerItem) end
       if D.item(id) then st.priced = st.priced + 1 end
       local mine = r.containsOwnerItem and A.mine[id] and A.mine[id] <= price
       local ignored = GoldIntelDB.settings.sniperIgnore and GoldIntelDB.settings.sniperIgnore[id]

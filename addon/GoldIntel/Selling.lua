@@ -49,6 +49,8 @@ function ns.priceAge(itemID)
   local best
   local r = A.results[itemID]
   if r and r.t then best = ns.now() - r.t end
+  local b = A.browseAt and A.browseAt[itemID]
+  if b and (not best or ns.now() - b < best) then best = ns.now() - b end
   if A.fullAt then
     local a = ns.now() - A.fullAt
     if not best or a < best then best = a end
@@ -228,8 +230,83 @@ ns.on("OWNED_AUCTIONS_UPDATED", function()
     end
   end
   S.owned = list
+  -- your cheapest listing of each item, from the auctions themselves (not only from searches/scans)
+  local lowestMine = {}
+  for _, a in ipairs(list) do
+    if not lowestMine[a.id] or a.unit < lowestMine[a.id] then lowestMine[a.id] = a.unit end
+  end
+  S.ownedMin = lowestMine
+  for id, u in pairs(lowestMine) do A.mine[id] = u end
+  for id in pairs(A.mine) do if not lowestMine[id] then A.mine[id] = nil end end   -- sold, cancelled or expired
+  A.undercuts = ns.computeUndercuts(A.mine, A.others)
   ns.emit("AHPANEL")
 end)
+
+-- Browsing (the sniper's rounds, or any browse) shows each item's cheapest price: enough to see
+-- that someone went under you without a search. A tie at your exact price doesn't show this way.
+A.browseAt, A.browseOnly = A.browseAt or {}, A.browseOnly or {}
+function ns.noteBrowse(id, price, owner)
+  local mine = S.ownedMin and S.ownedMin[id]
+  if not mine then return end
+  if price < mine then
+    A.others[id], A.browseAt[id], A.browseOnly[id] = price, ns.now(), nil
+  elseif owner then
+    A.others[id], A.browseAt[id], A.browseOnly[id] = nil, ns.now(), true
+  else
+    return
+  end
+  A.undercuts = ns.computeUndercuts(A.mine, A.others)
+end
+
+local CHECK_AGE = 15 * 60
+-- Every item you have listed, with what's known about the competition:
+-- state = "undercut" | "matched" | "lowest" | "unchecked"
+function ns.mineRows()
+  local by, order = {}, {}
+  for _, a in ipairs(S.owned) do
+    if not S.cancelled[a.auctionID] then
+      local g = by[a.id]
+      if not g then g = { id = a.id, qty = 0, unit = a.unit, auctions = 0 }; by[a.id] = g; order[#order + 1] = g end
+      g.qty, g.auctions = g.qty + a.qty, g.auctions + 1
+      if a.unit < g.unit then g.unit = a.unit end
+    end
+  end
+  for _, g in ipairs(order) do
+    local lowest, age = ns.lowestOther(g.id)
+    g.lowest, g.age = lowest, age
+    if not age or age > CHECK_AGE then g.state = "unchecked"
+    elseif lowest and lowest < g.unit then g.state = "undercut"
+    elseif lowest and lowest == g.unit then g.state = "matched"
+    else g.state = "lowest"; g.browse = A.browseOnly[g.id] end
+  end
+  local rank = { undercut = 1, matched = 2, unchecked = 3, lowest = 4 }
+  table.sort(order, function(a, b)
+    if rank[a.state] ~= rank[b.state] then return rank[a.state] < rank[b.state] end
+    if a.state == "unchecked" and (a.age or -1) ~= (b.age or -1) then return (a.age or math.huge) > (b.age or math.huge) end
+    return a.id < b.id
+  end)
+  return order
+end
+
+-- One search per press: the listed item whose price was read longest ago (or never).
+function ns.checkNext()
+  if not ns.scan.ahOpen then return ns.print("Open the Auction House first.") end
+  local todo = {}
+  for _, g in ipairs(ns.mineRows()) do if g.state == "unchecked" then todo[#todo + 1] = g end end
+  if #todo == 0 then
+    S.message = #S.owned == 0 and "You have no auctions listed here." or "All your listings were checked in the last 15 minutes."
+    return ns.emit("AHPANEL")
+  end
+  local g = todo[1]
+  A.search(g.id)
+  S.message = string.format("Checking %s (%d left to check).", ns.itemName(g.id), #todo - 1)
+  ns.emit("AHPANEL")
+end
+function ns.uncheckedCount()
+  local n = 0
+  for _, g in ipairs(ns.mineRows()) do if g.state == "unchecked" then n = n + 1 end end
+  return n
+end
 
 -- Your auctions worth cancelling now: undercut or matched, and your rules would repost lower (not
 -- under min). Biggest gap first.
@@ -264,6 +341,7 @@ end
 function ns.cancelNext()
   if not ns.scan.ahOpen then return ns.print("Open the Auction House first.") end
   local row = ns.cancelRows()[1]
+  if not row and ns.uncheckedCount() > 0 then return ns.checkNext() end
   if not row then
     S.message = "Nothing to cancel: none of your auctions is undercut by a price your rules would follow."
     ns.emit("AHPANEL")
@@ -439,7 +517,7 @@ function GoldIntel_SearchNext() ns.searchNext() end
 BINDING_HEADER_GOLDINTEL = "Gold Intel"
 BINDING_NAME_GOLDINTEL_NEXT = "Next action (post, cancel, buy or search)"
 BINDING_NAME_GOLDINTEL_POST = "Post next"
-BINDING_NAME_GOLDINTEL_CANCEL = "Cancel next undercut"
+BINDING_NAME_GOLDINTEL_CANCEL = "Cancel next undercut (or check your next listing)"
 BINDING_NAME_GOLDINTEL_BUY = "Buy / confirm"
 BINDING_NAME_GOLDINTEL_SEARCH = "Search next watched item"
 

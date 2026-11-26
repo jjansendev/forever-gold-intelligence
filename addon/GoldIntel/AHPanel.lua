@@ -84,7 +84,8 @@ local function summarise(itemID, listings)
   if otherMin then D.seen(itemID, otherMin, kind) end
   -- undercut state for this item from the search
   if mineMin then A.mine[itemID] = mineMin end
-  if otherMin then A.others[itemID] = otherMin end
+  A.others[itemID] = otherMin            -- nil when nobody else lists it now (an old undercut sold or expired)
+  if A.browseOnly then A.browseOnly[itemID] = nil end
   A.undercuts = computeUndercuts(A.mine, A.others)
   local rows = {}
   for _, l in ipairs(listings) do
@@ -387,18 +388,38 @@ local function rowsFor(which)
     end
   elseif which == "Mine" then
     local planned = {}
-    for _, c in ipairs(ns.cancelRows()) do
-      planned[c.id] = true
-      out[#out + 1] = { id = c.id, left = ns.itemName(c.id), warn = true,
-                        right = (c.tie and "matched at " or "yours " .. ns.money(c.unit) .. ", lowest ") .. ns.money(c.lowest) .. " -> " .. ns.money(c.repost),
-                        note = "Cancel next cancels this auction; repost at " .. ns.money(c.repost) .. "." }
-    end
+    for _, c in ipairs(ns.cancelRows()) do planned[c.id] = c end
+    local C = ns.ui.C
+    local listed = {}
+    for _, g in ipairs(ns.mineRows()) do listed[g.id] = true end
+    -- undercuts a full scan found (by your name) before the AH sent your auction list
     for _, u in ipairs(A.undercuts) do
-      if not planned[u.id] then
-      out[#out + 1] = { id = u.id, left = ns.itemName(u.id), warn = true,
-                        right = u.tie and ("matched at " .. ns.money(u.mine)) or ("yours " .. ns.money(u.mine) .. ", lowest " .. ns.money(u.lowest)),
-                        note = (u.tie and "Another seller lists at your price. On Forever the newest listing at a price sells first. " or "")
-                          .. "Not offered for cancelling: your rules wouldn't repost it lower (or its price is older than 15 minutes)." }
+      if not listed[u.id] then
+        out[#out + 1] = { id = u.id, left = ns.itemName(u.id), warn = true,
+                          right = u.tie and ("matched at " .. ns.money(u.mine)) or ("yours " .. ns.money(u.mine) .. ", lowest " .. ns.money(u.lowest)),
+                          note = "Found by the full scan." }
+      end
+    end
+    for _, g in ipairs(ns.mineRows()) do
+      local c = planned[g.id]
+      local yours = (g.qty > 1 and (g.qty .. "x ") or "") .. ns.itemName(g.id)
+      if g.state == "undercut" or g.state == "matched" then
+        out[#out + 1] = { id = g.id, left = yours, warn = true,
+                          right = (g.state == "matched" and ("matched at " .. ns.money(g.unit)) or ("yours " .. ns.money(g.unit) .. ", lowest " .. ns.money(g.lowest)))
+                            .. (c and (" -> " .. ns.money(c.repost)) or ""),
+                          note = (g.state == "matched" and "Another seller lists at your price. On Forever the newest listing at a price sells first. " or "")
+                            .. (c and ("Cancel next cancels this auction; repost at " .. ns.money(c.repost) .. ".")
+                                  or "Not offered for cancelling: your rules wouldn't repost it lower.") }
+      elseif g.state == "unchecked" then
+        out[#out + 1] = { id = g.id, left = yours, color = C.muted,
+                          right = "yours " .. ns.money(g.unit) .. " · not checked",
+                          note = (g.age and ("Last price read " .. ns.ago(g.age) .. ". ") or "Not searched or scanned this visit. ")
+                            .. "Check next (or click the row) searches it; the sniper's rounds also catch undercuts." }
+      else
+        out[#out + 1] = { id = g.id, left = yours, color = C.good,
+                          right = "yours " .. ns.money(g.unit) .. (g.lowest and (" · next " .. ns.money(g.lowest)) or " · only seller"),
+                          note = "You're the cheapest" .. (g.browse and " (from a browse: a seller at exactly your price wouldn't show; click to search)" or "")
+                            .. ", checked " .. ns.ago(g.age) .. "." }
       end
     end
   end
@@ -431,7 +452,7 @@ function A.currentTab() return TABS[tab] end
 function A.nextLabel(name)
   local S = ns.sell
   if name == "Sell" then return "Post next" end
-  if name == "Mine" then return "Cancel next" end
+  if name == "Mine" then return (#ns.cancelRows() == 0 and ns.uncheckedCount() > 0) and "Check next" or "Cancel next" end
   if name == "Snipe" then return ns.sniperLabel() end
   if S.buy and S.buy.state == "quoted" then return "Confirm buy" end
   if ns.buyPlan() then return "Buy" end
@@ -450,7 +471,7 @@ function A.wantFor(id) local _, w = A.targetFor(id); return w end
 local SUB = { Deals = "Buy signals from the app (~ = provisional)", Flips = "Buy here, sell at the other house", Vendor = "Vendor resale and vendor stock",
               Shopping = "Your shopping list (app → Shopping List)", Sell = "Your bags, priced by your posting rules",
               Snipe = "Listings you can profit from now: vendor, flip to the other house, resale",
-              Mine = "Your listings someone undercut or matched" }
+              Mine = "Your listings: undercut first, then ones not checked yet" }
 
 local function refresh()
   if not panel or not panel:IsShown() then return end
@@ -462,7 +483,7 @@ local function refresh()
   end
   panel.list:SetRows(list, panel.lastTab == tab)
   panel.lastTab = tab
-  panel.list:SetEmptyText(name == "Mine" and "Nobody has undercut you since your last scan or search."
+  panel.list:SetEmptyText(name == "Mine" and "No auctions listed here (or the AH hasn't sent your list yet)."
     or name == "Sell" and "Nothing in your bags with a price here yet. Scan or search first."
     or name == "Snipe" and (ns.sniper.running and "Watching... hits appear here with a sound." or "Press Start sniper: it reads every listing round after round.")
     or name == "Shopping" and "Add crafts on the app's Shopping List page; they appear here after your next save."
