@@ -145,15 +145,33 @@ function D.drops(kind, id, house)
   if not D.ok() or type(GoldIntelData.drops) ~= "table" then return nil end
   if dropFor ~= GoldIntelData then dropCache, dropFor = {}, GoldIntelData end
   local raw = GoldIntelData.drops[kind] and GoldIntelData.drops[kind][id]
-  if type(raw) ~= "string" then return nil end
+  -- your own kills/gathers so far (recorded as you loot, before any save): used when there's no
+  -- data from the app for this mob, or when you've now looted it more often than that data covers
+  local own = GoldIntelDB.drops and GoldIntelDB.drops[(kind == "n" and "npc:" or "object:") .. id]
+  local fileKills = type(raw) == "string" and tonumber(raw:match("^(%d+)|")) or 0
+  local useOwn = own and (own.w or 0) > 0 and (own.w >= fileKills)
+  if type(raw) ~= "string" and not useOwn then return nil end
   house = house or D.currentKind()
-  local key = kind .. id .. house
+  local key = kind .. id .. house .. (useOwn and (":" .. own.w) or "")
   if dropCache[key] then return dropCache[key] end
-  local kills, list = raw:match("^(%d+)|(.*)$")
   local cut = house == "neutral" and 0.15 or 0.05
-  local out = { kills = tonumber(kills) or 0, items = {}, value = 0, priced = 0 }
-  for iid, rate, qty in (list or ""):gmatch("(%d+):([%d%.]+):([%d%.]+)") do
-    iid, rate, qty = tonumber(iid), tonumber(rate), tonumber(qty)
+  local entries = {}
+  local out
+  if useOwn then
+    out = { kills = own.w, own = true, early = own.w < 10, items = {}, value = 0, priced = 0 }
+    for iid, it in pairs(own.items or {}) do
+      if (it.d or 0) > 0 then entries[#entries + 1] = { iid, it.d / own.w, (it.q or 0) / it.d } end
+    end
+    table.sort(entries, function(a, b) if a[2] ~= b[2] then return a[2] > b[2] end return a[1] < b[1] end)
+  else
+    local kills, list = raw:match("^(%d+)|(.*)$")
+    out = { kills = tonumber(kills) or 0, items = {}, value = 0, priced = 0 }
+    for iid, rate, qty in (list or ""):gmatch("(%d+):([%d%.]+):([%d%.]+)") do
+      entries[#entries + 1] = { tonumber(iid), tonumber(rate), tonumber(qty) }
+    end
+  end
+  for _, en in ipairs(entries) do
+    local iid, rate, qty = en[1], en[2], en[3]
     local q = (qty and qty > 0) and qty or 1
     local e = D.item(iid, house)
     local cat = GoldIntelDB.items and GoldIntelDB.items[iid]
@@ -162,6 +180,7 @@ function D.drops(kind, id, house)
     if unit > 0 then out.priced = out.priced + 1 end
     out.value = out.value + rate * q * unit
     out.items[#out.items + 1] = { id = iid, rate = rate, qty = qty, unit = unit }
+    if not ns.itemName(iid) or ns.itemName(iid):match("^item ") then ns.catalogItem(iid) end
   end
   out.value = math.floor(out.value + 0.5)
   dropCache[key] = out

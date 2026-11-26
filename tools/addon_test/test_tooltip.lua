@@ -110,6 +110,25 @@ function T.mob_drops_and_value_per_kill(ns)
   expectEq(#ns.dropLines("n", 1036), 0, "can be turned off")
 end
 
+function T.your_own_kills_fill_in_mobs_without_data(ns)
+  GoldIntelData.drops = { n = { [1036] = "42|2589:0.5:1.5" }, o = {} }
+  -- 3 kills of a mob the app has nothing for: 2 dropped linen (3 in all), 1 dropped silk
+  GoldIntelDB.drops = { ["npc:2000"] = { w = 3, items = { [2589] = { d = 2, q = 3 }, [4306] = { d = 1, q = 1 } } } }
+  local d = ns.data.drops("n", 2000, "horde")
+  expect(d and d.own and d.early and d.kills == 3, "your kills, marked early")
+  expect(math.abs(d.items[1].rate - 2 / 3) < 1e-9 and d.items[1].qty == 1.5, "linen 67% x1.5")
+  local lines = ns.dropLines("n", 2000)
+  expect(lines[#lines][1]:find("from your 3 kills") and lines[#lines][2]:find("early"), lines[#lines][1])
+  -- the app's 42 loots beat your 3; once you've looted it more often, yours win
+  expect(not ns.data.drops("n", 1036, "horde").own, "app data with more loots")
+  GoldIntelDB.drops["npc:1036"] = { w = 50, items = { [2589] = { d = 10, q = 10 } } }
+  local mine = ns.data.drops("n", 1036, "horde")
+  expect(mine.own and mine.kills == 50 and not mine.early, "now yours")
+  -- updates as you loot (no save needed)
+  GoldIntelDB.drops["npc:2000"].w = 4
+  expectEq(ns.data.drops("n", 2000, "horde").kills, 4, "live")
+end
+
 function T.no_data_no_lines(ns)
   GoldIntelData = nil
   expectEq(#ns.tooltipLines(2589), 0)

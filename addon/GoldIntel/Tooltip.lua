@@ -130,7 +130,10 @@ function ns.dropLines(kind, id)
     lines[#lines + 1] = { ns.itemName(it.id), string.format("%d%%%s%s", math.floor(it.rate * 100 + 0.5), q,
       it.unit > 0 and ("  " .. ns.money(it.unit)) or "") }
   end
-  lines[#lines + 1] = { string.format("from %d loot%s", d.kills, d.kills == 1 and "" or "s"), "" }
+  local what = kind == "n" and "kill" or "gather"
+  lines[#lines + 1] = d.own
+    and { string.format("from your %d %s%s", d.kills, what, d.kills == 1 and "" or "s"), d.early and "early numbers" or "" }
+    or { string.format("from %d loot%s", d.kills, d.kills == 1 and "" or "s"), "" }
   return lines
 end
 
