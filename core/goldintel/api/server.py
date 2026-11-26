@@ -807,11 +807,14 @@ class App:
         for w in (b.get("items") or [])[:CART_MAX]:
             try:
                 it = {"id": int(w["id"]), "q": max(1, min(10_000, int(w["q"]))), "max": max(1, int(w["max"])),
-                      "from": str(w["from"]), "to": str(w["to"]), "sell": max(0, int(w.get("sell") or 0)),
-                      "name": str(w.get("name") or "")[:80], "k": str(w.get("k") or "")[:24]}
+                      "from": str(w["from"]), "to": str(w.get("to") or ""), "sell": max(0, int(w.get("sell") or 0)),
+                      "name": str(w.get("name") or "")[:80], "k": str(w.get("k") or "")[:24],
+                      "group": str(w.get("group") or "cross"), "why": str(w.get("why") or "")[:60]}
             except (KeyError, TypeError, ValueError):
                 continue
-            if it["from"] not in CART_HOUSES or it["to"] not in CART_HOUSES or it["from"] == it["to"] or not it["k"]:
+            if (it["group"] not in CART_GROUPS or not it["k"] or it["from"] not in CART_HOUSES + ("vendor",)
+                    or it["to"] not in CART_HOUSES + ("vendor", "")
+                    or (it["group"] == "cross" and (it["from"] == it["to"] or it["to"] not in CART_HOUSES))):
                 continue
             items.append(it)
         s.repo.set_setting("cart", items)
@@ -897,12 +900,14 @@ class App:
 
 CART_MAX = 100
 CART_HOUSES = ("neutral", "alliance", "horde")
+CART_GROUPS = ("cross", "flip", "swing", "event", "craft", "shuffle", "vendor", "vendor_ah", "item")
 
 
 def cart_view(repo) -> dict:
     """The cart with what the addon reports bought so far (from your last save)."""
     bought = repo.get_setting("cart.bought") or {}
-    items = [{**it, "bought": min(it["q"], int(bought.get(it["k"]) or 0))} for it in (repo.get_setting("cart") or [])]
+    items = [{"group": "cross", "why": "", **it, "bought": min(it["q"], int(bought.get(it["k"]) or 0))}
+             for it in (repo.get_setting("cart") or [])]
     return {"items": items, "addon_data": repo.get_setting("addon_data")}
 
 

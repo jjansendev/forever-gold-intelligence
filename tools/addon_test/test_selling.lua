@@ -234,12 +234,22 @@ end
 
 function T.cart_rows_buy_and_count_purchases(ns)
   setup()
-  GoldIntelData.cart = { { k = "c1", id = 2589, q = 15, max = 100, at = "horde", to = "neutral", s = 200 },
-                         { k = "c2", id = 2772, q = 5, max = 400, at = "neutral", to = "horde", s = 600 } }
-  local rows = ns.ahRows("Shopping")
+  GoldIntelData.cart = { { k = "c1", id = 2589, q = 15, max = 100, at = "horde", to = "neutral", s = 200, g = "cross" },
+                         { k = "c2", id = 2772, q = 5, max = 400, at = "neutral", to = "horde", s = 600, g = "cross" },
+                         { k = "c3", id = 2772, q = 8, max = 520, at = "horde", to = "", g = "craft", w = "4x Iron Bolt" },
+                         { k = "c4", id = 3371, q = 4, max = 3, at = "vendor", to = "", g = "craft", w = "4x Iron Bolt" } }
+  MOCK.items[3371] = { name = "Empty Vial", sell = 1 }
+  local all = ns.ahRows("Shopping")
+  expect(all[1].header and all[1].left:find("Neutral"), "group heading first")
+  local rows = {}
+  for _, r in ipairs(all) do if not r.header then rows[#rows + 1] = r end end
   expect(rows[1].cart and rows[1].id == 2589 and rows[1].want == 15 and rows[1].max == 100, "buy linen here")
-  local later = rows[#rows]
-  expect(later.id == 2772 and later.right:find("buy at Neutral"), "ore is bought at the Neutral house")
+  expect(rows[2].id == 2772 and rows[2].right:find("buy at Neutral"), "ore for the flip is bought at the Neutral house")
+  local heads = {}
+  for _, r in ipairs(all) do if r.header then heads[#heads + 1] = r.left end end
+  expect(#heads == 2 and heads[2] == "Crafting materials", table.concat(heads, ","))
+  expect(rows[3].id == 2772 and rows[3].want == 8 and rows[3].note:find("Iron Bolt"), "craft materials, with the recipe")
+  expect(rows[4].right:find("vendor"), "vendor reminder")
   expect(contains(ns.ah.quickList(), 2589), "Search next includes cart items for this house")
   -- click the row, then Buy: the target comes from the cart
   ns.ah.search(2589, rows[1].max)
@@ -252,12 +262,12 @@ function T.cart_rows_buy_and_count_purchases(ns)
   fire("COMMODITY_PURCHASE_SUCCEEDED")
   expectEq(GoldIntelDB.cartBought.c1, 10, "10 counted toward the cart")
   rows = ns.ahRows("Shopping")
-  expect(rows[1].want == 5 and rows[1].left:find("10 bought"), rows[1].left)
+  expect(rows[2].want == 5 and rows[2].left:find("10 bought"), rows[2].left)
   ns.cartNoteBought(2589, 50)
   expectEq(GoldIntelDB.cartBought.c1, 15, "never more than the cart asked for")
   rows = ns.ahRows("Shopping")
   local done
-  for _, r in ipairs(rows) do if r.id == 2589 then done = r end end
+  for _, r in ipairs(rows) do if r.id == 2589 and not r.header then done = r end end
   expect(done.right == "bought", "done")
   GoldIntelData.cart = nil
 end

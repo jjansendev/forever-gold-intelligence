@@ -186,7 +186,11 @@ local function addUnique(list, seen, id) if id and not seen[id] then seen[id] = 
 -- ── cart (app → Neutral ⇄ Faction → Add to cart → Send to game) ──────────────
 -- GoldIntelData.cart = { { k, id, q, max, at = house to buy at, to = house to sell at, s = sell price } }
 -- What you've bought of each entry is counted here (GoldIntelDB.cartBought[k]) and goes back to the app.
-local HOUSE = { neutral = "Neutral", alliance = "Alliance", horde = "Horde" }
+local HOUSE = { neutral = "Neutral", alliance = "Alliance", horde = "Horde", vendor = "a vendor" }
+local CART_GROUPS = { cross = "Neutral <-> Faction", flip = "Resale flip", swing = "Swing trade", event = "Content event",
+                      craft = "Crafting materials", shuffle = "Shuffle", vendor = "AH -> vendor", vendor_ah = "Vendor -> AH",
+                      item = "Picked by hand" }
+local CART_ORDER = { "cross", "flip", "swing", "event", "craft", "shuffle", "vendor", "vendor_ah", "item" }
 local function cartList() return D.ok() and type(GoldIntelData.cart) == "table" and GoldIntelData.cart or {} end
 local function boughtOf(k)
   GoldIntelDB.cartBought = GoldIntelDB.cartBought or {}
@@ -408,29 +412,52 @@ local function rowsFor(which)
       out[#out + 1] = { id = v.id, left = v.n, right = "vendor " .. ns.money(v.c) .. " -> AH " .. ns.money(v.s), note = v.v }
     end
   elseif which == "Shopping" then
-    local later = {}
+    local C = ns.ui.C
+    local byGroup = {}
     for _, c in ipairs(cartList()) do
+      local g = CART_GROUPS[c.g] and c.g or "cross"
+      byGroup[g] = byGroup[g] or { now = {}, rest = {} }
       local left = ns.cartLeft(c)
       local name = ns.itemName(c.id)
-      local sell = "sell at " .. (HOUSE[c.to] or c.to) .. (c.s and c.s > 0 and (" " .. ns.money(c.s)) or "")
-      if c.at ~= here then
-        later[#later + 1] = { id = c.id, left = c.q .. "x " .. name, color = ns.ui.C.muted,
-                              right = "buy at " .. (HOUSE[c.at] or c.at), note = "Cart: buy at the " .. (HOUSE[c.at] or c.at) .. " house, then " .. sell .. "." }
+      local why = c.w and c.w ~= "" and (" · " .. c.w) or ""
+      local label = CART_GROUPS[g]
+      if c.at == "vendor" then
+        table.insert(byGroup[g].rest, { id = c.id, left = c.q .. "x " .. name, color = C.muted, right = "vendor " .. ns.money(c.max),
+                                        note = label .. ": buy from a merchant" .. why .. "." })
+      elseif c.at ~= here then
+        table.insert(byGroup[g].rest, { id = c.id, left = c.q .. "x " .. name, color = C.muted, right = "buy at " .. (HOUSE[c.at] or c.at),
+                                        note = label .. ": buy at the " .. (HOUSE[c.at] or c.at) .. " house" .. why .. "." })
       elseif left == 0 then
-        later[#later + 1] = { id = c.id, left = c.q .. "x " .. name, color = ns.ui.C.good, right = "bought",
-                              note = "Cart: all " .. c.q .. " bought. Now " .. sell .. "." }
+        table.insert(byGroup[g].rest, { id = c.id, left = c.q .. "x " .. name, color = C.good, right = "bought",
+                                        note = label .. ": all " .. c.q .. " bought" .. why .. "." })
       else
-        out[#out + 1] = { id = c.id, max = c.max, want = left, cart = true,
-                          left = left .. "x " .. name .. (left < c.q and (" (" .. (c.q - left) .. " bought)") or ""),
-                          right = "<= " .. ns.money(c.max) .. " -> " .. (HOUSE[c.to] or c.to),
-                          note = "Cart: buy up to " .. left .. " at " .. ns.money(c.max) .. " or less, then " .. sell .. ". Click, then Buy." }
+        local right = "<= " .. ns.money(c.max)
+        if g == "cross" then right = right .. " -> " .. (HOUSE[c.to] or c.to)
+        elseif g == "vendor" then right = right .. ", vendor " .. ns.money(c.s or 0)
+        elseif (c.s or 0) > 0 and g ~= "craft" and g ~= "shuffle" then right = right .. ", sell ~" .. ns.money(c.s) end
+        table.insert(byGroup[g].now, { id = c.id, max = c.max, want = left, cart = true,
+          left = left .. "x " .. name .. (left < c.q and (" (" .. (c.q - left) .. " bought)") or ""), right = right,
+          note = label .. why .. ": buy up to " .. left .. " at " .. ns.money(c.max) .. " or less"
+            .. (g == "cross" and (", then sell at " .. (HOUSE[c.to] or c.to) .. ((c.s or 0) > 0 and (" " .. ns.money(c.s)) or "")) or "")
+            .. ". Click, then Buy." })
       end
+    end
+    for _, g in ipairs(CART_ORDER) do
+      local b = byGroup[g]
+      if b then
+        out[#out + 1] = { header = true, left = CART_GROUPS[g], color = C.gold,
+                          right = #b.now > 0 and (#b.now .. " to buy here") or "", note = "From the app's cart." }
+        for _, r in ipairs(b.now) do out[#out + 1] = r end
+        for _, r in ipairs(b.rest) do out[#out + 1] = r end
+      end
+    end
+    if #out > 0 and hm and hm.shopping and #hm.shopping > 0 then
+      out[#out + 1] = { header = true, left = "Shopping list", color = C.gold, right = "", note = "From the app's Shopping List page." }
     end
     for _, s in ipairs(hm and hm.shopping or {}) do
       out[#out + 1] = { id = s.id, max = s.src ~= "vendor" and s.max or nil, want = s.q, left = s.q .. "x " .. ns.itemName(s.id),
                         right = (s.src == "vendor" and "vendor " or "<= ") .. ns.money(s.max) }
     end
-    for _, r in ipairs(later) do out[#out + 1] = r end
   elseif which == "Snipe" then
     return ns.sniperRows()
   elseif which == "Sell" then
@@ -592,6 +619,7 @@ local function build()
       if mouse == "RightButton" then return ns.sniperIgnore(d.hit.id) end
       return ns.sniperTake(d.hit)
     end
+    if not d.id then return end                      -- a group heading
     A.search(d.id, d.max)
     if A.target then A.target.want = d.want end
     if ns.sell then ns.sell.message = nil end

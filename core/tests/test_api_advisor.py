@@ -384,9 +384,16 @@ def test_cart_saved_sent_and_counted(app):
     from goldintel.companion.datafile import build
     from goldintel.services import Services
     d = build(Services(repo))
-    assert d["cart"] == [{"k": "c1", "id": 2589, "q": 15, "max": 100, "at": "horde", "to": "neutral", "s": 200}]
+    assert d["cart"] == [{"k": "c1", "id": 2589, "q": 15, "max": 100, "at": "horde", "to": "neutral", "s": 200, "g": "cross"}]
     from goldintel.companion.importer import import_export
     import_export(repo, b'GoldIntelDB = { ["schema"] = 1, ["cartBought"] = { ["c1"] = 10, ["gone"] = 3 } }')
     v = call(app, "GET", "/api/cart")
     assert v["items"][0]["bought"] == 10
     assert repo.get_setting("cart.bought") == {"c1": 10}
+    more = [{"k": "c2", "group": "craft", "id": 2592, "q": 20, "max": 300, "from": "vendor", "to": "", "why": "5x Bolt"},
+            {"k": "c3", "group": "flip", "id": 2589, "q": 5, "max": 90, "from": "horde", "to": "horde", "sell": 130},
+            {"k": "c4", "group": "bogus", "id": 1, "q": 1, "max": 1, "from": "horde"}]
+    r = call(app, "POST", "/api/cart", None, _j.dumps({"items": items[:1] + more}).encode())
+    assert r["saved"] == 3 and {i["group"] for i in r["items"]} == {"cross", "craft", "flip"}
+    d = build(Services(repo))
+    assert {c["g"] for c in d["cart"]} == {"cross", "craft", "flip"} and next(c for c in d["cart"] if c["g"] == "craft")["w"] == "5x Bolt"

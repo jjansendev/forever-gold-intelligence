@@ -102,8 +102,10 @@ def build(svc, now: int | None = None) -> dict:
     cart = repo.get_setting("cart") or []
     if cart:
         # house kinds as the addon names them: neutral | alliance | horde
+        # g = group (why you're buying it), w = short note (recipe, event...); at may be "vendor"
         out["cart"] = [{"k": c["k"], "id": int(c["id"]), "q": int(c["q"]), "max": int(c["max"]), "at": c["from"],
-                        "to": c["to"], "s": int(c.get("sell") or 0)} for c in cart]
+                        "to": c.get("to") or "", "s": int(c.get("sell") or 0), "g": c.get("group") or "cross",
+                        **({"w": c["why"]} if c.get("why") else {})} for c in cart]
     from .. import posting
     out["post"] = posting.for_addon(posting.load(repo))
     if repo.get_setting(posting.SNIPER_SETTING):
