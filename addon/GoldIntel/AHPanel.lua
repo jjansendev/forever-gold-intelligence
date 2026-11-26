@@ -552,7 +552,7 @@ end
 function A.wantFor(id) local _, w = A.targetFor(id); return w end
 
 local SUB = { Deals = "Buy signals from the app (~ = provisional)", Flips = "Buy here, sell at the other house", Vendor = "Vendor resale and vendor stock",
-              Shopping = "Your cart (Neutral ⇄ Faction) and shopping list from the app", Sell = "Your bags, priced by your posting rules",
+              Shopping = "Your cart and shopping list from the app", Sell = "Your bags, priced by your posting rules",
               Snipe = "Listings you can profit from now: vendor, flip to the other house, resale",
               Mine = "Your listings: undercut first, then ones not checked yet" }
 
@@ -569,7 +569,7 @@ local function refresh()
   panel.list:SetEmptyText(name == "Mine" and "No auctions listed here (or the AH hasn't sent your list yet)."
     or name == "Sell" and "Nothing in your bags with a price here yet. Scan or search first."
     or name == "Snipe" and (ns.sniper.running and "Watching... hits appear here with a sound." or "Press Start sniper: it reads every listing round after round.")
-    or name == "Shopping" and "Nothing to buy. In the app, add Neutral ⇄ Faction flips to the cart and press Send to game (or add crafts on the Shopping List page), then /gi save."
+    or name == "Shopping" and "Nothing to buy. In the app, add flips (any page) to the cart and press Send to game (or add crafts on the Shopping List page), then /gi save."
     or "Nothing here right now.")
   local here = D.currentKind()
   local age = D.age(here)
