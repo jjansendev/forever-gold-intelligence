@@ -342,7 +342,10 @@ function paintBackfill(bf) {
   const running = bf && bf.state && /running|paused/.test(bf.state);
   if (!running) { if (el) el.remove(); return; }
   if (!el) { el = h("span", { id: "backfill-pill", class: "pill warn" }); $("#freshness").before(el); }
-  el.textContent = `Fetching price history ${bf.done || 0}/${bf.total || 0}`;
+  el.textContent = `Extra price history: batch ${bf.done || 0}/${bf.total || 0}`;
+  el.title = "Topping up 7-day history from auctionhouse.fyi, 300 items per batch (busiest items you've seen in the last 3 days first), "
+    + "about one item a second to stay under their rate limit. Another batch follows each hour until every item is covered, and each item is refreshed every 6 hours. "
+    + "Your main history (every item, 30 days) comes from the shared data repo and isn't limited by this.";
 }
 // New data never re-renders the page by itself (that felt like a forced reload). A "New data" button
 // appears in the top bar instead; it refreshes the page in place, keeping your scroll position.
