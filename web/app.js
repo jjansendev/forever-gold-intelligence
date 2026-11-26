@@ -1029,6 +1029,61 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
   const useGold = h("button", { title: "Fill in the gold all your characters hold", onclick: async () => {
     try { const o = await api("/api/overview?" + mq()); capital.value = fmtGold(o.total_gold || 0); load(); } catch (e) { toast(e.message); } } }, "All my gold");
   const out = h("div", {}, loading());
+  // ── cart: rows you'll buy, sent to the in-game AH panel (Shopping tab) ──
+  const cartEl = h("div", {});
+  let cart = [], cartSent = null;
+  const cartKey = () => "c" + Date.now().toString(36) + Math.floor(Math.random() * 1296).toString(36);
+  const sideOf = (dirn) => dirn.split(" -> ");
+  const houseName = (x) => x[0].toUpperCase() + x.slice(1);
+  const inCart = (item_key, dirn) => cart.find((c) => String(c.id) === String(item_key) && c.from === sideOf(dirn)[0] && c.to === sideOf(dirn)[1]);
+  async function saveCart(send) {
+    try {
+      const r = await post("/api/cart", { items: cart, send: !!send });
+      cart = r.items;
+      if (send) cartSent = r.addon_data || { state: "not_written" };
+    } catch (e) { toast(e.message); }
+    showCart();
+    if (lastRender) lastRender();
+  }
+  function addToCart(o, units, max) {
+    const [from, to] = sideOf(o.direction);
+    const have = inCart(o.item_key, o.direction);
+    if (have) { have.q = units; have.max = max; have.sell = o.sell_unit; }
+    else cart.push({ k: cartKey(), id: +o.item_key, name: o.name || "", q: units, max, from, to, sell: o.sell_unit });
+  }
+  const cartButton = (o, units, max) => {
+    const have = inCart(o.item_key, o.direction);
+    return h("button", { class: have ? "" : "primary", style: { padding: "2px 8px" }, title: have ? "In your cart: click to remove" : `Add ${units} to the cart, paying up to ${moneyText(max)} each`,
+      onclick: (e) => { e.stopPropagation(); if (have) cart = cart.filter((c) => c !== have); else addToCart(o, units, max); saveCart(false); } }, have ? "✓ In cart" : "+ Cart");
+  };
+  function showCart() {
+    if (!cart.length) { cartEl.replaceChildren(); return; }
+    const cost = cart.reduce((a, c) => a + c.max * Math.max(0, c.q - (c.bought || 0)), 0);
+    const gain = cart.reduce((a, c) => a + Math.max(0, (c.sell || 0) * (c.to === "neutral" ? 0.85 : 0.95) - c.max) * c.q, 0);
+    const st = cartSent;
+    const sent = st ? (st.state === "ok" ? `Sent ${new Date(st.written_at).toLocaleTimeString()}. In WoW: /gi save (or /reload), then open the Auction House at the buy house: Gold Intel panel → Shopping tab, click a row and press Buy.`
+      : st.state === "no_addon" ? "Couldn't find the addon folder to write to: check Settings → In-game data." : "The in-game data file isn't turned on (Settings → In-game data).") : "";
+    cartEl.replaceChildren(card(["Cart: " + cart.length + " item" + (cart.length === 1 ? "" : "s"), info("Send to game writes this list into the addon's data file. In game it appears at the top of the Shopping tab at the house where you buy each item, with the price limit and how many are left; Buy never pays more than the limit, and what you buy counts down (the app sees it after your next save).")],
+      table([
+        { key: "name", label: "Item", render: (c) => qname(c.name, null, String(c.id)) },
+        { key: "from", label: "Buy at → sell at", render: (c) => `${houseName(c.from)} → ${houseName(c.to)}` },
+        { key: "q", label: "Qty", num: true, render: (c) => h("input", { type: "number", min: 1, value: c.q, style: { width: "64px" }, onclick: (e) => e.stopPropagation(),
+            onchange: (e) => { c.q = Math.max(1, Math.round(+e.target.value || 1)); saveCart(false); } }) },
+        { key: "max", label: "Pay up to", num: true, render: (c) => money(c.max) },
+        { key: "cost", label: "Max cost", num: true, sortVal: (c) => c.max * c.q, render: (c) => money(c.max * Math.max(0, c.q - (c.bought || 0))) },
+        { key: "sell", label: "Sell at", num: true, render: (c) => money(c.sell) },
+        { key: "bought", label: "Bought", num: true, render: (c) => c.bought ? h("span", { class: c.bought >= c.q ? "pill good" : "" }, `${c.bought} / ${c.q}`) : h("span", { class: "sub" }, "–") },
+        { key: "x", label: "", render: (c) => h("button", { title: "Remove", onclick: (e) => { e.stopPropagation(); cart = cart.filter((x) => x !== c); saveCart(false); } }, "✕") }],
+        cart, { id: "crosscart" }),
+      h("div", { class: "row", style: { justifyContent: "space-between", marginTop: "8px", flexWrap: "wrap", gap: "8px" } },
+        h("span", {}, "Up to ", money(cost), " to spend · about ", money(Math.round(gain)), " profit if it all sells at the prices shown"),
+        h("span", { class: "row", style: { gap: "6px" } },
+          h("button", { onclick: () => { if (confirm("Empty the cart?")) { cart = []; saveCart(true); } } }, "Clear"),
+          h("button", { class: "primary", onclick: () => saveCart(true) }, "Send to game"))),
+      sent ? h("p", { class: "note" }, sent) : null));
+  }
+  let lastRender = null;
+  api("/api/cart").then((r) => { cart = r.items || []; showCart(); if (lastRender) lastRender(); }).catch(() => {});
   const scanLine = (label, s) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
     h("span", {}, label), s ? fresh(s.observed_at, 6) : h("span", { class: "pill bad" }, "never scanned"));
   async function load() {
@@ -1091,12 +1146,18 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
           { key: "sell_unit", label: "Sell at", num: true, render: (r) => money(r.sell_unit) },
           { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
           { key: "roi", label: "ROI", num: true, render: roiCell },
-          { key: "sell_demand", label: "Demand (sell side)", sortVal: (r) => (r.sell_demand && r.sell_demand.units_per_day) ?? -1, render: (r) => demandPill(r.sell_demand, r.units) }],
+          { key: "sell_demand", label: "Demand (sell side)", sortVal: (r) => (r.sell_demand && r.sell_demand.units_per_day) ?? -1, render: (r) => demandPill(r.sell_demand, r.units) },
+          { key: "cart", label: "", render: (r) => { const o = d.opportunities.find((x) => x.item_key === r.item_key && x.direction === r.direction); return o ? cartButton(o, r.units, r.max_buy) : ""; } }],
           p.rows, { id: "crossplan", sort: { key: "profit", asc: false }, detail: (r) => {
             const o = d.opportunities.find((x) => x.item_key === r.item_key && x.direction === r.direction);
             return o ? o.explanation.join("\n") + "\n\nAssumptions:\n- " + o.assumptions.join("\n- ") : "";
           } })
-          : h("div", { class: "empty" }, "Nothing to buy with this amount.")) : null;
+          : h("div", { class: "empty" }, "Nothing to buy with this amount."),
+        p.rows.length ? h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "8px" } },
+          h("button", { class: "primary", onclick: () => {
+            for (const r of p.rows) { const o = d.opportunities.find((x) => x.item_key === r.item_key && x.direction === r.direction); if (o) addToCart(o, r.units, r.max_buy); }
+            saveCart(false); toast(`Added ${p.rows.length} item${p.rows.length === 1 ? "" : "s"} to the cart`);
+          } }, "Add whole plan to cart")) : null) : null;
       out.replaceChildren(houses, questNote, planCard,
         h("p", { class: "note" }, `${d.evaluated} items seen at both houses, ${d.opportunities.length} profitable at ${pct(d.min_roi)}+ ROI, ${rows.length} pass your filters. Cut: ${pct(d.fees.cut_rate.faction)} when selling at a faction house, ${pct(d.fees.cut_rate.neutral)} at the Neutral house. Click a row for the calculation.`),
         why,
@@ -1117,7 +1178,8 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
           { key: "risk", label: "Risk" },
           { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
           { key: "buy_observed_at", label: "Buy data", render: (r) => fresh(r.buy_observed_at, 6) },
-          { key: "sell_observed_at", label: "Sell data", render: (r) => fresh(r.sell_observed_at, 6) }],
+          { key: "sell_observed_at", label: "Sell data", render: (r) => fresh(r.sell_observed_at, 6) },
+          { key: "cart", label: "", render: (r) => cartButton(r, r.units, r.buy_below) }],
           rows, { id: "cross", sort: { key: "profit", asc: false }, detail: (r) => r.explanation.join("\n") + questDetail(r.quest) + "\n\nAssumptions:\n- " + r.assumptions.join("\n- "),
             empty: "No profitable transfers with current data. Scan both houses within a few hours of each other for the best results." }));
     } catch (e) { out.replaceChildren(errorBox(e)); }
@@ -1125,6 +1187,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
   dir.addEventListener("change", load);
   demandSel.addEventListener("change", load);
   questSel.addEventListener("change", load);
+  lastRender = load;          // redraw the cart buttons (the flip list comes from the browser cache)
   load();
   return h("div", { class: "grid" },
     h("div", { class: "toolbar" }, h("label", {}, "Direction", dir), h("label", {}, "Min profit", minProfit), h("label", {}, "Min ROI %", minRoi),
@@ -1134,7 +1197,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
       h("label", { title: "Most of your capital to put into one item in the plan" }, "Max per item %", share),
       h("button", { class: "primary", onclick: load }, "Apply")),
     h("p", { class: "note" }, "Buy at one auction house, carry the items to the other and sell. Any character can use the Neutral house in Gadgetzan, Booty Bay or Everlook; it keeps 15% of each sale, faction houses keep 5%. Sell prices use the lower of the other house's current lowest listing and its 30-day median, and quantities are capped at what that house can absorb. Enter your capital to see what you can actually afford: each row then shows units your gold buys (of the total worth buying), and a spending plan splits it across the best rows."),
-    out);
+    cartEl, out);
 });
 
 const sellSide = (o) => o.direction.split(" -> ")[1];

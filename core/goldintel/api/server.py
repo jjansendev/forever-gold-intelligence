@@ -145,6 +145,8 @@ class App:
         r("GET", r"/api/scorecard", lambda s, q, b: s.scorecard(self.market(s, q, True), _int(q, "days", 7) or 7))
         r("GET", r"/api/vendor-flips", lambda s, q, b: s.vendor_flips_both(self.market(s, q, True)))
         r("GET", r"/api/shopping-list", self.shopping)
+        r("GET", r"/api/cart", lambda s, q, b: cart_view(s.repo))
+        r("POST", r"/api/cart", self.save_cart)
         r("GET", r"/api/best-days", lambda s, q, b: s.weekday_profile(self.market(s, q, True), q.get("item") or None))
         r("GET", r"/api/guides", lambda s, q, b: s.guides(
             self.market(s, q, False) if q.get("market") else s.default_market(), category=q.get("category") or None,
@@ -200,7 +202,7 @@ class App:
                            r"characters|portfolio|vendor-flips|swing|flip-tracker|events/\d+/plan|shopping-list|best-days|my-items|scorecard|briefing|sales)(/|$)")
     CACHE_TTL_S = 300
     _cache_epoch = 0
-    NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/deals/seen", "/api/addon-data"})   # change no page data          # bumped by background jobs that change results without a new batch
+    NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/cart", "/api/deals/seen", "/api/addon-data"})   # change no page data          # bumped by background jobs that change results without a new batch
 
     def _fingerprint(self, s) -> str:
         r = s.repo.one("""SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b,
@@ -798,6 +800,30 @@ class App:
             raise ApiError(409, "The in-game data file is turned off (GOLDINTEL_ADDON_DATA=0).")
         return App.datafile_worker.run_once(force=True)
 
+    def save_cart(self, s, q, b):
+        """The Neutral/Faction buying cart. send=true also writes the in-game data file now."""
+        b = _json(b) or {}
+        items = []
+        for w in (b.get("items") or [])[:CART_MAX]:
+            try:
+                it = {"id": int(w["id"]), "q": max(1, min(10_000, int(w["q"]))), "max": max(1, int(w["max"])),
+                      "from": str(w["from"]), "to": str(w["to"]), "sell": max(0, int(w.get("sell") or 0)),
+                      "name": str(w.get("name") or "")[:80], "k": str(w.get("k") or "")[:24]}
+            except (KeyError, TypeError, ValueError):
+                continue
+            if it["from"] not in CART_HOUSES or it["to"] not in CART_HOUSES or it["from"] == it["to"] or not it["k"]:
+                continue
+            items.append(it)
+        s.repo.set_setting("cart", items)
+        s.repo.commit()
+        out = {"saved": len(items)}
+        if App.datafile_worker:
+            if b.get("send"):
+                out["addon_data"] = App.datafile_worker.run_once(force=True)
+            else:
+                App.datafile_worker.trigger()
+        return {**out, **cart_view(s.repo)}
+
     def save_shopping_list(self, s, q, b):
         """The Shopping List page's recipes, kept here too so the in-game AH panel can show them."""
         b = _json(b) or {}
@@ -867,6 +893,17 @@ class App:
                                             profile=prof)
             except ValueError as e:
                 raise ApiError(400, str(e)) from None
+
+
+CART_MAX = 100
+CART_HOUSES = ("neutral", "alliance", "horde")
+
+
+def cart_view(repo) -> dict:
+    """The cart with what the addon reports bought so far (from your last save)."""
+    bought = repo.get_setting("cart.bought") or {}
+    items = [{**it, "bought": min(it["q"], int(bought.get(it["k"]) or 0))} for it in (repo.get_setting("cart") or [])]
+    return {"items": items, "addon_data": repo.get_setting("addon_data")}
 
 
 def _json(b: bytes) -> dict:

@@ -99,6 +99,11 @@ def build(svc, now: int | None = None) -> dict:
     if de_table:
         out["de"] = {"bands": de_table.export(), "ench": svc.has_enchanter()}
     out["drops"] = drop_data(repo)
+    cart = repo.get_setting("cart") or []
+    if cart:
+        # house kinds as the addon names them: neutral | alliance | horde
+        out["cart"] = [{"k": c["k"], "id": int(c["id"]), "q": int(c["q"]), "max": int(c["max"]), "at": c["from"],
+                        "to": c["to"], "s": int(c.get("sell") or 0)} for c in cart]
     from .. import posting
     out["post"] = posting.for_addon(posting.load(repo))
     if repo.get_setting(posting.SNIPER_SETTING):
@@ -280,7 +285,7 @@ class DataFileWorker:
                 st = {"state": "no_addon", "checked_at": now_ms()}
                 repo.set_setting("addon_data", st)
                 return st
-            token = data_token(repo)[1:] + tuple(repr(repo.get_setting(k)) for k in ("shopping.list", "sv_ack", "route.active",
+            token = data_token(repo)[1:] + tuple(repr(repo.get_setting(k)) for k in ("shopping.list", "cart", "sv_ack", "route.active",
                                                                                      "flip.short_history", "post.rules",
                                                                                      "sniper.settings"))
             if not force and token == self._last_token:

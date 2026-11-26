@@ -148,6 +148,15 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
             rep.positions += 1
         except (KeyError, TypeError, ValueError):
             continue
+    # cart purchases the addon counted (per cart entry key; cumulative)
+    cb = db.get("cartBought")
+    if isinstance(cb, dict):
+        keep = {str(k)[:24]: _int(v) for k, v in cb.items() if _int(v) is not None and _int(v) >= 0}
+        if keep:
+            cur = repo.get_setting("cart.bought") or {}
+            cur.update({k: max(v, int(cur.get(k) or 0)) for k, v in keep.items()})
+            live = {c["k"] for c in (repo.get_setting("cart") or [])}
+            repo.set_setting("cart.bought", {k: v for k, v in cur.items() if k in live})
     # mob levels you saw (target / mouseover): cumulative min-max per mob
     for nid, e in (db.get("npcLevels") or {}).items():
         lo, hi = _int((e or {}).get("lo")) if isinstance(e, dict) else None, _int((e or {}).get("hi")) if isinstance(e, dict) else None

@@ -109,7 +109,9 @@ function T.buy_commodity_quote_then_confirm_and_refuse_a_higher_quote(ns)
   expectEq(calls("ConfirmCommoditiesPurchase")[1], "ConfirmCommoditiesPurchase 2589 12")
   fire("COMMODITY_PURCHASE_SUCCEEDED")
   expect(ns.sell.message:find("Bought 12x"), ns.sell.message)
+  expect(ns.buyPlan() == nil, "you have the 12 you wanted: nothing more to buy")
   -- someone bought the cheap ones: the quote comes back higher -> cancelled, never confirmed
+  ns.ah.target.want = 12
   ns.buyNext()
   fire("COMMODITY_PRICE_UPDATED", 140, 1680)
   expect(contains(MOCK.calls, "CancelCommoditiesPurchase"), "quote above target refused")
@@ -228,6 +230,36 @@ function T.mine_lists_every_auction_and_checks_one_per_press(ns)
   MOCK.owned[1].status = 1
   fire("OWNED_AUCTIONS_UPDATED")
   expectEq(#ns.mineRows(), 1)
+end
+
+function T.cart_rows_buy_and_count_purchases(ns)
+  setup()
+  GoldIntelData.cart = { { k = "c1", id = 2589, q = 15, max = 100, at = "horde", to = "neutral", s = 200 },
+                         { k = "c2", id = 2772, q = 5, max = 400, at = "neutral", to = "horde", s = 600 } }
+  local rows = ns.ahRows("Shopping")
+  expect(rows[1].cart and rows[1].id == 2589 and rows[1].want == 15 and rows[1].max == 100, "buy linen here")
+  local later = rows[#rows]
+  expect(later.id == 2772 and later.right:find("buy at Neutral"), "ore is bought at the Neutral house")
+  expect(contains(ns.ah.quickList(), 2589), "Search next includes cart items for this house")
+  -- click the row, then Buy: the target comes from the cart
+  ns.ah.search(2589, rows[1].max)
+  ns.ah.target.want = rows[1].want
+  MOCK.commodity[2589] = { { unitPrice = 90, quantity = 10 }, { unitPrice = 140, quantity = 50 } }
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
+  ns.buyNext()
+  fire("COMMODITY_PRICE_UPDATED", 90, 900)
+  ns.buyNext()
+  fire("COMMODITY_PURCHASE_SUCCEEDED")
+  expectEq(GoldIntelDB.cartBought.c1, 10, "10 counted toward the cart")
+  rows = ns.ahRows("Shopping")
+  expect(rows[1].want == 5 and rows[1].left:find("10 bought"), rows[1].left)
+  ns.cartNoteBought(2589, 50)
+  expectEq(GoldIntelDB.cartBought.c1, 15, "never more than the cart asked for")
+  rows = ns.ahRows("Shopping")
+  local done
+  for _, r in ipairs(rows) do if r.id == 2589 then done = r end end
+  expect(done.right == "bought", "done")
+  GoldIntelData.cart = nil
 end
 
 return T

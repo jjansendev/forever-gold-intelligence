@@ -387,6 +387,7 @@ function ns.buyPlan()
   local r = A.results[t.id]
   if not r or not r.t or ns.now() - r.t > FRESH then return nil end
   local want = t.want
+  if want and want <= 0 then return nil end           -- you have what you came for
   local items = S.itemListings[t.id]
   if items and #items > 0 then
     for _, l in ipairs(items) do
@@ -447,6 +448,8 @@ function ns.buyNext()
   if ok then
     l.bought = true
     S.confirmItem = nil
+    if ns.cartNoteBought then ns.cartNoteBought(plan.id, l.qty) end
+    if A.target and A.target.id == plan.id and A.target.want then A.target.want = math.max(0, A.target.want - l.qty) end
     S.message = string.format("Bought %s for %s.", ns.itemName(plan.id), ns.money(l.buyout))
   else
     S.message = "Couldn't buy: " .. tostring(err)
@@ -479,6 +482,7 @@ local function bought(ok)
   S.buy = nil
   S.message = ok and string.format("Bought %dx %s.", b.qty, ns.itemName(b.id)) or "The purchase didn't go through (sold out or price changed)."
   if ok and A.target and A.target.id == b.id and A.target.want then A.target.want = math.max(0, A.target.want - b.qty) end
+  if ok and ns.cartNoteBought then ns.cartNoteBought(b.id, b.qty) end
   ns.emit("AHPANEL")
 end
 ns.on("COMMODITY_PURCHASE_SUCCEEDED", function() bought(true) end)

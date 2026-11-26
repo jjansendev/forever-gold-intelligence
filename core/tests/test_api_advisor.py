@@ -371,3 +371,22 @@ def test_coin_drops_value_mobs_without_item_data(app):
     assert ev["loop_value"] == 40 and ev["coin_per_loop"] == 40
     from goldintel.companion.datafile import drop_data
     assert drop_data(repo)["c"] == {9700003: 40}
+
+
+def test_cart_saved_sent_and_counted(app):
+    import json as _j
+    items = [{"k": "c1", "id": 2589, "q": 15, "max": 100, "from": "horde", "to": "neutral", "sell": 200, "name": "Linen"},
+             {"k": "bad", "id": 1, "q": 1, "max": 1, "from": "horde", "to": "horde"},          # same house: dropped
+             {"k": "", "id": 2, "q": 1, "max": 1, "from": "neutral", "to": "horde"}]          # no key: dropped
+    r = call(app, "POST", "/api/cart", None, _j.dumps({"items": items}).encode())
+    assert r["saved"] == 1 and r["items"][0]["bought"] == 0
+    repo = app.services().repo
+    from goldintel.companion.datafile import build
+    from goldintel.services import Services
+    d = build(Services(repo))
+    assert d["cart"] == [{"k": "c1", "id": 2589, "q": 15, "max": 100, "at": "horde", "to": "neutral", "s": 200}]
+    from goldintel.companion.importer import import_export
+    import_export(repo, b'GoldIntelDB = { ["schema"] = 1, ["cartBought"] = { ["c1"] = 10, ["gone"] = 3 } }')
+    v = call(app, "GET", "/api/cart")
+    assert v["items"][0]["bought"] == 10
+    assert repo.get_setting("cart.bought") == {"c1": 10}

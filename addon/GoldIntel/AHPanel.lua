@@ -183,12 +183,49 @@ end
 -- ── quick scan ─────────────────────────────────────────────────────────────
 local function addUnique(list, seen, id) if id and not seen[id] then seen[id] = true; list[#list + 1] = id end end
 
+-- ── cart (app → Neutral ⇄ Faction → Add to cart → Send to game) ──────────────
+-- GoldIntelData.cart = { { k, id, q, max, at = house to buy at, to = house to sell at, s = sell price } }
+-- What you've bought of each entry is counted here (GoldIntelDB.cartBought[k]) and goes back to the app.
+local HOUSE = { neutral = "Neutral", alliance = "Alliance", horde = "Horde" }
+local function cartList() return D.ok() and type(GoldIntelData.cart) == "table" and GoldIntelData.cart or {} end
+local function boughtOf(k)
+  GoldIntelDB.cartBought = GoldIntelDB.cartBought or {}
+  return GoldIntelDB.cartBought[k] or 0
+end
+function ns.cartLeft(c) return math.max(0, (c.q or 0) - boughtOf(c.k)) end
+function ns.cartHere(here)
+  local out = {}
+  for _, c in ipairs(cartList()) do if c.at == (here or D.currentKind()) then out[#out + 1] = c end end
+  return out
+end
+-- a purchase of `qty` of `id` here fills this house's cart entries for it in order
+function ns.cartNoteBought(id, qty)
+  local left = qty or 0
+  for _, c in ipairs(ns.cartHere()) do
+    if left <= 0 then break end
+    if c.id == id then
+      local take = math.min(left, ns.cartLeft(c))
+      if take > 0 then
+        GoldIntelDB.cartBought[c.k] = boughtOf(c.k) + take
+        left = left - take
+      end
+    end
+  end
+end
+ns.on("PLAYER_LOGIN", function()
+  if not GoldIntelDB.cartBought then return end
+  local live = {}
+  for _, c in ipairs(cartList()) do live[c.k] = true end
+  for k in pairs(GoldIntelDB.cartBought) do if not live[k] then GoldIntelDB.cartBought[k] = nil end end
+end)
+
 function A.quickList()
   local list, seen = {}, {}
   local here = D.currentKind()
   local m = D.market(here)
   local home = D.market(D.playerKind())
   for _, id in ipairs(m and m.watch or {}) do addUnique(list, seen, id) end
+  for _, c in ipairs(ns.cartHere(here)) do if ns.cartLeft(c) > 0 then addUnique(list, seen, c.id) end end
   for _, s in ipairs(home and home.shopping or {}) do if s.src == "AH" then addUnique(list, seen, s.id) end end
   for _, u in ipairs(A.undercuts) do addUnique(list, seen, u.id) end
   for _, d in ipairs(m and m.deals or {}) do addUnique(list, seen, d.id) end
@@ -371,10 +408,29 @@ local function rowsFor(which)
       out[#out + 1] = { id = v.id, left = v.n, right = "vendor " .. ns.money(v.c) .. " -> AH " .. ns.money(v.s), note = v.v }
     end
   elseif which == "Shopping" then
+    local later = {}
+    for _, c in ipairs(cartList()) do
+      local left = ns.cartLeft(c)
+      local name = ns.itemName(c.id)
+      local sell = "sell at " .. (HOUSE[c.to] or c.to) .. (c.s and c.s > 0 and (" " .. ns.money(c.s)) or "")
+      if c.at ~= here then
+        later[#later + 1] = { id = c.id, left = c.q .. "x " .. name, color = ns.ui.C.muted,
+                              right = "buy at " .. (HOUSE[c.at] or c.at), note = "Cart: buy at the " .. (HOUSE[c.at] or c.at) .. " house, then " .. sell .. "." }
+      elseif left == 0 then
+        later[#later + 1] = { id = c.id, left = c.q .. "x " .. name, color = ns.ui.C.good, right = "bought",
+                              note = "Cart: all " .. c.q .. " bought. Now " .. sell .. "." }
+      else
+        out[#out + 1] = { id = c.id, max = c.max, want = left, cart = true,
+                          left = left .. "x " .. name .. (left < c.q and (" (" .. (c.q - left) .. " bought)") or ""),
+                          right = "<= " .. ns.money(c.max) .. " -> " .. (HOUSE[c.to] or c.to),
+                          note = "Cart: buy up to " .. left .. " at " .. ns.money(c.max) .. " or less, then " .. sell .. ". Click, then Buy." }
+      end
+    end
     for _, s in ipairs(hm and hm.shopping or {}) do
       out[#out + 1] = { id = s.id, max = s.src ~= "vendor" and s.max or nil, want = s.q, left = s.q .. "x " .. ns.itemName(s.id),
                         right = (s.src == "vendor" and "vendor " or "<= ") .. ns.money(s.max) }
     end
+    for _, r in ipairs(later) do out[#out + 1] = r end
   elseif which == "Snipe" then
     return ns.sniperRows()
   elseif which == "Sell" then
@@ -469,7 +525,7 @@ end
 function A.wantFor(id) local _, w = A.targetFor(id); return w end
 
 local SUB = { Deals = "Buy signals from the app (~ = provisional)", Flips = "Buy here, sell at the other house", Vendor = "Vendor resale and vendor stock",
-              Shopping = "Your shopping list (app → Shopping List)", Sell = "Your bags, priced by your posting rules",
+              Shopping = "Your cart (Neutral ⇄ Faction) and shopping list from the app", Sell = "Your bags, priced by your posting rules",
               Snipe = "Listings you can profit from now: vendor, flip to the other house, resale",
               Mine = "Your listings: undercut first, then ones not checked yet" }
 
@@ -486,7 +542,7 @@ local function refresh()
   panel.list:SetEmptyText(name == "Mine" and "No auctions listed here (or the AH hasn't sent your list yet)."
     or name == "Sell" and "Nothing in your bags with a price here yet. Scan or search first."
     or name == "Snipe" and (ns.sniper.running and "Watching... hits appear here with a sound." or "Press Start sniper: it reads every listing round after round.")
-    or name == "Shopping" and "Add crafts on the app's Shopping List page; they appear here after your next save."
+    or name == "Shopping" and "Nothing to buy. In the app, add Neutral ⇄ Faction flips to the cart and press Send to game (or add crafts on the Shopping List page), then /gi save."
     or "Nothing here right now.")
   local here = D.currentKind()
   local age = D.age(here)
