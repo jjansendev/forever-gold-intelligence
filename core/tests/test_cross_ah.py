@@ -237,3 +237,23 @@ def test_cart_changes_reuse_the_evaluation(monkeypatch):
     assert len(calls) == 1 and r["plan_cart"]["used"] == 1            # the cart changed: only the plan ran again
     r["opportunities"][0]["explanation"].append("x")                   # callers can't change the stored copy
     assert "x" not in svc.cross_ah(HORDE, capital=100_000)["opportunities"][0]["explanation"]
+
+
+def test_every_item_is_screened_not_a_slice_of_item_ids():
+    """Many items listed at both houses with no gap; the one real flip has the highest id. The old
+    alphabetical cap never got to it."""
+    repo = SQLiteRepository()
+    for f in ("horde", "neutral"):
+        repo.upsert_market(canonical_market("us", "pvp", f))
+    ing = IngestService(repo, clock=lambda: NOW)
+    flat = {9_200_000 + i: 1000 for i in range(30)}
+    TRIGGER = 9_299_999
+    for d in range(6, -1, -1):
+        ts = NOW - d * DAY_MS - H
+        scan(ing, HORDE, ts, {**flat, TRIGGER: 2400}, f"h{d}")
+        scan(ing, NEUTRAL, ts - H, {**flat, TRIGGER: 5200}, f"n{d}")
+    svc = Services(repo, clock=lambda: NOW)
+    svc.refresh_rollups(NOW - 10 * DAY_MS)
+    r = svc.cross_ah(HORDE, limit_items=5)
+    assert any(o["item_key"] == str(TRIGGER) and o["direction"] == "horde -> neutral" for o in r["opportunities"])
+    assert r["evaluated"] < 31                     # same-price items are screened out without a full check

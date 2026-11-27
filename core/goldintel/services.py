@@ -1078,7 +1078,7 @@ class Services:
                              AND scope='all' ORDER BY observed_at DESC LIMIT 1""", (market_id,))
         return dict(r) if r else None
 
-    def cross_ah(self, market_id: str, min_roi: float | None = None, limit_items: int = 600,
+    def cross_ah(self, market_id: str, min_roi: float | None = None, limit_items: int = 2000,
                  capital: int | None = None, max_share: float | None = None,
                  plan_filter: dict | None = None) -> dict:
         """capital (copper): units per row are what that much gold buys; also returns a plan that
@@ -1120,10 +1120,11 @@ class Services:
                    UNION SELECT item_key FROM external_daily WHERE market_id=? AND day>=?"""
             fk = {r["item_key"] for r in self.repo.query(q, (fac, today - 30, fac, today - 30))}
             nk = {r["item_key"] for r in self.repo.query(q, (neu, today - 30, neu, today - 30))}
-            # quest items first so the item cap never drops them
             both = fk & nk
             qids = {r["item_id"] for r in self.repo.query("SELECT DISTINCT item_id FROM quest_item")}
-            keys = sorted(both, key=lambda k: (split_item_key(k)[0] not in qids, k))[:limit_items]
+            keys = self._cross_candidates(fac, neu, both, qids, roi, today, limit_items)
+            if len(both) > len(keys):
+                reasons["no price gap between the houses worth checking"] += len(both) - len(keys)
             names = self.names(keys)
             for k in keys:
                 evaluated += 1
@@ -1139,6 +1140,39 @@ class Services:
                         for w in why[:1]:
                             reasons[re.sub(r"\s*\((cheapest)[^)]*\)", "", w)] += 1
         return pairs_out, opps, reasons, evaluated
+
+    def _cross_candidates(self, fac: str, neu: str, both: set, qids: set, roi: float, today: int, limit: int) -> list:
+        """Which items to evaluate in full. Every item both houses list is screened with its latest
+        daily prices: kept if buying at one house's cheapest and selling at the other's usual price
+        (after that house's cut) could come anywhere near the minimum return. The full check uses
+        live listings, so the screen is generous (half the return, prices that moved since). Items
+        with no daily prices on one side, and quest items, are always kept. Biggest gaps first, so the
+        item cap (if reached) drops the least promising, never an arbitrary slice of item ids."""
+        q = """SELECT item_key, min_unit, market_value, median_unit FROM (
+                 SELECT item_key, min_unit, market_value, median_unit,
+                        ROW_NUMBER() OVER (PARTITION BY item_key ORDER BY day DESC) rn
+                 FROM price_daily WHERE market_id=? AND day>=?) WHERE rn=1"""
+        lf = {r["item_key"]: r for r in self.repo.query(q, (fac, today - 7))}
+        ln = {r["item_key"]: r for r in self.repo.query(q, (neu, today - 7))}
+        cut = {m: FEES.cut_rate.get(self.house_type(m), max(FEES.cut_rate.values())) for m in (fac, neu)}
+        need = 1 + roi * 0.5
+        scored = []
+        for k in both:
+            quest = split_item_key(k)[0] in qids
+            a, b = lf.get(k), ln.get(k)
+            if not a or not b:
+                scored.append((0 if quest else 1, 0.0, k))           # can't screen: evaluate it anyway
+                continue
+            best = 0.0
+            for buy, sell, m in ((a, b, neu), (b, a, fac)):
+                lo = buy["min_unit"]
+                hi = max(sell["market_value"] or 0, sell["median_unit"] or 0, sell["min_unit"] or 0)
+                if lo and hi:
+                    best = max(best, hi * (1 - cut[m]) / lo)
+            if quest or best >= need:
+                scored.append((0 if quest else 1, -best, k))
+        scored.sort()
+        return [k for _, _, k in scored[:max(limit, 1)]]
 
     def _cross_finish(self, pairs_out, opps, reasons, evaluated, roi, capital, max_share, plan_filter):
         from .flipping.crossah import plan_capital
