@@ -101,4 +101,6 @@ class IngestService:
         if res.batch_id and not res.duplicate_batch and hasattr(self.repo, "conn"):
             from ..market.demand import record_pair
             record_pair(self.repo, res.batch_id)        # demand is worked out once, here, not per page view
+            from ..market.flow import record_flow
+            record_flow(self.repo, res.batch_id)        # supply in/out (market/flow.py), also once
         return res

@@ -702,3 +702,28 @@ CREATE TABLE IF NOT EXISTS own_auction (
     seen_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_own_auction_char ON own_auction (character_id, house);
+
+-- Supply flow (market/flow.py): per item and day, from consecutive complete Blizzard snapshots of a
+-- house and scope, what was newly posted (auction ids not in the previous snapshot) and what left
+-- (gone, or bought out of a stack). Paired with demand2_daily for how much of what left was sold.
+CREATE TABLE IF NOT EXISTS supply_flow_daily (
+    market_id      TEXT NOT NULL,
+    item_key       TEXT NOT NULL,
+    day            INTEGER NOT NULL,
+    new_units      INTEGER NOT NULL,
+    new_auctions   INTEGER NOT NULL,
+    new_low_units  INTEGER NOT NULL,          -- new units priced at or below the previous snapshot's floor
+    gone_units     INTEGER NOT NULL,          -- whole auctions gone (sold, cancelled or expired)
+    partial_units  INTEGER NOT NULL,          -- bought out of a stack still listed
+    listed_before  INTEGER NOT NULL,          -- units listed at the earlier snapshot of each pair (summed)
+    listed_after   INTEGER NOT NULL,
+    first_listed   INTEGER NOT NULL,          -- units listed at the day's first paired snapshot
+    last_listed    INTEGER NOT NULL,          -- ... and at its latest snapshot
+    pairs          INTEGER NOT NULL,
+    span_ms        INTEGER NOT NULL,
+    PRIMARY KEY (market_id, item_key, day)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS supply_flow_batch (
+    batch_id  INTEGER PRIMARY KEY,            -- the later snapshot of a pair, processed once
+    prev      INTEGER NOT NULL                -- the snapshot it was paired with, -1 = none
+);

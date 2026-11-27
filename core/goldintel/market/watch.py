@@ -1,0 +1,266 @@
+"""Two house-wide watches, both estimates with their basis shown.
+
+Shortage watch: items whose listed supply is far below its usual level while the price hasn't
+risen yet, and which still sell. Buy (or craft, or gather) before the price reacts.
+  usual supply   median units listed per day over the last 14 days (price_daily), days with no
+                 listing counting as 0; with fewer than 3 such days, the median of this house's
+                 earlier raw snapshots still kept (labelled "snapshots")
+  now            units listed in the latest complete snapshot(s)
+  price          current market value vs the median of the usual-supply days
+  demand         demand.estimate (units sold a day, 80% range, trust): the low end must be 0.2+/day
+                 and what's listed must cover under 3 days of sales
+
+Dips: items whose price is below their moving average (14-day EWMA of daily values) by more than
+their usual day-to-day noise, scored by how far (robust z), whether supply is swollen (someone
+dumped: dips with a supply spike tend to come back) and whether sales are steady. A "structural
+decline" filter leaves out items in long-term decline: a falling 30-day trend (-15% or worse,
+7+ days) or sales falling (7-day rate under 60% of the 28-day rate) as players out-level the
+content. Those are listed separately, not hidden silently.
+"""
+from __future__ import annotations
+
+import math
+from statistics import median
+
+from .history import epoch_day
+
+SHORT_RATIO = 0.4
+PRICE_RISE = 0.15
+MIN_TYPICAL = 5
+MAX_COVER = 3.0             # days of sales the remaining listings cover
+MIN_SOLD_LO = 0.2           # the low end of estimated sales a day
+BASE_DAYS = 14
+MIN_BASE_DAYS = 3
+DIP_MIN_DAYS = 5
+DIP_Z = 1.5
+DIP_DROP = 0.10
+DECLINE_30D = -0.15
+DECLINE_MIN_DAYS = 7
+DEMAND_FALL = 0.6
+EWMA_SPAN = 14
+
+
+def _latest_batches(repo, market_id: str, now: int) -> list[dict]:
+    """The newest complete snapshot of each scope (within 12 h of the newest one)."""
+    rows = repo.query("SELECT scope, MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND complete=1 "
+                      "AND status='ok' AND source!='ahfyi' AND observed_at<=? GROUP BY scope", (market_id, now))
+    if not rows:
+        return []
+    top = max(r["t"] for r in rows)
+    out = []
+    for r in rows:
+        if top - r["t"] > 12 * 3_600_000:
+            continue
+        b = repo.one("SELECT batch_id, scope, observed_at, source FROM ingest_batch WHERE market_id=? AND scope=? "
+                     "AND complete=1 AND observed_at=? ORDER BY batch_id DESC LIMIT 1", (market_id, r["scope"], r["t"]))
+        if b:
+            out.append(dict(b))
+    return out
+
+
+def _units_by_batch(repo, batch_ids: list[int]) -> dict[int, dict[str, int]]:
+    out: dict[int, dict[str, int]] = {}
+    for bid in batch_ids:
+        out[bid] = {r["item_key"]: r["u"] for r in repo.query(
+            "SELECT item_key, SUM(quantity) u FROM auction_observation WHERE batch_id=? GROUP BY item_key", (bid,))}
+    return out
+
+
+def shortage(repo, history, market_id: str, now: int, *, max_ratio: float = SHORT_RATIO,
+             max_rise: float = PRICE_RISE, limit: int = 100, names: dict | None = None) -> dict:
+    from . import demand as dm
+    from .analysis import analyse_item
+    today = epoch_day(now)
+    latest = _latest_batches(repo, market_id, now)
+    if not latest:
+        return {"items": [], "estimate": True, "basis": "no data: no complete scan of this house yet"}
+    now_units: dict[str, int] = {}
+    item_scope: dict[str, str] = {}
+    for bid, units in _units_by_batch(repo, [b["batch_id"] for b in latest]).items():
+        sc = next(b["scope"] for b in latest if b["batch_id"] == bid)
+        for k, u in units.items():
+            now_units[k] = now_units.get(k, 0) + u
+            item_scope[k] = sc
+    snap_at = max(b["observed_at"] for b in latest)
+    # usual supply from daily rollups (before today)
+    days = [r["day"] for r in repo.query("SELECT DISTINCT day FROM price_daily WHERE market_id=? AND day BETWEEN ? AND ?",
+                                         (market_id, today - BASE_DAYS, today - 1))]
+    daily: dict[str, dict[int, tuple]] = {}
+    if days:
+        for r in repo.query("SELECT item_key, day, units_listed, market_value FROM price_daily WHERE market_id=? "
+                            "AND day BETWEEN ? AND ?", (market_id, today - BASE_DAYS, today - 1)):
+            daily.setdefault(r["item_key"], {})[r["day"]] = (r["units_listed"], r["market_value"])
+    mode = "daily" if len(days) >= MIN_BASE_DAYS else "snapshots"
+    typical: dict[str, tuple[float, int | None, int]] = {}      # key -> (units, price, samples)
+    basis_n = 0
+    if mode == "daily":
+        basis_n = len(days)
+        for k, per in daily.items():
+            u = median(per.get(d, (0, None))[0] for d in days)
+            prices = [v for _, v in per.values() if v]
+            typical[k] = (u, round(median(prices)) if prices else None, len(days))
+    else:
+        # earlier raw snapshots still kept (same scopes), oldest of the last 4 days
+        earlier = []
+        for b in latest:
+            earlier += [dict(r) for r in repo.query(
+                "SELECT batch_id, scope, observed_at FROM ingest_batch WHERE market_id=? AND scope=? AND complete=1 "
+                "AND status='ok' AND source=? AND observed_at<? AND observed_at>=? ORDER BY observed_at DESC LIMIT 8",
+                (market_id, b["scope"], b["source"], b["observed_at"], b["observed_at"] - 4 * 86_400_000))]
+        by_b = _units_by_batch(repo, [b["batch_id"] for b in earlier])
+        by_b = {bid: u for bid, u in by_b.items() if u}            # pruned raw data: nothing to compare
+        earlier = [b for b in earlier if b["batch_id"] in by_b]
+        scopes = {}
+        for b in earlier:
+            scopes.setdefault(b["scope"], []).append(b["batch_id"])
+        basis_n = max((len(v) for v in scopes.values()), default=0)
+        if basis_n >= MIN_BASE_DAYS:
+            keys = set(now_units) | {k for u in by_b.values() for k in u}
+            for k in keys:
+                sc = item_scope.get(k) or next((s for s, ids in scopes.items() if any(k in by_b[i] for i in ids)), None)
+                ids = scopes.get(sc, [])
+                if not ids:
+                    continue
+                per = daily.get(k, {})
+                prices = [v for _, v in per.values() if v]
+                typical[k] = (median(by_b[i].get(k, 0) for i in ids), round(median(prices)) if prices else None, len(ids))
+        hours = (snap_at - min((b["observed_at"] for b in earlier), default=snap_at)) / 3_600_000
+    if not typical:
+        need = (f"needs {MIN_BASE_DAYS}+ days of daily history or {MIN_BASE_DAYS}+ earlier snapshots of this house "
+                f"(have {len(days)} day(s), {basis_n} earlier snapshot(s))")
+        return {"items": [], "estimate": True, "basis": "no data: " + need, "mode": mode}
+    cands = []
+    for k, (u, p, n) in typical.items():
+        cur = now_units.get(k, 0)
+        if u >= MIN_TYPICAL and cur <= max_ratio * u:
+            cands.append((k, cur, u, p, n))
+    cands.sort(key=lambda c: -(c[3] or 0) * c[2])
+    out = []
+    for k, cur, u, p, n in cands[:600]:
+        d = dm.estimate(repo, market_id, k, now)
+        if not d or not d.get("units_per_day") or (d.get("lo80") or 0) < MIN_SOLD_LO:
+            continue
+        cover = round(cur / d["units_per_day"], 2)
+        if cover > MAX_COVER:
+            continue                                             # low for it, but still plenty for its sales
+        a = analyse_item(repo, history, market_id, k, now)
+        price_now = a.market_value if (a.live and cur) else None
+        rise = (price_now / p - 1) if (price_now and p) else None
+        if rise is not None and rise > max_rise:
+            continue                                             # the price already reacted
+        out.append({"item_key": k, "name": (names or {}).get(k), "listed_now": cur, "typical_listed": round(u, 1),
+                    "ratio": round(cur / u, 3), "price_now": price_now, "price_typical": p,
+                    "price_change": round(rise, 3) if rise is not None else None,
+                    "sold_per_day": d["units_per_day"], "sold_lo80": d.get("lo80"), "sold_hi80": d.get("hi80"),
+                    "demand_trust": d.get("label"), "days_of_cover": cover,
+                    "at_stake_per_day": round(d["units_per_day"] * p) if p else None,
+                    "out_of_stock": cur == 0, "samples": n, "estimate": True})
+    out.sort(key=lambda x: (-(x["at_stake_per_day"] or 0)))
+    out = out[:limit]
+    if mode == "daily":
+        basis = f"usual supply = median of {basis_n} day(s) of daily averages on this house (houses used: this one)"
+    else:
+        basis = (f"usual supply = median of {basis_n} earlier snapshot(s) over {hours:.0f} h on this house (houses used: "
+                 "this one); fewer than 3 days of daily history yet")
+    return {"items": out, "mode": mode, "samples": basis_n, "snapshot_at": snap_at, "estimate": True,
+            "basis": basis + f"; flagged when listed now is under {max_ratio:.0%} of usual, the price is up no more "
+                             f"than {max_rise:.0%}, and what's left covers under {MAX_COVER:g} days of estimated sales", "candidates": len(cands)}
+
+
+def _ewma(xs: list[float], span: int = EWMA_SPAN) -> float:
+    a = 2 / (span + 1)
+    m = xs[0]
+    for x in xs[1:]:
+        m = a * x + (1 - a) * m
+    return m
+
+
+def _slope(pts: list[tuple[int, float]]) -> float:
+    n = len(pts)
+    mx = sum(d for d, _ in pts) / n
+    my = sum(x for _, x in pts) / n
+    sxx = sum((d - mx) ** 2 for d, _ in pts)
+    return sum((d - mx) * (x - my) for d, x in pts) / sxx if sxx else 0.0
+
+
+def dips(repo, history, market_id: str, now: int, *, cut: float = 0.05, include_declining: bool = False,
+         min_days: int = DIP_MIN_DAYS, limit: int = 100, names: dict | None = None, pool: int = 1500) -> dict:
+    from . import demand as dm
+    from .analysis import analyse_item
+    today = epoch_day(now)
+    last = repo.one("SELECT MAX(day) d FROM price_daily WHERE market_id=? AND day<=?", (market_id, today))
+    if not last or last["d"] is None:
+        return {"items": [], "declining": [], "estimate": True, "basis": "no data: no daily prices for this house"}
+    day_now = last["d"]
+    have = repo.one("SELECT COUNT(DISTINCT day) n FROM price_daily WHERE market_id=? AND day BETWEEN ? AND ?",
+                    (market_id, today - 30, day_now - 1))["n"]
+    if have < min_days:
+        return {"items": [], "declining": [], "estimate": True, "days_of_history": have,
+                "basis": f"no data: needs {min_days}+ days of daily prices before today on this house (have {have})"}
+    keys = [r["item_key"] for r in repo.query(
+        "SELECT item_key FROM price_daily WHERE market_id=? AND day=? AND market_value>0 "
+        "ORDER BY market_value * MIN(units_listed, 20) DESC LIMIT ?", (market_id, day_now, pool))]
+    hist: dict[str, list] = {}
+    for i in range(0, len(keys), 300):
+        ch = keys[i:i + 300]
+        for r in repo.query(f"SELECT item_key, day, market_value, units_listed FROM price_daily WHERE market_id=? "
+                            f"AND item_key IN ({','.join('?' * len(ch))}) AND day BETWEEN ? AND ? AND market_value>0 "
+                            "ORDER BY day", (market_id, *ch, today - 30, day_now)):
+            hist.setdefault(r["item_key"], []).append((r["day"], r["market_value"], r["units_listed"]))
+    found, good, declining = [], [], []
+    for k, rows in hist.items():
+        base = [r for r in rows if r[0] < day_now]
+        cur = next((r for r in rows if r[0] == day_now), None)
+        if cur is None or len(base) < min_days:
+            continue
+        xs = [math.log(v) for _, v, _ in base]
+        ew = _ewma(xs)
+        rets = [xs[i + 1] - xs[i] for i in range(len(xs) - 1)]
+        mr = median(rets)
+        sd = max(0.03, 1.4826 * median(abs(r - mr) for r in rets)) if rets else 0.03
+        x_now = math.log(cur[1])
+        z = (x_now - ew) / sd
+        if z > -DIP_Z or cur[1] > (1 - DIP_DROP) * math.exp(ew):
+            continue
+        found.append((k, rows, base, cur, ew, sd, z))
+    for k, rows, base, cur, ew, sd, z in sorted(found, key=lambda f: f[6])[:300]:
+        a = analyse_item(repo, history, market_id, k, now)
+        mv = a.market_value if a.live and a.market_value else cur[1]
+        z = (math.log(mv) - ew) / sd
+        if z > -DIP_Z or mv > (1 - DIP_DROP) * math.exp(ew):
+            continue                                             # live price already back
+        recent = [(d, math.log(v)) for d, v, _ in base if d >= day_now - 30]
+        trend30 = math.exp(_slope(recent) * 30) - 1 if len(recent) >= DECLINE_MIN_DAYS else None
+        d7 = dm.estimate(repo, market_id, k, now, days=7)
+        d28 = dm.estimate(repo, market_id, k, now, days=28)
+        ratio = None
+        if d7 and d28 and d28.get("units_per_day") and (d28.get("span_days") or 0) >= 1.5 * (d7.get("span_days") or 0) + 1:
+            ratio = round((d7.get("units_per_day") or 0) / d28["units_per_day"], 3)
+        typical_u = median(u for _, _, u in base)
+        shock = (cur[2] / typical_u) if typical_u else None
+        why = []
+        if trend30 is not None and trend30 <= DECLINE_30D:
+            why.append(f"price trend {trend30:+.0%} over 30 days")
+        if ratio is not None and ratio < DEMAND_FALL:
+            why.append(f"sales falling: last 7 days at {ratio:.0%} of the 28-day rate")
+        stab = min(1.2, max(0.5, ratio)) if ratio is not None else 1.0
+        score = -z * min(2.0, max(0.5, shock or 1.0)) * stab
+        avg = round(math.exp(ew))
+        row = {"item_key": k, "name": (names or {}).get(k), "price_now": mv, "average": avg,
+               "below_average": round(1 - mv / avg, 3), "z": round(z, 2), "noise": round(sd, 3),
+               "rebound_margin_after_cut": round((avg * (1 - cut) - mv) / mv, 3),
+               "trend_30d": round(trend30, 3) if trend30 is not None else None,
+               "sales_7d_vs_28d": ratio, "supply_vs_usual": round(shock, 2) if shock is not None else None,
+               "sold_per_day": (d7 or {}).get("units_per_day"), "demand_trust": (d7 or {}).get("label"),
+               "score": round(score, 2), "days": len(base), "structural_decline": bool(why), "decline_why": why,
+               "observed_at": a.observed_at, "estimate": True}
+        (declining if why else good).append(row)
+    rows = sorted(good, key=lambda r: -r["score"])
+    declining.sort(key=lambda r: -r["score"])
+    out = rows + (declining if include_declining else [])
+    return {"items": out[:limit], "declining": declining[:limit] if not include_declining else [],
+            "excluded_declining": len(declining) if not include_declining else 0, "estimate": True,
+            "days_of_history": have, "cut": cut,
+            "basis": (f"daily market values on this house (houses used: this one), up to 30 days ({have} day(s) here); "
+                      f"average = {EWMA_SPAN}-day EWMA; dip = more than {DIP_Z} x the usual daily move and "
+                      f"{DIP_DROP:.0%}+ below it")}

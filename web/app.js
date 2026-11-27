@@ -78,7 +78,7 @@ function flags(list) {
 // memory until you click "New prices — refresh" (the version you're looking at changes) or you save
 // something that changes them. After 3 minutes the kept copy is still shown at once while a fresh
 // one loads in the background for next time. Pages never change content by themselves.
-const CLIENT_CACHEABLE = /^\/api\/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|shopping-list|best-days|my-items|scorecard|briefing|meta|guides|sales)(\/|\?|$)/;
+const CLIENT_CACHEABLE = /^\/api\/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|shopping-list|best-days|my-items|scorecard|briefing|meta|guides|sales|signals)(\/|\?|$)/;
 // Saving these changes no page (same list as the server's NO_INVALIDATE), so they keep the cache.
 const KEEPS_CACHE = /^\/api\/(shopping-list\/save|cart|deals\/seen|addon-data|app-update\/(check|seen|install|auto)|craft-plan(\/clear)?)(\?|$)/;
 const clientCache = new Map();
@@ -617,6 +617,7 @@ route("item", "Item market analysis", async (key) => {
         a.demand.coverage ? h("div", { class: "sub" }, `${a.demand.coverage.hours} h of snapshots (${a.demand.coverage.pairs} pairs, gaps ~${a.demand.coverage.avg_gap_h} h, longest ${a.demand.coverage.max_gap_h} h)`) : null,
         a.demand.certain_per_day != null ? h("div", { class: "sub" }, `certain (bought out of stacks) ${a.demand.certain_per_day}/day · cancels seen ${a.demand.cancels_per_day}/day${a.demand.cleared_price ? " · sold around " + moneyText(a.demand.cleared_price) : ""}`) : null,
         a.demand.method !== "lifecycle_v2" ? h("div", { class: "sub" }, a.demand.caveat) : null]),
+    itemSignals(key),
     h("div", { class: "grid g2" },
       card("Current listings (latest snapshot)", table([{ key: "unit", label: "Unit price", num: true, render: (r) => money(r.unit) }, { key: "quantity", label: "Qty", num: true }, { key: "listings", label: "Listings", num: true }], d.listings, { id: "listings", sort: { key: "unit", asc: true } })),
       card("Individual observations", table([{ key: "observed_at", label: "When", render: (r) => new Date(r.observed_at).toLocaleString(), sortVal: (r) => r.observed_at },
@@ -1063,8 +1064,130 @@ route("intel", "Market Intelligence", async () => {
         { key: "direction", label: "When", render: (r) => ({ below: "price below", above: "price above", pct_under_median: "under 30-day median by", supply_below: "fewer listed than" })[r.direction] || r.direction },
         { key: "threshold", label: "Threshold", num: true, render: (r) => r.direction === "pct_under_median" ? r.threshold + "%" : r.direction === "supply_below" ? String(r.threshold) : money(r.threshold) },
         { key: "last_triggered_at", label: "Last fired", render: (r) => r.last_triggered_at ? age(r.last_triggered_at) : "never" },
-        { key: "alert_id", label: "", render: (r) => h("button", { onclick: async (e) => { e.stopPropagation(); await post(`/api/alerts/${r.alert_id}/delete`, {}); render(); } }, "Delete") }], alerts, { id: "alertlist", empty: "No alerts. Create one from an item page." }))));
+        { key: "alert_id", label: "", render: (r) => h("button", { onclick: async (e) => { e.stopPropagation(); await post(`/api/alerts/${r.alert_id}/delete`, {}); render(); } }, "Delete") }], alerts, { id: "alertlist", empty: "No alerts. Create one from an item page." }))),
+    marketSignals());
 });
+
+// ── Market signals (Intel page): shortage watch, supply flow, dips. All estimates, basis shown. ──
+function lazyCard(title, load) {
+  const body = h("div", {}, loading());
+  load().then((kids) => body.replaceChildren(...[].concat(kids))).catch((e) => body.replaceChildren(errorBox(e)));
+  return card(title, body);
+}
+const basisNote = (d) => h("p", { class: "note" }, h("strong", {}, "Estimate. "), "Basis: " + (d.basis || "n/a") + ".");
+const flowFlag = (f) => h("span", { class: "pill " + ({ dump: "bad", "supply building": "warn", draining: "ok" }[f] || ""), title: {
+  dump: "Many new listings below the old cheapest price in one snapshot pair (half the old supply or more)",
+  "supply building": "More posted than leaving for 2+ snapshot pairs and listed units up 20%+: the price tends to fall",
+  draining: "More leaving than posted and listed units down 20%+: the price tends to rise" }[f] }, f);
+function marketSignals() {
+  const flowSel = h("select", {}, [["", "All flagged and active"], ["supply building", "Supply building"], ["dump", "Dumps"], ["draining", "Draining"]]
+    .map(([v, t]) => h("option", { value: v, selected: v === store.get("intel.flow", "") }, t)));
+  const flowBody = h("div", {}, loading());
+  const loadFlow = async () => {
+    flowBody.replaceChildren(loading());
+    try {
+      const f = flowSel.value;
+      const d = await api("/api/signals/flow?" + mq((f ? "&flag=" + encodeURIComponent(f) : "")));
+      flowBody.replaceChildren(
+        h("p", { class: "sub" }, `${d.counts["supply building"] || 0} building · ${d.counts.dump || 0} dumps · ${d.counts.draining || 0} draining`),
+        table([{ key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_key }, qname(r.name, null, r.item_key)) },
+          { key: "flags", label: "Flags", sortVal: (r) => r.flags.join(","), render: (r) => h("span", {}, ...r.flags.map(flowFlag)) },
+          { key: "inflow_per_day", label: "Posted/day", num: true, tip: "New listings seen per day (a lower bound: some are bought before the next snapshot)", render: (r) => perDay(r.inflow_per_day) },
+          { key: "removed_per_day", label: "Left/day", num: true, tip: "Units gone (bought, cancelled or expired) or bought out of stacks, per day", render: (r) => perDay(r.removed_per_day) },
+          { key: "sold_est_per_day", label: "Sold/day*", num: true, tip: "Of those, estimated sales (demand model)", render: (r) => perDay(r.sold_est_per_day) },
+          { key: "listed_first", label: "Listed then → now", num: true, sortVal: (r) => r.listed_now - r.listed_first, render: (r) => `${r.listed_first} → ${r.listed_now}` },
+          { key: "net_gold_per_day", label: "Net supply (gold/day)", num: true, tip: "Net change in listed units a day, times the market value", render: (r) => money(r.net_gold_per_day) },
+          { key: "pairs", label: "Basis", render: (r) => h("span", { class: "sub", title: r.basis }, `${r.pairs} pairs · ${r.hours} h`) }],
+          d.items, { id: "flow", empty: /^no data/.test(d.basis) ? "Not enough snapshots yet (see the basis below)." : "No items with that flag right now." }),
+        basisNote(d));
+    } catch (e) { flowBody.replaceChildren(errorBox(e)); }
+  };
+  flowSel.addEventListener("change", () => { store.set("intel.flow", flowSel.value); loadFlow(); });
+  loadFlow();
+  const decl = h("input", { type: "checkbox", checked: store.get("intel.declining", false) });
+  const dipBody = h("div", {}, loading());
+  const loadDips = async () => {
+    dipBody.replaceChildren(loading());
+    try {
+      const d = await api("/api/signals/dips?" + mq(decl.checked ? "&declining=1" : ""));
+      dipBody.replaceChildren(
+        d.excluded_declining ? h("p", { class: "sub" }, `${d.excluded_declining} more dip(s) left out as structural decline (falling 30-day trend or falling sales). Tick the box to see them.`) : null,
+        table([{ key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_key }, qname(r.name, null, r.item_key), r.structural_decline ? h("span", { class: "pill bad", title: r.decline_why.join("; ") }, " declining") : null) },
+          { key: "price_now", label: "Now", num: true, render: (r) => money(r.price_now) },
+          { key: "average", label: "Average", num: true, tip: "14-day exponentially weighted average of daily values", render: (r) => money(r.average) },
+          { key: "below_average", label: "Below", num: true, render: (r) => pct(r.below_average) },
+          { key: "z", label: "z", num: true, tip: "How many usual daily moves below the average" },
+          { key: "supply_vs_usual", label: "Supply vs usual", num: true, tip: "Listed now vs usual: above 1 means someone dumped (dips with a supply spike tend to come back)", render: (r) => r.supply_vs_usual == null ? "n/a" : r.supply_vs_usual + "x" },
+          { key: "sales_7d_vs_28d", label: "Sales 7d/28d", num: true, render: (r) => r.sales_7d_vs_28d == null ? h("span", { class: "sub", title: "Not enough sales history to compare" }, "n/a") : pct(r.sales_7d_vs_28d) },
+          { key: "trend_30d", label: "30d trend", num: true, render: (r) => trend(r.trend_30d) },
+          { key: "rebound_margin_after_cut", label: "Back to avg, after cut", num: true, render: (r) => h("span", { class: r.rebound_margin_after_cut > 0 ? "up" : "down" }, pct(r.rebound_margin_after_cut)) },
+          { key: "score", label: "Score", num: true },
+          { key: "days", label: "Days", num: true, tip: "Days of daily prices used" }],
+          d.items, { id: "dips", sort: { key: "score", asc: false }, empty: /^no data/.test(d.basis) ? "Not enough history yet (see the basis below)." : "No dips right now." }),
+        basisNote(d));
+    } catch (e) { dipBody.replaceChildren(errorBox(e)); }
+  };
+  decl.addEventListener("change", () => { store.set("intel.declining", decl.checked); loadDips(); });
+  loadDips();
+  return h("div", { class: "grid" },
+    lazyCard(["Shortage watch", info("Items listed far below their usual supply while the price hasn't risen yet, and that still sell: what's left covers under 3 days of estimated sales. Buy, craft or gather before the price reacts. Usual supply comes from daily averages (14 days), or from this house's earlier snapshots while there are fewer than 3 days. An estimate.")], async () => {
+      const d = await api("/api/signals/shortage?" + mq());
+      return [table([{ key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_key }, qname(r.name, null, r.item_key), r.out_of_stock ? h("span", { class: "pill bad" }, " none listed") : null) },
+        { key: "listed_now", label: "Listed now", num: true },
+        { key: "typical_listed", label: "Usual", num: true },
+        { key: "ratio", label: "Of usual", num: true, render: (r) => pct(r.ratio) },
+        { key: "price_now", label: "Price now", num: true, render: (r) => money(r.price_now) },
+        { key: "price_typical", label: "Usual price", num: true, render: (r) => money(r.price_typical) },
+        { key: "price_change", label: "Price change", num: true, render: (r) => r.price_change == null ? h("span", { class: "sub" }, "n/a") : trend(r.price_change) },
+        { key: "sold_per_day", label: "Sold/day*", num: true, render: (r) => h("span", { title: `likely ${r.sold_lo80}–${r.sold_hi80}, trust ${r.demand_trust}` }, perDay(r.sold_per_day)) },
+        { key: "days_of_cover", label: "Days of cover", num: true },
+        { key: "at_stake_per_day", label: "Sales value/day", num: true, tip: "Estimated sales a day x usual price", render: (r) => money(r.at_stake_per_day) },
+        { key: "samples", label: "Basis", render: (r) => h("span", { class: "sub" }, `${r.samples} ${d.mode === "daily" ? "days" : "snapshots"}`) }],
+        d.items, { id: "shortage", empty: /^no data/.test(d.basis) ? "Not enough history yet (see the basis below)." : "No shortages right now." }), basisNote(d)];
+    }),
+    card(["Supply in / out", info("From consecutive Blizzard snapshots: new listings (auction ids not seen before) vs listings that left. Supply building tends to lead a price fall, draining a rise; a dump is a flood of new listings under the old cheapest price. An estimate.")],
+      h("div", { class: "toolbar" }, h("label", {}, "Show", flowSel)), flowBody),
+    card(["Dips", info("Price below its 14-day moving average by more than its usual daily move, scored by how far, whether supply is swollen (dumped) and whether sales are steady. Items in structural decline (30-day trend −15% or worse, or sales falling) are left out unless you tick the box. An estimate, not a guarantee it comes back.")],
+      h("div", { class: "toolbar" }, h("label", {}, h("span", {}, decl, " Include structural decline"))), dipBody));
+}
+
+// Item page: supply in/out, borrowed-strength estimates and market impact (one request).
+function itemSignals(key) {
+  const body = h("div", {}, loading());
+  api("/api/items/" + encodeURIComponent(key) + "/signals?" + mq()).then((d) => {
+    const p = d.price, dm = d.demand, f = d.flow, im = d.impact;
+    const w = (x) => x == null ? "n/a" : pct(x);
+    body.replaceChildren(h("div", { class: "grid g3" },
+      h("div", {}, h("h4", { style: { margin: "0 0 4px" } }, "Price, borrowing strength ", info("This house's own price blended with the same item on the other houses and similar items here, each weighted by how noisy it is (empirical Bayes). Useful when the item is new or thin here.")),
+        p.value == null ? h("div", { class: "sub" }, "No data.") : [
+          h("div", { class: "kpi" }, money(p.value)),
+          h("div", { class: "sub" }, "own ", money(p.own && p.own.value), " · borrowed ", money(p.prior && p.prior.value)),
+          h("div", { class: "sub" }, `weights: own ${w(p.weights.own)}, other houses ${w(p.weights.houses)}, similar items ${w(p.weights.peers)} · ${p.n_eff_days} effective days`),
+          p.contradiction ? h("div", { class: "sub warn" }, `Own price is ${p.ratio_own_to_prior}x the borrowed one: more than the noise explains. Check in game.`) : null,
+          h("div", { class: "sub" }, "Estimate. Basis: ", p.basis.replace(/^estimate from /, ""))]),
+      h("div", {}, h("h4", { style: { margin: "0 0 4px" } }, "Demand, borrowing strength ", info("Estimated sales a day here blended with the same item on the other houses, each scaled by house size (a Gamma-Poisson prior). The own estimate weighs more the more snapshots back it.")),
+        dm.units_per_day == null ? h("div", { class: "sub" }, dm.basis) : [
+          h("div", { class: "kpi" }, `~${perDay(dm.units_per_day)}/day`),
+          h("div", { class: "sub" }, `likely ${perDay(dm.lo80)}–${perDay(dm.hi80)} · own ${dm.own.units_per_day == null ? "n/a" : perDay(dm.own.units_per_day)}${dm.prior ? ` · other houses (scaled) ${perDay(dm.prior.units_per_day)}` : ""}`),
+          h("div", { class: "sub" }, `own weight ${w(dm.weight_own)} · ~${dm.n_eff_events} effective sales · ${dm.houses_used} house(s) used`),
+          h("div", { class: "sub" }, "Estimate. Basis: ", dm.basis.replace(/^estimate from /, ""))]),
+      h("div", {}, h("h4", { style: { margin: "0 0 4px" } }, "Selling more: market impact ", info("Selling Q units into a market that sells V a day costs about k·√(Q/V) below value. k comes from this house's current listings (or a labelled default).")),
+        im.sizes.length ? table([{ key: "units", label: "Sell in a day", num: true },
+          { key: "discount", label: "Below value", num: true, render: (r) => pct(r.discount, 1) },
+          { key: "net_each", label: "Net each", num: true, tip: "After the AH cut and the impact", render: (r) => h("span", { title: "Impact on all of them: " + moneyText(r.cost) }, money(r.net_each)) }], im.sizes, { id: "impact" }) : null,
+        h("div", { class: "sub" }, "Estimate. ", im.basis))),
+      h("h4", { style: { margin: "12px 0 4px" } }, "Supply in / out ", info("New listings (auction ids not in the previous Blizzard snapshot) vs listings that left (bought, cancelled or expired), per day. Postings bought before the next snapshot are never seen, so 'posted' is a lower bound.")),
+      !f ? h("div", { class: "sub" }, "No data: needs two complete Blizzard snapshots of this house a few hours apart.") : [
+        h("div", { class: "row", style: { gap: "18px", flexWrap: "wrap", alignItems: "baseline" } },
+          h("div", {}, h("div", { class: "sub" }, "Posted/day"), h("div", { class: "kpi" }, perDay(f.inflow_per_day))),
+          h("div", {}, h("div", { class: "sub" }, "Left/day"), h("div", { class: "kpi" }, perDay(f.removed_per_day))),
+          h("div", {}, h("div", { class: "sub" }, "Sold/day*"), h("div", { class: "kpi" }, perDay(f.sold_est_per_day))),
+          h("div", {}, h("div", { class: "sub" }, "Listed"), h("div", { class: "kpi" }, `${f.listed_first} → ${f.listed_now}`)),
+          h("div", {}, ...(f.flags.length ? f.flags.map(flowFlag) : [h("span", { class: "sub" }, "no flag")]))),
+        h("div", { class: "sub" }, "Estimate. Basis: " + f.basis)]);
+  }).catch((e) => body.replaceChildren(errorBox(e)));
+  return card(["Supply, borrowed estimates and impact", info("Estimates built from the data each part names.")], body);
+}
 
 // ── 4. Flipping ──────────────────────────────────────────────────────────────
 route("flips", "Flipping Opportunities", async () => {
@@ -1109,6 +1232,7 @@ route("flips", "Flipping Opportunities", async () => {
           { key: "expected_resale_unit", label: "Resale/unit", num: true, render: (r) => money(r.expected_resale_unit) },
           { key: "ah_cut_total", label: "AH cut", num: true, render: (r) => money(r.ah_cut_total) },
           { key: "expected_net_profit", label: "Net profit", num: true, render: (r) => money(r.expected_net_profit) },
+          { key: "impact_cost", label: "Impact*", num: true, tip: "Estimated resale drop from selling this many into the market (already taken off Net profit)", render: (r) => impactCell(r.impact_pct == null ? null : { pct: r.impact_pct, cost: r.impact_cost, basis: r.impact_basis }) },
           { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
           { key: "est_days_to_sell", label: "Days to sell*", num: true, render: (r) => r.est_days_to_sell ?? "n/a" },
           { key: "liquidity", label: "Liquidity" }, { key: "risk", label: "Risk" },
@@ -1536,6 +1660,12 @@ function priceChecks(list) {
   return h("span", { class: "pill " + (block ? "bad" : "warn"), style: { marginLeft: "6px", cursor: "help" },
     title: shown.map((c) => "• " + c.detail).join("\n") }, block ? "unverified" : "check");
 }
+// Market impact of selling a planned amount (market/impact.py): an estimate, with its basis on hover.
+function impactCell(m) {
+  if (!m || m.pct == null) return h("span", { class: "sub", title: (m && m.basis) || "No sales estimate: impact not estimated" }, "n/a");
+  return h("span", { class: m.pct >= 0.1 ? "warn" : "", title: "Estimate: " + m.basis, style: { cursor: "help", whiteSpace: "nowrap" } },
+    "−", money(m.cost), ` (${pct(m.pct, m.pct < 0.1 ? 1 : 0)})`);
+}
 route("crafting", "Crafting Profits", async () => {
   if (!state.market) return noMarket();
   const ch = await charSelect("craft.char");
@@ -1732,6 +1862,7 @@ route("crafting", "Crafting Profits", async () => {
           { key: "cost", label: "Materials", num: true, render: (c) => money(c.cost) },
           { key: "net", label: "Sells for (after cut)", num: true, render: (c) => money(c.net) },
           { key: "profit", label: "Profit", num: true, render: (c) => h("span", { class: "up" }, money(c.profit)) },
+          { key: "impact", label: "Impact*", num: true, tip: "Estimated price drop from selling this many into the market (already taken off Profit). An estimate: see the item page for its basis.", sortVal: (c) => c.impact ? c.impact.cost : 0, render: (c) => impactCell(c.impact) },
           { key: "demand_per_day", label: "Demand", num: true, sortVal: (c) => c.demand_per_day ?? -1, render: (c) => demandCell(c) },
           { key: "crafter", label: "Crafted by", render: (c) => c.crafter ? h("span", { title: c.crafters.length > 1 ? "Also known by: " + c.crafters.slice(1).join(", ") : "" }, c.crafter + (c.crafters.length > 1 ? ` +${c.crafters.length - 1}` : "")) : h("span", { class: "sub" }, "no character knows it yet") },
           { key: "capped_by", label: "Stopped by", render: (c) => c.capped_by || "budget / price" },
