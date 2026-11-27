@@ -118,6 +118,9 @@ class App:
         r("GET", r"/api/recipe-names", self.recipe_names)
         r("GET", r"/api/crafting", self.crafting)
         r("GET", r"/api/leveling", self.leveling)
+        r("GET", r"/api/deposits", lambda s, q, b: {"market_id": self.market(s, q, True), "deposits": {
+            str(k): v for k, v in __import__("goldintel.market.deposits", fromlist=["learned"]).learned(
+                s.repo, self.market(s, q, True)).items()}})
         r("POST", r"/api/recipes/(?P<rid>\d+)/bands", self.set_bands)
         r("GET", r"/api/farming", lambda s, q, b: s.farming(self.market(s, q, True)))
         r("GET", r"/api/farming/route", self.route_plan)

@@ -2,6 +2,8 @@
 and produces the named lists. Every row keeps its full CraftResult for line-by-line display."""
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass
 
 from ..db.repository import SQLiteRepository
@@ -61,9 +63,17 @@ def rank(repo: SQLiteRepository, history: HistoryService, recipes: list[Recipe],
          capital: int | None = None, crafts: int = 1) -> dict:
     rows: list[RankedCraft] = []
     memo: dict = {}
+    from ..market.deposits import deposit_for, learned
+    learn = learned(repo, market_id)                  # AH deposits the addon learned at this house (24 h)
     for rc in recipes:
+        dep = {}
+        for o in rc.outputs:
+            d = deposit_for(learn, o.item_id, math.ceil(o.expected()[0] * crafts)) if learn else None
+            if d is not None:
+                dep[o.item_id] = d
         res = calculate(rc, reagent_prices=reagent_prices, output_prices=output_prices, fee_model=fee_model,
-                        house_type=house_type, crafts=crafts, vendor_sell=_vendor_sell(repo, rc))
+                        house_type=house_type, crafts=crafts, vendor_sell=_vendor_sell(repo, rc),
+                        observed_deposit=dep or None)
         main = rc.outputs[0]
         a = analyse_item(repo, history, market_id, make_item_key(main.item_id), now)
         demand = a.demand.get("units_per_day")

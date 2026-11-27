@@ -31,6 +31,10 @@ local OPTIONAL = {
   itemInfoOld   = { "GetItemInfo" },
   recipeProfession = { "C_TradeSkillUI.GetProfessionInfoByRecipeID" },     -- per-recipe profession
   recipeSkillLine  = { "C_TradeSkillUI.GetTradeSkillLineForRecipe" },      -- its fallback
+  -- AH deposit quotes (Deposits.lua): the modern calls first; the old Classic ones only report
+  depositItem      = { "C_AuctionHouse.CalculateItemDeposit" },
+  depositCommodity = { "C_AuctionHouse.CalculateCommodityDeposit" },
+  depositLegacy    = { "CalculateAuctionDeposit" },
 }
 
 local function resolve(path)

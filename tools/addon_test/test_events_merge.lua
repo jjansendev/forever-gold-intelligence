@@ -48,4 +48,47 @@ function T.clock_pages_still_tick(ns)
   expectEq(ns.perf["Gold Intel window refresh"].n, n0 + 1, "Home shows a running clock")
 end
 
+local function bags()
+  MOCK.items[2589] = { name = "Linen Cloth", sell = 13, stack = 20 }
+  MOCK.items[6000] = { name = "Green Bracers", sell = 400, stack = 1, classID = 4 }
+  MOCK.bags[0] = { [1] = { itemID = 2589, stackCount = 20, quality = 1 }, [2] = { itemID = 6000, stackCount = 1, quality = 2 } }
+end
+
+function T.deposits_are_quoted_at_the_ah_and_charged_on_post(ns)
+  bags()
+  C_AuctionHouse.CalculateCommodityDeposit = function(id, dur, qty) return 3 * qty * dur end
+  C_AuctionHouse.CalculateItemDeposit = function(loc, dur, qty) return 60 * dur end
+  fire("AUCTION_HOUSE_SHOW")
+  advance(5)
+  local d = GoldIntelDB.deposits or {}
+  expectEq(d["2589:20:2:horde"] and d["2589:20:2:horde"]:match("^(%d+),quote,"), "120", "linen 20 x 24 h quoted")
+  expectEq(d["6000:1:3:horde"] and d["6000:1:3:horde"]:match("^(%d+),quote,"), "180", "bracers 48 h quoted")
+  -- a post: the quote again, and the money the game took right after it
+  MOCK.money = 100000
+  C_AuctionHouse.PostCommodity({ bag = 0, slot = 1, itemID = 2589 }, 1, 10, 150)
+  MOCK.money = 100000 - 33
+  fire("PLAYER_MONEY")
+  expectEq(d["2589:10:1:horde"]:match("^(%d+),paid,"), "33", "what was charged wins the key")
+  -- money that moves long after a post isn't a deposit
+  C_AuctionHouse.PostItem({ bag = 0, slot = 2, itemID = 6000 }, 2, 1, nil, 5000)
+  advance(10)
+  MOCK.money = MOCK.money - 500
+  fire("PLAYER_MONEY")
+  expectEq(d["6000:1:2:horde"]:match("^%d+,(%a+),"), "post", "late money change ignored")
+end
+
+function T.deposits_without_the_api_do_nothing(ns)
+  bags()
+  C_AuctionHouse.CalculateCommodityDeposit, C_AuctionHouse.CalculateItemDeposit = nil, nil
+  fire("AUCTION_HOUSE_SHOW")
+  advance(5)
+  expectEq(ns.quoteBagDeposits(), 0, "nothing to quote with")
+  expect(next(GoldIntelDB.deposits or {}) == nil, "nothing stored")
+  MOCK.money = 1000
+  C_AuctionHouse.PostCommodity({ bag = 0, slot = 1, itemID = 2589 }, 2, 20, 150)
+  MOCK.money = 940
+  fire("PLAYER_MONEY")
+  expectEq(GoldIntelDB.deposits["2589:20:2:horde"]:match("^(%d+),paid,"), "60", "the charge is still learned")
+end
+
 return T

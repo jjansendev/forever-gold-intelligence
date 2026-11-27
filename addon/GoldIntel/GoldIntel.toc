@@ -17,6 +17,7 @@ Scanner.lua
 AHButton.lua
 AHPanel.lua
 Selling.lua
+Deposits.lua
 Sniper.lua
 Farming.lua
 World.lua

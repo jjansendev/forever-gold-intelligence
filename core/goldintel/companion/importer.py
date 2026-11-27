@@ -38,6 +38,7 @@ class ImportReport:
     mail: int = 0
     positions: int = 0
     drop_rates: int = 0
+    deposits: int = 0                                         # learned AH deposits (addon 0.10.8+)
     batch_ids: list[int] = field(default_factory=list)       # new scan batches (for scoped rollups)
     warnings: list[str] = field(default_factory=list)
 
@@ -124,6 +125,19 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
         rep.characters += 1
         _import_character(repo, cid, c, rep, region, ruleset, faction)
         _import_mail(repo, cid, c, region, ruleset, rep)
+
+    # ── AH deposits the addon learned (quotes at the AH, at posting, and what you were charged) ──
+    if db.get("deposits"):
+        from ..market.deposits import import_saved
+
+        def _dep_market(house):
+            if house not in ("alliance", "horde", "neutral"):
+                return None
+            m = canonical_market(default_region, ruleset, house)
+            if repo.get_market(m.market_id) is None:
+                repo.upsert_market(m)
+            return m.market_id
+        rep.deposits = import_saved(repo, db.get("deposits"), _dep_market)
 
     # ── vendors ────────────────────────────────────────────────────────────
     for npc, v in (db.get("vendors") or {}).items():

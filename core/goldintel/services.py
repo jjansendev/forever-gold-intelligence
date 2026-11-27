@@ -630,6 +630,10 @@ class Services:
                 signals.append({"item_key": k, "name": names.get(k), **s.__dict__, "market_value": a.market_value,
                                 "median_30d": a.hist_median_30d, "observed_at": a.observed_at})
         opps.sort(key=lambda o: -o["expected_net_profit"])
+        from .market.deposits import apply_to_opportunities
+        from .money import format_copper
+        apply_to_opportunities(self.repo, opps, market_key=None, market_id=market_id, units_key="units_available",
+                               fmt=format_copper)
         return {"strategy": st.__dict__, "opportunities": opps, "signals": signals, "evaluated": len(keys),
                 "short_history": short_history, "provisional": sum(1 for o in opps if o.get("provisional")),
                 "rejected": sum(reasons.values()),
@@ -1351,7 +1355,10 @@ class Services:
 
     def _cross_finish(self, pairs_out, opps, reasons, evaluated, roi, capital, max_share, plan_filter):
         from .flipping.crossah import plan_capital
+        from .market.deposits import apply_to_opportunities
+        from .money import format_copper
         opps.sort(key=lambda o: -o["profit"])
+        apply_to_opportunities(self.repo, opps, market_key="sell_market", units_key="units", fmt=format_copper)
         from .sources import questdb
         ids = {split_item_key(o["item_key"])[0] for o in opps}
         quest = questdb.uses(self.repo, ids, {i: n for i, n in ((split_item_key(o["item_key"])[0], o["name"]) for o in opps)})
