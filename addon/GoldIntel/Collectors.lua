@@ -438,3 +438,46 @@ ns.on("UNIT_SPELLCAST_SUCCEEDED", function(_, unit, _, spellID)
   end
   if ns.markDirty then ns.markDirty("crafts", 1) end
 end)
+
+-- ── profession trainers (Profession Planner in the app) ────────────────────
+-- What a trainer teaches, the skill and level each needs and its cost: the game data the app has
+-- doesn't include these for trainer recipes. All services are read (unavailable ones too), then the
+-- trainer window's filters are put back as they were.
+local function readTrainer()
+  if not GetNumTrainerServices or not GetTrainerServiceInfo then return end
+  local filters = {}
+  if GetTrainerServiceTypeFilter and SetTrainerServiceTypeFilter then
+    for _, f in ipairs({ "available", "unavailable", "used" }) do
+      local ok, on = ns.safe(GetTrainerServiceTypeFilter, f)
+      filters[f] = ok and on
+      if ok and not on then ns.safe(SetTrainerServiceTypeFilter, f, 1) end
+    end
+  end
+  local okN, n = ns.safe(GetNumTrainerServices)
+  local out, prof = {}, nil
+  if okN and type(n) == "number" then
+    for i = 1, n do
+      local okI, name, _, category = ns.safe(GetTrainerServiceInfo, i)
+      if okI and name and category ~= "header" then
+        local _, skill, rank = ns.safe(GetTrainerServiceSkillReq, i)
+        local _, cost = ns.safe(GetTrainerServiceCost, i)
+        local _, level = ns.safe(GetTrainerServiceLevelReq, i)
+        if type(skill) == "string" and skill ~= "" then prof = prof or skill end
+        out[name] = { s = tonumber(rank), c = tonumber(cost), l = tonumber(level), p = type(skill) == "string" and skill or nil }
+      end
+    end
+  end
+  for f, was in pairs(filters) do
+    if not was then ns.safe(SetTrainerServiceTypeFilter, f, 0) end
+  end
+  if not prof then return end                       -- a class trainer, not a profession one
+  GoldIntelDB.trainers = GoldIntelDB.trainers or {}
+  local book = GoldIntelDB.trainers[prof] or {}
+  local t = ns.now()
+  for name, e in pairs(out) do
+    if not e.p or e.p == prof then book[name] = { s = e.s, c = e.c, l = e.l, t = t } end
+  end
+  GoldIntelDB.trainers[prof] = book
+  if ns.markDirty then ns.markDirty("trainer", 1) end
+end
+ns.on("TRAINER_SHOW", function() C_Timer.After(0.3, readTrainer) end)

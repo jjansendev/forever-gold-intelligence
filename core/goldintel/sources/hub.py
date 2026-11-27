@@ -98,8 +98,19 @@ def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, 
             repo.set_setting("hub.items_sha", meta["sha256"])
         except Exception as e:  # noqa: BLE001
             errors.append(f"items: {e}")
+    recipes_added = 0
+    rmeta = m.get("recipes") or {}
+    if rmeta.get("sha256") and rmeta["sha256"] != repo.get_setting("hub.recipes_sha"):
+        try:
+            raw = _gunzip(http.get(base + rmeta.get("path", "recipes.json.gz")).body)
+            if hashlib.sha256(raw).hexdigest() != rmeta["sha256"]:
+                raise ValueError("recipes checksum mismatch")
+            recipes_added = import_recipe_catalog(repo, json.loads(raw))
+            repo.set_setting("hub.recipes_sha", rmeta["sha256"])
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"recipes: {e}")
     repo.commit()
-    return {"manifest_at": m.get("generated_at"), "listed": len(listed), "new_files": len(results),
+    return {"manifest_at": m.get("generated_at"), "recipes": recipes_added, "listed": len(listed), "new_files": len(results),
             "remaining": max(0, len(todo) - MAX_FILES_PER_RUN), "accepted": accepted, "items_updated": items_added,
             "history_days": hist["days"], "history_rows": hist["rows"],
             "errors": errors[:20], "repo_errors": (m.get("errors") or [])[:10],
@@ -156,6 +167,31 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
     if days:
         repo.set_setting("rollup_version", now)      # tools and caches see the new history
     return {"days": days, "rows": rows, "errors": errors}
+
+
+def import_recipe_catalog(repo: SQLiteRepository, payload: dict) -> int:
+    """Replace the recipe catalog (every Forever profession recipe and its thresholds)."""
+    if payload.get("format") != 1 or not isinstance(payload.get("recipes"), list):
+        raise ValueError("unknown recipes format")
+    build = payload.get("build")
+    rows = [(r["id"], r["name"], r["profession"], r["skill"], json.dumps(r["reagents"]),
+             (r.get("makes") or [None, None])[0], (r.get("makes") or [None, None])[1], r.get("orange"),
+             r.get("orange_source"), r["yellow"], r["green"], r["grey"], r.get("learn") or "trainer",
+             r.get("teach_item"), r.get("teach_skill"), build) for r in payload["recipes"]]
+    c = repo.conn
+    c.execute("DELETE FROM recipe_catalog")
+    c.executemany("INSERT OR REPLACE INTO recipe_catalog VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    c.execute("DELETE FROM catalog_item")
+    c.executemany("INSERT OR REPLACE INTO catalog_item VALUES (?,?,?,?)",
+                  [(int(k), v.get("name"), v.get("buy"), v.get("sell")) for k, v in (payload.get("items") or {}).items()])
+    # your characters' recipes: fill the skill colours the addon couldn't see
+    c.execute("""UPDATE recipe SET skill_orange=COALESCE(skill_orange, (SELECT orange FROM recipe_catalog k WHERE k.recipe_id=recipe.recipe_id)),
+                   skill_yellow=COALESCE(skill_yellow, (SELECT yellow FROM recipe_catalog k WHERE k.recipe_id=recipe.recipe_id)),
+                   skill_green=COALESCE(skill_green, (SELECT green FROM recipe_catalog k WHERE k.recipe_id=recipe.recipe_id)),
+                   skill_grey=COALESCE(skill_grey, (SELECT grey FROM recipe_catalog k WHERE k.recipe_id=recipe.recipe_id))
+                 WHERE recipe_id IN (SELECT recipe_id FROM recipe_catalog)""")
+    repo.commit()
+    return len(rows)
 
 
 def _import_items(repo: SQLiteRepository, items: dict) -> int:

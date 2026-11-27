@@ -183,6 +183,16 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
                name=COALESCE(excluded.name, npc_level.name), level_min=MIN(npc_level.level_min, excluded.level_min),
                level_max=MAX(npc_level.level_max, excluded.level_max), observed_at=MAX(npc_level.observed_at, excluded.observed_at)""",
             (int(nid), e.get("n"), lo, hi, _ms(e.get("t") or 0)))
+    # profession trainers: what each teaches, the skill/level it needs and its cost
+    for prof, book in (db.get("trainers") or {}).items():
+        if not isinstance(book, dict):
+            continue
+        for name, e in book.items():
+            if not isinstance(e, dict) or not name:
+                continue
+            repo.conn.execute(
+                "INSERT OR REPLACE INTO trainer_service VALUES (?,?,?,?,?,?)",
+                (str(prof), str(name), _int(e.get("s")), _int(e.get("c")), _int(e.get("l")), _ms(e.get("t") or time.time())))
     # your own drop data (cumulative totals in the export, so each import replaces the previous one)
     for key, e in (db.get("drops") or {}).items():
         kind, _, ref = str(key).partition(":")

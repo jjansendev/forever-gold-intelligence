@@ -601,3 +601,42 @@ CREATE TABLE IF NOT EXISTS npc_level (
     observed_at INTEGER NOT NULL,
     source      TEXT NOT NULL
 );
+
+-- Every profession recipe in the WoW: Forever client (from the data repo's recipes.json.gz): the
+-- profession planner's source, so it works for professions and recipes a character doesn't have.
+CREATE TABLE IF NOT EXISTS recipe_catalog (
+    recipe_id     INTEGER PRIMARY KEY,           -- spell id
+    name          TEXT NOT NULL,
+    profession    TEXT NOT NULL,
+    skill_line    INTEGER NOT NULL,
+    reagents      TEXT NOT NULL,                 -- JSON [[item_id, qty], ...]
+    makes_item    INTEGER,
+    makes_qty     REAL,
+    orange        INTEGER,                       -- NULL = not in the client data
+    orange_source TEXT,
+    yellow        INTEGER NOT NULL,
+    green         INTEGER NOT NULL,
+    grey          INTEGER NOT NULL,
+    learn         TEXT NOT NULL,                 -- trainer | auto | item
+    teach_item    INTEGER,
+    teach_skill   INTEGER,
+    build         TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_recipe_catalog_prof ON recipe_catalog (profession);
+CREATE TABLE IF NOT EXISTS catalog_item (
+    item_id  INTEGER PRIMARY KEY,
+    name     TEXT,
+    buy      INTEGER,                            -- the client's vendor buy price (if a vendor sells it)
+    sell     INTEGER                             -- vendor sell price
+);
+-- What profession trainers offer, seen by the addon when you open a trainer: the skill each recipe
+-- needs and its cost (the client tables don't have these for trainer recipes).
+CREATE TABLE IF NOT EXISTS trainer_service (
+    profession  TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    req_skill   INTEGER,
+    cost        INTEGER,
+    req_level   INTEGER,
+    observed_at INTEGER NOT NULL,
+    PRIMARY KEY (profession, name)
+);

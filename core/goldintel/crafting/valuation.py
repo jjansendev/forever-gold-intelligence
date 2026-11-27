@@ -55,6 +55,20 @@ class CurrentMarketProvider:
                           pv.confidence.score, tuple(pv.notes))
 
 
+class LastSeenProvider:
+    """Last resort for estimates (the profession planner): the item's last market value, even if
+    older than 'current', up to `max_age_ms`. Says how old it is."""
+    def __init__(self, history: HistoryService, market_id: str, now: int, max_age_ms: int = 14 * DAY_MS) -> None:
+        self.h, self.market_id, self.now, self.max_age = history, market_id, now, max_age_ms
+
+    def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
+        pv = self.h.live_price(self.market_id, make_item_key(item_id, variant), self.now)
+        if not pv.last_value or not pv.observed_at or self.now - pv.observed_at > self.max_age:
+            return None
+        return PricePoint(pv.last_value, "last_seen", pv.source or "?", pv.observed_at, 0.4,
+                          (f"last seen {(self.now - pv.observed_at) / 3_600_000:.0f}h ago",))
+
+
 class HistoricalProvider:
     """30-day median of daily market values (requires rollups)."""
     def __init__(self, history: HistoryService, market_id: str, now: int, min_days: int = 3) -> None:

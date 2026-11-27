@@ -149,4 +149,27 @@ function T.reset_and_errors_commands(ns)
   expect(contains(MOCK.printed, "TEST: boom"), "errors listed")
 end
 
+function T.trainer_services_recorded_with_filters_restored(ns)
+  local filters = { available = 1, unavailable = 0, used = 0 }
+  local svc = {
+    { "Enchanting", "", "header" },
+    { "Runed Silver Rod", "", "unavailable", "Enchanting", 100, 2500, 15 },
+    { "Greater Magic Wand", "", "available", "Enchanting", 70, 600, 10 },
+  }
+  _G.GetTrainerServiceTypeFilter = function(f) return filters[f] == 1 end
+  _G.SetTrainerServiceTypeFilter = function(f, on) filters[f] = on end
+  _G.GetNumTrainerServices = function() return #svc end
+  _G.GetTrainerServiceInfo = function(i) return svc[i][1], svc[i][2], svc[i][3] end
+  _G.GetTrainerServiceSkillReq = function(i) return svc[i][4], svc[i][5], true end
+  _G.GetTrainerServiceCost = function(i) return svc[i][6] end
+  _G.GetTrainerServiceLevelReq = function(i) return svc[i][7] end
+  fire("TRAINER_SHOW"); advance(1)
+  local book = GoldIntelDB.trainers and GoldIntelDB.trainers.Enchanting
+  expect(book and book["Runed Silver Rod"].s == 100 and book["Runed Silver Rod"].c == 2500, "unavailable service recorded")
+  expect(book["Greater Magic Wand"].l == 10, "level")
+  expect(book["Enchanting"] == nil, "header skipped")
+  expectEq(filters.unavailable, 0, "filter restored")
+  expectEq(filters.available, 1, "filter kept")
+end
+
 return T

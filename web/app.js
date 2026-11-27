@@ -1709,44 +1709,94 @@ route("crafting", "Crafting Profits", async () => {
 // ── 6. Profession planner ────────────────────────────────────────────────────
 route("planner", "Profession Planner", async () => {
   if (!state.market) return noMarket();
-  const ch = await charSelect("plan.char", false);
-  const profs = ["Alchemy", "Blacksmithing", "Enchanting", "Engineering", "Leatherworking", "Tailoring", "Mining", "Cooking", "First Aid"];
-  const prof = h("select", {}, profs.map((p) => h("option", { value: p, selected: p === store.get("plan.prof", "") }, p)));
-  const target = h("input", { type: "number", min: 1, max: 350, value: store.get("plan.target", 300) });
+  state.chars = state.chars || await api("/api/characters");
+  const byLevel = state.chars.slice().sort((a, b) => (b.level || 0) - (a.level || 0));
+  const ch = h("select", {}, h("option", { value: "" }, "No character (just plan)"),
+    byLevel.map((c) => h("option", { value: c.character_id, selected: String(c.character_id) === String(store.get("plan.char", "")) }, `${c.name} (${c.level ?? "?"})`)));
+  const PROFS = ["Alchemy", "Blacksmithing", "Cooking", "Enchanting", "Engineering", "First Aid", "Leatherworking", "Mining", "Tailoring", "Poisons"];
+  const prof = h("select", {}, PROFS.map((p) => h("option", { value: p, selected: p === store.get("plan.prof", "Enchanting") }, p === "Mining" ? "Mining (smelting)" : p)));
+  const current = h("input", { type: "number", min: 1, max: 300, placeholder: "auto", value: store.get("plan.cur", ""), style: { width: "70px" },
+    title: "Your skill now. Empty: the character's skill in this profession, or 1 if they don't have it (planning a new profession)." });
+  const target = h("input", { type: "number", min: 2, max: 300, value: store.get("plan.target", 150), style: { width: "70px" } });
+  const credit = h("select", { title: "What the items you make are worth to you: it comes off each craft's cost" },
+    [["vendor", "Sell made items to a vendor"], ["ah", "Sell made items on the AH"], ["none", "Made items are worth nothing"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("plan.credit", "vendor") }, l)));
+  const knownOnly = h("input", { type: "checkbox", checked: store.get("plan.known", false) });
+  let removed = new Set(store.get("plan.removed", []));
   const out = h("div");
+  const COL = { red: "bad", orange: "warn", yellow: "", green: "ok", grey: "" };
+  const colourPill = (c) => h("span", { class: "pill " + (COL[c] ?? ""), style: c === "orange" ? { color: "#ff8040", borderColor: "#7a3d1c" } : c === "yellow" ? { color: "#ffd100" } : {} }, c);
+  const bandsTxt = (b) => h("span", { style: { whiteSpace: "nowrap" } }, h("span", { style: { color: "#ff8040" } }, b[0]), " ", h("span", { style: { color: "#ffd100" } }, b[1]), " ", h("span", { style: { color: "#40c040" } }, b[2]), " ", h("span", { style: { color: "#999" } }, b[3]));
   async function load() {
     store.set("plan.char", ch.value); store.set("plan.prof", prof.value); store.set("plan.target", target.value);
-    if (!ch.value) { out.replaceChildren(h("div", { class: "empty" }, "Import a character first.")); return; }
-    out.replaceChildren(loading("Planning…"));
+    store.set("plan.cur", current.value); store.set("plan.credit", credit.value); store.set("plan.known", knownOnly.checked);
+    store.set("plan.removed", [...removed]);
+    knownOnly.disabled = !ch.value;
+    out.replaceChildren(loading("Planning the cheapest route…"));
     try {
-      const d = await api("/api/leveling?" + mq(`&character=${ch.value}&profession=${encodeURIComponent(prof.value)}&target=${target.value}`));
+      const d = await api("/api/leveling?" + mq(`&character=${ch.value}&profession=${encodeURIComponent(prof.value)}&target=${target.value}`
+        + `&current=${current.value || ""}&credit=${credit.value}&known_only=${knownOnly.checked && ch.value ? 1 : 0}&exclude=${[...removed].join(",")}`));
+      if (!current.value) current.placeholder = String(d.current);
+      if (!d.plan) { out.replaceChildren(h("div", { class: "card empty" }, d.note)); return; }
       const p = d.plan;
-      const nm = (id) => d.item_names[String(id)] || "item " + id;
+      const who = ch.value ? (d.has_profession ? `${ch.selectedOptions[0].text.replace(/ \(.*/, "")} has ${prof.value} at ${d.current}` : `${ch.selectedOptions[0].text.replace(/ \(.*/, "")} doesn't have ${prof.value}: planned from ${d.current}`) : `Planned from ${d.current}`;
+      const legs = p.legs.map((l) => ({ ...l, range: `${l.skill_from}–${l.skill_to}` }));
+      const shopCart = () => {
+        const here = houseOf(state.market);
+        const adds = d.shopping.filter((m) => m.source !== "craft it" && Math.max(0, m.buy - (m.have || 0)) > 0).map((m) => ({
+          group: "craft", id: m.item_id, name: m.name, q: Math.max(0, m.buy - (m.have || 0)), max: m.unit || 1,
+          from: m.source === "vendor" ? "vendor" : here, to: "", why: `${prof.value} ${d.current}→${target.value}` }));
+        Cart.addMany(adds);
+        toast(adds.length ? `${adds.length} materials added to the cart (Crafting materials).` : "Nothing to buy: you have it all.");
+      };
       out.replaceChildren(
-        h("div", { class: "grid g3" }, card("Current skill", h("div", { class: "kpi" }, d.current)), card("Expected cost", h("div", { class: "kpi" }, p.reachable ? money(p.total_expected_cost) : "—"), h("div", { class: "sub" }, p.reachable ? "Expected value; actual varies with luck" : `Blocked at skill ${p.blocked_at}`)),
-          card("Excluded recipes", h("div", { class: "kpi" }, Object.keys(p.excluded).length), h("div", { class: "sub" }, "Missing skill thresholds, prices or not known"))),
-        card("Route", table([{ key: "skill_from", label: "From", num: true }, { key: "skill_to", label: "To", num: true }, { key: "recipe_name", label: "Craft" },
-          { key: "expected_crafts", label: "Exp. crafts", num: true }, { key: "cost_per_craft", label: "Cost/craft", num: true, render: (r) => money(r.cost_per_craft) },
-          { key: "expected_cost", label: "Exp. cost", num: true, render: (r) => money(r.expected_cost) }], p.steps, { id: "plan", sort: { key: "skill_from", asc: true }, empty: "No usable recipes yet — add skill thresholds below." })),
-        card("Shopping list (expected)", table([{ key: "item", label: "Material", render: (r) => nm(r.item) }, { key: "qty", label: "Qty", num: true }], Object.entries(p.shopping_list).map(([item, qty]) => ({ item, qty })), { id: "shop" })),
-        card("Assumptions", h("ul", {}, p.assumptions.map((a) => h("li", {}, a))), h("p", { class: "note" }, d.note)),
-        card("Excluded", table([{ key: "id", label: "Recipe id" }, { key: "why", label: "Reason" }], Object.entries(p.excluded).map(([id, why]) => ({ id, why })), { id: "excl" })));
-    } catch (e) {
-      out.replaceChildren(/profession|character/i.test(e.message) ? h("div", { class: "card empty" }, e.message + ". Pick another character or profession.") : errorBox(e));
-    }
+        h("div", { class: "grid g4" },
+          card("Skill", h("div", { class: "kpi" }, `${d.current} → ${p.target}`), h("div", { class: "sub" }, who)),
+          card(["Expected cost", info("Materials minus what the items you make are worth (see the toolbar), plus learning costs (recipe items from the AH; trainer fees once the addon has seen the trainer). Expected values: luck changes how many crafts each point takes.")],
+            h("div", { class: "kpi" }, p.reachable ? money(p.total_cost) : "—"),
+            h("div", { class: "sub" }, p.reachable ? ["materials ", money(p.materials_cost), " · learning ", money(p.learn_cost)] : `Can't get past ${p.blocked_at}: no priced recipe gives points there`)),
+          card("Crafts", h("div", { class: "kpi" }, String(Math.round(p.legs.reduce((a, l) => a + l.expected_crafts, 0)))), h("div", { class: "sub" }, `${p.legs.length} recipes, in order`)),
+          card("Recipes", h("div", { class: "kpi" }, String(d.recipes_in_database)), h("div", { class: "sub" }, `in the ${prof.value} database · ${d.excluded.length} left out`))),
+        p.ranks.length ? h("p", { class: "note" }, "Train the next rank before you pass its cap: ", ...p.ranks.map((r, i) => h("span", {}, i ? " · " : "", h("strong", {}, r.rank), ` (cap ${r.cap}, train from ${r.train_at}, level ${r.level})`)), ". Classic rules; Forever's trainer may differ.") : null,
+        card(["Route", info("The cheapest expected recipe for each skill point. Colour = how the recipe looks when you start it. Thresholds are orange/yellow/green/grey from Forever's own game data. A learn skill marked ~ is estimated (the game data doesn't carry trainer requirements): open the trainer once and the addon records the real one.")],
+          table([{ key: "range", label: "Skill", sortVal: (l) => l.skill_from },
+            { key: "recipe_name", label: "Craft", render: (l) => h("span", { title: "Recipe (spell) id " + l.recipe_id }, l.recipe_name, " ", colourPill(l.colour)) },
+            { key: "expected_crafts", label: "Crafts", num: true },
+            { key: "cost_per_craft", label: "Materials/craft", num: true, render: (l) => money(l.cost_per_craft) },
+            { key: "expected_cost", label: "Cost", num: true, render: (l) => money(l.expected_cost), tip: "Materials for the expected crafts, less what the made items are worth" },
+            { key: "bands", label: "Colours", render: (l) => bandsTxt(l.bands) },
+            { key: "learn", label: "Learn", render: (l) => h("span", { title: l.learn_note || "" }, l.learn === "known" ? "known" : l.learn === "auto" ? "with the profession" : l.learn === "item" ? ["recipe item ", money(l.learn_cost)] : [l.orange_estimated ? `trainer (~${l.bands[0]})` : `trainer (${l.bands[0]})`, l.learn_cost ? [" ", money(l.learn_cost)] : ""]) },
+            { key: "reagents", label: "Materials", render: (l) => h("span", { class: "sub" }, Object.entries(l.reagents).map(([i, q]) => `${q}× ${(d.shopping.find((m) => String(m.item_id) === i) || {}).name || "item " + i}`).join(", ")) },
+            { key: "x", label: "", render: (l) => h("button", { title: "Leave this recipe out and re-plan", onclick: () => { removed.add(l.recipe_id); load(); } }, "✕") }],
+            legs, { id: "lvlroute", sort: { key: "range", asc: true }, empty: "No route." }),
+          removed.size ? h("p", { class: "note" }, `Left out by you: ${removed.size} recipe${removed.size > 1 ? "s" : ""}. `, h("a", { href: "javascript:void 0", onclick: () => { removed = new Set(); load(); } }, "Put them all back")) : null),
+        card(["Shopping list", info("Expected quantities for the whole route (round up a little for bad luck). 'You have' counts what your characters hold in bags, bank and mail. Vendor items use the price the addon saw, else the game's usual vendor price.")],
+          table([{ key: "name", label: "Material", render: (m) => h("a", { href: "#/item/" + m.item_id }, m.name) },
+            { key: "qty", label: "Expected", num: true }, { key: "have", label: "You have", num: true },
+            { key: "buy", label: "Buy", num: true, render: (m) => h("strong", {}, String(Math.max(0, m.buy - (m.have || 0)))) },
+            { key: "source", label: "From" }, { key: "unit", label: "Each", num: true, render: (m) => money(m.unit) },
+            { key: "cost", label: "Cost", num: true, render: (m) => money(m.cost) }], d.shopping, { id: "lvlshop", empty: "Nothing to buy." }),
+          h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "8px" } }, h("button", { class: "primary", onclick: shopCart }, "Add to cart"))),
+        card("How it's worked out", h("ul", {}, d.assumptions.map((a) => h("li", {}, a)))),
+        d.excluded.length ? card(["Left out", info("Recipes the planner couldn't use. Recipe items that aren't on the AH (drops, quests, limited vendors) are left out because their cost can't be known; materials with no price leave their recipe out rather than counting them as free.")],
+          table([{ key: "name", label: "Recipe" }, { key: "why", label: "Why" },
+            { key: "x", label: "", render: (e) => e.why === "you removed it" ? h("button", { onclick: () => { removed.delete(e.recipe_id); load(); } }, "Put back") : "" }], d.excluded, { id: "lvlexcl" })) : null,
+        card(["Recipe colours", info("If the game shows different colours for a recipe than the database, enter them here with the recipe's spell id (hover a route row's recipe to see it). They replace the database's colours for planning.")],
+          h("form", { class: "inline", onsubmit: saveBands }, rid, ...band, h("button", {}, "Save"))));
+    } catch (e) { out.replaceChildren(errorBox(e)); }
   }
-  // thresholds form
-  const rid = h("input", { type: "number", placeholder: "recipe id" });
+  const rid = h("input", { type: "number", placeholder: "recipe (spell) id", style: { width: "130px" } });
   const band = ["orange", "yellow", "green", "grey"].map((k) => h("input", { type: "number", placeholder: k, style: { width: "80px" } }));
   async function saveBands(e) {
     e.preventDefault();
     try { await post(`/api/recipes/${rid.value}/bands`, { orange: band[0].value, yellow: band[1].value, green: band[2].value, grey: band[3].value }); load(); }
-    catch (err) { alert(err.message); }
+    catch (err) { toast(err.message); }
   }
+  [ch, prof, credit, knownOnly].forEach((x) => x.addEventListener("change", () => { if (x === ch || x === prof) current.value = ""; load(); }));
   load();
-  return h("div", { class: "grid" }, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Profession", prof), h("label", {}, "Target skill", target), h("button", { class: "primary", onclick: load }, "Plan")), out,
-    card(["Recipe skill thresholds", info("The colours at which a recipe turns yellow, green and grey. Enter verified values from your trainer/recipe tooltips; the planner never guesses them.")],
-      h("form", { class: "inline", onsubmit: saveBands }, rid, ...band, h("button", {}, "Save"))));
+  return h("div", { class: "grid" }, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Profession", prof),
+    h("label", {}, "From skill", current), h("label", {}, "To", target), h("label", {}, "Made items", credit),
+    h("label", { title: "Only recipes this character already knows (otherwise every recipe, including ones to learn)" }, knownOnly, " Only recipes I know"),
+    h("button", { class: "primary", onclick: load }, "Plan")), out);
 });
 
 // ── 7. Farming rankings ──────────────────────────────────────────────────────

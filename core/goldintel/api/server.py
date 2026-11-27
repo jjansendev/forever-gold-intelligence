@@ -221,8 +221,10 @@ class App:
                                  (SELECT IFNULL(MAX(tx_id),0) FROM gold_transaction) t,
                                  (SELECT IFNULL(MAX(session_id),0) FROM farming_session) f,
                                  (SELECT COUNT(*) FROM recipe) r,
-                                 (SELECT IFNULL(MAX(observed_at),0) FROM gold_snapshot) g""")
-        return "|".join(str(r[k]) for k in ("b", "p", "t", "f", "r", "g")) + f"|{App._cache_epoch}"
+                                 (SELECT IFNULL(MAX(observed_at),0) FROM gold_snapshot) g,
+                                 (SELECT value FROM user_setting WHERE key='hub.recipes_sha') k,
+                                 (SELECT IFNULL(MAX(observed_at),0) FROM trainer_service) tr""")
+        return "|".join(str(r[k]) for k in ("b", "p", "t", "f", "r", "g", "k", "tr")) + f"|{App._cache_epoch}"
 
     def dispatch(self, method: str, path: str, query: dict, body: bytes, *, warming: bool = False,
                  seen_at: float | None = None):
@@ -428,21 +430,29 @@ class App:
 
     def leveling(self, s, q, b):
         try:
-            return s.leveling(self.market(s, q, True), _int(q, "character"), q.get("profession", ""), _int(q, "target", 300))
+            cur = q.get("current")
+            return s.leveling(self.market(s, q, True), _int(q, "character") or None, q.get("profession", ""),
+                              _int(q, "target", 150), current=int(cur) if cur and cur.isdigit() else None,
+                              known_only=q.get("known_only") == "1",
+                              credit=q.get("credit") if q.get("credit") in ("none", "vendor", "ah") else "vendor",
+                              exclude={int(x) for x in (q.get("exclude") or "").split(",") if x.strip().isdigit()})
         except ValueError as e:
             raise ApiError(400, str(e)) from None
 
     def set_bands(self, s, q, b, rid):
+        """Your own skill colours for a recipe (when the game shows different ones): used by the planner
+        instead of the database's, and filled into your recipe if a character knows it."""
         d = _json(b)
         vals = [int(d[k]) for k in ("orange", "yellow", "green", "grey")]
         if not vals[0] <= vals[1] <= vals[2] <= vals[3]:
             raise ApiError(400, "bands must satisfy orange <= yellow <= green <= grey")
         with self.write_lock:
-            n = s.repo.conn.execute("UPDATE recipe SET skill_orange=?, skill_yellow=?, skill_green=?, skill_grey=? "
-                                    "WHERE recipe_id=?", (*vals, int(rid))).rowcount
+            ov = s.repo.get_setting("recipe_band_overrides") or {}
+            ov[str(int(rid))] = vals
+            s.repo.set_setting("recipe_band_overrides", ov)
+            s.repo.conn.execute("UPDATE recipe SET skill_orange=?, skill_yellow=?, skill_green=?, skill_grey=? "
+                                "WHERE recipe_id=?", (*vals, int(rid)))
             s.repo.commit()
-        if not n:
-            raise ApiError(404, "recipe not found")
         return {"ok": True}
 
     def world(self, s, q, b):

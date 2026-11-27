@@ -22,6 +22,11 @@ from .market.history import DAY_MS, HistoryService, epoch_day
 from .models import split_item_key
 
 FEES = FeeModel()
+# Standard trade-supply vendor items (thread, vials, flux, rods, dyes, spices...): when the addon hasn't
+# seen a vendor sell one yet, the planner uses the client's vendor price for it.
+TRADE_SUPPLIES = {2320, 2321, 4291, 8343, 14341, 3371, 3372, 8925, 18256, 2880, 3466, 6217, 4470, 4289, 2324,
+                  2604, 2605, 2325, 4340, 4341, 4342, 6260, 6261, 10290, 2678, 2692, 3713, 159, 1179, 2665,
+                  4399, 4400, 10647, 10648, 11291, 3857, 17194, 17196, 2596, 1645, 8766, 6530}
 
 
 _DEMAND_RANK = {"unknown": -1, "none seen": 0, "low": 1, "medium": 2, "high": 3}
@@ -1338,37 +1343,173 @@ class Services:
                                  "professions": sorted(miss_prof[i])} for i, n in top]
         return res
 
-    def leveling(self, market_id: str, character_id: int, profession: str, target: int) -> dict:
-        pid = self.repo.profession_id(profession)
-        if pid is None:
-            raise ValueError("unknown profession")
-        prof = {p["profession_id"]: p for p in self.repo.character_professions(character_id)}.get(pid)
-        if not prof:
-            raise ValueError("character does not have this profession recorded")
-        recipes = self.repo.recipes(pid)
-        rows = self.repo.recipe_rows()
-        bands = {r.recipe_id: SkillBands(rows[r.recipe_id]["skill_orange"], rows[r.recipe_id]["skill_yellow"],
-                                         rows[r.recipe_id]["skill_green"], rows[r.recipe_id]["skill_grey"])
-                 for r in recipes if all(rows[r.recipe_id].get(k) is not None
-                                         for k in ("skill_orange", "skill_yellow", "skill_green", "skill_grey"))}
-        reag, _ = self._providers(market_id, "current")
-        cost = {}
-        for r in recipes:
-            total = 0
-            for rg in r.reagents:
-                pp = reag.price(rg.item_id)
+    LEVEL_PROFESSIONS = ["Alchemy", "Blacksmithing", "Cooking", "Enchanting", "Engineering", "First Aid",
+                         "Leatherworking", "Mining", "Tailoring", "Poisons"]
+
+    def leveling(self, market_id: str, character_id: int | None, profession: str, target: int, *,
+                 current: int | None = None, known_only: bool = False, credit: str = "vendor",
+                 exclude: set[int] | None = None) -> dict:
+        """Cheapest expected route to `target` over every recipe of the profession (the Forever recipe
+        database), whether or not the character has the profession. `current` defaults to the
+        character's skill in it, else 1. credit: what made items are worth to you — "none", "vendor"
+        (always sellable) or "ah" (AH value after the cut, never below vendor)."""
+        import json as _json
+
+        from .crafting.levelguide import Candidate, route
+        from .crafting.leveling import SkillBands
+        from .crafting.profit import Output, Reagent, Recipe
+        exclude = set(exclude or ())
+        rows = self.repo.query("SELECT * FROM recipe_catalog WHERE lower(profession)=lower(?)", (profession,))
+        prof_row = None
+        if character_id:
+            pid = self.repo.profession_id(profession)
+            prof_row = next((p for p in self.repo.character_professions(character_id) if p["profession_id"] == pid), None)
+        start = current if current is not None else (prof_row["skill"] if prof_row else 1)
+        start = max(1, int(start))
+        base = {"profession": profession, "current": start, "has_profession": bool(prof_row),
+                "professions": self.LEVEL_PROFESSIONS, "recipes_in_database": len(rows)}
+        if not rows:
+            return {**base, "plan": None, "note": "The recipe database hasn't arrived yet: it comes with the shared "
+                    "price data (Settings → Shared data). Sync now, or wait for the next sync."}
+        if target <= start:
+            return {**base, "plan": None, "note": f"Already at {start}: pick a higher target."}
+        known = self.repo.known_recipe_ids(character_id) if character_id else set()
+        overrides = {int(k): v for k, v in (self.repo.get_setting("recipe_band_overrides") or {}).items()}
+        trainer = {(r["name"] or "").lower(): r for r in self.repo.query(
+            "SELECT * FROM trainer_service WHERE lower(profession)=lower(?)", (profession,))}
+        cat_items = {r["item_id"]: r for r in self.repo.query("SELECT * FROM catalog_item")}
+        # prices: vendor (seen in game, else the client's price for standard trade supplies), AH, or
+        # what you'd spend making it yourself (bolts, tubes, motes...)
+        vend = dict(self.repo.vendor_buy_prices())
+        for iid in TRADE_SUPPLIES:
+            ci = cat_items.get(iid)
+            if iid not in vend and ci and ci["buy"]:
+                vend[iid] = (ci["buy"], "usual vendor price (client data)", None)
+        from .crafting.valuation import (Cheapest, CraftedCost, CurrentMarketProvider, FirstAvailable,
+                                         HistoricalProvider, VendorProvider)
+        now = self.clock()
+        cur, hist = CurrentMarketProvider(self.h, market_id, now), HistoricalProvider(self.h, market_id, now)
+        from .crafting.valuation import LastSeenProvider
+        buy = Cheapest([VendorProvider(vend), FirstAvailable([cur, hist, LastSeenProvider(self.h, market_id, now)])])
+        all_cat = self.repo.query("SELECT recipe_id, name, profession, reagents, makes_item, makes_qty FROM recipe_catalog "
+                                  "WHERE makes_item IS NOT NULL")
+        as_recipes = [Recipe(r["recipe_id"], r["name"], r["profession"],
+                             tuple(Reagent(i, q) for i, q in _json.loads(r["reagents"])),
+                             (Output(r["makes_item"], 1, 1, r["makes_qty"] or 1),)) for r in all_cat]
+        reag = FirstAvailable([buy, CraftedCost(buy, as_recipes)])
+        sell_side = FirstAvailable([CurrentMarketProvider(self.h, market_id, now, selling=True), hist])
+        cut = FEES.cut_rate.get(self.house_type(market_id), max(FEES.cut_rate.values()))
+        item_info = self.repo.items({i for r in rows for i, _ in _json.loads(r["reagents"])}
+                                    | {r["makes_item"] for r in rows if r["makes_item"]}
+                                    | {r["teach_item"] for r in rows if r["teach_item"]})
+
+        def vendor_sell(i):
+            return (item_info.get(i) or {}).get("vendor_sell") or (cat_items.get(i) or {}).get("sell") or 0
+
+        cands, excluded, price_src = [], [], {}
+        for r in rows:
+            rid = r["recipe_id"]
+            if rid in exclude:
+                excluded.append({"recipe_id": rid, "name": r["name"], "why": "you removed it"})
+                continue
+            if known_only and rid not in known:
+                excluded.append({"recipe_id": rid, "name": r["name"], "why": "not known by this character"})
+                continue
+            o, y, g, gr = r["orange"], r["yellow"], r["green"], r["grey"]
+            est = False
+            t = trainer.get((r["name"] or "").lower())
+            if rid in overrides:
+                o, y, g, gr = overrides[rid]
+            elif r["learn"] == "trainer" and t and t["req_skill"] is not None:
+                o = t["req_skill"]
+            if o is None:
+                o, est = max(1, y - (gr - y)), True
+            if y >= 0 and o > y:
+                o = y
+            reagents = [(int(i), int(q)) for i, q in _json.loads(r["reagents"])]
+            cost, missing = 0, []
+            for i, q in reagents:
+                pp = reag.price(i)
                 if pp is None:
-                    total = None
-                    break
-                total += pp.value * rg.quantity
-            cost[r.recipe_id] = total
-        p = level_plan(recipes, bands, cost, current=prof["skill"], target=target,
-                       known=self.repo.known_recipe_ids(character_id))
-        names = self.names({str(i) for i in p.shopping_list})
-        return {"plan": {**p.__dict__, "steps": [s.__dict__ for s in p.steps]}, "item_names": names,
-                "profession": profession, "current": prof["skill"],
-                "note": "Skill thresholds (yellow/green/grey) come from your own data: enter verified values in "
-                        "the thresholds form on this page. The planner never guesses them."}
+                    missing.append(i)
+                    continue
+                cost += pp.value * q
+                price_src[i] = {"unit": pp.value, "method": pp.method, "source": pp.source}
+            if missing:
+                excluded.append({"recipe_id": rid, "name": r["name"], "why": "no price for "
+                                 + ", ".join(self._iname(i, item_info, cat_items) for i in missing), "missing": missing})
+                continue
+            value = 0
+            if r["makes_item"] and credit != "none":
+                qty = r["makes_qty"] or 1
+                v = vendor_sell(r["makes_item"])
+                if credit == "ah":
+                    sp = sell_side.price(r["makes_item"])
+                    if sp:
+                        v = max(v, int(sp.value * (1 - cut)))
+                value = int(v * qty)
+            learn, lcost, lnote = r["learn"], 0, None
+            if rid in known:
+                learn = "known"
+            elif learn == "item":
+                ip = cur.price(r["teach_item"]) or hist.price(r["teach_item"])
+                name = self._iname(r["teach_item"], item_info, cat_items)
+                if ip is None:
+                    excluded.append({"recipe_id": rid, "name": r["name"],
+                                     "why": f"learned from {name}, which isn't on the AH (drop, vendor or quest)"})
+                    continue
+                lcost, lnote = ip.value, f"{name} (AH, needs skill {r['teach_skill'] or '?'})"
+            elif learn == "trainer":
+                if t and t["cost"]:
+                    lcost = t["cost"]
+                lnote = (f"trainer, skill {t['req_skill']}" if t and t["req_skill"] is not None
+                         else "trainer" + (" (learn skill estimated: open the trainer once to confirm)" if est else ""))
+            elif learn == "auto":
+                lnote = "learned with the profession"
+            try:
+                bands = SkillBands(o, y, g, gr)
+            except Exception:  # noqa: BLE001
+                continue
+            cands.append(Candidate(rid, r["name"], bands, cost, value, learn, lcost, lnote, est, tuple(reagents),
+                                   (r["makes_item"], r["makes_qty"]) if r["makes_item"] else None))
+        plan = route(cands, start, target)
+        ids = set(plan["shopping"]) | {m for e in excluded for m in e.get("missing", [])}
+        names = {str(i): self._iname(i, item_info, cat_items) for i in ids}
+        shopping = []
+        for i, q in sorted(plan["shopping"].items(), key=lambda kv: -(price_src.get(kv[0], {}).get("unit", 0) * kv[1])):
+            ps = price_src.get(i, {})
+            shopping.append({"item_id": i, "name": names.get(str(i)), "qty": q, "buy": int(-(-q // 1)),
+                             "unit": ps.get("unit"), "cost": round((ps.get("unit") or 0) * q),
+                             "source": "vendor" if ps.get("method") == "vendor" else
+                                       "craft it" if ps.get("method") == "crafted_cost" else "AH"})
+        held = {}
+        if character_id:
+            for r in self.repo.query("""SELECT s.item_id, SUM(s.quantity) q FROM inventory_snapshot s
+                    JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
+                          WHERE location IN ('bags','bank','reagentbank','mail') GROUP BY character_id, location) m
+                      ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
+                    GROUP BY s.item_id"""):
+                held[r["item_id"]] = r["q"]
+        for sh in shopping:
+            sh["have"] = held.get(sh["item_id"], 0)
+        alternatives = sorted(({"recipe_id": c.recipe_id, "name": c.name, "bands": [c.bands.orange, c.bands.yellow,
+                                c.bands.green, c.bands.grey], "cost": c.cost, "credit": c.credit, "learn": c.learn}
+                               for c in cands), key=lambda a: (a["bands"][1], a["cost"]))
+        excluded.sort(key=lambda e: e["name"])
+        return {**base, "plan": plan, "shopping": shopping, "excluded": excluded, "alternatives": alternatives,
+                "credit": credit, "known_only": known_only, "removed": sorted(exclude),
+                "assumptions": [
+                    "skill-up chance: orange 100%, then (grey - skill) / (grey - yellow) until grey (the Classic formula); "
+                    "thresholds are WoW: Forever's own (client data)",
+                    "costs are expected values: luck changes how many crafts each point takes",
+                    {"none": "made items are counted as worth nothing",
+                     "vendor": "made items are counted at their vendor price (you can always sell them there)",
+                     "ah": "made items are counted at their AH value after the cut (selling them isn't guaranteed)"}[credit],
+                    "materials not on a vendor or the AH can't be priced, so recipes needing them are left out",
+                ]}
+
+    def _iname(self, i, item_info, cat_items) -> str:
+        return ((item_info.get(i) or {}).get("name") or (cat_items.get(i) or {}).get("name") or f"item {i}")
 
     # ── farming ─────────────────────────────────────────────────────────────
     def farming(self, market_id: str) -> dict:
