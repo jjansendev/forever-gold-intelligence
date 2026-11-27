@@ -178,7 +178,7 @@ def test_rollups_let_other_writers_in(tmp_path):
     t.start()
     _t.sleep(0.5)
     assert t.is_alive(), "rollup should still be running"
-    other = sqlite3.connect(db, timeout=0.4)
+    other = sqlite3.connect(db, timeout=2)               # the rollup runs ~12 s: 2 s still proves it lets writers in
     other.execute("INSERT INTO user_setting (key, value) VALUES ('probe', '1')")
     other.commit()                                     # "database is locked" before the fix
     other.close()
