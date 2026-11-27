@@ -89,6 +89,7 @@ class App:
         r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), _int(q, "limit", 100)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
         r("GET", r"/api/flips", self.flips)
+        r("GET", r"/api/craft-tracker", lambda s, q, b: __import__("goldintel.crafting.tracker", fromlist=["track"]).track(s, _int(q, "days", 60)))
         r("GET", r"/api/flip-tracker", lambda s, q, b: __import__("goldintel.flipping.tracker", fromlist=["track"]).track(s, _int(q, "days", 60)))
         r("GET", r"/api/item-names", lambda s, q, b: s.item_names(q.get("q", ""), q.get("market") or None))
         r("GET", r"/api/sniper-settings", lambda s, q, b: __import__("goldintel.posting", fromlist=["x"]).sniper_load(s.repo))
@@ -203,7 +204,7 @@ class App:
     # Heavy read-only pages are cached until the data changes (new batch, rollup or game data) or for
     # CACHE_TTL_S at most, so switching between sections is instant. Any POST clears the cache.
     CACHEABLE = re.compile(r"^/api/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|"
-                           r"characters|portfolio|vendor-flips|swing|flip-tracker|events/\d+/plan|shopping-list|best-days|my-items|scorecard|briefing|sales)(/|$)")
+                           r"characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|events/\d+/plan|shopping-list|best-days|my-items|scorecard|briefing|sales)(/|$)")
     CACHE_TTL_S = 300
     _cache_epoch = 0
     NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/cart", "/api/deals/seen", "/api/addon-data",

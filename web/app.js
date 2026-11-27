@@ -711,6 +711,73 @@ route("tracker", "Flip Tracker", async () => {
   return h("div", { class: "grid" }, h("div", { class: "toolbar" }, h("label", {}, "Look back ", days)), out);
 });
 
+route("crafttracker", "Craft Tracker", async () => {
+  const days = h("select", {}, [14, 30, 60, 90].map((n) => h("option", { value: n, selected: n === store.get("ctracker.days", 60) }, n + " days")));
+  const out = h("div", {}, loading());
+  const basis = (b) => !b.length ? "" : b.join(" + ");
+  async function load() {
+    store.set("ctracker.days", +days.value);
+    out.replaceChildren(loading());
+    try {
+      const d = await api("/api/craft-tracker?days=" + days.value);
+      const s = d.summary;
+      if (!s.batches && !d.open.length) {
+        out.replaceChildren(h("div", { class: "card empty" }, "No crafts recorded yet. With the addon updated (0.10.1+), craft as usual: every craft of a recipe the addon knows (open each profession window once) is recorded. Save in game (or /reload) and they appear here, with what the materials cost and, once you open the sale mail, what they sold for."));
+        return;
+      }
+      out.replaceChildren(
+        h("div", { class: "grid g4" },
+          card(["Realised profit", info("Sales of things you crafted (from your auction mail): what the sale paid after the cut, minus the materials those units used.")],
+            h("div", { class: "kpi" }, money(s.profit)), h("div", { class: "sub" }, `${s.sold_units} sold in ${s.sales} sale(s) · ROI ${s.roi == null ? "n/a" : pct(s.roi)}`)),
+          card("Crafted", h("div", { class: "kpi" }, String(s.crafts)), h("div", { class: "sub" }, `${s.batches} batch(es) · materials ${moneyText(s.material_cost)}${s.unknown_cost_batches ? ` · ${s.unknown_cost_batches} with unknown cost` : ""}`)),
+          card(["Unsold stock", info("Crafted, not sold yet: in your bags, bank, mail or on the AH.")],
+            h("div", { class: "kpi" }, money(d.open_cost)), h("div", { class: "sub" }, `${d.open.length} item(s) at material cost`)),
+          card(["If sold at the best house", info("Usual (30-day median) price at the best house after its cut, minus material cost. An estimate.")],
+            h("div", { class: "kpi" }, money(d.open_expected)), h("div", { class: "sub" }, "expected profit on unsold stock"))),
+        card(["By recipe", info("Every recipe you crafted in this period: material cost, what sold, and the profit on what sold.")],
+          table([{ key: "recipe", label: "Recipe" }, { key: "profession", label: "Profession" },
+            { key: "crafts", label: "Crafts", num: true }, { key: "units", label: "Made", num: true },
+            { key: "cost", label: "Materials", num: true, render: (r) => r.cost == null ? h("span", { class: "sub", title: "a material had no price" }, "unknown") : money(r.cost) },
+            { key: "sold", label: "Sold", num: true }, { key: "revenue", label: "Got (after cut)", num: true, render: (r) => money(r.revenue) },
+            { key: "profit", label: "Profit on sold", num: true, render: (r) => r.sold ? h("span", { class: r.profit >= 0 ? "up" : "down" }, money(r.profit)) : "" },
+            { key: "roi", label: "ROI", num: true, render: (r) => r.roi == null ? "" : pct(r.roi) }],
+            d.recipes, { id: "ctrecipes", sort: { key: "profit", asc: false } })),
+        card(["Unsold stock", info("Sell list: what you crafted and still hold, where it's worth the most now.")],
+          table([{ key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || String(r.item_id)) },
+            { key: "qty", label: "Qty", num: true, render: (r) => h("span", { title: r.on_ah ? `${r.on_ah} on the AH now` : "" }, String(r.qty), r.on_ah ? " *" : "") },
+            { key: "avg_cost", label: "Cost each", num: true, render: (r) => r.avg_cost == null ? "unknown" : money(r.avg_cost) },
+            { key: "sell", label: "Sell at", sortVal: (r) => r.sell?.market_id, render: (r) => r.sell ? marketLabel(r.sell.market_id) : "no price yet" },
+            { key: "usual", label: "Usual there", num: true, sortVal: (r) => r.sell?.usual, render: (r) => money(r.sell?.usual) },
+            { key: "expected_profit", label: "Expected profit", num: true, render: (r) => r.expected_profit == null ? "" : h("span", { class: r.expected_profit >= 0 ? "up" : "down" }, money(r.expected_profit)) },
+            { key: "oldest", label: "Crafted", sortVal: (r) => r.oldest, render: (r) => age(r.oldest) }],
+            d.open, { id: "ctopen", sort: { key: "expected_profit", asc: false }, empty: "Nothing unsold: everything you crafted has sold (or was used)." }),
+          h("p", { class: "note" }, "* some of it is on the Auction House now.")),
+        card("Sales of your crafts", table([
+          { key: "sold", label: "Sold", sortVal: (r) => r.sold, render: (r) => new Date(r.sold).toLocaleDateString() },
+          { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || String(r.item_id)) },
+          { key: "sold_at", label: "House", render: (r) => marketLabel(r.sold_at) },
+          { key: "qty", label: "Qty", num: true },
+          { key: "cost", label: "Materials", num: true, render: (r) => r.cost == null ? "unknown" : money(r.cost) },
+          { key: "proceeds", label: "Got (after cut)", num: true, render: (r) => money(r.proceeds) },
+          { key: "profit", label: "Profit", num: true, render: (r) => r.profit == null ? "" : h("span", { class: r.profit >= 0 ? "up" : "down" }, money(r.profit)) },
+          { key: "roi", label: "ROI", num: true, render: (r) => r.roi == null ? "" : pct(r.roi) },
+          { key: "days", label: "Days to sell", num: true }],
+          d.sales, { id: "ctsales", sort: { key: "sold", asc: false }, empty: "No sales of crafted items yet. Open your mailbox in game after they sell." })),
+        card("Craft log", table([
+          { key: "at", label: "When", sortVal: (r) => r.at, render: (r) => new Date(r.at).toLocaleString() },
+          { key: "recipe", label: "Recipe" }, { key: "character", label: "Character" },
+          { key: "crafts", label: "Crafts", num: true }, { key: "units", label: "Made", num: true },
+          { key: "cost", label: "Materials", num: true, render: (r) => r.cost == null ? h("span", { class: "sub" }, "unknown") : money(r.cost) },
+          { key: "basis", label: "Priced from", sortVal: (r) => basis(r.basis), render: (r) => basis(r.basis) }],
+          d.batches, { id: "ctlog", sort: { key: "at", asc: false } })),
+        h("p", { class: "note" }, d.notes.join(" · ") + "."));
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  }
+  days.addEventListener("change", load);
+  load();
+  return h("div", { class: "grid" }, h("div", { class: "toolbar" }, h("label", {}, "Look back ", days)), out);
+});
+
 // ── Content events (raid unlocks, fishing tournament, Darkmoon Faire) ────────
 const EVENT_CATS = { raid_consumables: "Raid consumables", consumable_mats: "Consumable materials", fishing_gear: "Fishing poles & lures", darkmoon_turnins: "Darkmoon turn-ins" };
 const dayDate = (d) => new Date(d * 86400000).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });

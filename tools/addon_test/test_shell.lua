@@ -183,6 +183,21 @@ function T.bag_marks(ns)
   expectEq(ns.bagMarkFor(0, 2), "vendor")
 end
 
+function T.crafts_are_logged_in_batches(ns)
+  local c = ns.char()
+  c.recipes = c.recipes or {}
+  c.recipes[3922] = { name = "Handful of Copper Bolts", reagents = {} }
+  fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast-1", 3922)
+  advance(3)
+  fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast-2", 3922)      -- Create All: same batch
+  fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast-3", 133)       -- a spell that isn't a recipe: ignored
+  fire("UNIT_SPELLCAST_SUCCEEDED", "target", "cast-4", 3922)      -- not you: ignored
+  expect(c.crafts and #c.crafts == 1 and c.crafts[1].n == 2, "one batch of 2")
+  advance(60)
+  fire("UNIT_SPELLCAST_SUCCEEDED", "player", "cast-5", 3922)
+  expect(#c.crafts == 2 and c.crafts[2].n == 1, "a later craft starts a new batch")
+end
+
 function T.minimap_menu(ns)
   items(ns)
   local m = ns.minimapMenu()

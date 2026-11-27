@@ -419,3 +419,22 @@ ns.on("MERCHANT_SHOW", function()
     GoldIntelDB.vendors[npcId] = v
   end)
 end)
+
+-- ── crafts you make (Craft Tracker in the app) ─────────────────────────────
+-- A successful cast of one of your saved recipes is a craft. Back-to-back crafts of the same recipe
+-- (Create All) are kept as one batch: { r = recipe, t = first, t2 = last, n = crafts }.
+ns.on("UNIT_SPELLCAST_SUCCEEDED", function(_, unit, _, spellID)
+  if unit ~= "player" or type(spellID) ~= "number" or ns.isSecret(spellID) then return end
+  local c = ns.char()
+  if not c or not c.recipes or not c.recipes[spellID] then return end
+  c.crafts = c.crafts or {}
+  local t = ns.now()
+  local last = c.crafts[#c.crafts]
+  if last and last.r == spellID and t - (last.t2 or last.t) <= 20 then
+    last.n, last.t2 = last.n + 1, t
+  else
+    table.insert(c.crafts, { r = spellID, t = t, t2 = t, n = 1 })
+    while #c.crafts > 400 do table.remove(c.crafts, 1) end
+  end
+  if ns.markDirty then ns.markDirty("crafts", 1) end
+end)

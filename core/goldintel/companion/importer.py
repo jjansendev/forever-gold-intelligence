@@ -308,6 +308,15 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
             repo.conn.execute("INSERT OR REPLACE INTO recipe_difficulty_obs VALUES (?,?,?,?,?)",
                               (cid, rid, skill, diff, _ms(r.get("t") or 0)))
     repo.set_known_recipes(cid, known, now_ms())
+    # crafts (Craft Tracker): a batch keeps its first time; its count grows with Create All
+    for cr in as_list(c.get("crafts")):
+        if not isinstance(cr, dict):
+            continue
+        rid, t, n = _int(cr.get("r")), _int(cr.get("t")), _int(cr.get("n"))
+        if not rid or not t or not n or n <= 0:
+            continue
+        repo.conn.execute("INSERT INTO craft_log VALUES (?,?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET "
+                          "crafts=MAX(crafts, excluded.crafts)", (cid, rid, n, _ms(t), f"{cid}|{rid}|{t}"))
     inv = c.get("inventory") or {}
     for loc in ("bags", "bank", "auctions"):
         snap = inv.get(loc)

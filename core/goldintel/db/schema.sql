@@ -559,6 +559,16 @@ CREATE TABLE IF NOT EXISTS content_event (
     created_at INTEGER NOT NULL
 );
 
+-- Crafts you made (addon: successful casts of your recipes; Create All batches kept together).
+CREATE TABLE IF NOT EXISTS craft_log (
+    character_id INTEGER NOT NULL REFERENCES character(character_id),
+    recipe_id    INTEGER NOT NULL,
+    crafts       INTEGER NOT NULL,
+    occurred_at  INTEGER NOT NULL,
+    fingerprint  TEXT NOT NULL UNIQUE
+);
+CREATE INDEX IF NOT EXISTS ix_craft_log_time ON craft_log (occurred_at);
+
 -- Items quests ask for (QuestieDB's Forever quest data, downloaded weekly; replaced on each sync).
 CREATE TABLE IF NOT EXISTS quest_item (
     item_id        INTEGER NOT NULL,
