@@ -239,3 +239,28 @@ def test_maps_have_zone_names(tmp_path):
     from goldintel.world_maps import seed
     seed(repo.conn)
     assert repo.one("SELECT name FROM map_name WHERE map_id=1413")["name"] == "The Barrens (Forever)"
+
+
+def test_switching_tabs_after_new_data_serves_the_kept_page_and_rebuilds_behind(tmp_path):
+    import time as _t
+    db, repo, ing = setup(tmp_path)
+    b = scan(ing, "forever.us.pvp.horde", NOW - H, range(1, 21), "a")
+    Services(repo, clock=lambda: NOW).refresh_rollups(batch_ids=[b.batch_id])
+    app = App(db, clock=lambda: NOW)
+    q = {"market": "forever.us.pvp.horde", "q": ""}
+    seen = _t.time()                                                               # the dashboard loaded now
+    assert len(app.dispatch("GET", "/api/items", q, b"", seen_at=seen)) == 20
+    b2 = scan(ing, "forever.us.pvp.horde", NOW, range(21, 31), "b")                # new data, page not refreshed yet
+    Services(repo, clock=lambda: NOW).refresh_rollups(batch_ids=[b2.batch_id])
+    assert len(app.dispatch("GET", "/api/items", q, b"", seen_at=seen)) == 20    # instant: the copy you were shown
+    for _ in range(100):                                                           # ...rebuilt in the background
+        if not app._refreshing:
+            break
+        _t.sleep(0.05)
+    assert len(app.dispatch("GET", "/api/items", q, b"", seen_at=seen)) == 30
+    # after clicking "New prices — refresh", an older copy is never shown
+    key = ("/api/items", tuple(sorted(q.items())))
+    fp, mono, out, started = app._cache[key]
+    app._cache[key] = ("old", mono, out[:5], started)
+    assert len(app.dispatch("GET", "/api/items", q, b"", seen_at=_t.time() + 1)) == 30
+    assert len(app.dispatch("GET", "/api/items", q, b"")) == 30                    # no header: always current

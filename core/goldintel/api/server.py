@@ -78,6 +78,7 @@ class App:
         self._cache: dict = {}
         self._recent: "collections.OrderedDict" = collections.OrderedDict()
         self._inflight: dict = {}
+        self._refreshing: set = set()
         self._lock = threading.Lock()
         self.warmer = None
         self.routes: list[tuple[str, re.Pattern, callable]] = []
@@ -223,7 +224,8 @@ class App:
                                  (SELECT IFNULL(MAX(observed_at),0) FROM gold_snapshot) g""")
         return "|".join(str(r[k]) for k in ("b", "p", "t", "f", "r", "g")) + f"|{App._cache_epoch}"
 
-    def dispatch(self, method: str, path: str, query: dict, body: bytes, *, warming: bool = False):
+    def dispatch(self, method: str, path: str, query: dict, body: bytes, *, warming: bool = False,
+                 seen_at: float | None = None):
         s = self.services()
         if method != "GET" and path not in self.NO_INVALIDATE:
             self._cache.clear()
@@ -235,11 +237,17 @@ class App:
             mt = pat.match(path)
             if mt:
                 if method == "GET" and self.CACHEABLE.match(path) and query.get("ai") != "1":
-                    return self._cached(s, path, query, lambda: fn(s, query, body, **mt.groupdict()), warming)
+                    return self._cached(s, path, query, lambda: fn(s, query, body, **mt.groupdict()), warming, seen_at)
                 return fn(s, query, body, **mt.groupdict())
         raise ApiError(404, "not found")
 
-    def _cached(self, s, path: str, query: dict, compute, warming: bool):
+    # Serve-then-refresh: a page whose cached copy is out of date comes back at once and is rebuilt in
+    # the background, as long as that copy is still at least as new as what the dashboard is showing
+    # (`seen_at`: when you last loaded or clicked "New prices — refresh"). Switching tabs never waits
+    # for a rebuild just because new data arrived; the refresh button still gets you the new numbers.
+    STALE_MAX_S = 1800
+
+    def _cached(self, s, path: str, query: dict, compute, warming: bool, seen_at: float | None = None):
         key = (path, tuple(sorted(query.items())))
         if not warming:
             with self._lock:                              # the warmer recomputes these after new data
@@ -252,6 +260,10 @@ class App:
             hit = self._cache.get(key)
             if hit and hit[0] == fp and time.monotonic() - hit[1] < self.CACHE_TTL_S:
                 return hit[2]
+            if hit and not warming and time.monotonic() - hit[1] < self.STALE_MAX_S and (
+                    hit[0] == fp or (seen_at is not None and hit[3] >= seen_at)):
+                self._refresh_later(key, path, query)
+                return hit[2]
             with self._lock:
                 ev = self._inflight.get(key)
                 mine = ev is None
@@ -261,15 +273,37 @@ class App:
                 break
             ev.wait(60)                                  # someone (often the warmer) is computing it
         try:
-            out = compute()
-            if len(self._cache) > 300:
-                self._cache.clear()
-            self._cache[key] = (fp, time.monotonic(), out)
-            return out
+            return self._store(key, fp, compute)
         finally:
             with self._lock:
-                self._inflight.pop(key, None)
-            ev.set()
+                ev = self._inflight.pop(key, None)
+            if ev:
+                ev.set()
+
+    def _store(self, key, fp, compute):
+        started = time.time()
+        out = compute()
+        if len(self._cache) > 300:
+            self._cache.clear()
+        self._cache[key] = (fp, time.monotonic(), out, started)
+        return out
+
+    def _refresh_later(self, key, path: str, query: dict) -> None:
+        """Rebuild one page on a background thread (its own database connection: they're per thread)."""
+        with self._lock:
+            if key in self._inflight or key in self._refreshing:
+                return
+            self._refreshing.add(key)
+
+        def run() -> None:
+            try:
+                self.dispatch("GET", path, dict(query), b"", warming=True)
+            except Exception as e:  # noqa: BLE001 - the next visit computes it in the foreground
+                log.debug("background refresh %s failed: %s", path, e)
+            finally:
+                with self._lock:
+                    self._refreshing.discard(key)
+        threading.Thread(target=run, daemon=True, name="page-refresh").start()
 
     def is_warm(self, key, fp) -> bool:
         hit = self._cache.get(key)
@@ -1103,7 +1137,11 @@ def make_handler(app: App, token: str | None, local_only: bool = True):
             body = self.rfile.read(n) if n else b""
             t0 = time.monotonic()
             try:
-                out = app.dispatch(method, urllib.parse.unquote(u.path), q, body)
+                try:
+                    seen_at = float(self.headers.get("X-GI-Seen") or "") / 1000
+                except ValueError:
+                    seen_at = None
+                out = app.dispatch(method, urllib.parse.unquote(u.path), q, body, seen_at=seen_at)
                 data = json.dumps(out, default=str).encode()
                 self._send(200, data)
                 App.note_timing(method, u.path, time.monotonic() - t0, len(data))

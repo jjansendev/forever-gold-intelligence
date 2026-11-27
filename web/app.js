@@ -75,11 +75,16 @@ function flags(list) {
 
 // ── API ──────────────────────────────────────────────────────────────────────
 // Pages you've already opened come back instantly: GET responses for the heavy pages are kept in
-// memory until you click "New prices — refresh" (the version you're looking at changes), you save
-// something, or 3 minutes pass. Pages never change content by themselves.
-const CLIENT_CACHEABLE = /^\/api\/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|characters|portfolio|vendor-flips|shopping-list|best-days|my-items|scorecard|briefing|meta|guides|sales)(\/|\?|$)/;
+// memory until you click "New prices — refresh" (the version you're looking at changes) or you save
+// something that changes them. After 3 minutes the kept copy is still shown at once while a fresh
+// one loads in the background for next time. Pages never change content by themselves.
+const CLIENT_CACHEABLE = /^\/api\/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|shopping-list|best-days|my-items|scorecard|briefing|meta|guides|sales)(\/|\?|$)/;
+// Saving these changes no page (same list as the server's NO_INVALIDATE), so they keep the cache.
+const KEEPS_CACHE = /^\/api\/(shopping-list\/save|cart|deals\/seen|addon-data|app-update\/(check|seen|install|auto)|craft-plan(\/clear)?)(\?|$)/;
 const clientCache = new Map();
 const CLIENT_TTL_MS = 180_000;
+const CLIENT_STALE_MS = 1_800_000;
+let seenAt = Date.now();   // when the data on screen was loaded; the server may answer with a copy at least this new
 function clientCacheClear() { clientCache.clear(); }
 
 async function api(path, opts = {}) {
@@ -89,8 +94,19 @@ async function api(path, opts = {}) {
   try { ver = JSON.stringify(seen); } catch { /* not initialised yet during start-up */ }
   if (cacheable) {
     const hit = clientCache.get(path);
-    if (hit && hit.ver === ver && Date.now() - hit.at < CLIENT_TTL_MS) return structuredClone(hit.data);
-  } else if (method !== "GET") {
+    if (hit && hit.ver === ver) {
+      const age = Date.now() - hit.at;
+      if (age < CLIENT_TTL_MS) return structuredClone(hit.data);
+      if (age < CLIENT_STALE_MS) {
+        if (!hit.refreshing) {
+          hit.refreshing = true;
+          apiFetch(path, opts).then((data) => clientCache.set(path, { ver, at: Date.now(), data: structuredClone(data) }))
+            .catch(() => { hit.refreshing = false; });
+        }
+        return structuredClone(hit.data);
+      }
+    }
+  } else if (method !== "GET" && !KEEPS_CACHE.test(path)) {
     clientCacheClear();
   }
   const data = await apiFetch(path, opts);
@@ -102,7 +118,7 @@ async function api(path, opts = {}) {
 }
 
 async function apiFetch(path, opts = {}) {
-  const headers = { "Content-Type": opts.raw ? "application/octet-stream" : "application/json" };
+  const headers = { "Content-Type": opts.raw ? "application/octet-stream" : "application/json", "X-GI-Seen": String(seenAt) };
   const tok = store.get("token", "");
   if (tok) headers.Authorization = "Bearer " + tok;
   const res = await fetch(path, { method: opts.method || "GET", headers, body: opts.body });
@@ -331,6 +347,7 @@ function userIsEditing() {
 }
 async function refreshAll(message) {
   const y = window.scrollY;
+  seenAt = Date.now();
   clientCacheClear();
   try { state.status = await api("/api/status?full=0"); state.chars = null; paintChrome(); } catch { /* keep old */ }
   await render({ quiet: true });            // keeps the current page on screen until the new one is ready
