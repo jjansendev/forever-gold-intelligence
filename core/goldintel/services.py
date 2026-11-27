@@ -55,9 +55,14 @@ class Services:
         m = self.repo.get_setting("default_market")
         if m and self.repo.get_market(m):
             return m
+        # the house with the most data. Counted from the import log, not the observation table:
+        # COUNT(*) over millions of listings took ~45 s and ran on every page load.
         r = self.repo.one(
-            """SELECT o.market_id, COUNT(*) n FROM auction_observation o JOIN market m USING (market_id)
-               GROUP BY o.market_id ORDER BY m.provisional ASC, n DESC LIMIT 1""")
+            """SELECT b.market_id, SUM(b.rows_accepted) n FROM ingest_batch b JOIN market m USING (market_id)
+               GROUP BY b.market_id ORDER BY m.provisional ASC, n DESC LIMIT 1""")
+        if r is None:
+            r = self.repo.one("""SELECT o.market_id FROM auction_observation o JOIN market m USING (market_id)
+                                 ORDER BY m.provisional ASC LIMIT 1""")
         return r["market_id"] if r else None
 
     def house_type(self, market_id: str) -> str:
