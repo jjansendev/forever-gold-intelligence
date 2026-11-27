@@ -345,7 +345,6 @@ class App:
         short = None
         if q.get("short") in ("0", "1"):
             short = q["short"] == "1"       # (viewing never saves it: the page saves it when you tick the box)
-                s.repo.commit()
         return s.flips(self.market(s, q, True), st, short_history=short)
 
     def capital_plan(self, s, q, b):
