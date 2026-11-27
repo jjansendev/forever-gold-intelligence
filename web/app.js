@@ -1338,6 +1338,31 @@ const Cart = {
 };
 Cart.load();
 
+// where a material has to go: the crafters of the recipes it's for, and who already holds some
+function sendTo(m) {
+  const to = m.send_to || [];
+  if (!to.length) return h("span", { class: "sub" }, "–");
+  const elsewhere = Object.entries(m.held_by || {}).filter(([n]) => !to.includes(n));
+  return h("span", { title: elsewhere.length ? "Already held by: " + elsewhere.map(([n, q]) => `${n} (${q})`).join(", ") + " — mail them over" : "" },
+    "→ " + to.join(", "), elsewhere.length ? h("span", { class: "sub" }, ` (${elsewhere.map(([n, q]) => `${q} on ${n}`).join(", ")})`) : null);
+}
+
+// a crafting plan's materials into the cart, each labelled with the crafts it's for; returns cart keys per item
+function planToCart(p, nm) {
+  const here = houseOf(state.market);
+  const keys = {};
+  const adds = p.shopping.filter((m) => m.buy > 0).map((m) => {
+    const forTxt = (m.for || []).map((f) => `${f.crafts}× ${f.recipe}`).join(", ");
+    const who = (m.send_to || []).length ? ` → ${m.send_to.join("/")}` : "";
+    return { group: "craft", id: m.item_id, name: m.name || nm(m.item_id), q: m.buy, max: m.pay_up_to || 1,
+      from: m.source === "vendor" ? "vendor" : here, to: "", why: forTxt ? (("for " + forTxt).slice(0, 60 - who.length) + who) : "crafting plan" + who };
+  });
+  adds.forEach((e) => Cart.put(e));
+  for (const e of adds) { const c = Cart.find(e); if (c) (keys[e.id] = keys[e.id] || []).push(c.k); }
+  Cart.save(false);
+  return keys;
+}
+
 const NET = { neutral: 0.85, alliance: 0.95, horde: 0.95 };
 function cartCard(onlyGroup) {
   const el = h("div", {});
@@ -1495,6 +1520,48 @@ route("crafting", "Crafting Profits", async () => {
       { key: "cart", label: "", render: craftButton }], ofProf(data[tab]), { id: "craft." + tab, detail: (r) => r.explain + (r.reasons.length ? "\n\nMarket flags: " + r.reasons.join("; ") : ""),
         empty: tab === "incomplete" ? "Every recipe is fully priced." : "No recipes in this list. Recipes come from your characters' profession windows (addon)." }));
   }
+  // your saved crafting plan: stays until you plan new crafts or clear it
+  let saved = null, planning = false;
+  const savedEl = h("div", {});
+  function paintSaved() {
+    if (!saved) { savedEl.replaceChildren(); return; }
+    const p = saved;
+    const total = p.crafts.reduce((a, c) => a + c.crafts, 0), made = p.crafts.reduce((a, c) => a + (c.made || 0), 0);
+    const done = total > 0 && made >= total;
+    savedEl.replaceChildren(card([`Your crafting plan${done ? " ✓ done" : ""}`, info("The plan you saved, with progress: crafts the addon logged since you saved it (0.10.1+) and materials bought from the cart. It stays here until you plan new crafts or clear it; prices below are from when you saved it.")],
+      h("div", { class: "sub" }, `Saved ${age(p.saved_at)} · budget ${moneyText(p.budget)} · materials ${moneyText(p.spend)} · expected profit ${moneyText(p.profit)} · crafted ${made} of ${total}`),
+      h("h4", { style: { margin: "10px 0 4px" } }, "Crafts"),
+      table([{ key: "name", label: "Recipe" }, { key: "profession", label: "Profession" },
+        { key: "crafts", label: "Planned", num: true },
+        { key: "made", label: "Made", num: true, render: (c) => h("span", { class: c.made >= c.crafts ? "pill good" : "" }, `${c.made || 0} / ${c.crafts}`) },
+        { key: "units", label: "Makes", num: true, render: (c) => `${c.units} ${c.output_name || ""}` },
+        { key: "crafter", label: "Crafted by", render: (c) => c.crafter || h("span", { class: "sub" }, "no character knows it yet") },
+        { key: "profit", label: "Expected profit", num: true, render: (c) => money(c.profit) }], p.crafts, { id: "savedcrafts" }),
+      h("h4", { style: { margin: "10px 0 4px" } }, "Materials"),
+      table([{ key: "name", label: "Material", render: (m) => h("a", { href: "#/item/" + m.item_id }, m.name || String(m.item_id)) },
+        { key: "buy", label: "To buy", num: true },
+        { key: "bought", label: "Bought", num: true, render: (m) => m.buy ? h("span", { class: m.bought >= m.buy ? "pill good" : "" }, `${m.bought || 0} / ${m.buy}`) : "have them" },
+        { key: "source", label: "From", render: (m) => m.source === "vendor" ? "vendor" : "AH" },
+        { key: "pay_up_to", label: "Pay up to", num: true, render: (m) => money(m.pay_up_to) },
+        { key: "for", label: "For", render: (m) => (m.for || []).map((f) => `${f.crafts}× ${f.recipe}`).join(", ") },
+          { key: "send_to", label: "Send to", render: (m) => sendTo(m) },
+        { key: "in_cart", label: "", render: (m) => m.buy && !m.in_cart ? h("span", { class: "sub" }, "not in cart") : "" }], p.shopping, { id: "savedshop" }),
+      h("div", { class: "row", style: { justifyContent: "flex-end", gap: "6px", marginTop: "8px" } },
+        h("button", { onclick: async () => { if (!confirm("Clear your crafting plan? (The cart keeps its items.)")) return; try { await post("/api/craft-plan/clear", {}); saved = null; paintSaved(); } catch (e) { toast(e.message); } } }, "Clear plan"),
+        h("button", { title: "Put this plan's materials back in the cart (e.g. after clearing the cart)", onclick: async () => {
+          const keys = planToCart({ shopping: p.shopping.filter((m) => m.buy > 0 && !m.in_cart) }, (id) => String(id));
+          toast(Object.keys(keys).length ? "Materials added to the cart again." : "All of this plan's materials are already in the cart."); setTimeout(loadSaved, 800);
+        } }, "Add materials to cart"),
+        h("button", { class: "primary", title: "Plan new crafts with the budget in the toolbar. Your saved plan stays until you save the new one.", onclick: () => {
+          if (!capital.value.trim()) { capital.focus(); toast("Enter a budget for materials in the toolbar first."); return; }
+          planning = true; load();
+        } }, "Plan new crafts"))));
+  }
+  async function loadSaved() {
+    try { saved = (await apiFetch("/api/craft-plan")).plan; } catch { saved = null; }
+    paintSaved();
+  }
+
   async function load() {
     store.set("craft.char", ch.value); store.set("craft.method", method.value); store.set("craft.capital", capital.value);
     store.set("craft.selldays", +sellDays.value); store.set("craft.share", +maxShare.value); store.set("craft.held", useHeld.checked);
@@ -1502,23 +1569,31 @@ route("crafting", "Crafting Profits", async () => {
     try {
       const cap = capital.value ? parseMoney(capital.value) : "";
       if (capital.value && !cap) { out.replaceChildren(h("div", { class: "card empty" }, "Couldn't read the budget. Use e.g. 500g, 120g 50s or 25000 (copper).")); return; }
-      data = await api("/api/crafting?" + mq(`&method=${method.value}&character=${ch.value}&capital=${cap}` + (cap ? `&budget=${cap}&sell_days=${sellDays.value}&max_share=${Math.min(100, Math.max(5, +maxShare.value || 50)) / 100}&use_held=${useHeld.checked ? 1 : 0}&profession=${encodeURIComponent(profSel.value || store.get("craft.prof", ""))}` : "")));
+      const plan = cap && (planning || !saved);
+      data = await api("/api/crafting?" + mq(`&method=${method.value}&character=${ch.value}&capital=${cap}` + (plan ? `&budget=${cap}&sell_days=${sellDays.value}&max_share=${Math.min(100, Math.max(5, +maxShare.value || 50)) / 100}&use_held=${useHeld.checked ? 1 : 0}&profession=${encodeURIComponent(profSel.value || store.get("craft.prof", ""))}` : "")));
       planEl.replaceChildren(data.budget_plan ? budgetCard(data.budget_plan) : "");
+      if (data.budget_plan) planEl.scrollIntoView({ block: "nearest" });
       const keep = profSel.value || store.get("craft.prof", "");
       profSel.replaceChildren(h("option", { value: "" }, "All professions"), ...(data.by_profession || []).map((p) => h("option", { value: p.profession, selected: p.profession === keep }, `${p.profession} (${p.recipes})`)));
       show();
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
   [ch, method].forEach((x) => x.addEventListener("change", load));
-  profSel.addEventListener("change", () => { store.set("craft.prof", profSel.value); if (data && data.budget_plan) load(); else if (data) show(); });
-  [sellDays, useHeld].forEach((x) => x.addEventListener("change", () => { if (capital.value) load(); }));
+  profSel.addEventListener("change", () => { store.set("craft.prof", profSel.value); if (data && data.budget_plan) { planning = true; load(); } else if (data) show(); });
+  [sellDays, useHeld].forEach((x) => x.addEventListener("change", () => { if (capital.value && (planning || !saved)) load(); }));
   function budgetCard(p) {
     const nmb = (id) => (data.item_names || {})[String(id)] || "item " + id;
-    const addAll = () => {
-      const here = houseOf(state.market);
-      const adds = p.shopping.filter((s) => s.buy > 0).map((s) => ({ group: "craft", id: s.item_id, name: s.name || nmb(s.item_id), q: s.buy,
-        max: s.pay_up_to || 1, from: s.source === "vendor" ? "vendor" : here, to: "", why: "budget plan" }));
-      Cart.addMany(adds); toast(`Added ${adds.length} material${adds.length === 1 ? "" : "s"} to the cart (Crafting materials). Send to game from the Cart page.`);
+    const addAll = async () => {
+      if (saved && !confirm("Replace your saved crafting plan with this one?")) return;
+      const keys = planToCart(p, nmb);
+      try {
+        const r = await post("/api/craft-plan", { plan: { ...p, market_id: state.market,
+          crafts: p.crafts.map((c) => ({ ...c, output_name: nmb(c.output_item) })),
+          shopping: p.shopping.map((m) => ({ ...m, name: m.name || nmb(m.item_id), cart_keys: keys[m.item_id] || [] })) } });
+        saved = r.plan; planning = false;
+        paintSaved(); planEl.replaceChildren();
+        toast("Plan saved and its materials added to the cart (Crafting materials). Send to game from the Cart page.");
+      } catch (e) { toast(e.message); }
     };
     return card([`Budget plan: ${fmtGold(p.budget)} of materials`, info("The crafts that return the most per gold, one craft at a time, buying each material from the real listings cheapest first (bigger orders pay the higher listings). Each recipe stops at what the market takes in your selling window (a quarter of estimated sales per day, an upper bound; 3 crafts when unknown), at the max share of the budget, or when the next craft wouldn't profit. Materials you already hold come off the shopping list. Estimates from the latest scan.")],
       h("div", { class: "grid g4" },
@@ -1533,6 +1608,7 @@ route("crafting", "Crafting Profits", async () => {
           { key: "cost", label: "Materials", num: true, render: (c) => money(c.cost) },
           { key: "net", label: "Sells for (after cut)", num: true, render: (c) => money(c.net) },
           { key: "profit", label: "Profit", num: true, render: (c) => h("span", { class: "up" }, money(c.profit)) },
+          { key: "crafter", label: "Crafted by", render: (c) => c.crafter ? h("span", { title: c.crafters.length > 1 ? "Also known by: " + c.crafters.slice(1).join(", ") : "" }, c.crafter + (c.crafters.length > 1 ? ` +${c.crafters.length - 1}` : "")) : h("span", { class: "sub" }, "no character knows it yet") },
           { key: "capped_by", label: "Stopped by", render: (c) => c.capped_by || "budget / price" }], p.crafts, { id: "craftbudget" }),
         h("h4", { style: { margin: "12px 0 4px" } }, "Shopping list"),
         table([{ key: "name", label: "Material", render: (s) => h("a", { href: "#/item/" + s.item_id }, s.name || nmb(s.item_id)) },
@@ -1540,20 +1616,21 @@ route("crafting", "Crafting Profits", async () => {
           { key: "buy", label: "Buy", num: true, render: (s) => h("strong", {}, String(s.buy)) },
           { key: "source", label: "From", render: (s) => s.source === "vendor" ? "vendor" : s.not_listed_now ? h("span", { class: "warn", title: "Not listed right now: costed at its usual price" }, "AH (not listed now)") : "AH" },
           { key: "pay_up_to", label: "Pay up to", num: true, render: (s) => money(s.pay_up_to) },
-          { key: "est_cost", label: "Est. cost", num: true, render: (s) => money(s.est_cost) }], p.shopping, { id: "craftshop" }),
+          { key: "est_cost", label: "Est. cost", num: true, render: (s) => money(s.est_cost) },
+          { key: "send_to", label: "Send to", render: (s) => sendTo(s) },], p.shopping, { id: "craftshop" }),
         h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "8px" } },
-          h("button", { class: "primary", onclick: addAll }, "Add shopping list to cart")))
+          h("button", { class: "primary", onclick: addAll }, saved ? "Replace my plan & add to cart" : "Save plan & add to cart")))
         : h("div", { class: "empty" }, "Nothing worth crafting with this budget right now: no fully priced recipe makes money at the prices you'd pay."),
       p.skipped.length ? h("p", { class: "note" }, "Left out: " + p.skipped.slice(0, 6).map((x) => `${x.recipe} (${x.why})`).join("; ") + (p.skipped.length > 6 ? "…" : "")) : null,
       p.limited.length ? h("p", { class: "note" }, "Not planned: " + p.limited.slice(0, 6).map((x) => `${x.recipe} (${x.why})`).join("; ")) : null);
   }
-  load();
+  loadSaved().then(load);
   return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Profession", profSel), h("label", {}, "Reagent valuation", method), h("label", { title: "How much gold to spend on materials. The budget plan picks what to craft and what to buy." }, "Budget for materials", capital),
       h("label", { title: "Plan only as much as the market takes in this time" }, "Sell within", sellDays),
       h("label", { title: "Most of the budget for one recipe" }, "Max per recipe %", maxShare),
       h("label", { title: "Take what your characters already hold (bags, bank, mail) off the shopping list" }, useHeld, " Use what I have"),
-      h("label", { title: "+ Cart adds the materials for this many crafts" }, "Crafts", crafts), h("button", { class: "primary", onclick: load }, "Apply")),
-    planEl, summary, tabsEl, out, h("p", { class: "note" }, "Click a row for the full calculation with each price's source and age. Materials not listed right now use their 30-day median, and parts you can make yourself use their own material cost; each line says which. Missing prices are never treated as zero. * Demand is an estimate."));
+      h("label", { title: "+ Cart adds the materials for this many crafts" }, "Crafts", crafts), h("button", { class: "primary", onclick: () => { planning = !!capital.value.trim(); load(); } }, "Apply")),
+    savedEl, planEl, summary, tabsEl, out, h("p", { class: "note" }, "Click a row for the full calculation with each price's source and age. Materials not listed right now use their 30-day median, and parts you can make yourself use their own material cost; each line says which. Missing prices are never treated as zero. * Demand is an estimate."));
 });
 
 // ── 6. Profession planner ────────────────────────────────────────────────────

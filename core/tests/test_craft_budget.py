@@ -70,3 +70,46 @@ def test_small_budget_and_materials_you_hold():
     # max share: no recipe gets more than its share of the budget
     p = svc.crafting(M, budget=100_000, sell_days=3, max_share=0.01)["budget_plan"]
     assert all(c["cost"] <= 1000 for c in p["crafts"])
+
+
+def test_who_crafts_and_where_materials_go():
+    svc = build()
+    alt = svc.repo.upsert_character("Gearhead", "us", faction="horde")
+    main = svc.repo.upsert_character("Mainguy", "us", faction="horde")
+    svc.repo.set_known_recipes(alt, {1}, NOW)                 # Bolts
+    svc.repo.set_known_recipes(main, {2}, NOW)                # Ring
+    svc.repo.conn.execute("INSERT INTO inventory_snapshot VALUES (?,?,?,?,?)", (main, "bags", BAR, 2, NOW))
+    svc.repo.commit()
+    p = svc.crafting(M, budget=100_000, sell_days=3, max_share=1.0)["budget_plan"]
+    c = {x["name"]: x for x in p["crafts"]}
+    assert c["Bolts"]["crafter"] == "Gearhead" and c["Ring"]["crafter"] == "Mainguy"
+    shop = {x["item_id"]: x for x in p["shopping"]}
+    assert shop[BAR]["send_to"] == ["Gearhead"] and shop[BAR]["held_by"] == {"Mainguy": 2}
+    assert shop[GEM]["send_to"] == ["Mainguy"]
+    assert shop[BAR]["for"][0]["recipe"] == "Bolts"
+
+
+def test_saved_plan_keeps_its_progress(tmp_path):
+    from goldintel.api.server import App
+    db = str(tmp_path / "p.db")
+    repo = SQLiteRepository(db)
+    cid = repo.upsert_character("Gearhead", "us", faction="horde")
+    repo.commit()
+    app = App(db)
+    plan = {"budget": 5000, "spend": 600, "profit": 540, "market_id": M,
+            "crafts": [{"recipe_id": 1, "name": "Bolts", "crafts": 3, "units": 3, "output_item": BOLT, "cost": 600, "profit": 540,
+                        "crafter": "Gearhead", "crafters": ["Gearhead"]}],
+            "shopping": [{"item_id": BAR, "name": "Bar", "need": 6, "have": 0, "buy": 6, "pay_up_to": 100, "source": "auction",
+                          "for": [{"recipe": "Bolts", "crafts": 3}], "cart_keys": ["c1"], "send_to": ["Gearhead"]}]}
+    r = app.dispatch("POST", "/api/craft-plan", {}, json.dumps({"plan": plan}).encode())
+    assert r["plan"]["crafts"][0]["made"] == 0 and r["plan"]["shopping"][0]["send_to"] == ["Gearhead"]
+    saved_at = r["plan"]["saved_at"]
+    repo.set_setting("cart", [{"k": "c1", "group": "craft", "id": BAR, "q": 6, "max": 100, "from": "horde", "to": ""}])
+    repo.set_setting("cart.bought", {"c1": 4})
+    repo.conn.execute("INSERT INTO craft_log VALUES (?,?,?,?,?)", (cid, 1, 2, saved_at + 1000, "x"))
+    repo.conn.execute("INSERT INTO craft_log VALUES (?,?,?,?,?)", (cid, 1, 9, saved_at - 1000, "old"))   # before the plan
+    repo.commit()
+    g = app.dispatch("GET", "/api/craft-plan", {}, b"")["plan"]
+    assert g["crafts"][0]["made"] == 2 and g["shopping"][0]["bought"] == 4 and g["shopping"][0]["in_cart"]
+    assert app.dispatch("POST", "/api/craft-plan/clear", {}, b"{}") == {"plan": None}
+    assert app.dispatch("GET", "/api/craft-plan", {}, b"")["plan"] is None

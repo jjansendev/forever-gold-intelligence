@@ -89,6 +89,9 @@ class App:
         r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), _int(q, "limit", 100)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
         r("GET", r"/api/flips", self.flips)
+        r("GET", r"/api/craft-plan", self.craft_plan)
+        r("POST", r"/api/craft-plan", self.craft_plan_save)
+        r("POST", r"/api/craft-plan/clear", self.craft_plan_clear)
         r("GET", r"/api/craft-tracker", lambda s, q, b: __import__("goldintel.crafting.tracker", fromlist=["track"]).track(s, _int(q, "days", 60)))
         r("GET", r"/api/flip-tracker", lambda s, q, b: __import__("goldintel.flipping.tracker", fromlist=["track"]).track(s, _int(q, "days", 60)))
         r("GET", r"/api/item-names", lambda s, q, b: s.item_names(q.get("q", ""), q.get("market") or None))
@@ -209,7 +212,7 @@ class App:
     _cache_epoch = 0
     NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/cart", "/api/deals/seen", "/api/addon-data",
                                "/api/app-update/check", "/api/app-update/seen", "/api/app-update/install",
-                               "/api/app-update/auto"})   # change no page data          # bumped by background jobs that change results without a new batch
+                               "/api/app-update/auto", "/api/craft-plan", "/api/craft-plan/clear"})   # change no page data          # bumped by background jobs that change results without a new batch
 
     def _fingerprint(self, s) -> str:
         r = s.repo.one("""SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b,
@@ -337,6 +340,52 @@ class App:
                           sell_days=max(1, min(14, _int(q, "sell_days", 3))),
                           max_share=min(1.0, max(0.05, float(share))) if share else 0.5,
                           use_held=q.get("use_held", "1") != "0", plan_profession=q.get("profession") or None)
+
+    def craft_plan(self, s, q, b):
+        """The crafting plan you saved, with progress: crafts made since (addon craft log) and
+        materials bought for it (cart)."""
+        p = s.repo.get_setting("craft_plan")
+        if not p:
+            return {"plan": None}
+        made = {r["recipe_id"]: r["n"] for r in s.repo.query(
+            "SELECT recipe_id, SUM(crafts) n FROM craft_log WHERE occurred_at>=? GROUP BY recipe_id", (p["saved_at"],))}
+        bought = s.repo.get_setting("cart.bought") or {}
+        cart = {c["k"]: c for c in s.repo.get_setting("cart") or []}
+        for c in p["crafts"]:
+            c["made"] = min(c["crafts"], made.get(c["recipe_id"], 0))
+        for m in p["shopping"]:
+            m["bought"] = sum(int(bought.get(k) or 0) for k in m.get("cart_keys", []) if k in cart)
+            m["in_cart"] = any(k in cart for k in m.get("cart_keys", []))
+        return {"plan": p}
+
+    def craft_plan_save(self, s, q, b):
+        body = _json(b) or {}
+        p = body.get("plan") or {}
+        try:
+            crafts = [{"recipe_id": int(c["recipe_id"]), "name": str(c["name"])[:80], "profession": c.get("profession"),
+                       "crafts": int(c["crafts"]), "units": float(c.get("units") or 0), "output_item": c.get("output_item"),
+                       "output_name": str(c.get("output_name") or "")[:80], "crafter": c.get("crafter"),
+                       "crafters": [str(x)[:40] for x in (c.get("crafters") or [])][:8],
+                       "cost": int(c.get("cost") or 0), "profit": int(c.get("profit") or 0)} for c in p.get("crafts", [])][:60]
+            shopping = [{"item_id": int(m["item_id"]), "name": str(m.get("name") or "")[:80], "need": int(m["need"]),
+                         "have": int(m.get("have") or 0), "buy": int(m["buy"]), "pay_up_to": m.get("pay_up_to"),
+                         "source": m.get("source"), "est_cost": m.get("est_cost"),
+                         "for": [{"recipe": str(f["recipe"])[:80], "crafts": int(f["crafts"])} for f in m.get("for", [])][:10],
+                         "cart_keys": [str(k)[:24] for k in m.get("cart_keys", [])][:10],
+                         "send_to": [str(x)[:40] for x in (m.get("send_to") or [])][:6],
+                         "held_by": {str(k)[:40]: int(v) for k, v in (m.get("held_by") or {}).items()}} for m in p.get("shopping", [])][:120]
+        except (KeyError, TypeError, ValueError) as e:
+            raise ApiError(400, f"bad plan: {e}") from None
+        s.repo.set_setting("craft_plan", {"saved_at": now_ms(), "market_id": p.get("market_id"), "budget": int(p.get("budget") or 0),
+                                          "spend": int(p.get("spend") or 0), "profit": int(p.get("profit") or 0),
+                                          "crafts": crafts, "shopping": shopping})
+        s.repo.commit()
+        return self.craft_plan(s, q, b)
+
+    def craft_plan_clear(self, s, q, b):
+        s.repo.set_setting("craft_plan", None)
+        s.repo.commit()
+        return {"plan": None}
 
     def leveling(self, s, q, b):
         try:

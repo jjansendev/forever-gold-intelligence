@@ -1232,17 +1232,39 @@ class Services:
         if budget and budget > 0:
             from .crafting.budget import plan as budget_plan
             held: dict[int, int] = {}
+            held_by: dict[int, dict[str, int]] = {}
             if use_held:
                 for r in self.repo.query(
-                        """SELECT s.item_id, SUM(s.quantity) q FROM inventory_snapshot s
+                        """SELECT s.item_id, c.name, SUM(s.quantity) q FROM inventory_snapshot s
                            JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
                                  WHERE location IN ('bags','bank','reagentbank','mail') GROUP BY character_id, location) m
                              ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
-                           WHERE (? IS NULL OR s.character_id=?) GROUP BY s.item_id""", (character_id, character_id)):
-                    held[r["item_id"]] = r["q"]
+                           JOIN character c ON c.character_id=s.character_id
+                           WHERE (? IS NULL OR s.character_id=?) GROUP BY s.item_id, c.name""", (character_id, character_id)):
+                    held[r["item_id"]] = held.get(r["item_id"], 0) + r["q"]
+                    held_by.setdefault(r["item_id"], {})[r["name"]] = r["q"]
             pool = [r for r in res["all"] if not plan_profession or r["profession"] == plan_profession]
-            res["budget_plan"] = budget_plan(self.repo, self.h, market_id, self.clock(), pool, budget,
-                                             sell_days=sell_days, max_share=max_share, held=held, names=names)
+            bp = budget_plan(self.repo, self.h, market_id, self.clock(), pool, budget,
+                             sell_days=sell_days, max_share=max_share, held=held, names=names)
+            # who crafts what (characters that know the recipe; the one you picked first), and so
+            # where each material has to go
+            knows: dict[int, list[str]] = {}
+            for r in self.repo.query("SELECT cr.recipe_id, c.name, c.character_id FROM character_recipe cr "
+                                     "JOIN character c USING (character_id) ORDER BY c.name"):
+                lst = knows.setdefault(r["recipe_id"], [])
+                if r["character_id"] == character_id:
+                    lst.insert(0, r["name"])
+                else:
+                    lst.append(r["name"])
+            crafter = {}
+            for c in bp["crafts"]:
+                c["crafters"] = knows.get(c["recipe_id"], [])
+                c["crafter"] = c["crafters"][0] if c["crafters"] else None
+                crafter[c["name"]] = c["crafter"]
+            for m in bp["shopping"]:
+                m["send_to"] = sorted({crafter.get(f["recipe"]) for f in m.get("for", []) if crafter.get(f["recipe"])})
+                m["held_by"] = held_by.get(m["item_id"], {})
+            res["budget_plan"] = bp
         # per profession: how many recipes landed where, and the prices most often missing
         import re as _re
         from collections import Counter

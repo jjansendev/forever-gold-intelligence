@@ -143,6 +143,7 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
             n = need.setdefault(x["item_id"], {"item_id": x["item_id"], "name": (names or {}).get(str(x["item_id"])),
                                                "need": 0, "source": "vendor" if (x["method"] or "").startswith("vendor") else "auction"})
             n["need"] += x["quantity"] * p["crafts"]
+            n.setdefault("for", []).append({"recipe": r["name"], "crafts": p["crafts"], "qty": x["quantity"] * p["crafts"]})
     shopping = []
     for iid, n in need.items():
         have = min(held.get(iid, 0), n["need"])
