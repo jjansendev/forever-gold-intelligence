@@ -702,3 +702,71 @@ CREATE TABLE IF NOT EXISTS own_auction (
     seen_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_own_auction_char ON own_auction (character_id, house);
+
+-- ── Demand calibration (market/calibration.py) ──────────────────────────────────────────────────
+-- Every auction of yours the addon has listed (with its auction id), kept after it leaves the
+-- My Auctions list, with its outcome from your mail and what the Blizzard snapshots saw of it.
+CREATE TABLE IF NOT EXISTS own_auction_track (
+    auction_id      INTEGER PRIMARY KEY,
+    character_id    INTEGER NOT NULL,
+    house           TEXT NOT NULL,
+    market_id       TEXT,
+    item_id         INTEGER NOT NULL,
+    quantity        INTEGER NOT NULL,
+    buyout          INTEGER NOT NULL,
+    first_seen      INTEGER NOT NULL,          -- first addon save listing it
+    last_seen       INTEGER NOT NULL,          -- last addon save listing it
+    last_active     INTEGER,                   -- last save listing it as still for sale
+    time_left_s     INTEGER,                   -- at last_active
+    first_time_left_s INTEGER,                 -- at first_seen
+    seen_sold       INTEGER NOT NULL DEFAULT 0,-- the addon saw it as sold (money in the mailbox)
+    gone_at         INTEGER,                   -- first save of that house that no longer listed it
+    outcome         TEXT,                      -- sold | expired | cancelled (NULL: not known yet)
+    outcome_source  TEXT,                      -- mail | addon
+    outcome_at      INTEGER,
+    mail_id         INTEGER UNIQUE,            -- the auction_mail row it was matched to
+    snap_market     TEXT,                      -- the Blizzard snapshot evidence (bz:<auction_id>)
+    snap_scope      TEXT,
+    snap_seen       INTEGER,                   -- snapshots it was in
+    snap_last_at    INTEGER,                   -- last snapshot with it
+    snap_time_left  TEXT,                      -- its time-left bucket there
+    snap_unit       INTEGER,
+    snap_floor      INTEGER,                   -- cheapest unit of the item in that snapshot
+    snap_gone_at    INTEGER,                   -- next complete snapshot without it
+    snap_class      TEXT,                      -- what the classifier made of it: early_near | early_high | cancel_proven | ambiguous | partial | too_far
+    updated_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_own_track_item ON own_auction_track (market_id, item_id);
+
+-- Classifier weights measured on your own auctions (scope 'all'; band early_near | early_high), with
+-- the samples behind them. `used` = 1 when there were enough samples to replace the default.
+CREATE TABLE IF NOT EXISTS demand_calibration (
+    scope      TEXT NOT NULL,
+    band       TEXT NOT NULL,
+    w          REAL,                           -- fitted (shrunk toward the default)
+    w_default  REAL NOT NULL,
+    n          INTEGER NOT NULL,               -- auctions with a known outcome in this band
+    sold       INTEGER NOT NULL,
+    cancelled  INTEGER NOT NULL,
+    expired    INTEGER NOT NULL,               -- should be 0: the classifier said it couldn't have expired
+    lo80       REAL, hi80 REAL,
+    used       INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (scope, band)
+);
+
+-- Your share of a house's estimated sales of an item while you had it listed (replaces the flat 25%
+-- once there are enough samples; see calibration.MIN_SHARE_*).
+CREATE TABLE IF NOT EXISTS demand_share (
+    market_id    TEXT NOT NULL,
+    item_key     TEXT NOT NULL,
+    share        REAL,                         -- measured (clamped), NULL if no estimate to compare with
+    used         INTEGER NOT NULL,
+    auctions     INTEGER NOT NULL,             -- your auctions with a known outcome
+    sold_units   INTEGER NOT NULL,
+    listed_h     REAL NOT NULL,                -- hours you had it listed (union of your auctions)
+    est_per_day  REAL,                         -- the demand estimate it was compared with
+    over         INTEGER NOT NULL DEFAULT 0,   -- you sold more than the estimate says sold in total
+    updated_at   INTEGER NOT NULL,
+    PRIMARY KEY (market_id, item_key)
+) WITHOUT ROWID;

@@ -601,6 +601,7 @@ route("item", "Item market analysis", async (key) => {
         h("div", {}, h("div", { class: "sub" }, "Average price"), h("div", { class: "kpi" }, money(d.your_sales.avg_unit))),
         h("div", {}, h("div", { class: "sub" }, "Sell-through"), h("div", { class: "kpi" }, d.your_sales.sell_through == null ? "n/a" : pct(d.your_sales.sell_through))),
         h("div", {}, h("div", { class: "sub" }, "Received"), h("div", { class: "kpi" }, money(d.your_sales.net))))) : null,
+    mySalesCard(key),
     d.disenchant ? card(["Disenchant value", info("Average materials per disenchant for this item's class, quality and item-level band (" + (d.disenchant.windows ? `Everloot's player-reported data, ${d.disenchant.windows} disenchants observed` : "Classic's disenchant table, built in; Forever may differ") + "), valued at this house. One disenchant can give more or less.")],
       h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap", alignItems: "baseline" } },
         h("div", {}, h("div", { class: "sub" }, "Average value"), h("div", { class: "kpi" }, money(d.disenchant.value))),
@@ -653,7 +654,7 @@ route("swing", "Swing Trades", async () => {
           card("Items where it helps", h("div", { class: "kpi" }, `${bt.beats_naive} of ${bt.items}`), h("div", { class: "sub" }, "only these can produce a trade below")),
           card(["Range honesty", info("Share of actual prices that landed inside the forecast's 80% range. Near 80% means the ranges are about right; much lower means they're too narrow.")],
             h("div", { class: "kpi" }, pct(bt.coverage80)), h("div", { class: "sub" }, "of prices fell inside the 80% range"))) : null,
-        h("p", { class: "note" }, `${d.evaluated} busiest items forecast. A trade needs: a forecast that beat "price stays the same" on this item's own recent days, at least ${pct(d.rules.min_prob)} chance of a profit after the ${pct(d.cut_rate)} AH cut, ${pct(d.rules.min_roi)} expected return, and enough sales to exit (you're assumed to capture ${pct(d.rules.capture)} of demand).`),
+        h("p", { class: "note" }, `${d.evaluated} busiest items forecast. A trade needs: a forecast that beat "price stays the same" on this item's own recent days, at least ${pct(d.rules.min_prob)} chance of a profit after the ${pct(d.cut_rate)} AH cut, ${pct(d.rules.min_roi)} expected return, and enough sales to exit (you're assumed to capture ${pct(d.rules.capture)} of demand, or your measured share where known).`),
         (d.skipped || []).length ? card("Why items were skipped", ...d.skipped.map((r) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } }, h("span", {}, r.reason), h("span", { class: "pill" }, String(r.count))))) : null,
         table([
           { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_key }, qname(r.name, null, r.item_key)) },
@@ -672,7 +673,7 @@ route("swing", "Swing Trades", async () => {
             detail: (r) => `Buy up to ${r.units} at or below ${moneyText(r.buy_below)} (avg ${moneyText(r.avg_cost)}), list in ${d.horizon_days} day(s) near ${moneyText(r.expected_sell)}.\n`
               + `Chance the price then beats your cost after the AH cut: ${pct(r.prob_profit)} (model's own estimate).\n`
               + `Backtest on this item: ${r.backtest.horizon_days}-day forecasts off by ${r.backtest.mae_pct}% vs ${r.backtest.naive_mae_pct}% for "price stays the same", ${r.backtest.points} checks; ${pct(r.backtest.coverage80)} inside the 80% range.\n`
-              + `Assumes you capture 25% of the low end of the estimated sales (~${r.demand_per_day} units/day in the middle).`,
+              + `Assumes you capture 25% (or your measured share) of the low end of the estimated sales (~${r.demand_per_day} units/day in the middle).`,
             empty: "No swing trades right now. That's common: most items' prices are close to a random walk, and a trade only shows when the forecast has proven itself on that item." }),
         h("p", { class: "note" }, "Forecasts are estimates from past prices, never guarantees. A patch, a new player wave or one big seller can break any pattern."));
     } catch (e) { out.replaceChildren(errorBox(e)); }
@@ -1147,7 +1148,7 @@ route("flips", "Flipping Opportunities", async () => {
     desc, out,
     card(["Capital allocation", info("Greedy by risk-adjusted ROI with a 25% per-item cap; your reserve is never allocated.")],
       h("form", { class: "inline", onsubmit: runPlan }, h("label", {}, "Available gold ", bank), h("label", {}, "Emergency reserve ", reserve), h("label", {}, "Risk tolerance ", risk), h("button", { class: "primary" }, "Plan")), plan),
-    h("p", { class: "note" }, "* Days to sell assumes you capture 25% of estimated demand. Resale is anchored to the 30-day median, never to a current spike."));
+    h("p", { class: "note" }, "* Days to sell assumes you capture 25% of estimated demand (or your measured share: item page, Your sales at this house). Resale is anchored to the 30-day median, never to a current spike."));
 });
 
 // sales/day for display: whole numbers once it's 100+, one decimal below
@@ -1158,7 +1159,7 @@ function demandPill(m, units) {
   const cls = { high: "ok", medium: "ok", low: "warn", "none seen": "bad", unknown: "" }[m.level] ?? "";
   const tip = m.units_per_day === null
     ? `No estimate: ${m.note || "not enough data"}.${m.units_listed ? ` ${m.units_listed} listed now` : ""}${m.typical_listed ? `, ~${m.typical_listed} typically` : ""}.`
-    : `~${m.units_per_day} sold/day${m.lo80 != null ? ` (80% range ${m.lo80}–${m.hi80})` : ""}, trust: ${m.trust || "?"}. ${m.note || ""}${m.days_to_sell !== null ? ` Selling ${units} at 25% of the low end: ~${m.days_to_sell} day(s).` : ""}${m.units_listed ? ` ${m.units_listed} listed now.` : ""}`;
+    : `~${m.units_per_day} sold/day${m.lo80 != null ? ` (80% range ${m.lo80}–${m.hi80})` : ""}, trust: ${m.trust || "?"}. ${m.note || ""}${m.days_to_sell !== null ? ` Selling ${units} at ${pct(m.share ?? 0.25)}${m.share_basis && m.share_basis.source === "yours" ? " (your measured share)" : ""} of the low end: ~${m.days_to_sell} day(s).` : ""}${m.units_listed ? ` ${m.units_listed} listed now.` : ""}`;
   return h("span", { title: tip }, h("span", { class: "pill " + cls }, m.level),
     m.units_per_day !== null ? h("span", { class: "muted" }, ` ${perDay(m.units_per_day)}/d${m.trust && m.trust !== "good" ? ` (${m.trust})` : ""}${m.days_to_sell !== null ? ` · ${m.days_to_sell}d` : ""}`) : null);
 }
@@ -2517,7 +2518,7 @@ route("vendorflips", "Vendor Flips", async () => {
         { key: "cart", label: "", render: (r) => Cart.button({ group: "vendor_ah", id: r.item_id, name: r.name, q: r.suggest_units || 1, max: r.vendor_price, from: "vendor", to: houseOf(state.market), sell: r.ah_value }) }],
         d.vendor_to_ah, { id: "fromvendor", sort: { key: "profit_per_day", asc: false }, empty: "No vendor item currently sells on the AH for more than it costs." }),
       (d.vendor_to_ah_skipped || []).length ? h("div", { class: "sub" }, "Skipped: " + d.vendor_to_ah_skipped.map((r) => `${r.reason} (${r.count})`).join(" · ")) : null,
-      h("p", { class: "note" }, "Sells/day: estimated units sold per day (bought out of stacks, or gone before they could expire, weighted for cancels). Profit/day assumes you get 25% of those sales.")),
+      h("p", { class: "note" }, "Sells/day: estimated units sold per day (bought out of stacks, or gone before they could expire, weighted for cancels). Profit/day assumes you get 25% of those sales (or your measured share where known).")),
     h("p", { class: "note" }, d.notes.join(" · ")));
 });
 
@@ -2700,7 +2701,7 @@ route("myitems", "My Items", async () => {
       { key: "days_to_sell", label: "Days to sell*", num: true, render: (r) => r.days_to_sell ?? "" },
       { key: "where", label: "Where", sortVal: (r) => Object.keys(r.where).length, render: (r) => h("span", { class: "pii" }, Object.entries(r.where).map(([k, v]) => `${k}: ${v}`).join(" · ")) }],
       d.items, { id: "myitems", sort: { key: "value", asc: false }, empty: "Nothing recorded yet. The addon records bags at login/logout, the bank when you open it and your auctions when you open the AH." }),
-    h("p", { class: "note" }, "* Days to sell the quantity you hold, assuming you capture 25% of estimated demand (which counts cancellations as sales, so it's optimistic)."));
+    h("p", { class: "note" }, "* Days to sell the quantity you hold, assuming you capture 25% of estimated demand (or your measured share; the estimate counts cancellations as sales, so it's optimistic)."));
 });
 
 // ── Signal scorecard ─────────────────────────────────────────────────────────
@@ -3039,6 +3040,96 @@ function hubCard() {
   return card(["Shared data repo", info("A public GitHub repo (owner/name) whose workflow saves hourly Blizzard auction snapshots. Files are checked against their sha256 before import and stored exactly like a local Blizzard sync, so nothing is counted twice.")], body);
 }
 
+// ── Demand calibration: your sell-through, share of sales and the classifier's measured weights ──
+const BAND_LABEL = { early_near: "Gone early, near the cheapest price", early_high: "Gone early, 20%+ above the cheapest" };
+const VERDICT_LABEL = { early_near: "gone early, near cheapest", early_high: "gone early, 20%+ above", cancel_proven: "proven cancel (cheaper unit stayed)", ambiguous: "could have expired", too_far: "snapshots 12 h+ apart" };
+
+function shareText(sb, share, th) {
+  if (!sb) return "25% (assumed)";
+  const th1 = th || { min_share_auctions: 10, min_share_listed_h: 24 };
+  const basis = `${sb.auctions} auction(s) with a known outcome, ${Math.round(sb.listed_h || 0)} h listed, ${sb.sold_units} sold`;
+  if (sb.source === "yours") return `${pct(share, 1)} (measured: ${basis})${sb.over ? " · you sold more than the estimate says sold in total: the estimate is low here" : ""}`;
+  return `${pct(share)} (assumed) · measured so far: ${sb.measured == null ? "nothing yet" : pct(sb.measured, 1)} from ${basis}; used from ${th1.min_share_auctions} auctions and ${th1.min_share_listed_h} h listed`;
+}
+
+function mySalesCard(key) {
+  const body = h("div", {}, loading());
+  api("/api/item-sales?" + mq("&item=" + encodeURIComponent(key))).then((d) => {
+    if (!d.auctions_ended) {
+      body.replaceChildren(h("div", { class: "sub" }, `No sale, expiry or cancellation mail for this item at this house in ${d.days} days: no data. Your share of sales: `, shareText(d.share_basis, d.share, d.thresholds), "."));
+      return;
+    }
+    body.replaceChildren(
+      h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap" } },
+        h("div", {}, h("div", { class: "sub" }, "Sell-through"), h("div", { class: "kpi" }, pct(d.sell_through)),
+          h("div", { class: "sub" }, `${d.sales} sold of ${d.auctions_ended} ended (${d.expired} expired, ${d.cancelled} cancelled)`)),
+        h("div", {}, h("div", { class: "sub" }, "Average sale price"), h("div", { class: "kpi" }, money(d.avg_sale_unit)),
+          h("div", { class: "sub" }, `each, over ${d.sold_units} unit(s) in ${d.sales} sale(s), before the AH cut`)),
+        h("div", {}, h("div", { class: "sub" }, "Last sale mail"), h("div", { class: "kpi" }, d.last_at ? age(d.last_at) : "n/a"))),
+      h("div", { class: "sub" }, "Your share of this house's sales (sizing, days to sell): ", shareText(d.share_basis, d.share, d.thresholds),
+        d.estimate_per_day != null ? ` · estimated sales here ~${perDay(d.estimate_per_day)}/day (an estimate)` : ""),
+      h("p", { class: "note" }, d.note));
+  }).catch((e) => body.replaceChildren(errorBox(e)));
+  return card(["Your sales at this house (30 days)", info("From your auction mail at this house: like TSM's sale rate and average sale price. Your share = what you sold / the estimated sales here while you had it listed (from your auctions the addon recorded, 0.10.7+).")], body);
+}
+
+function calibrationCard() {
+  const body = h("div", {}, loading());
+  const fmtW = (x) => x == null ? "no data" : x.toFixed(2);
+  async function load(msgText) {
+    let d;
+    try { d = await api("/api/calibration"); } catch (e) { body.replaceChildren(errorBox(e)); return; }
+    const t = d.totals, th = d.thresholds;
+    const msg = h("span", { class: "note" }, msgText || "");
+    body.replaceChildren(
+      table([{ key: "band", label: "Early removal", render: (r) => BAND_LABEL[r.band] || r.band },
+        { key: "default", label: "Default", num: true, render: (r) => r.default.toFixed(2) },
+        { key: "fitted", label: "Measured", num: true, render: (r) => r.n ? h("span", { title: `80% range ${fmtW(r.lo80)}–${fmtW(r.hi80)}` }, `${fmtW(r.fitted)} (n=${r.n})`) : "no data (n=0)" },
+        { key: "n", label: "Your auctions", num: true, render: (r) => `${r.sold} sold · ${r.cancelled} cancelled` + (r.expired ? ` · ${r.expired} expired` : "") },
+        { key: "in_use", label: "In use", num: true, render: (r) => h("span", { class: "pill " + (r.used ? "ok" : ""), title: r.used ? "measured weight in use" : `default until ${th.min_band_n} of your auctions in this band have a known outcome (sold or cancelled)` }, r.in_use.toFixed(2) + (r.used ? " measured" : " default")) }],
+        d.bands, { id: "calib" }),
+      h("div", { class: "sub" }, `Your auctions recorded with ids: ${t.tracked}` + (t.since ? ` (since ${new Date(t.since).toLocaleDateString()})` : "")
+        + ` · outcome known: ${t.labelled} (${t.sold} sold, ${t.expired} expired, ${t.cancelled} cancelled) · found in Blizzard snapshots: ${t.in_snapshots} · classified: ${t.classified}`),
+      h("div", { class: "sub" }, `Share of sales: measured for ${d.shares.items} item/house pair(s), in use for ${d.shares.used} (needs ${th.min_share_auctions}+ auctions and ${th.min_share_listed_h}+ h listed in ${th.share_window_days} days); everything else uses ${pct(th.default_share)}.`),
+      d.confusion.length ? table([{ key: "snap_class", label: "Classifier said", render: (r) => VERDICT_LABEL[r.snap_class] || r.snap_class },
+        { key: "outcome", label: "What really happened", render: (r) => r.outcome || "not known yet" }, { key: "n", label: "Auctions", num: true }], d.confusion, { id: "calibconf" }) : null,
+      h("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+        h("button", { onclick: async () => { msg.textContent = "Recomputing…"; try { await post("/api/calibration/refresh", {}); load("Recomputed."); } catch (e) { msg.textContent = e.message; } } }, "Recompute now"),
+        d.last ? h("span", { class: "sub" }, "last run ", age(d.last.at)) : null, msg),
+      h("p", { class: "note" }, `The demand estimate counts a listing that vanished before it could have expired as a sale with a weight: the chance it was bought rather than cancelled. The defaults are guesses. Your own auctions (the addon records their ids, 0.10.7+) are matched to your sale / expiry / cancellation mail and to the Blizzard snapshots they were in, which measures that chance. A measured weight replaces the default once ${th.min_band_n} of your auctions in that band have a known outcome (shrunk toward the default as if it were ${th.prior_k} more); it applies to snapshot pairs imported after that. Open your mailbox in game so the outcomes get recorded.`));
+  }
+  load();
+  return card(["Demand calibration", info("Measured on your own auctions, never on made-up data. Every measured number shows how many of your auctions it rests on.")], body);
+}
+
+function ownSyncCard() {
+  const body = h("div", {}, loading());
+  async function load(msgText) {
+    let d;
+    try { d = await api("/api/own-sync"); } catch (e) { body.replaceChildren(errorBox(e)); return; }
+    const msg = h("span", { class: "note" }, msgText || "");
+    const pill = { off: ["", "off"], no_keys: ["warn", "needs Blizzard keys"], no_characters: ["warn", "no characters yet"], due: ["warn", "will fetch"], idle: ["ok", "your houses are current"] }[d.state] || ["", d.state];
+    const last = d.last || {};
+    const act = async (payload, text) => { msg.textContent = text; try { await post("/api/own-sync", payload); load(payload.run_now ? "Started: it runs in the background." : "Saved."); } catch (e) { msg.textContent = e.message; } };
+    body.replaceChildren(
+      h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+        h("span", { class: "pill " + pill[0] }, pill[1]),
+        h("label", {}, h("input", { type: "checkbox", checked: d.enabled, onchange: (e) => act({ enabled: e.target.checked }, "Saving…") }), " Fetch my houses myself when the shared data is over ", String(d.stale_after_min), " min old"),
+        d.enabled && d.has_keys ? h("button", { onclick: () => act({ run_now: true }, "Starting…") }, "Run now") : null, msg),
+      table([{ key: "market_id", label: "House", render: (r) => marketLabel(r.market_id) },
+        { key: "house_ids", label: "Blizzard house", render: (r) => r.house_ids.length ? r.house_ids.join(", ") : "not matched" },
+        { key: "latest_at", label: "Newest snapshot", render: (r) => fresh(r.latest_at, 1.25) },
+        { key: "why", label: "Next hourly run", render: (r) => (r.action === "fetch" ? (d.enabled && d.has_keys ? "fetch: " : "would fetch: ") : r.action === "fresh" ? "skip: " : "") + r.why }],
+        d.houses, { id: "ownsync", empty: "No characters imported yet: import the addon's saved data first." }),
+      last.at ? h("div", { class: "sub" }, "Last run ", age(last.at), last.fetched && last.fetched.length ? ` · fetched ${last.fetched.map((f) => marketLabel(f.market_id)).join(", ")} (${(last.accepted || 0).toLocaleString()} listings, ${last.batches || 0} new snapshot(s))` : " · nothing to fetch",
+        (last.errors || []).length ? " · problems: " + last.errors.slice(0, 2).join("; ") : "") : null,
+      h("p", { class: "note" }, "Demand needs snapshots about an hour apart, and the shared repo often runs hours late. With Blizzard API keys saved (API keys card) the hourly sync downloads just your houses (your characters' faction houses and the neutral house) when their newest snapshot is too old, and pairs them for demand like any other snapshot. ",
+        d.has_keys ? "" : "No Blizzard keys saved, so nothing is fetched. ", d.sync_running ? "" : "The hourly sync starts when Blizzard keys are saved."));
+  }
+  load();
+  return card(["Own-house sync", info("Only your own houses, only when the shared data is behind: about 6 downloads an hour at most. Data from the Blizzard Battle.net API.")], body);
+}
+
 function keysCard() {
   const body = h("div", {}, loading());
   async function load() {
@@ -3133,6 +3224,7 @@ route("settings", "Settings & Data", async () => {
     appUpdateCard(), speedCard(),
     addonDataCard(),
     hubCard(),
+    ownSyncCard(), calibrationCard(),
     keysCard(),
     notifyCard(),
     remoteCard(),

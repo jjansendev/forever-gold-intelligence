@@ -83,10 +83,12 @@ def demand_marker(a: ItemAnalysis, units: int | None = None) -> dict:
     from ..market.demand import sizing
     level = dlevel(d)
     sz = sizing(d) or 0
-    days = round(units / (sz * DEMAND_SHARE), 1) if units and sz > 0 else None
+    from ..market.demand import share as dshare
+    days = round(units / (sz * dshare(d)), 1) if units and sz > 0 else None
     return {"level": level, "units_per_day": upd, "lo80": d.get("lo80"), "hi80": d.get("hi80"),
             "trust": d.get("label"), "coverage": d.get("coverage"), "method": DEMAND_LABELS.get(d.get("method"), d.get("method")),
             "note": d.get("caveat"), "days_to_sell": days, "span_days": d.get("span_days"),
+            "share": dshare(d), "share_basis": d.get("share_basis"),
             "units_listed": a.units, "typical_listed": a.supply_units_typical}
 
 
@@ -124,8 +126,10 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
     from ..market.demand import sizing
     demand = sizing(sell.demand)
     if demand:
-        cap = int(demand * DEMAND_SHARE * SELL_HORIZON_DAYS)
-        cap_note = (f"capped at {cap} units: {DEMAND_SHARE:.0%} of estimated sales at the {sname} house "
+        from ..market.demand import share as dshare
+        capture = dshare(sell.demand)
+        cap = int(demand * capture * SELL_HORIZON_DAYS)
+        cap_note = (f"capped at {cap} units: {capture:.0%} of estimated sales at the {sname} house "
                     f"({demand}/day, the low end of the estimate) over {SELL_HORIZON_DAYS} days")
     else:
         typical = sell.supply_units_typical or sell.units or 0
@@ -197,7 +201,7 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
     sd, bd = demand_marker(sell, units), demand_marker(buy)
     if sd["days_to_sell"] is not None:
         expl.append(f"Demand at the {sname} house: {sd['level']} (~{sd['units_per_day']}/day, range {sd.get('lo80')}-{sd.get('hi80')}, {sd.get('trust')}); "
-                    f"selling {units} at {DEMAND_SHARE:.0%} of that takes about {sd['days_to_sell']} day(s).")
+                    f"selling {units} at {sd['share']:.0%} of that takes about {sd['days_to_sell']} day(s).")
     elif sd["level"] == "none seen":
         expl.append(f"Demand at the {sname} house: none seen — no listings of this item disappeared over "
                     f"{sd.get('span_days')} day(s) of data there, so it may sell slowly or not at all.")

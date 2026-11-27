@@ -1,0 +1,427 @@
+"""Demand calibration: what really happened to your own auctions, used to measure the demand
+classifier and your share of sales.
+
+The addon (0.10.7+) records your auctions with their auction ids every time an auction house is open
+(own_auction, replaced on each import). Here each one is kept in own_auction_track and linked to:
+
+  outcome   from your mail: the sale, expiry or cancellation mail for the same character, item and
+            stack size in the time the auction could have ended (sale money arrives ~1 h after the
+            sale); or "sold" when the addon saw it sold with the money waiting in the mailbox
+  evidence  the Blizzard snapshots carry the same id (bz:<auction id>): the last snapshot it was in,
+            its time-left bucket and price against the cheapest listing there, and the next
+            snapshot without it. The classifier's verdict for it (market/lifecycle.py rules):
+            early_near / early_high (gone before it could have expired, near / 20%+ above the
+            cheapest price), cancel_proven (a commodity priced above a cheaper unit that stayed),
+            ambiguous (could have expired), too_far (snapshots more than 12 h apart)
+
+From the labelled ones:
+  weights   W_NEAR / W_HIGH are "the chance an early removal was a sale". Measured as
+            sold / (sold + cancelled) per band, shrunk toward the default as if the default were
+            PRIOR_K extra auctions, and used only once a band has MIN_BAND_N auctions with a known
+            outcome. Until then the defaults (0.8 / 0.3) stay.
+  share     your units sold / the estimated units sold at that house while you had the item listed.
+            Replaces the flat 25% for that item and house once MIN_SHARE_AUCTIONS auctions and
+            MIN_SHARE_LISTED_H hours listed are behind it; clamped to SHARE_CLAMP.
+Every number is stored with the sample count behind it; the UI never shows one without the other.
+"""
+from __future__ import annotations
+
+import math
+
+from ..db.repository import SQLiteRepository
+from .lifecycle import BUCKET_H, HIGH_RATIO, MAX_GAP_MS, W_HIGH, W_NEAR
+
+MIN_BAND_N = 20                  # labelled early removals in a band before its fitted weight is used
+PRIOR_K = 10                     # the default counts as this many auctions in the fit
+MIN_SHARE_AUCTIONS = 10          # your auctions of the item at that house with a known outcome
+MIN_SHARE_LISTED_H = 24.0        # hours you had it listed
+SHARE_CLAMP = (0.02, 0.9)
+SHARE_WINDOW_DAYS = 14
+SALE_MAIL_DELAY_MS = 65 * 60_000  # sale money arrives about an hour after the sale
+SLACK_MS = 10 * 60_000            # mail times are +-1 min; saves are minutes apart
+EXPIRY_TOL_MS = 45 * 60_000       # an expiry mail must arrive this close to the auction's end
+DURATIONS_S = (2 * 3600, 8 * 3600, 24 * 3600)
+EVIDENCE_DAYS = 30
+BANDS = {"early_near": W_NEAR, "early_high": W_HIGH}
+Z80 = 1.2816
+
+
+# ── tracking (called by the importer after own_auction is replaced) ─────────────────────────────
+def track_owned(repo: SQLiteRepository, character_id: int, house: str, seen_at: int, now: int) -> int:
+    """Fold the current own_auction rows of one character and house into own_auction_track."""
+    rows = repo.query("SELECT * FROM own_auction WHERE character_id=? AND house=? AND auction_id IS NOT NULL",
+                      (character_id, house))
+    for r in rows:
+        active = r["status"] != 1
+        repo.conn.execute(
+            """INSERT INTO own_auction_track (auction_id, character_id, house, market_id, item_id, quantity, buyout,
+                 first_seen, last_seen, last_active, time_left_s, first_time_left_s, seen_sold, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(auction_id) DO UPDATE SET
+                 market_id=COALESCE(market_id, excluded.market_id),
+                 first_time_left_s=CASE WHEN excluded.first_seen < first_seen THEN excluded.first_time_left_s ELSE first_time_left_s END,
+                 first_seen=MIN(first_seen, excluded.first_seen),
+                 time_left_s=CASE WHEN excluded.last_active IS NOT NULL AND (last_active IS NULL OR excluded.last_active > last_active)
+                                  THEN excluded.time_left_s ELSE time_left_s END,
+                 last_active=CASE WHEN excluded.last_active IS NOT NULL AND (last_active IS NULL OR excluded.last_active > last_active)
+                                  THEN excluded.last_active ELSE last_active END,
+                 last_seen=MAX(last_seen, excluded.last_seen),
+                 seen_sold=MAX(seen_sold, excluded.seen_sold),
+                 gone_at=CASE WHEN gone_at IS NOT NULL AND gone_at <= excluded.last_seen THEN NULL ELSE gone_at END,
+                 updated_at=excluded.updated_at""",
+            (r["auction_id"], character_id, house, r["market_id"], r["item_id"], r["quantity"], r["buyout"],
+             seen_at, seen_at, seen_at if active else None, r["time_left_s"] if active else None,
+             r["time_left_s"] if active else None, 0 if active else 1, now))
+    ids = [r["auction_id"] for r in rows]
+    not_in = f" AND auction_id NOT IN ({','.join('?' * len(ids))})" if ids else ""
+    cur = repo.conn.execute(
+        f"""UPDATE own_auction_track SET gone_at=?, updated_at=? WHERE character_id=? AND house=? AND gone_at IS NULL
+            AND last_seen < ?{not_in}""", (seen_at, now, character_id, house, seen_at, *ids))
+    return len(rows) + cur.rowcount
+
+
+# ── snapshot evidence ──────────────────────────────────────────────────────────────────────────
+def classify_own(tl: str | None, gap_ms: int, unit: int | None, floor: int | None, surv_floor: int | None,
+                 commodity: bool) -> str:
+    """The classifier's verdict (market/lifecycle.py rules) for one auction gone between two snapshots."""
+    if gap_ms <= 0 or gap_ms > MAX_GAP_MS:
+        return "too_far"
+    lo = BUCKET_H.get(tl or "", (0.0, 0.5))[0]
+    if lo < gap_ms / 3_600_000:
+        return "ambiguous"
+    if commodity and surv_floor is not None and unit and unit > surv_floor:
+        return "cancel_proven"
+    if floor and unit and unit > HIGH_RATIO * floor:
+        return "early_high"
+    return "early_near"
+
+
+def gather_evidence(repo: SQLiteRepository, now: int) -> int:
+    """Look up each recent tracked auction in the Blizzard snapshots (indexed by auction id)."""
+    todo = repo.query("SELECT auction_id, market_id FROM own_auction_track WHERE snap_gone_at IS NULL "
+                      "AND (snap_class IS NULL OR snap_class<>'too_far') AND first_seen>=?",
+                      (now - EVIDENCE_DAYS * 86_400_000,))
+    if not todo:
+        return 0
+    markets = [r["market_id"] for r in repo.query(
+        "SELECT DISTINCT market_id FROM ingest_batch WHERE source='blizzard_api'")]
+    if not markets:
+        return 0
+    mq = ",".join("?" * len(markets))
+    n = 0
+    for t in todo:
+        seen = repo.query(
+            f"""SELECT o.batch_id, o.market_id, o.item_key, o.quantity, o.unit_buyout, o.time_left, o.observed_at, b.scope
+                FROM auction_observation o JOIN ingest_batch b ON b.batch_id=o.batch_id
+                WHERE o.source='blizzard_api' AND o.market_id IN ({mq}) AND o.auction_ref=?
+                ORDER BY o.observed_at""", (*markets, f"bz:{t['auction_id']}"))
+        if not seen:
+            continue
+        last = seen[-1]
+        nxt = repo.one("""SELECT batch_id, observed_at FROM ingest_batch WHERE market_id=? AND source='blizzard_api'
+                          AND scope=? AND complete=1 AND status='ok' AND observed_at>? ORDER BY observed_at LIMIT 1""",
+                       (last["market_id"], last["scope"], last["observed_at"]))
+        floor = repo.one("SELECT MIN(unit_buyout) m FROM auction_observation WHERE market_id=? AND item_key=? "
+                         "AND observed_at=? AND batch_id=?",
+                         (last["market_id"], last["item_key"], last["observed_at"], last["batch_id"]))["m"]
+        cls = gone = None
+        if nxt is not None:
+            gone = nxt["observed_at"]
+            surv = None
+            if last["scope"] == "commodities":
+                surv = repo.one(
+                    """SELECT MIN(a.unit_buyout) m FROM auction_observation a WHERE a.market_id=? AND a.item_key=?
+                       AND a.observed_at=? AND a.batch_id=? AND EXISTS (SELECT 1 FROM auction_observation b
+                         WHERE b.source='blizzard_api' AND b.market_id=a.market_id AND b.auction_ref=a.auction_ref
+                         AND b.observed_at=?)""",
+                    (last["market_id"], last["item_key"], last["observed_at"], last["batch_id"], nxt["observed_at"]))["m"]
+            cls = classify_own(last["time_left"], gone - last["observed_at"], last["unit_buyout"], floor, surv,
+                               last["scope"] == "commodities")
+        repo.conn.execute(
+            """UPDATE own_auction_track SET snap_market=?, snap_scope=?, snap_seen=?, snap_last_at=?, snap_time_left=?,
+                 snap_unit=?, snap_floor=?, snap_gone_at=?, snap_class=?, updated_at=? WHERE auction_id=?""",
+            (last["market_id"], last["scope"], len(seen), last["observed_at"], last["time_left"], last["unit_buyout"],
+             floor, gone, cls, now, t["auction_id"]))
+        n += 1
+    return n
+
+
+# ── outcomes from mail ───────────────────────────────────────────────────────────────────────────
+def _expected_end(a: dict) -> int | None:
+    if a["last_active"] is not None and a["time_left_s"] is not None:
+        return a["last_active"] + a["time_left_s"] * 1000
+    return None
+
+
+def _candidate_cost(a: dict, m: dict) -> float | None:
+    """How well a mail fits an auction (lower is better), or None if it can't be its outcome."""
+    t, kind = m["occurred_at"], m["kind"]
+    if a["seen_sold"] and kind != "sale":
+        return None
+    start = (a["last_active"] if a["last_active"] is not None else a["first_seen"]) - SLACK_MS
+    end_auction = _expected_end(a)
+    if a["seen_sold"]:
+        end = a["last_seen"] + SALE_MAIL_DELAY_MS + SLACK_MS
+    else:
+        end = (end_auction if end_auction is not None else a["first_seen"] + 24 * 3_600_000) + SALE_MAIL_DELAY_MS + SLACK_MS
+    if a["gone_at"] is not None:
+        end = min(end, a["gone_at"] + SALE_MAIL_DELAY_MS + SLACK_MS)
+    if not (start <= t <= end):
+        return None
+    if kind == "expired":
+        if end_auction is None:
+            return None
+        cost = abs(t - end_auction)
+        if cost > EXPIRY_TOL_MS:
+            return None
+        return cost
+    if kind == "cancelled" and end_auction is not None and t > end_auction + SLACK_MS:
+        return None
+    # the event happened between the last snapshot with it and the first without it
+    lo, hi = a["snap_last_at"], a["snap_gone_at"]
+    ev = t - (SALE_MAIL_DELAY_MS if kind == "sale" else 0)
+    cost = 0.0
+    if lo is not None and ev < lo - SLACK_MS:
+        cost += lo - ev
+    if hi is not None and ev > hi + SLACK_MS:
+        cost += ev - hi
+    if kind == "sale" and m["gross"] is not None and m["gross"] != a["buyout"]:
+        cost += 60_000                      # bought at a bid, or a different auction of the same size
+    return cost
+
+
+def match_outcomes(repo: SQLiteRepository, now: int) -> int:
+    """Link tracked auctions without an outcome to their sale / expiry / cancellation mail
+    (one mail per auction; the closest fits are taken first)."""
+    open_ = [dict(r) for r in repo.query("SELECT * FROM own_auction_track WHERE outcome IS NULL")]
+    if not open_:
+        return 0
+    since = min(a["first_seen"] for a in open_) - SLACK_MS
+    mails = [dict(r) for r in repo.query(
+        """SELECT mail_id, character_id, kind, occurred_at, market_id, item_id, quantity, gross FROM auction_mail
+           WHERE kind IN ('sale','expired','cancelled') AND occurred_at>=? AND item_id IS NOT NULL
+           AND mail_id NOT IN (SELECT mail_id FROM own_auction_track WHERE mail_id IS NOT NULL)""", (since,))]
+    by: dict[tuple, list] = {}
+    for m in mails:
+        by.setdefault((m["character_id"], m["item_id"], m["quantity"]), []).append(m)
+    pairs = []
+    for a in open_:
+        for m in by.get((a["character_id"], a["item_id"], a["quantity"]), ()):
+            if m["market_id"] and a["market_id"] and m["market_id"] != a["market_id"]:
+                continue
+            c = _candidate_cost(a, m)
+            if c is not None:
+                pairs.append((c, m["occurred_at"], a["auction_id"], m))
+    pairs.sort(key=lambda p: (p[0], p[1], p[2]))
+    used_a, used_m, n = set(), set(), 0
+    for _, _, aid, m in pairs:
+        if aid in used_a or m["mail_id"] in used_m:
+            continue
+        used_a.add(aid)
+        used_m.add(m["mail_id"])
+        outcome = {"sale": "sold", "expired": "expired", "cancelled": "cancelled"}[m["kind"]]
+        repo.conn.execute("UPDATE own_auction_track SET outcome=?, outcome_source='mail', outcome_at=?, mail_id=?, "
+                          "updated_at=? WHERE auction_id=?", (outcome, m["occurred_at"], m["mail_id"], now, aid))
+        n += 1
+    # seen sold by the addon (money waiting) but its mail not read yet
+    for a in open_:
+        if a["auction_id"] not in used_a and a["seen_sold"]:
+            repo.conn.execute("UPDATE own_auction_track SET outcome='sold', outcome_source='addon', outcome_at=?, "
+                              "updated_at=? WHERE auction_id=?", (a["last_seen"], now, a["auction_id"]))
+            n += 1
+    return n
+
+
+# ── fitting ──────────────────────────────────────────────────────────────────────────────────────
+def fit_band(sold: int, cancelled: int, w0: float) -> tuple[float, float, float]:
+    """Posterior mean and 80% range of "an early removal in this band was a sale", with the default
+    worth PRIOR_K auctions (Beta prior)."""
+    a = sold + PRIOR_K * w0
+    b = cancelled + PRIOR_K * (1 - w0)
+    m = a / (a + b)
+    sd = math.sqrt(m * (1 - m) / (a + b + 1))
+    return m, max(0.0, m - Z80 * sd), min(1.0, m + Z80 * sd)
+
+
+def fit_weights(repo: SQLiteRepository, now: int) -> dict:
+    counts = {b: {"sold": 0, "cancelled": 0, "expired": 0} for b in BANDS}
+    for r in repo.query("""SELECT snap_class, outcome, COUNT(*) n FROM own_auction_track
+                           WHERE outcome IS NOT NULL AND snap_class IN ('early_near','early_high')
+                           GROUP BY snap_class, outcome"""):
+        counts[r["snap_class"]][r["outcome"]] += r["n"]
+    out = {}
+    for band, w0 in BANDS.items():
+        c = counts[band]
+        n = c["sold"] + c["cancelled"] + c["expired"]
+        w, lo, hi = fit_band(c["sold"], c["cancelled"], w0)
+        used = 1 if c["sold"] + c["cancelled"] >= MIN_BAND_N else 0
+        repo.conn.execute("INSERT OR REPLACE INTO demand_calibration VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                          ("all", band, round(w, 4), w0, n, c["sold"], c["cancelled"], c["expired"],
+                           round(lo, 4), round(hi, 4), used, now))
+        out[band] = {"w": round(w, 4), "n": n, "used": bool(used)}
+    return out
+
+
+def weights(repo: SQLiteRepository) -> tuple[float, float, dict]:
+    """(w_near, w_high, info) for the classifier: the fitted weight of a band once it has
+    MIN_BAND_N labelled auctions, the default otherwise."""
+    rows = {r["band"]: r for r in repo.query("SELECT * FROM demand_calibration WHERE scope='all'")}
+    w = {}
+    for band, w0 in BANDS.items():
+        r = rows.get(band)
+        w[band] = (r["w"], r["n"]) if r and r["used"] and r["w"] is not None else (w0, None)
+    info = {b: {"w": v[0], "n": v[1], "calibrated": v[1] is not None} for b, v in w.items()}
+    return w["early_near"][0], w["early_high"][0], info
+
+
+# ── your share of sales ──────────────────────────────────────────────────────────────────────────
+def _post_time(a: dict) -> int:
+    tl = a["first_time_left_s"]
+    if tl is None:
+        return a["first_seen"]
+    dur = next((d for d in DURATIONS_S if d >= tl), DURATIONS_S[-1])
+    return a["first_seen"] + (tl - dur) * 1000
+
+
+def _end_time(a: dict) -> int:
+    t = a["outcome_at"]
+    if a["outcome"] == "sold" and a["outcome_source"] == "mail":
+        t -= SALE_MAIL_DELAY_MS
+    return t
+
+
+def _union_h(iv: list[tuple[int, int]]) -> float:
+    tot, cur_s, cur_e = 0, None, None
+    for s, e in sorted(iv):
+        if e <= s:
+            continue
+        if cur_e is None or s > cur_e:
+            if cur_e is not None:
+                tot += cur_e - cur_s
+            cur_s, cur_e = s, e
+        else:
+            cur_e = max(cur_e, e)
+    if cur_e is not None:
+        tot += cur_e - cur_s
+    return tot / 3_600_000
+
+
+def compute_shares(repo: SQLiteRepository, now: int) -> int:
+    from .demand import estimate
+    since = now - SHARE_WINDOW_DAYS * 86_400_000
+    rows = [dict(r) for r in repo.query(
+        "SELECT * FROM own_auction_track WHERE outcome IS NOT NULL AND market_id IS NOT NULL AND outcome_at>=?",
+        (since,))]
+    by: dict[tuple, list] = {}
+    for a in rows:
+        by.setdefault((a["market_id"], str(a["item_id"])), []).append(a)
+    repo.conn.execute("DELETE FROM demand_share")
+    for (mk, key), group in by.items():
+        listed_h = _union_h([(max(since, _post_time(a)), _end_time(a)) for a in group])
+        sold = sum(a["quantity"] for a in group if a["outcome"] == "sold")
+        d = estimate(repo, mk, key, now)
+        est = d.get("units_per_day") if d else None
+        share = over = None
+        if est and est > 0 and listed_h > 0:
+            raw = sold / (est * listed_h / 24)
+            over = 1 if raw > 1 else 0
+            share = round(min(SHARE_CLAMP[1], max(SHARE_CLAMP[0], raw)), 4)
+        used = 1 if (share is not None and len(group) >= MIN_SHARE_AUCTIONS and listed_h >= MIN_SHARE_LISTED_H) else 0
+        repo.conn.execute("INSERT INTO demand_share VALUES (?,?,?,?,?,?,?,?,?,?)",
+                          (mk, key, share, used, len(group), sold, round(listed_h, 2), est, over or 0, now))
+    return len(by)
+
+
+def share_rows(repo: SQLiteRepository, market_id: str, keys=None) -> dict[str, dict]:
+    if keys is not None and len(keys) == 1:
+        rows = repo.query("SELECT * FROM demand_share WHERE market_id=? AND item_key=?", (market_id, next(iter(keys))))
+    else:
+        rows = repo.query("SELECT * FROM demand_share WHERE market_id=?", (market_id,))
+    return {r["item_key"]: dict(r) for r in rows}
+
+
+def share_basis(row: dict | None, default: float) -> tuple[float, dict]:
+    """(share to size with, what it rests on). Measured only with enough samples, else the default."""
+    if row and row["used"] and row["share"] is not None:
+        return row["share"], {"source": "yours", "measured": row["share"], "auctions": row["auctions"],
+                              "sold_units": row["sold_units"], "listed_h": row["listed_h"], "over": bool(row["over"])}
+    return default, {"source": "default", "measured": row["share"] if row else None,
+                     "auctions": row["auctions"] if row else 0, "sold_units": row["sold_units"] if row else 0,
+                     "listed_h": row["listed_h"] if row else 0.0, "over": bool(row["over"]) if row else False}
+
+
+# ── one pass ─────────────────────────────────────────────────────────────────────────────────────
+def refresh(repo: SQLiteRepository, now: int) -> dict:
+    """Evidence -> outcomes -> weights -> shares. Cheap (your auctions only); safe to run often."""
+    ev = gather_evidence(repo, now)
+    matched = match_outcomes(repo, now)
+    # an auction matched to an outcome before its snapshots arrived gets its evidence on the next pass
+    fitted = fit_weights(repo, now)
+    shares = compute_shares(repo, now)
+    repo.commit()
+    out = {"at": now, "evidence": ev, "matched": matched, "weights": fitted, "shares": shares}
+    repo.set_setting("calibration.last", out)
+    repo.commit()
+    return out
+
+
+def summary(repo: SQLiteRepository, now: int) -> dict:
+    """Everything the Calibration card shows: weights with their samples, the classifier's verdicts
+    against the real outcomes, and where the data stands."""
+    from .demand import DEFAULT_SHARE
+    _, _, info = weights(repo)
+    cal = {r["band"]: dict(r) for r in repo.query("SELECT * FROM demand_calibration WHERE scope='all'")}
+    bands = []
+    for band, w0 in BANDS.items():
+        r = cal.get(band) or {}
+        bands.append({"band": band, "default": w0, "fitted": r.get("w"), "lo80": r.get("lo80"), "hi80": r.get("hi80"),
+                      "n": r.get("n", 0), "sold": r.get("sold", 0), "cancelled": r.get("cancelled", 0),
+                      "expired": r.get("expired", 0), "used": bool(r.get("used")), "in_use": info[band]["w"]})
+    t = repo.one("""SELECT COUNT(*) tracked,
+                      SUM(CASE WHEN outcome IS NOT NULL THEN 1 ELSE 0 END) labelled,
+                      SUM(CASE WHEN outcome='sold' THEN 1 ELSE 0 END) sold,
+                      SUM(CASE WHEN outcome='expired' THEN 1 ELSE 0 END) expired,
+                      SUM(CASE WHEN outcome='cancelled' THEN 1 ELSE 0 END) cancelled,
+                      SUM(CASE WHEN snap_seen>0 THEN 1 ELSE 0 END) in_snapshots,
+                      SUM(CASE WHEN snap_class IS NOT NULL THEN 1 ELSE 0 END) classified,
+                      MIN(first_seen) since FROM own_auction_track""")
+    confusion = repo.query("""SELECT snap_class, outcome, COUNT(*) n FROM own_auction_track
+                              WHERE snap_class IS NOT NULL GROUP BY snap_class, outcome ORDER BY snap_class, outcome""")
+    sh = repo.one("SELECT COUNT(*) items, SUM(used) used FROM demand_share")
+    return {"bands": bands, "totals": {k: (t[k] or 0) for k in t.keys() if k != "since"} | {"since": t["since"]},
+            "confusion": confusion, "shares": {"items": sh["items"] or 0, "used": sh["used"] or 0},
+            "thresholds": {"min_band_n": MIN_BAND_N, "prior_k": PRIOR_K, "min_share_auctions": MIN_SHARE_AUCTIONS,
+                           "min_share_listed_h": MIN_SHARE_LISTED_H, "share_clamp": list(SHARE_CLAMP),
+                           "share_window_days": SHARE_WINDOW_DAYS, "default_share": DEFAULT_SHARE},
+            "last": repo.get_setting("calibration.last"), "at": now}
+
+
+def item_sales(repo: SQLiteRepository, market_id: str, item_key: str, now: int, days: int = 30) -> dict:
+    """Your sell-through and average sale price of one item at one house (mail), and your share."""
+    from .demand import DEFAULT_SHARE, estimate
+    iid = int(str(item_key).split("|")[0].split(":")[0])
+    since = now - days * 86_400_000
+    r = repo.one("""SELECT SUM(CASE WHEN kind='sale' THEN 1 ELSE 0 END) sales,
+                           SUM(CASE WHEN kind='sale' THEN quantity ELSE 0 END) sold_units,
+                           SUM(CASE WHEN kind='sale' THEN gross ELSE 0 END) gross,
+                           SUM(CASE WHEN kind='expired' THEN 1 ELSE 0 END) expired,
+                           SUM(CASE WHEN kind='cancelled' THEN 1 ELSE 0 END) cancelled,
+                           MIN(occurred_at) first_at, MAX(occurred_at) last_at
+                    FROM auction_mail WHERE item_id=? AND market_id=? AND occurred_at>=?
+                      AND kind IN ('sale','expired','cancelled')""", (iid, market_id, since))
+    sales, exp_, canc = r["sales"] or 0, r["expired"] or 0, r["cancelled"] or 0
+    ended = sales + exp_ + canc
+    row = share_rows(repo, market_id, {str(iid)}).get(str(iid))
+    sh, basis = share_basis(row, DEFAULT_SHARE)
+    d = estimate(repo, market_id, str(iid), now)
+    return {"market_id": market_id, "item_key": str(iid), "days": days, "auctions_ended": ended,
+            "sales": sales, "sold_units": r["sold_units"] or 0, "expired": exp_, "cancelled": canc,
+            "sell_through": round(sales / ended, 3) if ended else None,
+            "sell_through_ex_cancel": round(sales / (sales + exp_), 3) if sales + exp_ else None,
+            "avg_sale_unit": round(r["gross"] / r["sold_units"]) if r["sold_units"] and r["gross"] else None,
+            "first_at": r["first_at"], "last_at": r["last_at"],
+            "share": sh, "share_basis": basis, "estimate_per_day": d.get("units_per_day") if d else None,
+            "thresholds": {"min_share_auctions": MIN_SHARE_AUCTIONS, "min_share_listed_h": MIN_SHARE_LISTED_H},
+            "note": "From your auction mail at this house (sale, expiry and cancellation mails). Sell-through = "
+                    "auctions sold / auctions ended (sold + expired + cancelled); the average is the sale price per "
+                    "unit before the AH cut."}

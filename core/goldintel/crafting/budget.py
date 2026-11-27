@@ -97,7 +97,7 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
         net_per_craft = sum(o["net"] or 0 for o in r["outputs"])
         out_qty = r["outputs"][0]["expected_qty"] or 1
         d = r.get("demand_sizing", r["liquidity_units_per_day"])   # low end of the estimate
-        cap = max(1, math.floor(d * SHARE_OF_DEMAND * sell_days / out_qty)) if d else UNKNOWN_DEMAND_CRAFTS
+        cap = max(1, math.floor(d * (r.get("demand_share") or SHARE_OF_DEMAND) * sell_days / out_qty)) if d else UNKNOWN_DEMAND_CRAFTS
         by_you = bool(max_crafts and cap > max_crafts)
         if by_you:
             cap = max_crafts                         # your limit: how many you're willing to make and sell
@@ -222,6 +222,6 @@ def _demand(r: dict, units: float | None) -> dict:
     from ..market.demand import level as dlevel
     d = r.get("liquidity_units_per_day")
     sz = r.get("demand_sizing", d)
-    days = round(units / (sz * SHARE_OF_DEMAND), 1) if (units and sz) else None
+    days = round(units / (sz * (r.get("demand_share") or SHARE_OF_DEMAND)), 1) if (units and sz) else None
     return {"demand_per_day": d, "demand_level": dlevel({"units_per_day": d}), "days_to_sell": days,
             "demand_lo80": r.get("demand_lo80"), "demand_hi80": r.get("demand_hi80"), "demand_trust": r.get("demand_trust")}

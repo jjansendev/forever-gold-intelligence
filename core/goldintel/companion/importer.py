@@ -276,6 +276,11 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
         rep.warnings.append(f"addon recorded {len(as_list(db['errors']))} runtime error(s); see /gi in game")
     repo.commit()
     ledger.mark_transfers(repo)
+    try:                                  # your auctions -> mail outcomes -> measured demand weights / share
+        from ..market.calibration import refresh as calibrate
+        calibrate(repo, now_ms())
+    except Exception as e:  # noqa: BLE001 - calibration must never fail an import
+        rep.warnings.append(f"demand calibration skipped: {e}")
     repo.set_setting("last_addon_import", {"at": t_import, "report": rep.__dict__})
     # Everything in this file is now stored here: tell the addon (via GoldIntelData.lua) it may drop
     # records up to this save, which keeps its SavedVariables small and WoW's loading fast.
@@ -378,6 +383,8 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
                 repo.conn.execute("INSERT INTO own_auction VALUES (?,?,?,?,?,?,?,?,?,?)",
                                   (cid, house, mk, p_[5] if len(p_) > 5 else None, p_[0], p_[1], p_[2] or 0,
                                    p_[3] or 0, p_[4], _ms(snap.get("t") or 0)))
+            from ..market.calibration import track_owned
+            track_owned(repo, cid, house, _ms(snap.get("t") or 0), now_ms())   # kept for demand calibration
     for ev in as_list(c.get("moneyLog")):
         if not isinstance(ev, dict) or not _int(ev.get("delta")):
             continue
