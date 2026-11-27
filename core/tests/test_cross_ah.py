@@ -257,3 +257,31 @@ def test_every_item_is_screened_not_a_slice_of_item_ids():
     r = svc.cross_ah(HORDE, limit_items=5)
     assert any(o["item_key"] == str(TRIGGER) and o["direction"] == "horde -> neutral" for o in r["opportunities"])
     assert r["evaluated"] < 31                     # same-price items are screened out without a full check
+
+
+def test_screen_ignores_stray_cheap_listings_and_checks_the_biggest_flips_first():
+    repo = SQLiteRepository()
+    for f in ("horde", "neutral"):
+        repo.upsert_market(canonical_market("us", "pvp", f))
+    ing = IngestService(repo, clock=lambda: NOW)
+    DECOY, SMALL, TRIGGER = 9_200_001, 9_200_002, 9_299_999
+
+    def scan2(market, ts, prices, tag, stray=None):
+        obs = [{"item_id": item, "quantity": qty, "unit_buyout": unit + i, "auction_ref": f"{tag}:{item}:{i}"}
+               for item, (unit, qty) in prices.items() for i in range(3)]
+        if stray:
+            obs.append({"item_id": stray, "quantity": 1, "unit_buyout": 1, "auction_ref": f"{tag}:stray"})
+        ing.import_bytes("addon", json.dumps({"observed_at": ts, "complete": True, "observations": obs}).encode(),
+                         parser="json", market_id=market, scope="all")
+    for d in range(6, -1, -1):
+        ts = NOW - d * DAY_MS - H
+        # DECOY: same price at both houses, plus a 1c listing at the horde house (old screen: a huge "gap")
+        scan2(HORDE, ts, {DECOY: (1000, 20), SMALL: (1000, 1), TRIGGER: (2400, 40)}, f"h{d}", stray=DECOY if d else None)
+        scan2(NEUTRAL, ts - H, {DECOY: (1000, 20), SMALL: (2600, 1), TRIGGER: (5200, 40)}, f"n{d}")
+    svc = Services(repo, clock=lambda: NOW)
+    svc.refresh_rollups(NOW - 10 * DAY_MS)
+    from goldintel.market.history import epoch_day
+    keys = svc._cross_candidates(HORDE, NEUTRAL, {str(DECOY), str(SMALL), str(TRIGGER)}, set(), 0.15, epoch_day(NOW), 10)
+    assert keys[0] == str(TRIGGER) and str(DECOY) not in keys
+    r = svc.cross_ah(HORDE, limit_items=1)
+    assert [o["item_key"] for o in r["opportunities"]] == [str(TRIGGER)]

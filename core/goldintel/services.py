@@ -1143,13 +1143,15 @@ class Services:
 
     def _cross_candidates(self, fac: str, neu: str, both: set, qids: set, roi: float, today: int, limit: int) -> list:
         """Which items to evaluate in full. Every item both houses list is screened with its latest
-        daily prices: kept if buying at one house's cheapest and selling at the other's usual price
-        (after that house's cut) could come anywhere near the minimum return. The full check uses
-        live listings, so the screen is generous (half the return, prices that moved since). Items
-        with no daily prices on one side, and quest items, are always kept. Biggest gaps first, so the
-        item cap (if reached) drops the least promising, never an arbitrary slice of item ids."""
-        q = """SELECT item_key, min_unit, market_value, median_unit FROM (
-                 SELECT item_key, min_unit, market_value, median_unit,
+        daily prices: kept if buying at one house's low end (10th percentile / market value: robust
+        to a stray 1c listing) and selling at the other's market value, after that house's cut,
+        could come anywhere near the minimum return (half of it: the full check uses live listings,
+        and prices move). Ordered by rough profit potential (gap per unit x units both houses
+        normally list), so the biggest, most tradeable flips are checked first and the item cap, if
+        reached, drops the smallest. Items with no daily prices on one side, and quest items, are
+        always kept."""
+        q = """SELECT item_key, p10_unit, market_value, units_listed FROM (
+                 SELECT item_key, p10_unit, market_value, units_listed,
                         ROW_NUMBER() OVER (PARTITION BY item_key ORDER BY day DESC) rn
                  FROM price_daily WHERE market_id=? AND day>=?) WHERE rn=1"""
         lf = {r["item_key"]: r for r in self.repo.query(q, (fac, today - 7))}
@@ -1165,11 +1167,12 @@ class Services:
                 continue
             best = 0.0
             for buy, sell, m in ((a, b, neu), (b, a, fac)):
-                lo = buy["min_unit"]
-                hi = max(sell["market_value"] or 0, sell["median_unit"] or 0, sell["min_unit"] or 0)
-                if lo and hi:
-                    best = max(best, hi * (1 - cut[m]) / lo)
-            if quest or best >= need:
+                lo = min(x for x in (buy["p10_unit"], buy["market_value"]) if x) if (buy["p10_unit"] or buy["market_value"]) else None
+                hi = sell["market_value"]
+                if lo and hi and hi * (1 - cut[m]) >= need * lo:
+                    units = min(buy["units_listed"] or 0, sell["units_listed"] or 0) or 1
+                    best = max(best, (hi * (1 - cut[m]) - lo) * units)
+            if quest or best > 0:
                 scored.append((0 if quest else 1, -best, k))
         scored.sort()
         return [k for _, _, k in scored[:max(limit, 1)]]
