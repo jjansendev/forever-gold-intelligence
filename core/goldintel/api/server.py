@@ -155,6 +155,7 @@ class App:
         r("GET", r"/api/briefing", self.briefing)
         r("GET", r"/api/remote", lambda s, q, b: App.remote.status(s.repo) if App.remote else {"enabled": False})
         r("POST", r"/api/remote", self.remote_toggle)
+        r("GET", r"/api/inventory-health", self.inventory_health)
         r("GET", r"/api/my-items", lambda s, q, b: s.my_items(self.market(s, q, False) if q.get("market") else s.default_market()))
         r("GET", r"/api/scorecard", lambda s, q, b: s.scorecard(self.market(s, q, True), _int(q, "days", 7) or 7))
         r("GET", r"/api/vendor-flips", lambda s, q, b: s.vendor_flips_both(self.market(s, q, True)))
@@ -1056,6 +1057,13 @@ class App:
         if App.datafile_worker:
             App.datafile_worker.trigger()
         return {"saved": len(items)}
+
+    def inventory_health(self, s, q, b):
+        from ..inventory_health import inventory_health
+        days = _int(q, "days") or 90
+        if not 1 <= days <= 365:
+            raise ApiError(400, "days must be 1-365")
+        return inventory_health(s, self.market(s, q, False), days)
 
     def hub_status(self, s, q, b):
         from ..sources.hub import hub_settings

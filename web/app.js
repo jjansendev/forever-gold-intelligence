@@ -2700,6 +2700,63 @@ route("myitems", "My Items", async () => {
     h("p", { class: "note" }, "* Days to sell the quantity you hold, assuming you capture 25% of estimated demand (which counts cancellations as sales, so it's optimistic)."));
 });
 
+// ── Inventory health: days of cover, aged stock, return per strategy ─────────
+route("stockhealth", "Inventory Health", async () => {
+  const d = await api("/api/inventory-health?" + mq());
+  const s = d.summary;
+  const dayLabel = (day) => day === null || day === undefined ? "" : new Date(day * 86400000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const cover = (r) => r.days_of_cover_you === null ? h("span", { class: "muted", title: r.no_demand_seen ? "No sales seen on this house in the last two weeks" : "No demand estimate for this item on this house" }, r.no_demand_seen ? "no sales seen" : "n/a")
+    : h("span", { class: r.overstocked ? "down" : r.demand_label === "poor" ? "muted" : "", title: `${r.days_of_cover} days at the whole house's sizing demand (${r.sizing_per_day}/day, ${r.demand_label} estimate${r.demand_label === "poor" ? ": few or far-apart snapshots, treat as a rough guess" : ""})` },
+        String(r.days_of_cover_you) + (r.demand_label === "poor" ? " ?" : ""));
+  return h("div", { class: "grid" },
+    h("div", { class: "grid g4" },
+      card(["Held, valued", info("Bags, bank, mail and your auctions on every character (latest record per place), at this house's latest daily market value or the vendor price.")],
+        h("div", { class: "kpi" }, money(s.value)), h("div", { class: "sub" }, `${s.items} items` + (s.unvalued_items ? ` · ${s.unvalued_items} with no price` : "") + (s.held_recorded_at ? ` · bags recorded ${age(s.held_recorded_at)}` : ""))),
+      card(["Overstocked", info(`More than ${d.overstock_days} days of cover at your ${pct(d.share)} share of sales.`)],
+        h("div", { class: "kpi" }, money(s.overstocked_value)), h("div", { class: "sub" }, `${s.overstocked_items} item(s): sell down or stop buying`)),
+      card(["Aged positions", info(`Flip and Craft Tracker stock held more than ${d.aged_days} days.`)],
+        h("div", { class: "kpi" }, money(s.aged_cost)), h("div", { class: "sub" }, `${s.aged_positions} position(s) at cost · ${moneyText(s.open_cost)} open in total`)),
+      card(["Best strategy", info("Highest realised return per day your gold was tied up (profit ÷ gold-days), from your trackers.")],
+        ...(() => {
+          const best = d.strategies.filter((x) => x.roi_per_day !== null).sort((a, b) => b.roi_per_day - a.roi_per_day)[0];
+          return best ? [h("div", { class: "kpi" }, best.label.split(" (")[0]), h("div", { class: "sub" }, `${pct(best.roi_per_day, 2)} a day · ${pct(best.roi)} over ${best.avg_days_held} days held`)]
+            : [h("div", { class: "kpi" }, "n/a"), h("div", { class: "sub" }, "no completed trades with known holding time yet")];
+        })())),
+    card(["Return per strategy", info("Realised results over the last " + d.days + " days. Vendored and disenchanted: what you entered as got back, minus what those units cost.")],
+      table([
+        { key: "label", label: "Strategy" },
+        { key: "trades", label: "Trades", num: true },
+        { key: "units", label: "Units", num: true },
+        { key: "cost", label: "Cost", num: true, render: (r) => r.trades ? money(r.cost) : "" },
+        { key: "profit", label: "Profit", num: true, render: (r) => r.trades ? money(r.profit) : h("span", { class: "muted" }, "none") },
+        { key: "roi", label: "ROI", num: true, render: (r) => r.roi === null ? "n/a" : trend(r.roi) },
+        { key: "avg_days_held", label: "Days held", num: true, render: (r) => r.avg_days_held ?? "" },
+        { key: "roi_per_day", label: "Per day", num: true, render: (r) => r.roi_per_day === null ? "" : pct(r.roi_per_day, 2), tip: "Profit per gold per day held" },
+        { key: "wins", label: "Wins", num: true, render: (r) => r.trades ? `${r.wins}/${r.trades - r.unknown_cost}` : "" }],
+        d.strategies, { id: "health.strat" })),
+    card(["Aged stock", info("Your open Flip and Craft Tracker positions, oldest first. Cost is what you paid (flips) or the materials (crafts).")],
+      table([
+        { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || "Item " + r.item_id) },
+        { key: "source", label: "From", render: (r) => r.source === "flip" ? "Flip Tracker" : "Craft Tracker" },
+        { key: "qty", label: "Qty", num: true },
+        { key: "on_ah", label: "On AH", num: true },
+        { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
+        { key: "days_held", label: "Days held", num: true, render: (r) => h("span", { class: r.aged ? "down" : "" }, String(r.days_held ?? "")) },
+        { key: "expected_profit", label: "Expected profit (est.)", num: true, render: (r) => money(r.expected_profit) }],
+        d.aged, { id: "health.aged", empty: "No open positions. The Flip and Craft Trackers fill from your auction mail and crafts (addon 0.7.0+)." })),
+    card(["Days of cover", info("What you hold ÷ how many sell a day on this house (sizing demand, the low end of the estimate). The number shown is at your share of sales; hover for the whole house.")],
+      table([
+        { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, qname(r.name, r.quality, String(r.item_id))) },
+        { key: "qty", label: "Held", num: true },
+        { key: "on_ah", label: "On AH", num: true },
+        { key: "value", label: "Value", num: true, render: (r) => money(r.value) },
+        { key: "value_basis", label: "Valued at", render: (r) => r.value_basis === "AH" ? `AH ${dayLabel(r.price_day)}` : (r.value_basis || h("span", { class: "muted" }, "no price")) },
+        { key: "sizing_per_day", label: "Sells/day (low)", num: true, render: (r) => r.sizing_per_day ?? "" },
+        { key: "days_of_cover_you", label: "Days of cover", num: true, sortVal: (r) => r.days_of_cover_you ?? -1, render: cover }],
+        d.items, { id: "health.cover", sort: { key: "value", asc: false }, limit: 200, empty: "Nothing recorded yet. The addon records bags at login/logout, the bank when you open it and your auctions when you open the AH." })),
+    h("p", { class: "note" }, d.notes.join(" · ")));
+});
+
 // ── Signal scorecard ─────────────────────────────────────────────────────────
 route("scorecard", "Signal Scorecard", async () => {
   if (!state.market) return noMarket();
