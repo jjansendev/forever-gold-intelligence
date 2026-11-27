@@ -161,6 +161,7 @@ class App:
         r("GET", r"/api/shopping-list", self.shopping)
         r("GET", r"/api/cart", lambda s, q, b: cart_view(s.repo))
         r("POST", r"/api/cart", self.save_cart)
+        r("POST", r"/api/cart/recheck", self.recheck_cart)
         r("GET", r"/api/best-days", lambda s, q, b: s.weekday_profile(self.market(s, q, True), q.get("item") or None))
         r("GET", r"/api/guides", lambda s, q, b: s.guides(
             self.market(s, q, False) if q.get("market") else s.default_market(), category=q.get("category") or None,
@@ -176,6 +177,7 @@ class App:
         r("GET", r"/api/ledger",lambda s, q, b: s.ledger(_int(q, "days", 30), _int(q, "character")))
         r("POST", r"/api/ledger/manual", self.manual_tx)
         r("GET", r"/api/characters", lambda s, q, b: s.characters())
+        r("GET", r"/api/characters/worth", self.characters_worth)
         r("GET", r"/api/portfolio", lambda s, q, b: s.portfolio())
         r("POST", r"/api/portfolio", self.add_position)
         r("GET", r"/api/watchlist", self.watchlist)
@@ -218,7 +220,8 @@ class App:
     _cache_epoch = 0
     NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/cart", "/api/deals/seen", "/api/addon-data",
                                "/api/app-update/check", "/api/app-update/seen", "/api/app-update/install",
-                               "/api/app-update/auto", "/api/craft-plan", "/api/craft-plan/clear"})   # change no page data          # bumped by background jobs that change results without a new batch
+                               "/api/app-update/auto", "/api/craft-plan", "/api/craft-plan/clear",
+                               "/api/cart/recheck"})   # change no page data          # bumped by background jobs that change results without a new batch
 
     def _fingerprint(self, s) -> str:
         r = s.repo.one("""SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b,
@@ -1022,6 +1025,7 @@ class App:
                       "from": str(w["from"]), "to": str(w.get("to") or ""), "sell": max(0, int(w.get("sell") or 0)),
                       "name": str(w.get("name") or "")[:80], "k": str(w.get("k") or "")[:24],
                       "group": str(w.get("group") or "cross"), "why": str(w.get("why") or "")[:60]}
+                it.update(cart_extra(w))
             except (KeyError, TypeError, ValueError):
                 continue
             if (it["group"] not in CART_GROUPS or not it["k"] or it["from"] not in CART_HOUSES + ("vendor",)
@@ -1029,7 +1033,15 @@ class App:
                     or (it["group"] == "cross" and (it["from"] == it["to"] or it["to"] not in CART_HOUSES))):
                 continue
             items.append(it)
+        from ..cartcheck import fill_prices
+        prev = {c.get("k"): c for c in s.repo.get_setting("cart") or []}
+        mk = b.get("market") if isinstance(b.get("market"), str) and s.repo.get_market(b["market"]) else None
+        fill_prices(s, items, prev, mk, s.clock())
         s.repo.set_setting("cart", items)
+        checks = s.repo.get_setting("cart.check") or {}
+        if checks:     # a line that changed price or left the cart loses its old check
+            keep = {it["k"] for it in items if (prev.get(it["k"]) or {}).get("price") == it.get("price")}
+            s.repo.set_setting("cart.check", {k: v for k, v in checks.items() if k in keep})
         s.repo.commit()
         out = {"saved": len(items), "sending": False}
         view = cart_view(s.repo)
@@ -1042,6 +1054,35 @@ class App:
         else:
             view["addon_data"] = {"state": "disabled"}
         return {**view, **out}
+
+    def characters_worth(self, s, q, b):
+        """Characters with named, valued inventory and net worth (gold + stock), per character and account."""
+        from ..worth import add_worth
+        chars = s.characters()
+        m = q.get("market")
+        mk = m if m and s.repo.get_market(m) else s.default_market()
+        return {"characters": chars, "account": add_worth(s, chars, mk)}
+
+    def recheck_cart(self, s, q, b):
+        """Re-price the cart from the latest data; flags lines that moved, went over the limit or are stale."""
+        from ..cartcheck import DEFAULT_THRESHOLD, STALE_H, recheck
+        b = _json(b) or {}
+        try:
+            th = float(b.get("threshold") if b.get("threshold") not in (None, "") else DEFAULT_THRESHOLD)
+            stale_h = float(b.get("stale_h") if b.get("stale_h") not in (None, "") else STALE_H)
+        except (TypeError, ValueError):
+            raise ApiError(400, "threshold and stale_h must be numbers") from None
+        if not (0 < th <= 5) or not (0 < stale_h <= 24 * 30):
+            raise ApiError(400, "threshold must be between 0 and 5 (e.g. 0.1 = 10%); stale_h between 0 and 720")
+        mk = b.get("market") if isinstance(b.get("market"), str) and s.repo.get_market(b["market"]) else None
+        items = s.repo.get_setting("cart") or []
+        res = recheck(s, items, market_hint=mk, now=s.clock(), threshold=th, stale_h=stale_h)
+        s.repo.set_setting("cart.check", res)
+        s.repo.commit()
+        view = cart_view(s.repo)
+        view["recheck"] = {"at": s.clock(), "threshold": th, "stale_h": stale_h, "lines": len(res),
+                           "flagged": sum(1 for r in res.values() if set(r["flags"]) - {"vendor"})}
+        return view
 
     def save_shopping_list(self, s, q, b):
         """The Shopping List page's recipes, kept here too so the in-game AH panel can show them."""
@@ -1122,9 +1163,20 @@ CART_GROUPS = ("cross", "flip", "swing", "event", "craft", "shuffle", "disenchan
 def cart_view(repo) -> dict:
     """The cart with what the addon reports bought so far (from your last save)."""
     bought = repo.get_setting("cart.bought") or {}
+    from ..cartcheck import profit_of
+    checks = repo.get_setting("cart.check") or {}
     items = [{"group": "cross", "why": "", **it, "bought": min(it["q"], int(bought.get(it["k"]) or 0))}
              for it in (repo.get_setting("cart") or [])]
+    for it in items:
+        it["profit_unit"], it["profit_basis"] = profit_of(it)
+        if it["k"] in checks:
+            it["check"] = checks[it["k"]]
     return {"items": items, "addon_data": repo.get_setting("addon_data")}
+
+
+def cart_extra(w: dict) -> dict:
+    from ..cartcheck import clean_extra
+    return clean_extra(w)
 
 
 def git_update_now(repo) -> dict:

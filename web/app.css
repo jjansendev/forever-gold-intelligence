@@ -136,3 +136,18 @@ body.streamer .money:hover, body.streamer .pii:hover { filter: none; }
 .finder-list a.on, .finder-list a:hover { background: var(--line); }
 .finder-list .sub { margin: 0; }
 @media (max-width: 760px) { .nav-sec { display: none; } .finder input { width: 140px; } }
+
+/* in-page dialogs (replace prompt/confirm/alert) */
+.modal-back { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: flex-start; justify-content: center; z-index: 30; padding-top: 12vh; }
+.modal { background: var(--panel); border: 1px solid var(--gold-dim); border-radius: 8px; padding: 14px 16px; min-width: 320px; max-width: 560px; box-shadow: 0 10px 34px rgba(0,0,0,.5); }
+.modal h3 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.modal-text { white-space: pre-wrap; line-height: 1.45; margin: 0 0 10px; }
+.modal-field { display: flex; flex-direction: column; gap: 3px; margin: 0 0 10px; font-size: 11px; }
+.modal-buttons { justify-content: flex-end; gap: 8px; margin-top: 6px; }
+button.danger { border-color: #5c2726; color: var(--down); }
+/* cart: lines a re-check flagged; the Hub card when the shared data is old */
+tr.flagged td { background: #2a2212; }
+.card.stale { border-color: #5c4519; box-shadow: inset 3px 0 0 var(--warn); }
+details.unused summary { cursor: pointer; color: var(--muted); padding: 6px 2px; }
+.note.warn { color: var(--warn); }
+#view .finder-list { min-width: 360px; }
