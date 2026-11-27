@@ -1,0 +1,72 @@
+"""Crafting budget plan: which crafts and how much of each material a budget buys, from the real
+listings (cheapest first), within demand, share and profit limits. SYNTHETIC ids and prices."""
+import json
+
+from goldintel.db.repository import SQLiteRepository
+from goldintel.ingest.service import IngestService
+from goldintel.market.history import DAY_MS
+from goldintel.markets import canonical_market
+from goldintel.services import Services
+
+NOW = 1_795_000_000_000
+H = 3_600_000
+M = "forever.us.pvp.horde"
+BAR, BOLT, GEM, RING = 9_300_001, 9_300_002, 9_300_003, 9_300_004
+
+
+def build():
+    repo = SQLiteRepository()
+    repo.upsert_market(canonical_market("us", "pvp", "horde"))
+    ing = IngestService(repo, clock=lambda: NOW)
+    for d in range(6, -1, -1):
+        ts = NOW - d * DAY_MS - H
+        obs = [{"item_id": BAR, "quantity": 10, "unit_buyout": 100, "auction_ref": f"{d}b1"},     # 10 at 100
+               {"item_id": BAR, "quantity": 10, "unit_buyout": 150, "auction_ref": f"{d}b2"},     # then 10 at 150
+               {"item_id": BOLT, "quantity": 1, "unit_buyout": 400, "auction_ref": f"{d}o1"},
+               {"item_id": GEM, "quantity": 2, "unit_buyout": 1000, "auction_ref": f"{d}g1"},
+               {"item_id": RING, "quantity": 1, "unit_buyout": 5000, "auction_ref": f"{d}r1"}]
+        ing.import_bytes("addon", json.dumps({"observed_at": ts, "complete": True, "observations": obs}).encode(),
+                         parser="json", market_id=M, scope="all")
+    pid = repo.profession_id("Engineering")
+    # 5 bars -> 2 bolts (sold ~400 each): 1000-ish of bars makes ~760 after the cut... profitable only at 100-each bars
+    repo.upsert_recipe(recipe_id=1, name="Bolts", profession_id=pid, reagents=[(BAR, 2)], outputs=[(BOLT, 1, 1)],
+                       source="test", verification="confirmed")
+    repo.upsert_recipe(recipe_id=2, name="Ring", profession_id=repo.profession_id("Jewelcrafting") or pid,
+                       reagents=[(GEM, 1)], outputs=[(RING, 1, 1)], source="test", verification="confirmed")
+    svc = Services(repo, clock=lambda: NOW)
+    svc.refresh_rollups(NOW - 10 * DAY_MS)
+    return svc
+
+
+def test_budget_buys_from_real_listings_and_stops_where_it_should():
+    svc = build()
+    r = svc.crafting(M, budget=100_000, sell_days=3)
+    p = r["budget_plan"]
+    crafts = {c["name"]: c for c in p["crafts"]}
+    # Ring: a gem at 1000 makes a ring worth ~4750 after the cut; only 2 gems are listed
+    assert crafts["Ring"]["crafts"] == 2
+    # Bolts: 2 bars a craft; at 100 each it pays (400*0.95 - 200), at 150 each it doesn't (380 - 300 = 80 > 0 still pays),
+    # but demand is unknown, so 3 crafts at most
+    assert crafts["Bolts"]["crafts"] == 3 and crafts["Bolts"]["capped_by"].startswith("unknown")
+    shop = {s["item_id"]: s for s in p["shopping"]}
+    assert shop[BAR]["buy"] == 6 and shop[BAR]["est_cost"] == 600 and shop[BAR]["pay_up_to"] == 100
+    assert shop[GEM]["buy"] == 2 and shop[GEM]["est_cost"] == 2000
+    assert p["spend"] == 2600 and p["left"] == 100_000 - 2600
+
+
+def test_small_budget_and_materials_you_hold():
+    svc = build()
+    p = svc.crafting(M, budget=1500, sell_days=3)["budget_plan"]
+    assert {c["name"] for c in p["crafts"]} == {"Bolts"}          # a ring (1000) is over half of 1500: the default cap
+    p = svc.crafting(M, budget=1500, sell_days=3, max_share=1.0)["budget_plan"]
+    assert p["spend"] <= 1500 and {c["name"] for c in p["crafts"]} == {"Ring", "Bolts"}
+    assert p["crafts"][0]["name"] == "Ring"                        # best return per gold first
+    cid = svc.repo.upsert_character("Me", "us", faction="horde")
+    svc.repo.conn.execute("INSERT INTO inventory_snapshot VALUES (?,?,?,?,?)", (cid, "bags", GEM, 1, NOW))
+    svc.repo.commit()
+    p = svc.crafting(M, budget=1500, sell_days=3, max_share=1.0)["budget_plan"]
+    gem = next(s for s in p["shopping"] if s["item_id"] == GEM)
+    assert gem["have"] == 1 and gem["buy"] == gem["need"] - 1
+    # max share: no recipe gets more than its share of the budget
+    p = svc.crafting(M, budget=100_000, sell_days=3, max_share=0.01)["budget_plan"]
+    assert all(c["cost"] <= 1000 for c in p["crafts"])

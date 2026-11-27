@@ -1423,7 +1423,11 @@ route("crafting", "Crafting Profits", async () => {
   if (!state.market) return noMarket();
   const ch = await charSelect("craft.char");
   const method = h("select", {}, [["current", "Current AH cost"], ["historical", "30-day median cost"], ["user", "My acquisition costs"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("craft.method", "current") }, l)));
-  const capital = h("input", { type: "text", placeholder: "e.g. 100g", value: store.get("craft.capital", "") });
+  const capital = h("input", { type: "text", placeholder: "e.g. 500g", value: store.get("craft.capital", ""), style: { width: "90px" } });
+  const sellDays = h("select", {}, [[1, "1 day"], [3, "3 days"], [7, "a week"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("craft.selldays", 3) }, l)));
+  const maxShare = h("input", { type: "number", min: 5, max: 100, step: 5, value: store.get("craft.share", 50), style: { width: "60px" } });
+  const useHeld = h("input", { type: "checkbox", checked: store.get("craft.held", true) });
+  const planEl = h("div", {});
   const crafts = h("input", { type: "number", min: 1, value: store.get("craft.n", 5), style: { width: "70px" }, onchange: () => store.set("craft.n", Math.max(1, +crafts.value || 1)) });
   // materials for N crafts of a recipe; AH ones get a price limit 5% over the price this page used
   function craftEntries(r) {
@@ -1486,20 +1490,63 @@ route("crafting", "Crafting Profits", async () => {
   }
   async function load() {
     store.set("craft.char", ch.value); store.set("craft.method", method.value); store.set("craft.capital", capital.value);
+    store.set("craft.selldays", +sellDays.value); store.set("craft.share", +maxShare.value); store.set("craft.held", useHeld.checked);
     out.replaceChildren(loading("Pricing recipes…"));
     try {
       const cap = capital.value ? parseMoney(capital.value) : "";
-      data = await api("/api/crafting?" + mq(`&method=${method.value}&character=${ch.value}&capital=${cap}`));
+      if (capital.value && !cap) { out.replaceChildren(h("div", { class: "card empty" }, "Couldn't read the budget. Use e.g. 500g, 120g 50s or 25000 (copper).")); return; }
+      data = await api("/api/crafting?" + mq(`&method=${method.value}&character=${ch.value}&capital=${cap}` + (cap ? `&budget=${cap}&sell_days=${sellDays.value}&max_share=${Math.min(100, Math.max(5, +maxShare.value || 50)) / 100}&use_held=${useHeld.checked ? 1 : 0}&profession=${encodeURIComponent(profSel.value || store.get("craft.prof", ""))}` : "")));
+      planEl.replaceChildren(data.budget_plan ? budgetCard(data.budget_plan) : "");
       const keep = profSel.value || store.get("craft.prof", "");
       profSel.replaceChildren(h("option", { value: "" }, "All professions"), ...(data.by_profession || []).map((p) => h("option", { value: p.profession, selected: p.profession === keep }, `${p.profession} (${p.recipes})`)));
       show();
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
   [ch, method].forEach((x) => x.addEventListener("change", load));
-  profSel.addEventListener("change", () => { store.set("craft.prof", profSel.value); if (data) show(); });
+  profSel.addEventListener("change", () => { store.set("craft.prof", profSel.value); if (data && data.budget_plan) load(); else if (data) show(); });
+  [sellDays, useHeld].forEach((x) => x.addEventListener("change", () => { if (capital.value) load(); }));
+  function budgetCard(p) {
+    const nmb = (id) => (data.item_names || {})[String(id)] || "item " + id;
+    const addAll = () => {
+      const here = houseOf(state.market);
+      const adds = p.shopping.filter((s) => s.buy > 0).map((s) => ({ group: "craft", id: s.item_id, name: s.name || nmb(s.item_id), q: s.buy,
+        max: s.pay_up_to || 1, from: s.source === "vendor" ? "vendor" : here, to: "", why: "budget plan" }));
+      Cart.addMany(adds); toast(`Added ${adds.length} material${adds.length === 1 ? "" : "s"} to the cart (Crafting materials). Send to game from the Cart page.`);
+    };
+    return card([`Budget plan: ${fmtGold(p.budget)} of materials`, info("The crafts that return the most per gold, one craft at a time, buying each material from the real listings cheapest first (bigger orders pay the higher listings). Each recipe stops at what the market takes in your selling window (a quarter of estimated sales per day, an upper bound; 3 crafts when unknown), at the max share of the budget, or when the next craft wouldn't profit. Materials you already hold come off the shopping list. Estimates from the latest scan.")],
+      h("div", { class: "grid g4" },
+        h("div", {}, h("div", { class: "sub" }, "Buy materials for"), h("div", { class: "kpi" }, money(p.spend))),
+        h("div", {}, h("div", { class: "sub" }, "Left over"), h("div", { class: "kpi" }, money(p.left))),
+        h("div", {}, h("div", { class: "sub" }, "Expected profit"), h("div", { class: "kpi" }, money(p.profit))),
+        h("div", {}, h("div", { class: "sub" }, "Crafts"), h("div", { class: "kpi" }, String(p.crafts.reduce((a, c) => a + c.crafts, 0))))),
+      p.crafts.length ? h("div", {},
+        h("h4", { style: { margin: "12px 0 4px" } }, "What to craft"),
+        table([{ key: "name", label: "Recipe" }, { key: "profession", label: "Profession" }, { key: "crafts", label: "Crafts", num: true },
+          { key: "units", label: "Makes", num: true, render: (c) => `${c.units} ${nmb(c.output_item)}` },
+          { key: "cost", label: "Materials", num: true, render: (c) => money(c.cost) },
+          { key: "net", label: "Sells for (after cut)", num: true, render: (c) => money(c.net) },
+          { key: "profit", label: "Profit", num: true, render: (c) => h("span", { class: "up" }, money(c.profit)) },
+          { key: "capped_by", label: "Stopped by", render: (c) => c.capped_by || "budget / price" }], p.crafts, { id: "craftbudget" }),
+        h("h4", { style: { margin: "12px 0 4px" } }, "Shopping list"),
+        table([{ key: "name", label: "Material", render: (s) => h("a", { href: "#/item/" + s.item_id }, s.name || nmb(s.item_id)) },
+          { key: "need", label: "Need", num: true }, { key: "have", label: "You have", num: true },
+          { key: "buy", label: "Buy", num: true, render: (s) => h("strong", {}, String(s.buy)) },
+          { key: "source", label: "From", render: (s) => s.source === "vendor" ? "vendor" : s.not_listed_now ? h("span", { class: "warn", title: "Not listed right now: costed at its usual price" }, "AH (not listed now)") : "AH" },
+          { key: "pay_up_to", label: "Pay up to", num: true, render: (s) => money(s.pay_up_to) },
+          { key: "est_cost", label: "Est. cost", num: true, render: (s) => money(s.est_cost) }], p.shopping, { id: "craftshop" }),
+        h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "8px" } },
+          h("button", { class: "primary", onclick: addAll }, "Add shopping list to cart")))
+        : h("div", { class: "empty" }, "Nothing worth crafting with this budget right now: no fully priced recipe makes money at the prices you'd pay."),
+      p.skipped.length ? h("p", { class: "note" }, "Left out: " + p.skipped.slice(0, 6).map((x) => `${x.recipe} (${x.why})`).join("; ") + (p.skipped.length > 6 ? "…" : "")) : null,
+      p.limited.length ? h("p", { class: "note" }, "Not planned: " + p.limited.slice(0, 6).map((x) => `${x.recipe} (${x.why})`).join("; ")) : null);
+  }
   load();
-  return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Profession", profSel), h("label", {}, "Reagent valuation", method), h("label", {}, "Available capital", capital), h("label", { title: "+ Cart adds the materials for this many crafts" }, "Crafts", crafts), h("button", { class: "primary", onclick: load }, "Apply")),
-    summary, tabsEl, out, h("p", { class: "note" }, "Click a row for the full calculation with each price's source and age. Materials not listed right now use their 30-day median, and parts you can make yourself use their own material cost; each line says which. Missing prices are never treated as zero. * Demand is an estimate."));
+  return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Profession", profSel), h("label", {}, "Reagent valuation", method), h("label", { title: "How much gold to spend on materials. The budget plan picks what to craft and what to buy." }, "Budget for materials", capital),
+      h("label", { title: "Plan only as much as the market takes in this time" }, "Sell within", sellDays),
+      h("label", { title: "Most of the budget for one recipe" }, "Max per recipe %", maxShare),
+      h("label", { title: "Take what your characters already hold (bags, bank, mail) off the shopping list" }, useHeld, " Use what I have"),
+      h("label", { title: "+ Cart adds the materials for this many crafts" }, "Crafts", crafts), h("button", { class: "primary", onclick: load }, "Apply")),
+    planEl, summary, tabsEl, out, h("p", { class: "note" }, "Click a row for the full calculation with each price's source and age. Materials not listed right now use their 30-day median, and parts you can make yourself use their own material cost; each line says which. Missing prices are never treated as zero. * Demand is an estimate."));
 });
 
 // ── 6. Profession planner ────────────────────────────────────────────────────

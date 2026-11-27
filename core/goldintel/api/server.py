@@ -331,8 +331,12 @@ class App:
         if method not in ("current", "historical", "user"):
             raise ApiError(400, "method must be current|historical|user")
         costs = {int(k): int(v) for k, v in (s.repo.get_setting("user_costs", {}) or {}).items()}
+        share = q.get("max_share")
         return s.crafting(self.market(s, q, True), character_id=_int(q, "character"), method=method,
-                          capital=_int(q, "capital"), user_costs=costs)
+                          capital=_int(q, "capital"), user_costs=costs, budget=_int(q, "budget"),
+                          sell_days=max(1, min(14, _int(q, "sell_days", 3))),
+                          max_share=min(1.0, max(0.05, float(share))) if share else 0.5,
+                          use_held=q.get("use_held", "1") != "0", plan_profession=q.get("profession") or None)
 
     def leveling(self, s, q, b):
         try:

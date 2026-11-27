@@ -1,0 +1,166 @@
+"""Spend a materials budget on crafting: how many of which crafts, and what to buy.
+
+Starting from the profitable, fully priced recipes on the Crafting Profits page, the plan adds one
+craft at a time, always the one that returns the most per gold spent next, until the budget is
+used. Each craft's materials are bought from the real listings, cheapest first, so a big order pays
+the higher listings once the cheap ones are gone (shared between recipes that use the same
+material). It stops adding crafts of a recipe:
+  - once you'd make more than the market takes in `sell_days` (a quarter of the estimated units sold
+    per day, which is an upper bound; 3 crafts when demand is unknown),
+  - when that recipe would take more than `max_share` of the budget,
+  - when the next craft wouldn't make money at the prices it now has to pay,
+  - when a material runs out of listings.
+Materials you already hold (bags, bank, mail) are taken off the shopping list. Vendor materials
+are bought from the vendor at their price; a material with no listing right now is costed at the
+price the page used and flagged. Recipes that need a part you craft yourself are left out (make the
+part first). Everything is an estimate built from the latest scan.
+"""
+from __future__ import annotations
+
+import math
+
+from ..market.analysis import analyse_item, current_listings
+from ..models import make_item_key
+
+UNKNOWN_DEMAND_CRAFTS = 3
+SHARE_OF_DEMAND = 0.25
+
+
+class _Ladder:
+    """A material's current listings, used cheapest first across the whole plan."""
+    def __init__(self, listings, fallback_unit: int | None, vendor: bool) -> None:
+        self.rungs = [[l.unit, l.quantity] for l in sorted(listings, key=lambda l: l.unit) if l.unit and l.quantity]
+        self.fallback = fallback_unit
+        self.vendor = vendor
+        self.unlisted = not vendor and not self.rungs
+        self.top = 0
+
+    def quote(self, qty: int) -> tuple[int | None, int]:
+        """(cost of the next qty units, highest unit price) without buying them; None if not enough."""
+        if self.vendor or self.unlisted:
+            return (None, 0) if self.fallback is None else (self.fallback * qty, self.fallback)
+        left, cost, top = qty, 0, 0
+        for unit, have in self.rungs:
+            if left <= 0:
+                break
+            take = min(left, have)
+            cost += take * unit
+            top = unit
+            left -= take
+        return (None, 0) if left > 0 else (cost, top)
+
+    def take(self, qty: int) -> None:
+        if self.vendor or self.unlisted:
+            self.top = max(self.top, self.fallback or 0)
+            return
+        left = qty
+        for rung in self.rungs:
+            if left <= 0:
+                break
+            t = min(left, rung[1])
+            rung[1] -= t
+            left -= t
+            if t:
+                self.top = max(self.top, rung[0])
+        self.rungs = [r for r in self.rungs if r[1] > 0]
+
+
+def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: int, *, sell_days: int = 3,
+         max_share: float = 0.5, held: dict[int, int] | None = None, names: dict | None = None) -> dict:
+    held = dict(held or {})
+    pool, skipped = [], []
+    for r in ranked:
+        if not r["complete"] or (r["profit"] or 0) <= 0 or not r["outputs"]:
+            continue
+        if any(x["method"] == "crafted_cost" for x in r["reagents"]):
+            skipped.append({"recipe": r["name"], "why": "needs a part you craft yourself: craft the part first"})
+            continue
+        net_per_craft = sum(o["net"] or 0 for o in r["outputs"])
+        out_qty = r["outputs"][0]["expected_qty"] or 1
+        d = r["liquidity_units_per_day"]
+        cap = max(1, math.floor(d * SHARE_OF_DEMAND * sell_days / out_qty)) if d else UNKNOWN_DEMAND_CRAFTS
+        pool.append({"r": r, "net": net_per_craft, "cap": cap, "demand_known": bool(d), "crafts": 0, "spent": 0})
+
+    ladders: dict[int, _Ladder] = {}
+
+    def ladder(x: dict) -> _Ladder:
+        iid = x["item_id"]
+        if iid not in ladders:
+            vendor = (x["method"] or "").startswith("vendor")
+            listings = []
+            if not vendor:
+                a = analyse_item(repo, history, market_id, make_item_key(iid), now)
+                if a.live and a.observed_at:
+                    listings = current_listings(repo, market_id, make_item_key(iid), a.observed_at)
+            ladders[iid] = _Ladder(listings, x["unit_cost"], vendor)
+        return ladders[iid]
+
+    left, steps, limited = budget, 0, {}
+    per_cap = budget * max_share
+    while steps < 20_000:
+        steps += 1
+        best = None
+        for p in pool:
+            if p["crafts"] >= p["cap"]:
+                continue
+            cost, ok = 0, True
+            for x in p["r"]["reagents"]:
+                c, _ = ladder(x).quote(x["quantity"])
+                if c is None:
+                    ok = False
+                    limited[p["r"]["name"]] = "a material ran out of listings"
+                    break
+                cost += c
+            if not ok or cost <= 0 or cost > left or p["spent"] + cost > per_cap:
+                continue
+            gain = p["net"] - cost
+            if gain <= 0:
+                limited.setdefault(p["r"]["name"], "the next craft wouldn't make money at the higher listings")
+                continue
+            if best is None or gain / cost > best[0]:
+                best = (gain / cost, p, cost)
+        if best is None:
+            break
+        _, p, cost = best
+        for x in p["r"]["reagents"]:
+            ladder(x).take(x["quantity"])
+        p["crafts"] += 1
+        p["spent"] += cost
+        left -= cost
+
+    crafts = []
+    need: dict[int, dict] = {}
+    for p in pool:
+        if not p["crafts"]:
+            continue
+        r = p["r"]
+        crafts.append({"recipe_id": r["recipe_id"], "name": r["name"], "profession": r["profession"], "crafts": p["crafts"],
+                       "cost": p["spent"], "net": round(p["net"] * p["crafts"]), "profit": round(p["net"] * p["crafts"] - p["spent"]),
+                       "output_item": r["outputs"][0]["item_id"], "units": round(r["outputs"][0]["expected_qty"] * p["crafts"], 1),
+                       "capped_by": "demand" if p["crafts"] >= p["cap"] and p["demand_known"]
+                       else ("unknown demand (3 crafts)" if p["crafts"] >= p["cap"] else None)})
+        for x in r["reagents"]:
+            n = need.setdefault(x["item_id"], {"item_id": x["item_id"], "name": (names or {}).get(str(x["item_id"])),
+                                               "need": 0, "source": "vendor" if (x["method"] or "").startswith("vendor") else "auction"})
+            n["need"] += x["quantity"] * p["crafts"]
+    shopping = []
+    for iid, n in need.items():
+        have = min(held.get(iid, 0), n["need"])
+        buy = n["need"] - have
+        lad = ladders[iid]
+        # what the units you actually buy cost: re-walk this material's listings for that many
+        fresh = _Ladder([], lad.fallback, lad.vendor)
+        if not lad.vendor and not lad.unlisted:
+            a = analyse_item(repo, history, market_id, make_item_key(iid), now)
+            fresh = _Ladder(current_listings(repo, market_id, make_item_key(iid), a.observed_at) if a.live and a.observed_at else [],
+                            lad.fallback, False)
+        cost, top = fresh.quote(buy) if buy else (0, 0)
+        shopping.append({**n, "have": have, "buy": buy, "est_cost": cost, "pay_up_to": top or lad.fallback,
+                         "not_listed_now": lad.unlisted})
+    shopping.sort(key=lambda s: -(s["est_cost"] or 0))
+    crafts.sort(key=lambda c: -c["profit"])
+    spend = sum(s["est_cost"] or 0 for s in shopping)
+    return {"budget": budget, "spend": spend, "spend_before_held": budget - left, "left": budget - spend,
+            "profit": sum(c["profit"] for c in crafts), "crafts": crafts, "shopping": shopping,
+            "sell_days": sell_days, "max_share": max_share, "skipped": skipped,
+            "limited": [{"recipe": k, "why": v} for k, v in limited.items() if not any(c["name"] == k for c in crafts)][:20]}

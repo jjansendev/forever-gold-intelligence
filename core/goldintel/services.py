@@ -1190,7 +1190,9 @@ class Services:
         return reag, FirstAvailable([cur, hist])
 
     def crafting(self, market_id: str, *, character_id: int | None = None, method: str = "current",
-                 capital: int | None = None, user_costs: dict[int, int] | None = None) -> dict:
+                 capital: int | None = None, user_costs: dict[int, int] | None = None, budget: int | None = None,
+                 sell_days: int = 3, max_share: float = 0.5, use_held: bool = True,
+                 plan_profession: str | None = None) -> dict:
         recipes = self.repo.recipes()
         if character_id:
             known = self.repo.known_recipe_ids(character_id)
@@ -1202,6 +1204,20 @@ class Services:
         res["item_names"] = names
         res["method"] = method
         res["recipes_considered"] = len(recipes)
+        if budget and budget > 0:
+            from .crafting.budget import plan as budget_plan
+            held: dict[int, int] = {}
+            if use_held:
+                for r in self.repo.query(
+                        """SELECT s.item_id, SUM(s.quantity) q FROM inventory_snapshot s
+                           JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
+                                 WHERE location IN ('bags','bank','reagentbank','mail') GROUP BY character_id, location) m
+                             ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
+                           WHERE (? IS NULL OR s.character_id=?) GROUP BY s.item_id""", (character_id, character_id)):
+                    held[r["item_id"]] = r["q"]
+            pool = [r for r in res["all"] if not plan_profession or r["profession"] == plan_profession]
+            res["budget_plan"] = budget_plan(self.repo, self.h, market_id, self.clock(), pool, budget,
+                                             sell_days=sell_days, max_share=max_share, held=held, names=names)
         # per profession: how many recipes landed where, and the prices most often missing
         import re as _re
         from collections import Counter
