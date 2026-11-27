@@ -240,6 +240,10 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
         except Exception as e:  # noqa: BLE001 - one bad file must not stop the rest
             errors.append(f"{h.get('path')}: {e}")
     repo.set_setting("hub.history_done", sorted(done & listed))
+    # how deep the published history is (every listed day is imported; the repo keeps history_days)
+    pub = sorted({int(h["day"]) for h in m.get("history") or []})
+    repo.set_setting("hub.history_published", {"days": len(pub), "first_day": pub[0] if pub else None,
+                                               "last_day": pub[-1] if pub else None, "keeps_days": m.get("history_days")})
     if days:
         repo.set_setting("rollup_version", now)      # tools and caches see the new history
     return {"days": days, "rows": rows, "errors": errors, "skipped": skipped}

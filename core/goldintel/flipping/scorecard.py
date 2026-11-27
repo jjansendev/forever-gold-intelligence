@@ -288,7 +288,9 @@ def evaluate(svc, market_id: str, horizon: int = 7, with_replay: bool = True) ->
         demoted[f"{k[0]}:{k[1]}"] = {"dimension": k[0], "value": k[1], "source": r["source"], "n": r["n"],
                                      "mean_net": r["mean_net"], "net_ci90": r["net_ci90"]}
     tested = sum(1 for r in rows + rep_rows if r["verdict_code"] != "too_few")
+    hist = history_depth(svc.repo, market_id, svc.clock() // DAY_MS, horizon)
     res = {"horizon_days": horizon, "cut_rate": cut, "min_signals": MIN_SIGNALS, "rules": rows, "replay": rep_rows,
+           "primary": primary(rows, rep_rows), "history": hist,
            "replay_days": rep["days"] if rep else None, "evaluated": rec["evaluated"], "pending": rec["pending"],
            "deposit_known": rec["deposit_known"], "demoted": demoted,
            "notes": [
@@ -298,6 +300,8 @@ def evaluate(svc, market_id: str, horizon: int = 7, with_replay: bool = True) ->
                "over the same days: the gap shows whether the rule picks better than chance",
                f"a verdict needs {MIN_SIGNALS}+ signals; 90% intervals use a normal approximation. With "
                f"{tested} verdicts on this page, about {tested // 10} could look significant by chance",
+               f"primary = a rule's own recorded signals once it has {MIN_SIGNALS}+ of them, else the replay "
+               "(labelled 'replayed on past prices', with its sample size); both are shown side by side",
                "replay: walk-forward over daily market values, one signal per item per horizon; buys at the "
                "daily value, not real listings, and ignores demand. A rough check, not a record",
                "a rule whose whole 90% interval of net return is below zero is demoted: ranked last and "
@@ -306,6 +310,50 @@ def evaluate(svc, market_id: str, horizon: int = 7, with_replay: bool = True) ->
         _MEMO.clear()
     _MEMO[key] = res
     return res
+
+
+PRIMARY_LABEL = {"live": "your recorded signals", "replay": "replayed on past prices"}
+
+
+def primary(rows: list[dict], rep_rows: list[dict]) -> list[dict]:
+    """One row per rule: its live (recorded) result once it has MIN_SIGNALS live signals, else the
+    walk-forward replay, labelled as such, with both sides kept for a side-by-side view."""
+    keep = ("n", "hit_rate", "mean_net", "net_ci90", "mean_baseline", "mean_excess", "excess_ci90", "verdict",
+            "verdict_code", "demoted")
+    live = {r["value"]: r for r in rows if r["dimension"] == "rule"}
+    rep = {r["value"]: r for r in rep_rows if r["dimension"] == "rule"}
+    out = []
+    for name in sorted(set(live) | set(rep)):
+        lv, rp = live.get(name), rep.get(name)
+        n_live = lv["n"] if lv else 0
+        if n_live >= MIN_SIGNALS:
+            src, use = "live", lv
+        elif rp and rp["n"] > 0:
+            src, use = "replay", rp
+        elif lv:
+            src, use = "live", lv
+        else:
+            continue
+        out.append({"rule": name, "source": src, "source_label": PRIMARY_LABEL[src], **{k: use[k] for k in keep},
+                    "live": {k: lv[k] for k in keep} if lv else None, "replay": {k: rp[k] for k in keep} if rp else None,
+                    "live_signals": n_live, "live_needed": max(0, MIN_SIGNALS - n_live)})
+    out.sort(key=lambda r: (r["source"] != "live", -r["n"], r["rule"]))
+    return out
+
+
+def history_depth(repo, market_id: str, today: int, horizon: int) -> dict:
+    """Days of daily prices at this house, and how many the replay needs to score a signal: 3 earlier
+    days for the rule plus the horizon after it (rules with a longer history requirement need more)."""
+    r = repo.one("SELECT COUNT(DISTINCT day) n, MIN(day) lo, MAX(day) hi FROM price_daily WHERE market_id=? "
+                 "AND day>=? AND market_value>0", (market_id, today - REPLAY_DAYS - 30))
+    from .engine import STRATEGIES
+    span = (today - r["lo"] + 1) if r["lo"] is not None else 0
+    per = {f"flip_{st.name}": max(3, min(st.min_history_days, 30)) + horizon + 1 for st in STRATEGIES.values()}
+    per["below_long_run_median"] = 14 + horizon + 1
+    need = min(per.values())
+    return {"days": r["n"] or 0, "first_day": r["lo"], "last_day": r["hi"], "span_days": span,
+            "replay_needs_days": need, "replay_in_days": max(0, need - span),
+            "rule_needs_days": {k: {"days": v, "in_days": max(0, v - span)} for k, v in sorted(per.items())}}
 
 
 def demotions(svc, market_id: str) -> dict:

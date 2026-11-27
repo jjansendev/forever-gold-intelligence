@@ -32,6 +32,7 @@ MIN_SOLD_LO = 0.2           # the low end of estimated sales a day
 BASE_DAYS = 14
 MIN_BASE_DAYS = 3
 DIP_MIN_DAYS = 5
+DIP_ROUGH_DAYS = 3          # with 3-4 days the dips are shown, labelled rough (noise from 2-3 daily moves)
 DIP_Z = 1.5
 DIP_DROP = 0.10
 DECLINE_30D = -0.15
@@ -194,9 +195,21 @@ def dips(repo, history, market_id: str, now: int, *, cut: float = 0.05, include_
     day_now = last["d"]
     have = repo.one("SELECT COUNT(DISTINCT day) n FROM price_daily WHERE market_id=? AND day BETWEEN ? AND ?",
                     (market_id, today - 30, day_now - 1))["n"]
+    rough = False
     if have < min_days:
-        return {"items": [], "declining": [], "estimate": True, "days_of_history": have,
-                "basis": f"no data: needs {min_days}+ days of daily prices before today on this house (have {have})"}
+        if have >= DIP_ROUGH_DAYS and min_days > DIP_ROUGH_DAYS:
+            rough, min_days = True, DIP_ROUGH_DAYS       # a rough first look on the days there are
+        else:
+            need = max(1, min(DIP_ROUGH_DAYS, min_days) - have)
+            # one more finished day a day: the shared data repo folds a UTC day ~3 h after it ends
+            eta = (day_now + need + 1) * 86_400_000 + 3 * 3_600_000
+            pub = repo.get_setting("hub.history_published") or {}
+            return {"items": [], "declining": [], "estimate": True, "days_of_history": have, "rough": False,
+                    "published_days": pub.get("days"),
+                    "days_needed": DIP_ROUGH_DAYS, "days_full": DIP_MIN_DAYS, "expected_at": eta,
+                    "basis": f"no data: needs {min_days}+ days of daily prices before the latest day on this house "
+                             f"for the full score, {DIP_ROUGH_DAYS}+ for a rough look (have {have}); the history grows "
+                             f"by one day each day, so expect a rough look in about {need} day(s)"}
     keys = [r["item_key"] for r in repo.query(
         "SELECT item_key FROM price_daily WHERE market_id=? AND day=? AND market_value>0 "
         "ORDER BY market_value * MIN(units_listed, 20) DESC LIMIT ?", (market_id, day_now, pool))]
@@ -260,7 +273,10 @@ def dips(repo, history, market_id: str, now: int, *, cut: float = 0.05, include_
     out = rows + (declining if include_declining else [])
     return {"items": out[:limit], "declining": declining[:limit] if not include_declining else [],
             "excluded_declining": len(declining) if not include_declining else 0, "estimate": True,
-            "days_of_history": have, "cut": cut,
-            "basis": (f"daily market values on this house (houses used: this one), up to 30 days ({have} day(s) here); "
+            "days_of_history": have, "cut": cut, "rough": rough, "days_full": DIP_MIN_DAYS,
+            "basis": (("ROUGH: only " + str(have) + " day(s) of daily prices (the full score needs "
+                       + str(DIP_MIN_DAYS) + "+): the usual daily move is a guess from very few days and the "
+                       "30-day trend filter needs " + str(DECLINE_MIN_DAYS) + "+ days; " if rough else "")
+                      + f"daily market values on this house (houses used: this one), up to 30 days ({have} day(s) here); "
                       f"average = {EWMA_SPAN}-day EWMA; dip = more than {DIP_Z} x the usual daily move and "
                       f"{DIP_DROP:.0%}+ below it")}

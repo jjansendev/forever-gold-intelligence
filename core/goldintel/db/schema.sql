@@ -798,3 +798,30 @@ CREATE TABLE IF NOT EXISTS supply_flow_batch (
     batch_id  INTEGER PRIMARY KEY,            -- the later snapshot of a pair, processed once
     prev      INTEGER NOT NULL                -- the snapshot it was paired with, -1 = none
 );
+
+-- Your sale / expiry / cancellation mail from before your auctions carried ids, matched to the
+-- Blizzard snapshot listing it most likely was (market/history_match.py). Kept apart from the exact
+-- id matches in own_auction_track; only unambiguous matches (status 'matched') are used.
+CREATE TABLE IF NOT EXISTS own_auction_hist_match (
+    mail_id        INTEGER PRIMARY KEY,        -- auction_mail row
+    character_id   INTEGER NOT NULL,
+    market_id      TEXT NOT NULL,
+    item_id        INTEGER NOT NULL,
+    quantity       INTEGER NOT NULL,
+    outcome        TEXT NOT NULL,              -- sold | expired | cancelled (from the mail)
+    outcome_at     INTEGER NOT NULL,           -- mail time
+    status         TEXT NOT NULL,              -- matched | ambiguous | no_match | no_evidence | pending
+    candidates     INTEGER NOT NULL DEFAULT 0, -- listings that fit the mail
+    confidence     TEXT,                       -- high (price matched) | medium (item, size, time only)
+    auction_ref    TEXT,                       -- bz:<auction id> of the matched listing
+    snap_scope     TEXT,
+    snap_seen      INTEGER,
+    snap_first_at  INTEGER,
+    snap_last_at   INTEGER,
+    snap_time_left TEXT,
+    snap_unit      INTEGER,
+    snap_floor     INTEGER,
+    snap_gone_at   INTEGER,
+    snap_class     TEXT,                       -- same verdicts as own_auction_track.snap_class
+    updated_at     INTEGER NOT NULL
+);
