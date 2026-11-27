@@ -21,7 +21,7 @@ ns.sell = S
 
 local FRESH = 120                          -- seconds a search/scan price counts as current for posting
 local DEFAULT_RULE = { min = 70, normal = 100, max = 300, mode = "match", below = "hold", keep = 0, cap = 0, dur = 2,
-                       craft_floor = true }
+                       craft_floor = true, max_expires = 3, ignore_short = true, cost_floor = true }
 
 local function num(v) if type(v) == "number" and not ns.isSecret(v) then return v end end
 
@@ -63,10 +63,71 @@ function ns.lowestOther(itemID)
   return A.others[itemID], ns.priceAge(itemID)
 end
 
+-- Posting v2: the price to match or undercut, ignoring other sellers' auctions with SHORT time left
+-- when your rule says so (they expire before anyone buys yours). nil = nobody else, or not read.
+function ns.postLowest(itemID, rule)
+  rule = rule or ns.ruleFor(itemID)
+  if rule.ignore_short and A.othersLong[itemID] ~= nil then
+    return A.othersLong[itemID] or nil, ns.priceAge(itemID)
+  end
+  return A.others[itemID], ns.priceAge(itemID)
+end
+
+-- true when the last search's only cheaper competitors were about to expire (so they were ignored)
+function ns.ignoredShort(itemID)
+  local rule = ns.ruleFor(itemID)
+  return rule.ignore_short and (A.othersShort[itemID] or 0) > 0 and A.others[itemID] ~= nil
+     and (A.othersLong[itemID] == false or A.others[itemID] < A.othersLong[itemID]) or false
+end
+
+-- Expiries in a row since your last sale of the item: the app's count (all characters, as of its
+-- data file) plus the auction mail this account read since then.
+function ns.expireStreak(itemID)
+  local base = D.ok() and type(GoldIntelData.xs) == "table" and tonumber(GoldIntelData.xs[itemID]) or 0
+  local since = D.ok() and tonumber(GoldIntelData.t) or 0
+  local ev = {}
+  for _, c in pairs(GoldIntelDB.characters or {}) do
+    for _, r in ipairs(type(c.returns) == "table" and c.returns or {}) do
+      if r.id == itemID and r.why == "expired" and (r.t or 0) > since then ev[#ev + 1] = { t = r.t, x = true } end
+    end
+    for _, r in ipairs(type(c.sales) == "table" and c.sales or {}) do
+      if r.id == itemID and (r.t or 0) > since then ev[#ev + 1] = { t = r.t, x = false } end
+    end
+  end
+  table.sort(ev, function(a, b) return a.t < b.t end)
+  local n = base
+  for _, e in ipairs(ev) do if e.x then n = n + 1 else n = 0 end end
+  return n
+end
+
+-- Your cost basis for the item (Flip/Craft Tracker, from the app): { cost, dep, src } per unit.
+function ns.costBasis(itemID)
+  local raw = D.ok() and type(GoldIntelData.cb) == "table" and GoldIntelData.cb[itemID]
+  if type(raw) ~= "string" then return nil end
+  local c, d, s = string.match(raw, "^(%d+),(%d+),(%a)")
+  if not c then return nil end
+  return { cost = tonumber(c), dep = tonumber(d), src = s == "c" and "craft" or "flip" }
+end
+
+local CUT = { neutral = 0.15, horde = 0.05, alliance = 0.05 }
+-- Lowest unit price that returns the cost basis plus the deposit you paid after this house's cut.
+function ns.costFloor(itemID, kind)
+  local cb = ns.costBasis(itemID)
+  if not cb or cb.cost <= 0 then return nil end
+  local cut = CUT[kind or D.currentKind()] or 0.15
+  return math.ceil((cb.cost + cb.dep) / (1 - cut)), cb
+end
+
 -- What to do with one unit of the item here: { action = "post"|"hold", price, why, rule }
 function ns.sellPrice(itemID, lowest)
   local rule = ns.ruleFor(itemID)
   if rule.hold then return { action = "hold", why = "your rule: never post", rule = rule } end
+  local streak = (rule.max_expires or 0) > 0 and ns.expireStreak(itemID) or 0
+  if (rule.max_expires or 0) > 0 and streak >= rule.max_expires then
+    return { action = "hold", rule = rule, expired = streak,
+             why = string.format("expired %d times in a row: not reposting (your rule: stop after %d; a sale resets it)",
+                                 streak, rule.max_expires) }
+  end
   local e = D.item(itemID) or {}
   local usual = e.med or e.mv
   local cat = GoldIntelDB.items[itemID]
@@ -77,7 +138,9 @@ function ns.sellPrice(itemID, lowest)
   end
   local lo, normal, hi = amt("min", "min_c"), amt("normal", "normal_c"), amt("max", "max_c")
   local craft = rule.craft_floor and D.craftFor and D.craftFor(itemID) or nil
-  local floor = math.max(vendor + 1, craft and craft.cost or 0, lo or 0)
+  local cf, cb = nil, nil
+  if rule.cost_floor then cf, cb = ns.costFloor(itemID) end
+  local floor = math.max(vendor + 1, craft and craft.cost or 0, lo or 0, cf or 0)
   if not lowest then
     if not normal then return { action = "hold", why = "no price to go on yet: search it first", rule = rule } end
     return { action = "post", price = math.max(floor, silver(normal)), why = "nobody else lists it: your normal price", rule = rule }
@@ -85,6 +148,11 @@ function ns.sellPrice(itemID, lowest)
   local target = rule.mode == "undercut" and (lowest - step(lowest)) or lowest
   if hi and target > hi then return { action = "post", price = math.max(floor, silver(hi)), why = "cheapest is above your max: max price", rule = rule } end
   if target < floor then
+    if cf and cf >= floor then
+      return { action = "hold", rule = rule, floor = cf,
+               why = "cheapest (" .. ns.money(lowest) .. ") is under your " .. (cb.src == "craft" and "craft" or "buy")
+                     .. " cost + fees (" .. ns.money(cf) .. "): hold. Turn off the cost floor in the app to override." }
+    end
     if rule.below == "min" and lo then return { action = "post", price = floor, why = "cheapest is under your min: min price", rule = rule } end
     return { action = "hold", why = "cheapest (" .. ns.money(lowest) .. ") is under your min (" .. ns.money(floor) .. "): hold", rule = rule }
   end
@@ -133,7 +201,7 @@ function ns.sellRows()
       local qty = b.have - (rule.keep or 0)
       if rule.cap and rule.cap > 0 then qty = math.min(qty, rule.cap - (S.posted[id] or 0)) end
       if qty > 0 then
-        local lowest, age = ns.lowestOther(id)
+        local lowest, age = ns.postLowest(id, rule)
         local p = ns.sellPrice(id, lowest)
         local fresh = age and age <= FRESH
         rows[#rows + 1] = { id = id, qty = qty, have = b.have, plan = p, fresh = fresh, skipped = S.skipped[id],
@@ -253,8 +321,10 @@ function ns.noteBrowse(id, price, owner)
   if not mine then return end
   if price < mine then
     A.others[id], A.browseAt[id], A.browseOnly[id] = price, ns.now(), nil
+    A.othersLong[id], A.othersShort[id] = nil, nil     -- a browse shows no time left: use its price
   elseif owner then
     A.others[id], A.browseAt[id], A.browseOnly[id] = nil, ns.now(), true
+    A.othersLong[id], A.othersShort[id] = nil, nil
   else
     return
   end
@@ -317,7 +387,7 @@ function ns.cancelRows()
   local rows = {}
   for _, a in ipairs(S.owned) do
     if not S.cancelled[a.auctionID] then
-      local lowest, age = ns.lowestOther(a.id)
+      local lowest, age = ns.postLowest(a.id)          -- auctions about to expire don't make you cancel
       if lowest and age and age <= 15 * 60 and lowest <= a.unit then   -- read in the last 15 minutes
         local p = ns.sellPrice(a.id, lowest)
         if p.action == "post" and p.price < a.unit then

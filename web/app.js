@@ -977,6 +977,9 @@ route("posting", "Posting & Sniper Rules", async () => {
   const rules = JSON.parse(JSON.stringify(d.rules));
   const msg = h("span", { class: "note" });
   const num = (v, w = 70) => h("input", { type: "number", value: v ?? "", style: { width: w + "px" } });
+  // on/off for a field; item and type rules also offer "same" (inherit)
+  const tri = (v, partial) => h("select", {}, (partial ? [["", "same"]] : []).concat([["1", "on"], ["0", "off"]])
+    .map(([k, l]) => h("option", { value: k, selected: (v === undefined || v === null ? "" : v ? "1" : "0") === k || (!partial && k === "1" && v === undefined) }, l)));
   function editor(r, partial) {
     const f = {
       min: num(r.min), normal: num(r.normal), max: num(r.max),
@@ -985,10 +988,13 @@ route("posting", "Posting & Sniper Rules", async () => {
       keep: num(r.keep, 60), cap: num(r.cap, 60),
       dur: h("select", {}, (partial ? [["", "same"]] : []).concat([["1", "12 h"], ["2", "24 h"], ["3", "48 h"]]).map(([v, l]) => h("option", { value: v, selected: String(r.dur ?? "") === v }, l))),
       hold: h("input", { type: "checkbox", checked: !!r.hold }),
+      max_expires: num(r.max_expires, 50),
+      ignore_short: tri(r.ignore_short, partial), cost_floor: tri(r.cost_floor, partial),
     };
     const read = () => {
       const o = {};
-      for (const k of ["min", "normal", "max", "keep", "cap"]) if (f[k].value !== "") o[k] = +f[k].value;
+      for (const k of ["min", "normal", "max", "keep", "cap", "max_expires"]) if (f[k].value !== "") o[k] = +f[k].value;
+      for (const k of ["ignore_short", "cost_floor"]) if (f[k].value !== "") o[k] = f[k].value === "1";
       for (const k of ["mode", "below"]) if (f[k].value) o[k] = f[k].value;
       if (f.dur.value) o.dur = +f.dur.value;
       if (f.hold.checked) o.hold = true;
@@ -998,7 +1004,10 @@ route("posting", "Posting & Sniper Rules", async () => {
     const row = h("div", { class: "toolbar", style: { flexWrap: "wrap" } },
       h("label", { title: "% of the usual (30-day median) price" }, "Min % ", f.min), h("label", {}, "Normal % ", f.normal), h("label", {}, "Max % ", f.max),
       h("label", {}, "Price ", f.mode), h("label", {}, "Under min ", f.below), h("label", { title: "leave this many in your bags" }, "Keep ", f.keep),
-      h("label", { title: "post at most this many (0 = all)" }, "Post up to ", f.cap), h("label", {}, "Duration ", f.dur), h("label", {}, f.hold, " never post"));
+      h("label", { title: "post at most this many (0 = all)" }, "Post up to ", f.cap), h("label", {}, "Duration ", f.dur), h("label", {}, f.hold, " never post"),
+      h("label", { title: "Stop reposting an item after this many expiries in a row (no sale in between, last 14 days, all your characters). 0 = never stop. A sale resets it." }, "Stop after expiries ", f.max_expires),
+      h("label", { title: "Ignore other sellers' auctions with under 30 minutes left when picking the price to match or undercut, and don't cancel over them: they expire before anyone buys yours." }, "Ignore expiring ", f.ignore_short),
+      h("label", { title: "Never post below what you paid (Flip Tracker) or the materials (Craft Tracker), plus the AH cut and the deposit you paid before. Off = your override." }, "Cost floor ", f.cost_floor));
     return { row, read };
   }
   const def = editor(rules.default, false);
@@ -1020,7 +1029,7 @@ route("posting", "Posting & Sniper Rules", async () => {
     catch (e) { msg.textContent = e.message; }
   }
   return h("div", { class: "grid" },
-    h("p", { class: "note" }, "How the addon prices what you sell. On the Auction House, the Sell tab lists your bags with these prices; Post next posts one auction per press, Cancel next cancels one undercut auction per press. Each item: its own rule, else its type's rule, else the default. Floors always apply: a vendor's price + 1c and, if you craft it, its material cost."),
+    h("p", { class: "note" }, "How the addon prices what you sell. On the Auction House, the Sell tab lists your bags with these prices; Post next posts one auction per press, Cancel next cancels one undercut auction per press. Each item: its own rule, else its type's rule, else the default. Floors always apply: a vendor's price + 1c and, if you craft it, its material cost. Posting v2: the cost floor (your buy or craft cost plus fees), stopping after N expiries in a row, and ignoring competitors about to expire can be turned off per type or item."),
     card(["Default", info("Min: never post below this % of the usual price; if the cheapest listing is lower you hold. Normal: the price when nobody else lists the item. Max: never above this. Match: post at the cheapest listing's price; on Forever the newest listing at a price sells first.")], def.row),
     card("By item type (blank = use the default)", ...cls.map((c) => h("div", {}, h("div", { class: "sub" }, c.label), c.e.row))),
     sniperCard(),
@@ -1091,18 +1100,26 @@ route("flips", "Flipping Opportunities", async () => {
       const d = await api("/api/flips?" + mq("&strategy=" + f.strategy + "&short=" + (f.short ? 1 : 0)));
       const riskN = { low: 0, medium: 1, high: 2 };
       const mp = f.minProfit ? parseMoney(f.minProfit) : 0;
+      const showDemoted = store.get("flip.demoted", false);
+      const nDemoted = d.opportunities.filter((o) => o.demoted).length;
       const rows = d.opportunities.filter((o) => o.expected_net_profit >= mp && (!f.minRoi || o.roi * 100 >= +f.minRoi)
-        && riskN[o.risk] <= riskN[f.maxRisk] && (!f.minConf || o.confidence >= +f.minConf));
+        && riskN[o.risk] <= riskN[f.maxRisk] && (!f.minConf || o.confidence >= +f.minConf) && (showDemoted || !o.demoted));
+      const demotedNote = nDemoted ? h("p", { class: "note", style: { color: "var(--warn)" } },
+        `${nDemoted} row(s) come from rules the Signal Scorecard demoted (they lost money after fees over enough signals): `,
+        Object.values(d.demoted_rules || {}).map((x) => `${x.dimension} ${x.value} (${x.n} signals, ${x.source}, net ${pct(x.mean_net, 1)})`).join("; "), ". ",
+        h("label", {}, h("input", { type: "checkbox", checked: showDemoted, onchange: (e) => { store.set("flip.demoted", e.target.checked); load(); } }), " show them (ranked last)"),
+        " · ", h("a", { href: "#/scorecard" }, "Scorecard")) : null;
       const why = (d.rejection_reasons || []).length
         ? h("div", { class: "card", style: { marginBottom: "10px" } }, h("h3", {}, "Why items were skipped"),
             ...d.rejection_reasons.map((r) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
               h("span", {}, r.reason), h("span", { class: "pill" }, r.count + " item" + (r.count === 1 ? "" : "s")))),
             h("p", { class: "note" }, "History builds up every hour from the shared data repo, which also keeps 30 days of daily history for the days this computer was off (auctionhouse.fyi adds little for Forever). Too few days yet? Tick “Short history” for provisional results from 3 days. Strategies that need a demand estimate also need Blizzard API data."))
         : null;
-      out.replaceChildren(h("p", { class: "note" }, `${d.evaluated} items evaluated, ${d.opportunities.length} pass the strategy${d.provisional ? ` (${d.provisional} provisional)` : ""}, ${rows.length} pass your filters. AH cut ${pct(d.fees.cut_rate[d.fees.house_type] ?? 0.15)} applied. Click a row for the calculation.`), why,
+      out.replaceChildren(h("p", { class: "note" }, `${d.evaluated} items evaluated, ${d.opportunities.length} pass the strategy${d.provisional ? ` (${d.provisional} provisional)` : ""}, ${rows.length} pass your filters. AH cut ${pct(d.fees.cut_rate[d.fees.house_type] ?? 0.15)} applied. Click a row for the calculation.`), why, demotedNote,
         table([
-          { key: "name", label: "Item", render: (r) => r.provisional
-              ? h("span", {}, qname(r.name, null, r.item_key), " ", h("span", { class: "pill warn", title: "Under the strategy's usual days of history; check the price chart before buying" }, "provisional"))
+          { key: "name", label: "Item", render: (r) => r.provisional || r.demoted
+              ? h("span", {}, qname(r.name, null, r.item_key), r.provisional ? [" ", h("span", { class: "pill warn", title: "Under the strategy's usual days of history; check the price chart before buying" }, "provisional")] : "",
+                  r.demoted ? [" ", h("span", { class: "pill bad", title: `The Scorecard demoted ${r.demoted.dimension} ${r.demoted.value}: it lost money after fees (${r.demoted.n} signals)` }, "demoted")] : "")
               : qname(r.name, null, r.item_key) },
           { key: "buy_below", label: "Buy ≤", num: true, render: (r) => money(r.buy_below) },
           { key: "units_available", label: "Units", num: true },
@@ -1146,6 +1163,7 @@ route("flips", "Flipping Opportunities", async () => {
       h("label", { title: "Let strategies run on 3+ days of history instead of their usual 7–30. Results are marked provisional (lower confidence, high risk). The addon's Deals tab follows this setting." }, short, " Short history"),
       h("button", { class: "primary", onclick: load }, "Apply")),
     desc, out,
+    capitalRankCard(() => strat.value),
     card(["Capital allocation", info("Greedy by risk-adjusted ROI with a 25% per-item cap; your reserve is never allocated.")],
       h("form", { class: "inline", onsubmit: runPlan }, h("label", {}, "Available gold ", bank), h("label", {}, "Emergency reserve ", reserve), h("label", {}, "Risk tolerance ", risk), h("button", { class: "primary" }, "Plan")), plan),
     h("p", { class: "note" }, "* Days to sell assumes you capture 25% of estimated demand (or your measured share: item page, Your sales at this house). Resale is anchored to the 30-day median, never to a current spike."));
@@ -1737,7 +1755,7 @@ route("crafting", "Crafting Profits", async () => {
           { key: "crafter", label: "Crafted by", render: (c) => c.crafter ? h("span", { title: c.crafters.length > 1 ? "Also known by: " + c.crafters.slice(1).join(", ") : "" }, c.crafter + (c.crafters.length > 1 ? ` +${c.crafters.length - 1}` : "")) : h("span", { class: "sub" }, "no character knows it yet") },
           { key: "capped_by", label: "Stopped by", render: (c) => c.capped_by || "budget / price" },
           { key: "swap", label: "", render: (c) => swapControl(c, p) }], p.crafts, { id: "craftbudget" }),
-        swapNotes(p),
+        swapNotes(p), craftCapitalSection(p),
         h("h4", { style: { margin: "12px 0 4px" } }, "Shopping list"),
         table([{ key: "name", label: "Material", render: (s) => h("a", { href: "#/item/" + s.item_id }, s.name || nmb(s.item_id)) },
           { key: "need", label: "Need", num: true }, { key: "have", label: "You have", num: true },
@@ -2723,8 +2741,108 @@ route("scorecard", "Signal Scorecard", async () => {
       { key: "best_price", label: "Best within", num: true, render: (r) => money(r.best_price ?? r.best_so_far) },
       { key: "return_at_horizon", label: "Return", num: true, render: (r) => r.return_at_horizon === undefined ? "" : trend(r.return_at_horizon) },
       { key: "status", label: "Result", render: (r) => h("span", { class: "pill " + (st[r.status] || "") }, r.status) }],
-      d.signals, { id: "scorecard", sort: { key: "at", asc: false }, empty: "No BUY signals recorded yet. They're recorded by the Alerts feature from now on." }));
+      d.signals, { id: "scorecard", sort: { key: "at", asc: false }, empty: "No BUY signals recorded yet. They're recorded by the Alerts feature from now on." }),
+    scorecardRulesCard());
 });
+
+// Scorecard v2: per rule, after fees, against a random pick from the same pool (flipping/scorecard.py)
+function scorecardRulesCard() {
+  const body = h("div", {}, loading("Scoring rules…"));
+  (async () => {
+    try {
+      const d = await api("/api/scorecard/rules?" + mq());
+      const ci = (c) => c ? `${pct(c[0], 1)} to ${pct(c[1], 1)}` : "n/a";
+      const vcls = { loses: "bad", worse_than_random: "warn", beats_random: "ok", profitable: "ok" };
+      const cols = [
+        { key: "value", label: "Rule / tag", render: (r) => r.dimension === "rule" ? h("strong", {}, r.value) : `${r.dimension}: ${r.value}` },
+        { key: "n", label: "Signals", num: true },
+        { key: "hit_rate", label: "Hit rate", num: true, render: (r) => pct(r.hit_rate) },
+        { key: "mean_net", label: "Net return", num: true, render: (r) => r.mean_net === null ? "n/a" : trend(r.mean_net) },
+        { key: "net_ci90", label: "90% range", render: (r) => r.n < 5 ? "too few" : ci(r.net_ci90) },
+        { key: "mean_baseline", label: "Random pick", num: true, render: (r) => r.mean_baseline === null ? "n/a" : trend(r.mean_baseline) },
+        { key: "mean_excess", label: "vs random", num: true, render: (r) => r.mean_excess === null ? "n/a" : trend(r.mean_excess) },
+        { key: "verdict", label: "Verdict", render: (r) => h("span", { class: "pill " + (vcls[r.verdict_code] || "") }, r.demoted ? "demoted: " + r.verdict : r.verdict) }];
+      const dem = Object.values(d.demoted || {});
+      body.replaceChildren(
+        h("p", { class: "note" }, `${d.evaluated} recorded signal(s) older than ${d.horizon_days} days scored (${d.pending} still pending), after the ${pct(d.cut_rate)} cut`
+          + `${d.evaluated ? `; the deposit you paid was known for ${d.deposit_known}` : ""}. A verdict needs ${d.min_signals}+ signals.`),
+        dem.length ? h("p", { class: "note", style: { color: "var(--warn)" } }, "Demoted (ranked last and hidden on the Flipping page, no alerts): "
+          + dem.map((x) => `${x.dimension} ${x.value} (${x.n} signals, ${x.source}, net ${pct(x.mean_net, 1)})`).join("; ")) : null,
+        h("h4", { style: { margin: "8px 0 4px" } }, "Recorded signals"),
+        table(cols, d.rules, { id: "scrules", empty: "No recorded BUY signals old enough to score yet." }),
+        h("h4", { style: { margin: "12px 0 4px" } }, `Replay of the last ${d.replay_days || 0} days (simulated, rough)`),
+        table(cols, d.replay, { id: "screplay", empty: "Not enough daily history at this house to replay the rules." }),
+        h("p", { class: "note" }, ...d.notes.map((n) => h("span", {}, "· " + n + " "))));
+    } catch (e) { body.replaceChildren(errorBox(e)); }
+  })();
+  return card(["Which rules make gold (Scorecard v2)", info("Each rule's signals scored after the AH cut (and the deposit you paid, when known), and compared with picking a random item of similar price at the same house on the same days.")], body);
+}
+
+// Capital-time ranking (flipping/capital.py): profit per gold per day, quarter-Kelly sizes, test buys.
+function capitalTable(r, extraCols = []) {
+  const e = r.estimate || {};
+  const g = r.gold_snapshot || {};
+  return h("div", {},
+    h("div", { class: "grid g4" },
+      h("div", {}, h("div", { class: "sub" }, "Bankroll" + (r.bankroll_source === "entered" ? " (entered)" : " (gold snapshot)")),
+        h("div", { class: "kpi" }, r.bankroll ? money(r.bankroll) : "unknown"),
+        h("div", { class: "sub" }, r.bankroll_source === "entered" ? (g.copper ? `snapshot: ${moneyText(g.copper)}` : "") : (g.observed_at ? `${g.characters} character(s), oldest ${age(g.observed_at)}` : g.note || ""))),
+      h("div", {}, h("div", { class: "sub" }, `Win probability (${e.p_basis})`), h("div", { class: "kpi" }, pct(e.p)), h("div", { class: "sub" }, e.p_label)),
+      h("div", {}, h("div", { class: "sub" }, `Loss on a losing trade (${e.loss_basis})`), h("div", { class: "kpi" }, pct(e.loss)), h("div", { class: "sub" }, e.loss_label)),
+      h("div", {}, h("div", { class: "sub" }, "Suggested spend"), h("div", { class: "kpi" }, money(r.spent)),
+        h("div", { class: "sub" }, `expected profit ${moneyText(r.expected_profit)} (estimate) · caps ${pct(r.max_item_pct)}/item, ${pct(r.max_group_pct)}/group`))),
+    table([
+      { key: "name", label: "Item", render: (x) => h("span", {}, x.name || x.key, x.direction ? h("span", { class: "sub" }, " " + x.direction) : "",
+          x.test_buy ? h("span", { class: "pill warn", title: x.test_reason }, " test buy") : "") },
+      ...extraCols,
+      { key: "profit_per_gold_day", label: "Profit / gold / day", num: true, sortVal: (x) => x.profit_per_gold_day ?? -1e9, render: (x) => x.profit_per_gold_day === null ? h("span", { class: "sub", title: "no days-to-sell estimate" }, "speed unknown") : pct(x.profit_per_gold_day, 1) },
+      { key: "roi", label: "Return (b)", num: true, render: (x) => pct(x.roi) },
+      { key: "days", label: "Days to sell*", num: true, render: (x) => x.days ?? "n/a" },
+      { key: "edge", label: "Edge", num: true, render: (x) => x.edge === null ? "n/a" : h("span", { class: x.edge > 0 ? "up" : "down", title: "p x b - (1 - p) x a" }, pct(x.edge, 1)) },
+      { key: "kelly_used", label: "¼-Kelly", num: true, render: (x) => h("span", { title: `full Kelly ${pct(x.kelly_full, 1)} of the bankroll` }, pct(x.kelly_used, 1)) },
+      { key: "group_label", label: "Group" },
+      { key: "suggested_units", label: "Buy", num: true, render: (x) => h("strong", { title: x.full_units ? `up to ${x.full_units} once it sells` : "" }, `${x.suggested_units} of ${x.units}`) },
+      { key: "suggested_cost", label: "Cost", num: true, render: (x) => money(x.suggested_cost) },
+      { key: "limited_by", label: "Limited by" }], r.rows, { id: "capitalrank", sort: { key: "profit_per_gold_day", asc: false }, empty: "Nothing to rank." }),
+    r.left_out ? h("p", { class: "note" }, r.left_out) : null,
+    h("p", { class: "note" }, ...r.notes.map((n) => h("span", {}, "· " + n + " "))));
+}
+
+function capitalRankCard(getStrategy) {
+  const cfg = store.get("capitalrank", { source: "flips", bankroll: "", item: 10, group: 30 });
+  const src = h("select", {}, [["flips", "Flipping opportunities"], ["cross", "Neutral ⇄ Faction flips"]].map(([v, l]) => h("option", { value: v, selected: v === cfg.source }, l)));
+  const bank = h("input", { type: "text", placeholder: "from gold snapshot", value: cfg.bankroll, style: { width: "130px" } });
+  const item = h("input", { type: "number", min: 1, max: 100, value: cfg.item, style: { width: "60px" } });
+  const group = h("input", { type: "number", min: 1, max: 100, value: cfg.group, style: { width: "60px" } });
+  const demoted = h("input", { type: "checkbox" });
+  const body = h("div", {}, h("p", { class: "note" }, "Ranks by profit per gold per day and sizes each buy with a quarter of the Kelly fraction, capped per item and per item group. Press Rank."));
+  async function run(e) {
+    if (e) e.preventDefault();
+    store.set("capitalrank", { source: src.value, bankroll: bank.value, item: +item.value || 10, group: +group.value || 30 });
+    body.replaceChildren(loading("Ranking…"));
+    try {
+      const b = bank.value.trim() ? parseMoney(bank.value) : "";
+      const r = await api("/api/capital-rank?" + mq(`&source=${src.value}&strategy=${getStrategy()}&bankroll=${b || ""}&item_pct=${Math.min(100, Math.max(1, +item.value || 10)) / 100}&group_pct=${Math.min(100, Math.max(1, +group.value || 30)) / 100}${demoted.checked ? "&demoted=1&check=1" : ""}`));
+      body.replaceChildren(capitalTable(r));
+    } catch (err) { body.replaceChildren(errorBox(err)); }
+  }
+  return card(["Rank by gold per day (¼-Kelly sizing)", info("Profit per gold per day = expected profit ÷ (gold tied up × days to sell): fast small margins can beat slow big ones. Sizes use your liquid gold (latest gold snapshot) unless you enter a bankroll. The win probability comes from your own Flip Tracker history; with too little history a stated conservative default is used and every buy becomes a small test buy.")],
+    h("form", { class: "inline", onsubmit: run }, h("label", {}, "From ", src), h("label", {}, "Bankroll ", bank), h("label", {}, "Max per item % ", item),
+      h("label", {}, "Max per group % ", group), h("label", { title: "Include rows from demoted rules (Flipping) or with returns over 300% (Neutral/Faction)" }, demoted, " include demoted / suspect"),
+      h("button", { class: "primary" }, "Rank")), body);
+}
+
+function craftCapitalSection(p) {
+  const body = h("div");
+  const btn = h("button", { title: "Rank these crafts by profit per gold per day and size them with quarter-Kelly", onclick: async () => {
+    body.replaceChildren(loading());
+    try {
+      const r = await post("/api/capital-rank/crafts", { crafts: p.crafts.map((c) => ({ recipe_id: c.recipe_id, name: c.name, crafts: c.crafts, cost: c.cost, profit: c.profit, output_item: c.output_item, days_to_sell: c.days_to_sell })) });
+      body.replaceChildren(capitalTable(r));
+    } catch (e) { body.replaceChildren(errorBox(e)); }
+  } }, "Rank by gold per day (¼-Kelly)");
+  return h("div", { style: { marginTop: "8px" } }, btn, body);
+}
 
 // ── Settings cards: notifications, remote view, streamer mode ───────────────
 function notifyCard() {

@@ -172,6 +172,10 @@ def build(svc, now: int | None = None) -> dict:
                         **({"w": c["why"]} if c.get("why") else {})} for c in cart]
     from .. import posting
     out["post"] = posting.for_addon(posting.load(repo))
+    try:                         # posting v2: cost basis (floor) and expiries in a row (stop reposting)
+        out.update(posting.for_addon_v2(svc, now))
+    except Exception as e:  # noqa: BLE001 - must not cost the whole file
+        log.warning("datafile posting v2: %s", e)
     if repo.get_setting(posting.SNIPER_SETTING):
         out["snipe"] = posting.sniper_load(repo)
     markets = [r["market_id"] for r in repo.query(
@@ -196,7 +200,8 @@ def build(svc, now: int | None = None) -> dict:
                     "deals": [{"id": int(o["item_key"]), "n": o.get("name") or "", "b": o["buy_below"],
                                "u": o["units_available"], "s": o["expected_resale_unit"], "p": o["expected_net_profit"],
                                **({"pv": 1} if o.get("provisional") else {})}
-                              for o in fl["opportunities"][:25] if _ID.match(o["item_key"])],
+                              for o in [x for x in fl["opportunities"] if not x.get("demoted")][:25]
+                              if _ID.match(o["item_key"])],
                     "watch": [int(r["item_key"]) for r in repo.query("SELECT item_key FROM watchlist WHERE market_id=?", (m,))
                               if _ID.match(r["item_key"])]}
         if kind != "neutral":

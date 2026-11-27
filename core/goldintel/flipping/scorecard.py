@@ -1,0 +1,338 @@
+"""Scorecard v2: which recommendation rules make gold after fees, compared with a random pick.
+
+Two sources of evidence, never mixed:
+  recorded  the BUY signals the Alerts feature actually raised (deal_alert, plus the rule and tags
+            stored with each one in signal_tag from now on). Outcome: the item's daily market value
+            `horizon` days later.
+  replay    a walk-forward replay of the flip strategies and the stockpile rule over the daily price
+            history: on each day a rule only sees the days before it. A rough check, labelled as
+            such: it buys at the daily market value (not the real listings) and has no demand check.
+For every signal: net return = (price at horizon x (1 - AH cut) - deposit per unit) / entry - 1. The
+deposit is the one you actually paid for that item (your sale mail) when known, else left out (and
+counted). Baseline = the average return of a random pick from the same pool: every other item at
+that house priced on both days, within 4x of the signal's price (and, for the replay, with the
+same history the rule requires). Returns are clipped to [-95%, +300%] so a mispriced 1c listing
+can't swing an average.
+
+Per rule (and per tag: risk, liquidity, provisional): number of signals, hit rate, mean net return
+and mean return over the baseline with 90% intervals (normal approximation). A verdict needs at
+least MIN_SIGNALS signals; below that the numbers are shown but nothing is claimed. A rule whose
+whole 90% interval of net return is below zero "loses money" and is demoted: its rows are ranked
+last and hidden behind a toggle on the Flipping page, and it raises no alerts.
+"""
+from __future__ import annotations
+
+import math
+import statistics
+from collections import defaultdict
+
+DAY_MS = 86_400_000
+MIN_SIGNALS = 20
+Z90 = 1.645
+CLIP = (-0.95, 3.0)
+BAND = 4.0                    # baseline pool: items priced within 4x of the signal's entry
+MIN_POOL = 5
+MIN_PRICE = 100               # replay: ignore items under 1s (junk listings dominate)
+REPLAY_DAYS = 120
+REPLAY_ITEMS = 400            # as many candidates as the Flipping page evaluates
+UNRECORDED = "flip (rule not recorded)"
+
+_MEMO: dict = {}
+_REPLAY: dict = {}
+
+
+def _clip(x: float) -> float:
+    return max(CLIP[0], min(CLIP[1], x))
+
+
+def ensure_table(repo) -> None:
+    repo.conn.execute("""CREATE TABLE IF NOT EXISTS signal_tag (
+        alert_key TEXT NOT NULL, created_at INTEGER NOT NULL, rule TEXT NOT NULL, strategy TEXT,
+        risk TEXT, liquidity TEXT, provisional INTEGER, confidence REAL,
+        PRIMARY KEY (alert_key, created_at))""")
+
+
+def record(repo, alert_key: str, created_at: int, rule: str, opp: dict | None) -> None:
+    """Store the rule and tags of a BUY signal the Alerts feature just announced."""
+    ensure_table(repo)
+    o = opp or {}
+    repo.conn.execute("INSERT OR REPLACE INTO signal_tag VALUES (?,?,?,?,?,?,?,?)",
+                      (alert_key, created_at, rule, o.get("strategy"), o.get("risk"), o.get("liquidity"),
+                       int(bool(o.get("provisional"))) if o else None, o.get("confidence")))
+
+
+def stats(rets: list[float], base: list[float | None], min_n: int = MIN_SIGNALS) -> dict:
+    n = len(rets)
+    out: dict = {"n": n, "wins": sum(1 for r in rets if r > 0)}
+    out["hit_rate"] = round(out["wins"] / n, 3) if n else None
+    out["mean_net"] = round(statistics.fmean(rets), 4) if n else None
+    ex = [r - b for r, b in zip(rets, base) if b is not None]
+    bs = [b for b in base if b is not None]
+    out["mean_baseline"] = round(statistics.fmean(bs), 4) if bs else None
+    out["mean_excess"] = round(statistics.fmean(ex), 4) if ex else None
+    out["n_with_baseline"] = len(ex)
+
+    def ci(xs):
+        if len(xs) < 5:
+            return None
+        se = statistics.stdev(xs) / math.sqrt(len(xs))
+        m = statistics.fmean(xs)
+        return [round(m - Z90 * se, 4), round(m + Z90 * se, 4)]
+    out["net_ci90"], out["excess_ci90"] = ci(rets), ci(ex)
+    out["demoted"] = False
+    if n < min_n:
+        out["verdict"] = f"too few signals to judge ({n} of {min_n} needed)"
+        out["verdict_code"] = "too_few"
+        return out
+    nci, eci = out["net_ci90"], out["excess_ci90"]
+    if nci and nci[1] < 0:
+        out["verdict"], out["verdict_code"], out["demoted"] = "loses money after fees", "loses", True
+    elif nci and nci[0] > 0 and eci and eci[0] > 0:
+        out["verdict"], out["verdict_code"] = "makes money and beats a random pick", "beats_random"
+    elif nci and nci[0] > 0:
+        out["verdict"], out["verdict_code"] = "makes money, but not clearly more than a random pick", "profitable"
+    elif eci and eci[1] < 0:
+        out["verdict"], out["verdict_code"] = "worse than a random pick (not clearly losing)", "worse_than_random"
+    else:
+        out["verdict"], out["verdict_code"] = "no clear result yet", "unclear"
+    return out
+
+
+def _deposits(repo) -> dict[str, float]:
+    """Deposit per unit you paid, from your sale mail (median per item)."""
+    per: dict[str, list[float]] = defaultdict(list)
+    for r in repo.query("SELECT item_id, quantity, deposit FROM auction_mail WHERE kind='sale' AND deposit>0 "
+                        "AND quantity>0 AND item_id IS NOT NULL"):
+        per[str(r["item_id"])].append(r["deposit"] / r["quantity"])
+    return {k: statistics.median(v) for k, v in per.items()}
+
+
+def _day_pairs(repo, market_id: str, d0: int, dh: int, cache: dict) -> dict[str, tuple[int, int]]:
+    k = (d0, dh)
+    if k not in cache:
+        rows = repo.query("""SELECT a.item_key, a.market_value v0, b.market_value vh FROM price_daily a
+                             JOIN price_daily b ON b.market_id=a.market_id AND b.item_key=a.item_key AND b.day=?
+                             WHERE a.market_id=? AND a.day=? AND a.market_value>0 AND b.market_value>0""",
+                          (dh, market_id, d0))
+        cache[k] = {r["item_key"]: (r["v0"], r["vh"]) for r in rows}
+    return cache[k]
+
+
+def _baseline(pairs: dict, entry: float, cut: float, dep_frac: float, exclude: str | None,
+              allowed: set | None = None) -> float | None:
+    rs = [_clip(vh * (1 - cut) / v0 - 1 - dep_frac) for key, (v0, vh) in pairs.items()
+          if key != exclude and entry / BAND <= v0 <= entry * BAND and (allowed is None or key in allowed)]
+    return statistics.fmean(rs) if len(rs) >= MIN_POOL else None
+
+
+def recorded(svc, market_id: str, horizon: int, cut: float) -> dict:
+    repo = svc.repo
+    ensure_table(repo)
+    now = svc.clock()
+    tags = {(r["alert_key"], r["created_at"]): r for r in repo.query("SELECT * FROM signal_tag")}
+    deps = _deposits(repo)
+    cache: dict = {}
+    groups: dict[tuple[str, str], tuple[list, list]] = defaultdict(lambda: ([], []))
+    signals, dep_known, pending = [], 0, 0
+    for r in repo.query("SELECT * FROM deal_alert WHERE kind='buy_signal' AND market_id=? ORDER BY created_at DESC "
+                        "LIMIT 2000", (market_id,)):
+        entry = r["value"]
+        if not entry:
+            continue
+        if (now - r["created_at"]) / DAY_MS < horizon:
+            pending += 1
+            continue
+        d0 = r["created_at"] // DAY_MS
+        h = repo.one("SELECT market_value v FROM price_daily WHERE market_id=? AND item_key=? AND day>? AND day<=? "
+                     "AND market_value>0 ORDER BY day DESC LIMIT 1", (market_id, r["item_key"], d0, d0 + horizon))
+        if not h:
+            continue
+        dep = deps.get(str(r["item_key"]).split("|")[0])
+        dep_known += dep is not None
+        dep_frac = (dep or 0) / entry
+        ret = _clip(h["v"] * (1 - cut) / entry - 1 - dep_frac)
+        base = _baseline(_day_pairs(repo, market_id, d0, d0 + horizon, cache), entry, cut, dep_frac, r["item_key"])
+        t = tags.get((r["alert_key"], r["created_at"]))
+        rule = t["rule"] if t else UNRECORDED
+        keys = [("rule", rule)]
+        if t:
+            keys += [(dim, str(t[dim])) for dim in ("risk", "liquidity") if t[dim]]
+            if t["provisional"] is not None:
+                keys.append(("provisional", "yes" if t["provisional"] else "no"))
+        for k in keys:
+            groups[k][0].append(ret)
+            groups[k][1].append(base)
+        signals.append({"item_key": r["item_key"], "at": r["created_at"], "rule": rule, "net_return": round(ret, 4),
+                        "baseline": round(base, 4) if base is not None else None})
+    return {"groups": groups, "evaluated": len(signals), "pending": pending, "deposit_known": dep_known,
+            "signals": signals}
+
+
+def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
+    """Walk-forward replay of the flip strategies and the stockpile rule over daily market values."""
+    from .engine import STRATEGIES
+    repo = svc.repo
+    today = svc.clock() // DAY_MS
+    # the same candidates the Flipping page evaluates: the most-listed items of the last 30 days
+    keys = {r["item_key"] for r in repo.query(
+        "SELECT item_key, MAX(units_listed) u FROM price_daily WHERE market_id=? AND day>=? GROUP BY item_key "
+        "ORDER BY u DESC LIMIT ?", (market_id, today - 30, REPLAY_ITEMS))}
+    series: dict[str, dict[int, int]] = defaultdict(dict)
+    for r in repo.query("SELECT item_key, day, market_value v FROM price_daily WHERE market_id=? AND day>=? "
+                        "AND market_value>0", (market_id, today - REPLAY_DAYS - 30)):
+        if r["item_key"] in keys:
+            series[r["item_key"]][r["day"]] = r["v"]
+    rules = {f"flip_{s.name}": s for s in STRATEGIES.values()}
+    rules["below_long_run_median"] = None
+    hits: dict[str, list[tuple[int, str, float]]] = defaultdict(list)     # rule -> (day, item, entry)
+    eligible: dict[tuple[str, int], set] = defaultdict(set)               # (rule, day) -> items in its pool
+    returns: dict[tuple[int, str], float] = {}
+    for key, s in series.items():
+        days = sorted(s)
+        last_hit: dict[str, int] = {}
+        for i, d in enumerate(days):
+            if d > today - horizon or d < today - REPLAY_DAYS:
+                continue
+            v = s[d]
+            vh = next((s[x] for x in range(d + horizon, d, -1) if x in s), None)
+            if vh is None or v < MIN_PRICE:
+                continue
+            past = [s[x] for x in days[max(0, i - 30):i] if x >= d - 30]
+            if len(past) < 3:
+                continue
+            returns[(d, key)] = vh * (1 - cut) / v - 1
+            med = statistics.median(past)
+            mean = statistics.fmean(past)
+            vol = statistics.pstdev(past) / mean if mean else 1
+            for name, st in rules.items():
+                need = 14 if st is None else st.min_history_days
+                if len(past) < min(need, 30):
+                    continue
+                eligible[(name, d)].add(key)
+                if st is None:
+                    old = s.get(next((x for x in days[:i] if x >= d - 30), d))
+                    trend = (past[-1] / old - 1) if old else 0
+                    hit = v <= 0.8 * med and trend > -0.1 and vol < 0.3
+                else:
+                    hit = vol <= st.max_volatility and v <= med * (1 - cut) / (1 + st.min_roi)
+                if hit and d >= last_hit.get(name, -10**9) + horizon:      # one signal per item per horizon
+                    last_hit[name] = d
+                    hits[name].append((d, key, v))
+    import bisect
+    pools: dict[tuple[str, int], tuple[list, list]] = {}
+
+    def pool(name: str, d: int):
+        """(entry prices sorted, prefix sums of clipped returns) of a rule's pool on a day."""
+        k = (name, d)
+        if k not in pools:
+            xs = sorted((series[i][d], _clip(returns[(d, i)])) for i in eligible[k] if (d, i) in returns)
+            pre = [0.0]
+            for _, r in xs:
+                pre.append(pre[-1] + r)
+            pools[k] = ([x for x, _ in xs], pre)
+        return pools[k]
+    groups = {}
+    for name in rules:
+        rets, base = [], []
+        for d, key, v in hits.get(name, []):
+            r = _clip(returns[(d, key)])
+            rets.append(r)
+            prices, pre = pool(name, d)
+            lo, hi = bisect.bisect_left(prices, v / BAND), bisect.bisect_right(prices, v * BAND)
+            n = hi - lo - 1                                    # without the signal's own item
+            base.append((pre[hi] - pre[lo] - r) / n if n >= MIN_POOL else None)
+        groups[("rule", name)] = (rets, base)
+    return {"groups": groups, "days": REPLAY_DAYS, "items": len(series)}
+
+
+def _table(groups: dict, source: str) -> list[dict]:
+    out = []
+    for (dim, val), (rets, base) in groups.items():
+        out.append({"dimension": dim, "value": val, "source": source, **stats(rets, base)})
+    out.sort(key=lambda x: (x["dimension"] != "rule", x["dimension"], -x["n"]))
+    return out
+
+
+def evaluate(svc, market_id: str, horizon: int = 7, with_replay: bool = True) -> dict:
+    from ..services import FEES
+    from ..market.analysis import data_token
+    cut = FEES.cut_rate.get(svc.house_type(market_id), 0.15)
+    ensure_table(svc.repo)
+    n_alerts = svc.repo.one("SELECT COUNT(*) n, MAX(created_at) t FROM deal_alert WHERE kind='buy_signal' AND market_id=?",
+                            (market_id,))
+    key = (getattr(svc.repo, "path", id(svc.repo)), market_id, horizon, with_replay, data_token(svc.repo),
+           n_alerts["n"], n_alerts["t"], svc.clock() // 3_600_000)
+    if key in _MEMO:
+        return _MEMO[key]
+    rec = recorded(svc, market_id, horizon, cut)
+    rows = _table(rec["groups"], "recorded")
+    rep = None
+    if with_replay:                     # daily prices: replay once a day per house (it takes a second or two)
+        rkey = (key[0], market_id, horizon, svc.clock() // DAY_MS)
+        rep = _REPLAY.get(rkey)
+        if rep is None:
+            rep = replay(svc, market_id, horizon, cut)
+            if len(_REPLAY) > 16:
+                _REPLAY.clear()
+            _REPLAY[rkey] = rep
+    rep_rows = _table(rep["groups"], "replay") if rep else []
+    demoted = {}
+    for r in rows + rep_rows:
+        if not r["demoted"]:
+            continue
+        k = (r["dimension"], r["value"])
+        # recorded evidence wins over the replay when it has enough signals
+        if r["source"] == "replay" and any(x["dimension"] == r["dimension"] and x["value"] == r["value"]
+                                           and x["verdict_code"] != "too_few" for x in rows):
+            continue
+        demoted[f"{k[0]}:{k[1]}"] = {"dimension": k[0], "value": k[1], "source": r["source"], "n": r["n"],
+                                     "mean_net": r["mean_net"], "net_ci90": r["net_ci90"]}
+    tested = sum(1 for r in rows + rep_rows if r["verdict_code"] != "too_few")
+    res = {"horizon_days": horizon, "cut_rate": cut, "min_signals": MIN_SIGNALS, "rules": rows, "replay": rep_rows,
+           "replay_days": rep["days"] if rep else None, "evaluated": rec["evaluated"], "pending": rec["pending"],
+           "deposit_known": rec["deposit_known"], "demoted": demoted,
+           "notes": [
+               "net return = price after the horizon minus the AH cut and the deposit you paid for that item "
+               "(from your sale mail; left out when unknown), vs the signal's price",
+               "baseline = the average return of a random item at this house priced within 4x of the signal, "
+               "over the same days: the gap shows whether the rule picks better than chance",
+               f"a verdict needs {MIN_SIGNALS}+ signals; 90% intervals use a normal approximation. With "
+               f"{tested} verdicts on this page, about {tested // 10} could look significant by chance",
+               "replay: walk-forward over daily market values, one signal per item per horizon; buys at the "
+               "daily value, not real listings, and ignores demand. A rough check, not a record",
+               "a rule whose whole 90% interval of net return is below zero is demoted: ranked last and "
+               "hidden on the Flipping page (a toggle shows it), and it raises no alerts"]}
+    if len(_MEMO) > 16:
+        _MEMO.clear()
+    _MEMO[key] = res
+    return res
+
+
+def demotions(svc, market_id: str) -> dict:
+    """{'rule:flip_balanced': {...}, 'risk:high': {...}} for the rules the scorecard demoted. Recorded
+    signals only plus the replay; cheap after the first call (memoised per data change and hour)."""
+    try:
+        return evaluate(svc, market_id)["demoted"]
+    except Exception:  # noqa: BLE001 - a scorecard failure must never break the flip list
+        return {}
+
+
+def apply(svc, market_id: str, opps: list[dict], signals: list[dict]) -> dict:
+    """Mark (and rank last) the opportunities and BUY signals that a demoted rule produced."""
+    dem = demotions(svc, market_id)
+    if not dem:
+        return dem
+
+    def why(o: dict) -> dict | None:
+        keys = [f"rule:flip_{o.get('strategy')}", f"risk:{o.get('risk')}", f"liquidity:{o.get('liquidity')}",
+                f"provisional:{'yes' if o.get('provisional') else 'no'}"]
+        return next((dem[k] for k in keys if k in dem), None)
+    for o in opps:
+        d = why(o)
+        if d:
+            o["demoted"] = d
+    opps.sort(key=lambda o: bool(o.get("demoted")))           # stable: demoted last, order kept otherwise
+    for s in signals:
+        if s.get("signal") == "BUY_NOW" and f"rule:{s.get('rule')}" in dem:
+            s["demoted"] = dem[f"rule:{s.get('rule')}"]
+    return dem
