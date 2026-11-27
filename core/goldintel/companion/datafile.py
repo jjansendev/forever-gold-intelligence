@@ -160,24 +160,7 @@ def build(svc, now: int | None = None) -> dict:
         last = repo.get_setting("app_update_result") or {}
         out["addon"] = {"v": av, "restart": bool((last.get("addon") or {}).get("restart_wow"))}
     out["app"] = f"http://127.0.0.1:{int(os.environ.get('GOLDINTEL_PORT') or 8765)}"     # for "Show in the app"
-    mp = mail_plan(repo)
-    if mp:
-        out["mailPlan"] = mp
-    cart = repo.get_setting("cart") or []
-    if cart:
-        # house kinds as the addon names them: neutral | alliance | horde
-        # g = group (why you're buying it), w = short note (recipe, event...); at may be "vendor"
-        out["cart"] = [{"k": c["k"], "id": int(c["id"]), "q": int(c["q"]), "max": int(c["max"]), "at": c["from"],
-                        "to": c.get("to") or "", "s": int(c.get("sell") or 0), "g": c.get("group") or "cross",
-                        **({"w": c["why"]} if c.get("why") else {})} for c in cart]
-    from .. import posting
-    out["post"] = posting.for_addon(posting.load(repo))
-    try:                         # posting v2: cost basis (floor) and expiries in a row (stop reposting)
-        out.update(posting.for_addon_v2(svc, now))
-    except Exception as e:  # noqa: BLE001 - must not cost the whole file
-        log.warning("datafile posting v2: %s", e)
-    if repo.get_setting(posting.SNIPER_SETTING):
-        out["snipe"] = posting.sniper_load(repo)
+    out.update(user_state(svc, now))
     markets = [r["market_id"] for r in repo.query(
         "SELECT DISTINCT market_id FROM price_daily WHERE day>=? AND market_id NOT LIKE '%.provisional%'", (today - 14,))]
     for m in markets:
@@ -225,15 +208,9 @@ def build(svc, now: int | None = None) -> dict:
         mk["toVendor"] = [{"id": int(o["item_id"]), "n": o.get("name") or "", "b": o.get("max_unit") or o.get("cheapest") or 0,
                            "s": o.get("vendor_sell") or 0, "u": o.get("units") or 0}
                           for o in (vf.get("ah_to_vendor") or [])[:15] if o.get("item_id")]
-        wants = [(int(w["rid"]), int(w["n"])) for w in (repo.get_setting("shopping.list") or [])
-                 if str(w.get("rid", "")).isdigit() and int(w.get("n") or 0) > 0]
-        if wants:
-            try:
-                sl = svc.shopping_list(m, wants, craft_intermediates=bool(repo.get_setting("shopping.craft", True)))
-                mk["shopping"] = [{"id": int(x["item"]), "q": x["qty"], "max": x.get("max_unit") or 0,
-                                   "src": x.get("source") or ""} for x in sl["buy"]]
-            except Exception as e:  # noqa: BLE001
-                log.warning("datafile shopping %s: %s", m, e)
+        shop = shopping_for(svc, m)
+        if shop is not None:
+            mk["shopping"] = shop
         try:
             cr = svc.crafting(m)["all"]
         except Exception as e:  # noqa: BLE001
@@ -246,6 +223,54 @@ def build(svc, now: int | None = None) -> dict:
                 rec[int(r["recipe_id"])] = f"{int(r['material_cost'])},{int(r['profit'] or 0)},{int(out_id)}"
         mk["recipes"] = rec
         out["markets"][kind] = mk
+    for r in repo.query("SELECT item_id, MIN(price) p FROM vendor_price GROUP BY item_id"):
+        if r["p"]:
+            out["vendor"][int(r["item_id"])] = int(r["p"])
+    return out
+
+
+def shopping_for(svc, market_id: str) -> list | None:
+    """The shopping list's buys at one house (None: no list, or it couldn't be priced)."""
+    repo = svc.repo
+    wants = [(int(w["rid"]), int(w["n"])) for w in (repo.get_setting("shopping.list") or [])
+             if str(w.get("rid", "")).isdigit() and int(w.get("n") or 0) > 0]
+    if not wants:
+        return None
+    try:
+        sl = svc.shopping_list(market_id, wants, craft_intermediates=bool(repo.get_setting("shopping.craft", True)))
+        return [{"id": int(x["item"]), "q": x["qty"], "max": x.get("max_unit") or 0,
+                 "src": x.get("source") or ""} for x in sl["buy"]]
+    except Exception as e:  # noqa: BLE001
+        log.warning("datafile shopping %s: %s", market_id, e)
+        return None
+
+
+# Top-level keys that come from what you set in the app (cart, rules, plans), not from prices.
+# Sending the cart rewrites only these into the last full build: seconds, not minutes.
+USER_KEYS = ("ack", "mailPlan", "cart", "post", "cb", "xs", "snipe", "route")
+
+
+def user_state(svc, now: int) -> dict:
+    repo = svc.repo
+    out: dict = {"ack": {str(k): int(v) for k, v in (repo.get_setting("sv_ack", {}) or {}).items()}}
+    mp = mail_plan(repo)
+    if mp:
+        out["mailPlan"] = mp
+    cart = repo.get_setting("cart") or []
+    if cart:
+        # house kinds as the addon names them: neutral | alliance | horde
+        # g = group (why you're buying it), w = short note (recipe, event...); at may be "vendor"
+        out["cart"] = [{"k": c["k"], "id": int(c["id"]), "q": int(c["q"]), "max": int(c["max"]), "at": c["from"],
+                        "to": c.get("to") or "", "s": int(c.get("sell") or 0), "g": c.get("group") or "cross",
+                        **({"w": c["why"]} if c.get("why") else {})} for c in cart]
+    from .. import posting
+    out["post"] = posting.for_addon(posting.load(repo))
+    try:                         # posting v2: cost basis (floor) and expiries in a row (stop reposting)
+        out.update(posting.for_addon_v2(svc, now))
+    except Exception as e:  # noqa: BLE001 - must not cost the whole file
+        log.warning("datafile posting v2: %s", e)
+    if repo.get_setting(posting.SNIPER_SETTING):
+        out["snipe"] = posting.sniper_load(repo)
     act = repo.get_setting("route.active")
     if act:
         try:
@@ -260,10 +285,52 @@ def build(svc, now: int | None = None) -> dict:
                                 "set": int((act.get("set_at") or 0) // 1000)}
         except Exception as e:  # noqa: BLE001
             log.warning("datafile route: %s", e)
-    for r in repo.query("SELECT item_id, MIN(price) p FROM vendor_price GROUP BY item_id"):
-        if r["p"]:
-            out["vendor"][int(r["item_id"])] = int(r["p"])
     return out
+
+
+def cache_path(db_path: str) -> Path:
+    """The last full build, kept beside the database so a cart send can reuse it."""
+    return Path(str(db_path) + ".addondata.json")
+
+
+def save_cache(db_path: str, data: dict) -> None:
+    import json as _json
+    p = cache_path(db_path)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(_json.dumps(data, separators=(",", ":")))
+    os.replace(tmp, p)
+
+
+def quick_write(db_path: str, out_path: Path, now: int | None = None) -> dict | None:
+    """Rewrite the file from the last full build with your current cart, shopping list, rules and
+    plans. None when there's no full build to start from (then a full build is needed)."""
+    import json as _json
+    from ..services import Services
+    p = cache_path(db_path)
+    if not p.exists():
+        return None
+    try:
+        data = _json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+    repo = SQLiteRepository(db_path)
+    try:
+        svc = Services(repo)
+        now = now or svc.clock()
+        for k in USER_KEYS:
+            data.pop(k, None)
+        data.update(user_state(svc, now))
+        data["t"] = now // 1000
+        for kind, mk in (data.get("markets") or {}).items():
+            shop = shopping_for(svc, mk.get("id") or "")
+            if shop is None:
+                mk.pop("shopping", None)
+            else:
+                mk["shopping"] = shop
+        size = write(Path(out_path), data)
+        return {"bytes": size, "markets": {k: len(v.get("items") or {}) for k, v in data["markets"].items()}}
+    finally:
+        repo.close()
 
 
 # ── Lua rendering ──────────────────────────────────────────────────────────
@@ -360,6 +427,10 @@ def _child_main(db_path: str, out_path: str) -> None:
     try:
         data = build(Services(repo))
         size = write(Path(out_path), data)
+        try:
+            save_cache(db_path, data)
+        except OSError as e:
+            log.warning("addon data cache: %s", e)
         print(_json.dumps({"bytes": size, "markets": {k: len(v["items"]) for k, v in data["markets"].items()}}))
     finally:
         repo.close()
@@ -394,6 +465,7 @@ class DataFileWorker:
     def __init__(self, db_path: str, sv_path_fn, every_s: float = 120, min_gap_s: float = 300) -> None:
         self.db_path, self.sv_path_fn, self.every_s, self.min_gap_s = db_path, sv_path_fn, every_s, min_gap_s
         self._wake = threading.Event()
+        self._lock = threading.Lock()          # one writer of the file at a time
         self._last_token = None
         self._last_at = 0.0
 
@@ -402,19 +474,48 @@ class DataFileWorker:
         self._wake.set()
 
     def write_soon(self) -> bool:
-        """Write the file now, in the background (building it can take a while on a big database).
-        Returns False when a write started this way is still running."""
-        if getattr(self, "_writing", False):
-            return False
-        self._writing = True
-
+        """Write the file now, in the background. Your cart, shopping list, rules and plans are patched
+        into the last full build (about a second); a full build runs only when there's none yet."""
         def go() -> None:
-            try:
-                self.run_once(force=True)
-            finally:
-                self._writing = False
+            st = self.quick_once()
+            if st.get("state") != "ok" and not getattr(self, "_writing", False):
+                self._writing = True
+                try:
+                    self.run_once(force=True)
+                finally:
+                    self._writing = False
         threading.Thread(target=go, name="goldintel-addondata-now", daemon=True).start()
         return True
+
+    def quick_once(self) -> dict:
+        repo = SQLiteRepository(self.db_path)
+        try:
+            target = addon_dir(self.sv_path_fn())
+            if target is None:
+                st = {"state": "no_addon", "checked_at": now_ms()}
+                repo.set_setting("addon_data", st)
+                return st
+            t0 = time.monotonic()
+            with self._lock:
+                res = quick_write(self.db_path, target / FILE)
+            if res is None:
+                return {"state": "no_cache"}
+            prev = repo.get_setting("addon_data") or {}
+            st = {"state": "ok", "path": str(target / FILE), "written_at": now_ms(), "bytes": res["bytes"],
+                  "markets": res["markets"], "seconds": round(time.monotonic() - t0, 1), "where": "quick",
+                  "prices_at": prev.get("prices_at") or prev.get("written_at")}
+            repo.set_setting("addon_data", st)
+            return st
+        except Exception as e:  # noqa: BLE001
+            log.warning("addon data quick write: %s", e)
+            st = {"state": "error", "error": str(e)[:300], "checked_at": now_ms()}
+            try:
+                repo.set_setting("addon_data", st)
+            except Exception:  # noqa: BLE001
+                pass
+            return st
+        finally:
+            repo.close()
 
     def run_once(self, force: bool = False) -> dict:
         from ..market.analysis import data_token
@@ -440,12 +541,20 @@ class DataFileWorker:
             where = "separate process"
             if res is None:                 # Windows app (frozen) or the child failed: build here
                 data = build(Services(repo))
-                res = {"bytes": write(target / FILE, data), "markets": {k: len(v["items"]) for k, v in data["markets"].items()}}
+                with self._lock:
+                    res = {"bytes": write(target / FILE, data), "markets": {k: len(v["items"]) for k, v in data["markets"].items()}}
+                try:
+                    save_cache(self.db_path, data)
+                except OSError as e:
+                    log.warning("addon data cache: %s", e)
                 where = "app"
+            with self._lock:                # the build read your cart when it started: put in the latest one
+                res = quick_write(self.db_path, target / FILE) or res
             self._last_token, self._last_at = token, time.monotonic()
             self._last_secs = time.monotonic() - t0
             st = {"state": "ok", "path": str(target / FILE), "written_at": now_ms(), "bytes": res["bytes"],
-                  "markets": res["markets"], "seconds": round(time.monotonic() - t0, 1), "where": where}
+                  "markets": res["markets"], "seconds": round(time.monotonic() - t0, 1), "where": where,
+                  "prices_at": now_ms()}
             repo.set_setting("addon_data", st)
             return st
         except Exception as e:  # noqa: BLE001

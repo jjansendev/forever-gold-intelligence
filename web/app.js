@@ -1624,9 +1624,10 @@ const Cart = {
     }
     this.changed();
   },
-  // the app writes the file in the background; ask until it says it's done (up to 2 minutes)
+  // the app writes the file in the background; ask until it says it's done. Usually a second or two;
+  // the very first send builds all the price data too (minutes on a big database)
   async waitForFile(since) {
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < 400; i++) {
       await new Promise((res) => setTimeout(res, 1500));
       let st;
       try { st = await apiFetch("/api/addon-data"); } catch { continue; }
@@ -1634,7 +1635,7 @@ const Cart = {
       if (done) { this.sending = false; this.sent = st; this.changed(); if (st.state === "ok") toast("Cart sent to the game. In WoW: /gi save"); return; }
     }
     this.sending = false;
-    this.sent = { state: "error", error: "the app is still writing the file; check Settings → In-game data" };
+    this.sent = { state: "error", error: "the app is still building the price data; it will finish on its own (see Settings → In-game data)" };
     this.changed();
   },
   put(e) {
@@ -1727,7 +1728,7 @@ function cartCard(onlyGroup) {
     const sumProfit = (rows) => rows.reduce((a, c) => a + (lineProfit(c) ?? 0), 0);
     const flagged = (c) => c.check && c.check.flags.some((f) => f !== "vendor");
     const st = Cart.sent;
-    const sent = Cart.sending ? "Writing the in-game file… (this can take up to a minute with a lot of price data)"
+    const sent = Cart.sending ? "Writing the in-game file…"
       : st ? (st.state === "ok" ? `✓ Sent at ${new Date(st.written_at).toLocaleTimeString()}. In WoW: /gi save (or /reload), then open the Auction House at the house to buy at: Gold Intel window → Cart, grouped like here. Click a row, then Buy.`
       : st.state === "no_addon" ? "Couldn't find the addon folder to write to. Check Settings → In-game data (the app needs to know where WoW is)."
       : st.state === "disabled" ? "The in-game data file is turned off in this app (GOLDINTEL_ADDON_DATA=0)."

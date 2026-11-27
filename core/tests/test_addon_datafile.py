@@ -101,3 +101,37 @@ def test_drop_data_for_tooltips():
     assert d["n"][1036] == "42|2589:0.5:1.5;4306:0.1:0"        # best-sampled per item; low samples left out
     assert d["o"][1731] == "15|2770:1.0:2.2"
     assert "[1036]=" in to_lua(d)
+
+
+def test_cart_send_patches_the_last_build_quickly(tmp_path, market_db):
+    """Sending the cart reuses the last full build (prices) and only rewrites your own state."""
+    import time as _t
+    db = tmp_path / "q.db"
+    market_db.repo.conn.commit()
+    market_db.repo.conn.execute(f"VACUUM INTO '{db}'")
+    sv = tmp_path / "_forever_" / "WTF" / "Account" / "A" / "SavedVariables" / "GoldIntel.lua"
+    sv.parent.mkdir(parents=True)
+    addon = tmp_path / "_forever_" / "Interface" / "AddOns" / "GoldIntel"
+    addon.mkdir(parents=True)
+    w = datafile.DataFileWorker(str(db), lambda: str(sv), min_gap_s=0)
+    assert w.quick_once()["state"] == "no_cache"                    # nothing built yet: needs a full build
+    assert w.run_once(force=True)["state"] == "ok" and datafile.cache_path(str(db)).exists()
+    before = (addon / "GoldIntelData.lua").read_text()
+    assert "cart=" not in before
+    repo = SQLiteRepository(str(db))
+    repo.set_setting("cart", [{"k": "c1", "id": 2589, "q": 20, "max": 150, "from": "horde", "to": "", "sell": 0,
+                               "group": "craft", "why": "test"}])
+    repo.commit()
+    repo.close()
+    t0 = _t.monotonic()
+    st = w.quick_once()
+    assert st["state"] == "ok" and st["where"] == "quick" and _t.monotonic() - t0 < 5
+    after = (addon / "GoldIntelData.lua").read_text()
+    assert "cart=" in after
+    # the price part is the same build
+    import re as _re
+    strip = lambda t: _re.sub(r"\n(cart|t)=.*", "", t)
+    assert strip(before).count("items=") == strip(after).count("items=")
+    if luarun.find_lib():
+        L = luarun.Lua()
+        assert L.run((after + "assert(GoldIntelData.cart[1].id == 2589 and GoldIntelData.cart[1].q == 20)").encode(), "c") is None
