@@ -250,9 +250,10 @@ class SQLiteRepository(AppRepoMixin):
         r2 = self.conn.execute(
             """SELECT b.observed_at FROM ingest_batch b WHERE b.market_id=? AND b.source=? AND b.scope=?
                AND b.complete=1 AND b.observed_at>? AND b.observed_at<=?
-               AND NOT EXISTS (SELECT 1 FROM auction_observation o WHERE o.batch_id=b.batch_id AND o.item_key=?)
                ORDER BY b.observed_at DESC LIMIT 1""",
-            (market_id, r["source"], r["scope"], last_seen, until, item_key)).fetchone()
+            (market_id, r["source"], r["scope"], last_seen, until)).fetchone()
+        # No "and the item isn't in it" check needed: `last_seen` is the item's newest observation, so a
+        # newer batch can't contain it. (That check scanned every row of the batch: seconds per page.)
         return r2[0] if r2 else None
 
     # ── derived ─────────────────────────────────────────────────────────────
