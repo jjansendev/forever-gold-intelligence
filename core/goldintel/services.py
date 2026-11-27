@@ -1814,6 +1814,8 @@ class Services:
             res["errors"] = [f"crafting: {e}"]
         fl = self.flips(market_id, "balanced")
         res["best_flip"] = fl["opportunities"][0] if fl["opportunities"] else None
+        if not fl["opportunities"] and fl.get("rejection_reasons"):
+            res["best_flip_reason"] = fl["rejection_reasons"][0]["reason"]
         movers = [s for s in self.search_items(market_id, limit=200) if s["live"] and s["trend_7d"] is not None]
         movers.sort(key=lambda s: -abs(s["trend_7d"]))
         res["movers"] = movers[:10]

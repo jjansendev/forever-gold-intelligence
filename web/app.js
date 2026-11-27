@@ -445,7 +445,7 @@ function noMarket() {
 route("overview", "Overview", async () => {
   const o = await api("/api/overview?" + mq());
   const k = (title, v, sub, tip) => card([title, tip ? info(tip) : null], h("div", { class: "kpi" }, v), h("div", { class: "sub" }, sub));
-  const best = (title, item, body) => card(title, item ? body(item) : h("div", { class: "empty" }, "Nothing qualifies with current data."));
+  const best = (title, item, body, why) => card(title, item ? body(item) : h("div", { class: "empty" }, why ? `Nothing yet: most items ${why}.` : "Nothing qualifies with current data."));
   const brief = h("div", {}, loading("Writing briefing…"));
   const loadBrief = async (ai) => {
     brief.replaceChildren(loading(ai ? "Asking the AI model…" : "Writing briefing…"));
@@ -472,7 +472,7 @@ route("overview", "Overview", async () => {
       best("Best crafting", o.best_craft, (c) => h("div", {}, h("div", { class: "kpi" }, money(c.profit)),
         h("div", { class: "sub" }, `${c.name} · ROI ${pct(c.roi)} · data `, fresh(c.data_as_of)), h("div", { class: "sub" }, "Estimate after AH cut"))),
       best("Best flip", o.best_flip, (f) => h("div", {}, h("div", { class: "kpi" }, money(f.expected_net_profit)),
-        h("div", { class: "sub" }, `${f.name || f.item_key} · buy ≤ `, money(f.buy_below), ` · ROI ${pct(f.roi)} · risk ${f.risk}`)))),
+        h("div", { class: "sub" }, `${f.name || f.item_key} · buy ≤ `, money(f.buy_below), ` · ROI ${pct(f.roi)} · risk ${f.risk}`)), o.best_flip_reason)),
     h("div", { class: "grid g2" },
       best("Best Neutral ⇄ Faction flip", o.best_cross, (c) => h("a", { href: "#/cross", style: { color: "inherit", textDecoration: "none" } },
         h("div", { class: "kpi" }, money(c.profit)),
@@ -1002,14 +1002,20 @@ route("intel", "Market Intelligence", async () => {
   if (!state.market) return noMarket();
   const [f, watch, alerts] = await Promise.all([api("/api/flips?" + mq("&strategy=balanced")), api("/api/watchlist"), api("/api/alerts")]);
   const order = { BUY_NOW: 0, SELL_NOW: 1, STOCKPILE: 2, HOLD: 3, AVOID: 4, WATCH: 5 };
+  // WATCH = "no edge": hidden unless asked, so the actionable signals aren't buried under hundreds of them
+  const showAll = store.get("intel.all", false);
+  const sigRows = showAll ? f.signals : f.signals.filter((r) => r.signal !== "WATCH");
+  const nWatch = f.signals.length - f.signals.filter((r) => r.signal !== "WATCH").length;
+  const toggle = h("label", { class: "sub" }, h("input", { type: "checkbox", checked: showAll, onchange: (e) => { store.set("intel.all", e.target.checked); render(); } }), ` Show the ${nWatch} WATCH items (no edge)`);
+  const reason = (f.rejection_reasons || [])[0];
   return h("div", { class: "grid" },
-    card(["Signals", info("Each signal comes from an explicit rule; click a row for the explanation.")], table([
+    card(["Signals", info("Each signal comes from an explicit rule; click a row for the explanation.")], toggle, !sigRows.length && !showAll ? h("p", { class: "note" }, `No buy, sell or stockpile signals right now${reason ? ` (most items: ${reason.reason})` : ""}.`) : null, table([
       { key: "signal", label: "Signal", sortVal: (r) => order[r.signal], render: (r) => h("span", { class: "sig " + r.signal }, r.signal.replace("_", " ")) },
       { key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) },
       { key: "market_value", label: "Now", num: true, render: (r) => money(r.market_value) },
       { key: "median_30d", label: "30d median", num: true, render: (r) => money(r.median_30d) },
       { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
-      { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], f.signals, { id: "signals", sort: { key: "signal", asc: true }, detail: (r) => `${r.rule}: ${r.explanation}` })),
+      { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], sigRows, { id: "signals", sort: { key: "signal", asc: true }, detail: (r) => `${r.rule}: ${r.explanation}` })),
     h("div", { class: "grid g2" },
       card("Watchlist", table([{ key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) }, { key: "value", label: "Now", num: true, render: (r) => money(r.value) },
         { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], watch, { id: "watch", onRow: (r) => { location.hash = "#/item/" + r.item_key; }, empty: "Add items from an item page." })),
@@ -1245,6 +1251,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
         why,
         table([
           { key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) },
+          { key: "cart", label: "", render: (r) => cartButton(r, r.units, r.buy_below) },
           { key: "direction", label: "Buy → Sell", render: dirLabel },
           { key: "quest", label: "Quest", sortVal: (r) => r.quest ? r.quest.quests : -1, render: (r) => questPill(r.quest, sellSide(r)) },
           { key: "buy_below", label: "Buy ≤", num: true, render: (r) => money(r.buy_below) },
@@ -1261,8 +1268,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
           { key: "risk", label: "Risk" },
           { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
           { key: "buy_observed_at", label: "Buy data", render: (r) => fresh(r.buy_observed_at, 6) },
-          { key: "sell_observed_at", label: "Sell data", render: (r) => fresh(r.sell_observed_at, 6) },
-          { key: "cart", label: "", render: (r) => cartButton(r, r.units, r.buy_below) }],
+          { key: "sell_observed_at", label: "Sell data", render: (r) => fresh(r.sell_observed_at, 6) }],
           rows, { id: "cross", sort: { key: "profit", asc: false }, detail: (r) => r.explanation.join("\n") + questDetail(r.quest) + "\n\nAssumptions:\n- " + r.assumptions.join("\n- "),
             empty: "No profitable transfers with current data. Scan both houses within a few hours of each other for the best results." }));
     } catch (e) { out.replaceChildren(errorBox(e)); }
