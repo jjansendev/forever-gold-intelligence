@@ -106,6 +106,22 @@ def daily(repo: SQLiteRepository, market_id: str, item_key: str, day_from: int, 
     rows = repo.query(f"""SELECT day, source, {', '.join(FIELDS)} FROM demand2_daily
                           WHERE market_id=? AND item_key=? AND day BETWEEN ? AND ?""",
                       (market_id, item_key, day_from, day_to))
+    return _best_per_day(rows)
+
+
+def estimate_market(repo: SQLiteRepository, market_id: str, now: int, days: int = 14,
+                    keys: set | None = None) -> dict[str, dict]:
+    """estimate() for every item of a house in one query (the in-game data file)."""
+    today = epoch_day(now)
+    by: dict[str, list] = {}
+    for r in repo.query(f"""SELECT item_key, day, source, {', '.join(FIELDS)} FROM demand2_daily
+                            WHERE market_id=? AND day BETWEEN ? AND ?""", (market_id, today - days, today)):
+        if keys is None or r["item_key"] in keys:
+            by.setdefault(r["item_key"], []).append(r)
+    return {k: e for k, rows in by.items() if (e := from_rows(_best_per_day(rows), today))}
+
+
+def _best_per_day(rows) -> list[dict]:
     best: dict[int, dict] = {}
     for r in rows:
         cur = best.get(r["day"])
@@ -123,7 +139,10 @@ def _gamma_q(a: float, z: float) -> float:
 
 def estimate(repo: SQLiteRepository, market_id: str, item_key: str, now: int, days: int = 14) -> dict | None:
     today = epoch_day(now)
-    rows = daily(repo, market_id, item_key, today - days, today)
+    return from_rows(daily(repo, market_id, item_key, today - days, today), today)
+
+
+def from_rows(rows: list[dict], today: int) -> dict | None:
     if not rows:
         return None
     units = sum(r["partial"] + r["early"] for r in rows)

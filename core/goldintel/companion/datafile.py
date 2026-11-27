@@ -86,6 +86,61 @@ def drop_data(repo) -> dict:
     return out
 
 
+def bulk_items(repo, svc, market_id: str, keys: list[str], sig: dict, now: int) -> tuple[dict, int]:
+    """Tooltip prices for thousands of items in a few set queries (per-item analyses took minutes on a
+    big database): market value and cheapest from the newest scan of each scope (up to 12 h old),
+    30-day median of daily market values, sales/day, and a buy/stockpile signal."""
+    from statistics import median
+
+    from ..market.demand import estimate_market
+    from ..market.history import NEWEST_SCAN_MAX_MS
+    from ..market.stats import Listing, snapshot_stats
+    want = set(keys)
+    batches = repo.query("""SELECT scope, MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND complete=1
+                            AND status='ok' AND source!='ahfyi' AND observed_at BETWEEN ? AND ? GROUP BY scope""",
+                         (market_id, now - NEWEST_SCAN_MAX_MS, now))
+    listings: dict[str, tuple[int, list]] = {}
+    for b in batches:
+        ids = [r["batch_id"] for r in repo.query("SELECT batch_id FROM ingest_batch WHERE market_id=? AND scope=? "
+                                                 "AND observed_at=? AND complete=1", (market_id, b["scope"], b["t"]))]
+        if not ids:
+            continue
+        for r in repo.query(f"SELECT item_key, unit_buyout, quantity, listing_count FROM auction_observation "
+                            f"WHERE batch_id IN ({','.join('?' * len(ids))}) AND unit_buyout IS NOT NULL", ids):
+            k = r["item_key"]
+            if k not in want:
+                continue
+            cur = listings.get(k)
+            if cur is None or cur[0] < b["t"]:
+                listings[k] = (b["t"], [])
+                cur = listings[k]
+            if cur[0] == b["t"]:
+                cur[1].append(Listing(r["unit_buyout"], r["quantity"], r["listing_count"]))
+    today = now // 86_400_000
+    hist: dict[str, list[int]] = {}
+    for r in repo.query("SELECT item_key, market_value FROM price_daily WHERE market_id=? AND day BETWEEN ? AND ? "
+                        "AND market_value > 0", (market_id, today - 30, today)):
+        if r["item_key"] in want:
+            hist.setdefault(r["item_key"], []).append(r["market_value"])
+    dem = estimate_market(repo, market_id, now, keys=want)
+    items, latest = {}, 0
+    for k in keys:
+        st = snapshot_stats(listings[k][1], svc.h.floor_fraction) if k in listings else None
+        mv = st.market_value if st else None
+        hv = hist.get(k) or []
+        med = int(median(hv)) if len(hv) >= 3 else None
+        if mv is None and med is None:
+            continue
+        s = sig.get(k)
+        if not s and mv and med and len(hv) >= 14 and mv <= 0.8 * med:
+            s = "STOCKPILE"
+        items[int(k)] = ",".join((_n(mv), _n(st.min_unit if st else None),
+                                  _n((dem.get(k) or {}).get("units_per_day")), _n(med), SIG.get(s, "")))
+        if k in listings:
+            latest = max(latest, listings[k][0])
+    return items, latest
+
+
 def build(svc, now: int | None = None) -> dict:
     from ..flipping.engine import signal_for
     now = now or svc.clock()
@@ -136,15 +191,7 @@ def build(svc, now: int | None = None) -> dict:
             log.warning("datafile flips %s: %s", m, e)
             fl = {"opportunities": [], "signals": []}
         sig = {s["item_key"]: s["signal"] for s in fl["signals"]}
-        items, latest = {}, 0
-        for k in keys:
-            a = analyse_item(repo, svc.h, m, k, now, names.get(k))
-            if a.market_value is None and a.hist_median_30d is None:
-                continue
-            s = sig.get(k) or signal_for(a).signal
-            items[int(k)] = ",".join((_n(a.market_value), _n(a.current_min if a.live else None),
-                                      _n((a.demand or {}).get("units_per_day")), _n(a.hist_median_30d), SIG.get(s, "")))
-            latest = max(latest, a.observed_at or 0)
+        items, latest = bulk_items(repo, svc, m, keys, sig, now)
         mk: dict = {"id": m, "t": latest // 1000, "items": items,
                     "deals": [{"id": int(o["item_key"]), "n": o.get("name") or "", "b": o["buy_below"],
                                "u": o["units_available"], "s": o["expected_resale_unit"], "p": o["expected_net_profit"],
