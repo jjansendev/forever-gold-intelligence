@@ -81,6 +81,8 @@ class SQLiteRepository(AppRepoMixin):
     def migrate(self) -> None:
         sql = resources.files("goldintel.db").joinpath("schema.sql").read_text(encoding="utf-8")
         self.conn.executescript(sql)
+        from ..world_maps import seed as seed_maps
+        seed_maps(self.conn)
         inv_sql = (self.conn.execute("SELECT sql FROM sqlite_master WHERE name='inventory_snapshot'").fetchone() or [""])[0]
         if inv_sql and "'auctions'" not in inv_sql:    # v5: your own auctions are an inventory location
             self.conn.executescript("""

@@ -226,3 +226,16 @@ def test_new_connections_dont_wait_for_a_writer(tmp_path):
     writer.conn.rollback()
     st = Services(page, clock=lambda: NOW).status(full=False)
     assert "markets" in st and "diagnostics" not in st
+
+
+def test_maps_have_zone_names(tmp_path):
+    db, repo, _ = setup(tmp_path)
+    names = {r["map_id"]: r["name"] for r in repo.query("SELECT map_id, name FROM map_name")}
+    assert names[1413] == "The Barrens" and names[1433] == "Redridge Mountains" and names[1453] == "Stormwind City"
+    # a name the addon reports in game wins over the built-in one
+    repo.conn.execute("INSERT INTO map_name VALUES (1413, 'The Barrens (Forever)', 'addon') "
+                      "ON CONFLICT(map_id) DO UPDATE SET name=excluded.name, source=excluded.source")
+    repo.commit()
+    from goldintel.world_maps import seed
+    seed(repo.conn)
+    assert repo.one("SELECT name FROM map_name WHERE map_id=1413")["name"] == "The Barrens (Forever)"

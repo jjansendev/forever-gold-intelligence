@@ -1578,7 +1578,7 @@ route("routes", "Farming Routes", async () => {
   if (!world.maps.length && !filtersOn()) {
     return h("div", { class: "grid" }, h("div", { class: "card empty" }, "No positions yet. They arrive from Everloot in the background, and from your own looting once the addon is updated to 0.4.0 (save with the popup or /reload)."), sourcesCard);
   }
-  const mapName = (m) => m.name ? `${m.name} (${m.map_id})` : `Map ${m.map_id}`;
+  const mapName = (m) => m.name || `Map ${m.map_id} (no name yet)`;
   const mapSel = h("select", {});
   function fillMaps(maps) {
     let cur = store.get("route.map", "");
