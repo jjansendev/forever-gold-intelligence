@@ -51,7 +51,7 @@ def _delete_batches(repo: SQLiteRepository, where: str, params: tuple) -> int:
 def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False) -> dict:
     now = now or now_ms()
     last = repo.get_setting("maintenance") or {}
-    if not force and now - (last.get("at") or 0) < EVERY_MS:
+    if not force and now - (last.get("at") or 0) < EVERY_MS and not repo.get_setting("db.compact_requested"):
         return last
     since = last.get("pruned_until", 0) - DAY_MS       # look back a day in case batches arrived late
     keep_days = retention_days()
@@ -77,18 +77,87 @@ def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False
     out = {"at": now, "removed_provisional": removed_prov, "removed_old": removed_old, "retention_days": keep_days,
            "pruned_until": now, "prov_done": True}
     if removed_prov or removed_old:
-        repo.conn.execute("PRAGMA optimize")
         log.info("maintenance: %s", out)
-    # The one-off rebuild locks the database for minutes on a big one (imports and update checks fail
-    # meanwhile), so it runs only when you start it in Settings → Compact database.
+    # Query statistics: without them SQLite guesses which index to use and some pages read far more
+    # than they need. Full stats weekly (a few seconds, sampled), PRAGMA optimize in between.
+    last_an = repo.get_setting("db.analyzed_at") or 0
+    try:
+        if now - last_an > 7 * DAY_MS or not _has_stats(repo):
+            analyze(repo)
+            repo.set_setting("db.analyzed_at", now)
+        elif removed_prov or removed_old:
+            repo.conn.execute("PRAGMA optimize")
+    except Exception as e:  # noqa: BLE001
+        log.warning("maintenance: statistics: %s", e)
+    # Compacting rewrites the whole file and makes other writers wait (imports, syncs), so it runs only
+    # when you start it in Settings → Compact database.
     if repo.get_setting("db.compact_requested"):
-        repo.set_setting("db.compact_requested", False)
+        res = compact_database(repo, now)
+        out["compact"] = res
+        repo.set_setting("db.compact_result", res)
+        repo.set_setting("db.compact_requested", False)      # cleared when done: the card shows "compacting" until then
         repo.commit()
+    repo.set_setting("maintenance", out)
+    return out
+
+
+def _has_stats(repo: SQLiteRepository) -> bool:
+    try:
+        return bool(repo.conn.execute("SELECT 1 FROM sqlite_stat1 LIMIT 1").fetchone())
+    except Exception:  # noqa: BLE001 - no sqlite_stat1 table yet
+        return False
+
+
+def analyze(repo: SQLiteRepository) -> float:
+    """Collect query statistics (sampled: seconds even on a big database)."""
+    import time as _t
+    t = _t.monotonic()
+    repo.commit()
+    repo.conn.execute("PRAGMA analysis_limit = 1000")
+    repo.conn.execute("ANALYZE")
+    repo.conn.commit()
+    return round(_t.monotonic() - t, 1)
+
+
+def db_stats(repo: SQLiteRepository) -> dict:
+    ps = repo.conn.execute("PRAGMA page_size").fetchone()[0]
+    pc = repo.conn.execute("PRAGMA page_count").fetchone()[0]
+    fl = repo.conn.execute("PRAGMA freelist_count").fetchone()[0]
+    return {"size_mb": round(ps * pc / 1e6), "free_mb": round(ps * fl / 1e6)}
+
+
+def compact_database(repo: SQLiteRepository, now: int) -> dict:
+    """Settings → Compact database: the raw-listings index (if still the old one), fresh query
+    statistics, then VACUUM (rewrites the file: drops empty pages left by pruning, puts each table's
+    pages back together). Needs free disk about the size of the database."""
+    import shutil
+    import time as _t
+    t0 = _t.monotonic()
+    before = db_stats(repo)
+    out: dict = {"at": now, "before_mb": before["size_mb"], "free_before_mb": before["free_mb"], "steps": []}
+    try:
         idx = compact_observation_index(repo)
         if idx:
             out["observation_index"] = idx
-            repo.set_setting("db.compact_result", {**idx, "at": now})
-    repo.set_setting("maintenance", out)
+            out["steps"].append("index")
+        out["analyze_s"] = analyze(repo)
+        out["steps"].append("statistics")
+        disk = shutil.disk_usage(os.path.dirname(os.path.abspath(repo.path))).free / 1e6
+        if disk < before["size_mb"] * 1.2:
+            out["vacuum"] = f"skipped: needs about {round(before['size_mb'] * 1.2)} MB free disk, {round(disk)} MB free"
+        else:
+            t = _t.monotonic()
+            repo.conn.execute("VACUUM")
+            repo.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            out["vacuum_s"] = round(_t.monotonic() - t, 1)
+            out["steps"].append("vacuum")
+        repo.set_setting("db.analyzed_at", now)
+    except Exception as e:  # noqa: BLE001
+        log.warning("compact: %s", e)
+        out["error"] = str(e)[:300]
+    after = db_stats(repo)
+    out.update({"after_mb": after["size_mb"], "seconds": round(_t.monotonic() - t0, 1)})
+    log.info("compact database: %s", out)
     return out
 
 

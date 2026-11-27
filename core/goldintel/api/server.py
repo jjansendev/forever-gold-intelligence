@@ -799,14 +799,14 @@ class App:
         return rep.__dict__
 
     def db_compact_status(self, s, q, b):
-        """Whether the one-off raw-listings rebuild (~25% less disk) is still to do, and its last result."""
+        """Database size, empty space, statistics and the last compact (Settings → Compact database)."""
         import shutil
-        old = s.repo.observation_index_is_old()
-        lo, hi = s.repo.conn.execute("SELECT MIN(obs_id), MAX(obs_id) FROM auction_observation").fetchone()
-        rows = (hi or 0) - (lo or 0) + 1 if hi else 0
+        from ..maintenance import _has_stats, db_stats
+        st = db_stats(s.repo)
         free = shutil.disk_usage(Path(s.repo.path).resolve().parent).free if s.repo.path != ":memory:" else None
-        return {"needed": old, "rows": rows, "need_free_mb": 2 * 240 * rows // 1_000_000,
-                "free_mb": free // 1_000_000 if free is not None else None,
+        return {**st, "old_index": s.repo.observation_index_is_old(), "has_stats": _has_stats(s.repo),
+                "analyzed_at": s.repo.get_setting("db.analyzed_at"),
+                "need_free_mb": round(st["size_mb"] * 1.2), "disk_free_mb": free // 1_000_000 if free is not None else None,
                 "requested": bool(s.repo.get_setting("db.compact_requested")),
                 "result": s.repo.get_setting("db.compact_result")}
 

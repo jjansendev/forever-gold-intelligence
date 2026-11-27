@@ -2910,19 +2910,24 @@ route("vendorflips", "Vendor Flips", async () => {
 // minutes on a big one, so it only runs when started here.
 function dbCompactCard() {
   const body = h("div", {}, "Checking…");
+  const mb = (n) => n == null ? "?" : n >= 1000 ? (n / 1000).toFixed(1) + " GB" : n + " MB";
   async function load(d) {
     try { d = d || await apiFetch("/api/db-compact"); } catch (e) { body.replaceChildren(errorBox(e)); return; }
-    const res = d.result ? h("div", { class: "sub" }, `Last run: ${d.result.rebuilt ? `rebuilt ${(d.result.rows || 0).toLocaleString()} rows in ${d.result.seconds}s` : d.result.reason || "not run"}`) : null;
-    if (!d.needed) { body.replaceChildren(h("div", {}, "Already compact."), res || ""); return; }
-    const short = d.free_mb != null && d.free_mb < d.need_free_mb;
+    const r = d.result;
+    const last = r ? h("div", { class: "sub" }, r.error ? `Last compact failed: ${r.error}`
+      : `Last compact ${age(r.at)}: ${mb(r.before_mb)} → ${mb(r.after_mb)} in ${r.seconds}s (${(r.steps || []).join(", ")})${r.vacuum && !r.vacuum_s ? " · " + r.vacuum : ""}`) : null;
+    const short = d.disk_free_mb != null && d.disk_free_mb < d.need_free_mb;
     body.replaceChildren(
-      h("div", {}, `Your raw listings table (${d.rows.toLocaleString()} rows) can be rebuilt with a smaller index, about 25% less disk.`),
-      h("div", { class: "sub" }, "While it runs (a few minutes on a big database) imports, scans and update checks wait or fail; start it when you're not playing."),
-      short ? h("div", { class: "flag sev-warn" }, `Needs about ${d.need_free_mb} MB free disk; ${d.free_mb} MB free.`) : "",
-      d.requested ? h("div", { class: "sub" }, "Starting… this page updates when it's done.")
-        : h("button", { disabled: short, onclick: async () => { load(await post("/api/db-compact", {})); setTimeout(() => load(), 20000); } }, "Compact database now"),
-      res || "");
+      h("div", {}, `Database: ${mb(d.size_mb)}, of which ${mb(d.free_mb)} is empty space left by pruning. `
+        + (d.has_stats ? `Query statistics collected ${d.analyzed_at ? age(d.analyzed_at) : "earlier"}.` : "No query statistics yet (pages may read more than they need).")),
+      h("div", { class: "sub" }, "Compacting refreshes the statistics and rewrites the file so pages read less from disk. "
+        + "It takes a few minutes on a big database; imports and syncs wait meanwhile (they catch up after), so start it when you're not scanning."),
+      short ? h("div", { class: "flag sev-warn" }, `Needs about ${mb(d.need_free_mb)} free disk; ${mb(d.disk_free_mb)} free. Statistics will still be refreshed.`) : "",
+      d.requested ? h("div", { class: "sub" }, "Compacting… this card updates when it's done.")
+        : h("button", { onclick: async () => { load(await post("/api/db-compact", {})); poll(); } }, "Compact database now"),
+      last || "");
   }
+  function poll() { setTimeout(async () => { const d = await apiFetch("/api/db-compact").catch(() => null); if (d) load(d); if (!d || d.requested) poll(); }, 10000); }
   load();
   return card("Compact database", body);
 }

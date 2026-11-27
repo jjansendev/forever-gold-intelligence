@@ -264,3 +264,19 @@ def test_switching_tabs_after_new_data_serves_the_kept_page_and_rebuilds_behind(
     app._cache[key] = ("old", mono, out[:5], started)
     assert len(app.dispatch("GET", "/api/items", q, b"", seen_at=_t.time() + 1)) == 30
     assert len(app.dispatch("GET", "/api/items", q, b"")) == 30                    # no header: always current
+
+
+def test_compact_database_analyzes_and_vacuums(tmp_path):
+    from goldintel.db.repository import SQLiteRepository
+    from goldintel.maintenance import compact_database, _has_stats, db_stats
+    repo = SQLiteRepository(str(tmp_path / "c.db"))
+    repo.conn.execute("CREATE TABLE junk (x TEXT)")
+    repo.conn.executemany("INSERT INTO junk VALUES (?)", [("x" * 500,)] * 4000)
+    repo.conn.commit()
+    repo.conn.execute("DELETE FROM junk")
+    repo.conn.commit()
+    assert db_stats(repo)["free_mb"] >= 1
+    res = compact_database(repo, 1)
+    assert "error" not in res and "statistics" in res["steps"] and "vacuum" in res["steps"]
+    assert res["after_mb"] < res["before_mb"] and db_stats(repo)["free_mb"] == 0
+    assert _has_stats(repo)
