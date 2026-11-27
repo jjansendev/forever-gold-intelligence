@@ -219,3 +219,27 @@ def test_safeguards_hold_back_unverifiable_sell_prices():
     assert held == {"Gadget", "Oddity"}
     p2 = svc.crafting(M, budget=100_000, sell_days=3, include_unverified=True)["budget_plan"]
     assert {"Gadget", "Oddity"} <= {c["name"] for c in p2["crafts"]}
+
+
+def test_demand_signal_and_swapping_a_craft():
+    svc = build()
+    p = svc.crafting(M, budget=100_000, sell_days=3)["budget_plan"]
+    c = {x["name"]: x for x in p["crafts"]}
+    assert c["Bolts"]["demand_level"] in ("unknown", "none seen") and c["Bolts"]["days_to_sell"] is None
+    assert "demand_per_day" in c["Ring"]
+    # take Ring out: it's listed as removed and offered as an alternative to swap back in
+    p2 = svc.crafting(M, budget=100_000, sell_days=3, exclude={2})["budget_plan"]
+    assert "Ring" not in {x["name"] for x in p2["crafts"]} and p2["removed"] == [{"recipe_id": 2, "name": "Ring"}]
+    # a tiny budget only fits the best craft; preferring the other one swaps it in first
+    small = svc.crafting(M, budget=1100, sell_days=3, max_share=1.0)["budget_plan"]
+    first = small["crafts"][0]["name"]
+    other = 2 if first == "Bolts" else 1
+    assert other in {a["recipe_id"] for a in small["alternatives"]} or len(small["crafts"]) == 2
+    swapped = svc.crafting(M, budget=1100, sell_days=3, max_share=1.0, prefer={other})["budget_plan"]
+    assert swapped["crafts"] and any(x["recipe_id"] == other and x["chosen"] for x in swapped["crafts"])
+
+
+def test_demand_helper():
+    from goldintel.crafting.budget import _demand
+    assert _demand({"liquidity_units_per_day": 8}, 20) == {"demand_per_day": 8, "demand_level": "medium", "days_to_sell": 10.0}
+    assert _demand({"liquidity_units_per_day": None}, 5)["demand_level"] == "unknown"

@@ -1486,6 +1486,10 @@ route("crafting", "Crafting Profits", async () => {
   const useHeld = h("input", { type: "checkbox", checked: store.get("craft.held", true) });
   const maxCrafts = h("input", { type: "number", min: 1, step: 1, placeholder: "no limit", value: store.get("craft.maxcrafts", 20), style: { width: "70px" } });
   const unverified = h("input", { type: "checkbox", checked: store.get("craft.unverified", false) });
+  // recipes you took out of the plan / swapped in (kept while you plan; cleared by "Reset swaps")
+  const swaps = { exclude: new Set(store.get("craft.exclude", [])), prefer: new Set(store.get("craft.prefer", [])) };
+  const saveSwaps = () => { store.set("craft.exclude", [...swaps.exclude]); store.set("craft.prefer", [...swaps.prefer]); };
+  const replan = () => { saveSwaps(); planning = true; load(); };
   const planEl = h("div", {});
   const crafts = h("input", { type: "number", min: 1, value: store.get("craft.n", 5), style: { width: "70px" }, onchange: () => store.set("craft.n", Math.max(1, +crafts.value || 1)) });
   // materials for N crafts of a recipe; AH ones get a price limit 5% over the price this page used
@@ -1599,7 +1603,7 @@ route("crafting", "Crafting Profits", async () => {
       const cap = capital.value ? parseMoney(capital.value) : "";
       if (capital.value && !cap) { out.replaceChildren(h("div", { class: "card empty" }, "Couldn't read the budget. Use e.g. 500g, 120g 50s or 25000 (copper).")); return; }
       const plan = cap && (planning || !saved);
-      data = await api("/api/crafting?" + mq(`&method=${method.value}&character=${ch.value}&capital=${cap}` + (plan ? `&budget=${cap}&sell_days=${sellDays.value}&max_share=${Math.min(100, Math.max(5, +maxShare.value || 50)) / 100}&use_held=${useHeld.checked ? 1 : 0}&unverified=${unverified.checked ? 1 : 0}${maxCrafts.value ? `&max_crafts=${Math.max(1, Math.round(+maxCrafts.value))}` : ""}&profession=${encodeURIComponent(profSel.value || store.get("craft.prof", ""))}` : "")));
+      data = await api("/api/crafting?" + mq(`&method=${method.value}&character=${ch.value}&capital=${cap}` + (plan ? `&budget=${cap}&sell_days=${sellDays.value}&max_share=${Math.min(100, Math.max(5, +maxShare.value || 50)) / 100}&use_held=${useHeld.checked ? 1 : 0}&unverified=${unverified.checked ? 1 : 0}&exclude=${[...swaps.exclude].join(",")}&prefer=${[...swaps.prefer].join(",")}${maxCrafts.value ? `&max_crafts=${Math.max(1, Math.round(+maxCrafts.value))}` : ""}&profession=${encodeURIComponent(profSel.value || store.get("craft.prof", ""))}` : "")));
       planEl.replaceChildren(data.budget_plan ? budgetCard(data.budget_plan) : "");
       if (data.budget_plan) planEl.scrollIntoView({ block: "nearest" });
       const keep = profSel.value || store.get("craft.prof", "");
@@ -1610,6 +1614,37 @@ route("crafting", "Crafting Profits", async () => {
   [ch, method].forEach((x) => x.addEventListener("change", load));
   profSel.addEventListener("change", () => { store.set("craft.prof", profSel.value); if (data && data.budget_plan) { planning = true; load(); } else if (data) show(); });
   [sellDays, useHeld, maxCrafts, unverified].forEach((x) => x.addEventListener("change", () => { if (capital.value && (planning || !saved)) load(); }));
+  // demand for a planned craft's output: estimated sales a day (upper bound) and how long your share takes
+  function demandCell(c) {
+    const cls = { high: "ok", medium: "", low: "warn", "none seen": "bad", unknown: "warn" }[c.demand_level] ?? "";
+    const per = c.demand_per_day != null ? `~${c.demand_per_day < 10 ? (+c.demand_per_day).toFixed(1) : Math.round(c.demand_per_day)}/day` : "";
+    const days = c.days_to_sell != null ? ` · ~${c.days_to_sell < 1 ? "<1" : Math.round(c.days_to_sell)} day${c.days_to_sell >= 1.5 ? "s" : ""}` : "";
+    const tip = c.demand_per_day == null ? "No sales estimate for this item yet (too few scans of it). Planned at 3 crafts at most unless you swap it in."
+      : `Estimated ${c.demand_per_day} sold a day on this house (an upper bound: it counts listings that left the AH early). `
+        + (c.days_to_sell != null ? `Selling ${c.units} at a quarter of that takes about ${c.days_to_sell} days.` : "");
+    return h("span", { title: tip, style: { whiteSpace: "nowrap" } }, h("span", { class: "pill " + cls }, c.demand_level), per ? " " + per : "", days);
+  }
+  function swapControl(c, p) {
+    const alts = (p.alternatives || []).filter((a) => a.recipe_id !== c.recipe_id);
+    const sel = h("select", { title: "Replace this craft with another recipe", style: { maxWidth: "150px" }, onchange: () => {
+      const id = +sel.value; if (!id) return;
+      swaps.exclude.add(c.recipe_id); swaps.prefer.delete(c.recipe_id);
+      swaps.prefer.add(id); swaps.exclude.delete(id); replan();
+    } }, h("option", { value: "" }, alts.length ? "Swap for…" : "Nothing to swap"),
+      ...alts.map((a) => h("option", { value: a.recipe_id },
+        `${a.name} · ${moneyText(a.profit_per_craft)}/craft · demand ${a.demand_level}${a.checks.some((x) => x.level === "block") ? " · unverified" : ""}`)));
+    return h("span", { class: "row", style: { gap: "4px", flexWrap: "nowrap" } }, sel,
+      h("button", { title: "Remove from the plan; the budget goes to the next best craft", onclick: () => {
+        swaps.exclude.add(c.recipe_id); swaps.prefer.delete(c.recipe_id); replan(); } }, "✕"));
+  }
+  function swapNotes(p) {
+    if (!(p.removed || []).length && !swaps.prefer.size) return null;
+    return h("p", { class: "note" },
+      (p.removed || []).length ? ["Removed: ", ...p.removed.map((r, i) => h("span", {}, i ? ", " : "", r.name, " ",
+        h("a", { href: "javascript:void 0", onclick: () => { swaps.exclude.delete(r.recipe_id); replan(); } }, "(put back)")))] : null,
+      " ", h("a", { href: "javascript:void 0", onclick: () => { swaps.exclude.clear(); swaps.prefer.clear(); replan(); } }, "Reset swaps"),
+      swaps.prefer.size ? " · Swapped-in recipes are planned first (still within demand, max crafts and profit)." : null);
+  }
   function budgetCard(p) {
     const nmb = (id) => (data.item_names || {})[String(id)] || "item " + id;
     const addAll = async () => {
@@ -1637,8 +1672,11 @@ route("crafting", "Crafting Profits", async () => {
           { key: "cost", label: "Materials", num: true, render: (c) => money(c.cost) },
           { key: "net", label: "Sells for (after cut)", num: true, render: (c) => money(c.net) },
           { key: "profit", label: "Profit", num: true, render: (c) => h("span", { class: "up" }, money(c.profit)) },
+          { key: "demand_per_day", label: "Demand", num: true, sortVal: (c) => c.demand_per_day ?? -1, render: (c) => demandCell(c) },
           { key: "crafter", label: "Crafted by", render: (c) => c.crafter ? h("span", { title: c.crafters.length > 1 ? "Also known by: " + c.crafters.slice(1).join(", ") : "" }, c.crafter + (c.crafters.length > 1 ? ` +${c.crafters.length - 1}` : "")) : h("span", { class: "sub" }, "no character knows it yet") },
-          { key: "capped_by", label: "Stopped by", render: (c) => c.capped_by || "budget / price" }], p.crafts, { id: "craftbudget" }),
+          { key: "capped_by", label: "Stopped by", render: (c) => c.capped_by || "budget / price" },
+          { key: "swap", label: "", render: (c) => swapControl(c, p) }], p.crafts, { id: "craftbudget" }),
+        swapNotes(p),
         h("h4", { style: { margin: "12px 0 4px" } }, "Shopping list"),
         table([{ key: "name", label: "Material", render: (s) => h("a", { href: "#/item/" + s.item_id }, s.name || nmb(s.item_id)) },
           { key: "need", label: "Need", num: true }, { key: "have", label: "You have", num: true },

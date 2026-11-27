@@ -68,14 +68,21 @@ class _Ladder:
 
 def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: int, *, sell_days: int = 3,
          max_share: float = 0.5, held: dict[int, int] | None = None, names: dict | None = None,
-         max_crafts: int | None = None, include_unverified: bool = False) -> dict:
+         max_crafts: int | None = None, include_unverified: bool = False,
+         exclude: set[int] | None = None, prefer: set[int] | None = None) -> dict:
+    """`exclude`: recipes you took out of the plan. `prefer`: recipes you swapped in; they're filled
+    first (still within demand, max crafts, share and profit), and you've vouched for their price."""
     held = dict(held or {})
-    pool, skipped = [], []
+    exclude, prefer = set(exclude or ()), set(prefer or ()) - set(exclude or ())
+    pool, skipped, removed = [], [], []
     for r in ranked:
         if not r["complete"] or (r["profit"] or 0) <= 0 or not r["outputs"]:
             continue
+        if r["recipe_id"] in exclude:
+            removed.append({"recipe_id": r["recipe_id"], "name": r["name"]})
+            continue
         blocked = [c for c in r.get("checks") or [] if c["level"] == "block"]
-        if blocked and not include_unverified:
+        if blocked and not include_unverified and r["recipe_id"] not in prefer:
             skipped.append({"recipe": r["name"], "why": "price not verified: " + blocked[0]["detail"], "check": True})
             continue
         if any(x["method"] == "crafted_cost" for x in r["reagents"]):
@@ -89,7 +96,7 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
         if by_you:
             cap = max_crafts                         # your limit: how many you're willing to make and sell
         pool.append({"r": r, "net": net_per_craft, "cap": cap, "demand_known": bool(d), "by_you": by_you,
-                     "crafts": 0, "spent": 0})
+                     "crafts": 0, "spent": 0, "pref": r["recipe_id"] in prefer})
 
     ladders: dict[int, _Ladder] = {}
 
@@ -127,8 +134,9 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
             if gain <= 0:
                 limited.setdefault(p["r"]["name"], "the next craft wouldn't make money at the higher listings")
                 continue
-            if best is None or gain / cost > best[0]:
-                best = (gain / cost, p, cost)
+            rank_key = (p["pref"], gain / cost)               # swapped-in recipes first, then best return
+            if best is None or rank_key > best[0]:
+                best = (rank_key, p, cost)
         if best is None:
             break
         _, p, cost = best
@@ -149,7 +157,8 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
                        "output_item": r["outputs"][0]["item_id"], "units": round(r["outputs"][0]["expected_qty"] * p["crafts"], 1),
                        "capped_by": None if p["crafts"] < p["cap"] else ("your max crafts" if p["by_you"] else
                                     "demand" if p["demand_known"] else "unknown demand (3 crafts)"),
-                       "checks": [c for c in r.get("checks") or [] if c["level"] != "info"]})
+                       "checks": [c for c in r.get("checks") or [] if c["level"] != "info"],
+                       "chosen": p["pref"], **_demand(r, r["outputs"][0]["expected_qty"] * p["crafts"])})
         for x in r["reagents"]:
             n = need.setdefault(x["item_id"], {"item_id": x["item_id"], "name": (names or {}).get(str(x["item_id"])),
                                                "need": 0, "source": "vendor" if (x["method"] or "").startswith("vendor") else "auction"})
@@ -172,8 +181,32 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
     shopping.sort(key=lambda s: -(s["est_cost"] or 0))
     crafts.sort(key=lambda c: -c["profit"])
     spend = sum(s["est_cost"] or 0 for s in shopping)
+    planned = {c["recipe_id"] for c in crafts}
+    # what you could swap in instead: the other profitable recipes, best profit per craft first
+    alternatives = sorted(({"recipe_id": p["r"]["recipe_id"], "name": p["r"]["name"], "profession": p["r"]["profession"],
+                            "profit_per_craft": p["r"]["profit"],
+                            "material_cost": p["r"]["material_cost"], "roi": p["r"]["roi"],
+                            "checks": [c for c in p["r"].get("checks") or [] if c["level"] != "info"],
+                            "why_not": limited.get(p["r"]["name"]), **_demand(p["r"], None)}
+                           for p in pool if p["r"]["recipe_id"] not in planned),
+                          key=lambda a: -a["profit_per_craft"])[:40]
+    alternatives += [{"recipe_id": r["recipe_id"], "name": r["name"], "profession": r["profession"],
+                      "profit_per_craft": r["profit"], "material_cost": r["material_cost"], "roi": r["roi"],
+                      "checks": [c for c in r.get("checks") or [] if c["level"] != "info"],
+                      "why_not": "price not verified", **_demand(r, None)}
+                     for r in ranked if r["name"] in {x["recipe"] for x in skipped if x.get("check")}][:20]
     return {"budget": budget, "spend": spend, "spend_before_held": budget - left, "left": budget - spend,
             "profit": sum(c["profit"] for c in crafts), "crafts": crafts, "shopping": shopping,
             "sell_days": sell_days, "max_share": max_share, "max_crafts": max_crafts, "skipped": skipped,
-            "include_unverified": include_unverified,
+            "include_unverified": include_unverified, "removed": removed, "alternatives": alternatives,
             "limited": [{"recipe": k, "why": v} for k, v in limited.items() if not any(c["name"] == k for c in crafts)][:20]}
+
+
+def _demand(r: dict, units: float | None) -> dict:
+    """Demand signal for a recipe's main output: estimated sales a day (an upper bound) and, for a
+    planned amount, roughly how many days your share (a quarter of sales) takes to sell it."""
+    d = r.get("liquidity_units_per_day")
+    level = ("unknown" if d is None else "none seen" if d <= 0 else "low" if d < 2
+             else "medium" if d < 10 else "high")
+    days = round(units / (d * SHARE_OF_DEMAND), 1) if (units and d) else None
+    return {"demand_per_day": d, "demand_level": level, "days_to_sell": days}
