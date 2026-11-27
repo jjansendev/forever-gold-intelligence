@@ -1243,7 +1243,14 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
   questSel.addEventListener("change", load);
   planFrom.addEventListener("change", load);
   let lastSig = null;
-  const replan = () => { if (planFrom.value !== "cart" || !capital.value.trim()) return; const sig = cartSig(); if (lastSig !== null && sig !== lastSig) load(); lastSig = sig; };
+  let replanTimer = null;
+  // several + Cart clicks in a row re-plan once, after the last one
+  const replan = () => {
+    if (planFrom.value !== "cart" || !capital.value.trim()) return;
+    const sig = cartSig();
+    if (lastSig !== null && sig !== lastSig) { clearTimeout(replanTimer); replanTimer = setTimeout(load, 700); }
+    lastSig = sig;
+  };
   replan.el = out; Cart.subscribe(replan);
   load();
   return h("div", { class: "grid" },

@@ -223,3 +223,17 @@ def test_spending_plan_from_the_cart_only(tmp_path):
     assert r["plan_cart"]["used"] == 1 and [m["name"] for m in r["plan_cart"]["missing"]] == ["Same"]
     # without from_cart the plan picks from every flip as before
     assert len(svc.cross_ah(HORDE, capital=1_000_000)["plan"]["rows"]) == 2
+
+
+def test_cart_changes_reuse_the_evaluation(monkeypatch):
+    svc = build()
+    calls = []
+    real = svc._cross_evaluate
+    monkeypatch.setattr(svc, "_cross_evaluate", lambda *a: calls.append(1) or real(*a))
+    svc.cross_ah(HORDE, capital=100_000, plan_filter={"from_cart": True})
+    svc.repo.set_setting("cart", [{"k": "a", "group": "cross", "id": CHEAP_AT_HORDE, "q": 4, "max": 2000,
+                                   "from": "horde", "to": "neutral"}])
+    r = svc.cross_ah(HORDE, capital=100_000, plan_filter={"from_cart": True})
+    assert len(calls) == 1 and r["plan_cart"]["used"] == 1            # the cart changed: only the plan ran again
+    r["opportunities"][0]["explanation"].append("x")                   # callers can't change the stored copy
+    assert "x" not in svc.cross_ah(HORDE, capital=100_000)["opportunities"][0]["explanation"]

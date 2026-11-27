@@ -43,6 +43,9 @@ def _passes(o: dict, f: dict) -> bool:
     return _DEMAND_RANK.get((o.get("sell_demand") or {}).get("level") or "unknown", -1) >= need
 
 
+_CROSS_MEMO: dict = {}          # the last Neutral/Faction evaluation (see Services.cross_ah)
+
+
 class Services:
     def __init__(self, repo: SQLiteRepository, clock=now_ms) -> None:
         self.repo, self.h, self.clock = repo, HistoryService(repo), clock
@@ -1082,6 +1085,24 @@ class Services:
         if capital is not None and capital <= 0:
             capital = None
         today, now = epoch_day(self.clock()), self.clock()
+        # The item-by-item evaluation is the slow part and doesn't depend on the cart or the plan
+        # settings: reuse it (same prices, same 5 minutes) so a cart change only re-runs the plan.
+        import copy
+        from .market.analysis import data_token
+        memo_key = (self.repo.path, market_id, roi, capital, limit_items, data_token(self.repo), now // 300_000)
+        hit = _CROSS_MEMO.get(memo_key)
+        if hit is not None:
+            pairs_out, opps, reasons, evaluated = copy.deepcopy(hit)
+        else:
+            pairs_out, opps, reasons, evaluated = self._cross_evaluate(market_id, roi, capital, limit_items, today, now)
+            _CROSS_MEMO.clear()
+            _CROSS_MEMO[memo_key] = copy.deepcopy((pairs_out, opps, reasons, evaluated))
+        return self._cross_finish(pairs_out, opps, reasons, evaluated, roi, capital, max_share, plan_filter)
+
+    def _cross_evaluate(self, market_id, roi, capital, limit_items, today, now):
+        import re
+        from collections import Counter
+        from .flipping.crossah import evaluate_cross
         pairs_out, opps, reasons, evaluated = [], [], Counter(), 0
         for fac, neu in self.house_pairs(market_id):
             fm = self.repo.get_market(fac)
@@ -1112,6 +1133,10 @@ class Services:
                     else:
                         for w in why[:1]:
                             reasons[re.sub(r"\s*\((cheapest)[^)]*\)", "", w)] += 1
+        return pairs_out, opps, reasons, evaluated
+
+    def _cross_finish(self, pairs_out, opps, reasons, evaluated, roi, capital, max_share, plan_filter):
+        from .flipping.crossah import plan_capital
         opps.sort(key=lambda o: -o["profit"])
         from .sources import questdb
         ids = {split_item_key(o["item_key"])[0] for o in opps}
