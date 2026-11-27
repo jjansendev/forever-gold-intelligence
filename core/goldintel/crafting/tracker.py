@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 
-from ..flipping.tracker import _faction, _proceeds
+from ..flipping.tracker import REASONS, _faction, _proceeds
 
 DAY_MS = 86_400_000
 
@@ -42,7 +42,9 @@ def track(svc, days: int = 60) -> dict:
 
     events = [("p" if m["kind"] == "purchase" else "s", m["occurred_at"], m) for m in mail]
     events += [("c", c["occurred_at"], c) for c in crafts]
-    order = {"p": 0, "c": 1, "s": 2}
+    events += [("r", x["created_at"], x) for x in repo.query("SELECT * FROM tracker_removal WHERE tracker='craft'")]
+    order = {"p": 0, "c": 1, "s": 2, "r": 3}
+    removed: list[dict] = []
     events.sort(key=lambda e: (e[1], order[e[0]]))
 
     bought: dict[int, deque] = defaultdict(deque)          # reagent lots you paid for
@@ -116,6 +118,24 @@ def track(svc, days: int = 60) -> dict:
             else:
                 pr["cost"] += b["cost"]
             batches.append(b)
+            continue
+        if kind == "r":                                 # you used / disenchanted / gave away crafted units
+            lots, left, cost, known = made.get(e["item_id"]), e["quantity"], 0.0, True
+            while left > 0 and lots:
+                lot = lots[0]
+                take = min(left, lot["qty"])
+                lot["qty"] -= take
+                left -= take
+                if lot["unit"] is None:
+                    known = False
+                else:
+                    cost += lot["unit"] * take
+                if lot["qty"] <= 0:
+                    lots.popleft()
+            removed.append({"removal_id": e["removal_id"], "item_id": e["item_id"], "qty": e["quantity"] - left,
+                            "asked": e["quantity"], "reason": e["reason"], "note": e["note"],
+                            "cost": round(cost) if known else None, "value": e["value"] or 0,
+                            "result": round((e["value"] or 0) - cost) if known else None, "at": at})
             continue
         # a sale: match it to your oldest crafted units of that item
         lots = made.get(e["item_id"])
@@ -208,6 +228,9 @@ def track(svc, days: int = 60) -> dict:
                     "profit": sum(s["profit"] for s in known_sales),
                     "roi": round(sum(s["profit"] for s in known_sales) / cost, 4) if cost else None,
                     "wins": sum(1 for s in known_sales if s["profit"] > 0), "sales": len(sales)},
+        "removed": sorted(({**x, "name": svc.names([str(x["item_id"])]).get(str(x["item_id"]))} for x in removed),
+                          key=lambda x: -x["at"]),
+        "reasons": REASONS,
         "recipes": recipes_out, "batches": batches[:300], "sales": sales[:500], "open": stock,
         "open_cost": sum((s["avg_cost"] or 0) * s["qty"] for s in stock),
         "open_expected": sum(s["expected_profit"] or 0 for s in stock),

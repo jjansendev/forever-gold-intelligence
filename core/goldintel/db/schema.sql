@@ -673,3 +673,16 @@ CREATE INDEX IF NOT EXISTS ix_price_daily_market_day ON price_daily (market_id, 
 CREATE INDEX IF NOT EXISTS ix_tx_amount_time ON gold_transaction (amount, occurred_at);
 CREATE INDEX IF NOT EXISTS ix_tx_time ON gold_transaction (occurred_at, character_id);
 CREATE INDEX IF NOT EXISTS ix_gold_snapshot_time ON gold_snapshot (observed_at, character_id);
+
+-- Things you bought or crafted that left without being sold on the AH (used, disenchanted, given
+-- away, vendored...): the Flip/Craft Tracker takes them off your open positions, oldest first.
+CREATE TABLE IF NOT EXISTS tracker_removal (
+    removal_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tracker    TEXT NOT NULL CHECK (tracker IN ('flip','craft')),
+    item_id    INTEGER NOT NULL,
+    quantity   INTEGER NOT NULL CHECK (quantity > 0),
+    reason     TEXT NOT NULL,                 -- used | disenchanted | vendored | gifted | lost | other
+    value      INTEGER,                       -- what you got back (copper), if anything
+    note       TEXT,
+    created_at INTEGER NOT NULL
+);

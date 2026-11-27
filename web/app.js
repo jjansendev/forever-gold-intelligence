@@ -684,6 +684,42 @@ route("swing", "Swing Trades", async () => {
 });
 
 // ── Flip tracker: open positions and realised flips from your auction mail ──
+// Flip/Craft Tracker: take units off an open position (used, disenchanted, given away...), with a reason
+function removalCell(tracker, r, reasons, onDone) {
+  const wrap = h("span");
+  const open = () => {
+    const qty = h("input", { type: "number", min: 1, max: r.qty, value: r.qty, style: { width: "60px" }, title: "How many" });
+    const why = h("select", {}, Object.entries(reasons || {}).map(([k, l]) => h("option", { value: k }, l)));
+    const val = h("input", { placeholder: "got back (opt.)", style: { width: "110px" }, title: "What you got back, if anything (e.g. 3s 50c): disenchant materials, vendor gold" });
+    const save = h("button", { class: "primary", onclick: async () => {
+      try {
+        await post("/api/tracker/remove", { tracker, item_id: r.item_id, quantity: Math.max(1, Math.round(+qty.value || 1)), reason: why.value, value: val.value.trim() });
+        toast(`${qty.value} × ${r.name || r.item_id} taken off the tracker`); onDone();
+      } catch (e) { toast(e.message); }
+    } }, "Remove");
+    wrap.replaceChildren(h("span", { class: "row", style: { gap: "4px", flexWrap: "nowrap" } }, qty, why, val, save,
+      h("button", { onclick: () => wrap.replaceChildren(btn) }, "✕")));
+  };
+  const btn = h("button", { title: "Used it, disenchanted it, gave it away...: take it off your open positions", onclick: (e) => { e.stopPropagation(); open(); } }, "Remove…");
+  wrap.append(btn);
+  wrap.addEventListener("click", (e) => e.stopPropagation());
+  return wrap;
+}
+function removedCard(d, onDone) {
+  if (!(d.removed || []).length) return null;
+  return card(["Removed by you", info("Units you took off the tracker (used, disenchanted, given away...). Cost = what those units cost you; result = what you got back minus that.")],
+    table([{ key: "at", label: "When", sortVal: (r) => r.at, render: (r) => new Date(r.at).toLocaleDateString() },
+      { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || String(r.item_id)) },
+      { key: "qty", label: "Qty", num: true, render: (r) => r.qty < r.asked ? h("span", { title: `${r.asked} asked; only ${r.qty} were open` }, `${r.qty} *`) : String(r.qty) },
+      { key: "reason", label: "Why", render: (r) => (d.reasons || {})[r.reason] || r.reason },
+      { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
+      { key: "value", label: "Got back", num: true, render: (r) => money(r.value) },
+      { key: "result", label: "Result", num: true, render: (r) => r.result == null ? "" : h("span", { class: r.result >= 0 ? "up" : "down" }, money(r.result)) },
+      { key: "note", label: "Note" },
+      { key: "undo", label: "", render: (r) => h("button", { onclick: async () => { try { await post(`/api/tracker/remove/${r.removal_id}/undo`, {}); onDone(); } catch (e) { toast(e.message); } } }, "Undo") }],
+      d.removed, { id: "removed-" + (d.recipes ? "craft" : "flip"), sort: { key: "at", asc: false } }));
+}
+
 route("tracker", "Flip Tracker", async () => {
   const days = h("select", {}, [14, 30, 60, 90].map((n) => h("option", { value: n, selected: n === store.get("tracker.days", 60) }, n + " days")));
   const out = h("div", {}, loading());
@@ -711,7 +747,8 @@ route("tracker", "Flip Tracker", async () => {
             { key: "usual", label: "Usual there", num: true, sortVal: (r) => r.sell?.usual, render: (r) => money(r.sell?.usual) },
             { key: "cheapest", label: "Cheapest there now", num: true, sortVal: (r) => r.sell?.cheapest_now, render: (r) => money(r.sell?.cheapest_now) },
             { key: "expected_profit", label: "Expected profit", num: true, render: (r) => r.expected_profit == null ? "" : h("span", { class: r.expected_profit >= 0 ? "up" : "down" }, money(r.expected_profit)) },
-            { key: "days_held", label: "Days held", num: true }],
+            { key: "days_held", label: "Days held", num: true },
+            { key: "rm", label: "", render: (r) => removalCell("flip", r, d.reasons, load) }],
             d.open, { id: "trackopen", sort: { key: "expected_profit", asc: false }, empty: "Nothing open: everything you bought on the AH has been sold (or used)." }),
           h("p", { class: "note" }, "* some of it is on the Auction House now.")),
         card("Realised flips", table([
@@ -726,6 +763,7 @@ route("tracker", "Flip Tracker", async () => {
           { key: "roi", label: "ROI", num: true, render: (r) => r.roi == null ? "" : pct(r.roi) },
           { key: "days_held", label: "Days held", num: true }],
           d.flips, { id: "trackflips", sort: { key: "sold", asc: false }, empty: "No sales matched to purchases yet. Open your mailbox in game after things sell." })),
+        removedCard(d, load),
         h("p", { class: "note" }, d.notes.join(" · ") + "."));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
@@ -772,7 +810,8 @@ route("crafttracker", "Craft Tracker", async () => {
             { key: "sell", label: "Sell at", sortVal: (r) => r.sell?.market_id, render: (r) => r.sell ? marketLabel(r.sell.market_id) : "no price yet" },
             { key: "usual", label: "Usual there", num: true, sortVal: (r) => r.sell?.usual, render: (r) => money(r.sell?.usual) },
             { key: "expected_profit", label: "Expected profit", num: true, render: (r) => r.expected_profit == null ? "" : h("span", { class: r.expected_profit >= 0 ? "up" : "down" }, money(r.expected_profit)) },
-            { key: "oldest", label: "Crafted", sortVal: (r) => r.oldest, render: (r) => age(r.oldest) }],
+            { key: "oldest", label: "Crafted", sortVal: (r) => r.oldest, render: (r) => age(r.oldest) },
+            { key: "rm", label: "", render: (r) => removalCell("craft", r, d.reasons, load) }],
             d.open, { id: "ctopen", sort: { key: "expected_profit", asc: false }, empty: "Nothing unsold: everything you crafted has sold (or was used)." }),
           h("p", { class: "note" }, "* some of it is on the Auction House now.")),
         card("Sales of your crafts", table([
@@ -793,6 +832,7 @@ route("crafttracker", "Craft Tracker", async () => {
           { key: "cost", label: "Materials", num: true, render: (r) => r.cost == null ? h("span", { class: "sub" }, "unknown") : money(r.cost) },
           { key: "basis", label: "Priced from", sortVal: (r) => basis(r.basis), render: (r) => basis(r.basis) }],
           d.batches, { id: "ctlog", sort: { key: "at", asc: false } })),
+        removedCard(d, load),
         h("p", { class: "note" }, d.notes.join(" · ") + "."));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }

@@ -111,6 +111,8 @@ class App:
                                                                          "demand": q.get("demand"), "quest": q.get("quest"),
                                                                          "from_cart": q.get("plan_from") == "cart"}))
         r("POST", r"/api/capital-plan", self.capital_plan)
+        r("POST", r"/api/tracker/remove", self.tracker_remove)
+        r("POST", r"/api/tracker/remove/(?P<rid>\d+)/undo", self.tracker_undo)
         r("GET", r"/api/recipe-names", self.recipe_names)
         r("GET", r"/api/crafting", self.crafting)
         r("GET", r"/api/leveling", self.leveling)
@@ -433,6 +435,38 @@ class App:
         s.repo.set_setting("craft_plan", None)
         s.repo.commit()
         return {"plan": None}
+
+    def tracker_remove(self, s, q, b):
+        """Take bought/crafted units off the Flip or Craft Tracker: used, disenchanted, given away..."""
+        from ..flipping.tracker import REASONS
+        d = _json(b)
+        tracker, reason = d.get("tracker"), d.get("reason")
+        if tracker not in ("flip", "craft"):
+            raise ApiError(400, "tracker must be flip or craft")
+        if reason not in REASONS:
+            raise ApiError(400, f"reason must be one of {', '.join(REASONS)}")
+        try:
+            item, qty = int(d.get("item_id")), int(d.get("quantity"))
+        except (TypeError, ValueError):
+            raise ApiError(400, "item_id and quantity are required") from None
+        if qty <= 0:
+            raise ApiError(400, "quantity must be at least 1")
+        value = parse_money(d["value"]) if d.get("value") not in (None, "") else None
+        note = str(d.get("note") or "")[:200] or None
+        with self.write_lock:
+            rid = s.repo.conn.execute(
+                "INSERT INTO tracker_removal (tracker, item_id, quantity, reason, value, note, created_at) VALUES (?,?,?,?,?,?,?)",
+                (tracker, item, qty, reason, value, note, s.clock())).lastrowid
+            s.repo.commit()
+        return {"ok": True, "removal_id": rid}
+
+    def tracker_undo(self, s, q, b, rid):
+        with self.write_lock:
+            n = s.repo.conn.execute("DELETE FROM tracker_removal WHERE removal_id=?", (int(rid),)).rowcount
+            s.repo.commit()
+        if not n:
+            raise ApiError(404, "no such removal")
+        return {"ok": True}
 
     def recipe_names(self, s, q, b):
         """Recipe picker (Shopping List): id, name, profession of your characters' recipes. The page used

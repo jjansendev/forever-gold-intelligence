@@ -65,3 +65,27 @@ def test_track_open_positions_capped_by_what_you_hold(tmp_path):
     assert lin["qty"] == 12 and lin["used_or_vendored"] == 3 and lin["avg_cost"] == 100
     assert lin["sell"]["market_id"] == HO and lin["sell"]["usual"] == 200
     assert lin["expected_profit"] == round((190 - 100) * 12)
+
+
+def test_removals_take_units_off_open_positions(tmp_path):
+    from goldintel.api.server import App
+    db = str(tmp_path / "r.db")
+    repo = SQLiteRepository(db)
+    for f in ("neutral", "horde"):
+        repo.upsert_market(canonical_market("us", "pvp", f))
+    cid = repo.upsert_character("Me", "us", faction="horde")
+    repo.conn.execute(
+        "INSERT INTO auction_mail (character_id, kind, occurred_at, market_id, item_id, item_name, quantity, gross, cut, "
+        "deposit, net, counterparty, fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (cid, "purchase", T0, N, 2589, "Linen", 20, 2000, None, None, None, None, "a"))
+    repo.conn.execute("INSERT INTO inventory_snapshot VALUES (?,?,?,?,?)", (cid, "bags", 2589, 20, T0 + D // 2))
+    repo.commit()
+    app = App(db, clock=lambda: T0 + D)
+    r = app.dispatch("POST", "/api/tracker/remove", {}, b'{"tracker":"flip","item_id":2589,"quantity":8,"reason":"disenchanted","value":"3s"}')
+    t = track(Services(SQLiteRepository(db), lambda: T0 + 2 * D), 60)
+    assert {p["item_id"]: p["qty"] for p in t["open"]}[2589] == 12
+    x = t["removed"][0]
+    assert x["qty"] == 8 and x["cost"] == 800 and x["value"] == 300 and x["result"] == -500 and x["reason"] == "disenchanted"
+    app.dispatch("POST", f"/api/tracker/remove/{r['removal_id']}/undo", {}, b"")
+    t = track(Services(SQLiteRepository(db), lambda: T0 + 2 * D), 60)
+    assert {p["item_id"]: p["qty"] for p in t["open"]}[2589] == 20 and not t["removed"]

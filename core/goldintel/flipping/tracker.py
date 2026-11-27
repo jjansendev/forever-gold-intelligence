@@ -32,12 +32,34 @@ def _proceeds(r: dict) -> int | None:
     return None
 
 
-def match(rows: list[dict]) -> tuple[list[dict], dict[int, list[dict]]]:
-    """rows: auction_mail purchases and sales, oldest first. -> (realised flips, open lots per item)."""
+REASONS = {"used": "used / consumed", "disenchanted": "disenchanted", "vendored": "sold to a vendor",
+           "gifted": "given away / guild", "crafted": "used in a craft", "lost": "lost / deleted", "other": "other"}
+
+
+def match(rows: list[dict], removed: list | None = None) -> tuple[list[dict], dict[int, list[dict]]]:
+    """rows: auction_mail purchases and sales (and your removals, kind 'removal'), oldest first.
+    -> (realised flips, open lots per item); removals taken off lots are appended to `removed`."""
     lots: dict[int, deque] = defaultdict(deque)
     flips: list[dict] = []
     for r in rows:
         iid, qty = r["item_id"], r["quantity"]
+        if r["kind"] == "removal":
+            left, cost = qty, 0.0
+            for lot in lots.get(iid, ()):                 # oldest first, any house
+                take = min(left, lot["qty"])
+                lot["qty"] -= take
+                left -= take
+                cost += lot["unit"] * take
+                if left <= 0:
+                    break
+            if removed is not None:
+                removed.append({"removal_id": r.get("removal_id"), "item_id": iid, "name": r.get("item_name"),
+                                "qty": qty - left, "asked": qty, "reason": r.get("reason"), "note": r.get("note"),
+                                "cost": round(cost), "value": r.get("value") or 0,
+                                "result": round((r.get("value") or 0) - cost), "at": r["occurred_at"]})
+            while lots.get(iid) and lots[iid][0]["qty"] <= 0:
+                lots[iid].popleft()
+            continue
         if r["kind"] == "purchase":
             if r["gross"]:
                 lots[iid].append({"house": r["market_id"], "qty": qty, "unit": r["gross"] / qty, "at": r["occurred_at"],
@@ -80,7 +102,13 @@ def track(svc, days: int = 60) -> dict:
         "SELECT kind, occurred_at, market_id, item_id, item_name, quantity, gross, cut, deposit, net FROM auction_mail "
         "WHERE kind IN ('purchase','sale') AND item_id IS NOT NULL AND market_id IS NOT NULL AND occurred_at>=? "
         "ORDER BY occurred_at, mail_id", (since,))
-    flips, open_lots = match(rows)
+    rows += [{"kind": "removal", "occurred_at": x["created_at"], "market_id": None, "item_id": x["item_id"],
+              "item_name": None, "quantity": x["quantity"], "removal_id": x["removal_id"], "reason": x["reason"],
+              "note": x["note"], "value": x["value"]}
+             for x in repo.query("SELECT * FROM tracker_removal WHERE tracker='flip'")]
+    rows.sort(key=lambda r: (r["occurred_at"], r["kind"] == "removal"))
+    removed: list[dict] = []
+    flips, open_lots = match(rows, removed)
 
     # what you still hold, and when that was recorded (latest snapshot per character and place)
     held: dict[int, dict] = defaultdict(lambda: {"qty": 0, "on_ah": 0, "at": 0})
@@ -138,7 +166,13 @@ def track(svc, days: int = 60) -> dict:
                 "roi": round(sum(f["profit"] for f in fs) / cost, 4) if cost else None,
                 "avg_days_held": round(sum(f["days_held"] * f["qty"] for f in fs) / max(1, sum(f["qty"] for f in fs)), 1) if fs else None,
                 "wins": sum(1 for f in fs if f["profit"] > 0)}
+    rnames = svc.names([str(x["item_id"]) for x in removed])
+    for x in removed:
+        x["name"] = rnames.get(str(x["item_id"]))
+    removed.sort(key=lambda x: -x["at"])
     return {"days": days, "cross": summary(cross), "all": summary(flips), "flips": flips[:500], "open": positions,
+            "removed": removed, "removed_cost": sum(x["cost"] for x in removed),
+            "removed_result": sum(x["result"] for x in removed), "reasons": REASONS,
             "open_cost": sum(p["cost"] for p in positions),
             "open_expected": sum(p["expected_profit"] or 0 for p in positions),
             "notes": ["from your auction mail (addon 0.7.0+): only what you bought or sold through the AH and opened "
