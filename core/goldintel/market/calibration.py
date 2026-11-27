@@ -259,6 +259,20 @@ def fit_weights(repo: SQLiteRepository, now: int) -> dict:
                           ("all", band, round(w, 4), w0, n, c["sold"], c["cancelled"], c["expired"],
                            round(lo, 4), round(hi, 4), used, now))
         out[band] = {"w": round(w, 4), "n": n, "used": bool(used)}
+    # exact id matches plus the unambiguous matches from past mail (market/history_match.py): stored
+    # as scope 'with_history', used only while the exact fit alone has too few samples
+    from .history_match import band_counts
+    hist = band_counts(repo)
+    for band, w0 in BANDS.items():
+        c, hc = counts[band], hist[band]
+        s_, ca, ex = c["sold"] + hc["sold"], c["cancelled"] + hc["cancelled"], c["expired"] + hc["expired"]
+        w, lo, hi = fit_band(s_, ca, w0)
+        used = 1 if s_ + ca >= MIN_BAND_N else 0
+        repo.conn.execute("INSERT OR REPLACE INTO demand_calibration VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                          ("with_history", band, round(w, 4), w0, s_ + ca + ex, s_, ca, ex,
+                           round(lo, 4), round(hi, 4), used, now))
+        out[band]["with_history"] = {"w": round(w, 4), "n": s_ + ca + ex, "history_n": sum(hc.values()),
+                                     "used": bool(used)}
     return out
 
 
@@ -266,11 +280,17 @@ def weights(repo: SQLiteRepository) -> tuple[float, float, dict]:
     """(w_near, w_high, info) for the classifier: the fitted weight of a band once it has
     MIN_BAND_N labelled auctions, the default otherwise."""
     rows = {r["band"]: r for r in repo.query("SELECT * FROM demand_calibration WHERE scope='all'")}
+    hrows = {r["band"]: r for r in repo.query("SELECT * FROM demand_calibration WHERE scope='with_history'")}
     w = {}
     for band, w0 in BANDS.items():
-        r = rows.get(band)
-        w[band] = (r["w"], r["n"]) if r and r["used"] and r["w"] is not None else (w0, None)
-    info = {b: {"w": v[0], "n": v[1], "calibrated": v[1] is not None} for b, v in w.items()}
+        r, hr = rows.get(band), hrows.get(band)
+        if r and r["used"] and r["w"] is not None:
+            w[band] = (r["w"], r["n"], "exact_ids")
+        elif hr and hr["used"] and hr["w"] is not None:
+            w[band] = (hr["w"], hr["n"], "with_history")      # exact ids + matched from history
+        else:
+            w[band] = (w0, None, "default")
+    info = {b: {"w": v[0], "n": v[1], "calibrated": v[1] is not None, "source": v[2]} for b, v in w.items()}
     return w["early_near"][0], w["early_high"][0], info
 
 
@@ -355,11 +375,13 @@ def refresh(repo: SQLiteRepository, now: int) -> dict:
     """Evidence -> outcomes -> weights -> shares. Cheap (your auctions only); safe to run often."""
     ev = gather_evidence(repo, now)
     matched = match_outcomes(repo, now)
+    from .history_match import match_history
+    hist = match_history(repo, now)       # past mail without ids -> snapshot listings (unambiguous only)
     # an auction matched to an outcome before its snapshots arrived gets its evidence on the next pass
     fitted = fit_weights(repo, now)
     shares = compute_shares(repo, now)
     repo.commit()
-    out = {"at": now, "evidence": ev, "matched": matched, "weights": fitted, "shares": shares}
+    out = {"at": now, "evidence": ev, "matched": matched, "history": hist, "weights": fitted, "shares": shares}
     repo.set_setting("calibration.last", out)
     repo.commit()
     return out
@@ -370,13 +392,22 @@ def summary(repo: SQLiteRepository, now: int) -> dict:
     against the real outcomes, and where the data stands."""
     from .demand import DEFAULT_SHARE
     _, _, info = weights(repo)
+    from . import history_match as hm
     cal = {r["band"]: dict(r) for r in repo.query("SELECT * FROM demand_calibration WHERE scope='all'")}
+    calh = {r["band"]: dict(r) for r in repo.query("SELECT * FROM demand_calibration WHERE scope='with_history'")}
+    hb = hm.band_counts(repo)
     bands = []
     for band, w0 in BANDS.items():
         r = cal.get(band) or {}
+        rh = calh.get(band) or {}
         bands.append({"band": band, "default": w0, "fitted": r.get("w"), "lo80": r.get("lo80"), "hi80": r.get("hi80"),
                       "n": r.get("n", 0), "sold": r.get("sold", 0), "cancelled": r.get("cancelled", 0),
-                      "expired": r.get("expired", 0), "used": bool(r.get("used")), "in_use": info[band]["w"]})
+                      "expired": r.get("expired", 0), "used": bool(r.get("used")), "in_use": info[band]["w"],
+                      "in_use_source": info[band]["source"],
+                      "history": {"sold": hb[band]["sold"], "cancelled": hb[band]["cancelled"],
+                                  "expired": hb[band]["expired"], "n": sum(hb[band].values())},
+                      "with_history": {"fitted": rh.get("w"), "lo80": rh.get("lo80"), "hi80": rh.get("hi80"),
+                                       "n": rh.get("n", 0), "used": bool(rh.get("used"))}})
     t = repo.one("""SELECT COUNT(*) tracked,
                       SUM(CASE WHEN outcome IS NOT NULL THEN 1 ELSE 0 END) labelled,
                       SUM(CASE WHEN outcome='sold' THEN 1 ELSE 0 END) sold,
@@ -390,6 +421,10 @@ def summary(repo: SQLiteRepository, now: int) -> dict:
     sh = repo.one("SELECT COUNT(*) items, SUM(used) used FROM demand_share")
     return {"bands": bands, "totals": {k: (t[k] or 0) for k in t.keys() if k != "since"} | {"since": t["since"]},
             "confusion": confusion, "shares": {"items": sh["items"] or 0, "used": sh["used"] or 0},
+            "history": hm.totals(repo) | {"confusion": hm.confusion(repo), "note": hm.NOTE,
+                                          "shares_note": "Share of sales uses exact id matches only: the history "
+                                                         "matches over-represent sales (a sale's price makes it "
+                                                         "easier to match), which would bias a share upward."},
             "thresholds": {"min_band_n": MIN_BAND_N, "prior_k": PRIOR_K, "min_share_auctions": MIN_SHARE_AUCTIONS,
                            "min_share_listed_h": MIN_SHARE_LISTED_H, "share_clamp": list(SHARE_CLAMP),
                            "share_window_days": SHARE_WINDOW_DAYS, "default_share": DEFAULT_SHARE},
@@ -414,7 +449,13 @@ def item_sales(repo: SQLiteRepository, market_id: str, item_key: str, now: int, 
     row = share_rows(repo, market_id, {str(iid)}).get(str(iid))
     sh, basis = share_basis(row, DEFAULT_SHARE)
     d = estimate(repo, market_id, str(iid), now)
+    try:
+        from .history_match import item_counts
+        linked = item_counts(repo, market_id, iid, since)
+    except Exception:  # noqa: BLE001 - extra detail only
+        linked = None
     return {"market_id": market_id, "item_key": str(iid), "days": days, "auctions_ended": ended,
+            "linked": linked,
             "sales": sales, "sold_units": r["sold_units"] or 0, "expired": exp_, "cancelled": canc,
             "sell_through": round(sales / ended, 3) if ended else None,
             "sell_through_ex_cancel": round(sales / (sales + exp_), 3) if sales + exp_ else None,

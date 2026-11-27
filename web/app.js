@@ -1217,6 +1217,8 @@ function marketSignals() {
     try {
       const d = await api("/api/signals/dips?" + mq(decl.checked ? "&declining=1" : ""));
       dipBody.replaceChildren(
+        d.rough ? h("p", { class: "note", style: { color: "var(--warn)" } }, `Rough: only ${d.days_of_history} day(s) of daily prices here (the full score needs ${d.days_full}+). Treat these as leads to check, not signals.`) : null,
+        !d.items.length && d.expected_at ? h("p", { class: "sub" }, `${d.days_of_history} day(s) of daily prices so far; dips appear (rough) once there are ${d.days_needed}, around ${new Date(d.expected_at).toLocaleDateString()}.` + (d.published_days != null ? ` The shared data repo has published ${d.published_days} finished day(s) so far (all imported for the houses you use); it adds one a day.` : "")) : null,
         d.excluded_declining ? h("p", { class: "sub" }, `${d.excluded_declining} more dip(s) left out as structural decline (falling 30-day trend or falling sales). Tick the box to see them.`) : null,
         table([{ key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_key }, qname(r.name, null, r.item_key), r.structural_decline ? h("span", { class: "pill bad", title: r.decline_why.join("; ") }, " declining") : null) },
           { key: "price_now", label: "Now", num: true, render: (r) => money(r.price_now) },
@@ -3186,7 +3188,17 @@ function scorecardRulesCard() {
         { key: "mean_excess", label: "vs random", num: true, render: (r) => r.mean_excess === null ? "n/a" : trend(r.mean_excess) },
         { key: "verdict", label: "Verdict", render: (r) => h("span", { class: "pill " + (vcls[r.verdict_code] || "") }, r.demoted ? "demoted: " + r.verdict : r.verdict) }];
       const dem = Object.values(d.demoted || {});
+      const hist = d.history || {};
+      const side = (x) => x ? `${x.n} signal(s), net ${x.mean_net === null ? "n/a" : pct(x.mean_net, 1)}` : "none";
+      const pcols = [
+        { key: "rule", label: "Rule", render: (r) => h("strong", {}, r.rule) },
+        { key: "source", label: "Scored on", render: (r) => h("span", { class: "pill " + (r.source === "live" ? "ok" : "warn"), title: r.source === "live" ? "Your recorded BUY signals" : `Simulated on past daily prices: switches to your recorded signals at ${d.min_signals} (${r.live_needed} more needed)` }, r.source_label) },
+        ...cols.slice(1),
+        { key: "live_signals", label: "Recorded | replayed", render: (r) => h("span", { class: "sub" }, `${side(r.live)} | ${side(r.replay)}`) }];
       body.replaceChildren(
+        h("h4", { style: { margin: "0 0 4px" } }, "Per rule (primary result)"),
+        table(pcols, d.primary || [], { id: "scprimary", empty: `No rule has signals yet: no data. Daily prices at this house: ${hist.days || 0} day(s) over ${hist.span_days || 0}; the replay needs ${hist.replay_needs_days || "?"}+ days (most rules more: 7 to 30 days of history plus the ${d.horizon_days}-day horizon)${hist.replay_in_days ? `, so about ${hist.replay_in_days} more day(s)` : ""}.` }),
+        h("p", { class: "note" }, `Each rule is scored on your own recorded signals once it has ${d.min_signals}+ of them; until then on the walk-forward replay over past daily prices (simulated, rough), with its sample size. Daily prices here: ${hist.days || 0} day(s).`),
         h("p", { class: "note" }, `${d.evaluated} recorded signal(s) older than ${d.horizon_days} days scored (${d.pending} still pending), after the ${pct(d.cut_rate)} cut`
           + `${d.evaluated ? `; the deposit you paid was known for ${d.deposit_known}` : ""}. A verdict needs ${d.min_signals}+ signals.`),
         dem.length ? h("p", { class: "note", style: { color: "var(--warn)" } }, "Demoted (ranked last and hidden on the Flipping page, no alerts): "
@@ -3620,6 +3632,7 @@ function mySalesCard(key) {
         h("div", {}, h("div", { class: "sub" }, "Average sale price"), h("div", { class: "kpi" }, money(d.avg_sale_unit)),
           h("div", { class: "sub" }, `each, over ${d.sold_units} unit(s) in ${d.sales} sale(s), before the AH cut`)),
         h("div", {}, h("div", { class: "sub" }, "Last sale mail"), h("div", { class: "kpi" }, d.last_at ? age(d.last_at) : "n/a"))),
+      d.linked ? h("div", { class: "sub" }, `Linked to Blizzard snapshots: ${d.linked.exact_ids} by auction id, ${d.linked.matched_from_history} matched from history (no id; unambiguous matches only). Sell-through and the average use every mail above, linked or not.`) : null,
       h("div", { class: "sub" }, "Your share of this house's sales (sizing, days to sell): ", shareText(d.share_basis, d.share, d.thresholds),
         d.estimate_per_day != null ? ` · estimated sales here ~${perDay(d.estimate_per_day)}/day (an estimate)` : ""),
       h("p", { class: "note" }, d.note));
@@ -3639,9 +3652,14 @@ function calibrationCard() {
       table([{ key: "band", label: "Early removal", render: (r) => BAND_LABEL[r.band] || r.band },
         { key: "default", label: "Default", num: true, render: (r) => r.default.toFixed(2) },
         { key: "fitted", label: "Measured", num: true, render: (r) => r.n ? h("span", { title: `80% range ${fmtW(r.lo80)}–${fmtW(r.hi80)}` }, `${fmtW(r.fitted)} (n=${r.n})`) : "no data (n=0)" },
-        { key: "n", label: "Your auctions", num: true, render: (r) => `${r.sold} sold · ${r.cancelled} cancelled` + (r.expired ? ` · ${r.expired} expired` : "") },
-        { key: "in_use", label: "In use", num: true, render: (r) => h("span", { class: "pill " + (r.used ? "ok" : ""), title: r.used ? "measured weight in use" : `default until ${th.min_band_n} of your auctions in this band have a known outcome (sold or cancelled)` }, r.in_use.toFixed(2) + (r.used ? " measured" : " default")) }],
+        { key: "n", label: "Exact id matches", num: true, render: (r) => `${r.sold} sold · ${r.cancelled} cancelled` + (r.expired ? ` · ${r.expired} expired` : "") },
+        { key: "history", label: "Matched from history", num: true, render: (r) => r.history ? h("span", { title: "Past mail matched to a Blizzard snapshot listing (no auction id): unambiguous matches only" }, `${r.history.sold} sold · ${r.history.cancelled} cancelled` + (r.history.expired ? ` · ${r.history.expired} expired` : "")) : "n/a" },
+        { key: "with_history", label: "Measured with history", num: true, render: (r) => r.with_history && r.with_history.n ? h("span", { title: `80% range ${fmtW(r.with_history.lo80)}–${fmtW(r.with_history.hi80)}` }, `${fmtW(r.with_history.fitted)} (n=${r.with_history.n})`) : "no data (n=0)" },
+        { key: "in_use", label: "In use", num: true, render: (r) => { const src = r.in_use_source || (r.used ? "exact_ids" : "default"); return h("span", { class: "pill " + (src === "exact_ids" ? "ok" : src === "with_history" ? "warn" : ""), title: src === "exact_ids" ? "measured on your auctions tracked by id" : src === "with_history" ? `measured on exact id matches plus matches from history (exact ids alone have fewer than ${th.min_band_n})` : `default until ${th.min_band_n} of your auctions in this band have a known outcome (sold or cancelled), exact or matched from history` }, r.in_use.toFixed(2) + (src === "exact_ids" ? " measured" : src === "with_history" ? " measured (incl. history)" : " default")); } }],
         d.bands, { id: "calib" }),
+      d.history ? h("div", { class: "sub" }, `Matched from history (past mail without auction ids): ${d.history.matched} used (${d.history.sold} sold, ${d.history.expired} expired, ${d.history.cancelled} cancelled; ${d.history.high_confidence} high confidence = price matched)`
+        + ` · left out: ${d.history.ambiguous} ambiguous, ${d.history.no_match} no fitting listing, ${d.history.no_evidence} no snapshots around them` + (d.history.pending ? ` · ${d.history.pending} waiting for the next snapshot` : "")
+        + (d.history.superseded ? ` · ${d.history.superseded} now exact id matches` : "")) : null,
       h("div", { class: "sub" }, `Your auctions recorded with ids: ${t.tracked}` + (t.since ? ` (since ${new Date(t.since).toLocaleDateString()})` : "")
         + ` · outcome known: ${t.labelled} (${t.sold} sold, ${t.expired} expired, ${t.cancelled} cancelled) · found in Blizzard snapshots: ${t.in_snapshots} · classified: ${t.classified}`),
       h("div", { class: "sub" }, `Share of sales: measured for ${d.shares.items} item/house pair(s), in use for ${d.shares.used} (needs ${th.min_share_auctions}+ auctions and ${th.min_share_listed_h}+ h listed in ${th.share_window_days} days); everything else uses ${pct(th.default_share)}.`),
@@ -3650,6 +3668,7 @@ function calibrationCard() {
       h("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
         h("button", { onclick: async () => { msg.textContent = "Recomputing…"; try { await post("/api/calibration/refresh", {}); load("Recomputed."); } catch (e) { msg.textContent = e.message; } } }, "Recompute now"),
         d.last ? h("span", { class: "sub" }, "last run ", age(d.last.at)) : null, msg),
+      d.history ? h("p", { class: "note" }, d.history.note + " " + d.history.shares_note) : null,
       h("p", { class: "note" }, `The demand estimate counts a listing that vanished before it could have expired as a sale with a weight: the chance it was bought rather than cancelled. The defaults are guesses. Your own auctions (the addon records their ids, 0.10.7+) are matched to your sale / expiry / cancellation mail and to the Blizzard snapshots they were in, which measures that chance. A measured weight replaces the default once ${th.min_band_n} of your auctions in that band have a known outcome (shrunk toward the default as if it were ${th.prior_k} more); it applies to snapshot pairs imported after that. Open your mailbox in game so the outcomes get recorded.`));
   }
   load();
