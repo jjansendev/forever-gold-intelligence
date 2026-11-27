@@ -125,3 +125,24 @@ def test_mail_plan_for_the_game():
                                         "shopping": [{"item_id": BAR, "for": [{"recipe": "Bolts", "crafts": 3, "qty": 6}]},
                                                      {"item_id": GEM, "for": [{"recipe": "Ring", "crafts": 1, "qty": 1}]}]})
     assert mail_plan(svc.repo) == {"id": 555, "items": [{"to": "Gearhead", "id": BAR, "q": 4}]}   # 6 needed, holds 2; no crafter: nothing
+
+
+def test_a_lone_sky_high_listing_is_not_the_market_value():
+    from goldintel.market.analysis import analyse_item
+    repo = SQLiteRepository()
+    repo.upsert_market(canonical_market("us", "pvp", "horde"))
+    ing = IngestService(repo, clock=lambda: NOW)
+    FISH = 9_300_009
+    for d in range(6, 0, -1):
+        ts = NOW - d * DAY_MS
+        ing.import_bytes("addon", json.dumps({"observed_at": ts, "complete": True, "observations": [
+            {"item_id": FISH, "quantity": 1, "unit_buyout": 109 + k, "auction_ref": f"{d}:{k}"} for k in range(4)]}).encode(),
+            parser="json", market_id=M, scope="all")
+    ing.import_bytes("addon", json.dumps({"observed_at": NOW - 60_000, "complete": True, "observations": [
+        {"item_id": FISH, "quantity": 1, "unit_buyout": 10099, "auction_ref": "lone"}]}).encode(), parser="json", market_id=M, scope="all")
+    svc = Services(repo, clock=lambda: NOW)
+    svc.refresh_rollups(NOW - 10 * DAY_MS)
+    a = analyse_item(repo, svc.h, M, str(FISH), NOW)
+    assert a.current_min == 10099                                   # it is what's listed...
+    assert a.market_value == a.hist_median_30d < 200                # ...but not what it's worth
+    assert any(f.code == "lone_high_listing" for f in a.flags)

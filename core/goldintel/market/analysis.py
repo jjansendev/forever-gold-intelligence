@@ -167,6 +167,8 @@ def _scan_churn(repo: SQLiteRepository, market_id: str, item_key: str, now: int,
 
 # Analyses are shared between pages (Overview, Flipping, Neutral/Faction, briefing, crafting...) until
 # the data changes: new batch or rollup (checked at most once a second) or the minute rolls over.
+LONE_LISTINGS = 2            # this few listings...
+LONE_HIGH_RATIO = 5.0        # ...at this many times the 30-day median don't set the market value
 _CACHE: dict = {}
 _TOKENS: dict = {}
 _CACHE_MAX = 20_000
@@ -212,6 +214,13 @@ def _analyse_item(repo: SQLiteRepository, history: HistoryService, market_id: st
     trends = {k: (round(s[f"trend_{k}"].pct_change, 4) if s.get(f"trend_{k}") else None)
               for k in ("7d", "14d", "30d", "60d")}
     mv = pv.value
+    # One or two listings priced far above the item's usual price aren't a market value (often a
+    # buyout set sky-high on an auction meant to be bid on, or a mistake): use the usual price.
+    lone_high = None
+    if (mv and st and (st.listings or 0) <= LONE_LISTINGS and s["median_30d"] and s["days_of_history"] >= 3
+            and mv >= LONE_HIGH_RATIO * s["median_30d"]):
+        lone_high = mv
+        mv = s["median_30d"]
     avg30 = s["avg_30d"]
     dev = (mv - avg30) / avg30 if (mv and avg30) else None
     demand = estimate_demand(repo, market_id, item_key, now)
@@ -223,6 +232,11 @@ def _analyse_item(repo: SQLiteRepository, history: HistoryService, market_id: st
         pv.confidence.score if pv.confidence else 0.0)
     a.history_sources = s.get("history_sources", {})
     a.flags = _flags(a, pv, st)
+    if lone_high:
+        a.flags.append(Flag("lone_high_listing", "warn",
+                            f"only {st.listings} listing(s), at {lone_high}c buyout: {lone_high / s['median_30d']:.0f}x the "
+                            f"30-day median ({s['median_30d']}c), so the market value uses the median instead. "
+                            "If the in-game price looks lower, that's probably the bid, not the buyout"))
     if a.history_sources.get("auctionhouse.fyi"):
         a.flags.append(Flag("third_party_history", "info",
                             f"{a.history_sources['auctionhouse.fyi']} day(s) of history from auctionhouse.fyi "
