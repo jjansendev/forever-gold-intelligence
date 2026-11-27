@@ -78,6 +78,8 @@ class AutoWatcher:
                 from ..sources.house_match import match_houses
                 match_houses(repo)
             self.last_sig = sig
+            from ..alerts import evaluate_soon
+            evaluate_soon(self.db_path, "addon import")    # deals and undercuts on what just arrived
             repo.set_setting("autowatch", {"path": p, "state": "imported", "checked_at": now_ms(),
                                            "imported_at": now_ms()})
             log.info("imported %s: %s scans, %s characters", p, rep.scans_imported, rep.characters)

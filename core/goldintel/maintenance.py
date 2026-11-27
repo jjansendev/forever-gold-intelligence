@@ -79,8 +79,33 @@ def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False
     if removed_prov or removed_old:
         repo.conn.execute("PRAGMA optimize")
         log.info("maintenance: %s", out)
+    idx = compact_observation_index(repo)
+    if idx:
+        out["observation_index"] = idx
     repo.set_setting("maintenance", out)
     return out
+
+
+def compact_observation_index(repo: SQLiteRepository) -> dict | None:
+    """One-off for databases from before the narrow dedup key: rebuild auction_observation without
+    its wide UNIQUE constraint (~50 B less per raw row; repository.rebuild_observation_index). Runs here,
+    right after a prune, when the table is smallest; skipped while free disk is short of twice the table."""
+    if not repo.observation_index_is_old():
+        return None
+    import shutil
+    from pathlib import Path
+    lo, hi = repo.conn.execute("SELECT MIN(obs_id), MAX(obs_id) FROM auction_observation").fetchone()
+    need = 2 * 240 * ((hi or 0) - (lo or 0) + 1)          # ~235 B per raw row today, copied once (+ WAL)
+    if repo.path != ":memory:":
+        free = shutil.disk_usage(Path(repo.path).resolve().parent).free
+        if free < need:
+            log.warning("maintenance: not rebuilding the observation index yet: %d MB free, %d MB needed",
+                        free // 1_000_000, need // 1_000_000)
+            return {"rebuilt": False, "reason": f"needs {need // 1_000_000} MB free disk"}
+    log.info("maintenance: rebuilding the raw listings table with the smaller dedup index (one-off)")
+    res = repo.rebuild_observation_index()
+    log.info("maintenance: %s", res)
+    return res
 
 
 class MaintenanceWorker:

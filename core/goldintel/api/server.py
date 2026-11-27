@@ -181,6 +181,7 @@ class App:
         r("GET", r"/api/briefing", self.briefing)
         r("GET", r"/api/remote", lambda s, q, b: App.remote.status(s.repo) if App.remote else {"enabled": False})
         r("POST", r"/api/remote", self.remote_toggle)
+        r("GET", r"/api/inventory-health", self.inventory_health)
         r("GET", r"/api/my-items", lambda s, q, b: s.my_items(self.market(s, q, False) if q.get("market") else s.default_market()))
         r("GET", r"/api/scorecard", lambda s, q, b: s.scorecard(self.market(s, q, True), _int(q, "days", 7) or 7))
         r("GET", r"/api/scorecard/rules", lambda s, q, b: s.scorecard_rules(self.market(s, q, True),
@@ -771,6 +772,8 @@ class App:
             except ValueError as e:
                 raise ApiError(400, f"import failed: {e}") from None
             s.refresh_rollups(batch_ids=rep.batch_ids)
+        from ..alerts import evaluate_soon
+        evaluate_soon(s.repo.path, "addon import")      # your scan and auctions: deals and undercuts now
         return rep.__dict__
 
     def import_obs(self, s, q, b):
@@ -843,7 +846,7 @@ class App:
         from ..alerts import DEFAULTS, settings
         d = _json(b)
         cur = settings(s.repo)
-        for k in ("enabled", "mac", "discord", "buy_signals", "vendor_flips", "price_alerts"):
+        for k in ("enabled", "mac", "discord", "buy_signals", "vendor_flips", "price_alerts", "undercuts"):
             if k in d:
                 cur[k] = bool(d[k])
         if "min_profit" in d:
@@ -1176,9 +1179,17 @@ class App:
             App.datafile_worker.trigger()
         return {"saved": len(items)}
 
+    def inventory_health(self, s, q, b):
+        from ..inventory_health import inventory_health
+        days = _int(q, "days") or 90
+        if not 1 <= days <= 365:
+            raise ApiError(400, "days must be 1-365")
+        return inventory_health(s, self.market(s, q, False), days)
+
     def hub_status(self, s, q, b):
         from ..sources.hub import hub_settings
         return {**hub_settings(s.repo), "last": s.repo.get_setting("hub.last"),
+                "all_houses": bool(s.repo.get_setting("hub.all_houses", False)),
                 "running": App.hub_worker is not None,
                 "local_keys": bool(os.environ.get("BLIZZARD_CLIENT_ID") and os.environ.get("BLIZZARD_CLIENT_SECRET"))}
 
@@ -1199,6 +1210,9 @@ class App:
                 s.repo.set_setting("hub.repo", spec)
                 s.repo.set_setting("hub.imported", [])
                 s.repo.set_setting("hub.items_sha", None)
+            s.repo.commit()
+        if "all_houses" in b:              # import houses you don't trade on too (sources/hub.py HouseFilter)
+            s.repo.set_setting("hub.all_houses", bool(b["all_houses"]))
             s.repo.commit()
         result = None
         if b.get("sync_now") and App.hub_worker is not None:
@@ -1562,12 +1576,16 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
         rolled = svc.refresh_rollups(batch_ids=[r.batch_id for *_, r in res if r.batch_id])
         from ..maintenance import prune
         prune(repo, now())
-        fired = check_alerts(repo, svc.h, now())
         try:
             from ..market.calibration import refresh as calibrate
             calibrate(repo, now())
         except Exception as e:  # noqa: BLE001
             log.warning("demand calibration: %s", e)
+        from .. import alerts
+        if alerts.ARRIVAL_HOOKS:                 # deals and undercuts on the new snapshots, right away
+            fired = alerts.evaluate_now(repo, "Blizzard sync")
+        else:
+            fired = check_alerts(repo, svc.h, now())
         out = {"batches": len(res), "accepted": sum(r.accepted for *_, r in res), "rollups": rolled,
                "alerts_fired": len(fired), "at": now()}
         repo.set_setting("last_scheduled_sync", out)

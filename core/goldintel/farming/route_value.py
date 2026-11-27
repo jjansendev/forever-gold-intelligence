@@ -4,7 +4,8 @@ of gold per loop and per hour.
 Inputs and where they come from (nothing is invented):
 - Drop rates: your own loot windows recorded by the addon ('addon:your-loot', with average stack
   size) and Everloot's player-reported rates ('everloot:...', drops per loot window, no stack size).
-  The source with the larger sample is used; both are shown.
+  The source with the larger sample is used; when that is Everloot, the stack size comes from your
+  own loot of the same item from the same source if you have 10+ loot windows of it.
 - Item value: the higher of what it sells for on the AH after the cut (current market value, else the
   30-day median) and what a vendor pays. Items with neither are listed but valued at 0 and flagged.
 - Time per loop: travel (route length / your speed) + your seconds per gather or kill.
@@ -48,13 +49,23 @@ def drop_tables(repo: SQLiteRepository, refs: list[tuple[str, int]]) -> dict[tup
             rows += repo.query(f"SELECT * FROM loot_table_entry WHERE {col} IN ({','.join('?' * len(chunk))}) "
                                "AND drop_rate IS NOT NULL", chunk)
     best: dict[tuple[str, int], dict[int, Drop]] = defaultdict(dict)
+    qty: dict[tuple, tuple[float, int]] = {}         # (source key, item) -> (avg stack, loot windows) from your loot
     for r in rows:
         key = ("npc", r["npc_id"]) if r["npc_id"] is not None else ("object", r["object_id"])
         d = Drop(r["item_id"], float(r["drop_rate"]), r["avg_quantity"], int(r["sample_size"] or 0),
                  "your loot" if str(r["source"]).startswith("addon") else "Everloot")
+        if d.avg_qty and d.sample >= MIN_SAMPLE:
+            qty[(key, d.item_id)] = (d.avg_qty, d.sample)
         cur = best[key].get(d.item_id)
         if cur is None or d.sample > cur.sample:
             best[key][d.item_id] = d
+    # Everloot's rate (bigger sample) has no stack size; your own loot of the same item from the same
+    # source measured one: use it rather than counting 1 per drop
+    for key, items in best.items():
+        for iid, d in items.items():
+            if d.avg_qty is None and (key, iid) in qty:
+                items[iid] = Drop(d.item_id, d.rate, qty[(key, iid)][0], d.sample,
+                                  f"{d.source} (stack size from your loot, n={qty[(key, iid)][1]})")
     return {k: sorted(v.values(), key=lambda d: -d.rate) for k, v in best.items()}
 
 
@@ -170,7 +181,8 @@ def evaluate(points: list[dict], route: dict, tables: dict, valuer: ItemValuer, 
     if travel_min is not None and not missing_action:
         minutes = travel_min + action_s / 60
     elif travel_min is None:
-        notes.append("enter map size (or wait for Everloot map bounds) and your speed for a per-hour estimate")
+        notes.append("enter your speed (run ≈ 7 yd/s) for a per-hour estimate" if route.get("distance_yards")
+                     else "enter map size (or wait for Everloot map bounds) and your speed for a per-hour estimate")
     else:
         notes.append(f"enter seconds per {' and '.join(sorted(set(missing_action)))} for a per-hour estimate")
 

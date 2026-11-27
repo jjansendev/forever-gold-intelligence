@@ -5,8 +5,10 @@ Deals:
 - BUY signals on the Flipping page (your strategy, never on thin/stale/volatile/falling items),
 - your price alerts (watchlist thresholds) on live prices,
 - AH listings priced below what a vendor pays (profit >= min_profit),
-- vendor items that sell on the AH for more than they cost.
-A deal is announced again only after it disappeared for a day and came back.
+- vendor items that sell on the AH for more than they cost,
+- your own auctions (addon) that someone undercut: once per auction per undercut event.
+A deal is announced again only after it disappeared for a day and came back. Checks run as soon as
+new data lands (hub sync, local Blizzard sync, addon import), with a 2-minute poll as a fallback.
 """
 from __future__ import annotations
 
@@ -23,7 +25,8 @@ from .money import format_copper
 log = logging.getLogger("goldintel.alerts")
 DAY_MS = 86_400_000
 DEFAULTS = {"enabled": True, "mac": True, "discord": False, "min_profit": 10_000, "buy_signals": True,
-            "vendor_flips": True, "price_alerts": True, "market": None}
+            "vendor_flips": True, "price_alerts": True, "undercuts": True, "market": None}
+MAX_AUCTION_MS = 48 * 3_600_000     # longest auction duration: an auction seen longer ago than this has ended
 
 
 def settings(repo) -> dict:
@@ -83,6 +86,8 @@ def find_deals(svc, now: int | None = None) -> list[dict]:
                 body = f"now {format_copper(a['value'])} ({a['source']})"
             _add(repo, now, new, f"price:{a['alert_id']}:{now // DAY_MS}", "price_alert", a["market_id"], a["item_key"],
                  title, body, a["value"] if a["direction"] != "supply_below" else a.get("price"))
+    if cfg.get("undercuts", True):
+        undercut_alerts(svc, now, new)
     if cfg["vendor_flips"]:
         vf = svc.vendor_flips_both(market, 50)
         for v in vf["ah_to_vendor"]:
@@ -99,6 +104,98 @@ def find_deals(svc, now: int | None = None) -> list[dict]:
                      f"(+{format_copper(v['profit_per_unit'])} each after cut)", v["profit_per_unit"])
     repo.commit()
     return new
+
+
+def _auction_key(a: dict) -> str:
+    who = f"{a.get('character_id') or a['character']}:{a['house']}"
+    return f"{who}:{a['auction_id']}" if a.get("auction_id") else f"{who}:{a['item_id']}:{a['quantity']}:{a['buyout']}"
+
+
+def undercut_alerts(svc, now: int, out: list[dict]) -> None:
+    """Your active auctions (from the addon) that someone now lists cheaper, on the latest data:
+    announced once per auction per undercut event. The event ends when the auction is cheapest again
+    or gone; being undercut again later is a new event. Undercuts by your own cheaper auctions don't
+    count, and auctions that must have ended (seen > 48 h ago, or past their time left) are ignored."""
+    repo = svc.repo
+    state: dict = repo.get_setting("alerts.undercut_state") or {}
+    auctions = [a for a in svc.my_auctions()["auctions"] if a["status"] == "active"]
+    mine: dict[tuple, set] = {}
+    for a in auctions:
+        if a.get("unit"):
+            mine.setdefault((a["market_id"], a["item_id"]), set()).add(a["unit"])
+    current: dict = {}
+    for a in auctions:
+        ends = a["seen_at"] + (a["time_left_h"] * 3_600_000 if a.get("time_left_h") is not None else MAX_AUCTION_MS)
+        if not a["undercut"] or ends < now or now - a["seen_at"] > MAX_AUCTION_MS:
+            continue
+        if a["cheapest"] in mine.get((a["market_id"], a["item_id"]), set()):
+            continue                          # the cheaper one is your own auction
+        k = _auction_key(a)
+        since = state.get(k) or now
+        current[k] = since
+        if k in state:
+            continue                          # same undercut event: announced already
+        nm = a.get("name") or f"item {a['item_id']}"
+        left = f", ~{a['time_left_h']} h left" if a.get("time_left_h") is not None else ""
+        ahead = f"; {a['units_ahead']} unit(s) listed below yours" if a.get("units_ahead") else ""
+        _add(repo, now, out, f"undercut:{k}:{since}", "undercut", a["market_id"], str(a["item_id"]),
+             f"Undercut: {nm} ({a['character']}, {a['house']})",
+             f"yours {format_copper(a['unit'])} each × {a['quantity']}, cheapest now {format_copper(a['cheapest'])} "
+             f"(−{format_copper(a['undercut_by'])}){ahead}{left}. Cancel and repost, or let it ride.",
+             a["undercut_by"])
+    repo.set_setting("alerts.undercut_state", current)
+
+
+# Alerts timed to data arrival: the hub sync, the local Blizzard sync and addon imports call
+# evaluate_soon() as soon as their data has landed, instead of waiting for the 2-minute poll.
+# Turned on by DealWatcher.start() (i.e. only when the server runs alerts; GOLDINTEL_ALERTS=0 = off).
+ARRIVAL_HOOKS = False
+_EVAL_LOCK = threading.Lock()
+
+
+def _fingerprint(repo) -> tuple:
+    fp = repo.one("SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b, "
+                  "(SELECT value FROM user_setting WHERE key='rollup_version') p, "
+                  "(SELECT IFNULL(MAX(seen_at),0) FROM own_auction) o")
+    return (fp["b"], fp["p"], fp["o"])
+
+
+def evaluate_now(repo, reason: str, now: int | None = None) -> list[dict]:
+    """Find and announce new deals and undercuts on the data that just arrived. Never raises."""
+    from .services import Services
+    with _EVAL_LOCK:
+        try:
+            if not settings(repo)["enabled"]:
+                return []
+            fp = _fingerprint(repo)
+            svc = Services(repo, (lambda: now) if now else now_ms)
+            deals = find_deals(svc, now)
+            if deals:
+                notify(repo, deals)
+                log.info("alerts (%s): %d new", reason, len(deals))
+            repo.set_setting("alerts.last_eval", {"at": now or now_ms(), "reason": reason, "new": len(deals),
+                                                  "fp": list(fp)})
+            repo.commit()
+            return deals
+        except Exception as e:  # noqa: BLE001 - alerts must never break an import or a sync
+            log.error("alerts after %s failed: %s", reason, e)
+            return []
+
+
+def evaluate_soon(db_path: str, reason: str) -> threading.Thread | None:
+    """evaluate_now in the background, on its own connection (callers return straight away)."""
+    if not ARRIVAL_HOOKS or db_path == ":memory:":
+        return None
+
+    def run() -> None:
+        repo = SQLiteRepository(db_path)
+        try:
+            evaluate_now(repo, reason)
+        finally:
+            repo.close()
+    t = threading.Thread(target=run, name="goldintel-alerts-now", daemon=True)
+    t.start()
+    return t
 
 
 # Windows 10/11 toast via the built-in WinRT API; text comes in through environment variables so
@@ -166,22 +263,23 @@ class DealWatcher:
         self._last = None
 
     def start(self) -> threading.Thread:
+        global ARRIVAL_HOOKS
+        ARRIVAL_HOOKS = True              # syncs and imports now evaluate as soon as their data lands
+
         def loop() -> None:
             import time
-            from .services import Services
             time.sleep(90)
             while True:
                 repo = SQLiteRepository(self.db_path)
                 try:
-                    fp = repo.one("SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b, "
-                                  "(SELECT value FROM user_setting WHERE key='rollup_version') p")
-                    key = (fp["b"], fp["p"])
-                    if key != self._last and settings(repo)["enabled"]:
+                    # fallback for data that arrives some other way (manual import, merges, rollups):
+                    # skip what an arrival hook already evaluated
+                    key = _fingerprint(repo)
+                    done = tuple((repo.get_setting("alerts.last_eval") or {}).get("fp") or ())
+                    if key != self._last and key != done and settings(repo)["enabled"]:
                         self._last = key
-                        deals = find_deals(Services(repo))
-                        if deals:
-                            notify(repo, deals)
-                            log.info("alerts: %d new deal(s)", len(deals))
+                        evaluate_now(repo, "new data (poll)")
+                    self._last = key
                 except Exception as e:  # noqa: BLE001
                     log.error("deal watcher failed: %s", e)
                 finally:

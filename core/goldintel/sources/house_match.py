@@ -42,6 +42,13 @@ def _nearest_batches(repo: SQLiteRepository, market_id: str, source: str, at: in
 def merge_house(repo: SQLiteRepository, house_market: str, target_market: str) -> int:
     """Re-home a provisional Blizzard house's data into the matched market."""
     with repo.conn:
+        # a listing the target already has (same source, time and auction): keep the target's copy
+        repo.conn.execute("""DELETE FROM auction_observation WHERE obs_id IN (
+            SELECT o.obs_id FROM ingest_batch hb
+            JOIN ingest_batch tb ON tb.market_id=? AND tb.source=hb.source AND tb.observed_at=hb.observed_at
+            JOIN auction_observation o ON o.batch_id=hb.batch_id
+            JOIN auction_observation t ON t.batch_id=tb.batch_id AND t.auction_ref=o.auction_ref
+            WHERE hb.market_id=?)""", (target_market, house_market))
         repo.conn.execute("UPDATE OR IGNORE auction_observation SET market_id=? WHERE market_id=?", (target_market, house_market))
         repo.conn.execute("DELETE FROM auction_observation WHERE market_id=?", (house_market,))
         n = repo.conn.execute("UPDATE ingest_batch SET market_id=? WHERE market_id=?", (target_market, house_market)).rowcount
