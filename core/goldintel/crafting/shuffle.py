@@ -168,7 +168,8 @@ class ShuffleEngine:
             if profit <= 0 or profit / spend < min_roi:
                 continue
             sells = _final_sales(best)
-            found.append({"start_item": item, "buy": _plan_dict(buy), "route": _plan_dict(best),
+            buys, crafts = shopping_per_unit(buy, best)
+            found.append({"buys": buys, "crafts": crafts, "start_item": item, "buy": _plan_dict(buy), "route": _plan_dict(best),
                           "demand": demand_summary(sells, buy), "spend_per_unit": round(spend, 1),
                           "profit_per_unit": round(profit, 1), "roi": round(profit / spend, 4),
                           "steps": _count_steps(best), "professions": sorted(_professions(best)),
@@ -293,3 +294,58 @@ def _co_spend(p: Plan) -> float:
     if p.kind == "disenchant":
         return sum((c.detail.get("qty") or 1) * _co_spend(c) for c in p.children)
     return 0.0
+
+
+def shopping_per_unit(buy: Plan, route: Plan) -> tuple[list[dict], list[dict]]:
+    """Everything you buy, and every intermediate craft you make, per unit of the start item.
+
+    Follows crafted reagents (Arcanite Bar, Thorium Bar...) down to the materials you buy for them, so a
+    cart built from this has every input of every step. Quantities are per start item: multiply by the
+    batch. Each buy says which crafts it is for and when its price was observed."""
+    buys: dict[tuple[int, str], dict] = {}
+    crafts: dict[tuple[int, int], dict] = {}
+
+    def add_buy(p: Plan, qty: float, why: str | None) -> None:
+        e = buys.setdefault((p.item, p.kind), {"item": p.item, "kind": p.kind, "qty": 0.0, "value": round(p.value, 2),
+                                                "observed_at": p.detail.get("observed_at"),
+                                                "basis": p.detail.get("basis") or ("vendor" if p.kind == "vendor_buy" else None),
+                                                "for": []})
+        e["qty"] += qty
+        if why and why not in e["for"]:
+            e["for"].append(why)
+
+    def acquire(p: Plan, qty: float, why: str | None) -> None:
+        if p.kind in ("ah", "vendor_buy"):
+            add_buy(p, qty, why)
+        elif p.kind == "craft":
+            n = qty / (p.detail.get("yield") or 1)
+            c = crafts.setdefault((p.detail.get("recipe_id"), p.item), {
+                "recipe_id": p.detail.get("recipe_id"), "recipe": p.detail.get("recipe"), "item": p.item,
+                "profession": p.detail.get("profession"), "known_by": p.detail.get("known_by"),
+                "crafts": 0.0, "makes": 0.0, "intermediate": True})
+            c["crafts"] += n
+            c["makes"] += qty
+            for k in p.children:
+                acquire(k, n * (k.detail.get("qty") or 1), p.detail.get("recipe"))
+
+    def use(p: Plan, mult: float, why: str | None) -> None:
+        if p.kind == "craft":
+            n = mult / (p.detail.get("uses") or 1)
+            c = crafts.setdefault((p.detail.get("recipe_id"), p.item), {
+                "recipe_id": p.detail.get("recipe_id"), "recipe": p.detail.get("recipe"), "item": p.item,
+                "profession": p.detail.get("profession"), "known_by": p.detail.get("known_by"),
+                "crafts": 0.0, "makes": 0.0, "intermediate": False})
+            c["crafts"] += n
+            for o in p.detail.get("other_reagents") or []:
+                acquire(o, n * (o.detail.get("qty") or 1), p.detail.get("recipe"))
+            for k in p.children:
+                use(k, n * (k.detail.get("qty") or 1), p.detail.get("recipe"))
+        elif p.kind == "disenchant":
+            for k in p.children:
+                use(k, mult * (k.detail.get("qty") or 1), "Disenchant")
+
+    acquire(buy, 1.0, None)
+    use(route, 1.0, None)
+    out_b = [{**e, "qty": round(e["qty"], 6), "start": e["item"] == buy.item} for e in buys.values()]
+    out_c = [{**c, "crafts": round(c["crafts"], 6), "makes": round(c["makes"], 6)} for c in crafts.values()]
+    return out_b, out_c

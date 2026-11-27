@@ -1,0 +1,90 @@
+"""What your characters hold is worth: item names, a value per stack and a net worth per character and
+account-wide (gold + stock).
+
+Valuation basis, in order: the item's current AH market value at the house (only while that price is
+live), else its 30-day median there, else what a vendor pays. An item with none of those is "unpriced":
+it is listed, counted separately and never valued at 0. Values are what the stock would fetch before
+the AH cut and deposit, so they are an estimate of worth, not of what selling it all would bring."""
+from __future__ import annotations
+
+from .market.history import epoch_day
+
+BASIS = {"ah_now": "AH market value now", "ah_median": "AH 30-day median", "vendor": "vendor sell price"}
+
+
+def item_value(svc, market_id: str | None, item_id: int, vendor_sell: int | None, now: int) -> dict:
+    if market_id:
+        key = str(item_id)
+        pv = svc.h.live_price(market_id, key, now)
+        if pv.is_live and pv.value:
+            return {"unit": int(pv.value), "basis": "ah_now", "observed_at": pv.observed_at}
+        s = svc.h.summary(market_id, key, epoch_day(now))
+        if s.get("median_30d"):
+            last = s.get("last_day")
+            return {"unit": int(s["median_30d"]), "basis": "ah_median",
+                    "observed_at": (last + 1) * 86_400_000 if last is not None else None,
+                    "days": s.get("days_of_history")}
+    if vendor_sell:
+        return {"unit": int(vendor_sell), "basis": "vendor", "observed_at": None}
+    return {"unit": None, "basis": None, "observed_at": None}
+
+
+def add_worth(svc, chars: list[dict], market_id: str | None) -> dict:
+    """Adds names and values to each character's inventory rows, and per-character totals. Returns the
+    account totals."""
+    now = svc.clock()
+    ids = {r["item_id"] for c in chars for r in c.get("inventory") or []}
+    names = svc.names({str(i) for i in ids}) if ids else {}
+    info = {i: dict(v) for i, v in (svc.repo.items(ids) if ids else {}).items()}
+    missing = [i for i in ids if not (info.get(i) or {}).get("vendor_sell") or (info.get(i) or {}).get("quality") is None]
+    for j in range(0, len(missing), 500):        # Forever's own item data (recipe database download)
+        chunk = missing[j:j + 500]
+        for r in svc.repo.query(f"SELECT item_id, sell, quality FROM catalog_item WHERE item_id IN "
+                                f"({','.join('?' * len(chunk))})", chunk):
+            e = info.setdefault(r["item_id"], {})
+            if not e.get("vendor_sell") and r["sell"]:
+                e["vendor_sell"] = r["sell"]
+            if e.get("quality") is None:
+                e["quality"] = r["quality"]
+    memo: dict[tuple[str | None, int], dict] = {}
+    acct = {"gold": 0, "gold_known": 0, "stock_value": 0, "unpriced_types": 0, "net_worth": 0, "by_basis": {}}
+    seen_unpriced: set[int] = set()
+    for c in chars:
+        home = c.get("home_market_id")
+        mk = home if home and svc.repo.get_market(home) else market_id
+        stock, unpriced, by_basis = 0, 0, {}
+        for r in c.get("inventory") or []:
+            iid = r["item_id"]
+            r["name"] = names.get(str(iid))
+            r["quality"] = (info.get(iid) or {}).get("quality")
+            k = (mk, iid)
+            if k not in memo:
+                memo[k] = item_value(svc, mk, iid, (info.get(iid) or {}).get("vendor_sell"), now)
+            v = memo[k]
+            r["unit_value"], r["basis"], r["price_observed_at"] = v["unit"], v["basis"], v["observed_at"]
+            r["value"] = v["unit"] * r["quantity"] if v["unit"] is not None else None
+            if r["value"] is None:
+                unpriced += 1
+                seen_unpriced.add(iid)
+            else:
+                stock += r["value"]
+                by_basis[v["basis"]] = by_basis.get(v["basis"], 0) + r["value"]
+        gold = c.get("gold")
+        c["worth"] = {"market_id": mk, "stock_value": stock, "unpriced_rows": unpriced, "by_basis": by_basis,
+                      "gold": gold, "gold_known": gold is not None,
+                      # nothing seen yet (no gold snapshot, no bags): unknown, not 0
+                      "net_worth": None if gold is None and not c.get("inventory") else (gold or 0) + stock}
+        acct["stock_value"] += stock
+        acct["gold"] += gold or 0
+        acct["gold_known"] += 1 if gold is not None else 0
+        for b, x in by_basis.items():
+            acct["by_basis"][b] = acct["by_basis"].get(b, 0) + x
+    acct["unpriced_types"] = len(seen_unpriced)
+    acct["net_worth"] = acct["gold"] + acct["stock_value"]
+    acct["characters"] = len(chars)
+    acct["market_id"] = market_id
+    acct["basis_labels"] = BASIS
+    acct["note"] = ("Stock is valued at the AH market value now where the price is live, else the 30-day median at "
+                    "that house, else the vendor price; items with none of these are unpriced (not counted as 0). "
+                    "Before the AH cut and deposit: an estimate of worth, not of what selling it all would bring.")
+    return acct

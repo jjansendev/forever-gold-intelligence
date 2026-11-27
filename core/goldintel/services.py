@@ -284,7 +284,19 @@ class Services:
                FROM item i WHERE i.name LIKE ? OR i.item_id=?
                ORDER BY priced DESC, (i.name LIKE ?) DESC, length(i.name) LIMIT ?""",
             (market_id or "", f"%{q}%", int(q) if q.isdigit() else -1, f"{q}%", int(limit)))
-        return [{"item_id": r["item_id"], "name": r["name"], "quality": r["quality"], "priced": bool(r["priced"])} for r in rows]
+        out = [{"item_id": r["item_id"], "name": r["name"], "quality": r["quality"], "priced": bool(r["priced"])} for r in rows]
+        if len(out) < limit:
+            # Forever's own item data (recipe database download) knows items no scan or addon has named yet
+            have = {r["item_id"] for r in out}
+            for r in self.repo.query(
+                    """SELECT c.item_id, c.name, c.quality,
+                              EXISTS(SELECT 1 FROM price_daily p WHERE p.market_id=? AND p.item_key=CAST(c.item_id AS TEXT)) priced
+                       FROM catalog_item c WHERE (c.name LIKE ? OR c.item_id=?) AND c.name IS NOT NULL
+                       ORDER BY priced DESC, (c.name LIKE ?) DESC, length(c.name) LIMIT ?""",
+                    (market_id or "", f"%{q}%", int(q) if q.isdigit() else -1, f"{q}%", int(limit))):
+                if r["item_id"] not in have and len(out) < limit:
+                    out.append({"item_id": r["item_id"], "name": r["name"], "quality": r["quality"], "priced": bool(r["priced"])})
+        return out
 
     def item_houses(self, market_id: str, item_key: str) -> list[dict]:
         """The item at every house you have prices for, and what buying it here and selling there makes
@@ -722,7 +734,8 @@ class Services:
                 collect(c)
         for f in found:
             collect(f["route"])
-        names = {i: (self.repo.items([i]).get(i) or {}).get("name") for i in ids}
+        nm = self.names({str(i) for i in ids})          # Forever's catalog names where the item table has none
+        names = {i: nm.get(str(i)) for i in ids}
         return {"shuffles": found[:200], "names": {str(k): v for k, v in names.items()}, "cut_rate": cut,
                 "recipes_known": len(recipes), "enchanters": enchanters, "starts_considered": len(starts),
                 "disenchant_bands": len(bands), "depth": depth,

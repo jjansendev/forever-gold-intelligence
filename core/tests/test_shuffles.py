@@ -101,3 +101,29 @@ def test_shuffles_carry_demand():
     res = build().shuffles(MKT)
     s = find(res, ORE)
     assert "demand" in s and s["demand"]["bottleneck_item"] in (DUST, None) and s["demand"]["input_listed"] == 20
+
+
+def test_shopping_list_follows_crafted_reagents_to_raw_materials():
+    """Annihilator-style chain: the cart must buy the bars' ore and crystals, not only the cheap stone."""
+    from goldintel.crafting.profit import Output, Reagent, Recipe
+    from goldintel.crafting.shuffle import Price, ShuffleEngine
+    STONE, GRIND, ORE2, CRYSTAL, ABAR, WEAPON = 1, 2, 3, 4, 5, 6
+    rec = [Recipe(11, "Grinding Stone", "Blacksmithing", (Reagent(STONE, 2),), (Output(GRIND, 1, 1),)),
+           Recipe(12, "Smelt Arcanite", "Alchemy", (Reagent(ORE2, 2), Reagent(CRYSTAL, 1)), (Output(ABAR, 1, 1),)),
+           Recipe(13, "Big Weapon", "Blacksmithing", (Reagent(GRIND, 1), Reagent(ABAR, 3)), (Output(WEAPON, 1, 1),))]
+    ah = {STONE: 5, ORE2: 100, CRYSTAL: 1000, ABAR: 5000, WEAPON: 20000}
+    eng = ShuffleEngine(recipes=rec, ah_price=lambda i: Price(ah[i], "AH now", 123) if i in ah else None,
+                        vendor_buy={}, vendor_sell={}, disenchant=lambda i: None, cut=0.05, can_disenchant=False)
+    s = next(x for x in eng.shuffles([STONE, ORE2, CRYSTAL, ABAR]) if x["start_item"] == STONE)
+    buys = {b["item"]: b for b in s["buys"]}
+    # per stone: 0.5 grinding stone -> 0.5 weapons -> 1.5 arcanite bars (crafted: 3 ore, 1.5 crystals)
+    assert buys[STONE]["start"] and buys[STONE]["qty"] == 1
+    assert abs(buys[ORE2]["qty"] - 3) < 1e-6 and abs(buys[CRYSTAL]["qty"] - 1.5) < 1e-6
+    assert buys[ORE2]["for"] == ["Smelt Arcanite"] and buys[ORE2]["observed_at"] == 123
+    assert ABAR not in buys                                   # made, not bought: listed as a craft step
+    crafts = {c["recipe"]: c for c in s["crafts"]}
+    assert crafts["Smelt Arcanite"]["intermediate"] and abs(crafts["Smelt Arcanite"]["crafts"] - 1.5) < 1e-6
+    assert abs(crafts["Big Weapon"]["crafts"] - 0.5) < 1e-6
+    # what the list buys is what the profit counts as spent
+    spent = sum(b["qty"] * b["value"] for b in s["buys"])
+    assert abs(spent - s["spend_per_unit"]) < 0.5
