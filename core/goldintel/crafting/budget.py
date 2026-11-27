@@ -72,11 +72,15 @@ class _Ladder:
 def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: int, *, sell_days: int = 3,
          max_share: float = 0.5, held: dict[int, int] | None = None, names: dict | None = None,
          max_crafts: int | None = None, include_unverified: bool = False,
-         exclude: set[int] | None = None, prefer: set[int] | None = None, impact: dict | None = None) -> dict:
+         exclude: set[int] | None = None, prefer: set[int] | None = None, impact: dict | None = None,
+         deposit_risk=None) -> dict:
     """`exclude`: recipes you took out of the plan. `prefer`: recipes you swapped in; they're filled
     first (still within demand, max crafts, share and profit), and you've vouched for their price.
     `impact`: a market-impact model (market/impact.calibrate): each further craft is valued after
-    the discount that selling that many more into the market costs (shown per line)."""
+    the discount that selling that many more into the market costs (shown per line).
+    `deposit_risk`: a market/expiry.DepositRisk: each line's expected deposit cost (lost on every expiry
+    before a sale) for the units it makes, taken off its profit; without it, the Crafting page's
+    per-craft estimate is used."""
     held = dict(held or {})
     try:
         cooldowns = {r["recipe_id"]: r["cooldown_ms"] for r in repo.query(
@@ -102,8 +106,14 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
         net_per_craft = sum(o["net"] or 0 for o in r["outputs"])
         # thin history here: sell at the price borrowed evidence supports (crafting/safeguards.py)
         vf = min((c.get("value_factor", 1.0) for c in r.get("checks") or [] if c.get("value_factor")), default=1.0)
-        if r["recipe_id"] not in prefer:
+        if r.get("shrink"):
+            # the Crafting page already valued the output at the shrunk price: same number here
+            # (a recipe you swapped in is sold at the price you vouched for: the raw one)
+            if r["recipe_id"] in prefer:
+                net_per_craft = sum((o.get("raw_net", o["net"]) or 0) for o in r["outputs"])
+        elif r["recipe_id"] not in prefer:
             net_per_craft *= vf
+        dep1 = ((r.get("deposit_risk") or {}).get("cost") or 0) if (r.get("deposit_risk") or {}).get("known") else 0
         out_qty = r["outputs"][0]["expected_qty"] or 1
         d = r.get("demand_sizing", r["liquidity_units_per_day"])   # low end of the estimate
         v_mean = r["liquidity_units_per_day"]
@@ -122,7 +132,8 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
                 cd_limits[r["name"]] = f"{cd / 3_600_000:g} h cooldown: {n_cd} craft(s) in {sell_days} day(s)"
         pool.append({"r": r, "net": net_per_craft, "cap": cap, "demand_known": bool(d), "by_you": by_you,
                      "crafts": 0, "spent": 0, "pref": r["recipe_id"] in prefer, "vf": vf, "v": v_mean,
-                     "out_qty": out_qty, "shrunk_demand": bool(shrunk.get("lo80") and d == shrunk.get("lo80"))})
+                     "out_qty": out_qty, "shrunk_demand": bool(shrunk.get("lo80") and d == shrunk.get("lo80")),
+                     "dep1": dep1})
 
     ladders: dict[int, _Ladder] = {}
 
@@ -157,7 +168,8 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
                 cost += c
             if not ok or cost <= 0 or cost > left or p["spent"] + cost > per_cap:
                 continue
-            gain = _impact_net(p, p["crafts"] + 1, impact, sell_days) - _impact_net(p, p["crafts"], impact, sell_days) - cost
+            gain = (_impact_net(p, p["crafts"] + 1, impact, sell_days) - _impact_net(p, p["crafts"], impact, sell_days)
+                    - cost - p["dep1"])
             if gain <= 0:
                 limited.setdefault(p["r"]["name"], "the next craft wouldn't make money at the higher listings")
                 continue
@@ -180,9 +192,11 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
             continue
         r = p["r"]
         imp = _impact_line(p, impact, sell_days)
+        dr = _deposit_line(p, deposit_risk, market_id)
         crafts.append({"recipe_id": r["recipe_id"], "name": r["name"], "profession": r["profession"], "crafts": p["crafts"],
                        "cost": p["spent"], "net": round(p["net"] * p["crafts"]),
-                       "profit": round(p["net"] * p["crafts"] - imp["cost"] - p["spent"]),
+                       "profit": round(p["net"] * p["crafts"] - imp["cost"] - p["spent"] - (dr["cost"] if dr.get("known") else 0)),
+                       "deposit_risk": dr, "shrink": r.get("shrink"),
                        "profit_before_impact": round(p["net"] * p["crafts"] - p["spent"]), "impact": imp,
                        "value_factor": p["vf"], "demand_from_other_houses": p["shrunk_demand"],
                        "output_item": r["outputs"][0]["item_id"], "units": round(r["outputs"][0]["expected_qty"] * p["crafts"], 1),
@@ -233,7 +247,25 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
             "sell_days": sell_days, "max_share": max_share, "max_crafts": max_crafts, "skipped": skipped,
             "include_unverified": include_unverified, "removed": removed, "alternatives": alternatives,
             "impact_model": impact, "impact_cost": sum(c["impact"]["cost"] for c in crafts),
+            "deposit_cost": sum(c["deposit_risk"]["cost"] for c in crafts if c["deposit_risk"].get("known")),
             "limited": [{"recipe": k, "why": v} for k, v in limited.items() if not any(c["name"] == k for c in crafts)][:20]}
+
+
+def _deposit_line(p: dict, risk, market_id: str) -> dict:
+    """Expected deposit cost of listing what this line makes (market/expiry.py)."""
+    r = p["r"]
+    base = r.get("deposit_risk") or {}
+    if risk is None or not r.get("outputs") or r["outputs"][0].get("disposition") != "auction":
+        if base.get("known"):
+            return {**base, "cost": round(p["dep1"] * p["crafts"]),
+                    "basis": f"{p['crafts']} x the Crafting page's per-craft estimate: {base.get('basis')}"}
+        return base or {"cost": 0, "known": False, "basis": "no deposit estimate"}
+    demand = {"units_per_day": r.get("liquidity_units_per_day"), "sizing_per_day": r.get("demand_sizing"),
+              "share": r.get("demand_share")}
+    if demand["units_per_day"] is None:
+        demand = None
+    return risk.assess(market_id, r["outputs"][0]["item_id"], math.ceil(p["out_qty"] * p["crafts"]), demand,
+                       base.get("cheaper") or 0)
 
 
 def _impact_net(p: dict, n: int, model: dict | None, sell_days: int) -> float:

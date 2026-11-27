@@ -465,6 +465,8 @@ class Services:
         except Exception:  # noqa: BLE001 - no mail data
             paid = {}
         out, cache = [], {}
+        from .market.expiry import DepositRisk
+        risk = DepositRisk(self.repo, now, FEES)
         for r in rows:
             m, iid, qty = r["market_id"], r["item_id"], max(1, r["quantity"])
             unit = r["buyout"] / qty if r["buyout"] else None
@@ -497,11 +499,17 @@ class Services:
                         "net": net, "cost_each": cost,
                         "expected_profit": round(net - cost * qty) if (net is not None and cost) else None,
                         "days_to_sell": round(((ahead or 0) + qty) / (dpd * _dshare(a.demand)), 1) if dpd else None})
+            if not sold and m:
+                # expected deposit cost: this listing's deposit is lost if it expires, and each relist pays again
+                from .market.expiry import apply as apply_deposit_risk
+                apply_deposit_risk(out[-1], risk.assess(m, iid, qty, a.demand if a else None, ahead or 0),
+                                   profit_key="expected_profit", roi_key=None, explanation_key=None, assumptions_key=None)
         active = [o for o in out if o["status"] == "active"]
         return {"auctions": out, "active": len(active), "undercut": sum(1 for o in active if o["undercut"]),
                 "listed_value": sum(o["net"] or 0 for o in active),
                 "sold_waiting": sum(o["net"] or 0 for o in out if o["status"] == "sold"),
                 "expected_profit": sum(o["expected_profit"] or 0 for o in active),
+                "deposit_cost": sum(o["deposit_risk"]["cost"] for o in active if (o.get("deposit_risk") or {}).get("known")),
                 "oldest_seen": min((o["seen_at"] for o in out), default=None),
                 "note": "From the addon (0.10.7+): open each auction house once (the Auctions tab lists them) so it can "
                         "record your auctions there; they update on your next save."}
@@ -637,12 +645,18 @@ class Services:
             impact = calibrate(self.repo, market_id, self.clock())
         except Exception:  # noqa: BLE001 - impact is an adjustment, never a reason to fail the page
             impact = None
+        from .market.expiry import DepositRisk
+        risk = DepositRisk(self.repo, self.clock(), FEES)
+        risk_in: dict = {}                               # item_key -> (demand, units listed cheaper than the resale)
         for k in keys:
             a = analyse_item(self.repo, self.h, market_id, k, self.clock(), names.get(k))
             o, why = evaluate_flip(self.repo, a, st, house_type=ht, fee_model=FEES, short_history=short_history,
                                    impact=impact)
             if o:
                 opps.append(o.to_dict())
+                from .market.expiry import cheaper_units
+                risk_in[k] = (a.demand, cheaper_units(current_listings(self.repo, market_id, k, a.observed_at),
+                                                      o.expected_resale_unit, o.units_available))
             else:
                 for w in why[:1]:
                     reasons[re.sub(r"\s*\((have|cheapest)[^)]*\)", "", w)] += 1
@@ -655,6 +669,12 @@ class Services:
         from .money import format_copper
         apply_to_opportunities(self.repo, opps, market_key=None, market_id=market_id, units_key="units_available",
                                fmt=format_copper)
+        from .market.expiry import apply as apply_deposit_risk
+        for o in opps:                                   # expected deposit cost: lost on each expiry before a sale
+            dm, cheaper = risk_in.get(o["item_key"], (None, 0))
+            apply_deposit_risk(o, risk.assess(market_id, split_item_key(o["item_key"])[0], o["units_available"], dm,
+                                              cheaper), profit_key="expected_net_profit", cost_key="acquisition_cost")
+        opps.sort(key=lambda o: -o["expected_net_profit"])
         from .flipping import scorecard as _sc          # rules the Scorecard demoted: marked, ranked last
         demoted = _sc.apply(self, market_id, opps, signals)
         return {"strategy": st.__dict__, "opportunities": opps, "signals": signals, "evaluated": len(keys),
@@ -680,10 +700,12 @@ class Services:
         enchanters = [chars.get(cid) for cid in scope
                       if any(p["name"] == "Enchanting" for p in self.repo.character_professions(cid))]
         cache: dict[int, Price | None] = {}
+        seen: dict[int, object] = {}                    # item -> its analysis (deposit estimate below)
 
         def ah(item: int) -> Price | None:
             if item not in cache:
                 a = analyse_item(self.repo, self.h, market_id, str(item), now)
+                seen[item] = a
                 v = a.market_value if a.live and a.market_value else a.hist_median_30d
                 basis = "AH now" if a.live and a.market_value else "AH 30-day median"
                 med = a.hist_median_30d
@@ -731,6 +753,10 @@ class Services:
                    WHERE p.market_id=? AND p.day>=? AND instr(p.item_key,'|')=0 AND i.class_id IN (2,4)
                      AND i.quality IN (2,3,4)""", (market_id, epoch_day(now) - 14))}
         found = eng.shuffles(sorted(starts), depth=max(1, min(depth, 4)), min_roi=min_roi)
+        found.sort(key=lambda f: -f["profit_per_run"])
+        found = found[:200]
+        self._shuffle_deposits(market_id, now, found, cache, seen)
+        found.sort(key=lambda f: -f["profit_per_run"])
         ids = {f["start_item"] for f in found}
         for f in found:
             for x in f["sells"]:
@@ -750,6 +776,42 @@ class Services:
                           "crafted outputs use the recipe's expected yield",
                           "disenchant results are Everloot's player-reported averages per item band",
                           "skill requirements for disenchanting aren't checked"]}
+
+    def _shuffle_deposits(self, market_id: str, now: int, found: list[dict], prices: dict, seen: dict) -> None:
+        """Expected deposit cost (market/expiry.py) of what one run of each shuffle lists on the AH,
+        taken off its profit per run and per unit."""
+        import math
+        from .market.expiry import DepositRisk, cheaper_units
+        risk = DepositRisk(self.repo, now, FEES)
+        cheaper: dict[int, int] = {}
+        for f in found:
+            lines, total, known = [], 0, False
+            runs = f.get("first_uses") or 1
+            for x in f["sells"]:
+                if x["how"] != "AH" or x["qty"] <= 0:
+                    continue
+                a, pr = seen.get(x["item"]), prices.get(x["item"])
+                if x["item"] not in cheaper:
+                    cheaper[x["item"]] = (cheaper_units(current_listings(self.repo, market_id, str(x["item"]), a.observed_at), pr.value)
+                                          if a is not None and pr is not None and a.live and a.observed_at else 0)
+                q = x["qty"] * runs
+                n = max(1, math.ceil(q - 1e-9))
+                est = risk.assess(market_id, x["item"], n, a.demand if a is not None else None, cheaper[x["item"]])
+                if est.get("known") and n > q:          # a fraction of a unit per run: that share of one listing
+                    est["cost"] = round(est["cost"] * q / n)
+                est["item"] = x["item"]
+                lines.append(est)
+                if est.get("known"):
+                    total += est["cost"]
+                    known = True
+            f["deposit_risk"] = {"known": known, "cost": total, "lines": lines, "estimate": True,
+                                 "basis": "; ".join(f"item {e['item']}: {e['basis']}" for e in lines) or "nothing listed on the AH"}
+            if known:
+                f["profit_per_run_before_deposit"] = f["profit_per_run"]
+                f["profit_per_run"] = round(f["profit_per_run"] - total, 1)
+                f["profit_per_unit"] = round(f["profit_per_unit"] - total / runs, 1)
+                if f.get("spend_per_unit"):
+                    f["roi"] = round(f["profit_per_unit"] / f["spend_per_unit"], 4)
 
     # ── gold guides ─────────────────────────────────────────────────────────
     def guides(self, market_id: str | None, *, category: str | None = None, state: str | None = None,
@@ -1313,6 +1375,17 @@ class Services:
         from collections import Counter
         from .flipping.crossah import evaluate_cross
         pairs_out, opps, reasons, evaluated = [], [], Counter(), 0
+        models: dict = {}
+
+        def impact_at(m: str):
+            """The market-impact model of the house you sell to (market/impact.py), once per house."""
+            if m not in models:
+                try:
+                    from .market.impact import calibrate
+                    models[m] = calibrate(self.repo, m, now)
+                except Exception:  # noqa: BLE001 - impact is an adjustment, never a reason to fail the page
+                    models[m] = None
+            return models[m]
         for fac, neu in self.house_pairs(market_id):
             fm = self.repo.get_market(fac)
             info = {"faction_market": fac, "neutral_market": neu, "faction": fm.faction if fm else None,
@@ -1320,6 +1393,7 @@ class Services:
             pairs_out.append(info)
             if not self.repo.get_market(neu) or not info["neutral_last_scan"]:
                 continue
+            info["impact_models"] = {"faction": impact_at(fac), "neutral": impact_at(neu)}
             q = """SELECT item_key FROM price_daily WHERE market_id=? AND day>=?
                    UNION SELECT item_key FROM external_daily WHERE market_id=? AND day>=?"""
             fk = {r["item_key"] for r in self.repo.query(q, (fac, today - 30, fac, today - 30))}
@@ -1337,7 +1411,7 @@ class Services:
                 for buy, sell, bf, sf in ((an, af, "neutral", info["faction"]), (af, an, info["faction"], "neutral")):
                     o, why = evaluate_cross(self.repo, buy, sell, buy_faction=bf, sell_faction=sf,
                                             sell_house_type=self.house_type(sell.market_id), fee_model=FEES,
-                                            now=now, min_roi=roi, capital=capital)
+                                            now=now, min_roi=roi, capital=capital, impact=impact_at(sell.market_id))
                     if o:
                         opps.append(o.to_dict())
                     else:
@@ -1387,6 +1461,14 @@ class Services:
         from .money import format_copper
         opps.sort(key=lambda o: -o["profit"])
         apply_to_opportunities(self.repo, opps, market_key="sell_market", units_key="units", fmt=format_copper)
+        from .market.expiry import DepositRisk
+        from .market.expiry import apply as apply_deposit_risk
+        risk = DepositRisk(self.repo, self.clock(), FEES)
+        for o in opps:                                   # expected deposit cost at the house you sell to
+            apply_deposit_risk(o, risk.assess(o["sell_market"], split_item_key(o["item_key"])[0], o["units"],
+                                              o.get("sell_demand"), o.get("sell_cheaper") or 0),
+                               profit_key="profit", cost_key="cost")
+        opps.sort(key=lambda o: -o["profit"])
         from .sources import questdb
         ids = {split_item_key(o["item_key"])[0] for o in opps}
         quest = questdb.uses(self.repo, ids, {i: n for i, n in ((split_item_key(o["item_key"])[0], o["name"]) for o in opps)})
@@ -1431,6 +1513,16 @@ class Services:
             plan = plan_capital(chosen, capital, share)
         else:
             plan = plan_capital([o for o in opps if _passes(o, plan_filter or {})], capital, share) if capital else None
+        if plan:
+            by = {(o["item_key"], o["direction"]): o for o in opps}
+            for r in plan["rows"]:
+                o = by.get((r["item_key"], r["direction"]))
+                if o:
+                    apply_deposit_risk(r, risk.assess(o["sell_market"], split_item_key(o["item_key"])[0], r["units"],
+                                                      o.get("sell_demand"), o.get("sell_cheaper") or 0),
+                                       profit_key="profit", cost_key="cost", explanation_key=None, assumptions_key=None)
+            plan["rows"].sort(key=lambda r: -r["profit"])
+            plan["profit"] = sum(r["profit"] for r in plan["rows"])
         for o in opps:
             o.pop("tiers", None)
         return {"pairs": pairs_out, "opportunities": opps, "evaluated": evaluated, "min_roi": roi,
@@ -1441,7 +1533,9 @@ class Services:
     def capital_plan(self, market_id: str, strategy: str, rules: CapitalRules) -> dict:
         from .flipping.engine import FlipOpportunity
         f = self.flips(market_id, strategy)
-        opps = [FlipOpportunity(**o) for o in f["opportunities"]]
+        import dataclasses
+        fields = {x.name for x in dataclasses.fields(FlipOpportunity)}   # rows carry extra keys (deposits, demotion)
+        opps = [FlipOpportunity(**{k: v for k, v in o.items() if k in fields}) for o in f["opportunities"]]
         allocs, summ = allocate(opps, rules)
         return {"allocations": [a.__dict__ for a in allocs], "summary": summ, "strategy": strategy}
 
@@ -1498,7 +1592,8 @@ class Services:
             impact = self._shrink_and_impact(market_id, pool)
             bp = budget_plan(self.repo, self.h, market_id, self.clock(), pool, budget,
                              sell_days=sell_days, max_share=max_share, held=held, names=names, max_crafts=max_crafts,
-                             include_unverified=include_unverified, exclude=exclude, prefer=prefer, impact=impact)
+                             include_unverified=include_unverified, exclude=exclude, prefer=prefer, impact=impact,
+                             deposit_risk=_deposit_risk(self.repo, self.clock()))
             # who crafts what (characters that know the recipe; the one you picked first), and so
             # where each material has to go
             knows: dict[int, list[str]] = {}
@@ -2142,6 +2237,11 @@ class Services:
     def own_sync_status(self) -> dict:
         from .sources.own_sync import decide
         return {**decide(self.repo, self.clock()), "last": self.repo.get_setting("own_sync.last")}
+
+
+def _deposit_risk(repo, now: int):
+    from .market.expiry import DepositRisk
+    return DepositRisk(repo, now, FEES)
 
 
 def _potential(a) -> str | None:

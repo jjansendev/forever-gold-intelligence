@@ -107,7 +107,7 @@ def _shrink_checks(repo, market_id: str, now: int, result, main, pp, own_days: i
              "detail": f"only {own_days} day(s) of history here: weighing in " + _what(houses, peers)
                        + f", it more likely sells for ~{est['value']}c than {pp.value}c (estimate from "
                        f"{est['n_eff_days']} effective days); profit at that price ~{(result.profit or 0) - lost}c. "
-                       "The budget plan uses the lower price"}]
+                       "The Crafting page and the budget plan use the lower price"}]
 
 
 def _what(houses, peers) -> str:

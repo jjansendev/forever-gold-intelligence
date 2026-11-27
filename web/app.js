@@ -1347,6 +1347,7 @@ route("flips", "Flipping Opportunities", async () => {
           { key: "ah_cut_total", label: "AH cut", num: true, render: (r) => money(r.ah_cut_total) },
           { key: "expected_net_profit", label: "Net profit", num: true, render: (r) => money(r.expected_net_profit) },
           { key: "impact_cost", label: "Impact*", num: true, tip: "Estimated resale drop from selling this many into the market (already taken off Net profit)", render: (r) => impactCell(r.impact_pct == null ? null : { pct: r.impact_pct, cost: r.impact_cost, basis: r.impact_basis }) },
+          { key: "deposit_risk", label: "Deposit*", num: true, tip: "Expected deposit cost: lost on each expiry before a sale (already taken off Net profit)", sortVal: (r) => r.deposit_risk && r.deposit_risk.known ? r.deposit_risk.cost : -1, render: (r) => depositCell(r.deposit_risk) },
           { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
           { key: "est_days_to_sell", label: "Days to sell*", num: true, render: (r) => r.est_days_to_sell ?? "n/a" },
           { key: "liquidity", label: "Liquidity" }, { key: "risk", label: "Risk" },
@@ -1476,6 +1477,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
         ? h("p", { class: "note", style: { color: "var(--warn)" } }, qd && qd.message ? `Quest data isn't loaded yet: ${qd.message}. It retries every few hours.` : "Quest data is still downloading (QuestieDB, about 1 MB, a minute or two after the app starts).")
         : null;
       const dirLabel = (o) => o.direction.split(" -> ").map((x) => x[0].toUpperCase() + x.slice(1)).join(" → ");
+      const crossImpact = (r) => impactCell(r.impact_pct == null ? { pct: null, basis: r.impact_basis || "No sales estimate at the other house: impact not estimated" } : { pct: r.impact_pct, cost: r.impact_cost, basis: r.impact_basis });
       const p = d.plan;
       const CHECK_ROI = 3;   // above 300% something is usually off: a mistyped listing (often already sold), wrong item, stale scan
       const roiCell = (r) => r.roi >= CHECK_ROI
@@ -1505,6 +1507,8 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
           { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
           { key: "sell_unit", label: "Sell at", num: true, render: (r) => money(r.sell_unit) },
           { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
+          { key: "impact_cost", label: "Impact*", num: true, tip: "Estimated drop in the sell price from selling this many at the other house (already taken off Profit)", render: crossImpact },
+          { key: "deposit_risk", label: "Deposit*", num: true, tip: "Expected deposit cost at the house you sell to (already taken off Profit)", sortVal: (r) => r.deposit_risk && r.deposit_risk.known ? r.deposit_risk.cost : -1, render: (r) => depositCell(r.deposit_risk) },
           { key: "roi", label: "ROI", num: true, render: roiCell },
           { key: "sell_demand", label: "Demand (sell side)", sortVal: (r) => (r.sell_demand && r.sell_demand.units_per_day) ?? -1, render: (r) => demandPill(r.sell_demand, r.units) },
           { key: "cart", label: "", render: (r) => { const o = d.opportunities.find((x) => x.item_key === r.item_key && x.direction === r.direction); return o ? cartButton(o, r.units, r.max_buy) : ""; } }],
@@ -1539,11 +1543,13 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
           { key: "buy_below", label: "Buy ≤", num: true, render: (r) => money(r.buy_below) },
           { key: "units", label: "Units", num: true, render: (r) => r.limited_by === "capital"
               ? h("span", { title: `Your capital buys ${r.units}; ${r.units_max} are worth buying` }, `${r.units} `, h("span", { class: "sub" }, `/ ${r.units_max}`))
-              : h("span", { title: r.limited_by === "listings" ? "All listings at or below the buy price" : "What the other house can absorb" }, String(r.units)) },
+              : h("span", { title: r.limited_by === "listings" ? "All listings at or below the buy price" : r.limited_by === "impact" ? `Cut back from ${r.units_max}: selling more at the other house would lower the price by more than the extra units make (market impact)` : "What the other house can absorb" }, String(r.units), r.limited_by === "impact" ? h("span", { class: "sub" }, ` / ${r.units_max}`) : null) },
           { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
           { key: "sell_unit", label: "Sell at", num: true, render: (r) => money(r.sell_unit) },
           { key: "cut_total", label: "AH cut", num: true, render: (r) => money(r.cut_total) },
           { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
+          { key: "impact_cost", label: "Impact*", num: true, tip: "Estimated drop in the sell price from selling this many at the other house, from that house's listing depth and sales (already taken off Profit; the quantity is cut back where selling more would cost more than it makes)", render: crossImpact },
+          { key: "deposit_risk", label: "Deposit*", num: true, tip: "Expected deposit cost at the house you sell to (already taken off Profit)", sortVal: (r) => r.deposit_risk && r.deposit_risk.known ? r.deposit_risk.cost : -1, render: (r) => depositCell(r.deposit_risk) },
           { key: "roi", label: "ROI", num: true, render: roiCell },
           { key: "sell_demand", label: "Demand (sell side)", sortVal: (r) => (r.sell_demand && r.sell_demand.units_per_day) ?? -1, render: (r) => demandPill(r.sell_demand, r.units) },
           { key: "buy_demand", label: "Buy side", sortVal: (r) => (r.buy_demand && r.buy_demand.units_per_day) ?? -1, render: (r) => demandPill(r.buy_demand) },
@@ -1844,6 +1850,33 @@ function impactCell(m) {
   return h("span", { class: m.pct >= 0.1 ? "warn" : "", title: "Estimate: " + m.basis, style: { cursor: "help", whiteSpace: "nowrap" } },
     "−", money(m.cost), ` (${pct(m.pct, m.pct < 0.1 ? 1 : 0)})`);
 }
+// Expected deposit cost (market/expiry.py): deposit x expected expiries before a sale, with its basis.
+const DEPOSIT_FORMULA = "Expected deposit cost = deposit × expected expiries before a sale (the deposit comes back on the sale and is lost on each expiry). "
+  + "Chance a unit sells in one 24 h listing: from your own auctions of the item at that house (sold ÷ (sold + expired), last 30 days) once 10 have an outcome; "
+  + "otherwise p = E[min(Q, X)] ÷ Q with X ~ Poisson(share × max(0, V × T − C)): V = estimated sales/day (low end), T = 1 day, C = units listed cheaper, Q = units you list, share = your share of sales (measured, else 25%). "
+  + "Expected expiries = Σ(1−p)^k for k = 1..R, R = stop after this many expiries (posting rules, default 3). "
+  + "Deposit: learned in game (addon), else your sale mail, else a configured formula; none known = not counted. An estimate.";
+function depositCell(m) {
+  if (!m) return h("span", { class: "sub", title: DEPOSIT_FORMULA }, "n/a");
+  if (!m.known) return h("span", { class: "sub", title: (m.basis || "not estimated") + "\n\n" + DEPOSIT_FORMULA, style: { cursor: "help" } }, "n/a");
+  if (m.lines) return h("span", { title: m.basis + "\n\n" + DEPOSIT_FORMULA, style: { cursor: "help", whiteSpace: "nowrap" } },
+    "−", money(m.cost), h("span", { class: "sub" }, ` ${m.lines.filter((x) => x.known).length} of ${m.lines.length} items`));
+  const src = { learned: "learned", mail: "sale mail", formula: "formula" }[m.deposit_source] || m.deposit_source || "";
+  const ps = m.p_source === "your auctions" ? "your auctions" : m.p_source === "formula" ? "formula" : "";
+  const tip = [m.basis, m.deposit_basis ? "Deposit: " + m.deposit_basis : null, m.p_basis ? "Chance to sell: " + m.p_basis : null, "", DEPOSIT_FORMULA].filter((x) => x !== null).join("\n");
+  return h("span", { title: tip, style: { cursor: "help", whiteSpace: "nowrap" }, class: m.p != null && m.p < 0.3 ? "warn" : "" },
+    m.cost ? ["−", money(m.cost)] : money(0),
+    h("span", { class: "sub" }, ` p ${m.p == null ? "?" : pct(m.p)} · ${src}${ps ? ", " + ps : ""}`));
+}
+// Profit on the Crafting page: when the result was valued at the shrunk price (thin history here),
+// both prices and the effective sample size are shown.
+function craftProfitCell(r) {
+  const sh = r.shrink;
+  const dep = r.deposit_risk && r.deposit_risk.known && r.deposit_risk.cost ? ` Includes −${moneyText(r.deposit_risk.cost)} expected deposit cost.` : "";
+  if (!sh) return dep ? h("span", { title: dep.trim() }, money(r.profit)) : money(r.profit);
+  return h("span", { title: `Valued at the shrunk price ${moneyText(sh.unit_value)} instead of ${moneyText(sh.raw_unit_value)} each: only a little history here, so the price is weighed against other houses and similar items (${sh.n_eff_days} effective days of evidence; own weight ${pct((sh.weights || {}).own ?? 0)}). At the raw price: ${moneyText(sh.raw_profit)}. The budget plan uses the same price.${dep} ${sh.basis || ""}`, style: { cursor: "help" } },
+    money(r.profit), h("div", { class: "sub", style: { whiteSpace: "nowrap" } }, "shrunk ", money(sh.unit_value), " ← ", money(sh.raw_unit_value), ` · n≈${sh.n_eff_days}d`));
+}
 route("crafting", "Crafting Profits", async () => {
   if (!state.market) return noMarket();
   const ch = await charSelect("craft.char");
@@ -1909,7 +1942,8 @@ route("crafting", "Crafting Profits", async () => {
       { key: "name", label: "Recipe", render: (r) => h("span", {}, r.name, priceChecks(r.checks)) }, { key: "profession", label: "Profession" },
       { key: "material_cost", label: "Materials", num: true, render: (r) => money(r.material_cost) },
       { key: "net_revenue", label: "Net revenue", num: true, render: (r) => money(r.net_revenue), tip: "Sale value minus AH cut (and deposit if known)" },
-      { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
+      { key: "profit", label: "Profit", num: true, tip: "After the AH cut and the expected deposit cost; thin outputs at the shrunk price (raw price and effective sample size below it)", render: craftProfitCell },
+      { key: "deposit_risk", label: "Deposit*", num: true, tip: "Expected deposit cost (already taken off Profit). Hover for the formula and what it rests on.", sortVal: (r) => r.deposit_risk && r.deposit_risk.known ? r.deposit_risk.cost : -1, render: (r) => depositCell(r.deposit_risk) },
       { key: "margin", label: "Margin", num: true, render: (r) => pct(r.margin) },
       { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
       { key: "break_even_unit_price", label: "Break-even", num: true, render: (r) => money(r.break_even_unit_price) },
@@ -2041,6 +2075,7 @@ route("crafting", "Crafting Profits", async () => {
           { key: "net", label: "Sells for (after cut)", num: true, render: (c) => money(c.net) },
           { key: "profit", label: "Profit", num: true, render: (c) => h("span", { class: "up" }, money(c.profit)) },
           { key: "impact", label: "Impact*", num: true, tip: "Estimated price drop from selling this many into the market (already taken off Profit). An estimate: see the item page for its basis.", sortVal: (c) => c.impact ? c.impact.cost : 0, render: (c) => impactCell(c.impact) },
+          { key: "deposit_risk", label: "Deposit*", num: true, tip: "Expected deposit cost of listing what this line makes (already taken off Profit)", sortVal: (c) => c.deposit_risk && c.deposit_risk.known ? c.deposit_risk.cost : -1, render: (c) => depositCell(c.deposit_risk) },
           { key: "demand_per_day", label: "Demand", num: true, sortVal: (c) => c.demand_per_day ?? -1, render: (c) => demandCell(c) },
           { key: "crafter", label: "Crafted by", render: (c) => c.crafter ? h("span", { title: c.crafters.length > 1 ? "Also known by: " + c.crafters.slice(1).join(", ") : "" }, c.crafter + (c.crafters.length > 1 ? ` +${c.crafters.length - 1}` : "")) : h("span", { class: "sub" }, "no character knows it yet") },
           { key: "capped_by", label: "Stopped by", render: (c) => c.capped_by || "budget / price" },
@@ -2730,6 +2765,7 @@ route("shuffles", "Profession Shuffles", async () => {
           { key: "professions", label: "Needs", render: (r) => r.professions.join(", ") },
           { key: "steps", label: "Steps", num: true },
           { key: "profit_per_run", label: "Profit per run*", num: true, render: (r) => money(Math.round(r.profit_per_run)) },
+          { key: "deposit_risk", label: "Deposit*", num: true, tip: "Expected deposit cost of listing one run's output on the AH (already taken off Profit per run)", sortVal: (r) => r.deposit_risk && r.deposit_risk.known ? r.deposit_risk.cost : -1, render: (r) => depositCell(r.deposit_risk && r.deposit_risk.lines && r.deposit_risk.lines.length === 1 ? r.deposit_risk.lines[0] : r.deposit_risk) },
           { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
           { key: "batch", label: `Profit per ${n} input`, num: true, sortVal: (r) => r.profit_per_unit, render: (r) => money(Math.round(r.profit_per_unit * n)) },
           { key: "demand", label: "Demand", sortVal: (r) => r.demand.inputs_per_day ?? (r.demand.level.startsWith("unlimited") ? 1e9 : -1), render: (r) => shuffleDemand(r.demand, n) },
@@ -2891,6 +2927,7 @@ route("myauctions", "My Auctions", async () => {
       { key: "net", label: "Pays (after cut)", num: true, render: (r) => money(r.net) },
       { key: "cost_each", label: "Paid each", num: true, render: (r) => money(r.cost_each) },
       { key: "expected_profit", label: "Expected profit", num: true, render: (r) => r.expected_profit == null ? "" : h("span", { class: r.expected_profit >= 0 ? "up" : "down" }, money(r.expected_profit)) },
+      { key: "deposit_risk", label: "Deposit*", num: true, tip: "Expected deposit cost: this listing's deposit is lost if it expires, and each relist pays another (taken off Expected profit)", sortVal: (r) => r.deposit_risk && r.deposit_risk.known ? r.deposit_risk.cost : -1, render: (r) => r.status === "sold" ? "" : depositCell(r.deposit_risk) },
       { key: "days_to_sell", label: "Days to sell", num: true, tip: "Units listed cheaper plus yours, at a quarter of the low end of estimated sales" },
       { key: "seen_at", label: "Seen", render: (r) => age(r.seen_at) }],
       rows, { id: "myauctions", sort: { key: "undercut", asc: true } }));
@@ -2902,7 +2939,8 @@ route("myauctions", "My Auctions", async () => {
       card("Active auctions", h("div", { class: "kpi" }, String(d.active)), h("div", { class: "sub" }, `${d.undercut} undercut`)),
       card(["Would pay", info("What your active auctions pay if they sell at your price, after the AH cut.")], h("div", { class: "kpi" }, money(d.listed_value))),
       card("Sold, in the mailbox", h("div", { class: "kpi" }, money(d.sold_waiting))),
-      card(["Expected profit", info("For items the Flip Tracker knows what you paid for.")], h("div", { class: "kpi" }, money(d.expected_profit)))),
+      card(["Expected profit", info("For items the Flip Tracker knows what you paid for, after the expected deposit cost where it can be estimated.")], h("div", { class: "kpi" }, money(d.expected_profit)),
+        d.deposit_cost ? h("div", { class: "sub", title: DEPOSIT_FORMULA }, "expected deposit cost −", money(d.deposit_cost), " (estimate)") : null)),
     h("div", { class: "toolbar" }, h("label", {}, "Character", who), h("label", {}, "Show", only)),
     card(["Your auctions", info(d.note)], tbl));
 });

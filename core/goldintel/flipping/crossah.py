@@ -59,6 +59,11 @@ class CrossFlip:
     tiers: list | None = None            # [(unit price, qty)] worth buying, up to units_max (for capital plans)
     sell_demand: dict | None = None      # demand marker at the house you sell to
     buy_demand: dict | None = None       # ... and at the house you buy from (how fast cheap stock refills)
+    impact_pct: float | None = None      # market impact at the house you sell to (market/impact.py)
+    impact_cost: int = 0                 # gold that discount costs on these units
+    impact_basis: str | None = None
+    impact: dict | None = None           # {"k", "source", "v", "days", "units_best"}: for the capital plan
+    sell_cheaper: int | None = None      # units listed below your sell price at the house you sell to
 
     def to_dict(self) -> dict:
         return self.__dict__.copy()
@@ -86,6 +91,7 @@ def demand_marker(a: ItemAnalysis, units: int | None = None) -> dict:
     from ..market.demand import share as dshare
     days = round(units / (sz * dshare(d)), 1) if units and sz > 0 else None
     return {"level": level, "units_per_day": upd, "lo80": d.get("lo80"), "hi80": d.get("hi80"),
+            "sizing_per_day": sz or None,
             "trust": d.get("label"), "coverage": d.get("coverage"), "method": DEMAND_LABELS.get(d.get("method"), d.get("method")),
             "note": d.get("caveat"), "days_to_sell": days, "span_days": d.get("span_days"),
             "share": dshare(d), "share_basis": d.get("share_basis"),
@@ -94,9 +100,13 @@ def demand_marker(a: ItemAnalysis, units: int | None = None) -> dict:
 
 def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis, *, buy_faction: str,
                    sell_faction: str, sell_house_type: str, fee_model: FeeModel, now: int,
-                   min_roi: float = MIN_ROI, capital: int | None = None) -> tuple[CrossFlip | None, list[str]]:
+                   min_roi: float = MIN_ROI, capital: int | None = None,
+                   impact: dict | None = None) -> tuple[CrossFlip | None, list[str]]:
     """Return (opportunity or None, reasons it was rejected). With `capital` (copper), the units are
-    what that much gold actually buys, walking the cheapest listings first."""
+    what that much gold actually buys, walking the cheapest listings first. `impact`: the market-impact
+    model of the house you sell to (market/impact.calibrate): resale there is discounted for selling
+    that many into its sales over SELL_HORIZON_DAYS, and the quantity is cut back to the most
+    profitable size."""
     bname, sname = buy_faction.capitalize(), sell_faction.capitalize()
     if not buy.live or buy.observed_at is None:
         return None, [f"no current scan of the {bname} house"]
@@ -156,11 +166,47 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
     if units == 0:
         return None, [f"your capital doesn't cover one unit at the {bname} house (cheapest {g(tiers[0][0])})"]
     limited_by = ("capital" if units < avail else "demand" if avail >= cap else "listings")
-    gross = sell_unit * units
+    imp_pct, imp_cost, imp_basis, imp_info = None, 0, None, None
+    v_sell = (sell.demand or {}).get("units_per_day")
+    if impact and v_sell:
+        from ..market.impact import discount
+
+        def cost_of(n: int) -> int:
+            c = left = 0
+            left = n
+            for unit, qty in tiers:
+                if left <= 0:
+                    break
+                t = min(qty, left)
+                c += t * unit
+                left -= t
+            return c
+
+        def best_size(limit: int) -> int:
+            best = (None, 0)
+            for n in sorted({max(1, round(limit * i / 40)) for i in range(1, 41)}):
+                gr = sell_unit * n * (1 - (discount(impact["k"], n, v_sell, SELL_HORIZON_DAYS) or 0))
+                pr = gr - math.ceil(gr * cut_rate) - cost_of(n)
+                if best[0] is None or pr > best[0]:
+                    best = (pr, n)
+            return best[1] or limit
+
+        n_all = best_size(avail)                    # ignoring your capital (for the spending plan)
+        n_best = min(units, n_all) if units >= n_all else best_size(units)
+        if n_best < units:
+            units, cost = n_best, cost_of(n_best)
+            limited_by = "impact"
+        imp_pct = discount(impact["k"], units, v_sell, SELL_HORIZON_DAYS) or 0.0
+        imp_cost = round(sell_unit * units * imp_pct)
+        imp_basis = (f"selling {units} into ~{v_sell:g}/day at the {sname} house over {SELL_HORIZON_DAYS} day(s): "
+                     f"~{imp_pct:.0%} below the sell price (k {impact['k']}, {impact['source']}); an estimate")
+        imp_info = {"k": impact["k"], "source": impact["source"], "v": v_sell, "days": SELL_HORIZON_DAYS,
+                    "units_best": n_all}
+    gross = round(sell_unit * units * (1 - (imp_pct or 0)))
     cut, _ = ah_cut(gross, sell_house_type, fee_model)
     profit = gross - cut - cost
     if profit <= 0 or cost <= 0:
-        return None, ["no profit after the AH cut"]
+        return None, ["no profit after the AH cut" + (" and market impact" if imp_pct else "")]
     roi = profit / cost
     # Too good to be true: a return over 300% needs a sell price the other house has held for a week
     # and isn't just a couple of listings (junk listings at 10,000x made the top of the list)
@@ -189,6 +235,11 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
                        f"({g(sum(u * q for u, q in tiers))} for all {avail}).")
     elif limited_by == "listings":
         expl.insert(1, f"Only {avail} are listed at or below {g(buy_below)}.")
+    elif limited_by == "impact":
+        expl.insert(1, f"Cut back to {units} of the {avail} worth buying: past that, the lower price selling more "
+                       f"at the {sname} house would fetch (market impact) costs more than the extra units make.")
+    if imp_basis:
+        expl.append(f"Market impact: {imp_basis} = {g(imp_cost)} off the resale, included above.")
     conf = min(buy.confidence, sell.confidence)
     assumptions = [
         "prices can move while you travel between houses; recheck before buying",
@@ -211,7 +262,17 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
     return CrossFlip(buy.item_key, buy.name, f"{buy_faction} -> {sell_faction}", buy.market_id, sell.market_id, buy_below,
                      units, cost, sell_unit, basis, cut_rate, cut, profit, profit // units, round(roi, 4),
                      _risk(sell), _liquidity(sell), round(conf, 3), buy.observed_at, sell.observed_at,
-                     expl, assumptions, avail, limited_by, tiers, sd, bd), []
+                     expl, assumptions, avail, limited_by, tiers, sd, bd,
+                     round(imp_pct, 4) if imp_pct is not None else None, imp_cost, imp_basis, imp_info,
+                     _cheaper(repo, sell, sell_unit)), []
+
+
+def _cheaper(repo, sell: ItemAnalysis, price: int) -> int | None:
+    """Units listed below `price` at the house you sell to (latest scan), for the deposit estimate."""
+    if not sell.live or sell.observed_at is None:
+        return None
+    from ..market.expiry import cheaper_units
+    return cheaper_units(current_listings(repo, sell.market_id, sell.item_key, sell.observed_at), price)
 
 
 def plan_capital(opps: list[dict], capital: int, max_share: float = 1.0) -> dict:
@@ -219,6 +280,8 @@ def plan_capital(opps: list[dict], capital: int, max_share: float = 1.0) -> dict
     (cheapest listings of the best-margin items), at most `max_share` of capital per item.
     Each unit's return: sell price after the cut minus what that unit costs."""
     per_item_cap = int(capital * max_share)
+    # market impact: never more of an item than the size where its profit after impact is highest
+    unit_cap = {i: (o.get("impact") or {}).get("units_best") for i, o in enumerate(opps)}
     units = []
     for i, o in enumerate(opps):
         net = o["sell_unit"] * (1 - o["cut_rate"])
@@ -230,6 +293,8 @@ def plan_capital(opps: list[dict], capital: int, max_share: float = 1.0) -> dict
     for _, i, unit, qty in units:
         room = min(left, per_item_cap - spent_item.get(i, 0))
         take = min(qty, room // unit)
+        if unit_cap.get(i):
+            take = min(take, unit_cap[i] - plan.get(i, {}).get("units", 0))
         if take <= 0:
             continue
         p = plan.setdefault(i, {"units": 0, "cost": 0, "max_unit": 0})
@@ -243,15 +308,29 @@ def plan_capital(opps: list[dict], capital: int, max_share: float = 1.0) -> dict
     rows = []
     for i, p in plan.items():
         o = opps[i]
-        gross = o["sell_unit"] * p["units"]
+        imp = _plan_impact(o, p["units"])
+        gross = round(o["sell_unit"] * p["units"] * (1 - (imp["pct"] or 0)))
         cut = math.ceil(gross * o["cut_rate"])
         rows.append({"item_key": o["item_key"], "name": o["name"], "direction": o["direction"],
                      "units": p["units"], "cost": p["cost"], "sell_unit": o["sell_unit"], "cut_total": cut,
                      "profit": gross - cut - p["cost"], "roi": round((gross - cut - p["cost"]) / p["cost"], 4),
-                     "max_buy": p["max_unit"],
+                     "max_buy": p["max_unit"], "impact_pct": imp["pct"], "impact_cost": imp["cost"],
+                     "impact_basis": imp["basis"],
                      "sell_demand": o.get("sell_demand")})
     rows.sort(key=lambda r: -r["profit"])
     spent = capital - left
     return {"capital": capital, "spent": spent, "left": left, "max_share": max_share,
             "profit": sum(r["profit"] for r in rows), "rows": rows}
 
+
+
+def _plan_impact(o: dict, units: int) -> dict:
+    """Market impact of selling `units` of a Neutral/Faction row at its destination (as in evaluate_cross)."""
+    m = o.get("impact")
+    if not m or not m.get("v"):
+        return {"pct": None, "cost": 0, "basis": o.get("impact_basis") or "no sales estimate: impact not estimated"}
+    from ..market.impact import discount
+    d = discount(m["k"], units, m["v"], m["days"]) or 0.0
+    return {"pct": round(d, 4), "cost": round(o["sell_unit"] * units * d),
+            "basis": (f"selling {units} into ~{m['v']:g}/day over {m['days']} day(s): ~{d:.0%} below the sell price "
+                      f"(k {m['k']}, {m['source']}); an estimate")}

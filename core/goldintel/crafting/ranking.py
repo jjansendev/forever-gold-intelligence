@@ -26,6 +26,9 @@ class RankedCraft:
     reasons: list[str]
     checks: list[dict] | None = None
     demand: dict | None = None
+    shrink: dict | None = None             # main output valued at the shrunk price (market/shrinkage.py)
+    deposit_risk: dict | None = None       # expected deposit cost (market/expiry.py), taken off the profit
+    profit_before_deposit: int | None = None
 
     def to_dict(self) -> dict:
         r = self.result
@@ -40,12 +43,15 @@ class RankedCraft:
             "demand_lo80": (self.demand or {}).get("lo80"), "demand_hi80": (self.demand or {}).get("hi80"),
             "demand_sizing": (self.demand or {}).get("sizing_per_day"), "demand_trust": (self.demand or {}).get("label"),
             "demand_share": (self.demand or {}).get("share"),
+            "shrink": self.shrink, "deposit_risk": self.deposit_risk, "profit_before_deposit": self.profit_before_deposit,
             "reagents": [{"item_id": x.item_id, "quantity": x.quantity, "unit_cost": x.unit_cost, "total": x.total,
                           "method": x.price.method if x.price else None, "source": x.price.source if x.price else None,
                           "observed_at": x.price.observed_at if x.price else None} for x in r.reagents],
             "outputs": [{"item_id": o.item_id, "expected_qty": o.expected_qty, "unit_value": o.unit_value,
-                         "disposition": o.disposition, "gross": o.gross, "ah_cut": o.ah_cut, "net": o.net}
-                        for o in r.outputs],
+                         "disposition": o.disposition, "gross": o.gross, "ah_cut": o.ah_cut, "net": o.net,
+                         **({"raw_unit_value": self.shrink["raw_unit_value"], "raw_net": self.shrink["raw_net"]}
+                            if self.shrink and i == 0 else {})}
+                        for i, o in enumerate(r.outputs)],
             "explain": r.explain(),
         }
 
@@ -83,7 +89,11 @@ def rank(repo: SQLiteRepository, history: HistoryService, recipes: list[Recipe],
         days = round(main.qty_min * crafts / (sz * dshare(a.demand)), 1) if sz else None
         reasons = [f.detail for f in a.flags if f.severity != "info"]
         checks = craft_checks(repo, history, market_id, now, res, a.days_of_history or 0, memo)
-        rows.append(RankedCraft(res, 0.0, demand, a.volatility_30d, days, reasons, checks, a.demand))
+        res, shrink = _shrunk(rc, res, checks, output_prices, reagent_prices, fee_model, house_type, crafts,
+                              repo, dep)
+        dr, before = _deposit_risk(repo, market_id, now, res, a, memo, fee_model)
+        rows.append(RankedCraft(res, 0.0, demand, a.volatility_30d, days, reasons, checks, a.demand,
+                                shrink, dr, before))
     complete = [r for r in rows if r.result.complete]
     profitable = [r for r in complete if (r.result.profit or 0) > 0]
     maxp = max((r.result.profit for r in profitable), default=1) or 1
@@ -118,6 +128,59 @@ def rank(repo: SQLiteRepository, history: HistoryService, recipes: list[Recipe],
         "undervalued_materials": undervalued_materials(repo, history, recipes, market_id, now),
         "all": [r.to_dict() for r in rows],
     }
+
+
+def _shrunk(rc: Recipe, res: CraftResult, checks: list[dict], output_prices, reagent_prices, fee_model, house_type,
+            crafts: int, repo, dep: dict) -> tuple[CraftResult, dict | None]:
+    """The main output has little history here and the `shrunk_price` check says it more likely sells
+    lower: value it at that price (the budget plan's price too). Returns (result, what changed)."""
+    chk = next((c for c in checks if c.get("code") == "shrunk_price" and (c.get("value_factor") or 1) < 1), None)
+    if not chk or not res.complete or not res.outputs or res.outputs[0].disposition != "auction":
+        return res, None
+    main = res.outputs[0]
+    brief = chk.get("shrink") or {}
+    value = brief.get("value")
+    if not value or not main.unit_value or value >= main.unit_value:
+        return res, None
+    from .valuation import ShrunkOutputProvider
+    new = calculate(rc, reagent_prices=reagent_prices,
+                    output_prices=ShrunkOutputProvider(output_prices, {main.item_id: (value, brief)}),
+                    fee_model=fee_model, house_type=house_type, crafts=crafts, vendor_sell=_vendor_sell(repo, rc),
+                    observed_deposit=dep or None)
+    if not new.complete:
+        return res, None
+    new.assumptions.append(f"item {main.item_id}: valued at the shrunk price {new.outputs[0].unit_value}c, not "
+                           f"{main.unit_value}c (little history here; other houses and similar items weighed in, "
+                           f"{brief.get('n_eff_days')} effective days): an estimate")
+    return new, {"raw_unit_value": main.unit_value, "raw_net": main.net, "raw_profit": res.profit,
+                 "unit_value": new.outputs[0].unit_value, "disposition": new.outputs[0].disposition,
+                 "value_factor": chk.get("value_factor"), "n_eff_days": brief.get("n_eff_days"),
+                 "weights": brief.get("weights"), "prior": brief.get("prior"), "basis": brief.get("basis"),
+                 "estimate": True}
+
+
+def _deposit_risk(repo, market_id: str, now: int, res: CraftResult, a, memo: dict, fee_model=None) -> tuple[dict | None, int | None]:
+    """Expected deposit cost of listing the main output (market/expiry.py), taken off the profit."""
+    if not res.complete or not res.outputs or res.outputs[0].disposition != "auction" or res.profit is None:
+        return None, None
+    from ..market.analysis import current_listings
+    from ..market.expiry import DepositRisk, cheaper_units
+    risk = memo.get("_deposit_risk")
+    if risk is None:
+        risk = memo["_deposit_risk"] = DepositRisk(repo, now, fee_model)
+    main = res.outputs[0]
+    cheaper = 0
+    if a.live and a.observed_at and main.unit_value:
+        cheaper = cheaper_units(current_listings(repo, market_id, a.item_key, a.observed_at), main.unit_value)
+    est = risk.assess(market_id, main.item_id, math.ceil(main.expected_qty), a.demand, cheaper)
+    before = res.profit
+    if est.get("known") and est["cost"]:
+        res.profit -= est["cost"]
+        res.margin = res.profit / res.gross_revenue if res.gross_revenue else None
+        res.roi = res.profit / res.material_cost if res.material_cost else None
+    res.assumptions.append(f"expected deposit cost: {est['basis']}"
+                           + ("; taken off the profit" if est.get("known") else ""))
+    return est, before
 
 
 def _vendor_sell(repo: SQLiteRepository, rc: Recipe) -> dict[int, int]:

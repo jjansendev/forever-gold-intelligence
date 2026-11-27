@@ -176,3 +176,23 @@ class CraftedCost:
         if not self._busy:
             self._cache[item_id] = best
         return best
+
+
+class ShrunkOutputProvider:
+    """Outputs with little history here valued at the shrunk price (market/shrinkage.py, via the
+    `shrunk_price` check in crafting/safeguards.py): `shrunk` maps item_id -> (shrunk value, brief).
+    Every other item comes from `base` unchanged. The point keeps the raw price in its notes, so the
+    Crafting page shows both and the budget plan (which used the shrunk price already) agrees."""
+    def __init__(self, base: PriceProvider, shrunk: dict[int, tuple[int, dict]]) -> None:
+        self.base, self.shrunk = base, dict(shrunk)
+
+    def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
+        pp = self.base.price(item_id, variant)
+        if pp is None or variant is not None or item_id not in self.shrunk:
+            return pp
+        value, brief = self.shrunk[item_id]
+        if not value or value >= pp.value:
+            return pp
+        return PricePoint(int(value), "shrunk", pp.source, pp.observed_at, pp.confidence,
+                          (f"shrunk from {pp.value}c ({pp.method}): little history here, so weighed against other "
+                           f"houses and similar items ({brief.get('n_eff_days')} effective days of evidence)",) + tuple(pp.notes))
