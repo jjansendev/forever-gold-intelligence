@@ -123,7 +123,9 @@ def item_record(repo: SQLiteRepository, iid: int, doc: dict, src: str, updated_a
     quality = {"POOR": 0, "COMMON": 1, "UNCOMMON": 2, "RARE": 3, "EPIC": 4, "LEGENDARY": 5}.get(q, q)
     repo.upsert_item(iid, name=doc.get("name"), quality=quality if isinstance(quality, int) else None,
                      item_level=doc.get("level"), required_level=doc.get("required_level"),
-                     vendor_sell=doc.get("sell_price"), source=src, updated_at=updated_at,
+                     # Retail's static data has Retail vendor prices (often 10-50x Classic's): never use them
+                     vendor_sell=doc.get("sell_price") if src == "blizzard_static_forever" else None,
+                     source=src, updated_at=updated_at,
                      verification="reported" if src == "blizzard_static_forever" else "unverified",
                      class_id=_cls(doc.get("class", doc.get("item_class"))),
                      subclass_id=_cls(doc.get("subclass", doc.get("item_subclass"))))

@@ -344,9 +344,7 @@ class App:
             raise ApiError(400, "unknown strategy")
         short = None
         if q.get("short") in ("0", "1"):
-            short = q["short"] == "1"
-            if bool(s.repo.get_setting("flip.short_history", False)) != short:
-                s.repo.set_setting("flip.short_history", short)   # the addon's Deals tab follows this choice
+            short = q["short"] == "1"       # (viewing never saves it: the page saves it when you tick the box)
                 s.repo.commit()
         return s.flips(self.market(s, q, True), st, short_history=short)
 
@@ -592,7 +590,7 @@ class App:
         return {"ok": True}
 
     SETTINGS = {"ruleset": ("pvp", "normal", "rp", "rppvp"), "default_market": None, "user_costs": None,
-                "capital": None, "reserve": None, "llm": None}
+                "capital": None, "reserve": None, "llm": None, "flip.short_history": (True, False)}
 
     def get_settings(self, s, q, b):
         return {k: s.repo.get_setting(k) for k in self.SETTINGS}

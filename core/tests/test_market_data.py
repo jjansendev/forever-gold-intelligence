@@ -186,9 +186,17 @@ def test_live_price_freshness(svc, repo):
     h = HistoryService(repo)
     fresh = h.live_price(MKT, "2589", now=T0 + HOUR)
     assert fresh.is_live and fresh.value == 150
-    old = h.live_price(MKT, "2589", now=T0 + 5 * HOUR)
+    # 5 h old but still the newest scan of the house: current, with a note and lower confidence
+    newest = h.live_price(MKT, "2589", now=T0 + 5 * HOUR)
+    assert newest.is_live and any("newest scan" in n for n in newest.notes)
+    assert newest.confidence.score < fresh.confidence.score
+    old = h.live_price(MKT, "2589", now=T0 + 13 * HOUR)
     assert old.stale and old.value is None and old.last_value == 150
     assert any("not shown as current" in n for n in old.notes)
+    # a newer scan of the house exists (another scope): this one is just old
+    svc.import_bytes("blizzard_api", bz([{"id": 7, "item": {"id": 15000}, "quantity": 1, "buyout": 10, "time_left": "LONG"}]),
+                     market_id=MKT, observed_at=T0 + 4 * HOUR, scope="items")
+    assert HistoryService(repo).live_price(MKT, "2589", now=T0 + 5 * HOUR).stale
 
 
 def test_sold_out_detection_respects_scope(svc, repo):

@@ -21,6 +21,8 @@ STALE_AFTER_MS: dict[str, int] = {
     "json": 24 * 3_600_000,
     "manual": 24 * 3_600_000,
 }
+# A price from the newest scan of a house counts as current up to this age, whatever the source.
+NEWEST_SCAN_MAX_MS = 12 * 3_600_000
 DISAGREEMENT_TOLERANCE = 0.25   # >25% gap between sources' daily market values -> quality issue
 
 
@@ -82,6 +84,18 @@ class HistoryService:
                 Listing(r["unit_buyout"], r["quantity"], r["listing_count"]))
         return snaps
 
+    def _newest_scan(self, market_id: str, now: int) -> int | None:
+        """Time of the newest complete scan of a house (history backfills excluded), memoised a minute."""
+        memo = self.__dict__.setdefault("_newest_memo", {})
+        k = (market_id, now // 60_000)
+        if k not in memo:
+            if len(memo) > 200:
+                memo.clear()
+            r = self.repo.one("""SELECT MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND observed_at<=?
+                                 AND complete=1 AND source!='ahfyi'""", (market_id, now))
+            memo[k] = r["t"] if r else None
+        return memo[k]
+
     def live_price(self, market_id: str, item_key: str, now: int | None = None) -> PriceView:
         now = now if now is not None else now_ms()
         latest = self.repo.latest_snapshot_time(market_id, item_key, now)
@@ -99,6 +113,14 @@ class HistoryService:
         age = now - ts
         stale = age > stale_after
         notes: list[str] = []
+        if stale and age <= NEWEST_SCAN_MAX_MS:
+            # Snapshots don't always come hourly (the shared data's GitHub job runs every 4-10 h). If
+            # this is from the newest scan we have of this market, it's still the current picture:
+            # keep it, with lower confidence (the age factor) and a note.
+            newest = self._newest_scan(market_id, now)
+            if newest is not None and newest <= ts:
+                stale = False
+                notes.append(f"from the newest scan of this house, {age / 3_600_000:.1f}h old")
         # If a newer complete scan of the same scope exists and this item was absent, it likely sold out.
         gone_at = self.repo.newer_complete_scan_without_item(market_id, item_key, ts, now)
         if gone_at:

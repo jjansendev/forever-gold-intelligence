@@ -160,7 +160,7 @@ def test_three_valuation_methods_and_price_changes(market):
     assert r_cur.data_as_of == now and r_cur.confidence > 0
 
     # once data goes stale, current-market valuation refuses to price it
-    stale = CurrentMarketProvider(h, MKT, now + 10 * 3_600_000)
+    stale = CurrentMarketProvider(h, MKT, now + 13 * 3_600_000)
     r_stale = calculate(SMELT, reagent_prices=stale, output_prices=stale, fee_model=FM, house_type="faction")
     assert not r_stale.complete and r_stale.profit is None
 

@@ -1020,6 +1020,8 @@ route("flips", "Flipping Opportunities", async () => {
   const meta = await api("/api/meta");
   const fs = store.get("flip.filters", { strategy: "balanced", minProfit: "", minRoi: "", maxRisk: "high", minConf: "", short: false });
   const short = h("input", { type: "checkbox", checked: !!fs.short });
+  // the addon's Deals tab follows this choice: save it when you change it (never just by viewing)
+  short.addEventListener("change", () => post("/api/settings", { "flip.short_history": short.checked }).catch(() => {}));
   const strat = h("select", {}, Object.keys(meta.strategies).map((s) => h("option", { value: s, selected: s === fs.strategy }, s)));
   const minProfit = h("input", { type: "text", placeholder: "e.g. 5g", value: fs.minProfit });
   const minRoi = h("input", { type: "number", step: "1", placeholder: "%", value: fs.minRoi });

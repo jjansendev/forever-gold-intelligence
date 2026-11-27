@@ -184,6 +184,18 @@ def import_recipe_catalog(repo: SQLiteRepository, payload: dict) -> int:
     c.execute("DELETE FROM catalog_item")
     c.executemany("INSERT OR REPLACE INTO catalog_item VALUES (?,?,?,?)",
                   [(int(k), v.get("name"), v.get("buy"), v.get("sell")) for k, v in (payload.get("items") or {}).items()])
+    # Forever's own item data is the authority for vendor prices (replaces Retail values from the
+    # API's static data) and fills names the AH data lacks
+    c.execute("""UPDATE item SET vendor_sell=(SELECT k.sell FROM catalog_item k WHERE k.item_id=item.item_id)
+                 WHERE item_id IN (SELECT item_id FROM catalog_item WHERE sell IS NOT NULL)
+                   AND verification!='confirmed'""")
+    c.execute("""UPDATE item SET vendor_sell=NULL WHERE source='blizzard_static_retail' AND verification!='confirmed'
+                   AND item_id NOT IN (SELECT item_id FROM catalog_item WHERE sell IS NOT NULL)""")
+    c.execute("""UPDATE item SET name=(SELECT k.name FROM catalog_item k WHERE k.item_id=item.item_id)
+                 WHERE name IS NULL AND item_id IN (SELECT item_id FROM catalog_item WHERE name IS NOT NULL)""")
+    c.execute("""INSERT OR IGNORE INTO item (item_id, name, vendor_sell, source, verification, updated_at)
+                 SELECT k.item_id, k.name, k.sell, 'forever_client', 'reported', ? FROM catalog_item k
+                 WHERE k.item_id IN (SELECT DISTINCT CAST(item_key AS INTEGER) FROM price_daily)""", (now_ms(),))
     # your characters' recipes: fill the skill colours the addon couldn't see
     c.execute("""UPDATE recipe SET skill_orange=COALESCE(skill_orange, (SELECT orange FROM recipe_catalog k WHERE k.recipe_id=recipe.recipe_id)),
                    skill_yellow=COALESCE(skill_yellow, (SELECT yellow FROM recipe_catalog k WHERE k.recipe_id=recipe.recipe_id)),

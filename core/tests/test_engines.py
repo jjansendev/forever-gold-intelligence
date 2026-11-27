@@ -127,7 +127,7 @@ def test_alerts_fire_only_on_live_prices(mk):
     mk.repo.conn.execute("INSERT INTO price_alert (market_id, item_key, direction, threshold, created_at) VALUES (?,?,?,?,?)",
                          (MKT, str(ORE), "below", 600, T0))
     assert len(check_alerts(mk.repo, mk.h, T0 + H)) == 1
-    assert check_alerts(mk.repo, mk.h, T0 + 10 * H) == []           # stale -> silent
+    assert check_alerts(mk.repo, mk.h, T0 + 13 * H) == []           # stale -> silent
 
 
 SMELT = Recipe(9_100_001, "Synthetic Smelt", "Mining", (Reagent(ORE, 1),), (Output(BAR, 1, 1),), source="synthetic")
