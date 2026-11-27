@@ -22,6 +22,17 @@ from .leveling import SkillBands
 # and character level shown). Forever may differ; shown as a reminder, not enforced.
 RANKS = [(75, "Journeyman", 50, 10), (150, "Expert", 125, 20), (225, "Artisan", 200, 35)]
 
+# Mining levels mostly by mining nodes; smelting gives points only in a few ranges of Forever's data.
+# Node skill requirements are the STANDARD CLASSIC values (warcraft.wiki.gg "Mining"), not Forever's
+# client data (the recipe database has no gathering nodes), with the Classic colour rule: orange from
+# the requirement, yellow +25, green +50, grey +100. Shown as guidance where no smelt gives points.
+MINING_NODES_SOURCE = "standard Classic node skills (warcraft.wiki.gg), not Forever's client data"
+MINING_NODES = [("Copper Vein", 1), ("Tin Vein", 65), ("Silver Vein", 75), ("Iron Deposit", 125),
+                ("Gold Vein", 155), ("Mithril Deposit", 175), ("Truesilver Deposit", 230),
+                ("Small Thorium Vein", 245), ("Rich Thorium Vein", 275)]
+
+OBJECTIVES = ("gold", "crafts", "balanced")
+
 
 @dataclass
 class Candidate:
@@ -36,6 +47,7 @@ class Candidate:
     orange_estimated: bool = False
     reagents: tuple = ()              # ((item_id, qty), ...)
     makes: tuple | None = None        # (item_id, qty)
+    kind: str = "craft"               # craft | gather (mining nodes: no materials, no crafts)
 
 
 @dataclass
@@ -54,6 +66,8 @@ class Leg:
     orange_estimated: bool
     bands: tuple
     reagents: dict = field(default_factory=dict)
+    kind: str = "craft"               # craft | gather
+    alt: str | None = None            # Mining: the node that also gives points here ("or mine ...")
 
 
 def colour(b: SkillBands, s: int) -> str:
@@ -68,15 +82,40 @@ def colour(b: SkillBands, s: int) -> str:
     return "grey"
 
 
-def route(cands: list[Candidate], current: int, target: int) -> dict:
+def mining_nodes() -> list[Candidate]:
+    """Mining nodes as gathering steps (standard Classic values, see MINING_NODES)."""
+    return [Candidate(-(i + 1), f"Mine {name}s", SkillBands(req, req + 25, req + 50, req + 100), 0, learn="gather",
+                      learn_note=MINING_NODES_SOURCE, kind="gather")
+            for i, (name, req) in enumerate(MINING_NODES)]
+
+
+def _best_gather(gather: list[Candidate], s: int):
+    """The node with the best skill-up chance at s; ties go to the higher node (better ore)."""
+    best = None
+    for g in gather:
+        p = g.bands.chance(s)
+        if p > 0 and (best is None or (p, g.bands.orange) > (best[1], best[0].bands.orange)):
+            best = (g, p)
+    return best
+
+
+def route(cands: list[Candidate], current: int, target: int, *, objective: str = "gold",
+          gather: list[Candidate] | None = None, ranks: list | None = None) -> dict:
+    """objective: "gold" = cheapest expected cost per point; "crafts" = fewest expected crafts per point
+    (cost breaks ties); "balanced" = per point, each option's cost relative to the cheapest option plus
+    its crafts relative to the fewest, lowest sum wins. gather: steps used where no recipe gives a point
+    (Mining nodes), and named as the alternative beside smelting legs."""
     if target <= current:
         raise ValueError("target must be above the current skill")
+    if objective not in OBJECTIVES:
+        raise ValueError(f"objective must be one of {', '.join(OBJECTIVES)}")
+    gather = gather or []
     learned: set[int] = {c.recipe_id for c in cands if c.learn in ("known", "auto")}
     legs: list[Leg] = []
     shopping: dict[int, float] = {}
     total, learn_total, blocked = 0.0, 0, None
     for s in range(current, target):
-        best = None
+        opts = []
         for c in cands:
             p = c.bands.chance(s)
             if p <= 0:
@@ -84,12 +123,28 @@ def route(cands: list[Candidate], current: int, target: int) -> dict:
             per = max(0, c.cost - c.credit) / p
             if c.recipe_id not in learned and c.learn_cost:
                 per += c.learn_cost / max(1, c.bands.grey - s)
-            if best is None or per < best[0]:
-                best = (per, c, p)
-        if best is None:
-            blocked = s
-            break
-        _, c, p = best
+            opts.append((per, 1 / p, c, p))
+        g = _best_gather(gather, s)
+        if not opts:
+            if g is None:
+                blocked = s
+                break
+            gc, gp = g
+            if legs and legs[-1].recipe_id == gc.recipe_id and legs[-1].skill_to == s:
+                legs[-1].skill_to = s + 1
+            else:
+                legs.append(Leg(s, s + 1, gc.recipe_id, gc.name, colour(gc.bands, s), 0, 0, 0, "gather", 0,
+                                gc.learn_note, False, (gc.bands.orange, gc.bands.yellow, gc.bands.green, gc.bands.grey),
+                                kind="gather"))
+            continue
+        if objective == "gold":
+            best = min(opts, key=lambda o: (o[0], o[1]))
+        elif objective == "crafts":
+            best = min(opts, key=lambda o: (round(o[1], 6), o[0]))
+        else:
+            lo_cost, lo_crafts = max(1.0, min(o[0] for o in opts)), min(o[1] for o in opts)
+            best = min(opts, key=lambda o: (o[0] / lo_cost + o[1] / lo_crafts, o[0]))
+        _, _, c, p = best
         crafts = 1 / p
         point_cost = max(0, c.cost - c.credit) * crafts
         if c.recipe_id not in learned:
@@ -108,6 +163,8 @@ def route(cands: list[Candidate], current: int, target: int) -> dict:
             leg = Leg(s, s + 1, c.recipe_id, c.name, colour(c.bands, s), crafts, round(point_cost), c.cost,
                       c.learn, c.learn_cost if new_learn else 0, c.learn_note, c.orange_estimated,
                       (c.bands.orange, c.bands.yellow, c.bands.green, c.bands.grey))
+            if g is not None:
+                leg.alt = f"or {g[0].name[0].lower()}{g[0].name[1:]} ({colour(g[0].bands, s)} at {s})"
             legs.append(leg)
         for item, q in c.reagents:
             leg.reagents[item] = leg.reagents.get(item, 0) + q * crafts
@@ -116,8 +173,11 @@ def route(cands: list[Candidate], current: int, target: int) -> dict:
         leg.expected_crafts = round(leg.expected_crafts, 1)
         leg.reagents = {k: round(v, 1) for k, v in leg.reagents.items()}
     ranks = [{"cap": cap, "rank": name, "train_at": at, "level": lvl}
-             for cap, name, at, lvl in RANKS if current < cap + 1 and target > cap]
+             for cap, name, at, lvl in (RANKS if ranks is None else ranks) if current < cap + 1 and target > cap]
+    crafted = [leg for leg in legs if leg.kind == "craft"]
     return {"start": current, "target": target, "reachable": blocked is None, "blocked_at": blocked,
+            "objective": objective, "crafts": round(sum(leg.expected_crafts for leg in crafted), 1),
+            "gather_points": sum(leg.skill_to - leg.skill_from for leg in legs if leg.kind == "gather"),
             "legs": [leg.__dict__ for leg in legs], "materials_cost": round(total), "learn_cost": learn_total,
             "total_cost": round(total) + learn_total, "shopping": {k: round(v, 1) for k, v in shopping.items()},
             "ranks": ranks}

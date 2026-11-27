@@ -491,7 +491,8 @@ class App:
                               _int(q, "target", 150), current=int(cur) if cur and cur.isdigit() else None,
                               known_only=q.get("known_only") == "1",
                               credit=q.get("credit") if q.get("credit") in ("none", "vendor", "ah") else "vendor",
-                              exclude={int(x) for x in (q.get("exclude") or "").split(",") if x.strip().isdigit()})
+                              exclude={int(x) for x in (q.get("exclude") or "").split(",") if x.strip().isdigit()},
+                              objective=q.get("objective") if q.get("objective") in ("gold", "crafts", "balanced") else "gold")
         except ValueError as e:
             raise ApiError(400, str(e)) from None
 

@@ -27,6 +27,10 @@ FEES = FeeModel()
 TRADE_SUPPLIES = {2320, 2321, 4291, 8343, 14341, 3371, 3372, 8925, 18256, 2880, 3466, 6217, 4470, 4289, 2324,
                   2604, 2605, 2325, 4340, 4341, 4342, 6260, 6261, 10290, 2678, 2692, 3713, 159, 1179, 2665,
                   4399, 4400, 10647, 10648, 11291, 3857, 17194, 17196, 2596, 1645, 8766, 6530}
+# Rogue poison reagents: sold by poison suppliers (Dust of Decay, Essence of Pain, Deathweed, Essence of
+# Agony, Dust of Deterioration). Rarely on the AH, so without the vendor price Poisons couldn't be
+# planned at all (every recipe "no price" -> blocked at 1). Priced at the client's vendor price.
+POISON_SUPPLIES = {2928, 2930, 5173, 8923, 8924}
 
 
 _DEMAND_RANK = {"unknown": -1, "none seen": 0, "low": 1, "medium": 2, "high": 3}
@@ -1511,14 +1515,15 @@ class Services:
 
     def leveling(self, market_id: str, character_id: int | None, profession: str, target: int, *,
                  current: int | None = None, known_only: bool = False, credit: str = "vendor",
-                 exclude: set[int] | None = None) -> dict:
+                 exclude: set[int] | None = None, objective: str = "gold") -> dict:
         """Cheapest expected route to `target` over every recipe of the profession (the Forever recipe
         database), whether or not the character has the profession. `current` defaults to the
         character's skill in it, else 1. credit: what made items are worth to you — "none", "vendor"
-        (always sellable) or "ah" (AH value after the cut, never below vendor)."""
+        (always sellable) or "ah" (AH value after the cut, never below vendor). objective: "gold"
+        (cheapest), "crafts" (fewest crafts) or "balanced" (see levelguide.route)."""
         import json as _json
 
-        from .crafting.levelguide import Candidate, route
+        from .crafting.levelguide import MINING_NODES_SOURCE, Candidate, mining_nodes, route
         from .crafting.leveling import SkillBands
         from .crafting.profit import Output, Reagent, Recipe
         exclude = set(exclude or ())
@@ -1549,7 +1554,7 @@ class Services:
         # prices: vendor (seen in game, else the client's price for standard trade supplies), AH, or
         # what you'd spend making it yourself (bolts, tubes, motes...)
         vend = dict(self.repo.vendor_buy_prices())
-        for iid in TRADE_SUPPLIES:
+        for iid in TRADE_SUPPLIES | POISON_SUPPLIES:
             ci = cat_items.get(iid)
             if iid not in vend and ci and ci["buy"]:
                 vend[iid] = (ci["buy"], "usual vendor price (client data)", None)
@@ -1584,7 +1589,7 @@ class Services:
                 excluded.append({"recipe_id": rid, "name": r["name"],
                                  "why": f"on a {r['cooldown_ms'] / 3_600_000:g} h cooldown: can't be used to level"})
                 continue
-            if known_only and rid not in known:
+            if known_only and rid not in known and r["learn"] != "auto":     # auto: comes with the profession
                 excluded.append({"recipe_id": rid, "name": r["name"], "why": "not known by this character"})
                 continue
             o, y, g, gr = r["orange"], r["yellow"], r["green"], r["grey"]
@@ -1646,7 +1651,9 @@ class Services:
                 continue
             cands.append(Candidate(rid, r["name"], bands, cost, value, learn, lcost, lnote, est, tuple(reagents),
                                    (r["makes_item"], r["makes_qty"]) if r["makes_item"] else None))
-        plan = route(cands, start, target)
+        mining, poisons = profession.lower() == "mining", profession.lower() == "poisons"
+        plan = route(cands, start, target, objective=objective, gather=mining_nodes() if mining else None,
+                     ranks=[] if poisons else None)
         ids = set(plan["shopping"]) | {m for e in excluded for m in e.get("missing", [])}
         names = {str(i): self._iname(i, item_info, cat_items) for i in ids}
         shopping = []
@@ -1671,8 +1678,20 @@ class Services:
                                for c in cands), key=lambda a: (a["bands"][1], a["cost"]))
         excluded.sort(key=lambda e: e["name"])
         return {**base, "plan": plan, "shopping": shopping, "excluded": excluded, "alternatives": alternatives,
-                "credit": credit, "known_only": known_only, "removed": sorted(exclude),
+                "credit": credit, "known_only": known_only, "removed": sorted(exclude), "objective": objective,
+                "profession_note": (
+                    "Mining levels mostly by mining nodes; smelting gives points only where Forever's data says so. "
+                    "Where no smelt gives a point the route says which nodes to mine (" + MINING_NODES_SOURCE + "): "
+                    "mining costs no gold, only time, so those steps have no cost or craft count."
+                    if mining else
+                    "Poisons: Rogues only, from level 20 (the poisons quest). No trainer ranks: in Classic the skill cap "
+                    "is 5 × your level, so you can't out-level your character. Reagents come from poison suppliers "
+                    "(priced at the client's vendor price)." if poisons else None),
                 "assumptions": [
+                    {"gold": "route: the cheapest expected recipe for each skill point",
+                     "crafts": "route: the fewest expected crafts for each skill point (cost breaks ties)",
+                     "balanced": "route: for each point, each recipe's cost relative to the cheapest and its crafts "
+                                 "relative to the fewest, added; the lowest sum wins"}[objective],
                     "skill-up chance: orange 100%, then (grey - skill) / (grey - yellow) until grey (the Classic formula); "
                     "thresholds are WoW: Forever's own (client data)",
                     "costs are expected values: luck changes how many crafts each point takes",

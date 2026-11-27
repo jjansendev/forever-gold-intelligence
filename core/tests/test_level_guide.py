@@ -96,3 +96,60 @@ def test_cooldown_recipes_are_not_used_to_level():
     d = svc.leveling(M, None, "Enchanting", 100)
     assert any(e["name"] == "Dusty Rod" and "cooldown" in e["why"] for e in d["excluded"])
     assert all(l["recipe_name"] != "Dusty Rod" for l in (d["plan"] or {}).get("legs", []))
+
+
+# ── objective, Mining nodes, Poisons (route-level, SYNTHETIC recipes) ───────────────────────────
+from goldintel.crafting.leveling import SkillBands  # noqa: E402
+from goldintel.crafting.levelguide import Candidate, mining_nodes, route  # noqa: E402
+
+
+def _cands():
+    # cheap but slow (yellow from 1: 50% at best), dear but always orange
+    return [Candidate(1, "Cheap", SkillBands(1, 1, 50, 101), cost=10, learn="auto"),
+            Candidate(2, "Dear", SkillBands(1, 101, 120, 140), cost=200, learn="auto")]
+
+
+def test_objective_trades_gold_for_crafts():
+    gold = route(_cands(), 1, 50, objective="gold")
+    crafts = route(_cands(), 1, 50, objective="crafts")
+    bal = route(_cands(), 1, 50, objective="balanced")
+    assert gold["objective"] == "gold" and {l["recipe_name"] for l in gold["legs"]} == {"Cheap"}
+    assert crafts["legs"][-1]["recipe_name"] == "Dear" and crafts["crafts"] == 49
+    assert crafts["crafts"] < gold["crafts"] and crafts["total_cost"] > gold["total_cost"]
+    assert gold["total_cost"] <= bal["total_cost"] <= crafts["total_cost"]
+    assert crafts["crafts"] <= bal["crafts"] <= gold["crafts"]
+
+
+def test_unknown_objective_rejected():
+    import pytest
+    with pytest.raises(ValueError):
+        route(_cands(), 1, 50, objective="fast")
+
+
+def test_mining_nodes_fill_gaps_where_no_smelt_gives_points():
+    smelt = [Candidate(10, "Smelt Copper", SkillBands(1, 25, 47, 70), cost=5, learn="auto")]
+    p = route(smelt, 1, 140, gather=mining_nodes())
+    assert p["reachable"] and p["gather_points"] > 0
+    kinds = [(l["kind"], l["recipe_name"]) for l in p["legs"]]
+    assert kinds[0] == ("craft", "Smelt Copper")
+    assert ("gather", "Mine Iron Deposits") in kinds
+    assert all(l["expected_crafts"] == 0 and l["expected_cost"] == 0 for l in p["legs"] if l["kind"] == "gather")
+    assert p["legs"][0]["alt"] and "copper vein" in p["legs"][0]["alt"].lower()
+    assert p["crafts"] == round(sum(l["expected_crafts"] for l in p["legs"] if l["kind"] == "craft"), 1)
+    # without nodes it stalls where smelting stops
+    assert route(smelt, 1, 140)["blocked_at"] == 70
+
+
+def test_poisons_route_from_vendor_supplies_without_ah_listings():
+    repo = SQLiteRepository()
+    repo.upsert_market(canonical_market("us", "pvp", "horde"))
+    import_recipe_catalog(repo, {"format": 1, "build": "test", "items": {
+        "2928": {"name": "Dust of Decay", "buy": 20, "sell": 5}, "3371": {"name": "Empty Vial", "buy": 20, "sell": 1}},
+        "recipes": [{"id": 8681, "name": "Instant Poison", "skill": 40, "profession": "Poisons",
+                     "reagents": [[2928, 1], [3371, 1]], "makes": [6947, 1], "orange": None, "yellow": 125,
+                     "green": 150, "grey": 175, "learn": "auto"}]})
+    d = Services(repo, clock=lambda: NOW).leveling(M, None, "Poisons", 100)
+    p = d["plan"]
+    assert p["reachable"] and p["legs"][0]["recipe_name"] == "Instant Poison" and p["legs"][0]["skill_from"] == 1
+    assert {s["name"]: s["source"] for s in d["shopping"]}["Dust of Decay"] == "vendor"
+    assert p["ranks"] == [] and "Rogues" in d["profession_note"]
