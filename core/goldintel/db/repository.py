@@ -17,7 +17,9 @@ SCHEMA_VERSION = 6
 ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL"),
                  ("ingest_batch", "demand_prev", "INTEGER"),   # (v1, no longer used)
                  ("ingest_batch", "demand2_prev", "INTEGER"),
-                 ("recipe_catalog", "cooldown_ms", "INTEGER"),  # transmutes, Mooncloth...  # market/demand.py: paired batch, -1 = none
+                 ("recipe_catalog", "cooldown_ms", "INTEGER"),  # transmutes, Mooncloth...
+                 ("catalog_item", "quality", "INTEGER"), ("catalog_item", "item_level", "INTEGER"),
+                 ("catalog_item", "class_id", "INTEGER"), ("catalog_item", "subclass_id", "INTEGER"),  # market/demand.py: paired batch, -1 = none
                  ("content_event", "recurs", "TEXT")]          # events.py: None, 'weekly:<weekday>' or 'dmf'
 
 

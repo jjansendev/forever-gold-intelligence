@@ -226,8 +226,17 @@ def import_recipe_catalog(repo: SQLiteRepository, payload: dict) -> int:
                      makes_qty, orange, orange_source, yellow, green, grey, learn, teach_item, teach_skill, build,
                      cooldown_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
     c.execute("DELETE FROM catalog_item")
-    c.executemany("INSERT OR REPLACE INTO catalog_item VALUES (?,?,?,?)",
-                  [(int(k), v.get("name"), v.get("buy"), v.get("sell")) for k, v in (payload.get("items") or {}).items()])
+    c.executemany("INSERT OR REPLACE INTO catalog_item (item_id, name, buy, sell, quality, item_level, class_id, subclass_id) "
+                  "VALUES (?,?,?,?,?,?,?,?)",
+                  [(int(k), v.get("name"), v.get("buy"), v.get("sell"), v.get("q"), v.get("ilvl"), v.get("cls"), v.get("sub"))
+                   for k, v in (payload.get("items") or {}).items()])
+    # quality / item level / class from Forever's own data (Retail's static data differs for some items)
+    c.execute("""UPDATE item SET
+                   quality=COALESCE((SELECT k.quality FROM catalog_item k WHERE k.item_id=item.item_id), quality),
+                   item_level=COALESCE((SELECT k.item_level FROM catalog_item k WHERE k.item_id=item.item_id), item_level),
+                   class_id=COALESCE((SELECT k.class_id FROM catalog_item k WHERE k.item_id=item.item_id), class_id),
+                   subclass_id=COALESCE((SELECT k.subclass_id FROM catalog_item k WHERE k.item_id=item.item_id), subclass_id)
+                 WHERE verification!='confirmed' AND item_id IN (SELECT item_id FROM catalog_item)""")
     # Forever's own item data is the authority for vendor prices (replaces Retail values from the
     # API's static data) and fills names the AH data lacks
     c.execute("""UPDATE item SET vendor_sell=(SELECT k.sell FROM catalog_item k WHERE k.item_id=item.item_id)

@@ -686,3 +686,19 @@ CREATE TABLE IF NOT EXISTS tracker_removal (
     note       TEXT,
     created_at INTEGER NOT NULL
 );
+
+-- Your auctions as the addon last saw them at each house (My Auctions page): replaced per character
+-- and house on every import.
+CREATE TABLE IF NOT EXISTS own_auction (
+    character_id INTEGER NOT NULL REFERENCES character(character_id),
+    house        TEXT NOT NULL,                -- 'n' neutral | 'f' the character's faction house
+    market_id    TEXT,
+    auction_id   INTEGER,
+    item_id      INTEGER NOT NULL,
+    quantity     INTEGER NOT NULL,
+    buyout       INTEGER NOT NULL,             -- whole auction, copper
+    status       INTEGER NOT NULL,             -- 0 active, 1 sold (money waiting in the mailbox)
+    time_left_s  INTEGER,
+    seen_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_own_auction_char ON own_auction (character_id, house);

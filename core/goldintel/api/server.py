@@ -113,6 +113,8 @@ class App:
         r("POST", r"/api/capital-plan", self.capital_plan)
         r("POST", r"/api/tracker/remove", self.tracker_remove)
         r("POST", r"/api/tracker/remove/(?P<rid>\d+)/undo", self.tracker_undo)
+        r("GET", r"/api/disenchant", self.disenchant)
+        r("GET", r"/api/my-auctions", lambda s, q, b: s.my_auctions())
         r("GET", r"/api/recipe-names", self.recipe_names)
         r("GET", r"/api/crafting", self.crafting)
         r("GET", r"/api/leveling", self.leveling)
@@ -435,6 +437,13 @@ class App:
         s.repo.set_setting("craft_plan", None)
         s.repo.commit()
         return {"plan": None}
+
+    def disenchant(self, s, q, b):
+        try:
+            roi = float(q.get("min_roi") or 0.10)
+        except ValueError:
+            raise ApiError(400, "min_roi must be a number") from None
+        return s.disenchant_finder(self.market(s, q, True), min_roi=max(0.0, min(5.0, roi)))
 
     def tracker_remove(self, s, q, b):
         """Take bought/crafted units off the Flip or Craft Tracker: used, disenchanted, given away..."""
@@ -1107,7 +1116,7 @@ class App:
 
 CART_MAX = 100
 CART_HOUSES = ("neutral", "alliance", "horde")
-CART_GROUPS = ("cross", "flip", "swing", "event", "craft", "shuffle", "vendor", "vendor_ah", "item")
+CART_GROUPS = ("cross", "flip", "swing", "event", "craft", "shuffle", "disenchant", "vendor", "vendor_ah", "item")
 
 
 def cart_view(repo) -> dict:

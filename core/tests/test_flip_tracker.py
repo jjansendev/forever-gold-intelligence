@@ -89,3 +89,20 @@ def test_removals_take_units_off_open_positions(tmp_path):
     app.dispatch("POST", f"/api/tracker/remove/{r['removal_id']}/undo", {}, b"")
     t = track(Services(SQLiteRepository(db), lambda: T0 + 2 * D), 60)
     assert {p["item_id"]: p["qty"] for p in t["open"]}[2589] == 20 and not t["removed"]
+
+
+def test_my_auctions_from_the_addon(tmp_path):
+    import json as _j
+    from goldintel.companion.importer import import_export
+    repo = SQLiteRepository(str(tmp_path / "a.db"))
+    repo.upsert_market(canonical_market("us", "pvp", "horde"))
+    repo.upsert_market(canonical_market("us", "pvp", "neutral"))
+    sv = ('GoldIntelDB = {schema = 1, characters = {["Me-Forever"] = {info = {name = "Me", faction = "Horde", region = "us"}, '
+          'owned = {f = {t = 1795000000, list = {"2589,20,4000,0,7200,111", "2589,5,500,1,0,112"}}, '
+          'n = {t = 1795000000, list = {"2772,10,9000,0,3600,113"}}}}}}')
+    import_export(repo, sv.encode())
+    d = Services(repo, lambda: T0).my_auctions()
+    by = {(a["item_id"], a["status"]): a for a in d["auctions"]}
+    assert by[(2589, "active")]["unit"] == 200 and by[(2589, "active")]["house"] == "faction"
+    assert by[(2589, "active")]["market_id"] == HO and by[(2589, "sold")]["status"] == "sold"
+    assert by[(2772, "active")]["market_id"] == N and d["active"] == 2

@@ -114,7 +114,7 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
                                     level=_int(info.get("level")), home_market_id=home.market_id if home else None)
         char_ids[str(key)] = cid
         rep.characters += 1
-        _import_character(repo, cid, c, rep)
+        _import_character(repo, cid, c, rep, region, ruleset, faction)
         _import_mail(repo, cid, c, region, ruleset, rep)
 
     # ── vendors ────────────────────────────────────────────────────────────
@@ -266,7 +266,8 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
     return rep
 
 
-def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportReport) -> None:
+def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportReport, region: str = "us",
+                      ruleset: str = "pvp", faction: str | None = None) -> None:
     money = c.get("money")
     if isinstance(money, dict) and _int(money.get("copper")) is not None:
         repo.conn.execute("INSERT OR IGNORE INTO gold_snapshot VALUES (?,?,?,?)",
@@ -335,6 +336,26 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
             if not items:          # e.g. all your auctions sold: the location is empty now
                 repo.conn.execute("DELETE FROM inventory_snapshot WHERE character_id=? AND location=?", (cid, loc))
             repo.replace_inventory(cid, loc, items, _ms(snap.get("t") or 0))
+    owned = c.get("owned") or {}
+    if isinstance(owned, dict) and owned:
+        faction = (faction or "").lower()
+        for house, snap in owned.items():
+            if house not in ("n", "f") or not isinstance(snap, dict):
+                continue
+            mk = None
+            try:
+                mk = canonical_market(region, ruleset, "neutral" if house == "n" else faction).market_id \
+                    if house == "n" or faction in ("alliance", "horde") else None
+            except ValueError:
+                mk = None
+            repo.conn.execute("DELETE FROM own_auction WHERE character_id=? AND house=?", (cid, house))
+            for line in as_list(snap.get("list")):
+                p_ = [_int(x) for x in str(line).split(",")]
+                if len(p_) < 5 or not p_[0] or not p_[1]:
+                    continue
+                repo.conn.execute("INSERT INTO own_auction VALUES (?,?,?,?,?,?,?,?,?,?)",
+                                  (cid, house, mk, p_[5] if len(p_) > 5 else None, p_[0], p_[1], p_[2] or 0,
+                                   p_[3] or 0, p_[4], _ms(snap.get("t") or 0)))
     for ev in as_list(c.get("moneyLog")):
         if not isinstance(ev, dict) or not _int(ev.get("delta")):
             continue

@@ -601,7 +601,7 @@ route("item", "Item market analysis", async (key) => {
         h("div", {}, h("div", { class: "sub" }, "Average price"), h("div", { class: "kpi" }, money(d.your_sales.avg_unit))),
         h("div", {}, h("div", { class: "sub" }, "Sell-through"), h("div", { class: "kpi" }, d.your_sales.sell_through == null ? "n/a" : pct(d.your_sales.sell_through))),
         h("div", {}, h("div", { class: "sub" }, "Received"), h("div", { class: "kpi" }, money(d.your_sales.net))))) : null,
-    d.disenchant ? card(["Disenchant value", info("Average materials per disenchant for this item's class, quality and item-level band (Everloot's player-reported data, " + (d.disenchant.windows ?? "?") + " disenchants observed), valued at this house. One disenchant can give more or less.")],
+    d.disenchant ? card(["Disenchant value", info("Average materials per disenchant for this item's class, quality and item-level band (" + (d.disenchant.windows ? `Everloot's player-reported data, ${d.disenchant.windows} disenchants observed` : "Classic's disenchant table, built in; Forever may differ") + "), valued at this house. One disenchant can give more or less.")],
       h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap", alignItems: "baseline" } },
         h("div", {}, h("div", { class: "sub" }, "Average value"), h("div", { class: "kpi" }, money(d.disenchant.value))),
         h("div", {}, h("div", { class: "sub" }, "After the AH cut"), h("div", { class: "kpi" }, money(d.disenchant.net))),
@@ -1346,7 +1346,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
 // Entry: { k, group, id, name, q, max (pay up to), from (house to buy at, or "vendor"), to (house/"vendor"/""),
 //          sell (expected sale price), why (short note: recipe, event...) }
 const CART_GROUPS = { cross: "Neutral ⇄ Faction", flip: "Resale flip", swing: "Swing trade", event: "Content event",
-  craft: "Crafting materials", shuffle: "Shuffle", vendor: "AH → vendor", vendor_ah: "Vendor → AH", item: "Picked by hand" };
+  craft: "Crafting materials", shuffle: "Shuffle", disenchant: "To disenchant", vendor: "AH → vendor", vendor_ah: "Vendor → AH", item: "Picked by hand" };
 const HOUSE_NAME = { neutral: "Neutral", alliance: "Alliance", horde: "Horde", vendor: "a vendor", "": "" };
 const houseOf = (m) => { const x = String(m || "").match(/\.(alliance|horde|neutral)$/); return x ? x[1] : "horde"; };
 const Cart = {
@@ -2516,6 +2516,94 @@ route("vendorflips", "Vendor Flips", async () => {
       (d.vendor_to_ah_skipped || []).length ? h("div", { class: "sub" }, "Skipped: " + d.vendor_to_ah_skipped.map((r) => `${r.reason} (${r.count})`).join(" · ")) : null,
       h("p", { class: "note" }, "Sells/day: estimated units sold per day (bought out of stacks, or gone before they could expire, weighted for cancels). Profit/day assumes you get 25% of those sales.")),
     h("p", { class: "note" }, d.notes.join(" · ")));
+});
+
+// ── My auctions ──────────────────────────────────────────────────────────────
+route("myauctions", "My Auctions", async () => {
+  const d = await api("/api/my-auctions");
+  if (!d.auctions.length) return h("div", { class: "card empty" }, "No auctions recorded yet. " + d.note);
+  const chars = [...new Set(d.auctions.map((a) => a.character))];
+  const who = h("select", {}, h("option", { value: "" }, "All characters"), chars.map((c) => h("option", { value: c }, c)));
+  const only = h("select", {}, [["", "All"], ["undercut", "Undercut only"], ["active", "Active"], ["sold", "Sold (in the mailbox)"]].map(([v, l]) => h("option", { value: v }, l)));
+  const tbl = h("div");
+  function paint() {
+    const rows = d.auctions.filter((a) => (!who.value || a.character === who.value)
+      && (!only.value || (only.value === "undercut" ? a.undercut : a.status === only.value)));
+    tbl.replaceChildren(table([
+      { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || String(r.item_id)) },
+      { key: "character", label: "Character" },
+      { key: "house", label: "House", render: (r) => r.market_id ? marketLabel(r.market_id) : r.house },
+      { key: "quantity", label: "Qty", num: true },
+      { key: "unit", label: "Your price each", num: true, render: (r) => money(r.unit) },
+      { key: "cheapest", label: "Cheapest now", num: true, render: (r) => money(r.cheapest) },
+      { key: "undercut", label: "Status", sortVal: (r) => r.status === "sold" ? 2 : r.undercut ? 0 : 1, render: (r) => r.status === "sold" ? h("span", { class: "pill ok" }, "sold") : r.undercut ? h("span", { class: "pill bad", title: `${r.units_ahead ?? "?"} unit(s) listed cheaper` }, "undercut " + moneyText(r.undercut_by)) : h("span", { class: "pill" }, "cheapest") },
+      { key: "units_ahead", label: "Units cheaper", num: true },
+      { key: "time_left_h", label: "Time left", num: true, render: (r) => r.time_left_h == null ? "" : r.time_left_h + " h" },
+      { key: "net", label: "Pays (after cut)", num: true, render: (r) => money(r.net) },
+      { key: "cost_each", label: "Paid each", num: true, render: (r) => money(r.cost_each) },
+      { key: "expected_profit", label: "Expected profit", num: true, render: (r) => r.expected_profit == null ? "" : h("span", { class: r.expected_profit >= 0 ? "up" : "down" }, money(r.expected_profit)) },
+      { key: "days_to_sell", label: "Days to sell", num: true, tip: "Units listed cheaper plus yours, at a quarter of the low end of estimated sales" },
+      { key: "seen_at", label: "Seen", render: (r) => age(r.seen_at) }],
+      rows, { id: "myauctions", sort: { key: "undercut", asc: true } }));
+  }
+  [who, only].forEach((x) => x.addEventListener("change", paint));
+  paint();
+  return h("div", { class: "grid" },
+    h("div", { class: "grid g4" },
+      card("Active auctions", h("div", { class: "kpi" }, String(d.active)), h("div", { class: "sub" }, `${d.undercut} undercut`)),
+      card(["Would pay", info("What your active auctions pay if they sell at your price, after the AH cut.")], h("div", { class: "kpi" }, money(d.listed_value))),
+      card("Sold, in the mailbox", h("div", { class: "kpi" }, money(d.sold_waiting))),
+      card(["Expected profit", info("For items the Flip Tracker knows what you paid for.")], h("div", { class: "kpi" }, money(d.expected_profit)))),
+    h("div", { class: "toolbar" }, h("label", {}, "Character", who), h("label", {}, "Show", only)),
+    card(["Your auctions", info(d.note)], tbl));
+});
+
+// ── Disenchanting ────────────────────────────────────────────────────────────
+route("disenchant", "Disenchanting", async () => {
+  if (!state.market) return noMarket();
+  const minRoi = h("input", { type: "number", min: 0, step: 5, value: store.get("de.roi", 10), style: { width: "70px" } });
+  const kind = h("select", {}, [["", "Weapons & armour"], ["weapon", "Weapons"], ["armour", "Armour"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("de.kind", "") }, l)));
+  const maxSkill = h("input", { type: "number", min: 1, max: 300, placeholder: "any", value: store.get("de.skill", ""), style: { width: "70px" }, title: "Your Enchanting skill: hide items you can't disenchant yet" });
+  const out = h("div", {}, loading());
+  const QN = { 2: "uncommon", 3: "rare", 4: "epic" };
+  async function load() {
+    store.set("de.roi", minRoi.value); store.set("de.kind", kind.value); store.set("de.skill", maxSkill.value);
+    out.replaceChildren(loading("Pricing disenchants…"));
+    try {
+      const d = await api("/api/disenchant?" + mq(`&min_roi=${Math.max(0, +minRoi.value || 0) / 100}`));
+      if (d.note) { out.replaceChildren(h("div", { class: "card empty" }, d.note)); return; }
+      const sk = +maxSkill.value || 0;
+      const rows = d.rows.filter((r) => (!kind.value || r.kind === kind.value) && (!sk || (r.skill ?? 0) <= sk));
+      const tot = rows.reduce((a, r) => a + r.profit, 0), cost = rows.reduce((a, r) => a + r.cost, 0);
+      out.replaceChildren(
+        h("div", { class: "grid g4" },
+          card("Items worth disenchanting", h("div", { class: "kpi" }, String(rows.length)), h("div", { class: "sub" }, `from the scan ${age(d.scan_at)}`)),
+          card("Buy them all for", h("div", { class: "kpi" }, money(cost)), h("div", { class: "sub" }, `${rows.reduce((a, r) => a + r.units, 0)} items`)),
+          card(["Expected profit", info("Average outcome over many disenchants, materials sold at their market value after the AH cut. Few disenchants can come out lower (or higher, with a shard).")], h("div", { class: "kpi" }, money(tot)), h("div", { class: "sub" }, `ROI ${cost ? pct(tot / cost) : "n/a"}`)),
+          card("Disenchant data", h("div", { class: "sub" }, d.table), !d.has_enchanter ? h("div", { class: "sub", style: { color: "var(--warn)" } }, "None of your characters has Enchanting yet.") : null)),
+        card(["Buy to disenchant", info("Weapons and armour listed below what disenchanting them is worth. 'Buy ≤' leaves your minimum return; click a row for the materials.")],
+          table([
+            { key: "name", label: "Item", render: (r) => qname(r.name, r.quality, r.item_key) },
+            { key: "cart", label: "", render: (r) => Cart.button({ group: "disenchant", id: r.item_id, name: r.name, q: r.units, max: r.buy_below, from: houseOf(state.market), to: "", sell: r.de_net, why: `disenchant (skill ${r.skill ?? "?"})` }) },
+            { key: "kind", label: "Type", render: (r) => `${QN[r.quality] || ""} ${r.kind}` },
+            { key: "item_level", label: "iLvl", num: true },
+            { key: "skill", label: "Skill", num: true, tip: "Enchanting skill needed to disenchant it (Classic rule)" },
+            { key: "cheapest", label: "Cheapest", num: true, render: (r) => money(r.cheapest) },
+            { key: "buy_below", label: "Buy ≤", num: true, render: (r) => money(r.buy_below) },
+            { key: "units", label: "Worth buying", num: true, render: (r) => `${r.units} / ${r.listed}` },
+            { key: "de_net", label: "Disenchant value", num: true, tip: "Average materials per disenchant, after the AH cut", render: (r) => money(r.de_net) },
+            { key: "profit", label: "Profit", num: true, render: (r) => h("span", { class: "up" }, money(r.profit)) },
+            { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
+            { key: "vendor_better", label: "", render: (r) => r.vendor_better ? h("span", { class: "pill warn", title: `A vendor pays ${moneyText(r.vendor_sell)}: more than disenchanting` }, "vendor it") : "" }],
+            rows, { id: "detable", sort: { key: "profit", asc: false }, empty: "Nothing on the AH right now is worth more disenchanted than it costs.",
+              detail: (r) => `${r.band}. Average per disenchant:\n` + r.materials.map((m) => `  ${m.per} × ${m.name || m.item_id} @ ${m.unit ? moneyText(m.unit) : "no price"}`).join("\n") })),
+        h("p", { class: "note" }, d.notes.join(" · ") + "."));
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  }
+  [minRoi, kind, maxSkill].forEach((x) => x.addEventListener("change", load));
+  load();
+  return h("div", { class: "grid" }, h("div", { class: "toolbar" }, h("label", {}, "Min ROI %", minRoi), h("label", {}, "Show", kind),
+    h("label", {}, "My Enchanting skill", maxSkill), h("button", { class: "primary", onclick: load }, "Refresh")), out);
 });
 
 // ── Shopping list ────────────────────────────────────────────────────────────

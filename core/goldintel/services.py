@@ -422,8 +422,8 @@ class Services:
         return v
 
     def disenchant_value(self, market_id: str, item_id: int, table=None, _cache: dict | None = None) -> dict | None:
-        from .market.disenchant import DisenchantTable
-        table = table if table is not None else DisenchantTable(self.repo)
+        from .market.disenchant import table_for
+        table = table if table is not None else table_for(self.repo)
         info = self.repo.items([item_id]).get(item_id) or {}
         cache = _cache if _cache is not None else {}
         d = table.value(info, lambda m: self.unit_price(market_id, m, cache))
@@ -434,6 +434,127 @@ class Services:
             for m in d["materials"]:
                 m["name"] = names.get(str(m["item_id"]))
         return d
+
+    def my_auctions(self) -> dict:
+        """Every character's auctions at every house, as the addon last saw them: undercut or not, what
+        they'd pay after the cut, against what you paid (Flip/Craft Tracker) and the market."""
+        now = self.clock()
+        rows = self.repo.query("""SELECT a.*, c.name character FROM own_auction a JOIN character c USING (character_id)
+                                  ORDER BY a.seen_at DESC""")
+        names = self.names([str(r["item_id"]) for r in rows])
+        try:
+            from .flipping.tracker import track
+            paid = {p["item_id"]: p["avg_cost"] for p in track(self, 90)["open"]}
+        except Exception:  # noqa: BLE001 - no mail data
+            paid = {}
+        out, cache = [], {}
+        for r in rows:
+            m, iid, qty = r["market_id"], r["item_id"], max(1, r["quantity"])
+            unit = r["buyout"] / qty if r["buyout"] else None
+            a = None
+            if m:
+                key = (m, iid)
+                if key not in cache:
+                    cache[key] = analyse_item(self.repo, self.h, m, str(iid), now)
+                a = cache[key]
+            cut = FEES.cut_rate.get(self.house_type(m), 0.15) if m else 0.15
+            cheapest = a.current_min if a and a.live else None
+            ahead = None
+            if a and a.live and unit:
+                ahead = sum(l.quantity for l in current_listings(self.repo, m, str(iid), a.observed_at) if l.unit < unit)
+            sold = r["status"] == 1
+            undercut = (not sold) and cheapest is not None and unit is not None and cheapest < unit
+            net = round(r["buyout"] * (1 - cut)) if r["buyout"] else None
+            cost = paid.get(iid)
+            from .market.demand import sizing
+            dpd = sizing(a.demand) if a else None
+            out.append({"character": r["character"], "house": "neutral" if r["house"] == "n" else "faction",
+                        "market_id": m, "item_id": iid, "name": names.get(str(iid)), "quantity": qty,
+                        "buyout": r["buyout"], "unit": round(unit) if unit else None, "status": "sold" if sold else "active",
+                        "time_left_h": round(r["time_left_s"] / 3600, 1) if r["time_left_s"] else None,
+                        "seen_at": r["seen_at"], "cheapest": cheapest, "undercut": undercut,
+                        "undercut_by": round(unit - cheapest) if undercut else None, "units_ahead": ahead,
+                        "market_value": a.market_value if a and a.live else (a.hist_median_30d if a else None),
+                        "net": net, "cost_each": cost,
+                        "expected_profit": round(net - cost * qty) if (net is not None and cost) else None,
+                        "days_to_sell": round(((ahead or 0) + qty) / (dpd * 0.25), 1) if dpd else None})
+        active = [o for o in out if o["status"] == "active"]
+        return {"auctions": out, "active": len(active), "undercut": sum(1 for o in active if o["undercut"]),
+                "listed_value": sum(o["net"] or 0 for o in active),
+                "sold_waiting": sum(o["net"] or 0 for o in out if o["status"] == "sold"),
+                "expected_profit": sum(o["expected_profit"] or 0 for o in active),
+                "oldest_seen": min((o["seen_at"] for o in out), default=None),
+                "note": "From the addon (0.10.7+): open each auction house once (the Auctions tab lists them) so it can "
+                        "record your auctions there; they update on your next save."}
+
+    def disenchant_finder(self, market_id: str, min_roi: float = 0.10, limit: int = 200) -> dict:
+        """Weapons and armour on the AH worth buying to disenchant: the cheapest listings vs the average
+        value of what disenchanting gives (materials sold at their market value, after the cut)."""
+        from .market.disenchant import DE_CLASSES, DE_QUALITIES, skill_needed, table_for
+        from .market.history import NEWEST_SCAN_MAX_MS
+        now = self.clock()
+        table = table_for(self.repo)
+        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        scans = self.repo.query("""SELECT scope, MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND complete=1
+                                   AND status='ok' AND source!='ahfyi' AND scope IN ('all','items')
+                                   AND observed_at BETWEEN ? AND ? GROUP BY scope""",
+                                (market_id, now - NEWEST_SCAN_MAX_MS, now))
+        if not scans:
+            return {"rows": [], "scan_at": None, "table": None, "cut_rate": cut,
+                    "note": "No full scan of this house in the last 12 hours: scan it with the addon, or wait for Blizzard data."}
+        newest = max(scans, key=lambda x: x["t"])
+        ids = [r["batch_id"] for r in self.repo.query(
+            "SELECT batch_id FROM ingest_batch WHERE market_id=? AND scope=? AND observed_at=? AND complete=1",
+            (market_id, newest["scope"], newest["t"]))]
+        q = ",".join("?" * len(ids))
+        rows = self.repo.query(
+            f"""SELECT o.item_id, o.item_key, o.unit_buyout, o.quantity, i.name, i.quality, i.item_level, i.class_id,
+                       i.vendor_sell
+                FROM auction_observation o JOIN item i ON i.item_id=o.item_id
+                WHERE o.batch_id IN ({q}) AND o.unit_buyout > 0 AND i.class_id IN (2,4) AND i.quality IN (2,3,4)""", ids)
+        by: dict[str, dict] = {}
+        for r in rows:
+            e = by.setdefault(r["item_key"], {"info": r, "listings": []})
+            e["listings"].extend([r["unit_buyout"]] * max(1, r["quantity"] or 1))
+        cache: dict = {}
+        out, mats_seen = [], set()
+        for k, e in by.items():
+            info = e["info"]
+            if info["class_id"] not in DE_CLASSES or info["quality"] not in DE_QUALITIES:
+                continue
+            d = table.value(info, lambda m: self.unit_price(market_id, m, cache))
+            if not d or d["priced_share"] < 0.8:
+                continue
+            net = d["value"] * (1 - cut)
+            buy_below = int(net / (1 + min_roi))
+            ls = sorted(e["listings"])
+            take = [u for u in ls if u <= buy_below]
+            if not take:
+                continue
+            cost = sum(take)
+            vend = info["vendor_sell"] or 0
+            mats_seen.update(m["item_id"] for m in d["materials"])
+            out.append({"item_id": info["item_id"], "item_key": k, "name": info["name"], "quality": info["quality"],
+                        "item_level": info["item_level"], "kind": "weapon" if info["class_id"] == 2 else "armour",
+                        "skill": skill_needed(info["item_level"], info["quality"]),
+                        "cheapest": ls[0], "units": len(take), "listed": len(ls), "cost": cost, "buy_below": buy_below,
+                        "de_value": d["value"], "de_net": round(net), "profit": round(net * len(take) - cost),
+                        "profit_each": round(net - cost / len(take)), "roi": round((net * len(take) - cost) / cost, 4),
+                        "vendor_sell": vend or None, "vendor_better": vend > net,
+                        "materials": d["materials"], "band": d["band"]})
+        names = self.names([str(m) for m in mats_seen])
+        for o in out:
+            for m in o["materials"]:
+                m["name"] = names.get(str(m["item_id"]))
+        out.sort(key=lambda o: -o["profit"])
+        from .market.disenchant import ClassicDisenchantTable
+        return {"rows": out[:limit], "scan_at": newest["t"], "cut_rate": cut, "min_roi": min_roi,
+                "table": "Classic disenchant table (built in; Forever may differ)" if isinstance(table, ClassicDisenchantTable)
+                         else "Everloot's player-reported disenchant results",
+                "has_enchanter": self.has_enchanter(),
+                "notes": ["value = the average outcome of one disenchant; a single one can give less (or a shard)",
+                          "materials valued at their market value now (else 30-day median) after the AH cut, as if you sell them",
+                          "buy at or below 'Buy ≤' for at least your minimum return"]}
 
     def item_detail(self, market_id: str, item_key: str, days: int = 60) -> dict:
         now = self.clock()

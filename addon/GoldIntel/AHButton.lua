@@ -114,13 +114,23 @@ local function readOwned()
       if a.status ~= 1 then                         -- 1 = sold (waiting in the mailbox)
         items[id] = (items[id] or 0) + qty
       end
-      table.insert(list, string.format("%d,%d,%d,%d,%d", id, qty, tonumber(a.buyoutAmount) or 0,
-        tonumber(a.status) or 0, tonumber(a.timeLeftSeconds) or 0))
+      -- item, qty, buyout, status (1 = sold), seconds left, auction id (the app's My Auctions page)
+      table.insert(list, string.format("%d,%d,%d,%d,%d,%d", id, qty, tonumber(a.buyoutAmount) or 0,
+        tonumber(a.status) or 0, tonumber(a.timeLeftSeconds) or 0, tonumber(a.auctionID) or 0))
       ns.catalogItem(id)
     end
   end
   local c = ns.char()
-  c.inventory.auctions = { t = ns.now(), items = items, list = list }
+  -- this house's auctions (the neutral and faction houses each list only their own)
+  local house = (ns.detectHouse and ns.detectHouse() or {}).neutral and "n" or "f"
+  c.owned = c.owned or {}
+  c.owned[house] = { t = ns.now(), list = list, items = items }
+  -- your auctions as an inventory place: both houses together
+  local all = {}
+  for _, h in pairs(c.owned) do
+    for iid, q in pairs(h.items or {}) do all[iid] = (all[iid] or 0) + q end
+  end
+  c.inventory.auctions = { t = ns.now(), items = all, list = list }
 end
 
 ns.on("OWNED_AUCTIONS_UPDATED", readOwned)
