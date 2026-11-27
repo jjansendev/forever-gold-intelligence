@@ -75,7 +75,7 @@ def coin_table(repo: SQLiteRepository, refs: list[tuple[str, int]]) -> dict[tupl
 class ItemValuer:
     def __init__(self, repo, history, market_id: str | None, now: int, fee_model: FeeModel, house_type: str) -> None:
         self.repo, self.fm, self.ht = repo, fee_model, house_type
-        self.cur = CurrentMarketProvider(history, market_id, now) if market_id else None
+        self.cur = CurrentMarketProvider(history, market_id, now, selling=True) if market_id else None
         self.hist = HistoricalProvider(history, market_id, now) if market_id else None
         self.cache: dict[int, dict] = {}
 

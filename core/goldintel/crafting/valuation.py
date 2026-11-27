@@ -27,14 +27,30 @@ class PriceProvider(Protocol):
 
 
 class CurrentMarketProvider:
-    """Live market value. Returns None if the latest observation is stale."""
-    def __init__(self, history: HistoryService, market_id: str, now: int) -> None:
-        self.h, self.market_id, self.now = history, market_id, now
+    """Live market value. Returns None if the latest observation is stale.
+
+    With `selling=True` (valuing things you'll put on the AH: crafted items, loot) a current value
+    5x or more above the item's 30-day median isn't trusted: a few overpriced listings, or a partial
+    look at the AH (a search page, a sniper browse), don't say what a stack of them will sell for.
+    The 30-day median is used instead, and the note says why."""
+    SPIKE_RATIO = 5.0
+
+    def __init__(self, history: HistoryService, market_id: str, now: int, *, selling: bool = False) -> None:
+        self.h, self.market_id, self.now, self.selling = history, market_id, now, selling
 
     def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
-        pv = self.h.live_price(self.market_id, make_item_key(item_id, variant), self.now)
+        key = make_item_key(item_id, variant)
+        pv = self.h.live_price(self.market_id, key, self.now)
         if not pv.is_live or pv.confidence is None:
             return None
+        if self.selling and pv.value:
+            s = self.h.summary(self.market_id, key, epoch_day(self.now))
+            med = s["median_30d"]
+            if med and s["days_of_history"] >= 3 and pv.value >= self.SPIKE_RATIO * med:
+                return PricePoint(med, "historical_median_30d", "price_daily", pv.observed_at,
+                                  round(min(1.0, s["days_of_history"] / 14) * 0.8, 3),
+                                  (f"current price {pv.value}c is {pv.value / med:.0f}x the 30-day median ({med}c); "
+                                   "using the median, since a few high listings don't say what it sells for",))
         return PricePoint(pv.value, "current_market", pv.source or "?", pv.observed_at,
                           pv.confidence.score, tuple(pv.notes))
 

@@ -154,3 +154,27 @@ def test_max_crafts_per_recipe():
     c = {x["name"]: x for x in p["crafts"]}
     assert c["Bolts"]["crafts"] == 2 and c["Bolts"]["capped_by"] == "your max crafts"
     assert c["Ring"]["crafts"] == 2 and p["max_crafts"] == 2
+
+
+def test_crafted_items_are_not_valued_at_a_price_spike():
+    """Bandage-style: usually 10c with hundreds listed; the latest look saw 5 listings at ~78s."""
+    from goldintel.crafting.valuation import CurrentMarketProvider
+    repo = SQLiteRepository()
+    repo.upsert_market(canonical_market("us", "pvp", "horde"))
+    ing = IngestService(repo, clock=lambda: NOW)
+    BAND = 9_300_010
+    for d in range(6, 0, -1):
+        ing.import_bytes("addon", json.dumps({"observed_at": NOW - d * DAY_MS, "complete": True, "observations": [
+            {"item_id": BAND, "quantity": 20, "unit_buyout": 10, "auction_ref": f"{d}:{k}"} for k in range(30)]}).encode(),
+            parser="json", market_id=M, scope="all")
+    ing.import_bytes("addon", json.dumps({"observed_at": NOW - 60_000, "complete": True, "observations": [
+        {"item_id": BAND, "quantity": 1, "unit_buyout": 7800 + k, "auction_ref": f"hi{k}"} for k in range(5)]}).encode(),
+        parser="json", market_id=M, scope="all")
+    svc = Services(repo, clock=lambda: NOW)
+    svc.refresh_rollups(NOW - 10 * DAY_MS)
+    assert CurrentMarketProvider(svc.h, M, NOW).price(BAND).value >= 7800        # buying: what's listed
+    sell = CurrentMarketProvider(svc.h, M, NOW, selling=True).price(BAND)
+    assert sell.value == 10 and sell.method == "historical_median_30d" and "30-day median" in sell.notes[0]
+    from goldintel.market.analysis import analyse_item
+    a = analyse_item(repo, svc.h, M, str(BAND), NOW)                               # 5 listings, but far fewer than usual
+    assert a.market_value == 10 and any(f.code == "lone_high_listing" for f in a.flags)

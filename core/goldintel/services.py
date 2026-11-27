@@ -1212,7 +1212,7 @@ class Services:
         else:
             buy = Cheapest([vendor, FirstAvailable([cur, hist])])
         reag = FirstAvailable([buy, CraftedCost(buy, recipes)]) if recipes else buy
-        return reag, FirstAvailable([cur, hist])
+        return reag, FirstAvailable([CurrentMarketProvider(self.h, market_id, now, selling=True), hist])
 
     def crafting(self, market_id: str, *, character_id: int | None = None, method: str = "current",
                  capital: int | None = None, user_costs: dict[int, int] | None = None, budget: int | None = None,
@@ -1327,7 +1327,7 @@ class Services:
 
     # ── farming ─────────────────────────────────────────────────────────────
     def farming(self, market_id: str) -> dict:
-        cur = CurrentMarketProvider(self.h, market_id, self.clock())
+        cur = CurrentMarketProvider(self.h, market_id, self.clock(), selling=True)
         sessions = []
         for s in self.repo.query("SELECT session_id FROM farming_session WHERE ended_at IS NOT NULL ORDER BY started_at DESC LIMIT 200"):
             try:

@@ -217,7 +217,10 @@ def _analyse_item(repo: SQLiteRepository, history: HistoryService, market_id: st
     # One or two listings priced far above the item's usual price aren't a market value (often a
     # buyout set sky-high on an auction meant to be bid on, or a mistake): use the usual price.
     lone_high = None
-    if (mv and st and (st.listings or 0) <= LONE_LISTINGS and s["median_30d"] and s["days_of_history"] >= 3
+    usual = s.get("avg_units_listed_30d")
+    thin_now = (st and ((st.listings or 0) <= LONE_LISTINGS                  # a couple of listings, or far
+                        or (usual and (st.units or 0) < 0.25 * usual)))     # fewer than usual (a partial look)
+    if (mv and thin_now and s["median_30d"] and s["days_of_history"] >= 3
             and mv >= LONE_HIGH_RATIO * s["median_30d"]):
         lone_high = mv
         mv = s["median_30d"]
@@ -234,7 +237,7 @@ def _analyse_item(repo: SQLiteRepository, history: HistoryService, market_id: st
     a.flags = _flags(a, pv, st)
     if lone_high:
         a.flags.append(Flag("lone_high_listing", "warn",
-                            f"only {st.listings} listing(s), at {lone_high}c buyout: {lone_high / s['median_30d']:.0f}x the "
+                            f"only {st.listings} listing(s) seen, at {lone_high}c buyout: {lone_high / s['median_30d']:.0f}x the "
                             f"30-day median ({s['median_30d']}c), so the market value uses the median instead. "
                             "If the in-game price looks lower, that's probably the bid, not the buyout"))
     if a.history_sources.get("auctionhouse.fyi"):
