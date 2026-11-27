@@ -356,7 +356,11 @@ def hub_sync_once(db_path: str, http: HttpClient | None = None, now=now_ms) -> d
             svc = Services(repo, now)
             rolled = svc.refresh_rollups(batch_ids=r["batch_ids"])
             prune(repo, now())
-            check_alerts(repo, svc.h, now())
+            from .. import alerts
+            if alerts.ARRIVAL_HOOKS:            # deals and undercuts on the new snapshots, right away
+                alerts.evaluate_now(repo, "data repo sync")
+            else:
+                check_alerts(repo, svc.h, now())
         out = {**{k: v for k, v in r.items() if k != "batch_ids"}, "rollups": rolled, "at": now(), "state": "ok"}
         repo.set_setting("hub.last", out)
         return out

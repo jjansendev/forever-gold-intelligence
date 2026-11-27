@@ -2411,7 +2411,7 @@ route("shuffles", "Profession Shuffles", async () => {
 });
 
 // ── Alerts (deals announced once) ────────────────────────────────────────────
-const DEAL_KIND = { buy_signal: ["ok", "BUY signal"], price_alert: ["warn", "Price alert"], vendor_flip: ["ok", "Vendor flip"], test: ["", "Test"] };
+const DEAL_KIND = { buy_signal: ["ok", "BUY signal"], price_alert: ["warn", "Price alert"], vendor_flip: ["ok", "Vendor flip"], undercut: ["bad", "Undercut"], test: ["", "Test"] };
 // A top-bar button when a newer version is out: Windows (installer) or Mac (git checkout: one click
 // pulls the new code, updates the addon in your WoW folder and restarts the app).
 async function installAppUpdate(latest, u = {}) {
@@ -2472,14 +2472,14 @@ route("alerts", "Alerts", async () => {
   const d = await api("/api/deals");
   if (d.unseen) { post("/api/deals/seen", {}).then(paintDealBadge).catch(() => {}); }
   return h("div", { class: "grid" },
-    h("p", { class: "note" }, "Deals found after each scan, announced once: BUY signals, your price alerts, AH listings below vendor price and vendor items that beat the AH. New ones also arrive as a desktop notification (and on Discord if you set it up) — see Settings → Notifications."),
+    h("p", { class: "note" }, "Deals found as soon as new data arrives (shared data, Blizzard sync or your addon save), announced once: BUY signals, your price alerts, AH listings below vendor price, vendor items that beat the AH, and your own auctions that someone undercut. New ones also arrive as a desktop notification (and on Discord if you set it up) — see Settings → Notifications."),
     table([
       { key: "created_at", label: "When", sortVal: (r) => r.created_at, render: (r) => h("span", { class: r.seen_at ? "" : "unseen" }, age(r.created_at)) },
       { key: "kind", label: "Type", render: (r) => { const [c, l] = DEAL_KIND[r.kind] || ["", r.kind]; return h("span", { class: "pill " + c }, l); } },
       { key: "title", label: "Deal", render: (r) => r.item_key ? h("a", { href: "#/item/" + r.item_key }, r.title) : r.title },
       { key: "detail", label: "Details" },
       { key: "notified", label: "Sent to", render: (r) => r.notified || "dashboard" }],
-      d.deals, { id: "deals", sort: { key: "created_at", asc: false }, empty: "No deals yet. They're checked whenever new data arrives (about 1–2 minutes after a scan is saved)." }));
+      d.deals, { id: "deals", sort: { key: "created_at", asc: false }, empty: "No deals yet. They're checked as soon as new data arrives." }));
 });
 
 // ── Vendor flips (both directions) ───────────────────────────────────────────
@@ -2733,6 +2733,7 @@ function notifyCard() {
     body.replaceChildren(chk("enabled", "Look for deals after each scan"), chk("mac", "Desktop notification (Mac or Windows)"),
       chk("discord", c.discord_configured ? "Discord message (webhook saved)" : "Discord message (add the webhook URL under API keys)"),
       chk("buy_signals", "BUY signals"), chk("price_alerts", "My price alerts"), chk("vendor_flips", "Vendor flips"),
+      chk("undercuts", "My auctions undercut (once per auction each time it happens)"),
       h("label", { style: { display: "flex", gap: "6px", alignItems: "center" } }, "Minimum vendor-flip profit", minp),
       h("button", { onclick: async () => { const r = await post("/api/deals/test", {}); toast(r.sent.length ? "Sent to: " + r.sent.join(", ") : "Nothing sent — enable a channel first."); } }, "Send a test"));
   })().catch((e) => body.replaceChildren(errorBox(e)));

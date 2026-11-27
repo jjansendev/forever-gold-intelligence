@@ -688,6 +688,8 @@ class App:
             except ValueError as e:
                 raise ApiError(400, f"import failed: {e}") from None
             s.refresh_rollups(batch_ids=rep.batch_ids)
+        from ..alerts import evaluate_soon
+        evaluate_soon(s.repo.path, "addon import")      # your scan and auctions: deals and undercuts now
         return rep.__dict__
 
     def import_obs(self, s, q, b):
@@ -760,7 +762,7 @@ class App:
         from ..alerts import DEFAULTS, settings
         d = _json(b)
         cur = settings(s.repo)
-        for k in ("enabled", "mac", "discord", "buy_signals", "vendor_flips", "price_alerts"):
+        for k in ("enabled", "mac", "discord", "buy_signals", "vendor_flips", "price_alerts", "undercuts"):
             if k in d:
                 cur[k] = bool(d[k])
         if "min_profit" in d:
@@ -1413,7 +1415,11 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
         rolled = svc.refresh_rollups(batch_ids=[r.batch_id for *_, r in res if r.batch_id])
         from ..maintenance import prune
         prune(repo, now())
-        fired = check_alerts(repo, svc.h, now())
+        from .. import alerts
+        if alerts.ARRIVAL_HOOKS:                 # deals and undercuts on the new snapshots, right away
+            fired = alerts.evaluate_now(repo, "Blizzard sync")
+        else:
+            fired = check_alerts(repo, svc.h, now())
         out = {"batches": len(res), "accepted": sum(r.accepted for *_, r in res), "rollups": rolled,
                "alerts_fired": len(fired), "at": now()}
         repo.set_setting("last_scheduled_sync", out)

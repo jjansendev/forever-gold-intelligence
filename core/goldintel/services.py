@@ -468,7 +468,8 @@ class Services:
             cost = paid.get(iid)
             from .market.demand import sizing
             dpd = sizing(a.demand) if a else None
-            out.append({"character": r["character"], "house": "neutral" if r["house"] == "n" else "faction",
+            out.append({"character": r["character"], "character_id": r["character_id"], "auction_id": r["auction_id"],
+                        "house": "neutral" if r["house"] == "n" else "faction",
                         "market_id": m, "item_id": iid, "name": names.get(str(iid)), "quantity": qty,
                         "buyout": r["buyout"], "unit": round(unit) if unit else None, "status": "sold" if sold else "active",
                         "time_left_h": round(r["time_left_s"] / 3600, 1) if r["time_left_s"] else None,
