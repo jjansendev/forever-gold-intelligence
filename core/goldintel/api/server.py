@@ -339,7 +339,8 @@ class App:
                           capital=_int(q, "capital"), user_costs=costs, budget=_int(q, "budget"),
                           sell_days=max(1, min(14, _int(q, "sell_days", 3))),
                           max_share=min(1.0, max(0.05, float(share))) if share else 0.5,
-                          use_held=q.get("use_held", "1") != "0", plan_profession=q.get("profession") or None)
+                          use_held=q.get("use_held", "1") != "0", plan_profession=q.get("profession") or None,
+                          max_crafts=(_int(q, "max_crafts") or None))
 
     def craft_plan(self, s, q, b):
         """The crafting plan you saved, with progress: crafts made since (addon craft log) and

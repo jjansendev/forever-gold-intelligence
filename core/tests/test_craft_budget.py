@@ -146,3 +146,11 @@ def test_a_lone_sky_high_listing_is_not_the_market_value():
     assert a.current_min == 10099                                   # it is what's listed...
     assert a.market_value == a.hist_median_30d < 200                # ...but not what it's worth
     assert any(f.code == "lone_high_listing" for f in a.flags)
+
+
+def test_max_crafts_per_recipe():
+    svc = build()
+    p = svc.crafting(M, budget=100_000, sell_days=3, max_crafts=2)["budget_plan"]
+    c = {x["name"]: x for x in p["crafts"]}
+    assert c["Bolts"]["crafts"] == 2 and c["Bolts"]["capped_by"] == "your max crafts"
+    assert c["Ring"]["crafts"] == 2 and p["max_crafts"] == 2

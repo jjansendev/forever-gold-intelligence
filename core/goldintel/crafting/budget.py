@@ -7,6 +7,7 @@ the higher listings once the cheap ones are gone (shared between recipes that us
 material). It stops adding crafts of a recipe:
   - once you'd make more than the market takes in `sell_days` (a quarter of the estimated units sold
     per day, which is an upper bound; 3 crafts when demand is unknown),
+  - at `max_crafts` crafts of one recipe, if you set it (how many you're willing to make and sell),
   - when that recipe would take more than `max_share` of the budget,
   - when the next craft wouldn't make money at the prices it now has to pay,
   - when a material runs out of listings.
@@ -66,7 +67,8 @@ class _Ladder:
 
 
 def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: int, *, sell_days: int = 3,
-         max_share: float = 0.5, held: dict[int, int] | None = None, names: dict | None = None) -> dict:
+         max_share: float = 0.5, held: dict[int, int] | None = None, names: dict | None = None,
+         max_crafts: int | None = None) -> dict:
     held = dict(held or {})
     pool, skipped = [], []
     for r in ranked:
@@ -79,7 +81,11 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
         out_qty = r["outputs"][0]["expected_qty"] or 1
         d = r["liquidity_units_per_day"]
         cap = max(1, math.floor(d * SHARE_OF_DEMAND * sell_days / out_qty)) if d else UNKNOWN_DEMAND_CRAFTS
-        pool.append({"r": r, "net": net_per_craft, "cap": cap, "demand_known": bool(d), "crafts": 0, "spent": 0})
+        by_you = bool(max_crafts and cap > max_crafts)
+        if by_you:
+            cap = max_crafts                         # your limit: how many you're willing to make and sell
+        pool.append({"r": r, "net": net_per_craft, "cap": cap, "demand_known": bool(d), "by_you": by_you,
+                     "crafts": 0, "spent": 0})
 
     ladders: dict[int, _Ladder] = {}
 
@@ -137,8 +143,8 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
         crafts.append({"recipe_id": r["recipe_id"], "name": r["name"], "profession": r["profession"], "crafts": p["crafts"],
                        "cost": p["spent"], "net": round(p["net"] * p["crafts"]), "profit": round(p["net"] * p["crafts"] - p["spent"]),
                        "output_item": r["outputs"][0]["item_id"], "units": round(r["outputs"][0]["expected_qty"] * p["crafts"], 1),
-                       "capped_by": "demand" if p["crafts"] >= p["cap"] and p["demand_known"]
-                       else ("unknown demand (3 crafts)" if p["crafts"] >= p["cap"] else None)})
+                       "capped_by": None if p["crafts"] < p["cap"] else ("your max crafts" if p["by_you"] else
+                                    "demand" if p["demand_known"] else "unknown demand (3 crafts)")})
         for x in r["reagents"]:
             n = need.setdefault(x["item_id"], {"item_id": x["item_id"], "name": (names or {}).get(str(x["item_id"])),
                                                "need": 0, "source": "vendor" if (x["method"] or "").startswith("vendor") else "auction"})
@@ -163,5 +169,5 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
     spend = sum(s["est_cost"] or 0 for s in shopping)
     return {"budget": budget, "spend": spend, "spend_before_held": budget - left, "left": budget - spend,
             "profit": sum(c["profit"] for c in crafts), "crafts": crafts, "shopping": shopping,
-            "sell_days": sell_days, "max_share": max_share, "skipped": skipped,
+            "sell_days": sell_days, "max_share": max_share, "max_crafts": max_crafts, "skipped": skipped,
             "limited": [{"recipe": k, "why": v} for k, v in limited.items() if not any(c["name"] == k for c in crafts)][:20]}

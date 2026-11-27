@@ -1459,6 +1459,7 @@ route("crafting", "Crafting Profits", async () => {
   const sellDays = h("select", {}, [[1, "1 day"], [3, "3 days"], [7, "a week"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("craft.selldays", 3) }, l)));
   const maxShare = h("input", { type: "number", min: 5, max: 100, step: 5, value: store.get("craft.share", 50), style: { width: "60px" } });
   const useHeld = h("input", { type: "checkbox", checked: store.get("craft.held", true) });
+  const maxCrafts = h("input", { type: "number", min: 1, step: 1, placeholder: "no limit", value: store.get("craft.maxcrafts", 20), style: { width: "70px" } });
   const planEl = h("div", {});
   const crafts = h("input", { type: "number", min: 1, value: store.get("craft.n", 5), style: { width: "70px" }, onchange: () => store.set("craft.n", Math.max(1, +crafts.value || 1)) });
   // materials for N crafts of a recipe; AH ones get a price limit 5% over the price this page used
@@ -1565,12 +1566,13 @@ route("crafting", "Crafting Profits", async () => {
   async function load() {
     store.set("craft.char", ch.value); store.set("craft.method", method.value); store.set("craft.capital", capital.value);
     store.set("craft.selldays", +sellDays.value); store.set("craft.share", +maxShare.value); store.set("craft.held", useHeld.checked);
+    store.set("craft.maxcrafts", maxCrafts.value ? Math.max(1, Math.round(+maxCrafts.value)) : "");
     out.replaceChildren(loading("Pricing recipes…"));
     try {
       const cap = capital.value ? parseMoney(capital.value) : "";
       if (capital.value && !cap) { out.replaceChildren(h("div", { class: "card empty" }, "Couldn't read the budget. Use e.g. 500g, 120g 50s or 25000 (copper).")); return; }
       const plan = cap && (planning || !saved);
-      data = await api("/api/crafting?" + mq(`&method=${method.value}&character=${ch.value}&capital=${cap}` + (plan ? `&budget=${cap}&sell_days=${sellDays.value}&max_share=${Math.min(100, Math.max(5, +maxShare.value || 50)) / 100}&use_held=${useHeld.checked ? 1 : 0}&profession=${encodeURIComponent(profSel.value || store.get("craft.prof", ""))}` : "")));
+      data = await api("/api/crafting?" + mq(`&method=${method.value}&character=${ch.value}&capital=${cap}` + (plan ? `&budget=${cap}&sell_days=${sellDays.value}&max_share=${Math.min(100, Math.max(5, +maxShare.value || 50)) / 100}&use_held=${useHeld.checked ? 1 : 0}${maxCrafts.value ? `&max_crafts=${Math.max(1, Math.round(+maxCrafts.value))}` : ""}&profession=${encodeURIComponent(profSel.value || store.get("craft.prof", ""))}` : "")));
       planEl.replaceChildren(data.budget_plan ? budgetCard(data.budget_plan) : "");
       if (data.budget_plan) planEl.scrollIntoView({ block: "nearest" });
       const keep = profSel.value || store.get("craft.prof", "");
@@ -1580,7 +1582,7 @@ route("crafting", "Crafting Profits", async () => {
   }
   [ch, method].forEach((x) => x.addEventListener("change", load));
   profSel.addEventListener("change", () => { store.set("craft.prof", profSel.value); if (data && data.budget_plan) { planning = true; load(); } else if (data) show(); });
-  [sellDays, useHeld].forEach((x) => x.addEventListener("change", () => { if (capital.value && (planning || !saved)) load(); }));
+  [sellDays, useHeld, maxCrafts].forEach((x) => x.addEventListener("change", () => { if (capital.value && (planning || !saved)) load(); }));
   function budgetCard(p) {
     const nmb = (id) => (data.item_names || {})[String(id)] || "item " + id;
     const addAll = async () => {
@@ -1628,6 +1630,7 @@ route("crafting", "Crafting Profits", async () => {
   return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Profession", profSel), h("label", {}, "Reagent valuation", method), h("label", { title: "How much gold to spend on materials. The budget plan picks what to craft and what to buy." }, "Budget for materials", capital),
       h("label", { title: "Plan only as much as the market takes in this time" }, "Sell within", sellDays),
       h("label", { title: "Most of the budget for one recipe" }, "Max per recipe %", maxShare),
+      h("label", { title: "The most crafts of one recipe the plan suggests: how many you're willing to make and sell. Empty = no limit (demand still caps it)." }, "Max crafts", maxCrafts),
       h("label", { title: "Take what your characters already hold (bags, bank, mail) off the shopping list" }, useHeld, " Use what I have"),
       h("label", { title: "+ Cart adds the materials for this many crafts" }, "Crafts", crafts), h("button", { class: "primary", onclick: () => { planning = !!capital.value.trim(); load(); } }, "Apply")),
     savedEl, planEl, summary, tabsEl, out, h("p", { class: "note" }, "Click a row for the full calculation with each price's source and age. Materials not listed right now use their 30-day median, and parts you can make yourself use their own material cost; each line says which. Missing prices are never treated as zero. * Demand is an estimate."));
