@@ -182,6 +182,35 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
     return {"days": days, "rows": rows, "errors": errors}
 
 
+def ensure_recipe_catalog(repo: SQLiteRepository, http: HttpClient | None = None, now=now_ms) -> str | None:
+    """Download the recipe database straight away when it's missing (the planner needs it; the regular
+    sync may be off or not have run yet). Returns an error message, or None when it's there."""
+    if repo.one("SELECT 1 FROM recipe_catalog LIMIT 1"):
+        return None
+    last = repo.get_setting("hub.recipes_try") or {}
+    if now() - (last.get("at") or 0) < 10 * 60_000:
+        return last.get("error")
+    cfg = hub_settings(repo)
+    http = http or HttpClient()
+    try:
+        base = base_url(cfg["repo"] or DEFAULT_REPO)
+        m = json.loads(http.get(base + "manifest.json").body)
+        rmeta = m.get("recipes") or {}
+        if not rmeta.get("sha256"):
+            raise ValueError("the data repo has no recipe database yet")
+        raw = _gunzip(http.get(base + rmeta.get("path", "recipes.json.gz")).body)
+        if hashlib.sha256(raw).hexdigest() != rmeta["sha256"]:
+            raise ValueError("checksum mismatch")
+        import_recipe_catalog(repo, json.loads(raw))
+        repo.set_setting("hub.recipes_sha", rmeta["sha256"])
+        repo.set_setting("hub.recipes_try", {"at": now(), "error": None})
+        return None
+    except Exception as e:  # noqa: BLE001
+        err = f"couldn't download the recipe database: {e}"
+        repo.set_setting("hub.recipes_try", {"at": now(), "error": err})
+        return err
+
+
 def import_recipe_catalog(repo: SQLiteRepository, payload: dict) -> int:
     """Replace the recipe catalog (every Forever profession recipe and its thresholds)."""
     if payload.get("format") != 1 or not isinstance(payload.get("recipes"), list):

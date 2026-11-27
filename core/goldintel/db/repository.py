@@ -85,6 +85,11 @@ class SQLiteRepository(AppRepoMixin):
         self.conn.executescript(sql)
         from ..world_maps import seed as seed_maps
         seed_maps(self.conn)
+        # Retail's static item data has Retail vendor prices (Thornstone Sledgehammer 27g vs 1.94g on
+        # Forever): never trusted. Forever's client data / the addon fill the real ones.
+        self.conn.execute("UPDATE item SET vendor_sell=NULL WHERE source='blizzard_static_retail' "
+                          "AND verification!='confirmed' AND vendor_sell IS NOT NULL "
+                          "AND item_id NOT IN (SELECT item_id FROM catalog_item WHERE sell IS NOT NULL)")
         inv_sql = (self.conn.execute("SELECT sql FROM sqlite_master WHERE name='inventory_snapshot'").fetchone() or [""])[0]
         if inv_sql and "'auctions'" not in inv_sql:    # v5: your own auctions are an inventory location
             self.conn.executescript("""

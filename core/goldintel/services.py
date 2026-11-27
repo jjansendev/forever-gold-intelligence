@@ -1411,8 +1411,13 @@ class Services:
         base = {"profession": profession, "current": start, "has_profession": bool(prof_row),
                 "professions": self.LEVEL_PROFESSIONS, "recipes_in_database": len(rows)}
         if not rows:
-            return {**base, "plan": None, "note": "The recipe database hasn't arrived yet: it comes with the shared "
-                    "price data (Settings → Shared data). Sync now, or wait for the next sync."}
+            from .sources.hub import ensure_recipe_catalog
+            err = ensure_recipe_catalog(self.repo, now=self.clock)
+            rows = self.repo.query("SELECT * FROM recipe_catalog WHERE lower(profession)=lower(?)", (profession,))
+            base["recipes_in_database"] = len(rows)
+        if not rows:
+            return {**base, "plan": None, "note": (err + ". " if err else "") +
+                    "The recipe database comes from the shared data repo (Settings → Shared data); try again in a few minutes."}
         if target <= start:
             return {**base, "plan": None, "note": f"Already at {start}: pick a higher target."}
         known = self.repo.known_recipe_ids(character_id) if character_id else set()

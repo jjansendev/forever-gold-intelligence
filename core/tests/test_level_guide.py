@@ -85,6 +85,7 @@ def test_recipe_item_cost_counts_once_and_credit_lowers_cost():
 def test_no_database_yet_says_so():
     repo = SQLiteRepository()
     repo.upsert_market(canonical_market("us", "pvp", "horde"))
+    repo.set_setting("hub.recipes_try", {"at": NOW, "error": "offline"})      # no download in tests
     d = Services(repo, clock=lambda: NOW).leveling(M, None, "Alchemy", 150)
     assert d["plan"] is None and "recipe database" in d["note"]
 
