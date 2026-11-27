@@ -5,6 +5,9 @@
 --                  (only items on your Gold Intel cart). One press starts it; it takes one thing every
 --                  0.35 s, skips cash-on-delivery mail and stops when your bags are full or you close
 --                  the mailbox.
+--   Send crafting  "Send to <crafter>" on the mailbox: mails the materials your saved crafting plan
+--   materials      needs on the character that crafts them, from this character's bags. One press =
+--                  one mail (up to 12 stacks); what's been sent is remembered per plan.
 --   Bag colours    a small mark on bag items: green = auction it, gold = vendor it, purple =
 --                  disenchant it (same verdict as the tooltip). Settings > Colour bag items.
 local _, ns = ...
@@ -207,14 +210,135 @@ ns.on("MAIL_SHOW", function()
     bar.cart:SetPoint("LEFT", bar.all, "RIGHT", 4, 0)
     bar.cart:SetScript("OnClick", function() ns.mailCollect("cart") end)
     bar.cart:SetTip("Collect cart items", "Takes only items on your Gold Intel cart (what you bought for it arrives here).")
+    bar.send = ui.button(bar, "Send", 130, 22, "primary")
+    bar.send:SetPoint("LEFT", bar.cart, "RIGHT", 4, 0)
+    bar.send:SetScript("OnClick", function() ns.sendNextMaterials() end)
+    bar.send:Hide()
     bar.status = ui.text(bar, "tiny", C.muted)
-    bar.status:SetPoint("LEFT", bar.cart, "RIGHT", 6, 0)
+    bar.status:SetPoint("LEFT", bar.send, "RIGHT", 6, 0)
     bar.status:SetPoint("RIGHT", -4, 0)
     bar.status:SetWordWrap(false)
     M.bar = bar
   end
-  if M.bar then M.bar:Show(); setStatus(nil) end
+  if M.bar then
+    M.bar:SetWidth(480)
+    M.bar:Show()
+    setStatus(nil)
+    if ns.paintSendButton then ns.paintSendButton() end
+  end
 end)
+
+-- ── send crafting materials to the crafters ────────────────────────────────
+-- GoldIntelData.mailPlan = { id = plan, items = { { to = "Gearhead", id = itemID, q = qty }, ... } }
+local SEND_MAX = ATTACHMENTS_MAX_SEND or 12
+local function sentBook(planId)
+  local b = GoldIntelDB.mailSent
+  if not b or b.plan ~= planId then b = { plan = planId, sent = {} }; GoldIntelDB.mailSent = b end
+  return b
+end
+
+local function bagStacks(id)
+  local out = {}
+  for bag = 0, (NUM_BAG_SLOTS or 4) do
+    local ok, n = pcall(C_Container.GetContainerNumSlots, bag)
+    for slot = 1, (ok and n or 0) do
+      local okI, info = pcall(C_Container.GetContainerItemInfo, bag, slot)
+      if okI and type(info) == "table" and info.itemID == id and not info.isLocked then
+        out[#out + 1] = { bag = bag, slot = slot, count = info.stackCount or 1 }
+      end
+    end
+  end
+  table.sort(out, function(a, b) return a.count > b.count end)
+  return out
+end
+
+-- what this character can mail now: { { to, items = { { id, qty } }, total } } in recipient order
+function ns.materialsToSend()
+  local mp = D.ok() and type(GoldIntelData.mailPlan) == "table" and GoldIntelData.mailPlan
+  if not mp or type(mp.items) ~= "table" then return {} end
+  local me = UnitName and UnitName("player")
+  local book = sentBook(mp.id)
+  local by, order = {}, {}
+  for _, it in ipairs(mp.items) do
+    if it.to and it.to ~= me then
+      local left = (it.q or 0) - (book.sent[it.to .. ":" .. it.id] or 0)
+      local have = 0
+      for _, st in ipairs(bagStacks(it.id)) do have = have + st.count end
+      local qty = math.min(left, have)
+      if qty > 0 then
+        if not by[it.to] then by[it.to] = { to = it.to, items = {}, total = 0 }; order[#order + 1] = by[it.to] end
+        table.insert(by[it.to].items, { id = it.id, qty = qty })
+        by[it.to].total = by[it.to].total + qty
+      end
+    end
+  end
+  return order
+end
+
+local pending
+function ns.sendNextMaterials()
+  if pending then return setStatus("Waiting for the last mail to go...") end
+  local todo = ns.materialsToSend()[1]
+  if not todo then setStatus("Nothing to send from this character for your crafting plan."); return end
+  if MailFrameTab_OnClick and MailFrameTab2 then pcall(MailFrameTab_OnClick, MailFrameTab2, 2) end
+  if ClearSendMail then pcall(ClearSendMail) end
+  local slot, attached = 1, {}
+  for _, it in ipairs(todo.items) do
+    local left = it.qty
+    for _, st in ipairs(bagStacks(it.id)) do
+      if left <= 0 or slot > SEND_MAX then break end
+      local take = math.min(left, st.count)
+      if take < st.count then pcall(C_Container.SplitContainerItem, st.bag, st.slot, take)
+      else pcall(C_Container.PickupContainerItem, st.bag, st.slot) end
+      pcall(ClickSendMailItemButton, slot)
+      attached[it.id] = (attached[it.id] or 0) + take
+      slot, left = slot + 1, left - take
+    end
+  end
+  if slot == 1 then return setStatus("Couldn't attach anything (items locked?).") end
+  local subject = "Gold Intel: crafting materials"
+  if SendMailNameEditBox then SendMailNameEditBox:SetText(todo.to) end
+  if SendMailSubjectEditBox then SendMailSubjectEditBox:SetText(subject) end
+  pending = { to = todo.to, items = attached, plan = GoldIntelData.mailPlan.id }
+  local ok = pcall(SendMail, todo.to, subject, "")
+  if not ok then pending = nil; return setStatus("Couldn't send the mail.") end
+  local n = 0
+  for _, q in pairs(attached) do n = n + q end
+  setStatus("Sending " .. n .. " item" .. (n == 1 and "" or "s") .. " to " .. todo.to .. "...")
+end
+
+local function paintSendButton()
+  if not M.bar or not M.bar.send then return end
+  local todo = ns.materialsToSend()
+  local first = todo[1]
+  if first then M.bar.send:Show() else M.bar.send:Hide() end
+  if first then
+    M.bar.send:SetText("Send to " .. first.to .. (#todo > 1 and (" (+" .. (#todo - 1) .. ")") or ""))
+    local lines = {}
+    for _, it in ipairs(first.items) do lines[#lines + 1] = it.qty .. "x " .. ns.itemName(it.id) end
+    M.bar.send.tipText = "Mails your crafting plan's materials to " .. first.to .. ": " .. table.concat(lines, ", ")
+      .. ". One press, one mail (up to 12 stacks); postage applies."
+    M.bar.send:SetTip("Send crafting materials", M.bar.send.tipText)
+  end
+end
+ns.paintSendButton = paintSendButton
+
+ns.on("MAIL_SEND_SUCCESS", function()
+  if not pending then return end
+  local book = sentBook(pending.plan)
+  for id, q in pairs(pending.items) do
+    local k = pending.to .. ":" .. id
+    book.sent[k] = (book.sent[k] or 0) + q
+  end
+  setStatus("Sent to " .. pending.to .. ".")
+  pending = nil
+  C_Timer.After(0.5, paintSendButton)
+end)
+ns.on("MAIL_FAILED", function()
+  if pending then setStatus("The mail to " .. pending.to .. " didn't go (check the name, postage or attachments)."); pending = nil end
+  if ClearSendMail then pcall(ClearSendMail) end
+end)
+ns.on("BAG_UPDATE_DELAYED", function() if M.bar and M.bar:IsShown() then paintSendButton() end end)
 
 -- ── bag colours ────────────────────────────────────────────────────────────
 local MARK = { auction = { 0.30, 0.80, 0.48, 0.95 }, vendor = { 0.83, 0.69, 0.22, 0.95 }, disenchant = { 0.64, 0.21, 0.93, 0.95 } }

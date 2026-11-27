@@ -51,6 +51,7 @@ One window for everything: `/gi`, the minimap button, or open the Auction House 
 - **Settings:** window size, background, lock, compact, sidebar icons, bag colours, sale pop-ups, the guide, and **Show hidden items**.
 - **Minimap button:** left-click opens; right-click is a quick menu (cart, sniper, route, farming session, save, options).
 - **Sold pop-up:** when the game says an auction sold, a toast shows what you listed it at; it also counts toward Sold today.
+- **Send crafting materials:** with a saved crafting plan (app → Crafting Profits), the mailbox shows **Send to <crafter>**: one press mails that character the plan's materials from this character's bags (up to 12 stacks a mail, only what they still need; postage applies). Press again for the next crafter. Sent amounts are remembered per plan.
 - **Mailbox:** **Collect all** (gold and items, skipping cash-on-delivery mail) or **Collect cart items** (only items on your cart). One press starts it; it stops when bags are full or you close the mailbox.
 - **Bag colours:** a small mark on bag items: green = auction it, gold = vendor it, purple = disenchant it (same verdict as the tooltip).
 

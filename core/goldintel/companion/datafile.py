@@ -105,6 +105,9 @@ def build(svc, now: int | None = None) -> dict:
         last = repo.get_setting("app_update_result") or {}
         out["addon"] = {"v": av, "restart": bool((last.get("addon") or {}).get("restart_wow"))}
     out["app"] = f"http://127.0.0.1:{int(os.environ.get('GOLDINTEL_PORT') or 8765)}"     # for "Show in the app"
+    mp = mail_plan(repo)
+    if mp:
+        out["mailPlan"] = mp
     cart = repo.get_setting("cart") or []
     if cart:
         # house kinds as the addon names them: neutral | alliance | horde
@@ -269,6 +272,33 @@ def write(path: Path, data: dict) -> int:
     return len(text)
 
 
+def mail_plan(repo: SQLiteRepository) -> dict | None:
+    """From your saved crafting plan: which materials each crafter still needs mailed to them
+    ({id = plan, items = [{to, id, q}]}). Needed = what that crafter's crafts use minus what they
+    hold now (bags, bank, mail at your last save); the addon sends from whoever is at the mailbox."""
+    p = repo.get_setting("craft_plan")
+    if not p or not p.get("crafts"):
+        return None
+    crafter = {c["name"]: c.get("crafter") for c in p["crafts"]}
+    holds: dict[tuple[str, int], int] = {}
+    for r in repo.query(
+            """SELECT c.name, s.item_id, SUM(s.quantity) q FROM inventory_snapshot s
+               JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
+                     WHERE location IN ('bags','bank','reagentbank','mail') GROUP BY character_id, location) m
+                 ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
+               JOIN character c ON c.character_id=s.character_id GROUP BY c.name, s.item_id"""):
+        holds[(r["name"], r["item_id"])] = r["q"]
+    need: dict[tuple[str, int], int] = {}
+    for m in p.get("shopping", []):
+        for f in m.get("for", []):
+            to = crafter.get(f["recipe"])
+            if to and f.get("qty"):
+                need[(to, m["item_id"])] = need.get((to, m["item_id"]), 0) + int(f["qty"])
+    items = [{"to": to, "id": iid, "q": q - holds.get((to, iid), 0)} for (to, iid), q in sorted(need.items())
+             if q - holds.get((to, iid), 0) > 0]
+    return {"id": int(p["saved_at"]), "items": items} if items else None
+
+
 # ── background writer ──────────────────────────────────────────────────────
 def _child_main(db_path: str, out_path: str) -> None:
     """Entry point of the separate build process: build, write, print a JSON summary."""
@@ -344,7 +374,7 @@ class DataFileWorker:
                 st = {"state": "no_addon", "checked_at": now_ms()}
                 repo.set_setting("addon_data", st)
                 return st
-            token = data_token(repo)[1:] + tuple(repr(repo.get_setting(k)) for k in ("shopping.list", "cart", "sv_ack", "route.active",
+            token = data_token(repo)[1:] + tuple(repr(repo.get_setting(k)) for k in ("shopping.list", "cart", "craft_plan", "sv_ack", "route.active",
                                                                                      "flip.short_history", "post.rules",
                                                                                      "sniper.settings"))
             if not force and token == self._last_token:

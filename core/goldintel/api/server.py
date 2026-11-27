@@ -370,7 +370,8 @@ class App:
             shopping = [{"item_id": int(m["item_id"]), "name": str(m.get("name") or "")[:80], "need": int(m["need"]),
                          "have": int(m.get("have") or 0), "buy": int(m["buy"]), "pay_up_to": m.get("pay_up_to"),
                          "source": m.get("source"), "est_cost": m.get("est_cost"),
-                         "for": [{"recipe": str(f["recipe"])[:80], "crafts": int(f["crafts"])} for f in m.get("for", [])][:10],
+                         "for": [{"recipe": str(f["recipe"])[:80], "crafts": int(f["crafts"]), "qty": int(f.get("qty") or 0)}
+                                 for f in m.get("for", [])][:10],
                          "cart_keys": [str(k)[:24] for k in m.get("cart_keys", [])][:10],
                          "send_to": [str(x)[:40] for x in (m.get("send_to") or [])][:6],
                          "held_by": {str(k)[:40]: int(v) for k, v in (m.get("held_by") or {}).items()}} for m in p.get("shopping", [])][:120]

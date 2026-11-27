@@ -113,3 +113,15 @@ def test_saved_plan_keeps_its_progress(tmp_path):
     assert g["crafts"][0]["made"] == 2 and g["shopping"][0]["bought"] == 4 and g["shopping"][0]["in_cart"]
     assert app.dispatch("POST", "/api/craft-plan/clear", {}, b"{}") == {"plan": None}
     assert app.dispatch("GET", "/api/craft-plan", {}, b"")["plan"] is None
+
+
+def test_mail_plan_for_the_game():
+    from goldintel.companion.datafile import mail_plan
+    svc = build()
+    gh = svc.repo.upsert_character("Gearhead", "us", faction="horde")
+    svc.repo.conn.execute("INSERT INTO inventory_snapshot VALUES (?,?,?,?,?)", (gh, "bags", BAR, 2, NOW))
+    svc.repo.set_setting("craft_plan", {"saved_at": 555, "crafts": [{"name": "Bolts", "crafter": "Gearhead", "crafts": 3},
+                                                                    {"name": "Ring", "crafter": None, "crafts": 1}],
+                                        "shopping": [{"item_id": BAR, "for": [{"recipe": "Bolts", "crafts": 3, "qty": 6}]},
+                                                     {"item_id": GEM, "for": [{"recipe": "Ring", "crafts": 1, "qty": 1}]}]})
+    assert mail_plan(svc.repo) == {"id": 555, "items": [{"to": "Gearhead", "id": BAR, "q": 4}]}   # 6 needed, holds 2; no crafter: nothing

@@ -172,6 +172,31 @@ function T.mail_helper(ns)
   expect(not ns.mail.running and ns.mail.status:find("full"), tostring(ns.mail.status))
 end
 
+function T.send_crafting_materials_to_the_crafter(ns)
+  items(ns)
+  MOCK.player = "Mainguy"
+  GoldIntelData.mailPlan = { id = 111, items = { { to = "Gearhead", id = 2589, q = 25 }, { to = "Gearhead", id = 2772, q = 3 },
+                                                 { to = "Mainguy", id = 4306, q = 5 }, { to = "Smith", id = 2772, q = 1 } } }
+  MOCK.bags[0] = { [1] = { itemID = 2589, stackCount = 20 }, [2] = { itemID = 2589, stackCount = 20 },
+                   [3] = { itemID = 2772, stackCount = 10 }, [4] = { itemID = 4306, stackCount = 20 } }
+  fire("MAIL_SHOW")
+  local todo = ns.materialsToSend()
+  expect(#todo == 2 and todo[1].to == "Gearhead" and todo[1].total == 28, "Gearhead: 25 linen + 3 ore; not to myself")
+  expect(GoldIntelMailBar.send:IsShown(), "shown"); expect(tostring(GoldIntelMailBar.send:GetText()):find("Gearhead"), tostring(GoldIntelMailBar.send:GetText()))
+  ns.sendNextMaterials()
+  expect(contains(MOCK.calls, "SendMail Gearhead 2589x20,2589x5,2772x3"), table.concat(MOCK.calls, " | "))
+  fire("MAIL_SEND_SUCCESS")
+  expectEq(GoldIntelDB.mailSent.sent["Gearhead:2589"], 25)
+  todo = ns.materialsToSend()
+  expect(#todo == 1 and todo[1].to == "Smith", "next press: the other crafter")
+  ns.sendNextMaterials()
+  fire("MAIL_FAILED")
+  expect(not GoldIntelDB.mailSent.sent["Smith:2772"], "a failed mail isn't counted")
+  -- a new plan starts over
+  GoldIntelData.mailPlan.id = 222
+  expect(ns.materialsToSend()[1].to == "Gearhead", "new plan")
+end
+
 function T.bag_marks(ns)
   items(ns)
   MOCK.bags[0] = { [1] = { itemID = 6000, stackCount = 1, quality = 2 }, [2] = { itemID = 2589, stackCount = 1, quality = 1 },

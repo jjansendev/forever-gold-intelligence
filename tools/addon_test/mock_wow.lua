@@ -235,6 +235,31 @@ function TakeInboxItem(i, a)
   if m then m.item, m.hasItem = nil, false; mailGone(i) end
 end
 ERR_INV_FULL = "Inventory is full."
+-- sending mail: the cursor holds what you picked up; attach puts it in a slot; SendMail sends
+MOCK.sendSlots = {}
+local cursor
+C_Container.PickupContainerItem = function(bag, slot)
+  local it = MOCK.bags[bag] and MOCK.bags[bag][slot]
+  cursor = it and { bag = bag, slot = slot, id = it.itemID, n = it.stackCount or 1 }
+end
+C_Container.SplitContainerItem = function(bag, slot, n)
+  local it = MOCK.bags[bag] and MOCK.bags[bag][slot]
+  cursor = it and { bag = bag, slot = slot, id = it.itemID, n = n }
+end
+function ClickSendMailItemButton(i) if cursor then MOCK.sendSlots[i] = cursor; cursor = nil end end
+function ClearSendMail() MOCK.sendSlots = {} end
+function SendMail(to, subject, body)
+  local items = {}
+  for _, c in pairs(MOCK.sendSlots) do
+    items[#items + 1] = c.id .. "x" .. c.n
+    local it = MOCK.bags[c.bag][c.slot]
+    it.stackCount = (it.stackCount or 1) - c.n
+    if it.stackCount <= 0 then MOCK.bags[c.bag][c.slot] = nil end
+  end
+  table.sort(items)
+  table.insert(MOCK.calls, "SendMail " .. to .. " " .. table.concat(items, ","))
+  MOCK.sendSlots = {}
+end
 ERR_AUCTION_SOLD_S = "A buyer has been found for your auction of %s."
 MailFrame = Obj.new("Frame", "MailFrame")
 
