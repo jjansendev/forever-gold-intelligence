@@ -77,10 +77,9 @@ def _risk(a: ItemAnalysis) -> str:
 
 
 def _liquidity(a: ItemAnalysis) -> str:
-    d = a.demand.get("units_per_day")
-    if d is None:
-        return "unknown"
-    return "high" if d >= 100 else "medium" if d >= 10 else "low"
+    from ..market.demand import level
+    lv = level(a.demand)
+    return "low" if lv == "none seen" else lv
 
 
 def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *, house_type: str,
@@ -121,7 +120,8 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
     if units == 0:
         return None, [f"no listings at or below {buy_below}c (cheapest {listings[0].unit if listings else 'n/a'}c)"]
     days = None
-    demand = a.demand.get("units_per_day")
+    from ..market.demand import sizing
+    demand = sizing(a.demand)            # the low end of the 80% range: size on what surely sells
     if demand:
         days = round(units / (demand * 0.25), 1)  # assume we capture 25% of demand while competing sellers exist
         if strategy.max_days_to_sell and days > strategy.max_days_to_sell:

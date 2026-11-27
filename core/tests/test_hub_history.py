@@ -88,7 +88,7 @@ def test_history_day_equals_our_own_rollup(tmp_path):
         hub.sync_hub(a, "x/y", raw_server(out)[0], now=lambda: D0 + k * H + 30 * 60_000)
     m = json.loads((out / "manifest.json").read_text())
     assert [(h["day"], h["snapshots"]) for h in m["history"]] == [(D0 // DAY, 48)]   # items + commodities
-    a.conn.execute("DELETE FROM price_daily"); a.conn.execute("DELETE FROM demand_repo_daily"); a.commit()
+    a.conn.execute("DELETE FROM price_daily"); a.conn.execute("DELETE FROM demand2_daily"); a.commit()
     Services(a, lambda: D0 + 28 * H).refresh_rollups(0, include_provisional=True)
     demand.backfill(a)
 
@@ -105,11 +105,14 @@ def test_history_day_equals_our_own_rollup(tmp_path):
     assert own and own == repo_rows
     assert any("|bz:1.5;" in k[0] for k in own)         # variants keyed exactly like ours
     market = b.one("SELECT market_id FROM price_daily LIMIT 1")["market_id"]
+    a.conn.execute("UPDATE ingest_batch SET demand2_prev=NULL"); a.commit()
+    demand.backfill(a)
+    strip = lambda rows: [{k: v for k, v in r.items() if k not in ("source", "_k")} for r in rows]  # noqa: E731
     for (key,) in [(k[0],) for k in own]:
-        ours = demand.summed(a, market, key, day, day)
-        theirs = demand.summed(b, market, key, day, day)
+        ours = strip(demand.daily(a, market, key, day, day))
+        theirs = strip(demand.daily(b, market, key, day, day))
         assert ours == theirs, key
-    assert any(demand.summed(a, market, k[0], day, day)["removed"] for k in own)
+    assert any(r["sales_est"] > 0 for k in own for r in demand.daily(a, market, k[0], day, day))
 
 
 def test_history_fills_gaps_but_never_replaces_own_scans(tmp_path):

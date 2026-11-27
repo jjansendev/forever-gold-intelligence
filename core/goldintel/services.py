@@ -341,7 +341,8 @@ class Services:
             if not a.live or a.observed_at is None:
                 skipped["no current price"] += 1
                 continue
-            dpd = (a.demand or {}).get("units_per_day")
+            from .market.demand import sizing as _sz
+            dpd = _sz(a.demand)                     # the low end of the estimate
             if not dpd or dpd < 1:
                 skipped["sells too slowly to exit in time"] += 1
                 continue
@@ -642,8 +643,9 @@ class Services:
         return out
 
     def cleared(self, market_id: str, item_key: str, days: int = 7) -> dict | None:
-        """What actually left the AH: auctions with 12h+ left that were gone by the next Blizzard snapshot
-        (bought, or cancelled: an upper bound on sales), with the prices they were listed at.
+        """What actually left the AH: units bought out of stacks, and auctions gone before they could have
+        expired (commodity cancels excluded), between Blizzard snapshots up to 12 h apart, with the prices
+        they were listed at (an upper bound on sales: other cancels can't be told apart).
         {units, per_day, median_unit, low_unit, high_unit, pairs} or None without Blizzard snapshots."""
         from .market.stats import weighted_median, weighted_quantile
         now = self.clock()
@@ -663,19 +665,34 @@ class Services:
         times = [t["observed_at"] for t in self.repo.query(
             "SELECT observed_at FROM ingest_batch WHERE market_id=? AND source='blizzard_api' AND complete=1 "
             "AND status='ok' AND scope=? AND observed_at>=? ORDER BY observed_at", (market_id, scope, since))]
-        prices, weights, pairs = [], [], 0
+        from .market.lifecycle import BUCKET_H, MAX_GAP_MS
+        prices, weights, pairs, span_ms = [], [], 0, 0
         for a, b in zip(times, times[1:]):
-            if b - a > 48 * 3_600_000:
+            g = b - a
+            if g <= 0 or g > MAX_GAP_MS:
                 continue
             pairs += 1
+            span_ms += g
             before, after = snaps.get(a, {}), snaps.get(b, {})
+            surv = [after[r][1] for r in before if r in after and after[r][1]]
+            floor = min(surv) if surv else None
             for ref, (qty, unit, tl) in before.items():
-                if ref not in after and tl in ("LONG", "VERY_LONG") and unit:
-                    prices.append(unit)
-                    weights.append(qty)
+                if not unit:
+                    continue
+                if ref in after:                                   # bought out of the stack: certain
+                    if after[ref][0] < qty:
+                        prices.append(unit)
+                        weights.append(qty - after[ref][0])
+                    continue
+                if BUCKET_H.get(tl, (0, 0))[0] * 3_600_000 < g:    # could have expired
+                    continue
+                if scope == "commodities" and floor is not None and unit > floor:
+                    continue                                       # a cheaper unit stayed: cancelled
+                prices.append(unit)
+                weights.append(qty)
         if not pairs:
             return None
-        span = (times[-1] - times[0]) / DAY_MS or 1
+        span = span_ms / DAY_MS or 1
         units = sum(weights)
         out = {"units": units, "per_day": round(units / span, 2), "pairs": pairs, "span_days": round(span, 2)}
         if units:

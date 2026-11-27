@@ -88,44 +88,17 @@ def depth_costs(listings: list[Listing], sizes=DEPTH_SIZES) -> dict:
     return out
 
 
-def estimate_demand(repo: SQLiteRepository, market_id: str, item_key: str, now: int, days: int = 7) -> dict:
-    from .demand import pending, summed
-    if not pending(repo, market_id, now - days * DAY_MS):
-        s = summed(repo, market_id, item_key, epoch_day(now - days * DAY_MS), epoch_day(now))
-        if s and s["span"] / DAY_MS >= 0.04:
-            span_days = s["span"] / DAY_MS
-            return {"units_per_day": round(s["removed"] / span_days, 1), "method": "removed_early_upper_bound",
-                    "snapshots": s["pairs"] + 1, "span_days": round(span_days, 2),
-                    "caveat": "listings removed with >=12h left: sold OR cancelled; upper bound on sales"}
-        churn = _scan_churn(repo, market_id, item_key, now, days)
-        if churn:
-            return churn
-        return {"units_per_day": None, "method": "unavailable", "snapshots": 0, "span_days": 0,
-                "caveat": "needs 2+ full scans of this house within 48 hours of each other (or Blizzard API data)"}
-    # Older Blizzard snapshots not paired yet (first start after updating): the slow exact path.
-    rows = repo.query(
-        """SELECT observed_at, auction_ref, quantity, time_left FROM auction_observation
-           WHERE market_id=? AND item_key=? AND source='blizzard_api' AND observed_at BETWEEN ? AND ?
-           ORDER BY observed_at""", (market_id, item_key, now - days * DAY_MS, now))
-    snaps: dict[int, dict[str, tuple[int, str]]] = defaultdict(dict)
-    for r in rows:
-        snaps[r["observed_at"]][r["auction_ref"]] = (r["quantity"], r["time_left"])
-    times = sorted(snaps)
-    if len(times) >= 2:
-        removed = 0
-        for a, b in zip(times, times[1:]):
-            gone = set(snaps[a]) - set(snaps[b])
-            removed += sum(snaps[a][g][0] for g in gone if snaps[a][g][1] in ("LONG", "VERY_LONG"))
-        span_days = (times[-1] - times[0]) / DAY_MS
-        if span_days >= 0.04:     # at least ~1 hour of coverage
-            return {"units_per_day": round(removed / span_days, 1), "method": "removed_early_upper_bound",
-                    "snapshots": len(times), "span_days": round(span_days, 2),
-                    "caveat": "listings removed with >=12h left: sold OR cancelled; upper bound on sales"}
-    churn = _scan_churn(repo, market_id, item_key, now, days)
+def estimate_demand(repo: SQLiteRepository, market_id: str, item_key: str, now: int, days: int = 14) -> dict:
+    """Estimated sales per day with an 80% range and a trust label (market/demand.py)."""
+    from .demand import estimate
+    d = estimate(repo, market_id, item_key, now, days)
+    if d:
+        return d
+    churn = _scan_churn(repo, market_id, item_key, now, min(days, 7))
     if churn:
         return churn
-    return {"units_per_day": None, "method": "unavailable", "snapshots": len(times), "span_days": 0,
-            "caveat": "needs 2+ full scans of this house within 48 hours of each other (or Blizzard API data)"}
+    return {"units_per_day": None, "method": "unavailable", "label": "unknown", "snapshots": 0, "span_days": 0,
+            "caveat": "no snapshots of this house up to 12 hours apart yet (Blizzard data or 2+ full addon scans)"}
 
 
 MAX_SCAN_GAP_MS = 48 * 3_600_000
@@ -160,7 +133,9 @@ def _scan_churn(repo: SQLiteRepository, market_id: str, item_key: str, now: int,
         pairs += 1
     if not pairs or span < 0.04 * DAY_MS:
         return None
-    return {"units_per_day": round(removed / (span / DAY_MS), 1), "method": "scan_churn_upper_bound",
+    upb = round(removed / (span / DAY_MS), 1)
+    return {"units_per_day": upb, "method": "scan_churn_upper_bound", "label": "poor",
+            "lo80": 0.0, "hi80": upb, "sizing_per_day": round(upb * 0.25, 1),
             "snapshots": pairs + 1, "span_days": round(span / DAY_MS, 2),
             "caveat": "listings gone between your full scans (sold, cancelled, expired or relisted); upper bound"}
 

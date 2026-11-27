@@ -241,5 +241,6 @@ def test_demand_signal_and_swapping_a_craft():
 
 def test_demand_helper():
     from goldintel.crafting.budget import _demand
-    assert _demand({"liquidity_units_per_day": 8}, 20) == {"demand_per_day": 8, "demand_level": "medium", "days_to_sell": 10.0}
+    d = _demand({"liquidity_units_per_day": 8}, 20)
+    assert (d["demand_per_day"], d["demand_level"], d["days_to_sell"]) == (8, "medium", 10.0)
     assert _demand({"liquidity_units_per_day": None}, 5)["demand_level"] == "unknown"

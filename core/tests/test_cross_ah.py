@@ -96,7 +96,7 @@ def test_demand_from_scan_churn_and_markers():
     o = next(o for o in svc.cross_ah(HORDE)["opportunities"] if o["item_key"] == str(CHEAP_AT_NEUTRAL))
     m = o["sell_demand"]
     assert m["level"] in ("low", "medium", "high") and m["units_per_day"] == d["units_per_day"]
-    assert m["days_to_sell"] == round(o["units"] / (m["units_per_day"] * 0.25), 1)
+    assert m["days_to_sell"] == round(o["units"] / (d["sizing_per_day"] * 0.25), 1)
     assert "your scans" in m["method"] and o["buy_demand"]["level"]
     assert any("Demand at the Horde house" in e for e in o["explanation"])
 

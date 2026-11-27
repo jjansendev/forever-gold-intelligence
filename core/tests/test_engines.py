@@ -72,8 +72,10 @@ def test_demand_estimate_from_disappearing_auctions(mk):
     ids = mk.snap(T0, ORE, 1000, n=10)
     mk.snap(T0 + 6 * H, ORE, 1000, n=10, keep=ids[4:])     # 4 auctions x 20 units vanished early
     a = analyse_item(mk.repo, mk.h, MKT, str(ORE), T0 + 7 * H)
-    assert a.demand["method"] == "removed_early_upper_bound"
-    assert a.demand["units_per_day"] == pytest.approx(80 / 0.25, rel=0.01)
+    assert a.demand["method"] == "lifecycle_v2"
+    # 80 units gone over 6 h, with ~12 h+ left: bought or cancelled (weighted), never "expired"
+    assert 100 <= a.demand["units_per_day"] <= 80 / 0.25 and a.demand["label"] != "good"   # one rough 6 h pair
+    assert a.demand["lo80"] <= a.demand["units_per_day"] <= a.demand["hi80"]
 
 
 def _flip_market(mk):

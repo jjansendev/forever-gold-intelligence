@@ -1,106 +1,195 @@
-"""Pre-computed demand from Blizzard snapshots.
+"""Demand: how many of an item really sell per day on a house, with how sure we are.
 
-Demand used to be worked out per item on every page load by re-reading a week of hourly snapshots
-(hundreds of thousands of rows for a busy item). Instead, each new Blizzard snapshot is compared
-once, at import, with the previous complete snapshot of the same house and scope:
+Every new Blizzard snapshot is compared once, at import, with the previous complete snapshot of the
+same house and scope (market/lifecycle.py): bought out of a stack, gone before it could have expired
+(bought or cancelled; commodity cancels proven by a cheaper unit that stayed), or possibly just
+expired. The per-day sums go to demand2_daily (source 'own'); the shared data repo publishes the
+same numbers for its snapshots (source 'repo').
 
-  removed  = units of auctions present before and gone now that had >= 12 h left (LONG/VERY_LONG):
-             sold OR cancelled, so an upper bound on sales (same rule as before)
-  span     = the time between the two snapshots, for every item listed in either of them
+estimate() turns up to two weeks of those rows into a rate with an 80% range: a Gamma-Poisson
+discount filter (the count version of a Kalman local-level filter): recent days weigh more (half-life
+about 4 days), buys come in stacks (the range widens with stack size), rough days (snapshots more
+than 2 h apart) count half, and with little data the estimate stays near a weak prior instead of
+jumping to 0 or 900. The label says how far to trust it:
 
-and added to demand_daily(market, item, day). estimate_demand() then sums a few small rows.
+  good    36+ h covered in the week, snapshots about hourly, range within 2.5x
+  rough   12+ h covered, snapshots up to ~6 h apart
+  poor    anything less (shown, but sizing treats it as barely known)
 
-A snapshot that arrives out of order (its successor was already paired with its predecessor) is
-skipped rather than double-counted.
+Sizing (how many to buy/craft) uses the low end of the range; displays show the middle.
 """
 from __future__ import annotations
 
-import logging
-from collections import defaultdict
+import math
 
 from ..db.repository import SQLiteRepository
-from .history import epoch_day
+from .history import DAY_MS, epoch_day
+from .lifecycle import FIELDS, classify_pair
 
-log = logging.getLogger("goldintel.demand")
-MAX_PAIR_GAP_MS = 48 * 3_600_000
-EARLY = ("LONG", "VERY_LONG")
+DECAY = 0.85                 # per day: half-life ~4 days
+PRIOR_A, PRIOR_B = 0.1, 0.1  # weak prior: about 1 buy a day, worth ~2.4 h of evidence
+Z80 = 1.2816
 
 
 def record_pair(repo: SQLiteRepository, batch_id: int) -> str:
-    """Compare a Blizzard batch with its predecessor and add the result to demand_daily.
-    Idempotent: a batch is processed once (ingest_batch.demand_prev records the outcome)."""
-    b = repo.one("SELECT batch_id, market_id, source, scope, observed_at, complete, demand_prev "
+    """Pair a Blizzard batch with its predecessor and add the result to demand2_daily.
+    Idempotent: a batch is processed once (ingest_batch.demand2_prev records the outcome)."""
+    b = repo.one("SELECT batch_id, market_id, source, scope, observed_at, complete, demand2_prev "
                  "FROM ingest_batch WHERE batch_id=?", (batch_id,))
-    if b is None or b["demand_prev"] is not None:
+    if b is None or b["demand2_prev"] is not None:
         return "done"
     if b["source"] != "blizzard_api" or not b["complete"]:
         return _mark(repo, batch_id, -1, "not a complete Blizzard snapshot")
-    sel = ("SELECT batch_id, observed_at, demand_prev FROM ingest_batch WHERE market_id=? AND source='blizzard_api' "
+    sel = ("SELECT batch_id, observed_at, demand2_prev FROM ingest_batch WHERE market_id=? AND source='blizzard_api' "
            "AND scope=? AND complete=1 AND status='ok' AND batch_id<>? AND observed_at {op} ? ORDER BY observed_at {o} LIMIT 1")
     args = (b["market_id"], b["scope"], batch_id, b["observed_at"])
     a = repo.one(sel.format(op="<", o="DESC"), args)
     nxt = repo.one(sel.format(op=">", o="ASC"), args)
     if a is None:
         return _mark(repo, batch_id, -1, "first snapshot")
-    if nxt is not None and nxt["demand_prev"] == a["batch_id"]:
+    if nxt is not None and nxt["demand2_prev"] == a["batch_id"]:
         return _mark(repo, batch_id, -1, "arrived out of order")
     gap = b["observed_at"] - a["observed_at"]
-    if gap <= 0 or gap > MAX_PAIR_GAP_MS:
+    before, after = _snapshot(repo, a["batch_id"]), _snapshot(repo, batch_id)
+    rows = classify_pair(before, after, gap, b["scope"] == "commodities")
+    if not rows:
         return _mark(repo, batch_id, -1, "gap too long")
-    after = {r["auction_ref"] for r in repo.query("SELECT auction_ref FROM auction_observation WHERE batch_id=?", (batch_id,))}
-    items_after = {r["item_key"] for r in repo.query(
-        "SELECT DISTINCT item_key FROM auction_observation WHERE batch_id=?", (batch_id,))}
-    removed: dict[str, int] = defaultdict(int)
-    for r in repo.query("SELECT auction_ref, item_key, quantity, time_left FROM auction_observation WHERE batch_id=?",
-                        (a["batch_id"],)):
-        removed[r["item_key"]] += 0
-        if r["auction_ref"] not in after and r["time_left"] in EARLY:
-            removed[r["item_key"]] += r["quantity"]
-    for k in items_after:
-        removed.setdefault(k, 0)
-    day = epoch_day(b["observed_at"])
-    repo.conn.executemany(
-        """INSERT INTO demand_daily (market_id, item_key, day, removed_units, span_ms, pairs) VALUES (?,?,?,?,?,1)
-           ON CONFLICT(market_id, item_key, day) DO UPDATE SET removed_units=removed_units+excluded.removed_units,
-             span_ms=span_ms+excluded.span_ms, pairs=pairs+1""",
-        [(b["market_id"], k, day, n, gap) for k, n in removed.items()])
+    add_rows(repo, b["market_id"], epoch_day(b["observed_at"]), "own", rows)
     return _mark(repo, batch_id, a["batch_id"], "paired")
 
 
+def _snapshot(repo: SQLiteRepository, batch_id: int) -> dict:
+    return {r["auction_ref"]: (r["item_key"], r["quantity"], r["unit_buyout"], r["time_left"])
+            for r in repo.query("SELECT auction_ref, item_key, quantity, unit_buyout, time_left "
+                                "FROM auction_observation WHERE batch_id=?", (batch_id,))}
+
+
+def add_rows(repo: SQLiteRepository, market_id: str, day: int, source: str, rows: dict, replace: bool = False) -> None:
+    cols = ", ".join(FIELDS)
+    if replace:
+        sql = (f"INSERT OR REPLACE INTO demand2_daily (market_id, item_key, day, source, {cols}) "
+               f"VALUES (?,?,?,?,{','.join('?' * len(FIELDS))})")
+    else:
+        upd = ", ".join(f"{f}=MAX({f}, excluded.{f})" if f == "max_gap_ms" else f"{f}={f}+excluded.{f}" for f in FIELDS)
+        sql = (f"INSERT INTO demand2_daily (market_id, item_key, day, source, {cols}) "
+               f"VALUES (?,?,?,?,{','.join('?' * len(FIELDS))}) "
+               f"ON CONFLICT(market_id, item_key, day, source) DO UPDATE SET {upd}")
+    repo.conn.executemany(sql, [(market_id, k, day, source, *v) for k, v in rows.items()])
+
+
 def _mark(repo: SQLiteRepository, batch_id: int, prev: int, outcome: str) -> str:
-    repo.conn.execute("UPDATE ingest_batch SET demand_prev=? WHERE batch_id=?", (prev, batch_id))
+    repo.conn.execute("UPDATE ingest_batch SET demand2_prev=? WHERE batch_id=?", (prev, batch_id))
     repo.conn.commit()
     return outcome
 
 
 def backfill(repo: SQLiteRepository, limit: int | None = None) -> int:
-    """Process Blizzard batches imported before demand was pre-computed (oldest first)."""
-    q = ("SELECT batch_id FROM ingest_batch WHERE demand_prev IS NULL AND source='blizzard_api' "
+    """Pair Blizzard batches not processed yet (oldest first): after updating, the raw snapshots still
+    kept are re-read with the v2 classifier."""
+    q = ("SELECT batch_id FROM ingest_batch WHERE demand2_prev IS NULL AND source='blizzard_api' "
          "ORDER BY observed_at" + (f" LIMIT {int(limit)}" if limit else ""))
     ids = [r["batch_id"] for r in repo.query(q)]
     for i in ids:
         record_pair(repo, i)
-    # Non-Blizzard batches never need pairing; mark them so the "pending" check stays cheap.
-    repo.conn.execute("UPDATE ingest_batch SET demand_prev=-1 WHERE demand_prev IS NULL AND source<>'blizzard_api'")
+    repo.conn.execute("UPDATE ingest_batch SET demand2_prev=-1 WHERE demand2_prev IS NULL AND source<>'blizzard_api'")
     repo.conn.commit()
     return len(ids)
 
 
 def pending(repo: SQLiteRepository, market_id: str, since: int) -> bool:
-    return repo.one("SELECT 1 FROM ingest_batch WHERE market_id=? AND source='blizzard_api' AND demand_prev IS NULL "
+    return repo.one("SELECT 1 FROM ingest_batch WHERE market_id=? AND source='blizzard_api' AND demand2_prev IS NULL "
                     "AND observed_at>=? LIMIT 1", (market_id, since)) is not None
 
 
-def summed(repo: SQLiteRepository, market_id: str, item_key: str, day_from: int, day_to: int) -> dict | None:
-    """Per day, this computer's own pairs or the data repo's, whichever covers more of the day."""
-    r = repo.one(
-        """SELECT SUM(removed_units) removed, SUM(span_ms) span, SUM(pairs) pairs FROM (
-             SELECT removed_units, span_ms, pairs,
-                    ROW_NUMBER() OVER (PARTITION BY day ORDER BY pairs DESC, own DESC) rn FROM (
-               SELECT day, removed_units, span_ms, pairs, 1 own FROM demand_daily
-                 WHERE market_id=? AND item_key=? AND day BETWEEN ? AND ?
-               UNION ALL
-               SELECT day, removed_units, span_ms, pairs, 0 own FROM demand_repo_daily
-                 WHERE market_id=? AND item_key=? AND day BETWEEN ? AND ?))
-           WHERE rn=1""", (market_id, item_key, day_from, day_to) * 2)
-    return dict(r) if r and r["pairs"] else None
+def daily(repo: SQLiteRepository, market_id: str, item_key: str, day_from: int, day_to: int) -> list[dict]:
+    """Per day, this computer's pairs or the shared data's, whichever covers more of the day."""
+    rows = repo.query(f"""SELECT day, source, {', '.join(FIELDS)} FROM demand2_daily
+                          WHERE market_id=? AND item_key=? AND day BETWEEN ? AND ?""",
+                      (market_id, item_key, day_from, day_to))
+    best: dict[int, dict] = {}
+    for r in rows:
+        cur = best.get(r["day"])
+        key = (r["span_ms"] - r["rough_pairs"] * 3_600_000, r["source"] == "own")
+        if cur is None or key > cur["_k"]:
+            best[r["day"]] = {**dict(r), "sales_est": round(r["sales_est"], 2), "_k": key}
+    return [best[d] for d in sorted(best)]
+
+
+def _gamma_q(a: float, z: float) -> float:
+    """Quantile of Gamma(a, 1) (Wilson-Hilferty)."""
+    a = max(a, 1e-3)
+    return max(0.0, a * (1 - 1 / (9 * a) + z * math.sqrt(1 / (9 * a))) ** 3)
+
+
+def estimate(repo: SQLiteRepository, market_id: str, item_key: str, now: int, days: int = 14) -> dict | None:
+    today = epoch_day(now)
+    rows = daily(repo, market_id, item_key, today - days, today)
+    if not rows:
+        return None
+    units = sum(r["partial"] + r["early"] for r in rows)
+    events = sum(r["events"] for r in rows)
+    s = max(1.0, units / events) if events else 1.0          # units per buy (stacks)
+    a, b, last = PRIOR_A, PRIOR_B, None
+    for r in rows:
+        if last is not None:
+            f = DECAY ** (r["day"] - last)
+            a, b = a * f, b * f
+        w = 1 - 0.5 * (r["rough_pairs"] / r["pairs"]) if r["pairs"] else 0
+        a += w * r["sales_est"] / s
+        b += w * r["span_ms"] / DAY_MS
+        last = r["day"]
+    f = DECAY ** (today - last)
+    a, b = max(a * f, 1e-3), max(b * f, 1e-6)
+    mean = s * a / b
+    lo = s * _gamma_q(a, -Z80) / b
+    # The estimate leans low (sales never seen between snapshots; the cancel weights), so the top of
+    # the range also allows for half of what could have been sales (sales_hi): honest, not tight.
+    span_all = sum(r["span_ms"] for r in rows) / DAY_MS
+    hi_rate = sum(r["sales_hi"] for r in rows) / span_all if span_all else mean
+    hi_mid = max(mean, (mean + hi_rate) / 2)
+    hi = (s * _gamma_q(a, Z80) / b) * (hi_mid / mean if mean > 0 else 1)
+    span = sum(r["span_ms"] for r in rows)
+    pairs = sum(r["pairs"] for r in rows)
+    rough = sum(r["rough_pairs"] for r in rows)
+    span_d = span / DAY_MS
+    avg_gap_h = span / pairs / 3_600_000 if pairs else None
+    max_gap_h = max(r["max_gap_ms"] for r in rows) / 3_600_000
+    week = [r for r in rows if r["day"] > today - 7]
+    week_h = sum(r["span_ms"] for r in week) / 3_600_000
+    ratio = _gamma_q(a, Z80) / _gamma_q(a, -Z80) if _gamma_q(a, -Z80) > 0 else float("inf")   # sampling noise only
+    if week_h >= 36 and (avg_gap_h or 99) <= 2.2 and ratio <= 2.5:
+        label = "good"
+    elif week_h >= 12 and (avg_gap_h or 99) <= 6.5:
+        label = "rough"
+    else:
+        label = "poor"
+    sold_units = sum(r["sales_est"] for r in rows)
+    certain = sum(r["sales_lo"] for r in rows) / span_d if span_d else None
+    return {"units_per_day": round(mean, 1), "lo80": round(lo, 1), "hi80": round(hi, 1),
+            "sizing_per_day": round(lo, 1),
+            "certain_per_day": round(certain, 1) if certain is not None else None,
+            "turnover_per_day": round(sum(r["sales_hi"] for r in rows) / span_d, 1) if span_d else None,
+            "cancels_per_day": round(sum(r["cancels"] for r in rows) / span_d, 1) if span_d else None,
+            "cleared_price": round(sum(r["sold_value"] for r in rows) / sold_units) if sold_units > 0 else None,
+            "label": label, "method": "lifecycle_v2", "snapshots": pairs + 1, "span_days": round(span_d, 2),
+            "coverage": {"hours": round(span / 3_600_000, 1), "pairs": pairs, "rough_pairs": rough,
+                         "avg_gap_h": round(avg_gap_h, 1) if avg_gap_h else None, "max_gap_h": round(max_gap_h, 1)},
+            "caveat": (f"estimated sales from {pairs} snapshot pair(s) over {span / 3_600_000:.0f} h "
+                       f"(gaps ~{avg_gap_h:.1f} h): bought-out units and listings gone before they could expire, "
+                       "weighted for cancels; 80% range shown")}
+
+
+def level(d: dict | None) -> str:
+    """One scale everywhere (flips, Neutral/Faction, crafting, swing)."""
+    if not d or d.get("units_per_day") is None:
+        return "unknown"
+    u = d["units_per_day"]
+    return "high" if u >= 50 else "medium" if u >= 5 else "low" if u > 0.2 else "none seen"
+
+
+def sizing(d: dict | None) -> float | None:
+    """Units a day to size purchases/crafts on: the low end of the 80% range (None if unknown)."""
+    if not d:
+        return None
+    v = d.get("sizing_per_day", d.get("units_per_day"))
+    return v

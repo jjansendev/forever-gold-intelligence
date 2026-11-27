@@ -90,7 +90,7 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
             continue
         net_per_craft = sum(o["net"] or 0 for o in r["outputs"])
         out_qty = r["outputs"][0]["expected_qty"] or 1
-        d = r["liquidity_units_per_day"]
+        d = r.get("demand_sizing", r["liquidity_units_per_day"])   # low end of the estimate
         cap = max(1, math.floor(d * SHARE_OF_DEMAND * sell_days / out_qty)) if d else UNKNOWN_DEMAND_CRAFTS
         by_you = bool(max_crafts and cap > max_crafts)
         if by_you:
@@ -205,8 +205,9 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
 def _demand(r: dict, units: float | None) -> dict:
     """Demand signal for a recipe's main output: estimated sales a day (an upper bound) and, for a
     planned amount, roughly how many days your share (a quarter of sales) takes to sell it."""
+    from ..market.demand import level as dlevel
     d = r.get("liquidity_units_per_day")
-    level = ("unknown" if d is None else "none seen" if d <= 0 else "low" if d < 2
-             else "medium" if d < 10 else "high")
-    days = round(units / (d * SHARE_OF_DEMAND), 1) if (units and d) else None
-    return {"demand_per_day": d, "demand_level": level, "days_to_sell": days}
+    sz = r.get("demand_sizing", d)
+    days = round(units / (sz * SHARE_OF_DEMAND), 1) if (units and sz) else None
+    return {"demand_per_day": d, "demand_level": dlevel({"units_per_day": d}), "days_to_sell": days,
+            "demand_lo80": r.get("demand_lo80"), "demand_hi80": r.get("demand_hi80"), "demand_trust": r.get("demand_trust")}

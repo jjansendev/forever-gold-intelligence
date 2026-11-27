@@ -640,3 +640,27 @@ CREATE TABLE IF NOT EXISTS trainer_service (
     observed_at INTEGER NOT NULL,
     PRIMARY KEY (profession, name)
 );
+
+-- Demand v2 (market/lifecycle.py): per item and day, what the paired snapshots say was bought,
+-- cancelled or possibly expired. source = 'own' (this computer's Blizzard snapshots) or 'repo'
+-- (the shared data). Columns follow lifecycle.FIELDS.
+CREATE TABLE IF NOT EXISTS demand2_daily (
+    market_id   TEXT NOT NULL,
+    item_key    TEXT NOT NULL,
+    day         INTEGER NOT NULL,
+    source      TEXT NOT NULL,
+    sales_est   REAL NOT NULL,
+    sales_lo    INTEGER NOT NULL,
+    sales_hi    INTEGER NOT NULL,
+    partial     INTEGER NOT NULL,
+    early       INTEGER NOT NULL,
+    cancels     INTEGER NOT NULL,
+    ambiguous   INTEGER NOT NULL,
+    events      INTEGER NOT NULL,
+    span_ms     INTEGER NOT NULL,
+    pairs       INTEGER NOT NULL,
+    rough_pairs INTEGER NOT NULL,
+    max_gap_ms  INTEGER NOT NULL,
+    sold_value  INTEGER NOT NULL,
+    PRIMARY KEY (market_id, item_key, day, source)
+) WITHOUT ROWID;

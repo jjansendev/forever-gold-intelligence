@@ -20,6 +20,8 @@ import threading
 import time
 
 from ..db.repository import SQLiteRepository, now_ms
+from ..market.demand import add_rows as add_demand_rows
+from ..market.lifecycle import FIELDS as DEMAND_FIELDS
 from ..ingest.service import IngestService
 from .blizzard import house_market, item_record
 from .http import HttpClient
@@ -154,9 +156,13 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
                 upd = ", ".join(f"{k}=excluded.{k}" for k in r if k not in ("market_id", "item_key", "day"))
                 repo.conn.execute(f"INSERT INTO price_daily ({cols}) VALUES ({', '.join('?' for _ in r)}) "
                                   f"ON CONFLICT(market_id, item_key, day) DO UPDATE SET {upd}", tuple(r.values()))
-            repo.conn.executemany(
-                "INSERT OR REPLACE INTO demand_repo_daily VALUES (?,?,?,?,?,?)",
-                [(market, k, day, int(v[0]), int(v[1]), int(v[2])) for k, v in (doc.get("demand") or {}).items()])
+            # demand v2 (market/lifecycle.py, same classifier in the data repo); the old "demand"
+            # field counted expiries as sales and is ignored
+            d2, f2 = doc.get("demand2") or {}, doc.get("demand2_fields")
+            if d2 and f2 == DEMAND_FIELDS:
+                add_demand_rows(repo, market, day, "repo", {k: v for k, v in d2.items()
+                                                            if isinstance(v, list) and len(v) == len(DEMAND_FIELDS)},
+                                replace=True)
             repo.commit()                    # one file at a time: never hold the write lock for long
             done.add(h["sha256"])
             days += 1

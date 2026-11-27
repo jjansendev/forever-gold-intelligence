@@ -517,7 +517,7 @@ route("auction", "Auction House", async () => {
         { key: "buy20_avg", label: "Buy 20 (avg)", num: true, tip: "Average price per unit if you bought 20 right now from the cheapest listings", render: (r) => r.buy20_avg ? money(r.buy20_avg) : "n/a" },
         { key: "trend_7d", label: "7d", num: true, render: (r) => trend(r.trend_7d) },
         { key: "units", label: "Supply", num: true },
-        { key: "demand_per_day", label: "Demand/day*", num: true, tip: "Estimate (upper bound): units removed early between Blizzard snapshots — sold or cancelled", render: (r) => r.demand_per_day ?? "n/a" },
+        { key: "demand_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (see an item's page for the range and how sure it is)", render: (r) => r.demand_per_day ?? "n/a" },
         { key: "profit_potential", label: "Potential", render: (r) => r.profit_potential || "n/a" },
         { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
         { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) },
@@ -583,7 +583,7 @@ route("item", "Item market analysis", async (key) => {
         { key: "current_min", label: "Cheapest", num: true, render: (r) => money(r.current_min) },
         { key: "median_30d", label: "Usual", num: true, render: (r) => money(r.median_30d) },
         { key: "units", label: "Listed", num: true },
-        { key: "demand_per_day", label: "Sold/day*", num: true },
+        { key: "demand_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (the item's page shows the range and how sure it is)" },
         { key: "flip_profit", label: "Flip from here", num: true, render: (r) => r.flip_profit == null ? "" : h("span", { class: r.flip_profit > 0 ? "up" : "down" }, money(r.flip_profit), r.flip_roi != null ? ` (${pct(r.flip_roi)})` : "") },
         { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], d.houses, { id: "houses" })) : null,
     h("div", { class: "grid g2" },
@@ -610,7 +610,13 @@ route("item", "Item market analysis", async (key) => {
         { key: "per", label: "Per disenchant", num: true }, { key: "unit", label: "Price each", num: true, render: (r) => money(r.unit) },
         { key: "value", label: "Value", num: true, render: (r) => money(r.value) }], d.disenchant.materials, { id: "demats" })) : null,
     card("Flags", a.flags.length ? h("div", {}, ...a.flags.map((f) => h("div", {}, h("span", { class: "flag " + f.severity }, f.code), " ", f.detail))) : h("div", { class: "sub" }, "No flags.")),
-    card(["Demand estimate", info(a.demand.caveat)], h("div", {}, a.demand.units_per_day === null ? "Unavailable — " + a.demand.caveat : `${a.demand.units_per_day} units/day (${a.demand.method}, ${a.demand.snapshots} snapshots over ${a.demand.span_days} d)`)),
+    card(["Demand", info("Estimated units sold per day on this house, from comparing Blizzard snapshots: units bought out of stacks, listings gone before they could have expired (weighted for cancels), and listings posted and bought between snapshots. The range is where the true rate most likely is (80%). Trust: good = hourly snapshots over 1.5+ days; rough = snapshots several hours apart; poor = very little data. Buy and craft quantities are sized on the low end.")],
+      a.demand.units_per_day === null ? h("div", { class: "sub" }, "Unavailable: " + a.demand.caveat) : [
+        h("div", { class: "kpi" }, `~${a.demand.units_per_day}/day`),
+        h("div", { class: "sub" }, a.demand.lo80 != null ? `likely ${a.demand.lo80}–${a.demand.hi80} · ` : "", h("span", { class: "pill " + ({ good: "ok", rough: "warn", poor: "bad" }[a.demand.label] || "") }, a.demand.label || "?")),
+        a.demand.coverage ? h("div", { class: "sub" }, `${a.demand.coverage.hours} h of snapshots (${a.demand.coverage.pairs} pairs, gaps ~${a.demand.coverage.avg_gap_h} h, longest ${a.demand.coverage.max_gap_h} h)`) : null,
+        a.demand.certain_per_day != null ? h("div", { class: "sub" }, `certain (bought out of stacks) ${a.demand.certain_per_day}/day · cancels seen ${a.demand.cancels_per_day}/day${a.demand.cleared_price ? " · sold around " + moneyText(a.demand.cleared_price) : ""}`) : null,
+        a.demand.method !== "lifecycle_v2" ? h("div", { class: "sub" }, a.demand.caveat) : null]),
     h("div", { class: "grid g2" },
       card("Current listings (latest snapshot)", table([{ key: "unit", label: "Unit price", num: true, render: (r) => money(r.unit) }, { key: "quantity", label: "Qty", num: true }, { key: "listings", label: "Listings", num: true }], d.listings, { id: "listings", sort: { key: "unit", asc: true } })),
       card("Individual observations", table([{ key: "observed_at", label: "When", render: (r) => new Date(r.observed_at).toLocaleString(), sortVal: (r) => r.observed_at },
@@ -666,7 +672,7 @@ route("swing", "Swing Trades", async () => {
             detail: (r) => `Buy up to ${r.units} at or below ${moneyText(r.buy_below)} (avg ${moneyText(r.avg_cost)}), list in ${d.horizon_days} day(s) near ${moneyText(r.expected_sell)}.\n`
               + `Chance the price then beats your cost after the AH cut: ${pct(r.prob_profit)} (model's own estimate).\n`
               + `Backtest on this item: ${r.backtest.horizon_days}-day forecasts off by ${r.backtest.mae_pct}% vs ${r.backtest.naive_mae_pct}% for "price stays the same", ${r.backtest.points} checks; ${pct(r.backtest.coverage80)} inside the 80% range.\n`
-              + `Assumes you capture 25% of ~${r.demand_per_day} units/day of demand (an upper bound: cancellations count as sales).`,
+              + `Assumes you capture 25% of the low end of the estimated sales (~${r.demand_per_day} units/day in the middle).`,
             empty: "No swing trades right now. That's common: most items' prices are close to a random walk, and a trade only shows when the forecast has proven itself on that item." }),
         h("p", { class: "note" }, "Forecasts are estimates from past prices, never guarantees. A patch, a new player wave or one big seller can break any pattern."));
     } catch (e) { out.replaceChildren(errorBox(e)); }
@@ -855,7 +861,7 @@ route("events", "Content Events", async (eid) => {
         { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
         { key: "breakeven_rise", label: "Break-even", num: true, render: (r) => trend(r.breakeven_rise) },
         { key: "scenario_profit", label: "Profit (scenario)", num: true, render: (r) => money(r.scenario_profit) },
-        { key: "demand_per_day", label: "Sold/day*", num: true },
+        { key: "demand_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (the item's page shows the range and how sure it is)" },
         { key: "cart", label: "", render: (r) => r.stock_units ? Cart.button({ group: "event", id: r.item_id, name: r.name, q: r.stock_units, max: Math.ceil(r.avg_cost * 1.1), from: houseOf(state.market), to: houseOf(state.market), sell: r.scenario_price, why: String(d.event.name || "event").slice(0, 40) }) : "" }],
         d.items, { id: "evplan", sort: { key: "scenario_profit", asc: false }, empty: "No items in these categories with prices and sales at this house yet." }),
       d.skipped.length ? h("div", { class: "sub" }, "Skipped: " + d.skipped.map((r) => `${r.reason} (${r.count})`).join(" · ")) : null,
@@ -1104,9 +1110,9 @@ function demandPill(m, units) {
   const cls = { high: "ok", medium: "ok", low: "warn", "none seen": "bad", unknown: "" }[m.level] ?? "";
   const tip = m.units_per_day === null
     ? `No estimate: ${m.note || "not enough data"}.${m.units_listed ? ` ${m.units_listed} listed now` : ""}${m.typical_listed ? `, ~${m.typical_listed} typically` : ""}.`
-    : `~${m.units_per_day} units/day (upper bound) over ${m.span_days} day(s). ${m.method}.${m.days_to_sell !== null ? ` Selling ${units} at 25% of that: ~${m.days_to_sell} day(s).` : ""}${m.units_listed ? ` ${m.units_listed} listed now.` : ""}`;
+    : `~${m.units_per_day} sold/day${m.lo80 != null ? ` (80% range ${m.lo80}–${m.hi80})` : ""}, trust: ${m.trust || "?"}. ${m.note || ""}${m.days_to_sell !== null ? ` Selling ${units} at 25% of the low end: ~${m.days_to_sell} day(s).` : ""}${m.units_listed ? ` ${m.units_listed} listed now.` : ""}`;
   return h("span", { title: tip }, h("span", { class: "pill " + cls }, m.level),
-    m.units_per_day !== null ? h("span", { class: "muted" }, ` ${m.units_per_day}/d${m.days_to_sell !== null ? ` · ${m.days_to_sell}d` : ""}`) : null);
+    m.units_per_day !== null ? h("span", { class: "muted" }, ` ${m.units_per_day}/d${m.trust && m.trust !== "good" ? ` (${m.trust})` : ""}${m.days_to_sell !== null ? ` · ${m.days_to_sell}d` : ""}`) : null);
 }
 
 // ── 4b. Neutral <-> faction auction house flips ─────────────────────────────
@@ -1547,7 +1553,7 @@ route("crafting", "Crafting Profits", async () => {
       { key: "margin", label: "Margin", num: true, render: (r) => pct(r.margin) },
       { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
       { key: "break_even_unit_price", label: "Break-even", num: true, render: (r) => money(r.break_even_unit_price) },
-      { key: "liquidity_units_per_day", label: "Demand/day*", num: true, render: (r) => r.liquidity_units_per_day ?? "n/a" },
+      { key: "liquidity_units_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day of what it makes", render: (r) => r.liquidity_units_per_day ?? "n/a" },
       { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
       { key: "data_as_of", label: "Data", render: (r) => fresh(r.data_as_of) },
       { key: "cart", label: "", render: craftButton }], ofProf(data[tab]), { id: "craft." + tab, detail: (r) => r.explain + (r.reasons.length ? "\n\nMarket flags: " + r.reasons.join("; ") : "")
@@ -1622,7 +1628,7 @@ route("crafting", "Crafting Profits", async () => {
     const per = c.demand_per_day != null ? `~${c.demand_per_day < 10 ? (+c.demand_per_day).toFixed(1) : Math.round(c.demand_per_day)}/day` : "";
     const days = c.days_to_sell != null ? ` · ~${c.days_to_sell < 1 ? "<1" : Math.round(c.days_to_sell)} day${c.days_to_sell >= 1.5 ? "s" : ""}` : "";
     const tip = c.demand_per_day == null ? "No sales estimate for this item yet (too few scans of it). Planned at 3 crafts at most unless you swap it in."
-      : `Estimated ${c.demand_per_day} sold a day on this house (an upper bound: it counts listings that left the AH early). `
+      : `Estimated ${c.demand_per_day} sold a day on this house${c.demand_lo80 != null ? ` (likely ${c.demand_lo80}–${c.demand_hi80}, trust: ${c.demand_trust})` : ""}. Planned on the low end. `
         + (c.days_to_sell != null ? `Selling ${c.units} at a quarter of that takes about ${c.days_to_sell} days.` : "");
     return h("span", { title: tip, style: { whiteSpace: "nowrap" } }, h("span", { class: "pill " + cls }, c.demand_level), per ? " " + per : "", days);
   }
@@ -1661,7 +1667,7 @@ route("crafting", "Crafting Profits", async () => {
         toast("Plan saved and its materials added to the cart (Crafting materials). Send to game from the Cart page.");
       } catch (e) { toast(e.message); }
     };
-    return card([`Budget plan: ${fmtGold(p.budget)} of materials`, info("The crafts that return the most per gold, one craft at a time, buying each material from the real listings cheapest first (bigger orders pay the higher listings). Each recipe stops at what the market takes in your selling window (a quarter of estimated sales per day, an upper bound; 3 crafts when unknown), at the max share of the budget, or when the next craft wouldn't profit. Materials you already hold come off the shopping list. Estimates from the latest scan.")],
+    return card([`Budget plan: ${fmtGold(p.budget)} of materials`, info("The crafts that return the most per gold, one craft at a time, buying each material from the real listings cheapest first (bigger orders pay the higher listings). Each recipe stops at what the market takes in your selling window (a quarter of the low end of estimated sales per day; 3 crafts when unknown), at the max share of the budget, or when the next craft wouldn't profit. Materials you already hold come off the shopping list. Estimates from the latest scan.")],
       h("div", { class: "grid g4" },
         h("div", {}, h("div", { class: "sub" }, "Buy materials for"), h("div", { class: "kpi" }, money(p.spend))),
         h("div", {}, h("div", { class: "sub" }, "Left over"), h("div", { class: "kpi" }, money(p.left))),
@@ -2249,7 +2255,7 @@ route("shuffles", "Profession Shuffles", async () => {
     const input = d.input_listed ? ` ${d.input_listed} of the input listed now${d.input_demand_per_day ? `, ~${d.input_demand_per_day} bought per day` : ""}.` : "";
     if (d.level === "unknown") return `Demand: unknown for ${nm(d.bottleneck_item)} (needs Blizzard data or 2+ full scans within 48h).${input}`;
     if (d.level.startsWith("unlimited")) return `Demand: everything ends at a vendor, so there's no market limit.${input}`;
-    return `Demand: the markets can absorb about ${d.inputs_per_day} inputs per day (bottleneck: ${nm(d.bottleneck_item)}, assuming you win ${pct(d.share)} of its estimated sales, an upper bound). A batch of ${n} would take about ${Math.round(n / d.inputs_per_day * 10) / 10} day(s) to sell.${input}`;
+    return `Demand: the markets can absorb about ${d.inputs_per_day} inputs per day (bottleneck: ${nm(d.bottleneck_item)}, assuming you win ${pct(d.share)} of its estimated sales). A batch of ${n} would take about ${Math.round(n / d.inputs_per_day * 10) / 10} day(s) to sell.${input}`;
   }
 
   function chain(r) {               // one-line summary of the main path
@@ -2448,7 +2454,7 @@ route("vendorflips", "Vendor Flips", async () => {
         { key: "vendor_price", label: "Vendor price", num: true, render: (r) => money(r.vendor_price) },
         { key: "ah_value", label: "Sells for", num: true, render: (r) => h("span", { title: `${r.basis}; asking now ${moneyText(r.ask)}` }, money(r.ah_value)) },
         { key: "profit_per_unit", label: "Profit each", num: true, render: (r) => money(r.profit_per_unit) },
-        { key: "sold_per_day", label: "Sold/day*", num: true },
+        { key: "sold_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (the item's page shows the range and how sure it is)" },
         { key: "profit_per_day", label: "Profit/day*", num: true, render: (r) => money(r.profit_per_day) },
         { key: "suggest_units", label: "Stock", num: true, render: (r) => h("span", { title: "about 3 days of sales at 25% of the pace" }, String(r.suggest_units)) },
         { key: "supply_days", label: "Stock listed", num: true, render: (r) => r.supply_days == null ? "" : h("span", { title: `${r.units_listed ?? 0} listed ÷ ${r.sold_per_day}/day` }, r.supply_days + " d") },
@@ -2456,7 +2462,7 @@ route("vendorflips", "Vendor Flips", async () => {
         { key: "cart", label: "", render: (r) => Cart.button({ group: "vendor_ah", id: r.item_id, name: r.name, q: r.suggest_units || 1, max: r.vendor_price, from: "vendor", to: houseOf(state.market), sell: r.ah_value }) }],
         d.vendor_to_ah, { id: "fromvendor", sort: { key: "profit_per_day", asc: false }, empty: "No vendor item currently sells on the AH for more than it costs." }),
       (d.vendor_to_ah_skipped || []).length ? h("div", { class: "sub" }, "Skipped: " + d.vendor_to_ah_skipped.map((r) => `${r.reason} (${r.count})`).join(" · ")) : null,
-      h("p", { class: "note" }, "* Sold/day counts auctions gone early with 12h+ left: bought or cancelled, so it's an upper bound. Profit/day assumes you get 25% of those sales.")),
+      h("p", { class: "note" }, "Sells/day: estimated units sold per day (bought out of stacks, or gone before they could expire, weighted for cancels). Profit/day assumes you get 25% of those sales.")),
     h("p", { class: "note" }, d.notes.join(" · ")));
 });
 
@@ -2690,7 +2696,7 @@ route("guides", "Gold Guides", async () => {
         { key: "net_after_cut", label: `After ${pct(c.cut_rate)} cut`, num: true, render: (r) => r.net_after_cut ? money(r.net_after_cut) : "n/a" },
         { key: "vendor_sell", label: "Vendor pays", num: true, render: (r) => r.vendor_sell ? money(r.vendor_sell) : "n/a" },
         { key: "trend_7d", label: "7-day trend", num: true, render: (r) => r.trend_7d === null || r.trend_7d === undefined ? "n/a" : pct(r.trend_7d) },
-        { key: "demand_per_day", label: "Demand/day*", num: true, render: (r) => r.demand_per_day ?? "n/a" },
+        { key: "demand_per_day", label: "Sells/day", num: true, render: (r) => r.demand_per_day ?? "n/a" },
         { key: "observed_at", label: "Data", render: (r) => r.observed_at ? fresh(r.observed_at) : "" }], c.items, { id: "gcheck" }));
       if (c.zones.length) parts.push(h("p", { class: "note" }, "Zones: ", ...c.zones.flatMap((z, i) => [i ? ", " : "",
         z.map_id ? h("a", { href: "#/routes", onclick: () => store.set("route.map", String(z.map_id)) }, z.name + " (open in Farming Routes)") : z.name,
@@ -2705,7 +2711,7 @@ route("guides", "Gold Guides", async () => {
         { key: "basis", label: "Basis" },
         { key: "profit_per_unit", label: "Profit/unit after cut", num: true, render: (r) => money(r.profit_per_unit) },
         { key: "roi", label: "ROI", num: true, render: (r) => r.roi === null ? "n/a" : pct(r.roi) },
-        { key: "demand_per_day", label: "Demand/day*", num: true, render: (r) => r.demand_per_day ?? "n/a" }],
+        { key: "demand_per_day", label: "Sells/day", num: true, render: (r) => r.demand_per_day ?? "n/a" }],
         c.vendor_flips, { id: "vflips", sort: { key: "profit_per_unit", asc: false }, empty: "No vendor item currently sells on your AH for more than it costs (needs vendor prices from the addon or Everloot, and AH prices)." }));
       if (!parts.length) parts.push(h("p", { class: "note" }, "Nothing in this guide can be checked automatically yet."));
       parts.push(h("p", { class: "note" }, "* Demand is an upper-bound estimate (see Reading the numbers)."));

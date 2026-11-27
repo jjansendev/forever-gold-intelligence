@@ -64,7 +64,8 @@ class CrossFlip:
         return self.__dict__.copy()
 
 
-DEMAND_LABELS = {"removed_early_upper_bound": "Blizzard API: listings removed early (sold or cancelled)",
+DEMAND_LABELS = {"lifecycle_v2": "Blizzard snapshots: bought-out units and listings gone before they could expire",
+                 "removed_early_upper_bound": "Blizzard API: listings removed early (sold or cancelled)",
                  "scan_churn_upper_bound": "your scans: listings gone between scans (sold, cancelled or relisted)"}
 
 
@@ -77,9 +78,13 @@ def demand_marker(a: ItemAnalysis, units: int | None = None) -> dict:
         return {"level": "unknown", "units_per_day": None, "method": None,
                 "note": d.get("caveat") or "no demand estimate", "days_to_sell": None,
                 "units_listed": a.units, "typical_listed": a.supply_units_typical}
-    level = "high" if upd >= 100 else "medium" if upd >= 10 else "low" if upd > 0 else "none seen"
-    days = round(units / (upd * DEMAND_SHARE), 1) if units and upd > 0 else None
-    return {"level": level, "units_per_day": upd, "method": DEMAND_LABELS.get(d.get("method"), d.get("method")),
+    from ..market.demand import level as dlevel
+    from ..market.demand import sizing
+    level = dlevel(d)
+    sz = sizing(d) or 0
+    days = round(units / (sz * DEMAND_SHARE), 1) if units and sz > 0 else None
+    return {"level": level, "units_per_day": upd, "lo80": d.get("lo80"), "hi80": d.get("hi80"),
+            "trust": d.get("label"), "coverage": d.get("coverage"), "method": DEMAND_LABELS.get(d.get("method"), d.get("method")),
             "note": d.get("caveat"), "days_to_sell": days, "span_days": d.get("span_days"),
             "units_listed": a.units, "typical_listed": a.supply_units_typical}
 
@@ -115,11 +120,12 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
         return None, [f"not cheap enough at the {bname} house"
                       + (f" (cheapest {cheapest}c, needs {buy_below}c or less)" if cheapest else "")]
 
-    demand = sell.demand.get("units_per_day")
+    from ..market.demand import sizing
+    demand = sizing(sell.demand)
     if demand:
         cap = int(demand * DEMAND_SHARE * SELL_HORIZON_DAYS)
-        cap_note = (f"capped at {cap} units: {DEMAND_SHARE:.0%} of estimated demand at the {sname} house "
-                    f"({demand}/day, upper bound) over {SELL_HORIZON_DAYS} days")
+        cap_note = (f"capped at {cap} units: {DEMAND_SHARE:.0%} of estimated sales at the {sname} house "
+                    f"({demand}/day, the low end of the estimate) over {SELL_HORIZON_DAYS} days")
     else:
         typical = sell.supply_units_typical or sell.units or 0
         cap = int(typical * 0.5)
@@ -176,7 +182,7 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
         conf = round(conf * 0.7, 3)
     sd, bd = demand_marker(sell, units), demand_marker(buy)
     if sd["days_to_sell"] is not None:
-        expl.append(f"Demand at the {sname} house: {sd['level']} (~{sd['units_per_day']}/day, upper bound); "
+        expl.append(f"Demand at the {sname} house: {sd['level']} (~{sd['units_per_day']}/day, range {sd.get('lo80')}-{sd.get('hi80')}, {sd.get('trust')}); "
                     f"selling {units} at {DEMAND_SHARE:.0%} of that takes about {sd['days_to_sell']} day(s).")
     elif sd["level"] == "none seen":
         expl.append(f"Demand at the {sname} house: none seen — no listings of this item disappeared over "

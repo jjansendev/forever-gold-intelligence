@@ -23,6 +23,7 @@ class RankedCraft:
     est_days_to_sell: float | None
     reasons: list[str]
     checks: list[dict] | None = None
+    demand: dict | None = None
 
     def to_dict(self) -> dict:
         r = self.result
@@ -34,6 +35,8 @@ class RankedCraft:
             "data_as_of": r.data_as_of, "confidence": r.confidence, "score": round(self.score, 4),
             "liquidity_units_per_day": self.liquidity_units_per_day, "volatility": self.volatility,
             "est_days_to_sell": self.est_days_to_sell, "reasons": self.reasons, "checks": self.checks or [],
+            "demand_lo80": (self.demand or {}).get("lo80"), "demand_hi80": (self.demand or {}).get("hi80"),
+            "demand_sizing": (self.demand or {}).get("sizing_per_day"), "demand_trust": (self.demand or {}).get("label"),
             "reagents": [{"item_id": x.item_id, "quantity": x.quantity, "unit_cost": x.unit_cost, "total": x.total,
                           "method": x.price.method if x.price else None, "source": x.price.source if x.price else None,
                           "observed_at": x.price.observed_at if x.price else None} for x in r.reagents],
@@ -64,10 +67,11 @@ def rank(repo: SQLiteRepository, history: HistoryService, recipes: list[Recipe],
         main = rc.outputs[0]
         a = analyse_item(repo, history, market_id, make_item_key(main.item_id), now)
         demand = a.demand.get("units_per_day")
-        days = round(main.qty_min * crafts / (demand * 0.25), 1) if demand else None
+        sz = a.demand.get("sizing_per_day", demand)
+        days = round(main.qty_min * crafts / (sz * 0.25), 1) if sz else None
         reasons = [f.detail for f in a.flags if f.severity != "info"]
         checks = craft_checks(repo, history, market_id, now, res, a.days_of_history or 0, memo)
-        rows.append(RankedCraft(res, 0.0, demand, a.volatility_30d, days, reasons, checks))
+        rows.append(RankedCraft(res, 0.0, demand, a.volatility_30d, days, reasons, checks, a.demand))
     complete = [r for r in rows if r.result.complete]
     profitable = [r for r in complete if (r.result.profit or 0) > 0]
     maxp = max((r.result.profit for r in profitable), default=1) or 1
