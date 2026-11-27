@@ -294,6 +294,11 @@ def hub_sync_once(db_path: str, http: HttpClient | None = None, now=now_ms) -> d
             rolled = svc.refresh_rollups(batch_ids=r["batch_ids"])
             prune(repo, now())
             check_alerts(repo, svc.h, now())
+            try:                       # new snapshots can settle what happened to your own auctions
+                from ..market.calibration import refresh as calibrate
+                calibrate(repo, now())
+            except Exception as e:  # noqa: BLE001
+                log.warning("demand calibration: %s", e)
         out = {**{k: v for k, v in r.items() if k != "batch_ids"}, "rollups": rolled, "at": now(), "state": "ok"}
         repo.set_setting("hub.last", out)
         return out

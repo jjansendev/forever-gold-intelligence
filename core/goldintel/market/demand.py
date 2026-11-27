@@ -29,6 +29,7 @@ from .lifecycle import FIELDS, classify_pair
 DECAY = 0.85                 # per day: half-life ~4 days
 PRIOR_A, PRIOR_B = 0.1, 0.1  # weak prior: about 1 buy a day, worth ~2.4 h of evidence
 Z80 = 1.2816
+DEFAULT_SHARE = 0.25         # share of a house's sales you're assumed to win until your own sales say otherwise
 
 
 def record_pair(repo: SQLiteRepository, batch_id: int) -> str:
@@ -51,11 +52,43 @@ def record_pair(repo: SQLiteRepository, batch_id: int) -> str:
         return _mark(repo, batch_id, -1, "arrived out of order")
     gap = b["observed_at"] - a["observed_at"]
     before, after = _snapshot(repo, a["batch_id"]), _snapshot(repo, batch_id)
-    rows = classify_pair(before, after, gap, b["scope"] == "commodities")
+    w_near, w_high = _weights(repo)
+    rows = classify_pair(before, after, gap, b["scope"] == "commodities", w_near=w_near, w_high=w_high)
     if not rows:
         return _mark(repo, batch_id, -1, "gap too long")
     add_rows(repo, b["market_id"], epoch_day(b["observed_at"]), "own", rows)
     return _mark(repo, batch_id, a["batch_id"], "paired")
+
+
+def _weights(repo: SQLiteRepository) -> tuple[float, float]:
+    """Classifier weights measured on your own auctions (market/calibration.py) once there are enough
+    of them; the lifecycle defaults otherwise."""
+    from .calibration import weights
+    try:
+        w_near, w_high, _ = weights(repo)
+    except Exception:  # noqa: BLE001 - calibration must never stop demand being recorded
+        from .lifecycle import W_HIGH, W_NEAR
+        return W_NEAR, W_HIGH
+    return w_near, w_high
+
+
+def _with_share(repo: SQLiteRepository, market_id: str, est: dict[str, dict]) -> dict[str, dict]:
+    """Attach the share of sales to size with: yours, measured (calibration.py), or DEFAULT_SHARE."""
+    from .calibration import share_basis, share_rows
+    try:
+        rows = share_rows(repo, market_id, set(est))
+    except Exception:  # noqa: BLE001
+        rows = {}
+    for k, d in est.items():
+        if d is not None:
+            d["share"], d["share_basis"] = share_basis(rows.get(k), DEFAULT_SHARE)
+    return est
+
+
+def share(d: dict | None) -> float:
+    """Share of a house's estimated sales you can expect to win for this item (sizing, days to sell)."""
+    v = (d or {}).get("share")
+    return v if v else DEFAULT_SHARE
 
 
 def _snapshot(repo: SQLiteRepository, batch_id: int) -> dict:
@@ -118,7 +151,7 @@ def estimate_market(repo: SQLiteRepository, market_id: str, now: int, days: int 
                             WHERE market_id=? AND day BETWEEN ? AND ?""", (market_id, today - days, today)):
         if keys is None or r["item_key"] in keys:
             by.setdefault(r["item_key"], []).append(r)
-    return {k: e for k, rows in by.items() if (e := from_rows(_best_per_day(rows), today))}
+    return _with_share(repo, market_id, {k: e for k, rows in by.items() if (e := from_rows(_best_per_day(rows), today))})
 
 
 def _best_per_day(rows) -> list[dict]:
@@ -139,7 +172,10 @@ def _gamma_q(a: float, z: float) -> float:
 
 def estimate(repo: SQLiteRepository, market_id: str, item_key: str, now: int, days: int = 14) -> dict | None:
     today = epoch_day(now)
-    return from_rows(daily(repo, market_id, item_key, today - days, today), today)
+    d = from_rows(daily(repo, market_id, item_key, today - days, today), today)
+    if d is not None:
+        _with_share(repo, market_id, {item_key: d})
+    return d
 
 
 def from_rows(rows: list[dict], today: int) -> dict | None:

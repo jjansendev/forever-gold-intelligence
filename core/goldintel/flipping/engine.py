@@ -120,13 +120,15 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
     if units == 0:
         return None, [f"no listings at or below {buy_below}c (cheapest {listings[0].unit if listings else 'n/a'}c)"]
     days = None
+    from ..market.demand import share as dshare
     from ..market.demand import sizing
     demand = sizing(a.demand)            # the low end of the 80% range: size on what surely sells
+    capture = dshare(a.demand)           # your measured share of sales (calibration.py), else 25%
     if demand:
-        days = round(units / (demand * 0.25), 1)  # assume we capture 25% of demand while competing sellers exist
+        days = round(units / (demand * capture), 1)  # assume we capture that share while competing sellers exist
         if strategy.max_days_to_sell and days > strategy.max_days_to_sell:
             # scale down to what we can sell in time
-            max_units = int(demand * 0.25 * strategy.max_days_to_sell)
+            max_units = int(demand * capture * strategy.max_days_to_sell)
             if max_units <= 0:
                 return None, ["demand too low to sell within the strategy horizon"]
             units, cost = _take_cheapest(listings, buy_below, max_units)
@@ -149,8 +151,9 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
                        f"{strategy.min_history_days}. A short-lived dip or spike can look like a bargain, so check "
                        f"the price chart before buying. Confidence scaled down to {conf:.2f}.")
     if days is not None:
-        expl.append(f"Estimated {days} day(s) to sell, assuming you capture 25% of estimated demand "
-                    f"({demand} units/day, {a.demand['method']}).")
+        expl.append(f"Estimated {days} day(s) to sell, assuming you capture {capture:.0%} of estimated demand "
+                    + ("(your measured share) " if (a.demand.get("share_basis") or {}).get("source") == "yours" else "")
+                    + f"({demand} units/day, {a.demand['method']}).")
     return FlipOpportunity(
         a.market_id, a.item_key, a.name, strategy.name, buy_below, units, cost, resale, cut, profit,
         round(profit / gross, 4), round(roi, 4), days, _liquidity(a), "high" if provisional else _risk(a),

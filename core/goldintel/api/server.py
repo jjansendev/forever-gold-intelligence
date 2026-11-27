@@ -68,6 +68,13 @@ def _float(q: dict, k: str, default=None):
     return f
 
 
+def _item_key(q: dict) -> str:
+    k = str(q.get("item") or "")
+    if not re.match(r"^[0-9]+(?:\|[\w:.;=,-]+)?$", k):
+        raise ApiError(400, "item must be an item id")
+    return k
+
+
 class App:
     """Routes -> handlers. One SQLite connection per request thread."""
 
@@ -131,6 +138,11 @@ class App:
                                                     "attribution": s.repo.get_setting("attribution.everloot")})
         r("POST", r"/api/everloot/sync", self.trigger_everloot)
         r("GET", r"/api/hub", self.hub_status)
+        r("GET", r"/api/calibration", lambda s, q, b: s.calibration())
+        r("POST", r"/api/calibration/refresh", lambda s, q, b: s.refresh_calibration())
+        r("GET", r"/api/item-sales", lambda s, q, b: s.item_sales(self.market(s, q, True), _item_key(q), _int(q, "days", 30) or 30))
+        r("GET", r"/api/own-sync", self.own_sync_status)
+        r("POST", r"/api/own-sync", self.own_sync_update)
         r("POST", r"/api/autowatch/retry", self.autowatch_retry)
         r("GET", r"/api/sales", lambda s, q, b: s.sales(_int(q, "days") or 30))
         r("GET", r"/api/addon-data", lambda s, q, b: s.repo.get_setting("addon_data") or {"state": "not_written"})
@@ -1084,6 +1096,21 @@ class App:
             result = App.hub_worker.run_now()
         return {**self.hub_status(s, q, None), "result": result}
 
+    def own_sync_status(self, s, q, b):
+        return {**s.own_sync_status(), "sync_running": _sync_thread is not None}
+
+    def own_sync_update(self, s, q, b):
+        from ..sources.own_sync import SETTING
+        d = _json(b) or {}
+        if "enabled" in d:
+            s.repo.set_setting(SETTING, bool(d["enabled"]))
+            s.repo.commit()
+        started = False
+        if d.get("run_now") and App.db_path:
+            threading.Thread(target=sync_once, args=(App.db_path,), name="goldintel-own-sync", daemon=True).start()
+            started = True
+        return {**self.own_sync_status(s, q, None), "started": started}
+
     def trigger_everloot(self, s, q, b):
         if App.everloot_worker is None:
             raise ApiError(409, "Everloot sync is disabled (GOLDINTEL_EVERLOOT=0)")
@@ -1397,8 +1424,9 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
     repo = SQLiteRepository(db_path)
     try:
         from ..sources.hub import hub_is_fresh
-        if client is None and hub_is_fresh(repo, now()):
-            out = {"skipped": "the shared data repo is delivering the same Blizzard data", "at": now()}
+        if hub_is_fresh(repo, now()) and (client is None or own_sync_enabled(repo)):
+            # the shared repo is delivering: fetch only your own houses, and only those it left behind
+            out = own_sync_once(repo, client, now)
             repo.set_setting("last_scheduled_sync", out)
             return out
         svc = Services(repo, now)
@@ -1410,6 +1438,11 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
         from ..maintenance import prune
         prune(repo, now())
         fired = check_alerts(repo, svc.h, now())
+        try:
+            from ..market.calibration import refresh as calibrate
+            calibrate(repo, now())
+        except Exception as e:  # noqa: BLE001
+            log.warning("demand calibration: %s", e)
         out = {"batches": len(res), "accepted": sum(r.accepted for *_, r in res), "rollups": rolled,
                "alerts_fired": len(fired), "at": now()}
         repo.set_setting("last_scheduled_sync", out)
@@ -1423,6 +1456,48 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
         return {"error": str(e)}
     finally:
         repo.close()
+
+
+def own_sync_enabled(repo) -> bool:
+    from ..sources.own_sync import enabled
+    return enabled(repo)
+
+
+def own_sync_once(repo, client, now) -> dict:
+    """While the data repo is current overall: download your own houses (sources/own_sync.py) whose
+    newest snapshot is over 75 min old, then the usual rollups / prune / alerts / calibration."""
+    from ..flipping.engine import check_alerts
+    from ..sources import own_sync
+    t = now()
+    skipped = {"skipped": "the shared data repo is delivering the same Blizzard data", "at": t}
+    if not own_sync.enabled(repo):
+        return skipped
+    keys = client is not None or own_sync.has_keys()
+    plan = own_sync.decide(repo, t, keys=keys)
+    if not keys or not plan["due"]:
+        out = {**skipped, "own_houses": plan}
+        repo.set_setting("own_sync.last", {"at": t, "state": plan["state"], "fetched": [], "plan": plan})
+        return out
+    from ..sources.blizzard import BlizzardClient
+    client = client or BlizzardClient(os.environ.get("GOLDINTEL_REGION", "us"))
+    r = own_sync.sync_own_houses(repo, client, t)
+    svc = Services(repo, now)
+    rolled = svc.refresh_rollups(batch_ids=r["batch_ids"]) if r["batch_ids"] else 0
+    if r["batch_ids"]:
+        from ..maintenance import prune
+        prune(repo, t)
+        check_alerts(repo, svc.h, t)
+        try:
+            from ..market.calibration import refresh as calibrate
+            calibrate(repo, t)
+        except Exception as e:  # noqa: BLE001
+            log.warning("demand calibration: %s", e)
+        App._cache_epoch += 1
+    state = "error" if r["errors"] and not r["batch_ids"] else "ok"
+    repo.set_setting("own_sync.last", {"at": t, "state": state, "fetched": r["fetched"], "accepted": r["accepted"],
+                                       "batches": len(r["batch_ids"]), "errors": r["errors"], "plan": r["plan"]})
+    return {"own_houses": r["plan"], "fetched": r["fetched"], "batches": len(r["batch_ids"]),
+            "accepted": r["accepted"], "rollups": rolled, "errors": r["errors"], "at": t}
 
 
 _sync_thread: threading.Thread | None = None

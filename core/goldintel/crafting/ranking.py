@@ -37,6 +37,7 @@ class RankedCraft:
             "est_days_to_sell": self.est_days_to_sell, "reasons": self.reasons, "checks": self.checks or [],
             "demand_lo80": (self.demand or {}).get("lo80"), "demand_hi80": (self.demand or {}).get("hi80"),
             "demand_sizing": (self.demand or {}).get("sizing_per_day"), "demand_trust": (self.demand or {}).get("label"),
+            "demand_share": (self.demand or {}).get("share"),
             "reagents": [{"item_id": x.item_id, "quantity": x.quantity, "unit_cost": x.unit_cost, "total": x.total,
                           "method": x.price.method if x.price else None, "source": x.price.source if x.price else None,
                           "observed_at": x.price.observed_at if x.price else None} for x in r.reagents],
@@ -68,7 +69,8 @@ def rank(repo: SQLiteRepository, history: HistoryService, recipes: list[Recipe],
         a = analyse_item(repo, history, market_id, make_item_key(main.item_id), now)
         demand = a.demand.get("units_per_day")
         sz = a.demand.get("sizing_per_day", demand)
-        days = round(main.qty_min * crafts / (sz * 0.25), 1) if sz else None
+        from ..market.demand import share as dshare
+        days = round(main.qty_min * crafts / (sz * dshare(a.demand)), 1) if sz else None
         reasons = [f.detail for f in a.flags if f.severity != "info"]
         checks = craft_checks(repo, history, market_id, now, res, a.days_of_history or 0, memo)
         rows.append(RankedCraft(res, 0.0, demand, a.volatility_30d, days, reasons, checks, a.demand))

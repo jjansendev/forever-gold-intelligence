@@ -371,7 +371,8 @@ class Services:
             exp_sell = math.exp(mu)          # the forecast's middle (median), not the skew-inflated mean
             buy_below = math.floor(exp_sell * (1 - cut) / (1 + min_roi))
             listings = sorted(current_listings(self.repo, market_id, k, a.observed_at), key=lambda l: l.unit)
-            cap = max(1, int(dpd * 0.25 * horizon))        # what you can sell in the window at 25% of demand
+            from .market.demand import share as _share
+            cap = max(1, int(dpd * _share(a.demand) * horizon))   # what you can sell in the window at your share (25% until measured)
             units = cost = 0
             for l in listings:
                 if l.unit > buy_below or units >= cap:
@@ -467,6 +468,7 @@ class Services:
             net = round(r["buyout"] * (1 - cut)) if r["buyout"] else None
             cost = paid.get(iid)
             from .market.demand import sizing
+            from .market.demand import share as _dshare
             dpd = sizing(a.demand) if a else None
             out.append({"character": r["character"], "house": "neutral" if r["house"] == "n" else "faction",
                         "market_id": m, "item_id": iid, "name": names.get(str(iid)), "quantity": qty,
@@ -477,7 +479,7 @@ class Services:
                         "market_value": a.market_value if a and a.live else (a.hist_median_30d if a else None),
                         "net": net, "cost_each": cost,
                         "expected_profit": round(net - cost * qty) if (net is not None and cost) else None,
-                        "days_to_sell": round(((ahead or 0) + qty) / (dpd * 0.25), 1) if dpd else None})
+                        "days_to_sell": round(((ahead or 0) + qty) / (dpd * _dshare(a.demand)), 1) if dpd else None})
         active = [o for o in out if o["status"] == "active"]
         return {"auctions": out, "active": len(active), "undercut": sum(1 for o in active if o["undercut"]),
                 "listed_value": sum(o["net"] or 0 for o in active),
@@ -659,7 +661,9 @@ class Services:
                     v, basis = med, "AH 30-day median (current price spiked)"
                 if v and (a.units or 0) <= 2 and a.days_of_history < 7:
                     basis += " (thin)"            # one or two listings, little history: not a sell price
-                cache[item] = Price(v, basis, a.observed_at, a.demand.get("units_per_day"), a.units) if v else None
+                from .market.demand import share as _share
+                cache[item] = Price(v, basis, a.observed_at, a.demand.get("units_per_day"), a.units,
+                                    _share(a.demand)) if v else None
             return cache[item]
 
         items_info: dict[int, dict] = {}
@@ -908,7 +912,8 @@ class Services:
             if net <= price:
                 skipped["sells, but not for more than the vendor price after the cut"] += 1
                 continue
-            daily_units = per_day * 0.25
+            from .market.demand import share as _share
+            daily_units = per_day * _share(a.demand)
             info = names.get(iid) or {}
             warn = None
             if (info.get("class_id") in (2, 4) and (info.get("quality") or 0) <= 1 and sell > 5 * price):
@@ -1850,7 +1855,8 @@ class Services:
                 e["verdict"] = "disenchant"
             e["net_each"], e["over_vendor"] = net, (net - vend) if net is not None and vend else None
             e["demand_per_day"] = dpd
-            e["days_to_sell"] = round(e["total"] / (dpd * 0.25), 1) if e["verdict"] == "auction" and dpd else None
+            from .market.demand import share as _share
+            e["days_to_sell"] = round(e["total"] / (dpd * _share(a.demand if a else None)), 1) if e["verdict"] == "auction" and dpd else None
             best_total += max(net or 0, vend, (de_net or 0) if enchanter else 0) * e["total"]
             e["value"] = (e["unit_value"] or 0) * e["total"]
             e["trend_7d"] = a.trends.get("7d") if a else None
@@ -1964,6 +1970,23 @@ class Services:
                 out.append({"event_id": e["event_id"], "name": e["name"], "day": nxt, "days_until": nxt - today,
                             "recurring": bool(e["recurs"])})
         return sorted(out, key=lambda x: x["day"])[:n]
+
+    # ── demand calibration (market/calibration.py) and own-house sync (sources/own_sync.py) ────────
+    def calibration(self) -> dict:
+        from .market.calibration import summary
+        return summary(self.repo, self.clock())
+
+    def refresh_calibration(self) -> dict:
+        from .market.calibration import refresh
+        return refresh(self.repo, self.clock())
+
+    def item_sales(self, market_id: str, item_key: str, days: int = 30) -> dict:
+        from .market.calibration import item_sales
+        return item_sales(self.repo, market_id, item_key, self.clock(), days)
+
+    def own_sync_status(self) -> dict:
+        from .sources.own_sync import decide
+        return {**decide(self.repo, self.clock()), "last": self.repo.get_setting("own_sync.last")}
 
 
 def _potential(a) -> str | None:

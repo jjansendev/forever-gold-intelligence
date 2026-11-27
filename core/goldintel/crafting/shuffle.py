@@ -28,6 +28,7 @@ class Price:
     observed_at: int | None = None
     demand_per_day: float | None = None
     units_listed: int | None = None
+    share: float | None = None  # your share of its sales (market/demand.share): measured, else 25%
 
 
 @dataclass
@@ -75,7 +76,7 @@ class ShuffleEngine:
         if p and not p.basis.endswith("(thin)"):          # a lone listing isn't a price you can sell at
             consider(Plan("sell", item, p.value * (1 - self.cut),
                           {"price": p.value, "basis": p.basis, "cut": self.cut, "observed_at": p.observed_at,
-                           "demand_per_day": p.demand_per_day, "units_listed": p.units_listed}))
+                           "demand_per_day": p.demand_per_day, "units_listed": p.units_listed, "share": p.share}))
         if self.vsell.get(item):
             consider(Plan("vendor", item, float(self.vsell[item]), {"price": self.vsell[item]}))
         if depth > 0 and item not in path:
@@ -212,7 +213,7 @@ def demand_summary(sells: list[dict], buy: Plan) -> dict:
         if d is None:
             unknown.append(s["item"])
         else:
-            limits.append((d * DEMAND_SHARE / s["qty"], s["item"], d))
+            limits.append((d * (s.get("share") or DEMAND_SHARE) / s["qty"], s["item"], d))
     if unknown:
         level, per_day, bottleneck = "unknown", None, unknown[0]
     elif not limits:
@@ -274,7 +275,8 @@ def _final_sales(p: Plan, mult: float = 1.0) -> list[dict]:
     out: list[dict] = []
     if p.kind in ("sell", "vendor"):
         return [{"item": p.item, "qty": round(mult, 6), "how": "AH" if p.kind == "sell" else "vendor",
-                 "demand_per_day": p.detail.get("demand_per_day"), "units_listed": p.detail.get("units_listed")}]
+                 "demand_per_day": p.detail.get("demand_per_day"), "units_listed": p.detail.get("units_listed"),
+                 "share": p.detail.get("share")}]
     per = 1.0 / p.detail["uses"] if p.kind == "craft" else 1.0
     for c in p.children:
         out += _final_sales(c, mult * per * c.detail.get("qty", 1))

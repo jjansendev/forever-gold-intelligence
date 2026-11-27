@@ -1,0 +1,264 @@
+"""Demand calibration (market/calibration.py): own auctions -> mail outcomes + snapshot evidence ->
+measured weights and share, with the defaults kept until there are enough samples; and the hourly
+own-house Blizzard sync decision (sources/own_sync.py) with the network mocked."""
+import json
+
+from goldintel.companion.datafile import to_lua
+from goldintel.companion.importer import import_export
+from goldintel.db.repository import SQLiteRepository
+from goldintel.ingest.service import IngestService
+from goldintel.market import calibration as cal
+from goldintel.market import demand
+from goldintel.market.history import epoch_day
+from goldintel.market.lifecycle import FIELDS, W_HIGH, W_NEAR, classify_pair
+from goldintel.markets import canonical_market
+from goldintel.sources import own_sync
+
+H = 3_600_000
+MIN = 60_000
+T_S = 1_795_600_000
+T = T_S * 1000
+HORDE = "forever.us.pvp.horde"
+NEUTRAL = "forever.us.pvp.neutral"
+
+
+def _sv(t_s, owned, mail=None):
+    c = {"info": {"name": "Tess", "faction": "horde", "region": "us", "guid": "Player-1"},
+         "owned": {"f": {"t": t_s, "list": owned}}}
+    c.update(mail or {})
+    return ("GoldIntelDB = " + to_lua({"schema": 1, "characters": {"Player-1": c}, "scans": []})).encode()
+
+
+def _snap(repo, t, auctions):
+    doc = {"auctions": [{"id": a, "item": {"id": 2589}, "quantity": 20, "buyout": b, "time_left": tl}
+                        for a, b, tl in auctions]}
+    return IngestService(repo).import_bytes("blizzard_api", json.dumps(doc).encode(), market_id=HORDE,
+                                            observed_at=t, scope="items")
+
+
+def test_matcher_links_own_auctions_to_mail_and_snapshots():
+    repo = SQLiteRepository()
+    repo.upsert_market(canonical_market("us", "pvp", "horde"))
+    comp = (50, 1900, "VERY_LONG")                         # a competitor that stays: the floor (95 each)
+    _snap(repo, T - 10 * MIN, [comp, (101, 2000, "LONG"), (102, 2000, "LONG"), (103, 2000, "LONG")])
+    _snap(repo, T + 45 * MIN, [comp, (101, 2000, "LONG"), (103, 2000, "LONG")])        # 102 cancelled
+    _snap(repo, T + 110 * MIN, [comp, (103, 2000, "LONG")])                            # 101 bought
+    _snap(repo, T + 430 * MIN, [comp])                                                 # 103 expired (5 h gap)
+    owned = [f"2589,20,2000,0,{7 * 3600},{aid}" for aid in (101, 102, 103)]
+    mail = {"sales": [{"t": T_S + 7200, "id": 2589, "name": "Linen Cloth", "qty": 20, "gross": 2000, "cut": 100,
+                       "net": 1900, "house": "Horde Auction House"}],
+            "returns": [{"t": T_S + 1800, "id": 2589, "name": "Linen Cloth", "qty": 20, "why": "cancelled",
+                         "house": "Horde Auction House"},
+                        {"t": T_S + 7 * 3600, "id": 2589, "name": "Linen Cloth", "qty": 20, "why": "expired",
+                         "house": "Horde Auction House"}]}
+    import_export(repo, _sv(T_S, owned))
+    import_export(repo, _sv(T_S + 8 * 3600, [], mail))             # later save: all three gone, mail read
+    cal.refresh(repo, T + 9 * H)                  # (the import already ran it once; it's repeatable)
+    rows = {r["auction_id"]: r for r in repo.query("SELECT * FROM own_auction_track")}
+    assert set(rows) == {101, 102, 103}
+    assert all(r["gone_at"] == T + 8 * H for r in rows.values())
+    assert (rows[101]["outcome"], rows[101]["snap_class"]) == ("sold", "early_near")
+    assert (rows[102]["outcome"], rows[102]["snap_class"]) == ("cancelled", "early_near")
+    assert (rows[103]["outcome"], rows[103]["snap_class"]) == ("expired", "ambiguous")
+    assert rows[101]["snap_floor"] == 95 and rows[101]["snap_unit"] == 100 and rows[101]["snap_seen"] == 2
+    assert rows[102]["snap_gone_at"] == T + 45 * MIN
+    assert all(r["outcome_source"] == "mail" and r["mail_id"] for r in rows.values())
+    # one mail per auction: running again changes nothing
+    assert cal.refresh(repo, T + 10 * H)["matched"] == 0
+    s = cal.summary(repo, T + 10 * H)
+    near = next(b for b in s["bands"] if b["band"] == "early_near")
+    assert near["n"] == 2 and near["sold"] == 1 and near["cancelled"] == 1 and not near["used"]
+    assert near["in_use"] == W_NEAR                          # too few samples: default kept
+    assert s["totals"]["tracked"] == 3 and s["totals"]["labelled"] == 3
+
+
+def test_addon_seen_sold_without_mail_counts_as_sold():
+    repo = SQLiteRepository()
+    import_export(repo, _sv(T_S, ["2589,20,2000,1,0,201"]))
+    cal.refresh(repo, T + H)
+    r = repo.one("SELECT outcome, outcome_source FROM own_auction_track WHERE auction_id=201")
+    assert (r["outcome"], r["outcome_source"]) == ("sold", "addon")
+
+
+def test_expiry_mail_far_from_the_auction_end_is_not_matched():
+    repo = SQLiteRepository()
+    mail = {"returns": [{"t": T_S + 3 * 3600, "id": 2589, "name": "Linen Cloth", "qty": 20, "why": "expired",
+                         "house": "Horde Auction House"}]}
+    import_export(repo, _sv(T_S, [f"2589,20,2000,0,{20 * 3600},301"], mail))   # ends at +20 h, mail at +3 h
+    cal.refresh(repo, T + 4 * H)
+    assert repo.one("SELECT outcome FROM own_auction_track WHERE auction_id=301")["outcome"] is None
+
+
+def _labelled(repo, band, sold, cancelled, start=1000):
+    for i in range(sold + cancelled):
+        repo.conn.execute("INSERT INTO own_auction_track (auction_id, character_id, house, market_id, item_id, quantity, "
+                          "buyout, first_seen, last_seen, outcome, outcome_at, snap_class, updated_at) "
+                          "VALUES (?,1,'f',?,2589,1,100,?,?,?,?,?,0)",
+                          (start + i, HORDE, T, T, "sold" if i < sold else "cancelled", T + H, band))
+
+
+def test_weight_fit_falls_back_to_default_until_enough_samples():
+    repo = SQLiteRepository()
+    _labelled(repo, "early_near", 5, 5)
+    cal.fit_weights(repo, T)
+    wn, wh, info = cal.weights(repo)
+    assert (wn, wh) == (W_NEAR, W_HIGH) and not info["early_near"]["calibrated"]
+    assert demand._weights(repo) == (W_NEAR, W_HIGH)
+    _labelled(repo, "early_near", 22, 8, start=2000)          # now 27 sold / 13 cancelled (40 >= MIN_BAND_N)
+    cal.fit_weights(repo, T)
+    wn, wh, info = cal.weights(repo)
+    expect = (27 + cal.PRIOR_K * W_NEAR) / (40 + cal.PRIOR_K)
+    assert abs(wn - expect) < 1e-3 and info["early_near"]["n"] == 40 and info["early_near"]["calibrated"]
+    assert wh == W_HIGH                                       # the other band has no samples: default
+    assert demand._weights(repo) == (wn, W_HIGH)
+    row = repo.one("SELECT * FROM demand_calibration WHERE band='early_near'")
+    assert row["used"] == 1 and row["lo80"] < wn < row["hi80"]
+
+
+def test_fit_band_shrinks_toward_default():
+    w, lo, hi = cal.fit_band(0, 0, 0.8)
+    assert w == 0.8 and lo < 0.8 < hi
+    w, _, _ = cal.fit_band(100, 0, 0.8)
+    assert 0.98 < w < 1.0
+
+
+def test_classifier_weights_change_the_estimate_but_not_the_defaults():
+    before = {"bz:1": ("2589", 10, 100, "LONG"), "bz:2": ("2589", 10, 100, "VERY_LONG")}
+    after = {"bz:2": ("2589", 10, 100, "VERY_LONG")}
+    d = classify_pair(before, after, H, False)["2589"]
+    c = classify_pair(before, after, H, False, w_near=0.5)["2589"]
+    assert d[FIELDS.index("early")] == c[FIELDS.index("early")] == 10
+    assert d[0] == 8.0 and c[0] == 5.0
+
+
+def test_share_measured_with_enough_auctions_else_default():
+    repo = SQLiteRepository()
+    now = T + 3 * 86_400_000
+    day = epoch_day(now)
+    row = [100.0, 0, 100, 0, 100, 0, 0, 10, 86_400_000, 24, 0, H, 10000]       # ~100 sold/day, hourly pairs
+    demand.add_rows(repo, HORDE, day - 1, "own", {"2589": row})
+    demand.add_rows(repo, HORDE, day, "own", {"2589": row})
+    # 12 auctions of 10, each listed 8 h back to back over 4 days... 4 sold
+    for i in range(12):
+        start = now - 2 * 86_400_000 + i * 4 * H
+        repo.conn.execute("INSERT INTO own_auction_track (auction_id, character_id, house, market_id, item_id, quantity, "
+                          "buyout, first_seen, last_seen, first_time_left_s, outcome, outcome_source, outcome_at, updated_at) "
+                          "VALUES (?,1,'f',?,2589,10,1000,?,?,?,?,'addon',?,0)",
+                          (500 + i, HORDE, start, start, 8 * 3600, "sold" if i < 4 else "expired", start + 8 * H))
+    cal.compute_shares(repo, now)
+    sh = repo.one("SELECT * FROM demand_share WHERE item_key='2589'")
+    assert sh["auctions"] == 12 and sh["sold_units"] == 40 and sh["used"] == 1
+    assert abs(sh["listed_h"] - (11 * 4 + 8)) < 0.01
+    d = demand.estimate(repo, HORDE, "2589", now)
+    assert d["share_basis"]["source"] == "yours" and d["share"] == sh["share"]
+    assert cal.SHARE_CLAMP[0] <= demand.share(d) <= cal.SHARE_CLAMP[1]
+    # fewer auctions: measured but not used, sizing keeps 25%
+    repo.conn.execute("DELETE FROM own_auction_track WHERE auction_id >= 505")
+    cal.compute_shares(repo, now)
+    d = demand.estimate(repo, HORDE, "2589", now)
+    assert d["share_basis"]["source"] == "default" and demand.share(d) == demand.DEFAULT_SHARE
+    assert d["share_basis"]["auctions"] == 5 and d["share_basis"]["measured"] is not None
+    assert demand.share(None) == demand.DEFAULT_SHARE
+
+
+# ── own-house sync ───────────────────────────────────────────────────────────────────────────────
+class FakeClient:
+    region = "us"
+
+    def __init__(self, ts):
+        self.ts, self.calls = ts, []
+
+    def house_raw(self, rid, hid, commodities):
+        self.calls.append((hid, commodities))
+        doc = {"auctions": [{"id": 9000 + hid * 10 + int(commodities), "item": {"id": 2589}, "quantity": 5,
+                             "unit_price" if commodities else "buyout": 500, "time_left": "LONG"}]}
+        return json.dumps(doc).encode(), self.ts
+
+
+def _houses(repo, now, horde_age, neutral_age):
+    for f in ("horde", "neutral"):
+        repo.upsert_market(canonical_market("us", "pvp", f))
+    repo.conn.execute("INSERT INTO character (name, region, faction, home_market_id) VALUES ('Tess','us','horde',?)", (HORDE,))
+    repo.add_market_alias("blizzard", "us:house:110", HORDE, verified=True)
+    repo.add_market_alias("blizzard", "us:house:116", NEUTRAL, verified=True)
+    ing = IngestService(repo)
+    for mk, a in ((HORDE, horde_age), (NEUTRAL, neutral_age)):
+        if a is not None:
+            ing.import_bytes("blizzard_api", json.dumps({"auctions": [{"id": 1 if mk == HORDE else 2, "item": {"id": 1},
+                             "quantity": 1, "buyout": 10, "time_left": "LONG"}]}).encode(),
+                             market_id=mk, observed_at=now - a, scope="items")
+    repo.commit()
+
+
+def test_own_sync_decision():
+    repo = SQLiteRepository()
+    now = T
+    _houses(repo, now, 30 * MIN, 2 * H)
+    d = own_sync.decide(repo, now, keys=True)
+    by = {h["market_id"]: h for h in d["houses"]}
+    assert set(by) == {HORDE, NEUTRAL}
+    assert by[HORDE]["action"] == "fresh" and by[NEUTRAL]["action"] == "fetch" and by[NEUTRAL]["house_ids"] == [116]
+    assert d["due"] == [NEUTRAL] and d["state"] == "due"
+    assert own_sync.decide(repo, now, keys=False)["state"] == "no_keys"
+    assert own_sync.decide(repo, now + 50 * MIN, keys=True)["due"] == [HORDE, NEUTRAL]   # horde now 80 min old
+    repo.set_setting(own_sync.SETTING, False)
+    assert own_sync.decide(repo, now, keys=True)["state"] == "off"
+
+
+def test_own_sync_unmatched_house_is_skipped():
+    repo = SQLiteRepository()
+    repo.upsert_market(canonical_market("us", "pvp", "alliance"))
+    repo.conn.execute("INSERT INTO character (name, region, faction, home_market_id) VALUES ('Ann','us','alliance',?)",
+                      ("forever.us.pvp.alliance",))
+    d = own_sync.decide(repo, T, keys=True)
+    assert [h["action"] for h in d["houses"]] == ["skip", "skip"] and d["due"] == []
+
+
+def test_scheduled_sync_fetches_only_stale_own_houses(tmp_path):
+    from goldintel.api.server import sync_once
+    db = str(tmp_path / "own.db")
+    repo = SQLiteRepository(db)
+    _houses(repo, T, 30 * MIN, 2 * H)
+    repo.set_setting("hub.last", {"state": "ok", "manifest_at": T - 20 * MIN})      # the shared repo is current overall
+    repo.commit()
+    repo.close()
+    client = FakeClient(T - 5 * MIN)
+    out = sync_once(db, client, now=lambda: T)
+    assert client.calls == [(116, False), (116, True)]           # neutral only (horde is 30 min old)
+    assert out["batches"] == 2 and [f["market_id"] for f in out["fetched"]] == [NEUTRAL]
+    repo = SQLiteRepository(db)
+    b = repo.query("SELECT demand2_prev FROM ingest_batch WHERE market_id=? AND observed_at=?", (NEUTRAL, T - 5 * MIN))
+    assert len(b) == 2 and all(r["demand2_prev"] is not None for r in b)   # went through the demand pairing
+    assert repo.get_setting("own_sync.last")["state"] == "ok"
+    repo.close()
+    # setting off: the old behaviour (skip while the repo is current)
+    repo = SQLiteRepository(db)
+    repo.set_setting(own_sync.SETTING, False)
+    repo.commit()
+    repo.close()
+    out = sync_once(db, now=lambda: T + 30 * MIN)
+    assert "skipped" in out and "fetched" not in out
+
+
+def test_api_routes(tmp_path):
+    from goldintel.api.server import App
+    db = str(tmp_path / "api.db")
+    repo = SQLiteRepository(db)
+    repo.upsert_market(canonical_market("us", "pvp", "horde"))
+    repo.commit()
+    mail = {"sales": [{"t": T_S, "id": 2589, "name": "Linen Cloth", "qty": 20, "gross": 2000, "house": "Horde Auction House"}],
+            "returns": [{"t": T_S - 100, "id": 2589, "name": "Linen Cloth", "qty": 10, "why": "expired",
+                         "house": "Horde Auction House"}]}
+    import_export(repo, _sv(T_S, [], mail))
+    repo.close()
+    app = App(db, clock=lambda: T + H)
+    s = app.dispatch("GET", "/api/item-sales", {"market": HORDE, "item": "2589"}, b"")
+    assert s["sales"] == 1 and s["expired"] == 1 and s["sell_through"] == 0.5 and s["avg_sale_unit"] == 100
+    assert s["share"] == demand.DEFAULT_SHARE and s["share_basis"]["source"] == "default"
+    c = app.dispatch("GET", "/api/calibration", {}, b"")
+    assert [b["band"] for b in c["bands"]] == ["early_near", "early_high"] and all(b["n"] == 0 for b in c["bands"])
+    assert app.dispatch("POST", "/api/calibration/refresh", {}, b"")["at"] == T + H
+    o = app.dispatch("GET", "/api/own-sync", {}, b"")
+    assert o["enabled"] is True and o["stale_after_min"] == 75
+    o = app.dispatch("POST", "/api/own-sync", {}, json.dumps({"enabled": False}).encode())
+    assert o["enabled"] is False and o["state"] == "off"
