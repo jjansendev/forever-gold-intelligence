@@ -110,6 +110,7 @@ def match_houses(repo: SQLiteRepository, now: int | None = None) -> list[dict]:
                               "WHERE market_id=? AND observed_at >= ?", (mk, now - 31 * 86_400_000))
             for r in rows:
                 svc.h.rollup_day(mk, r["item_key"], int(r["day"]))
+        repo.commit()
         repo.set_setting("rollup_version", now)
     repo.set_setting("house_match", {"at": now, "report": report})
     return report

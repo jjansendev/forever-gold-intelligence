@@ -308,8 +308,10 @@ class App:
         threading.Thread(target=run, daemon=True, name="page-refresh").start()
 
     def is_warm(self, key, fp) -> bool:
+        """Built from the current data. Age alone doesn't make the warmer rebuild a page (it rebuilt ~20
+        pages every few minutes with nothing new): an old copy is served and refreshed on visit."""
         hit = self._cache.get(key)
-        return bool(hit and hit[0] == fp and time.monotonic() - hit[1] < self.CACHE_TTL_S - 60)
+        return bool(hit and hit[0] == fp and time.monotonic() - hit[1] < self.STALE_MAX_S)
 
     # handlers ---------------------------------------------------------------
     def status(self, s, q, b):
@@ -1286,7 +1288,7 @@ class CacheWarmer:
         n = 0
         with self.app._lock:
             todo = list(self.app._recent.items())
-        for key, (path, q) in reversed(todo):                                  # most recent first
+        for key, (path, q) in list(reversed(todo))[:12]:                       # the 12 most recent
             if self.app.is_warm(key, fp):
                 continue
             try:

@@ -106,11 +106,15 @@ class Services:
         # Commit in short slices: other jobs (your addon import above all) get a turn to write in
         # between instead of waiting for the whole rebuild, which can take minutes after a catch-up.
         last = time.monotonic()
-        for r in rows:
-            self.h.rollup_day(r["market_id"], r["item_key"], int(r["day"]))
-            if time.monotonic() - last > 0.25:
-                self.repo.commit()
-                last = time.monotonic()
+        self.repo.pd_batch = True                      # no disk sync per row: commit every 0.25 s
+        try:
+            for r in rows:
+                self.h.rollup_day(r["market_id"], r["item_key"], int(r["day"]))
+                if time.monotonic() - last > 0.25:
+                    self.repo.commit()
+                    last = time.monotonic()
+        finally:
+            self.repo.pd_batch = False
         self.repo.commit()
         if rows:
             self.repo.set_setting("rollup_version", self.clock())   # cheap change marker for /api/version

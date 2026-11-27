@@ -265,7 +265,13 @@ class SQLiteRepository(AppRepoMixin):
         self.conn.execute(
             f"INSERT INTO price_daily ({cols}) VALUES ({ph}) "
             f"ON CONFLICT(market_id, item_key, day) DO UPDATE SET {upd}", tuple(row.values()))
-        self.conn.commit()
+        # commit in groups of 200 (each commit is a disk sync; a big rollup did tens of thousands),
+        # still short enough that pages never wait long for the write lock
+        # (refresh_rollups sets batch mode and commits at the end; single rollups commit straight away)
+        self._pd_pending = getattr(self, "_pd_pending", 0) + 1
+        if not getattr(self, "pd_batch", False) or self._pd_pending >= 200:
+            self.conn.commit()
+            self._pd_pending = 0
 
     def price_daily(self, market_id: str, item_key: str, day_from: int, day_to: int) -> list[dict]:
         cur = self.conn.execute(
