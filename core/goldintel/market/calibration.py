@@ -375,8 +375,10 @@ def refresh(repo: SQLiteRepository, now: int) -> dict:
     """Evidence -> outcomes -> weights -> shares. Cheap (your auctions only); safe to run often."""
     ev = gather_evidence(repo, now)
     matched = match_outcomes(repo, now)
+    repo.commit()
     from .history_match import match_history
-    hist = match_history(repo, now)       # past mail without ids -> snapshot listings (unambiguous only)
+    hist = match_history(repo, now)
+    repo.commit()       # past mail without ids -> snapshot listings (unambiguous only)
     # an auction matched to an outcome before its snapshots arrived gets its evidence on the next pass
     fitted = fit_weights(repo, now)
     shares = compute_shares(repo, now)

@@ -2906,6 +2906,27 @@ route("vendorflips", "Vendor Flips", async () => {
     h("p", { class: "note" }, d.notes.join(" · ")));
 });
 
+// Settings: the one-off rebuild of the raw listings table (~25% less disk). It locks the database for
+// minutes on a big one, so it only runs when started here.
+function dbCompactCard() {
+  const body = h("div", {}, "Checking…");
+  async function load(d) {
+    try { d = d || await apiFetch("/api/db-compact"); } catch (e) { body.replaceChildren(errorBox(e)); return; }
+    const res = d.result ? h("div", { class: "sub" }, `Last run: ${d.result.rebuilt ? `rebuilt ${(d.result.rows || 0).toLocaleString()} rows in ${d.result.seconds}s` : d.result.reason || "not run"}`) : null;
+    if (!d.needed) { body.replaceChildren(h("div", {}, "Already compact."), res || ""); return; }
+    const short = d.free_mb != null && d.free_mb < d.need_free_mb;
+    body.replaceChildren(
+      h("div", {}, `Your raw listings table (${d.rows.toLocaleString()} rows) can be rebuilt with a smaller index, about 25% less disk.`),
+      h("div", { class: "sub" }, "While it runs (a few minutes on a big database) imports, scans and update checks wait or fail; start it when you're not playing."),
+      short ? h("div", { class: "flag sev-warn" }, `Needs about ${d.need_free_mb} MB free disk; ${d.free_mb} MB free.`) : "",
+      d.requested ? h("div", { class: "sub" }, "Starting… this page updates when it's done.")
+        : h("button", { disabled: short, onclick: async () => { load(await post("/api/db-compact", {})); setTimeout(() => load(), 20000); } }, "Compact database now"),
+      res || "");
+  }
+  load();
+  return card("Compact database", body);
+}
+
 // ── My auctions ──────────────────────────────────────────────────────────────
 route("myauctions", "My Auctions", async () => {
   const d = await api("/api/my-auctions");
@@ -3821,6 +3842,7 @@ route("settings", "Settings & Data", async () => {
       card("Addon diagnostics", table([{ key: "check_name", label: "Feature" }, { key: "ok", label: "Status", render: (r) => r.ok ? h("span", { class: "pill ok" }, "available")
         : (String(r.detail || "").startsWith("optional") ? h("span", { class: "pill", title: "Older API used only as a fallback; not needed on this client" }, "fallback not needed") : h("span", { class: "pill bad" }, "unavailable")) }, { key: "detail", label: "Missing" }, { key: "client_build", label: "Client" }], st.diagnostics, { id: "diag", empty: "Import an addon export to see which game APIs your client supports." }))),
     h("div", { class: "grid g2" },
+      dbCompactCard(),
       card("Data quality", table([{ key: "kind", label: "Issue" }, { key: "n", label: "Count", num: true }], st.quality_issues, { id: "dq", empty: "No data-quality issues recorded." })),
       card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); msg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save")),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),

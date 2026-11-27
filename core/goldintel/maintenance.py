@@ -79,9 +79,15 @@ def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False
     if removed_prov or removed_old:
         repo.conn.execute("PRAGMA optimize")
         log.info("maintenance: %s", out)
-    idx = compact_observation_index(repo)
-    if idx:
-        out["observation_index"] = idx
+    # The one-off rebuild locks the database for minutes on a big one (imports and update checks fail
+    # meanwhile), so it runs only when you start it in Settings → Compact database.
+    if repo.get_setting("db.compact_requested"):
+        repo.set_setting("db.compact_requested", False)
+        repo.commit()
+        idx = compact_observation_index(repo)
+        if idx:
+            out["observation_index"] = idx
+            repo.set_setting("db.compact_result", {**idx, "at": now})
     repo.set_setting("maintenance", out)
     return out
 
@@ -113,10 +119,14 @@ class MaintenanceWorker:
         self.db_path, self.every_s, self.first_delay_s = db_path, every_s, first_delay_s
         self._wake = threading.Event()
 
+    def trigger(self) -> None:
+        self._wake.set()
+
     def start(self) -> threading.Thread:
         def loop() -> None:
             self._wake.wait(self.first_delay_s)
             while True:
+                self._wake.clear()
                 repo = SQLiteRepository(self.db_path)
                 try:
                     prune(repo)

@@ -218,6 +218,8 @@ class App:
         r("POST", r"/api/alerts", self.add_alert)
         r("POST", r"/api/alerts/(?P<aid>\d+)/delete", self.del_alert)
         r("GET", r"/api/settings", self.get_settings)
+        r("GET", r"/api/db-compact", self.db_compact_status)
+        r("POST", r"/api/db-compact", self.db_compact_start)
         r("POST", r"/api/settings", self.set_settings)
         r("POST", r"/api/import/savedvariables", self.import_sv)
         r("POST", r"/api/import/observations", self.import_obs)
@@ -280,6 +282,25 @@ class App:
     def dispatch(self, method: str, path: str, query: dict, body: bytes, *, warming: bool = False,
                  seen_at: float | None = None):
         s = self.services()
+        try:
+            return self._dispatch(s, method, path, query, body, warming=warming, seen_at=seen_at)
+        finally:
+            # A request must never leave a write open: SQLite keeps the whole database locked for
+            # every other writer (imports, syncs, the cart) until it's committed.
+            conn = getattr(s.repo, "conn", None)
+            if conn is not None and conn.in_transaction:
+                log.warning("%s %s left a transaction open; committing it", method, path)
+                try:
+                    conn.commit()
+                except Exception as e:  # noqa: BLE001
+                    log.error("commit after %s %s failed: %s", method, path, e)
+                    try:
+                        conn.rollback()
+                    except Exception:  # noqa: BLE001
+                        pass
+
+    def _dispatch(self, s, method: str, path: str, query: dict, body: bytes, *, warming: bool = False,
+                  seen_at: float | None = None):
         if method != "GET" and path not in self.NO_INVALIDATE:
             self._cache.clear()
             if self.warmer:
@@ -777,6 +798,26 @@ class App:
         evaluate_soon(s.repo.path, "addon import")      # your scan and auctions: deals and undercuts now
         return rep.__dict__
 
+    def db_compact_status(self, s, q, b):
+        """Whether the one-off raw-listings rebuild (~25% less disk) is still to do, and its last result."""
+        import shutil
+        old = s.repo.observation_index_is_old()
+        lo, hi = s.repo.conn.execute("SELECT MIN(obs_id), MAX(obs_id) FROM auction_observation").fetchone()
+        rows = (hi or 0) - (lo or 0) + 1 if hi else 0
+        free = shutil.disk_usage(Path(s.repo.path).resolve().parent).free if s.repo.path != ":memory:" else None
+        return {"needed": old, "rows": rows, "need_free_mb": 2 * 240 * rows // 1_000_000,
+                "free_mb": free // 1_000_000 if free is not None else None,
+                "requested": bool(s.repo.get_setting("db.compact_requested")),
+                "result": s.repo.get_setting("db.compact_result")}
+
+    def db_compact_start(self, s, q, b):
+        with self.write_lock:
+            s.repo.set_setting("db.compact_requested", True)
+            s.repo.commit()
+        if App.maintenance_worker is not None:
+            App.maintenance_worker.trigger()
+        return self.db_compact_status(s, q, b)
+
     def import_obs(self, s, q, b):
         fmt = q.get("format", "csv")
         if fmt not in ("csv", "json", "blizzard_api", "ahfyi"):
@@ -796,6 +837,7 @@ class App:
     everloot_worker = None
     hub_worker = None
     datafile_worker = None
+    maintenance_worker = None
     autowatcher = None
     update_checker = None
     guide_worker = None
@@ -1426,7 +1468,10 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
         App.backfill_worker = BackfillWorker(db_path)
         App.backfill_worker.start()
     from ..maintenance import MaintenanceWorker
-    MaintenanceWorker(db_path).start()
+    from ..db.repository import start_lock_watchdog
+    start_lock_watchdog(log)
+    App.maintenance_worker = MaintenanceWorker(db_path)
+    App.maintenance_worker.start()
     threading.Thread(target=_demand_backfill, args=(db_path,), name="goldintel-demand", daemon=True).start()
     from ..appupdate import UpdateChecker, current_version, git_mode
     if current_version() or (git_mode() and os.environ.get("GOLDINTEL_GIT_UPDATES", "1") != "0"):   # Windows build, or a git checkout (Mac)

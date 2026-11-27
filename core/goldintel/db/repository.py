@@ -56,6 +56,73 @@ class Repository(Protocol):
                           item_key: str | None = None, day: int | None = None) -> None: ...
 
 
+# ── write-lock watchdog ─────────────────────────────────────────────────────────
+# SQLite allows one writer at a time: a connection that writes and doesn't commit locks every other
+# writer out (imports, syncs, the cart fail with "database is locked" after 60 s). The watchdog logs
+# who has held a write open for long, with the statement that started it, so the log names the culprit.
+import threading as _threading
+import weakref as _weakref
+
+_OPEN = _weakref.WeakSet()
+_WRITE_WORDS = ("INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "DROP", "ALTER", "BEGIN")
+LOCK_WARN_S = 45
+
+
+def _watch(repo) -> None:
+    repo._wstart = None                        # (monotonic start, thread name, statement)
+    ref = _weakref.ref(repo)
+
+    def trace(sql: str) -> None:
+        r = ref()
+        if r is None:
+            return
+        head = sql.lstrip()[:8].upper()
+        if head.startswith(_WRITE_WORDS):
+            if r._wstart is None:
+                r._wstart = (time.monotonic(), _threading.current_thread().name, " ".join(sql.split())[:160])
+            elif r._wstart[2].upper().startswith("BEGIN") and not head.startswith("BEGIN"):
+                r._wstart = (r._wstart[0], r._wstart[1], " ".join(sql.split())[:160])   # name the real write
+        elif head.startswith(("COMMIT", "ROLLBACK")):
+            r._wstart = None
+    try:
+        repo.conn.set_trace_callback(trace)
+    except Exception:  # noqa: BLE001
+        return
+    _OPEN.add(repo)
+
+
+def lock_holders(min_s: float = LOCK_WARN_S) -> list[dict]:
+    out = []
+    for r in list(_OPEN):
+        w = getattr(r, "_wstart", None)
+        try:
+            open_tx = r.conn.in_transaction
+        except Exception:  # noqa: BLE001 - closed
+            continue
+        if not open_tx:
+            r._wstart = None
+            continue
+        if w and time.monotonic() - w[0] >= min_s:
+            out.append({"seconds": round(time.monotonic() - w[0]), "thread": w[1], "statement": w[2]})
+    return out
+
+
+def start_lock_watchdog(log, every_s: float = 15) -> None:
+    seen: set = set()
+
+    def loop() -> None:
+        while True:
+            time.sleep(every_s)
+            for h in lock_holders():
+                key = (h["thread"], h["statement"])
+                if key in seen and h["seconds"] % 300 > every_s:
+                    continue
+                seen.add(key)
+                log.warning("database write held open %ss by thread %s, started by: %s",
+                            h["seconds"], h["thread"], h["statement"])
+    _threading.Thread(target=loop, name="goldintel-lockwatch", daemon=True).start()
+
+
 class SQLiteRepository(AppRepoMixin):
     def __init__(self, path: str | Path = ":memory:") -> None:
         self.path = str(path)
@@ -63,6 +130,8 @@ class SQLiteRepository(AppRepoMixin):
         self.cache_id = self.path if self.path != ":memory:" else f"mem:{next(_MEM_IDS)}"
         self.conn = sqlite3.connect(str(path), timeout=60)
         self.conn.row_factory = sqlite3.Row
+        if self.path != ":memory:":
+            _watch(self)
         # Background jobs (Blizzard catch-up, rollups, demand, addon imports) take turns writing; wait
         # for a turn rather than failing with "database is locked".
         self.conn.execute("PRAGMA busy_timeout = 60000")

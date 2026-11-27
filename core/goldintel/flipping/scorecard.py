@@ -46,6 +46,8 @@ def _clip(x: float) -> float:
 
 
 def ensure_table(repo) -> None:
+    if repo.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='signal_tag'").fetchone():
+        return
     repo.conn.execute("""CREATE TABLE IF NOT EXISTS signal_tag (
         alert_key TEXT NOT NULL, created_at INTEGER NOT NULL, rule TEXT NOT NULL, strategy TEXT,
         risk TEXT, liquidity TEXT, provisional INTEGER, confidence REAL,
