@@ -612,8 +612,8 @@ route("item", "Item market analysis", async (key) => {
     card("Flags", a.flags.length ? h("div", {}, ...a.flags.map((f) => h("div", {}, h("span", { class: "flag sev-" + f.severity }, f.code), " ", f.detail))) : h("div", { class: "sub" }, "No flags.")),
     card(["Demand", info("Estimated units sold per day on this house, from comparing Blizzard snapshots: units bought out of stacks, listings gone before they could have expired (weighted for cancels), and listings posted and bought between snapshots. The range is where the true rate most likely is (80%). Trust: good = hourly snapshots over 1.5+ days; rough = snapshots several hours apart; poor = very little data. Buy and craft quantities are sized on the low end.")],
       a.demand.units_per_day === null ? h("div", { class: "sub" }, "Unavailable: " + a.demand.caveat) : [
-        h("div", { class: "kpi" }, `~${a.demand.units_per_day}/day`),
-        h("div", { class: "sub" }, a.demand.lo80 != null ? `likely ${a.demand.lo80}–${a.demand.hi80} · ` : "", h("span", { class: "pill " + ({ good: "ok", rough: "warn", poor: "bad" }[a.demand.label] || "") }, a.demand.label || "?")),
+        h("div", { class: "kpi" }, `~${perDay(a.demand.units_per_day)}/day`),
+        h("div", { class: "sub" }, a.demand.lo80 != null ? `likely ${perDay(a.demand.lo80)}–${perDay(a.demand.hi80)} · ` : "", h("span", { class: "pill " + ({ good: "ok", rough: "warn", poor: "bad" }[a.demand.label] || "") }, a.demand.label || "?")),
         a.demand.coverage ? h("div", { class: "sub" }, `${a.demand.coverage.hours} h of snapshots (${a.demand.coverage.pairs} pairs, gaps ~${a.demand.coverage.avg_gap_h} h, longest ${a.demand.coverage.max_gap_h} h)`) : null,
         a.demand.certain_per_day != null ? h("div", { class: "sub" }, `certain (bought out of stacks) ${a.demand.certain_per_day}/day · cancels seen ${a.demand.cancels_per_day}/day${a.demand.cleared_price ? " · sold around " + moneyText(a.demand.cleared_price) : ""}`) : null,
         a.demand.method !== "lifecycle_v2" ? h("div", { class: "sub" }, a.demand.caveat) : null]),
@@ -1110,6 +1110,8 @@ route("flips", "Flipping Opportunities", async () => {
     h("p", { class: "note" }, "* Days to sell assumes you capture 25% of estimated demand. Resale is anchored to the 30-day median, never to a current spike."));
 });
 
+// sales/day for display: whole numbers once it's 100+, one decimal below
+const perDay = (v) => v == null ? "n/a" : v >= 100 ? Math.round(v).toLocaleString() : String(Math.round(v * 10) / 10);
 // Demand marker: level pill + units/day; tooltip says how it was measured and days to sell.
 function demandPill(m, units) {
   if (!m) return "n/a";
@@ -1118,7 +1120,7 @@ function demandPill(m, units) {
     ? `No estimate: ${m.note || "not enough data"}.${m.units_listed ? ` ${m.units_listed} listed now` : ""}${m.typical_listed ? `, ~${m.typical_listed} typically` : ""}.`
     : `~${m.units_per_day} sold/day${m.lo80 != null ? ` (80% range ${m.lo80}–${m.hi80})` : ""}, trust: ${m.trust || "?"}. ${m.note || ""}${m.days_to_sell !== null ? ` Selling ${units} at 25% of the low end: ~${m.days_to_sell} day(s).` : ""}${m.units_listed ? ` ${m.units_listed} listed now.` : ""}`;
   return h("span", { title: tip }, h("span", { class: "pill " + cls }, m.level),
-    m.units_per_day !== null ? h("span", { class: "muted" }, ` ${m.units_per_day}/d${m.trust && m.trust !== "good" ? ` (${m.trust})` : ""}${m.days_to_sell !== null ? ` · ${m.days_to_sell}d` : ""}`) : null);
+    m.units_per_day !== null ? h("span", { class: "muted" }, ` ${perDay(m.units_per_day)}/d${m.trust && m.trust !== "good" ? ` (${m.trust})` : ""}${m.days_to_sell !== null ? ` · ${m.days_to_sell}d` : ""}`) : null);
 }
 
 // ── 4b. Neutral <-> faction auction house flips ─────────────────────────────
