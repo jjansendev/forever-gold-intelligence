@@ -32,7 +32,14 @@ local function finish(state, message)
     current.status = state
     current.complete = (state == "complete")
     current.tEnd = ns.now()
-    current.count = #current.entries
+    -- identical listings (same item, stack, buyout, bid, quality, level, link) were kept once:
+    -- write how many there were as an 8th field (",n"), only when n > 1. About half the rows of a
+    -- full scan are repeats, so this roughly halves the SavedVariables. The app expands them again.
+    for idx, n in pairs(current.mult or {}) do current.entries[idx] = current.entries[idx] .. "," .. n end
+    current.seen, current.mult = nil, nil
+    current.merged = 1                       -- format marker for the app's importer
+    current.rows = #current.entries
+    current.count = current.listings or #current.entries
     table.insert(GoldIntelDB.scans, current)
     local keep = GoldIntelDB.settings.keepScans or 2
     while #GoldIntelDB.scans > keep do table.remove(GoldIntelDB.scans, 1) end
@@ -41,7 +48,7 @@ local function finish(state, message)
         current.rowErrors, tostring(current.firstError)))
     end
   end
-  local saved = current and #current.entries or 0
+  local saved = current and (current.count or #current.entries) or 0
   if current and state == "complete" and ns.afterFullScan then ns.afterFullScan() end
   current = nil
   setState(state, message)
@@ -75,6 +82,7 @@ function ns.startScan(auto)
     faction = string.lower(UnitFactionGroup("player") or "unknown"),
     zone = GetZoneText(), subzone = GetSubZoneText(),
     entries = {}, status = "requesting", rowErrors = 0, skipped = 0, me = UnitName("player"),
+    seen = {}, mult = {}, listings = 0,      -- merging identical rows (not saved: cleared in finish)
   }
   local house = ns.detectHouse()
   current.neutral = house.neutral
@@ -147,7 +155,19 @@ local function processBatch(i, total)
   while idx < total and idx < i + cap do
     local ok, row = pcall(readRow, idx, wantLinks)
     if ok then
-      if row then current.entries[#current.entries + 1] = row else current.skipped = current.skipped + 1 end
+      if row then
+        current.listings = current.listings + 1
+        local at = current.seen[row]
+        if at then
+          current.mult[at] = (current.mult[at] or 1) + 1
+        else
+          local n = #current.entries + 1
+          current.entries[n] = row
+          current.seen[row] = n
+        end
+      else
+        current.skipped = current.skipped + 1
+      end
     else
       current.rowErrors = current.rowErrors + 1
       if not current.firstError then current.firstError = "row " .. idx .. ": " .. tostring(row) end
@@ -161,7 +181,7 @@ local function processBatch(i, total)
   ns.emit("SCAN")
   if idx >= total then
     finish("complete", string.format("Scan complete: %d listings (%d skipped, %d unreadable)",
-      #current.entries, current.skipped, current.rowErrors))
+      current.listings, current.skipped, current.rowErrors))
   else
     C_Timer.After(0, function()
       local ok, err = pcall(processBatch, idx, total)

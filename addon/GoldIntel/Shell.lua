@@ -515,9 +515,28 @@ local function refresh()
   win.subtitle:SetText((c and c.info and c.info.name or "") .. "  ·  " .. (ns.scan.ahOpen and ((here == "neutral" and "Neutral" or (here:sub(1, 1):upper() .. here:sub(2))) .. " AH") or (BY[cur].label)))
   setNavSelected()
 end
-Sh.refresh = ns.timed("Gold Intel window refresh", refresh)
+Sh.refresh = ns.timed("Gold Intel window refresh", function(...)
+  Sh.lastFull = GetTime and GetTime() or 0
+  return refresh(...)
+end)
 Sh.refreshSoon = ns.coalesce(function() Sh.refresh() end, 0.15)
 ns.refreshUI = Sh.refresh
+
+-- The 1-second tick: only the badges (gold, session, data age), which are cheap. Lists, the action
+-- bar and the pages are rebuilt on events (bags, AH, mail, money, the addon's own messages; see
+-- the bottom of this file), debounced. Pages that show a running clock (Home, Scan, Farm) still
+-- update each second; everything else gets a full refresh at most every FALLBACK seconds as a safety
+-- net (ages like "5 m ago", anything an event didn't cover).
+local TIMED = { Home = true, Scan = true, Farm = true }
+Sh.FALLBACK = 10
+function Sh.tick()
+  if not win or not win:IsShown() then return end
+  local now = GetTime and GetTime() or 0
+  if TIMED[cur] or now - (Sh.lastFull or 0) >= Sh.FALLBACK then return Sh.refresh() end
+  local ok, err = pcall(refreshBadges)
+  if not ok then ns.logError("badges", err) end
+  Sh.ticks = (Sh.ticks or 0) + 1
+end
 
 -- ── pages ──────────────────────────────────────────────────────────────────
 function Sh.go(key, sub)
@@ -644,11 +663,11 @@ function Sh.build()
   bar.alt:SetPoint("LEFT", bar.main, "RIGHT", 6, 0)
   bar.alt:SetScript("OnClick", function(self) if self.run then self.run() end end)
   win.bar = bar
-  -- one-second tick for timers (cooldowns, session clock, scan progress)
+  -- one-second tick: badges and clocks only (Sh.tick); the rest refreshes on events
   local acc = 0
   win:SetScript("OnUpdate", function(_, dt)
     acc = acc + dt
-    if acc >= 1 then acc = 0; Sh.refresh() end
+    if acc >= 1 then acc = 0; Sh.tick() end
   end)
   win:HookScript("OnShow", function() Sh.refresh() end)
   layout()
@@ -725,6 +744,25 @@ for _, m in ipairs({ "SCAN", "SESSION", "PROFESSIONS", "RECIPES", "DIAGNOSTICS",
   ns.listen(m, Sh.refreshSoon)
 end
 ns.on("PLAYER_MONEY", function() Sh.refreshSoon() end)
+
+-- Game events that change what the window shows: one refresh 0.15 s after the first of a burst
+-- (BAG_UPDATE fires per bag, the AH and mail several times per action), through the same debounce
+-- as the addon's own messages and PLAYER_MONEY above. Registered one by one with pcall: an event this
+-- client doesn't have is skipped instead of breaking the addon.
+Sh.refreshEvent = function() if win and win:IsShown() then Sh.refreshSoon() end end
+Sh.EVENTS = { "BAG_UPDATE", "BAG_UPDATE_DELAYED",
+  "OWNED_AUCTIONS_UPDATED", "AUCTION_HOUSE_AUCTION_CREATED", "AUCTION_CANCELED", "AUCTION_HOUSE_PURCHASE_COMPLETED",
+  "COMMODITY_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED",
+  "COMMODITY_PURCHASE_SUCCEEDED", "COMMODITY_PURCHASE_FAILED", "AUCTION_HOUSE_THROTTLED_SYSTEM_READY",
+  "MAIL_SHOW", "MAIL_INBOX_UPDATE", "MAIL_CLOSED", "MAIL_SEND_SUCCESS", "MERCHANT_SHOW", "MERCHANT_CLOSED" }
+do
+  local ef = CreateFrame("Frame")
+  Sh.eventsRegistered = {}
+  for _, e in ipairs(Sh.EVENTS) do
+    if pcall(ef.RegisterEvent, ef, e) then Sh.eventsRegistered[#Sh.eventsRegistered + 1] = e end
+  end
+  ef:SetScript("OnEvent", function() Sh.refreshEvent() end)
+end
 
 -- ── first-run guide ────────────────────────────────────────────────────────
 local GUIDE = {

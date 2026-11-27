@@ -54,10 +54,18 @@ def _int(v, default=None):
 
 
 def parse_scan_row(row: str):
-    """'itemID,count,buyoutTotal,minBid,quality,level,itemString' -> dict (raises ValueError)."""
+    """'itemID,count,buyoutTotal,minBid,quality,level,itemString[,n]' -> dict (raises ValueError).
+    n (addon 0.10.8+, scans marked merged=1): how many identical listings this row stands for;
+    absent = 1 (older scans wrote one row per listing). itemStrings use ':' so never hold a comma."""
     parts = row.split(",", 6)
     if len(parts) < 4:
         raise ValueError("too few fields")
+    times = 1
+    if len(parts) > 6 and "," in parts[6]:
+        parts[6], n = parts[6].rsplit(",", 1)
+        times = int(n)
+        if times <= 0:
+            raise ValueError("bad listing count")
     item_id, count, buyout, min_bid = (int(p) for p in parts[:4])
     quality = _int(parts[4]) if len(parts) > 4 and parts[4] else None
     level = _int(parts[5]) if len(parts) > 5 and parts[5] else None
@@ -69,7 +77,7 @@ def parse_scan_row(row: str):
         if len(f) > 7 and f[7] not in ("", "0"):
             variant = f"sfx:{f[7]}"
     return {"item_id": item_id, "count": count, "buyout": buyout, "min_bid": min_bid,
-            "quality": quality, "level": level, "variant": variant}
+            "quality": quality, "level": level, "variant": variant, "times": times}
 
 
 def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str | None = None,
@@ -429,9 +437,12 @@ def _import_scan(repo, ing: IngestService, sc: dict, ruleset: str, default_regio
             rejected += 1
             continue
         unit = r["buyout"] // r["count"] if r["buyout"] > 0 else None
-        observations.append({"item_id": r["item_id"], "variant": r["variant"], "quantity": r["count"],
-                             "unit_buyout": unit, "bid": r["min_bid"] or None, "item_level": r["level"],
-                             "auction_ref": f"gi:{sc.get('id')}:{idx}"})
+        # a merged row stands for `times` identical listings: expand it back to one observation each,
+        # so the database holds exactly what an unmerged scan gave (refs stay unique per listing)
+        for k in range(r["times"]):
+            observations.append({"item_id": r["item_id"], "variant": r["variant"], "quantity": r["count"],
+                                 "unit_buyout": unit, "bid": r["min_bid"] or None, "item_level": r["level"],
+                                 "auction_ref": f"gi:{sc.get('id')}:{idx}" + (f":{k}" if k else "")})
     payload = json.dumps({"observed_at": _ms(sc.get("t") or 0), "complete": status == "complete",
                           "observations": observations}, sort_keys=True).encode()
     res = ing.import_bytes("addon", payload, parser="json", market_id=m.market_id, scope="all",
