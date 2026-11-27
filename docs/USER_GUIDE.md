@@ -21,6 +21,11 @@ When a tool shows nothing, the Flipping page lists why (e.g. "needs 7+ days of h
 - **Confidence (0–1)** combines source, number of snapshots, market depth and age. Hover it for the formula.
 - **Demand/day*** is an *estimate*. It counts listings that disappeared early between Blizzard snapshots, which includes cancellations, so treat it as an upper bound.
 - **Observed vs estimated:** farming "coin looted" is observed. "Item value" and "net GPH" assume your loot sells at today's market value.
+- **Price safeguards.** A sell price is only trusted when something backs it up:
+  - **Spikes:** anything you'll sell (crafted items, loot, routes) that's 5× or more above its 30-day median is valued at the median. Flipping pages do the same when only one or two listings, or far fewer units than usual, were seen.
+  - **Unverified** (red pill on a recipe): the sell price comes from the latest scan alone (under 3 days of history here), or is 5× or more above what the item usually sells for on the other auction houses while this house has under 3 days of history. Budget plans leave these out and list them under "Held back"; tick **Include unverified** to plan them anyway.
+  - **Check** (yellow pill): a return above 300%, the item far above other houses with under a week of history here, or a material currently 5× above its usual price (its cost is probably overstated). Hover the pill for details.
+  - **Neutral/Faction:** an item is skipped when the selling house has one or two listings and too little history to confirm the price.
 - **Profits are never guarantees.** Every profit row lists its assumptions. The main ones are the deposit (unknown for Forever, so excluded) and the sell-through rate.
 
 ## Sections

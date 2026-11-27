@@ -178,3 +178,44 @@ def test_crafted_items_are_not_valued_at_a_price_spike():
     from goldintel.market.analysis import analyse_item
     a = analyse_item(repo, svc.h, M, str(BAND), NOW)                               # 5 listings, but far fewer than usual
     assert a.market_value == 10 and any(f.code == "lone_high_listing" for f in a.flags)
+
+
+def test_safeguards_hold_back_unverifiable_sell_prices():
+    from goldintel.markets import canonical_market as cm
+    svc = build()
+    repo, ing = svc.repo, IngestService(svc.repo, clock=lambda: NOW)
+    NEW, CHEAP, ODD = 9_300_020, 9_300_021, 9_300_022
+    other = cm("us", "pvp", "alliance")
+    repo.upsert_market(other)
+    for d in range(6, -1, -1):                                         # other house: ODD sells for ~50c, for days
+        ing.import_bytes("addon", json.dumps({"observed_at": NOW - d * DAY_MS - H, "complete": True, "observations": [
+            {"item_id": ODD, "quantity": 5, "unit_buyout": 50, "auction_ref": f"o{d}:{k}"} for k in range(10)]}).encode(),
+            parser="json", market_id=other.market_id, scope="all")
+    ing.import_bytes("addon", json.dumps({"observed_at": NOW - H // 2, "complete": True, "observations": [
+        {"item_id": BAR, "quantity": 10, "unit_buyout": 100, "auction_ref": "nb"},
+        {"item_id": CHEAP, "quantity": 20, "unit_buyout": 10, "auction_ref": "c1"},
+        {"item_id": NEW, "quantity": 1, "unit_buyout": 9000, "auction_ref": "n1"},       # seen today only
+        {"item_id": ODD, "quantity": 1, "unit_buyout": 8000, "auction_ref": "d1"}]}).encode(),  # here: 160x elsewhere
+        parser="json", market_id=M, scope="all")
+    pid = repo.profession_id("Engineering")
+    repo.upsert_recipe(recipe_id=3, name="Gadget", profession_id=pid, reagents=[(CHEAP, 1)], outputs=[(NEW, 1, 1)],
+                       source="test", verification="confirmed")
+    repo.upsert_recipe(recipe_id=4, name="Oddity", profession_id=pid, reagents=[(CHEAP, 1)], outputs=[(ODD, 1, 1)],
+                       source="test", verification="confirmed")
+    svc.refresh_rollups(NOW - 10 * DAY_MS)
+    from goldintel.market.analysis import invalidate
+    invalidate()
+    r = svc.crafting(M, budget=100_000, sell_days=3)
+    rows = {x["name"]: x for x in r["all"]}
+    assert [c["code"] for c in rows["Gadget"]["checks"] if c["level"] == "block"] == ["no_price_history"]
+    assert [c["code"] for c in rows["Oddity"]["checks"] if c["level"] == "block"] == ["far_above_other_houses"]
+    assert "160x" in next(c["detail"] for c in rows["Oddity"]["checks"] if c["code"] == "far_above_other_houses")
+    assert any(c["code"] == "extreme_return" for c in rows["Gadget"]["checks"])
+    assert not [c for c in rows["Bolts"]["checks"] if c["level"] == "block"]        # 7 days of its own history
+    p = r["budget_plan"]
+    planned = {c["name"] for c in p["crafts"]}
+    assert "Gadget" not in planned and "Oddity" not in planned and "Bolts" in planned
+    held = {x["recipe"] for x in p["skipped"] if x.get("check")}
+    assert held == {"Gadget", "Oddity"}
+    p2 = svc.crafting(M, budget=100_000, sell_days=3, include_unverified=True)["budget_plan"]
+    assert {"Gadget", "Oddity"} <= {c["name"] for c in p2["crafts"]}

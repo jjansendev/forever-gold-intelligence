@@ -10,6 +10,7 @@ from ..market.analysis import analyse_item
 from ..market.history import HistoryService, epoch_day
 from ..models import make_item_key
 from .profit import CraftResult, Recipe, calculate
+from .safeguards import craft_checks
 from .valuation import PriceProvider
 
 
@@ -21,6 +22,7 @@ class RankedCraft:
     volatility: float | None
     est_days_to_sell: float | None
     reasons: list[str]
+    checks: list[dict] | None = None
 
     def to_dict(self) -> dict:
         r = self.result
@@ -31,7 +33,7 @@ class RankedCraft:
             "complete": r.complete, "missing": r.missing, "assumptions": r.assumptions,
             "data_as_of": r.data_as_of, "confidence": r.confidence, "score": round(self.score, 4),
             "liquidity_units_per_day": self.liquidity_units_per_day, "volatility": self.volatility,
-            "est_days_to_sell": self.est_days_to_sell, "reasons": self.reasons,
+            "est_days_to_sell": self.est_days_to_sell, "reasons": self.reasons, "checks": self.checks or [],
             "reagents": [{"item_id": x.item_id, "quantity": x.quantity, "unit_cost": x.unit_cost, "total": x.total,
                           "method": x.price.method if x.price else None, "source": x.price.source if x.price else None,
                           "observed_at": x.price.observed_at if x.price else None} for x in r.reagents],
@@ -55,6 +57,7 @@ def rank(repo: SQLiteRepository, history: HistoryService, recipes: list[Recipe],
          reagent_prices: PriceProvider, output_prices: PriceProvider, fee_model: FeeModel, house_type: str,
          capital: int | None = None, crafts: int = 1) -> dict:
     rows: list[RankedCraft] = []
+    memo: dict = {}
     for rc in recipes:
         res = calculate(rc, reagent_prices=reagent_prices, output_prices=output_prices, fee_model=fee_model,
                         house_type=house_type, crafts=crafts, vendor_sell=_vendor_sell(repo, rc))
@@ -63,7 +66,8 @@ def rank(repo: SQLiteRepository, history: HistoryService, recipes: list[Recipe],
         demand = a.demand.get("units_per_day")
         days = round(main.qty_min * crafts / (demand * 0.25), 1) if demand else None
         reasons = [f.detail for f in a.flags if f.severity != "info"]
-        rows.append(RankedCraft(res, 0.0, demand, a.volatility_30d, days, reasons))
+        checks = craft_checks(repo, history, market_id, now, res, a.days_of_history or 0, memo)
+        rows.append(RankedCraft(res, 0.0, demand, a.volatility_30d, days, reasons, checks))
     complete = [r for r in rows if r.result.complete]
     profitable = [r for r in complete if (r.result.profit or 0) > 0]
     maxp = max((r.result.profit for r in profitable), default=1) or 1

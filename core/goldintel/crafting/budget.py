@@ -68,11 +68,15 @@ class _Ladder:
 
 def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: int, *, sell_days: int = 3,
          max_share: float = 0.5, held: dict[int, int] | None = None, names: dict | None = None,
-         max_crafts: int | None = None) -> dict:
+         max_crafts: int | None = None, include_unverified: bool = False) -> dict:
     held = dict(held or {})
     pool, skipped = [], []
     for r in ranked:
         if not r["complete"] or (r["profit"] or 0) <= 0 or not r["outputs"]:
+            continue
+        blocked = [c for c in r.get("checks") or [] if c["level"] == "block"]
+        if blocked and not include_unverified:
+            skipped.append({"recipe": r["name"], "why": "price not verified: " + blocked[0]["detail"], "check": True})
             continue
         if any(x["method"] == "crafted_cost" for x in r["reagents"]):
             skipped.append({"recipe": r["name"], "why": "needs a part you craft yourself: craft the part first"})
@@ -144,7 +148,8 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
                        "cost": p["spent"], "net": round(p["net"] * p["crafts"]), "profit": round(p["net"] * p["crafts"] - p["spent"]),
                        "output_item": r["outputs"][0]["item_id"], "units": round(r["outputs"][0]["expected_qty"] * p["crafts"], 1),
                        "capped_by": None if p["crafts"] < p["cap"] else ("your max crafts" if p["by_you"] else
-                                    "demand" if p["demand_known"] else "unknown demand (3 crafts)")})
+                                    "demand" if p["demand_known"] else "unknown demand (3 crafts)"),
+                       "checks": [c for c in r.get("checks") or [] if c["level"] != "info"]})
         for x in r["reagents"]:
             n = need.setdefault(x["item_id"], {"item_id": x["item_id"], "name": (names or {}).get(str(x["item_id"])),
                                                "need": 0, "source": "vendor" if (x["method"] or "").startswith("vendor") else "auction"})
@@ -170,4 +175,5 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
     return {"budget": budget, "spend": spend, "spend_before_held": budget - left, "left": budget - spend,
             "profit": sum(c["profit"] for c in crafts), "crafts": crafts, "shopping": shopping,
             "sell_days": sell_days, "max_share": max_share, "max_crafts": max_crafts, "skipped": skipped,
+            "include_unverified": include_unverified,
             "limited": [{"recipe": k, "why": v} for k, v in limited.items() if not any(c["name"] == k for c in crafts)][:20]}

@@ -101,6 +101,9 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
         return None, [f"no current or historical price at the {sname} house"]
     if any(f.code == "possible_manipulation" for f in sell.flags):
         return None, [f"possible manipulation at the {sname} house"]
+    if len(candidates) == 1 and sell.days_of_history < MIN_HISTORY_FOR_MEDIAN and (sell.listings or 0) <= 2:
+        # price safeguard: one or two listings and no history means nothing confirms the sell price
+        return None, [f"sell price not verified: only {sell.listings or 0} listing(s) and too little history at the {sname} house"]
     sell_unit, basis = min(candidates, key=lambda c: c[0])
 
     cut_rate = fee_model.cut_rate.get(sell_house_type, max(fee_model.cut_rate.values()))

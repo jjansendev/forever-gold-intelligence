@@ -1468,6 +1468,14 @@ async function charSelect(key, allowAll = true) {
     byLevel.map((c) => h("option", { value: c.character_id, selected: String(c.character_id) === String(cur) }, `${c.name} (${c.level ?? "?"})`)));
 }
 
+// Price safeguards: "unverified" (kept out of budget plans) or "check" (look in game first).
+function priceChecks(list) {
+  const shown = (list || []).filter((c) => c.level !== "info");
+  if (!shown.length) return null;
+  const block = shown.some((c) => c.level === "block");
+  return h("span", { class: "pill " + (block ? "bad" : "warn"), style: { marginLeft: "6px", cursor: "help" },
+    title: shown.map((c) => "• " + c.detail).join("\n") }, block ? "unverified" : "check");
+}
 route("crafting", "Crafting Profits", async () => {
   if (!state.market) return noMarket();
   const ch = await charSelect("craft.char");
@@ -1477,6 +1485,7 @@ route("crafting", "Crafting Profits", async () => {
   const maxShare = h("input", { type: "number", min: 5, max: 100, step: 5, value: store.get("craft.share", 50), style: { width: "60px" } });
   const useHeld = h("input", { type: "checkbox", checked: store.get("craft.held", true) });
   const maxCrafts = h("input", { type: "number", min: 1, step: 1, placeholder: "no limit", value: store.get("craft.maxcrafts", 20), style: { width: "70px" } });
+  const unverified = h("input", { type: "checkbox", checked: store.get("craft.unverified", false) });
   const planEl = h("div", {});
   const crafts = h("input", { type: "number", min: 1, value: store.get("craft.n", 5), style: { width: "70px" }, onchange: () => store.set("craft.n", Math.max(1, +crafts.value || 1)) });
   // materials for N crafts of a recipe; AH ones get a price limit 5% over the price this page used
@@ -1525,7 +1534,7 @@ route("crafting", "Crafting Profits", async () => {
       return;
     }
     out.replaceChildren(table([
-      { key: "name", label: "Recipe" }, { key: "profession", label: "Profession" },
+      { key: "name", label: "Recipe", render: (r) => h("span", {}, r.name, priceChecks(r.checks)) }, { key: "profession", label: "Profession" },
       { key: "material_cost", label: "Materials", num: true, render: (r) => money(r.material_cost) },
       { key: "net_revenue", label: "Net revenue", num: true, render: (r) => money(r.net_revenue), tip: "Sale value minus AH cut (and deposit if known)" },
       { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
@@ -1535,7 +1544,8 @@ route("crafting", "Crafting Profits", async () => {
       { key: "liquidity_units_per_day", label: "Demand/day*", num: true, render: (r) => r.liquidity_units_per_day ?? "n/a" },
       { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
       { key: "data_as_of", label: "Data", render: (r) => fresh(r.data_as_of) },
-      { key: "cart", label: "", render: craftButton }], ofProf(data[tab]), { id: "craft." + tab, detail: (r) => r.explain + (r.reasons.length ? "\n\nMarket flags: " + r.reasons.join("; ") : ""),
+      { key: "cart", label: "", render: craftButton }], ofProf(data[tab]), { id: "craft." + tab, detail: (r) => r.explain + (r.reasons.length ? "\n\nMarket flags: " + r.reasons.join("; ") : "")
+          + ((r.checks || []).length ? "\n\nPrice checks: " + r.checks.map((c) => c.detail).join("; ") : ""),
         empty: tab === "incomplete" ? "Every recipe is fully priced." : "No recipes in this list. Recipes come from your characters' profession windows (addon)." }));
   }
   // your saved crafting plan: stays until you plan new crafts or clear it
@@ -1582,14 +1592,14 @@ route("crafting", "Crafting Profits", async () => {
 
   async function load() {
     store.set("craft.char", ch.value); store.set("craft.method", method.value); store.set("craft.capital", capital.value);
-    store.set("craft.selldays", +sellDays.value); store.set("craft.share", +maxShare.value); store.set("craft.held", useHeld.checked);
+    store.set("craft.selldays", +sellDays.value); store.set("craft.share", +maxShare.value); store.set("craft.held", useHeld.checked); store.set("craft.unverified", unverified.checked);
     store.set("craft.maxcrafts", maxCrafts.value ? Math.max(1, Math.round(+maxCrafts.value)) : "");
     out.replaceChildren(loading("Pricing recipes…"));
     try {
       const cap = capital.value ? parseMoney(capital.value) : "";
       if (capital.value && !cap) { out.replaceChildren(h("div", { class: "card empty" }, "Couldn't read the budget. Use e.g. 500g, 120g 50s or 25000 (copper).")); return; }
       const plan = cap && (planning || !saved);
-      data = await api("/api/crafting?" + mq(`&method=${method.value}&character=${ch.value}&capital=${cap}` + (plan ? `&budget=${cap}&sell_days=${sellDays.value}&max_share=${Math.min(100, Math.max(5, +maxShare.value || 50)) / 100}&use_held=${useHeld.checked ? 1 : 0}${maxCrafts.value ? `&max_crafts=${Math.max(1, Math.round(+maxCrafts.value))}` : ""}&profession=${encodeURIComponent(profSel.value || store.get("craft.prof", ""))}` : "")));
+      data = await api("/api/crafting?" + mq(`&method=${method.value}&character=${ch.value}&capital=${cap}` + (plan ? `&budget=${cap}&sell_days=${sellDays.value}&max_share=${Math.min(100, Math.max(5, +maxShare.value || 50)) / 100}&use_held=${useHeld.checked ? 1 : 0}&unverified=${unverified.checked ? 1 : 0}${maxCrafts.value ? `&max_crafts=${Math.max(1, Math.round(+maxCrafts.value))}` : ""}&profession=${encodeURIComponent(profSel.value || store.get("craft.prof", ""))}` : "")));
       planEl.replaceChildren(data.budget_plan ? budgetCard(data.budget_plan) : "");
       if (data.budget_plan) planEl.scrollIntoView({ block: "nearest" });
       const keep = profSel.value || store.get("craft.prof", "");
@@ -1599,7 +1609,7 @@ route("crafting", "Crafting Profits", async () => {
   }
   [ch, method].forEach((x) => x.addEventListener("change", load));
   profSel.addEventListener("change", () => { store.set("craft.prof", profSel.value); if (data && data.budget_plan) { planning = true; load(); } else if (data) show(); });
-  [sellDays, useHeld, maxCrafts].forEach((x) => x.addEventListener("change", () => { if (capital.value && (planning || !saved)) load(); }));
+  [sellDays, useHeld, maxCrafts, unverified].forEach((x) => x.addEventListener("change", () => { if (capital.value && (planning || !saved)) load(); }));
   function budgetCard(p) {
     const nmb = (id) => (data.item_names || {})[String(id)] || "item " + id;
     const addAll = async () => {
@@ -1622,7 +1632,7 @@ route("crafting", "Crafting Profits", async () => {
         h("div", {}, h("div", { class: "sub" }, "Crafts"), h("div", { class: "kpi" }, String(p.crafts.reduce((a, c) => a + c.crafts, 0))))),
       p.crafts.length ? h("div", {},
         h("h4", { style: { margin: "12px 0 4px" } }, "What to craft"),
-        table([{ key: "name", label: "Recipe" }, { key: "profession", label: "Profession" }, { key: "crafts", label: "Crafts", num: true },
+        table([{ key: "name", label: "Recipe", render: (c) => h("span", {}, c.name, priceChecks(c.checks)) }, { key: "profession", label: "Profession" }, { key: "crafts", label: "Crafts", num: true },
           { key: "units", label: "Makes", num: true, render: (c) => `${c.units} ${nmb(c.output_item)}` },
           { key: "cost", label: "Materials", num: true, render: (c) => money(c.cost) },
           { key: "net", label: "Sells for (after cut)", num: true, render: (c) => money(c.net) },
@@ -1640,7 +1650,11 @@ route("crafting", "Crafting Profits", async () => {
         h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "8px" } },
           h("button", { class: "primary", onclick: addAll }, saved ? "Replace my plan & add to cart" : "Save plan & add to cart")))
         : h("div", { class: "empty" }, "Nothing worth crafting with this budget right now: no fully priced recipe makes money at the prices you'd pay."),
-      p.skipped.length ? h("p", { class: "note" }, "Left out: " + p.skipped.slice(0, 6).map((x) => `${x.recipe} (${x.why})`).join("; ") + (p.skipped.length > 6 ? "…" : "")) : null,
+      p.skipped.some((x) => x.check) ? h("p", { class: "note", style: { color: "var(--warn)" } },
+        `Held back, price not verified (${p.skipped.filter((x) => x.check).length}): `,
+        ...p.skipped.filter((x) => x.check).slice(0, 5).map((x, i) => h("span", { title: x.why, style: { cursor: "help", textDecoration: "underline dotted" } }, (i ? ", " : "") + x.recipe)),
+        `. Their sell price has nothing to check it against (too little history, or far above other auction houses). Tick "Include unverified" to plan them anyway.`) : null,
+      p.skipped.some((x) => !x.check) ? h("p", { class: "note" }, "Left out: " + p.skipped.filter((x) => !x.check).slice(0, 6).map((x) => `${x.recipe} (${x.why})`).join("; ")) : null,
       p.limited.length ? h("p", { class: "note" }, "Not planned: " + p.limited.slice(0, 6).map((x) => `${x.recipe} (${x.why})`).join("; ")) : null);
   }
   loadSaved().then(load);
@@ -1649,6 +1663,7 @@ route("crafting", "Crafting Profits", async () => {
       h("label", { title: "Most of the budget for one recipe" }, "Max per recipe %", maxShare),
       h("label", { title: "The most crafts of one recipe the plan suggests: how many you're willing to make and sell. Empty = no limit (demand still caps it)." }, "Max crafts", maxCrafts),
       h("label", { title: "Take what your characters already hold (bags, bank, mail) off the shopping list" }, useHeld, " Use what I have"),
+      h("label", { title: "Also plan recipes whose sell price can't be checked (marked 'unverified'): too little history here, or far above other auction houses" }, unverified, " Include unverified"),
       h("label", { title: "+ Cart adds the materials for this many crafts" }, "Crafts", crafts), h("button", { class: "primary", onclick: () => { planning = !!capital.value.trim(); load(); } }, "Apply")),
     savedEl, planEl, summary, tabsEl, out, h("p", { class: "note" }, "Click a row for the full calculation with each price's source and age. Materials not listed right now use their 30-day median, and parts you can make yourself use their own material cost; each line says which. Missing prices are never treated as zero. * Demand is an estimate."));
 });

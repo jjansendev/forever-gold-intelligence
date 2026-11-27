@@ -1217,7 +1217,8 @@ class Services:
     def crafting(self, market_id: str, *, character_id: int | None = None, method: str = "current",
                  capital: int | None = None, user_costs: dict[int, int] | None = None, budget: int | None = None,
                  sell_days: int = 3, max_share: float = 0.5, use_held: bool = True,
-                 plan_profession: str | None = None, max_crafts: int | None = None) -> dict:
+                 plan_profession: str | None = None, max_crafts: int | None = None,
+                 include_unverified: bool = False) -> dict:
         recipes = self.repo.recipes()
         if character_id:
             known = self.repo.known_recipe_ids(character_id)
@@ -1245,7 +1246,8 @@ class Services:
                     held_by.setdefault(r["item_id"], {})[r["name"]] = r["q"]
             pool = [r for r in res["all"] if not plan_profession or r["profession"] == plan_profession]
             bp = budget_plan(self.repo, self.h, market_id, self.clock(), pool, budget,
-                             sell_days=sell_days, max_share=max_share, held=held, names=names, max_crafts=max_crafts)
+                             sell_days=sell_days, max_share=max_share, held=held, names=names, max_crafts=max_crafts,
+                             include_unverified=include_unverified)
             # who crafts what (characters that know the recipe; the one you picked first), and so
             # where each material has to go
             knows: dict[int, list[str]] = {}
