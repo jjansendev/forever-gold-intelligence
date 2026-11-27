@@ -77,7 +77,13 @@ class Services:
     def names(self, keys) -> dict[str, str | None]:
         ids = {split_item_key(k)[0] for k in keys}
         info = self.repo.items(ids)
-        return {k: (info.get(split_item_key(k)[0]) or {}).get("name") for k in keys}
+        missing = [i for i in ids if not (info.get(i) or {}).get("name")]
+        cat: dict = {}
+        for j in range(0, len(missing), 500):        # Forever's own item data (recipe database download)
+            chunk = missing[j:j + 500]
+            cat.update({r["item_id"]: r["name"] for r in self.repo.query(
+                f"SELECT item_id, name FROM catalog_item WHERE item_id IN ({','.join('?' * len(chunk))})", chunk)})
+        return {k: (info.get(split_item_key(k)[0]) or {}).get("name") or cat.get(split_item_key(k)[0]) for k in keys}
 
     def item_meta(self, item_id: int) -> dict:
         return self.repo.items([item_id]).get(item_id) or {}
@@ -516,8 +522,13 @@ class Services:
             if item not in cache:
                 a = analyse_item(self.repo, self.h, market_id, str(item), now)
                 v = a.market_value if a.live and a.market_value else a.hist_median_30d
-                cache[item] = Price(v, "AH now" if a.live and a.market_value else "AH 30-day median", a.observed_at,
-                                    a.demand.get("units_per_day"), a.units) if v else None
+                basis = "AH now" if a.live and a.market_value else "AH 30-day median"
+                med = a.hist_median_30d
+                if v and med and a.days_of_history >= 3 and v >= 5 * med:
+                    v, basis = med, "AH 30-day median (current price spiked)"
+                if v and (a.units or 0) <= 2 and a.days_of_history < 7:
+                    basis += " (thin)"            # one or two listings, little history: not a sell price
+                cache[item] = Price(v, basis, a.observed_at, a.demand.get("units_per_day"), a.units) if v else None
             return cache[item]
 
         items_info: dict[int, dict] = {}
@@ -1432,6 +1443,10 @@ class Services:
             rid = r["recipe_id"]
             if rid in exclude:
                 excluded.append({"recipe_id": rid, "name": r["name"], "why": "you removed it"})
+                continue
+            if (r.get("cooldown_ms") or 0) >= 10 * 60_000:
+                excluded.append({"recipe_id": rid, "name": r["name"],
+                                 "why": f"on a {r['cooldown_ms'] / 3_600_000:g} h cooldown: can't be used to level"})
                 continue
             if known_only and rid not in known:
                 excluded.append({"recipe_id": rid, "name": r["name"], "why": "not known by this character"})

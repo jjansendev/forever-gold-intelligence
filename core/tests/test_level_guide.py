@@ -87,3 +87,11 @@ def test_no_database_yet_says_so():
     repo.upsert_market(canonical_market("us", "pvp", "horde"))
     d = Services(repo, clock=lambda: NOW).leveling(M, None, "Alchemy", 150)
     assert d["plan"] is None and "recipe database" in d["note"]
+
+
+def test_cooldown_recipes_are_not_used_to_level():
+    svc = build()
+    svc.repo.conn.execute("UPDATE recipe_catalog SET cooldown_ms=3600000 WHERE recipe_id=1")
+    d = svc.leveling(M, None, "Enchanting", 100)
+    assert any(e["name"] == "Dusty Rod" and "cooldown" in e["why"] for e in d["excluded"])
+    assert all(l["recipe_name"] != "Dusty Rod" for l in (d["plan"] or {}).get("legs", []))

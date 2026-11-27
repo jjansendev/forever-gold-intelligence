@@ -16,7 +16,8 @@ from .app_repo import AppRepoMixin
 SCHEMA_VERSION = 6
 ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL"),
                  ("ingest_batch", "demand_prev", "INTEGER"),   # (v1, no longer used)
-                 ("ingest_batch", "demand2_prev", "INTEGER"),  # market/demand.py: paired batch, -1 = none
+                 ("ingest_batch", "demand2_prev", "INTEGER"),
+                 ("recipe_catalog", "cooldown_ms", "INTEGER"),  # transmutes, Mooncloth...  # market/demand.py: paired batch, -1 = none
                  ("content_event", "recurs", "TEXT")]          # events.py: None, 'weekly:<weekday>' or 'dmf'
 
 

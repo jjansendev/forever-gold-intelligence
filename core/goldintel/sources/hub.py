@@ -190,10 +190,12 @@ def import_recipe_catalog(repo: SQLiteRepository, payload: dict) -> int:
     rows = [(r["id"], r["name"], r["profession"], r["skill"], json.dumps(r["reagents"]),
              (r.get("makes") or [None, None])[0], (r.get("makes") or [None, None])[1], r.get("orange"),
              r.get("orange_source"), r["yellow"], r["green"], r["grey"], r.get("learn") or "trainer",
-             r.get("teach_item"), r.get("teach_skill"), build) for r in payload["recipes"]]
+             r.get("teach_item"), r.get("teach_skill"), build, r.get("cooldown_ms")) for r in payload["recipes"]]
     c = repo.conn
     c.execute("DELETE FROM recipe_catalog")
-    c.executemany("INSERT OR REPLACE INTO recipe_catalog VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    c.executemany("""INSERT OR REPLACE INTO recipe_catalog (recipe_id, name, profession, skill_line, reagents, makes_item,
+                     makes_qty, orange, orange_source, yellow, green, grey, learn, teach_item, teach_skill, build,
+                     cooldown_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
     c.execute("DELETE FROM catalog_item")
     c.executemany("INSERT OR REPLACE INTO catalog_item VALUES (?,?,?,?)",
                   [(int(k), v.get("name"), v.get("buy"), v.get("sell")) for k, v in (payload.get("items") or {}).items()])

@@ -72,7 +72,7 @@ class ShuffleEngine:
                 best = p
 
         p = self.ah(item)
-        if p:
+        if p and not p.basis.endswith("(thin)"):          # a lone listing isn't a price you can sell at
             consider(Plan("sell", item, p.value * (1 - self.cut),
                           {"price": p.value, "basis": p.basis, "cut": self.cut, "observed_at": p.observed_at,
                            "demand_per_day": p.demand_per_day, "units_listed": p.units_listed}))
@@ -163,12 +163,13 @@ class ShuffleEngine:
             if best is None or best.kind in ("sell", "vendor"):
                 continue                                   # nothing beats selling it as is
             profit = best.value - buy.value
-            if profit <= 0 or profit / buy.value < min_roi:
+            spend = buy.value + _co_spend(best)           # every input you buy, not just this one
+            if profit <= 0 or profit / spend < min_roi:
                 continue
             sells = _final_sales(best)
             found.append({"start_item": item, "buy": _plan_dict(buy), "route": _plan_dict(best),
-                          "demand": demand_summary(sells, buy),
-                          "profit_per_unit": round(profit, 1), "roi": round(profit / buy.value, 4),
+                          "demand": demand_summary(sells, buy), "spend_per_unit": round(spend, 1),
+                          "profit_per_unit": round(profit, 1), "roi": round(profit / spend, 4),
                           "steps": _count_steps(best), "professions": sorted(_professions(best)),
                           "needs_enchanting": _has(best, "disenchant"), "sells": sells,
                           "uses_disenchant_data": _has(best, "disenchant")})
@@ -177,12 +178,22 @@ class ShuffleEngine:
         by_sig: dict[tuple, dict] = {}
         for f in found:
             f["first_uses"] = f["route"].get("uses", 1) if f["route"]["kind"] == "craft" else 1
-            f["spend_per_run"] = f["buy"]["value"] * f["first_uses"]
+            f["spend_per_run"] = f["spend_per_unit"] * f["first_uses"]
             f["profit_per_run"] = round(f["profit_per_unit"] * f["first_uses"], 1)
             sig = _signature(f["route"])
             if sig not in by_sig or f["spend_per_run"] > by_sig[sig]["spend_per_run"]:
                 by_sig[sig] = f
-        return sorted(by_sig.values(), key=lambda s: -s["profit_per_run"])
+        # one row per thing you end up selling (and chain length): other inputs into the same product
+        # are listed as alternatives instead of filling the table with the same trade
+        by_product: dict[tuple, dict] = {}
+        for f in sorted(by_sig.values(), key=lambda s: -s["profit_per_run"]):
+            k = (tuple(sorted(x["item"] for x in f["sells"])), f["steps"])
+            if k in by_product:
+                by_product[k].setdefault("alternatives", []).append(
+                    {"start_item": f["start_item"], "profit_per_run": f["profit_per_run"], "roi": f["roi"]})
+            else:
+                by_product[k] = f
+        return list(by_product.values())
 
 
 DEMAND_SHARE = 0.25          # share of a market's estimated sales you can expect to win
@@ -268,3 +279,15 @@ def _final_sales(p: Plan, mult: float = 1.0) -> list[dict]:
     for c in p.children:
         out += _final_sales(c, mult * per * c.detail.get("qty", 1))
     return out
+
+
+def _co_spend(p: Plan) -> float:
+    """What else you buy per unit of the start item: co-reagents of every craft along the route."""
+    if p.kind == "craft":
+        need = p.detail.get("uses") or 1
+        total = sum((o.detail.get("qty") or 1) * o.value for o in p.detail.get("other_reagents") or []) / need
+        total += sum((c.detail.get("qty") or 1) / need * _co_spend(c) for c in p.children)
+        return total
+    if p.kind == "disenchant":
+        return sum((c.detail.get("qty") or 1) * _co_spend(c) for c in p.children)
+    return 0.0

@@ -73,6 +73,12 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
     """`exclude`: recipes you took out of the plan. `prefer`: recipes you swapped in; they're filled
     first (still within demand, max crafts, share and profit), and you've vouched for their price."""
     held = dict(held or {})
+    try:
+        cooldowns = {r["recipe_id"]: r["cooldown_ms"] for r in repo.query(
+            "SELECT recipe_id, cooldown_ms FROM recipe_catalog WHERE cooldown_ms > 0")}
+    except Exception:  # noqa: BLE001 - no recipe database yet
+        cooldowns = {}
+    cd_limits: dict[str, str] = {}
     exclude, prefer = set(exclude or ()), set(prefer or ()) - set(exclude or ())
     pool, skipped, removed = [], [], []
     for r in ranked:
@@ -95,6 +101,12 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
         by_you = bool(max_crafts and cap > max_crafts)
         if by_you:
             cap = max_crafts                         # your limit: how many you're willing to make and sell
+        cd = cooldowns.get(r["recipe_id"])
+        if cd and cd >= 60_000:                      # transmutes, Mooncloth: one per cooldown
+            n_cd = max(1, int(sell_days * 86_400_000 // cd))
+            if n_cd < cap:
+                cap = n_cd
+                cd_limits[r["name"]] = f"{cd / 3_600_000:g} h cooldown: {n_cd} craft(s) in {sell_days} day(s)"
         pool.append({"r": r, "net": net_per_craft, "cap": cap, "demand_known": bool(d), "by_you": by_you,
                      "crafts": 0, "spent": 0, "pref": r["recipe_id"] in prefer})
 
@@ -113,6 +125,7 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
         return ladders[iid]
 
     left, steps, limited = budget, 0, {}
+    limited.update(cd_limits)
     per_cap = budget * max_share
     while steps < 20_000:
         steps += 1
@@ -155,7 +168,8 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
         crafts.append({"recipe_id": r["recipe_id"], "name": r["name"], "profession": r["profession"], "crafts": p["crafts"],
                        "cost": p["spent"], "net": round(p["net"] * p["crafts"]), "profit": round(p["net"] * p["crafts"] - p["spent"]),
                        "output_item": r["outputs"][0]["item_id"], "units": round(r["outputs"][0]["expected_qty"] * p["crafts"], 1),
-                       "capped_by": None if p["crafts"] < p["cap"] else ("your max crafts" if p["by_you"] else
+                       "capped_by": None if p["crafts"] < p["cap"] else ("cooldown" if r["name"] in cd_limits else
+                                    "your max crafts" if p["by_you"] else
                                     "demand" if p["demand_known"] else "unknown demand (3 crafts)"),
                        "checks": [c for c in r.get("checks") or [] if c["level"] != "info"],
                        "chosen": p["pref"], **_demand(r, r["outputs"][0]["expected_qty"] * p["crafts"])})
