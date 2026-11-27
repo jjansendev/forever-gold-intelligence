@@ -34,7 +34,7 @@ local function finish(state, message)
     current.tEnd = ns.now()
     current.count = #current.entries
     table.insert(GoldIntelDB.scans, current)
-    local keep = GoldIntelDB.settings.keepScans or 10
+    local keep = GoldIntelDB.settings.keepScans or 2
     while #GoldIntelDB.scans > keep do table.remove(GoldIntelDB.scans, 1) end
     if (current.rowErrors or 0) > 0 then
       ns.print(string.format("%d row(s) could not be read and were skipped. First: %s",

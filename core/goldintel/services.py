@@ -188,6 +188,7 @@ class Services:
                         "buy20_avg": (d20.get("20") or {}).get("avg"),
                         "current": a.market_value, "live": a.live, "observed_at": a.observed_at,
                         "avg_30d": a.hist_avg_30d, "trend_7d": a.trends["7d"], "units": a.units,
+                        "days_of_history": a.days_of_history,
                         "demand_per_day": a.demand.get("units_per_day"), "deviation": a.deviation_from_avg,
                         "confidence": a.confidence, "flags": [f.code for f in a.flags],
                         "profit_potential": _potential(a), "last_rollup_day": r["day"], "today": today})
@@ -288,6 +289,14 @@ class Services:
         mids = [r["market_id"] for r in self.repo.query(
             "SELECT DISTINCT p.market_id FROM price_daily p JOIN market m USING (market_id) WHERE p.item_key=? "
             "AND p.day>=? AND m.provisional=0", (item_key, today - 14))]
+        here_m = self.repo.get_market(market_id)
+
+        def same_realm(m: str) -> bool:     # items can't move between realms: only those houses are flips
+            o = self.repo.get_market(m)
+            if not here_m or not o:
+                return False
+            return (getattr(o, "region", None), getattr(o, "ruleset", None), getattr(o, "realm", None)) == \
+                (getattr(here_m, "region", None), getattr(here_m, "ruleset", None), getattr(here_m, "realm", None))
         here = analyse_item(self.repo, self.h, market_id, item_key, self.clock())
         buy = here.current_min if here.live else None
         out = []
@@ -299,7 +308,8 @@ class Services:
                    "market_value": a.market_value if a.live else None, "median_30d": a.hist_median_30d,
                    "current_min": a.current_min if a.live else None, "units": a.units if a.live else None,
                    "demand_per_day": a.demand.get("units_per_day"), "observed_at": a.observed_at, "cut_rate": cut}
-            if m != market_id and buy and sell:
+            row["same_realm"] = m == market_id or same_realm(m)
+            if m != market_id and buy and sell and row["same_realm"]:
                 net = sell * (1 - cut)
                 row["flip_profit"] = round(net - buy)
                 row["flip_roi"] = round((net - buy) / buy, 4)
@@ -1570,10 +1580,10 @@ class Services:
             out[label] = ledger.summary(self.repo, since=now - d * DAY_MS, until=now + 1, character_id=character_id)
         out["lifetime"] = ledger.summary(self.repo, since=0, until=now + 1, character_id=character_id)
         out["balances"] = ledger.balances(self.repo)
-        out["balance_history"] = ledger.balance_history(self.repo, character_id)
+        out["balance_history"] = ledger.balance_history(self.repo, character_id, since=now - days * DAY_MS)
         out["recent"] = self.repo.query(
             "SELECT t.*, c.name AS character FROM gold_transaction t LEFT JOIN character c USING (character_id) "
-            "ORDER BY occurred_at DESC LIMIT 200")
+            "WHERE (? IS NULL OR t.character_id=?) ORDER BY occurred_at DESC LIMIT 200", (character_id, character_id))
         hours = self.repo.one("SELECT SUM(ended_at-started_at) ms FROM farming_session WHERE ended_at IS NOT NULL")["ms"]
         farm_income = out["lifetime"]["by_group"].get("Farming (in)", 0)
         out["farming_gph_observed_raw"] = round(farm_income / (hours / 3_600_000)) if hours else None
@@ -1622,10 +1632,14 @@ class Services:
                                   WHERE market_id=? AND complete=1 AND scope='all' AND status='ok' AND source!='ahfyi'
                                   ORDER BY observed_at DESC LIMIT 2""", (market_id,))
         items = [x for x in self.search_items(market_id, limit=300) if x["live"]]
-        drops = sorted((x for x in items if x["deviation"] is not None and x["deviation"] <= -0.15
-                        and "thin_market" not in x["flags"]), key=lambda x: x["deviation"])[:5]
-        rises = sorted((x for x in items if x["deviation"] is not None and x["deviation"] >= 0.25
-                        and "thin_market" not in x["flags"]), key=lambda x: -x["deviation"])[:5]
+
+        def notable(x):            # real moves: a week+ of history, a real price, enough stock, a name
+            return (x["deviation"] is not None and "thin_market" not in x["flags"] and x.get("name")
+                    and (x.get("days_of_history") or 0) >= 7 and (x.get("current") or 0) >= 100
+                    and (x.get("units") or 0) >= 20)
+        drops = sorted((x for x in items if notable(x) and x["deviation"] <= -0.15), key=lambda x: x["deviation"])[:5]
+        rises = sorted((x for x in items if notable(x) and 0.25 <= x["deviation"] <= 5),
+                       key=lambda x: -x["deviation"])[:5]
         fl = self.flips(market_id, self.repo.get_setting("flip_strategy") or "balanced")
         buys = [x for x in fl["signals"] if x.get("signal") == "BUY_NOW"]
         vf = self.vendor_flips_both(market_id, 5)

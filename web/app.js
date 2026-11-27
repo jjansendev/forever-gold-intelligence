@@ -70,7 +70,7 @@ const info = (text) => h("i", { class: "info", title: text }, "i");
 const qname = (name, q, key) => name ? h("span", { class: "q" + (q ?? 1) }, name)
   : h("span", { class: "muted", title: "Name not loaded yet. The addon loads names in the background after a scan; they appear after your next save." }, "Item " + String(key).split("|")[0]);
 function flags(list) {
-  return (list || []).map((f) => typeof f === "string" ? h("span", { class: "flag" }, f) : h("span", { class: "flag " + (f.severity || ""), title: f.detail }, f.code));
+  return (list || []).map((f) => typeof f === "string" ? h("span", { class: "flag" }, f) : h("span", { class: "flag sev-" + (f.severity || ""), title: f.detail }, f.code));
 }
 
 // ── API ──────────────────────────────────────────────────────────────────────
@@ -584,7 +584,7 @@ route("item", "Item market analysis", async (key) => {
         { key: "median_30d", label: "Usual", num: true, render: (r) => money(r.median_30d) },
         { key: "units", label: "Listed", num: true },
         { key: "demand_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (the item's page shows the range and how sure it is)" },
-        { key: "flip_profit", label: "Flip from here", num: true, render: (r) => r.flip_profit == null ? "" : h("span", { class: r.flip_profit > 0 ? "up" : "down" }, money(r.flip_profit), r.flip_roi != null ? ` (${pct(r.flip_roi)})` : "") },
+        { key: "flip_profit", label: "Flip from here", num: true, render: (r) => r.same_realm === false ? h("span", { class: "sub", title: "Another realm: items can't be moved there" }, "other realm") : r.flip_profit == null ? "" : h("span", { class: r.flip_profit > 0 ? "up" : "down" }, money(r.flip_profit), r.flip_roi != null ? ` (${pct(r.flip_roi)})` : "") },
         { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], d.houses, { id: "houses" })) : null,
     h("div", { class: "grid g2" },
       card(["Cost by quantity", info("What buying N units costs right now, walking the cheapest listings of the latest full scan.")],
@@ -609,7 +609,7 @@ route("item", "Item market analysis", async (key) => {
       table([{ key: "name", label: "Material", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || String(r.item_id)) },
         { key: "per", label: "Per disenchant", num: true }, { key: "unit", label: "Price each", num: true, render: (r) => money(r.unit) },
         { key: "value", label: "Value", num: true, render: (r) => money(r.value) }], d.disenchant.materials, { id: "demats" })) : null,
-    card("Flags", a.flags.length ? h("div", {}, ...a.flags.map((f) => h("div", {}, h("span", { class: "flag " + f.severity }, f.code), " ", f.detail))) : h("div", { class: "sub" }, "No flags.")),
+    card("Flags", a.flags.length ? h("div", {}, ...a.flags.map((f) => h("div", {}, h("span", { class: "flag sev-" + f.severity }, f.code), " ", f.detail))) : h("div", { class: "sub" }, "No flags.")),
     card(["Demand", info("Estimated units sold per day on this house, from comparing Blizzard snapshots: units bought out of stacks, listings gone before they could have expired (weighted for cancels), and listings posted and bought between snapshots. The range is where the true rate most likely is (80%). Trust: good = hourly snapshots over 1.5+ days; rough = snapshots several hours apart; poor = very little data. Buy and craft quantities are sized on the low end.")],
       a.demand.units_per_day === null ? h("div", { class: "sub" }, "Unavailable: " + a.demand.caveat) : [
         h("div", { class: "kpi" }, `~${a.demand.units_per_day}/day`),
@@ -2473,8 +2473,7 @@ route("vendorflips", "Vendor Flips", async () => {
 // ── Shopping list ────────────────────────────────────────────────────────────
 route("shopping", "Shopping List", async () => {
   if (!state.market) return noMarket();
-  const cr = await api("/api/crafting?" + mq());
-  const recipes = (cr.all || []).slice().sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  const recipes = await api("/api/recipe-names");
   let list = store.get("shopping.list", []);
   const pick = h("select", {}, h("option", { value: "" }, "Choose a recipe…"), ...recipes.map((r) => h("option", { value: r.recipe_id }, `${r.name} (${r.profession})`)));
   const qty = h("input", { type: "number", min: 1, value: 1, style: { width: "80px" } });

@@ -671,3 +671,5 @@ CREATE INDEX IF NOT EXISTS ix_price_daily_market_day ON price_daily (market_id, 
 
 -- ledger: cross-source dedupe and transfer pairing look up by amount and time (they scanned the table)
 CREATE INDEX IF NOT EXISTS ix_tx_amount_time ON gold_transaction (amount, occurred_at);
+CREATE INDEX IF NOT EXISTS ix_tx_time ON gold_transaction (occurred_at, character_id);
+CREATE INDEX IF NOT EXISTS ix_gold_snapshot_time ON gold_snapshot (observed_at, character_id);

@@ -3,7 +3,7 @@
 -- on your own press, one action per press (Selling.lua); otherwise the only action it takes for you is
 -- selling grey junk at a vendor (optional, Helpers.lua).
 local ADDON, ns = ...
-ns.VERSION = "0.10.5"
+ns.VERSION = "0.10.6"
 ns.EXPORT_SCHEMA = 1
 
 local frame = CreateFrame("Frame")
@@ -123,7 +123,9 @@ ns.on("ADDON_LOADED", function(_, name)
   db.scans = db.scans or {}          -- AH scans (compact entry strings)
   db.sessions = db.sessions or {}    -- farming sessions
   db.diagnostics = db.diagnostics or {}
-  db.settings = db.settings or { keepScans = 10, scanBatch = 500, sessionAutoStop = false }
+  db.settings = db.settings or { keepScans = 2, scanBatch = 500, sessionAutoStop = false }
+  -- a full scan of a big house is ~8 MB of saved data: 10 kept made /reload and logout slow
+  if db.settings.keepScans == nil or db.settings.keepScans == 10 then db.settings.keepScans = 2 end
   if db.settings.promptSave == nil then db.settings.promptSave = true end
   if db.settings.autoScan == nil then db.settings.autoScan = true end
   db.account = db.account or {}      -- account-wide state, e.g. lastReplicateT

@@ -165,6 +165,13 @@ def plan(svc, market_id: str, event_id: int, rise: float = 0.2, stock_days: floa
             if not base or not a.live or a.observed_at is None:
                 skipped["no current price or history"] = skipped.get("no current price or history", 0) + 1
                 continue
+            if a.days_of_history < 7:
+                # a "usual" price from a couple of days isn't usual: shown, but not planned on
+                row["provisional"] = True
+                skipped[f"under 7 days of history (have {a.days_of_history})"] = \
+                    skipped.get(f"under 7 days of history (have {a.days_of_history})", 0) + 1
+                rows.append(row)
+                continue
             if not dpd or dpd < 0.5:
                 skipped["sells too slowly to plan around"] = skipped.get("sells too slowly to plan around", 0) + 1
                 continue

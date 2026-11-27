@@ -111,6 +111,7 @@ class App:
                                                                          "demand": q.get("demand"), "quest": q.get("quest"),
                                                                          "from_cart": q.get("plan_from") == "cart"}))
         r("POST", r"/api/capital-plan", self.capital_plan)
+        r("GET", r"/api/recipe-names", self.recipe_names)
         r("GET", r"/api/crafting", self.crafting)
         r("GET", r"/api/leveling", self.leveling)
         r("POST", r"/api/recipes/(?P<rid>\d+)/bands", self.set_bands)
@@ -370,7 +371,7 @@ class App:
             raise ApiError(400, "method must be current|historical|user")
         costs = {int(k): int(v) for k, v in (s.repo.get_setting("user_costs", {}) or {}).items()}
         share = q.get("max_share")
-        return s.crafting(self.market(s, q, True), character_id=_int(q, "character"), method=method,
+        out = s.crafting(self.market(s, q, True), character_id=_int(q, "character"), method=method,
                           capital=_int(q, "capital"), user_costs=costs, budget=_int(q, "budget"),
                           sell_days=max(1, min(14, _int(q, "sell_days", 3))),
                           max_share=min(1.0, max(0.05, float(share))) if share else 0.5,
@@ -379,6 +380,12 @@ class App:
                           exclude={int(x) for x in (q.get("exclude") or "").split(",") if x.strip().isdigit()},
                           prefer={int(x) for x in (q.get("prefer") or "").split(",") if x.strip().isdigit()},
                           max_crafts=(_int(q, "max_crafts") or None))
+        # the page shows the lists, not every recipe in full (that was ~8 MB): "all" stays server-side
+        out = {**out}
+        out.pop("all", None)
+        if isinstance(out.get("unprofitable"), list):
+            out["unprofitable"] = out["unprofitable"][:150]
+        return out
 
     def craft_plan(self, s, q, b):
         """The crafting plan you saved, with progress: crafts made since (addon craft log) and
@@ -426,6 +433,13 @@ class App:
         s.repo.set_setting("craft_plan", None)
         s.repo.commit()
         return {"plan": None}
+
+    def recipe_names(self, s, q, b):
+        """Recipe picker (Shopping List): id, name, profession of your characters' recipes. The page used
+        the whole crafting evaluation (8 MB, up to a minute) just for this list."""
+        return [{"recipe_id": r["recipe_id"], "name": r["name"], "profession": r["profession"]} for r in s.repo.query(
+            """SELECT r.recipe_id, r.name, p.name profession FROM recipe r LEFT JOIN profession p USING (profession_id)
+               ORDER BY r.name""")]
 
     def leveling(self, s, q, b):
         try:

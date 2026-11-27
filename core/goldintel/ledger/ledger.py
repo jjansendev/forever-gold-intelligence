@@ -163,6 +163,12 @@ def balances(repo: SQLiteRepository) -> list[dict]:
            ORDER BY g.copper DESC""")
 
 
-def balance_history(repo: SQLiteRepository, character_id: int | None = None) -> list[dict]:
-    q = "SELECT character_id, observed_at, copper FROM gold_snapshot" + (" WHERE character_id=?" if character_id else "")
-    return repo.query(q + " ORDER BY observed_at", (character_id,) if character_id else ())
+def balance_history(repo: SQLiteRepository, character_id: int | None = None, since: int = 0) -> list[dict]:
+    """Each character's last balance per hour in the window (every money event was sent: MBs)."""
+    q = """SELECT g.character_id, g.observed_at, g.copper FROM gold_snapshot g JOIN (
+             SELECT character_id, MAX(observed_at) t FROM gold_snapshot WHERE observed_at>=?{c}
+             GROUP BY character_id, observed_at / 3600000) h
+           ON h.character_id=g.character_id AND h.t=g.observed_at ORDER BY g.observed_at"""
+    if character_id:
+        return repo.query(q.format(c=" AND character_id=?"), (since, character_id))
+    return repo.query(q.format(c=""), (since,))

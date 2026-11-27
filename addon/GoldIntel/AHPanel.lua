@@ -148,7 +148,7 @@ local function flushSearches()
                houseBy = ns.scan.house and ns.scan.house.by, zone = GetZoneText(), subzone = GetSubZoneText(),
                entries = entries, status = "partial", complete = false, count = #entries, items = n }
   table.insert(GoldIntelDB.scans, sc)
-  local keep = GoldIntelDB.settings.keepScans or 10
+  local keep = GoldIntelDB.settings.keepScans or 2
   while #GoldIntelDB.scans > keep do table.remove(GoldIntelDB.scans, 1) end
   wipe(searchRows); wipe(searchMeta)
   if ns.markDirty then ns.markDirty("searches", n) end
