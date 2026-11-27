@@ -626,7 +626,10 @@ class Services:
                 signals.append({"item_key": k, "name": names.get(k), **s.__dict__, "market_value": a.market_value,
                                 "median_30d": a.hist_median_30d, "observed_at": a.observed_at})
         opps.sort(key=lambda o: -o["expected_net_profit"])
+        from .flipping import scorecard as _sc          # rules the Scorecard demoted: marked, ranked last
+        demoted = _sc.apply(self, market_id, opps, signals)
         return {"strategy": st.__dict__, "opportunities": opps, "signals": signals, "evaluated": len(keys),
+                "demoted_rules": demoted,
                 "short_history": short_history, "provisional": sum(1 for o in opps if o.get("provisional")),
                 "rejected": sum(reasons.values()),
                 "rejection_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common(6)],
@@ -1911,6 +1914,33 @@ class Services:
                 "median_return": rets[len(rets) // 2] if rets else None, "horizon_days": horizon_days, "cut_rate": cut,
                 "note": "A win = the price rose above the signal price after the AH cut at some point within the "
                         "horizon. Signals are recorded from when the alerts feature started running."}
+
+    def scorecard_rules(self, market_id: str, horizon_days: int = 7) -> dict:
+        """Scorecard v2 (flipping/scorecard.py): per rule, after fees, vs a random pick."""
+        from .flipping import scorecard as _sc
+        return _sc.evaluate(self, market_id, horizon_days)
+
+    def capital_rank(self, market_id: str, source: str = "flips", *, strategy: str = "balanced",
+                     bankroll: int | None = None, max_item_pct: float | None = None,
+                     max_group_pct: float | None = None, include_demoted: bool = False,
+                     include_check: bool = False) -> dict:
+        """Profit per gold per day, quarter-Kelly sizes and test buys (flipping/capital.py) for the
+        Flipping page (source=flips) or Neutral/Faction flips (source=cross)."""
+        from .flipping import capital
+        if source == "cross":
+            opps = self.cross_ah(market_id)["opportunities"]
+            rows = [r for r in capital.rows_from_cross(opps) if include_check or not r["check"]]
+            skipped = len(opps) - len(rows)
+            skip_note = f"{skipped} row(s) with a return over 300% left out (tick to include)" if skipped else None
+        else:
+            opps = self.flips(market_id, strategy)["opportunities"]
+            rows = [r for r in capital.rows_from_flips(opps) if include_demoted or not r["demoted"]]
+            skipped = len(opps) - len(rows)
+            skip_note = f"{skipped} row(s) from rules the Scorecard demoted left out" if skipped else None
+        caps = {k: v for k, v in (("max_item_pct", max_item_pct), ("max_group_pct", max_group_pct)) if v}
+        res = capital.rank(self, rows, "flips", bankroll_override=bankroll, **caps)
+        res.update(source=source, strategy=strategy if source == "flips" else None, left_out=skip_note)
+        return res
 
     def overview(self, market_id: str | None) -> dict:
         led = self.ledger(30)

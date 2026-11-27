@@ -11,7 +11,7 @@
 local _, ns = ...
 local D = ns.data
 
-ns.ah = { results = {}, mine = {}, others = {}, undercuts = {}, quick = nil }
+ns.ah = { results = {}, mine = {}, others = {}, undercuts = {}, quick = nil, othersLong = {}, othersShort = {} }
 local A = ns.ah
 
 -- ── listings seen (full scans and searches) ────────────────────────────────
@@ -47,7 +47,7 @@ end
 ns.computeUndercuts = computeUndercuts
 
 function ns.afterFullScan()
-  A.mine, A.others = {}, {}
+  A.mine, A.others, A.othersLong, A.othersShort = {}, {}, {}, {}   -- a full scan has no time left per auction
   A.fullAt = ns.now()
   for k, v in pairs(scanMine) do A.mine[k] = v end
   for k, v in pairs(scanOthers) do A.others[k] = v end
@@ -68,15 +68,25 @@ local searchRows = {}     -- itemID -> compact rows like the scanner's, for the 
 local searchMeta = {}     -- itemID -> { t, neutral }
 
 local function num(v) if type(v) == "number" and not ns.isSecret(v) then return v end end
+-- SHORT time left: under 30 minutes (Enum.AuctionHouseTimeLeftBand.Short; commodities give seconds)
+local SHORT_BAND = (Enum and Enum.AuctionHouseTimeLeftBand and Enum.AuctionHouseTimeLeftBand.Short) or 0
+local SHORT_SECS = 30 * 60
 
 local function summarise(itemID, listings)
   -- listings: { unit, qty, mine }
   local target = A.target and A.target.id == itemID and A.target.max or nil
-  local lowest, under, cost, mineMin, otherMin = nil, 0, 0, nil, nil
+  local lowest, under, cost, mineMin, otherMin, otherLong, shortN = nil, 0, 0, nil, nil, nil, 0
   for _, l in ipairs(listings) do
     if not lowest or l.unit < lowest then lowest = l.unit end
     if l.mine then mineMin = math.min(mineMin or l.unit, l.unit) else otherMin = math.min(otherMin or l.unit, l.unit) end
+    -- posting v2: other sellers' auctions about to expire (SHORT time left) don't set your price
+    if not l.mine then
+      if not l.short then otherLong = math.min(otherLong or l.unit, l.unit) end
+    end
     if target and l.unit <= target and not l.mine then under, cost = under + l.qty, cost + l.qty * l.unit end
+  end
+  for _, l in ipairs(listings) do        -- auctions about to expire that are cheaper than the rest
+    if l.short and not l.mine and (not otherLong or l.unit < otherLong) then shortN = shortN + 1 end
   end
   local r = { id = itemID, lowest = lowest, target = target, under = under, cost = cost, count = #listings, t = ns.now() }
   A.results[itemID] = r
@@ -85,6 +95,8 @@ local function summarise(itemID, listings)
   -- undercut state for this item from the search
   if mineMin then A.mine[itemID] = mineMin end
   A.others[itemID] = otherMin            -- nil when nobody else lists it now (an old undercut sold or expired)
+  A.othersLong[itemID] = otherLong or false   -- false: only auctions about to expire (or nobody)
+  A.othersShort[itemID] = shortN
   if A.browseOnly then A.browseOnly[itemID] = nil end
   A.undercuts = computeUndercuts(A.mine, A.others)
   local rows = {}
@@ -109,7 +121,8 @@ ns.on("COMMODITY_SEARCH_RESULTS_UPDATED", function(_, itemID)
     local ok, info = ns.safe(C_AuctionHouse.GetCommoditySearchResultInfo, itemID, i)
     if ok and type(info) == "table" and num(info.unitPrice) and num(info.quantity) then
       local mine = (num(info.numOwnerItems) or 0) > 0 or info.containsOwnerItem == true
-      list[#list + 1] = { unit = info.unitPrice, qty = info.quantity, mine = mine }
+      local secs = num(info.timeLeftSeconds)
+      list[#list + 1] = { unit = info.unitPrice, qty = info.quantity, mine = mine, short = secs ~= nil and secs < SHORT_SECS }
     end
   end
   summarise(itemID, list)
@@ -126,7 +139,8 @@ ns.on("ITEM_SEARCH_RESULTS_UPDATED", function(_, itemKey)
     local ok, info = ns.safe(C_AuctionHouse.GetItemSearchResultInfo, itemKey, i)
     if ok and type(info) == "table" and num(info.buyoutAmount) and info.buyoutAmount > 0 then
       local qty = num(info.quantity) or 1
-      list[#list + 1] = { unit = info.buyoutAmount / qty, qty = qty, mine = info.containsOwnerItem == true }
+      list[#list + 1] = { unit = info.buyoutAmount / qty, qty = qty, mine = info.containsOwnerItem == true,
+                          short = num(info.timeLeft) == SHORT_BAND }
     end
   end
   summarise(itemID, list)
@@ -337,7 +351,8 @@ end)
 function ns.postPrice(itemID, kind)
   kind = kind or D.currentKind()
   local e = D.item(itemID, kind) or {}
-  local lowest = A.others[itemID] or (e.minLive and e.min) or e.min
+  local lowest = ns.postLowest(itemID)
+  if lowest == nil and not (ns.ignoredShort and ns.ignoredShort(itemID)) then lowest = A.others[itemID] or (e.minLive and e.min) or e.min end
   local sp = ns.sellPrice(itemID, lowest)
   local out
   if sp.action == "post" then
@@ -348,6 +363,9 @@ function ns.postPrice(itemID, kind)
     local cat = GoldIntelDB.items[itemID]
     out = { price = math.max(usual, (cat and cat.sell or 0) + 1), why = "the cheapest listing is far below the usual price; posting at the 30-day level",
             warn = "Your rules say hold: consider waiting until the cheap listings sell." }
+  end
+  if ns.ignoredShort(itemID) then
+    out.why = out.why .. string.format("\nIgnored %d cheaper auction(s) about to expire (under 30 min left)", A.othersShort[itemID] or 0)
   end
   if e.dpd then
     out.why = out.why .. string.format("\nSells about %s a day here (estimate, upper bound)%s",

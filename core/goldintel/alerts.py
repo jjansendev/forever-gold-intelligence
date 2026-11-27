@@ -56,12 +56,18 @@ def find_deals(svc, now: int | None = None) -> list[dict]:
     new: list[dict] = []
     if cfg["buy_signals"]:
         st = repo.get_setting("flip_strategy") or "balanced"
-        for sgl in svc.flips(market, st).get("signals", []):
-            if sgl.get("signal") == "BUY_NOW":
+        fl = svc.flips(market, st)
+        opp_by_key = {o["item_key"]: o for o in fl.get("opportunities", [])}
+        for sgl in fl.get("signals", []):
+            if sgl.get("signal") == "BUY_NOW" and not sgl.get("demoted"):   # demoted: the Scorecard says it loses
                 price = sgl.get("market_value") or 0
-                _add(repo, now, new, f"buy:{market}:{sgl['item_key']}", "buy_signal", market, sgl["item_key"],
+                key = f"buy:{market}:{sgl['item_key']}"
+                _add(repo, now, new, key, "buy_signal", market, sgl["item_key"],
                      f"BUY {sgl.get('name') or sgl['item_key']} at {format_copper(price)}",
                      (sgl.get("explanation") or "below its usual price")[:300], price)
+                if new and new[-1]["alert_key"] == key:      # announced now: keep its rule for the Scorecard
+                    from .flipping.scorecard import record
+                    record(repo, key, now, sgl.get("rule") or "", opp_by_key.get(sgl["item_key"]))
     if cfg["price_alerts"]:
         for a in check_alerts(repo, svc.h, now):
             nm = (repo.items([int(a["item_key"].split("|")[0])]).get(int(a["item_key"].split("|")[0])) or {}).get("name")

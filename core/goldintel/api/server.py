@@ -55,6 +55,13 @@ def _int(q: dict, k: str, default=None):
         raise ApiError(400, f"{k} must be an integer") from None
 
 
+def _money_or_none(v):
+    try:
+        return parse_money(v) if v else None
+    except ValueError:
+        raise ApiError(400, "bankroll: enter an amount like 250g") from None
+
+
 def _float(q: dict, k: str, default=None):
     v = q.get(k)
     if v in (None, ""):
@@ -157,6 +164,10 @@ class App:
         r("POST", r"/api/remote", self.remote_toggle)
         r("GET", r"/api/my-items", lambda s, q, b: s.my_items(self.market(s, q, False) if q.get("market") else s.default_market()))
         r("GET", r"/api/scorecard", lambda s, q, b: s.scorecard(self.market(s, q, True), _int(q, "days", 7) or 7))
+        r("GET", r"/api/scorecard/rules", lambda s, q, b: s.scorecard_rules(self.market(s, q, True),
+                                                                           max(1, min(30, _int(q, "days", 7) or 7))))
+        r("GET", r"/api/capital-rank", self.capital_rank)
+        r("POST", r"/api/capital-rank/crafts", self.capital_rank_crafts)
         r("GET", r"/api/vendor-flips", lambda s, q, b: s.vendor_flips_both(self.market(s, q, True)))
         r("GET", r"/api/shopping-list", self.shopping)
         r("GET", r"/api/cart", lambda s, q, b: cart_view(s.repo))
@@ -369,6 +380,38 @@ class App:
             raise ApiError(400, "invalid max_per_item_pct or risk_tolerance")
         return s.capital_plan(self.market(s, q, True), d.get("strategy", "balanced"), rules)
 
+    def capital_rank(self, s, q, b):
+        src = q.get("source", "flips")
+        st = q.get("strategy", "balanced")
+        if src not in ("flips", "cross") or st not in STRATEGIES:
+            raise ApiError(400, "source must be flips|cross and strategy a known strategy")
+        try:
+            bank = parse_money(q["bankroll"]) if q.get("bankroll") else None
+        except ValueError:
+            raise ApiError(400, "bankroll: enter an amount like 250g") from None
+        ip, gp = _float(q, "item_pct"), _float(q, "group_pct")
+        if any(v is not None and not 0 < v <= 1 for v in (ip, gp)):
+            raise ApiError(400, "item_pct and group_pct must be between 0 and 1")
+        return s.capital_rank(self.market(s, q, True), src, strategy=st, bankroll=bank, max_item_pct=ip,
+                              max_group_pct=gp, include_demoted=q.get("demoted") == "1",
+                              include_check=q.get("check") == "1")
+
+    def capital_rank_crafts(self, s, q, b):
+        """Profit per gold per day and quarter-Kelly sizes for the crafts of a budget plan you have
+        on screen (body: {crafts: [...], bankroll?}); nothing is re-priced."""
+        from ..flipping import capital
+        d = _json(b) or {}
+        try:
+            crafts = [{"recipe_id": int(c["recipe_id"]), "name": str(c.get("name") or "")[:80], "crafts": int(c["crafts"]),
+                       "cost": int(c["cost"]), "profit": int(c["profit"]), "output_item": c.get("output_item"),
+                       "days_to_sell": float(c["days_to_sell"]) if c.get("days_to_sell") is not None else None}
+                      for c in d.get("crafts") or []][:200]
+            bank = parse_money(str(d["bankroll"])) if d.get("bankroll") else None
+        except (KeyError, TypeError, ValueError) as e:
+            raise ApiError(400, f"bad crafts: {e}") from None
+        return capital.rank(s, capital.rows_from_crafts([c for c in crafts if c["crafts"] > 0]), "crafts",
+                            bankroll_override=bank)
+
     def crafting(self, s, q, b):
         method = q.get("method", "current")
         if method not in ("current", "historical", "user"):
@@ -384,6 +427,12 @@ class App:
                           exclude={int(x) for x in (q.get("exclude") or "").split(",") if x.strip().isdigit()},
                           prefer={int(x) for x in (q.get("prefer") or "").split(",") if x.strip().isdigit()},
                           max_crafts=(_int(q, "max_crafts") or None))
+        if q.get("rank") == "capital" and out.get("budget_plan"):
+            # profit per gold per day and quarter-Kelly sizes for the planned crafts (flipping/capital.py)
+            from ..flipping import capital
+            out["budget_plan"]["capital_time"] = capital.rank(
+                s, capital.rows_from_crafts(out["budget_plan"]["crafts"]), "crafts",
+                bankroll_override=_money_or_none(q.get("bankroll")))
         # the page shows the lists, not every recipe in full (that was ~8 MB): "all" stays server-side
         out = {**out}
         out.pop("all", None)
