@@ -67,18 +67,23 @@ def parse_blizzard_house(raw: bytes) -> ParsedBatch:
     if not isinstance(doc, dict):
         raise ParseError("expected a JSON object")
     out = ParsedBatch()
+    append = out.observations.append
+    # hot path (~250k auctions per big house): plain ints skip _as_int, items without bonus lists or
+    # modifiers skip _blizzard_variant; anything else goes the careful way, same results
+    def num(v):
+        return v if type(v) is int else _as_int(v)
     for i, a in enumerate(doc.get("auctions") or []):
         ref = f"row{i}"
         try:
-            aid = _as_int(a.get("id"))
+            aid = num(a.get("id"))
             item = a.get("item") or {}
-            item_id = _as_int(item.get("id"))
-            qty = _as_int(a.get("quantity"))
+            item_id = num(item.get("id"))
+            qty = num(a.get("quantity"))
             if aid is None or item_id is None or qty is None:
                 raise ValueError("missing id, item.id or quantity")
             ref = f"a{aid}"
-            unit = _as_int(a.get("unit_price"))
-            buyout = _as_int(a.get("buyout"))
+            unit = num(a.get("unit_price"))
+            buyout = num(a.get("buyout"))
             if unit is None and buyout is not None:
                 if qty <= 0 or buyout % qty:
                     # keep exact copper: non-divisible stack buyouts store the floor and say so
@@ -86,9 +91,10 @@ def parse_blizzard_house(raw: bytes) -> ParsedBatch:
                 else:
                     unit = buyout // qty
             tl = str(a.get("time_left") or "UNKNOWN").upper()
-            out.observations.append(ObservationIn(
+            append(ObservationIn(
                 item_id=item_id, quantity=qty, unit_buyout=unit, auction_ref=f"bz:{aid}",
-                variant=_blizzard_variant(item), bid=_as_int(a.get("bid")),
+                variant=_blizzard_variant(item) if ("bonus_lists" in item or "modifiers" in item) else None,
+                bid=num(a.get("bid")),
                 time_left=tl if tl in TIME_LEFT_VALUES else "UNKNOWN",
             ))
         except (ValueError, TypeError, AttributeError) as e:

@@ -68,6 +68,9 @@ def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, 
     done = set(repo.get_setting("hub.imported", []) or [])
     listed = {s["sha256"] for s in m.get("snapshots", [])}
     todo = [s for s in sorted(m.get("snapshots", []), key=lambda s: s["last_modified"]) if s["sha256"] not in done]
+    use = HouseFilter(repo, region)
+    skipped = [s for s in todo if not use.snapshot(s)]
+    todo = [s for s in todo if use.snapshot(s)]      # skipped files stay un-imported: fetched if a house gets used
     ing = IngestService(repo)
     results, errors, accepted = [], [], 0
     for s in todo[:MAX_FILES_PER_RUN]:
@@ -86,7 +89,7 @@ def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, 
     # Remember only what's still listed, so the setting stays small.
     repo.set_setting("hub.imported", sorted(done & listed))
 
-    hist = import_history(repo, m, base, region, http, now())
+    hist = import_history(repo, m, base, region, http, now(), use)
     errors += hist.pop("errors")
 
     items_added = 0
@@ -115,13 +118,65 @@ def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, 
     return {"manifest_at": m.get("generated_at"), "recipes": recipes_added, "listed": len(listed), "new_files": len(results),
             "remaining": max(0, len(todo) - MAX_FILES_PER_RUN), "accepted": accepted, "items_updated": items_added,
             "history_days": hist["days"], "history_rows": hist["rows"],
+            "skipped_files": len(skipped), "skipped_history": hist.get("skipped", 0),
+            "skipped_houses": sorted({int(s["house_id"]) for s in skipped}), "all_houses": use.all_houses,
             "errors": errors[:20], "repo_errors": (m.get("errors") or [])[:10],
             "batch_ids": [r.batch_id for r in results if r.batch_id], "attribution": m.get("attribution")}
 
 
-def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http: HttpClient, now: int) -> dict:
+class HouseFilter:
+    """Which of the data repo's 15 houses to import. Only houses you use are worth the disk and CPU
+    (80% of a sync round went to houses nobody trades on):
+
+    - a house matched to one of your markets (non-provisional: your characters' houses and any house
+      you scanned, neutral included, once matching paired it) is always imported;
+    - an unmatched (provisional) house is imported only while matching needs it: a snapshot within
+      2 h of the latest addon scan of a same-faction market of yours that has no house matched yet;
+    - everything is imported while Gold Intel doesn't know your houses yet (no market of yours at all,
+      e.g. data repo only, addon never imported), or when "Import all houses" is on in Settings
+      (setting hub.all_houses).
+    Unused houses' existing data ages out as before (maintenance.py: 6 h raw, 35 days of history)."""
+
+    def __init__(self, repo: SQLiteRepository, region: str) -> None:
+        from .house_match import WINDOW_MS
+        self.repo, self.region, self.window = repo, region, WINDOW_MS
+        self.all_houses = bool(repo.get_setting("hub.all_houses", False))
+        self.known = bool(repo.one("SELECT 1 FROM market WHERE provisional=0 LIMIT 1"))
+        self._market: dict[int, object] = {}
+        # your markets still waiting for a house: faction -> latest complete addon scan time
+        self.unmatched: dict[str | None, int] = {}
+        for r in repo.query(
+                """SELECT m.faction, MAX(b.observed_at) AS at FROM market m JOIN ingest_batch b ON b.market_id=m.market_id
+                   WHERE m.provisional=0 AND b.source='addon' AND b.complete=1
+                     AND m.market_id NOT IN (SELECT market_id FROM market_alias WHERE source='blizzard' AND verified=1)
+                   GROUP BY m.market_id"""):
+            self.unmatched[r["faction"]] = max(self.unmatched.get(r["faction"], 0), int(r["at"]))
+
+    def market(self, house_id: int, name: str):
+        if house_id not in self._market:
+            self._market[house_id] = self.repo.get_market(house_market(self.repo, self.region, house_id, name))
+        return self._market[house_id]
+
+    def house(self, house_id: int, name: str) -> bool:
+        mk = self.market(house_id, name)
+        return self.all_houses or not self.known or mk is None or not mk.provisional
+
+    def snapshot(self, s: dict) -> bool:
+        hid, name = int(s["house_id"]), str(s.get("house_name") or "")
+        if self.house(hid, name):
+            return True
+        at = self.unmatched.get(self.market(hid, name).faction)
+        return at is not None and abs(int(s["last_modified"]) - at) <= self.window
+
+    def history(self, h: dict) -> bool:
+        return self.house(int(h["house_id"]), str(h.get("house_name") or ""))
+
+
+def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http: HttpClient, now: int,
+                   use: HouseFilter | None = None) -> dict:
     """Fill price_daily / demand_repo_daily from the repo's finished days. A day this computer already
-    has from its own scans (addon or more Blizzard snapshots) is left alone."""
+    has from its own scans (addon or more Blizzard snapshots) is left alone. Houses `use` rejects are
+    skipped and not marked done, so they come in if you start using one."""
     from ..market.history import confidence
     done = set(repo.get_setting("hub.history_done", []) or [])
     listed = {h["sha256"] for h in m.get("history") or []}
@@ -132,10 +187,13 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
             if mk and not mk.provisional:
                 done.discard(h["sha256"])
         repo.set_setting("hub.history_rematch_v1", True)
-    days = rows = 0
+    days = rows = skipped = 0
     errors: list[str] = []
     for h in sorted(m.get("history") or [], key=lambda h: (-int(h["day"]), int(h["house_id"]))):
         if h["sha256"] in done:
+            continue
+        if use is not None and not use.history(h):
+            skipped += 1
             continue
         try:
             raw = _gunzip(http.get(base + h["path"]).body)
@@ -148,21 +206,26 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
             day = int(doc["day"])
             have = {r["item_key"]: (r["sources"], r["snapshots"] or 0) for r in repo.query(
                 "SELECT item_key, sources, snapshots FROM price_daily WHERE market_id=? AND day=?", (market, day))}
+            # one executemany per file (was one INSERT per row, its SQL rebuilt each time)
+            i_snap, i_thin = HISTORY_FIELDS.index("snapshots"), HISTORY_FIELDS.index("thin")
+            keep = [i for i, f in enumerate(HISTORY_FIELDS) if f != "thin"]
+            cols = ["market_id", "item_key", "day"] + [HISTORY_FIELDS[i] for i in keep] + ["sources", "confidence", "computed_at"]
+            confs: dict[tuple, float] = {}
             put = []
             for key, v in (doc.get("items") or {}).items():
-                row = dict(zip(HISTORY_FIELDS, v))
-                own = have.get(key)
-                if own and (own[0] != "blizzard_api" or own[1] >= row["snapshots"]):
+                if not isinstance(v, list) or len(v) != len(HISTORY_FIELDS):
                     continue
-                thin = bool(row.pop("thin"))
-                conf = confidence("blizzard_api", row["snapshots"], thin, 0, 1)
-                put.append({"market_id": market, "item_key": key, "day": day, **row,
-                            "sources": "blizzard_api", "confidence": conf.score, "computed_at": now})
-            for r in put:
-                cols = ", ".join(r)
-                upd = ", ".join(f"{k}=excluded.{k}" for k in r if k not in ("market_id", "item_key", "day"))
-                repo.conn.execute(f"INSERT INTO price_daily ({cols}) VALUES ({', '.join('?' for _ in r)}) "
-                                  f"ON CONFLICT(market_id, item_key, day) DO UPDATE SET {upd}", tuple(r.values()))
+                own = have.get(key)
+                if own and (own[0] != "blizzard_api" or own[1] >= v[i_snap]):
+                    continue
+                ck = (v[i_snap], bool(v[i_thin]))
+                if ck not in confs:
+                    confs[ck] = confidence("blizzard_api", ck[0], ck[1], 0, 1).score
+                put.append((market, key, day, *[v[i] for i in keep], "blizzard_api", confs[ck], now))
+            if put:
+                upd = ", ".join(f"{k}=excluded.{k}" for k in cols if k not in ("market_id", "item_key", "day"))
+                repo.conn.executemany(f"INSERT INTO price_daily ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)}) "
+                                      f"ON CONFLICT(market_id, item_key, day) DO UPDATE SET {upd}", put)
             # demand v2 (market/lifecycle.py, same classifier in the data repo); the old "demand"
             # field counted expiries as sales and is ignored
             d2, f2 = doc.get("demand2") or {}, doc.get("demand2_fields")
@@ -179,7 +242,7 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
     repo.set_setting("hub.history_done", sorted(done & listed))
     if days:
         repo.set_setting("rollup_version", now)      # tools and caches see the new history
-    return {"days": days, "rows": rows, "errors": errors}
+    return {"days": days, "rows": rows, "errors": errors, "skipped": skipped}
 
 
 def ensure_recipe_catalog(repo: SQLiteRepository, http: HttpClient | None = None, now=now_ms) -> str | None:

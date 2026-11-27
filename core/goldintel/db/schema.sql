@@ -84,11 +84,14 @@ CREATE TABLE IF NOT EXISTS auction_observation (
     time_left     TEXT,                           -- SHORT|MEDIUM|LONG|VERY_LONG|UNKNOWN
     listing_count INTEGER NOT NULL DEFAULT 1,     -- >1 when source pre-aggregates identical listings
     observed_at   INTEGER NOT NULL,
-    confidence    REAL NOT NULL CHECK (confidence BETWEEN 0 AND 1),
-    UNIQUE (source, market_id, auction_ref, observed_at)
+    confidence    REAL NOT NULL CHECK (confidence BETWEEN 0 AND 1)
+    -- A listing is stored once per (source, market_id, auction_ref, observed_at). Enforced by
+    -- ux_obs_batch_ref (batch_id, auction_ref), created in repository.migrate, plus write_batch's check
+    -- against other batches of the same source, market and time. That index also serves batch lookups.
+    -- Databases from before keep UNIQUE(source, market_id, auction_ref, observed_at) and ix_obs_batch
+    -- until maintenance rebuilds the table (repository.rebuild_observation_index).
 );
 CREATE INDEX IF NOT EXISTS ix_obs_item_time ON auction_observation (market_id, item_key, observed_at);
-CREATE INDEX IF NOT EXISTS ix_obs_batch ON auction_observation (batch_id);
 
 -- ── Derived (rebuildable) ──────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS price_daily (

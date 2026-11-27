@@ -23,6 +23,11 @@ ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL"),
                  ("content_event", "recurs", "TEXT")]          # events.py: None, 'weekly:<weekday>' or 'dmf'
 
 
+# Tables up to this many raw rows get the narrow dedup index during migration (a second or two);
+# bigger ones are rebuilt by the hourly maintenance run (maintenance.py), right after it prunes.
+INLINE_REBUILD_ROWS = 300_000
+_OLD_UNIQUE = "sqlite_autoindex_auction_observation_1"
+
 _MEM_IDS = __import__("itertools").count(1)
 # Databases this process has already brought up to date. Each web request gets its own connection;
 # re-running the schema and seed inserts on every one took a write lock, so a page could wait up to
@@ -133,6 +138,13 @@ class SQLiteRepository(AppRepoMixin):
             have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             if col not in have:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        if not self.observation_index_is_old():
+            self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_obs_batch_ref ON auction_observation (batch_id, auction_ref)")
+            self.conn.execute("DROP INDEX IF EXISTS ix_obs_batch")
+        else:
+            lo, hi = self.conn.execute("SELECT MIN(obs_id), MAX(obs_id) FROM auction_observation").fetchone()
+            if hi is None or hi - lo < INLINE_REBUILD_ROWS:
+                self.rebuild_observation_index()
         cur = self.conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
         if cur is None or cur < SCHEMA_VERSION:
             self.conn.execute("INSERT INTO schema_migrations VALUES (?, ?)", (SCHEMA_VERSION, now_ms()))
@@ -140,6 +152,50 @@ class SQLiteRepository(AppRepoMixin):
         self.seed_professions()
         from ..events import seed as seed_events
         seed_events(self, now_ms())
+
+    def observation_index_is_old(self) -> bool:
+        """True while auction_observation still has the wide UNIQUE(source, market_id, auction_ref,
+        observed_at) constraint (databases created before the narrow dedup index)."""
+        return self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?",
+                                 (_OLD_UNIQUE,)).fetchone() is not None
+
+    def rebuild_observation_index(self) -> dict:
+        """Replace auction_observation's wide unique constraint (~70 B per row: two text ids, the
+        auction id and the time) and ix_obs_batch by one index ux_obs_batch_ref(batch_id, auction_ref)
+        (~25 B per row). SQLite can't drop a table constraint, so the table is copied (same rows, same
+        obs_id) in ONE transaction: it completes or leaves the database exactly as it was. Readers keep
+        working (WAL); writers wait. Needs free disk of about twice the table's size meanwhile.
+        (batch_id, auction_ref) is already unique under the old constraint: a batch has one source,
+        market and time.)"""
+        if not self.observation_index_is_old():
+            return {"rebuilt": False, "reason": "already narrow"}
+        import re
+        t0 = time.time()
+        c = self.conn
+        c.commit()
+        cols = ", ".join(r[1] for r in c.execute("PRAGMA table_info(auction_observation)"))
+        seq = (c.execute("SELECT seq FROM sqlite_sequence WHERE name='auction_observation'").fetchone() or [0])[0]
+        ddl = c.execute("SELECT sql FROM sqlite_master WHERE name='auction_observation'").fetchone()[0]
+        new_ddl = re.sub(r",\s*UNIQUE\s*\(\s*source\s*,\s*market_id\s*,\s*auction_ref\s*,\s*observed_at\s*\)", "", ddl)
+        new_ddl = new_ddl.replace("auction_observation", "auction_observation_new", 1)
+        if "UNIQUE" in new_ddl.upper():
+            raise RuntimeError("unexpected auction_observation layout; not rebuilding")
+        try:
+            c.execute("BEGIN IMMEDIATE")
+            c.execute("DROP TABLE IF EXISTS auction_observation_new")
+            c.execute(new_ddl)
+            n = c.execute(f"INSERT INTO auction_observation_new ({cols}) SELECT {cols} FROM auction_observation "
+                          f"ORDER BY obs_id").rowcount
+            c.execute("DROP TABLE auction_observation")
+            c.execute("ALTER TABLE auction_observation_new RENAME TO auction_observation")
+            c.execute("UPDATE sqlite_sequence SET seq=MAX(seq, ?) WHERE name='auction_observation'", (seq,))
+            c.execute("CREATE INDEX IF NOT EXISTS ix_obs_item_time ON auction_observation (market_id, item_key, observed_at)")
+            c.execute("CREATE UNIQUE INDEX ux_obs_batch_ref ON auction_observation (batch_id, auction_ref)")
+            c.commit()
+        except BaseException:
+            c.rollback()
+            raise
+        return {"rebuilt": True, "rows": n, "seconds": round(time.time() - t0, 1)}
 
     def commit(self) -> None:
         self.conn.commit()
@@ -205,14 +261,27 @@ class SQLiteRepository(AppRepoMixin):
                  observed_at, conf)
                 for o in observations
             ]
+            n_rows = len(rows)
+            # Another batch of the same source, market and time (the same snapshot imported again under a
+            # different payload hash, or a merged house): its listings are not stored twice. Within the
+            # batch, ux_obs_batch_ref ignores repeats.
+            same = [r[0] for r in self.conn.execute(
+                "SELECT batch_id FROM ingest_batch WHERE source=? AND market_id=? AND observed_at=? AND batch_id<>?",
+                (source, market_id, observed_at, batch_id))]
+            if same and rows:
+                q = ",".join("?" * len(same))
+                seen = {r[0] for r in self.conn.execute(
+                    f"SELECT auction_ref FROM auction_observation WHERE batch_id IN ({q})", same)}
+                if seen:
+                    rows = [r for r in rows if r[6] not in seen]
             before = self.conn.total_changes
             self._insert_ignore(rows)
             accepted = self.conn.total_changes - before
-            dup = len(rows) - accepted
+            dup = n_rows - accepted
             self.conn.executemany("INSERT INTO ingest_rejection (batch_id, row_ref, reason) VALUES (?,?,?)",
                                   [(batch_id, r.row_ref, r.reason) for r in rejections])
             status = "ok" if complete else "partial"
-            if accepted == 0 and rows:
+            if accepted == 0 and n_rows:
                 status = "partial"
             self.conn.execute(
                 """UPDATE ingest_batch SET rows_accepted=?, rows_rejected=?, rows_duplicate=?, status=?

@@ -1058,6 +1058,7 @@ class App:
     def hub_status(self, s, q, b):
         from ..sources.hub import hub_settings
         return {**hub_settings(s.repo), "last": s.repo.get_setting("hub.last"),
+                "all_houses": bool(s.repo.get_setting("hub.all_houses", False)),
                 "running": App.hub_worker is not None,
                 "local_keys": bool(os.environ.get("BLIZZARD_CLIENT_ID") and os.environ.get("BLIZZARD_CLIENT_SECRET"))}
 
@@ -1078,6 +1079,9 @@ class App:
                 s.repo.set_setting("hub.repo", spec)
                 s.repo.set_setting("hub.imported", [])
                 s.repo.set_setting("hub.items_sha", None)
+            s.repo.commit()
+        if "all_houses" in b:              # import houses you don't trade on too (sources/hub.py HouseFilter)
+            s.repo.set_setting("hub.all_houses", bool(b["all_houses"]))
             s.repo.commit()
         result = None
         if b.get("sync_now") and App.hub_worker is not None:

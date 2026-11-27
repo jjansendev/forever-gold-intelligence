@@ -3027,6 +3027,7 @@ function hubCard() {
         st.enabled && !st.from_env ? h("button", { onclick: () => act({ enabled: false }, "Turning off…") }, "Turn off") : null, msg),
       ...info1,
       result && result.state === "ok" ? h("div", { class: "note" }, `Imported ${result.new_files} new snapshot(s).`) : null,
+      hubHousesLine(st, act),
       h("p", { class: "note" }, "Every Blizzard auction house, every hour, with no API keys: a GitHub Action fetches the snapshots into a public repo and Gold Intel downloads the new ones every 15 minutes. ",
         st.local_keys ? "You also have Blizzard keys saved: while the data repo is current, the local hourly Blizzard sync is skipped so the same data isn't fetched twice; it takes over if the repo goes stale for 2 hours. " : "",
         st.from_env ? "Set by GOLDINTEL_HUB in settings.env. " : "",
@@ -3034,6 +3035,18 @@ function hubCard() {
   }
   load();
   return card(["Shared data repo", info("A public GitHub repo (owner/name) whose workflow saves hourly Blizzard auction snapshots. Files are checked against their sha256 before import and stored exactly like a local Blizzard sync, so nothing is counted twice.")], body);
+}
+
+// Which houses the shared data import covers (sources/hub.py HouseFilter)
+function hubHousesLine(st, act) {
+  const last = st.last || {};
+  const box = h("input", { type: "checkbox", checked: !!st.all_houses,
+    onchange: () => act({ all_houses: box.checked }, "Saving…") });
+  const skipped = last.skipped_houses || [];
+  return h("div", { class: "note" },
+    h("label", { title: "Off: only houses matched to your markets are imported (plus unmatched houses while an addon scan needs matching). Saves most of the CPU and disk of a sync." },
+      box, " Import all 15 houses, including ones you don't trade on"),
+    !st.all_houses && skipped.length ? ` · last check skipped ${last.skipped_files || 0} snapshot(s) and ${last.skipped_history || 0} history file(s) of ${skipped.length} unused house(s)` : "");
 }
 
 function keysCard() {
