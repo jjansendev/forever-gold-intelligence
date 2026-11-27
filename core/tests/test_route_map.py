@@ -42,7 +42,7 @@ def world(repo):
     for i, q in enumerate(p):
         repo.conn.execute("INSERT INTO world_position VALUES (?,?,?,?,?,?,?,?,?)",
                           ("object", 1617 + (i % 2), "Silverleaf" if i % 2 else "Peacebloom", 1411, q["x"], q["y"], None, "everloot", 0))
-    repo.conn.execute("INSERT INTO map_name VALUES (1411, 'Durotar', 'test')")
+    repo.conn.execute("INSERT OR REPLACE INTO map_name VALUES (1411, 'Durotar', 'test')")
     repo.conn.execute("INSERT INTO map_bounds (map_id, left_, top_, right_, bottom_, source, captured_at) VALUES (1411, 0, 0, 3000, 2000, 'test', 0)")
     repo.commit()
 
