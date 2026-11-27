@@ -14,6 +14,8 @@ A re-check never changes what you planned: it stores its result next to the cart
 page can flag lines whose price moved more than the threshold, went over the price limit, or whose
 data is stale. Nothing is made up: a line without data says so."""
 from __future__ import annotations
+import logging
+log = logging.getLogger(__name__)
 
 HOUSES = ("neutral", "alliance", "horde")
 CUT = {"neutral": 0.15, "alliance": 0.05, "horde": 0.05}
@@ -90,10 +92,14 @@ def fill_prices(svc, items: list[dict], prev: dict[str, dict], market_hint: str 
             it["market"] = market_hint
         if "price" in it or it["from"] not in HOUSES:
             continue
-        m = buy_market(svc, it, market_hint)
-        if not m:
+        try:                       # pricing is a nicety: it must never stop the cart saving or sending
+            m = buy_market(svc, it, market_hint)
+            if not m:
+                continue
+            p = price_now(svc, m, it["id"], now)
+        except Exception as e:  # noqa: BLE001
+            log.warning("cart: couldn't price %s at %s: %s", it.get("id"), it.get("from"), e)
             continue
-        p = price_now(svc, m, it["id"], now)
         v = p["value"] or p["last"]
         if v:
             it["price"], it["seen"] = int(v), p["observed_at"]

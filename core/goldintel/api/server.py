@@ -17,6 +17,7 @@ import logging
 import mimetypes
 import os
 import re
+import sys
 import threading
 import time
 import traceback
@@ -1379,7 +1380,10 @@ def make_handler(app: App, token: str | None, local_only: bool = True):
                 self._send(e.status, json.dumps({"error": str(e)}).encode())
             except Exception:  # noqa: BLE001
                 log.error("unhandled error on %s %s\n%s", method, u.path, traceback.format_exc(limit=5))
-                self._send(500, b'{"error":"internal error (see server log)"}')
+                e = sys.exc_info()[1]          # local app: say what broke, so a screenshot is enough to fix it
+                where = traceback.extract_tb(e.__traceback__)[-1] if e and e.__traceback__ else None
+                detail = f"{type(e).__name__}: {str(e)[:160]}" + (f" ({Path(where.filename).name}:{where.lineno})" if where else "")
+                self._send(500, json.dumps({"error": f"internal error: {detail} (full details in the server log)"}).encode())
 
         def _static(self, path: str) -> None:
             rel = "index.html" if path in ("/", "") else path.lstrip("/")
