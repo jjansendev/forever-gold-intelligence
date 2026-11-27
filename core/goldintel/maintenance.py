@@ -72,6 +72,7 @@ def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False
     repo.conn.execute("DELETE FROM price_daily WHERE day < ? AND market_id IN (SELECT market_id FROM market WHERE provisional=1)",
                       (today - 35,))
     repo.conn.execute("DELETE FROM demand2_daily WHERE day < ?", (today - 30,))
+    repo.conn.execute("DELETE FROM supply_flow_daily WHERE day < ?", (today - 30,))      # market/flow.py
     repo.conn.commit()
     out = {"at": now, "removed_provisional": removed_prov, "removed_old": removed_old, "retention_days": keep_days,
            "pruned_until": now, "prov_done": True}

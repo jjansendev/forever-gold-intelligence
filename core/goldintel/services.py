@@ -631,9 +631,15 @@ class Services:
             (market_id, today - 30, market_id, today - 30, limit_items))]
         names = self.names(keys)
         opps, signals, reasons = [], [], Counter()
+        try:
+            from .market.impact import calibrate
+            impact = calibrate(self.repo, market_id, self.clock())
+        except Exception:  # noqa: BLE001 - impact is an adjustment, never a reason to fail the page
+            impact = None
         for k in keys:
             a = analyse_item(self.repo, self.h, market_id, k, self.clock(), names.get(k))
-            o, why = evaluate_flip(self.repo, a, st, house_type=ht, fee_model=FEES, short_history=short_history)
+            o, why = evaluate_flip(self.repo, a, st, house_type=ht, fee_model=FEES, short_history=short_history,
+                                   impact=impact)
             if o:
                 opps.append(o.to_dict())
             else:
@@ -655,7 +661,7 @@ class Services:
                 "short_history": short_history, "provisional": sum(1 for o in opps if o.get("provisional")),
                 "rejected": sum(reasons.values()),
                 "rejection_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common(6)],
-                "fees": {"cut_rate": FEES.cut_rate, "house_type": ht}}
+                "fees": {"cut_rate": FEES.cut_rate, "house_type": ht}, "impact_model": impact}
 
     # ── profession shuffles ─────────────────────────────────────────────────
     def shuffles(self, market_id: str, *, character_id: int | None = None, depth: int = 3,
@@ -1488,9 +1494,10 @@ class Services:
                     held[r["item_id"]] = held.get(r["item_id"], 0) + r["q"]
                     held_by.setdefault(r["item_id"], {})[r["name"]] = r["q"]
             pool = [r for r in res["all"] if not plan_profession or r["profession"] == plan_profession]
+            impact = self._shrink_and_impact(market_id, pool)
             bp = budget_plan(self.repo, self.h, market_id, self.clock(), pool, budget,
                              sell_days=sell_days, max_share=max_share, held=held, names=names, max_crafts=max_crafts,
-                             include_unverified=include_unverified, exclude=exclude, prefer=prefer)
+                             include_unverified=include_unverified, exclude=exclude, prefer=prefer, impact=impact)
             # who crafts what (characters that know the recipe; the one you picked first), and so
             # where each material has to go
             knows: dict[int, list[str]] = {}
@@ -1537,6 +1544,84 @@ class Services:
         res["missing_items"] = [{"item_id": i, "name": mnames.get(str(i)), "recipes": n,
                                  "professions": sorted(miss_prof[i])} for i, n in top]
         return res
+
+    def _shrink_and_impact(self, market_id: str, pool: list[dict]) -> dict | None:
+        """Budget plan inputs: demand borrowed from other houses for thin outputs (market/shrinkage.py),
+        and this house's market-impact model (market/impact.py)."""
+        from .market.impact import calibrate
+        from .market.shrinkage import Shrinker
+        now = self.clock()
+        sh = Shrinker(self.repo, market_id, now)
+        n = 0
+        for r in pool:
+            if not r["complete"] or (r["profit"] or 0) <= 0 or not r["outputs"] or n >= 150:
+                continue
+            d = r.get("demand_sizing", r["liquidity_units_per_day"])
+            if not d or d < 1:                       # thin or unknown here
+                n += 1
+                own = None
+                if r["liquidity_units_per_day"] is not None:
+                    own = {"units_per_day": r["liquidity_units_per_day"], "lo80": r.get("demand_lo80"),
+                           "label": r.get("demand_trust"), "span_days": None}
+                est = sh.demand(str(r["outputs"][0]["item_id"]), own=own, own_given=True)
+                if est.get("prior"):
+                    r["demand_shrunk"] = est
+        try:
+            return calibrate(self.repo, market_id, now)
+        except Exception:  # noqa: BLE001 - impact is an adjustment, never a reason to fail the plan
+            return None
+
+    # ── market signals: shortage, supply flow, dips, borrowed strength (market/watch.py, flow.py, shrinkage.py)
+    def signals_shortage(self, market_id: str) -> dict:
+        from .market.watch import shortage
+        out = shortage(self.repo, self.h, market_id, self.clock())
+        nm = self.names({x["item_key"] for x in out["items"]})
+        for x in out["items"]:
+            x["name"] = nm.get(x["item_key"])
+        return out
+
+    def signals_flow(self, market_id: str, flag: str | None = None, days: int = 3) -> dict:
+        from .market.flow import summary
+        out = summary(self.repo, market_id, self.clock(), days=days, flag=flag)
+        nm = self.names({x["item_key"] for x in out["items"]})
+        for x in out["items"]:
+            x["name"] = nm.get(x["item_key"])
+        return out
+
+    def signals_dips(self, market_id: str, include_declining: bool = False) -> dict:
+        from .market.watch import dips
+        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        out = dips(self.repo, self.h, market_id, self.clock(), cut=cut, include_declining=include_declining)
+        nm = self.names({x["item_key"] for x in out["items"] + out["declining"]})
+        for x in out["items"] + out["declining"]:
+            x["name"] = nm.get(x["item_key"])
+        return out
+
+    def item_signals(self, market_id: str, item_key: str) -> dict:
+        """Item page: supply in/out, borrowed-strength price and demand, and what selling more costs."""
+        from .market.flow import item_flow
+        from .market.impact import calibrate, line
+        from .market.shrinkage import Shrinker
+        now = self.clock()
+        a = analyse_item(self.repo, self.h, market_id, item_key, now)
+        sh = Shrinker(self.repo, market_id, now)
+        own_d = a.demand if a.demand.get("method") == "lifecycle_v2" else None
+        demand = sh.demand(item_key, own=own_d, own_given=True)
+        price = sh.price(item_key, own_value=a.market_value if a.live else None)
+        model = calibrate(self.repo, market_id, now)
+        v = (own_d or {}).get("units_per_day") or demand.get("units_per_day")
+        value = price.get("value") or a.market_value
+        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        sizes = []
+        if v and value:
+            for q in sorted({1, max(1, round(v * 0.25)), max(1, round(v)), max(1, round(v * 4))}):
+                ln = line(value * (1 - cut), q, model, v, 1)
+                sizes.append({"units": q, "discount": ln["pct"], "cost": ln["cost"],
+                              "net_each": round(value * (1 - cut) * (1 - (ln["pct"] or 0)))})
+        return {"flow": item_flow(self.repo, market_id, item_key, now), "price": price, "demand": demand,
+                "impact": {"model": model, "per_day": v, "value": value, "sizes": sizes,
+                           "basis": model["basis"] + ("; selling over 1 day into the estimated sales" if sizes else
+                                                      "; no sales estimate here or elsewhere: impact not estimated")}}
 
     LEVEL_PROFESSIONS = ["Alchemy", "Blacksmithing", "Cooking", "Enchanting", "Engineering", "First Aid",
                          "Leatherworking", "Mining", "Tailoring", "Poisons"]

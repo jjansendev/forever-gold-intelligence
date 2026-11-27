@@ -61,6 +61,9 @@ class FlipOpportunity:
     explanation: list[str]
     assumptions: list[str]
     provisional: bool = False      # passed only because short-history mode was on
+    impact_pct: float | None = None    # market impact (market/impact.py): average discount on resale
+    impact_cost: int = 0               # gold that discount costs on this many units
+    impact_basis: str | None = None
 
     def to_dict(self) -> dict:
         return self.__dict__.copy()
@@ -83,9 +86,12 @@ def _liquidity(a: ItemAnalysis) -> str:
 
 
 def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *, house_type: str,
-                  fee_model: FeeModel, short_history: bool = False) -> tuple[FlipOpportunity | None, list[str]]:
+                  fee_model: FeeModel, short_history: bool = False,
+                  impact: dict | None = None) -> tuple[FlipOpportunity | None, list[str]]:
     """Return (opportunity or None, reasons it was rejected). With short_history, items with at least
-    SHORT_HISTORY_DAYS (but fewer than the strategy's) days pass as provisional, at reduced confidence."""
+    SHORT_HISTORY_DAYS (but fewer than the strategy's) days pass as provisional, at reduced confidence.
+    `impact`: a market-impact model (market/impact.calibrate): resale is discounted for selling that
+    many into the market, and the quantity is cut back to where profit after impact is highest."""
     why: list[str] = []
     if not a.live or a.observed_at is None:
         return None, ["no current price"]
@@ -133,11 +139,31 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
                 return None, ["demand too low to sell within the strategy horizon"]
             units, cost = _take_cheapest(listings, buy_below, max_units)
             days = strategy.max_days_to_sell
-    gross = resale * units
+    imp_pct, imp_cost, imp_basis = None, 0, None
+    v = a.demand.get("units_per_day")
+    window = strategy.max_days_to_sell or 7
+    if impact and v:
+        from ..market.impact import discount
+        best = (None, 0, 0)
+        steps = sorted({max(1, round(units * i / 40)) for i in range(1, 41)})
+        for n in steps:                       # the size where profit after impact is highest
+            c = _take_cheapest(listings, buy_below, n)[1]
+            pr = resale * n * (1 - (discount(impact["k"], n, v, window) or 0)) * (1 - cut_rate) - c
+            if best[0] is None or pr > best[0]:
+                best = (pr, n, c)
+        if best[1] and best[1] < units:
+            units, cost = _take_cheapest(listings, buy_below, best[1])
+            if days is not None and demand:
+                days = round(units / (demand * capture), 1)
+        imp_pct = discount(impact["k"], units, v, window) or 0.0
+        imp_cost = round(resale * units * imp_pct)
+        imp_basis = (f"selling {units} into ~{v:g}/day over {window} day(s): ~{imp_pct:.0%} below the resale price "
+                     f"(k {impact['k']}, {impact['source']}); an estimate")
+    gross = round(resale * units * (1 - (imp_pct or 0)))
     cut, _ = ah_cut(gross, house_type, fee_model)
     profit = gross - cut - cost
     if profit <= 0:
-        return None, ["no profit after fees"]
+        return None, ["no profit after fees" + (" and market impact" if imp_pct else "")]
     roi = profit / cost
     expl = [
         f"Current listings at or below {buy_below}c: {units} units for {cost}c total.",
@@ -154,13 +180,16 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
         expl.append(f"Estimated {days} day(s) to sell, assuming you capture {capture:.0%} of estimated demand "
                     + ("(your measured share) " if (a.demand.get("share_basis") or {}).get("source") == "yours" else "")
                     + f"({demand} units/day, {a.demand['method']}).")
+    if imp_basis:
+        expl.append(f"Market impact: {imp_basis} = {imp_cost}c off the resale, included above.")
     return FlipOpportunity(
         a.market_id, a.item_key, a.name, strategy.name, buy_below, units, cost, resale, cut, profit,
         round(profit / gross, 4), round(roi, 4), days, _liquidity(a), "high" if provisional else _risk(a),
         round(conf, 3), a.observed_at, expl,
         ["deposit excluded (formula unverified)", "resale price may not hold if many sellers react",
-         "demand estimate counts cancellations as sales (upper bound)"]
-        + ([f"30-day median taken from only {a.days_of_history} days"] if provisional else []), provisional), []
+         "demand is an estimate from snapshots (see its range and trust label)"]
+        + ([f"30-day median taken from only {a.days_of_history} days"] if provisional else []), provisional,
+        round(imp_pct, 4) if imp_pct is not None else None, imp_cost, imp_basis), []
 
 
 def _take_cheapest(listings, limit_price: int, max_units: int) -> tuple[int, int]:

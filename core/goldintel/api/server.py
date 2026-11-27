@@ -103,6 +103,10 @@ class App:
         r("GET", r"/api/overview", lambda s, q, b: s.overview(self.market(s, q)))
         r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), _int(q, "limit", 100)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
+        r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/signals", lambda s, q, b, key: s.item_signals(self.market(s, q, True), key))
+        r("GET", r"/api/signals/shortage", lambda s, q, b: s.signals_shortage(self.market(s, q, True)))
+        r("GET", r"/api/signals/flow", self.signals_flow)
+        r("GET", r"/api/signals/dips", lambda s, q, b: s.signals_dips(self.market(s, q, True), q.get("declining") == "1"))
         r("GET", r"/api/flips", self.flips)
         r("GET", r"/api/craft-plan", self.craft_plan)
         r("POST", r"/api/craft-plan", self.craft_plan_save)
@@ -230,6 +234,17 @@ class App:
             self.local.svc = Services(SQLiteRepository(self.db_path), self.clock)
         return self.local.svc
 
+    FLOW_FLAGS = ("supply building", "dump", "draining")
+
+    def signals_flow(self, s: Services, q: dict, b: bytes):
+        flag = q.get("flag") or None
+        if flag and flag not in self.FLOW_FLAGS:
+            raise ApiError(400, "flag must be one of: " + ", ".join(self.FLOW_FLAGS))
+        days = _int(q, "days", 3) or 3
+        if not 1 <= days <= 14:
+            raise ApiError(400, "days out of range")
+        return s.signals_flow(self.market(s, q, True), flag, days)
+
     def market(self, s: Services, q: dict, required: bool = False) -> str | None:
         m = q.get("market") or s.default_market()
         if m and s.repo.get_market(m) is None:
@@ -241,7 +256,7 @@ class App:
     # Heavy read-only pages are cached until the data changes (new batch, rollup or game data) or for
     # CACHE_TTL_S at most, so switching between sections is instant. Any POST clears the cache.
     CACHEABLE = re.compile(r"^/api/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|"
-                           r"characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|events/\d+/plan|shopping-list|best-days|my-items|scorecard|briefing|sales)(/|$)")
+                           r"characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|events/\d+/plan|shopping-list|best-days|my-items|scorecard|briefing|sales|signals)(/|$)")
     CACHE_TTL_S = 300
     _cache_epoch = 0
     NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/cart", "/api/deals/seen", "/api/addon-data",
@@ -1515,6 +1530,11 @@ def _demand_backfill(db_path: str) -> None:
         n = backfill(repo)
         if n:
             log.info("demand: paired %s older snapshots in %.1fs", n, time.monotonic() - t)
+            App._cache_epoch += 1
+        from ..market.flow import backfill as flow_backfill
+        t = time.monotonic()
+        if flow_backfill(repo):
+            log.info("supply flow: paired older snapshots in %.1fs", time.monotonic() - t)
             App._cache_epoch += 1
     except Exception as e:  # noqa: BLE001
         log.warning("demand backfill failed: %s", e)
