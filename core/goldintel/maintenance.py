@@ -2,7 +2,8 @@
 
 - Raw listings of Blizzard houses that are not (yet) matched to one of your markets are only needed
   for matching, which compares against a scan taken within 2 hours: older ones are deleted.
-- Raw listings older than RETENTION_DAYS (default 21) are deleted. Daily aggregates (price_daily) are
+- Raw listings older than RETENTION_DAYS (default 21) are deleted; Blizzard snapshots after 4 days
+  (GOLDINTEL_BLIZZARD_RETENTION_DAYS): they're paired for demand when imported. Daily aggregates (price_daily) are
   kept forever, so charts, 30-day medians and trends are unaffected; demand estimates use 7 days.
 Deletes run in small chunks so the dashboard keeps answering while they run.
 """
@@ -25,6 +26,13 @@ def retention_days() -> int:
         return max(8, int(os.environ.get("GOLDINTEL_RAW_RETENTION_DAYS", "21")))
     except ValueError:
         return 21
+
+
+def blizzard_retention_days() -> int:
+    try:
+        return max(2, int(os.environ.get("GOLDINTEL_BLIZZARD_RETENTION_DAYS", "4")))
+    except ValueError:
+        return 4
 
 
 def _delete_batches(repo: SQLiteRepository, where: str, params: tuple) -> int:
@@ -52,7 +60,18 @@ def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False
         repo, "market_id IN (SELECT market_id FROM market WHERE provisional=1) AND observed_at < ? "
               "AND observed_at >= ?", (now - PROVISIONAL_KEEP_MS, since if last.get("prov_done") else 0))
     removed_old = _delete_batches(repo, "observed_at < ? AND observed_at >= ?", (cutoff, max(0, since - keep_days * DAY_MS)))
-    repo.conn.execute("DELETE FROM demand_daily WHERE day < ?", (int((now - 90 * DAY_MS) // DAY_MS),))
+    # Blizzard snapshots are only needed raw to pair them for demand (done at import) and for a
+    # few days of re-rollups: an hour of a big house is ~250k rows
+    bz_cut = now - blizzard_retention_days() * DAY_MS
+    removed_old += _delete_batches(repo, "source='blizzard_api' AND observed_at < ? AND observed_at >= ?",
+                                   (bz_cut, max(0, since - keep_days * DAY_MS)))
+    today = int(now // DAY_MS)
+    repo.conn.execute("DELETE FROM demand_daily")             # demand v1 tables: no longer used
+    repo.conn.execute("DELETE FROM demand_repo_daily")
+    # houses you don't trade on: the shared data re-supplies 30 days whenever one gets matched
+    repo.conn.execute("DELETE FROM price_daily WHERE day < ? AND market_id IN (SELECT market_id FROM market WHERE provisional=1)",
+                      (today - 35,))
+    repo.conn.execute("DELETE FROM demand2_daily WHERE day < ?", (today - 30,))
     repo.conn.commit()
     out = {"at": now, "removed_provisional": removed_prov, "removed_old": removed_old, "retention_days": keep_days,
            "pruned_until": now, "prov_done": True}

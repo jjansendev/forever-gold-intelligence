@@ -10,7 +10,7 @@ the addon has seen it) spread over the points that recipe can still give. Skill-
 long-standing Classic formula; Forever's own thresholds come from its client data.
 
 A recipe whose learn skill isn't known (trainer recipes the client data doesn't carry) is assumed
-learnable from `yellow - (grey - yellow)`, flagged, until the addon sees the trainer.
+learnable from yellow (never earlier), flagged, until the addon sees the trainer.
 """
 from __future__ import annotations
 

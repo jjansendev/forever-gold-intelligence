@@ -51,9 +51,9 @@ def test_plans_a_profession_no_character_has():
     legs = [(l["skill_from"], l["skill_to"], l["recipe_name"]) for l in p["legs"]]
     assert legs[0][:2] == (1, legs[0][1]) and legs[0][2] == "Dusty Rod"
     assert legs[-1][1] == 100
-    # trainer recipe with no learn skill: estimated from its range (60 - 40 = 20) and flagged
+    # trainer recipe with no learn skill: assumed from yellow (60) and flagged
     wand = next(l for l in p["legs"] if l["recipe_name"] == "Lesser Wand")
-    assert wand["orange_estimated"] and wand["bands"][0] == 20
+    assert wand["orange_estimated"] and wand["bands"][0] == 60
     # the vendor-only reagent is priced from the client's vendor price; the unpriceable one is left out
     shop = {s["name"]: s for s in d["shopping"]}
     assert shop["Simple Wood"]["source"] == "vendor" and shop["Simple Wood"]["unit"] == 38

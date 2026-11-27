@@ -20,8 +20,13 @@ def other_houses_price(repo, market_id: str, item_id: int, now: int) -> tuple[in
     """Typical price of the item on the other auction houses over 30 days: (median, houses)."""
     today = epoch_day(now)
     per: dict[str, list[int]] = {}
-    for r in repo.query("SELECT market_id, market_value FROM price_daily WHERE item_key=? AND market_id!=? "
-                        "AND day BETWEEN ? AND ? AND market_value > 0", (str(item_id), market_id, today - 30, today)):
+    others = [r["market_id"] for r in repo.query("SELECT market_id FROM market WHERE market_id!=?", (market_id,))]
+    if not others:
+        return None
+    # one indexed probe per house (market_id, item_key, day): "market_id != ?" scanned the whole table
+    for r in repo.query(f"SELECT market_id, market_value FROM price_daily WHERE market_id IN ({','.join('?' * len(others))}) "
+                        "AND item_key=? AND day BETWEEN ? AND ? AND market_value > 0",
+                        (*others, str(item_id), today - 30, today)):
         per.setdefault(r["market_id"], []).append(r["market_value"])
     if not per:
         return None
@@ -47,7 +52,7 @@ def craft_checks(repo, history, market_id: str, now: int, result, own_days: int,
                            "detail": f"sells for {pp.value}c each here, {pp.value / other[0]:.0f}x its usual "
                                      f"{other[0]}c on {other[1]} other auction house(s), with only {own_days} "
                                      "day(s) of history here to back it up"})
-        elif from_now and own_days < MIN_OWN_DAYS:
+        elif from_now and own_days < MIN_OWN_DAYS and not other:   # other houses agree: verified
             checks.append({"code": "no_price_history", "level": "block",
                            "detail": f"the sell price ({pp.value}c) comes from the latest scan alone: under "
                                      f"{MIN_OWN_DAYS} days of history here and none elsewhere to check it against"})

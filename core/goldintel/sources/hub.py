@@ -125,6 +125,13 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
     from ..market.history import confidence
     done = set(repo.get_setting("hub.history_done", []) or [])
     listed = {h["sha256"] for h in m.get("history") or []}
+    if not repo.get_setting("hub.history_rematch_v1"):
+        # Matching a house to your market used to delete its history: fetch those days again once
+        for h in m.get("history") or []:
+            mk = repo.get_market(house_market(repo, region, int(h["house_id"]), str(h.get("house_name") or "")))
+            if mk and not mk.provisional:
+                done.discard(h["sha256"])
+        repo.set_setting("hub.history_rematch_v1", True)
     days = rows = 0
     errors: list[str] = []
     for h in sorted(m.get("history") or [], key=lambda h: (-int(h["day"]), int(h["house_id"]))):

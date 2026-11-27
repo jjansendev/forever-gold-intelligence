@@ -45,7 +45,13 @@ def merge_house(repo: SQLiteRepository, house_market: str, target_market: str) -
         repo.conn.execute("UPDATE OR IGNORE auction_observation SET market_id=? WHERE market_id=?", (target_market, house_market))
         repo.conn.execute("DELETE FROM auction_observation WHERE market_id=?", (house_market,))
         n = repo.conn.execute("UPDATE ingest_batch SET market_id=? WHERE market_id=?", (target_market, house_market)).rowcount
+        # keep the house's history (30 days from the shared data): the target's own days win
+        cols = [r["name"] for r in repo.conn.execute("PRAGMA table_info(price_daily)").fetchall() if r["name"] != "market_id"]
+        repo.conn.execute(f"INSERT OR IGNORE INTO price_daily (market_id, {', '.join(cols)}) "
+                          f"SELECT ?, {', '.join(cols)} FROM price_daily WHERE market_id=?", (target_market, house_market))
         repo.conn.execute("DELETE FROM price_daily WHERE market_id=?", (house_market,))
+        repo.conn.execute("UPDATE OR IGNORE demand2_daily SET market_id=? WHERE market_id=?", (target_market, house_market))
+        repo.conn.execute("DELETE FROM demand2_daily WHERE market_id=?", (house_market,))
         repo.conn.execute("UPDATE market_alias SET market_id=?, verified=1 WHERE market_id=?", (target_market, house_market))
         for t in ("external_daily", "external_fetch", "watchlist", "price_alert", "portfolio_position", "data_quality_issue"):
             repo.conn.execute(f"UPDATE OR IGNORE {t} SET market_id=? WHERE market_id=?", (target_market, house_market))

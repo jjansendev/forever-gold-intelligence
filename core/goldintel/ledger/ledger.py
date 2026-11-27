@@ -102,8 +102,10 @@ def record(repo: SQLiteRepository, t: TxIn) -> str:
 
 def mark_transfers(repo: SQLiteRepository) -> int:
     """Pair mail_out on one character with an equal mail_in on another -> 'transfer'."""
+    # only recent ones: an unpaired mail from months ago won't pair now (each was re-checked on every import)
+    since = max(0, (repo.one("SELECT MAX(occurred_at) t FROM gold_transaction")["t"] or 0) - 30 * 86_400_000)
     outs = repo.query("SELECT tx_id, character_id, occurred_at, amount FROM gold_transaction "
-                      "WHERE category='mail_out' AND duplicate_of IS NULL ORDER BY occurred_at")
+                      "WHERE category='mail_out' AND duplicate_of IS NULL AND occurred_at>=? ORDER BY occurred_at", (since,))
     n = 0
     for o in outs:
         m = repo.one(

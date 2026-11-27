@@ -664,3 +664,10 @@ CREATE TABLE IF NOT EXISTS demand2_daily (
     sold_value  INTEGER NOT NULL,
     PRIMARY KEY (market_id, item_key, day, source)
 ) WITHOUT ROWID;
+
+-- "this house's prices for the last N days" (screens, rollup checks, history pages): without it every
+-- day of the market was scanned
+CREATE INDEX IF NOT EXISTS ix_price_daily_market_day ON price_daily (market_id, day);
+
+-- ledger: cross-source dedupe and transfer pairing look up by amount and time (they scanned the table)
+CREATE INDEX IF NOT EXISTS ix_tx_amount_time ON gold_transaction (amount, occurred_at);

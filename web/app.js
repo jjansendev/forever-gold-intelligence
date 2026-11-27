@@ -1145,6 +1145,10 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
   const out = h("div", {}, loading());
   const cartEl = cartCard();
   const cartButton = (o, units, max) => { const [from, to] = o.direction.split(" -> ");
+    // price limit: the dearest listing the plan actually buys, +5% for small moves (never the break-even)
+    let top = 0, acc = 0;
+    for (const [u, q] of (o.tiers || []).slice().sort((a, b) => a[0] - b[0])) { top = u; acc += q; if (acc >= units) break; }
+    if (top) max = Math.min(max, Math.ceil(top * 1.05));
     return Cart.button({ group: "cross", id: +o.item_key, name: o.name, q: units, max, from, to, sell: o.sell_unit }); };
   const scanLine = (label, s) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
     h("span", {}, label), s ? fresh(s.observed_at, 6) : h("span", { class: "pill bad" }, "never scanned"));

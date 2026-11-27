@@ -64,6 +64,7 @@ class CrossFlip:
         return self.__dict__.copy()
 
 
+SUSPECT_ROI = 3.0
 DEMAND_LABELS = {"lifecycle_v2": "Blizzard snapshots: bought-out units and listings gone before they could expire",
                  "removed_early_upper_bound": "Blizzard API: listings removed early (sold or cancelled)",
                  "scan_churn_upper_bound": "your scans: listings gone between scans (sold, cancelled or relisted)"}
@@ -157,6 +158,19 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
     if profit <= 0 or cost <= 0:
         return None, ["no profit after the AH cut"]
     roi = profit / cost
+    # Too good to be true: a return over 300% needs a sell price the other house has held for a week
+    # and isn't just a couple of listings (junk listings at 10,000x made the top of the list)
+    if roi > SUSPECT_ROI:
+        why = []
+        if sell.days_of_history < 7:
+            why.append(f"only {sell.days_of_history} day(s) of history at the {sname} house")
+        if (sell.listings or 0) <= 3:
+            why.append(f"only {sell.listings or 0} listing(s) there")
+        if buy.hist_median_30d and sell_unit > 20 * buy.hist_median_30d:
+            why.append(f"{sell_unit / buy.hist_median_30d:.0f}x its usual price at the {bname} house")
+        if why:
+            return None, [f"price not trusted ({roi:.0%} return): " + "; ".join(why)]
+
     def age(ts):
         return f"{max(0, (now - ts) // 3_600_000)}h" if ts else "n/a"
     expl = [

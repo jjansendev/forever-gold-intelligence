@@ -133,3 +133,26 @@ def test_out_of_order_and_duplicate_snapshots_are_not_double_counted():
 
 def test_one_level_scale():
     assert [level({"units_per_day": u}) for u in (None, 0, 1, 10, 80)] == ["unknown", "none seen", "low", "medium", "high"]
+
+
+def test_matching_a_house_keeps_its_history_and_demand():
+    from goldintel.markets import provisional_blizzard_house
+    from goldintel.sources.house_match import merge_house
+    repo = SQLiteRepository()
+    target = canonical_market("us", "pvp", "horde")
+    repo.upsert_market(target)
+    h = provisional_blizzard_house("us", 113, "House 113")
+    repo.upsert_market(h)
+    for d in range(5):
+        repo.conn.execute("INSERT INTO price_daily (market_id, item_key, day, market_value, units_listed, listings, "
+                          "snapshots, outliers_removed, sources, confidence, computed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                          (h.market_id, "2589", 20000 + d, 100, 10, 2, 1, 0, "blizzard_api", 0.5, 1))
+    repo.conn.execute("INSERT INTO price_daily (market_id, item_key, day, market_value, units_listed, listings, "
+                      "snapshots, outliers_removed, sources, confidence, computed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                      (target.market_id, "2589", 20004, 999, 10, 2, 5, 0, "addon", 0.9, 1))
+    from goldintel.market.demand import add_rows
+    add_rows(repo, h.market_id, 20003, "repo", {"2589": [5, 1, 9, 1, 4, 0, 4, 2, 3_600_000, 1, 0, 3_600_000, 500]})
+    merge_house(repo, h.market_id, target.market_id)
+    rows = repo.query("SELECT day, market_value FROM price_daily WHERE market_id=? ORDER BY day", (target.market_id,))
+    assert [r["day"] for r in rows] == [20000, 20001, 20002, 20003, 20004] and rows[-1]["market_value"] == 999
+    assert repo.one("SELECT COUNT(*) n FROM demand2_daily WHERE market_id=?", (target.market_id,))["n"] == 1

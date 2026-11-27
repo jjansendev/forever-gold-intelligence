@@ -1440,7 +1440,9 @@ class Services:
             elif r["learn"] == "trainer" and t and t["req_skill"] is not None:
                 o = t["req_skill"]
             if o is None:
-                o, est = max(1, y - (gr - y)), True
+                # learn skill unknown (trainer recipes): auto-learned ones come with the profession;
+                # otherwise assume yellow, never earlier (a guess below it routed recipes you can't learn yet)
+                o, est = (1, False) if r["learn"] == "auto" else (y, True)
             if y >= 0 and o > y:
                 o = y
             reagents = [(int(i), int(q)) for i, q in _json.loads(r["reagents"])]
