@@ -221,6 +221,16 @@ ns.on("MAIL_SHOW", function()
     M.bar = bar
   end
   if M.bar then
+    -- sit below the Inbox / Send Mail tabs, which hang under the mail window and would cover the bar
+    local below = -2
+    local tab = _G.MailFrameTab1
+    if tab and tab.GetBottom and MailFrame.GetBottom then
+      local tb, fb = tab:GetBottom(), MailFrame:GetBottom()
+      if tb and fb then below = math.min(-2, (tb - fb) - 4) end
+    end
+    M.bar:ClearAllPoints()
+    M.bar:SetPoint("TOPLEFT", MailFrame, "BOTTOMLEFT", 0, below)
+    if M.bar.SetFrameLevel and MailFrame.GetFrameLevel then M.bar:SetFrameLevel((MailFrame:GetFrameLevel() or 1) + 10) end
     M.bar:SetWidth(480)
     M.bar:Show()
     setStatus(nil)
