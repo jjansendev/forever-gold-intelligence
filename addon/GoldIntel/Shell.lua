@@ -34,6 +34,17 @@ local NAV = {
 }
 local BY = {}
 for _, n in ipairs(NAV) do BY[n.key] = n end
+
+-- Extension point: a file loaded after this one adds its own tab (before Settings) with
+--   ns.addNav({ key = "Craft", label = "Crafting", icon = "...", lists = {...}? })
+-- and, for a non-list page, ns.homePages[key] = { build = function(pg) end, refresh = function(pg) end }.
+function ns.addNav(n)
+  if not n or not n.key or BY[n.key] then return end
+  local at = #NAV
+  for i, e in ipairs(NAV) do if e.key == "More" then at = i break end end
+  table.insert(NAV, at, n)
+  BY[n.key] = n
+end
 local LEGACY = { "Home", "Scan", "Farm", "Route", "More" }        -- ns.toggleUI(1..5) from older code
 local SUBLABEL = { Deals = "Deals", Flips = "Neutral <-> Faction", Vendor = "Vendor" }
 

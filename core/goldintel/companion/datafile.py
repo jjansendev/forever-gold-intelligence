@@ -222,11 +222,32 @@ def build(svc, now: int | None = None) -> dict:
                 out_id = (r.get("outputs") or [{}])[0].get("item_id") or 0
                 rec[int(r["recipe_id"])] = f"{int(r['material_cost'])},{int(r['profit'] or 0)},{int(out_id)}"
         mk["recipes"] = rec
+        _extras(svc, m, kind, mk, None)
         out["markets"][kind] = mk
     for r in repo.query("SELECT item_id, MIN(price) p FROM vendor_price GROUP BY item_id"):
         if r["p"]:
             out["vendor"][int(r["item_id"])] = int(r["p"])
+    _extras(svc, None, None, None, out)
     return out
+
+
+def _extras(svc, market_id, kind, mk, out) -> None:
+    """Extension point: every module in companion/ingame/ adds its section to the file. A module
+    defines market_section(svc, market_id, kind, mk) (per house: write keys into mk) and/or
+    global_section(svc, out) (write top-level keys into out). One failing costs only its section.
+    Keep sections compact and capped: the whole file is loaded by the game at /reload."""
+    import importlib
+    import pkgutil
+    from . import ingame
+    for info in sorted(pkgutil.iter_modules(ingame.__path__), key=lambda i: i.name):
+        try:
+            mod = importlib.import_module(f"{ingame.__name__}.{info.name}")
+            if mk is not None and hasattr(mod, "market_section"):
+                mod.market_section(svc, market_id, kind, mk)
+            if out is not None and hasattr(mod, "global_section"):
+                mod.global_section(svc, out)
+        except Exception as e:  # noqa: BLE001
+            log.warning("datafile section %s: %s", info.name, e)
 
 
 def shopping_for(svc, market_id: str) -> list | None:
