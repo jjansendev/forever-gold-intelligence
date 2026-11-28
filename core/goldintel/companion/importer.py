@@ -295,8 +295,10 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
                 pass
         raise
     try:                                  # your auctions -> mail outcomes -> measured demand weights / share
-        from ..market.calibration import refresh as calibrate
-        calibrate(repo, now_ms())
+        # after the commit, as a post-commit job when the app runs one (writer.py): the import
+        # returns at once and the calibration takes its own short write turn
+        from ..writer import after_commit
+        after_commit("calibration", _calibrate, repo, raise_inline=True)
     except Exception as e:  # noqa: BLE001 - calibration must never fail an import (it runs after the commit)
         rep.warnings.append(f"demand calibration skipped: {e}")
         try:
@@ -422,6 +424,11 @@ def receipts_for_addon(repo) -> dict:
             out[str(k)] = {kk: (vv if isinstance(vv, (int, str)) else int(vv or 0)) for kk, vv in v.items()
                            if kk in ("t", "saved", "ok", "scans", "skipped", "rows", "mail", "w", "msg")}
     return out
+
+
+def _calibrate(repo) -> None:
+    from ..market.calibration import refresh as calibrate
+    calibrate(repo, now_ms())
 
 
 def refresh_after_import(repo: SQLiteRepository, rep: ImportReport | None = None, svc=None) -> int:

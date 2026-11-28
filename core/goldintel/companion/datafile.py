@@ -535,7 +535,8 @@ class DataFileWorker:
             target = addon_dir(self.sv_path_fn())
             if target is None:
                 st = {"state": "no_addon", "checked_at": now_ms()}
-                repo.set_setting("addon_data", st)
+                from ..writer import set_status
+                set_status(repo, "addon_data", st)          # idle: written only when it changes
                 return st
             t0 = time.monotonic()
             with self._lock:
@@ -570,7 +571,8 @@ class DataFileWorker:
             target = addon_dir(self.sv_path_fn())
             if target is None:
                 st = {"state": "no_addon", "checked_at": now_ms()}
-                repo.set_setting("addon_data", st)
+                from ..writer import set_status
+                set_status(repo, "addon_data", st)          # idle: written only when it changes
                 return st
             token = data_token(repo)[1:] + tuple(repr(repo.get_setting(k)) for k in ("shopping.list", "cart", "craft_plan", "sv_ack", "sv_receipt", "route.active",
                                                                                      "flip.short_history", "post.rules",

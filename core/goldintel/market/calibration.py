@@ -122,7 +122,12 @@ def gather_evidence(repo: SQLiteRepository, now: int) -> int:
                 seen.setdefault(r["auction_ref"], []).append(
                     {**dict(r), "batch_id": bt["batch_id"], "market_id": bt["market_id"], "scope": bt["scope"],
                      "observed_at": bt["observed_at"]})
-    n = 0
+    # Every read first (no write transaction is open while the probes run: on a database without the
+    # (batch_id, auction_ref) index one probe took ~1.4 s, and the write lock used to be held across
+    # them, GI-017/GI-019), then all the updates in one short transaction.
+    if repo.conn.in_transaction:
+        repo.commit()
+    updates = []
     for t in todo:
         rows = seen.get(f"bz:{t['auction_id']}")
         if not rows:
@@ -146,16 +151,32 @@ def gather_evidence(repo: SQLiteRepository, now: int) -> int:
                     (last["market_id"], last["item_key"], last["observed_at"], last["batch_id"], nxt["batch_id"]))["m"]
             cls = classify_own(last["time_left"], gone - last["observed_at"], last["unit_buyout"], floor, surv,
                                last["scope"] == "commodities")
-        repo.conn.execute(
-            """UPDATE own_auction_track SET snap_market=?, snap_scope=?, snap_seen=?, snap_last_at=?, snap_time_left=?,
-                 snap_unit=?, snap_floor=?, snap_gone_at=?, snap_class=?, updated_at=? WHERE auction_id=?""",
-            (last["market_id"], last["scope"], len(rows), last["observed_at"], last["time_left"], last["unit_buyout"],
-             floor, gone, cls, now, t["auction_id"]))
-        n += 1
-        if n % 25 == 0:
+        updates.append((last["market_id"], last["scope"], len(rows), last["observed_at"], last["time_left"],
+                        last["unit_buyout"], floor, gone, cls, now, t["auction_id"]))
+    _write(repo, "calibration: evidence",
+           """UPDATE own_auction_track SET snap_market=?, snap_scope=?, snap_seen=?, snap_last_at=?, snap_time_left=?,
+                snap_unit=?, snap_floor=?, snap_gone_at=?, snap_class=?, updated_at=? WHERE auction_id=?""", updates)
+    return len(updates)
+
+
+def _write(repo: SQLiteRepository, what: str, sql: str, rows: list[tuple], before: str | None = None) -> None:
+    """One short write transaction (optionally a statement first, e.g. a DELETE) in a background write
+    turn (writer.py): computed rows in, commit, done. Nothing is read while it is open."""
+    if not rows and before is None:
+        return
+    from ..writer import background
+    if repo.conn.in_transaction:
+        repo.commit()
+    with background(what, conn=repo.conn):
+        try:
+            if before is not None:
+                repo.conn.execute(before)
+            if rows:
+                repo.conn.executemany(sql, rows)
             repo.commit()
-    repo.commit()
-    return n
+        except BaseException:
+            repo.conn.rollback()
+            raise
 
 
 # ── outcomes from mail ───────────────────────────────────────────────────────────────────────────
@@ -225,23 +246,24 @@ def match_outcomes(repo: SQLiteRepository, now: int) -> int:
             if c is not None:
                 pairs.append((c, m["occurred_at"], a["auction_id"], m))
     pairs.sort(key=lambda p: (p[0], p[1], p[2]))
-    used_a, used_m, n = set(), set(), 0
+    used_a, used_m = set(), set()
+    by_mail, by_addon = [], []
     for _, _, aid, m in pairs:
         if aid in used_a or m["mail_id"] in used_m:
             continue
         used_a.add(aid)
         used_m.add(m["mail_id"])
         outcome = {"sale": "sold", "expired": "expired", "cancelled": "cancelled"}[m["kind"]]
-        repo.conn.execute("UPDATE own_auction_track SET outcome=?, outcome_source='mail', outcome_at=?, mail_id=?, "
-                          "updated_at=? WHERE auction_id=?", (outcome, m["occurred_at"], m["mail_id"], now, aid))
-        n += 1
+        by_mail.append((outcome, m["occurred_at"], m["mail_id"], now, aid))
     # seen sold by the addon (money waiting) but its mail not read yet
     for a in open_:
         if a["auction_id"] not in used_a and a["seen_sold"]:
-            repo.conn.execute("UPDATE own_auction_track SET outcome='sold', outcome_source='addon', outcome_at=?, "
-                              "updated_at=? WHERE auction_id=?", (a["last_seen"], now, a["auction_id"]))
-            n += 1
-    return n
+            by_addon.append((a["last_seen"], now, a["auction_id"]))
+    _write(repo, "calibration: outcomes", "UPDATE own_auction_track SET outcome=?, outcome_source='mail', outcome_at=?, "
+           "mail_id=?, updated_at=? WHERE auction_id=?", by_mail)
+    _write(repo, "calibration: outcomes", "UPDATE own_auction_track SET outcome='sold', outcome_source='addon', "
+           "outcome_at=?, updated_at=? WHERE auction_id=?", by_addon)
+    return len(by_mail) + len(by_addon)
 
 
 # ── fitting ──────────────────────────────────────────────────────────────────────────────────────
@@ -262,14 +284,14 @@ def fit_weights(repo: SQLiteRepository, now: int) -> dict:
                            GROUP BY snap_class, outcome"""):
         counts[r["snap_class"]][r["outcome"]] += r["n"]
     out = {}
+    rows = []
     for band, w0 in BANDS.items():
         c = counts[band]
         n = c["sold"] + c["cancelled"] + c["expired"]
         w, lo, hi = fit_band(c["sold"], c["cancelled"], w0)
         used = 1 if c["sold"] + c["cancelled"] >= MIN_BAND_N else 0
-        repo.conn.execute("INSERT OR REPLACE INTO demand_calibration VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                          ("all", band, round(w, 4), w0, n, c["sold"], c["cancelled"], c["expired"],
-                           round(lo, 4), round(hi, 4), used, now))
+        rows.append(("all", band, round(w, 4), w0, n, c["sold"], c["cancelled"], c["expired"],
+                     round(lo, 4), round(hi, 4), used, now))
         out[band] = {"w": round(w, 4), "n": n, "used": bool(used)}
     # exact id matches plus the unambiguous matches from past mail (market/history_match.py): stored
     # as scope 'with_history', used only while the exact fit alone has too few samples
@@ -280,11 +302,11 @@ def fit_weights(repo: SQLiteRepository, now: int) -> dict:
         s_, ca, ex = c["sold"] + hc["sold"], c["cancelled"] + hc["cancelled"], c["expired"] + hc["expired"]
         w, lo, hi = fit_band(s_, ca, w0)
         used = 1 if s_ + ca >= MIN_BAND_N else 0
-        repo.conn.execute("INSERT OR REPLACE INTO demand_calibration VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                          ("with_history", band, round(w, 4), w0, s_ + ca + ex, s_, ca, ex,
-                           round(lo, 4), round(hi, 4), used, now))
+        rows.append(("with_history", band, round(w, 4), w0, s_ + ca + ex, s_, ca, ex,
+                     round(lo, 4), round(hi, 4), used, now))
         out[band]["with_history"] = {"w": round(w, 4), "n": s_ + ca + ex, "history_n": sum(hc.values()),
                                      "used": bool(used)}
+    _write(repo, "calibration: weights", "INSERT OR REPLACE INTO demand_calibration VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
     return out
 
 
@@ -347,7 +369,7 @@ def compute_shares(repo: SQLiteRepository, now: int) -> int:
     by: dict[tuple, list] = {}
     for a in rows:
         by.setdefault((a["market_id"], str(a["item_id"])), []).append(a)
-    repo.conn.execute("DELETE FROM demand_share")
+    out = []
     for (mk, key), group in by.items():
         listed_h = _union_h([(max(since, _post_time(a)), _end_time(a)) for a in group])
         sold = sum(a["quantity"] for a in group if a["outcome"] == "sold")
@@ -359,8 +381,10 @@ def compute_shares(repo: SQLiteRepository, now: int) -> int:
             over = 1 if raw > 1 else 0
             share = round(min(SHARE_CLAMP[1], max(SHARE_CLAMP[0], raw)), 4)
         used = 1 if (share is not None and len(group) >= MIN_SHARE_AUCTIONS and listed_h >= MIN_SHARE_LISTED_H) else 0
-        repo.conn.execute("INSERT INTO demand_share VALUES (?,?,?,?,?,?,?,?,?,?)",
-                          (mk, key, share, used, len(group), sold, round(listed_h, 2), est, over or 0, now))
+        out.append((mk, key, share, used, len(group), sold, round(listed_h, 2), est, over or 0, now))
+    # the estimates above read demand for every item: all of it before the table is replaced, at once
+    _write(repo, "calibration: shares", "INSERT INTO demand_share VALUES (?,?,?,?,?,?,?,?,?,?)", out,
+           before="DELETE FROM demand_share")
     return len(by)
 
 

@@ -7,9 +7,11 @@ attempts, backs off (0.25 s, 0.5 s, 1 s… 5 s) and keeps trying for up to 3 min
 is still busy after that it raises `WriteBusy` with a message that says plainly the change was NOT
 saved, which the API returns as 503.
 
-This is the single entry point for user writes on purpose: the writer queue planned for a later
-wave (one writer thread, user actions first) replaces the body of `user_write` without changing
-its callers. `fn` must therefore be safe to run again from the start (read, then write).
+This is the single entry point for user writes. Each attempt first takes a USER turn in the
+process's writer queue (writer.py): it goes ahead of every queued background writer, and a running
+background job hands its turn over at its next slice. The retry loop remains for writers the queue
+cannot see (another process, or a long single statement such as VACUUM). `fn` must be safe to run
+again from the start (read, then write).
 """
 from __future__ import annotations
 
@@ -18,6 +20,8 @@ import sqlite3
 import threading
 import time
 from typing import Any, Callable
+
+from .writer import USER, WRITER
 
 log = logging.getLogger("goldintel.userwrite")
 
@@ -62,7 +66,13 @@ def user_write(repo, fn: Callable[[], Any], *, what: str = "change", lock: threa
         got = lock.acquire(timeout=max(0.01, left)) if lock is not None else True
         if not got:
             break
+        left = deadline_s - (clock() - t0)
+        if not WRITER.acquire(what, USER, timeout=max(0.01, left)):     # queued ahead of background jobs
+            if lock is not None:
+                lock.release()
+            break
         try:
+            left = max(0.1, deadline_s - (clock() - t0))
             if conn is not None:
                 conn.execute(f"PRAGMA busy_timeout = {int(max(100, min(attempt_busy_ms, left * 1000)))}")
             out = fn()
@@ -86,6 +96,7 @@ def user_write(repo, fn: Callable[[], Any], *, what: str = "change", lock: threa
                     conn.execute(f"PRAGMA busy_timeout = {DEFAULT_BUSY_MS}")
                 except Exception:  # noqa: BLE001
                     pass
+            WRITER.release()
             if lock is not None:
                 lock.release()
         pause = min(5.0, 0.25 * (2 ** (n - 1)))

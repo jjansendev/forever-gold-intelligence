@@ -65,7 +65,8 @@ class AutoWatcher:
             # inside the try, so the watcher records it and tries again (GI-012).
             repo = SQLiteRepository(self.db_path)
             if not p or not os.path.isfile(p):
-                repo.set_setting("autowatch", {"path": p, "state": "waiting", "checked_at": now_ms()})
+                from ..writer import set_status
+                set_status(repo, "autowatch", {"path": p, "state": "waiting", "checked_at": now_ms()})   # only on change
                 return None
             st = os.stat(p)
             sig = (p, st.st_mtime_ns, st.st_size)
@@ -75,20 +76,16 @@ class AutoWatcher:
             st2 = os.stat(p)
             if (st2.st_mtime_ns, st2.st_size) != (st.st_mtime_ns, st.st_size):
                 return None                                   # still being written; next tick
-            from .importer import import_export, refresh_after_import
-            rep = import_export(repo, Path(p).read_bytes())     # one transaction; rolled back if it fails
+            from ..writer import JOB, after_commit, background
+            from .importer import import_export
+            with background("addon import", JOB, conn=repo.conn):   # ahead of background jobs, behind your saves
+                rep = import_export(repo, Path(p).read_bytes())     # one transaction; rolled back if it fails
             self.last_sig = sig                               # stored: don't import the same file again
-            try:
-                refresh_after_import(repo, rep)               # what didn't roll up now heals on the next import
-            except sqlite3.OperationalError as e:
-                log.warning("rollups after import postponed: %s", e)
-            if rep.scans_imported and repo.one("SELECT 1 FROM market WHERE provisional=1"):
-                from ..sources.house_match import match_houses
-                match_houses(repo)
+            # rollups, house matching and alerts: after the commit, on the post-commit job thread when the
+            # app runs one (coalesced: several saves in a row roll up once), else right here
+            after_commit("after addon import", self._after_import(bool(rep.scans_imported)), repo, raise_inline=True)
             self.last_sig = sig
             self.last_error = None
-            from ..alerts import evaluate_soon
-            evaluate_soon(self.db_path, "addon import")    # deals and undercuts on what just arrived
             repo.set_setting("autowatch", {"path": p, "state": "imported", "checked_at": now_ms(),
                                            "imported_at": now_ms()})
             log.info("imported %s: %s scans, %s characters", p, rep.scans_imported, rep.characters)
@@ -124,6 +121,22 @@ class AutoWatcher:
                     repo.close()
                 except Exception:  # noqa: BLE001
                     pass
+
+    def _after_import(self, scans: bool):
+        db_path = self.db_path
+
+        def job(repo) -> None:
+            from .importer import refresh_after_import
+            try:
+                refresh_after_import(repo)                    # pending batches (+ any left over): heals itself
+            except sqlite3.OperationalError as e:
+                log.warning("rollups after import postponed: %s", e)
+            if scans and repo.one("SELECT 1 FROM market WHERE provisional=1"):
+                from ..sources.house_match import match_houses
+                match_houses(repo)
+            from ..alerts import evaluate_soon
+            evaluate_soon(db_path, "addon import")            # deals and undercuts on what just arrived
+        return job
 
     def retry(self) -> dict | None:
         """Import the current file now, even if it failed before."""

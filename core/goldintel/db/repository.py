@@ -79,9 +79,16 @@ MIGRATIONS = [
 ]
 LATEST_VERSION = max(v for v, *_ in MIGRATIONS)
 
-# Tables up to this many raw rows get the narrow dedup index during migration (a second or two);
-# bigger ones are rebuilt by the hourly maintenance run (maintenance.py), right after it prunes.
+# Tables up to this many raw rows get the narrow dedup index during migration (a second or two).
+# Bigger old-layout tables are rebuilt only by Settings → Compact (maintenance.compact_database);
+# until then the app adds a plain ix_obs_batch_ref(batch_id, auction_ref) in the background at start
+# (ensure_batch_ref_index), so lookups by (snapshot, auction id) are index probes on every layout (GI-019).
 INLINE_REBUILD_ROWS = 300_000
+BATCH_REF_INDEXES = ("ux_obs_batch_ref", "ix_obs_batch_ref")
+
+# Bump when migrate() changes in a way schema.sql, ADDED_COLUMNS and MIGRATIONS don't show: the stamp
+# (below) then no longer matches and every database is migrated once more.
+MIGRATE_REV = "2026-11-28.1"
 _OLD_UNIQUE = "sqlite_autoindex_auction_observation_1"
 
 _MEM_IDS = __import__("itertools").count(1)
@@ -208,7 +215,10 @@ class SQLiteRepository(AppRepoMixin):
             if key not in _MIGRATED:
                 with _MIGRATE_LOCK:
                     if key not in _MIGRATED:
-                        self.migrate()
+                        if self.schema_is_current():
+                            self._seed_if_missing()     # reads only, unless a built-in row is missing (GI-021)
+                        else:
+                            self.migrate()
                         _MIGRATED.add(key)
 
     # ── schema ──────────────────────────────────────────────────────────────
@@ -258,6 +268,7 @@ class SQLiteRepository(AppRepoMixin):
         if not self.observation_index_is_old():
             c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_obs_batch_ref ON auction_observation (batch_id, auction_ref)")
             c.execute("DROP INDEX IF EXISTS ix_obs_batch")
+            c.execute("DROP INDEX IF EXISTS ix_obs_batch_ref")
         else:
             lo, hi = c.execute("SELECT MIN(obs_id), MAX(obs_id) FROM auction_observation").fetchone()
             if hi is None or hi - lo < INLINE_REBUILD_ROWS:
@@ -270,6 +281,108 @@ class SQLiteRepository(AppRepoMixin):
         self.seed_professions()
         from ..events import seed as seed_events
         seed_events(self, now_ms())
+        self.stamp_schema(sql)
+
+    # ── "already migrated" across processes (GI-021 / DB-002) ──────────────────
+    # A new process (the in-game data file's build, the CLI) used to run the whole migration, which needs
+    # the write lock: behind a long write it failed after 60 s. Now migrate() ends by writing a stamp into
+    # PRAGMA user_version: a hash of this code's schema (schema.sql, added columns, numbered steps,
+    # MIGRATE_REV) and of the database's schema cookie (PRAGMA schema_version, which SQLite changes on
+    # every CREATE/ALTER/DROP). Opening a database whose stamp matches only reads. Any schema change made
+    # since (another version, a hand edit, a restore) changes the cookie, and the next open migrates.
+    @staticmethod
+    def _schema_sql() -> str:
+        return resources.files("goldintel.db").joinpath("schema.sql").read_text(encoding="utf-8")
+
+    @classmethod
+    def _code_hash(cls, sql: str | None = None) -> str:
+        import hashlib
+        h = hashlib.sha256()
+        for part in (sql if sql is not None else cls._schema_sql(), repr(ADDED_COLUMNS),
+                     repr([(v, n) for v, n, _ in MIGRATIONS]), MIGRATE_REV, str(SCHEMA_VERSION)):
+            h.update(part.encode("utf-8") + b"\0")
+        return h.hexdigest()
+
+    def _expected_stamp(self, sql: str | None = None) -> int:
+        import zlib
+        cookie = self.conn.execute("PRAGMA schema_version").fetchone()[0]
+        return (zlib.crc32(f"{self._code_hash(sql)}|{cookie}".encode()) & 0x7FFFFFFF) or 1
+
+    def stamp_schema(self, sql: str | None = None) -> None:
+        """Record that this database is migrated for this code at its current schema (a header write)."""
+        if self.conn.in_transaction:
+            self.conn.commit()
+        self.conn.execute(f"PRAGMA user_version = {self._expected_stamp(sql)}")
+
+    def schema_is_current(self) -> bool:
+        """True when migrate() has nothing to do: reads two header fields, never needs the write lock."""
+        try:
+            uv = self.conn.execute("PRAGMA user_version").fetchone()[0]
+            return bool(uv) and uv == self._expected_stamp()
+        except sqlite3.DatabaseError:
+            return False
+
+    def _seed_if_missing(self) -> None:
+        """The seeds of migrate(), read first: they write only when a built-in row is missing (e.g. you
+        deleted a built-in event: it comes back on the next start, as it always did)."""
+        c = self.conn
+        from ..world_maps import CLASSIC_MAPS, seed as seed_maps
+        have = {r[0] for r in c.execute("SELECT map_id FROM map_name")}
+        if any(m not in have for m in CLASSIC_MAPS):
+            seed_maps(c)
+        from .app_repo import PROFESSIONS
+        have = {r[0] for r in c.execute("SELECT profession_id FROM profession")}
+        if any(i not in have for i, _n, _k in PROFESSIONS):
+            self.seed_professions()
+        from ..events import BUILT_IN, seed as seed_events
+        have = {r[0] for r in c.execute("SELECT key FROM content_event WHERE key IS NOT NULL")}
+        if any(e["key"] not in have for e in BUILT_IN):
+            seed_events(self, now_ms())
+        if c.execute("SELECT 1 FROM item WHERE source='blizzard_static_retail' AND verification!='confirmed' "
+                     "AND vendor_sell IS NOT NULL AND item_id NOT IN (SELECT item_id FROM catalog_item "
+                     "WHERE sell IS NOT NULL) LIMIT 1").fetchone():
+            c.execute("UPDATE item SET vendor_sell=NULL WHERE source='blizzard_static_retail' "
+                      "AND verification!='confirmed' AND vendor_sell IS NOT NULL "
+                      "AND item_id NOT IN (SELECT item_id FROM catalog_item WHERE sell IS NOT NULL)")
+            c.commit()
+
+    # ── (batch_id, auction_ref) lookups on old layouts (GI-019 / DB-001) ─────────
+    def has_batch_ref_index(self) -> bool:
+        q = ",".join("?" * len(BATCH_REF_INDEXES))
+        return self.conn.execute(f"SELECT 1 FROM sqlite_master WHERE type='index' AND tbl_name='auction_observation' "
+                                 f"AND name IN ({q})", BATCH_REF_INDEXES).fetchone() is not None
+
+    def ensure_batch_ref_index(self) -> dict:
+        """An old-layout table (wide UNIQUE constraint, only ix_obs_batch) gets a plain index on
+        (batch_id, auction_ref): one CREATE INDEX (about 25 B per row; on 5.4 M rows seconds to a minute,
+        readers keep working, writers wait) instead of the table copy Compact does. ix_obs_batch is
+        dropped afterwards (the new index covers it). The stamp is renewed so other processes keep
+        opening without a write. Safe to call any time; nothing to do on the narrow layout."""
+        if self.has_batch_ref_index():
+            return {"created": False, "reason": "present"}
+        t0 = time.time()
+        c = self.conn
+        if c.in_transaction:
+            c.commit()
+        was_current = self.schema_is_current()
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            c.execute("CREATE INDEX IF NOT EXISTS ix_obs_batch_ref ON auction_observation (batch_id, auction_ref)")
+            c.execute("DROP INDEX IF EXISTS ix_obs_batch")
+            c.commit()
+        except BaseException:
+            c.rollback()
+            raise
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='sqlite_stat1'").fetchone():
+            try:                                          # statistics for the new index (sampled: quick)
+                c.execute("PRAGMA analysis_limit = 1000")
+                c.execute("ANALYZE ix_obs_batch_ref")
+                c.commit()
+            except sqlite3.DatabaseError:
+                pass
+        if was_current:
+            self.stamp_schema()
+        return {"created": True, "seconds": round(time.time() - t0, 1)}
 
     # ── numbered migrations (GI-022) ───────────────────────────────────────────
     # Each step is idempotent (it checks the database before changing it), runs in its own transaction

@@ -3071,7 +3071,10 @@ function dbCompactCard() {
       h("div", { class: "sub" }, "Compacting refreshes the statistics and rewrites the file so pages read less from disk. "
         + "It takes a few minutes on a big database; imports and syncs wait meanwhile (they catch up after), so start it when you're not scanning."),
       short ? h("div", { class: "flag sev-warn" }, `Needs about ${mb(d.need_free_mb)} free disk; ${mb(d.disk_free_mb)} free. Statistics will still be refreshed.`) : "",
-      d.requested ? h("div", { class: "sub" }, "Compacting… this card updates when it's done.")
+      d.old_index ? h("div", { class: "flag sev-warn" }, "This database still has the old, wider raw-listings index: Compact recommended (about 25% less disk). "
+        + "Lookups already use the narrow index built at start-up.") : "",
+      d.requested ? h("div", { class: "sub" }, "Compacting… background imports and syncs are paused until it finishes"
+        + (d.workers_paused ? " (paused now)" : "") + "; your own saves wait their turn and are retried. This card updates when it's done.")
         : h("button", { onclick: async () => { load(await post("/api/db-compact", {})); poll(); } }, "Compact database now"),
       last || "");
   }
