@@ -223,16 +223,21 @@ class TrustModel:
         return a.hist_median_30d if a.hist_median_30d and a.days_of_history >= min_days else None
 
     # ── quotes ─────────────────────────────────────────────────────────────
-    def buy_price(self, item, *, median_min_days: int = MEDIAN_MIN_DAYS, allow_stale: bool = True) -> PriceQuote:
-        k = ("buy", str(item), median_min_days, allow_stale)
+    def buy_price(self, item, *, median_min_days: int = MEDIAN_MIN_DAYS, allow_stale: bool = True,
+                  last_seen_alone: bool = False) -> PriceQuote:
+        """`allow_stale=False`: live only. `last_seen_alone`: with no median either, price from the last
+        price seen (<= 14 days; the Profession Planner's estimates). Off by default: an old observation
+        alone isn't a price to act on (Crafting reports such a recipe incomplete, as before)."""
+        k = ("buy", str(item), median_min_days, allow_stale, last_seen_alone)
         if k not in self._q:
-            self._q[k] = self._buy(self.analysis(item), median_min_days, allow_stale)
+            self._q[k] = self._buy(self.analysis(item), median_min_days, allow_stale, last_seen_alone)
         return self._q[k]
 
-    def sell_price(self, item, *, median_min_days: int = MEDIAN_MIN_DAYS, allow_stale: bool = True) -> PriceQuote:
-        k = ("sell", str(item), median_min_days, allow_stale)
+    def sell_price(self, item, *, median_min_days: int = MEDIAN_MIN_DAYS, allow_stale: bool = True,
+                   last_seen_alone: bool = False) -> PriceQuote:
+        k = ("sell", str(item), median_min_days, allow_stale, last_seen_alone)
         if k not in self._q:
-            self._q[k] = self._sell(self.analysis(item), median_min_days, allow_stale)
+            self._q[k] = self._sell(self.analysis(item), median_min_days, allow_stale, last_seen_alone)
         return self._q[k]
 
     def _common_flags(self, a) -> list[str]:
@@ -243,7 +248,7 @@ class TrustModel:
             f.append("provisional")
         return f
 
-    def _buy(self, a, min_days: int, allow_stale: bool) -> PriceQuote:
+    def _buy(self, a, min_days: int, allow_stale: bool, last_alone: bool = False) -> PriceQuote:
         med = self._median(a, min_days)
         raw = getattr(a, "raw_live_value", None) or (a.market_value if a.live else None)
         flags = self._common_flags(a)
@@ -275,7 +280,7 @@ class TrustModel:
                 flags.append("diverging")
                 notes.append(f"last seen at {last}c ({_age_words((self.now - last_at) // 1000)}), "
                              f"{last / med:.1f}x the {a.days_of_history}-day median {med}c: priced at the higher one")
-        elif last:
+        elif last and last_alone:
             value, basis = last, "last_seen"
         elif med:
             value, basis = med, "median"
@@ -294,7 +299,7 @@ class TrustModel:
                           a.days_of_history, a.hist_median_30d, last, last_at, None, a.listings, a.units,
                           tuple(notes), parts)
 
-    def _sell(self, a, min_days: int, allow_stale: bool) -> PriceQuote:
+    def _sell(self, a, min_days: int, allow_stale: bool, last_alone: bool = False) -> PriceQuote:
         med = self._median(a, min_days)
         raw = getattr(a, "raw_live_value", None) or (a.market_value if a.live else None)
         flags = self._common_flags(a)
@@ -329,7 +334,7 @@ class TrustModel:
                              "valued at the lower one")
         elif med:
             value, basis = med, "median"
-        elif last:
+        elif last and last_alone:
             value, basis = last, "last_seen"
         else:
             return none_quote("sell", "no current, recent or historical price")

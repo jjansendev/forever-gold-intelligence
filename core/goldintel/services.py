@@ -635,9 +635,14 @@ class Services:
                         "vendor_sell": vend or None, "vendor_better": vend > net,
                         "materials": d["materials"], "band": d["band"]})
         names = self.names([str(m) for m in mats_seen])
+        tm = TrustModel(self.repo, self.h, market_id, now)
         for o in out:
             for m in o["materials"]:
                 m["name"] = names.get(str(m["item_id"]))
+            # trust: the item's live listings (buy) and each material's sell quote
+            t = combine_quotes([tm.buy_price(o["item_key"])] + [tm.sell_price(m["item_id"]) for m in o["materials"]])
+            t.pop("observed_at", None)
+            o.update(t)
         out.sort(key=lambda o: -o["profit"])
         from .market.disenchant import ClassicDisenchantTable
         return {"rows": out[:limit], "scan_at": newest["t"], "cut_rate": cut, "min_roi": min_roi,
@@ -1133,6 +1138,7 @@ class Services:
                         "suggest_units": max(1, round(daily_units * 3)),
                         "demand_per_day": a.demand.get("units_per_day"), "units_listed": a.units,
                         "warn": warn, "observed_at": a.observed_at})
+        _trust_rows(TrustModel(self.repo, self.h, market_id, self.clock()), out, sell="item_id", keep_basis=True)
         out = sorted(out, key=lambda x: -x["profit_per_day"])[:limit]
         if with_skipped:
             return out, [{"reason": r, "count": n} for r, n in skipped.most_common()]
@@ -1165,6 +1171,7 @@ class Services:
                 a["profit"] = a["units"] * a["vendor_sell"] - a["cost"]
                 a["roi"] = round(a["profit"] / a["cost"], 3) if a["cost"] else None
             to_vendor = sorted(agg.values(), key=lambda a: -a["profit"])[:limit]
+            _trust_rows(TrustModel(self.repo, self.h, market_id, self.clock()), to_vendor, buy="item_id")
         return {"vendor_to_ah": to_ah, "vendor_to_ah_skipped": skipped, "ah_to_vendor": to_vendor,
                 "scan_at": last["observed_at"] if last else None,
                 "cut_rate": FEES.cut_rate.get(self.house_type(market_id), 0.15),
@@ -1947,7 +1954,7 @@ class Services:
         now = self.clock()
         model = TrustModel(self.repo, self.h, market_id, now)
         # materials: live, else max(median, last seen <= 14 days), flagged (market/quote.py; GI-002/043)
-        buyq = BuyQuoteProvider(self.h, market_id, now, model=model)
+        buyq = BuyQuoteProvider(self.h, market_id, now, model=model, last_seen_alone=True)
         buy = Cheapest([VendorProvider(vend), buyq])
         all_cat = self.repo.query("SELECT recipe_id, name, profession, reagents, makes_item, makes_qty FROM recipe_catalog "
                                   "WHERE makes_item IS NOT NULL")
@@ -1956,6 +1963,7 @@ class Services:
                              (Output(r["makes_item"], 1, 1, r["makes_qty"] or 1),)) for r in all_cat]
         reag = FirstAvailable([buy, CraftedCost(buy, as_recipes)])
         sell_side = SellQuoteProvider(self.h, market_id, now, model=model)
+        mats_side = SellQuoteProvider(self.h, market_id, now, model=model, last_seen_alone=True)
         cut = FEES.cut_rate.get(self.house_type(market_id), max(FEES.cut_rate.values()))
         item_info = self.repo.items({i for r in rows for i, _ in _json.loads(r["reagents"])}
                                     | {r["makes_item"] for r in rows if r["makes_item"]}
@@ -1965,7 +1973,7 @@ class Services:
             return (item_info.get(i) or {}).get("vendor_sell") or (cat_items.get(i) or {}).get("sell") or 0
 
         made_value = self._leveling_made_values(market_id, character_id, profession, cut, sell_side, item_info,
-                                                cat_items, vendor_sell)
+                                                cat_items, vendor_sell, mats_side)
         cands, excluded, price_src = [], [], {}
         for r in rows:
             rid = r["recipe_id"]
@@ -2121,7 +2129,7 @@ class Services:
                 ]}
 
     def _leveling_made_values(self, market_id, character_id, profession, cut, sell_side, item_info, cat_items,
-                              vendor_sell):
+                              vendor_sell, mats_side=None):
         """For the Profession Planner: made item -> vendor / AH / disenchant value (each with its basis)
         and the credit for the plan's choice (crafting/madecredit.py). Cached per item."""
         from .crafting.madecredit import METHOD_LABEL, de_value, item_facts, pick
@@ -2141,7 +2149,7 @@ class Services:
             # what a material you get is worth (market/quote.py sell side): market value now (spike-guarded),
             # else the lower of the median and the last price seen (<= 14 days), flagged
             if i not in price_cache:
-                price_cache[i] = sell_side.price(i)
+                price_cache[i] = (mats_side or sell_side).price(i)
             return price_cache[i]
 
         mat_names: dict = {}
@@ -2509,6 +2517,24 @@ class Services:
     def own_sync_status(self) -> dict:
         from .sources.own_sync import decide
         return {**decide(self.repo, self.clock()), "last": self.repo.get_setting("own_sync.last")}
+
+
+def _trust_rows(model, rows: list[dict], *, buy: str | None = None, sell: str | None = None,
+                keep_basis: bool = False) -> None:
+    """Adds the shared trust fields (market/quote.py) to recommendation rows: quote/conf/age/basis/flags of
+    the row's buy leg (`buy` = its item-id key) and/or sell leg (`sell`), the weakest of them. A row that
+    already has a human-readable `basis` keeps it (`keep_basis`) and gets the trust basis as `quote_basis`."""
+    for r in rows:
+        legs = []
+        if buy and r.get(buy) is not None:
+            legs.append(model.buy_price(r[buy]))
+        if sell and r.get(sell) is not None:
+            legs.append(model.sell_price(r[sell]))
+        t = combine_quotes(legs)
+        t.pop("observed_at", None)
+        if keep_basis and "basis" in r:
+            t["quote_basis"] = t.pop("basis")
+        r.update(t)
 
 
 def _deposit_risk(repo, now: int):

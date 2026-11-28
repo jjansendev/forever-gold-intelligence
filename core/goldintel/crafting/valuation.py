@@ -76,13 +76,13 @@ class BuyQuoteProvider:
     seen is over 1.25x the median: GI-002, the 5s-median / 15s-last-seen case is priced at 15s)."""
 
     def __init__(self, history: HistoryService, market_id: str, now: int, *, model=None,
-                 median_min_days: int = 3, allow_stale: bool = True) -> None:
+                 median_min_days: int = 3, allow_stale: bool = True, last_seen_alone: bool = False) -> None:
         self.model = _model(history, market_id, now, model)
-        self.min_days, self.allow_stale = median_min_days, allow_stale
+        self.min_days, self.allow_stale, self.last_alone = median_min_days, allow_stale, last_seen_alone
 
     def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
         return _point(self.model.buy_price(make_item_key(item_id, variant), median_min_days=self.min_days,
-                                           allow_stale=self.allow_stale))
+                                           allow_stale=self.allow_stale, last_seen_alone=self.last_alone))
 
 
 class SellQuoteProvider:
@@ -90,13 +90,13 @@ class SellQuoteProvider:
     -> the median); when nothing is current, min(median, last seen), flagged."""
 
     def __init__(self, history: HistoryService, market_id: str, now: int, *, model=None,
-                 median_min_days: int = 3, allow_stale: bool = True) -> None:
+                 median_min_days: int = 3, allow_stale: bool = True, last_seen_alone: bool = False) -> None:
         self.model = _model(history, market_id, now, model)
-        self.min_days, self.allow_stale = median_min_days, allow_stale
+        self.min_days, self.allow_stale, self.last_alone = median_min_days, allow_stale, last_seen_alone
 
     def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
         return _point(self.model.sell_price(make_item_key(item_id, variant), median_min_days=self.min_days,
-                                            allow_stale=self.allow_stale))
+                                            allow_stale=self.allow_stale, last_seen_alone=self.last_alone))
 
 
 class LastSeenProvider:
