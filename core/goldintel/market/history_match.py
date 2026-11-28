@@ -173,6 +173,7 @@ def match_history(repo: SQLiteRepository, now: int) -> dict:
              ev.get("snap_scope"), ev.get("snap_seen"), ev.get("snap_first_at"), ev.get("snap_last_at"),
              ev.get("snap_time_left"), ev.get("snap_unit"), ev.get("snap_floor"), ev.get("snap_gone_at"),
              ev.get("snap_class"), now))
+        repo.commit()                     # one mail at a time: never keep other writers waiting
         counts[status] += 1
     return counts
 

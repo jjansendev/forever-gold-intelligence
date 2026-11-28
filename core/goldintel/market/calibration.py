@@ -97,27 +97,37 @@ def classify_own(tl: str | None, gap_ms: int, unit: int | None, floor: int | Non
 
 
 def gather_evidence(repo: SQLiteRepository, now: int) -> int:
-    """Look up each recent tracked auction in the Blizzard snapshots (indexed by auction id)."""
-    todo = repo.query("SELECT auction_id, market_id FROM own_auction_track WHERE snap_gone_at IS NULL "
+    """Look up each recent tracked auction in the Blizzard snapshots, by (snapshot, auction id): the raw
+    listings' index is (batch_id, auction_ref), so every lookup is a direct probe, never a table scan.
+    Commits as it goes, so other writers (imports, syncs, the cart) are never kept waiting."""
+    todo = repo.query("SELECT auction_id, market_id, first_seen FROM own_auction_track WHERE snap_gone_at IS NULL "
                       "AND (snap_class IS NULL OR snap_class<>'too_far') AND first_seen>=?",
                       (now - EVIDENCE_DAYS * 86_400_000,))
     if not todo:
         return 0
-    markets = [r["market_id"] for r in repo.query(
-        "SELECT DISTINCT market_id FROM ingest_batch WHERE source='blizzard_api'")]
-    if not markets:
+    # the snapshots that can hold them: posted at most 2 days before the addon first saw them (48 h auctions)
+    since = min(int(t["first_seen"] or now) for t in todo) - 2 * 86_400_000
+    batches = repo.query("SELECT batch_id, market_id, scope, observed_at FROM ingest_batch WHERE source='blizzard_api' "
+                         "AND observed_at>=? ORDER BY observed_at", (since,))
+    if not batches:
         return 0
-    mq = ",".join("?" * len(markets))
+    refs = [f"bz:{t['auction_id']}" for t in todo]
+    seen: dict[str, list[dict]] = {}
+    for bt in batches:
+        for i in range(0, len(refs), 400):
+            chunk = refs[i:i + 400]
+            for r in repo.query(
+                    f"SELECT auction_ref, item_key, quantity, unit_buyout, time_left FROM auction_observation "
+                    f"WHERE batch_id=? AND auction_ref IN ({','.join('?' * len(chunk))})", (bt["batch_id"], *chunk)):
+                seen.setdefault(r["auction_ref"], []).append(
+                    {**dict(r), "batch_id": bt["batch_id"], "market_id": bt["market_id"], "scope": bt["scope"],
+                     "observed_at": bt["observed_at"]})
     n = 0
     for t in todo:
-        seen = repo.query(
-            f"""SELECT o.batch_id, o.market_id, o.item_key, o.quantity, o.unit_buyout, o.time_left, o.observed_at, b.scope
-                FROM auction_observation o JOIN ingest_batch b ON b.batch_id=o.batch_id
-                WHERE o.source='blizzard_api' AND o.market_id IN ({mq}) AND o.auction_ref=?
-                ORDER BY o.observed_at""", (*markets, f"bz:{t['auction_id']}"))
-        if not seen:
+        rows = seen.get(f"bz:{t['auction_id']}")
+        if not rows:
             continue
-        last = seen[-1]
+        last = rows[-1]
         nxt = repo.one("""SELECT batch_id, observed_at FROM ingest_batch WHERE market_id=? AND source='blizzard_api'
                           AND scope=? AND complete=1 AND status='ok' AND observed_at>? ORDER BY observed_at LIMIT 1""",
                        (last["market_id"], last["scope"], last["observed_at"]))
@@ -132,17 +142,19 @@ def gather_evidence(repo: SQLiteRepository, now: int) -> int:
                 surv = repo.one(
                     """SELECT MIN(a.unit_buyout) m FROM auction_observation a WHERE a.market_id=? AND a.item_key=?
                        AND a.observed_at=? AND a.batch_id=? AND EXISTS (SELECT 1 FROM auction_observation b
-                         WHERE b.source='blizzard_api' AND b.market_id=a.market_id AND b.auction_ref=a.auction_ref
-                         AND b.observed_at=?)""",
-                    (last["market_id"], last["item_key"], last["observed_at"], last["batch_id"], nxt["observed_at"]))["m"]
+                         WHERE b.batch_id=? AND b.auction_ref=a.auction_ref)""",
+                    (last["market_id"], last["item_key"], last["observed_at"], last["batch_id"], nxt["batch_id"]))["m"]
             cls = classify_own(last["time_left"], gone - last["observed_at"], last["unit_buyout"], floor, surv,
                                last["scope"] == "commodities")
         repo.conn.execute(
             """UPDATE own_auction_track SET snap_market=?, snap_scope=?, snap_seen=?, snap_last_at=?, snap_time_left=?,
                  snap_unit=?, snap_floor=?, snap_gone_at=?, snap_class=?, updated_at=? WHERE auction_id=?""",
-            (last["market_id"], last["scope"], len(seen), last["observed_at"], last["time_left"], last["unit_buyout"],
+            (last["market_id"], last["scope"], len(rows), last["observed_at"], last["time_left"], last["unit_buyout"],
              floor, gone, cls, now, t["auction_id"]))
         n += 1
+        if n % 25 == 0:
+            repo.commit()
+    repo.commit()
     return n
 
 
