@@ -171,10 +171,15 @@ def serve_safely(db: str, host: str, port: int, watch: bool = False) -> int:
     if appupdate.git_mode():
         appupdate.watch_health(db, port)              # the update is confirmed once /healthz answers
     from .api.server import serve
+    from . import shutdown
     srv = serve(db, host, port, watch=watch)
+    shutdown.install(srv)                             # SIGTERM: finish work in progress, then stop (GI-106)
     backup.background_quick_check(db)
     print(f"Gold Intel dashboard: http://{host}:{port}/")
     srv.serve_forever()
+    res = shutdown.drain(srv)
+    logging.getLogger("goldintel").info("stopped: %s", res)
+    srv.server_close()
     return 0
 
 

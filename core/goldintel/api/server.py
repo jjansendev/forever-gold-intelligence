@@ -1908,14 +1908,21 @@ def _approx_size(o, _depth: int = 0) -> int:
 
 
 class AppServer(ThreadingHTTPServer):
-    """Closes each request thread's database connection when the request is done (GI-051)."""
+    """Closes each request thread's database connection when the request is done (GI-051), and counts
+    the requests being answered (a graceful stop waits for them: shutdown.py, GI-106)."""
     app: "App | None" = None
     daemon_threads = True
+    active = 0
+    _active_lock = threading.Lock()
 
     def process_request_thread(self, request, client_address):  # noqa: D401
+        with self._active_lock:
+            self.active += 1
         try:
             super().process_request_thread(request, client_address)
         finally:
+            with self._active_lock:
+                self.active -= 1
             if self.app is not None:
                 self.app.release_thread()
 
@@ -2262,7 +2269,12 @@ class CacheWarmer:
                         self.app.dispatch("GET", path, q, b"", warming=True)
                     n += 1
                 except Exception as e:  # noqa: BLE001 - a page that errors is just not pre-built
-                    log.debug("warm %s failed: %s", path, e)
+                    # shown, not hidden at DEBUG (GI-099): the log and the warmer's status (/api/status workers)
+                    self.failures = getattr(self, "failures", 0) + 1
+                    log.warning("warm %s failed: %s", path, e)
+                    w = supervisor.get("warmer")
+                    if w is not None:
+                        w.soft_error(f"pre-building {path} failed ({self.failures} so far): {e}")
         finally:
             if conn is not None and wp is None:
                 conn.set_progress_handler(None, 0)

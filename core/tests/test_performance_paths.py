@@ -311,3 +311,22 @@ def test_shared_page_results_refresh_on_new_data_settings_and_imports(tmp_path):
         S.Services.search_items = orig
         S.MEMO_ENABLED[0] = False
         S.bump_settings_epoch()
+
+
+def test_a_page_the_warmer_cannot_build_shows_in_its_status(tmp_path, monkeypatch):
+    """GI-099: warm failures were logged at DEBUG only; now a warning and the warmer's last error."""
+    from goldintel import supervisor
+    from goldintel.api.server import CacheWarmer
+    db, repo, ing = setup(tmp_path)
+    b = scan(ing, "forever.us.pvp.horde", NOW - H, range(1, 21), "a")
+    Services(repo, clock=lambda: NOW).refresh_rollups(batch_ids=[b.batch_id])
+    app = App(db, clock=lambda: NOW)
+    w = supervisor.register("warmer")
+
+    def boom(*a, **k):
+        raise RuntimeError("page broke")
+    monkeypatch.setattr(app, "dispatch", boom)
+    cw = CacheWarmer(app)
+    assert cw.run_once() == 0 and cw.failures == 4
+    assert "page broke" in supervisor.status()["warmer"]["last_error"]
+    w.soft_error("")
