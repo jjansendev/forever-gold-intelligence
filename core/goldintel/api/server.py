@@ -135,6 +135,8 @@ class App:
         r("POST", r"/api/tracker/remove", self.tracker_remove)
         r("POST", r"/api/tracker/remove/(?P<rid>\d+)/undo", self.tracker_undo)
         r("GET", r"/api/disenchant", self.disenchant)
+        r("GET", r"/api/upgrades", self.upgrades)
+        r("POST", r"/api/upgrades/weights", self.upgrade_weights)
         r("GET", r"/api/my-auctions", lambda s, q, b: s.my_auctions())
         r("GET", r"/api/recipe-names", self.recipe_names)
         r("GET", r"/api/crafting", self.crafting)
@@ -573,6 +575,33 @@ class App:
         except ValueError:
             raise ApiError(400, "min_roi must be a number") from None
         return s.disenchant_finder(self.market(s, q, True), min_roi=max(0.0, min(5.0, roi)))
+
+    def upgrades(self, s, q, b):
+        """Upgrades for you: AH items that beat what a character wears (gear/upgrades.py)."""
+        from ..gear.upgrades import upgrades
+        cid = _int(q, "character_id")
+        m = q.get("market") or None
+        if m and s.repo.get_market(m) is None:
+            raise ApiError(404, f"unknown market {m}")
+        slot = q.get("slot") or None
+        from ..gear.rules import FILTER_SLOTS
+        if slot and slot not in FILTER_SLOTS:
+            raise ApiError(400, "slot must be one of: " + ", ".join(FILTER_SLOTS))
+        return upgrades(s, cid, m, neutral=q.get("neutral") == "1", slot=slot,
+                        max_price=_int(q, "max_price"), discount_only=q.get("discount_only") == "1",
+                        level_ahead=max(0, min(3, _int(q, "level_ahead", 0) or 0)))
+
+    def upgrade_weights(self, s, q, b):
+        """Save your stat weights for a class and spec ({class, spec, weights}); weights null = back to the defaults."""
+        from ..gear.upgrades import save_weights
+        d = _json(b)
+        w = d.get("weights")
+        if w is not None and not isinstance(w, dict):
+            raise ApiError(400, "weights must be an object of stat -> number, or null")
+        try:
+            return save_weights(s.repo, str(d.get("class") or "").upper(), str(d.get("spec") or ""), w)
+        except ValueError as e:
+            raise ApiError(400, str(e)) from None
 
     def tracker_remove(self, s, q, b):
         """Take bought/crafted units off the Flip or Craft Tracker: used, disenchanted, given away..."""
@@ -1383,7 +1412,7 @@ class App:
 
 CART_MAX = 100
 CART_HOUSES = ("neutral", "alliance", "horde")
-CART_GROUPS = ("cross", "flip", "swing", "event", "craft", "shuffle", "disenchant", "vendor", "vendor_ah", "item")
+CART_GROUPS = ("cross", "flip", "swing", "event", "craft", "shuffle", "disenchant", "vendor", "vendor_ah", "item", "upgrade")
 
 
 def cart_view(repo) -> dict:

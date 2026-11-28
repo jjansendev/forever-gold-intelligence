@@ -124,6 +124,7 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
         char_ids[str(key)] = cid
         rep.characters += 1
         _import_character(repo, cid, c, rep, region, ruleset, faction)
+        _import_gear(repo, cid, c, rep)
         _import_mail(repo, cid, c, region, ruleset, rep)
 
     # ── AH deposits the addon learned (quotes at the AH, at posting, and what you were charged) ──
@@ -400,6 +401,71 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
         if _int(ev.get("bal")) is not None:
             repo.conn.execute("INSERT OR IGNORE INTO gold_snapshot VALUES (?,?,?,?)",
                               (cid, _ms(ev.get("t") or 0), int(ev["bal"]), "addon"))
+
+
+def parse_item_link(link: str) -> dict:
+    """An item link or item string -> id, enchant, random suffix and bonus ids (whatever it carries).
+    item:itemID:enchant:gem1:gem2:gem3:gem4:suffixID:uniqueID:linkLevel:spec:modifiersMask:context:numBonus:bonus1..."""
+    out = {"item_id": None, "enchant_id": None, "suffix_id": None, "bonus_ids": []}
+    i = (link or "").find("item:")
+    if i < 0:
+        return out
+    s = link[i + 5:]
+    end = len(s)
+    for ch in ("|", "[", " "):
+        j = s.find(ch)
+        if j >= 0:
+            end = min(end, j)
+    f = s[:end].split(":")
+    out["item_id"] = _int(f[0])
+    if len(f) > 1 and _int(f[1]):
+        out["enchant_id"] = _int(f[1])
+    if len(f) > 6 and _int(f[6]):
+        out["suffix_id"] = _int(f[6])
+    n = _int(f[12]) if len(f) > 12 else None
+    if n and n > 0:
+        out["bonus_ids"] = [b for b in (_int(x) for x in f[13:13 + n]) if b]
+    return out
+
+
+def _import_gear(repo: SQLiteRepository, cid: int, c: dict, rep: ImportReport) -> None:
+    """Equipped items per slot and talent points per tree (addon Gear.lua), for Upgrades for you.
+    Each is replaced only by a newer snapshot."""
+    g = c.get("gear")
+    if isinstance(g, dict) and _int(g.get("t")):
+        t = _ms(g["t"])
+        have = repo.one("SELECT MAX(observed_at) t FROM character_gear WHERE character_id=?", (cid,))
+        if not have or have["t"] is None or t > have["t"]:
+            repo.conn.execute("DELETE FROM character_gear WHERE character_id=?", (cid,))
+            for it in as_list(g.get("items")):
+                if not isinstance(it, dict):
+                    continue
+                slot, iid = _int(it.get("s")), _int(it.get("id"))
+                if not slot or not iid or not 0 <= slot <= 19:
+                    continue
+                link = it.get("link") if isinstance(it.get("link"), str) else None
+                p = parse_item_link(link or "")
+                stats = it.get("stats") if isinstance(it.get("stats"), dict) else None
+                stats = {str(k): float(v) for k, v in (stats or {}).items() if isinstance(v, (int, float))} or None
+                repo.conn.execute("INSERT OR REPLACE INTO character_gear VALUES (?,?,?,?,?,?,?,?,?)",
+                                  (cid, slot, iid, link, p["enchant_id"], p["suffix_id"],
+                                   json.dumps(p["bonus_ids"]) if p["bonus_ids"] else None,
+                                   json.dumps(stats, sort_keys=True) if stats else None, t))
+            lvl = _int(g.get("level"))
+            if lvl:
+                repo.conn.execute("UPDATE character SET level=? WHERE character_id=? AND (level IS NULL OR level<?)",
+                                  (lvl, cid, lvl))
+    tl = c.get("talents")
+    if isinstance(tl, dict) and _int(tl.get("t")):
+        t = _ms(tl["t"])
+        have = repo.one("SELECT MAX(observed_at) t FROM character_talents WHERE character_id=?", (cid,))
+        if not have or have["t"] is None or t > have["t"]:
+            repo.conn.execute("DELETE FROM character_talents WHERE character_id=?", (cid,))
+            for tab in as_list(tl.get("tabs")):
+                if isinstance(tab, dict) and _int(tab.get("i")):
+                    repo.conn.execute("INSERT OR REPLACE INTO character_talents VALUES (?,?,?,?,?,?)",
+                                      (cid, _int(tab["i"]), tab.get("name") if isinstance(tab.get("name"), str) else None,
+                                       _int(tab.get("points")), str(tl.get("via") or "") or None, t))
 
 
 def _mail_market(house: str | None, region: str, ruleset: str) -> str | None:

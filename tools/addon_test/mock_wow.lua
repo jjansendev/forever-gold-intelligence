@@ -425,3 +425,13 @@ function serializeSV(name, v)
   end
   return name .. " = " .. val(v, "") .. "\n"
 end
+
+-- gear and talents (Gear.lua): MOCK.equipped[slot] = link, MOCK.linkStats[link] = { ITEM_MOD_..._SHORT = n },
+-- MOCK.talentTabs = { { name, ranks = { r1, r2, ... } } }
+MOCK.equipped, MOCK.linkStats, MOCK.talentTabs = {}, {}, nil
+function GetInventoryItemLink(unit, slot) if unit == "player" then return MOCK.equipped[slot] end end
+C_Item.GetItemStats = function(link) return MOCK.linkStats[link] end
+function GetNumTalentTabs() return MOCK.talentTabs and #MOCK.talentTabs or 0 end
+function GetTalentTabInfo(tab) local t = MOCK.talentTabs[tab]; return t.name, 132222, 0, "Background" end
+function GetNumTalents(tab) return #MOCK.talentTabs[tab].ranks end
+function GetTalentInfo(tab, i) return "Talent" .. i, 1, 1, 1, MOCK.talentTabs[tab].ranks[i], 5 end
