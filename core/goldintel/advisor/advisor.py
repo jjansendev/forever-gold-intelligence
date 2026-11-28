@@ -95,7 +95,8 @@ def build_tools(svc: Services, market_id: str | None, character_id: int | None, 
         c = svc.crafting(need_market(), character_id=character_id)
         slim = lambda r: {k: r[k] for k in ("recipe_id", "name", "profession", "material_cost", "net_revenue",
                                             "profit", "roi", "data_as_of", "confidence", "assumptions",
-                                            "est_days_to_sell")}
+                                            "est_days_to_sell", "basis", "age", "flags", "conf")
+                                 if k in r}
         return {"best": [slim(r) for r in c["best_immediate"][:limit]],
                 "unprofitable_count": len(c["unprofitable"]), "incomplete_count": len(c["incomplete"]),
                 "undervalued_materials": c["undervalued_materials"][:limit],
@@ -518,7 +519,9 @@ class Advisor:
         def fresh(ts):
             if not ts:
                 return "unknown time"
-            mins = (self.svc.clock() - ts) / 60000
+            # data times are the newest raw observation, never in the future (market/quote.py, GI-002);
+            # clamp anyway so a clock skew can't print "-53 min ago"
+            mins = max(0.0, (self.svc.clock() - ts) / 60000)
             return f"{mins:.0f} min ago" if mins < 120 else f"{mins / 60:.1f} h ago"
 
         if any(w in ql for w in ("flip", "undervalued", "buy", "invest", "stockpile", "turn", "low-risk", "low risk")):
@@ -552,7 +555,9 @@ class Advisor:
                 for r in best:
                     lines.append(f"- {r['name']} ({r['profession']}): materials {format_copper(r['material_cost'])}, "
                                  f"net revenue {format_copper(r['net_revenue'])}, profit {format_copper(r['profit'])}, "
-                                 f"data {fresh(r['data_as_of'])}, confidence {r['confidence']:.2f}.")
+                                 f"data {fresh(r['data_as_of'])}, confidence {r['confidence']:.2f}"
+                                 + (f", priced from {r['basis'].replace('_', ' ')}" if r.get("basis") not in (None, "live") else "")
+                                 + (f" ({', '.join(r['flags'])})" if r.get("flags") else "") + ".")
             else:
                 lines.append("I have no profitable, fully priced recipes. Open your profession windows in game so the "
                              "addon records your recipes, and scan the Auction House.")

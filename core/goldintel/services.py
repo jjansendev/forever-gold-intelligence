@@ -11,8 +11,8 @@ from statistics import median
 
 from .crafting.leveling import SkillBands, plan as level_plan
 from .crafting.ranking import rank
-from .crafting.valuation import (Cheapest, CraftedCost, CurrentMarketProvider, FirstAvailable, HistoricalProvider,
-                                 UserCostProvider, VendorProvider)
+from .crafting.valuation import (BuyQuoteProvider, Cheapest, CraftedCost, CurrentMarketProvider, FirstAvailable,
+                                 HistoricalProvider, SellQuoteProvider, UserCostProvider, VendorProvider)
 from .db.repository import SQLiteRepository, now_ms
 from .farming.engine import rankings as farm_rankings, session_gph
 from .fees import FeeModel
@@ -20,6 +20,7 @@ from .flipping.engine import STRATEGIES, CapitalRules, allocate, check_alerts, e
 from .ledger import ledger
 from .market.analysis import depth_costs, analyse_item, current_listings
 from .market.history import DAY_MS, HistoryService, epoch_day
+from .market.quote import TrustModel, combine as combine_quotes
 from .models import split_item_key
 
 FEES = FeeModel()
@@ -482,14 +483,23 @@ class Services:
                              "WHERE p.name='Enchanting' LIMIT 1") is not None
 
     def unit_price(self, market_id: str, item_id: int, _cache: dict | None = None) -> int | None:
-        """Market value now if live, else the 30-day median (what a material is worth)."""
+        """What a material you GET (disenchanting) is worth: the trust model's sell price (market/quote.py):
+        market value now if live, outlier-guarded; else the lower of the median and the last price seen.
+        Never a buy price: what to pay for something is `buy_quote` (GI-003)."""
         if _cache is not None and item_id in _cache:
             return _cache[item_id]
-        a = analyse_item(self.repo, self.h, market_id, str(item_id), self.clock())
-        v = a.market_value if a.live and a.market_value else a.hist_median_30d
+        v = self.sell_quote(market_id, item_id).value
         if _cache is not None:
             _cache[item_id] = v
         return v
+
+    def buy_quote(self, market_id: str, item_id, now: int | None = None):
+        """The shared buy-side PriceQuote of one item (market/quote.py)."""
+        return TrustModel(self.repo, self.h, market_id, now if now is not None else self.clock()).buy_price(item_id)
+
+    def sell_quote(self, market_id: str, item_id, now: int | None = None):
+        """The shared sell-side PriceQuote of one item (market/quote.py)."""
+        return TrustModel(self.repo, self.h, market_id, now if now is not None else self.clock()).sell_price(item_id)
 
     def disenchant_value(self, market_id: str, item_id: int, table=None, _cache: dict | None = None) -> dict | None:
         from .market.disenchant import table_for
@@ -625,9 +635,14 @@ class Services:
                         "vendor_sell": vend or None, "vendor_better": vend > net,
                         "materials": d["materials"], "band": d["band"]})
         names = self.names([str(m) for m in mats_seen])
+        tm = TrustModel(self.repo, self.h, market_id, now)
         for o in out:
             for m in o["materials"]:
                 m["name"] = names.get(str(m["item_id"]))
+            # trust: the item's live listings (buy) and each material's sell quote
+            t = combine_quotes([tm.buy_price(o["item_key"])] + [tm.sell_price(m["item_id"]) for m in o["materials"]])
+            t.pop("observed_at", None)
+            o.update(t)
         out.sort(key=lambda o: -o["profit"])
         from .market.disenchant import ClassicDisenchantTable
         return {"rows": out[:limit], "scan_at": newest["t"], "cut_rate": cut, "min_roi": min_roi,
@@ -704,12 +719,22 @@ class Services:
         from .market.expiry import DepositRisk
         risk = DepositRisk(self.repo, self.clock(), FEES)
         risk_in: dict = {}                               # item_key -> (demand, units listed cheaper than the resale)
+        model = TrustModel(self.repo, self.h, market_id, self.clock())
         for k in keys:
             a = analyse_item(self.repo, self.h, market_id, k, self.clock(), names.get(k))
+            model._a[k] = a
             o, why = evaluate_flip(self.repo, a, st, house_type=ht, fee_model=FEES, short_history=short_history,
                                    impact=impact)
             if o:
-                opps.append(o.to_dict())
+                od = o.to_dict()
+                # trust fields (market/quote.py): the buy leg is the live listings; conf is the row's own
+                bq = model.buy_price(k)
+                od.update(bq.fields())
+                od["conf"] = od["confidence"]
+                if od.get("provisional") and "provisional" not in od["flags"]:
+                    od["flags"].append("provisional")
+                od["sell_quote"] = model.sell_price(k).to_dict()
+                opps.append(od)
                 from .market.expiry import cheaper_units
                 risk_in[k] = (a.demand, cheaper_units(current_listings(self.repo, market_id, k, a.observed_at),
                                                       o.expected_resale_unit, o.units_available))
@@ -718,8 +743,10 @@ class Services:
                     reasons[re.sub(r"\s*\((have|cheapest)[^)]*\)", "", w)] += 1
             s = signal_for(a, flip=o)
             if s.signal != "WATCH" or a.live:
+                sq = model.sell_price(k)
                 signals.append({"item_key": k, "name": names.get(k), **s.__dict__, "market_value": a.market_value,
-                                "median_30d": a.hist_median_30d, "observed_at": a.observed_at})
+                                "median_30d": a.hist_median_30d, "observed_at": a.observed_at,
+                                **sq.fields(), "conf": s.confidence})
         opps.sort(key=lambda o: -o["expected_net_profit"])
         from .market.deposits import apply_to_opportunities
         from .money import format_copper
@@ -758,21 +785,44 @@ class Services:
         cache: dict[int, Price | None] = {}
         seen: dict[int, object] = {}                    # item -> its analysis (deposit estimate below)
 
+        model = TrustModel(self.repo, self.h, market_id, now)
+        buy_cache: dict[int, Price | None] = {}
+        quotes: dict[tuple[str, int], object] = {}
+
+        def _words(q, a) -> str:
+            if q.basis == "live":
+                return "AH now" if "lone_high" not in q.flags else f"AH now (only {a.listings} listed)"
+            if q.basis == "median":
+                return (f"AH {q.days}-day median" + (" (current price spiked)" if a.live else ""))
+            return f"AH last seen ({q.label})"
+
         def ah(item: int) -> Price | None:
+            """The SELL leg: outlier-guarded, min(median, last seen) when not current (market/quote.py)."""
             if item not in cache:
-                a = analyse_item(self.repo, self.h, market_id, str(item), now)
+                a = model.analysis(item)
                 seen[item] = a
-                v = a.market_value if a.live and a.market_value else a.hist_median_30d
-                basis = "AH now" if a.live and a.market_value else "AH 30-day median"
-                med = a.hist_median_30d
-                if v and med and a.days_of_history >= 3 and v >= 5 * med:
-                    v, basis = med, "AH 30-day median (current price spiked)"
+                q = model.sell_price(item)
+                quotes[("sell", item)] = q
+                v, basis = q.value, _words(q, a)
                 if v and (a.units or 0) <= 2 and a.days_of_history < 7:
                     basis += " (thin)"            # one or two listings, little history: not a sell price
                 from .market.demand import share as _share
-                cache[item] = Price(v, basis, a.observed_at, a.demand.get("units_per_day"), a.units,
-                                    _share(a.demand)) if v else None
+                cache[item] = Price(v, basis, q.observed_at, a.demand.get("units_per_day"), a.units,
+                                    _share(a.demand), q.confidence, q.flags, q.age_s) if v else None
             return cache[item]
+
+        def ah_buy(item: int) -> Price | None:
+            """The BUY leg: live listings as they are (a lone high listing is the price, GI-003); not
+            current -> max(median, last seen), flagged stale/diverging (GI-002)."""
+            if item not in buy_cache:
+                a = model.analysis(item)
+                seen.setdefault(item, a)
+                q = model.buy_price(item)
+                quotes[("buy", item)] = q
+                from .market.demand import share as _share
+                buy_cache[item] = Price(q.value, _words(q, a), q.observed_at, a.demand.get("units_per_day"), a.units,
+                                        _share(a.demand), q.confidence, q.flags, q.age_s) if q.value else None
+            return buy_cache[item]
 
         items_info: dict[int, dict] = {}
 
@@ -802,7 +852,7 @@ class Services:
             "SELECT item_id, vendor_sell FROM item WHERE vendor_sell > 0")}
         vbuy = {i: v[0] for i, v in self.repo.vendor_buy_prices().items()}
         eng = ShuffleEngine(recipes=recipes, ah_price=ah, vendor_buy=vbuy, vendor_sell=vsell, disenchant=de, cut=cut,
-                            can_disenchant=disenchant and bool(enchanters), recipe_owner=owner)
+                            can_disenchant=disenchant and bool(enchanters), recipe_owner=owner, ah_buy=ah_buy)
         # start from anything a known recipe uses, plus disenchantable gear on the AH
         starts = set(eng.uses)
         if disenchant and enchanters:
@@ -815,6 +865,12 @@ class Services:
         found = found[:200]
         self._shuffle_deposits(market_id, now, found, cache, seen)
         found.sort(key=lambda f: -f["profit_per_run"])
+        for f in found:                                 # trust: the weakest leg (every buy and AH sale)
+            legs = [quotes.get(("buy", b["item"])) for b in f.get("buys") or [] if b.get("kind") == "ah"]
+            legs += [quotes.get(("sell", x["item"])) for x in f["sells"] if x["how"] == "AH"]
+            t = combine_quotes(legs)
+            t.pop("observed_at", None)
+            f.update(t)
         ids = {f["start_item"] for f in found}
         for f in found:
             for x in f["sells"]:
@@ -830,7 +886,10 @@ class Services:
         return {"shuffles": found[:200], "names": {str(k): v for k, v in names.items()}, "cut_rate": cut,
                 "recipes_known": len(recipes), "enchanters": enchanters, "starts_considered": len(starts),
                 "disenchant_bands": len(bands), "depth": depth,
-                "notes": ["prices are AH market values (or 30-day medians) and recorded vendor prices; they move",
+                "notes": ["what you buy is priced at what is listed now (not current: the higher of the median and "
+                          "the last price seen, flagged); what you sell at the market value, guarded against a few "
+                          "high listings (not current: the lower of the median and the last price seen)",
+                          "prices are AH market values (or medians) and recorded vendor prices; they move",
                           "crafted outputs use the recipe's expected yield",
                           "disenchant results are Everloot's player-reported averages per item band",
                           "skill requirements for disenchanting aren't checked"]}
@@ -1079,6 +1138,7 @@ class Services:
                         "suggest_units": max(1, round(daily_units * 3)),
                         "demand_per_day": a.demand.get("units_per_day"), "units_listed": a.units,
                         "warn": warn, "observed_at": a.observed_at})
+        _trust_rows(TrustModel(self.repo, self.h, market_id, self.clock()), out, sell="item_id", keep_basis=True)
         out = sorted(out, key=lambda x: -x["profit_per_day"])[:limit]
         if with_skipped:
             return out, [{"reason": r, "count": n} for r, n in skipped.most_common()]
@@ -1111,6 +1171,7 @@ class Services:
                 a["profit"] = a["units"] * a["vendor_sell"] - a["cost"]
                 a["roi"] = round(a["profit"] / a["cost"], 3) if a["cost"] else None
             to_vendor = sorted(agg.values(), key=lambda a: -a["profit"])[:limit]
+            _trust_rows(TrustModel(self.repo, self.h, market_id, self.clock()), to_vendor, buy="item_id")
         return {"vendor_to_ah": to_ah, "vendor_to_ah_skipped": skipped, "ah_to_vendor": to_vendor,
                 "scan_at": last["observed_at"] if last else None,
                 "cut_rate": FEES.cut_rate.get(self.house_type(market_id), 0.15),
@@ -1136,18 +1197,31 @@ class Services:
             for rid in self.repo.known_recipe_ids(cid):
                 owner.setdefault(rid, chars.get(cid, str(cid)))
         cache: dict[int, Price | None] = {}
+        bcache: dict[int, Price | None] = {}
+        model = TrustModel(self.repo, self.h, market_id, now)     # buy and sell legs differ (GI-003)
+
+        def _words(q) -> str:
+            return {"live": "AH now", "median": f"AH {q.days}-day median", "last_seen": "AH last seen"}.get(q.basis, q.basis)
 
         def ah(item: int) -> Price | None:
+            """What a product SELLS for (outlier-guarded)."""
             if item not in cache:
-                a = analyse_item(self.repo, self.h, market_id, str(item), now)
-                v = a.market_value if a.live and a.market_value else a.hist_median_30d
-                cache[item] = Price(v, "AH now" if a.live and a.market_value else "AH 30-day median", a.observed_at,
-                                    a.demand.get("units_per_day"), a.units) if v else None
+                a, q = model.analysis(item), model.sell_price(item)
+                cache[item] = Price(q.value, _words(q), q.observed_at, a.demand.get("units_per_day"), a.units,
+                                    None, q.confidence, q.flags, q.age_s) if q.value else None
             return cache[item]
+
+        def ah_buy(item: int) -> Price | None:
+            """What a material costs to BUY: the listings as they are; not current -> max(median, last seen)."""
+            if item not in bcache:
+                a, q = model.analysis(item), model.buy_price(item)
+                bcache[item] = Price(q.value, _words(q), q.observed_at, a.demand.get("units_per_day"), a.units,
+                                     None, q.confidence, q.flags, q.age_s) if q.value else None
+            return bcache[item]
         vbuy = {i: v[0] for i, v in self.repo.vendor_buy_prices().items()}
         eng = ShuffleEngine(recipes=[r for rid, r in all_recipes.items() if rid in owner], ah_price=ah,
                             vendor_buy=vbuy, vendor_sell={}, disenchant=lambda i: None, cut=cut,
-                            can_disenchant=False, recipe_owner=owner)
+                            can_disenchant=False, recipe_owner=owner, ah_buy=ah_buy)
         need: Counter = Counter()
         crafts, produce, missing = [], [], []
         for rid, n in wants:
@@ -1175,7 +1249,7 @@ class Services:
                     crafts.append({"recipe_id": r.recipe_id, "recipe": r.name, "profession": r.profession,
                                    "crafts": times, "known_by": owner.get(r.recipe_id), "kind": "intermediate",
                                    "makes": item, "qty": qty, "cost_each": round(plan.value, 1),
-                                   "buy_each": (ah(item) or Price(None, "")).value})
+                                   "buy_each": (ah_buy(item) or Price(None, "")).value})
                     for g in r.reagents:
                         nxt[g.item_id] += g.quantity * times
                 else:
@@ -1184,31 +1258,60 @@ class Services:
             if not need:
                 break
         buy.update(need)
-        lines, total = [], 0
+        lines, total, short = [], 0, []
         for item, qty in sorted(buy.items()):
-            p, v = ah(item), vbuy.get(item)
+            p, v = ah_buy(item), vbuy.get(item)
+            q = model.buy_price(item)
             line = {"item": item, "qty": qty, "vendor_price": v, "ah_price": p.value if p else None,
                     "ah_basis": p.basis if p else None, "units_listed": p.units_listed if p else None}
-            d = None
-            if p and p.observed_at:
-                d = depth_costs(current_listings(self.repo, market_id, str(item), p.observed_at), (qty,)).get(str(qty))
-            ah_total = d["total"] if d else (p.value * qty if p else None)
+            # the real cost of buying that many: walk the LIVE listings only (GI-043); a 14-hour-old ladder,
+            # or a median, isn't what you can buy now
+            w = model.walk(item, qty)
+            line["listed_now"] = w["available"]
+            ah_total = w["total"]
             if v is not None and (ah_total is None or v * qty <= ah_total):
-                line.update(source="vendor", total=v * qty, max_unit=v)
+                line.update(source="vendor", total=v * qty, max_unit=v, basis="vendor", conf=0.95, age=None, flags=[],
+                            quote=None)
             elif ah_total is not None:
-                line.update(source="AH", total=ah_total, max_unit=d["max_unit"] if d else p.value,
-                            depth_ok=d is not None, from_listings=d is not None)
+                line.update(source="AH", total=ah_total, max_unit=w["max_unit"], depth_ok=True, from_listings=True,
+                            **q.fields())
+            elif p is not None and w["listed_now"]:
+                # only some of it is listed: no total, and the line can't count towards a profit (GI-003)
+                line.update(source="AH", total=None, max_unit=w["max_unit"], depth_ok=False, from_listings=False,
+                            available=w["available"], note=f"only {w['available']} available now", **q.fields())
+                line["flags"] = line["flags"] + ["short_depth"]
+                short.append(item)
+            elif p is not None:
+                # not listed now: an estimate at the buy price (max(median, last seen)), flagged, never "listed"
+                line.update(source="AH", total=p.value * qty, max_unit=p.value, depth_ok=False, from_listings=False,
+                            estimate=True, note=f"not listed now: {q.label}", **q.fields())
+                if "not_listed" not in line["flags"]:
+                    line["flags"] = line["flags"] + ["not_listed"]
+                short.append(item)
             else:
-                line.update(source="unknown", total=None, max_unit=None)
+                line.update(source="unknown", total=None, max_unit=None, basis="none", conf=0.0, age=None,
+                            flags=["no_price"], quote=None)
+                short.append(item)
             total += line["total"] or 0
             lines.append(line)
         value = sum(x["qty"] * (x["price"] or 0) for x in produce)
         ids = {x["item"] for x in lines} | {x["item"] for x in produce} | {c.get("makes") for c in crafts if c.get("makes")}
         names = {str(i): (self.repo.items([i]).get(i) or {}).get("name") for i in ids if i}
+        # an expected profit only when every material can be bought now at the listed total
+        complete = not short
+        t = combine_quotes([model.sell_price(x["item"]) for x in produce]
+                           + [model.buy_price(x["item"]) for x in lines if x["source"] == "AH"])
+        t.pop("observed_at", None)
         return {"buy": lines, "crafts": crafts, "produce": produce, "total_cost": total,
                 "produce_value": round(value), "produce_net": round(value * (1 - cut)), "cut_rate": cut,
-                "missing_recipes": missing, "names": names,
-                "notes": ["AH totals walk the current listings (the real cost of buying that many), else market value x qty",
+                "complete": complete, "not_buyable_now": short,
+                "expected_profit": round(value * (1 - cut)) - total if complete else None,
+                "profit_note": None if complete else
+                "no expected profit: some materials aren't listed now, or not in that quantity (see each line)",
+                "missing_recipes": missing, "names": names, **t,
+                "notes": ["AH totals walk the listings of the current scan (the real cost of buying that many); "
+                          "a material not listed now is an estimate at the higher of its median and its last price "
+                          "seen, and one listed in a smaller quantity says how many are available",
                           "a material is crafted instead of bought only with a recipe one of your characters knows",
                           "vendor prices count only for unlimited stock"]}
 
@@ -1455,6 +1558,7 @@ class Services:
         from .flipping.crossah import evaluate_cross
         pairs_out, opps, reasons, evaluated = [], [], Counter(), 0
         models: dict = {}
+        tms: dict = {}                                   # market -> TrustModel
 
         def impact_at(m: str):
             """The market-impact model of the house you sell to (market/impact.py), once per house."""
@@ -1492,7 +1596,17 @@ class Services:
                                             sell_house_type=self.house_type(sell.market_id), fee_model=FEES,
                                             now=now, min_roi=roi, capital=capital, impact=impact_at(sell.market_id))
                     if o:
-                        opps.append(o.to_dict())
+                        od = o.to_dict()
+                        # trust fields (market/quote.py): weakest of the buy leg and the sell leg
+                        bm = tms.setdefault(buy.market_id, TrustModel(self.repo, self.h, buy.market_id, now))
+                        sm = tms.setdefault(sell.market_id, TrustModel(self.repo, self.h, sell.market_id, now))
+                        bm._a.setdefault(k, buy)
+                        sm._a.setdefault(k, sell)
+                        t = combine_quotes([bm.buy_price(k), sm.sell_price(k)])
+                        t.pop("observed_at", None)
+                        od.update(t)
+                        od["conf"] = min(od["conf"], od["confidence"])
+                        opps.append(od)
                     else:
                         for w in why[:1]:
                             reasons[re.sub(r"\s*\((cheapest)[^)]*\)", "", w)] += 1
@@ -1624,17 +1738,21 @@ class Services:
         30-day median; when it can't be bought at all but you can make it, its own material cost.
         Outputs: the current market value, else the 30-day median. Each line says which was used."""
         now = self.clock()
+        model = TrustModel(self.repo, self.h, market_id, now)      # one trust model: buy and sell sides (market/quote.py)
         vendor = VendorProvider(self.repo.vendor_buy_prices())
-        cur = CurrentMarketProvider(self.h, market_id, now)
-        hist = HistoricalProvider(self.h, market_id, now)
+        hist = HistoricalProvider(self.h, market_id, now, model=model)
+        # buying: live listings as they are; not current -> max(median, last seen), flagged (GI-002, GI-003)
+        buyq = BuyQuoteProvider(self.h, market_id, now, model=model)
         if method == "historical":
-            buy = Cheapest([vendor, FirstAvailable([hist, cur])])
+            # the median by choice; crafting/safeguards.py warns when today's price is 1.25x+ it (GI-042)
+            buy = Cheapest([vendor, FirstAvailable([hist, buyq])])
         elif method == "user":
-            buy = FirstAvailable([UserCostProvider(user_costs or {}), Cheapest([vendor, FirstAvailable([cur, hist])])])
+            buy = FirstAvailable([UserCostProvider(user_costs or {}), Cheapest([vendor, buyq])])
         else:
-            buy = Cheapest([vendor, FirstAvailable([cur, hist])])
+            buy = Cheapest([vendor, buyq])
         reag = FirstAvailable([buy, CraftedCost(buy, recipes)]) if recipes else buy
-        return reag, FirstAvailable([CurrentMarketProvider(self.h, market_id, now, selling=True), hist])
+        # selling: outlier-guarded live value; not current -> min(median, last seen), flagged
+        return reag, SellQuoteProvider(self.h, market_id, now, model=model)
 
     @_shared
     def crafting(self, market_id: str, *, character_id: int | None = None, method: str = "current",
@@ -1642,7 +1760,7 @@ class Services:
                  sell_days: int = 3, max_share: float = 0.5, use_held: bool = True,
                  plan_profession: str | None = None, max_crafts: int | None = None,
                  include_unverified: bool = False, exclude: set[int] | None = None,
-                 prefer: set[int] | None = None) -> dict:
+                 prefer: set[int] | None = None, include_unlisted: bool = False) -> dict:
         recipes = self.repo.recipes()
         if character_id:
             known = self.repo.known_recipe_ids(character_id)
@@ -1673,7 +1791,7 @@ class Services:
             bp = budget_plan(self.repo, self.h, market_id, self.clock(), pool, budget,
                              sell_days=sell_days, max_share=max_share, held=held, names=names, max_crafts=max_crafts,
                              include_unverified=include_unverified, exclude=exclude, prefer=prefer, impact=impact,
-                             deposit_risk=_deposit_risk(self.repo, self.clock()))
+                             deposit_risk=_deposit_risk(self.repo, self.clock()), include_unlisted=include_unlisted)
             # who crafts what (characters that know the recipe; the one you picked first), and so
             # where each material has to go
             knows: dict[int, list[str]] = {}
@@ -1864,19 +1982,20 @@ class Services:
             ci = cat_items.get(iid)
             if iid not in vend and ci and ci["buy"]:
                 vend[iid] = (ci["buy"], "usual vendor price (client data)", None)
-        from .crafting.valuation import (Cheapest, CraftedCost, CurrentMarketProvider, FirstAvailable,
-                                         HistoricalProvider, VendorProvider)
+        from .crafting.valuation import Cheapest, CraftedCost, FirstAvailable, VendorProvider
         now = self.clock()
-        cur, hist = CurrentMarketProvider(self.h, market_id, now), HistoricalProvider(self.h, market_id, now)
-        from .crafting.valuation import LastSeenProvider
-        buy = Cheapest([VendorProvider(vend), FirstAvailable([cur, hist, LastSeenProvider(self.h, market_id, now)])])
+        model = TrustModel(self.repo, self.h, market_id, now)
+        # materials: live, else max(median, last seen <= 14 days), flagged (market/quote.py; GI-002/043)
+        buyq = BuyQuoteProvider(self.h, market_id, now, model=model, last_seen_alone=True)
+        buy = Cheapest([VendorProvider(vend), buyq])
         all_cat = self.repo.query("SELECT recipe_id, name, profession, reagents, makes_item, makes_qty FROM recipe_catalog "
                                   "WHERE makes_item IS NOT NULL")
         as_recipes = [Recipe(r["recipe_id"], r["name"], r["profession"],
                              tuple(Reagent(i, q) for i, q in _json.loads(r["reagents"])),
                              (Output(r["makes_item"], 1, 1, r["makes_qty"] or 1),)) for r in all_cat]
         reag = FirstAvailable([buy, CraftedCost(buy, as_recipes)])
-        sell_side = FirstAvailable([CurrentMarketProvider(self.h, market_id, now, selling=True), hist])
+        sell_side = SellQuoteProvider(self.h, market_id, now, model=model)
+        mats_side = SellQuoteProvider(self.h, market_id, now, model=model, last_seen_alone=True)
         cut = FEES.cut_rate.get(self.house_type(market_id), max(FEES.cut_rate.values()))
         item_info = self.repo.items({i for r in rows for i, _ in _json.loads(r["reagents"])}
                                     | {r["makes_item"] for r in rows if r["makes_item"]}
@@ -1886,7 +2005,7 @@ class Services:
             return (item_info.get(i) or {}).get("vendor_sell") or (cat_items.get(i) or {}).get("sell") or 0
 
         made_value = self._leveling_made_values(market_id, character_id, profession, cut, sell_side, item_info,
-                                                cat_items, vendor_sell)
+                                                cat_items, vendor_sell, mats_side)
         cands, excluded, price_src = [], [], {}
         for r in rows:
             rid = r["recipe_id"]
@@ -1921,7 +2040,11 @@ class Services:
                     missing.append(i)
                     continue
                 cost += pp.value * q
-                price_src[i] = {"unit": pp.value, "method": pp.method, "source": pp.source}
+                qt = getattr(pp, "quote", None)
+                price_src[i] = {"unit": pp.value, "method": pp.method, "source": pp.source,
+                                "basis": qt.basis if qt else pp.method, "conf": pp.confidence,
+                                "age": qt.age_s if qt else None, "flags": list(qt.flags) if qt else [],
+                                "label": qt.label if qt else None, "quote": qt.to_dict() if qt else None}
             if missing:
                 excluded.append({"recipe_id": rid, "name": r["name"], "why": "no price for "
                                  + ", ".join(self._iname(i, item_info, cat_items) for i in missing), "missing": missing})
@@ -1941,7 +2064,7 @@ class Services:
             if rid in known:
                 learn = "known"
             elif learn == "item":
-                ip = cur.price(r["teach_item"]) or hist.price(r["teach_item"])
+                ip = buyq.price(r["teach_item"])
                 name = self._iname(r["teach_item"], item_info, cat_items)
                 if ip is None:
                     excluded.append({"recipe_id": rid, "name": r["name"],
@@ -1975,10 +2098,24 @@ class Services:
         shopping = []
         for i, q in sorted(plan["shopping"].items(), key=lambda kv: -(price_src.get(kv[0], {}).get("unit", 0) * kv[1])):
             ps = price_src.get(i, {})
-            shopping.append({"item_id": i, "name": names.get(str(i)), "qty": q, "buy": int(-(-q // 1)),
-                             "unit": ps.get("unit"), "cost": round((ps.get("unit") or 0) * q),
-                             "source": "vendor" if ps.get("method") == "vendor" else
-                                       "craft it" if ps.get("method") == "crafted_cost" else "AH"})
+            src = ("vendor" if ps.get("method") == "vendor" else
+                   "craft it" if ps.get("method") == "crafted_cost" else "AH")
+            line = {"item_id": i, "name": names.get(str(i)), "qty": q, "buy": int(-(-q // 1)),
+                    "unit": ps.get("unit"), "cost": round((ps.get("unit") or 0) * q), "source": src,
+                    "basis": ps.get("basis"), "conf": ps.get("conf"), "age": ps.get("age"),
+                    "flags": list(ps.get("flags") or []), "label": ps.get("label"), "quote": ps.get("quote")}
+            if src == "AH":
+                # the real cost of that many: walk the live listings (GI-043); else say how many there are
+                w = model.walk(i, line["buy"])
+                line["listed_now"] = w["available"]
+                if w["total"] is not None:
+                    line.update(cost=w["total"], avg=w["avg"], max_unit=w["max_unit"], depth_ok=True)
+                else:
+                    line.update(depth_ok=False, estimate=True,
+                                note=(f"only {w['available']} available now: the cost is unit x qty, an estimate"
+                                      if w["listed_now"] else "not listed now: " + (ps.get("label") or "estimate")))
+                    line["flags"].append("short_depth" if w["listed_now"] else "not_listed")
+            shopping.append(line)
         held = {}
         if character_id:
             for r in self.repo.query("""SELECT s.item_id, SUM(s.quantity) q FROM inventory_snapshot s
@@ -2024,7 +2161,7 @@ class Services:
                 ]}
 
     def _leveling_made_values(self, market_id, character_id, profession, cut, sell_side, item_info, cat_items,
-                              vendor_sell):
+                              vendor_sell, mats_side=None):
         """For the Profession Planner: made item -> vendor / AH / disenchant value (each with its basis)
         and the credit for the plan's choice (crafting/madecredit.py). Cached per item."""
         from .crafting.madecredit import METHOD_LABEL, de_value, item_facts, pick
@@ -2040,14 +2177,11 @@ class Services:
         # leveling Enchanting now, or the character has it: they may keep the materials
         keep = profession.lower() == "enchanting" or ench is not None
         price_cache: dict = {}
-        from .crafting.valuation import LastSeenProvider
-        last_seen = LastSeenProvider(self.h, market_id, self.clock())
-
         def mat_price(i):
-            # market value now (spike-guarded), else the 30-day median, else the last price seen (<= 14 days,
-            # labelled with its age): the same order the planner buys materials by
+            # what a material you get is worth (market/quote.py sell side): market value now (spike-guarded),
+            # else the lower of the median and the last price seen (<= 14 days), flagged
             if i not in price_cache:
-                price_cache[i] = sell_side.price(i) or last_seen.price(i)
+                price_cache[i] = (mats_side or sell_side).price(i)
             return price_cache[i]
 
         mat_names: dict = {}
@@ -2193,7 +2327,8 @@ class Services:
                  if last else None,
                  "previous_scan_at": last[1]["observed_at"] if len(last) > 1 else None,
                  "live_items": len(items), "buy_signals": len(buys), "flip_opportunities": len(fl["opportunities"]),
-                 "best_flip": {k: fl["opportunities"][0].get(k) for k in ("name", "expected_net_profit", "roi")}
+                 "best_flip": {k: fl["opportunities"][0].get(k) for k in ("name", "expected_net_profit", "roi", "conf",
+                                                                          "age", "basis", "flags", "data_as_of")}
                  if fl["opportunities"] else None,
                  "drops": [{"name": x["name"] or x["item_key"], "price": x["current"], "vs_30d_avg": x["deviation"]}
                            for x in drops],
@@ -2211,7 +2346,9 @@ class Services:
             lines.append(f"{len(buys)} BUY signal(s): " + ", ".join(x.get("name") or x["item_key"] for x in buys[:5]) + ".")
         if facts["best_flip"]:
             b = facts["best_flip"]
-            lines.append(f"Best flip: {b['name']} (expected +{format_copper(b['expected_net_profit'])}, ROI {b['roi']:.0%}).")
+            lines.append(f"Best flip: {b['name']} (expected +{format_copper(b['expected_net_profit'])}, ROI {b['roi']:.0%}"
+                         + (f", confidence {b['conf']:.2f}" if b.get("conf") is not None else "")
+                         + (f", data {b['age'] / 3600:.1f} h old" if b.get("age") is not None else "") + ").")
         if drops:
             lines.append("Cheaper than usual: " + ", ".join(
                 f"{d['name']} {format_copper(d['price'])} ({d['vs_30d_avg']:+.0%} vs 30-day avg)" for d in facts["drops"]) + ".")
@@ -2428,6 +2565,24 @@ class Services:
     def own_sync_status(self) -> dict:
         from .sources.own_sync import decide
         return {**decide(self.repo, self.clock()), "last": self.repo.get_setting("own_sync.last")}
+
+
+def _trust_rows(model, rows: list[dict], *, buy: str | None = None, sell: str | None = None,
+                keep_basis: bool = False) -> None:
+    """Adds the shared trust fields (market/quote.py) to recommendation rows: quote/conf/age/basis/flags of
+    the row's buy leg (`buy` = its item-id key) and/or sell leg (`sell`), the weakest of them. A row that
+    already has a human-readable `basis` keeps it (`keep_basis`) and gets the trust basis as `quote_basis`."""
+    for r in rows:
+        legs = []
+        if buy and r.get(buy) is not None:
+            legs.append(model.buy_price(r[buy]))
+        if sell and r.get(sell) is not None:
+            legs.append(model.sell_price(r[sell]))
+        t = combine_quotes(legs)
+        t.pop("observed_at", None)
+        if keep_basis and "basis" in r:
+            t["quote_basis"] = t.pop("basis")
+        r.update(t)
 
 
 def _deposit_risk(repo, now: int):

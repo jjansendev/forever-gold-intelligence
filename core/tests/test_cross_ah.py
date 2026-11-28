@@ -285,3 +285,13 @@ def test_screen_ignores_stray_cheap_listings_and_checks_the_biggest_flips_first(
     assert keys[0] == str(TRIGGER) and str(DECOY) not in keys
     r = svc.cross_ah(HORDE, limit_items=1)
     assert [o["item_key"] for o in r["opportunities"]] == [str(TRIGGER)]
+
+
+def test_rows_carry_the_shared_trust_fields():
+    """Every Neutral/Faction row: quote/conf/age/basis/flags (market/quote.py), conf no higher than the row's own."""
+    svc = build()
+    opps = svc.cross_ah(HORDE)["opportunities"]
+    assert opps
+    for o in opps:
+        assert all(k in o for k in ("quote", "conf", "age", "basis", "flags"))
+        assert o["conf"] <= o["confidence"] and o["basis"] == "live" and o["age"] >= 0
