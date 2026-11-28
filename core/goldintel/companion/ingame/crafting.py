@@ -122,7 +122,7 @@ def _crafts(ctx, market_id: str, knows: dict, per: int) -> dict:
                 seen[g] = seen.get(g, 0) + 1
                 keep[rid] = r
     rows = [craft_row(ctx, r, knows.get(r["recipe_id"], []), names) for r in done if r["recipe_id"] in keep]
-    out = {"rows": rows}
+    out: dict = {"rows": rows}
     if len(done) > len(rows):
         out["total"] = len(done)
     out["prof"] = [{"pr": p["profession"], "n": p["recipes"], "ok": p["profitable"], "bad": p["unprofitable"],
@@ -158,7 +158,7 @@ def leg_row(ctx, cid: int, prof: str, leg: dict, shop: dict) -> dict:
     from ...market.quote import combine
     row = {"id": f"lv:{cid}:{prof}:{int(leg['recipe_id'])}:{int(leg['skill_from'])}", "rid": int(leg["recipe_id"]),
            "n": leg.get("recipe_name") or "", "s0": int(leg["skill_from"]), "s1": int(leg["skill_to"]),
-           "col": COLOUR.get(leg.get("colour"), "")}
+           "col": COLOUR.get(str(leg.get("colour") or ""), "")}
     if leg.get("kind") == "gather":
         row["gt"] = 1
         if leg.get("learn_note"):
@@ -205,7 +205,7 @@ def shop_row(ctx, cid: int, prof: str, s: dict) -> dict:
     row = {"id": f"lvbuy:{cid}:{prof}:{int(s['item_id'])}", "item": int(s["item_id"]), "n": s.get("name") or "",
            "q": round(float(s.get("qty") or 0), 1), "b": int(s.get("buy") or 0), "h": int(s.get("have") or 0),
            "u": _i(s.get("unit")), "c": _i(s.get("cost")),
-           "src": {"vendor": "v", "craft it": "c"}.get(s.get("source"), "a"), **_trust(ctx, s)}
+           "src": {"vendor": "v", "craft it": "c"}.get(str(s.get("source") or ""), "a"), **_trust(ctx, s)}
     if s.get("listed_now") is not None:
         row["ln"] = int(s["listed_now"])
     if s.get("estimate"):
@@ -247,7 +247,7 @@ def plan(ctx, ch: dict, idx: int, prof: dict, kind: str, legs_cap: int, shop_cap
 
 def _plans(ctx, chars: list[dict], legs_cap: int, shop_cap: int) -> list[dict]:
     allowed = {p.lower() for p in getattr(ctx.svc, "LEVEL_PROFESSIONS", [])}
-    out = []
+    out: list = []
     for idx, ch in enumerate(chars, 1):
         kind = _house_of(ch, ctx.houses)
         if kind is None:
