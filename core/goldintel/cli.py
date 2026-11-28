@@ -65,6 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("sync-everloot")
     p = sub.add_parser("sync-hub"); p.add_argument("--repo", help="owner/name of the shared data repo (default: Settings)")
     p = sub.add_parser("rollup"); p.add_argument("--days", type=float, default=2)
+    sub.add_parser("rekey-variants", help="move stored listings to the canonical variant keys (ingest/variants.py)")
     p = sub.add_parser("serve")
     p.add_argument("--host", default=os.environ.get("GOLDINTEL_HOST", "127.0.0.1"))
     p.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))   # PORT is set by Railway/Render
@@ -93,9 +94,9 @@ def main(argv: list[str] | None = None) -> int:
     svc = Services(repo)
     try:
         if a.cmd == "import-sv":
-            from .companion.importer import import_export
+            from .companion.importer import import_export, refresh_after_import
             rep = import_export(repo, Path(a.file).read_bytes())
-            svc.refresh_rollups(batch_ids=rep.batch_ids)
+            refresh_after_import(repo, rep, svc)
             print(json.dumps(rep.__dict__, indent=2))
         elif a.cmd == "import-obs":
             from .ingest.service import IngestService
@@ -137,6 +138,9 @@ def main(argv: list[str] | None = None) -> int:
             r = sync_hub(repo, spec)
             svc.refresh_rollups(batch_ids=r.pop("batch_ids"))
             print(json.dumps(r, indent=2))
+        elif a.cmd == "rekey-variants":
+            from .ingest.variants import rekey_history
+            print(json.dumps(rekey_history(repo)))
         elif a.cmd == "rollup":
             print("rolled up", svc.refresh_rollups(now_ms() - int(a.days * 86_400_000)), "item-days")
     finally:

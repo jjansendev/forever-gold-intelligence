@@ -369,19 +369,12 @@ end
 -- auction is read again when ITEM_KEY_ITEM_INFO_RECEIVED arrives. (Per-unit vs total for commodities
 -- on Forever is UNVERIFIED, C-06.)
 function ns.ownedUnit(a)
+  -- one reading of buyoutAmount (Data.lua ns.ownedAuctionPrice, GI-031); nil, true = commodity status unknown
   local qty = num(a.quantity) or 1
-  local total = num(a.buyoutAmount)
-  if not total or total <= 0 then return nil end
-  if qty <= 1 then return total end
-  local commodity
-  local okK, info = ns.safe(C_AuctionHouse.GetItemKeyInfo, a.itemKey)
-  if okK and type(info) == "table" and info.isCommodity ~= nil then commodity = info.isCommodity and true or false end
-  if commodity == nil then
-    local cat = GoldIntelDB.items[a.itemKey.itemID]
-    if cat and num(cat.stack) then commodity = cat.stack > 1 end
-  end
-  if commodity == nil then return nil, true end
-  return commodity and total or math.floor(total / qty)
+  local unit, _, known = ns.ownedAuctionPrice(a)
+  if not unit then return nil end
+  if qty > 1 and not known then return nil, true end
+  return unit
 end
 
 -- Your auctions with their ids (OWNED_AUCTIONS_UPDATED), for cancelling.

@@ -522,7 +522,8 @@ class Services:
         risk = DepositRisk(self.repo, now, FEES)
         for r in rows:
             m, iid, qty = r["market_id"], r["item_id"], max(1, r["quantity"])
-            unit = r["buyout"] / qty if r["buyout"] else None
+            # the addon's explicit unit price when it sent one (GI-031); older rows: the whole buyout / quantity
+            unit = r.get("unit_price") or (r["buyout"] / qty if r["buyout"] else None)
             a = None
             if m:
                 key = (m, iid)

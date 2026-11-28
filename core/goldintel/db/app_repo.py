@@ -54,19 +54,22 @@ class AppRepoMixin:
                     required_level: int | None = None, vendor_sell: int | None = None,
                     stackable: int | None = None, verification: str = "unverified",
                     class_id: int | None = None, subclass_id: int | None = None) -> None:
-        """Merge: a non-null incoming field overwrites; nulls never erase known values."""
+        """Merge: a non-null incoming field overwrites; nulls never erase known values. From the same
+        source, an older observation (updated_at) only fills gaps: an older SavedVariables file imported
+        after a newer one can't roll the row back (GI-032)."""
+        newer = "(excluded.updated_at >= item.updated_at OR excluded.source <> item.source)"
+        sets = ",\n                 ".join(
+            f"{c}=CASE WHEN {newer} THEN COALESCE(excluded.{c}, item.{c}) ELSE COALESCE(item.{c}, excluded.{c}) END"
+            for c in ("name", "quality", "item_level", "required_level", "vendor_sell", "stackable", "class_id",
+                      "subclass_id"))
         self.conn.execute(
-            """INSERT INTO item (item_id, name, quality, item_level, required_level, vendor_sell, stackable,
+            f"""INSERT INTO item (item_id, name, quality, item_level, required_level, vendor_sell, stackable,
                  source, verification, updated_at, class_id, subclass_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(item_id) DO UPDATE SET
-                 name=COALESCE(excluded.name, item.name), quality=COALESCE(excluded.quality, item.quality),
-                 item_level=COALESCE(excluded.item_level, item.item_level),
-                 required_level=COALESCE(excluded.required_level, item.required_level),
-                 vendor_sell=COALESCE(excluded.vendor_sell, item.vendor_sell),
-                 stackable=COALESCE(excluded.stackable, item.stackable),
-                 class_id=COALESCE(excluded.class_id, item.class_id),
-                 subclass_id=COALESCE(excluded.subclass_id, item.subclass_id),
-                 source=excluded.source, verification=excluded.verification, updated_at=excluded.updated_at""",
+                 {sets},
+                 source=CASE WHEN {newer} THEN excluded.source ELSE item.source END,
+                 verification=CASE WHEN {newer} THEN excluded.verification ELSE item.verification END,
+                 updated_at=CASE WHEN {newer} THEN excluded.updated_at ELSE item.updated_at END""",
             (item_id, name, quality, item_level, required_level, vendor_sell, stackable, source, verification, updated_at,
              class_id, subclass_id))
 
@@ -81,16 +84,45 @@ class AppRepoMixin:
 
     # ── characters ──────────────────────────────────────────────────────────
     def upsert_character(self, name: str, region: str, *, faction: str | None = None, cls: str | None = None,
-                         race: str | None = None, level: int | None = None, home_market_id: str | None = None) -> int:
+                         race: str | None = None, level: int | None = None, home_market_id: str | None = None,
+                         guid: str | None = None, realm: str | None = None) -> int:
+        """One row per game character (GI-030). Matched by GUID first, then by name + region + realm;
+        a row recorded before realms were kept (realm '') is claimed by the first character of that
+        name that arrives with its GUID/realm, so existing ids (and their history) stay."""
+        realm = (realm or "").strip()[:64]
+        guid = (guid or "").strip()[:64] or None
+        row = self.one("SELECT character_id, guid, realm FROM character WHERE guid=?", (guid,)) if guid else None
+        if row is None:
+            row = self.one("SELECT character_id, guid, realm FROM character WHERE name=? AND region=? AND realm=?",
+                           (name, region, realm))
+            if row is not None and guid and row["guid"] and row["guid"] != guid:
+                row = None                                   # same name and realm, another character (re-created)
+        if row is None and (guid or realm):
+            row = self.one("SELECT character_id, guid, realm FROM character WHERE name=? AND region=? AND realm='' "
+                           "AND guid IS NULL", (name, region))
+        if row is None:
+            if guid:
+                # a deleted and re-created character keeps its name: a new row (the old one keeps its history)
+                taken = self.one("SELECT 1 FROM character WHERE name=? AND region=? AND realm=?", (name, region, realm))
+                if taken:
+                    realm_key = f"{realm}#{guid[-8:]}" if realm else f"#{guid[-8:]}"
+                    realm = realm_key[:64]
+            cur = self.conn.execute(
+                "INSERT INTO character (name, region, faction, class, race, level, home_market_id, guid, realm) "
+                "VALUES (?,?,?,?,?,?,?,?,?)", (name, region, faction, cls, race, level, home_market_id, guid, realm))
+            self.conn.commit()
+            return cur.lastrowid
+        cid = row["character_id"]
         self.conn.execute(
-            """INSERT INTO character (name, region, faction, class, race, level, home_market_id) VALUES (?,?,?,?,?,?,?)
-               ON CONFLICT(name, region) DO UPDATE SET faction=COALESCE(excluded.faction, character.faction),
-                 class=COALESCE(excluded.class, character.class), race=COALESCE(excluded.race, character.race),
-                 level=COALESCE(excluded.level, character.level),
-                 home_market_id=COALESCE(excluded.home_market_id, character.home_market_id)""",
-            (name, region, faction, cls, race, level, home_market_id))
+            """UPDATE character SET faction=COALESCE(?, faction), class=COALESCE(?, class), race=COALESCE(?, race),
+                 level=COALESCE(?, level), home_market_id=COALESCE(?, home_market_id), guid=COALESCE(guid, ?)
+               WHERE character_id=?""", (faction, cls, race, level, home_market_id, guid, cid))
+        # a renamed character (same GUID) / the realm of a row from before realms: only where no other row has it
+        self.conn.execute("UPDATE OR IGNORE character SET name=? WHERE character_id=?", (name, cid))
+        if realm and not row["realm"]:
+            self.conn.execute("UPDATE OR IGNORE character SET realm=? WHERE character_id=?", (realm, cid))
         self.conn.commit()
-        return self.one("SELECT character_id FROM character WHERE name=? AND region=?", (name, region))["character_id"]
+        return cid
 
     def characters(self) -> list[dict]:
         return self.query("SELECT * FROM character ORDER BY name")

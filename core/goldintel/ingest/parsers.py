@@ -51,12 +51,9 @@ def _as_int(v: Any) -> int | None:
 
 
 def _blizzard_variant(item: dict) -> str | None:
-    bl = item.get("bonus_lists") or []
-    mods = item.get("modifiers") or []
-    if not bl and not mods:
-        return None
-    mod_s = ",".join(f"{m.get('type')}={m.get('value')}" for m in sorted(mods, key=lambda m: (m.get("type"), m.get("value"))))
-    return "bz:" + ".".join(str(b) for b in sorted(bl)) + ";" + mod_s
+    """Canonical variant key (ingest/variants.py): bonus ids + item modifiers, without the per-auction ones."""
+    from .variants import blizzard
+    return blizzard(item.get("bonus_lists") or [], item.get("modifiers") or [])
 
 
 def parse_blizzard_house(raw: bytes) -> ParsedBatch:

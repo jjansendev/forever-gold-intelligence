@@ -63,7 +63,9 @@ In the app: **Farming Routes** → tick mobs/nodes → **Plan route** → **Show
 - Turn the world-map drawing off in Options ("Show your farming route on the world map").
 
 ## Fast loading (0.8.0)
-WoW reads and writes the whole saved-data file at every login, `/reload` and save. Once the app has imported a save, it tells the addon (through GoldIntelData.lua) and the addon drops what the app already has: AH scans, gold changes, finished farming sessions, recorded mail and positions. Item names, vendors, drop counts and settings stay. In a test with 10 stored full scans the file went from 3.6 MB to 0.3 MB (parsing 93 ms → 8 ms). Each WoW account's data is tracked separately, and nothing is dropped unless the app confirmed it imported that save. **More** shows what was cleaned up.
+WoW reads and writes the whole saved-data file at every login, `/reload` and save. Once the app has imported a save, it tells the addon (through GoldIntelData.lua) and the addon drops what the app already has: AH scans, gold changes, finished farming sessions, recorded mail and positions. Item names, vendors, drop counts and settings stay. In a test with 10 stored full scans the file went from 3.6 MB to 0.3 MB (parsing 93 ms → 8 ms). Each WoW account's data is tracked separately, and nothing is dropped unless the app confirmed it imported that save. The app's confirmation names any scan it could not store (for example a scan without a faction); those scans stay in your save, and an import that failed confirms nothing, so everything stays for the next try. **Settings** shows the app's last import (scans, listings, mail, anything skipped) and what was cleaned up.
+
+Scans are kept until the app has imported them (no longer only the last two). If the stored scans grow past 32 MB, the oldest are dropped, search batches first, with a message in chat and a count in Settings. **Delete stored scans** asks for a second press, because it deletes scans the app hasn't imported.
 
 ## In game (0.7.0)
 The app writes **GoldIntelData.lua** into this addon's folder whenever prices change (Settings → In-game data shows when). WoW reads it at login and every UI reload, so after `/gi save` you see the newest data.
@@ -101,7 +103,7 @@ WoW writes addon data to disk only on a UI reload, logout or exit. When a scan o
 Item names come from the AH data when the game already has them. For the rest, the addon asks the game client in the background (about 250 items per second); the Scanner tab shows how many are left. Older stored scans are backfilled at login.
 
 ## Export
-Data is written to `WTF/Account/<ACCOUNT>/SavedVariables/GoldIntel.lua` when you log out, exit, or `/reload` (there's a "Save now" button). The companion imports that file. The export format is versioned (`schema = 1`).
+Data is written to `WTF/Account/<ACCOUNT>/SavedVariables/GoldIntel.lua` when you log out, exit, or `/reload` (there's a "Save now" button). The companion imports that file. The export format is versioned (`schema = 2`: mail records carry their occurrence `k` so identical mails are each recorded, and your auction lines carry the unit price; the app reads 1 and 2 and refuses a newer one with a message). The app's file GoldIntelData.lua is versioned too (`v = 2`); an addon that is older than the file says so instead of misreading it.
 
 ## Troubleshooting
 - **"GoldIntel has been blocked from an action only available to the Blizzard UI" when pressing Esc:** fixed in 0.3.1. Earlier versions used Blizzard's shared popup and Esc-to-close lists, which taints Blizzard's Escape handling on Forever's client. Update the addon and restart WoW.

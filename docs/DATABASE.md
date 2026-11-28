@@ -2,9 +2,24 @@
 
 The schema lives in `core/goldintel/db/schema.sql` (v2). It targets SQLite 3.35+ and keeps to portable SQL so a PostgreSQL implementation of `Repository` can follow.
 
+## Versions and migrations
+`schema_migrations` records every numbered step (`db/repository.py` `MIGRATIONS`): 6 is the baseline every older layout is
+brought to; 7 `addon_diagnostic` one row per check; 8 `character.guid` + `realm` (unique by name, region, realm and by GUID; ids kept);
+9 `own_auction.unit_price`. A database older than the newest step gets a backup first (`goldintel/backup.py`, when present). Table
+rebuilds run in one transaction and copy columns by name; a `*_old` table left by an older version's interrupted rebuild is
+recovered at start-up.
+
+## SavedVariables import
+One transaction per file (`companion/importer.py`): parsed completely first, then written; every scan in its own savepoint. A scan
+that can't be stored (no faction, a time after the file's own save time, no time) is skipped and named in the ack's skip list; any
+other failure rolls the whole file back before the status is written, and no ack is sent. Daily aggregates for batches whose rollup
+never ran are rebuilt on the next import (`refresh_after_import`). A daily aggregate is never replaced by one built from fewer
+snapshots (raw rows pruned by retention, or the data repo's fuller day). Replace-style data (your auctions, item details,
+trainers, bags) is only replaced by a newer observation; drop totals are kept per WoW account and summed.
+
 ## Conventions
 - **Money:** integer copper. **Time:** integer Unix ms, UTC. **Days:** UTC epoch day (`ms // 86_400_000`).
-- **`item_key`** is the text `"itemId"` or `"itemId|variant"`. Variants are never flattened into the base item. Blizzard variants are encoded as `bz:<bonus_lists>;<modifiers>`, auctionhouse.fyi variants as `fyi:<n>`. These two encodings are not yet mapped to each other (RISKS R2/R7).
+- **`item_key`** is the text `"itemId"` or `"itemId|variant"`. Variants are never flattened into the base item. Blizzard variants are encoded as `bz:<bonus_lists>;<modifiers>` without the per-auction modifier type 28 (`ingest/variants.py`; `python -m goldintel.cli rekey-variants` moves older rows), addon random suffixes as `sfx:<suffixID>`, auctionhouse.fyi variants as `fyi:<n>`. These encodings are not yet mapped to each other (RISKS R2/R7; whether Forever's suffix is a bonus id is client check C-14).
 - Every fact row carries `source` and a `verification` (`confirmed`/`reported`/`unverified`) or `confidence` (0–1).
 
 ## Layers

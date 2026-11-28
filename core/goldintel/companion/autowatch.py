@@ -75,10 +75,13 @@ class AutoWatcher:
             st2 = os.stat(p)
             if (st2.st_mtime_ns, st2.st_size) != (st.st_mtime_ns, st.st_size):
                 return None                                   # still being written; next tick
-            from ..services import Services
-            from .importer import import_export
-            rep = import_export(repo, Path(p).read_bytes())
-            Services(repo).refresh_rollups(batch_ids=rep.batch_ids)
+            from .importer import import_export, refresh_after_import
+            rep = import_export(repo, Path(p).read_bytes())     # one transaction; rolled back if it fails
+            self.last_sig = sig                               # stored: don't import the same file again
+            try:
+                refresh_after_import(repo, rep)               # what didn't roll up now heals on the next import
+            except sqlite3.OperationalError as e:
+                log.warning("rollups after import postponed: %s", e)
             if rep.scans_imported and repo.one("SELECT 1 FROM market WHERE provisional=1"):
                 from ..sources.house_match import match_houses
                 match_houses(repo)

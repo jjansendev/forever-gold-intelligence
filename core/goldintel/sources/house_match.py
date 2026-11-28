@@ -64,6 +64,14 @@ def merge_house(repo: SQLiteRepository, house_market: str, target_market: str) -
         repo.conn.execute("UPDATE market_alias SET market_id=?, verified=1 WHERE market_id=?", (target_market, house_market))
         for t in ("external_daily", "external_fetch", "watchlist", "price_alert", "portfolio_position", "data_quality_issue"):
             repo.conn.execute(f"UPDATE OR IGNORE {t} SET market_id=? WHERE market_id=?", (target_market, house_market))
+            # what's left conflicted with a row the target already has (same key): the target's row wins;
+            # left behind it would point at a market that no longer exists (GI-090)
+            left = repo.conn.execute(f"DELETE FROM {t} WHERE market_id=?", (house_market,)).rowcount
+            if left:
+                log.info("merge %s -> %s: %d %s row(s) already in the target, kept the target's", house_market,
+                         target_market, left, t)
+        # a character whose home was the provisional house (the reference would block deleting it)
+        repo.conn.execute("UPDATE character SET home_market_id=? WHERE home_market_id=?", (target_market, house_market))
         repo.conn.execute("DELETE FROM market WHERE market_id=?", (house_market,))
     return n
 

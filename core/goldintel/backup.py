@@ -262,7 +262,14 @@ def before_migrate(repo) -> dict | None:
             _write_status(path, schema_fingerprint=fp)
             return None
         st = read_status(path)
-        if st.get("schema_fingerprint") == fp:
+        pending = False                               # numbered migrations still to run (GI-022)
+        try:
+            from .db.repository import LATEST_VERSION
+            row = repo.conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
+            pending = row is not None and row[0] is not None and row[0] < LATEST_VERSION
+        except Exception:  # noqa: BLE001 - no schema_migrations table yet: the fingerprint decides
+            pass
+        if st.get("schema_fingerprint") == fp and not pending:
             return None
         newest = list_backups(path)[:1]
         if newest and time.time() * 1000 - newest[0]["created_at"] < PRE_MIGRATE_SKIP_S * 1000:

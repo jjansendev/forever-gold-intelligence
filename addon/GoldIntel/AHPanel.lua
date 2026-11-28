@@ -162,9 +162,7 @@ local function flushSearches()
                faction = string.lower(UnitFactionGroup("player") or "unknown"), neutral = neutral,
                houseBy = ns.scan.house and ns.scan.house.by, zone = GetZoneText(), subzone = GetSubZoneText(),
                entries = entries, status = "partial", complete = false, count = #entries, items = n }
-  table.insert(GoldIntelDB.scans, sc)
-  local keep = GoldIntelDB.settings.keepScans or 2
-  while #GoldIntelDB.scans > keep do table.remove(GoldIntelDB.scans, 1) end
+  ns.storeScan(sc)                     -- kept until the app imported it (Scanner.lua)
   wipe(searchRows); wipe(searchMeta)
   if ns.markDirty then ns.markDirty("searches", n) end
   return n

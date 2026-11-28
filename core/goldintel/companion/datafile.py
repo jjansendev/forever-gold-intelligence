@@ -26,7 +26,10 @@ from ..market.history import epoch_day
 
 log = logging.getLogger("goldintel.datafile")
 FILE = "GoldIntelData.lua"
-FORMAT = 1
+# GoldIntelData.lua format (GoldIntelData.v; the addon's Data.lua refuses a newer one with a message).
+#   1: up to app 0.10.10.  2: ack[accountKey] = {t=, skip={scan ids}} (was a number); receipt[accountKey].
+FORMAT = 2
+EXT_VERSION = 1             # GoldIntelData.ext.v: the in-game section contract (companion/ingame/)
 SIG = {"BUY_NOW": "B", "SELL_NOW": "S", "STOCKPILE": "K", "AVOID": "A", "HOLD": "H"}
 MAX_ITEMS = 8000
 _ID = re.compile(r"^\d+$")
@@ -146,8 +149,9 @@ def build(svc, now: int | None = None) -> dict:
     now = now or svc.clock()
     repo = svc.repo
     today = epoch_day(now)
+    from .importer import ack_for_addon
     out: dict = {"v": FORMAT, "t": now // 1000, "markets": {}, "vendor": {}, "recipes": {},
-                 "ack": {str(k): int(v) for k, v in (repo.get_setting("sv_ack", {}) or {}).items()}}
+                 "ext": {"v": EXT_VERSION}, "ack": ack_for_addon(repo)}
     from ..market.disenchant import DisenchantTable
     de_table = DisenchantTable(repo)
     de_mats = sorted({m for mats in de_table.mats.values() for m, _ in mats})
@@ -268,12 +272,16 @@ def shopping_for(svc, market_id: str) -> list | None:
 
 # Top-level keys that come from what you set in the app (cart, rules, plans), not from prices.
 # Sending the cart rewrites only these into the last full build: seconds, not minutes.
-USER_KEYS = ("ack", "mailPlan", "cart", "post", "cb", "xs", "snipe", "route")
+USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "post", "cb", "xs", "snipe", "route")
 
 
 def user_state(svc, now: int) -> dict:
     repo = svc.repo
-    out: dict = {"ack": {str(k): int(v) for k, v in (repo.get_setting("sv_ack", {}) or {}).items()}}
+    from .importer import ack_for_addon, receipts_for_addon
+    out: dict = {"ack": ack_for_addon(repo)}
+    rc = receipts_for_addon(repo)
+    if rc:
+        out["receipt"] = rc             # what the last import stored / skipped, shown in game
     mp = mail_plan(repo)
     if mp:
         out["mailPlan"] = mp
@@ -352,6 +360,8 @@ def quick_write(db_path: str, out_path: Path, now: int | None = None) -> dict | 
             data.pop(k, None)
         data.update(user_state(svc, now))
         data["t"] = now // 1000
+        data["v"] = FORMAT                        # a cache from an older build: only ack's shape changed
+        data.setdefault("ext", {"v": EXT_VERSION})
         for kind, mk in (data.get("markets") or {}).items():
             shop = shopping_for(svc, mk.get("id") or "")
             if shop is None:
@@ -562,7 +572,7 @@ class DataFileWorker:
                 st = {"state": "no_addon", "checked_at": now_ms()}
                 repo.set_setting("addon_data", st)
                 return st
-            token = data_token(repo)[1:] + tuple(repr(repo.get_setting(k)) for k in ("shopping.list", "cart", "craft_plan", "sv_ack", "route.active",
+            token = data_token(repo)[1:] + tuple(repr(repo.get_setting(k)) for k in ("shopping.list", "cart", "craft_plan", "sv_ack", "sv_receipt", "route.active",
                                                                                      "flip.short_history", "post.rules",
                                                                                      "sniper.settings"))
             if not force and token == self._last_token:

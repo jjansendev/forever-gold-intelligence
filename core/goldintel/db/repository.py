@@ -3,6 +3,7 @@ is the first implementation. SQL is kept to the portable subset (plus INSERT OR 
 isolated in `_insert_ignore`) so a PostgreSQL implementation can follow."""
 from __future__ import annotations
 
+import re
 import sqlite3
 import time
 from importlib import resources
@@ -13,7 +14,7 @@ from ..markets import Market
 from ..models import SOURCE_RELIABILITY, BatchResult, ObservationIn, Rejection
 from .app_repo import AppRepoMixin
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 6          # baseline; numbered steps (MIGRATIONS, below) continue from here
 ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL"),
                  ("ingest_batch", "demand_prev", "INTEGER"),   # (v1, no longer used)
                  ("ingest_batch", "demand2_prev", "INTEGER"),
@@ -28,6 +29,55 @@ ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL"),
                  ("catalog_item", "dmg_max", "REAL"), ("catalog_item", "speed_ms", "INTEGER"),
                  ("catalog_item", "random_stats", "INTEGER")]
 
+
+
+def _schema_ddl(sql: str, table: str) -> str:
+    """The CREATE TABLE statement of `table` in schema.sql (the one shape every database ends up with)."""
+    m = re.search(rf"CREATE TABLE IF NOT EXISTS {table} \((.*?)\n\);", sql, re.S)
+    if not m:
+        raise RuntimeError(f"schema.sql has no table {table}")
+    return m.group(0)
+
+
+def _m7_addon_diagnostic_unique(repo, sql: str) -> None:
+    """GI-055: addon_diagnostic's key (character_id, check_name) had NULL ids, so every import added
+    every check again. Keep the newest row per check; one row per (character or account, check)."""
+    c = repo.conn
+    c.execute("BEGIN IMMEDIATE")
+    c.execute("DELETE FROM addon_diagnostic WHERE rowid NOT IN (SELECT MAX(rowid) FROM addon_diagnostic "
+              "GROUP BY IFNULL(character_id, 0), check_name)")
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_addon_diagnostic ON addon_diagnostic "
+              "(IFNULL(character_id, 0), check_name)")
+    c.commit()
+
+
+def _m8_character_identity(repo, sql: str) -> None:
+    """GI-030: characters were unique by (name, region): two characters of the same name on two realms
+    merged. Add the game's GUID and the realm; unique by (name, region, realm) and by GUID.
+    Existing rows keep their ids (realm '' = recorded before realms were kept)."""
+    c = repo.conn
+    cols = {r[1] for r in c.execute("PRAGMA table_info(character)")}
+    ddl = (c.execute("SELECT sql FROM sqlite_master WHERE name='character'").fetchone() or [""])[0]
+    if "guid" not in cols or "realm" not in cols or "UNIQUE (name, region, realm)" not in ddl:
+        repo._rebuild_table("character", _schema_ddl(sql, "character"))
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_character_guid ON character (guid) WHERE guid IS NOT NULL")
+    c.commit()
+
+
+def _m9_own_auction_unit(repo, sql: str) -> None:
+    """GI-031: the addon now sends the unit price of each of your auctions explicitly."""
+    c = repo.conn
+    if "unit_price" not in {r[1] for r in c.execute("PRAGMA table_info(own_auction)")}:
+        c.execute("ALTER TABLE own_auction ADD COLUMN unit_price INTEGER")
+    c.commit()
+
+
+MIGRATIONS = [
+    (7, "addon_diagnostic: one row per check", _m7_addon_diagnostic_unique),
+    (8, "character: guid + realm identity", _m8_character_identity),
+    (9, "own_auction: explicit unit price", _m9_own_auction_unit),
+]
+LATEST_VERSION = max(v for v, *_ in MIGRATIONS)
 
 # Tables up to this many raw rows get the narrow dedup index during migration (a second or two);
 # bigger ones are rebuilt by the hourly maintenance run (maintenance.py), right after it prunes.
@@ -163,71 +213,150 @@ class SQLiteRepository(AppRepoMixin):
 
     # ── schema ──────────────────────────────────────────────────────────────
     def migrate(self) -> None:
-        __import__("goldintel.backup", fromlist=["before_migrate"]).before_migrate(self)   # GI-020: backup before a schema change
+        try:                                             # GI-020/GI-022: a copy before the schema changes
+            from .. import backup as _bk
+            _bk.before_migrate(self)
+        except (ImportError, AttributeError) as e:
+            import logging
+            logging.getLogger("goldintel.db").warning("no backup before migrating %s: %s", self.path, e)
         sql = resources.files("goldintel.db").joinpath("schema.sql").read_text(encoding="utf-8")
-        self.conn.executescript(sql)
+        c = self.conn
+        if c.in_transaction:
+            c.commit()
+        existed = c.execute("SELECT 1 FROM sqlite_master WHERE name='schema_migrations'").fetchone() is not None
+        before = c.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] if existed else None
+        self._recover_rebuilds(sql)                     # a rebuild interrupted by an older version (GI-089)
+        c.executescript(sql)
         from ..world_maps import seed as seed_maps
-        seed_maps(self.conn)
+        seed_maps(c)
         # Retail's static item data has Retail vendor prices (Thornstone Sledgehammer 27g vs 1.94g on
         # Forever): never trusted. Forever's client data / the addon fill the real ones.
-        self.conn.execute("UPDATE item SET vendor_sell=NULL WHERE source='blizzard_static_retail' "
-                          "AND verification!='confirmed' AND vendor_sell IS NOT NULL "
-                          "AND item_id NOT IN (SELECT item_id FROM catalog_item WHERE sell IS NOT NULL)")
-        inv_sql = (self.conn.execute("SELECT sql FROM sqlite_master WHERE name='inventory_snapshot'").fetchone() or [""])[0]
+        c.execute("UPDATE item SET vendor_sell=NULL WHERE source='blizzard_static_retail' "
+                  "AND verification!='confirmed' AND vendor_sell IS NOT NULL "
+                  "AND item_id NOT IN (SELECT item_id FROM catalog_item WHERE sell IS NOT NULL)")
+        c.commit()
+        inv_sql = (c.execute("SELECT sql FROM sqlite_master WHERE name='inventory_snapshot'").fetchone() or [""])[0]
         if inv_sql and "'auctions'" not in inv_sql:    # v5: your own auctions are an inventory location
-            self.conn.executescript("""
-                ALTER TABLE inventory_snapshot RENAME TO inventory_snapshot_old;
-                CREATE TABLE inventory_snapshot (
-                    character_id INTEGER NOT NULL REFERENCES character(character_id),
-                    location     TEXT NOT NULL CHECK (location IN ('bags','bank','reagentbank','mail','auctions')),
-                    item_id      INTEGER NOT NULL,
-                    quantity     INTEGER NOT NULL CHECK (quantity > 0),
-                    observed_at  INTEGER NOT NULL,
-                    PRIMARY KEY (character_id, location, item_id, observed_at));
-                INSERT INTO inventory_snapshot SELECT * FROM inventory_snapshot_old;
-                DROP TABLE inventory_snapshot_old;""")
-        pa_sql = (self.conn.execute("SELECT sql FROM sqlite_master WHERE name='price_alert'").fetchone() or [""])[0]
+            self._rebuild_table("inventory_snapshot", _schema_ddl(sql, "inventory_snapshot"))
+        pa_sql = (c.execute("SELECT sql FROM sqlite_master WHERE name='price_alert'").fetchone() or [""])[0]
         if pa_sql and "pct_under_median" not in pa_sql:   # v7: alerts on % under the median and on low supply
-            self.conn.executescript("""
-                ALTER TABLE price_alert RENAME TO price_alert_old;
-                CREATE TABLE price_alert (
-                    alert_id   INTEGER PRIMARY KEY AUTOINCREMENT,
-                    market_id  TEXT NOT NULL,
-                    item_key   TEXT NOT NULL,
-                    direction  TEXT NOT NULL CHECK (direction IN ('below','above','pct_under_median','supply_below')),
-                    threshold  INTEGER NOT NULL CHECK (threshold > 0),
-                    active     INTEGER NOT NULL DEFAULT 1,
-                    created_at INTEGER NOT NULL,
-                    last_triggered_at INTEGER,
-                    last_value INTEGER);
-                INSERT INTO price_alert SELECT * FROM price_alert_old;
-                DROP TABLE price_alert_old;""")
-        if not self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='ux_quality_issue_day'").fetchone():
+            self._rebuild_table("price_alert", _schema_ddl(sql, "price_alert"))
+        if not c.execute("SELECT 1 FROM sqlite_master WHERE name='ux_quality_issue_day'").fetchone():
             # v6: one row per issue/item/day (rollup re-runs used to add the same issue again each time)
-            self.conn.executescript("""
+            c.executescript("""
+                BEGIN;
                 DELETE FROM data_quality_issue WHERE day IS NOT NULL AND issue_id NOT IN (
                     SELECT MAX(issue_id) FROM data_quality_issue WHERE day IS NOT NULL
                     GROUP BY kind, market_id, item_key, day);
                 CREATE UNIQUE INDEX ux_quality_issue_day
-                    ON data_quality_issue (kind, market_id, item_key, day) WHERE day IS NOT NULL;""")
+                    ON data_quality_issue (kind, market_id, item_key, day) WHERE day IS NOT NULL;
+                COMMIT;""")
         for table, col, decl in ADDED_COLUMNS:          # columns added after a table first shipped
-            have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            have = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
             if col not in have:
-                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
         if not self.observation_index_is_old():
-            self.conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_obs_batch_ref ON auction_observation (batch_id, auction_ref)")
-            self.conn.execute("DROP INDEX IF EXISTS ix_obs_batch")
+            c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_obs_batch_ref ON auction_observation (batch_id, auction_ref)")
+            c.execute("DROP INDEX IF EXISTS ix_obs_batch")
         else:
-            lo, hi = self.conn.execute("SELECT MIN(obs_id), MAX(obs_id) FROM auction_observation").fetchone()
+            lo, hi = c.execute("SELECT MIN(obs_id), MAX(obs_id) FROM auction_observation").fetchone()
             if hi is None or hi - lo < INLINE_REBUILD_ROWS:
                 self.rebuild_observation_index()
-        cur = self.conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+        cur = c.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
         if cur is None or cur < SCHEMA_VERSION:
-            self.conn.execute("INSERT INTO schema_migrations VALUES (?, ?)", (SCHEMA_VERSION, now_ms()))
-        self.conn.commit()
+            c.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?, ?)", (SCHEMA_VERSION, now_ms()))
+        c.commit()
+        self._apply_numbered(sql)
         self.seed_professions()
         from ..events import seed as seed_events
         seed_events(self, now_ms())
+
+    # ── numbered migrations (GI-022) ───────────────────────────────────────────
+    # Each step is idempotent (it checks the database before changing it), runs in its own transaction
+    # and is recorded in schema_migrations. Version 6 is the baseline: every older layout is brought to
+    # it by the checks above (all historical schema.sql versions replay to the current shape).
+    def _apply_numbered(self, sql: str) -> list[int]:
+        c = self.conn
+        done = {r[0] for r in c.execute("SELECT version FROM schema_migrations")}
+        applied = []
+        for version, name, step in MIGRATIONS:
+            if version in done:
+                continue
+            step(self, sql)
+            if c.in_transaction:
+                c.commit()
+            c.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?, ?)", (version, now_ms()))
+            c.commit()
+            applied.append(version)
+        return applied
+
+    def _rebuild_table(self, table: str, new_ddl: str, after: tuple[str, ...] = ()) -> int:
+        """Replace `table` by `new_ddl` (same name), copying the columns both have, by name, in ONE
+        transaction: a crash leaves the old table untouched (GI-089). Foreign keys are switched off
+        while the table is swapped (other tables reference it by name) and checked before COMMIT."""
+        c = self.conn
+        if c.in_transaction:
+            c.commit()
+        fk = c.execute("PRAGMA foreign_keys").fetchone()[0]
+        c.execute("PRAGMA foreign_keys = OFF")
+        tmp = f"{table}_rebuild"
+        try:
+            c.execute("BEGIN IMMEDIATE")
+            old_cols = [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
+            seq = c.execute("SELECT seq FROM sqlite_sequence WHERE name=?", (table,)).fetchone() \
+                if c.execute("SELECT 1 FROM sqlite_master WHERE name='sqlite_sequence'").fetchone() else None
+            c.execute(f"DROP TABLE IF EXISTS {tmp}")
+            ddl = re.sub(r"^\s*CREATE TABLE (IF NOT EXISTS )?\w+", f"CREATE TABLE {tmp}", new_ddl, count=1)
+            c.execute(ddl)
+            new_cols = [r[1] for r in c.execute(f"PRAGMA table_info({tmp})")]
+            cols = ", ".join(x for x in old_cols if x in new_cols)
+            n = c.execute(f"INSERT INTO {tmp} ({cols}) SELECT {cols} FROM {table}").rowcount
+            c.execute(f"DROP TABLE {table}")
+            c.execute(f"ALTER TABLE {tmp} RENAME TO {table}")
+            if seq:
+                c.execute("UPDATE sqlite_sequence SET seq=MAX(seq, ?) WHERE name=?", (seq[0], table))
+            for s in after:
+                c.execute(s)
+            bad = c.execute("PRAGMA foreign_key_check").fetchall()
+            if bad and fk:
+                raise sqlite3.IntegrityError(f"rebuild of {table} would break {len(bad)} reference(s)")
+            c.commit()
+        except BaseException:
+            c.rollback()
+            raise
+        finally:
+            c.execute(f"PRAGMA foreign_keys = {'ON' if fk else 'OFF'}")
+        return n
+
+    def _recover_rebuilds(self, sql: str) -> None:
+        """Older versions rebuilt tables in autocommit (RENAME to *_old, CREATE, copy, DROP): a crash in
+        between left the rows in *_old for good. Put them back before anything else touches the table."""
+        c = self.conn
+        names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in ("inventory_snapshot", "price_alert", "character"):
+            old = f"{table}_old"
+            if old not in names:
+                continue
+            import logging
+            logging.getLogger("goldintel.db").warning("recovering %s from an interrupted rebuild (%s)", table, old)
+            fk = c.execute("PRAGMA foreign_keys").fetchone()[0]
+            c.execute("PRAGMA foreign_keys = OFF")
+            try:
+                c.execute("BEGIN IMMEDIATE")
+                if table not in names:
+                    c.execute(f"ALTER TABLE {old} RENAME TO {table}")
+                else:
+                    a = [r[1] for r in c.execute(f"PRAGMA table_info({old})")]
+                    b = {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+                    cols = ", ".join(x for x in a if x in b)
+                    c.execute(f"INSERT OR IGNORE INTO {table} ({cols}) SELECT {cols} FROM {old}")
+                    c.execute(f"DROP TABLE {old}")
+                c.commit()
+            except BaseException:
+                c.rollback()
+                raise
+            finally:
+                c.execute(f"PRAGMA foreign_keys = {'ON' if fk else 'OFF'}")
 
     def observation_index_is_old(self) -> bool:
         """True while auction_observation still has the wide UNIQUE(source, market_id, auction_ref,

@@ -233,8 +233,21 @@ P[5] = {
     diag:SetScript("OnClick", function() ns.runDiagnostics(true); ns.emit("DIAGNOSTICS") end)
     local wipeBtn = ui.button(p, "Delete stored scans", 150, 26, "ghost")
     wipeBtn:SetPoint("LEFT", diag, "RIGHT", 8, 0)
-    wipeBtn:SetScript("OnClick", function() wipe(GoldIntelDB.scans); ns.print("Stored scans deleted."); ns.emit("SCAN") end)
-    wipeBtn:SetTip("Delete stored scans", "Scans the app has already imported are removed automatically; use this only to start over.")
+    -- two presses: the first says what would be lost, the second (within 5 s) deletes
+    wipeBtn:SetScript("OnClick", function(self)
+      local n = #GoldIntelDB.scans
+      if n == 0 then ns.print("No stored scans.") return end
+      if not self.armedAt or ns.now() - self.armedAt > 5 then
+        self.armedAt = ns.now()
+        local rows = 0
+        for _, sc in ipairs(GoldIntelDB.scans) do rows = rows + (sc.count or #(sc.entries or {})) end
+        ns.print(string.format("|cffff8040Delete %d stored scan(s) (%d listings) the app has not imported yet?|r Press \"Delete stored scans\" again within 5 seconds to delete them.", n, rows))
+        return
+      end
+      self.armedAt = nil
+      wipe(GoldIntelDB.scans); ns.print("Stored scans deleted."); ns.emit("SCAN")
+    end)
+    wipeBtn:SetTip("Delete stored scans", "Scans stay here until the app has imported them, then they are removed automatically. Deleting them loses whatever the app hasn't imported. Press twice to confirm.")
     -- look and feel (Shell.lua): size, background, lock, compact, sidebar, bag colours, toasts, guide
     local y = ns.buildDisplaySettings and ns.buildDisplaySettings(p, -36) or -36
     p.info = ui.text(p, "small", C.text)
@@ -242,22 +255,29 @@ P[5] = {
     p.info:SetPoint("RIGHT", 0, 0)
     p.info:SetJustifyV("TOP")
     p.title = ui.text(p, "small", C.muted)
-    p.title:SetPoint("TOPLEFT", 0, y - 92)
+    p.title:SetPoint("TOPLEFT", 0, y - 132)          -- room for the import receipt lines
     p.title:SetText("WHAT THIS CLIENT SUPPORTS")
     p.list = ui.list(p, 20, {})
-    p.list:SetPoint("TOPLEFT", 0, y - 108)
+    p.list:SetPoint("TOPLEFT", 0, y - 148)
     p.list:SetPoint("BOTTOMRIGHT", 0, 0)
   end,
   refresh = function(p)
-    local rows = 0
-    for _, sc in ipairs(GoldIntelDB.scans) do rows = rows + (sc.count or #(sc.entries or {})) end
+    local rows, notImported = 0, 0
+    for _, sc in ipairs(GoldIntelDB.scans) do
+      rows = rows + (sc.count or #(sc.entries or {}))
+      if sc.notImported then notImported = notImported + 1 end
+    end
+    local ev = GoldIntelDB.account.evicted
     local errs = GoldIntelDB.errors or {}
     local pr = GoldIntelDB.account.pruned
     p.info:SetText(table.concat({
       "Gold Intel " .. ns.VERSION .. "  ·  client " .. tostring(GoldIntelDB.clientBuild),
       "Price data: " .. (D.ok() and ("written by the app " .. ns.ago(ns.now() - (GoldIntelData.t or 0))) or (ui.hex(C.warn) .. "not loaded|r (let the app run, then Save now)")),
-      "Waiting to be saved: " .. #GoldIntelDB.scans .. " scans (" .. rows .. " rows), " .. count(GoldIntelDB.characters) .. " character(s)",
+      "Waiting to be saved: " .. #GoldIntelDB.scans .. " scans (" .. rows .. " rows, " .. string.format("%.1f MB", (ns.storedScanBytes and ns.storedScanBytes() or 0) / 1048576) .. "), " .. count(GoldIntelDB.characters) .. " character(s)" .. (notImported > 0 and (ui.hex(C.warn) .. "  ·  " .. notImported .. " the app could not import|r") or ""),
       pr and ("Cleaned up at login: " .. pr.n .. " records the app already had (" .. ns.ago(ns.now() - pr.t) .. ")") or "",
+      ns.receiptText and ns.receiptText() or "",
+      (D.formatProblem and D.formatProblem()) and (ui.hex(C.warn) .. D.formatProblem() .. "|r") or "",
+      ev and (ui.hex(C.warn) .. "Dropped over the size limit before the app imported them: " .. (ev.n or 0) .. " scan(s), " .. (ev.rows or 0) .. " listings (last " .. ns.ago(ns.now() - (ev.t or 0)) .. ")|r") or "",
       #errs > 0 and (ui.hex(C.warn) .. #errs .. " recent error(s)|r are included in your save for troubleshooting") or "",
     }, "\n"))
     local list = {}

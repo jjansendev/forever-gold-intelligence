@@ -3,8 +3,11 @@
 -- scan, sniper round, post, cancel, buy) and every vendor sale or mail it sends happens on your own
 -- press, one per press (Press.lua); nothing runs on a timer.
 local ADDON, ns = ...
-ns.VERSION = "0.10.10"
-ns.EXPORT_SCHEMA = 1
+ns.VERSION = "0.11.0"
+-- SavedVariables export schema (the app's importer reads 1 and 2):
+--   2: mail records carry k (occurrence in one mailbox pass), owned-auction lines a unit price, and
+--      scans stay until the app acknowledged them.
+ns.EXPORT_SCHEMA = 2
 
 local frame = CreateFrame("Frame")
 ns.frame = frame
@@ -115,6 +118,11 @@ ns.on("ADDON_LOADED", function(_, name)
   if name ~= ADDON then return end
   GoldIntelDB = GoldIntelDB or {}
   local db = GoldIntelDB
+  if type(db.schema) == "number" and db.schema > ns.EXPORT_SCHEMA then
+    -- written by a newer Gold Intel: this older version re-labels it as its own format (the app reads
+    -- both); say so, since fields only the newer version knows are not kept up to date
+    ns.schemaNote = "Your saved data was written by a newer Gold Intel (format " .. db.schema .. "). Update the addon."
+  end
   db.schema = ns.EXPORT_SCHEMA
   db.addonVersion = ns.VERSION
   db.characters = db.characters or {}
@@ -123,9 +131,10 @@ ns.on("ADDON_LOADED", function(_, name)
   db.scans = db.scans or {}          -- AH scans (compact entry strings)
   db.sessions = db.sessions or {}    -- farming sessions
   db.diagnostics = db.diagnostics or {}
-  db.settings = db.settings or { keepScans = 2, scanBatch = 500, sessionAutoStop = false }
-  -- a full scan of a big house is ~8 MB of saved data: 10 kept made /reload and logout slow
-  if db.settings.keepScans == nil or db.settings.keepScans == 10 then db.settings.keepScans = 2 end
+  db.settings = db.settings or { scanBatch = 500, sessionAutoStop = false }
+  -- scans are no longer dropped by count (keepScans, from older versions, is not used): a scan stays
+  -- until the app imported it, within a size limit (Scanner.lua ns.storeScan)
+  db.settings.keepScans = nil
   if db.settings.promptSave == nil then db.settings.promptSave = true end
   -- autoScan now only reminds you that a full scan is available (you press to scan): off by default,
   -- and switched off once for saves from before the one-press rule
@@ -286,5 +295,6 @@ ns.on("PLAYER_LOGIN", function()
   C_Timer.After(5, function()
     local n = ns.addonUpdateNote()
     if n then ns.print(n.long) end
+    if ns.schemaNote then ns.print(ns.schemaNote) end
   end)
 end)

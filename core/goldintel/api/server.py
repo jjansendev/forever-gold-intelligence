@@ -351,6 +351,16 @@ class App:
         s = self.services()
         try:
             return self._dispatch(s, method, path, query, body, warming=warming, seen_at=seen_at)
+        except BaseException:
+            # a handler that failed must not have half its writes committed below (GI-011)
+            conn = getattr(s.repo, "conn", None)
+            if conn is not None and conn.in_transaction:
+                log.warning("%s %s failed with a write open; rolling it back", method, path)
+                try:
+                    conn.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
         finally:
             # A request must never leave a write open: SQLite keeps the whole database locked for
             # every other writer (imports, syncs, the cart) until it's committed.
@@ -980,10 +990,11 @@ class App:
             raise ApiError(400, "empty body")
         with self.write_lock:
             try:
-                rep = import_export(s.repo, b)
-            except ValueError as e:
+                rep = import_export(s.repo, b)             # one transaction: rolled back if anything fails
+            except Exception as e:  # noqa: BLE001 - nothing was stored; say why
                 raise ApiError(400, f"import failed: {e}") from None
-            s.refresh_rollups(batch_ids=rep.batch_ids)
+            from ..companion.importer import refresh_after_import
+            refresh_after_import(s.repo, rep, s)
         from ..alerts import evaluate_soon
         evaluate_soon(s.repo.path, "addon import")      # your scan and auctions: deals and undercuts now
         return rep.__dict__

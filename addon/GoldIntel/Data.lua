@@ -29,8 +29,24 @@ ns.on("ADDON_LOADED", function(_, name)
   end
 end)
 
+-- GoldIntelData.lua formats this addon reads (the app's datafile.py FORMAT): 1, and 2 (ack with a
+-- skip list, import receipt). A newer file is refused with a message rather than misread.
+D.FORMATS = { [1] = true, [2] = true }
+D.MAX_FORMAT = 2
+
 function D.ok()
-  return type(GoldIntelData) == "table" and GoldIntelData.v == 1 and type(GoldIntelData.markets) == "table"
+  return type(GoldIntelData) == "table" and D.FORMATS[GoldIntelData.v] == true and type(GoldIntelData.markets) == "table"
+end
+
+-- nil, or why the app's file can't be used (shown in Settings and once in chat)
+function D.formatProblem()
+  if type(GoldIntelData) ~= "table" then return nil end
+  local v = GoldIntelData.v
+  if type(v) == "number" and v > D.MAX_FORMAT then
+    return "The app's data file is a newer format (" .. v .. ") than this addon reads: update the addon (the app installs it; restart WoW)."
+  end
+  if v ~= nil and not D.FORMATS[v] then return "The app's data file has an unknown format (" .. tostring(v) .. ")." end
+  return nil
 end
 
 function D.playerKind()
@@ -319,26 +335,42 @@ function ns.itemName(itemID)
 end
 
 -- ── clean-up of data the app already imported ──────────────────────────────
--- GoldIntelData.ack[accountKey] = the save stamp of the newest SavedVariables file the app imported
--- successfully. Everything recorded up to then is in the app, so it can go: the saved file stays
--- small, which keeps login, /reload and every save fast. Cumulative records (drop counts, item
--- names, vendors, settings) are kept.
+-- GoldIntelData.ack[accountKey] says what the app stored from this account's saves:
+--   format 2: { t = save stamp it covers, skip = { scan ids it could NOT store } }
+--   format 1: a number (the save stamp)
+-- Records up to t are in the app, so they can go: the saved file stays small, which keeps login,
+-- /reload and every save fast. Scans named in skip stay (the app could not file them; you can delete
+-- them in Settings), and anything newer than t stays. Cumulative records (drop counts, item names,
+-- vendors, settings) are kept.
+function ns.ackFor(db)
+  local a = D.ok() and type(GoldIntelData.ack) == "table" and GoldIntelData.ack[db.accountKey]
+  if type(a) == "number" then return a, {} end
+  if type(a) == "table" and type(a.t) == "number" then
+    local skip = {}
+    for _, id in ipairs(type(a.skip) == "table" and a.skip or {}) do skip[tostring(id)] = true end
+    return a.t, skip
+  end
+  return nil, {}
+end
+
 function ns.pruneImported()
   local db = GoldIntelDB
-  local ack = D.ok() and type(GoldIntelData.ack) == "table" and GoldIntelData.ack[db.accountKey]
+  local ack, skip = ns.ackFor(db)
   if type(ack) ~= "number" or ack <= 0 then return 0 end
   if db.savedAt and ack > db.savedAt then return 0 end     -- can't have imported a save we never made
   local n = 0
-  local function keepNewer(list, field, alt)
+  local function keepNewer(list, field, alt, skipIds)
     if type(list) ~= "table" then return list end
     local out = {}
     for _, e in ipairs(list) do
       local t = type(e) == "table" and (e[field] or (alt and e[alt]))
-      if t and t <= ack then n = n + 1 else out[#out + 1] = e end
+      local keep = skipIds and type(e) == "table" and e.id ~= nil and skipIds[tostring(e.id)]
+      if t and t <= ack and not keep then n = n + 1 else out[#out + 1] = e end
+      if keep then e.notImported = true end
     end
     return out
   end
-  db.scans = keepNewer(db.scans, "tEnd", "t")
+  db.scans = keepNewer(db.scans, "tEnd", "t", skip)
   db.sessions = keepNewer(db.sessions, "endT")
   for _, c in pairs(db.characters or {}) do
     c.moneyLog = keepNewer(c.moneyLog, "t")
@@ -354,8 +386,69 @@ function ns.pruneImported()
   return n
 end
 
+-- The app's note on the last import of this account's save (format 2): what it stored and skipped.
+function ns.importReceipt()
+  local r = D.ok() and type(GoldIntelData.receipt) == "table" and GoldIntelData.receipt[GoldIntelDB.accountKey]
+  return type(r) == "table" and r or nil
+end
+
+function ns.receiptText()
+  local r = ns.importReceipt()
+  if not r then return nil end
+  local s = string.format("Last import by the app (%s): %d scan(s), %d listing(s), %d mail(s)",
+    ns.ago(ns.now() - (tonumber(r.t) or 0)), tonumber(r.scans) or 0, tonumber(r.rows) or 0, tonumber(r.mail) or 0)
+  if (tonumber(r.skipped) or 0) > 0 then
+    s = s .. string.format(", |cffff8040%d scan(s) not imported (kept here)|r", r.skipped)
+  end
+  if r.ok == 0 then s = s .. " |cffff8040- incomplete, nothing was cleaned up|r" end
+  if type(r.msg) == "string" and r.msg ~= "" then s = s .. "\n  " .. r.msg end
+  return s
+end
+
 ns.on("ADDON_LOADED", function(_, name)
   if name ~= "GoldIntel" then return end
   local ok, err = pcall(ns.pruneImported)
   if not ok then ns.logError("prune", err) end
 end)
+
+ns.on("PLAYER_LOGIN", function()
+  C_Timer.After(6, function()
+    local p = D.formatProblem()
+    if p then ns.print(p) end
+    local r = ns.importReceipt()
+    if r and ((tonumber(r.skipped) or 0) > 0 or r.ok == 0) then
+      ns.print(ns.receiptText())
+    end
+  end)
+end)
+
+-- ── your own auctions: the one reading of their price (GI-031) ──────────────
+-- OwnedAuctionInfo.buyoutAmount is per unit for a commodity and for the whole auction otherwise.
+-- Whether the item is a commodity comes from the item key (C_AuctionHouse.GetItemKeyInfo().isCommodity;
+-- GetItemCommodityStatus needs a bag slot, which a listed auction doesn't have). nil while the game
+-- hasn't loaded the key yet: the caller then re-reads on ITEM_KEY_ITEM_INFO_RECEIVED instead of
+-- guessing. UNVERIFIED on Forever (client check C-06).
+function ns.auctionIsCommodity(itemKey)
+  local A = C_AuctionHouse
+  local id = type(itemKey) == "table" and itemKey.itemID
+  if not A or not A.GetItemKeyInfo or type(id) ~= "number" or ns.isSecret(id) then return nil end
+  local ok, info = ns.safe(A.GetItemKeyInfo, itemKey)
+  if ok and type(info) == "table" and type(info.isCommodity) == "boolean" then return info.isCommodity end
+  return nil
+end
+
+-- unit, total (whole auction), known (false: commodity status unknown; unit/total assume an item)
+function ns.ownedAuctionPrice(a)
+  local qty = tonumber(a and a.quantity) or 1
+  local raw = tonumber(a and a.buyoutAmount)
+  if not raw or raw <= 0 or ns.isSecret(raw) then return nil, nil, false end
+  local commodity = ns.auctionIsCommodity(a.itemKey)
+  if commodity == nil and qty > 1 and a.itemKey and GoldIntelDB and GoldIntelDB.items then
+    local cat = GoldIntelDB.items[a.itemKey.itemID]                  -- catalogue stack size: stackable = commodity
+    local st = cat and tonumber(cat.stack)
+    if st then commodity = st > 1 end
+  end
+  if commodity then return raw, raw * qty, true end
+  local unit = qty > 1 and math.floor(raw / qty) or raw
+  return unit, raw, commodity ~= nil
+end

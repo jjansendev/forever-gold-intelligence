@@ -90,7 +90,9 @@ end
 ns.listen("SCAN", label)
 
 -- ── your own auctions ──────────────────────────────────────────────────────
+local unknownKey = false
 local function readOwned()
+  unknownKey = false
   local A = C_AuctionHouse
   if not (A and A.GetNumOwnedAuctions and A.GetOwnedAuctionInfo) then return end
   local okN, n = ns.safe(A.GetNumOwnedAuctions)
@@ -103,9 +105,13 @@ local function readOwned()
       if a.status ~= 1 then                         -- 1 = sold (waiting in the mailbox)
         items[id] = (items[id] or 0) + qty
       end
-      -- item, qty, buyout, status (1 = sold), seconds left, auction id (the app's My Auctions page)
-      table.insert(list, string.format("%d,%d,%d,%d,%d,%d", id, qty, tonumber(a.buyoutAmount) or 0,
-        tonumber(a.status) or 0, tonumber(a.timeLeftSeconds) or 0, tonumber(a.auctionID) or 0))
+      -- item, qty, buyout of the whole auction, status (1 = sold), seconds left, auction id, unit price
+      -- (empty while the game doesn't say whether it's a commodity: then re-read when it does)
+      local unit, total, known = ns.ownedAuctionPrice(a)
+      if not known and (tonumber(a.buyoutAmount) or 0) > 0 then unknownKey = true end
+      table.insert(list, string.format("%d,%d,%d,%d,%d,%d,%s", id, qty, total or 0,
+        tonumber(a.status) or 0, tonumber(a.timeLeftSeconds) or 0, tonumber(a.auctionID) or 0,
+        (known and unit) and string.format("%d", unit) or ""))
       ns.catalogItem(id)
     end
   end
@@ -124,6 +130,10 @@ local function readOwned()
 end
 
 ns.on("OWNED_AUCTIONS_UPDATED", readOwned)
+-- the game learned an item key's details (commodity or not): read your auctions again (no server call)
+if C_AuctionHouse and C_AuctionHouse.GetItemKeyInfo then
+  pcall(ns.on, "ITEM_KEY_ITEM_INFO_RECEIVED", function() if unknownKey then readOwned() end end)
+end
 
 -- The AH sends your auction list when you open its Auctions tab, post or cancel; Gold Intel asks for
 -- it only on a press (My auctions: the first Cancel/Check next press of a visit).
