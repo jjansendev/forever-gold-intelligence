@@ -72,7 +72,7 @@ fi
 # 3. Private settings file for optional secrets (Blizzard API, AI provider)
 ENVF="$STATE/settings.env"
 if [ ! -f "$ENVF" ]; then
-  cat > "$ENVF" <<'EOF'
+  (umask 077; cat > "$ENVF") <<'EOF'   # private from the first byte (GI-085)
 # Gold Intel private settings (only your user can read this file).
 # Optional: hourly Blizzard auction data without scanning in game (https://develop.battle.net)
 #BLIZZARD_CLIENT_ID=
@@ -92,7 +92,9 @@ chmod 600 "$ENVF"
 import plistlib, sys
 plist, py, repo, state, logs, wow, path = sys.argv[1:8]
 env = {"GOLDINTEL_DB": f"{state}/goldintel.db", "GOLDINTEL_ENV_FILE": f"{state}/settings.env",
-       "GOLDINTEL_AUTOWATCH": "1", "PATH": path, "PYTHONUNBUFFERED": "1"}
+       "GOLDINTEL_AUTOWATCH": "1", "PATH": path, "PYTHONUNBUFFERED": "1",
+       # the service writes server.log itself: timestamps, rotation (2 MB x 5), secrets masked (GI-079)
+       "GOLDINTEL_LOG_FILE": f"{logs}/server.log"}
 if wow:
     env["GOLDINTEL_WOW_DIR"] = wow
 with open(plist, "wb") as f:
@@ -105,8 +107,8 @@ with open(plist, "wb") as f:
         "KeepAlive": True,
         "ThrottleInterval": 10,
         "ProcessType": "Background",
-        "StandardOutPath": f"{logs}/server.log",
-        "StandardErrorPath": f"{logs}/server.log",
+        "StandardOutPath": f"{logs}/console.log",       # crashes before logging starts, prints
+        "StandardErrorPath": f"{logs}/console.log",
     }, f)
 EOF
 plutil -lint "$PLIST" >/dev/null || fail "Service definition is invalid."
@@ -140,14 +142,17 @@ if [ "$NATIVE" = 0 ]; then
   cp "$APP/Contents/Resources/prelaunch.sh" "$APP/Contents/MacOS/GoldIntel"
   chmod +x "$APP/Contents/MacOS/GoldIntel"
 fi
-"$PY" - "$APP/Contents/Info.plist" <<'EOF'
-import plistlib, sys
+"$PY" - "$APP/Contents/Info.plist" "$REPO/addon/GoldIntel/GoldIntel.toc" <<'EOF'
+import plistlib, re, sys
+# one version source (GI-083): the addon's TOC line "## Version: X.Y.Z"
+m = re.search(r"^## Version:\s*(\S+)", open(sys.argv[2], encoding="utf-8").read(), re.M)
+ver = m.group(1) if m else "0.0.0"
 with open(sys.argv[1], "wb") as f:
     plistlib.dump({
         "CFBundleName": "Gold Intel", "CFBundleDisplayName": "Gold Intel",
         "CFBundleIdentifier": "com.goldintel.app", "CFBundleExecutable": "GoldIntel",
         "CFBundleIconFile": "GoldIntel", "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "0.4.0", "CFBundleVersion": "4",
+        "CFBundleShortVersionString": ver, "CFBundleVersion": ver,
         "LSMinimumSystemVersion": "11.0", "NSHighResolutionCapable": True,
         "NSPrincipalClass": "NSApplication",
         "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},

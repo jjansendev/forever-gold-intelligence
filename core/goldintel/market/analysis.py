@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 
 from ..db.repository import SQLiteRepository
 from .history import DAY_MS, HistoryService, epoch_day
-from .stats import Listing, snapshot_stats
+from .stats import Listing
 
 SPIKE_MIN_DEVIATION = 0.5     # >50% from the 30-day median ...
 SPIKE_SIGMA = 3.0             # ... and > 3 daily-volatility units

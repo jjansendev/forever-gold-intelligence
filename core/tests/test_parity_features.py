@@ -2,7 +2,6 @@
 shopping list, deal alerts (once, Mac/Discord), scorecard, my items, remote read-only view."""
 import json
 import sys
-import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -14,7 +13,6 @@ from make_sample_db import build  # noqa: E402
 
 from goldintel.alerts import find_deals, notify  # noqa: E402
 from goldintel.db.repository import SQLiteRepository  # noqa: E402
-from goldintel.ingest.service import IngestService  # noqa: E402
 from goldintel.market.analysis import Listing, depth_costs  # noqa: E402
 from goldintel.services import Services  # noqa: E402
 
@@ -138,6 +136,7 @@ def test_remote_view_is_paired_and_read_only(db, monkeypatch):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     monkeypatch.setattr(rm, "PORT", port)
+    monkeypatch.setenv("GOLDINTEL_REMOTE_BIND", "127.0.0.1")       # the sandbox may have no LAN address
     monkeypatch.setattr(rm, "ThreadingHTTPServer", lambda addr, h: ThreadingHTTPServer(("127.0.0.1", port), h))
     app = App(db)
     rc = rm.RemoteControl(app, make_handler)
@@ -145,16 +144,15 @@ def test_remote_view_is_paired_and_read_only(db, monkeypatch):
     try:
         st = rc.enable(repo, True)
         pin = st["pin"]
-        assert len(pin) == 6 and st["running"]
+        assert len(pin) == rm.PIN_DIGITS and st["running"] and st["pin_active"]
         base = f"http://127.0.0.1:{port}"
         page = urllib.request.urlopen(base + "/api/status").read().decode()
         assert "Enter the PIN" in page                                    # not paired: pairing page only
-        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
 
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, *a, **k):
                 return None
-        bad = urllib.request.Request(base + "/remote/pair", data=b"pin=000000" if pin != "000000" else b"pin=111111")
+        bad = urllib.request.Request(base + "/remote/pair", data=b"pin=00000000" if pin != "00000000" else b"pin=11111111")
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(bad)
         assert e.value.code == 401

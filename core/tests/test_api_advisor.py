@@ -393,7 +393,6 @@ def test_cart_saved_sent_and_counted(app):
     assert v["items"][0]["bought"] == 10
     assert repo.get_setting("cart.bought") == {"c1": 10}
     # send: returns at once; the file is written in the background
-    import time
     from goldintel.api.server import App as _App
     calls = []
 

@@ -30,8 +30,8 @@ def _listing_set(repo: SQLiteRepository, batch_ids: list[int]) -> set[tuple]:
 
 def _nearest_batches(repo: SQLiteRepository, market_id: str, source: str, at: int) -> list[int]:
     """Batch ids of the source's snapshot closest to `at` (items + commodities taken together)."""
-    r = repo.one(f"SELECT observed_at FROM ingest_batch WHERE market_id=? AND source=? AND ABS(observed_at-?)<=? "
-                 f"ORDER BY ABS(observed_at-?) LIMIT 1", (market_id, source, at, WINDOW_MS, at))
+    r = repo.one("SELECT observed_at FROM ingest_batch WHERE market_id=? AND source=? AND ABS(observed_at-?)<=? "
+                 "ORDER BY ABS(observed_at-?) LIMIT 1", (market_id, source, at, WINDOW_MS, at))
     if not r:
         return []
     return [b["batch_id"] for b in repo.query(

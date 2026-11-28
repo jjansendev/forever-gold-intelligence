@@ -7,7 +7,6 @@ import pytest
 
 from goldintel.companion import datafile
 from goldintel.db.repository import SQLiteRepository
-from goldintel.services import Services
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))

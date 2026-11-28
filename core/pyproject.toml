@@ -1,6 +1,6 @@
 [project]
 name = "goldintel"
-version = "0.1.0"
+version = "0.12.0"          # = the addon TOC version (tools/check_version.py, GI-083)
 description = "Forever Gold Intelligence core: market data, fees and profitability engines for WoW: Forever"
 requires-python = ">=3.11"
 dependencies = []          # core is stdlib-only by design
@@ -14,3 +14,12 @@ dev = ["pytest>=8"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+# Type checking as a ratchet (GI-113): tools/mypy_ratchet.py fails CI only on errors that are not in
+# core/mypy-baseline.txt. Fix errors, then shrink the baseline with `python3 tools/mypy_ratchet.py --update`.
+[tool.mypy]
+python_version = "3.11"
+files = ["goldintel"]
+ignore_missing_imports = true
+check_untyped_defs = false
+warn_unused_configs = true

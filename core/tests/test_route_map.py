@@ -1,5 +1,4 @@
 """Farming route -> stops for the in-game map, the active route, and its place in GoldIntelData.lua."""
-import math
 import random
 
 from goldintel.companion import datafile

@@ -6,7 +6,8 @@
 #                                               ships in the Windows app changed since the last release
 #   nightly schedule                         -> the same check, but a test build only: never publishes
 #                                               (releases come only from a tag or a person's manual run, GI-028)
-# Next version: the addon's MAJOR.MINOR when it's ahead of the last release (X.Y.0), else last + 1 patch.
+# Next version: the addon's TOC version (the one version source, GI-083) when it's ahead of the last
+# release, else last + 1 patch (a Windows-only fix without an addon version change).
 set -euo pipefail
 REPO=jjansendev/Gold-Intel-Database
 SHIPS=(core/goldintel web addon/GoldIntel windows)          # what goes into the installer
@@ -53,7 +54,7 @@ def t(v):
     except ValueError: return None
 last, toc = t(sys.argv[1]) if sys.argv[1] else None, t(sys.argv[2]) or (0, 1, 0)
 if last is None: print("%d.%d.%d" % toc)
-elif toc[:2] > last[:2]: print("%d.%d.0" % toc[:2])
+elif toc > last: print("%d.%d.%d" % toc)          # the addon (TOC) version is the app version (GI-083)
 else: print("%d.%d.%d" % (last[0], last[1], last[2] + 1))
 PY
 )

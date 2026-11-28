@@ -74,7 +74,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("selftest")
     p = sub.add_parser("backup"); p.add_argument("--reason", default="manual")
     a = ap.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    from .logsetup import configure as configure_logging
+    configure_logging(logging.INFO)          # timestamps, rotation (GOLDINTEL_LOG_FILE), redaction (GI-079, GI-085)
 
     if a.cmd == "serve":
         return serve_safely(a.db, a.host, a.port, a.watch)

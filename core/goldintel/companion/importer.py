@@ -30,6 +30,7 @@ from ..db.repository import SQLiteRepository, now_ms
 from ..ingest.service import IngestService
 from ..ledger import ledger
 from ..markets import canonical_market
+from ..privacy import counterparty_token
 from .svparser import as_list, parse_saved_variables
 
 log = logging.getLogger("goldintel.companion")
@@ -1035,7 +1036,7 @@ def _import_mail(repo: SQLiteRepository, cid: int, c: dict, region: str, ruleset
                 " gross, cut, deposit, net, counterparty, fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (cid, kind, t * 1000, _mail_market(r.get("house"), region, ruleset), item_id, r.get("name"), qty,
                  amount, _int(r.get("cut")), _int(r.get("deposit")), _int(r.get("net")),
-                 r.get("buyer") or r.get("seller"), fp))
+                 counterparty_token(repo, r.get("buyer") or r.get("seller")), fp))   # never the name (GI-086)
             rep.mail += cur.rowcount
 
 

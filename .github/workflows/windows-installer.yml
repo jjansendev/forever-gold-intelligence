@@ -61,15 +61,28 @@ jobs:
         env:
           V: ${{ needs.decide.outputs.version }}
           PUB: ${{ needs.decide.outputs.publish }}
+          # GI-026: the thumbprint of your code-signing certificate (repository variable, not a secret).
+          # Once set, the built app refuses updates not signed by exactly that certificate (docs/WINDOWS.md).
+          SIGNER: ${{ vars.WINDOWS_SIGNER_THUMBPRINT }}
         run: |
           "VERSION = `"$env:V`"" | Out-File -Encoding utf8 windows/_version.py
+          "SIGNER_THUMBPRINT = `"$env:SIGNER`"" | Out-File -Append -Encoding utf8 windows/_version.py
           "APP_VERSION=$env:V" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           if ($env:PUB -eq 'true') { "PUBLISH=1" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV }
           Write-Host "Building Gold Intel $env:V (publish: $env:PUB)"
 
+      - name: Build tools (pinned, GI-101)
+        shell: pwsh
+        run: |
+          if (Select-String -Path windows/requirements-build.txt -Pattern "--hash=sha256:" -Quiet) {
+            python -m pip install --quiet --require-hashes -r windows/requirements-build.txt
+          } else {
+            Write-Host "::warning::windows/requirements-build.txt has no hashes yet: installing the exact versions from requirements-build.in without hash checks (run tools/lock_build_deps.py)"
+            python -m pip install --quiet -r windows/requirements-build.in
+          }
+
       - name: Tests
         run: |                       # blocking: a failing test stops the build (and so the release)
-          python -m pip install --quiet "pytest>=8,<9"
           cd core
           python -m pytest -q tests -rf
 
@@ -77,7 +90,6 @@ jobs:
         env:
           PYTHONPATH: core;windows
         run: |
-          python -m pip install --quiet "pyinstaller>=6,<7"
           pyinstaller --noconfirm --clean --windowed --name GoldIntel --icon windows/icon.ico `
             --paths core --paths windows `
             --collect-submodules goldintel --collect-data goldintel --hidden-import _version `
@@ -100,6 +112,39 @@ jobs:
           & $iscc /Q "/DAppVersion=$env:APP_VERSION" windows/installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist-installer
+
+      # GI-026: Authenticode signing, only when the certificate is configured (secrets WINDOWS_SIGN_PFX_BASE64
+      # and WINDOWS_SIGN_PFX_PASSWORD). Unsigned builds stay possible until then. When a thumbprint is set
+      # (vars.WINDOWS_SIGNER_THUMBPRINT) the build fails unless the installer is validly signed by it, so a
+      # release can never ship that its own users would refuse.
+      - name: Sign the installer (when a certificate is configured)
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+          SIGNER: ${{ vars.WINDOWS_SIGNER_THUMBPRINT }}
+        run: |
+          $exe = (Get-ChildItem dist-installer/*.exe).FullName
+          if ($env:PFX_B64) {
+            $pfx = Join-Path $env:RUNNER_TEMP "sign.pfx"
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_B64))
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+            & $signtool.FullName sign /f $pfx /p $env:PFX_PASSWORD /fd sha256 /tr http://timestamp.digicert.com /td sha256 $exe
+            $rc = $LASTEXITCODE
+            Remove-Item $pfx -Force
+            if ($rc -ne 0) { Write-Error "signing failed"; exit 1 }
+          } else {
+            Write-Host "No signing certificate configured: the installer is unsigned (checksum-only updates)."
+          }
+          if ($env:SIGNER) {
+            $s = Get-AuthenticodeSignature -LiteralPath $exe
+            $want = @($env:SIGNER -split ',' | ForEach-Object { ($_ -replace '[^0-9A-Fa-f]', '').ToUpper() } | Where-Object { $_ })
+            if ($s.Status -ne 'Valid' -or $want -notcontains $s.SignerCertificate.Thumbprint) {
+              Write-Error "the installer is not validly signed by $($want -join ', ') (status $($s.Status)); installed copies would refuse it"
+              exit 1
+            }
+            Write-Host "Signed by $($s.SignerCertificate.Thumbprint)"
+          }
 
       - name: Checksum
         shell: pwsh

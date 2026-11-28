@@ -93,7 +93,6 @@ def _calibrate(repo, market_id: str, now: int, demand: dict | None) -> dict:
             ls = sorted((l for l in current_listings(repo, market_id, key, at) if l.unit), key=lambda l: l.unit)
             if len(ls) < 3:
                 continue
-            floor = ls[0].unit
             used = False
             for mult in DEPTHS:
                 prem = average_premium(ls, v * mult)

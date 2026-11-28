@@ -44,6 +44,25 @@ def keychain_get(name: str) -> str | None:
     return r.stdout.rstrip("\n") if r.returncode == 0 and r.stdout.strip() else None
 
 
+def keychain_set(name: str, value: str, run=None, get=None) -> None:
+    """Save one key in the login Keychain without putting the value on a command line, where any local
+    user could read it with `ps` (GI-085): `security -i` reads the command from stdin, and the value goes
+    as hex (-X), so no quoting can break it. The value is read back to confirm; if this macOS's `security`
+    does not take that form, the save falls back to the argument form (-w) used before, with a warning."""
+    run, get = run or _run, get or keychain_get
+    label = f"Gold Intel: {KEYS[name][0]}".replace('"', "'")
+    cmd = f'add-generic-password -U -s {SERVICE} -a {name} -l "{label}" -X {value.encode("utf-8").hex()}\n'
+    r = run("-i", input_=cmd)
+    if r.returncode == 0 and get(name) == value:
+        return
+    import logging
+    logging.getLogger("goldintel.secrets").warning(
+        "Keychain: the stdin form of `security` did not save %s; using the argument form", name)
+    r = run("add-generic-password", "-U", "-s", SERVICE, "-a", name, "-l", label, "-w", value)
+    if r.returncode != 0:
+        raise RuntimeError(f"Keychain refused the save: {(r.stderr or '').strip()[:200]}")
+
+
 def _env_file() -> Path | None:
     p = os.environ.get("GOLDINTEL_ENV_FILE")
     return Path(p) if p else None
@@ -77,8 +96,33 @@ def _write_env_file(name: str, value: str | None) -> None:
     if value and not done:
         out.append(f"{name}={value}")
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text("\n".join(out) + "\n", encoding="utf-8")
-    os.chmod(f, 0o600)
+    write_private(f, "\n".join(out) + "\n")
+
+
+def write_private(path: Path, text: str) -> None:
+    """Replace `path` atomically with a file that is private (600) from its first byte (GI-085): a temp
+    file in the same folder, created 600, flushed to disk, then renamed over the old one. A crash leaves
+    either the old file or the new one, never half of it, and the keys are never world-readable."""
+    import tempfile
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)               # mkstemp already makes it 600; be explicit
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
 
 
 def load_into_env() -> int:
@@ -116,12 +160,7 @@ def save(name: str, value: str | None) -> dict:
         raise ValueError("value looks invalid")
     if _keychain():
         if value:
-            # -U updates an existing item. `security` only takes the password as an argument (or from a
-            # terminal prompt); it is passed straight to Apple's tool and never logged.
-            r = _run("add-generic-password", "-U", "-s", SERVICE, "-a", name, "-l", f"Gold Intel: {KEYS[name][0]}",
-                     "-w", value)
-            if r.returncode != 0:
-                raise RuntimeError(f"Keychain refused the save: {r.stderr.strip()[:200]}")
+            keychain_set(name, value)
         else:
             _run("delete-generic-password", "-s", SERVICE, "-a", name)
         if _env_file_value(name) is not None:

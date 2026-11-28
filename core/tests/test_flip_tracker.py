@@ -92,7 +92,6 @@ def test_removals_take_units_off_open_positions(tmp_path):
 
 
 def test_my_auctions_from_the_addon(tmp_path):
-    import json as _j
     from goldintel.companion.importer import import_export
     repo = SQLiteRepository(str(tmp_path / "a.db"))
     repo.upsert_market(canonical_market("us", "pvp", "horde"))

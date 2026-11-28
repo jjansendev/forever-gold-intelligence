@@ -1,0 +1,38 @@
+# Privacy: what leaves your computer
+
+Gold Intel runs on your computer. Your database (`goldintel.db`), API keys, logs and the files the addon writes stay there.
+The addon itself has no network access at all: WoW addons can't make network calls. Everything below is done by the app,
+and each item says how to turn it off. The code side of this page is `core/goldintel/privacy.py`.
+
+| Connection | What is sent | What comes back | Off switch |
+|---|---|---|---|
+| Shared data repo (GitHub, `raw.githubusercontent.com`) | Nothing about you: plain downloads; GitHub sees your IP address | Hourly Blizzard snapshots of every house, the recipe database | Settings → Shared data repo, or `GOLDINTEL_HUB` |
+| App updates (GitHub API / `git fetch` on a Mac) | Nothing about you; GitHub sees your IP address | Release information | Mac: `GOLDINTEL_GIT_UPDATES=0` in settings.env; Windows: `"updates": "off"` in `%LOCALAPPDATA%\GoldIntel\config.json` stops the start-up offer (the service still checks hourly) |
+| Blizzard Game Data API (only with your own keys) | Your client id/secret to Blizzard's OAuth server, then requests for auction data | Auction snapshots, item details | Remove the keys (Settings → API keys) |
+| auctionhouse.fyi | The item and market being looked up | Player-contributed price history | `GOLDINTEL_AHFYI_BACKFILL=0` |
+| Everloot (`everloot.app`) | The items, maps and mobs being looked up; your Everloot key if you saved one | Drops, vendors, positions (CC BY-SA 4.0) | don't run the Everloot sync; remove the key |
+| QuestieDB (GitHub) | Nothing about you | Forever quest data, weekly | `GOLDINTEL_QUESTDB=0` |
+| YouTube (guide search, only with your own key) | The channels and search words for gold guides | Video titles, descriptions | Remove the key |
+| Discord (only if you saved a webhook) | The deal alerts you turned on: item names, prices, profit | — | Settings → Notifications, or remove the webhook |
+| **Cloud AI provider** (only if you chose Claude or an OpenAI-compatible service) | Each advisor question with the data needed to answer it: prices and history of the items involved, your selected character's name, level, faction, gold, professions and recipes, recent income, recorded farming sessions and the last 10 messages of the conversation; the AI briefing sends that day's market facts | The answer | Settings → AI model → **Allow cloud AI providers** (off = the rule-based advisor), or `GOLDINTEL_NO_CLOUD_LLM=1` in settings.env (always off) |
+
+Ollama (Settings → AI model → Ollama) runs the model on your computer: nothing is sent out. An OpenAI-compatible server on
+`localhost` (LM Studio, llama.cpp) also counts as local.
+
+## What is not sent, ever
+- API keys, except each one to its own service.
+- File paths, your user name or WoW account folder name.
+- Other players' names: the addon saves the buyer or seller named in your auction mail, and the app stores only a salted hash
+  of it (`h:` + 16 hex digits, unique to your database), so repeat buyers can be counted without keeping names. Names that
+  older versions stored can be replaced from Settings → AI model → Privacy → **Forget them**.
+
+## On your computer
+- The database, `settings.env` and the logs are readable by your user only (permissions 600 for new files).
+- On a Mac, API keys live in your login Keychain; elsewhere in `settings.env`.
+- Logs never contain key values, Discord webhook tokens, your home folder (shown as `~`) or your WoW account folder name.
+- The remote (LAN) view, if you turn it on, shows the dashboard read-only to devices you paired on your home network, over
+  plain HTTP: anyone on that network can see what it shows. Turn it off when you don't need it.
+
+## Hosted mode
+On Railway or Render the database lives on the host's disk and the host's operator can read it; the API token protects it
+from everyone else (`docs/DEPLOYMENT.md`).

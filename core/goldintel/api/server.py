@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import collections
-import hmac
 import json
 import logging
 import mimetypes
@@ -37,6 +36,7 @@ from ..money import parse_money
 from . import httpguard
 from ..services import Services
 from ..userwrite import WriteBusy, set_settings as set_settings_atomic, user_write
+from ..version import addon_version, app_version, server_header
 from ..writer import JOBS, WRITER, UserLock
 
 log = logging.getLogger("goldintel.api")
@@ -201,6 +201,8 @@ class App:
         r("GET", r"/api/briefing", self.briefing)
         r("GET", r"/api/remote", lambda s, q, b: App.remote.status(s.repo) if App.remote else {"enabled": False})
         r("POST", r"/api/remote", self.remote_toggle)
+        r("GET", r"/api/privacy", self.privacy_status)
+        r("POST", r"/api/privacy/purge-names", self.privacy_purge_names)
         r("GET", r"/api/inventory-health", self.inventory_health)
         r("GET", r"/api/my-items", lambda s, q, b: s.my_items(self.market(s, q, False) if q.get("market") else s.default_market()))
         r("GET", r"/api/scorecard", lambda s, q, b: s.scorecard(self.market(s, q, True), _int(q, "days", 7) or 7))
@@ -640,7 +642,8 @@ class App:
                 "backfill": {"state": bf.get("state"), "done": bf.get("done"), "total": bf.get("total")},
                 "workers_down": supervisor.problems(),
                 "writer_paused": WRITER.paused(),
-                "boot": App.BOOT}          # changes when the app restarts (e.g. after an update): the page reloads
+                "boot": App.BOOT,          # changes when the app restarts (e.g. after an update): the page reloads
+                "app_version": app_version(), "addon_version": addon_version()}   # one source: the TOC (GI-083)          # changes when the app restarts (e.g. after an update): the page reloads
 
     def flips(self, s, q, b):
         st = q.get("strategy", "balanced")
@@ -1101,7 +1104,8 @@ class App:
         return {"ok": True}
 
     SETTINGS = {"ruleset": ("pvp", "normal", "rp", "rppvp"), "default_market": None, "user_costs": None,
-                "capital": None, "reserve": None, "llm": None, "flip.short_history": (True, False)}
+                "capital": None, "reserve": None, "llm": None, "flip.short_history": (True, False),
+                "privacy.cloud_llm": (True, False, None)}
 
     def get_settings(self, s, q, b):
         return {k: s.repo.get_setting(k) for k in self.SETTINGS}
@@ -1232,6 +1236,21 @@ class App:
     last_request_at = 0.0          # time.time() of the last dashboard request (automatic updates wait for idle)
 
     remote = None
+
+    def privacy_status(self, s, q, b):
+        """What leaves this computer and the switches for it (GI-086; docs/PRIVACY.md)."""
+        from ..privacy import CLOUD_LLM_DISCLOSURE, cloud_llm_allowed
+        n = s.repo.one("SELECT COUNT(*) n FROM auction_mail WHERE counterparty IS NOT NULL "
+                       "AND counterparty NOT LIKE 'h:%'")["n"]
+        return {"cloud_llm_allowed": cloud_llm_allowed(s.repo),
+                "cloud_llm_forced_off": os.environ.get("GOLDINTEL_NO_CLOUD_LLM") == "1",
+                "disclosure": CLOUD_LLM_DISCLOSURE, "stored_player_names": n}
+
+    def privacy_purge_names(self, s, q, b):
+        """Replace other players' names kept by older versions (auction mail) with salted hashes."""
+        from ..privacy import purge_counterparty_names
+        n = self._user_write(s, lambda: purge_counterparty_names(s.repo), "forget player names")
+        return {**self.privacy_status(s, q, b), "purged": n}
 
     def remote_toggle(self, s, q, b):
         if App.remote is None:
@@ -1598,7 +1617,6 @@ class App:
                 break
         if target is None:
             raise ApiError(404, "no such page")
-        wait = {"s": 0.0, "n": 0}
         busy = s.repo.conn.execute("PRAGMA busy_timeout").fetchone()[0]
         pr = cProfile.Profile()
         t0 = time.monotonic()
@@ -1917,7 +1935,7 @@ def make_handler(app: App, token: str | None, local_only: bool = True):
     slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
 
     class Handler(BaseHTTPRequestHandler):
-        server_version = "GoldIntel/0.2"
+        server_version = server_header()          # from the addon TOC (GI-083)
         timeout = HANDLER_TIMEOUT_S           # socket timeout: a stalled client can't hold a thread forever
 
         def log_message(self, fmt, *args):  # path only; never headers/bodies
@@ -2515,7 +2533,8 @@ def main() -> None:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     a = ap.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    from ..logsetup import configure as configure_logging
+    configure_logging(logging.INFO)
     srv = serve(a.db, a.host, a.port)
     print(f"Gold Intel dashboard: http://{a.host}:{a.port}/")
     srv.serve_forever()

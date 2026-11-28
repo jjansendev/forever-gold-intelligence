@@ -1,0 +1,6 @@
+# Build-time tools for the Windows installer (GI-101): exact versions. The app itself needs nothing
+# beyond the Python standard library.
+# The hash-locked list the build installs is requirements-build.txt, made from this file by
+#   python tools/lock_build_deps.py        (on any machine with internet access; see docs/WINDOWS.md)
+pyinstaller==6.16.0
+pytest==8.4.2

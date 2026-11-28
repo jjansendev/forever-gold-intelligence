@@ -633,7 +633,7 @@ class Advisor:
                 lines.append("No farming sessions recorded yet, so I can't rank farms from real data. Use /gi start and "
                              "/gi stop in game to record sessions.")
         if not lines:
-            ch = self._call(tools, "get_character", {}, results, calls)
+            self._call(tools, "get_character", {}, results, calls)       # grounds the answer's numbers
             led = self._call(tools, "ledger_summary", {"days": 7}, results, calls)
             lines.append("I answer from your imported data. Ask about flips, crafts, farming, or a capital plan.")
             if isinstance(led, dict) and "range" in led:

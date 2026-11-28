@@ -23,7 +23,6 @@ import time
 from pathlib import Path
 
 from ..db.repository import SQLiteRepository, now_ms
-from ..market.analysis import analyse_item
 from ..market.history import epoch_day
 
 log = logging.getLogger("goldintel.datafile")
@@ -180,7 +179,6 @@ def newest_scan(repo, market_id: str, now: int) -> int:
 
 
 def build(svc, now: int | None = None) -> dict:
-    from ..flipping.engine import signal_for
     now = now or svc.clock()
     repo = svc.repo
     today = epoch_day(now)
@@ -211,7 +209,6 @@ def build(svc, now: int | None = None) -> dict:
             "SELECT item_key, MAX(units_listed) u FROM price_daily WHERE market_id=? AND day>=? GROUP BY item_key "
             "ORDER BY u DESC LIMIT ?", (m, today - 30, MAX_ITEMS)) if _ID.match(r["item_key"])]
         keys += [str(i) for i in de_mats if str(i) not in set(keys)]      # disenchant values need the materials
-        names = svc.names(keys)
         try:
             fl = svc.flips(m)
         except Exception as e:  # noqa: BLE001 - one failing list must not cost the whole file
@@ -379,10 +376,25 @@ def cache_path(db_path: str) -> Path:
 
 def save_cache(db_path: str, data: dict) -> None:
     import json as _json
-    p = cache_path(db_path)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(_json.dumps(data, separators=(",", ":")))
-    os.replace(tmp, p)
+    _replace_atomically(cache_path(db_path), _json.dumps(data, separators=(",", ":")).encode("utf-8"))
+
+
+def _replace_atomically(path: Path, data: bytes) -> None:
+    """Write beside `path` under a unique temp name, then rename over it (GI-064): two writers (the build
+    process and a quick cart write) never share a temp file, so neither can rename the other's half-written
+    one into place. The temp file is created private (600; GI-086)."""
+    import tempfile
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _int_keys(o):
@@ -481,9 +493,7 @@ def render(data: dict) -> str:
 
 def write(path: Path, data: dict) -> int:
     text = render(data).encode("utf-8")
-    tmp = path.with_suffix(".tmp")
-    tmp.write_bytes(text)
-    os.replace(tmp, path)
+    _replace_atomically(path, text)
     return len(text)
 
 

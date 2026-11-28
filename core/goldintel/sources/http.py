@@ -12,10 +12,12 @@ import zlib
 from dataclasses import dataclass, field
 from typing import Callable
 
+from ..version import user_agent as _user_agent
+
 log = logging.getLogger("goldintel.http")
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024   # gzip bomb guard (GI-025); largest real payload ~31 MB
-USER_AGENT = "ForeverGoldIntel/0.2 (personal use; contact: local)"
+USER_AGENT = _user_agent()           # ForeverGoldIntel/<version from the addon TOC> (GI-083)
 
 
 @dataclass
@@ -44,11 +46,15 @@ Transport = Callable[[str, str, dict[str, str], bytes | None, float], Response]
 
 
 def redact(url: str) -> str:
-    """Strip query values that look like credentials before logging."""
+    """Strip credentials before logging: query values that look like keys, and the path of a webhook URL
+    (for Discord the path itself is the secret, GI-085)."""
     p = urllib.parse.urlsplit(url)
     q = [(k, "***" if k.lower() in {"access_token", "token", "key", "client_secret"} else v)
          for k, v in urllib.parse.parse_qsl(p.query)]
-    return urllib.parse.urlunsplit((p.scheme, p.netloc, p.path, urllib.parse.urlencode(q), ""))
+    path = p.path
+    if "/webhooks/" in path:
+        path = path.split("/webhooks/", 1)[0] + "/webhooks/***"
+    return urllib.parse.urlunsplit((p.scheme, p.netloc.rpartition("@")[2], path, urllib.parse.urlencode(q), ""))
 
 
 def urllib_transport(method: str, url: str, headers: dict[str, str], body: bytes | None, timeout: float) -> Response:

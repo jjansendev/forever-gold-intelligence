@@ -3954,7 +3954,9 @@ function remoteCard() {
     body.replaceChildren(
       h("p", {}, r.enabled ? (r.running ? h("span", { class: "pill ok" }, "On") : h("span", { class: "pill bad" }, "Couldn't start (port in use?)")) : h("span", { class: "pill" }, "Off"),
         r.enabled && r.url ? [" Open ", h("strong", {}, r.url), " on your phone or tablet (same Wi-Fi)."] : ""),
-      pin ? h("p", {}, "PIN: ", h("strong", { style: { fontSize: "20px", letterSpacing: ".2em" } }, pin), h("span", { class: "note" }, "  — shown only now; pair each device with it.")) : null,
+      pin ? h("p", {}, "PIN: ", h("strong", { style: { fontSize: "20px", letterSpacing: ".2em" } }, pin), h("span", { class: "note" }, "  — shown only now; pair each device with it" + (r.pin_expires_at ? " before " + new Date(r.pin_expires_at).toLocaleTimeString() : "") + ".")) : null,
+      r.enabled && !pin && !r.pin_active ? h("p", { class: "note" }, "The PIN has expired (paired devices stay paired). Make a new PIN to pair another device.") : null,
+      r.bind_note ? h("p", { class: "note", style: { color: "var(--warn)" } }, r.bind_note) : null,
       r.enabled ? h("p", { class: "note" }, `${r.paired_devices} device(s) paired. Remote devices can only look, never change anything.`) : null,
       r.warning ? h("p", { class: "note", style: { color: "var(--warn)" } }, r.warning) : null,
       h("div", { class: "row", style: { gap: "8px" } },
@@ -4145,9 +4147,24 @@ function aiCard(settings) {
     catch (err) { status.textContent = err.message; }
   }
   check();
+  // Privacy (GI-086): what a cloud provider receives, a switch to turn cloud providers off, and a purge of
+  // the other players' names older versions kept from auction mail.
+  const priv = h("div", { class: "note" });
+  async function paintPrivacy(p) {
+    try { p = p || await api("/api/privacy"); } catch (e) { priv.textContent = e.message; return; }
+    const allow = h("input", { type: "checkbox", checked: p.cloud_llm_allowed, disabled: p.cloud_llm_forced_off,
+      onchange: async () => { await post("/api/settings", { "privacy.cloud_llm": allow.checked }); paintPrivacy(); check(); } });
+    priv.replaceChildren(
+      h("p", {}, p.disclosure),
+      h("label", { style: { display: "flex", gap: "6px", alignItems: "center" } }, allow,
+        p.cloud_llm_forced_off ? "Cloud AI providers are turned off on this computer (GOLDINTEL_NO_CLOUD_LLM=1)" : "Allow cloud AI providers (Claude, OpenAI-compatible services)"),
+      p.stored_player_names ? h("p", {}, `${p.stored_player_names} auction mail(s) from older versions still hold other players' names. `,
+        h("button", { type: "button", onclick: async () => paintPrivacy(await post("/api/privacy/purge-names", {})) }, "Forget them")) : null);
+  }
+  paintPrivacy();
   return card(["AI model", info("Used by the AI Advisor. With Ollama everything stays on this computer. API keys for Claude/OpenAI go in settings.env, never in the database.")],
     h("form", { class: "inline", onsubmit: save }, prov, model, list, h("button", { class: "primary" }, "Save"), h("button", { type: "button", onclick: check }, "Check")),
-    status,
+    status, priv,
     h("p", { class: "note" }, "Ollama setup: install from ollama.com, open it, then run ", h("code", {}, "ollama pull qwen3:14b"), " in Terminal (or qwen3:8b on Macs with 8 GB of memory). Qwen models handle the advisor's data tools best; others still work through a fallback."));
 }
 
@@ -4189,7 +4206,7 @@ function speedCard() {
 
 function appUpdateCard() {
   const body = h("div", {}, loading());
-  const box = card(["App updates", info("Windows: new versions are published by the Gold Intel build, checked hourly and when the app opens, verified against their checksum and installed when you say yes. Mac: the app checks GitHub hourly and shows when an update is out. Update now backs up your database, moves to the new release (never over files you changed by hand), tests it in the background, copies the new addon into your WoW folder and restarts; if the new version fails its test or doesn't start, Gold Intel goes back to the version you had. Your data, keys and settings are kept either way.")], body);
+  const box = card(["App updates", info("Windows: new versions are published by the Gold Intel build, checked hourly and when the app opens, verified against their checksum (and, once Gold Intel is code-signed, its signature) and installed when you say yes. Mac: the app checks GitHub hourly and shows when an update is out. Update now backs up your database, moves to the new release (never over files you changed by hand), tests it in the background, copies the new addon into your WoW folder and restarts; if the new version fails its test or doesn't start, Gold Intel goes back to the version you had. Your data, keys and settings are kept either way.")], body);
   async function load(r) {
     let u = r;
     try { u = u || await apiFetch("/api/app-update"); } catch (e) { body.replaceChildren(errorBox(e)); return; }

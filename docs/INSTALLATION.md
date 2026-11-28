@@ -45,7 +45,7 @@ python3 -m pytest -q                 # all tests should pass
 | What | Where |
 |---|---|
 | Database | `~/Library/Application Support/GoldIntel/goldintel.db` |
-| Logs | `~/Library/Logs/GoldIntel/server.log`; app build: `app-build.log` |
+| Logs | `~/Library/Logs/GoldIntel/server.log` (timestamped; rotated at 2 MB, 5 old files kept as `server.log.1`…`.5`; API keys, webhook tokens and your home folder are masked); `console.log` (output from before logging starts, e.g. a crash at start-up); app build: `app-build.log`. All are readable by your user only. Installs made before this change rotate too, without reinstalling |
 | Service | `~/Library/LaunchAgents/com.goldintel.server.plist` |
 
 **Uninstall:** double-click `macos/uninstall.command`. Your data is kept.
@@ -66,6 +66,8 @@ Local models are slower than cloud models (often 10–60 seconds per answer on a
 
 **How invented numbers are handled:** every gold amount in an answer is checked against your data. If the model used a price that isn't there, it's asked once to rewrite using only the data; any suggestion that still relies on an invented price is removed, and the answer says how many were removed. Amounts are always shown as g/s/c (e.g. "1s 50c each").
 
+**Cloud AI and privacy:** with Claude or an OpenAI-compatible service, each advisor question is sent to that company with the data needed to answer it (prices, your selected character, recent income). Settings → AI model shows exactly what and has **Allow cloud AI providers** to turn them off; `GOLDINTEL_NO_CLOUD_LLM=1` in settings.env turns them off for good. Ollama sends nothing out. Everything else that leaves your computer: `docs/PRIVACY.md`.
+
 ## Configure (environment variables; never commit them)
 | Variable | Purpose |
 |---|---|
@@ -78,6 +80,9 @@ Local models are slower than cloud models (often 10–60 seconds per answer on a
 | `OPENAI_API_KEY`, `GOLDINTEL_OPENAI_BASE_URL`, `GOLDINTEL_OPENAI_MODEL` | for `openai` or any OpenAI-compatible endpoint |
 | `GOLDINTEL_API_TOKEN` | required only if you bind the server to a non-local address |
 | `GOLDINTEL_AHFYI_BACKFILL` | `0` turns off the automatic auctionhouse.fyi history backfill (on by default) |
+| `GOLDINTEL_NO_CLOUD_LLM` | `1` never uses a cloud AI provider, whatever Settings says (`docs/PRIVACY.md`) |
+| `GOLDINTEL_LOG_FILE`, `GOLDINTEL_LOG_MAX_MB`, `GOLDINTEL_LOG_KEEP` | log to this file with rotation (the Mac service sets the first), size per file in MB (default 2) and old files kept (default 5) |
+| `GOLDINTEL_REMOTE_PORT`, `GOLDINTEL_REMOTE_BIND`, `GOLDINTEL_REMOTE_PIN_MINUTES` | remote (LAN) view: port (8766), listen address (default: this computer's private LAN address only; `0.0.0.0` listens everywhere, at your own risk) and how long a pairing PIN stays valid (10 minutes) |
 
 A `.env.example` lists these. Put real values in your shell profile or OS keychain, not in the repo.
 

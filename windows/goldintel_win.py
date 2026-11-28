@@ -32,6 +32,10 @@ try:                                    # written by the build; "dev" when run f
     from _version import VERSION        # type: ignore
 except ImportError:
     VERSION = "dev"
+try:                                    # the code-signing certificate updates must carry (GI-026); "" = none yet
+    from _version import SIGNER_THUMBPRINT  # type: ignore
+except ImportError:
+    SIGNER_THUMBPRINT = ""
 
 BUNDLE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 STATE = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "GoldIntel"
@@ -299,8 +303,48 @@ def _core() -> None:
     sys.path.insert(0, str(resource("core")))
 
 
-def download_verified(info: dict, dest_dir: Path, fetch=None) -> Path:
-    """Download the installer and check it against the published sha256. Raises on any mismatch."""
+def expected_signers() -> set[str]:
+    """Thumbprints (SHA-1 hex) of the certificates an update may be signed with: the ones built in
+    (SIGNER_THUMBPRINT, set by the release build from the WINDOWS_SIGNER_THUMBPRINT variable; several, separated
+    by commas, while a certificate is being replaced), or GOLDINTEL_UPDATE_SIGNER as a machine-wide override.
+    Empty: no signature is required (checksum only)."""
+    raw = os.environ.get("GOLDINTEL_UPDATE_SIGNER") or SIGNER_THUMBPRINT or ""
+    out = {"".join(c for c in part.upper() if c in "0123456789ABCDEF") for part in raw.split(",")}
+    return {t for t in out if t}
+
+
+def authenticode(path: Path, run=subprocess.run) -> dict:
+    """Windows' own signature check of a file: {"status": "Valid"|..., "thumbprint": "ABC..."}."""
+    ps = ("$s = Get-AuthenticodeSignature -LiteralPath $env:GI_FILE; "
+          "[pscustomobject]@{status = [string]$s.Status; thumbprint = [string]$s.SignerCertificate.Thumbprint} "
+          "| ConvertTo-Json -Compress")
+    r = run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps],
+            capture_output=True, text=True, timeout=60, env={**os.environ, "GI_FILE": str(path)},
+            creationflags=NO_WINDOW if sys.platform == "win32" else 0)
+    try:
+        d = json.loads((r.stdout or "").strip() or "{}")
+    except ValueError:
+        d = {}
+    return {"status": str(d.get("status") or "Unknown"), "thumbprint": str(d.get("thumbprint") or "").upper()}
+
+
+def verify_signature(path: Path, expected: set[str] | None = None, check=None) -> str:
+    """Fail closed when a signer is configured: the installer must be validly signed by one of those
+    certificates. Returns "signed" or "unsigned-allowed" (no signer configured yet: checksum only)."""
+    expected = expected_signers() if expected is None else expected
+    if not expected:
+        return "unsigned-allowed"
+    sig = (check or authenticode)(path)
+    if sig.get("status") != "Valid":
+        raise RuntimeError(f"the installer's signature is not valid ({sig.get('status')}); not installing")
+    if sig.get("thumbprint", "").upper() not in expected:
+        raise RuntimeError("the installer is signed by a different certificate than Gold Intel's; not installing")
+    return "signed"
+
+
+def download_verified(info: dict, dest_dir: Path, fetch=None, check_signature=None) -> Path:
+    """Download the installer and check it against the published sha256, then (when a signing certificate
+    is configured) its Authenticode signature. Raises on any mismatch; nothing is kept then."""
     import hashlib
     fetch = fetch or (lambda url: urllib.request.urlopen(urllib.request.Request(
         url, headers={"User-Agent": "GoldIntel-Updater"}), timeout=120).read())
@@ -314,6 +358,11 @@ def download_verified(info: dict, dest_dir: Path, fetch=None) -> Path:
     dest_dir.mkdir(parents=True, exist_ok=True)
     out = dest_dir / (info.get("installer_name") or "GoldIntel-Setup.exe")
     out.write_bytes(data)
+    try:
+        verify_signature(out, check=check_signature)
+    except Exception:
+        out.unlink(missing_ok=True)
+        raise
     return out
 
 

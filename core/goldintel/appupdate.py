@@ -170,11 +170,9 @@ def _git_ok(*args: str, timeout: int = 60) -> bool:
 
 
 def toc_version(root: Path) -> str | None:
-    try:
-        m = re.search(r"^## Version:\s*(\S+)", (root / "addon" / ADDON / f"{ADDON}.toc").read_text(), re.M)
-        return m.group(1) if m else None
-    except OSError:
-        return None
+    """The addon version in `root`'s TOC: the project's one version source (goldintel/version.py)."""
+    from .version import read_toc_version
+    return read_toc_version(root)
 
 
 def toc_files(path: Path) -> list[str]:

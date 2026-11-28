@@ -1,6 +1,6 @@
 # Database
 
-The schema lives in `core/goldintel/db/schema.sql` (v2). It targets SQLite 3.35+ and keeps to portable SQL so a PostgreSQL implementation of `Repository` can follow.
+The schema lives in `core/goldintel/db/schema.sql`; `SCHEMA_VERSION = 6` in `db/repository.py` is the baseline, and the numbered steps below continue from it. It targets SQLite 3.35+. Engines and handlers also use SQLite-specific SQL through `repo.query`/`repo.conn`, so another database engine would need more than a new `Repository`. New database files are created with permissions 600 (your sales, gold and characters).
 
 ## Versions and migrations
 `schema_migrations` records every numbered step (`db/repository.py` `MIGRATIONS`): 6 is the baseline every older layout is
@@ -39,10 +39,10 @@ trainers, bags) is only replaced by a newer observation; drop totals are kept pe
 | Layer | Tables | Rules |
 |---|---|---|
 | Markets | `market`, `market_alias` | Provisional markets (`forever.us.house-110`) until the house → ruleset/faction mapping is verified |
-| Raw | `ingest_batch`, `ingest_rejection`, `auction_observation` | Append-only. Batch dedup by SHA-256 of source + market + payload; row dedup by `(source, market_id, auction_ref, observed_at)` |
-| Derived | `price_daily`, `data_quality_issue` | Rebuildable from raw at any time (`HistoryService.rollup_day`) |
+| Raw | `ingest_batch`, `ingest_rejection`, `auction_observation` | Inserted, never edited; deleted by retention (`maintenance.py`: raw listings after `GOLDINTEL_RAW_RETENTION_DAYS`, default 21; Blizzard snapshots after `GOLDINTEL_BLIZZARD_RETENTION_DAYS`, default 4). Batch dedup by SHA-256 of source + market + payload; row dedup by batch and auction id (the narrow index; older databases keep the wide `(source, market_id, auction_ref, observed_at)` key until Compact) |
+| Derived | `price_daily`, `demand_*`, `data_quality_issue` | Kept. Rebuilt from raw rows (`HistoryService.rollup_day`) only while those are retained; a day is never replaced by one built from fewer snapshots |
 | Reference | `item`, `profession`, `recipe`, `recipe_reagent`, `recipe_output`, `vendor`, `vendor_price`, `farm_location`, `loot_table_entry` | No row without a `source`; `drop_rate`, `x`/`y` stay NULL unless verified |
-| User | `character*`, `farming_session*` (`external_ref` makes re-import idempotent), `crafting_session`, `gold_transaction`, `gold_snapshot`, `inventory_snapshot`, `market_recommendation`, `watchlist`, `price_alert`, `portfolio_position` | `gold_transaction.duplicate_of` links cross-source duplicates; category `transfer` marks gold moved between your own characters |
+| User | `character*`, `farming_session*` (`external_ref` makes re-import idempotent), `crafting_session`, `gold_transaction`, `gold_snapshot`, `inventory_snapshot`, `auction_mail`, `own_auction`, `market_recommendation`, `watchlist`, `price_alert`, `portfolio_position` | `gold_transaction.duplicate_of` links cross-source duplicates; category `transfer` marks gold moved between your own characters. `auction_mail.counterparty` holds a salted hash of the buyer/seller (`h:` + 16 hex, `privacy.py`), never the name; names stored by older versions can be replaced from Settings → AI model → Privacy |
 | Addon/app | `addon_diagnostic`, `recipe_difficulty_obs`, `world_position`, `user_setting`, `advisor_message` | Diagnostics record which client APIs exist; positions are only stored with real coordinates (0–100) |
 
 `ingest_batch.scope` (`all`/`items`/`commodities`/`item-list`) records what a scan claims to cover. An item missing from a newer **complete** batch **of the same source and scope** is treated as possibly sold out. Targeted searches (`item-list`) never imply that.

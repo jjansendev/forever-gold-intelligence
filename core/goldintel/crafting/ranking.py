@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from ..db.repository import SQLiteRepository
 from ..fees import FeeModel
 from ..market.analysis import analyse_item
-from ..market.history import HistoryService, epoch_day
+from ..market.history import HistoryService
 from ..models import make_item_key
 from .profit import CraftResult, Recipe, calculate
 from .safeguards import craft_checks
