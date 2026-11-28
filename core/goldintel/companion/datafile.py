@@ -272,7 +272,7 @@ def shopping_for(svc, market_id: str) -> list | None:
 
 # Top-level keys that come from what you set in the app (cart, rules, plans), not from prices.
 # Sending the cart rewrites only these into the last full build: seconds, not minutes.
-USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "post", "cb", "xs", "snipe", "route")
+USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "post", "cb", "xs", "snipe", "route", "fees", "durations")
 
 
 def user_state(svc, now: int) -> dict:
@@ -293,6 +293,10 @@ def user_state(svc, now: int) -> dict:
                         "to": c.get("to") or "", "s": int(c.get("sell") or 0), "g": c.get("group") or "cross",
                         **({"w": c["why"]} if c.get("why") else {})} for c in cart]
     from .. import posting
+    from ..fees import for_addon as fees_for_addon
+    out["fees"] = fees_for_addon()               # the AH cut table (fees.py is the one source, GI-061)
+    from ..market import durations
+    out["durations"] = durations.for_addon(repo)  # duration codes -> hours, and whether that's assumed (GI-015)
     out["post"] = posting.for_addon(posting.load(repo))
     try:                         # posting v2: cost basis (floor) and expiries in a row (stop reposting)
         out.update(posting.for_addon_v2(svc, now))

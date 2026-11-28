@@ -1107,6 +1107,9 @@ route("posting", "Posting & Sniper Rules", async () => {
   const rules = JSON.parse(JSON.stringify(d.rules));
   const msg = h("span", { class: "note" });
   const num = (v, w = 70) => h("input", { type: "number", value: v ?? "", style: { width: w + "px" } });
+  // duration codes 1/2/3 -> hours from the app's one duration table (assumed until seen in game, GI-015)
+  const dt = d.durations || { hours: { 1: 2, 2: 8, 3: 24 }, source: "assumed" };
+  const durLabel = (c) => `${dt.hours[c] ?? dt.hours[String(c)]} h${dt.source === "assumed" ? " (assumed)" : ""}`;
   // on/off for a field; item and type rules also offer "same" (inherit)
   const tri = (v, partial) => h("select", {}, (partial ? [["", "same"]] : []).concat([["1", "on"], ["0", "off"]])
     .map(([k, l]) => h("option", { value: k, selected: (v === undefined || v === null ? "" : v ? "1" : "0") === k || (!partial && k === "1" && v === undefined) }, l)));
@@ -1116,7 +1119,7 @@ route("posting", "Posting & Sniper Rules", async () => {
       mode: h("select", {}, (partial ? [["", "same"]] : []).concat([["match", "match the cheapest"], ["undercut", "one step under"]]).map(([v, l]) => h("option", { value: v, selected: (r.mode ?? "") === v }, l))),
       below: h("select", {}, (partial ? [["", "same"]] : []).concat([["hold", "hold"], ["min", "post at min"]]).map(([v, l]) => h("option", { value: v, selected: (r.below ?? "") === v }, l))),
       keep: num(r.keep, 60), cap: num(r.cap, 60),
-      dur: h("select", {}, (partial ? [["", "same"]] : []).concat([["1", "12 h"], ["2", "24 h"], ["3", "48 h"]]).map(([v, l]) => h("option", { value: v, selected: String(r.dur ?? "") === v }, l))),
+      dur: h("select", {}, (partial ? [["", "same"]] : []).concat([1, 2, 3].map((c) => [String(c), durLabel(c)])).map(([v, l]) => h("option", { value: v, selected: String(r.dur ?? "") === v }, l))),
       hold: h("input", { type: "checkbox", checked: !!r.hold }),
       max_expires: num(r.max_expires, 50),
       ignore_short: tri(r.ignore_short, partial), cost_floor: tri(r.cost_floor, partial),
@@ -1437,7 +1440,7 @@ route("flips", "Flipping Opportunities", async () => {
               h("span", {}, r.reason), h("span", { class: "pill" }, r.count + " item" + (r.count === 1 ? "" : "s")))),
             h("p", { class: "note" }, "History builds up every hour from the shared data repo, which also keeps 30 days of daily history for the days this computer was off (auctionhouse.fyi adds little for Forever). Too few days yet? Tick “Short history” for provisional results from 3 days. Strategies that need a demand estimate also need Blizzard API data."))
         : null;
-      out.replaceChildren(h("p", { class: "note" }, `${d.evaluated} items evaluated, ${d.opportunities.length} pass the strategy${d.provisional ? ` (${d.provisional} provisional)` : ""}, ${rows.length} pass your filters. AH cut ${pct(d.fees.cut_rate[d.fees.house_type] ?? 0.15)} applied. Click a row for the calculation.`), why, demotedNote,
+      out.replaceChildren(h("p", { class: "note" }, `${d.evaluated} items evaluated, ${d.opportunities.length} pass the strategy${d.provisional ? ` (${d.provisional} provisional)` : ""}, ${rows.length} pass your filters. AH cut ${pct(d.fees.rate ?? d.fees.cut_rate[d.fees.house_type] ?? Math.max(...Object.values(d.fees.cut_rate)))} applied. Click a row for the calculation.`), why, demotedNote,
         table([
           { key: "name", label: "Item", render: (r) => r.provisional || r.demoted
               ? h("span", {}, qname(r.name, null, r.item_key), r.provisional ? [" ", h("span", { class: "pill warn", title: "Under the strategy's usual days of history; check the price chart before buying" }, "provisional")] : "",
@@ -1801,7 +1804,6 @@ function planToCart(p, nm) {
   return keys;
 }
 
-const NET = { neutral: 0.85, alliance: 0.95, horde: 0.95 };
 // a Neutral/Faction opportunity's planned unit price, its age and profit per unit, for the cart line
 const crossPrice = (o) => o.units ? { price: o.cost / o.units, profit: o.profit_per_unit, seen: o.buy_observed_at } : {};
 const CHECK_FLAG = { moved_up: ["warn", "price up"], moved_down: ["ok", "price down"], over_limit: ["bad", "over your limit"],

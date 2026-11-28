@@ -42,7 +42,7 @@ local function tooltip(self)
   GameTooltip:AddLine("Gold Intel")
   local S = ns.scan
   local house = ns.scan.house
-  GameTooltip:AddLine((house and house.neutral) and "Neutral auction house (15% cut)" or "Faction auction house (5% cut)", 1, 1, 1)
+  GameTooltip:AddLine((house and house.neutral) and ("Neutral auction house (" .. ns.data.cutLabel("neutral") .. " cut)") or ("Faction auction house (" .. ns.data.cutLabel(ns.data.playerKind()) .. " cut)"), 1, 1, 1)
   GameTooltip:AddLine("Last scan: " .. ago(lastScanTime()), 1, 1, 1)
   local cd = ns.scanCooldown()
   GameTooltip:AddLine(cd > 0 and string.format("Next full scan possible in %dm %ds", math.floor(cd / 60), cd % 60)

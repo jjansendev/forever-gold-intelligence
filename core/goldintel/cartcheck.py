@@ -18,7 +18,8 @@ import logging
 log = logging.getLogger(__name__)
 
 HOUSES = ("neutral", "alliance", "horde")
-CUT = {"neutral": 0.15, "alliance": 0.05, "horde": 0.05}
+from .fees import cut_rate as _cut, kind_cuts
+CUT = kind_cuts()                 # the one table (fees.py)
 DEFAULT_THRESHOLD = 0.10          # flag a line whose price moved more than 10%
 STALE_H = 12                      # ... or whose newest price is older than this (Blizzard snapshots come every 4-10 h)
 
@@ -116,11 +117,11 @@ def profit_of(it: dict) -> tuple[int | None, str | None]:
         return None, None
     to = it.get("to") or ""
     if to in HOUSES:
-        return round(sell * (1 - CUT[to]) - price), f"estimate: sell {sell}c less the {to} AH cut, minus price {price}c"
+        return round(sell * (1 - _cut(to)) - price), f"estimate: sell {sell}c less the {to} AH cut, minus price {price}c"
     if to == "vendor":
         return round(sell - price), f"estimate: vendor pays {sell}c, minus price {price}c"
     if it.get("group") == "item" and it.get("from") in HOUSES:
-        return (round(sell * (1 - CUT[it["from"]]) - price),
+        return (round(sell * (1 - _cut(it["from"])) - price),
                 f"estimate: 30-day median {sell}c less the AH cut, minus price {price}c")
     return round(sell - price), f"estimate: worth {sell}c, minus price {price}c"
 

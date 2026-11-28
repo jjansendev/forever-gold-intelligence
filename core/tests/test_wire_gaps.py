@@ -52,7 +52,9 @@ def test_learned_deposit_with_formula_probability():
     repo = SQLiteRepository()
     _deposits(repo)
     est = DepositRisk(repo, NOW).assess(M, ITEM, 1, DEMAND, cheaper=0)
-    p = 1 - math.exp(-0.25 * 2.0)                     # share x V x 1 day, nothing listed cheaper
+    # share x V x T, T = the posting default's listing (code 2 = 8 h, assumed table: GI-015), nothing cheaper
+    p = 1 - math.exp(-0.25 * 2.0 * 8 / 24)
+    assert est["duration"] == {"code": 2, "hours": 8, "source": "assumed", "label": est["duration"]["label"]}
     assert est["known"] and est["p_source"] == "formula" and est["p"] == pytest.approx(p, abs=1e-4)
     assert est["deposit"] == 7 and est["deposit_source"] == "learned"
     assert est["cost"] == round(7 * expected_expiries(round(p, 4), 3))
@@ -94,7 +96,7 @@ def test_fallbacks_are_labelled_and_nothing_is_invented():
     assert mail["known"] and mail["deposit"] == 40 and mail["deposit_source"] == "mail" and "sale mail" in mail["basis"]
     # the configured formula, when there is one, labelled as such
     repo.conn.execute("INSERT INTO item (item_id, vendor_sell, source, updated_at) VALUES (777, 100, 'test', 0)")
-    fm = FeeModel(deposit_rule=DepositRule({24: 0.15}, 1))
+    fm = FeeModel(deposit_rule=DepositRule({8: 0.15}, 1))   # code 2 = 8 h (assumed table, GI-015)
     f = DepositRisk(repo, NOW, fm).assess(M, 777, 2, DEMAND)
     assert f["known"] and f["deposit"] == 30 and f["deposit_source"] == "formula" and "unverified" in f["basis"]
 

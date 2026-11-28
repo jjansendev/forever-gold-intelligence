@@ -132,7 +132,7 @@ def measured(repo, market_id: str, item_key: str, day: int, today: int, window: 
 def plan(svc, market_id: str, event_id: int, rise: float = 0.2, stock_days: float = 7, limit: int = 400) -> dict:
     """Stockpile plan before the event, measured results after it (both when the event is under way)."""
     from .market.analysis import analyse_item, current_listings
-    from .services import FEES
+    from .fees import cut_rate
     repo = svc.repo
     ev = repo.one("SELECT * FROM content_event WHERE event_id=?", (event_id,))
     if ev is None:
@@ -141,7 +141,7 @@ def plan(svc, market_id: str, event_id: int, rise: float = 0.2, stock_days: floa
         return recurring_plan(svc, market_id, dict(ev))
     now = svc.clock()
     today = now // DAY_MS
-    cut = FEES.cut_rate.get(svc.house_type(market_id), 0.15)
+    cut = cut_rate(svc.house_type(market_id))
     wanted = set(ev["categories"].split(","))
     keys = [int(r["item_key"]) for r in repo.query(
         "SELECT item_key, AVG(units_listed) u FROM price_daily WHERE market_id=? AND day>=? AND instr(item_key,'|')=0 "
@@ -289,11 +289,11 @@ def cycle_profile(repo, market_id: str, item_key: str, ev: dict, today: int, bef
 
 def recurring_plan(svc, market_id: str, ev: dict, limit: int = 400) -> dict:
     from .market.analysis import analyse_item
-    from .services import FEES
+    from .fees import cut_rate
     repo = svc.repo
     now = svc.clock()
     today = now // DAY_MS
-    cut = FEES.cut_rate.get(svc.house_type(market_id), 0.15)
+    cut = cut_rate(svc.house_type(market_id))
     before, after = (6, 0) if ev["recurs"].startswith("weekly") else (14, 6)
     wanted = set(ev["categories"].split(","))
     keys = [int(r["item_key"]) for r in repo.query(

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from ..db.repository import SQLiteRepository
 from ..fees import FeeModel, ah_cut
+from ..fees import cut_rate as _cut_rate
 from ..market.analysis import ItemAnalysis, current_listings
 from ..market.history import HistoryService
 
@@ -113,7 +114,7 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
     resale = a.hist_median_30d
     if a.trends.get("30d") is not None and a.trends["30d"] < -0.15:
         resale = min(resale, a.market_value or resale)  # falling market: don't assume recovery
-    cut_rate = fee_model.cut_rate.get(house_type, max(fee_model.cut_rate.values()))
+    cut_rate = _cut_rate(house_type, fee_model)
     net_unit = resale * (1 - cut_rate)
     buy_below = math.floor(net_unit / (1 + strategy.min_roi))
     listings = sorted(current_listings(repo, a.market_id, a.item_key, a.observed_at), key=lambda l: l.unit)

@@ -6,10 +6,11 @@ time costs nothing, and one that needs relisting costs a deposit per expiry. Her
     expected deposit cost = deposit x expected expiries before a sale
 
   deposit     learned in game for this item and house (market/deposits.py: what you were charged, or
-              the client's quote; 24 h), else the deposit on your sale mail for it there (the duration
+              the client's quote; for the duration code your posting rules use), else the deposit on your sale mail for it there (the duration
               isn't recorded there), else the configured deposit formula (fees.py, unverified) if one is
               set. None of these: no cost is computed and the row keeps its "deposit excluded" caveat.
-  p           the chance a unit sells within one listing (24 h):
+  p           the chance a unit sells within one listing (of the hours that duration code means:
+              market/durations.py, assumed until the client confirms them):
                 measured: your own auctions of this item at this house (market/calibration.py outcomes,
                   last OUTCOME_DAYS days): sold / (sold + expired), once MIN_OUTCOMES auctions with a sale
                   or expiry are behind it (cancelled ones say nothing about selling);
@@ -34,7 +35,6 @@ MIN_OUTCOMES = 10            # your auctions of the item at the house with a sal
 OUTCOME_DAYS = 30
 DEFAULT_MAX_EXPIRES = 3
 UNLIMITED_RELISTS = 100      # max_expires 0 ("never stop"): counted up to this many
-DURATION_H = 24
 
 FORMULA = ("p = E[min(Q, X)]/Q with X ~ Poisson(share x max(0, V x T - C)): V = estimated sales/day (low end), "
            "T = listing days, C = units listed cheaper, Q = units you list; expected expiries = "
@@ -83,6 +83,20 @@ class DepositRisk:
         self._outcomes: dict = {}
         self._rules = None
         self._vendor: dict = {}
+        self._dtab: dict | None = None
+
+    def durations(self) -> dict:
+        """The duration table (codes <-> hours, with its source), once per request."""
+        if self._dtab is None:
+            from . import durations
+            self._dtab = durations.table(self.repo)
+        return self._dtab
+
+    def duration_code(self, item_id: int) -> int:
+        """The duration code the posting rules post this item with."""
+        from . import durations
+        self.max_expires(item_id)                  # loads the rules
+        return durations.code_for_item(self._rules or None, item_id)
 
     # ── inputs ──────────────────────────────────────────────────────────────
     def max_expires(self, item_id: int) -> tuple[int, str]:
@@ -115,17 +129,20 @@ class DepositRisk:
             self._mail[market_id] = {k: median(v) for k, v in per.items()}
         return self._mail[market_id]
 
-    def deposit(self, market_id: str, item_id: int, quantity: int, duration_h: int = DURATION_H) -> tuple[int | None, dict]:
-        """(deposit for posting `quantity`, {"source", "label"}); None when nothing is known."""
+    def deposit(self, market_id: str, item_id: int, quantity: int, duration: int | None = None) -> tuple[int | None, dict]:
+        """(deposit for posting `quantity` with duration code `duration` (default: the posting rules'),
+        {"source", "label"}); None when nothing is known."""
+        code = self.duration_code(item_id) if duration is None else duration
+        duration_h = self.durations()["hours"][code]
         from .deposits import deposit_for, learned
         if quantity <= 0:
             return None, {"source": None, "label": "nothing to list"}
         if market_id not in self._learn:
             self._learn[market_id] = learned(self.repo, market_id)
         learn = self._learn[market_id]
-        d = deposit_for(learn, item_id, quantity, duration_h) if learn else None
+        d = deposit_for(learn, item_id, quantity, code) if learn else None
         if d is not None:
-            obs = learn[item_id][duration_h]
+            obs = learn[item_id][code]
             how = {"paid": "charged in game", "post": "quoted when you posted",
                    "quote": "quoted by the game at the AH"}.get(obs["source"], obs["source"])
             scaled = "" if obs["quantity"] == quantity else f", scaled from a stack of {obs['quantity']}"
@@ -140,7 +157,10 @@ class DepositRisk:
             if item_id not in self._vendor:
                 info = self.repo.items([item_id]).get(item_id) or {}
                 self._vendor[item_id] = info.get("vendor_sell")
-            d, notes = fdeposit(self._vendor[item_id], quantity, duration_h, fm)
+            try:
+                d, notes = fdeposit(self._vendor[item_id], quantity, duration_h, fm)
+            except ValueError as e:                # the formula has no rate for this listing length
+                d, notes = None, [str(e)]
             if d is not None:
                 return d, {"source": "formula", "label": "formula: " + "; ".join(notes)}
         return None, {"source": None, "label": "deposit not known for this item here (no learned deposit, "
@@ -162,7 +182,7 @@ class DepositRisk:
         return self._outcomes[market_id]
 
     def p_sell(self, market_id: str, item_id: int, units: int, demand: dict | None, cheaper: int = 0,
-               duration_h: int = DURATION_H) -> dict:
+               duration: int | None = None) -> dict:
         """{"p", "source": "your auctions"|"formula"|None, "basis"}."""
         s, e = self.outcomes(market_id).get(item_id, (0, 0))
         if s + e >= MIN_OUTCOMES:
@@ -176,27 +196,34 @@ class DepositRisk:
                     "basis": "demand unknown: chance of selling not estimated"
                              + (f" ({s + e} of your auctions with an outcome; {MIN_OUTCOMES} needed to measure it)" if s + e else "")}
         sh = share(demand)
+        code = self.duration_code(item_id) if duration is None else duration
+        tab = self.durations()
+        duration_h = tab["hours"][code]
         t = duration_h / 24
         lam = sh * max(0.0, v * t - max(0, cheaper))
         p = expected_sold_fraction(lam, max(1, int(math.ceil(units))))
         return {"p": round(p, 4), "source": "formula", "n": s + e, "lambda": round(lam, 3),
-                "basis": (f"formula: ~{v:g} sold/day (low end) x {t:g} day listing, {max(0, cheaper)} listed cheaper, "
+                "basis": (f"formula: ~{v:g} sold/day (low end) x {t:.3g} day listing "
+                          f"({duration_h} h, {tab['source']}), {max(0, cheaper)} listed cheaper, "
                           f"your share {sh:.0%} -> ~{lam:.2g} buyers for your {units} -> p {p:.0%}"
                           + (f" ({s + e} of your auctions with an outcome; {MIN_OUTCOMES} needed to use them)" if s + e else ""))}
 
     # ── the estimate ────────────────────────────────────────────────────────
     def assess(self, market_id: str | None, item_id: int, units: int, demand: dict | None, cheaper: int = 0,
-               duration_h: int = DURATION_H) -> dict:
+               duration: int | None = None) -> dict:
         """{"cost" (copper, 0 when unknown), "known", "deposit", "deposit_source", "p", "p_source",
         "expiries", "basis"}."""
         units = int(math.ceil(units or 0))
         if not market_id or units <= 0:
             return {"cost": 0, "known": False, "deposit": None, "deposit_source": None, "p": None, "p_source": None,
                     "expiries": None, "basis": "nothing to list", "estimate": True}
-        dep, dinfo = self.deposit(market_id, item_id, units, duration_h)
-        ps = self.p_sell(market_id, item_id, units, demand, cheaper, duration_h)
+        code = self.duration_code(item_id) if duration is None else duration
+        tab = self.durations()
+        dep, dinfo = self.deposit(market_id, item_id, units, code)
+        ps = self.p_sell(market_id, item_id, units, demand, cheaper, code)
         cap, cap_note = self.max_expires(item_id)
-        out = {"deposit": dep, "deposit_source": dinfo["source"], "deposit_basis": dinfo["label"],
+        out = {"duration": {"code": code, "hours": tab["hours"][code], "source": tab["source"], "label": tab["label"]},
+               "deposit": dep, "deposit_source": dinfo["source"], "deposit_basis": dinfo["label"],
                "p": ps["p"], "p_source": ps["source"], "p_basis": ps["basis"], "max_expires": cap,
                "units": units, "cheaper": max(0, cheaper), "estimate": True, "formula": FORMULA}
         if dep is None or ps["p"] is None:

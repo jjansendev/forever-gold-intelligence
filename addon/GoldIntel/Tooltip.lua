@@ -56,7 +56,7 @@ function ns.tooltipLines(itemID, stack)
       local sell = n.med or n.mv
       local buy = e and e.min
       if sell and buy then
-        local net = math.floor(sell * (1 - (other == "neutral" and 0.15 or 0.05)) - buy)
+        local net = math.floor(sell * (1 - D.cutRate(other)) - buy)
         if net > 0 then table.insert(lines, { "Flip there", "+" .. amt(net) .. string.format(" (%d%%)", math.floor(net / buy * 100)) }) end
       end
     end

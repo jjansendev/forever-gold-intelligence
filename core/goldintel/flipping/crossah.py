@@ -20,6 +20,7 @@ from dataclasses import dataclass
 
 from ..db.repository import SQLiteRepository
 from ..fees import FeeModel, ah_cut
+from ..fees import cut_rate as _cut_rate
 from ..market.analysis import ItemAnalysis, current_listings
 from ..money import format_copper as g
 from .engine import _liquidity, _risk
@@ -124,7 +125,7 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
         return None, [f"sell price not verified: only {sell.listings or 0} listing(s) and too little history at the {sname} house"]
     sell_unit, basis = min(candidates, key=lambda c: c[0])
 
-    cut_rate = fee_model.cut_rate.get(sell_house_type, max(fee_model.cut_rate.values()))
+    cut_rate = _cut_rate(sell_house_type, fee_model)
     net_unit = sell_unit * (1 - cut_rate)
     buy_below = math.floor(net_unit / (1 + min_roi))
     listings = sorted(current_listings(repo, buy.market_id, buy.item_key, buy.observed_at), key=lambda l: l.unit)

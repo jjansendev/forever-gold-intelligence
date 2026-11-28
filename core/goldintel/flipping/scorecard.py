@@ -256,9 +256,9 @@ def _table(groups: dict, source: str) -> list[dict]:
 
 
 def evaluate(svc, market_id: str, horizon: int = 7, with_replay: bool = True) -> dict:
-    from ..services import FEES
+    from ..fees import cut_rate
     from ..market.analysis import data_token
-    cut = FEES.cut_rate.get(svc.house_type(market_id), 0.15)
+    cut = cut_rate(svc.house_type(market_id))
     ensure_table(svc.repo)
     n_alerts = svc.repo.one("SELECT COUNT(*) n, MAX(created_at) t FROM deal_alert WHERE kind='buy_signal' AND market_id=?",
                             (market_id,))

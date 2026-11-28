@@ -15,7 +15,7 @@ from .crafting.valuation import (Cheapest, CraftedCost, CurrentMarketProvider, F
                                  UserCostProvider, VendorProvider)
 from .db.repository import SQLiteRepository, now_ms
 from .farming.engine import rankings as farm_rankings, session_gph
-from .fees import FeeModel
+from .fees import FeeModel, cut_rate
 from .flipping.engine import STRATEGIES, CapitalRules, allocate, check_alerts, evaluate_flip, signal_for
 from .ledger import ledger
 from .market.analysis import depth_costs, analyse_item, current_listings
@@ -371,7 +371,7 @@ class Services:
         out = []
         for m in mids:
             a = analyse_item(self.repo, self.h, m, item_key, self.clock())
-            cut = FEES.cut_rate.get(self.house_type(m), 0.15)
+            cut = cut_rate(self.house_type(m))
             sell = a.hist_median_30d or (a.market_value if a.live else None)
             row = {"market_id": m, "house_type": self.house_type(m), "here": m == market_id,
                    "market_value": a.market_value if a.live else None, "median_30d": a.hist_median_30d,
@@ -408,7 +408,7 @@ class Services:
         horizon = max(1, min(7, int(horizon)))
         now = self.clock()
         today = epoch_day(now)
-        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        cut = cut_rate(self.house_type(market_id))
         keys = [r["item_key"] for r in self.repo.query(
             "SELECT item_key, AVG(units_listed) u, COUNT(*) n FROM price_daily WHERE market_id=? AND day>=? "
             "AND instr(item_key,'|')=0 GROUP BY item_key HAVING n>=? ORDER BY u DESC LIMIT ?",
@@ -498,7 +498,7 @@ class Services:
         cache = _cache if _cache is not None else {}
         d = table.value(info, lambda m: self.unit_price(market_id, m, cache))
         if d:
-            cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+            cut = cut_rate(self.house_type(market_id))
             d["net"] = round(d["value"] * (1 - cut))
             names = self.names([str(m["item_id"]) for m in d["materials"]])
             for m in d["materials"]:
@@ -530,7 +530,7 @@ class Services:
                 if key not in cache:
                     cache[key] = analyse_item(self.repo, self.h, m, str(iid), now)
                 a = cache[key]
-            cut = FEES.cut_rate.get(self.house_type(m), 0.15) if m else 0.15
+            cut = cut_rate(self.house_type(m) if m else None)
             cheapest = a.current_min if a and a.live else None
             ahead = None
             if a and a.live and unit:
@@ -575,7 +575,7 @@ class Services:
         from .market.history import NEWEST_SCAN_MAX_MS
         now = self.clock()
         table = table_for(self.repo)
-        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        cut = cut_rate(self.house_type(market_id))
         scans = self.repo.query("""SELECT scope, MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND complete=1
                                    AND status='ok' AND source!='ahfyi' AND scope IN ('all','items')
                                    AND observed_at BETWEEN ? AND ? GROUP BY scope""",
@@ -738,14 +738,14 @@ class Services:
                 "short_history": short_history, "provisional": sum(1 for o in opps if o.get("provisional")),
                 "rejected": sum(reasons.values()),
                 "rejection_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common(6)],
-                "fees": {"cut_rate": FEES.cut_rate, "house_type": ht}, "impact_model": impact}
+                "fees": {"cut_rate": FEES.cut_rate, "house_type": ht, "rate": cut_rate(ht)}, "impact_model": impact}
 
     # ── profession shuffles ─────────────────────────────────────────────────
     def shuffles(self, market_id: str, *, character_id: int | None = None, depth: int = 3,
                  min_roi: float = 0.05, disenchant: bool = True) -> dict:
         from .crafting.shuffle import DE_CLASSES, DE_QUALITIES, Price, ShuffleEngine
         now = self.clock()
-        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        cut = cut_rate(self.house_type(market_id))
         chars = {c["character_id"]: c["name"] for c in self.repo.characters()}
         scope = [character_id] if character_id else list(chars)
         owner: dict[int, str] = {}
@@ -908,7 +908,7 @@ class Services:
             raise ValueError("unknown guide")
         d = json.loads(g["details_json"] or "{}")
         ht = self.house_type(market_id) if market_id else "faction"
-        cut = FEES.cut_rate.get(ht, 0.15)
+        cut = cut_rate(ht)
         items = []
         for name in d.get("items") or []:
             r = self.repo.one("SELECT item_id, name, quality, vendor_sell FROM item WHERE lower(name)=lower(?)", (name,))
@@ -1020,7 +1020,7 @@ class Services:
         of selling, no more than 14 days of stock already listed at that pace, and is flagged when its
         cheapest listing has sat unsold for a day. Ranked by profit per day at 25% of that pace."""
         from collections import Counter
-        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        cut = cut_rate(self.house_type(market_id))
         vend = self.repo.vendor_buy_prices()
         skipped: Counter = Counter()
         if not vend:
@@ -1113,7 +1113,7 @@ class Services:
             to_vendor = sorted(agg.values(), key=lambda a: -a["profit"])[:limit]
         return {"vendor_to_ah": to_ah, "vendor_to_ah_skipped": skipped, "ah_to_vendor": to_vendor,
                 "scan_at": last["observed_at"] if last else None,
-                "cut_rate": FEES.cut_rate.get(self.house_type(market_id), 0.15),
+                "cut_rate": cut_rate(self.house_type(market_id)),
                 "notes": ["vendor prices: unlimited stock only, as recorded by the addon or Everloot",
                           "vendor -> AH sells at what the item actually left the AH at (7 days), never at the asking price alone",
                           "AH -> vendor uses the listings in your latest full scan; others may buy them first"]}
@@ -1128,7 +1128,7 @@ class Services:
         from .crafting.shuffle import Price, ShuffleEngine
         from .market.analysis import depth_costs
         now = self.clock()
-        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        cut = cut_rate(self.house_type(market_id))
         all_recipes = {r.recipe_id: r for r in self.repo.recipes()}
         chars = {c["character_id"]: c["name"] for c in self.repo.characters()}
         owner: dict[int, str] = {}
@@ -1493,7 +1493,7 @@ class Services:
                  FROM price_daily WHERE market_id=? AND day>=?) WHERE rn=1"""
         lf = {r["item_key"]: r for r in self.repo.query(q, (fac, today - 7))}
         ln = {r["item_key"]: r for r in self.repo.query(q, (neu, today - 7))}
-        cut = {m: FEES.cut_rate.get(self.house_type(m), max(FEES.cut_rate.values())) for m in (fac, neu)}
+        cut = {m: cut_rate(self.house_type(m)) for m in (fac, neu)}
         need = 1 + roi * 0.5
         scored = []
         for k in both:
@@ -1746,7 +1746,7 @@ class Services:
 
     def signals_dips(self, market_id: str, include_declining: bool = False) -> dict:
         from .market.watch import dips
-        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        cut = cut_rate(self.house_type(market_id))
         out = dips(self.repo, self.h, market_id, self.clock(), cut=cut, include_declining=include_declining)
         nm = self.names({x["item_key"] for x in out["items"] + out["declining"]})
         for x in out["items"] + out["declining"]:
@@ -1767,7 +1767,7 @@ class Services:
         model = calibrate(self.repo, market_id, now)
         v = (own_d or {}).get("units_per_day") or demand.get("units_per_day")
         value = price.get("value") or a.market_value
-        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        cut = cut_rate(self.house_type(market_id))
         sizes = []
         if v and value:
             for q in sorted({1, max(1, round(v * 0.25)), max(1, round(v)), max(1, round(v * 4))}):
@@ -1845,7 +1845,7 @@ class Services:
                              (Output(r["makes_item"], 1, 1, r["makes_qty"] or 1),)) for r in all_cat]
         reag = FirstAvailable([buy, CraftedCost(buy, as_recipes)])
         sell_side = FirstAvailable([CurrentMarketProvider(self.h, market_id, now, selling=True), hist])
-        cut = FEES.cut_rate.get(self.house_type(market_id), max(FEES.cut_rate.values()))
+        cut = cut_rate(self.house_type(market_id))
         item_info = self.repo.items({i for r in rows for i, _ in _json.loads(r["reagents"])}
                                     | {r["makes_item"] for r in rows if r["makes_item"]}
                                     | {r["teach_item"] for r in rows if r["teach_item"]})
@@ -2196,7 +2196,7 @@ class Services:
             e["where"][k] = e["where"].get(k, 0) + r["quantity"]
         total, total_7d, now = 0, 0, self.clock()
         today = epoch_day(now)
-        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15) if market_id else 0.15
+        cut = cut_rate(self.house_type(market_id) if market_id else None)
         best_total = 0
         from .market.disenchant import DisenchantTable
         de_table = DisenchantTable(self.repo) if market_id else None
@@ -2245,7 +2245,7 @@ class Services:
     def scorecard(self, market_id: str, horizon_days: int = 7) -> dict:
         """How past BUY signals turned out: price after `horizon_days` vs the price when the signal fired,
         after the AH cut. Signals newer than the horizon are 'pending'."""
-        cut = FEES.cut_rate.get(self.house_type(market_id), 0.15)
+        cut = cut_rate(self.house_type(market_id))
         now = self.clock()
         rows = self.repo.query("SELECT * FROM deal_alert WHERE kind='buy_signal' AND market_id=? ORDER BY created_at DESC "
                                "LIMIT 500", (market_id,))
