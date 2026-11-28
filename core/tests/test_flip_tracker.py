@@ -96,12 +96,16 @@ def test_my_auctions_from_the_addon(tmp_path):
     repo = SQLiteRepository(str(tmp_path / "a.db"))
     repo.upsert_market(canonical_market("us", "pvp", "horde"))
     repo.upsert_market(canonical_market("us", "pvp", "neutral"))
-    sv = ('GoldIntelDB = {schema = 1, characters = {["Me-Forever"] = {info = {name = "Me", faction = "Horde", region = "us"}, '
+    # schema-1 lines hold the game's raw buyoutAmount: per unit for a commodity (2589, stackable in the
+    # catalogue), the whole auction otherwise (2772: stack size 1); GI-031, market/owned.py
+    sv = ('GoldIntelDB = {schema = 1, items = {[2589] = {name = "Linen Cloth", stack = 20}, [2772] = {name = "Ore", stack = 1}}, '
+          'characters = {["Me-Forever"] = {info = {name = "Me", faction = "Horde", region = "us"}, '
           'owned = {f = {t = 1795000000, list = {"2589,20,4000,0,7200,111", "2589,5,500,1,0,112"}}, '
           'n = {t = 1795000000, list = {"2772,10,9000,0,3600,113"}}}}}}')
     import_export(repo, sv.encode())
     d = Services(repo, lambda: T0).my_auctions()
     by = {(a["item_id"], a["status"]): a for a in d["auctions"]}
-    assert by[(2589, "active")]["unit"] == 200 and by[(2589, "active")]["house"] == "faction"
+    assert by[(2589, "active")]["unit"] == 4000 and by[(2589, "active")]["buyout"] == 80000
+    assert by[(2589, "active")]["house"] == "faction" and by[(2772, "active")]["unit"] == 900
     assert by[(2589, "active")]["market_id"] == HO and by[(2589, "sold")]["status"] == "sold"
     assert by[(2772, "active")]["market_id"] == N and d["active"] == 2

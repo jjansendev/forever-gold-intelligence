@@ -106,12 +106,15 @@ local function readOwned()
         items[id] = (items[id] or 0) + qty
       end
       -- item, qty, buyout of the whole auction, status (1 = sold), seconds left, auction id, unit price
-      -- (empty while the game doesn't say whether it's a commodity: then re-read when it does)
+      -- (empty while the game doesn't say whether it's a commodity: then re-read when it does; the buyout
+      -- is then the game's raw buyoutAmount, which the app reads with its own item data)
       local unit, total, known = ns.ownedAuctionPrice(a)
       if not known and (tonumber(a.buyoutAmount) or 0) > 0 then unknownKey = true end
-      table.insert(list, string.format("%d,%d,%d,%d,%d,%d,%s", id, qty, total or 0,
+      -- (%.0f: a whole auction's copper and the auction id can pass 2^31, where %d overflows on clients
+      -- whose C long is 32 bits)
+      table.insert(list, string.format("%d,%d,%.0f,%d,%d,%.0f,%s", id, qty, total or 0,
         tonumber(a.status) or 0, tonumber(a.timeLeftSeconds) or 0, tonumber(a.auctionID) or 0,
-        (known and unit) and string.format("%d", unit) or ""))
+        (known and unit) and string.format("%.0f", unit) or ""))
       ns.catalogItem(id)
     end
   end

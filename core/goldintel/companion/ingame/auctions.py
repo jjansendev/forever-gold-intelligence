@@ -83,8 +83,11 @@ def mine_id(a: dict) -> str:
 
 def _mine_row(ctx, a: dict) -> dict:
     dr = a.get("deposit_risk") or {}
+    # h: the house kind (a neutral row without a market id is still the neutral house); g: the character's
+    # GUID, so the game matches its own rows whatever the stored name looks like (realm or title suffix)
+    kind = _kind_of(ctx, a.get("market_id")) or ("neutral" if a.get("house") == "neutral" else None)
     row = {"id": mine_id(a), "item": int(a["item_id"]), "n": a.get("name") or "", "ch": a.get("character"),
-           "aid": a.get("auction_id"), "h": _kind_of(ctx, a.get("market_id")), "q": a["quantity"],
+           "g": a.get("character_guid"), "aid": a.get("auction_id"), "h": kind, "q": a["quantity"],
            "u": a.get("unit"), "b": a.get("buyout"), "st": "s" if a["status"] == "sold" else "a",
            "tl": a.get("time_left_h"), "seen": _s(a.get("seen_at")), "cn": a.get("cheapest"),
            "uc": 1 if a.get("undercut") else None, "ub": a.get("undercut_by"), "ua": a.get("units_ahead"),

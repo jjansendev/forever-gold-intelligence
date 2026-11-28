@@ -560,7 +560,8 @@ class Services:
         """Every character's auctions at every house, as the addon last saw them: undercut or not, what
         they'd pay after the cut, against what you paid (Flip/Craft Tracker) and the market."""
         now = self.clock()
-        rows = self.repo.query("""SELECT a.*, c.name character FROM own_auction a JOIN character c USING (character_id)
+        rows = self.repo.query("""SELECT a.*, c.name character, c.guid character_guid FROM own_auction a
+                                  JOIN character c USING (character_id)
                                   ORDER BY a.seen_at DESC""")
         names = self.names([str(r["item_id"]) for r in rows])
         try:
@@ -570,11 +571,16 @@ class Services:
             paid = {}
         out, cache, tms = [], {}, {}
         from .market.expiry import DepositRisk
+        from .market.owned import commodity_status, resolve
         risk = DepositRisk(self.repo, now, FEES)
+        # a row the addon sent without a unit holds the game's raw buyoutAmount: per unit for a commodity,
+        # the whole auction otherwise; read with what the app knows about the item (market/owned.py)
+        commodity = commodity_status(self.repo, {r["item_id"] for r in rows
+                                                 if not r.get("unit_price") and (r["quantity"] or 1) > 1}, now)
         for r in rows:
             m, iid, qty = r["market_id"], r["item_id"], max(1, r["quantity"])
-            # the addon's explicit unit price when it sent one (GI-031); older rows: the whole buyout / quantity
-            unit = r.get("unit_price") or (r["buyout"] / qty if r["buyout"] else None)
+            price = resolve(r["buyout"], qty, r.get("unit_price"), commodity.get(iid))
+            unit, total = price["unit"], price["total"]
             a = None
             if m:
                 key = (m, iid)
@@ -588,15 +594,17 @@ class Services:
                 ahead = sum(l.quantity for l in current_listings(self.repo, m, str(iid), a.observed_at) if l.unit < unit)
             sold = r["status"] == 1
             undercut = (not sold) and cheapest is not None and unit is not None and cheapest < unit
-            net = round(r["buyout"] * (1 - cut)) if r["buyout"] else None
+            net = round(total * (1 - cut)) if total else None
             cost = paid.get(iid)
             from .market.demand import sizing
             from .market.demand import share as _dshare
             dpd = sizing(a.demand) if a else None
-            out.append({"character": r["character"], "character_id": r["character_id"], "auction_id": r["auction_id"],
+            out.append({"character": r["character"], "character_id": r["character_id"],
+                        "character_guid": r.get("character_guid"), "auction_id": r["auction_id"],
                         "house": "neutral" if r["house"] == "n" else "faction",
                         "market_id": m, "item_id": iid, "name": names.get(str(iid)), "quantity": qty,
-                        "buyout": r["buyout"], "unit": round(unit) if unit else None, "status": "sold" if sold else "active",
+                        "buyout": total, "unit": round(unit) if unit else None, "unit_basis": price["basis"],
+                        "status": "sold" if sold else "active",
                         "time_left_h": round(r["time_left_s"] / 3600, 1) if r["time_left_s"] else None,
                         "seen_at": r["seen_at"], "cheapest": cheapest, "undercut": undercut,
                         "undercut_by": round(unit - cheapest) if undercut else None, "units_ahead": ahead,
