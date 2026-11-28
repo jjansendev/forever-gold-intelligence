@@ -73,6 +73,119 @@ function flags(list) {
   return (list || []).map((f) => typeof f === "string" ? h("span", { class: "flag" }, f) : h("span", { class: "flag sev-" + (f.severity || ""), title: f.detail }, f.code));
 }
 
+// ── trust badge: confidence + freshness + basis + flags on every recommendation (P3-03, GI-041) ──
+// One component for every row and card that recommends something. It reads the shared trust fields
+// every recommendation row carries (core/goldintel/market/quote.py: quote, conf, age, basis, flags;
+// vendor flips: quote_basis), and falls back to confidence / observed_at where a row predates them.
+const TRUST_BASIS = { live: "live scan", last_seen: "last seen", median: "median", vendor: "vendor price", user: "your cost",
+  crafted: "crafted cost", none: "no price", sessions: "your recorded sessions", model: "model estimate", mixed: "mixed sources",
+  listings: "your listings", history: "price history", snapshots: "AH snapshots", sales: "your sales" };
+const TRUST_FLAG = {
+  stale: ["stale", "Not current: no scan of this house in the last few hours has this item. The price is the last one seen or a median, not what is listed now."],
+  diverging: ["diverging", "The last price seen and the median disagree by more than 25%: the median doesn't describe today's market. Check the AH before you act."],
+  thin: ["thin", "Very few listings: one buyer or seller can move this price."],
+  lone_high: ["few listed", "Only one or two listings, far above the usual price. Buying costs that much; selling a stack won't fetch it."],
+  provisional: ["provisional history", "Less than 7 days of price history: the median and the trend are provisional."],
+  falling: ["falling market", "The price now (or last seen) is well below its median: the market is falling, so a median overstates what it sells for."],
+  short_depth: ["not enough listed", "Fewer units are listed than this needs: the rest would cost more, or isn't for sale."],
+  not_listed: ["not listed now", "Nobody is selling this in the latest scan: the cost is an estimate from older prices."],
+  no_price: ["no price", "No current, recent or historical price: this part isn't priced."],
+  estimate: ["estimate", "A projection, not a recorded result."],
+  rough: ["rough data", "Snapshots are hours apart: the estimate is rough."],
+};
+const TRUST_CODES = new Set(Object.keys(TRUST_FLAG));
+function trustAgeWords(s) {
+  if (s === null || s === undefined || Number.isNaN(s)) return "age unknown";
+  s = Math.max(0, s);
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  if (s < 48 * 3600) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " days old";
+}
+// Normalise a row (or an explicit {conf, age, basis, flags}) into one trust record. `o` overrides.
+function trustOf(row, o = {}) {
+  row = row || {};
+  const q = o.quote !== undefined ? o.quote : (row.quote && typeof row.quote === "object" ? row.quote : null);
+  const pick = (...v) => v.find((x) => x !== undefined && x !== null);
+  const isCode = (b) => typeof b === "string" && (b in TRUST_BASIS || /^\d+-day median$/.test(b));
+  let conf = pick(o.conf, row.conf, typeof row.confidence === "number" ? row.confidence : undefined, q && q.confidence);
+  let age = pick(o.age, typeof row.age === "number" ? row.age : undefined, row.age_s, q && q.age_s);
+  const at = pick(o.at, row.observed_at, row.data_as_of, q && q.observed_at);
+  if (age === undefined && at) age = (Date.now() - at) / 1000;
+  const basis = pick(o.basis, isCode(row.trust_basis) ? row.trust_basis : undefined, isCode(row.quote_basis) ? row.quote_basis : undefined, isCode(row.basis) ? row.basis : undefined, q && q.basis);
+  const fl = [];
+  const addF = (list) => (list || []).forEach((f) => { const c = typeof f === "string" ? f : f && f.code; if (TRUST_CODES.has(c) && !fl.includes(c)) fl.push(c); });
+  addF(o.flags); addF(row.trust_flags); addF(row.flags); addF(q && q.flags);
+  if (o.estimate) addF(["estimate"]);
+  return { conf: conf === undefined ? null : +conf, age: age === undefined ? null : age, basis: basis || null, flags: fl,
+    label: pick(o.label, q && q.label, ""), days: pick(o.days, q && q.days, row.days_of_history, typeof row.days === "number" ? row.days : undefined), notes: (q && q.notes) || [],
+    listings: q ? q.listings : null, parts: q ? q.parts : null, why: o.why || null };
+}
+const trustLevel = (c) => c === null ? "none" : c >= 0.7 ? "high" : c >= 0.4 ? "medium" : "low";
+const trustDeemph = (t) => t.flags.includes("stale") || t.flags.includes("diverging");
+// A row's class: stale/diverging rows are visually de-emphasised (never read as "AH now").
+function trustRowClass(row) { const t = trustOf(row); return trustDeemph(t) ? "t-deemph" : ""; }
+function trustBasisWords(t) {
+  const b = t.basis;
+  if (!b) return null;
+  if (b === "median") return (t.days ? t.days + "-day " : "") + "median";
+  if (b === "live" && trustDeemph(t)) return "last scan";      // never "live" when stale/diverging
+  return TRUST_BASIS[b] || b;
+}
+function trustBadge(row, o = {}) {
+  const t = trustOf(row, o);
+  const lvl = trustLevel(t.conf);
+  const lvlWord = { high: "High", medium: "Medium", low: "Low", none: "Unrated" }[lvl];
+  const parts = t.parts ? Object.entries(t.parts).filter(([k]) => !["snapshots_24h", "days"].includes(k)).map(([k, v]) => `${k} ${v}`).join(" × ") : "";
+  const confTip = t.conf === null ? "No confidence rating for this number." :
+    `Confidence ${t.conf.toFixed(2)} (${lvl}). ` + (o.confTip || "Source reliability × snapshots × listing depth × age × history × demand × volatility × basis") + (parts ? `: ${parts}.` : ".");
+  const basis = trustBasisWords(t);
+  const fixed = t.age === null && ["vendor", "user", "crafted"].includes(t.basis);
+  const ageWords = fixed ? "fixed price" : trustAgeWords(t.age);
+  const ageTip = fixed ? "A fixed price (vendor, your own cost or a crafted cost): it doesn't age like a market price." : t.age === null ? "When this data was observed is unknown." : `Data observed ${trustAgeWords(t.age)}` + (t.label ? ` (${t.label})` : "") + ".";
+  const tip = [confTip, ageTip, basis ? "Basis: " + basis + "." : null, ...t.notes, t.why].filter(Boolean).join("\n");
+  const badge = h("span", { class: "trust t-" + lvl + (trustDeemph(t) ? " t-stale" : ""), "data-trust": lvl, "data-conf": t.conf === null ? "" : t.conf,
+    "data-age": t.age === null ? "" : Math.round(t.age), tabindex: 0, role: "note", title: tip, "aria-label": `${lvlWord} confidence, ${ageWords}${basis ? ", " + basis : ""}${t.flags.length ? ", " + t.flags.map((f) => TRUST_FLAG[f][0]).join(", ") : ""}` },
+    h("span", { class: "t-conf", title: confTip }, lvlWord),
+    h("span", { class: "t-age", title: ageTip }, ageWords),
+    basis ? h("span", { class: "t-basis", title: "Basis: " + basis + (t.label && t.label !== basis ? " — " + t.label : "") }, basis) : null,
+    ...t.flags.map((f) => h("span", { class: "t-flag t-flag-" + f, title: TRUST_FLAG[f][1] }, f === "lone_high" && t.listings ? `only ${t.listings} listed` : TRUST_FLAG[f][0])));
+  return badge;
+}
+// Several legs into one (a route step's materials, a plan): lowest confidence, oldest market data,
+// weakest market basis, every flag (same rule as market/quote.py combine()).
+function trustCombine(rows) {
+  const ts = rows.filter(Boolean).map((r) => trustOf(r));
+  if (!ts.length) return { conf: null, age: null, basis: null, flags: [] };
+  const order = { none: 0, last_seen: 1, median: 2, live: 3 };
+  const market = ts.filter((t) => t.basis in order);
+  const weakest = (market.length ? market : ts).slice().sort((a, b) => ((order[a.basis] ?? 4) - (order[b.basis] ?? 4)) || ((a.conf ?? 1) - (b.conf ?? 1)))[0];
+  const confs = ts.map((t) => t.conf).filter((c) => c !== null), ages = market.map((t) => t.age).filter((a) => a !== null);
+  return { conf: confs.length ? Math.min(...confs) : null, age: ages.length ? Math.max(...ages) : null, basis: weakest.basis, days: weakest.days,
+    flags: [...new Set(ts.flatMap((t) => t.flags))] };
+}
+// The table column that carries the badge (sorts by confidence).
+const trustCol = (o = {}) => ({ key: "_trust", label: o.label || "Trust", tip: "Confidence (hover for the number), how old the data is, what the price is based on, and any warnings",
+  sortVal: (r) => trustOf(o.row ? o.row(r) : r, o.of ? o.of(r) : {}).conf, render: (r) => trustBadge(o.row ? o.row(r) : r, o.of ? o.of(r) : {}) });
+// Your own realised results next to a projection (GI-109 part, TRU-021): matched flips per item and
+// crafted-and-sold results per recipe from the Flip and Craft Trackers (last 90 days). Never blocks a page.
+async function realisedHistory() {
+  const [f, c] = await Promise.all([api("/api/flip-tracker?days=90").catch(() => null), api("/api/craft-tracker?days=90").catch(() => null)]);
+  const items = {}, recipes = {};
+  for (const x of (f && f.flips) || []) { const e = items[x.item_id] = items[x.item_id] || { profit: 0, n: 0, qty: 0 }; e.profit += x.profit || 0; e.n += 1; e.qty += x.qty || 0; }
+  for (const r of (c && c.recipes) || []) if (r.sold) recipes[r.recipe_id] = { profit: r.profit || 0, n: r.sold, crafts: r.crafts };
+  return { items, recipes };
+}
+function realisedCell(x, unit = "sale") {
+  if (!x) return h("span", { class: "sub", title: "No sales of your own matched to this yet (Flip / Craft Tracker, last 90 days)" }, "–");
+  return h("span", { title: `What you actually made on this over the last 90 days, from your auction mail: ${x.n} ${unit}${x.n === 1 ? "" : "s"}` },
+    actTag("you"), " ", h("span", { class: x.profit >= 0 ? "up" : "down" }, money(x.profit)), h("span", { class: "sub" }, ` (${x.n})`));
+}
+const realisedCol = (get, unit) => ({ key: "_realised", label: "You realised", tip: "Your own matched results for this (last 90 days): actual, not an estimate", sortVal: (r) => (get(r) || {}).profit ?? null, render: (r) => realisedCell(get(r), unit) });
+// Projection vs recorded result labels (GI-095)
+const estTag = (text = "estimate") => h("span", { class: "tag-est", title: "A projection from current prices and models, not a recorded result" }, text);
+const actTag = (text = "actual") => h("span", { class: "tag-act", title: "Recorded from your own sales and transactions" }, text);
+
 // ── API ──────────────────────────────────────────────────────────────────────
 // Pages you've already opened come back instantly: GET responses for the heavy pages are kept in
 // memory until you click "New prices — refresh" (the version you're looking at changes) or you save
@@ -180,6 +293,11 @@ const post = (path, obj) => api(path, { method: "POST", body: JSON.stringify(obj
 // ── generic components ───────────────────────────────────────────────────────
 function table(cols, rows, opts = {}) {
   if (!rows || !rows.length) return h("div", { class: "empty" }, opts.empty || "No data yet.");
+  // recommendation tables (opts.trust) carry the trust badge in the column after the item, on every row
+  if (opts.trust && !cols.some((c) => c.key === "_trust")) {
+    cols = cols.slice();
+    cols.splice(1, 0, trustCol(typeof opts.trust === "object" ? opts.trust : {}));
+  }
   const key = "sort." + (opts.id || "t");
   let sort = store.get(key, opts.sort || null);
   const wrap = h("div", { class: "table-wrap" });
@@ -209,7 +327,7 @@ function table(cols, rows, opts = {}) {
     const tbody = h("tbody");
     for (const r of sorted.slice(0, opts.limit || 500)) {
       const clickable = !!(opts.onRow || opts.detail);
-      const tr = h("tr", { class: (clickable ? "clickable" : "") + (opts.rowClass ? " " + (opts.rowClass(r) || "") : ""),
+      const tr = h("tr", { class: (clickable ? "clickable" : "") + (opts.rowClass ? " " + (opts.rowClass(r) || "") : "") + (opts.trust ? " " + trustRowClass(typeof opts.trust === "object" && opts.trust.row ? opts.trust.row(r) : r) : ""),
         tabindex: clickable ? 0 : null, "aria-expanded": opts.detail && !opts.onRow ? "false" : null },
         cols.map((c) => h("td", { class: c.num ? "num" : "" }, c.render ? c.render(r) : (r[c.key] ?? ""))));
       tbody.append(tr);
@@ -224,7 +342,7 @@ function table(cols, rows, opts = {}) {
         tr.addEventListener("keydown", keyed(toggle));
       }
     }
-    wrap.replaceChildren(h("table", {}, opts.caption ? h("caption", { class: "sr-only" }, opts.caption) : null, thead, tbody));
+    wrap.replaceChildren(h("table", { "data-rec": opts.trust ? "1" : null }, opts.caption ? h("caption", { class: "sr-only" }, opts.caption) : null, thead, tbody));
     wrap._sorted = sorted;
   }
   render();
@@ -617,13 +735,16 @@ function noMarket() {
 route("overview", "Overview", async () => {
   const o = await api("/api/overview?" + mq());
   const k = (title, v, sub, tip) => card([title, tip ? info(tip) : null], h("div", { class: "kpi" }, v), h("div", { class: "sub" }, sub));
-  const best = (title, item, body, why) => card(title, item ? body(item) : h("div", { class: "empty" }, why ? `Nothing yet: most items ${why}.` : "Nothing qualifies with current data."));
+  const best = (title, item, body, why) => { const c = card(title, item ? body(item) : h("div", { class: "empty" }, why ? `Nothing yet: most items ${why}.` : "Nothing qualifies with current data."));
+    if (item) { c.append(h("div", { class: "kpi-trust" }, trustBadge(item))); if (trustDeemph(trustOf(item))) c.classList.add("t-deemph"); }
+    return c; };
+  const EST = "Estimate after the AH cut and the expected deposit loss; assumes it sells at that price (not guaranteed).";
   const brief = h("div", {}, loading("Writing briefing…"));
   const loadBrief = async (ai) => {
     brief.replaceChildren(loading(ai ? "Asking the AI model…" : "Writing briefing…"));
     try {
       const b = await api("/api/briefing?" + mq(ai ? "&ai=1" : ""));
-      const lines = ai && b.ai_text ? renderMarkdown(b.ai_text) : [h("ul", {}, ...b.lines.map((l) => h("li", {}, l)))];
+      const lines = ai && b.ai_text ? renderMarkdown(b.ai_text) : [h("ul", {}, ...b.lines.map((l, i) => h("li", {}, l, (b.line_trust || [])[i] ? [" ", trustBadge((b.line_trust || [])[i])] : null)))];
       brief.replaceChildren(...lines, b.ai_note ? h("p", { class: "note" }, b.ai_note) : null,
         h("div", { class: "row", style: { gap: "8px", marginTop: "6px" } },
           !ai ? h("button", { onclick: () => loadBrief(true), title: "Rewrites the same facts with your AI model; every amount is checked against your data" }, "Write with AI") : h("button", { onclick: () => loadBrief(false) }, "Rule-based version"),
@@ -634,21 +755,22 @@ route("overview", "Overview", async () => {
   return h("div", { class: "grid" },
     card(["Market briefing", info("A summary of your latest scan: BUY signals, best flip, unusual prices, items listed below vendor price and what your items are worth.")], brief),
     h("div", { class: "grid g4" },
-      k("Total gold", money(o.total_gold), ["Observed ", age(o.gold_observed_at)], "Sum of the latest observed gold snapshot of each character (from the addon)."),
-      k("Daily net", money(o.daily_net), "Last 24 h, excluding transfers between your characters", "Income minus expenses from recorded transactions; duplicates and alt transfers excluded."),
-      k("Weekly net", money(o.weekly_net), "Last 7 days"),
-      k("Monthly net", money(o.monthly_net), "Last 30 days")),
+      k("Total gold", money(o.total_gold), [actTag("recorded"), " observed ", age(o.gold_observed_at)], "Sum of the latest observed gold snapshot of each character (from the addon)."),
+      k("Daily net", money(o.daily_net), [actTag(), " last 24 h, excluding transfers between your characters"], "Income minus expenses from recorded transactions; duplicates and alt transfers excluded."),
+      k("Weekly net", money(o.weekly_net), [actTag(), " last 7 days"], "Income minus expenses from recorded transactions."),
+      k("Monthly net", money(o.monthly_net), [actTag(), " last 30 days"], "Income minus expenses from recorded transactions.")),
     h("div", { class: "grid g3" },
-      best("Best farming (observed)", o.best_farm, (f) => h("div", {}, h("div", { class: "kpi" }, money(f.median_net_gph), h("small", {}, " /h")),
-        h("div", { class: "sub" }, `${f.zone} · ${f.sessions} session(s) · ${f.hours} h recorded · ${f.evidence}`))),
-      best("Best crafting", o.best_craft, (c) => h("div", {}, h("div", { class: "kpi" }, money(c.profit)),
-        h("div", { class: "sub" }, `${c.name} · ROI ${pct(c.roi)} · data `, fresh(c.data_as_of)), h("div", { class: "sub" }, "Estimate after AH cut"))),
-      best("Best flip", o.best_flip, (f) => h("div", {}, h("div", { class: "kpi" }, money(f.expected_net_profit)),
-        h("div", { class: "sub" }, `${f.name || f.item_key} · buy ≤ `, money(f.buy_below), ` · ROI ${pct(f.roi)} · risk ${f.risk}`)), o.best_flip_reason)),
+      best(["Best farming", info("Estimate: the median of your recorded sessions in that zone, with the loot valued at today's prices after the AH cut. Actual: what really came in (coin + your matched AH sales − consumables).")], o.best_farm, (f) => h("div", {}, h("div", { class: "kpi" }, money(f.median_net_gph), h("small", {}, " /h"), estTag()),
+        h("div", { class: "sub" }, `${f.zone} · ${f.sessions} session(s) · ${f.hours} h recorded · loot valued at today's prices`),
+        h("div", { class: "sub" }, actTag(), " ", f.realized_gph == null ? "no sales matched yet" : [money(f.realized_gph), " /h came in"]))),
+      best("Best crafting", o.best_craft, (c) => h("div", {}, h("div", { class: "kpi" }, money(c.profit), estTag()),
+        h("div", { class: "sub" }, `${c.name} · ROI ${pct(c.roi)}`), h("div", { class: "sub" }, EST))),
+      best("Best flip", o.best_flip, (f) => h("div", {}, h("div", { class: "kpi" }, money(f.expected_net_profit), estTag()),
+        h("div", { class: "sub" }, `${f.name || f.item_key} · buy ≤ `, money(f.buy_below), ` · ROI ${pct(f.roi)} · risk ${f.risk}`), h("div", { class: "sub" }, EST)), o.best_flip_reason)),
     h("div", { class: "grid g2" },
       best("Best Neutral ⇄ Faction flip", o.best_cross, (c) => h("a", { href: "#/cross", style: { color: "inherit", textDecoration: "none" } },
-        h("div", { class: "kpi" }, money(c.profit)),
-        h("div", { class: "sub" }, `${c.name || c.item_key} · ${c.direction} · ${c.units} at ≤ `, money(c.buy_below), ` · ROI ${pct(c.roi)}`))),
+        h("div", { class: "kpi" }, money(c.profit), estTag()),
+        h("div", { class: "sub" }, `${c.name || c.item_key} · ${c.direction} · ${c.units} at ≤ `, money(c.buy_below), ` · ROI ${pct(c.roi)}`), h("div", { class: "sub" }, EST))),
       card("Coming up", (o.next_events || []).length ? h("div", {}, ...o.next_events.map((e) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
         h("a", { href: "#/events/" + e.event_id }, e.name.replace(/\s*\(.*\)$/, "")),
         h("span", { class: "pill" + (e.days_until <= 3 ? " warn" : "") }, e.days_until === 0 ? "today" : `in ${e.days_until} d`))))
@@ -663,8 +785,8 @@ route("overview", "Overview", async () => {
       card(["Price movement (7-day)", info("Largest 7-day trend among items with current prices")], table([
         { key: "name", label: "Item", render: (r) => qname(r.name, r.quality, r.item_key) },
         { key: "current", label: "Now", num: true, render: (r) => money(r.current) },
-        { key: "trend_7d", label: "7d", num: true, render: (r) => trend(r.trend_7d) }], o.movers, { id: "movers", onRow: (r) => { location.hash = "#/item/" + r.item_key; }, empty: "Needs at least 3 days of history." }))),
-    card("Profession performance (current prices)", table([
+        { key: "trend_7d", label: "7d", num: true, render: (r) => trend(r.trend_7d) }], o.movers, { id: "movers", trust: { of: (r) => ({ basis: r.live ? "live" : "median", days: r.days_of_history }) }, onRow: (r) => { location.hash = "#/item/" + r.item_key; }, empty: "Needs at least 3 days of history." }))),
+    card(["Profession performance (current prices)", estTag()], table([
       { key: "profession", label: "Profession" }, { key: "recipes", label: "Priced recipes", num: true },
       { key: "profitable", label: "Profitable", num: true }, { key: "median_profit", label: "Median profit / craft", num: true, render: (r) => money(r.median_profit) }],
       o.profession_performance, { id: "profperf", empty: "Open your profession windows in game so the addon records your recipes." })),
@@ -740,9 +862,15 @@ route("item", "Item market analysis", async (key) => {
           ...(price ? { price, seen: a.observed_at } : {}) });
         toast("Added to the cart");
       } }, "+ Cart")),
-    h("p", { class: "note" }, d.signal.explanation),
+    h("p", { class: "note" }, d.signal.explanation, " ", trustBadge(d.signal, { conf: d.signal.confidence, quote: d.sell_quote || null })),
+    d.buy_quote || d.sell_quote ? h("div", { class: "grid g2" },
+      card(["Buying it costs", info("What buying it costs by the shared trust model: the live listings as they are (one or two listings far above the usual price ARE the price); when nothing is current, the higher of its median and the last price seen, flagged.")],
+        h("div", { class: "kpi" }, money(d.buy_quote && d.buy_quote.value)), h("div", { class: "sub" }, (d.buy_quote && d.buy_quote.label) || ""), h("div", { class: "kpi-trust" }, trustBadge({}, { quote: d.buy_quote }))),
+      card(["Selling it fetches", info("What a sale is likely to fetch, before the AH cut: the live market value, guarded against a few high listings; when nothing is current, the lower of its median and the last price seen, flagged.")],
+        h("div", { class: "kpi" }, money(d.sell_quote && d.sell_quote.value), estTag()), h("div", { class: "sub" }, (d.sell_quote && d.sell_quote.label) || ""), h("div", { class: "kpi-trust" }, trustBadge({}, { quote: d.sell_quote })))) : null,
     h("div", { class: "grid g4" },
-      card("Current market value", h("div", { class: "kpi" }, money(a.market_value)), h("div", { class: "sub" }, a.live ? ["Source ", a.source, " · ", age(a.observed_at)] : "Stale or missing — not shown as current")),
+      card("Current market value", h("div", { class: "kpi" }, money(a.market_value)), h("div", { class: "sub" }, a.live ? ["Source ", a.source, " · ", age(a.observed_at)] : "Stale or missing — not shown as current"),
+        h("div", { class: "kpi-trust" }, trustBadge(a, { basis: a.live ? "live" : (a.hist_median_30d ? "median" : "none"), flags: a.live ? [] : ["stale"], quote: null }))),
       card("30-day median / avg", h("div", { class: "kpi" }, money(a.hist_median_30d)), h("div", { class: "sub" }, "avg ", money(a.hist_avg_30d), ` · ${a.days_of_history} days`)),
       card("Current min / median", h("div", { class: "kpi" }, money(a.current_min)), h("div", { class: "sub" }, "median ", money(a.current_median), ` · ${a.listings ?? 0} listings, ${a.units ?? 0} units`)),
       card(["Trend & risk", info("Trends: OLS slope of daily log market value. Volatility: stdev of daily log returns (30d).")],
@@ -761,7 +889,7 @@ route("item", "Item market analysis", async (key) => {
         { key: "units", label: "Listed", num: true },
         { key: "demand_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (the item's page shows the range and how sure it is)" },
         { key: "flip_profit", label: "Flip from here", num: true, render: (r) => r.same_realm === false ? h("span", { class: "sub", title: "Another realm: items can't be moved there" }, "other realm") : r.flip_profit == null ? "" : h("span", { class: r.flip_profit > 0 ? "up" : "down" }, money(r.flip_profit), r.flip_roi != null ? ` (${pct(r.flip_roi)})` : "") },
-        { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], d.houses, { id: "houses" })) : null,
+        { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], d.houses, { id: "houses", trust: true })) : null,
     h("div", { class: "grid g2" },
       card(["Cost by quantity", info("What buying N units costs right now, walking the cheapest listings of the latest full scan.")],
         d.depth ? table([{ key: "n", label: "Buy", render: (r) => r.n + " units" },
@@ -848,7 +976,7 @@ route("swing", "Swing Trades", async () => {
           { key: "data_as_of", label: "Data", render: (r) => fresh(r.data_as_of) },
           { key: "cart", label: "", render: (r) => Cart.button({ group: "swing", id: +r.item_key, name: r.name, q: r.units, max: r.buy_below, from: houseOf(state.market), to: houseOf(state.market), sell: r.expected_sell, why: `sell in ${d.horizon_days}d`,
             price: r.avg_cost, ...(r.units ? { profit: r.expected_profit / r.units } : {}) }) }],
-          d.opportunities, { id: "swing", sort: { key: "expected_profit", asc: false },
+          d.opportunities, { id: "swing", trust: true, sort: { key: "expected_profit", asc: false },
             detail: (r) => `Buy up to ${r.units} at or below ${moneyText(r.buy_below)} (avg ${moneyText(r.avg_cost)}), list in ${d.horizon_days} day(s) near ${moneyText(r.expected_sell)}.\n`
               + `Chance the price then beats your cost after the AH cut: ${pct(r.prob_profit)} (model's own estimate).\n`
               + `Backtest on this item: ${r.backtest.horizon_days}-day forecasts off by ${r.backtest.mae_pct}% vs ${r.backtest.naive_mae_pct}% for "price stays the same", ${r.backtest.points} checks; ${pct(r.backtest.coverage80)} inside the 80% range.\n`
@@ -922,12 +1050,12 @@ route("tracker", "Flip Tracker", async () => {
       }
       out.replaceChildren(
         h("div", { class: "grid g4" },
-          card(["Realised (Neutral ⇄ Faction)", info("Units you bought at one house and sold at another: what the sale paid after the cut, minus what you paid.")],
+          card(["Realised (Neutral ⇄ Faction)", actTag(), info("Units you bought at one house and sold at another: what the sale paid after the cut, minus what you paid.")],
             h("div", { class: "kpi" }, money(c.profit)), h("div", { class: "sub" }, `${c.units} units in ${c.flips} sale(s) · ROI ${c.roi == null ? "n/a" : pct(c.roi)}`)),
           card("Hit rate", h("div", { class: "kpi" }, c.flips ? pct(c.wins / c.flips) : "n/a"), h("div", { class: "sub" }, `${c.wins} of ${c.flips} made money · held ${c.avg_days_held ?? "n/a"} days on average`)),
           card(["Open positions", info("Bought, not sold yet: still in your bags, bank, mail or on the AH.")],
             h("div", { class: "kpi" }, money(d.open_cost)), h("div", { class: "sub" }, `${d.open.length} item(s) at cost`)),
-          card(["If sold at the best house", info("Usual (30-day median) price at the best other house after its cut, minus what you paid. An estimate.")],
+          card(["If sold at the best house", estTag(), info("Usual (30-day median) price at the best other house after its cut, minus what you paid. An estimate.")],
             h("div", { class: "kpi" }, money(d.open_expected)), h("div", { class: "sub" }, "expected profit on what's open"))),
         card(["Open: bought, not sold yet", info("Sell list: carry these to the house shown. Items you used or vendored drop off once the addon records your bags.")],
           table([{ key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || String(r.item_id)) },
@@ -937,7 +1065,7 @@ route("tracker", "Flip Tracker", async () => {
             { key: "sell", label: "Sell at", sortVal: (r) => r.sell?.market_id, render: (r) => r.sell ? marketLabel(r.sell.market_id) : "no price elsewhere" },
             { key: "usual", label: "Usual there", num: true, sortVal: (r) => r.sell?.usual, render: (r) => money(r.sell?.usual) },
             { key: "cheapest", label: "Cheapest there now", num: true, sortVal: (r) => r.sell?.cheapest_now, render: (r) => money(r.sell?.cheapest_now) },
-            { key: "expected_profit", label: "Expected profit", num: true, render: (r) => r.expected_profit == null ? "" : h("span", { class: r.expected_profit >= 0 ? "up" : "down" }, money(r.expected_profit)) },
+            { key: "expected_profit", label: "Expected profit (estimate)", num: true, render: (r) => r.expected_profit == null ? "" : h("span", { class: r.expected_profit >= 0 ? "up" : "down" }, money(r.expected_profit), estTag("est")) },
             { key: "days_held", label: "Days held", num: true },
             { key: "rm", label: "", render: (r) => removalCell("flip", r, d.reasons, load) }],
             d.open, { id: "trackopen", sort: { key: "expected_profit", asc: false }, empty: "Nothing open: everything you bought on the AH has been sold (or used)." }),
@@ -950,7 +1078,7 @@ route("tracker", "Flip Tracker", async () => {
           { key: "qty", label: "Qty", num: true },
           { key: "cost", label: "Paid", num: true, render: (r) => money(r.cost) },
           { key: "proceeds", label: "Got (after cut)", num: true, render: (r) => money(r.proceeds) },
-          { key: "profit", label: "Profit", num: true, render: (r) => h("span", { class: r.profit >= 0 ? "up" : "down" }, money(r.profit)) },
+          { key: "profit", label: "Profit (actual)", num: true, render: (r) => h("span", { class: r.profit >= 0 ? "up" : "down" }, money(r.profit), actTag()) },
           { key: "roi", label: "ROI", num: true, render: (r) => r.roi == null ? "" : pct(r.roi) },
           { key: "days_held", label: "Days held", num: true }],
           d.flips, { id: "trackflips", sort: { key: "sold", asc: false }, empty: "No sales matched to purchases yet. Open your mailbox in game after things sell." })),
@@ -979,19 +1107,19 @@ route("crafttracker", "Craft Tracker", async () => {
       }
       out.replaceChildren(
         h("div", { class: "grid g4" },
-          card(["Realised profit", info("Sales of things you crafted (from your auction mail): what the sale paid after the cut, minus the materials those units used.")],
+          card(["Realised profit", actTag(), info("Sales of things you crafted (from your auction mail): what the sale paid after the cut, minus the materials those units used.")],
             h("div", { class: "kpi" }, money(s.profit)), h("div", { class: "sub" }, `${s.sold_units} sold in ${s.sales} sale(s) · ROI ${s.roi == null ? "n/a" : pct(s.roi)}`)),
           card("Crafted", h("div", { class: "kpi" }, String(s.crafts)), h("div", { class: "sub" }, `${s.batches} batch(es) · materials ${moneyText(s.material_cost)}${s.unknown_cost_batches ? ` · ${s.unknown_cost_batches} with unknown cost` : ""}`)),
           card(["Unsold stock", info("Crafted, not sold yet: in your bags, bank, mail or on the AH.")],
             h("div", { class: "kpi" }, money(d.open_cost)), h("div", { class: "sub" }, `${d.open.length} item(s) at material cost`)),
-          card(["If sold at the best house", info("Usual (30-day median) price at the best house after its cut, minus material cost. An estimate.")],
+          card(["If sold at the best house", estTag(), info("Usual (30-day median) price at the best house after its cut, minus material cost. An estimate.")],
             h("div", { class: "kpi" }, money(d.open_expected)), h("div", { class: "sub" }, "expected profit on unsold stock"))),
         card(["By recipe", info("Every recipe you crafted in this period: material cost, what sold, and the profit on what sold.")],
           table([{ key: "recipe", label: "Recipe" }, { key: "profession", label: "Profession" },
             { key: "crafts", label: "Crafts", num: true }, { key: "units", label: "Made", num: true },
             { key: "cost", label: "Materials", num: true, render: (r) => r.cost == null ? h("span", { class: "sub", title: "a material had no price" }, "unknown") : money(r.cost) },
             { key: "sold", label: "Sold", num: true }, { key: "revenue", label: "Got (after cut)", num: true, render: (r) => money(r.revenue) },
-            { key: "profit", label: "Profit on sold", num: true, render: (r) => r.sold ? h("span", { class: r.profit >= 0 ? "up" : "down" }, money(r.profit)) : "" },
+            { key: "profit", label: "Profit on sold (actual)", num: true, render: (r) => r.sold ? h("span", { class: r.profit >= 0 ? "up" : "down" }, money(r.profit), actTag()) : "" },
             { key: "roi", label: "ROI", num: true, render: (r) => r.roi == null ? "" : pct(r.roi) }],
             d.recipes, { id: "ctrecipes", sort: { key: "profit", asc: false } })),
         card(["Unsold stock", info("Sell list: what you crafted and still hold, where it's worth the most now.")],
@@ -1000,7 +1128,7 @@ route("crafttracker", "Craft Tracker", async () => {
             { key: "avg_cost", label: "Cost each", num: true, render: (r) => r.avg_cost == null ? "unknown" : money(r.avg_cost) },
             { key: "sell", label: "Sell at", sortVal: (r) => r.sell?.market_id, render: (r) => r.sell ? marketLabel(r.sell.market_id) : "no price yet" },
             { key: "usual", label: "Usual there", num: true, sortVal: (r) => r.sell?.usual, render: (r) => money(r.sell?.usual) },
-            { key: "expected_profit", label: "Expected profit", num: true, render: (r) => r.expected_profit == null ? "" : h("span", { class: r.expected_profit >= 0 ? "up" : "down" }, money(r.expected_profit)) },
+            { key: "expected_profit", label: "Expected profit (estimate)", num: true, render: (r) => r.expected_profit == null ? "" : h("span", { class: r.expected_profit >= 0 ? "up" : "down" }, money(r.expected_profit), estTag("est")) },
             { key: "oldest", label: "Crafted", sortVal: (r) => r.oldest, render: (r) => age(r.oldest) },
             { key: "rm", label: "", render: (r) => removalCell("craft", r, d.reasons, load) }],
             d.open, { id: "ctopen", sort: { key: "expected_profit", asc: false }, empty: "Nothing unsold: everything you crafted has sold (or was used)." }),
@@ -1079,7 +1207,7 @@ route("events", "Content Events", async (eid) => {
       h("div", { class: "toolbar" }, h("label", {}, "If prices settle ", rise, "% above their usual level"), h("label", {}, " and I stock ", days, " days of sales"), h("button", { class: "primary", onclick: load }, "Update")),
       h("div", { class: "grid g3" },
         card("Stock everything worth it", h("div", { class: "kpi" }, money(d.totals.cost)), h("div", { class: "sub" }, `${d.totals.items} items`)),
-        card(["Profit in your scenario", info("Only as good as the scenario: Forever has no earlier raid launch to learn the rise from. After the event this page shows what really happened.")],
+        card(["Profit in your scenario", estTag(), info("Only as good as the scenario: Forever has no earlier raid launch to learn the rise from. After the event this page shows what really happened.")],
           h("div", { class: "kpi" }, money(d.totals.profit)), h("div", { class: "sub" }, `if they settle ${Math.round(d.rise * 100)}% above usual`)),
         card(["Break-even", info("The rise above the usual (30-day median) price needed just to cover what you pay now plus the AH cut. Low or negative = cheap now.")],
           h("div", { class: "sub" }, "sort the table by Break-even to find items you can buy below their usual price"))),
@@ -1094,7 +1222,7 @@ route("events", "Content Events", async (eid) => {
         { key: "scenario_profit", label: "Profit (scenario)", num: true, render: (r) => money(r.scenario_profit) },
         { key: "demand_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (the item's page shows the range and how sure it is)" },
         { key: "cart", label: "", render: (r) => r.stock_units ? Cart.button({ group: "event", id: r.item_id, name: r.name, q: r.stock_units, max: Math.ceil(r.avg_cost * 1.1), from: houseOf(state.market), to: houseOf(state.market), sell: r.scenario_price, why: String(d.event.name || "event").slice(0, 40), price: r.avg_cost }) : "" }],
-        d.items, { id: "evplan", sort: { key: "scenario_profit", asc: false }, empty: "No items in these categories with prices and sales at this house yet." }),
+        d.items, { id: "evplan", trust: true, sort: { key: "scenario_profit", asc: false }, empty: "No items in these categories with prices and sales at this house yet." }),
       d.skipped.length ? h("div", { class: "sub" }, "Skipped: " + d.skipped.map((r) => `${r.reason} (${r.count})`).join(" · ")) : null,
       h("p", { class: "note" }, "Assumes: " + d.assumptions.join("; ") + "."));
   }
@@ -1110,7 +1238,7 @@ route("events", "Content Events", async (eid) => {
         { key: "sell", label: "Dearest", sortVal: (r) => r.profile?.sell_offset ?? 99, render: (r) => r.profile?.sell_offset != null ? offWords(r.profile.sell_offset) : "" },
         { key: "net_spread", label: "Spread after cut", num: true, render: (r) => r.net_spread == null ? "" : trend(r.net_spread) },
         { key: "buy_on", label: "Next buy / sell", sortVal: (r) => r.buy_on ?? r.sell_on ?? 1e9, render: (r) => r.sell_on == null ? "" : (r.buy_on != null ? dayDate(r.buy_on) : "now") + " → " + dayDate(r.sell_on) }],
-        d.items, { id: "evrec", sort: { key: "net_spread", asc: false }, detail: (r) => r.profile && Object.keys(r.profile.offsets || {}).length
+        d.items, { id: "evrec", trust: true, sort: { key: "net_spread", asc: false }, detail: (r) => r.profile && Object.keys(r.profile.offsets || {}).length
           ? "Average price vs usual by day:\n" + Object.entries(r.profile.offsets).map(([o, v]) => `${offWords(+o)}: ${pct(v - 1, 1)}`).join("\n") : "Needs at least 2 past occurrences with prices.",
           empty: "No items in these categories have prices at this house yet." }),
       h("p", { class: "note" }, "Assumes: " + d.assumptions.join("; ") + "."));
@@ -1294,6 +1422,7 @@ function hoursCard(path, house) {
     if (d.best.buy) mk[d.best.buy.hour] = "cheapest hour";
     if (d.best.sell) mk[d.best.sell.hour] = "dearest hour";
     return [
+      d.trust ? h("div", { class: "kpi-trust" }, trustBadge(d.trust, { why: "The confidence of the hour pattern itself: high with 14+ days behind the best and worst hours, medium with 7+, low below; 'no reliable pattern' rates 0.2." })) : null,
       hourCallouts(d),
       hourStrip(d.price, house ? "Price vs the day's level (all items)" : "Price vs the day's level", "price", mk),
       hourStrip(d.supply, "Units listed vs the day's level", "supply"),
@@ -1320,9 +1449,7 @@ route("intel", "Market Intelligence", async () => {
       { key: "signal", label: "Signal", sortVal: (r) => order[r.signal], render: (r) => h("span", { class: "sig " + r.signal }, r.signal.replace("_", " ")) },
       { key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) },
       { key: "market_value", label: "Now", num: true, render: (r) => money(r.market_value) },
-      { key: "median_30d", label: "30d median", num: true, render: (r) => money(r.median_30d) },
-      { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
-      { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], sigRows, { id: "signals", sort: { key: "signal", asc: true }, detail: (r) => `${r.rule}: ${r.explanation}` })),
+      { key: "median_30d", label: "30d median", num: true, render: (r) => money(r.median_30d) }], sigRows, { id: "signals", trust: true, sort: { key: "signal", asc: true }, detail: (r) => `${r.rule}: ${r.explanation}` })),
     h("div", { class: "grid g2" },
       card("Watchlist", table([{ key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) }, { key: "value", label: "Now", num: true, render: (r) => money(r.value) },
         { key: "market_id", label: "House", render: (r) => r.market_id === state.market ? "" : marketLabel(r.market_id) },
@@ -1369,7 +1496,7 @@ function marketSignals() {
           { key: "listed_first", label: "Listed then → now", num: true, sortVal: (r) => r.listed_now - r.listed_first, render: (r) => `${r.listed_first} → ${r.listed_now}` },
           { key: "net_gold_per_day", label: "Net supply (gold/day)", num: true, tip: "Net change in listed units a day, times the market value", render: (r) => money(r.net_gold_per_day) },
           { key: "pairs", label: "Basis", render: (r) => h("span", { class: "sub", title: r.basis }, `${r.pairs} pairs · ${r.hours} h`) }],
-          d.items, { id: "flow", empty: /^no data/.test(d.basis) ? "Not enough snapshots yet (see the basis below)." : "No items with that flag right now." }),
+          d.items, { id: "flow", trust: true, empty: /^no data/.test(d.basis) ? "Not enough snapshots yet (see the basis below)." : "No items with that flag right now." }),
         basisNote(d));
     } catch (e) { flowBody.replaceChildren(errorBox(e)); }
   };
@@ -1396,7 +1523,7 @@ function marketSignals() {
           { key: "rebound_margin_after_cut", label: "Back to avg, after cut", num: true, render: (r) => h("span", { class: r.rebound_margin_after_cut > 0 ? "up" : "down" }, pct(r.rebound_margin_after_cut)) },
           { key: "score", label: "Score", num: true },
           { key: "days", label: "Days", num: true, tip: "Days of daily prices used" }],
-          d.items, { id: "dips", sort: { key: "score", asc: false }, empty: /^no data/.test(d.basis) ? "Not enough history yet (see the basis below)." : "No dips right now." }),
+          d.items, { id: "dips", trust: true, sort: { key: "score", asc: false }, empty: /^no data/.test(d.basis) ? "Not enough history yet (see the basis below)." : "No dips right now." }),
         basisNote(d));
     } catch (e) { dipBody.replaceChildren(errorBox(e)); }
   };
@@ -1416,7 +1543,7 @@ function marketSignals() {
         { key: "days_of_cover", label: "Days of cover", num: true },
         { key: "at_stake_per_day", label: "Sales value/day", num: true, tip: "Estimated sales a day x usual price", render: (r) => money(r.at_stake_per_day) },
         { key: "samples", label: "Basis", render: (r) => h("span", { class: "sub" }, `${r.samples} ${d.mode === "daily" ? "days" : "snapshots"}`) }],
-        d.items, { id: "shortage", empty: /^no data/.test(d.basis) ? "Not enough history yet (see the basis below)." : "No shortages right now." }), basisNote(d)];
+        d.items, { id: "shortage", trust: true, empty: /^no data/.test(d.basis) ? "Not enough history yet (see the basis below)." : "No shortages right now." }), basisNote(d)];
     }),
     card(["Supply in / out", info("From consecutive Blizzard snapshots: new listings (auction ids not seen before) vs listings that left. Supply building tends to lead a price fall, draining a rise; a dump is a flood of new listings under the old cheapest price. An estimate.")],
       h("div", { class: "toolbar" }, h("label", {}, "Show", flowSel)), flowBody),
@@ -1483,7 +1610,7 @@ route("flips", "Flipping Opportunities", async () => {
     desc.textContent = meta.strategies[f.strategy].description;
     out.replaceChildren(loading("Evaluating items…"));
     try {
-      const d = await api("/api/flips?" + mq("&strategy=" + f.strategy + "&short=" + (f.short ? 1 : 0)));
+      const [d, real] = await Promise.all([api("/api/flips?" + mq("&strategy=" + f.strategy + "&short=" + (f.short ? 1 : 0))), realisedHistory()]);
       const riskN = { low: 0, medium: 1, high: 2 };
       const mp = f.minProfit ? parseMoney(f.minProfit) : 0;
       const showDemoted = store.get("flip.demoted", false);
@@ -1518,11 +1645,10 @@ route("flips", "Flipping Opportunities", async () => {
           { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
           { key: "est_days_to_sell", label: "Days to sell*", num: true, render: (r) => r.est_days_to_sell ?? "n/a" },
           { key: "liquidity", label: "Liquidity" }, { key: "risk", label: "Risk" },
-          { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
-          { key: "data_as_of", label: "Data", render: (r) => fresh(r.data_as_of) },
+          realisedCol((r) => real.items[+String(r.item_key).split(/[|:]/)[0]], "flip"),
           { key: "cart", label: "", render: (r) => Cart.button({ group: "flip", id: +r.item_key, name: r.name, q: r.units_available, max: r.buy_below, from: houseOf(state.market), to: houseOf(state.market), sell: r.expected_resale_unit,
             ...(r.units_available ? { price: r.acquisition_cost / r.units_available, profit: r.expected_net_profit / r.units_available, seen: r.data_as_of } : {}) }) }],
-          rows, { id: "flips", sort: { key: "expected_net_profit", asc: false }, detail: (r) => r.explanation.join("\n") + "\n\nAssumptions:\n- " + r.assumptions.join("\n- "),
+          rows, { id: "flips", trust: true, sort: { key: "expected_net_profit", asc: false }, detail: (r) => r.explanation.join("\n") + "\n\nAssumptions:\n- " + r.assumptions.join("\n- "),
             empty: "No opportunities with current data. Strategies need several days of history and fresh scans." }));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
@@ -1539,10 +1665,10 @@ route("flips", "Flipping Opportunities", async () => {
     plan.replaceChildren(loading());
     try {
       const p = await post("/api/capital-plan?" + mq(), { bankroll: bank.value || "0", reserve: reserve.value || "0", risk_tolerance: risk.value, strategy: strat.value });
-      plan.replaceChildren(h("p", { class: "note" }, "Investable ", money(p.summary.investable), " · per-item cap ", money(p.summary.per_item_cap), " · allocated ", money(p.summary.allocated), " · kept in reserve ", money(p.summary.reserve_kept), " · expected profit (estimate) ", money(p.summary.expected_profit)),
+      plan.replaceChildren(h("p", { class: "note" }, estTag(), " Investable ", money(p.summary.investable), " · per-item cap ", money(p.summary.per_item_cap), " · allocated ", money(p.summary.allocated), " · kept in reserve ", money(p.summary.reserve_kept), " · expected profit (estimate) ", money(p.summary.expected_profit)),
         table([{ key: "item_key", label: "Item" }, { key: "units", label: "Units", num: true }, { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
           { key: "expected_profit", label: "Exp. profit", num: true, render: (r) => money(r.expected_profit) }, { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) }, { key: "risk", label: "Risk" }],
-          p.allocations, { id: "alloc", empty: "Nothing to allocate under these rules." }));
+          p.allocations, { id: "alloc", trust: true, empty: "Nothing to allocate under these rules." }));
     } catch (err) { plan.replaceChildren(errorBox(err)); }
   }
   load();
@@ -1624,6 +1750,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
       const cap = f.capital.trim() ? parseMoney(f.capital) : 0;
       if (f.capital.trim() && !cap) { out.replaceChildren(h("div", { class: "card empty" }, "Couldn't read the capital. Use e.g. 500g, 120g 50s or 25000 (copper).")); return; }
       const sh = Math.min(100, Math.max(5, +f.share || 100)) / 100;
+      const realP = realisedHistory();
       const d = await api("/api/cross-ah?" + mq("&min_roi=" + roi + (cap ? `&capital=${cap}&max_share=${sh}&dir=${f.dir}&demand=${f.demand}&min_profit=${f.minProfit ? parseMoney(f.minProfit) : 0}&quest=${f.quest}&plan_from=${f.planFrom}${f.planFrom === "cart" ? "&cv=" + cartSig() : ""}` : "")));
       if (!d.pairs.length) {
         out.replaceChildren(h("div", { class: "card empty", role: "status" }, d.no_pair_reason || "Choose your faction or neutral market in the market selector (top right)."));
@@ -1635,6 +1762,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
         d.pairs.some((p) => !p.neutral_last_scan)
           ? h("p", { class: "note" }, "No neutral scan yet. Visit the auctioneer in Gadgetzan, Booty Bay or Everlook and run a scan with the addon; the Scanner tab shows \"Neutral house\" when it's detected. auctionhouse.fyi and the Blizzard API don't cover the neutral house, so its prices only come from your scans.")
           : null);
+      const real = await realP;
       const mp = f.minProfit ? parseMoney(f.minProfit) : 0;
       const rank = { unknown: -1, "none seen": 0, low: 1, medium: 2, high: 3 };
       const need = { any: -2, known: 0, low: 1, medium: 2, high: 3 }[f.demand || "any"];
@@ -1670,7 +1798,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
         h("div", { class: "grid g4" },
           h("div", {}, h("div", { class: "sub" }, "Spend"), h("div", { class: "kpi" }, money(p.spent))),
           h("div", {}, h("div", { class: "sub" }, "Left over"), h("div", { class: "kpi" }, money(p.left))),
-          h("div", {}, h("div", { class: "sub" }, "Expected profit"), h("div", { class: "kpi" }, money(p.profit))),
+          h("div", {}, h("div", { class: "sub" }, "Expected profit ", estTag()), h("div", { class: "kpi" }, money(p.profit))),
           h("div", {}, h("div", { class: "sub" }, "Return"), h("div", { class: "kpi" }, p.spent ? pct(p.profit / p.spent) : "n/a"))),
         suspect.length ? h("p", { class: "note", style: { color: "var(--warn)" } }, money(suspectProfit), ` of the expected profit comes from ${suspect.length} item${suspect.length === 1 ? "" : "s"} with a return above ${pct(CHECK_ROI)} (marked "check"). Returns that high usually mean a mispriced listing that may already be sold, or a stale scan. Look at the listing in game before buying; click the row for the numbers.`) : null,
         p.rows.length ? table([
@@ -1686,7 +1814,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
           { key: "roi", label: "ROI", num: true, render: roiCell },
           { key: "sell_demand", label: "Demand (sell side)", sortVal: (r) => (r.sell_demand && r.sell_demand.units_per_day) ?? -1, render: (r) => demandPill(r.sell_demand, r.units) },
           { key: "cart", label: "", render: (r) => { const o = d.opportunities.find((x) => x.item_key === r.item_key && x.direction === r.direction); return o ? cartButton(o, r.units, r.max_buy) : ""; } }],
-          p.rows, { id: "crossplan", sort: { key: "profit", asc: false }, detail: (r) => {
+          p.rows, { id: "crossplan", trust: { row: (r) => d.opportunities.find((x) => x.item_key === r.item_key && x.direction === r.direction) || r }, sort: { key: "profit", asc: false }, detail: (r) => {
             const o = d.opportunities.find((x) => x.item_key === r.item_key && x.direction === r.direction);
             return o ? o.explanation.join("\n") + "\n\nAssumptions:\n- " + o.assumptions.join("\n- ") : "";
           } })
@@ -1728,10 +1856,10 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
           { key: "sell_demand", label: "Demand (sell side)", sortVal: (r) => (r.sell_demand && r.sell_demand.units_per_day) ?? -1, render: (r) => demandPill(r.sell_demand, r.units) },
           { key: "buy_demand", label: "Buy side", sortVal: (r) => (r.buy_demand && r.buy_demand.units_per_day) ?? -1, render: (r) => demandPill(r.buy_demand) },
           { key: "risk", label: "Risk" },
-          { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
+          realisedCol((r) => real.items[+String(r.item_key).split(/[|:]/)[0]], "flip"),
           { key: "buy_observed_at", label: "Buy data", render: (r) => fresh(r.buy_observed_at, 6) },
           { key: "sell_observed_at", label: "Sell data", render: (r) => fresh(r.sell_observed_at, 6) }],
-          rows, { id: "cross", sort: { key: "profit", asc: false }, detail: (r) => r.explanation.join("\n") + questDetail(r.quest) + "\n\nAssumptions:\n- " + r.assumptions.join("\n- "),
+          rows, { id: "cross", trust: true, sort: { key: "profit", asc: false }, detail: (r) => r.explanation.join("\n") + questDetail(r.quest) + "\n\nAssumptions:\n- " + r.assumptions.join("\n- "),
             empty: "No profitable transfers with current data. Scan both houses within a few hours of each other for the best results." }));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
@@ -1892,6 +2020,10 @@ function planToCart(p, nm) {
 const crossPrice = (o) => o.units ? { price: o.cost / o.units, profit: o.profit_per_unit, seen: o.buy_observed_at } : {};
 const CHECK_FLAG = { moved_up: ["warn", "price up"], moved_down: ["ok", "price down"], over_limit: ["bad", "over your limit"],
   stale: ["warn", "stale data"], no_data: ["bad", "no data"], vendor: ["", "vendor"] };
+// a cart line's trust: the latest re-check's quote when there is one, else what the line was priced on
+const cartTrust = (c) => c.from === "vendor" ? { conf: 0.95, basis: "vendor", age: null }
+  : c.check && c.check.conf !== undefined ? c.check
+  : { conf: c.conf ?? null, basis: c.basis || null, observed_at: c.seen || null };
 function cartCard(onlyGroup) {
   const el = h("div", {});
   const threshold = h("input", { type: "number", min: 1, max: 500, step: 1, value: store.get("cart.threshold", 10), style: { width: "64px" }, title: "Flag lines whose price moved more than this" });
@@ -1962,7 +2094,7 @@ function cartCard(onlyGroup) {
           { key: "check", label: "Re-check", sortVal: (c) => (c.check ? c.check.flags.filter((f) => f !== "vendor").length : -1), render: checkCell },
           { key: "bought", label: "Bought", num: true, render: (c) => c.bought ? h("span", { class: c.bought >= c.q ? "pill good" : "" }, `${c.bought} / ${c.q}`) : h("span", { class: "sub" }, "–") },
           { key: "x", label: "", render: (c) => h("button", { title: "Remove", onclick: (e) => { e.stopPropagation(); Cart.remove(c); } }, "✕") }],
-          rows, { id: "cart." + g, rowClass: (c) => flagged(c) ? "flagged" : "" }));
+          rows, { id: "cart." + g, rowClass: (c) => flagged(c) ? "flagged" : "", trust: { row: cartTrust } }));
     });
     const totalP = sumProfit(items), anyProfit = items.some((c) => lineProfit(c) !== null);
     const checkedAt = Math.max(0, ...items.map((c) => (c.check && c.check.at) || 0));
@@ -2071,6 +2203,9 @@ function craftProfitCell(r) {
   return h("span", { title: `Valued at the shrunk price ${moneyText(sh.unit_value)} instead of ${moneyText(sh.raw_unit_value)} each: only a little history here, so the price is weighed against other houses and similar items (${sh.n_eff_days} effective days of evidence; own weight ${pct((sh.weights || {}).own ?? 0)}). At the raw price: ${moneyText(sh.raw_profit)}. The budget plan uses the same price.${dep} ${sh.basis || ""}`, style: { cursor: "help" } },
     money(r.profit), h("div", { class: "sub", style: { whiteSpace: "nowrap" } }, "shrunk ", money(sh.unit_value), " ← ", money(sh.raw_unit_value), ` · n≈${sh.n_eff_days}d`));
 }
+// a saved plan's line: its data was this old when saved, and the plan has aged since
+const savedAge = (x, p) => ({ age: x.age == null || !p.saved_at ? (p.saved_at ? (Date.now() - p.saved_at) / 1000 : null) : x.age + (Date.now() - p.saved_at) / 1000,
+  why: "Prices from when you saved the plan." });
 route("crafting", "Crafting Profits", async () => {
   if (!state.market) return noMarket();
   const ch = await charSelect("craft.char");
@@ -2110,7 +2245,7 @@ route("crafting", "Crafting Profits", async () => {
   };
   const tabsEl = h("div", { class: "tabs" });
   const out = h("div", {}, loading());
-  let data = null, tab = store.get("craft.tab", "best_immediate");
+  let data = null, real = { items: {}, recipes: {} }, tab = store.get("craft.tab", "best_immediate");
   const profSel = h("select", {}, h("option", { value: "" }, "All professions"));
   const summary = h("div", {});
   const ofProf = (rows) => (rows || []).filter((r) => !profSel.value || r.profession === profSel.value);
@@ -2129,7 +2264,7 @@ route("crafting", "Crafting Profits", async () => {
     if (tab === "undervalued_materials") {
       out.replaceChildren(table([{ key: "item_id", label: "Material", render: (r) => nm(r.item_id) }, { key: "market_value", label: "Now", num: true, render: (r) => money(r.market_value) },
         { key: "median_30d", label: "30d median", num: true, render: (r) => money(r.median_30d) }, { key: "discount", label: "Discount", num: true, render: (r) => pct(r.discount) },
-        { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], data.undervalued_materials, { id: "underv", empty: "No reagents trade 20%+ below their 30-day median." }));
+        { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], data.undervalued_materials, { id: "underv", trust: true, empty: "No reagents trade 20%+ below their 30-day median." }));
       return;
     }
     out.replaceChildren(table([
@@ -2142,9 +2277,8 @@ route("crafting", "Crafting Profits", async () => {
       { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
       { key: "break_even_unit_price", label: "Break-even", num: true, render: (r) => money(r.break_even_unit_price) },
       { key: "liquidity_units_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day of what it makes", render: (r) => r.liquidity_units_per_day ?? "n/a" },
-      { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
-      { key: "data_as_of", label: "Data", render: (r) => fresh(r.data_as_of) },
-      { key: "cart", label: "", render: craftButton }], ofProf(data[tab]), { id: "craft." + tab, detail: (r) => r.explain + (r.reasons.length ? "\n\nMarket flags: " + r.reasons.join("; ") : "")
+      realisedCol((r) => real.recipes[r.recipe_id], "unit sold"),
+      { key: "cart", label: "", render: craftButton }], ofProf(data[tab]), { id: "craft." + tab, trust: true, detail: (r) => r.explain + (r.reasons.length ? "\n\nMarket flags: " + r.reasons.join("; ") : "")
           + ((r.checks || []).length ? "\n\nPrice checks: " + r.checks.map((c) => c.detail).join("; ") : ""),
         empty: tab === "incomplete" ? "Every recipe is fully priced." : "No recipes in this list. Recipes come from your characters' profession windows (addon)." }));
   }
@@ -2164,7 +2298,7 @@ route("crafting", "Crafting Profits", async () => {
         { key: "made", label: "Made", num: true, render: (c) => h("span", { class: c.made >= c.crafts ? "pill good" : "" }, `${c.made || 0} / ${c.crafts}`) },
         { key: "units", label: "Makes", num: true, render: (c) => `${c.units} ${c.output_name || ""}` },
         { key: "crafter", label: "Crafted by", render: (c) => c.crafter || h("span", { class: "sub" }, "no character knows it yet") },
-        { key: "profit", label: "Expected profit", num: true, render: (c) => money(c.profit) }], p.crafts, { id: "savedcrafts" }),
+        { key: "profit", label: "Expected profit", num: true, render: (c) => money(c.profit) }], p.crafts, { id: "savedcrafts", trust: { of: (c) => savedAge(c, p) } }),
       h("h4", { style: { margin: "10px 0 4px" } }, "Materials"),
       table([{ key: "name", label: "Material", render: (m) => h("a", { href: "#/item/" + m.item_id }, m.name || String(m.item_id)) },
         { key: "buy", label: "To buy", num: true },
@@ -2173,7 +2307,7 @@ route("crafting", "Crafting Profits", async () => {
         { key: "pay_up_to", label: "Pay up to", num: true, render: (m) => money(m.pay_up_to) },
         { key: "for", label: "For", render: (m) => (m.for || []).map((f) => `${f.crafts}× ${f.recipe}`).join(", ") },
           { key: "send_to", label: "Send to", render: (m) => sendTo(m) },
-        { key: "in_cart", label: "", render: (m) => m.buy && !m.in_cart ? h("span", { class: "sub" }, "not in cart") : "" }], p.shopping, { id: "savedshop" }),
+        { key: "in_cart", label: "", render: (m) => m.buy && !m.in_cart ? h("span", { class: "sub" }, "not in cart") : "" }], p.shopping, { id: "savedshop", trust: { of: (m) => m.source === "vendor" ? { basis: "vendor", conf: 0.95 } : savedAge(m, p) } }),
       h("div", { class: "row", style: { justifyContent: "flex-end", gap: "6px", marginTop: "8px" } },
         h("button", { onclick: async () => { if (!await confirmBox("Clear your crafting plan? The cart keeps its items.", "Clear plan", { title: "Crafting plan" })) return; try { await post("/api/craft-plan/clear", {}); saved = null; paintSaved(); } catch (e) { toast(e.message); } } }, "Clear plan"),
         h("button", { title: "Put this plan's materials back in the cart (e.g. after clearing the cart)", onclick: async () => {
@@ -2199,7 +2333,9 @@ route("crafting", "Crafting Profits", async () => {
       const cap = capital.value ? parseMoney(capital.value) : "";
       if (capital.value && !cap) { out.replaceChildren(h("div", { class: "card empty" }, "Couldn't read the budget. Use e.g. 500g, 120g 50s or 25000 (copper).")); return; }
       const plan = cap && (planning || !saved);
+      const realP = realisedHistory();
       data = await api("/api/crafting?" + mq(`&method=${method.value}&character=${ch.value}&capital=${cap}` + (plan ? `&budget=${cap}&sell_days=${sellDays.value}&max_share=${Math.min(100, Math.max(5, +maxShare.value || 50)) / 100}&use_held=${useHeld.checked ? 1 : 0}&unverified=${unverified.checked ? 1 : 0}&exclude=${[...swaps.exclude].join(",")}&prefer=${[...swaps.prefer].join(",")}${maxCrafts.value ? `&max_crafts=${Math.max(1, Math.round(+maxCrafts.value))}` : ""}&profession=${encodeURIComponent(profSel.value || store.get("craft.prof", ""))}` : "")));
+      real = await realP;
       planEl.replaceChildren(data.budget_plan ? budgetCard(data.budget_plan) : "");
       if (data.budget_plan) planEl.scrollIntoView({ block: "nearest" });
       const keep = profSel.value || store.get("craft.prof", "");
@@ -2259,7 +2395,7 @@ route("crafting", "Crafting Profits", async () => {
       h("div", { class: "grid g4" },
         h("div", {}, h("div", { class: "sub" }, "Buy materials for"), h("div", { class: "kpi" }, money(p.spend))),
         h("div", {}, h("div", { class: "sub" }, "Left over"), h("div", { class: "kpi" }, money(p.left))),
-        h("div", {}, h("div", { class: "sub" }, "Expected profit"), h("div", { class: "kpi" }, money(p.profit))),
+        h("div", {}, h("div", { class: "sub" }, "Expected profit ", estTag()), h("div", { class: "kpi" }, money(p.profit))),
         h("div", {}, h("div", { class: "sub" }, "Crafts"), h("div", { class: "kpi" }, String(p.crafts.reduce((a, c) => a + c.crafts, 0))))),
       p.crafts.length ? h("div", {},
         h("h4", { style: { margin: "12px 0 4px" } }, "What to craft"),
@@ -2273,7 +2409,7 @@ route("crafting", "Crafting Profits", async () => {
           { key: "demand_per_day", label: "Demand", num: true, sortVal: (c) => c.demand_per_day ?? -1, render: (c) => demandCell(c) },
           { key: "crafter", label: "Crafted by", render: (c) => c.crafter ? h("span", { title: c.crafters.length > 1 ? "Also known by: " + c.crafters.slice(1).join(", ") : "" }, c.crafter + (c.crafters.length > 1 ? ` +${c.crafters.length - 1}` : "")) : h("span", { class: "sub" }, "no character knows it yet") },
           { key: "capped_by", label: "Stopped by", render: (c) => c.capped_by || "budget / price" },
-          { key: "swap", label: "", render: (c) => swapControl(c, p) }], p.crafts, { id: "craftbudget" }),
+          { key: "swap", label: "", render: (c) => swapControl(c, p) }], p.crafts, { id: "craftbudget", trust: true }),
         swapNotes(p), craftCapitalSection(p),
         h("h4", { style: { margin: "12px 0 4px" } }, "Shopping list"),
         table([{ key: "name", label: "Material", render: (s) => h("a", { href: "#/item/" + s.item_id }, s.name || nmb(s.item_id)) },
@@ -2282,7 +2418,7 @@ route("crafting", "Crafting Profits", async () => {
           { key: "source", label: "From", render: (s) => s.source === "vendor" ? "vendor" : s.not_listed_now ? h("span", { class: "warn", title: "Not listed right now: costed at its usual price" }, "AH (not listed now)") : "AH" },
           { key: "pay_up_to", label: "Pay up to", num: true, render: (s) => money(s.pay_up_to) },
           { key: "est_cost", label: "Est. cost", num: true, render: (s) => money(s.est_cost) },
-          { key: "send_to", label: "Send to", render: (s) => sendTo(s) },], p.shopping, { id: "craftshop" }),
+          { key: "send_to", label: "Send to", render: (s) => sendTo(s) },], p.shopping, { id: "craftshop", trust: { of: (s) => s.source === "vendor" ? { basis: "vendor", conf: 0.95 } : {} } }),
         h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "8px" } },
           h("button", { class: "primary", onclick: addAll }, saved ? "Replace my plan & add to cart" : "Save plan & add to cart")))
         : h("div", { class: "empty" }, "Nothing worth crafting with this budget right now: no fully priced recipe makes money at the prices you'd pay."),
@@ -2356,7 +2492,7 @@ route("planner", "Profession Planner", async () => {
       out.replaceChildren(
         h("div", { class: "grid g4" },
           card("Skill", h("div", { class: "kpi" }, `${d.current} → ${p.target}`), h("div", { class: "sub" }, who)),
-          card(["Expected cost", info("Materials minus what the items you make are worth (see the toolbar), plus learning costs (recipe items from the AH; trainer fees once the addon has seen the trainer). Expected values: luck changes how many crafts each point takes.")],
+          card(["Expected cost", estTag(), info("Materials minus what the items you make are worth (see the toolbar), plus learning costs (recipe items from the AH; trainer fees once the addon has seen the trainer). Expected values: luck changes how many crafts each point takes.")],
             h("div", { class: "kpi" }, p.reachable ? money(p.total_cost) : "—"),
             h("div", { class: "sub" }, p.reachable ? ["materials ", money(p.materials_cost), " · learning ", money(p.learn_cost)] : `Can't get past ${p.blocked_at}: no priced recipe gives points there`),
             p.reachable && p.gross_cost !== undefined ? h("div", { class: "sub", title: "Gross = materials for the expected crafts; credit = what the made items are worth with your 'What you make' choice (only down to zero per craft); net = gross − credit" },
@@ -2377,7 +2513,7 @@ route("planner", "Profession Planner", async () => {
             { key: "learn", label: "Learn", render: (l) => l.kind === "gather" ? h("span", { class: "sub", title: l.learn_note || "" }, "node colours: Classic values") : h("span", { title: l.learn_note || "" }, l.learn === "known" ? "known" : l.learn === "auto" ? "with the profession" : l.learn === "item" ? ["recipe item ", money(l.learn_cost)] : [l.orange_estimated ? `trainer (~${l.bands[0]})` : `trainer (${l.bands[0]})`, l.learn_cost ? [" ", money(l.learn_cost)] : ""]) },
             { key: "reagents", label: "Materials", render: (l) => h("span", { class: "sub" }, Object.entries(l.reagents).map(([i, q]) => `${q}× ${(d.shopping.find((m) => String(m.item_id) === i) || {}).name || "item " + i}`).join(", ")) },
             { key: "x", label: "", render: (l) => l.kind === "gather" ? "" : h("button", { title: "Leave this recipe out and re-plan", onclick: () => { removed.add(l.recipe_id); load(); } }, "✕") }],
-            legs, { id: "lvlroute", sort: { key: "range", asc: true }, empty: "No route." }),
+            legs, { id: "lvlroute", trust: { row: (l) => l.kind === "gather" ? { conf: null, basis: null, age: null } : trustCombine(Object.keys(l.reagents || {}).map((i) => d.shopping.find((m) => String(m.item_id) === i))) }, sort: { key: "range", asc: true }, empty: "No route." }),
           removed.size ? h("p", { class: "note" }, `Left out by you: ${removed.size} recipe${removed.size > 1 ? "s" : ""}. `, h("a", { href: "javascript:void 0", onclick: () => { removed = new Set(); load(); } }, "Put them all back")) : null),
         madeCard(legs),
         card(["Shopping list", info("Expected quantities for the whole route (round up a little for bad luck). 'You have' counts what your characters hold in bags, bank and mail. Vendor items use the price the addon saw, else the game's usual vendor price.")],
@@ -2385,7 +2521,7 @@ route("planner", "Profession Planner", async () => {
             { key: "qty", label: "Expected", num: true }, { key: "have", label: "You have", num: true },
             { key: "buy", label: "Buy", num: true, render: (m) => h("strong", {}, String(Math.max(0, m.buy - (m.have || 0)))) },
             { key: "source", label: "From" }, { key: "unit", label: "Each", num: true, render: (m) => money(m.unit) },
-            { key: "cost", label: "Cost", num: true, render: (m) => money(m.cost) }], d.shopping, { id: "lvlshop", empty: "Nothing to buy." }),
+            { key: "cost", label: "Cost", num: true, render: (m) => h("span", {}, money(m.cost), m.estimate ? h("span", { class: "sub", title: m.note || "" }, " est.") : "") }], d.shopping, { id: "lvlshop", trust: { of: (m) => m.source === "vendor" ? { basis: "vendor", conf: m.conf ?? 0.95 } : {} }, empty: "Nothing to buy." }),
           h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "8px" } }, h("button", { class: "primary", onclick: shopCart }, "Add to cart"))),
         card("How it's worked out", h("ul", {}, d.assumptions.map((a) => h("li", {}, a)))),
         d.excluded.length ? card(["Left out", info("Recipes the planner couldn't use. Recipe items that aren't on the AH (drops, quests, limited vendors) are left out because their cost can't be known; materials with no price leave their recipe out rather than counting them as free.")],
@@ -2455,14 +2591,14 @@ route("farming", "Farming Rankings", async () => {
   const tabsEl = h("div", { class: "tabs", role: "tablist" }), out = h("div");
   const T = [["highest_gph", "Highest GPH"], ["low_level", "Low level"], ["mid_level", "Mid level"], ["level_60", "Level 60"], ["cloth", "Cloth"], ["profession_materials", "Profession mats"], ["raw_gold", "Raw gold"]];
   let tab = store.get("farm.tab", "highest_gph");
-  const cols = [{ key: "zone", label: "Zone" }, { key: "median_net_gph", label: "Net GPH (est.)", num: true, render: (x) => money(x.median_net_gph), tip: "Median over your sessions: coin + items at market value − AH cut − consumables" },
-    { key: "realized_gph", label: "Realised GPH", num: true, render: (x) => realisedCell(x.realized_gph, x.sold_share), tip: "What actually came in over all your sessions here: " + (d.realized_basis || "") },
+  const cols = [{ key: "zone", label: "Zone" }, { key: "median_net_gph", label: "Net GPH (estimate)", num: true, render: (x) => h("span", {}, money(x.median_net_gph), estTag("est")), tip: "Estimate: median over your sessions of coin + items at TODAY'S market value − AH cut − consumables (assumes the loot sells)" },
+    { key: "realized_gph", label: "Realised GPH (actual)", num: true, render: (x) => realisedCell(x.realized_gph, x.sold_share), tip: "What actually came in over all your sessions here: " + (d.realized_basis || "") },
     { key: "median_raw_gph", label: "Raw coin GPH", num: true, render: (x) => money(x.median_raw_gph), tip: "Observed looted coin only" },
     { key: "sessions", label: "Sessions", num: true }, { key: "hours", label: "Hours", num: true }, { key: "category", label: "Type" },
-    { key: "levels", label: "Levels", render: (x) => x.levels.join(", ") || "?" }, { key: "evidence", label: "Evidence" }, { key: "data_as_of", label: "Prices", render: (x) => fresh(x.data_as_of) }];
+    { key: "levels", label: "Levels", render: (x) => x.levels.join(", ") || "?" }, { key: "evidence", label: "Evidence", render: (x) => `${x.sessions} recorded session${x.sessions === 1 ? "" : "s"}; loot valued at today's prices` }, { key: "data_as_of", label: "Prices", render: (x) => fresh(x.data_as_of) }];
   function show() {
     tabsEl.replaceChildren(...T.map(([k, l]) => h("button", { class: tab === k ? "on" : "", role: "tab", "aria-selected": tab === k ? "true" : "false", onclick: () => { tab = k; store.set("farm.tab", k); show(); } }, l)));
-    out.replaceChildren(table(cols, r[tab], { id: "farm." + tab, empty: "No recorded sessions in this category. Record sessions in game with /gi start and /gi stop." }));
+    out.replaceChildren(table(cols, r[tab], { id: "farm." + tab, trust: { of: () => ({ confTip: "How many of your sessions back it: n / (n + 2), at most 0.85" }) }, empty: "No recorded sessions in this category. Record sessions in game with /gi start and /gi stop." }));
   }
   show();
   return h("div", { class: "grid" }, h("p", { class: "note" }, r.note), tabsEl, out,
@@ -2472,14 +2608,14 @@ route("farming", "Farming Rankings", async () => {
       { key: "item_value", label: "Item value (market)", num: true, render: (x) => money(x.item_value) },
       { key: "est_ah_fees", label: "AH fees", num: true, render: (x) => money(x.est_ah_fees) },
       { key: "gph_raw", label: "Raw GPH", num: true, render: (x) => money(x.gph_raw) },
-      { key: "gph_net_estimated", label: "Net GPH (est.)", num: true, render: (x) => money(x.gph_net_estimated) },
+      { key: "gph_net_estimated", label: "Net GPH (estimate)", num: true, render: (x) => h("span", {}, money(x.gph_net_estimated), estTag("est")) },
       { key: "realized_sales", label: "AH sales (matched)", num: true, tip: "Your AH sales of the items looted in this session (auction mail, after the cut), matched first-in first-out",
         render: (x) => x.realized && x.realized.units_sold ? h("span", { title: `${x.realized.units_sold} of ${x.realized.units_looted} units sold` + (x.realized.units_sold_no_amount ? ` (${x.realized.units_sold_no_amount} without an amount in the mail)` : "") }, money(x.realized.ah_sales))
           : h("span", { class: "sub", title: "No AH sale of these items recorded since the session (the addon reads sales from your mailbox)" }, "none yet") },
-      { key: "realized_gph", label: "Realised GPH", num: true, sortVal: (x) => x.realized ? x.realized.realized_gph : null, tip: "Coin looted + matched AH sales − consumables, per hour",
+      { key: "realized_gph", label: "Realised GPH (actual)", num: true, sortVal: (x) => x.realized ? x.realized.realized_gph : null, tip: "Coin looted + matched AH sales − consumables, per hour",
         render: (x) => x.realized ? realisedCell(x.realized.realized_gph, x.realized.sold_share) : h("span", { class: "sub" }, "–") },
       { key: "item_value_priced_share", label: "Priced", num: true, render: (x) => pct(x.item_value_priced_share) }], d.sessions,
-      { id: "sessions", detail: (x) => "Assumptions:\n- " + x.assumptions.join("\n- ") + (x.unpriced_items.length ? "\nUnpriced items: " + x.unpriced_items.join(", ") : "") })));
+      { id: "sessions", trust: { of: () => ({ confTip: "One session: n / (n + 2) = 0.33" }) }, detail: (x) => "Assumptions:\n- " + x.assumptions.join("\n- ") + (x.unpriced_items.length ? "\nUnpriced items: " + x.unpriced_items.join(", ") : "") })));
 });
 
 // ── 8. Farming routes ────────────────────────────────────────────────────────
@@ -2828,15 +2964,15 @@ route("portfolio", "Investment Portfolio", async () => {
     catch (x) { err.textContent = "Couldn't add: " + x.message; }
   };
   return h("div", { class: "grid" },
-    h("div", { class: "grid g4" }, card("Open cost basis", h("div", { class: "kpi" }, money(d.open_cost))), card("Open value (live prices)", h("div", { class: "kpi" }, money(d.open_value_live)), h("div", { class: "sub" }, d.note)),
-      card("Unrealized", h("div", { class: "kpi" }, money(d.open_value_live - d.open_cost)), h("div", { class: "sub" }, "Before AH cut; stale positions excluded")),
-      card(["Realised", info("Closed positions: what came in (after the AH cut) minus what you paid. Write-offs count as a loss of their cost.")], h("div", { class: "kpi" }, money(d.realized_total ?? 0)), h("div", { class: "sub" }, `${closed.length} closed position${closed.length === 1 ? "" : "s"}`))),
-    card("Open positions", table(base.concat([{ key: "current_value", label: "Value now", num: true, render: (r) => money(r.current_value) },
-      { key: "unrealized", label: "Unrealized", num: true, render: (r) => money(r.unrealized) }, { key: "price_observed_at", label: "Price seen", render: (r) => fresh(r.price_observed_at) },
-      { key: "act", label: "", render: actions }]), open, { id: "pos", empty: "No open positions. Add items you're holding as investments below." })),
+    h("div", { class: "grid g4" }, card(["Open cost basis", actTag("paid")], h("div", { class: "kpi" }, money(d.open_cost))), card(["Open value (live prices)", estTag()], h("div", { class: "kpi" }, money(d.open_value_live)), h("div", { class: "sub" }, d.note)),
+      card(["Unrealized", estTag()], h("div", { class: "kpi" }, money(d.open_value_live - d.open_cost)), h("div", { class: "sub" }, "Before AH cut; stale positions excluded")),
+      card(["Realised", actTag(), info("Closed positions: what came in (after the AH cut) minus what you paid. Write-offs count as a loss of their cost.")], h("div", { class: "kpi" }, money(d.realized_total ?? 0)), h("div", { class: "sub" }, `${closed.length} closed position${closed.length === 1 ? "" : "s"}`))),
+    card("Open positions", table(base.concat([{ key: "current_value", label: "Value now (estimate)", num: true, render: (r) => money(r.current_value) },
+      { key: "unrealized", label: "Unrealized (estimate)", num: true, render: (r) => money(r.unrealized) }, { key: "price_observed_at", label: "Price seen", render: (r) => fresh(r.price_observed_at) },
+      { key: "act", label: "", render: actions }]), open, { id: "pos", trust: true, empty: "No open positions. Add items you're holding as investments below." })),
     closed.length ? card("Closed positions", table(base.concat([{ key: "status", label: "Result", render: (r) => STATUS[r.status] || r.status },
       { key: "unit_sale", label: "Got per unit", num: true, render: (r) => r.status === "sold" ? money(r.unit_sale) : "" },
-      { key: "realized", label: "Realised", num: true, render: (r) => h("span", { class: (r.realized ?? 0) >= 0 ? "up" : "down" }, money(r.realized)) },
+      { key: "realized", label: "Realised (actual)", num: true, render: (r) => h("span", { class: (r.realized ?? 0) >= 0 ? "up" : "down" }, money(r.realized)) },
       { key: "closed_at", label: "Closed", render: (r) => r.closed_at ? new Date(r.closed_at).toLocaleDateString() : "", sortVal: (r) => r.closed_at || 0 },
       { key: "act", label: "", render: actions }]), closed, { id: "pos.closed", sort: { key: "closed_at", asc: false } })) : null,
     card("Add position", h("form", { class: "inline", novalidate: true, onsubmit: submit },
@@ -2858,7 +2994,7 @@ route("characters", "Characters", async () => {
   const basisLine = (by) => Object.entries(by || {}).sort((x, y) => y[1] - x[1]).map(([b, v]) => `${WORTH_BASIS[b] ? WORTH_BASIS[b][1] : b} ${moneyText(v)}`).join(" · ");
   const acct = A ? card(["Account net worth", info(A.note)],
     h("div", { class: "row", style: { gap: "28px", flexWrap: "wrap", alignItems: "flex-end" } },
-      h("div", {}, h("div", { class: "kpi" }, money(A.net_worth)), h("div", { class: "sub" }, "gold + stock (estimate)")),
+      h("div", {}, h("div", { class: "kpi" }, money(A.net_worth)), h("div", { class: "sub" }, "gold + stock ", estTag())),
       h("div", {}, h("div", { class: "kpi", style: { fontSize: "16px" } }, money(A.gold)), h("div", { class: "sub" }, `gold on ${A.gold_known} of ${A.characters} character${A.characters === 1 ? "" : "s"}`)),
       h("div", {}, h("div", { class: "kpi", style: { fontSize: "16px" } }, money(A.stock_value)), h("div", { class: "sub" }, "stock: ", basisLine(A.by_basis) || "nothing priced")),
       A.unpriced_types ? h("div", {}, h("div", { class: "kpi warn", style: { fontSize: "16px" } }, String(A.unpriced_types)), h("div", { class: "sub" }, "item types unpriced (not counted)")) : null),
@@ -2880,7 +3016,7 @@ route("characters", "Characters", async () => {
           ...(w ? [{ key: "unit_value", label: "Each", num: true, render: (r) => r.unit_value === null ? h("span", { class: "sub" }, "–") : money(r.unit_value) },
             { key: "value", label: "Stack value", num: true, render: (r) => r.value === null ? h("span", { class: "sub" }, "unpriced") : money(r.value) },
             { key: "basis", label: "Basis", sortVal: (r) => r.basis || "z", render: (r) => basisPill(r.basis, r) }] : [])],
-          inv, { id: "inv" + c.character_id, sort: w ? { key: "value", asc: false } : null })));
+          inv, { id: "inv" + c.character_id, trust: !!w, sort: w ? { key: "value", asc: false } : null })));
   })));
 });
 
@@ -3082,7 +3218,7 @@ route("shuffles", "Profession Shuffles", async () => {
               Cart.addMany(b); const inter = (r.crafts || []).filter((c) => c.intermediate).length;
               toast(`Added ${b.length} item${b.length === 1 ? "" : "s"} for ${n} ${nm(r.start_item)}${inter ? `, incl. materials for ${inter} intermediate craft${inter === 1 ? "" : "s"}` : ""}`); } }, "+ Cart") }],
           d.shuffles.filter((r) => (!multiOnly.checked || r.steps > 1) && demandRank(r.demand) >= ({ any: -2, known: 0, low: 1, medium: 2, high: 3 }[f.demand || "any"])),
-          { id: "shuffles", sort: { key: "profit_per_run", asc: false },
+          { id: "shuffles", trust: true, sort: { key: "profit_per_run", asc: false },
             detail: (r) => [`For ${n} ${nm(r.start_item)} bought at ${moneyText(r.buy.value)} each (${KIND[r.buy.kind]}${r.buy.basis ? ", " + r.buy.basis : ""}) = ${moneyText(r.buy.value * n)}:`,
               ...tree(r.route, n, 0, []), ...shoppingText(r, n), "", `Expected profit: ${moneyText(r.profit_per_unit * n)} (${pct(r.roi)} ROI). Estimates from current prices — check them before buying a large batch.`,
               demandText(r.demand, n),
@@ -3201,7 +3337,7 @@ route("vendorflips", "Vendor Flips", async () => {
         { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
         { key: "roi", label: "ROI", num: true, render: (r) => r.roi === null ? "n/a" : pct(r.roi) },
         { key: "cart", label: "", render: (r) => Cart.button({ group: "vendor", id: r.item_id, name: r.name, q: r.units, max: r.max_unit, from: houseOf(state.market), to: "vendor", sell: r.vendor_sell }) }],
-        d.ah_to_vendor, { id: "tovendor", sort: { key: "profit", asc: false }, empty: "Nothing listed below vendor price in the latest scan." })),
+        d.ah_to_vendor, { id: "tovendor", trust: true, sort: { key: "profit", asc: false }, empty: "Nothing listed below vendor price in the latest scan." })),
     card(["Buy from a vendor, sell on the AH", info(`Unlimited-stock vendor items that actually sell on the AH for more than they cost after the ${pct(d.cut_rate)} cut. Sell price = what the item left the AH at over the last 7 days (auctions bought, or cancelled, between hourly snapshots), never above today's asking price. Vendor prices come from the addon (open merchants) or Everloot.`)],
       table([
         { key: "name", label: "Item", render: (r) => h("span", {}, h("a", { href: "#/item/" + r.item_id }, r.name || "item " + r.item_id), r.warn ? h("span", { class: "pill warn", title: r.warn }, " check") : null) },
@@ -3214,7 +3350,7 @@ route("vendorflips", "Vendor Flips", async () => {
         { key: "supply_days", label: "Stock listed", num: true, render: (r) => r.supply_days == null ? "" : h("span", { title: `${r.units_listed ?? 0} listed ÷ ${r.sold_per_day}/day` }, r.supply_days + " d") },
         { key: "cheapest_age_h", label: "Cheapest up for", num: true, render: (r) => r.cheapest_age_h == null ? "" : h("span", { class: r.cheapest_age_h >= 24 ? "warn" : "" }, Math.round(r.cheapest_age_h) + " h") },
         { key: "cart", label: "", render: (r) => Cart.button({ group: "vendor_ah", id: r.item_id, name: r.name, q: r.suggest_units || 1, max: r.vendor_price, from: "vendor", to: houseOf(state.market), sell: r.ah_value }) }],
-        d.vendor_to_ah, { id: "fromvendor", sort: { key: "profit_per_day", asc: false }, empty: "No vendor item currently sells on the AH for more than it costs." }),
+        d.vendor_to_ah, { id: "fromvendor", trust: true, sort: { key: "profit_per_day", asc: false }, empty: "No vendor item currently sells on the AH for more than it costs." }),
       (d.vendor_to_ah_skipped || []).length ? h("div", { class: "sub" }, "Skipped: " + d.vendor_to_ah_skipped.map((r) => `${r.reason} (${r.count})`).join(" · ")) : null,
       h("p", { class: "note" }, "Sells/day: estimated units sold per day (bought out of stacks, or gone before they could expire, weighted for cancels). Profit/day assumes you get 25% of those sales (or your measured share where known).")),
     h("p", { class: "note" }, d.notes.join(" · ")));
@@ -3303,22 +3439,22 @@ route("myauctions", "My Auctions", async () => {
       { key: "undercut", label: "Status", sortVal: (r) => r.status === "sold" ? 2 : r.undercut ? 0 : 1, render: (r) => r.status === "sold" ? h("span", { class: "pill ok" }, "sold") : r.undercut ? h("span", { class: "pill bad", title: `${r.units_ahead ?? "?"} unit(s) listed cheaper` }, "undercut " + moneyText(r.undercut_by)) : h("span", { class: "pill" }, "cheapest") },
       { key: "units_ahead", label: "Units cheaper", num: true },
       { key: "time_left_h", label: "Time left", num: true, render: (r) => r.time_left_h == null ? "" : r.time_left_h + " h" },
-      { key: "net", label: "Pays (after cut)", num: true, render: (r) => money(r.net) },
+      { key: "net", label: "Pays (after cut)", num: true, tip: "Sold: what the sale paid (actual). Active: what it pays if it sells at your price (estimate).", render: (r) => h("span", {}, money(r.net), r.status === "sold" ? actTag("sold") : estTag("est")) },
       { key: "cost_each", label: "Paid each", num: true, render: (r) => money(r.cost_each) },
-      { key: "expected_profit", label: "Expected profit", num: true, render: (r) => r.expected_profit == null ? "" : h("span", { class: r.expected_profit >= 0 ? "up" : "down" }, money(r.expected_profit)) },
+      { key: "expected_profit", label: "Profit (sold: actual · active: expected)", num: true, render: (r) => r.expected_profit == null ? "" : h("span", { class: r.expected_profit >= 0 ? "up" : "down" }, money(r.expected_profit), r.status === "sold" ? actTag() : estTag("est")) },
       { key: "deposit_risk", label: "Deposit*", num: true, tip: "Expected deposit cost: this listing's deposit is lost if it expires, and each relist pays another (taken off Expected profit)", sortVal: (r) => r.deposit_risk && r.deposit_risk.known ? r.deposit_risk.cost : -1, render: (r) => r.status === "sold" ? "" : depositCell(r.deposit_risk) },
       { key: "days_to_sell", label: "Days to sell", num: true, tip: "Units listed cheaper plus yours, at a quarter of the low end of estimated sales" },
       { key: "seen_at", label: "Seen", render: (r) => age(r.seen_at) }],
-      rows, { id: "myauctions", sort: { key: "undercut", asc: true } }));
+      rows, { id: "myauctions", trust: { of: (r) => r.status === "sold" ? { why: "Sold: the amount is what your auction mail says came in." } : {} }, sort: { key: "undercut", asc: true } }));
   }
   [who, only].forEach((x) => x.addEventListener("change", paint));
   paint();
   return h("div", { class: "grid" },
     h("div", { class: "grid g4" },
       card("Active auctions", h("div", { class: "kpi" }, String(d.active)), h("div", { class: "sub" }, `${d.undercut} undercut`)),
-      card(["Would pay", info("What your active auctions pay if they sell at your price, after the AH cut.")], h("div", { class: "kpi" }, money(d.listed_value))),
-      card("Sold, in the mailbox", h("div", { class: "kpi" }, money(d.sold_waiting))),
-      card(["Expected profit", info("For items the Flip Tracker knows what you paid for, after the expected deposit cost where it can be estimated.")], h("div", { class: "kpi" }, money(d.expected_profit)),
+      card(["Would pay", estTag(), info("What your active auctions pay if they sell at your price, after the AH cut.")], h("div", { class: "kpi" }, money(d.listed_value))),
+      card(["Sold, in the mailbox", actTag()], h("div", { class: "kpi" }, money(d.sold_waiting))),
+      card(["Expected profit", estTag(), info("For items the Flip Tracker knows what you paid for, after the expected deposit cost where it can be estimated.")], h("div", { class: "kpi" }, money(d.expected_profit)),
         d.deposit_cost ? h("div", { class: "sub", title: DEPOSIT_FORMULA }, "expected deposit cost −", money(d.deposit_cost), " (estimate)") : null)),
     h("div", { class: "toolbar" }, h("label", {}, "Character", who), h("label", {}, "Show", only)),
     card(["Your auctions", info(d.note)], tbl));
@@ -3345,7 +3481,7 @@ route("disenchant", "Disenchanting", async () => {
         h("div", { class: "grid g4" },
           card("Items worth disenchanting", h("div", { class: "kpi" }, String(rows.length)), h("div", { class: "sub" }, `from the scan ${age(d.scan_at)}`)),
           card("Buy them all for", h("div", { class: "kpi" }, money(cost)), h("div", { class: "sub" }, `${rows.reduce((a, r) => a + r.units, 0)} items`)),
-          card(["Expected profit", info("Average outcome over many disenchants, materials sold at their market value after the AH cut. Few disenchants can come out lower (or higher, with a shard).")], h("div", { class: "kpi" }, money(tot)), h("div", { class: "sub" }, `ROI ${cost ? pct(tot / cost) : "n/a"}`)),
+          card(["Expected profit", estTag(), info("Average outcome over many disenchants, materials sold at their market value after the AH cut. Few disenchants can come out lower (or higher, with a shard).")], h("div", { class: "kpi" }, money(tot)), h("div", { class: "sub" }, `ROI ${cost ? pct(tot / cost) : "n/a"}`)),
           card("Disenchant data", h("div", { class: "sub" }, d.table), !d.has_enchanter ? h("div", { class: "sub", style: { color: "var(--warn)" } }, "None of your characters has Enchanting yet.") : null)),
         card(["Buy to disenchant", info("Weapons and armour listed below what disenchanting them is worth. 'Buy ≤' leaves your minimum return; click a row for the materials.")],
           table([
@@ -3362,7 +3498,7 @@ route("disenchant", "Disenchanting", async () => {
             { key: "profit", label: "Profit", num: true, render: (r) => h("span", { class: "up" }, money(r.profit)) },
             { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
             { key: "vendor_better", label: "", render: (r) => r.vendor_better ? h("span", { class: "pill warn", title: `A vendor pays ${moneyText(r.vendor_sell)}: more than disenchanting` }, "vendor it") : "" }],
-            rows, { id: "detable", sort: { key: "profit", asc: false }, empty: "Nothing on the AH right now is worth more disenchanted than it costs.",
+            rows, { id: "detable", trust: true, sort: { key: "profit", asc: false }, empty: "Nothing on the AH right now is worth more disenchanted than it costs.",
               detail: (r) => `${r.band}. Average per disenchant:\n` + r.materials.map((m) => `  ${m.per} × ${m.name || m.item_id} @ ${m.unit ? moneyText(m.unit) : "no price"}`).join("\n") })),
         h("p", { class: "note" }, d.notes.join(" · ") + "."));
     } catch (e) { out.replaceChildren(errorBox(e)); }
@@ -3468,7 +3604,7 @@ route("upgrades", "Upgrades for you", async () => {
         { key: "house", label: "House", render: (r) => HOUSE_NAME[r.house] || r.house || "" },
         { key: "listing_age_h", label: "Listed", num: true, tip: "How long the cheapest listing has been up (by auction id)", render: (r) => r.listing_age_h === null ? "–" : `${r.listing_age_h} h` }];
       const slotCards = Object.entries(bySlot).sort((a, b) => a[1][0].slot - b[1][0].slot).map(([nm, rows]) =>
-        card([`${nm}`, info("Ranked by upgrade per gold.")], table(cols, rows, { id: "upslot", sort: { key: "per_gold", asc: false } })));
+        card([`${nm}`, info("Ranked by upgrade per gold.")], table(cols, rows, { id: "upslot", trust: true, sort: { key: "per_gold", asc: false } })));
       const exList = Object.entries(d.excluded || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v} ${k}`).join(" · ");
       out.replaceChildren(
         h("div", { class: "grid g4" },
@@ -3484,7 +3620,7 @@ route("upgrades", "Upgrades for you", async () => {
             { key: "stats_source", label: "Stats", render: (r) => h("span", { class: "sub" }, r.stats_source || "stats vary") },
             { key: "req_level", label: "Level", num: true }, { key: "price", label: "Price", num: true, render: (r) => money(r.price) }, { key: "house", label: "House", render: (r) => HOUSE_NAME[r.house] || "" },
             { key: "cart", label: "", render: (r) => Cart.button({ group: "upgrade", id: r.item_id, name: r.name, q: 1, max: r.price, from: r.house || houseOf(r.market_id), to: "", sell: 0, market: r.market_id, why: "upgrade? stats vary by suffix", price: r.price }) }],
-            d.vary, { id: "upvary", sort: { key: "price", asc: true } })) : null,
+            d.vary, { id: "upvary", trust: true, sort: { key: "price", asc: true } })) : null,
         card(["What you wear", info("From the addon: your equipped items per slot. Stats: what the game showed the addon for your exact item (in game), else Forever's client data (game files).")], gear),
         weightsCard(d),
         statsCheckCard(d.stats_check, L),
@@ -3533,9 +3669,11 @@ route("shopping", "Shopping List", async () => {
       const nm = (id) => d.names[String(id)] || "item " + id;
       out.replaceChildren(
         h("div", { class: "grid g3" },
-          card("Materials cost", h("div", { class: "kpi" }, money(d.total_cost)), h("div", { class: "sub" }, "buying everything below")),
-          card("Products worth", h("div", { class: "kpi" }, money(d.produce_net)), h("div", { class: "sub" }, `after the ${pct(d.cut_rate)} AH cut`)),
-          card("Expected profit", h("div", { class: "kpi" }, money(d.produce_net - d.total_cost)), h("div", { class: "sub" }, "estimate at current prices"))),
+          card("Materials cost", h("div", { class: "kpi" }, money(d.total_cost)), h("div", { class: "sub" }, d.complete === false ? "some lines are estimates (see the badges)" : "buying everything below")),
+          card(["Products worth", estTag()], h("div", { class: "kpi" }, money(d.produce_net)), h("div", { class: "sub" }, `after the ${pct(d.cut_rate)} AH cut`)),
+          card(["Expected profit", estTag()], h("div", { class: "kpi" }, d.complete === false ? money(null) : money(d.expected_profit ?? (d.produce_net - d.total_cost))),
+            h("div", { class: "sub" }, d.complete === false ? (d.profit_note || "no expected profit: not everything can be bought now") : "estimate at current prices; assumes it sells"),
+            h("div", { class: "kpi-trust" }, trustBadge(d)))),
         card("Buy", table([
           { key: "item", label: "Material", render: (r) => h("a", { href: "#/item/" + r.item }, nm(r.item)) },
           { key: "qty", label: "Qty", num: true },
@@ -3544,7 +3682,7 @@ route("shopping", "Shopping List", async () => {
           { key: "total", label: "Total", num: true, render: (r) => money(r.total) },
           { key: "units_listed", label: "Listed now", num: true, render: (r) => r.units_listed ?? "n/a" },
           { key: "from_listings", label: "Based on", render: (r) => r.source === "AH" ? (r.from_listings ? "current listings" : (r.ah_basis || "") + " × qty") : r.source === "vendor" ? "vendor price" : "no price" }],
-          d.buy, { id: "shopbuy" })),
+          d.buy, { id: "shopbuy", trust: { of: (r) => r.source === "vendor" ? { basis: "vendor", conf: 0.95 } : {} } })),
         card(["Crafts", info("Your crafts, plus intermediate materials that are cheaper to craft yourself than to buy (only with recipes your characters know).")], table([
           { key: "recipe", label: "Recipe" }, { key: "crafts", label: "Times", num: true },
           { key: "profession", label: "Profession" }, { key: "known_by", label: "Known by", render: (r) => h("span", { class: "pii" }, r.known_by || "not known by your characters") },
@@ -3590,7 +3728,7 @@ route("myitems", "My Items", async () => {
           r.verdict === "auction" ? "Auction" : r.verdict === "disenchant" ? "Disenchant" : "Vendor") },
       { key: "days_to_sell", label: "Days to sell*", num: true, render: (r) => r.days_to_sell ?? "" },
       { key: "where", label: "Where", sortVal: (r) => Object.keys(r.where).length, render: (r) => h("span", { class: "pii" }, Object.entries(r.where).map(([k, v]) => `${k}: ${v}`).join(" · ")) }],
-      d.items, { id: "myitems", sort: { key: "value", asc: false }, empty: "Nothing recorded yet. The addon records bags at login/logout, the bank when you open it and your auctions when you open the AH." }),
+      d.items, { id: "myitems", trust: true, sort: { key: "value", asc: false }, empty: "Nothing recorded yet. The addon records bags at login/logout, the bank when you open it and your auctions when you open the AH." }),
     h("p", { class: "note" }, "* Days to sell the quantity you hold, assuming you capture 25% of estimated demand (or your measured share; the estimate counts cancellations as sales, so it's optimistic)."));
 });
 
@@ -3718,7 +3856,7 @@ function scorecardRulesCard() {
 }
 
 // Capital-time ranking (flipping/capital.py): profit per gold per day, quarter-Kelly sizes, test buys.
-function capitalTable(r, extraCols = []) {
+function capitalTable(r, extraCols = [], trustRow = null) {
   const e = r.estimate || {};
   const g = r.gold_snapshot || {};
   return h("div", {},
@@ -3742,7 +3880,7 @@ function capitalTable(r, extraCols = []) {
       { key: "group_label", label: "Group" },
       { key: "suggested_units", label: "Buy", num: true, render: (x) => h("strong", { title: x.full_units ? `up to ${x.full_units} once it sells` : "" }, `${x.suggested_units} of ${x.units}`) },
       { key: "suggested_cost", label: "Cost", num: true, render: (x) => money(x.suggested_cost) },
-      { key: "limited_by", label: "Limited by" }], r.rows, { id: "capitalrank", sort: { key: "profit_per_gold_day", asc: false }, empty: "Nothing to rank." }),
+      { key: "limited_by", label: "Limited by" }], r.rows, { id: "capitalrank", trust: trustRow ? { row: trustRow } : true, sort: { key: "profit_per_gold_day", asc: false }, empty: "Nothing to rank." }),
     r.left_out ? h("p", { class: "note" }, r.left_out) : null,
     h("p", { class: "note" }, ...r.notes.map((n) => h("span", {}, "· " + n + " "))));
 }
@@ -3777,7 +3915,7 @@ function craftCapitalSection(p) {
     body.replaceChildren(loading());
     try {
       const r = await post("/api/capital-rank/crafts", { crafts: p.crafts.map((c) => ({ recipe_id: c.recipe_id, name: c.name, crafts: c.crafts, cost: c.cost, profit: c.profit, output_item: c.output_item, days_to_sell: c.days_to_sell })) });
-      body.replaceChildren(capitalTable(r));
+      body.replaceChildren(capitalTable(r, [], (x) => p.crafts.find((c) => String(c.recipe_id) === String(x.key)) || x));
     } catch (e) { body.replaceChildren(errorBox(e)); }
   } }, "Rank by gold per day (¼-Kelly)");
   return h("div", { style: { marginTop: "8px" } }, btn, body);

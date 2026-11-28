@@ -262,7 +262,7 @@ def test_overview_and_advisor_dont_recommend_the_stale_craft(worlds):
     bc = svc.overview(M)["best_craft"]
     assert bc["name"] == "Widget" and all(k in bc for k in TRUST_KEYS)
     text = Advisor(svc).ask("what should I craft?", character_id=cid).get("answer") or ""
-    assert "Widget" in text and "data 30 min ago" in text
+    assert "Widget" in text and "data 30 min old" in text and re.search(r"confidence \d\.\d\d \((high|medium|low)\)", text)
 
 
 # ── falling markets ────────────────────────────────────────────────────────

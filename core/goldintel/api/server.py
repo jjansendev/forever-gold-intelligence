@@ -313,11 +313,29 @@ class App:
 
     def item_hours(self, s: Services, q: dict, b, key: str) -> dict:
         from ..market.hours import item_profile
-        return item_profile(s.repo, self.market(s, q, True), key, s.clock(), **self._hours_args(q))
+        m = self.market(s, q, True)
+        return self._hours_trust(s, m, item_profile(s.repo, m, key, s.clock(), **self._hours_args(q)))
 
     def house_hours(self, s: Services, q: dict, b) -> dict:
         from ..market.hours import house_profile
-        return house_profile(s.repo, self.market(s, q, True), s.clock(), **self._hours_args(q))
+        m = self.market(s, q, True)
+        return self._hours_trust(s, m, house_profile(s.repo, m, s.clock(), **self._hours_args(q)))
+
+    HOURS_CONF = {"high": 0.8, "medium": 0.55, "low": 0.3}
+
+    def _hours_trust(self, s: Services, market_id: str, out: dict) -> dict:
+        """Trust fields of an hour-of-day profile (P3-03): the price pattern's confidence (no reliable
+        pattern: 0.2), the age of the newest Blizzard snapshot of the house, an estimate."""
+        from ..trust_rows import snapshot_trust
+        if not out:
+            return out
+        p = out.get("price") or {}
+        conf = self.HOURS_CONF.get(p.get("confidence"), 0.2 if out.get("days") else 0.0)
+        last = s.repo.one("SELECT MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND complete=1 "
+                          "AND source!='ahfyi'", (market_id,))
+        out["trust"] = snapshot_trust(conf, last["t"] if last else None, s.clock(),
+                                      provisional=not out.get("available"), estimate=True)
+        return out
 
     def market(self, s: Services, q: dict, required: bool = False) -> str | None:
         m = q.get("market") or s.default_market()
@@ -709,9 +727,12 @@ class App:
         from ..gear.rules import FILTER_SLOTS
         if slot and slot not in FILTER_SLOTS:
             raise ApiError(400, "slot must be one of: " + ", ".join(FILTER_SLOTS))
-        return upgrades(s, cid, m, neutral=q.get("neutral") == "1", slot=slot,
-                        max_price=_int(q, "max_price"), discount_only=q.get("discount_only") == "1",
-                        level_ahead=max(0, min(3, _int(q, "level_ahead", 0) or 0)))
+        out = upgrades(s, cid, m, neutral=q.get("neutral") == "1", slot=slot,
+                       max_price=_int(q, "max_price"), discount_only=q.get("discount_only") == "1",
+                       level_ahead=max(0, min(3, _int(q, "level_ahead", 0) or 0)))
+        _buy_trust(s, (out or {}).get("rows") or [])
+        _buy_trust(s, (out or {}).get("vary") or [])
+        return out
 
     def upgrade_weights(self, s, q, b):
         """Save your stat weights for a class and spec ({class, spec, weights}); weights null = back to the defaults."""
@@ -1346,7 +1367,10 @@ class App:
         except ValueError:
             raise ApiError(400, "rise and days must be numbers") from None
         try:
-            return plan(s, self.market(s, q, True), int(eid), max(0.0, min(rise, 5.0)), max(1.0, min(days, 30.0)))
+            m = self.market(s, q, True)
+            out = plan(s, m, int(eid), max(0.0, min(rise, 5.0)), max(1.0, min(days, 30.0)))
+            _buy_trust(s, (out or {}).get("items") or [], market_id=m, estimate=True)
+            return out
         except KeyError:
             raise ApiError(404, "no such event") from None
 
@@ -2263,6 +2287,23 @@ def start_background_sync(db_path: str) -> threading.Thread | None:
 
     _sync_thread = supervisor.spawn("sync", loop)
     return _sync_thread
+
+
+def _buy_trust(s: Services, rows: list[dict], limit: int = 300, *, market_id: str | None = None,
+               estimate: bool = False) -> None:
+    """Trust fields (P3-03) on rows you'd BUY at the row's `market_id` (or `market_id`): upgrades, event
+    stock. The shared buy quote's conf, age, basis, and its flags as `trust_flags` (the rows keep their own
+    `flags`); `estimate` adds that flag (a scenario's sale price is a projection)."""
+    from ..market.quote import TrustModel
+    tms: dict = {}
+    for r in rows[:limit]:
+        m, k = r.get("market_id") or market_id, r.get("item_key") or r.get("item_id")
+        if not m or k is None:
+            continue
+        tm = tms.setdefault(m, TrustModel(s.repo, s.h, m, s.clock()))
+        q = tm.buy_price(str(k))
+        r.update(quote=q.to_dict(), conf=q.confidence, age=q.age_s, trust_basis=q.basis,
+                 trust_flags=list(q.flags) + (["estimate"] if estimate else []))
 
 
 def main() -> None:

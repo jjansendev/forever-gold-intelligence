@@ -1,28 +1,100 @@
-// UI smoke test: loads every dashboard section, fails on load errors or console errors.
-// Usage: BASE=http://127.0.0.1:8765 PLAYWRIGHT_PATH=playwright node tools/ui_smoke.js
+// UI smoke test: loads every dashboard section, fails on load errors or console errors, and checks the
+// trust badge (P3-03, GI-041): on every recommendation page each row of each recommendation table
+// (table[data-rec]) carries a badge (.trust: confidence, data age, basis, flags), and the page shows at
+// least one badge unless it says it has nothing to show (.empty).
+// Usage: BASE=http://127.0.0.1:8765 PLAYWRIGHT_PATH=playwright [CHROME=/usr/bin/google-chrome] node tools/ui_smoke.js
 const { chromium } = require(process.env.PLAYWRIGHT_PATH || 'playwright');
+const BASE = process.env.BASE || 'http://127.0.0.1:8765';
+const OUT = process.env.OUT || '/tmp';
+
+// every route of web/app.js; REC = the ones that recommend something (a badge on every row)
+const ROUTES = ['overview', 'auction', 'item/9000001', 'swing', 'tracker', 'crafttracker', 'events', 'posting', 'intel', 'flips',
+  'cross', 'cart', 'crafting', 'planner', 'farming', 'routes', 'ledger', 'portfolio', 'characters', 'advisor', 'shuffles',
+  'alerts', 'vendorflips', 'myauctions', 'disenchant', 'upgrades', 'shopping', 'myitems', 'stockhealth', 'scorecard', 'guides', 'settings'];
+const REC = new Set(['overview', 'item/9000001', 'swing', 'intel', 'flips', 'cross', 'cart', 'crafting', 'planner', 'farming',
+  'portfolio', 'characters', 'shuffles', 'vendorflips', 'myauctions', 'disenchant', 'upgrades', 'shopping', 'myitems']);
+
+async function settle(page, ms = 15000) {
+  // lazy cards (briefing, hours, signals) fill in after the page: wait until nothing is loading
+  const t0 = Date.now();
+  await page.waitForTimeout(500);
+  while (Date.now() - t0 < ms) {
+    const busy = await page.locator('#view .loading').count();
+    if (!busy) break;
+    await page.waitForTimeout(300);
+  }
+  await page.waitForTimeout(300);
+}
+
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : {});
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   const errors = [];
   let failed = false;
-  page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
-  page.on('pageerror', e => errors.push('PAGEERROR ' + e.message));
-  const routes = ['overview','auction','item/9000001','intel','flips','cross','crafting','planner','shuffles','shopping','vendorflips','alerts','myitems','scorecard','farming','routes','ledger','portfolio','characters','upgrades','guides','advisor','settings'];
-  for (const r of routes) {
-    await page.goto((process.env.BASE || 'http://127.0.0.1:8765') + '/#/' + r);
-    await page.waitForTimeout(900);
+  // the browser's own favicon.ico request (the app has no icon) is not an app error
+  const failed404 = [];
+  page.on('response', (r) => { if (r.status() >= 400) failed404.push(r.url()); });
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    if (/Failed to load resource/.test(m.text()) && failed404.length && failed404.every((u) => /\/favicon\.ico$/.test(u))) return;
+    errors.push(m.text());
+  });
+  page.on('pageerror', (e) => errors.push('PAGEERROR ' + e.message));
+  await page.goto(BASE + '/#/overview');
+  await settle(page);
+  // something to price on the Shopping list and in the Cart (both are empty on a fresh database)
+  await page.evaluate(async () => {
+    try {
+      const r = await (await fetch('/api/recipe-names')).json();
+      if (r.length && !(JSON.parse(localStorage.getItem('gi.shopping.list') || '[]')).length)
+        localStorage.setItem('gi.shopping.list', JSON.stringify([{ rid: r[0].recipe_id, n: 2 }]));
+    } catch (e) { /* no recipes: the page shows its empty state */ }
+  });
+  for (const r of ROUTES) {
+    await page.goto(BASE + '/#/' + r);
+    await settle(page);
+    if (r === 'cart') {
+      const n = await page.evaluate(() => (typeof Cart !== 'undefined' ? Cart.items.length : -1));
+      if (n === 0) {
+        await page.evaluate(() => Cart.add({ group: 'item', id: 9000001, name: 'Sample Ore', q: 5, max: 2000, from: houseOf(state.market), to: '', sell: 1500 }));
+        await settle(page);
+      }
+    }
     const txt = await page.locator('#view').innerText();
     const bad = /Could not load|Display error/.test(txt);
+    let trustNote = '';
+    if (REC.has(r)) {
+      const t = await page.evaluate(() => {
+        const rows = [...document.querySelectorAll('#view table[data-rec] > tbody > tr:not(.detail)')];
+        const missing = rows.filter((tr) => !tr.querySelector('.trust'));
+        const badges = [...document.querySelectorAll('#view .trust')];
+        // every badge says a confidence level, an age and (where known) a basis
+        const incomplete = badges.filter((b) => !b.querySelector('.t-conf') || !b.querySelector('.t-age') || !b.getAttribute('title'));
+        // a stale or diverging row is de-emphasised and never labelled live
+        const staleLive = badges.filter((b) => b.classList.contains('t-stale') && /live scan/.test(b.textContent));
+        const staleRowsNotDim = rows.filter((tr) => tr.querySelector('.trust.t-stale') && !tr.classList.contains('t-deemph'));
+        return { rows: rows.length, missing: missing.length, badges: badges.length, incomplete: incomplete.length,
+          staleLive: staleLive.length, staleRowsNotDim: staleRowsNotDim.length, empty: document.querySelectorAll('#view .empty').length,
+          levels: badges.reduce((a, b) => { a[b.dataset.trust] = (a[b.dataset.trust] || 0) + 1; return a; }, {}) };
+      });
+      const ok = t.missing === 0 && t.incomplete === 0 && t.staleLive === 0 && t.staleRowsNotDim === 0 && (t.badges > 0 || t.empty > 0);
+      if (!ok) failed = true;
+      trustNote = ` trust: ${t.badges} badges, ${t.rows} rec rows (${t.missing} without a badge), levels ${JSON.stringify(t.levels)}`
+        + (t.incomplete ? `, ${t.incomplete} incomplete` : '') + (t.staleLive ? `, ${t.staleLive} stale shown live` : '')
+        + (t.staleRowsNotDim ? `, ${t.staleRowsNotDim} stale rows not de-emphasised` : '')
+        + (!t.badges && t.empty ? ' (empty state)' : '') + (ok ? '' : '  <-- TRUST FAIL');
+    }
     if (bad) failed = true;
-    console.log(r.padEnd(14), bad ? 'ERROR: ' + txt.slice(0,160).replace(/\n/g,' ') : 'ok (' + txt.length + ' chars)');
-    await page.screenshot({ path: (process.env.OUT || '/tmp') + '/shot_' + r.replace('/','_') + '.png', fullPage: false });
+    console.log(r.padEnd(14), bad ? 'ERROR: ' + txt.slice(0, 160).replace(/\n/g, ' ') : 'ok (' + txt.length + ' chars)', trustNote);
+    await page.screenshot({ path: OUT + '/shot_' + r.replace('/', '_') + '.png', fullPage: false });
   }
   // advisor interaction
-  await page.goto((process.env.BASE || 'http://127.0.0.1:8765') + '/#/advisor'); await page.waitForTimeout(600);
+  await page.goto(BASE + '/#/advisor'); await page.waitForTimeout(600);
   await page.fill('textarea', 'What should I flip today?');
-  await page.click('button.primary'); await page.waitForTimeout(1500);
-  await page.screenshot({ path: (process.env.OUT || '/tmp') + '/shot_advisor_chat.png' });
+  await page.click('button.primary'); await page.waitForTimeout(2500);
+  const ans = await page.locator('#view').innerText();
+  if (/flip/i.test(ans) && /Top flips/.test(ans) && !/confidence \d\.\d\d/.test(ans)) { failed = true; console.log('advisor: a flip answer without a confidence  <-- TRUST FAIL'); }
+  await page.screenshot({ path: OUT + '/shot_advisor_chat.png' });
   console.log('console errors:', errors.length ? errors : 'none');
   if (failed || errors.length) process.exitCode = 1;
   await browser.close();

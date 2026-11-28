@@ -47,6 +47,12 @@ Rules you must follow:
    flips data lists it. Crafting turns materials into a DIFFERENT item; farming gathers items for free.
 7. Money in the data is in copper per single item (1g = 100s = 10000c). Write amounts as gold/silver/copper,
    e.g. 150 copper -> "1s 50c each", 160000 copper -> "16g". Never write forms like "150/c".
+8. Every number you use has a confidence and an age in the data: `conf` (0-1; high >= 0.7, medium >= 0.4,
+   low below), `age` (how old the data behind it is), `basis` (live scan, last seen, N-day median, vendor,
+   recorded sessions) and `flags`. Say the confidence and the data age for EVERY number you quote, e.g.
+   "profit 3g (estimate; confidence 0.62 medium, data 40 min old)". A row flagged stale or diverging is not
+   the current AH price: say so and never call it "AH now". Farming gold per hour is an ESTIMATE from your
+   recorded sessions with the loot valued at today's prices; only `realized_gph` is what actually came in.
 Keep answers short and plain (under about 150 words unless the user asks for detail); use simple
 bullet lists, no tables. Quote amounts exactly as they appear in the data rather than working out new totals."""
 
@@ -79,7 +85,9 @@ def build_tools(svc: Services, market_id: str | None, character_id: int | None, 
             key = hits[0]["item_key"]
         d = svc.item_detail(mk, key, days=30)
         a = d["analysis"]
-        return {"item_key": key, "name": a["name"], "market_value": a["market_value"], "live": a["live"],
+        slimq = lambda q: {k: q.get(k) for k in ("value", "basis", "label", "confidence", "age_s", "flags")} if q else None
+        return {"buy_quote": slimq(d.get("buy_quote")), "sell_quote": slimq(d.get("sell_quote")),
+                "item_key": key, "name": a["name"], "market_value": a["market_value"], "live": a["live"],
                 "observed_at": a["observed_at"], "source": a["source"], "median_30d": a["hist_median_30d"],
                 "avg_30d": a["hist_avg_30d"], "days_of_history": a["days_of_history"], "trends": a["trends"],
                 "volatility_30d": a["volatility_30d"], "units_listed": a["units"],
@@ -105,7 +113,9 @@ def build_tools(svc: Services, market_id: str | None, character_id: int | None, 
     def list_farms(limit: int = 5):
         f = svc.farming(need_market())
         return {"top": f["rankings"]["highest_gph"][:limit], "note": f["rankings"]["note"],
-                "sessions_recorded": len(f["sessions"])}
+                "sessions_recorded": len(f["sessions"]),
+                "basis": "estimate: recorded sessions, loot valued at today's prices after the AH cut; "
+                         "realized_gph = coin + your matched AH sales - consumables (actual)"}
 
     def list_cross_ah_flips(limit: int = 5):
         d = svc.cross_ah(need_market())
@@ -154,7 +164,8 @@ def build_tools(svc: Services, market_id: str | None, character_id: int | None, 
               "limit": {"type": "integer"}}, list_gold_guides),
         Tool("list_crafts", "Most profitable crafts for the selected character, undervalued materials.",
              {"limit": {"type": "integer"}}, list_crafts),
-        Tool("list_farms", "Farming zones ranked by OBSERVED gold per hour from recorded sessions.",
+        Tool("list_farms", "Farming zones ranked by gold per hour from your recorded sessions: an ESTIMATE (loot "
+             "valued at today's prices, after the AH cut); realized_gph is what actually came in.",
              {"limit": {"type": "integer"}}, list_farms),
         Tool("get_character", "Selected character: level, faction, gold, professions.", {}, get_character),
         Tool("ledger_summary", "Income, expenses and balances over N days (observed transactions).",
@@ -321,6 +332,45 @@ def prune_unverified(text: str, nums: set[int]) -> tuple[str, int]:
     return "\n\n".join(kept), removed
 
 
+# ── trust words (P3-03, GI-109 part) ───────────────────────────────────────
+BASIS_WORDS = {"live": "live scan", "last_seen": "last price seen", "median": "median", "vendor": "vendor price",
+               "user": "your cost", "crafted": "crafted cost", "sessions": "your recorded sessions", "none": "no price"}
+FLAG_WORDS = {"stale": "stale: not the current AH price", "diverging": "last seen and median disagree",
+              "thin": "few listings", "lone_high": "only a few listed", "provisional": "short history",
+              "falling": "falling market", "short_depth": "not enough listed", "not_listed": "not listed now",
+              "no_price": "part unpriced", "estimate": "estimate", "rough": "rough data"}
+
+
+def conf_level(c: float | None) -> str:
+    return "unrated" if c is None else "high" if c >= 0.7 else "medium" if c >= 0.4 else "low"
+
+
+def trust_words(r: dict, now: int, ts_key: str = "data_as_of") -> str:
+    """'confidence 0.62 (medium), data 40 min old, from the live scan; flags: stale' for one row: the shared
+    trust fields (conf/age/basis/flags, market/quote.py), falling back to confidence / a timestamp."""
+    c = r.get("conf", r.get("confidence"))
+    c = None if c is None else float(c)
+    a = r.get("age")
+    if a is None and r.get(ts_key):
+        a = max(0, (now - int(r[ts_key])) // 1000)
+    if a is None:
+        age = "data age unknown"
+    else:
+        h = a / 3600
+        age = (f"data {a / 60:.0f} min old" if h < 2 else f"data {h:.1f} h old" if h < 48 else f"data {h / 24:.0f} days old")
+    b = r.get("quote_basis") or r.get("trust_basis") or r.get("basis")
+    bw = BASIS_WORDS.get(b) if isinstance(b, str) else None
+    if b == "median" and isinstance(r.get("quote"), dict) and r["quote"].get("days"):
+        bw = f"{r['quote']['days']}-day median"
+    fl = [FLAG_WORDS[f] for f in (r.get("trust_flags") or r.get("flags") or []) if isinstance(f, str) and f in FLAG_WORDS]
+    out = (f"confidence {c:.2f} ({conf_level(c)})" if c is not None else "confidence unrated") + f", {age}"
+    if bw:
+        out += f", from the {bw}"
+    if fl:
+        out += "; " + ", ".join(fl)
+    return out
+
+
 # ── advisor ────────────────────────────────────────────────────────────────
 class Advisor:
     MAX_TOOL_ROUNDS = 5
@@ -358,7 +408,16 @@ class Advisor:
             h = (now - ms) / 3_600_000
             return f"{h * 60:.0f} min ago" if 0 <= h < 2 else f"{h:.1f} h ago" if 0 <= h < 48 else f"{h / 24:.0f} days ago"
 
+        def age_s_words(sec: float) -> str:
+            return age(now - int(sec) * 1000)
+
         def pack(o: Any, key: str = "") -> Any:
+            if key in ("age", "age_s") and isinstance(o, (int, float)) and not isinstance(o, bool):
+                return age_s_words(o)                 # seconds since the data was observed (trust fields)
+            if key in ("quote", "sell_quote", "buy_quote") and isinstance(o, dict):
+                o = {k: o.get(k) for k in ("value", "basis", "label", "confidence", "age_s", "flags", "notes")}
+            if key == "parts":
+                return None                           # the confidence's factors: noise for the model
             if isinstance(o, dict):
                 out = {}
                 for k, v in o.items():
@@ -516,13 +575,10 @@ class Advisor:
         ql = q.lower()
         lines: list[str] = []
 
-        def fresh(ts):
-            if not ts:
-                return "unknown time"
+        def trust(r, ts_key="data_as_of"):
             # data times are the newest raw observation, never in the future (market/quote.py, GI-002);
-            # clamp anyway so a clock skew can't print "-53 min ago"
-            mins = max(0.0, (self.svc.clock() - ts) / 60000)
-            return f"{mins:.0f} min ago" if mins < 120 else f"{mins / 60:.1f} h ago"
+            # trust_words clamps ages at 0 so a clock skew can't print "-53 min ago"
+            return trust_words(r, self.svc.clock(), ts_key)
 
         if any(w in ql for w in ("flip", "undervalued", "buy", "invest", "stockpile", "turn", "low-risk", "low risk")):
             m = re.search(r"(\d[\d,]*)\s*(g|gold)", ql)
@@ -534,7 +590,8 @@ class Advisor:
                                  f" expected profit {format_copper(cp['summary']['expected_profit'])} (estimate).")
                     for a in cp["allocations"][:5]:
                         lines.append(f"- {a['item_key']}: buy {a['units']} for {format_copper(a['cost'])}, expected"
-                                     f" profit {format_copper(a['expected_profit'])}, risk {a['risk']}")
+                                     f" profit {format_copper(a['expected_profit'])} (estimate), risk {a['risk']}, "
+                                     f"{trust(a)}")
             f = self._call(tools, "list_flips", {"limit": 5}, results, calls)
             opps = f.get("opportunities") if isinstance(f, dict) else None
             if opps:
@@ -542,8 +599,8 @@ class Advisor:
                 for o in opps:
                     lines.append(f"- {o.get('name') or o['item_key']}: buy {o['units_available']} at or below "
                                  f"{format_copper(o['buy_below'])} (cost {format_copper(o['acquisition_cost'])}), "
-                                 f"expected net {format_copper(o['expected_net_profit'])}, ROI {o['roi']:.0%}, "
-                                 f"risk {o['risk']}, data {fresh(o['data_as_of'])}, confidence {o['confidence']:.2f}.")
+                                 f"expected net {format_copper(o['expected_net_profit'])} (estimate), ROI {o['roi']:.0%}, "
+                                 f"risk {o['risk']}, {trust(o)}.")
             else:
                 lines.append("No flips pass the current strategy's filters with the data I have"
                              + (f" ({f['error']})." if isinstance(f, dict) and f.get("error") else "."))
@@ -555,9 +612,7 @@ class Advisor:
                 for r in best:
                     lines.append(f"- {r['name']} ({r['profession']}): materials {format_copper(r['material_cost'])}, "
                                  f"net revenue {format_copper(r['net_revenue'])}, profit {format_copper(r['profit'])}, "
-                                 f"data {fresh(r['data_as_of'])}, confidence {r['confidence']:.2f}"
-                                 + (f", priced from {r['basis'].replace('_', ' ')}" if r.get("basis") not in (None, "live") else "")
-                                 + (f" ({', '.join(r['flags'])})" if r.get("flags") else "") + ".")
+                                 f"{trust(r)}.")
             else:
                 lines.append("I have no profitable, fully priced recipes. Open your profession windows in game so the "
                              "addon records your recipes, and scan the Auction House.")
@@ -565,10 +620,12 @@ class Advisor:
             fm = self._call(tools, "list_farms", {"limit": 5}, results, calls)
             top = fm.get("top") if isinstance(fm, dict) else None
             if top:
-                lines.append("Best farms from your recorded sessions (observed):")
+                lines.append("Best farms from your recorded sessions (estimates: loot valued at today's prices):")
                 for z in top:
-                    lines.append(f"- {z['zone']}: median {format_copper(z['median_net_gph'])}/h net estimate over "
-                                 f"{z['sessions']} session(s), {z['hours']} h recorded.")
+                    real = (f"; actually came in {format_copper(z['realized_gph'])}/h"
+                            if z.get("realized_gph") is not None else "; no sales matched yet")
+                    lines.append(f"- {z['zone']}: median {format_copper(z['median_net_gph'])}/h net (estimate) over "
+                                 f"{z['sessions']} session(s), {z['hours']} h recorded{real}; {trust(z)}.")
             else:
                 lines.append("No farming sessions recorded yet, so I can't rank farms from real data. Use /gi start and "
                              "/gi stop in game to record sessions.")

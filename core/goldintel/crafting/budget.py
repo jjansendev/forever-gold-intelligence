@@ -213,7 +213,9 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
                                     ("demand (borrowed from other houses)" if p["shrunk_demand"] else "demand")
                                     if p["demand_known"] else "unknown demand (3 crafts)"),
                        "checks": [c for c in r.get("checks") or [] if c["level"] != "info"],
-                       "chosen": p["pref"], **_demand(r, r["outputs"][0]["expected_qty"] * p["crafts"])})
+                       "chosen": p["pref"], **_demand(r, r["outputs"][0]["expected_qty"] * p["crafts"]),
+                       # the recipe row's trust fields (market/quote.py), shown on the line (P3-03)
+                       **{k: r.get(k) for k in ("quote", "conf", "age", "basis", "flags") if k in r}})
         for x in r["reagents"]:
             n = need.setdefault(x["item_id"], {"item_id": x["item_id"], "name": (names or {}).get(str(x["item_id"])),
                                                "need": 0, "source": "vendor" if (x["method"] or "").startswith("vendor") else "auction",

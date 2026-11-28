@@ -224,5 +224,8 @@ def undervalued_materials(repo: SQLiteRepository, history: HistoryService, recip
                 if disc >= threshold and not any(f.code == "possible_manipulation" for f in a.flags):
                     out.append({"item_id": rg.item_id, "market_value": a.market_value,
                                 "median_30d": a.hist_median_30d, "discount": round(disc, 4),
-                                "days_of_history": a.days_of_history, "observed_at": a.observed_at})
+                                "days_of_history": a.days_of_history, "observed_at": a.observed_at,
+                                # trust fields (P3-03): a live price; the analysis' own confidence
+                                "conf": a.confidence, "age": max(0, (now - a.observed_at) // 1000), "basis": "live",
+                                "flags": ["thin"] if any(f.code == "thin_market" for f in a.flags) else []})
     return sorted(out, key=lambda x: -x["discount"])
