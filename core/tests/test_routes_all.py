@@ -145,6 +145,8 @@ CASES = [
     # read pages
     ("GET", "/api/status", {}, None, 200, lambda r, e: r["default_market"] == HORDE),
     ("GET", "/api/version", {}, None, 200, lambda r, e: "version" in r),
+    ("GET", "/api/privacy", {}, None, 200, lambda r, e: "cloud_llm_allowed" in r and "stored_player_names" in r),
+    ("POST", "/api/privacy/purge-names", {}, {}, 200, lambda r, e: r.get("stored_player_names") == 0 and "purged" in r),
     ("GET", "/api/markets", {}, None, 200, lambda r, e: {m["market_id"] for m in r} >= {HORDE, NEUTRAL}),
     ("GET", "/api/overview", M, None, 200, None),
     ("GET", "/api/items", {**M, "limit": 5}, None, 200, lambda r, e: 0 < len(r) <= 5),
@@ -416,7 +418,6 @@ def test_pages_work_on_an_old_layout_database(sample, tmp_path, monkeypatch):
     app = App(db)
     repo = app.services().repo
     assert repo.observation_index_is_old()
-    env = {"app": app}
     failed = {}
     for c in CASES:
         method, path, q, body, want, check = c
