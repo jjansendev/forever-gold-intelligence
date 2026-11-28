@@ -2034,6 +2034,13 @@ class Services:
             ench = row["skill"] if row else None
         # leveling Enchanting now, or the character has it: they may keep the materials
         keep = profession.lower() == "enchanting" or ench is not None
+        # GI-049: disenchant credit only when someone on the account can disenchant it (best Enchanting skill)
+        acct = self.repo.one("SELECT MAX(cp.skill) s FROM character_profession cp JOIN profession p USING (profession_id) "
+                             "WHERE p.name='Enchanting'")
+        acct_ench = acct["s"] if acct and acct["s"] is not None else None
+        if profession.lower() == "enchanting" and ench is None:
+            acct_ench = acct_ench if acct_ench is not None else 0      # leveling it now: from scratch
+        best_ench = max(x for x in (ench, acct_ench) if x is not None) if (ench is not None or acct_ench is not None) else None
         price_cache: dict = {}
         from .crafting.valuation import LastSeenProvider
         last_seen = LastSeenProvider(self.h, market_id, self.clock())
@@ -2064,7 +2071,11 @@ class Services:
                 ah = {"each_gross": sp.value, "each": int(sp.value * (1 - cut)), "value": int(sp.value * (1 - cut)) * qty,
                       "basis": f"{METHOD_LABEL.get(sp.method, sp.method)}, after the {round(cut * 100)}% AH cut",
                       "observed_at": sp.observed_at} if sp else None
-                de = de_value(facts, qty, table, mat_price, cut=cut, keep_mats=keep, enchanting_skill=ench, names=mname)
+                de = de_value(facts, qty, table, mat_price, cut=cut, keep_mats=keep, enchanting_skill=best_ench, names=mname)
+                de["credited"] = bool(best_ench is not None and de.get("skill_ok") is not False)
+                if not de["credited"] and de.get("value"):
+                    de["note"] = ("informational only: " + (de.get("needs") or "no character on the account has Enchanting")
+                                  + ", so it isn't credited")
                 de["table"] = table_label
                 cache[key] = {"item_id": item_id, "name": self._iname(item_id, item_info, cat_items), "qty": qty,
                               "quality": facts.get("quality"), "item_level": facts.get("item_level"),
@@ -2074,7 +2085,7 @@ class Services:
             d = dict(cache[key])
             d["mode"] = mode
             d["used"], d["credit"] = pick(mode, (d["vendor"] or {}).get("value"), (d["ah"] or {}).get("value"),
-                                          d["de"]["value"])
+                                          d["de"]["value"], de_ok=d["de"].get("credited", False))
             return d
 
         return value
