@@ -69,8 +69,8 @@ def test_model_without_tools_falls_back_to_context_mode(db):
     prov = OllamaProvider(http=http, model="gemma3")
     r = Advisor(Services(SQLiteRepository(db)), prov).ask("What should I craft?", character_id=1)
     assert r["mode"] == "llm_context" and prov.supports_tools is False
-    assert "NOT in the data: 777g" in calls[-1][2]["messages"][-1]["content"]   # model asked to fix it once
-    assert "777g" not in r["answer"] and r["grounding"]["removed_suggestions"] == 1  # still invented -> removed
+    assert all("NOT in the data" not in c[2]["messages"][-1]["content"] for c in calls)  # no rewrite round
+    assert "777g" not in r["answer"] and r["grounding"]["removed_suggestions"] == 1  # invented -> removed
     assert r["grounding"]["unverified"] == []
     assert r["tool_calls"]                                            # data was fetched by Gold Intel
 

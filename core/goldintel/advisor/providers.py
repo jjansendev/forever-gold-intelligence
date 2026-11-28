@@ -210,8 +210,10 @@ class OllamaProvider(OpenAICompatibleProvider):
             if tools and e.status == 400 and b"support" in body and b"tool" in body:
                 raise ToolsUnsupported(self.model) from None
             raise
-        _log.info("ollama %s: %.1fs (load %.1fs, prompt %s tok, answer %s tok)", self.model, _time.monotonic() - t0,
-                  (r.get("load_duration") or 0) / 1e9, r.get("prompt_eval_count"), r.get("eval_count"))
+        pe, ev = (r.get("prompt_eval_duration") or 0) / 1e9, (r.get("eval_duration") or 0) / 1e9
+        _log.info("ollama %s: %.1fs (load %.1fs, prompt %s tok in %.1fs, answer %s tok in %.1fs = %.1f tok/s)",
+                  self.model, _time.monotonic() - t0, (r.get("load_duration") or 0) / 1e9, r.get("prompt_eval_count"),
+                  pe, r.get("eval_count"), ev, (r.get("eval_count") or 0) / ev if ev else 0)
         msg = r.get("message") or {}
         calls = []
         for i, t in enumerate(msg.get("tool_calls") or []):

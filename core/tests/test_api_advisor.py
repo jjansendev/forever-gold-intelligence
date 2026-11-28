@@ -229,7 +229,7 @@ def test_llm_loop_with_tools_and_grounding(db):
     fake = FakeProvider()
     r = Advisor(svc, fake).ask("best craft?", character_id=1)
     assert r["mode"] == "llm" and any(t["name"] == "list_crafts" for t in r["tool_calls"])
-    assert "NOT in the data: 500g" in fake.repair_prompt
+    assert fake.repair_prompt is None and fake.calls == 2           # no second answer round for a fix
     assert r["grounding"]["repaired"] and r["grounding"]["unverified"] == [] and "500g" not in r["answer"]
 
 

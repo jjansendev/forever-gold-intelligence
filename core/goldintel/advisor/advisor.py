@@ -322,12 +322,12 @@ def prune_unverified(text: str, nums: set[int]) -> tuple[str, int]:
 # ── advisor ────────────────────────────────────────────────────────────────
 class Advisor:
     MAX_TOOL_ROUNDS = 5
-    DATA_CHARS = 15_000          # keeps prompts inside a local model's context window
+    DATA_CHARS = 8_000           # ~2k tokens: a local model reads all of it before answering
 
     def __init__(self, svc: Services, provider: Provider | None = None) -> None:
         self.svc, self.provider = svc, provider
 
-    LIST_ROWS = 15               # the model reads the top rows; the rest only cost prompt time
+    LIST_ROWS = 10               # the model reads the top rows; the rest only cost prompt time
 
     def _data(self, obj: Any) -> str:
         """Data for the model, packed: no empty fields, rounded decimals, ages instead of raw
@@ -416,8 +416,8 @@ class Advisor:
                               "repaired": repaired}}
 
     def _enforce_grounding(self, question: str, text: str, results: list[Any], draft: str) -> tuple[str, int, bool]:
-        """If the model used amounts that aren't in the data: ask it once to rewrite using only the data,
-        then remove any suggestion that still relies on an invented amount."""
+        """If the model used amounts that aren't in the data: drop those suggestions when most of the
+        answer survives, otherwise answer from the data directly (no second model round)."""
         nums = tool_numbers(results)
         bad = [a.span for a in find_amounts(text) if not _grounded(a.copper, nums)]
         if not bad:
@@ -429,24 +429,11 @@ class Advisor:
             kept += (f"\n\n(Removed {removed} suggestion{'s' if removed > 1 else ''} that relied on prices "
                      "not found in your data.)")
             return kept, removed, False
-        prompt = (f"Question: {question}\n\nDATA FROM THE USER'S GOLD INTEL DATABASE (JSON; money in copper per item):\n"
-                  f"{self._data(results)}\n\nYOUR DRAFT ANSWER:\n{text}\n\n"
-                  f"These amounts in the draft are NOT in the data: {', '.join(dict.fromkeys(bad))}.\n"
-                  "Rewrite the answer using only amounts that appear in the data. Remove any suggestion the data "
-                  "doesn't support instead of guessing. Reply with the rewritten answer only.")
-        try:
-            turn = self.provider.complete(SYSTEM_PROMPT, [{"role": "user", "content": prompt}], [])
-            text = turn.text or text
-        except Exception:  # noqa: BLE001 - keep the draft; pruning below still applies
-            pass
-        kept, removed = prune_unverified(text, nums)
-        if len(kept.strip()) < 40:
-            return ("(The AI model's suggestions relied on prices that aren't in your data, "
-                    "so this answer comes straight from your data.)\n" + draft), removed, True
-        if removed:
-            kept += (f"\n\n(Removed {removed} suggestion{'s' if removed > 1 else ''} that relied on prices "
-                     "not found in your data.)")
-        return kept, removed, True
+        # Too much of it relies on amounts that aren't in the data: answer from the data itself rather than
+        # ask the model for a rewrite (a second full answer, ~a minute on a local model, that often still
+        # misses: then you waited twice for the same data answer).
+        return ("(The AI model's suggestions relied on prices that aren't in your data, "
+                "so this answer comes straight from your data.)\n" + draft), removed, True
 
     def _call(self, tools, name, args, results, calls_made):
         if name not in tools:
