@@ -129,8 +129,8 @@ def test_discovery_falls_back_to_the_known_list(monkeypatch):
     real = importlib.util.find_spec
     monkeypatch.setattr(importlib.util, "find_spec",
                         lambda n, *a: object() if n == "goldintel.companion.ingame.intel" else real(n, *a))
-    found = ingame.discover()
-    assert [n for n, _ in found] == ["intel"] and found[0][1] is fake
+    found = dict(ingame.discover())             # plus the shipped tab modules (deals, ...): also on KNOWN
+    assert found["intel"] is fake and set(found) <= set(ingame.KNOWN)
     assert set(ingame.KNOWN) == {"auctions", "crafting", "deals", "intel"}
 
 

@@ -241,7 +241,7 @@ def build(svc, now: int | None = None) -> dict:
     repo = svc.repo
     today = epoch_day(now)
     from .importer import ack_for_addon
-    from .trustexport import FORMAT_MINOR, row_fields
+    from .trustexport import FORMAT_MINOR, observed, row_fields
     out: dict = {"v": FORMAT, "vm": FORMAT_MINOR, "t": now // 1000, "markets": {}, "vendor": {}, "recipes": {},
                  "ext": {"v": EXT_VERSION}, "ack": ack_for_addon(repo)}
     from ..market.disenchant import DisenchantTable
@@ -280,7 +280,7 @@ def build(svc, now: int | None = None) -> dict:
                     "items": items, "tr": trust.get("tr") or {},
                     "deals": [{"id": int(o["item_key"]), "n": o.get("name") or "", "b": o["buy_below"],
                                "u": o["units_available"], "s": o["expected_resale_unit"], "p": o["expected_net_profit"],
-                               **({"pv": 1} if o.get("provisional") else {}), **row_fields(o)}
+                               **({"pv": 1} if o.get("provisional") else {}), **row_fields(o), **observed(o, now)}
                               for o in [x for x in fl["opportunities"] if not x.get("demoted")][:25]
                               if _ID.match(o["item_key"])],
                     "watch": [int(r["item_key"]) for r in repo.query("SELECT item_key FROM watchlist WHERE market_id=?", (m,))
@@ -300,7 +300,7 @@ def build(svc, now: int | None = None) -> dict:
             mk["cross"] = [{"id": int(o["item_key"]), "n": o.get("name") or "",
                             "from": "n" if o["direction"].startswith("neutral") else kind[0],
                             "b": o["buy_below"], "s": o["sell_unit"], "u": o["units"], "p": o["profit"],
-                            **({"th": 1} if o.get("theoretical") else {}), **row_fields(o)}     # th: no demand evidence (GI-013)
+                            **({"th": 1} if o.get("theoretical") else {}), **row_fields(o), **observed(o, now)}     # th: no demand evidence (GI-013)
                            for o in cx if _ID.match(o["item_key"])]
         try:
             vf = svc.vendor_flips_both(m)
