@@ -352,9 +352,8 @@ class Advisor:
                 return [pack(v, key) for v in list(o)[:self.LIST_ROWS]]
             if isinstance(o, bool):
                 return o
-            if isinstance(o, int) and 1_400_000_000_000 < o < 2_500_000_000_000 and (
-                    key.endswith(("_at", "at", "time", "ts", "seen", "freshness")) or key in ("t", "day_ms")):
-                return age(o)
+            if isinstance(o, int) and 1_400_000_000_000 < o < 2_500_000_000_000:
+                return age(o)        # a millisecond timestamp (no price comes near 140 million gold)
             if isinstance(o, float):
                 return round(o, 2) if abs(o) < 1000 else round(o)
             return o
