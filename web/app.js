@@ -2564,6 +2564,9 @@ route("planner", "Profession Planner", async () => {
         { key: "de", label: "Disenchant", num: true, sortVal: (l) => l.made.de.value, render: (l) => l.made.de.eligible ? (l.made.de.value ? h("span", { title: l.made.de.basis + " · " + l.made.de.table }, money(l.made.de.value), l.made.de.unpriced.length ? h("span", { class: "sub" }, " partial") : "") : h("span", { class: "muted", title: l.made.de.basis }, "no price")) : h("span", { class: "muted" }, "—") },
         { key: "vendor", label: "Vendor", num: true, sortVal: (l) => (l.made.vendor || {}).value, render: (l) => val(l.made.vendor) },
         { key: "ah", label: "AH", num: true, sortVal: (l) => (l.made.ah || {}).value, render: (l) => l.made.ah ? val(l.made.ah) : h("span", { class: "muted", title: l.made.ah_note }, "no data") },
+        { key: "sells", label: "Expected to sell", num: true, sortVal: (l) => (l.made.sell_through || {}).fraction, tip: "The share of the units this plan makes that is expected to sell on the AH (its demand here and what's listed cheaper); the AH credit counts only that share, the rest at the vendor price",
+          render: (l) => { const st = l.made.sell_through; if (!st) return h("span", { class: "muted" }, "—");
+            return h("span", { title: st.basis }, st.fraction == null ? h("span", { class: "pill warn" }, "no demand data") : `${Math.round(st.fraction * 100)}% of ${st.units}`); } },
         { key: "used", label: "Used", render: (l) => l.made.used ? h("strong", {}, USED[l.made.used]) : h("span", { class: "sub" }, l.made.mode === "none" ? "kept (no credit)" : "no credit: no value known") },
         { key: "gross_cost", label: "Gross", num: true, render: (l) => money(l.gross_cost), tip: "Materials for the step's expected crafts" },
         { key: "credit_total", label: "Credit", num: true, render: (l) => money(l.credit_total), tip: "What the made items are worth for the step (only down to zero per craft)" },

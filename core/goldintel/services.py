@@ -2210,11 +2210,21 @@ class Services:
         plan = route(cands, start, target, objective=objective, gather=mining_nodes() if mining else None,
                      ranks=[] if poisons else None)
         makes = {c.recipe_id: c.makes for c in cands}
+        sold_cap = None
+        if credit in ("ah", "best") and plan.get("legs"):
+            plan, sold_cap = self._leveling_demand_cap(market_id, model, cut, cands, plan, start, target, credit,
+                                                       made_value, vendor_sell, sell_side, objective, mining, poisons)
         for leg in plan["legs"]:
             mk = makes.get(leg["recipe_id"]) if leg.get("kind") == "craft" else None
             if mk and mk[0]:
                 leg["made"] = made_value(mk[0], mk[1] or 1, credit)
+                if sold_cap and mk[0] in sold_cap:
+                    leg["made"]["sell_through"] = sold_cap[mk[0]]
+                    leg["made"]["credit"] = leg["credit_per_craft"]
                 leg["made"]["counted"] = min(leg["credit_per_craft"], leg["cost_per_craft"])
+        if sold_cap is not None:
+            plan["sell_through"] = [{"item_id": i, "name": self._iname(i, item_info, cat_items), **v}
+                                    for i, v in sorted(sold_cap.items(), key=lambda kv: -kv[1]["units"])]
         ids = set(plan["shopping"]) | {m for e in excluded for m in e.get("missing", [])}
         names = {str(i): self._iname(i, item_info, cat_items) for i in ids}
         shopping = []
@@ -2272,15 +2282,88 @@ class Services:
                     "costs are expected values: luck changes how many crafts each point takes",
                     {"none": "made items are counted as worth nothing",
                      "vendor": "made items are counted at their vendor price (you can always sell them there)",
-                     "ah": "made items are counted at their AH value after the cut (selling them isn't guaranteed)",
+                     "ah": "made items are counted at their AH value after the cut, for the share of the units the plan "
+                           "makes that is expected to sell there (the item's demand and what's listed cheaper; your own "
+                           "auctions of it when there are enough); the rest at the vendor price, and only the vendor "
+                           "price without demand evidence",
                      "de": "made weapons and armour (uncommon or better) are counted at the expected value of "
                            "disenchanting them: each material's average yield x its price here (after the AH cut "
                            "unless you'd keep them for Enchanting); items that don't disenchant count as nothing",
-                     "best": "each made item is counted at the best of vendor, AH (after the cut) and disenchant"}[credit],
+                     "best": "each made item is counted at the best of vendor, AH (after the cut, for the share expected "
+                             "to sell; the rest at the vendor price) and disenchant"}[credit],
                     "a made item's credit only lowers its craft's cost to zero: profit from selling it isn't counted"
                     if credit != "none" else "made items are kept: no credit",
                     "materials not on a vendor or the AH can't be priced, so recipes needing them are left out",
                 ]}
+
+    def _leveling_demand_cap(self, market_id, model, cut, cands, plan, start, target, credit, made_value,
+                             vendor_sell, sell_side, objective, mining, poisons):
+        """ENG-011: the AH credit for made items, capped by the expected sell-through of the units the
+        plan makes (crafting/plancredit.py). Plans again with those credits, then reprices the shown plan
+        for the units it makes. Returns (plan, {item: sell-through row})."""
+        from .crafting import plancredit
+        from .crafting.levelguide import mining_nodes, route
+        from .crafting.madecredit import pick
+        from .market.expiry import DepositRisk, cheaper_units
+        risk = DepositRisk(self.repo, self.clock(), FEES)
+        ah_cache: dict = {}
+
+        def ah_each(i):
+            if i not in ah_cache:
+                sp = sell_side.price(i)
+                ah_cache[i] = (int(sp.value * (1 - cut)), sp.value) if sp and sp.value else (None, None)
+            return ah_cache[i][0]
+
+        def sell_through(i, n):
+            ah_each(i)
+            gross = ah_cache[i][1]
+            try:
+                a = model.analysis(i)
+                cheaper = cheaper_units(model.listings(i), gross) if gross else 0
+                return risk.sell_through(market_id, i, n, a.demand, cheaper)
+            except Exception as e:  # noqa: BLE001 - no demand data: counted as unknown (vendor only)
+                return {"fraction": None, "source": None, "basis": f"demand not available ({e})"}
+
+        def credits(caps):
+            out = {}
+            for c in cands:
+                if not c.makes or not c.makes[0] or c.kind != "craft":
+                    continue
+                item, q = c.makes[0], c.makes[1] or 1
+                row = caps.get(item)
+                if row is None:
+                    continue
+                exp_ah = int(row["each"] * q)
+                if credit == "ah":
+                    out[c.recipe_id] = exp_ah
+                else:
+                    d = made_value(item, q, "best")
+                    out[c.recipe_id] = pick("best", (d["vendor"] or {}).get("value"), exp_ah,
+                                            d["de"]["value"], de_ok=d["de"].get("credited", False))[1]
+            return out
+
+        made = plancredit.units_made(plan["legs"], {c.recipe_id: c.makes for c in cands})
+        guess = dict(made)
+        for c in cands:                          # products the first plan didn't use: at least a craft a point
+            if c.makes and c.makes[0] and c.makes[0] not in guess and c.kind == "craft":
+                lo, hi = max(start, c.bands.orange), min(target, c.bands.grey)
+                guess[c.makes[0]] = max(guess.get(c.makes[0], 0), (c.makes[1] or 1) * max(1, hi - lo))
+        caps = plancredit.cap(guess, sell_through, ah_each, vendor_sell)
+        new = credits(caps)
+        for c in cands:
+            if c.recipe_id in new:
+                c.credit = new[c.recipe_id]
+        plan = route(cands, start, target, objective=objective, gather=mining_nodes() if mining else None,
+                     ranks=[] if poisons else None)
+        made = plancredit.units_made(plan["legs"], {c.recipe_id: c.makes for c in cands})
+        final = plancredit.cap(made, sell_through, ah_each, vendor_sell)
+        by_recipe = credits(final)
+        for c in cands:
+            if c.recipe_id in by_recipe:
+                c.credit = by_recipe[c.recipe_id]
+        plancredit.reprice(plan, {leg["recipe_id"]: by_recipe[leg["recipe_id"]] for leg in plan["legs"]
+                                  if leg.get("kind") == "craft" and leg["recipe_id"] in by_recipe})
+        return plan, final
 
     def _leveling_made_values(self, market_id, character_id, profession, cut, sell_side, item_info, cat_items,
                               vendor_sell, mats_side=None):

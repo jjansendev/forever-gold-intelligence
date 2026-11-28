@@ -242,3 +242,91 @@ def test_wands_are_never_disenchantable():
     ok, why = de_eligibility(wand, t)
     assert not ok and "wand" in why
     assert not disenchantable_kind(2, 19) and disenchantable_kind(2, 15) and disenchantable_kind(4, 1)
+
+
+# ── ENG-011: the AH credit is capped by what the AH is expected to buy ─────────
+def _shirt_on_the_ah(svc, price=5000):
+    ing = IngestService(svc.repo, clock=lambda: NOW)
+    for d in range(5, -1, -1):
+        obs = [{"item_id": SHIRT, "quantity": 1, "unit_buyout": price + k, "auction_ref": f"{d}s{k}"} for k in range(3)]
+        ing.import_bytes("addon", json.dumps({"observed_at": NOW - d * DAY_MS - 1800_000, "complete": False,
+                                              "observations": obs}).encode(), parser="json", market_id=M, scope="all")
+    svc.refresh_rollups(NOW - 10 * DAY_MS)
+
+
+def test_plancredit_math():
+    from goldintel.crafting import plancredit
+    # f x AH + (1 - f) x vendor; never below the vendor price; unknown demand: the vendor price only
+    assert plancredit.expected_each(4750, 10, 0.25) == pytest.approx(0.25 * 4750 + 0.75 * 10)
+    assert plancredit.expected_each(4750, 10, None) == 10
+    assert plancredit.expected_each(8, 10, 1.0) == 10 and plancredit.expected_each(None, None, 1.0) == 0
+    legs = [{"kind": "craft", "recipe_id": 2, "expected_crafts": 4.0, "cost_per_craft": 300, "gross_cost": 1200,
+             "expected_cost": 0, "credit_per_craft": 400},
+            {"kind": "gather", "recipe_id": -1, "expected_cost": 0}]
+    assert plancredit.units_made(legs, {2: (SHIRT, 2)}) == {SHIRT: 8.0}
+    p = plancredit.reprice({"legs": legs, "gross_cost": 1200, "learn_cost": 50}, {2: 100})
+    assert legs[0]["expected_cost"] == (300 - 100) * 4 and legs[0]["credit_total"] == 1200 - 800
+    assert p["net_cost"] == p["materials_cost"] == 800 and p["total_cost"] == 850 and p["credit_total"] == 400
+    caps = plancredit.cap({SHIRT: 8.0}, lambda i, n: {"fraction": 3 / n, "source": "formula", "basis": "b"},
+                          lambda i: 4750, lambda i: 10)
+    assert caps[SHIRT]["fraction"] == pytest.approx(3 / 8) and caps[SHIRT]["sold_units"] == 3.0
+    assert caps[SHIRT]["each"] == round(3 / 8 * 4750 + 5 / 8 * 10, 1)
+
+
+def test_planner_ah_credit_needs_demand_evidence():
+    """The user's Tailoring plan netted 0: every shirt made was credited at its AH value. With no sign
+    that the AH buys them, a made item counts at the vendor price only."""
+    svc = build()
+    _shirt_on_the_ah(svc)
+    r = svc.leveling(M, None, "Tailoring", 20, credit="ah")
+    assert {l["recipe_name"] for l in r["plan"]["legs"]} == {"Plain Bolt"}      # the shirt no longer looks free
+    p = svc.leveling(M, None, "Tailoring", 20, credit="ah", exclude={1})["plan"]
+    leg = p["legs"][0]
+    st = {x["item_id"]: x for x in p["sell_through"]}[SHIRT]
+    # three shirts listed for days, none gone: the demand model sees ~0 a day -> nothing expected to sell
+    assert not st["fraction"] and st["each"] == 10 and st["sold_units"] == 0
+    assert leg["credit_per_craft"] == 10 and leg["made"]["credit"] == 10 and leg["made"]["sell_through"]["each"] == st["each"]
+    assert p["net_cost"] == round((leg["cost_per_craft"] - 10) * leg["expected_crafts"]) > 0
+    assert p["gross_cost"] - p["credit_total"] == p["net_cost"]
+    assert any("expected to sell" in a for a in r["assumptions"])
+
+
+def test_planner_ah_credit_counts_the_expected_share_sold(monkeypatch):
+    from goldintel.market import expiry
+    svc = build()
+    _shirt_on_the_ah(svc)
+    calls = []
+
+    def sells_six(self, market_id, item_id, units, demand, cheaper=0, horizon_days=None, duration=None):
+        calls.append((item_id, units))
+        return {"fraction": min(1.0, 6 / units), "source": "formula", "basis": "six sell"}
+    monkeypatch.setattr(expiry.DepositRisk, "sell_through", sells_six)
+    p = svc.leveling(M, None, "Tailoring", 20, credit="ah", exclude={1})["plan"]
+    leg = p["legs"][0]
+    units = leg["expected_crafts"]                      # one shirt a craft
+    ah = int(5000 * (1 - FEES.cut_rate.get(svc.house_type(M), 0.15)))
+    st = p["sell_through"][0]
+    assert st["units"] == units and st["fraction"] == pytest.approx(6 / round(units)) and st["ah_each"] == ah
+    each = 6 / round(units) * ah + (1 - 6 / round(units)) * 10
+    assert leg["credit_per_craft"] == int(each)
+    assert p["net_cost"] == round(max(0, leg["cost_per_craft"] - int(each)) * units) > 0
+    assert (SHIRT, round(units)) in calls               # the shown plan is capped for the units it makes
+    # everything sells: the old full credit (the shirt is worth more than its cloth: net 0)
+    monkeypatch.setattr(expiry.DepositRisk, "sell_through",
+                        lambda self, *a, **k: {"fraction": 1.0, "source": "formula", "basis": "all"})
+    full = svc.leveling(M, None, "Tailoring", 20, credit="ah")["plan"]
+    assert {l["recipe_name"] for l in full["legs"]} == {"Green Shirt"} and full["net_cost"] == 0
+    best = svc.leveling(M, None, "Tailoring", 20, credit="best", exclude={1})["plan"]["legs"][0]["made"]
+    assert best["used"] in ("ah", "vendor", "de") and "sell_through" in best
+
+
+def test_planner_unknown_demand_counts_the_vendor_price(monkeypatch):
+    from goldintel.market import expiry
+    svc = build()
+    _shirt_on_the_ah(svc)
+    monkeypatch.setattr(expiry.DepositRisk, "sell_through",
+                        lambda self, *a, **k: {"fraction": None, "source": None, "basis": "demand unknown"})
+    p = svc.leveling(M, None, "Tailoring", 20, credit="ah", exclude={1})["plan"]
+    st = p["sell_through"][0]
+    assert st["fraction"] is None and "no demand evidence" in st["basis"] and st["each"] == 10
+    assert p["legs"][0]["credit_per_craft"] == 10
