@@ -16,7 +16,7 @@ local ui = {}
 ns.ui = ui
 
 local C = {
-  bg = { 0.055, 0.063, 0.082, 0.97 }, header = { 0.085, 0.095, 0.12, 1 }, line = { 1, 1, 1, 0.07 },
+  bg = { 0.055, 0.063, 0.082, 1 }, header = { 0.085, 0.095, 0.12, 1 }, line = { 1, 1, 1, 0.07 },
   border = { 0.83, 0.69, 0.22, 0.45 }, gold = { 0.83, 0.69, 0.22, 1 }, text = { 0.93, 0.93, 0.94, 1 },
   muted = { 0.58, 0.61, 0.68, 1 }, good = { 0.30, 0.80, 0.48, 1 }, bad = { 0.92, 0.38, 0.36, 1 },
   warn = { 0.96, 0.66, 0.26, 1 }, hover = { 1, 1, 1, 0.07 }, stripe = { 1, 1, 1, 0.022 },
@@ -84,7 +84,9 @@ function ui.window(name, parent, w, h, title, opts)
   f.title = ui.text(hd, "normal", C.gold)
   f.title:SetPoint("LEFT", 10, 0)
   f.title:SetText(title or "Gold Intel")
+  f.title:SetWordWrap(false)
   f.subtitle = ui.text(hd, "small", C.muted, "RIGHT")
+  f.subtitle:SetWordWrap(false)
   f.subtitle:SetPoint("RIGHT", opts.noClose and -10 or -32, 0)
   f.subtitle:SetPoint("LEFT", f.title, "RIGHT", 8, 0)
   if not opts.noClose then
@@ -122,6 +124,12 @@ function ui.window(name, parent, w, h, title, opts)
   if saved then f:SetPoint(saved[1], UIParent, saved[2], saved[3], saved[4]) end
   f:Hide()
   if opts.escape ~= false then ns.closeOnEscape(f) end
+  -- resizable and scalable, remembered per window (Windows.lua); opts.win adds to / overrides the spec
+  if name and opts.window ~= false and ns.windows then
+    local spec = { label = title, w = w, h = h, save = opts.save and true or false }
+    for k, v in pairs(opts.win or {}) do spec[k] = v end
+    ns.windows.register(f, name, spec)
+  end
   return f
 end
 

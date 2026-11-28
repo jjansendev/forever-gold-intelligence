@@ -195,8 +195,10 @@ function ns.resetUI()
       end
     end
   end
+  -- every window's size and scale too (Windows.lua)
+  if ns.windows then ns.windows.resetAll() end
   if GoldIntelDB.settings.minimap then GoldIntelDB.settings.minimap.angle = 205 end
-  ns.print("Windows reset to their default places. Your data and settings are untouched.")
+  ns.print("Windows reset to their default places, sizes and scales. Your data and settings are untouched.")
 end
 
 -- ── more slash commands (/gi options, panel, quick, junk, tooltip, minimap) ──

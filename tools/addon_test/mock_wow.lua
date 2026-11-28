@@ -16,6 +16,7 @@ local frames, timers = {}, {}
 -- ── generic UI objects ────────────────────────────────────────────────────
 local Obj = {}
 Obj.__index = function(t, k)
+  if MOCK.missingApi and MOCK.missingApi[k] then return nil end   -- a method this client doesn't have
   local v = rawget(Obj, k)
   if v then return v end
   if type(k) == "string" and (k:sub(1, 1) == "_" or not k:match("^%u")) then return nil end   -- data fields
@@ -54,9 +55,75 @@ function Obj:GetText() return self._text end
 function Obj:SetFormattedText(f, ...) self._text = string.format(f, ...) end
 function Obj:SetChecked(v) self._checked = v and true or false end
 function Obj:GetChecked() return self._checked end
-function Obj:GetWidth() return 100 end
-function Obj:GetHeight() return 20 end
-function Obj:GetStringWidth() return 50 end
+-- geometry: a set size is remembered (SetWidth / SetHeight / SetSize fire OnSizeChanged when it changes);
+-- unset, a frame is 100 x 20 as before. A font string measures MOCK.charW (6) px per visible character
+-- (colour codes and textures don't count), so text fitting and truncation are deterministic.
+MOCK.charW = 6
+local function sized(self, w, h)
+  local ow, oh = rawget(self, "_w"), rawget(self, "_h")
+  if w then self._w = w end
+  if h then self._h = h end
+  if (w and w ~= ow) or (h and h ~= oh) then
+    local fn = self._scripts and self._scripts.OnSizeChanged
+    if fn then fn(self, self._w or 100, self._h or 20) end
+  end
+end
+function Obj:SetWidth(w) sized(self, w, nil) end
+function Obj:SetHeight(h) sized(self, nil, h) end
+function Obj:SetSize(w, h) sized(self, w, h) end
+function Obj:GetWidth() return rawget(self, "_w") or 100 end
+function Obj:GetHeight() return rawget(self, "_h") or 20 end
+function Obj:GetSize() return self:GetWidth(), self:GetHeight() end
+function MOCK.visibleText(t)
+  return (tostring(t or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "#"))
+end
+function Obj:GetStringWidth() return #MOCK.visibleText(self._text) * MOCK.charW end
+function Obj:GetUnboundedStringWidth() return self:GetStringWidth() end
+function Obj:SetWordWrap(v) self._wrap = v and true or false end
+function Obj:GetWordWrap() return self._wrap end
+-- scale, resizing, mouse wheel (the client's frame API; MOCK.noResizeBounds: an older client with
+-- SetMinResize / SetMaxResize only)
+function Obj:SetColorTexture(r, g, b, a) self._color = { r, g, b, a or 1 } end
+function Obj:SetScale(s) self._scale = s end
+function Obj:GetScale() return rawget(self, "_scale") or 1 end
+function Obj:GetEffectiveScale()
+  local p = rawget(self, "_parent")
+  return self:GetScale() * (p and p.GetEffectiveScale and p:GetEffectiveScale() or 1)
+end
+function Obj:SetResizable(v) self._resizable = v and true or false end
+function Obj:IsResizable() return self._resizable or false end
+function Obj:SetMovable(v) self._movable = v and true or false end
+function Obj:IsMovable() return self._movable or false end
+function Obj:SetResizeBounds(a, b, c, d) self._resizeBounds = { a, b, c, d } end
+function Obj:SetMinResize(w, h) self._minResize = { w, h } end
+function Obj:SetMaxResize(w, h) self._maxResize = { w, h } end
+function Obj:StartSizing(corner) self._sizing = corner or "BOTTOMRIGHT"; MOCK.sizing = self end
+function Obj:StartMoving() self._moving = true end
+function Obj:StopMovingOrSizing() self._sizing, self._moving = nil, nil; if MOCK.sizing == self then MOCK.sizing = nil end end
+function Obj:EnableMouseWheel(v) self._wheel = v and true or false end
+function Obj:SetEnabled(v) self._enabled = v and true or false end
+function Obj:IsEnabled() return self._enabled ~= false end
+-- a frame anchored by one point to UIParent (or nothing) knows where it is, in its own (scaled) units
+local PT = { TOPLEFT = { 0, 1 }, TOP = { 0.5, 1 }, TOPRIGHT = { 1, 1 }, LEFT = { 0, 0.5 }, CENTER = { 0.5, 0.5 },
+             RIGHT = { 1, 0.5 }, BOTTOMLEFT = { 0, 0 }, BOTTOM = { 0.5, 0 }, BOTTOMRIGHT = { 1, 0 } }
+local function rect(self)
+  local p = rawget(self, "_point")
+  if not p then return nil end
+  local a, rel, ra, x, y = p[1], p[2], p[3], p[4], p[5]
+  if type(rel) ~= "table" then rel, ra, x, y = UIParent, a, rel, ra end
+  if type(ra) ~= "string" then ra, x, y = a, ra, x end
+  if rel ~= UIParent or not PT[a] or not PT[ra] then return nil end
+  local s = self:GetScale()
+  local pw, ph = UIParent:GetWidth() / s, UIParent:GetHeight() / s
+  local w, h = self:GetWidth(), self:GetHeight()
+  local ax, ay = PT[ra][1] * pw + (x or 0), PT[ra][2] * ph + (y or 0)
+  local l, b = ax - PT[a][1] * w, ay - PT[a][2] * h
+  return l, b, w, h
+end
+function Obj:GetLeft() local l = rect(self); return l end
+function Obj:GetRight() local l, _, w = rect(self); return l and l + w end
+function Obj:GetBottom() local _, b = rect(self); return b end
+function Obj:GetTop() local _, b, _, h = rect(self); return b and b + h end
 function Obj:GetName() return self._name end
 function Obj:GetParent() return self._parent end
 function Obj:CreateFontString(name) local o = Obj.new("FontString", name, self); table.insert(self._children, o); return o end
@@ -69,7 +136,6 @@ function Obj:AddDoubleLine(l, r) self._lines = self._lines or {}; table.insert(s
 function Obj:NumLines() return #(self._lines or {}) end
 function Obj:GetMinimapShape() return "ROUND" end
 function Obj:GetCenter() return 50, 50 end
-function Obj:GetEffectiveScale() return 1 end
 function Obj:Click() if self._scripts.OnClick then self._scripts.OnClick(self, "LeftButton") end end
 function Obj:SetAmount(v) self._amount = v end
 function Obj:GetFrameLevel() return self._level or 1 end
@@ -78,7 +144,10 @@ function Obj:CreateLine() local o = Obj.new("Line", nil, self); self._lines2 = (
 function Obj:SetStartPoint(_, _, x, y) self._start = { x, y } end
 function Obj:SetEndPoint(_, _, x, y) self._end = { x, y } end
 function Obj:SetRotation(r) self._rotation = r end
-function Obj:SetPoint(a, b, c, d, e) self._point = { a, b, c, d, e } end
+function Obj:SetPoint(a, b, c, d, e) self._point = { a, b, c, d, e }; self._points = self._points or {}; self._points[a] = self._point end
+function Obj:ClearAllPoints() self._point = nil; self._points = nil end
+function Obj:GetPoint() local p = self._point; if p then return p[1], p[2], p[3], p[4], p[5] end end
+function Obj:GetNumPoints() local n = 0; for _ in pairs(self._points or {}) do n = n + 1 end; return n end
 function Obj:GetAmount() return self._amount end
 
 function Obj:SetAttribute(k, v) self._attrs = self._attrs or {}; self._attrs[k] = v end
@@ -92,6 +161,7 @@ end
 
 MockObj = Obj
 UIParent = Obj.new("Frame", "UIParent")
+UIParent._w, UIParent._h = 1920, 1080
 Minimap = Obj.new("Frame", "Minimap")
 GameTooltip = Obj.new("GameTooltip", "GameTooltip")
 ItemRefTooltip = Obj.new("GameTooltip", "ItemRefTooltip")
@@ -186,6 +256,7 @@ function GetRealZoneText() return MOCK.zone end
 function GetMoney() return MOCK.money end
 function InCombatLockdown() return MOCK.combat end
 function IsShiftKeyDown() return MOCK.shift end
+function IsControlKeyDown() return MOCK.ctrl end
 function GetCursorPosition() return 0, 0 end
 function ReloadUI() MOCK.reloaded = true end
 C_UI = { Reload = function() MOCK.reloaded = true end }

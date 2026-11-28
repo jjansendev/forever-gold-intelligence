@@ -216,10 +216,10 @@ T.register({
       empty = "No items in the export for this house: watch items or fill your cart in the app, then Save now.",
       columns = {
         T.col.item("Item"),
-        { key = "w", label = "Why", width = 44, text = function(r) return r.w or "" end },
-        T.col.money("s", "Resale", 70),
-        T.col.money("md", "Median", 66),
-        T.col.trust("Trust", 86),
+        { key = "w", label = "Why", width = 44, prio = 60, text = function(r) return r.w or "" end },
+        T.col.money("s", "Resale", 70, 90),
+        T.col.money("md", "Median", 66, 80),
+        T.col.trust("Trust", 86, 70),
       },
       tooltip = function(r) return { { "Why", I.whyText(r.w) }, "Click: details below." } end,
       actions = {
@@ -247,7 +247,7 @@ T.register({
     end
     pg.detail = T.table(pg.body, {
       filter = false, item = false, trust = false, rowH = 18, empty = "Pick an item above.",
-      columns = { { key = "k", label = "", width = 110, noSort = true, text = function(l) return l.k end,
+      columns = { { key = "k", label = "", width = 110, keep = true, noSort = true, text = function(l) return l.k end,
                     color = function() return C.muted end },
                   { key = "v", label = "", noSort = true, text = function(l) return l.v end } },
     })

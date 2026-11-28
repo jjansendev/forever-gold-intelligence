@@ -16,7 +16,8 @@ local A = ns.ah
 local Sh = {}
 ns.shell = Sh
 
-local W, H = 700, 500
+local W, H = 700, 500                      -- the default size; yours is remembered (Windows.lua)
+local MIN_W = 600
 local NAV_W, NAV_MINI = 122, 38
 local HEAD, BADGES, BAR = 29, 26, 64
 
@@ -225,7 +226,8 @@ end
 local urlBox
 function Sh.showURL(url, what)
   if not urlBox then
-    urlBox = ui.window("GoldIntelLink", UIParent, 420, 96, "Open in the Gold Intel app", { strata = "DIALOG" })
+    urlBox = ui.window("GoldIntelLink", UIParent, 420, 96, "Open in the Gold Intel app", { strata = "DIALOG",
+      win = { label = "App link", minW = 320, minH = 96, maxW = 900, maxH = 200 } })
     urlBox:SetPoint("CENTER", 0, 120)
     urlBox.text = ui.text(urlBox.body, "small", C.muted)
     urlBox.text:SetPoint("TOPLEFT")
@@ -479,18 +481,60 @@ local function refreshBadges()
   b.data:Set(age and ("Prices " .. ns.ago(age) .. (noCur and " (not current)" or "")) or "No prices",
     (not age or age > 6 * 3600 or noCur) and C.warn or C.muted,
     "The newest scan of this house in the app's data. Over 12 h old: no current prices (the app values from medians). Save now (or /reload) loads newer ones.")
-  local prev
-  for _, k in ipairs({ "update", "gold", "session", "sold", "listed", "under", "cart", "data" }) do
-    local x = b[k]
-    x:ClearAllPoints()
-    if x:IsShown() then
-      if prev then x:SetPoint("LEFT", prev, "RIGHT", 4, 0) else x:SetPoint("LEFT", 8, 0) end
-      prev = x
-    end
-  end
+  for _, k in ipairs({ "update", "gold", "session", "sold", "listed", "under", "cart", "data" }) do b[k].wanted = b[k]:IsShown() end
+  Sh.fitBadges()
 end
 
 -- ── layout ─────────────────────────────────────────────────────────────────
+local Wn = ns.windows
+local NAME = "GoldIntelFrame"
+-- which saved size applies: "d" while docked at the AH (so resizing there keeps your own size), else ""
+local function sizeKey() return Sh.docked and "d" or "" end
+-- the window's full size (not compact) and scale: yours, or the docked one (never above yours)
+function Sh.size() return Wn.size(NAME, sizeKey()) end
+function Sh.userScale() return Wn.scale(NAME) end
+-- the smallest height that keeps every sidebar row at least NAV_MIN_STEP px
+local NAV_MIN_STEP = 18
+function Sh.minHeight() return HEAD + BADGES + BAR + 6 + 28 + NAV_MIN_STEP * #NAV end
+
+-- sidebar rows: as tall as fit (18 .. 30 px), recomputed when the window's height changes
+local function layoutNav(h)
+  local step = math.max(NAV_MIN_STEP, math.min(30, math.floor((h - HEAD - BADGES - BAR - 6 - 28) / #NAV)))
+  if step == Sh.navStep then return end
+  Sh.navStep = step
+  for i, b in ipairs(win.nav.buttons) do
+    b:SetHeight(step - 2)
+    b:SetPoint("TOPLEFT", 0, -6 - (i - 1) * step)
+    b:SetPoint("TOPRIGHT", 0, -6 - (i - 1) * step)
+    b.icon:SetSize(math.min(18, step - 4), math.min(18, step - 4))
+  end
+end
+Sh.layoutNav = function(h) if win then layoutNav(h or select(2, Sh.size())) end end
+
+-- the badges strip: the ones that don't fit the window's width are hidden (in priority order: the
+-- strip is built most-important first), so they never run past the window's edge
+local function fitBadges()
+  local b = win.badges
+  local room = (win.badgeStrip:GetWidth() or 0) - 16
+  local used, prev = 0, nil
+  for _, k in ipairs({ "update", "gold", "session", "sold", "listed", "under", "cart", "data" }) do
+    local x = b[k]
+    x:ClearAllPoints()
+    if x.wanted then
+      local w = (x:GetWidth() or 0) + (prev and 4 or 0)
+      if room > 0 and used + w > room then
+        x:Hide()
+      else
+        x:Show()
+        used = used + w
+        if prev then x:SetPoint("LEFT", prev, "RIGHT", 4, 0) else x:SetPoint("LEFT", 8, 0) end
+        prev = x
+      end
+    end
+  end
+end
+Sh.fitBadges = function() if win then fitBadges() end end
+
 local function layout()
   local u = S()
   local navW = u.navMini and NAV_MINI or NAV_W
@@ -503,9 +547,15 @@ local function layout()
   local compact = u.compact or (Sh.autoCompact and true or false)
   win.nav:SetShown(not compact)
   win.content:SetShown(not compact)
-  win:SetHeight(compact and (HEAD + BADGES + BAR + 4) or H)
+  local w, h = Sh.size()
+  Wn.setBounds(win, win.giWindow, Sh.userScale())
+  win:SetWidth(w)
+  win:SetHeight(compact and (HEAD + BADGES + BAR + 4) or h)
+  if not compact then layoutNav(h) end
+  -- no resizing while compact (only the badges and the bar show) or locked
+  if win.grip then win.grip:SetShown(not compact and not u.locked) end
   win.compactBtn.label:SetText(compact and "+" or "-")
-  win:SetScale(Sh.dockScale or u.scale or 1)
+  win:SetScale(Sh.dockScale or Sh.userScale())
   local bg = C.bg
   ui.paint(win.bgTex, { bg[1], bg[2], bg[3], u.alpha or bg[4] })
 end
@@ -621,7 +671,29 @@ end
 function Sh.build()
   if win then return win end
   Sh.built = true
-  win = ui.window("GoldIntelFrame", UIParent, W, H, "Gold Intel", { save = true })
+  win = ui.window(NAME, UIParent, W, H, "Gold Intel", { save = true, win = {
+    label = "Main window", minW = MIN_W, minH = Sh.minHeight(), maxW = 1600, maxH = 1200, manageSize = true,
+    sizeKey = sizeKey,
+    anchored = function() return Sh.docked and true or false end,
+    applyScale = function(f, v)
+      S().scale = v                                    -- older versions read it here
+      if not Sh.built or not f.nav then return end
+      -- docked: fit beside the AH again (your scale is the upper bound); a window you dragged keeps its place
+      if Sh.docked and not Sh.dockMoved and Sh.redock then Sh.redock() else layout() end
+    end,
+    onSized = function()
+      if Sh.docked and not Sh.dockMoved and Sh.redock then Sh.redock() else layout() end
+    end,
+    onReset = function() if Sh.docked and Sh.redock then Sh.redock() else layout() end end,
+    -- live while dragging the grip (throttled): sidebar rows, badges, then the page (its tables reflow
+    -- on their own OnSizeChanged)
+    onResize = function(_, _, h)
+      if not win.nav or not win.nav:IsShown() then return end
+      layoutNav(h)
+      fitBadges()
+      Sh.refreshSoon()
+    end,
+  } })
   -- docked or not, the window can be dragged (GI-038): a drag while docked moves it for this AH visit
   -- only, and the position you keep away from the AH stays as it was
   win.isLocked = function() return S().locked end
@@ -670,14 +742,10 @@ function Sh.build()
   nbg:SetAllPoints()
   ui.paint(nbg, { 1, 1, 1, 0.025 })
   nav.buttons = {}
-  -- added tabs make the sidebar longer: rows shrink (to 22 px) so all fit above the << button
-  local step = math.max(22, math.min(30, math.floor((H - HEAD - BADGES - BAR - 6 - 28) / #NAV)))
-  Sh.navStep = step
+  -- added tabs make the sidebar longer: rows shrink (down to 18 px in a short window) so all fit above
+  -- the << button; layoutNav places them (and again when the window is resized)
   for i, n in ipairs(NAV) do
     local b = CreateFrame("Button", nil, nav)
-    b:SetHeight(step - 2)
-    b:SetPoint("TOPLEFT", 0, -6 - (i - 1) * step)
-    b:SetPoint("TOPRIGHT", 0, -6 - (i - 1) * step)
     b.sel = b:CreateTexture(nil, "BACKGROUND")
     b.sel:SetAllPoints()
     ui.paint(b.sel, { C.gold[1], C.gold[2], C.gold[3], 0.12 })
@@ -728,7 +796,7 @@ function Sh.build()
   local bbg = bar:CreateTexture(nil, "BACKGROUND")
   bbg:SetAllPoints()
   ui.paint(bbg, C.header)
-  bar.progress = ui.progress(bar, W - 2, 3)
+  bar.progress = ui.progress(bar, W - 2, 3)        -- anchored to both edges: follows the window's width
   bar.progress:SetPoint("TOPLEFT")
   bar.progress:SetPoint("TOPRIGHT")
   bar.status = ui.text(bar, "small", C.text)
@@ -785,10 +853,11 @@ function ns.uiShown() return win and win:IsShown() end
 -- It never sits over the AH's own columns and buttons, and it can always be dragged.
 Sh.DOCK_MIN_SCALE = 0.75
 function Sh.dockSide()
-  local scale = S().scale or 1
-  local side, room, best = ui.sideWithRoom(AuctionHouseFrame, W, scale)
+  local scale = Sh.userScale()
+  local w = Wn.size(NAME, "d")                    -- the docked size (yours unless you resized it at the AH)
+  local side, room, best = ui.sideWithRoom(AuctionHouseFrame, w, scale)
   if side or not room then return side or "right", scale end
-  local fit = math.floor(room / W * 100) / 100
+  local fit = math.floor(room / w * 100) / 100
   if fit >= Sh.DOCK_MIN_SCALE then return best, fit end
   return nil, scale
 end
@@ -804,7 +873,7 @@ local function dock()
     return
   end
   Sh.autoCompact = false
-  Sh.dockScale = (scale ~= (S().scale or 1)) and scale or nil
+  Sh.dockScale = (scale ~= Sh.userScale()) and scale or nil
   layout()
   win:ClearAllPoints()
   if side == "right" then
@@ -813,7 +882,9 @@ local function dock()
     win:SetPoint("TOPRIGHT", AuctionHouseFrame, "TOPLEFT", -4, -28)
   end
   Sh.docked = side
+  layout()                                          -- the docked size (dw / dh) now applies
 end
+Sh.redock = function() if win and AuctionHouseFrame and ns.scan.ahOpen then dock() else layout() end end
 local function undock()
   local was = Sh.docked
   Sh.docked, Sh.dockScale, Sh.dockMoved = false, nil, nil
@@ -945,11 +1016,10 @@ function Sh.guideStep() return guideFrame and guideFrame:IsShown() and guideFram
 -- ── Settings page: look and feel ───────────────────────────────────────────
 function ns.buildDisplaySettings(p, y)
   local u = S()
-  local scale = ui.slider(p, "Window size", 200, 0.7, 1.3, 0.05, "%.2fx", function(v) S().scale = v; Sh.layout() end)
-  scale:SetPoint("TOPLEFT", 0, y)
-  scale:SetValue(u.scale or 1)
-  local alpha = ui.slider(p, "Background", 200, 0.5, 1, 0.05, "%.0f%%", function(v) S().alpha = v; Sh.layout() end)
-  alpha:SetPoint("TOPLEFT", 240, y)
+  -- every window's scale and size (Windows.lua): pick the window, slide; Reset window / Reset all below
+  local wrow = Wn.settingsRow(p, y)
+  local alpha = ui.slider(p, "Background", 150, 0.5, 1, 0.05, "%.0f%%", function(v) S().alpha = v; Sh.layout() end)
+  alpha:SetPoint("TOPLEFT", 300, y)
   alpha:SetValue(u.alpha or C.bg[4])
   alpha.value:SetText(string.format("%d%%", math.floor((u.alpha or C.bg[4]) * 100 + 0.5)))
   alpha.slider:HookScript("OnValueChanged", function(_, v) alpha.value:SetText(string.format("%d%%", math.floor(v * 100 + 0.5))) end)
@@ -974,11 +1044,13 @@ function ns.buildDisplaySettings(p, y)
     p.displayChecks[c[1]] = cb
   end
   cy = cy - #checks * 20 - 6
-  local guideBtn = ui.button(p, "Show the guide", 120, 22)
+  local guideBtn = ui.button(p, "Show the guide", 110, 22)
   guideBtn:SetPoint("TOPLEFT", 0, cy)
   guideBtn:SetScript("OnClick", function() Sh.guide(1) end)
-  local unhide = ui.button(p, "Show hidden items", 140, 22)
+  local unhide = ui.button(p, "Show hidden items", 124, 22)
   unhide:SetPoint("LEFT", guideBtn, "RIGHT", 6, 0)
+  wrow.reset:SetPoint("LEFT", unhide, "RIGHT", 6, 0)
+  wrow.all:SetPoint("LEFT", wrow.reset, "RIGHT", 6, 0)
   unhide:SetScript("OnClick", function() S().ignore = {}; ns.print("Hidden list items are shown again."); Sh.refresh() end)
   p:HookScript("OnShow", function()
     for k, cb in pairs(p.displayChecks) do cb:SetChecked(S()[k]) end

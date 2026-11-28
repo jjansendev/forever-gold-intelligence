@@ -25,6 +25,7 @@ T.EXT_VERSIONS = { [1] = true }        -- GoldIntelData.ext.v this addon reads (
 T.WARN_AGE = 3600                      -- header turns amber
 T.STALE_AGE = D.LIVE_MAX               -- 12 h: the stale banner ("Save now to load newer")
 T.ACTION_KINDS = { ah = true, cart = true, mark = true, open = true }
+T.THROTTLE = 0.05                      -- s between table reflows while a window is resized
 
 local function plain(s) return string.lower((tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))) end
 T.plain = plain
@@ -116,6 +117,71 @@ function T.ageText(sec, staleAfter)
   local stale = age > (staleAfter or T.STALE_AGE)
   return text, (stale or age > T.WARN_AGE) and C.warn or C.muted, stale
 end
+-- ── text that fits ─────────────────────────────────────────────────────────
+-- Does a font string's text run past `w`? (the unbounded width when the client has it; UNVERIFIED in the
+-- 1.60.1 client which of the two it has: C-UI-1)
+local function overflow(fs, w)
+  local sw
+  if fs.GetUnboundedStringWidth then sw = fs:GetUnboundedStringWidth() end
+  if type(sw) ~= "number" then sw = fs:GetStringWidth() end
+  return type(sw) == "number" and type(w) == "number" and sw > w + 0.5
+end
+T.overflow = overflow
+T.SEP = " · "
+-- Set `text` on `fs`, dropping whole " · " parts from the end until it fits `w` (default: the string's
+-- own width): "38 active, 8 undercut · would pay 5g 48s · ..." never cuts a money value in half. A part
+-- that still doesn't fit alone is cut by the client with "...". fs.full holds the whole text and fs.cut
+-- says whether anything was left out (the hover shows it).
+function T.fitText(fs, text, w)
+  text = tostring(text or "")
+  fs.full, fs.cut = text, false
+  fs:SetText(text)
+  w = w or fs:GetWidth()
+  if type(w) ~= "number" or w <= 1 or not overflow(fs, w) then return text end
+  fs.cut = true
+  local parts, start = {}, 1
+  while true do
+    local a, b = string.find(text, T.SEP, start, true)
+    if not a then parts[#parts + 1] = string.sub(text, start); break end
+    parts[#parts + 1] = string.sub(text, start, a - 1)
+    start = b + 1
+  end
+  for k = #parts - 1, 1, -1 do
+    local t = table.concat(parts, T.SEP, 1, k) .. " ..."
+    fs:SetText(t)
+    if not overflow(fs, w) then return t end
+  end
+  fs:SetText(parts[1])
+  return parts[1]
+end
+
+-- A one-line text that fits its width (T.fitText) and shows the whole text on hover when it had to be
+-- shortened. Same calls as a font string for the page code: SetText, GetText (the whole text), SetTextColor.
+function T.fitLine(parent, size, color, justify)
+  local f = CreateFrame("Frame", nil, parent)
+  f:SetHeight(14)
+  f.text = ui.text(f, size or "tiny", color or C.muted, justify)
+  f.text:SetPoint("LEFT")
+  f.text:SetPoint("RIGHT")
+  f.text:SetWordWrap(false)
+  f.full = ""
+  function f:SetText(t) self.full = tostring(t or ""); T.fitText(self.text, self.full, self:GetWidth()) end
+  function f:GetText() return self.full end
+  function f:IsCut() return self.text.cut end
+  function f:SetTextColor(...) self.text:SetTextColor(...) end
+  function f:SetWordWrap() end
+  f:EnableMouse(true)
+  f:SetScript("OnEnter", function(self)
+    if not self.text.cut then return end
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:AddLine(self.full, 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  f:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  f:SetScript("OnSizeChanged", function(self) T.fitText(self.text, self.full, self:GetWidth()) end)
+  return f
+end
+
 function T.header(parent)
   local h = CreateFrame("Frame", nil, parent)
   h:SetHeight(18)
@@ -126,14 +192,26 @@ function T.header(parent)
   h.banner = ui.text(parent, "small", C.warn)
   h.banner:SetPoint("TOPLEFT", h, "BOTTOMLEFT", 0, -2)
   h.banner:SetPoint("RIGHT", h, "RIGHT")
+  h.banner:SetWordWrap(false)
   h.banner:Hide()
+  -- shortened to fit (whole " · " parts dropped from the end), the whole line on hover
+  h:EnableMouse(true)
+  h:SetScript("OnEnter", function(self)
+    if not (self.text.cut or (self.stale and overflow(self.banner, self:GetWidth()))) then return end
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:AddLine(self.plain or "", 1, 1, 1, true)
+    if self.stale then GameTooltip:AddLine(self.banner:GetText() or "", 0.96, 0.66, 0.26, true) end
+    GameTooltip:Show()
+  end)
+  h:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  h:SetScript("OnSizeChanged", function(self) if self.plain then T.fitText(self.text, self.plain, self:GetWidth()) end end)
   -- sec, shown rows, total rows, extra text
   function h:Set(sec, shown, total, extra, staleAfter)
     local text, col, stale = T.ageText(sec, staleAfter)
     if total and shown and total > shown then text = text .. " · top " .. shown .. " of " .. total end
     if sec and sec.warn then text = text .. " · " .. tostring(sec.warn) end
     if extra and extra ~= "" then text = text .. " · " .. extra end
-    self.text:SetText(text)
+    T.fitText(self.text, text, self:GetWidth())
     self.text:SetTextColor(col[1], col[2], col[3])
     self.stale = stale and sec ~= nil
     self.banner:SetShown(self.stale)
@@ -145,16 +223,27 @@ end
 
 -- ── table ──────────────────────────────────────────────────────────────────
 -- opts:
---   columns  { { key, label, width (nil: takes the rest), align, text = fn(row, sec), value = fn(row) (sort),
---                color = fn(row) -> {r,g,b}, noSort } ... }; text defaults to row[key]
+--   columns  { { key, label, width (nil: the flexible one, takes the rest), align, text = fn(row, sec),
+--                value = fn(row) (sort), color = fn(row) -> {r,g,b}, noSort, tip (header hover),
+--                min (narrowest width before the column is dropped; default its width, 90 for the flexible one),
+--                prio (which columns stay when the table is narrow: higher stays longer; default 100 - position),
+--                keep (never dropped), short = fn(row, sec) (a shorter text when the full one doesn't fit,
+--                e.g. 13.4g for money) } ... }; text defaults to row[key]
 --   rowH, empty (text when there are no rows), filter (false: no filter box), placeholder
 --   item     fn(row) -> item id for the icon, item tooltip and quality colour (default row.item)
 --   trust    true: the trust lines in the tooltip (default true)
 --   tooltip  fn(row, sec) -> lines: "text" or { left, right }
 --   actions  { { label, kind = "ah"|"cart"|"mark"|"open", run = fn(row, tbl), enabled = fn(row) -> bool,
---                width, tip } ... }  at most 2 per row
+--                width, tip } ... }  at most 2 per row. A button shows only on the rows where it is enabled
+--                (no column of greyed-out buttons), and room is kept only for the buttons some visible row shows.
+--   oneAction  true: the actions share one slot, the row shows the first one enabled for it (e.g. Cancel on the
+--                one row it applies to, Check on the others)
 --   onClick  fn(row, mouse) (not a press: never an AH request); sortId: remembered sort ("tab:Key")
 --   sort     default { key, desc }
+-- Layout (T.layoutColumns): every cell and its header label share one geometry (left edge + width); no
+-- cell wraps; a value that doesn't fit is cut with "..." by the client (money first tries its short form)
+-- and the whole value is in the row's tooltip, as are the columns dropped when the table is narrow.
+T.GAP, T.FLEX_MIN, T.FLEX_PREF = 6, 90, 170
 local function sortVal(col, r)
   if col.value then return col.value(r) end
   local v = r[col.key]
@@ -166,6 +255,80 @@ local function cellText(col, r, sec)
   if col.text then v = col.text(r, sec) else v = r[col.key] end
   if v == nil then return "" end
   return tostring(v)
+end
+T.cellText = cellText
+
+local function colMin(c) return c.min or c.width or T.FLEX_MIN end
+-- Where each column goes in `avail` px: { x = {}, w = {} (shown columns), shown = { [i] = bool },
+-- dropped = { i, ... }, right = right edge }. The flexible column (width nil) is never dropped; the others
+-- drop lowest prio first (ties: the later column) until the rest fit at their min widths. Spare room goes
+-- to the flexible column up to T.FLEX_PREF, then the fixed columns up to their widths, then the flexible one.
+function T.layoutColumns(cols, avail)
+  avail = math.floor(math.max(0, tonumber(avail) or 0))
+  local shown, flex = {}, nil
+  for i, c in ipairs(cols) do
+    shown[i] = true
+    if c.width == nil and not flex then flex = i end
+  end
+  local function need()
+    local sum, k = 0, 0
+    for i, c in ipairs(cols) do if shown[i] then sum = sum + colMin(c); k = k + 1 end end
+    return sum + math.max(0, k - 1) * T.GAP, k
+  end
+  while need() > avail do
+    local drop, dp
+    for i, c in ipairs(cols) do
+      if shown[i] and i ~= flex and not c.keep then
+        local p = c.prio or (100 - i)
+        if not drop or p <= dp then drop, dp = i, p end
+      end
+    end
+    if not drop then break end
+    shown[drop] = false
+  end
+  local w = {}
+  for i, c in ipairs(cols) do if shown[i] then w[i] = colMin(c) end end
+  local total, k = need()
+  local extra = avail - total
+  if extra < 0 then                                  -- even the kept columns don't fit: squeeze them all
+    local gaps = math.max(0, k - 1) * T.GAP
+    local f = math.max(0, avail - gaps) / math.max(1, total - gaps)
+    for i in pairs(w) do w[i] = math.max(8, math.floor(w[i] * f)) end
+    extra = 0
+  end
+  local function grow(i, upto)
+    local add = math.max(0, math.min(extra, upto - w[i]))
+    w[i] = w[i] + add
+    extra = extra - add
+  end
+  if flex then grow(flex, cols[flex].pref or T.FLEX_PREF) end
+  for i, c in ipairs(cols) do if shown[i] and i ~= flex then grow(i, c.width or w[i]) end end
+  if flex then w[flex] = w[flex] + extra end
+  local out, x = { x = {}, w = {}, shown = shown, dropped = {} }, 0
+  for i = 1, #cols do
+    if shown[i] then out.x[i], out.w[i] = x, w[i]; x = x + w[i] + T.GAP else out.dropped[#out.dropped + 1] = i end
+  end
+  out.right = math.max(0, x - T.GAP)
+  return out
+end
+
+-- "13.4g", "-61s", "45c": money in at most ~6 characters, for a cell too narrow for "13g 40s 23c"
+-- (rounded to the unit shown; plain: no colour codes)
+function T.moneyShort(c, plainText)
+  c = tonumber(c)
+  if not c then return "" end
+  c = math.floor(c + 0.5)
+  local sign = c < 0 and "-" or ""
+  c = math.abs(c)
+  if c >= 9950 then
+    local g = c / 10000
+    local t = g >= 100 and tostring(math.floor(g + 0.5)) or (string.gsub(string.format("%.1f", g), "%.0$", ""))
+    return plainText and (sign .. t .. "g") or (sign .. "|cffffd700" .. t .. "g|r")
+  elseif c >= 100 then
+    local s = math.floor(c / 100 + 0.5)
+    return plainText and (sign .. s .. "s") or (sign .. "|cffc7c7cf" .. s .. "s|r")
+  end
+  return plainText and (sign .. c .. "c") or (sign .. "|cffeda55f" .. c .. "c|r")
 end
 
 function T.table(parent, opts)
@@ -179,6 +342,7 @@ function T.table(parent, opts)
   if #(opts.actions or {}) > 2 then error("Gold Intel: at most 2 actions per row (put more in the tooltip or the action bar)", 2) end
   local rowH = opts.rowH or 22
   local cols = opts.columns or {}
+  local acts = opts.actions or {}
   local tb = CreateFrame("Frame", nil, parent)
   tb.cols, tb.opts, tb.rows, tb.view, tb.offset, tb.filterText = cols, opts, {}, {}, 0, ""
   local y = 0
@@ -187,6 +351,7 @@ function T.table(parent, opts)
     tb.filter:SetPoint("TOPLEFT", 0, 0)
     tb.count = ui.text(tb, "tiny", C.muted)
     tb.count:SetPoint("LEFT", tb.filter, "RIGHT", 8, 0)
+    tb.count:SetWordWrap(false)
     y = -26
   end
   -- sorting: remembered per table (Shell settings), else opts.sort
@@ -206,40 +371,31 @@ function T.table(parent, opts)
     self.dirty = true
     self:Refresh()
   end
+  -- the item icon's room at the left of every row and of the header
+  local lead = (opts.item ~= false) and rowH or 4
   -- header row
-  local actW = 0
-  for _, a in ipairs(opts.actions or {}) do actW = actW + (a.width or 46) + 4 end
   tb.head = CreateFrame("Frame", nil, tb)
   tb.head:SetPoint("TOPLEFT", 0, y)
   tb.head:SetPoint("TOPRIGHT", 0, y)
   tb.head:SetHeight(18)
   tb.headCells = {}
-  local function place(region, parentRow, i, yy)
-    local x = (opts.item ~= false) and rowH or 4
-    for j = 1, i - 1 do x = x + (cols[j].width or 0) + 6 end
-    local c = cols[i]
-    region:ClearAllPoints()
-    if c.width then
-      region:SetPoint("LEFT", parentRow, "LEFT", x, yy or 0)
-      region:SetWidth(c.width)
-    else
-      -- the flexible column: from here to the fixed columns after it (and the action buttons)
-      local after = actW + 6
-      for j = i + 1, #cols do after = after + (cols[j].width or 0) + 6 end
-      region:SetPoint("LEFT", parentRow, "LEFT", x, yy or 0)
-      region:SetPoint("RIGHT", parentRow, "RIGHT", -after, yy or 0)
-    end
-  end
-  tb.place = place
   for i, c in ipairs(cols) do
     local b = CreateFrame("Button", nil, tb.head)
     b:SetHeight(18)
     b.label = ui.text(b, "tiny", C.muted, c.align or "LEFT")
     b.label:SetAllPoints()
+    b.label:SetWordWrap(false)
     b.label:SetText(c.label or c.key or "")
-    place(b, tb.head, i)
-    if c.width == nil then b:SetPoint("TOP"); b:SetPoint("BOTTOM") end
     b:SetScript("OnClick", function() if not c.noSort then tb:SortBy(c.key) end end)
+    b:SetScript("OnEnter", function(self)
+      local cut = overflow(self.label, self:GetWidth())
+      if not cut and not c.tip then return end
+      GameTooltip:SetOwner(self, "ANCHOR_TOP")
+      GameTooltip:AddLine(c.label or c.key or "")
+      if c.tip then GameTooltip:AddLine(c.tip, 1, 1, 1, true) end
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
     tb.headCells[i] = b
   end
   -- body
@@ -259,6 +415,58 @@ function T.table(parent, opts)
   tb.visible = visible
 
   local function rowItem(d) if opts.item then return opts.item(d) end; return d.item end
+  local function enabledFor(a, d) return not a.enabled or (a.enabled(d) and true or false) end
+
+  -- one cell / header label at its column's place
+  local function placeCell(region, parentRow, j)
+    local L = tb.colLayout
+    region:ClearAllPoints()
+    if L and L.shown[j] then
+      region:SetPoint("LEFT", parentRow, "LEFT", lead + L.x[j], 0)
+      region:SetWidth(L.w[j])
+      region:Show()
+    else
+      region:Hide()
+    end
+  end
+  -- the action buttons of a row: each in its own slot from the right (or all in one slot)
+  local function placeButtons(r)
+    for j, b in ipairs(r.buttons) do
+      b:ClearAllPoints()
+      b:SetPoint("RIGHT", r, "RIGHT", -2 - ((tb.slots and tb.slots[j]) or 0), 0)
+    end
+  end
+
+  -- (re)compute the columns for the table's width and the action buttons in use; cheap, and only
+  -- re-anchors anything when the result changes
+  function tb:Layout(used)
+    used = used or self.used or {}
+    local slots, area = {}, 0
+    if opts.oneAction then
+      for j, a in ipairs(acts) do if used[j] then area = math.max(area, a.width or 46) end end
+      for j in ipairs(acts) do slots[j] = 0 end
+    else
+      for j = #acts, 1, -1 do
+        slots[j] = area
+        if used[j] then area = area + (acts[j].width or 46) + 4 end
+      end
+      if area > 0 then area = area - 4 end
+    end
+    if area > 0 then area = area + 6 end
+    local width = math.floor((self:GetWidth() or 0) + 0.5)
+    local sig = width .. "|" .. area
+    for j in ipairs(acts) do sig = sig .. (used[j] and "1" or "0") end
+    if sig == self.layoutSig then return false end
+    self.layoutSig, self.used, self.slots, self.actArea = sig, used, slots, area
+    -- a line is 6 px narrower than the table (the scroll thumb); 4 px of air before the buttons / the edge
+    self.colLayout = T.layoutColumns(cols, width - 6 - lead - area - 4)
+    for i, b in ipairs(self.headCells) do placeCell(b, self.head, i) end
+    for _, r in ipairs(self.lines) do
+      for j, fs in ipairs(r.cells) do placeCell(fs, r, j) end
+      placeButtons(r)
+    end
+    return true
+  end
 
   local function showTip(self)
     local d = self.data
@@ -268,6 +476,16 @@ function T.table(parent, opts)
     if id and GameTooltip.SetItemByID then pcall(GameTooltip.SetItemByID, GameTooltip, id)
     else GameTooltip:AddLine(cellText(cols[1] or { key = "n" }, d, tb.sec)) end
     local lines = {}
+    -- the values this row couldn't show whole: cut off, or in a column dropped at this width
+    local L = tb.colLayout
+    for j, c in ipairs(cols) do
+      local full = self.full and self.full[j]
+      local dropped = L and not L.shown[j]
+      if (full or dropped) and not (j == 1 and id) then
+        local t = full or cellText(c, d, tb.sec)
+        if t ~= "" then lines[#lines + 1] = { c.label ~= "" and c.label or c.key, t } end
+      end
+    end
     if opts.trust ~= false then for _, l in ipairs(T.trustLines(T.rowTrust(d, tb.sec))) do lines[#lines + 1] = l end end
     if opts.tooltip then
       local ok, extra = pcall(opts.tooltip, d, tb.sec)
@@ -311,19 +529,17 @@ function T.table(parent, opts)
       r.icon:SetPoint("LEFT", 3, 0)
       r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     end
-    r.cells = {}
+    r.cells, r.full = {}, {}
     for j, c in ipairs(cols) do
       local fs = ui.text(r, "small", C.text, c.align or "LEFT")
       fs:SetWordWrap(false)
-      place(fs, r, j)
+      if fs.SetMaxLines then fs:SetMaxLines(1) end
+      placeCell(fs, r, j)
       r.cells[j] = fs
     end
     r.buttons = {}
-    local prev
-    for j = #(opts.actions or {}), 1, -1 do
-      local a = opts.actions[j]
+    for j, a in ipairs(acts) do
       local b = ui.button(r, a.label, a.width or 46, rowH - 4, a.kind == "ah" and "primary" or nil)
-      if prev then b:SetPoint("RIGHT", prev, "LEFT", -4, 0) else b:SetPoint("RIGHT", -2, 0) end
       if a.tip then b:SetTip(a.label, a.tip) end
       -- an AH action is its own press (one request, Press.lua); anything else is not a press at all
       local handler = function() runAction(a, r) end
@@ -331,8 +547,8 @@ function T.table(parent, opts)
       b:SetScript("OnClick", handler)
       b.action = a
       r.buttons[j] = b
-      prev = b
     end
+    placeButtons(r)
     -- a row click opens / selects (never an AH request: not a press)
     r:SetScript("OnClick", function(self, mouse) if self.data and opts.onClick then opts.onClick(self.data, mouse) end end)
     r:SetScript("OnEnter", showTip)
@@ -380,11 +596,43 @@ function T.table(parent, opts)
     self.dirty = false
   end
 
+  -- a cell's text; a value too wide for its column tries the column's short form (money: 13.4g), and
+  -- either way the whole value goes to the row tooltip
+  local function fillCell(r, j, c, d, sec, w)
+    local fs = r.cells[j]
+    local text = cellText(c, d, sec)
+    fs:SetText(text)
+    r.full[j] = nil
+    if text ~= "" and overflow(fs, w) then
+      r.full[j] = text
+      if c.short then
+        local s = c.short(d, sec)
+        if s and s ~= "" then fs:SetText(s) end
+      end
+    end
+  end
+
   function tb:Refresh()
     if self.dirty then self:Rebuild() end
     local n = visible()
     local total = #self.view
     self.offset = math.max(0, math.min(self.offset, total - n))
+    -- which buttons each visible row shows: the enabled ones (oneAction: the first enabled one)
+    local used, picks = {}, {}
+    for i = 1, n do
+      local d = self.view[i + self.offset]
+      if d then
+        local p = {}
+        for j, a in ipairs(acts) do
+          if enabledFor(a, d) then
+            if not (opts.oneAction and next(p)) then p[j] = true; used[j] = true end
+          end
+        end
+        picks[i] = p
+      end
+    end
+    self:Layout(used)
+    local L = self.colLayout
     for i = 1, math.max(n, #self.lines) do
       local r = self.lines[i] or (i <= n and makeLine(i))
       if r then
@@ -397,14 +645,17 @@ function T.table(parent, opts)
             r.icon:SetShown(id ~= nil)
           end
           for j, c in ipairs(cols) do
-            r.cells[j]:SetText(cellText(c, d, self.sec))
-            local col = (c.color and c.color(d)) or (j == 1 and id and ui.qualityColor(ns.itemQuality and ns.itemQuality(id))) or C.text
-            r.cells[j]:SetTextColor(col[1], col[2], col[3])
+            if L.shown[j] then
+              fillCell(r, j, c, d, self.sec, L.w[j])
+              local col = (c.color and c.color(d)) or (j == 1 and id and ui.qualityColor(ns.itemQuality and ns.itemQuality(id))) or C.text
+              r.cells[j]:SetTextColor(col[1], col[2], col[3])
+            else
+              r.full[j] = nil
+            end
           end
-          for _, b in ipairs(r.buttons) do
-            local a = b.action
-            b:SetEnabled(not a.enabled or a.enabled(d) and true or false)
-            b:Show()
+          for j, b in ipairs(r.buttons) do
+            b:SetEnabled(enabledFor(b.action, d))
+            b:SetShown(picks[i] and picks[i][j] or false)
           end
           r:Show()
         else
@@ -431,6 +682,8 @@ function T.table(parent, opts)
       self.thumb:Hide()
     end
   end
+  -- resizing: one refresh per THROTTLE s while the window is dragged (rows to show, column widths)
+  tb.refreshSoon = ns.coalesce(function() tb:Refresh() end, T.THROTTLE)
 
   -- rows: the section's rows (not copied); sec: the section (ages, trust)
   function tb:SetRows(rows, sec)
@@ -443,23 +696,28 @@ function T.table(parent, opts)
     self.offset = math.max(0, self.offset - delta * 3)
     self:Refresh()
   end
-  -- what the table shows, for tests: { header = {...}, rows = { { cells... } }, shown, total, empty }
+  -- what the table shows, for tests: { header = {...}, rows = { { cells... } }, shown, total, empty,
+  -- columns (the labels of the columns shown at the table's current width) }
   function tb:Snapshot()
     if self.dirty then self:Rebuild() end
-    local snap = { header = {}, rows = {}, total = #self.rows, shown = #self.view, actions = {} }
-    for i, c in ipairs(cols) do snap.header[i] = c.label or c.key end
+    local snap = { header = {}, rows = {}, total = #self.rows, shown = #self.view, actions = {}, columns = {} }
+    for i, c in ipairs(cols) do
+      snap.header[i] = c.label or c.key
+      if not self.colLayout or self.colLayout.shown[i] then snap.columns[#snap.columns + 1] = c.label or c.key end
+    end
     for i, d in ipairs(self.view) do
       local cells = {}
       for j, c in ipairs(cols) do cells[j] = cellText(c, d, self.sec) end
       snap.rows[i] = cells
     end
-    for i, a in ipairs(opts.actions or {}) do snap.actions[i] = a.label end
+    for i, a in ipairs(acts) do snap.actions[i] = a.label end
     snap.empty = self.empty:IsShown() and self.empty:GetText() or nil
     return snap
   end
   tb.body:EnableMouseWheel(true)
   tb.body:SetScript("OnMouseWheel", function(_, delta) tb:Scroll(delta) end)
-  tb.body:SetScript("OnSizeChanged", function() tb:Refresh() end)
+  tb.body:SetScript("OnSizeChanged", function() tb.refreshSoon() end)
+  tb:SetScript("OnSizeChanged", function() tb.refreshSoon() end)
   tb.dirty = true
   if owner then owner.tables[#owner.tables + 1] = tb end
   return tb
@@ -469,17 +727,20 @@ end
 T.col = {}
 function T.col.item(label, key)
   key = key or "n"
-  return { key = key, label = label or "Item", text = function(r) return r[key] or (r.item and ns.itemName(r.item)) or "" end }
+  return { key = key, label = label or "Item", keep = true,
+           text = function(r) return r[key] or (r.item and ns.itemName(r.item)) or "" end }
 end
-function T.col.money(key, label, width)
-  return { key = key, label = label, width = width or 70, align = "RIGHT",
-           text = function(r) local v = tonumber(r[key]); return v and ns.money(v) or "" end }
+-- money: the full "13g 40s 23c" when it fits, else "13.4g" (the whole value in the row tooltip)
+function T.col.money(key, label, width, prio)
+  return { key = key, label = label, width = width or 70, min = 46, align = "RIGHT", prio = prio,
+           text = function(r) local v = tonumber(r[key]); return v and ns.money(v) or "" end,
+           short = function(r) local v = tonumber(r[key]); return v and T.moneyShort(v) or nil end }
 end
-function T.col.number(key, label, width)
-  return { key = key, label = label, width = width or 44, align = "RIGHT" }
+function T.col.number(key, label, width, prio)
+  return { key = key, label = label, width = width or 44, align = "RIGHT", prio = prio }
 end
-function T.col.trust(label, width)
-  return { key = "cf", label = label or "Trust", width = width or 86, align = "RIGHT",
+function T.col.trust(label, width, prio)
+  return { key = "cf", label = label or "Trust", width = width or 86, min = 60, align = "RIGHT", prio = prio,
            text = function(r, sec) return (T.badge(r, sec)) end, value = function(r) return tonumber(r.cf) end }
 end
 

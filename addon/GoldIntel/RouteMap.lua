@@ -364,7 +364,7 @@ local tracker
 function ns.showTracker()
   if not tracker then
     tracker = ui.window("GoldIntelRouteTracker", UIParent, 300, 118, "Route", { save = true, strata = "MEDIUM", escape = false,
-      onClose = function() R.stop() end })
+      onClose = function() R.stop() end, win = { label = "Route tracker", minW = 260, minH = 110, maxW = 640, maxH = 320 } })
     if not (GoldIntelDB.settings.pos and GoldIntelDB.settings.pos.GoldIntelRouteTracker) then
       tracker:SetPoint("TOP", UIParent, "TOP", 0, -120)
     end

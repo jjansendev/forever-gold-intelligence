@@ -14,6 +14,7 @@ GoldIntelData.lua
 Data.lua
 Bounds.lua
 Style.lua
+Windows.lua
 Collectors.lua
 Gear.lua
 Scanner.lua

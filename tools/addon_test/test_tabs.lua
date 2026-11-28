@@ -65,8 +65,9 @@ function T.addNav_orders_tabs_before_settings_and_refuses_duplicates(ns)
   ns.shell.build()
   ok, err = pcall(ns.addNav, { key = "TooLate", label = "x" })
   expect(not ok and tostring(err):find("after the window was built"), tostring(err))
-  -- 14 pages still fit the sidebar: the rows shrink
-  expect(ns.shell.navStep >= 22 and ns.shell.navStep * 14 <= 500 - 29 - 26 - 64 - 6, "step " .. tostring(ns.shell.navStep))
+  -- every page still fits the sidebar (here 18 with the 4 shipped tabs): the rows shrink, down to 18 px
+  local n = #ns.shell.navKeys()
+  expect(ns.shell.navStep >= 18 and ns.shell.navStep * n <= 500 - 29 - 26 - 64 - 6 - 28, "step " .. tostring(ns.shell.navStep) .. " x " .. n)
 end
 
 function T.register_refuses_a_second_tab_for_a_section(ns)

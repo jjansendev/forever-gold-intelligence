@@ -147,7 +147,22 @@ Added tabs sit after the core pages and before Settings. The sidebar rows shrink
 
 - **`T.table(parent, opts)`**: a virtual table that creates only the rows you can see.
   - Columns are `{ key, label, width (nil = the flexible one), align, text = fn(row, sec),
-    value = fn(row) (sort key), color = fn(row), noSort }`.
+    value = fn(row) (sort key), color = fn(row), noSort, min, prio, keep, short = fn(row, sec), tip }`.
+  - **Layout** (`T.layoutColumns(cols, width)`): every cell and its header label have the same left
+    edge and width, so nothing overlaps at any window size. When the table is narrow, the columns
+    with the lowest `prio` drop first (default `100 -` position; `keep` never drops; the flexible
+    column never drops). Spare room goes to the flexible column up to 170 px, then to the fixed
+    columns up to their `width`, then to the flexible one. `min` is how narrow a column may get
+    before it drops (default: its `width`).
+  - **Nothing wraps.** A value too wide for its cell first tries `short(row)` (money columns:
+    `13.4g` instead of `13g 40s 23c`, `T.moneyShort`), else the client cuts it with "...". Either
+    way, the whole value is in the row tooltip, as are the values of dropped columns.
+  - **Row buttons** show only on the rows where they're enabled (no column of greyed-out buttons).
+    Room is kept only for the buttons a visible row shows. With `oneAction = true` the actions share
+    one slot and a row shows the first one enabled for it (My auctions: Cancel on the one row Cancel
+    next would cancel, Check on the others).
+  - It reflows on its own `OnSizeChanged`, throttled to one refresh per 0.05 s while a window is
+    resized.
   - Click a header to sort; the first click on a column is descending. The sort is remembered per
     `sortId`, and blank values sort last.
   - Mouse-wheel scrolling with a thumb.
@@ -170,7 +185,9 @@ Added tabs sit after the core pages and before Settings. The sidebar rows shrink
   - `T.section(name, versions)` returns `sec, state, message`.
   - `T.age(sec)` and `T.ageText(sec)` give the section's age and the header text.
   - `T.rows(sec, kind)`.
-  - `T.header(parent)` makes a header for a second panel.
+  - `T.header(parent)` makes a header for a second panel. A header or `T.fitLine(parent)` line that
+    doesn't fit drops whole " · " parts from the end (never half a money value) and shows the whole
+    line on hover.
   - `T.snapshot(key)` returns the whole page, for tests.
 
 ### Actions and the one-press rule
@@ -236,9 +253,22 @@ The docked window must never cover the AH's controls:
 3. Failing that, it doesn't dock: it stays where you put it, compact for that AH visit, and `+`
    expands it.
 
-It can be dragged while docked. That moves it for the visit only; your own position is kept. The
+It can be dragged while docked. That moves it for the visit only; your own position is kept.
+Resizing it while docked changes the docked size (`dw`/`dh`), not your own. Your scale (Ctrl +
+mouse wheel on the title bar, or Settings) is the upper bound: docking only scales it down to fit. The
 post helper sits under the window when the window is docked on the right. The profession panel goes
 to the left of the profession window when the right has no room.
 
 All of this geometry is **UNVERIFIED** in the client: in-client check C-09, at UI scale 1 on 16:9
 and 16:10. New tabs live inside the window, so they add no new overlap.
+
+### Window size and scale (`Windows.lua`)
+
+Every Gold Intel window has a resize grip in its bottom-right corner (right-click it to reset) and
+scales with Ctrl + mouse wheel over its title bar or with Settings > Scale (pick the window first).
+The scale is clamped to 0.6 to 1.5. Both are saved per window in
+`GoldIntelDB.settings.windows = { v = 1, frames = { [frame name] = { w, h, scale, dw, dh } } }`.
+After a resize or a scale change, a window is moved back on screen (`ns.keepOnScreen`, Bounds.lua)
+unless a host places it (docked at the AH, the profession panel, the post helper). `/gi reset`
+and Settings > Reset all put every window back to its default size and scale. The main window's
+background is opaque by default; Settings > Background still makes it translucent.

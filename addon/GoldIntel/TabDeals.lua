@@ -98,7 +98,7 @@ end
 
 -- ── columns and tooltips per list ──────────────────────────────────────────
 local function roiCol()
-  return { key = "r", label = "ROI", width = 42, align = "RIGHT", text = function(r) return pct(r.r) end,
+  return { key = "r", label = "ROI", width = 42, prio = 50, align = "RIGHT", text = function(r) return pct(r.r) end,
            color = function(r) return (r.r and r.r >= CHECK_ROI) and C.warn or nil end }
 end
 local function money(label, v) return { label, v and ns.money(v) or "n/a" } end
@@ -147,8 +147,9 @@ local function makeTable(pg, v)
                     run = function(r) ns.shell.showURL(appURL("item/" .. tostring(r.item)), ns.itemName(r.item)) end }
   if v.key == "flips" then
     sort = { key = "p", desc = true }
-    cols = { T.col.item("Item"), T.col.money("b", "Buy <=", 62), T.col.number("u", "Units", 36), T.col.money("p", "Profit", 66),
-             roiCol(), T.col.trust() }
+    -- narrow tables drop ROI, then Units, then Trust (all stay in the row tooltip); prio: higher stays longer
+    cols = { T.col.item("Item"), T.col.money("b", "Buy <=", 66, 85), T.col.number("u", "Units", 36, 60), T.col.money("p", "Profit", 70, 95),
+             roiCol(), T.col.trust(nil, nil, 70) }
     tooltip = flipTip
     actions = {
       { label = "Cart", kind = "cart", width = 40, tip = "Add to your cart for this house (up to the Buy <= price)",
@@ -158,8 +159,8 @@ local function makeTable(pg, v)
     }
   elseif v.key == "cross" then
     sort = { key = "p", desc = true }
-    cols = { T.col.item("Item"), { key = "at", label = "Route", width = 40, text = function(r) return (SHORT[r.at] or "?") .. " > " .. (SHORT[r.to] or "?") end },
-             T.col.money("b", "Buy <=", 62), T.col.number("u", "Units", 36), T.col.money("p", "Profit", 66), roiCol(), T.col.trust() }
+    cols = { T.col.item("Item"), { key = "at", label = "Route", width = 40, prio = 80, text = function(r) return (SHORT[r.at] or "?") .. " > " .. (SHORT[r.to] or "?") end },
+             T.col.money("b", "Buy <=", 66, 85), T.col.number("u", "Units", 36, 60), T.col.money("p", "Profit", 70, 95), roiCol(), T.col.trust(nil, nil, 70) }
     tooltip = crossTip
     actions = {
       { label = "Cart", kind = "cart", width = 40, tip = "Add to your cart for the house you buy it at (the app's cart limit)",
@@ -169,8 +170,8 @@ local function makeTable(pg, v)
     }
   elseif v.key == "tovendor" then
     sort = { key = "p", desc = true }
-    cols = { T.col.item("Item"), T.col.number("u", "Units", 36), T.col.money("b", "Buy <=", 62), T.col.money("vs", "Vendor", 62),
-             T.col.money("p", "Profit", 66), T.col.trust() }
+    cols = { T.col.item("Item"), T.col.number("u", "Units", 36, 60), T.col.money("b", "Buy <=", 66, 85), T.col.money("vs", "Vendor", 66, 75),
+             T.col.money("p", "Profit", 70, 95), T.col.trust(nil, nil, 70) }
     tooltip = toVendorTip
     actions = {
       { label = "Cart", kind = "cart", width = 40, tip = "Add to your cart for this house (to sell to a vendor)",
@@ -180,8 +181,8 @@ local function makeTable(pg, v)
     }
   else
     sort = { key = "pd", desc = true }
-    cols = { T.col.item("Item"), T.col.money("vp", "Vendor", 58), T.col.money("s", "Sells for", 62),
-             { key = "sd", label = "/day", width = 36, align = "RIGHT" }, T.col.money("pd", "Profit/d", 66), T.col.trust() }
+    cols = { T.col.item("Item"), T.col.money("vp", "Vendor", 62, 85), T.col.money("s", "Sells for", 66, 80),
+             { key = "sd", label = "/day", width = 36, prio = 55, align = "RIGHT" }, T.col.money("pd", "Profit/d", 70, 95), T.col.trust(nil, nil, 70) }
     tooltip = fromVendorTip
     actions = { openApp }        -- bought from a vendor: nothing to search or buy on the AH
   end

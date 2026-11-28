@@ -238,7 +238,8 @@ local prompt
 local function savePrompt()
   if prompt then return prompt end
   local ui = ns.ui
-  local f = ui.window("GoldIntelSavePrompt", UIParent, 380, 128, "Gold Intel", { movable = true, strata = "DIALOG" })
+  local f = ui.window("GoldIntelSavePrompt", UIParent, 380, 128, "Gold Intel", { movable = true, strata = "DIALOG",
+    win = { label = "Save prompt", minW = 300, minH = 120, maxW = 720, maxH = 320 } })
   f:SetPoint("TOP", 0, -160)
   f.text = ui.text(f.body, "normal", ui.C.text, "CENTER")
   f.text:SetPoint("TOPLEFT", 0, -2)

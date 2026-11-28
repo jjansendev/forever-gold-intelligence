@@ -443,13 +443,16 @@ end
 local function showHelper(sellFrame, itemID)
   if not helper then
     local ui = ns.ui
+    -- placed beside the AH (or under the docked window) each time: resizable and scalable, never moved
     helper = ui.window("GoldIntelPostHelper", AuctionHouseFrame or UIParent, 340, 96, "Suggested price",
-      { movable = false, escape = false })
+      { movable = false, escape = false, win = { label = "Suggested price (AH)", minW = 260, minH = 90, maxW = 640, maxH = 240,
+                                                  anchored = function() return true end } })
     helper.price = ui.text(helper.body, "large", ui.C.text)
     helper.price:SetPoint("TOPLEFT", 0, 0)
     helper.text = ui.text(helper.body, "small", ui.C.muted)
     helper.text:SetPoint("TOPLEFT", 0, -22)
-    helper.text:SetPoint("RIGHT", -84, 0)
+    helper.text:SetPoint("BOTTOMRIGHT", -84, 0)
+    helper.text:SetJustifyV("TOP")
     helper.use = ui.button(helper.body, "Use price", 76, 26, "primary")
     helper.use:SetPoint("RIGHT", 0, 4)
   end

@@ -88,6 +88,8 @@ local function showToast(title, text)
     toast.text:SetPoint("TOPLEFT", 48, -26)
     toast.text:SetPoint("RIGHT", -8, 0)
     toast.text:SetWordWrap(false)
+    -- scalable from Settings > Windows (it never takes the mouse, so no grip and no title bar)
+    if ns.windows then ns.windows.register(toast, "GoldIntelToast", { label = "Sale pop-up", resize = false, w = 300, h = 46 }) end
   end
   toast.title:SetText(title)
   toast.text:SetText(text)

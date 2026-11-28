@@ -270,14 +270,18 @@ local function tables(pg, sec)
   local v = {}
   v[1] = T.table(pg.views, {
     sortId = "tab:TabAuctions:mine", sort = { key = "state", desc = false }, empty = "No auctions recorded yet: open each auction house once, then Save now.",
+    -- narrow: Source goes first, then Profit (both stay in the row tooltip); Cancel shows only on the row
+    -- Cancel next would cancel, Check on the others (oneAction), so no column of greyed-out buttons
+    oneAction = true,
     columns = {
       T.col.item("Item"),
-      T.col.number("q", "Qty", 30),
-      T.col.money("u", "Each", 62),
-      { key = "state", label = "Status", width = 84, text = function(r) return statusText(r) end,
+      T.col.number("q", "Qty", 34, 90),
+      T.col.money("u", "Each", 70, 80),
+      { key = "state", label = "Status", width = 96, min = 70, prio = 85, text = function(r) return statusText(r) end,
+        short = function(r) return (string.gsub(statusText(r), " .*$", "")) end,
         value = function(r) return STATE_RANK[r.state] or 3 end },
-      { key = "ep", label = "Profit", width = 60, align = "RIGHT", text = function(r) return money(r.ep) end },
-      { key = "src", label = "Source", width = 44, align = "RIGHT", text = sourceText,
+      T.col.money("ep", "Profit", 70, 60),
+      { key = "src", label = "Source", width = 46, prio = 40, align = "RIGHT", text = sourceText,
         value = function(r) return r.src == "live" and 0 or r.src == "new" and 1 or r.src == "gone" and 3 or 2 end },
     },
     tooltip = function(r, s)
@@ -313,11 +317,11 @@ local function tables(pg, sec)
     sortId = "tab:TabAuctions:sales", sort = { key = "net", desc = true }, empty = "No auction mail in the last 30 days: open your mailbox, then Save now.",
     columns = {
       T.col.item("Item"),
-      T.col.number("sold", "Sold", 36),
-      T.col.money("net", "Net", 70),
-      T.col.money("avg", "Avg", 62),
-      T.col.number("exp", "Exp.", 34),
-      { key = "st", label = "Sells", width = 40, align = "RIGHT", text = function(r) return pct(r.st) end },
+      T.col.number("sold", "Sold", 36, 80),
+      T.col.money("net", "Net", 70, 90),
+      T.col.money("avg", "Avg", 66, 60),
+      T.col.number("exp", "Exp.", 36, 40),
+      { key = "st", label = "Sells", width = 42, prio = 50, align = "RIGHT", text = function(r) return pct(r.st) end },
     },
     tooltip = function(r)
       local l = { "From your auction mail (the app's, actual)." }
@@ -338,15 +342,17 @@ local function tables(pg, sec)
     sortId = "tab:TabAuctions:hist", sort = { key = "at", desc = true }, empty = "No auction mail yet.",
     columns = {
       T.col.item("Item"),
-      { key = "k", label = "What", width = 60, text = function(r)
+      { key = "k", label = "What", width = 64, prio = 90, text = function(r)
           local w = KIND[r.k] or r.k or ""
           if r.k == "sale" then return "|cff4dcc7a" .. w .. "|r" elseif r.k == "expired" then return "|cfff5a842" .. w .. "|r" end
           return w end },
-      T.col.number("q", "Qty", 30),
-      { key = "amt", label = "Amount", width = 70, align = "RIGHT", text = function(r) return money(r.k == "sale" and (r.net or r.g) or r.g) end,
+      T.col.number("q", "Qty", 34, 70),
+      { key = "amt", label = "Amount", width = 72, min = 46, prio = 85, align = "RIGHT",
+        text = function(r) return money(r.k == "sale" and (r.net or r.g) or r.g) end,
+        short = function(r) local v = tonumber(r.k == "sale" and (r.net or r.g) or r.g); return v and T.moneyShort(v) end,
         value = function(r) return tonumber(r.k == "sale" and (r.net or r.g) or r.g) end },
-      { key = "at", label = "When", width = 50, align = "RIGHT", text = function(r) return r.at and T.old(math.max(0, now() - r.at)) or "" end },
-      { key = "src", label = "Source", width = 44, align = "RIGHT", text = function(r) return r.src == "game" and "|cff4dcc7agame|r" or "app" end },
+      { key = "at", label = "When", width = 52, prio = 80, align = "RIGHT", text = function(r) return r.at and T.old(math.max(0, now() - r.at)) or "" end },
+      { key = "src", label = "Source", width = 46, prio = 30, align = "RIGHT", text = function(r) return r.src == "game" and "|cff4dcc7agame|r" or "app" end },
     },
     tooltip = function(r)
       local l = { r.src == "game" and "Read from your mail in game since the app's data: it reaches the app with your next save." or "From the app (your auction mail)." }
@@ -362,11 +368,12 @@ local function tables(pg, sec)
     sortId = "tab:TabAuctions:track", sort = { key = "ep", desc = true }, empty = "Nothing tracked: buy or craft, sell through the AH and open the mail.",
     columns = {
       T.col.item("Item"),
-      { key = "k", label = "From", width = 40 },
-      T.col.number("q", "Held", 34),
-      { key = "rp", label = "Realised", width = 74, align = "RIGHT",
-        text = function(r) return r.rp and (ns.money(r.rp) .. " (" .. (r.ru or 0) .. ")") or (r.ru and ("? (" .. r.ru .. ")")) or "" end },
-      { key = "ep", label = "Projected", width = 66, align = "RIGHT", text = function(r) return money(r.ep) end },
+      { key = "k", label = "From", width = 40, prio = 50 },
+      T.col.number("q", "Held", 36, 80),
+      { key = "rp", label = "Realised", width = 90, min = 60, prio = 70, align = "RIGHT",
+        text = function(r) return r.rp and (ns.money(r.rp) .. " (" .. (r.ru or 0) .. ")") or (r.ru and ("? (" .. r.ru .. ")")) or "" end,
+        short = function(r) return r.rp and (T.moneyShort(r.rp) .. " (" .. (r.ru or 0) .. ")") or nil end },
+      T.col.money("ep", "Projected", 70, 90),
     },
     tooltip = function(r)
       local l = { "Realised: what your sales made after the cut, minus what the units cost (actual). Projected: the open "
@@ -395,13 +402,16 @@ local function tables(pg, sec)
     sortId = "tab:TabAuctions:watch", sort = { key = "n", desc = false }, empty = "Nothing watched yet: click a row on another view > Watch.",
     columns = {
       T.col.item("Item"),
-      { key = "h", label = "House", width = 54, text = function(r) return HOUSE[r.h] or r.h or "" end },
-      { key = "v", label = "Now", width = 70, align = "RIGHT", text = function(r)
+      { key = "h", label = "House", width = 58, prio = 60, text = function(r) return HOUSE[r.h] or r.h or "" end },
+      { key = "v", label = "Now", width = 72, min = 46, prio = 90, align = "RIGHT", text = function(r)
           if r.pend == "on" then return "|cfff5a842at save|r" end
           if r.v then return ns.money(r.v) end
           return r.last and ("|cff9499ad" .. ns.money(r.last) .. "|r") or "" end,
+        short = function(r)
+          if r.v then return T.moneyShort(r.v) end
+          return r.last and ("|cff9499ad" .. T.moneyShort(r.last, true) .. "|r") or nil end,
         value = function(r) return tonumber(r.v or r.last) end },
-      T.col.trust("Trust", 80),
+      T.col.trust("Trust", 80, 70),
     },
     tooltip = function(r)
       local l = {}
@@ -474,10 +484,10 @@ T.register({
     pg.bar = ui.tabs(pg.body, TA.views, function(i) TA.select(i) end, 84)
     pg.bar:SetPoint("TOPLEFT")
     pg.bar:SetPoint("TOPRIGHT")
-    pg.sum = ui.text(pg.body, "tiny", C.muted)
+    -- the summary drops whole " · " parts that don't fit (never half a money value); the whole line on hover
+    pg.sum = T.fitLine(pg.body, "tiny", C.muted)
     pg.sum:SetPoint("TOPLEFT", 0, -28)
     pg.sum:SetPoint("RIGHT")
-    pg.sum:SetWordWrap(false)
     pg.views = CreateFrame("Frame", nil, pg.body)
     pg.views:SetPoint("TOPLEFT", 0, -44)
     pg.views:SetPoint("BOTTOMRIGHT")

@@ -128,3 +128,34 @@ function ns.svSizeText()
   return string.format("Saved data: about %s (%s).%s", mb(total), table.concat(top, ", "),
     capN > 0 and string.format(" %d record(s) not kept because a cap was reached: save with the app running.", capN) or "")
 end
+
+-- ── windows stay on screen (after a resize or a scale change) ──────────────
+-- dx, dy that bring the rectangle (left, right, top, bottom; UIParent units) inside a screen sw x sh.
+-- The top-left wins when the rectangle is bigger than the screen, so the title bar (drag, close, Ctrl+wheel)
+-- is always reachable.
+function B.fitRect(l, r, t, b, sw, sh)
+  local dx, dy = 0, 0
+  if r > sw then dx = sw - r end
+  if l + dx < 0 then dx = -l end
+  if b < 0 then dy = -b end
+  if t + dy > sh then dy = sh - t end
+  return dx, dy
+end
+
+-- Move `f` back on screen if a resize or scale change pushed it off. Returns true when it moved.
+-- Frames anchored to something other than the screen (docked, beside the AH) are left alone: their host
+-- decides. Unknown geometry (an API missing): nothing happens.
+function ns.keepOnScreen(f)
+  if not (f and f.GetLeft and UIParent) then return false end
+  local ok, l, r, t, b = pcall(function() return f:GetLeft(), f:GetRight(), f:GetTop(), f:GetBottom() end)
+  if not (ok and type(l) == "number" and type(r) == "number" and type(t) == "number" and type(b) == "number") then return false end
+  local okS, s = pcall(function() return f:GetEffectiveScale() / UIParent:GetEffectiveScale() end)
+  if not okS or type(s) ~= "number" or s <= 0 then s = 1 end
+  local sw, sh = UIParent:GetWidth(), UIParent:GetHeight()
+  if type(sw) ~= "number" or type(sh) ~= "number" or sw <= 0 or sh <= 0 then return false end
+  local dx, dy = B.fitRect(l * s, r * s, t * s, b * s, sw, sh)
+  if math.abs(dx) < 0.5 and math.abs(dy) < 0.5 then return false end
+  f:ClearAllPoints()
+  f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", (l * s + dx) / s, (t * s + dy) / s)
+  return true
+end

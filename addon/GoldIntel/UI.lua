@@ -40,6 +40,22 @@ end
 -- ── pages ──────────────────────────────────────────────────────────────────
 local P = {}
 
+-- stat tiles in rows of `per`, as wide as the page allows (the window can be resized): placed again
+-- when the page's width changes
+local function tiles(p, stats, per, top)
+  local function place()
+    local w = p:GetWidth() or 0
+    local tw = (w > 1) and math.max(110, math.min(172, math.floor((w - (per - 1) * 8) / per))) or 172
+    for i, s in ipairs(stats) do
+      s:SetWidth(tw)
+      s:ClearAllPoints()
+      s:SetPoint("TOPLEFT", ((i - 1) % per) * (tw + 8), top - math.floor((i - 1) / per) * 62)
+    end
+  end
+  place()
+  p:HookScript("OnSizeChanged", place)
+end
+
 -- Overview: what matters now + the save banner
 P[1] = {
   build = function(p)
@@ -59,10 +75,9 @@ P[1] = {
     p.stats = {}
     local labels = { "Gold", "Prices", "Last AH scan", "Sales (7 days)", "Undercut", "Farming" }
     for i, l in ipairs(labels) do
-      local s = ui.stat(p, l, 172, 54)
-      s:SetPoint("TOPLEFT", ((i - 1) % 3) * 180, -40 - math.floor((i - 1) / 3) * 62)
-      p.stats[i] = s
+      p.stats[i] = ui.stat(p, l, 172, 54)
     end
+    tiles(p, p.stats, 3, -40)
     p.dealsTitle = ui.text(p, "small", C.muted)
     p.dealsTitle:SetPoint("TOPLEFT", 0, -172)
     p.dealsTitle:SetText("BEST DEALS AT YOUR AUCTION HOUSE")
@@ -178,10 +193,9 @@ P[3] = {
     -- Start/Stop session is on the window's action bar
     p.stats = {}
     for i, l in ipairs({ "Time", "Looted gold", "Items worth" }) do
-      local s = ui.stat(p, l, 172, 54)
-      s:SetPoint("TOPLEFT", (i - 1) * 180, 0)
-      p.stats[i] = s
+      p.stats[i] = ui.stat(p, l, 172, 54)
     end
+    tiles(p, p.stats, 3, 0)
     p.list = ui.list(p, 24, { empty = "Start a session, then farm: loot appears here with what it's worth.", quality = true })
     p.list:SetPoint("TOPLEFT", 0, -64)
     p.list:SetPoint("BOTTOMRIGHT", 0, 0)
