@@ -1,13 +1,23 @@
-"""Import a GoldIntel SavedVariables export (schema v1) into the platform database.
+"""Import a GoldIntel SavedVariables export (schema v1/v2) into the platform database.
 
 Idempotent: re-importing the same file changes nothing (scan batches are hashed, money events
 carry (character, seq, t) refs, sessions carry their addon id). Every row keeps source 'addon'.
+
+Atomic (GI-011): the file is parsed completely first, then written in ONE transaction. Each section
+(and each scan) runs in its own savepoint: a section that fails is rolled back alone and reported,
+a scan that can't be stored is skipped and named in the ack's skip list. Nothing is committed
+half-way, and a failure rolls back before any status is written.
+
+Honest ack (GI-001): the addon deletes records the app acknowledged. The ack names the save it
+covers (t = savedAt) and the scans it did NOT store (skip); when any non-scan section failed the
+ack is not advanced at all, so the addon keeps everything for the next import.
 """
 from __future__ import annotations
 
 import json
 import logging
 import os
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,8 +29,13 @@ from ..markets import canonical_market
 from .svparser import as_list, parse_saved_variables
 
 log = logging.getLogger("goldintel.companion")
-SUPPORTED_SCHEMA = 1
+# SavedVariables export schema (GoldIntelDB.schema, addon Core.lua EXPORT_SCHEMA).
+#   1: up to addon 0.10.10.  2: mail records carry an occurrence index `k`; owned-auction lines carry
+#   the unit price as a 7th field; scans are no longer evicted before an ack (all readable as 1 too).
+SUPPORTED_SCHEMAS = (1, 2)
+SUPPORTED_SCHEMA = max(SUPPORTED_SCHEMAS)
 TIME_LEFT = {1: "SHORT", 2: "MEDIUM", 3: "LONG", 4: "VERY_LONG"}
+MAX_SKIP = 500                      # scan ids in one ack's skip list (the addon keeps those scans)
 
 
 @dataclass
@@ -42,6 +57,12 @@ class ImportReport:
     item_stats: int = 0                                       # in-game item stats per variant (GoldIntelDB.itemStats)
     batch_ids: list[int] = field(default_factory=list)       # new scan batches (for scoped rollups)
     warnings: list[str] = field(default_factory=list)
+    sections: dict = field(default_factory=dict)              # section -> "ok" | "failed: ..." (GI-011)
+    skipped_scans: list[str] = field(default_factory=list)    # scan ids not stored: the addon keeps them
+    missing_time: dict = field(default_factory=dict)          # kind -> records without a timestamp (skipped)
+    older_ignored: dict = field(default_factory=dict)         # kind -> records older than what's stored
+    ack: dict | None = None                                   # what the addon may now delete (None: nothing new)
+    schema: int | None = None
 
 
 def _ms(sec) -> int:
@@ -53,6 +74,12 @@ def _int(v, default=None):
         return int(v)
     except (TypeError, ValueError):
         return default
+
+
+def _t_ms(v) -> int | None:
+    """A record's time (addon seconds) in ms, or None when it has none (never epoch 0: GI-066)."""
+    t = _int(v)
+    return t * 1000 if t and t > 0 else None
 
 
 def parse_scan_row(row: str):
@@ -72,119 +99,459 @@ def parse_scan_row(row: str):
     quality = _int(parts[4]) if len(parts) > 4 and parts[4] else None
     level = _int(parts[5]) if len(parts) > 5 and parts[5] else None
     item_string = parts[6] if len(parts) > 6 else ""
-    variant = None
-    if item_string.startswith("item:"):
-        f = item_string.split(":")
-        # item:itemID:enchant:gem1:gem2:gem3:gem4:suffixID:...  random suffix => distinct variant
-        if len(f) > 7 and f[7] not in ("", "0"):
-            variant = f"sfx:{f[7]}"
+    from ..ingest.variants import from_item_string
+    variant = from_item_string(item_string)
     return {"item_id": item_id, "count": count, "buyout": buyout, "min_bid": min_bid,
             "quality": quality, "level": level, "variant": variant, "times": times}
+
+
+# ── one transaction per import ───────────────────────────────────────────────
+class _NoCommitConn:
+    """Stands in for repo.conn while an import runs: helpers that commit (write_batch's `with conn`,
+    upsert_market, set_setting, ...) write into the import's transaction instead of committing it.
+    A helper's own rollback() marks its section failed (the section is rolled back to its savepoint)."""
+
+    def __init__(self, real: sqlite3.Connection) -> None:
+        object.__setattr__(self, "_real", real)
+        object.__setattr__(self, "rolled_back", False)
+
+    def commit(self) -> None:
+        pass
+
+    def rollback(self) -> None:
+        object.__setattr__(self, "rolled_back", True)
+
+    def executescript(self, *_a, **_k):
+        raise RuntimeError("executescript would commit the import's transaction")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc) -> bool:
+        return False
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def __setattr__(self, name, value) -> None:
+        setattr(self._real, name, value)
+
+
+class _Atomic:
+    def __init__(self, repo, rep: ImportReport) -> None:
+        self.repo, self.rep = repo, rep
+        self.real = repo.conn
+        self.proxy = _NoCommitConn(self.real)
+        self.n = 0
+        self.failed: list[str] = []
+
+    def begin(self) -> None:
+        if self.real.in_transaction:
+            self.real.commit()
+        self.real.execute("BEGIN IMMEDIATE")          # the write lock now, not half-way through the file
+        self.repo.conn = self.proxy
+
+    def section(self, name: str, fn, *args, scan: bool = False) -> bool:
+        """Run fn in a savepoint. False (and rolled back) when it raised; database errors abort the import."""
+        self.n += 1
+        sp = f"gi_s{self.n}"
+        self.real.execute(f"SAVEPOINT {sp}")
+        object.__setattr__(self.proxy, "rolled_back", False)
+        try:
+            fn(*args)
+            if self.proxy.rolled_back:
+                raise RuntimeError("a write inside this section was rolled back")
+        except sqlite3.OperationalError:
+            raise                                     # locked / disk full / I-O: the whole import is retried
+        except Exception as e:  # noqa: BLE001 - one bad section or scan must not cost the rest
+            self.real.execute(f"ROLLBACK TO {sp}")
+            self.real.execute(f"RELEASE {sp}")
+            msg = f"{type(e).__name__}: {e}"[:300]
+            log.warning("import section %s failed: %s", name, msg)
+            if not scan:
+                self.rep.sections[name] = f"failed: {msg}"
+                self.failed.append(name)
+            self.rep.warnings.append(f"{name}: not imported ({msg})")
+            return False
+        self.real.execute(f"RELEASE {sp}")
+        if not scan:
+            self.rep.sections.setdefault(name, "ok")
+        return True
+
+    def commit(self) -> None:
+        self.repo.conn = self.real
+        self.real.commit()
+
+    def rollback(self) -> None:
+        self.repo.conn = self.real
+        try:
+            if self.real.in_transaction:
+                self.real.rollback()
+        except sqlite3.Error:
+            pass
+
+
+@dataclass
+class _Ctx:
+    repo: SQLiteRepository
+    rep: ImportReport
+    ruleset: str
+    default_region: str
+    saved: int | None                 # savedAt (s): the file's own clock
+    account: str
+    char_ids: dict = field(default_factory=dict)      # addon key -> character_id
+    char_info: dict = field(default_factory=dict)     # addon key -> {region, faction, realm}
+
+    def missing(self, kind: str, n: int = 1) -> None:
+        self.rep.missing_time[kind] = self.rep.missing_time.get(kind, 0) + n
+
+    def older(self, kind: str, n: int = 1) -> None:
+        self.rep.older_ignored[kind] = self.rep.older_ignored.get(kind, 0) + n
+
+    def state_t(self, v) -> int:
+        """Time of a state record (catalogue row, trainer): its own, else the save's (an upper bound for
+        when it was seen), else now (as before). Observations without a time are skipped instead."""
+        return _t_ms(v) or (_t_ms(self.saved) if self.saved else None) or now_ms()
+
+    def file_region(self) -> str:
+        regions = [i["region"] for i in self.char_info.values() if i.get("region")]
+        return max(set(regions), key=regions.count) if regions else self.default_region
+
+    def scan_owner(self, sc: dict) -> dict | None:
+        """The character that made a scan: scan ids are '<character key>-<time>' / '<key>-s<time>'."""
+        sid = str(sc.get("id") or "")
+        best = None
+        for key, info in self.char_info.items():
+            if sid.startswith(key + "-") and (best is None or len(key) > len(best[0])):
+                best = (key, info)
+        if best:
+            return best[1]
+        me = sc.get("me")
+        if me:
+            for info in self.char_info.values():
+                if info.get("name") == me:
+                    return info
+        return None
 
 
 def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str | None = None,
                   default_region: str = "us") -> ImportReport:
     rep = ImportReport()
-    sv = parse_saved_variables(data)
+    sv = parse_saved_variables(data)                    # everything parsed before anything is written
     db = sv.get("GoldIntelDB")
     if not isinstance(db, dict):
         raise ValueError("file does not contain GoldIntelDB")
     schema = _int(db.get("schema"))
-    if schema != SUPPORTED_SCHEMA:
-        raise ValueError(f"unsupported export schema {schema!r} (supported: {SUPPORTED_SCHEMA})")
-    ruleset = default_ruleset or repo.get_setting("ruleset", "pvp")
+    if schema not in SUPPORTED_SCHEMAS:
+        if schema is not None and schema > SUPPORTED_SCHEMA:
+            raise ValueError(f"this save was written by a newer Gold Intel addon (export schema {schema}); "
+                             f"update the app (it reads schema {', '.join(map(str, SUPPORTED_SCHEMAS))})")
+        raise ValueError(f"unsupported export schema {schema!r} (supported: {SUPPORTED_SCHEMAS})")
+    rep.schema = schema
     t_import = now_ms()
+    saved = _int(db.get("savedAt"))
+    saved = saved if saved and saved > 0 else None
+    key = db.get("accountKey")
+    account = key if isinstance(key, str) and 0 < len(key) <= 40 else ""
+    tx = _Atomic(repo, rep)
+    try:
+        ruleset = default_ruleset or repo.get_setting("ruleset", "pvp")
+        ctx = _Ctx(repo, rep, ruleset, default_region, saved, account)
+        tx.begin()
+        _import_all(tx, ctx, db)
+        _write_ack(ctx, db, tx)
+        pending = set(repo.get_setting("rollup_pending") or []) | set(rep.batch_ids)
+        repo.set_setting("rollup_pending", sorted(pending))       # cleared once the rollups ran (refresh_after_import)
+        repo.set_setting("last_addon_import", {"at": t_import, "ok": not tx.failed, "report": rep.__dict__})
+        tx.commit()
+    except BaseException as e:
+        tx.rollback()                                   # first undo everything, then say what happened
+        try:
+            repo.set_setting("last_addon_import", {"at": t_import, "ok": False, "error": f"{type(e).__name__}: {e}"[:300],
+                                                   "report": rep.__dict__})
+        except Exception:  # noqa: BLE001 - e.g. the database is locked: the error is raised anyway
+            try:
+                repo.conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+        raise
+    try:                                  # your auctions -> mail outcomes -> measured demand weights / share
+        from ..market.calibration import refresh as calibrate
+        calibrate(repo, now_ms())
+    except Exception as e:  # noqa: BLE001 - calibration must never fail an import (it runs after the commit)
+        rep.warnings.append(f"demand calibration skipped: {e}")
+        try:
+            repo.conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+    try:                                  # bags, recipes, mail and trackers feed the pages too
+        from ..services import bump_settings_epoch
+        bump_settings_epoch()
+    except Exception:  # noqa: BLE001
+        pass
+    return rep
 
-    # ── item catalogue (live client data => confirmed) ──────────────────────
-    for iid, e in (db.get("items") or {}).items():
+
+def _import_all(tx: _Atomic, ctx: _Ctx, db: dict) -> None:
+    repo, rep = ctx.repo, ctx.rep
+    tx.section("items", _import_items, ctx, db)
+    # ── characters (each in its own savepoint) ────────────────────────────
+    chars = db.get("characters") or {}
+    for key, c in (chars.items() if isinstance(chars, dict) else []):
+        if isinstance(c, dict) and isinstance(c.get("info"), dict):
+            info = c["info"]
+            ctx.char_info[str(key)] = {"region": (info.get("region") or "").lower() or None,
+                                       "faction": (info.get("faction") or "").lower() or None,
+                                       "realm": info.get("realm") if isinstance(info.get("realm"), str) else None,
+                                       "name": info.get("name")}
+    for key, c in (chars.items() if isinstance(chars, dict) else []):
+        if not isinstance(c, dict) or not isinstance(c.get("info"), dict):
+            continue
+        tx.section(f"character {c['info'].get('name') or key}", _import_one_character, ctx, str(key), c)
+    if isinstance(db.get("itemStats"), dict) and db["itemStats"]:
+        tx.section("itemStats", _import_item_stats, ctx, db)
+    if db.get("deposits"):
+        tx.section("deposits", _import_deposits, ctx, db)
+    tx.section("vendors", _import_vendors, ctx, db)
+    tx.section("positions", _import_positions, ctx, db)
+    tx.section("cart", _import_cart, ctx, db)
+    tx.section("npcLevels", _import_npc_levels, ctx, db)
+    tx.section("trainers", _import_trainers, ctx, db)
+    tx.section("drops", _import_drops, ctx, db)
+    # ── AH scans: one savepoint each; a scan that can't be stored is skipped, named, and kept in game ──
+    ing = IngestService(repo, clock=(lambda: _ms(ctx.saved)) if ctx.saved else now_ms)   # the file's clock (GI-023)
+    for sc in as_list(db.get("scans")):
+        if not isinstance(sc, dict):
+            continue
+        before = rep.scans_skipped
+        ok = tx.section(f"scan {sc.get('id')}", _import_scan, repo, ing, sc, ctx.ruleset, ctx.default_region,
+                        ctx.char_ids, rep, ctx, scan=True)
+        if not ok:
+            rep.scans_skipped = before + 1
+            _skip(ctx, sc)
+    tx.section("sessions", _import_sessions, ctx, db)
+    tx.section("diagnostics", _import_diagnostics, ctx, db)
+    if db.get("errors"):
+        rep.warnings.append(f"addon recorded {len(as_list(db['errors']))} runtime error(s); see /gi in game")
+    tx.section("transfers", ledger.mark_transfers, repo)
+    for kind, n in rep.missing_time.items():
+        rep.warnings.append(f"{n} {kind} record(s) without a time were not imported")
+    for kind, n in rep.older_ignored.items():
+        rep.warnings.append(f"{n} {kind} record(s) older than what is stored were ignored (older file)")
+
+
+def _skip(ctx: _Ctx, sc: dict) -> None:
+    sid = sc.get("id")
+    if sid is not None and str(sid) not in ctx.rep.skipped_scans:
+        ctx.rep.skipped_scans.append(str(sid))
+    elif sid is None:
+        ctx.rep.skipped_scans.append(f"t:{_int(sc.get('tEnd')) or _int(sc.get('t')) or 0}")
+
+
+def _write_ack(ctx: _Ctx, db: dict, tx: _Atomic) -> None:
+    """Tell the addon (via GoldIntelData.lua) what it may delete: records up to this save, except the
+    scans named in skip. Nothing new when a section failed (the addon keeps it all for the next try)."""
+    repo, rep = ctx.repo, ctx.rep
+    receipt = {"t": now_ms() // 1000, "saved": ctx.saved or 0, "ok": 0 if tx.failed else 1,
+               "scans": rep.scans_imported, "skipped": len(rep.skipped_scans), "rows": rep.scan_rows,
+               "mail": rep.mail, "w": len(rep.warnings)}
+    if tx.failed:
+        receipt["msg"] = f"not acknowledged: {', '.join(tx.failed)[:100]} failed"
+    elif rep.skipped_scans:
+        receipt["msg"] = next((w for w in rep.warnings if w.startswith("scan ")), "")[:120]
+    if not ctx.account:
+        return
+    rc = repo.get_setting("sv_receipt", {}) or {}
+    rc[ctx.account] = receipt
+    repo.set_setting("sv_receipt", rc)
+    if tx.failed or not ctx.saved:
+        return
+    t = ctx.saved
+    skip = [s for s in rep.skipped_scans if not s.startswith("t:")][:MAX_SKIP]
+    for s in rep.skipped_scans:                       # a scan without an id can only be kept by stopping short of it
+        if s.startswith("t:") and _int(s[2:]):
+            t = min(t, _int(s[2:]) - 1)
+    if len([s for s in rep.skipped_scans if not s.startswith("t:")]) > MAX_SKIP:
+        t = min(t, min((_int(sc.get("tEnd")) or _int(sc.get("t")) or t) for sc in as_list(db.get("scans"))
+                       if isinstance(sc, dict) and str(sc.get("id")) in rep.skipped_scans[MAX_SKIP:]) - 1)
+    acks = repo.get_setting("sv_ack", {}) or {}
+    prev = acks.get(ctx.account)
+    prev_t = prev.get("t") if isinstance(prev, dict) else _int(prev)
+    if prev_t and prev_t > t:
+        rep.ack = None                                   # an older file than the last one acknowledged: keep that ack
+        return
+    acks[ctx.account] = {"t": t, "skip": skip}
+    rep.ack = acks[ctx.account]
+    repo.set_setting("sv_ack", acks)
+
+
+def ack_for_addon(repo) -> dict:
+    """sv_ack as GoldIntelData.ack: {accountKey: {t=, skip={...}}} (older databases stored a number)."""
+    out = {}
+    for k, v in (repo.get_setting("sv_ack", {}) or {}).items():
+        if isinstance(v, dict) and _int(v.get("t")):
+            out[str(k)] = {"t": int(v["t"]), "skip": [str(x) for x in (v.get("skip") or [])][:MAX_SKIP]}
+        elif _int(v):
+            out[str(k)] = {"t": int(v), "skip": []}
+    return out
+
+
+def receipts_for_addon(repo) -> dict:
+    out = {}
+    for k, v in (repo.get_setting("sv_receipt", {}) or {}).items():
+        if isinstance(v, dict):
+            out[str(k)] = {kk: (vv if isinstance(vv, (int, str)) else int(vv or 0)) for kk, vv in v.items()
+                           if kk in ("t", "saved", "ok", "scans", "skipped", "rows", "mail", "w", "msg")}
+    return out
+
+
+def refresh_after_import(repo: SQLiteRepository, rep: ImportReport | None = None, svc=None) -> int:
+    """Daily aggregates for what an import stored, plus any batch whose rollup never ran (an earlier
+    failure, or a scan stored before this fix): price_daily heals itself (GI-011)."""
+    from ..services import Services
+    svc = svc or Services(repo)
+    ids = set(rep.batch_ids if rep else []) | set(repo.get_setting("rollup_pending") or [])
+    ids |= set(orphan_batches(repo))
+    if not ids:
+        return 0
+    n = svc.refresh_rollups(batch_ids=sorted(ids))
+    left = set(repo.get_setting("rollup_pending") or []) - ids
+    repo.set_setting("rollup_pending", sorted(left))
+    return n
+
+
+def orphan_batches(repo, days: int = 21, limit: int = 200) -> list[int]:
+    """Addon scan batches (within the raw-data retention) that have no daily aggregate for their day:
+    stored by an import whose rollup step never ran."""
+    since = now_ms() - days * 86_400_000
+    out = []
+    for b in repo.query("SELECT batch_id, market_id, observed_at FROM ingest_batch WHERE source='addon' "
+                        "AND rows_accepted>0 AND observed_at>=? AND market_id NOT IN "
+                        "(SELECT market_id FROM market WHERE provisional=1) ORDER BY batch_id DESC LIMIT 2000",
+                        (since,)):
+        o = repo.one("SELECT item_key FROM auction_observation WHERE batch_id=? AND unit_buyout IS NOT NULL LIMIT 1",
+                     (b["batch_id"],))
+        if o and not repo.one("SELECT 1 FROM price_daily WHERE market_id=? AND item_key=? AND day=?",
+                              (b["market_id"], o["item_key"], b["observed_at"] // 86_400_000)):
+            out.append(b["batch_id"])
+            if len(out) >= limit:
+                break
+    return out
+
+
+# ── sections ────────────────────────────────────────────────────────────────
+def _import_items(ctx: _Ctx, db: dict) -> None:
+    """Item catalogue (live client data => confirmed)."""
+    repo = ctx.repo
+    for iid, e in (db.get("items") or {}).items() if isinstance(db.get("items"), dict) else []:
         if not isinstance(e, dict) or _int(iid) is None:
             continue
+        t = ctx.state_t(e.get("t"))
         repo.upsert_item(int(iid), name=e.get("name"), quality=_int(e.get("q")), item_level=_int(e.get("ilvl")),
                          required_level=_int(e.get("req")), vendor_sell=_int(e.get("sell")),
                          stackable=_int(e.get("stack")), source="addon", verification="confirmed",
-                         class_id=_int(e.get("cls")), subclass_id=_int(e.get("sub")),
-                         updated_at=_ms(e.get("t") or time.time()))
-        rep.items += 1
+                         class_id=_int(e.get("cls")), subclass_id=_int(e.get("sub")), updated_at=t)
+        ctx.rep.items += 1
 
-    # ── characters ─────────────────────────────────────────────────────────
-    char_ids: dict[str, int] = {}
-    for key, c in (db.get("characters") or {}).items():
-        if not isinstance(c, dict) or not isinstance(c.get("info"), dict):
-            continue
-        info = c["info"]
-        region = (info.get("region") or default_region).lower()
-        faction = (info.get("faction") or "").lower() or None
-        home = canonical_market(region, ruleset, faction) if faction in ("alliance", "horde") else None
-        if home and repo.get_market(home.market_id) is None:
-            repo.upsert_market(home)
-        name = info.get("name") or str(key)
-        if info.get("nameSuffix"):
-            name = f"{name} {info['nameSuffix']}"
-        cid = repo.upsert_character(name, region, faction=faction, cls=info.get("class"), race=info.get("race"),
-                                    level=_int(info.get("level")), home_market_id=home.market_id if home else None)
-        char_ids[str(key)] = cid
-        rep.characters += 1
-        _import_character(repo, cid, c, rep, region, ruleset, faction)
-        _import_gear(repo, cid, c, rep)
-        _import_mail(repo, cid, c, region, ruleset, rep)
 
-    # ── item stats the game reported per variant (Gear.lua), for Upgrades for you; older saves have none ──
-    if isinstance(db.get("itemStats"), dict) and db["itemStats"]:
-        from ..gear import itemstats
-        rep.item_stats = itemstats.import_saved(repo, db["itemStats"], ms=_ms)
-        if rep.item_stats:
-            try:
-                itemstats.log_check(repo)
-            except Exception:                                   # the check is a report, never an import failure
-                log.exception("item stats check failed")
+def _import_one_character(ctx: _Ctx, key: str, c: dict) -> None:
+    repo, rep = ctx.repo, ctx.rep
+    info = c["info"]
+    region = (info.get("region") or ctx.default_region).lower()
+    faction = (info.get("faction") or "").lower() or None
+    home = canonical_market(region, ctx.ruleset, faction) if faction in ("alliance", "horde") else None
+    if home and repo.get_market(home.market_id) is None:
+        repo.upsert_market(home)
+    name = info.get("name") or str(key)
+    if info.get("nameSuffix"):
+        name = f"{name} {info['nameSuffix']}"
+    guid = info.get("guid") if isinstance(info.get("guid"), str) else (key if key.startswith("Player-") else None)
+    realm = info.get("realm") if isinstance(info.get("realm"), str) else None
+    cid = repo.upsert_character(name, region, faction=faction, cls=info.get("class"), race=info.get("race"),
+                                level=_int(info.get("level")), home_market_id=home.market_id if home else None,
+                                guid=guid, realm=realm)
+    ctx.char_ids[key] = cid
+    rep.characters += 1
+    _import_character(repo, cid, c, rep, region, ctx.ruleset, faction, ctx)
+    _import_gear(repo, cid, c, rep)
+    _import_mail(repo, cid, c, region, ctx.ruleset, rep)
 
-    # ── AH deposits the addon learned (quotes at the AH, at posting, and what you were charged) ──
-    if db.get("deposits"):
-        from ..market.deposits import import_saved
 
-        def _dep_market(house):
-            if house not in ("alliance", "horde", "neutral"):
-                return None
-            m = canonical_market(default_region, ruleset, house)
-            if repo.get_market(m.market_id) is None:
-                repo.upsert_market(m)
-            return m.market_id
-        rep.deposits = import_saved(repo, db.get("deposits"), _dep_market)
+def _import_item_stats(ctx: _Ctx, db: dict) -> None:
+    """Item stats the game reported per variant (Gear.lua), for Upgrades for you; older saves have none."""
+    from ..gear import itemstats
+    ctx.rep.item_stats = itemstats.import_saved(ctx.repo, db["itemStats"], ms=_ms)
+    if ctx.rep.item_stats:
+        try:
+            itemstats.log_check(ctx.repo)
+        except Exception:                                   # the check is a report, never an import failure
+            log.exception("item stats check failed")
 
-    # ── vendors ────────────────────────────────────────────────────────────
-    for npc, v in (db.get("vendors") or {}).items():
+
+def _import_deposits(ctx: _Ctx, db: dict) -> None:
+    """AH deposits the addon learned (quotes at the AH, at posting, and what you were charged)."""
+    from ..market.deposits import import_saved
+    repo = ctx.repo
+    region = ctx.file_region()                          # the account's characters' region (GI-029)
+
+    def _dep_market(house):
+        if house not in ("alliance", "horde", "neutral"):
+            return None
+        m = canonical_market(region, ctx.ruleset, house)
+        if repo.get_market(m.market_id) is None:
+            repo.upsert_market(m)
+        return m.market_id
+    ctx.rep.deposits = import_saved(repo, db.get("deposits"), _dep_market)
+
+
+def _import_vendors(ctx: _Ctx, db: dict) -> None:
+    repo = ctx.repo
+    for npc, v in (db.get("vendors") or {}).items() if isinstance(db.get("vendors"), dict) else []:
         if not isinstance(v, dict) or _int(npc) is None:
             continue
-        ts = _ms(v.get("t") or 0)
-        for iid, row in (v.get("items") or {}).items():
+        ts = _t_ms(v.get("t"))
+        if ts is None:
+            ctx.missing("vendor")
+            continue
+        for iid, row in (v.get("items") or {}).items() if isinstance(v.get("items"), dict) else []:
             row = as_list(row)
             if len(row) >= 2 and _int(iid) and _int(row[0]) is not None:
                 repo.add_vendor_price(int(npc), v.get("name") or f"npc {npc}", int(iid), int(row[0]),
                                       max(1, _int(row[1], 1)), bool(_int(row[2], 0)) if len(row) > 2 else False,
                                       ts, "addon", zone=v.get("zone"))
-        rep.vendors += 1
+        ctx.rep.vendors += 1
 
-    # ── world positions (where you looted nodes/mobs) and map names ────────
-    for mid, name in (db.get("maps") or {}).items():
+
+def _import_positions(ctx: _Ctx, db: dict) -> None:
+    """World positions (where you looted nodes/mobs) and map names."""
+    repo = ctx.repo
+    for mid, name in (db.get("maps") or {}).items() if isinstance(db.get("maps"), dict) else []:
         if _int(mid) is not None and isinstance(name, str) and name:
             repo.conn.execute("INSERT INTO map_name VALUES (?,?,?) ON CONFLICT(map_id) DO UPDATE SET name=excluded.name",
                               (int(mid), name[:120], "addon"))
-    for p in (db.get("positions") or {}).values():
+    for p in (db.get("positions") or {}).values() if isinstance(db.get("positions"), dict) else []:
         if not isinstance(p, dict) or p.get("k") not in ("npc", "object"):
+            continue
+        t = _t_ms(p.get("t"))
+        if t is None:
+            ctx.missing("position")
             continue
         try:
             x, y = float(p["x"]), float(p["y"])
             if not (0 <= x <= 100 and 0 <= y <= 100):
                 continue
             repo.conn.execute("INSERT OR IGNORE INTO world_position VALUES (?,?,?,?,?,?,?,?,?)",
-                              (p["k"], int(p["id"]), p.get("name"), int(p["map"]), x, y, _int(p.get("lv")), "addon",
-                               _ms(p.get("t") or 0)))
-            rep.positions += 1
+                              (p["k"], int(p["id"]), p.get("name"), int(p["map"]), x, y, _int(p.get("lv")), "addon", t))
+            ctx.rep.positions += 1
         except (KeyError, TypeError, ValueError):
             continue
+
+
+def _import_cart(ctx: _Ctx, db: dict) -> None:
+    repo = ctx.repo
     # items added to the cart in game (right-click > Add to cart): into the app's cart once
     adds = db.get("cartAdd")
-    if isinstance(adds, (list, dict)):
+    if isinstance(adds, (list, dict)) and adds:
         cart = repo.get_setting("cart") or []
         have = {c.get("k") for c in cart}
         for a in as_list(adds):
@@ -207,116 +574,167 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
             cur.update({k: max(v, int(cur.get(k) or 0)) for k, v in keep.items()})
             live = {c["k"] for c in (repo.get_setting("cart") or [])}
             repo.set_setting("cart.bought", {k: v for k, v in cur.items() if k in live})
-    # mob levels you saw (target / mouseover): cumulative min-max per mob
-    for nid, e in (db.get("npcLevels") or {}).items():
+
+
+def _import_npc_levels(ctx: _Ctx, db: dict) -> None:
+    """Mob levels you saw (target / mouseover): cumulative min-max per mob."""
+    repo = ctx.repo
+    for nid, e in (db.get("npcLevels") or {}).items() if isinstance(db.get("npcLevels"), dict) else []:
         lo, hi = _int((e or {}).get("lo")) if isinstance(e, dict) else None, _int((e or {}).get("hi")) if isinstance(e, dict) else None
         if _int(nid) is None or not lo or not hi or lo <= 0 or hi < lo or hi > 200:
+            continue
+        t = _t_ms(e.get("t"))
+        if t is None:
+            ctx.missing("mob level")
             continue
         repo.conn.execute(
             """INSERT INTO npc_level VALUES (?,?,?,?,?,'addon') ON CONFLICT(npc_id) DO UPDATE SET
                name=COALESCE(excluded.name, npc_level.name), level_min=MIN(npc_level.level_min, excluded.level_min),
                level_max=MAX(npc_level.level_max, excluded.level_max), observed_at=MAX(npc_level.observed_at, excluded.observed_at)""",
-            (int(nid), e.get("n"), lo, hi, _ms(e.get("t") or 0)))
-    # profession trainers: what each teaches, the skill/level it needs and its cost
-    for prof, book in (db.get("trainers") or {}).items():
+            (int(nid), e.get("n"), lo, hi, t))
+
+
+def _import_trainers(ctx: _Ctx, db: dict) -> None:
+    """Profession trainers: what each teaches, the skill/level it needs and its cost. Newest wins."""
+    repo = ctx.repo
+    for prof, book in (db.get("trainers") or {}).items() if isinstance(db.get("trainers"), dict) else []:
         if not isinstance(book, dict):
             continue
         for name, e in book.items():
             if not isinstance(e, dict) or not name:
                 continue
-            repo.conn.execute(
-                "INSERT OR REPLACE INTO trainer_service VALUES (?,?,?,?,?,?)",
-                (str(prof), str(name), _int(e.get("s")), _int(e.get("c")), _int(e.get("l")), _ms(e.get("t") or time.time())))
-    # your own drop data (cumulative totals in the export, so each import replaces the previous one)
-    for key, e in (db.get("drops") or {}).items():
+            t = ctx.state_t(e.get("t"))
+            cur = repo.conn.execute(
+                """INSERT INTO trainer_service VALUES (?,?,?,?,?,?) ON CONFLICT(profession, name) DO UPDATE SET
+                   req_skill=excluded.req_skill, cost=excluded.cost, req_level=excluded.req_level,
+                   observed_at=excluded.observed_at WHERE excluded.observed_at >= trainer_service.observed_at""",
+                (str(prof), str(name), _int(e.get("s")), _int(e.get("c")), _int(e.get("l")), t))
+            if not cur.rowcount:
+                ctx.older("trainer")
+
+
+def _import_drops(ctx: _Ctx, db: dict) -> None:
+    """Your own drop data: cumulative totals per WoW account. A save replaces only its own account's
+    totals, and only when it is newer; the tables the pages read are the sums over accounts (GI-032)."""
+    repo = ctx.repo
+    drops = db.get("drops")
+    if not isinstance(drops, dict) or not drops:
+        return
+    saved_ms = _t_ms(ctx.saved) or now_ms()
+    touched = set()
+    for key, e in drops.items():
         kind, _, ref = str(key).partition(":")
         w = _int((e or {}).get("w")) if isinstance(e, dict) else None
         if kind not in ("npc", "object") or not ref.isdigit() or not w or w <= 0:
             continue
-        col = "npc_id" if kind == "npc" else "object_id"
-        cw, c = _int(e.get("cw")), _int(e.get("c"))
-        if kind == "npc" and cw and cw > 0 and c is not None and c >= 0:
-            repo.conn.execute(
-                "INSERT OR REPLACE INTO npc_coin VALUES (?,?,?,'addon:your-loot')", (int(ref), cw, c))
-        repo.conn.execute(f"DELETE FROM loot_table_entry WHERE {col}=? AND source='addon:your-loot'", (int(ref),))
-        for iid, it in (e.get("items") or {}).items():
-            d, q = _int((it or {}).get("d")), _int((it or {}).get("q"))
+        have = repo.one("SELECT saved_at FROM addon_drop_total WHERE account_key=? AND kind=? AND ref_id=?",
+                        (ctx.account, kind, int(ref)))
+        if have and have["saved_at"] > saved_ms:
+            ctx.older("drop total")
+            continue
+        items = {}
+        for iid, it in (e.get("items") or {}).items() if isinstance(e.get("items"), dict) else []:
+            d, q = _int((it or {}).get("d")) if isinstance(it, dict) else None, _int((it or {}).get("q")) if isinstance(it, dict) else None
             if _int(iid) is None or not d or d <= 0 or q is None:
                 continue
+            items[str(int(iid))] = [d, q]
+        cw, c = _int(e.get("cw")), _int(e.get("c"))
+        repo.conn.execute("INSERT OR REPLACE INTO addon_drop_total VALUES (?,?,?,?,?,?,?,?)",
+                          (ctx.account, kind, int(ref), w, cw if cw and cw > 0 else None,
+                           c if c is not None and c >= 0 else None, json.dumps(items, sort_keys=True), saved_ms))
+        touched.add((kind, int(ref)))
+    for kind, ref in touched:
+        rows = repo.query("SELECT looted, coin_kills, copper, items FROM addon_drop_total WHERE kind=? AND ref_id=?",
+                          (kind, ref))
+        w = sum(r["looted"] for r in rows)
+        col = "npc_id" if kind == "npc" else "object_id"
+        if kind == "npc":
+            cw = sum(r["coin_kills"] or 0 for r in rows if r["copper"] is not None)
+            c = sum(r["copper"] or 0 for r in rows if r["coin_kills"])
+            if cw > 0:
+                repo.conn.execute("INSERT OR REPLACE INTO npc_coin VALUES (?,?,?,'addon:your-loot')", (ref, cw, c))
+        tot: dict[int, list[int]] = {}
+        for r in rows:
+            for iid, (d, q) in json.loads(r["items"]).items():
+                t = tot.setdefault(int(iid), [0, 0])
+                t[0] += d
+                t[1] += q
+        repo.conn.execute(f"DELETE FROM loot_table_entry WHERE {col}=? AND source='addon:your-loot'", (ref,))
+        for iid, (d, q) in tot.items():
             repo.conn.execute(
                 f"""INSERT INTO loot_table_entry ({col}, item_id, drop_rate, sample_size, source, verification, avg_quantity)
                     VALUES (?,?,?,?,?,?,?)""",
-                (int(ref), int(iid), min(1.0, d / w), w, "addon:your-loot", "observed", round(q / d, 3)))
-            rep.drop_rates += 1
-    repo.commit()
+                (ref, iid, min(1.0, d / w), w, "addon:your-loot", "observed", round(q / d, 3)))
+            ctx.rep.drop_rates += 1
 
-    # ── AH scans ───────────────────────────────────────────────────────────
-    ing = IngestService(repo)
-    for sc in as_list(db.get("scans")):
-        if not isinstance(sc, dict):
-            continue
-        _import_scan(repo, ing, sc, ruleset, default_region, char_ids, rep)
 
-    # ── farming sessions ───────────────────────────────────────────────────
+def _import_sessions(ctx: _Ctx, db: dict) -> None:
+    """Farming sessions (finished ones; a running session is imported once it ends)."""
+    repo = ctx.repo
     for s in as_list(db.get("sessions")):
         if not isinstance(s, dict) or not s.get("id") or not s.get("endT"):
             continue
-        cid = char_ids.get(str(s.get("char")))
+        start, end = _t_ms(s.get("startT")), _t_ms(s.get("endT"))
+        if start is None or end is None:
+            ctx.missing("session")
+            continue
+        cid = ctx.char_ids.get(str(s.get("char")))
+        items = s.get("items") if isinstance(s.get("items"), dict) else {}
         cur = repo.conn.execute(
             """INSERT OR IGNORE INTO farming_session (character_id, started_at, ended_at, start_money, end_money,
                  consumables_cost, zone, external_ref, source, notes) VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (cid, _ms(s["startT"]), _ms(s["endT"]), _int(s.get("startMoney")), _int(s.get("endMoney")), 0,
+            (cid, start, end, _int(s.get("startMoney")), _int(s.get("endMoney")), 0,
              s.get("zone"), str(s["id"]), "addon",
              json.dumps({"lootCopper": _int(s.get("lootCopper"), 0), "otherCopper": _int(s.get("otherCopper"), 0),
                          "resumed": bool(s.get("resumedT"))})))
         if cur.rowcount:
             sid = cur.lastrowid
             repo.conn.executemany("INSERT INTO farming_session_item VALUES (?,?,?)",
-                                  [(sid, int(i), int(q)) for i, q in (s.get("items") or {}).items()
+                                  [(sid, int(i), int(q)) for i, q in items.items()
                                    if _int(i) and _int(q, 0) > 0])
-            rep.sessions += 1
+            ctx.rep.sessions += 1
 
-    # ── diagnostics ────────────────────────────────────────────────────────
-    d = db.get("diagnostics") or {}
-    for check, r in (d.get("results") or {}).items():
+
+def _import_diagnostics(ctx: _Ctx, db: dict) -> None:
+    repo = ctx.repo
+    d = db.get("diagnostics") if isinstance(db.get("diagnostics"), dict) else {}
+    t = _t_ms(d.get("t")) or 0
+    for check, r in (d.get("results") or {}).items() if isinstance(d.get("results"), dict) else []:
         if isinstance(r, dict):
             detail = r.get("missing") or None
             if r.get("optional"):
                 detail = "optional fallback" + (f" (absent: {detail})" if detail else "")
-            repo.set_diagnostic(None, str(check), bool(r.get("ok")), detail, d.get("clientBuild"), _ms(d.get("t") or 0))
-    if db.get("errors"):
-        rep.warnings.append(f"addon recorded {len(as_list(db['errors']))} runtime error(s); see /gi in game")
-    repo.commit()
-    ledger.mark_transfers(repo)
-    try:                                  # your auctions -> mail outcomes -> measured demand weights / share
-        from ..market.calibration import refresh as calibrate
-        calibrate(repo, now_ms())
-    except Exception as e:  # noqa: BLE001 - calibration must never fail an import
-        rep.warnings.append(f"demand calibration skipped: {e}")
-    repo.set_setting("last_addon_import", {"at": t_import, "report": rep.__dict__})
-    # Everything in this file is now stored here: tell the addon (via GoldIntelData.lua) it may drop
-    # records up to this save, which keeps its SavedVariables small and WoW's loading fast.
-    key, saved = db.get("accountKey"), _int(db.get("savedAt"))
-    if isinstance(key, str) and 0 < len(key) <= 40 and saved:
-        ack = repo.get_setting("sv_ack", {}) or {}
-        ack[key] = max(saved, int(ack.get(key) or 0))
-        repo.set_setting("sv_ack", ack)
-        repo.commit()
-    try:                                  # bags, recipes, mail and trackers feed the pages too
-        from ..services import bump_settings_epoch
-        bump_settings_epoch()
-    except Exception:  # noqa: BLE001
-        pass
-    return rep
+            repo.set_diagnostic(None, str(check), bool(r.get("ok")), detail, d.get("clientBuild"), t)
+
+
+def _as_dict(v) -> dict | None:
+    """A Lua table that should be a map. WoW writes an emptied one as `{}`, which the parser returns as
+    [] (it can't tell an empty map from an empty list): that is an empty map (GI-010)."""
+    if isinstance(v, dict):
+        return v
+    if isinstance(v, list) and not v:
+        return {}
+    return None
 
 
 def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportReport, region: str = "us",
-                      ruleset: str = "pvp", faction: str | None = None) -> None:
+                      ruleset: str = "pvp", faction: str | None = None, ctx: _Ctx | None = None) -> None:
+    def missing(kind):
+        if ctx:
+            ctx.missing(kind)
+
+    def older(kind):
+        if ctx:
+            ctx.older(kind)
+
     money = c.get("money")
     if isinstance(money, dict) and _int(money.get("copper")) is not None:
-        repo.conn.execute("INSERT OR IGNORE INTO gold_snapshot VALUES (?,?,?,?)",
-                          (cid, _ms(money.get("t") or 0), int(money["copper"]), "addon"))
-    for name, p in (c.get("professions") or {}).items():
+        t = _t_ms(money.get("t"))
+        if t is None:
+            missing("gold")
+        else:
+            repo.conn.execute("INSERT OR IGNORE INTO gold_snapshot VALUES (?,?,?,?)", (cid, t, int(money["copper"]), "addon"))
+    for name, p in (_as_dict(c.get("professions")) or {}).items():
         if not isinstance(p, dict):
             continue
         pid = repo.profession_id(str(name))
@@ -328,10 +746,11 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
         sl = _int(p.get("skillLine"))
         if sl is not None and sl != pid:
             repo.add_quality_issue("profession_id_mismatch", f"{name}: client skillLine {sl} vs classic id {pid}")
-        repo.set_profession(cid, pid, _int(p.get("skill"), 0), _int(p.get("max"), 0), _ms(p.get("t") or 0))
+        # no time: kept as the oldest possible state (0), so any timed record wins over it
+        repo.set_profession(cid, pid, _int(p.get("skill"), 0), _int(p.get("max"), 0), _t_ms(p.get("t")) or 0)
     prof_skill = {r["name"]: r["skill"] for r in repo.character_professions(cid)}
     known = []
-    for rid, r in (c.get("recipes") or {}).items():
+    for rid, r in (_as_dict(c.get("recipes")) or {}).items():
         rid = _int(rid)
         if rid is None or not isinstance(r, dict):
             continue
@@ -359,9 +778,10 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
         rep.recipes += 1
         diff = _int(r.get("diff"))
         skill = prof_skill.get(r.get("prof") or "")
-        if diff is not None and skill is not None:
+        rt = _t_ms(r.get("t"))
+        if diff is not None and skill is not None and rt is not None:
             repo.conn.execute("INSERT OR REPLACE INTO recipe_difficulty_obs VALUES (?,?,?,?,?)",
-                              (cid, rid, skill, diff, _ms(r.get("t") or 0)))
+                              (cid, rid, skill, diff, rt))
     repo.set_known_recipes(cid, known, now_ms())
     # crafts (Craft Tracker): a batch keeps its first time; its count grows with Create All
     for cr in as_list(c.get("crafts")):
@@ -372,19 +792,43 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
             continue
         repo.conn.execute("INSERT INTO craft_log VALUES (?,?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET "
                           "crafts=MAX(crafts, excluded.crafts)", (cid, rid, n, _ms(t), f"{cid}|{rid}|{t}"))
-    inv = c.get("inventory") or {}
+    inv = _as_dict(c.get("inventory")) or {}
     for loc in ("bags", "bank", "auctions"):
         snap = inv.get(loc)
-        if isinstance(snap, dict) and isinstance(snap.get("items"), dict):
-            items = {int(i): int(q) for i, q in snap["items"].items() if _int(i) and _int(q, 0) > 0}
-            if not items:          # e.g. all your auctions sold: the location is empty now
-                repo.conn.execute("DELETE FROM inventory_snapshot WHERE character_id=? AND location=?", (cid, loc))
-            repo.replace_inventory(cid, loc, items, _ms(snap.get("t") or 0))
-    owned = c.get("owned") or {}
-    if isinstance(owned, dict) and owned:
+        items_in = _as_dict(snap.get("items")) if isinstance(snap, dict) else None
+        if items_in is None:
+            continue
+        t = _t_ms(snap.get("t"))
+        if t is None:
+            missing("inventory")
+            continue
+        items = {int(i): int(q) for i, q in items_in.items() if _int(i) and _int(q, 0) > 0}
+        newest = repo.one("SELECT MAX(observed_at) t FROM inventory_snapshot WHERE character_id=? AND location=?",
+                          (cid, loc))
+        if newest and newest["t"] is not None and newest["t"] > t:
+            older("inventory")              # history keeps it, but it is not the current state
+            repo.replace_inventory(cid, loc, items, t)
+            continue
+        if not items:          # e.g. all your auctions sold: the location is empty now
+            repo.conn.execute("DELETE FROM inventory_snapshot WHERE character_id=? AND location=? AND observed_at<=?",
+                              (cid, loc, t))
+        repo.replace_inventory(cid, loc, items, t)
+    owned = _as_dict(c.get("owned")) or {}
+    if owned:
         faction = (faction or "").lower()
+        seen = repo.get_setting("own_auction.seen") or {}
         for house, snap in owned.items():
             if house not in ("n", "f") or not isinstance(snap, dict):
+                continue
+            t = _t_ms(snap.get("t"))
+            if t is None:
+                missing("own auctions")
+                continue
+            sk = f"{cid}:{house}"
+            last = max(_int(seen.get(sk), 0) or 0, (repo.one(
+                "SELECT IFNULL(MAX(seen_at),0) t FROM own_auction WHERE character_id=? AND house=?", (cid, house)) or {}).get("t") or 0)
+            if last > t:
+                older("own auctions")       # an older file must not bring back auctions that are gone (GI-032)
                 continue
             mk = None
             try:
@@ -394,24 +838,46 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
                 mk = None
             repo.conn.execute("DELETE FROM own_auction WHERE character_id=? AND house=?", (cid, house))
             for line in as_list(snap.get("list")):
-                p_ = [_int(x) for x in str(line).split(",")]
-                if len(p_) < 5 or not p_[0] or not p_[1]:
+                a = parse_owned_line(line)
+                if a is None:
                     continue
-                repo.conn.execute("INSERT INTO own_auction VALUES (?,?,?,?,?,?,?,?,?,?)",
-                                  (cid, house, mk, p_[5] if len(p_) > 5 else None, p_[0], p_[1], p_[2] or 0,
-                                   p_[3] or 0, p_[4], _ms(snap.get("t") or 0)))
+                repo.conn.execute(
+                    "INSERT INTO own_auction (character_id, house, market_id, auction_id, item_id, quantity, buyout, "
+                    "status, time_left_s, seen_at, unit_price) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (cid, house, mk, a["auction_id"], a["item_id"], a["quantity"], a["buyout"], a["status"],
+                     a["time_left_s"], t, a["unit"]))
+            seen[sk] = t
             from ..market.calibration import track_owned
-            track_owned(repo, cid, house, _ms(snap.get("t") or 0), now_ms())   # kept for demand calibration
+            track_owned(repo, cid, house, t, now_ms())   # kept for demand calibration
+        repo.set_setting("own_auction.seen", seen)
     for ev in as_list(c.get("moneyLog")):
         if not isinstance(ev, dict) or not _int(ev.get("delta")):
             continue
+        t = _t_ms(ev.get("t"))
+        if t is None:
+            missing("money")
+            continue
         cat, conf = ledger.addon_category(str(ev.get("ctx") or "unknown"), int(ev["delta"]))
-        res = ledger.record(repo, ledger.TxIn(cid, _ms(ev.get("t") or 0), int(ev["delta"]), cat, "addon",
+        res = ledger.record(repo, ledger.TxIn(cid, t, int(ev["delta"]), cat, "addon",
                                               f"{cid}:{ev.get('seq')}:{ev.get('t')}", conf))
         rep.transactions[res] += 1
         if _int(ev.get("bal")) is not None:
-            repo.conn.execute("INSERT OR IGNORE INTO gold_snapshot VALUES (?,?,?,?)",
-                              (cid, _ms(ev.get("t") or 0), int(ev["bal"]), "addon"))
+            repo.conn.execute("INSERT OR IGNORE INTO gold_snapshot VALUES (?,?,?,?)", (cid, t, int(ev["bal"]), "addon"))
+
+
+def parse_owned_line(line) -> dict | None:
+    """One of your auctions as the addon wrote it (the one shared reading of the contract, GI-031):
+    'itemID,qty,buyout,status,timeLeftSec,auctionID[,unit]'.
+      buyout = the whole auction's buyout (copper); unit = per unit, written by schema-2 addons once the
+      game said whether the item is a commodity (empty: unknown, then unit = buyout / qty as before).
+    status 1 = sold (money waiting in the mailbox)."""
+    p_ = [_int(x) for x in str(line).split(",")]
+    if len(p_) < 5 or not p_[0] or not p_[1] or p_[1] <= 0:
+        return None
+    unit = p_[6] if len(p_) > 6 and p_[6] and p_[6] > 0 else None
+    buyout = p_[2] or 0
+    return {"item_id": p_[0], "quantity": p_[1], "buyout": buyout, "status": p_[3] or 0, "time_left_s": p_[4],
+            "auction_id": p_[5] if len(p_) > 5 and p_[5] else None, "unit": unit}
 
 
 def parse_item_link(link: str) -> dict:
@@ -487,13 +953,27 @@ def _mail_market(house: str | None, region: str, ruleset: str) -> str | None:
     return canonical_market(region, ruleset, faction).market_id
 
 
+def mail_fingerprint(cid: int, kind: str, r: dict, qty: int, amount: int | None) -> str:
+    """One auction mail. Identical mails (same item, quantity, price, within the same 10 minutes) are
+    told apart by k, their occurrence number in one mailbox pass (addon schema 2, GI-009); k = 1 keeps
+    the fingerprint older imports stored, so nothing is counted twice."""
+    t = _int(r.get("t")) or _int(r.get("rt")) or 0
+    fp = f"{cid}|{kind}|{r.get('name')}|{qty}|{amount or 0}|{t // 600}"
+    k = _int(r.get("k"), 1) or 1
+    return fp if k <= 1 else f"{fp}#{k}"
+
+
 def _import_mail(repo: SQLiteRepository, cid: int, c: dict, region: str, ruleset: str, rep: ImportReport) -> None:
     """Sales, purchases and expired/cancelled auctions the addon read from the mailbox (0.7.0+)."""
     by_name = None
     for list_name, kind_of in (("sales", lambda r: "sale"), ("purchases", lambda r: "purchase"),
                                ("returns", lambda r: "cancelled" if r.get("why") == "cancelled" else "expired")):
         for r in as_list(c.get(list_name)):
-            if not isinstance(r, dict) or _int(r.get("t")) is None:
+            if not isinstance(r, dict):
+                continue
+            t = _int(r.get("t")) or _int(r.get("rt"))         # arrival (estimated), else when it was read
+            if not t or t <= 0:
+                rep.missing_time["mail"] = rep.missing_time.get("mail", 0) + 1
                 continue
             kind = kind_of(r)
             qty = max(1, _int(r.get("qty"), 1))
@@ -503,34 +983,53 @@ def _import_mail(repo: SQLiteRepository, cid: int, c: dict, region: str, ruleset
                     by_name = {x["name"]: x["item_id"] for x in repo.query("SELECT item_id, name FROM item WHERE name IS NOT NULL")}
                 item_id = by_name.get(str(r["name"]))
             amount = _int(r.get("gross")) if kind == "sale" else _int(r.get("paid")) if kind == "purchase" else None
-            fp = f"{cid}|{kind}|{r.get('name')}|{qty}|{amount or 0}|{int(r['t']) // 600}"
+            fp = mail_fingerprint(cid, kind, r, qty, amount)
             cur = repo.conn.execute(
                 "INSERT OR IGNORE INTO auction_mail (character_id, kind, occurred_at, market_id, item_id, item_name, quantity,"
                 " gross, cut, deposit, net, counterparty, fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (cid, kind, _ms(r["t"]), _mail_market(r.get("house"), region, ruleset), item_id, r.get("name"), qty,
+                (cid, kind, t * 1000, _mail_market(r.get("house"), region, ruleset), item_id, r.get("name"), qty,
                  amount, _int(r.get("cut")), _int(r.get("deposit")), _int(r.get("net")),
                  r.get("buyer") or r.get("seller"), fp))
             rep.mail += cur.rowcount
 
 
 def _import_scan(repo, ing: IngestService, sc: dict, ruleset: str, default_region: str,
-                 char_ids: dict, rep: ImportReport) -> None:
+                 char_ids: dict, rep: ImportReport, ctx: _Ctx | None = None) -> None:
     status = sc.get("status")
+    entries = as_list(sc.get("entries"))
     if status not in ("complete", "partial"):
         rep.scans_skipped += 1
-        rep.warnings.append(f"scan {sc.get('id')}: status {status!r}, not imported")
-        return
+        if entries:                                   # rows we can't file: keep them in game (skip list)
+            rep.warnings.append(f"scan {sc.get('id')}: status {status!r}, not imported")
+            if ctx:
+                _skip(ctx, sc)
+        return                                        # a failed scan without rows: nothing to keep
+    owner = ctx.scan_owner(sc) if ctx else None
     faction = "neutral" if sc.get("neutral") else (sc.get("faction") or "").lower()
+    if faction not in ("alliance", "horde", "neutral") and owner and owner.get("faction") in ("alliance", "horde"):
+        faction = owner["faction"]                    # UnitFactionGroup was nil at the scan: the scanning character's
     if faction not in ("alliance", "horde", "neutral"):
         rep.scans_skipped += 1
         rep.warnings.append(f"scan {sc.get('id')}: unknown faction")
+        if ctx:
+            _skip(ctx, sc)
         return
-    m = canonical_market(default_region, ruleset, faction)
+    t = _t_ms(sc.get("t"))
+    if t is None:
+        rep.scans_skipped += 1
+        rep.warnings.append(f"scan {sc.get('id')}: no time, not imported")
+        if ctx:
+            ctx.missing("scan")
+            _skip(ctx, sc)
+        return
+    # the scanning character's region (GI-029), else the file's characters', else the default
+    region = (owner or {}).get("region") or (ctx.file_region() if ctx else default_region)
+    m = canonical_market(region, ruleset, faction)
     if repo.get_market(m.market_id) is None:
         repo.upsert_market(m)
     observations = []
     rejected = 0
-    for idx, row in enumerate(as_list(sc.get("entries"))):
+    for idx, row in enumerate(entries):
         try:
             r = parse_scan_row(str(row))
         except ValueError:
@@ -546,13 +1045,13 @@ def _import_scan(repo, ing: IngestService, sc: dict, ruleset: str, default_regio
             observations.append({"item_id": r["item_id"], "variant": r["variant"], "quantity": r["count"],
                                  "unit_buyout": unit, "bid": r["min_bid"] or None, "item_level": r["level"],
                                  "auction_ref": f"gi:{sc.get('id')}:{idx}" + (f":{k}" if k else "")})
-    payload = json.dumps({"observed_at": _ms(sc.get("t") or 0), "complete": status == "complete",
+    payload = json.dumps({"observed_at": t, "complete": status == "complete",
                           "observations": observations}, sort_keys=True).encode()
     res = ing.import_bytes("addon", payload, parser="json", market_id=m.market_id, scope="all",
                            note=f"addon scan {sc.get('id')} ({sc.get('subzone') or sc.get('zone')})"
                                 + (f"; neutral house (detected by {sc.get('houseBy') or 'town'})" if faction == "neutral" else ""))
     if res.duplicate_batch:
-        rep.scans_skipped += 1
+        rep.scans_skipped += 1                        # already stored (an earlier import): fine to ack
         return
     rep.scans_imported += 1
     if res.batch_id:
@@ -590,9 +1089,8 @@ def watch(repo_path: str, sv_path: str, interval_s: float = 5.0, once: bool = Fa
                 else:
                     repo = SQLiteRepository(repo_path)
                     try:
-                        from ..services import Services
                         rep = import_export(repo, data)
-                        Services(repo).refresh_rollups(batch_ids=rep.batch_ids)     # daily aggregates for new scans
+                        refresh_after_import(repo, rep)     # daily aggregates for new scans (+ any left over)
                         log.info("imported %s: %s", sv_path, rep)
                     finally:
                         repo.close()

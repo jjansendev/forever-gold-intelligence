@@ -86,9 +86,9 @@ def main(argv: list[str] | None = None) -> int:
     svc = Services(repo)
     try:
         if a.cmd == "import-sv":
-            from .companion.importer import import_export
+            from .companion.importer import import_export, refresh_after_import
             rep = import_export(repo, Path(a.file).read_bytes())
-            svc.refresh_rollups(batch_ids=rep.batch_ids)
+            refresh_after_import(repo, rep, svc)
             print(json.dumps(rep.__dict__, indent=2))
         elif a.cmd == "import-obs":
             from .ingest.service import IngestService

@@ -290,12 +290,8 @@ ns.on("OWNED_AUCTIONS_UPDATED", function()
     local ok, a = ns.safe(C_AuctionHouse.GetOwnedAuctionInfo, i)
     if ok and type(a) == "table" and num(a.auctionID) and a.itemKey and num(a.itemKey.itemID) and a.status ~= 1 then
       local qty = num(a.quantity) or 1
-      local total = num(a.buyoutAmount)
-      if total and total > 0 then
-        -- the item key's commodity flag says whether buyoutAmount is per unit or for the stack
-        local unit = total
-        local okK, info = ns.safe(C_AuctionHouse.GetItemKeyInfo, a.itemKey)
-        if not (okK and type(info) == "table" and info.isCommodity) and qty > 1 then unit = math.floor(total / qty) end
+      local unit = ns.ownedAuctionPrice(a)          -- Data.lua: the one reading of buyoutAmount (GI-031)
+      if unit and unit > 0 then
         list[#list + 1] = { auctionID = a.auctionID, id = a.itemKey.itemID, qty = qty, unit = unit }
       end
     end

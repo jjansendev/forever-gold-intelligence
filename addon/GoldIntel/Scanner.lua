@@ -23,6 +23,58 @@ function ns.scanCooldown()
   return math.max(0, THROTTLE - (ns.now() - last))
 end
 
+-- ── stored scans ───────────────────────────────────────────────────────────
+-- Every scan stays in the save until the app has imported it (Data.lua drops it once the app's ack
+-- covers it, and keeps any scan the app reported as skipped). Nothing is dropped by count. Only when
+-- the stored scans pass a size limit (settings.scanBytesCap, default 32 MB of rows: about 4-8 full
+-- scans) are the oldest dropped, search batches first, with a warning in chat and a count in
+-- GoldIntelDB.account.evicted, so a loss is never silent.
+local DEFAULT_SCAN_BYTES = 32 * 1024 * 1024
+
+function ns.scanBytes(sc)
+  if sc._bytes then return sc._bytes end
+  local n = 64
+  for _, row in ipairs(sc.entries or {}) do n = n + #row + 6 end
+  return n
+end
+
+function ns.storedScanBytes()
+  local total = 0
+  for _, sc in ipairs(GoldIntelDB.scans or {}) do total = total + ns.scanBytes(sc) end
+  return total
+end
+
+function ns.storeScan(sc)
+  local db = GoldIntelDB
+  db.scans = db.scans or {}
+  table.insert(db.scans, sc)
+  local cap = tonumber(db.settings.scanBytesCap) or DEFAULT_SCAN_BYTES
+  local total = ns.storedScanBytes()
+  if total <= cap then return 0 end
+  local dropped, rows = 0, 0
+  for _, searchesFirst in ipairs({ true, false }) do
+    local i = 1
+    while total > cap and i < #db.scans do              -- never the scan just stored (the last one)
+      local old = db.scans[i]
+      if (old.mode == "search") == searchesFirst then
+        total = total - ns.scanBytes(old)
+        rows = rows + (old.count or #(old.entries or {}))
+        table.remove(db.scans, i)
+        dropped = dropped + 1
+      else
+        i = i + 1
+      end
+    end
+  end
+  if dropped > 0 then
+    local e = db.account.evicted or { n = 0, rows = 0 }
+    db.account.evicted = { n = (e.n or 0) + dropped, rows = (e.rows or 0) + rows, t = ns.now() }
+    ns.print(string.format("|cffff8040Stored scans are over %d MB: dropped the %d oldest (%d listings) that the app had not imported yet.|r Save (/reload) with the app running to keep every scan.",
+      math.floor(cap / 1048576), dropped, rows))
+  end
+  return dropped
+end
+
 local watchdog
 
 local function finish(state, message)
@@ -40,9 +92,7 @@ local function finish(state, message)
     current.merged = 1                       -- format marker for the app's importer
     current.rows = #current.entries
     current.count = current.listings or #current.entries
-    table.insert(GoldIntelDB.scans, current)
-    local keep = GoldIntelDB.settings.keepScans or 2
-    while #GoldIntelDB.scans > keep do table.remove(GoldIntelDB.scans, 1) end
+    ns.storeScan(current)
     if (current.rowErrors or 0) > 0 then
       ns.print(string.format("%d row(s) could not be read and were skipped. First: %s",
         current.rowErrors, tostring(current.firstError)))

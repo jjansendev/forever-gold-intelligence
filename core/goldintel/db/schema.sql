@@ -210,7 +210,9 @@ CREATE TABLE IF NOT EXISTS character (
     region TEXT NOT NULL,
     faction TEXT, class TEXT, race TEXT, level INTEGER,
     home_market_id TEXT REFERENCES market(market_id),
-    UNIQUE (name, region)
+    guid   TEXT,                                  -- the game's character GUID (the addon's key), when known
+    realm  TEXT NOT NULL DEFAULT '',              -- '' = not recorded (characters imported before realms were kept)
+    UNIQUE (name, region, realm)                  -- + ux_character_guid (migration 8)
 );
 
 CREATE TABLE IF NOT EXISTS character_profession (
@@ -595,6 +597,21 @@ CREATE TABLE IF NOT EXISTS npc_coin (
     PRIMARY KEY (npc_id, source)
 );
 
+-- Your own drop totals per WoW account (the addon's cumulative GoldIntelDB.drops). Only a newer save of
+-- the same account replaces them; npc_coin and loot_table_entry ('addon:your-loot') are the sums over
+-- accounts, so a second account or an older file never overwrites the first (GI-032).
+CREATE TABLE IF NOT EXISTS addon_drop_total (
+    account_key TEXT NOT NULL,                 -- GoldIntelDB.accountKey ('' for saves without one)
+    kind        TEXT NOT NULL CHECK (kind IN ('npc','object')),
+    ref_id      INTEGER NOT NULL,
+    looted      INTEGER NOT NULL,              -- w: corpses / nodes looted
+    coin_kills  INTEGER,                       -- cw: kills counted for coins
+    copper      INTEGER,                       -- c: copper looted from them
+    items       TEXT NOT NULL,                 -- JSON {item_id: [times dropped, total quantity]}
+    saved_at    INTEGER NOT NULL,              -- the save (ms) these totals are from
+    PRIMARY KEY (account_key, kind, ref_id)
+);
+
 -- Mob levels you saw in game (the addon notes them on target/mouseover); trusted over reported ones.
 CREATE TABLE IF NOT EXISTS npc_level (
     npc_id      INTEGER PRIMARY KEY,
@@ -702,7 +719,8 @@ CREATE TABLE IF NOT EXISTS own_auction (
     buyout       INTEGER NOT NULL,             -- whole auction, copper
     status       INTEGER NOT NULL,             -- 0 active, 1 sold (money waiting in the mailbox)
     time_left_s  INTEGER,
-    seen_at      INTEGER NOT NULL
+    seen_at      INTEGER NOT NULL,
+    unit_price   INTEGER                       -- per unit, as the addon read it (NULL: older addon; buyout / quantity)
 );
 CREATE INDEX IF NOT EXISTS ix_own_auction_char ON own_auction (character_id, house);
 

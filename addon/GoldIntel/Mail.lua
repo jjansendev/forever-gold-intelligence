@@ -1,7 +1,9 @@
 -- Auction mail: sales ("Auction successful"), purchases (won/bought), expired and cancelled auctions.
 -- Read from the mailbox's invoice info when you open it; reading takes nothing (Collect all / Collect
 -- cart items in Extras.lua take mail only when you press them). Each mail is
--- recorded once (fingerprint: kind, item, quantity, amount and when it arrived to the nearest 10 min).
+-- recorded once (fingerprint: kind, item, quantity, amount and when it arrived to the nearest 10 min,
+-- plus #k: identical mails in one pass through the mailbox are the 1st, 2nd, ... of their kind, so three
+-- identical sales are three records, and opening the mailbox again adds none).
 -- The app turns sales into real sale prices and your auction profit.
 local _, ns = ...
 
@@ -30,6 +32,20 @@ local function idForName(name)
 end
 ns.listen("NAMES", function() nameIndex = nil end)
 ns.idForName = idForName
+
+-- Fingerprints from before #k (addon schema 1) stood for the first of their kind: they become #1.
+function ns.migrateMailSeen(c)
+  if not c or type(c.mailSeen) ~= "table" or c.mailSeenK then return end
+  local moved = {}
+  for k, t in pairs(c.mailSeen) do
+    if type(k) == "string" and not string.find(k, "#", 1, true) then moved[k] = t end
+  end
+  for k, t in pairs(moved) do
+    c.mailSeen[k] = nil
+    if c.mailSeen[k .. "#1"] == nil then c.mailSeen[k .. "#1"] = t end
+  end
+  c.mailSeenK = 1
+end
 
 local function store(c, key, rec)
   c.mailSeen = c.mailSeen or {}
@@ -88,11 +104,17 @@ function ns.scanMailbox()
   local okN, n = pcall(GetInboxNumItems)
   if not okN or type(n) ~= "number" then return 0 end
   local added, gold = { sales = 0, purchases = 0, returns = 0 }, 0
+  local occurrences = {}
+  ns.migrateMailSeen(c)
   for i = 1, n do
     local rec = ns.readMail(i)
     if rec then
-      local key = table.concat({ rec.list, tostring(rec.name), tostring(rec.qty), tostring(rec.gross or rec.paid or 0),
-                                 tostring(math.floor(rec.t / 600)) }, "|")
+      local base = table.concat({ rec.list, tostring(rec.name), tostring(rec.qty), tostring(rec.gross or rec.paid or 0),
+                                  tostring(math.floor(rec.t / 600)) }, "|")
+      local k = (occurrences[base] or 0) + 1
+      occurrences[base] = k
+      rec.k = k                                   -- the app's fingerprint tells identical mails apart by k
+      local key = base .. "#" .. k
       local list = rec.list
       if store(c, key, rec) then
         added[list] = added[list] + 1
