@@ -57,6 +57,11 @@ def record_pair(repo: SQLiteRepository, batch_id: int) -> str:
     if not rows:
         return _mark(repo, batch_id, -1, "gap too long")
     add_rows(repo, b["market_id"], epoch_day(b["observed_at"]), "own", rows)
+    try:                                         # the same pair, spread over its hours (market/hours.py)
+        from .hours import add_pair_sales
+        add_pair_sales(repo, b["market_id"], batch_id, a["observed_at"], b["observed_at"], rows)
+    except Exception:  # noqa: BLE001 - never stops demand being recorded
+        pass
     return _mark(repo, batch_id, a["batch_id"], "paired")
 
 
