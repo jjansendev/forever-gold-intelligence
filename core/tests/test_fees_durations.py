@@ -203,3 +203,26 @@ def test_expiry_uses_the_posted_duration():
     assert r2.duration_code(2589) == 3 and r2.p_sell(M, 2589, 1, demand)["p"] == p24["p"]
     est = r2.assess(M, 2589, 1, demand)
     assert est["duration"]["code"] == 3 and est["duration"]["hours"] == 24 and est["duration"]["source"] == "assumed"
+
+
+def test_grep_one_duration_table():
+    """GI-015: codes <-> hours live only in market/durations.py (Python) and come from the app file or the
+    client in the addon; no module hard-codes a listing length for a code any more."""
+    pat = re.compile(r"\{\s*1\s*:\s*(?:2|12)\s*,\s*2\s*:\s*(?:8|24)\s*,\s*3\s*:\s*(?:24|48)\s*\}|duration_h\s*(?::\s*int\s*)?=\s*24\b"
+                     r"|DURATION_H\s*=")
+    bad = []
+    for p in PKG.rglob("*.py"):
+        if p.name == "durations.py":
+            continue
+        for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if pat.search(line.split("#")[0]):
+                bad.append(f"{p.relative_to(ROOT)}:{i}: {line.strip()}")
+    js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+    if '"12 h"], ["2", "24 h"]' in js:
+        bad.append("web/app.js: hard-coded duration labels")
+    for p in ADDON.glob("*.lua"):
+        for i, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("--")[0]
+            if re.search(r"12\s*/\s*24\s*/\s*48|\[1\]\s*=\s*12\b", code):
+                bad.append(f"{p.relative_to(ROOT)}:{i}: {line.strip()}")
+    assert bad == [], "\n".join(bad)
