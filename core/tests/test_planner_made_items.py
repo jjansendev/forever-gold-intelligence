@@ -187,3 +187,18 @@ def test_enchanting_character_keeps_mats_at_market():
     made = svc.leveling(M, cid, "Tailoring", 20, credit="de")["plan"]["legs"][0]["made"]
     assert "kept for your own Enchanting" in made["de"]["basis"] and made["de"]["each"] == made["de"]["market_each"]
     assert made["de"]["skill_ok"] and made["de"]["needs"] is None
+
+
+def test_everloot_bands_fall_back_to_the_classic_table_outside_their_levels(tmp_path):
+    from goldintel.db.repository import SQLiteRepository
+    from goldintel.market.disenchant import table_for, CombinedDisenchantTable
+    repo = SQLiteRepository(str(tmp_path / "d.db"))
+    repo.conn.execute("INSERT INTO disenchant_band (band_id, item_class, quality, min_level, max_level, label, source, fetched_at) "
+                      "VALUES ('ev-4-2-30', 4, 2, 30, 35, 'Everloot armour 30-35', 'everloot', 1)")
+    repo.conn.execute("INSERT INTO disenchant_material (band_id, item_id, per_disenchant) VALUES ('ev-4-2-30', 11083, 2.0)")
+    repo.commit()
+    t = table_for(repo)
+    assert isinstance(t, CombinedDisenchantTable)
+    assert t.band({"class_id": 4, "quality": 2, "item_level": 32})["band_id"] == "ev-4-2-30"     # Everloot first
+    b = t.band({"class_id": 4, "quality": 2, "item_level": 12})                                  # Everloot has none
+    assert b and b["band_id"].startswith("classic-") and t.materials({"class_id": 4, "quality": 2, "item_level": 12})

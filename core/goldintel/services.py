@@ -630,7 +630,7 @@ class Services:
         from .market.disenchant import ClassicDisenchantTable
         return {"rows": out[:limit], "scan_at": newest["t"], "cut_rate": cut, "min_roi": min_roi,
                 "table": "Classic disenchant table (built in; Forever may differ)" if isinstance(table, ClassicDisenchantTable)
-                         else "Everloot's player-reported disenchant results",
+                         else "Everloot's player-reported disenchant results (Classic table where they have none)",
                 "has_enchanter": self.has_enchanter(),
                 "notes": ["value = the average outcome of one disenchant; a single one can give less (or a shard)",
                           "materials valued at their market value now (else 30-day median) after the AH cut, as if you sell them",
@@ -1990,7 +1990,7 @@ class Services:
         from .market.disenchant import ClassicDisenchantTable, table_for
         table = table_for(self.repo)
         table_label = ("Classic disenchant table (built in; Forever may differ)" if isinstance(table, ClassicDisenchantTable)
-                       else "Everloot's player-reported disenchant results")
+                       else "Everloot's player-reported disenchant results (Classic table where they have none)")
         ench = None
         if character_id:
             pid = self.repo.profession_id("Enchanting")

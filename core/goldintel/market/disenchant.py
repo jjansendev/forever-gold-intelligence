@@ -102,10 +102,28 @@ class ClassicDisenchantTable(DisenchantTable):
                 self.mats[bid] = [(shard, 1.0)] + ([(20725, 0.005)] if lo >= 56 else [])
 
 
+class CombinedDisenchantTable(DisenchantTable):
+    """Everloot's player-reported bands where they cover the item, the built-in Classic table where
+    they don't (Everloot's bands cover only some level ranges; without this, everything outside them
+    counted as "can't be disenchanted")."""
+
+    def __init__(self, first: DisenchantTable, fallback: DisenchantTable) -> None:  # noqa: D107
+        self.first, self.fallback = first, fallback
+        self.bands = first.bands + fallback.bands
+        self.mats = {**fallback.mats, **first.mats}
+
+    def band(self, info: dict) -> dict | None:
+        return self.first.band(info) or self.fallback.band(info)
+
+    def export(self) -> list[list]:
+        return self.first.export() + self.fallback.export()     # the addon takes the first match
+
+
 def table_for(repo) -> DisenchantTable:
-    """Everloot's bands when loaded, else the built-in Classic table."""
+    """Everloot's bands where loaded (falling back to the Classic table for levels they don't cover),
+    else the built-in Classic table."""
     t = DisenchantTable(repo)
-    return t if t else ClassicDisenchantTable()
+    return CombinedDisenchantTable(t, ClassicDisenchantTable()) if t else ClassicDisenchantTable()
 
 
 def skill_needed(item_level: int | None, quality: int | None) -> int | None:
