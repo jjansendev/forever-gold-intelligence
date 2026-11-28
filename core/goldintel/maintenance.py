@@ -15,6 +15,7 @@ import os
 import threading
 
 from .db.repository import SQLiteRepository, now_ms
+from .writer import WRITER, background
 
 log = logging.getLogger("goldintel.maintenance")
 DAY_MS = 86_400_000
@@ -42,9 +43,10 @@ def _delete_batches(repo: SQLiteRepository, where: str, params: tuple) -> int:
     total = 0
     for i in range(0, len(ids), 50):
         chunk = ids[i:i + 50]
-        cur = repo.conn.execute(f"DELETE FROM auction_observation WHERE batch_id IN ({','.join('?' * len(chunk))})",
-                                chunk)
-        repo.commit()                                   # short transactions: the dashboard keeps answering
+        with background("maintenance: prune", conn=repo.conn):   # one short turn per chunk: your saves go first
+            cur = repo.conn.execute(f"DELETE FROM auction_observation WHERE batch_id IN ({','.join('?' * len(chunk))})",
+                                    chunk)
+            repo.commit()                               # short transactions: the dashboard keeps answering
         total += cur.rowcount
     return total
 
@@ -67,6 +69,49 @@ def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False
     removed_old += _delete_batches(repo, "source='blizzard_api' AND observed_at < ? AND observed_at >= ?",
                                    (bz_cut, max(0, since - keep_days * DAY_MS)))
     today = int(now // DAY_MS)
+    _tail_prune(repo, today)
+    out = {"at": now, "removed_provisional": removed_prov, "removed_old": removed_old, "retention_days": keep_days,
+           "pruned_until": now, "prov_done": True}
+    if removed_prov or removed_old:
+        log.info("maintenance: %s", out)
+    # Query statistics: without them SQLite guesses which index to use and some pages read far more
+    # than they need. Full stats weekly (a few seconds, sampled), PRAGMA optimize in between.
+    last_an = repo.get_setting("db.analyzed_at") or 0
+    try:
+        with background("maintenance: statistics", conn=repo.conn):
+            if now - last_an > 7 * DAY_MS or not _has_stats(repo):
+                analyze(repo)
+                repo.set_setting("db.analyzed_at", now)
+            elif removed_prov or removed_old:
+                repo.conn.execute("PRAGMA optimize")
+    except Exception as e:  # noqa: BLE001
+        log.warning("maintenance: statistics: %s", e)
+    # Compacting rewrites the whole file and makes other writers wait (imports, syncs), so it runs only
+    # when you start it in Settings → Compact database. Background workers pause meanwhile (they'd
+    # only queue up behind it and fail); your own saves still queue and are retried.
+    if repo.get_setting("db.compact_requested"):
+        with WRITER.pause_background("compact"):
+            res = compact_database(repo, now)
+        out["compact"] = res
+        repo.set_setting("db.compact_result", res)
+        repo.set_setting("db.compact_requested", False)      # cleared when done: the card shows "compacting" until then
+        repo.commit()
+    _set_if_changed(repo, "maintenance", out)
+    return out
+
+
+def _set_if_changed(repo, key: str, value) -> None:
+    if repo.get_setting(key) != value:
+        repo.set_setting(key, value)
+
+
+def _tail_prune(repo: SQLiteRepository, today: int) -> None:
+    """The small derived tables, in one short write turn."""
+    with background("maintenance: derived tables", conn=repo.conn):
+        _tail_prune_rows(repo, today)
+
+
+def _tail_prune_rows(repo: SQLiteRepository, today: int) -> None:
     repo.conn.execute("DELETE FROM demand_daily")             # demand v1 tables: no longer used
     repo.conn.execute("DELETE FROM demand_repo_daily")
     # houses you don't trade on: the shared data re-supplies 30 days whenever one gets matched
@@ -80,31 +125,6 @@ def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False
     except Exception as e:  # noqa: BLE001
         log.warning("maintenance: hourly rollups: %s", e)
     repo.conn.commit()
-    out = {"at": now, "removed_provisional": removed_prov, "removed_old": removed_old, "retention_days": keep_days,
-           "pruned_until": now, "prov_done": True}
-    if removed_prov or removed_old:
-        log.info("maintenance: %s", out)
-    # Query statistics: without them SQLite guesses which index to use and some pages read far more
-    # than they need. Full stats weekly (a few seconds, sampled), PRAGMA optimize in between.
-    last_an = repo.get_setting("db.analyzed_at") or 0
-    try:
-        if now - last_an > 7 * DAY_MS or not _has_stats(repo):
-            analyze(repo)
-            repo.set_setting("db.analyzed_at", now)
-        elif removed_prov or removed_old:
-            repo.conn.execute("PRAGMA optimize")
-    except Exception as e:  # noqa: BLE001
-        log.warning("maintenance: statistics: %s", e)
-    # Compacting rewrites the whole file and makes other writers wait (imports, syncs), so it runs only
-    # when you start it in Settings → Compact database.
-    if repo.get_setting("db.compact_requested"):
-        res = compact_database(repo, now)
-        out["compact"] = res
-        repo.set_setting("db.compact_result", res)
-        repo.set_setting("db.compact_requested", False)      # cleared when done: the card shows "compacting" until then
-        repo.commit()
-    repo.set_setting("maintenance", out)
-    return out
 
 
 def _has_stats(repo: SQLiteRepository) -> bool:
@@ -149,19 +169,22 @@ def compact_database(repo: SQLiteRepository, now: int) -> dict:
         if bk.get("state") == "ok":
             out["steps"].append("backup")
     try:
-        idx = compact_observation_index(repo)
+        with background("compact: observation index", conn=repo.conn):
+            idx = compact_observation_index(repo)
         if idx:
             out["observation_index"] = idx
             out["steps"].append("index")
-        out["analyze_s"] = analyze(repo)
+        with background("compact: statistics", conn=repo.conn):
+            out["analyze_s"] = analyze(repo)
         out["steps"].append("statistics")
         disk = shutil.disk_usage(os.path.dirname(os.path.abspath(repo.path))).free / 1e6
         if disk < before["size_mb"] * 1.2:
             out["vacuum"] = f"skipped: needs about {round(before['size_mb'] * 1.2)} MB free disk, {round(disk)} MB free"
         else:
             t = _t.monotonic()
-            repo.conn.execute("VACUUM")
-            repo.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            with background("compact: vacuum", conn=repo.conn):
+                repo.conn.execute("VACUUM")
+                repo.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             out["vacuum_s"] = round(_t.monotonic() - t, 1)
             out["steps"].append("vacuum")
         repo.set_setting("db.analyzed_at", now)

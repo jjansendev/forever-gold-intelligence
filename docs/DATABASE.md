@@ -9,6 +9,19 @@ brought to; 7 `addon_diagnostic` one row per check; 8 `character.guid` + `realm`
 rebuilds run in one transaction and copy columns by name; a `*_old` table left by an older version's interrupted rebuild is
 recovered at start-up.
 
+Opening a database that is already up to date needs no write (GI-021): `migrate()` ends by stamping `PRAGMA user_version`
+with a hash of this code's schema (schema.sql, added columns, numbered steps, `MIGRATE_REV`) and of the database's schema
+cookie (`PRAGMA schema_version`, changed by SQLite on every CREATE/ALTER/DROP). A new process (the in-game data file's build,
+the CLI) whose stamp matches only reads; the built-in seeds (map names, professions, events) are checked first and written
+only when a row is missing. Any schema change since the stamp means the next open migrates.
+
+Old-layout raw listings (the wide `UNIQUE(source, market_id, auction_ref, observed_at)`, databases from before the narrow
+dedup index with more than 300k rows) get a plain `ix_obs_batch_ref(batch_id, auction_ref)` in the background at start
+(`ensure_batch_ref_index`, 3 s on 5.4 M rows), replacing `ix_obs_batch`, so calibration and history matching probe instead
+of scanning a whole snapshot per row (GI-019). Settings → Compact still rebuilds the table to the narrow layout (about 25%
+less disk) and says so while the old index is there. `tests/test_writer_perf.py` checks the query plans of the hot raw-listing
+queries on both layouts.
+
 ## SavedVariables import
 One transaction per file (`companion/importer.py`): parsed completely first, then written; every scan in its own savepoint. A scan
 that can't be stored (no faction, a time after the file's own save time, no time) is skipped and named in the ack's skip list; any

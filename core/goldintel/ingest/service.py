@@ -95,10 +95,16 @@ class IngestService:
             else:
                 good.append(o)
         is_complete = parsed.complete if complete is None else complete
-        res = self.repo.write_batch(source=source, content_sha256=sha, market_id=market_id,
-                                    observed_at=ts, complete=is_complete, observations=good,
-                                    rejections=rejections, note=note, scope=scope)
+        from ..writer import background
+        conn = getattr(self.repo, "conn", None)
+        with background(f"{source} snapshot", conn=conn):     # one write turn: your saves queue ahead (P4-01)
+            res = self.repo.write_batch(source=source, content_sha256=sha, market_id=market_id,
+                                        observed_at=ts, complete=is_complete, observations=good,
+                                        rejections=rejections, note=note, scope=scope)
         if res.batch_id and not res.duplicate_batch and hasattr(self.repo, "conn"):
+            from ..writer import defer_snapshot_pairing
+            if defer_snapshot_pairing(self.repo, res.batch_id):     # after the commit, on the job thread (P4-01)
+                return res
             try:
                 from ..market.hours import record_batch
                 record_batch(self.repo, res.batch_id, commit=False)   # hour-of-day slots (market/hours.py), once

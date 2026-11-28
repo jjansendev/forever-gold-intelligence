@@ -37,6 +37,7 @@ from ..money import parse_money
 from . import httpguard
 from ..services import Services
 from ..userwrite import WriteBusy, set_settings as set_settings_atomic, user_write
+from ..writer import JOBS, WRITER, UserLock
 
 log = logging.getLogger("goldintel.api")
 MAX_BODY = 128 * 1024 * 1024
@@ -94,7 +95,9 @@ class App:
     def __init__(self, db_path: str, clock=now_ms) -> None:
         self.db_path, self.clock = db_path, clock
         self.local = threading.local()
-        self.write_lock = threading.Lock()
+        # POST handlers hold this: it also takes a USER turn in the writer queue (writer.py), so your
+        # saves go ahead of background writers, which hand their turn over between slices (GI-017)
+        self.write_lock = UserLock("api")
         self._cache: "collections.OrderedDict" = collections.OrderedDict()   # LRU, bounded by bytes (GI-051)
         self._cache_sizes: dict = {}
         self._recent: "collections.OrderedDict" = collections.OrderedDict()
@@ -367,8 +370,36 @@ class App:
                                  (SELECT IFNULL(MAX(observed_at),0) FROM trainer_service) tr""")
         return "|".join(str(r[k]) for k in ("b", "p", "t", "f", "r", "g", "k", "tr")) + f"|{App._cache_epoch}"
 
+    _active = 0                         # dashboard requests in progress (the warmer yields to them, GI-052)
+    _waiting = 0                        # ... of which waiting for a page someone else is building
+    _active_lock = threading.Lock()
+    _idle_since = 0.0
+
+    @classmethod
+    def busy(cls) -> bool:
+        """A dashboard request is running (not just waiting for a build the warmer may be doing)."""
+        return cls._active - cls._waiting > 0
+
+    @classmethod
+    def quiet_for(cls) -> float:
+        """Seconds since the last dashboard request ended (0 while one is running)."""
+        return 0.0 if cls.busy() else time.monotonic() - cls._idle_since
+
     def dispatch(self, method: str, path: str, query: dict, body: bytes, *, warming: bool = False,
                  seen_at: float | None = None):
+        if not warming:
+            with App._active_lock:
+                App._active += 1
+            try:
+                return self._dispatch_tx(method, path, query, body, warming=warming, seen_at=seen_at)
+            finally:
+                with App._active_lock:
+                    App._active -= 1
+                    App._idle_since = time.monotonic()
+        return self._dispatch_tx(method, path, query, body, warming=warming, seen_at=seen_at)
+
+    def _dispatch_tx(self, method: str, path: str, query: dict, body: bytes, *, warming: bool = False,
+                     seen_at: float | None = None):
         s = self.services()
         try:
             return self._dispatch(s, method, path, query, body, warming=warming, seen_at=seen_at)
@@ -396,6 +427,26 @@ class App:
                         conn.rollback()
                     except Exception:  # noqa: BLE001
                         pass
+
+    def compute_get(self, path: str, query: dict):
+        """A GET route's result computed directly, without the response cache (the warm process)."""
+        s = self.services()
+        for m, pat, fn in self.routes:
+            mt = pat.match(path) if m == "GET" else None
+            if mt:
+                return fn(s, query, b"", **mt.groupdict())
+        raise ApiError(404, "not found")
+
+    def release_open_write(self) -> None:
+        """Commit what a read route left open (as dispatch does), so nothing holds SQLite's lock."""
+        conn = getattr(getattr(getattr(self.local, "svc", None), "repo", None), "conn", None)
+        if conn is not None and conn.in_transaction:
+            try:
+                conn.commit()
+            except Exception:  # noqa: BLE001
+                conn.rollback()
+
+    warm_process = None                 # api/warmproc.WarmProcess when pages are pre-built in a child
 
     def _invalidate(self) -> None:
         self._cache.clear()
@@ -474,7 +525,16 @@ class App:
             left = give_up - time.monotonic()
             if left <= 0:
                 raise ApiError(503, "this page is still being built (it takes long on a big database); try again shortly")
-            if ev.wait(min(left, self.WAIT_POLL_S)):
+            if not warming:
+                with App._active_lock:
+                    App._waiting += 1
+            try:
+                done = ev.wait(min(left, self.WAIT_POLL_S))
+            finally:
+                if not warming:
+                    with App._active_lock:
+                        App._waiting -= 1
+            if done:
                 if ev.error is not None:
                     raise ev.error                        # the build everyone waited for failed: same answer
                 if ev.result is not None and getattr(ev, "fp", None) == fp:
@@ -529,7 +589,12 @@ class App:
 
         def run() -> None:
             try:
-                self.dispatch("GET", path, dict(query), b"", warming=True)
+                wp = self.warm_process
+                if wp is not None:                    # built in the warm process: the server keeps its CPU
+                    s = self.services()
+                    self._cached(s, path, dict(query), lambda: wp.build(path, dict(query)), True)
+                else:
+                    self.dispatch("GET", path, dict(query), b"", warming=True)
             except Exception as e:  # noqa: BLE001 - the next visit computes it in the foreground
                 log.debug("background refresh %s failed: %s", path, e)
             finally:
@@ -550,6 +615,8 @@ class App:
         st["autowatch"] = s.repo.get_setting("autowatch")
         st["workers"] = supervisor.status()          # heartbeat, last error, state per background worker
         st["workers_down"] = supervisor.problems()
+        st["writer"] = WRITER.status()               # who writes now, who waits, paused for Compact
+        st["warm_process"] = self.warm_process.status() if self.warm_process else None
         return st
 
     def version(self, s, q, b):
@@ -572,6 +639,7 @@ class App:
                 "last_import": aw.get("imported_at"), "watch_state": aw.get("state"),
                 "backfill": {"state": bf.get("state"), "done": bf.get("done"), "total": bf.get("total")},
                 "workers_down": supervisor.problems(),
+                "writer_paused": WRITER.paused(),
                 "boot": App.BOOT}          # changes when the app restarts (e.g. after an update): the page reloads
 
     def flips(self, s, q, b):
@@ -1101,8 +1169,12 @@ class App:
                 rep = import_export(s.repo, b)             # one transaction: rolled back if anything fails
             except Exception as e:  # noqa: BLE001 - nothing was stored; say why
                 raise ApiError(400, f"import failed: {e}") from None
-            from ..companion.importer import refresh_after_import
-            refresh_after_import(s.repo, rep, s)
+        from ..companion.importer import refresh_after_import
+        from ..writer import after_commit
+        # the rollups after the commit: on the post-commit job thread in the app (the save returns at once
+        # and the write lock isn't held for them), inline otherwise
+        after_commit("rollups after import", lambda r: refresh_after_import(r, rep, s if r is s.repo else None),
+                     s.repo, raise_inline=True)
         from ..alerts import evaluate_soon
         evaluate_soon(s.repo.path, "addon import")      # your scan and auctions: deals and undercuts now
         return rep.__dict__
@@ -1117,6 +1189,7 @@ class App:
                 "analyzed_at": s.repo.get_setting("db.analyzed_at"),
                 "need_free_mb": round(st["size_mb"] * 1.2), "disk_free_mb": free // 1_000_000 if free is not None else None,
                 "requested": bool(s.repo.get_setting("db.compact_requested")),
+                "workers_paused": WRITER.paused() == "compact",
                 "result": s.repo.get_setting("db.compact_result")}
 
     def db_compact_start(self, s, q, b):
@@ -1139,7 +1212,11 @@ class App:
                                                                      observed_at=_int(q, "observed_at"))
             except ValueError as e:
                 raise ApiError(400, str(e)) from None
-            s.refresh_rollups(batch_ids=[res.batch_id] if res.batch_id else [])
+        ids = [res.batch_id] if res.batch_id else []
+        if ids:
+            from ..writer import after_commit
+            after_commit(f"rollups of batch {ids[0]}", lambda r: (s if r is s.repo else Services(r, self.clock)).refresh_rollups(
+                batch_ids=ids), s.repo, raise_inline=True)
         return {**res.__dict__, "rejections": [r.__dict__ for r in res.rejections[:200]]}
 
     backfill_worker = None
@@ -1819,17 +1896,8 @@ def _json(b: bytes) -> dict:
 
 def _approx_size(o, _depth: int = 0) -> int:
     """Rough JSON size of a response (bytes), sampling long lists: for the cache's byte budget."""
-    if isinstance(o, dict):
-        return 2 + sum(len(str(k)) + 4 + _approx_size(v, _depth + 1) for k, v in o.items())
-    if isinstance(o, (list, tuple)):
-        n = len(o)
-        if n > 64:
-            sample = o[:: max(1, n // 32)][:32]
-            return 2 + int(sum(_approx_size(v, _depth + 1) + 1 for v in sample) * n / len(sample))
-        return 2 + sum(_approx_size(v, _depth + 1) + 1 for v in o)
-    if isinstance(o, str):
-        return len(o) + 2
-    return 8
+    from ..memsize import approx_size
+    return approx_size(o)
 
 
 class AppServer(ThreadingHTTPServer):
@@ -1994,15 +2062,28 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
         App.backfill_worker.start()
     from ..maintenance import MaintenanceWorker
     from ..db.repository import start_lock_watchdog
-    start_lock_watchdog(log)
+    if worker_enabled("GOLDINTEL_LOCK_WATCHDOG"):
+        start_lock_watchdog(log)
     from .. import services as _services
     _services.MEMO_ENABLED[0] = True
-    App.maintenance_worker = MaintenanceWorker(db_path)
-    App.maintenance_worker.start()
-    threading.Thread(target=_demand_backfill, args=(db_path,), name="goldintel-demand", daemon=True).start()
+    if worker_enabled("GOLDINTEL_POSTCOMMIT"):
+        # rollups, calibration and house matching after an import run here, not on the import's thread
+        def _results_changed(_name: str) -> None:
+            App._cache_epoch += 1
+            _services.bump_settings_epoch()
+        JOBS.on_done.append(_results_changed)
+        JOBS.start(db_path)
+    if worker_enabled("GOLDINTEL_INDEX_BUILD"):
+        threading.Thread(target=_batch_ref_index, args=(db_path,), name="goldintel-obsindex", daemon=True).start()
+    if worker_enabled("GOLDINTEL_MAINTENANCE"):
+        App.maintenance_worker = MaintenanceWorker(db_path)
+        App.maintenance_worker.start()
+    if worker_enabled("GOLDINTEL_BACKFILLS"):
+        threading.Thread(target=_demand_backfill, args=(db_path,), name="goldintel-demand", daemon=True).start()
     from .. import appupdate as _au
     from ..appupdate import CHECK_EVERY_S
-    if _au.current_version() or (_au.git_mode() and not _au.git_disabled()):   # Windows build, or a git checkout (Mac)
+    if worker_enabled("GOLDINTEL_UPDATE_CHECK") and (
+            _au.current_version() or (_au.git_mode() and not _au.git_disabled())):   # Windows build, or a git checkout (Mac)
         upd = supervisor.register("appupdate")
 
         def save(r, _db=db_path):
@@ -2038,7 +2119,10 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
                 repo.close()
         App.update_checker = _au.UpdateChecker(save, channel_fn=channel)
         App.update_checker.start()
-    if os.environ.get("GOLDINTEL_WARM", "1") != "0":
+    if worker_enabled("GOLDINTEL_WARM"):
+        from . import warmproc
+        if warmproc.enabled():
+            app.warm_process = warmproc.WarmProcess(db_path)
         app.warmer = CacheWarmer(app)
         app.warmer.start()
     if os.environ.get("GOLDINTEL_ALERTS", "1") != "0":
@@ -2078,14 +2162,63 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
 class CacheWarmer:
     """Keeps the heavy pages ready: whenever the data changes (new snapshot, scan, rollup) or a
     cached page is about to expire, recompute the pages the dashboard asked for recently, so
-    opening them is instant. Starts with Overview and Flipping for the default market."""
+    opening them is instant. Starts with Overview and Flipping for the default market.
+
+    It stays out of your way (GI-052): pokes are debounced (a burst of saves or imports -> one run,
+    DEBOUNCE_S after the last one, at most MAX_DELAY_S later), it starts a page only once the
+    dashboard has been quiet for QUIET_S, and while a request is running its database queries pause
+    (a progress handler on its own connection sleeps, which hands the CPU and the GIL to the request).
+    The pages themselves are built in a separate low-priority process when possible (api/warmproc.py):
+    a build on a thread here slowed every request through the interpreter lock."""
+
+    DEBOUNCE_S = 3.0
+    MAX_DELAY_S = 30.0
+    QUIET_S = 0.2
+    MAX_YIELD_S = 60.0                  # a page waits at most this long for a busy dashboard
+    MAX_PAGES = 12
 
     def __init__(self, app: "App", every_s: float = 10.0) -> None:
         self.app, self.every_s = app, every_s
         self._wake = threading.Event()
+        self._poked_at = 0.0
+        self._first_poke = 0.0
+        self.yielded_s = 0.0            # time spent waiting for the dashboard (shown in /api/perf)
 
     def poke(self) -> None:
+        now = time.monotonic()
+        if not self._wake.is_set():
+            self._first_poke = now
+        self._poked_at = now
         self._wake.set()
+
+    def _debounce(self) -> None:
+        """After a poke: wait until DEBOUNCE_S have passed without another one (MAX_DELAY_S at most)."""
+        while True:
+            now = time.monotonic()
+            quiet = now - self._poked_at
+            if quiet >= self.DEBOUNCE_S or now - self._first_poke >= self.MAX_DELAY_S:
+                return
+            time.sleep(min(self.DEBOUNCE_S - quiet, 0.5) + 0.01)
+
+    def _wait_quiet(self) -> None:
+        t0 = time.monotonic()
+        while App.quiet_for() < self.QUIET_S and time.monotonic() - t0 < self.MAX_YIELD_S:
+            time.sleep(0.05)
+        self.yielded_s += time.monotonic() - t0
+
+    def _yield_handler(self):
+        """sqlite progress handler for the warmer's connection: while a dashboard request runs, sleep in
+        short steps (the request gets the CPU and the GIL), for at most MAX_YIELD_S per page."""
+        state = {"t0": time.monotonic()}
+
+        def handler() -> int:
+            if App.busy() and time.monotonic() - state["t0"] < self.MAX_YIELD_S:
+                t = time.monotonic()
+                while App.busy() and time.monotonic() - t < 1.0:
+                    time.sleep(0.005)
+                self.yielded_s += time.monotonic() - t
+            return 0
+        return state, handler
 
     def seed(self, s) -> None:
         m = s.default_market()
@@ -2102,32 +2235,99 @@ class CacheWarmer:
         n = 0
         with self.app._lock:
             todo = list(self.app._recent.items())
-        for key, (path, q) in list(reversed(todo))[:12]:                       # the 12 most recent
-            if self.app.is_warm(key, fp):
-                continue
-            try:
-                self.app.dispatch("GET", path, q, b"", warming=True)
-                n += 1
-            except Exception as e:  # noqa: BLE001 - a page that errors is just not pre-built
-                log.debug("warm %s failed: %s", path, e)
+        wp = self.app.warm_process
+        state, handler = self._yield_handler()
+        conn = getattr(s.repo, "conn", None)
+        if conn is not None and wp is None:
+            conn.set_progress_handler(handler, 20_000)
+        try:
+            for key, (path, q) in list(reversed(todo))[:self.MAX_PAGES]:          # the most recent
+                if self.app.is_warm(key, fp):
+                    continue
+                try:
+                    if wp is not None:       # in the child process: nothing here competes with requests
+                        self.app._cached(s, path, dict(q), lambda p=path, qq=dict(q): wp.build(p, qq), True)
+                    else:
+                        self._wait_quiet()
+                        state["t0"] = time.monotonic()
+                        self.app.dispatch("GET", path, q, b"", warming=True)
+                    n += 1
+                except Exception as e:  # noqa: BLE001 - a page that errors is just not pre-built
+                    log.debug("warm %s failed: %s", path, e)
+        finally:
+            if conn is not None and wp is None:
+                conn.set_progress_handler(None, 0)
         return n
 
     def start(self) -> threading.Thread:
         def once() -> None:
             t = time.monotonic()
+            y0 = self.yielded_s
             n = self.run_once()
             if n:
-                log.info("pre-built %s page(s) in %.1fs", n, time.monotonic() - t)
+                log.info("pre-built %s page(s) in %.1fs (%.1fs of it waiting for the dashboard)", n,
+                         time.monotonic() - t, self.yielded_s - y0)
 
         def loop(w) -> None:
             self.app.local.keep_conn = True          # one long-lived connection for this thread
             time.sleep(3)
             while True:
                 w.run(once)
-                self._wake.wait(w.wait_s(self.every_s))
+                woke = self._wake.wait(w.wait_s(self.every_s))
+                if woke:
+                    self._debounce()
                 self._wake.clear()
+                if self.app.warm_process is not None:
+                    self.app.warm_process.close_if_idle()      # its memory back after 10 idle minutes
 
         return supervisor.spawn("warmer", loop)
+
+
+# Every background worker has a switch (GI-052): set it to 0 in settings.env to turn the worker off.
+WORKER_SWITCHES = {
+    "GOLDINTEL_WARM": "cache warmer (pre-builds the pages you opened recently)",
+    "GOLDINTEL_ALERTS": "deal and undercut alerts",
+    "GOLDINTEL_GUIDES_FEED": "guide feed",
+    "GOLDINTEL_EVERLOOT": "Everloot drop/vendor sync",
+    "GOLDINTEL_QUESTDB": "QuestieDB quest data",
+    "GOLDINTEL_HUB_WORKER": "shared data repo",
+    "GOLDINTEL_ADDON_DATA": "in-game data file",
+    "GOLDINTEL_AHFYI_BACKFILL": "auctionhouse.fyi history backfill",
+    "GOLDINTEL_GIT_UPDATES": "app updates (Mac git checkout)",
+    "GOLDINTEL_MAINTENANCE": "hourly maintenance (pruning, statistics, daily backup, Compact)",
+    "GOLDINTEL_BACKFILLS": "one-off demand / supply-flow / hour-of-day backfills at start",
+    "GOLDINTEL_POSTCOMMIT": "post-commit jobs (rollups and calibration after imports; off = inline)",
+    "GOLDINTEL_INDEX_BUILD": "one-off (batch_id, auction_ref) index on old databases at start",
+    "GOLDINTEL_LOCK_WATCHDOG": "log of write transactions held open for long",
+    "GOLDINTEL_SYNC": "scheduled Blizzard sync (needs Blizzard keys)",
+    "GOLDINTEL_UPDATE_CHECK": "update checks",
+}
+
+
+def worker_enabled(name: str) -> bool:
+    return os.environ.get(name, "1") != "0"
+
+
+def _batch_ref_index(db_path: str) -> None:
+    """One-off at start (GI-019): an old-layout database without the (batch_id, auction_ref) index gets
+    it now, in the background, so calibration and history matching probe instead of scanning."""
+    try:
+        repo = SQLiteRepository(db_path)
+    except Exception as e:  # noqa: BLE001 - tried again at the next start
+        log.warning("observation index: %s", e)
+        return
+    try:
+        if repo.has_batch_ref_index():
+            return
+        from ..writer import background
+        log.info("observation index: adding (batch_id, auction_ref) to the raw listings (old layout; one-off)")
+        with background("observation index"):
+            res = repo.ensure_batch_ref_index()
+        log.info("observation index: %s", res)
+    except Exception as e:  # noqa: BLE001
+        log.warning("observation index not built: %s", e)
+    finally:
+        repo.close()
 
 
 def _demand_backfill(db_path: str) -> None:
@@ -2276,6 +2476,8 @@ def start_background_sync(db_path: str) -> threading.Thread | None:
     if _sync_thread is not None:
         return _sync_thread
     if not (os.environ.get("BLIZZARD_CLIENT_ID") and os.environ.get("BLIZZARD_CLIENT_SECRET")):
+        return None
+    if not worker_enabled("GOLDINTEL_SYNC"):
         return None
     interval = max(15.0, float(os.environ.get("GOLDINTEL_SYNC_MINUTES") or 60)) * 60
 

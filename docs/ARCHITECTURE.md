@@ -103,6 +103,35 @@ Measured with `tools/make_perf_db.py` (2,500 items, two faction houses hourly wi
 | Page switch in the dashboard (pre-built) | | 35–140 ms |
 | Import one 7.5k-listing snapshot + rollup | | 0.4 s + 0.5 s |
 
+### Writers, post-commit jobs and the warm process (audit Prompt 15)
+- **One writer at a time, your saves first** (`goldintel/writer.py`). Every in-process writer takes a *turn*: your saves
+  (`userwrite.user_write`, and every POST handler through `App.write_lock`) as USER, the addon import as JOB, rollups,
+  calibration, pruning and Compact as BACKGROUND. Waiting turns are served by priority, then in order. Long jobs write in
+  slices (rollups commit every 0.25 s) and hand their turn to a waiting save after each slice, so a save waits for one slice,
+  not the whole job. Writers in other processes are outside the queue: user saves still retry with backoff for 3 minutes
+  and then answer 503 "NOT saved" (the dashboard keeps the edit).
+- **Calibration reads everything first**, then writes each step in one `executemany` transaction: no write transaction is
+  open while its probes run (it used to hold the lock across them: 70 s on the audit database).
+- **Post-commit jobs.** After an import commits, rollups, calibration, house matching and alerts run on one `postcommit`
+  thread (coalesced: several saves in a row roll up once; the page caches are invalidated when a job finishes). Without
+  the thread (tests, the CLI) they run inline as before. Demand, supply-flow and hour-of-day pairing stay inside the import
+  transaction: they are per snapshot, idempotent and part of what the import stores.
+- **Compact pauses background work**: worker cycles and background turns wait until it is done (workers show "paused");
+  your saves queue and are retried.
+- **Idle status only on change**: the SavedVariables watcher ("waiting", every 3 s) and the data-file worker ("no addon",
+  every 2 min) write their status only when it changes (its `checked_at` at most every 10 minutes).
+- **Pages are pre-built in a separate, low-priority process** (`api/warmproc.py`, nice 10) when the app runs from Python
+  (Mac); in the Windows build the warmer builds in-process. Why: Python threads share one interpreter lock, so a page build
+  on a server thread slowed every request after each database call. Measured on the audit database (2 CPUs), `/api/version`
+  p99 while the warmer built 4 pages: 152 ms in-process, 4–6 ms with the child process. The child answers with the exact JSON
+  the API returns (tested), gets the settings epoch with every request (its memo never serves results from before a save),
+  and exits after 10 idle minutes. Pokes are debounced (3 s after the last one, 30 s at most); in-process builds wait for a
+  quiet dashboard and pause their queries while a request runs.
+- **Bounded memory**: request connections are closed after each request (16 MB page cache each); the response cache and the
+  services memo are bounded by estimated bytes (96 MB / 64 MB).
+- **Switches**: every background worker can be turned off with its `GOLDINTEL_*` variable set to 0 (list in
+  `api/server.py` `WORKER_SWITCHES`); `GOLDINTEL_WARM_PROCESS=0` keeps the warmer in-process.
+
 ## 5. Security
 - The server binds to localhost. Any other bind requires `GOLDINTEL_API_TOKEN`, checked with a constant-time comparison.
 - Request bodies are capped, JSON is validated, SQL is always parameterised, and static files are served from `web/` only (path-traversal tests included).

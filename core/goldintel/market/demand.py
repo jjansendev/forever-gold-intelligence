@@ -205,7 +205,74 @@ def _gamma_p(a: float, x: float) -> float:
 
 
 def gamma_quantile(a: float, p: float) -> float:
-    """Exact quantile of Gamma(a, 1) by bisection on P(a, x) = p (ENG-015: Wilson-Hilferty is off at small a)."""
+    """Exact quantile of Gamma(a, 1): P(a, x) = p (ENG-015: Wilson-Hilferty is off at small a).
+    Safeguarded Newton (the density is P's derivative) inside a shrinking bisection bracket: the same
+    root as plain bisection (tests compare them to 1e-9) in ~6 evaluations of P instead of ~45. The
+    in-game data file computes it for every item of a house (it took 200 s of a 220 s build)."""
+    if p <= 0:
+        return 0.0
+    if p >= 1:
+        return float("inf")
+    lo, hi = 0.0, max(1.0, a)
+    while _gamma_p(a, hi) < p:
+        lo, hi = hi, hi * 2
+        if hi > 1e12:
+            return hi
+    lga = math.lgamma(a)
+    x = None
+    if a < 1:                                         # P(a, x) ~ x^a / Gamma(a+1) near 0
+        try:
+            x = math.exp((math.log(p) + math.lgamma(a + 1)) / a)
+        except (OverflowError, ValueError):
+            x = None
+    if x is None or not (lo < x < hi):
+        x = max(0.0, a * (1 - 1 / (9 * a) + _norm_ppf(p) * math.sqrt(1 / (9 * a))) ** 3) if a >= 1e-2 else 0.0
+        if not (lo < x < hi):
+            x = (lo + hi) / 2
+    for _ in range(200):
+        f = _gamma_p(a, x) - p
+        if f < 0:
+            lo = x
+        else:
+            hi = x
+        try:
+            dens = math.exp((a - 1) * math.log(x) - x - lga) if x > 0 else 0.0
+        except OverflowError:                         # x -> 0 with a < 1: the density is unbounded
+            dens = 0.0
+        nx = x - f / dens if dens > 0 else None
+        if nx is None or not (lo < nx < hi):
+            nx = (lo + hi) / 2                       # Newton would leave the bracket: bisect
+        if abs(nx - x) <= 1e-13 * max(1.0, x) or hi - lo <= 1e-12 * max(1.0, hi):
+            return nx
+        x = nx
+    return x
+
+
+def _norm_ppf(p: float) -> float:
+    """Normal quantile (Acklam's rational approximation, ~1e-9): only a starting point above."""
+    if p <= 0 or p >= 1:
+        return 0.0
+    a = (-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02, 1.383577518672690e+02,
+         -3.066479806614716e+01, 2.506628277459239e+00)
+    b = (-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02, 6.680131188771972e+01,
+         -1.328068155288572e+01)
+    c = (-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00, -2.549732539343734e+00,
+         4.374664141464968e+00, 2.938163982698783e+00)
+    d = (7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00)
+    if p < 0.02425:
+        q = math.sqrt(-2 * math.log(p))
+        return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / \
+               ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1)
+    if p > 1 - 0.02425:
+        return -_norm_ppf(1 - p)
+    q = p - 0.5
+    r = q * q
+    return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / \
+           (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1)
+
+
+def _gamma_quantile_bisect(a: float, p: float) -> float:
+    """The plain bisection gamma_quantile replaced (kept to check it against in tests)."""
     if p <= 0:
         return 0.0
     if p >= 1:
@@ -243,7 +310,8 @@ def estimate(repo: SQLiteRepository, market_id: str, item_key: str, now: int, da
     return d
 
 
-def from_rows(rows: list[dict], today: int) -> dict | None:
+def _posterior(rows: list[dict], today: int):
+    """(rows with a pair, units per buy s, Gamma shape a, rate b) of the sales rate, or None."""
     # a row without a snapshot pair says nothing (ENG-014: it used to crash the caveat): left out
     rows = [r for r in rows or [] if (r.get("pairs") if isinstance(r, dict) else r["pairs"]) or 0]
     if not rows:
@@ -262,14 +330,40 @@ def from_rows(rows: list[dict], today: int) -> dict | None:
         last = r["day"]
     f = DECAY ** (today - last)
     a, b = max(a * f, 1e-3), max(b * f, 1e-6)
+    return rows, s, a, b
+
+
+def rates_market(repo: SQLiteRepository, market_id: str, now: int, days: int = 14) -> dict[str, float]:
+    """{item_key: units_per_day} for every item of a house: estimate_market's mean only, without the
+    80% range (two Gamma quantiles per item), for callers that only rank items by it (market/impact.py)."""
+    today = epoch_day(now)
+    by: dict[str, list] = {}
+    for r in repo.query(f"""SELECT item_key, day, source, {', '.join(FIELDS)} FROM demand2_daily
+                            WHERE market_id=? AND day BETWEEN ? AND ?""", (market_id, today - days, today)):
+        by.setdefault(r["item_key"], []).append(r)
+    out = {}
+    for k, rows in by.items():
+        post = _posterior(_best_per_day(rows), today)
+        if post is not None:
+            _r, s, a, b = post
+            out[k] = round(s * a / b, 1)
+    return out
+
+
+def from_rows(rows: list[dict], today: int) -> dict | None:
+    post = _posterior(rows, today)
+    if post is None:
+        return None
+    rows, s, a, b = post
     mean = s * a / b
-    lo = s * _gamma_q(a, -Z80) / b
+    q_lo, q_hi = _gamma_q(a, -Z80), _gamma_q(a, Z80)    # each once (they were computed twice more for `ratio`)
+    lo = s * q_lo / b
     # The estimate leans low (sales never seen between snapshots; the cancel weights), so the top of
     # the range also allows for half of what could have been sales (sales_hi): honest, not tight.
     span_all = sum(r["span_ms"] for r in rows) / DAY_MS
     hi_rate = sum(r["sales_hi"] for r in rows) / span_all if span_all else mean
     hi_mid = max(mean, (mean + hi_rate) / 2)
-    hi = (s * _gamma_q(a, Z80) / b) * (hi_mid / mean if mean > 0 else 1)
+    hi = (s * q_hi / b) * (hi_mid / mean if mean > 0 else 1)
     span = sum(r["span_ms"] for r in rows)
     pairs = sum(r["pairs"] for r in rows)
     rough = sum(r["rough_pairs"] for r in rows)
@@ -278,7 +372,7 @@ def from_rows(rows: list[dict], today: int) -> dict | None:
     max_gap_h = max(r["max_gap_ms"] for r in rows) / 3_600_000
     week = [r for r in rows if r["day"] > today - 7]
     week_h = sum(r["span_ms"] for r in week) / 3_600_000
-    ratio = _gamma_q(a, Z80) / _gamma_q(a, -Z80) if _gamma_q(a, -Z80) > 0 else float("inf")   # sampling noise only
+    ratio = q_hi / q_lo if q_lo > 0 else float("inf")   # sampling noise only
     if week_h >= 36 and (avg_gap_h or 99) <= 2.2 and ratio <= 2.5:
         label = "good"
     elif week_h >= 12 and (avg_gap_h or 99) <= 6.5:

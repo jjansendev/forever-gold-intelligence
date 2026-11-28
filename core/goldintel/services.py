@@ -76,12 +76,16 @@ _MEMO: "_OrderedDict" = _OrderedDict()
 _MEMO_LOCK = threading.Lock()
 _MEMO_TTL_S = 15 * 60
 _MEMO_MAX = 48
+_MEMO_MAX_BYTES = 64 * 1024 * 1024          # estimated size of everything memoised (GI-051)
+_MEMO_ITEM_MAX_BYTES = 16 * 1024 * 1024     # a bigger result is returned, not kept
+_MEMO_SIZES: dict = {}
 
 
 def bump_settings_epoch() -> None:
     SETTINGS_EPOCH[0] += 1
     with _MEMO_LOCK:
         _MEMO.clear()
+        _MEMO_SIZES.clear()
 
 
 def _shared(fn):
@@ -104,10 +108,18 @@ def _shared(fn):
                 _MEMO.move_to_end(key)
                 return _copy.deepcopy(hit[1])
         out = fn(self, *args, **kwargs)
+        from .memsize import approx_size
+        size = approx_size(out)
+        if size > _MEMO_ITEM_MAX_BYTES:
+            return out
         with _MEMO_LOCK:
             _MEMO[key] = (now, _copy.deepcopy(out))
-            while len(_MEMO) > _MEMO_MAX:
-                _MEMO.popitem(last=False)
+            _MEMO.move_to_end(key)
+            _MEMO_SIZES[key] = size
+            total = sum(_MEMO_SIZES.get(k, 0) for k in _MEMO)
+            while len(_MEMO) > 1 and (len(_MEMO) > _MEMO_MAX or total > _MEMO_MAX_BYTES):
+                old, _ = _MEMO.popitem(last=False)          # least recently used first
+                total -= _MEMO_SIZES.pop(old, 0)
         return out
     return wrap
 
@@ -171,14 +183,20 @@ class Services:
                                    f"WHERE observed_at >= ?{prov}", (DAY_MS, since))
         # Commit in short slices: other jobs (your addon import above all) get a turn to write in
         # between instead of waiting for the whole rebuild, which can take minutes after a catch-up.
+        # In the writer queue (writer.py) as one background job that hands its turn to a waiting user
+        # save after each slice: a save waits for at most one slice, not for the whole rebuild.
+        from .writer import WRITER, background
         last = time.monotonic()
         self.repo.pd_batch = True                      # no disk sync per row: commit every 0.25 s
         try:
-            for r in rows:
-                self.h.rollup_day(r["market_id"], r["item_key"], int(r["day"]))
-                if time.monotonic() - last > 0.25:
-                    self.repo.commit()
-                    last = time.monotonic()
+            with background("rollups", conn=self.repo.conn):
+                for r in rows:
+                    self.h.rollup_day(r["market_id"], r["item_key"], int(r["day"]))
+                    if time.monotonic() - last > 0.25:
+                        self.repo.commit()
+                        WRITER.handoff(self.repo.conn)
+                        last = time.monotonic()
+                self.repo.commit()
         finally:
             self.repo.pd_batch = False
         self.repo.commit()

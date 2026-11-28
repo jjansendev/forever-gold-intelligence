@@ -54,12 +54,25 @@ class Worker:
         self.restarts = 0
         self.next_due: float | None = None
         self.stopped = False                        # its loop returned because it was asked to stop
+        self.pausable = True                        # waits while Compact pauses background work (writer.py)
+        self.paused_since: float | None = None
 
     # ── one cycle ──────────────────────────────────────────────────────────
     def run(self, fn: Callable, *args, check: Callable[[Any], str | None] | None = None, **kwargs) -> tuple[bool, Any]:
         """Run one cycle of the worker. Never raises (except KeyboardInterrupt/SystemExit).
         Returns (ok, result); result is None when the cycle raised. `check(result)` may return an
-        error message for a cycle that caught its own failure (it then counts as failed and backs off)."""
+        error message for a cycle that caught its own failure (it then counts as failed and backs off).
+        While Compact runs (writer.pause_background), a new cycle waits for it to finish first."""
+        if self.pausable:
+            from .writer import WRITER
+            if WRITER.paused() is not None:
+                self.paused_since = _now()
+                try:
+                    WRITER.wait_unpaused()
+                finally:
+                    self.paused_since = None
+                    with self._lock:
+                        self.next_due = None
         with self._lock:
             self.started_at = self.last_beat = _now()
             self.next_due = None
@@ -134,6 +147,8 @@ class Worker:
             return "stopped"
         if self.thread is not None and not self.thread.is_alive():
             return "dead"
+        if self.paused_since is not None:
+            return "paused"
         if self.started_at is not None and now - self.started_at > self.max_run_s:
             return "stalled"
         if self.started_at is None and self.next_due is not None and now > self.next_due + STALL_GRACE_S:
@@ -153,7 +168,7 @@ class Worker:
                 "last_beat_at": ms(self.last_beat), "beat_age_s": round(now - self.last_beat, 1) if self.last_beat else None,
                 "last_ok_at": ms(self.last_ok), "running_since": ms(self.started_at),
                 "next_due_at": ms(self.next_due), "failures": self.failures, "cycles": self.cycles,
-                "restarts": self.restarts, "last_error": self.last_error, "last_error_at": ms(self.last_error_at)}
+                "restarts": self.restarts, "paused_since": ms(self.paused_since), "last_error": self.last_error, "last_error_at": ms(self.last_error_at)}
 
 
 def register(name: str, **kw) -> Worker:
