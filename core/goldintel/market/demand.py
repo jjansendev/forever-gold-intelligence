@@ -62,8 +62,8 @@ def record_pair(repo: SQLiteRepository, batch_id: int) -> str:
     try:                                         # the same pair, spread over its hours (market/hours.py)
         from .hours import add_pair_sales
         add_pair_sales(repo, b["market_id"], batch_id, a["observed_at"], b["observed_at"], rows)
-    except Exception as e:  # noqa: BLE001 - never stops demand being recorded
-        log.warning("demand: hour-of-day pairing failed for batch %s: %s", batch_id, e)
+    except Exception as exc:  # noqa: BLE001 - never stops demand being recorded
+        log.warning("demand: hour-of-day pairing failed for batch %s: %s", batch_id, exc)
     return _mark(repo, batch_id, a["batch_id"], "paired")
 
 

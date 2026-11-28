@@ -105,8 +105,8 @@ def _held(repo) -> dict[int, int]:
         rows = repo.query("SELECT item_id, quantity FROM inventory_snapshot WHERE observed_at=(SELECT MAX(observed_at) "
                           "FROM inventory_snapshot s2 WHERE s2.character_id=inventory_snapshot.character_id "
                           "AND s2.location=inventory_snapshot.location)")
-    except Exception as e:  # noqa: BLE001
-        log.warning("intel: inventory unreadable, held counts left out: %s", e)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("intel: inventory unreadable, held counts left out: %s", exc)
         return out
     for r in rows:
         out[int(r["item_id"])] = out.get(int(r["item_id"]), 0) + int(r["quantity"] or 0)

@@ -274,8 +274,8 @@ class App:
             if self.db_path != ":memory:" and not getattr(self.local, "keep_conn", False):
                 try:
                     repo.conn.execute(f"PRAGMA cache_size = -{self.REQUEST_CACHE_KB}")
-                except Exception as e:  # noqa: BLE001
-                    log.warning("couldn't set the request cache size: %s", e)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("couldn't set the request cache size: %s", exc)
             svc = self.local.svc = Services(repo, self.clock)
         return svc
 
@@ -413,8 +413,8 @@ class App:
                 log.warning("%s %s failed with a write open; rolling it back", method, path)
                 try:
                     conn.rollback()
-                except Exception as e:  # noqa: BLE001
-                    log.warning("rollback after a failed handler: %s", e)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("rollback after a failed handler: %s", exc)
             raise
         finally:
             # A request must never leave a write open: SQLite keeps the whole database locked for
@@ -428,8 +428,8 @@ class App:
                     log.error("commit after %s %s failed: %s", method, path, e)
                     try:
                         conn.rollback()
-                    except Exception as e:  # noqa: BLE001
-                        log.warning("rollback after a failed commit: %s", e)
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("rollback after a failed commit: %s", exc)
 
     def compute_get(self, path: str, query: dict):
         """A GET route's result computed directly, without the response cache (the warm process)."""
@@ -2480,8 +2480,8 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
         try:
             if repo is not None:
                 repo.set_setting("last_scheduled_sync", {"error": str(e), "at": now()})
-        except Exception as e:  # noqa: BLE001
-            log.warning("couldn't record the failed scheduled sync: %s", e)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("couldn't record the failed scheduled sync: %s", exc)
         return {"error": str(e)}
     finally:
         if repo is not None:

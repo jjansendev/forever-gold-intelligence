@@ -227,8 +227,8 @@ def tz_from(name: str | None, offset_min: int | None):
         try:
             from zoneinfo import ZoneInfo
             return ZoneInfo(name), name
-        except Exception as e:  # noqa: BLE001 - unknown zone or no tz database (Windows without tzdata)
-            _warn_zone(name, e)
+        except Exception as exc:  # noqa: BLE001 - unknown zone or no tz database (Windows without tzdata)
+            _warn_zone(name, exc)
     if offset_min is not None and -14 * 60 <= offset_min <= 14 * 60:
         sign = "+" if offset_min >= 0 else "-"
         label = f"UTC{sign}{abs(offset_min) // 60:02d}:{abs(offset_min) % 60:02d}"

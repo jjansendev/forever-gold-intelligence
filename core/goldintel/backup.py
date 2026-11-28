@@ -267,8 +267,8 @@ def before_migrate(repo) -> dict | None:
             from .db.repository import LATEST_VERSION
             row = repo.conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
             pending = row is not None and row[0] is not None and row[0] < LATEST_VERSION
-        except Exception as e:  # noqa: BLE001 - no schema_migrations table yet: the fingerprint decides
-            log.warning("backup: schema_migrations unreadable; the fingerprint decides: %s", e)
+        except Exception as exc:  # noqa: BLE001 - no schema_migrations table yet: the fingerprint decides
+            log.warning("backup: schema_migrations unreadable; the fingerprint decides: %s", exc)
         if st.get("schema_fingerprint") == fp and not pending:
             return None
         newest = list_backups(path)[:1]
@@ -433,8 +433,8 @@ def _forget_migrated(db_path) -> None:
     try:
         from .db import repository as r
         r._MIGRATED.clear()           # noqa: SLF001 - process-wide "already migrated" cache
-    except Exception as e:  # noqa: BLE001
-        log.warning("backup: couldn't reset the migrated cache: %s", e)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("backup: couldn't reset the migrated cache: %s", exc)
 
 
 def request_restore(db_path, name: str) -> dict:

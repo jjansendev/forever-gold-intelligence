@@ -664,7 +664,6 @@ def rebase_ages(data: dict, shift_s: int) -> None:
 def quick_write(db_path: str, out_path: Path, now: int | None = None) -> dict | None:
     """Rewrite the file from the last full build with your current cart, shopping list, rules and
     plans. None when there's no full build to start from (then a full build is needed)."""
-    import json as _json
     from ..services import Services
     p = cache_path(db_path)
     if not p.exists():
@@ -878,8 +877,8 @@ class DataFileWorker:
             try:
                 if repo is not None:
                     repo.set_setting("addon_data", st)
-            except Exception as e:  # noqa: BLE001
-                log.warning("addon data: couldn't record the quick-write error: %s", e)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("addon data: couldn't record the quick-write error: %s", exc)
             return st
         finally:
             if repo is not None:
@@ -933,8 +932,8 @@ class DataFileWorker:
             try:
                 if repo is not None:
                     repo.set_setting("addon_data", st)
-            except Exception as e:  # noqa: BLE001
-                log.warning("addon data: couldn't record the error: %s", e)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("addon data: couldn't record the error: %s", exc)
             return st
         finally:
             if repo is not None:

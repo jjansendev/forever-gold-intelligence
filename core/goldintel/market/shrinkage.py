@@ -119,8 +119,8 @@ class Shrinker:
                 for r in self.repo.query("SELECT item_id, class_id, subclass_id, quality, item_level FROM catalog_item "
                                          "WHERE class_id IS NOT NULL"):
                     m[r["item_id"]] = (r["class_id"], r["subclass_id"], r["quality"], r["item_level"])
-            except Exception as e:  # noqa: BLE001 - older catalog without the columns
-                log.warning("shrinkage: catalog item classes unreadable (older catalog?): %s", e)
+            except Exception as exc:  # noqa: BLE001 - older catalog without the columns
+                log.warning("shrinkage: catalog item classes unreadable (older catalog?): %s", exc)
             for r in self.repo.query("SELECT item_id, class_id, subclass_id, quality, item_level FROM item "
                                      "WHERE class_id IS NOT NULL"):
                 m[r["item_id"]] = (r["class_id"], r["subclass_id"], r["quality"], r["item_level"])

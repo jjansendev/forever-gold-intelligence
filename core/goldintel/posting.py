@@ -237,8 +237,8 @@ def cost_basis(svc) -> dict[int, dict]:
                   "item_name": None, "quantity": x["quantity"], "value": x["value"]}
                  for x in repo.query("SELECT * FROM tracker_removal WHERE tracker='flip'")]
         rows.sort(key=lambda r: (r["occurred_at"], r["kind"] == "removal"))
-    except Exception as e:  # noqa: BLE001 - older database without removals
-        log.warning("posting: tracker removals unreadable: %s", e)
+    except Exception as exc:  # noqa: BLE001 - older database without removals
+        log.warning("posting: tracker removals unreadable: %s", exc)
     _, open_lots = match(rows)
     for iid, lots in open_lots.items():
         q = sum(l["qty"] for l in lots)
@@ -250,8 +250,8 @@ def cost_basis(svc) -> dict[int, dict]:
             for s in track(svc, 90).get("open", []):
                 if s.get("avg_cost") and s["avg_cost"] > out.get(s["item_id"], {}).get("cost", 0):
                     out[s["item_id"]] = {"cost": s["avg_cost"], "source": "craft"}
-        except Exception as e:  # noqa: BLE001 - no recipe database: no craft cost basis
-            log.warning("posting: no craft cost basis: %s", e)
+        except Exception as exc:  # noqa: BLE001 - no recipe database: no craft cost basis
+            log.warning("posting: no craft cost basis: %s", exc)
     deps = _deposits(repo)
     for iid, v in out.items():
         v["deposit"] = deps.get(str(iid))
