@@ -859,6 +859,29 @@ CREATE TABLE IF NOT EXISTS character_gear (
     observed_at  INTEGER NOT NULL,
     PRIMARY KEY (character_id, slot)
 );
+-- Item stats the game itself reported (addon Gear.lua: GetItemStats for every weapon/armour link seen in
+-- AH scans, bags, bank and gear), per variant. Fills the items Forever's client files lack and the
+-- random-suffix variants they can't give stats for. item_string = "<itemID>:<suffix>:<bonus ids>"
+-- (suffix: the link's random suffix id, a negative one with ".<scaling factor>"; bonus ids sorted, "."-joined).
+CREATE TABLE IF NOT EXISTS item_link_stats (
+    item_string  TEXT PRIMARY KEY,
+    item_id      INTEGER NOT NULL,
+    suffix_id    INTEGER,                        -- NULL = none
+    bonus_ids    TEXT,                           -- JSON [ids] (sorted), NULL = none
+    stats        TEXT,                           -- JSON {ITEM_MOD_..._SHORT: n} as GetItemStats returned it ({} = none)
+    armor        INTEGER,                        -- NULL = not reported
+    dmg_min      REAL,
+    dmg_max      REAL,
+    speed        REAL,                           -- weapon speed in seconds (tooltip), NULL = not reported
+    inv_type     INTEGER,                        -- from the client's equip location, NULL = unknown
+    class_id     INTEGER,
+    subclass_id  INTEGER,
+    req_level    INTEGER,
+    quality      INTEGER,
+    item_level   INTEGER,
+    observed_at  INTEGER NOT NULL                -- when the addon read it
+);
+CREATE INDEX IF NOT EXISTS idx_item_link_stats_item ON item_link_stats(item_id);
 -- Talent points per tree (tab 1-3 in the client's order), for the dominant tree -> spec.
 CREATE TABLE IF NOT EXISTS character_talents (
     character_id INTEGER NOT NULL REFERENCES character(character_id),

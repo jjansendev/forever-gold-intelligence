@@ -179,13 +179,20 @@ function PlaySound() end
 
 -- items: MOCK.items[id] = { name, quality, sell, stack, classID }
 local function itemInfo(id)
-  local i = MOCK.items[id]
-  if not i then return nil end
-  return i.name, "|cffffffff|Hitem:" .. id .. "|h[" .. i.name .. "]|h|r", i.quality or 1, i.ilvl or 10, 1, "", "", i.stack or 20, "",
-         134400, i.sell or 0, i.classID or 7, 0
+  local str = type(id) == "string" and id:match("item:[%-%d:]+") or nil     -- a link or item string
+  local full = type(id) == "string" and id:find("|H") and id or nil
+  if type(id) == "string" then id = tonumber(id:match("item:(%d+)")) end
+  local i = id and MOCK.items[id]
+  if not i or i.uncached then return nil end
+  return i.name, full or ("|cffffffff|H" .. (str or ("item:" .. id)) .. "|h[" .. i.name .. "]|h|r"), i.quality or 1, i.ilvl or 10, i.req or 1, "", "", i.stack or 20,
+         i.equipLoc or "", 134400, i.sell or 0, i.classID or 7, i.subclassID or 0
 end
 C_Item = { GetItemInfo = itemInfo, GetItemID = function(loc) return loc and loc.itemID end,
-           GetItemInfoInstant = function(id) return id end, RequestLoadItemDataByID = function() end }
+           GetItemInfoInstant = function(id)
+             if type(id) == "string" then id = tonumber(id:match("item:(%d+)")) end
+             local i = id and MOCK.items[id]
+             return id, nil, nil, i and i.equipLoc or "", 134400, i and i.classID, i and i.subclassID
+           end, RequestLoadItemDataByID = function() end }
 
 -- bags: MOCK.bags[bag][slot] = { itemID, stackCount, quality, hasNoValue }
 C_Container = {
@@ -430,7 +437,10 @@ end
 -- MOCK.talentTabs = { { name, ranks = { r1, r2, ... } } }
 MOCK.equipped, MOCK.linkStats, MOCK.talentTabs = {}, {}, nil
 function GetInventoryItemLink(unit, slot) if unit == "player" then return MOCK.equipped[slot] end end
-C_Item.GetItemStats = function(link) return MOCK.linkStats[link] end
+C_Item.GetItemStats = function(link)
+  MOCK.statsCalls = (MOCK.statsCalls or 0) + 1
+  return MOCK.linkStats[link] or (MOCK.statsByString and type(link) == "string" and MOCK.statsByString[link:match("item:[%-%d:]+")])
+end
 function GetNumTalentTabs() return MOCK.talentTabs and #MOCK.talentTabs or 0 end
 function GetTalentTabInfo(tab) local t = MOCK.talentTabs[tab]; return t.name, 132222, 0, "Background" end
 function GetNumTalents(tab) return #MOCK.talentTabs[tab].ranks end
