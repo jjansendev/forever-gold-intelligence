@@ -36,15 +36,33 @@ local BY = {}
 for _, n in ipairs(NAV) do BY[n.key] = n end
 
 -- Extension point: a file loaded after this one adds its own tab (before Settings) with
---   ns.addNav({ key = "Craft", label = "Crafting", icon = "...", lists = {...}? })
--- and, for a non-list page, ns.homePages[key] = { build = function(pg) end, refresh = function(pg) end }.
+--   ns.addNav({ key = "Craft", label = "Crafting", icon = "...", order = 20, lists = {...}? })
+-- and, for a non-list page, ns.homePages[key] = { build = function(pg) end, refresh = function(pg) end }
+-- (Tabs.lua's ns.tabs.register does both for a data-file tab; docs/INGAME_TABS.md).
+-- Added tabs sit between the core pages and Settings, by `order` (then the order they were added).
+-- A duplicate or malformed key, or a tab added after the window was built, is an error (GI-098).
+local extSeq = 0
 function ns.addNav(n)
-  if not n or not n.key or BY[n.key] then return end
+  if type(n) ~= "table" or type(n.key) ~= "string" or not n.key:match("^%a[%w_]*$") then
+    error("Gold Intel: ns.addNav needs a key (letters, digits, _), got " .. tostring(type(n) == "table" and n.key or n), 2)
+  end
+  if BY[n.key] then error("Gold Intel: ns.addNav: the tab key '" .. n.key .. "' is already used", 2) end
+  if type(n.label) ~= "string" or n.label == "" then error("Gold Intel: ns.addNav: tab '" .. n.key .. "' needs a label", 2) end
+  if Sh.built then error("Gold Intel: ns.addNav('" .. n.key .. "') after the window was built: add tabs at load time", 2) end
+  if n.order ~= nil and type(n.order) ~= "number" then error("Gold Intel: ns.addNav: order must be a number", 2) end
+  extSeq = extSeq + 1
+  n.ext, n.seq = true, extSeq
+  n.icon = n.icon or "Interface\\Icons\\INV_Misc_QuestionMark"
   local at = #NAV
-  for i, e in ipairs(NAV) do if e.key == "More" then at = i break end end
+  for i, e in ipairs(NAV) do
+    if e.key == "More" then at = i break end
+    if e.ext and ((e.order or 100) > (n.order or 100) or ((e.order or 100) == (n.order or 100) and e.seq > n.seq)) then at = i break end
+  end
   table.insert(NAV, at, n)
   BY[n.key] = n
+  return n
 end
+function Sh.navKeys() local k = {}; for i, n in ipairs(NAV) do k[i] = n.key end; return k end
 local LEGACY = { "Home", "Scan", "Farm", "Route", "More" }        -- ns.toggleUI(1..5) from older code
 local SUBLABEL = { Deals = "Deals", Flips = "Neutral <-> Faction", Vendor = "Vendor" }
 
@@ -482,12 +500,12 @@ local function layout()
   win.content:ClearAllPoints()
   win.content:SetPoint("TOPLEFT", navW + 12, -(HEAD + BADGES + 8))
   win.content:SetPoint("BOTTOMRIGHT", -10, BAR + 6)
-  local compact = u.compact
+  local compact = u.compact or (Sh.autoCompact and true or false)
   win.nav:SetShown(not compact)
   win.content:SetShown(not compact)
   win:SetHeight(compact and (HEAD + BADGES + BAR + 4) or H)
   win.compactBtn.label:SetText(compact and "+" or "-")
-  win:SetScale(u.scale or 1)
+  win:SetScale(Sh.dockScale or u.scale or 1)
   local bg = C.bg
   ui.paint(win.bgTex, { bg[1], bg[2], bg[3], u.alpha or bg[4] })
 end
@@ -510,7 +528,8 @@ local function refresh()
   local pg = pages[cur]
   if pg then
     local ok, err
-    if nav.lists then ok, err = pcall(refreshListPage, pg, nav)
+    if pg.failed then ok = true
+    elseif nav.lists then ok, err = pcall(refreshListPage, pg, nav)
     else ok, err = pcall(ns.homePages[cur].refresh, pg) end
     if not ok then ns.logError("page:" .. cur, err) end
   end
@@ -518,7 +537,13 @@ local function refresh()
   if not ok then ns.logError("badges", err) end
   local l1, e1, r1, l2, e2, r2, status, prog
   if nav.lists then l1, e1, r1, l2, e2, r2, status, prog = listAction(Sh.listName())
-  else l1, e1, r1, l2, e2, r2, status, prog = ACTIONS[cur]() end
+  elseif ACTIONS[cur] then l1, e1, r1, l2, e2, r2, status, prog = ACTIONS[cur]()
+  else
+    -- an added tab: its own action(), else Save now (the file only changes at /reload)
+    local ok, a, b, c, d, e, f, g, h = pcall(nav.action or ACTIONS.More)
+    if ok then l1, e1, r1, l2, e2, r2, status, prog = a, b, c, d, e, f, g, h
+    else ns.logError("action:" .. cur, a); l1, e1, r1 = "Save now", true, ns.askSave end
+  end
   local bar = win.bar
   bar.main:SetText(l1 or "")
   bar.main:SetEnabled(e1 and true or false)
@@ -570,7 +595,20 @@ function Sh.go(key, sub)
     local pg = CreateFrame("Frame", nil, win.content)
     pg:SetAllPoints()
     local nav = BY[key]
-    if nav.lists then buildListPage(pg, nav) else ns.homePages[key].build(pg) end
+    local page = not nav.lists and ns.homePages[key]
+    local ok, err = pcall(function()
+      if nav.lists then buildListPage(pg, nav)
+      elseif not page then error("no page for this tab (ns.homePages['" .. key .. "'])")
+      else page.build(pg) end
+    end)
+    if not ok then
+      -- a broken added tab costs only itself: say so on the page instead of breaking the window
+      ns.logError("page:" .. key, err)
+      pg.failed = ui.text(pg, "small", C.warn)
+      pg.failed:SetPoint("TOPLEFT", 0, -10)
+      pg.failed:SetPoint("RIGHT")
+      pg.failed:SetText("This page couldn't be built (" .. tostring(err) .. "). /gi errors has the details.")
+    end
     pages[key] = pg
   end
   pages[key]:Show()
@@ -582,14 +620,33 @@ end
 
 function Sh.build()
   if win then return win end
+  Sh.built = true
   win = ui.window("GoldIntelFrame", UIParent, W, H, "Gold Intel", { save = true })
-  win.isLocked = function() return S().locked or Sh.docked end
+  -- docked or not, the window can be dragged (GI-038): a drag while docked moves it for this AH visit
+  -- only, and the position you keep away from the AH stays as it was
+  win.isLocked = function() return S().locked end
+  win.header:HookScript("OnDragStart", function()
+    local p = GoldIntelDB.settings.pos and GoldIntelDB.settings.pos.GoldIntelFrame
+    Sh.dragSaved = { docked = Sh.docked, pos = p and { p[1], p[2], p[3], p[4] } or false }
+  end)
+  win.header:HookScript("OnDragStop", function()
+    local d = Sh.dragSaved
+    Sh.dragSaved = nil
+    if not (d and d.docked) then return end
+    GoldIntelDB.settings.pos = GoldIntelDB.settings.pos or {}
+    GoldIntelDB.settings.pos.GoldIntelFrame = d.pos or nil
+    Sh.dockMoved = true
+  end)
   if not (GoldIntelDB.settings.pos and GoldIntelDB.settings.pos.GoldIntelFrame) then win:SetPoint("CENTER") end
   win.body:Hide()
   -- header buttons: compact
   win.compactBtn = ui.button(win.header, "-", 24, 22, "ghost")
   win.compactBtn:SetPoint("RIGHT", win.close, "LEFT", -2, 0)
-  win.compactBtn:SetScript("OnClick", function() S().compact = not S().compact; Sh.layout() end)
+  win.compactBtn:SetScript("OnClick", function()
+    if Sh.autoCompact then Sh.autoCompact = false           -- expand what docking made compact (this visit)
+    else S().compact = not S().compact end
+    Sh.layout()
+  end)
   win.compactBtn:SetTip("Compact", "Shrink to the badges and the action bar (click again to expand).")
   win.subtitle:SetPoint("RIGHT", win.compactBtn, "LEFT", -6, 0)
   -- badges
@@ -613,11 +670,14 @@ function Sh.build()
   nbg:SetAllPoints()
   ui.paint(nbg, { 1, 1, 1, 0.025 })
   nav.buttons = {}
+  -- added tabs make the sidebar longer: rows shrink (to 22 px) so all fit above the << button
+  local step = math.max(22, math.min(30, math.floor((H - HEAD - BADGES - BAR - 6 - 28) / #NAV)))
+  Sh.navStep = step
   for i, n in ipairs(NAV) do
     local b = CreateFrame("Button", nil, nav)
-    b:SetHeight(28)
-    b:SetPoint("TOPLEFT", 0, -6 - (i - 1) * 30)
-    b:SetPoint("TOPRIGHT", 0, -6 - (i - 1) * 30)
+    b:SetHeight(step - 2)
+    b:SetPoint("TOPLEFT", 0, -6 - (i - 1) * step)
+    b:SetPoint("TOPRIGHT", 0, -6 - (i - 1) * step)
     b.sel = b:CreateTexture(nil, "BACKGROUND")
     b.sel:SetAllPoints()
     ui.paint(b.sel, { C.gold[1], C.gold[2], C.gold[3], 0.12 })
@@ -717,25 +777,35 @@ function ns.toggleUI(page)
 end
 function ns.uiShown() return win and win:IsShown() end
 
--- Dock where the whole window fits beside the AH: its right (under the Scan button), else its left,
--- else not at all (the window stays where you put it and can be dragged), so it never sits over the
--- AH's own columns and buttons at a small screen or a big UI scale (GI-038; UNVERIFIED in game, C-09).
+-- Dock where the whole window fits beside the AH (GI-038; UNVERIFIED in game, C-09):
+--   1. its right (under the Scan button), else its left, at your window size;
+--   2. else the same, scaled down to fit (not below DOCK_MIN_SCALE, so the text stays readable);
+--   3. else not docked: the window stays where you put it, compact (header, badges, action bar) for
+--      this AH visit so it covers as little as possible (+ expands it).
+-- It never sits over the AH's own columns and buttons, and it can always be dragged.
+Sh.DOCK_MIN_SCALE = 0.75
 function Sh.dockSide()
-  local ah = AuctionHouseFrame
-  local okL, l = pcall(function() return ah:GetLeft() end)
-  local okR, r = pcall(function() return ah:GetRight() end)
-  local okW, sw = pcall(function() return UIParent:GetWidth() end)
-  if not (okL and okR and okW and type(l) == "number" and type(r) == "number" and type(sw) == "number") then return "right" end
-  local need = W * (S().scale or 1) + 8
-  if sw - r >= need then return "right" end
-  if l >= need then return "left" end
-  return nil
+  local scale = S().scale or 1
+  local side, room, best = ui.sideWithRoom(AuctionHouseFrame, W, scale)
+  if side or not room then return side or "right", scale end
+  local fit = math.floor(room / W * 100) / 100
+  if fit >= Sh.DOCK_MIN_SCALE then return best, fit end
+  return nil, scale
 end
 
 local function dock()
   if not AuctionHouseFrame then return end
-  local side = Sh.dockSide()
-  if not side then Sh.docked = false; return end
+  local side, scale = Sh.dockSide()
+  Sh.dockMoved = nil
+  if not side then
+    Sh.docked, Sh.dockScale = false, nil
+    Sh.autoCompact = not S().compact
+    layout()
+    return
+  end
+  Sh.autoCompact = false
+  Sh.dockScale = (scale ~= (S().scale or 1)) and scale or nil
+  layout()
   win:ClearAllPoints()
   if side == "right" then
     win:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 4, -56)     -- under the Scan button
@@ -745,8 +815,11 @@ local function dock()
   Sh.docked = side
 end
 local function undock()
-  if not Sh.docked then return end
-  Sh.docked = false
+  local was = Sh.docked
+  Sh.docked, Sh.dockScale, Sh.dockMoved = false, nil, nil
+  if Sh.autoCompact then Sh.autoCompact = false; layout() end
+  if not was then return end
+  layout()
   win:ClearAllPoints()
   local p = GoldIntelDB.settings.pos and GoldIntelDB.settings.pos.GoldIntelFrame
   if p then win:SetPoint(p[1], UIParent, p[2], p[3], p[4]) else win:SetPoint("CENTER") end

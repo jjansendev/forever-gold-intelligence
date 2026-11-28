@@ -1,0 +1,3 @@
+-- Reserved for the P5-04 Crafting & planner tab (one file per tab; docs/INGAME_TABS.md). Its PR replaces this
+-- file with an ns.tabs.register{ ext = "crafting", ... } call; the app side is core/goldintel/companion/ingame/crafting.py.
+-- Listed in GoldIntel.toc already, so adding the tab touches no shared file.

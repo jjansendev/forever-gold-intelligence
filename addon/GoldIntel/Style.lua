@@ -125,6 +125,20 @@ function ui.window(name, parent, w, h, title, opts)
   return f
 end
 
+-- Which side of `host` has room for a frame `w` wide (UI units, after `scale`): "right", "left" or
+-- nil, plus the room on the roomier side. Unknown geometry (an API missing): "right". (GI-038)
+function ui.sideWithRoom(host, w, scale)
+  local okL, l = pcall(function() return host:GetLeft() end)
+  local okR, r = pcall(function() return host:GetRight() end)
+  local okW, sw = pcall(function() return UIParent:GetWidth() end)
+  if not (okL and okR and okW and type(l) == "number" and type(r) == "number" and type(sw) == "number") then return "right", nil end
+  local need = w * (scale or 1)
+  local roomR, roomL = sw - r - 8, l - 8
+  if roomR >= need then return "right", roomR end
+  if roomL >= need then return "left", roomL end
+  return nil, math.max(roomR, roomL), roomL > roomR and "left" or "right"
+end
+
 -- ── button ─────────────────────────────────────────────────────────────────
 function ui.button(parent, text, w, h, kind, template)
   kind = kind or "secondary"

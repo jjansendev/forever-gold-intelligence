@@ -122,8 +122,49 @@ function T.docking_picks_a_side_with_room(ns)
   AuctionHouseFrame.GetRight = function() return 810 end
   UIParent.GetWidth = function() return 1365 end       -- 16:9 at UI scale 1 (GI-038)
   fire("AUCTION_HOUSE_SHOW")
+  expectEq(ns.shell.docked, "right", "16:9: docked on the right, scaled down to fit")
+  expectEq(ns.shell.dockScale, 0.78, "(1365 - 810 - 8) / 700 = 0.781 -> 0.78")
+  expect(not GoldIntelFrame:isLocked(), "docked, it can still be dragged")
+  fire("AUCTION_HOUSE_CLOSED")
+  expect(ns.shell.dockScale == nil, "your own size again after the AH")
+  UIParent.GetWidth = function() return 1229 end       -- 16:10 at UI scale 1: 411 px, 0.58 < 0.75
+  fire("AUCTION_HOUSE_SHOW")
   expect(not ns.shell.docked, "no room either side: not docked over the AH")
+  expect(ns.shell.autoCompact and not GoldIntelFrame.nav:IsShown(), "compact for this visit")
   expect(not GoldIntelFrame:isLocked(), "and it can be dragged")
+  GoldIntelFrame.compactBtn:Click()
+  expect(GoldIntelFrame.nav:IsShown() and not GoldIntelDB.settings.ui.compact, "+ expands it without changing your setting")
+  fire("AUCTION_HOUSE_CLOSED")
+  expect(not ns.shell.autoCompact, "not compact after the AH")
+end
+
+function T.dragging_while_docked_keeps_your_own_position(ns)
+  ns.shell.build()
+  GoldIntelDB.settings.pos = { GoldIntelFrame = { "CENTER", "CENTER", 10, 20 } }
+  fire("AUCTION_HOUSE_SHOW")
+  expect(ns.shell.docked, "docked")
+  local hd = GoldIntelFrame.header
+  hd:GetScript("OnDragStart")(hd)
+  GoldIntelFrame.GetPoint = function() return "TOPLEFT", UIParent, "TOPLEFT", 900, -100 end
+  hd:GetScript("OnDragStop")(hd)
+  expect(ns.shell.dockMoved, "moved while docked")
+  local p = GoldIntelDB.settings.pos.GoldIntelFrame
+  expect(p[1] == "CENTER" and p[3] == 10 and p[4] == 20, "the undocked position is kept")
+  fire("AUCTION_HOUSE_CLOSED")
+  expect(GoldIntelFrame._point[1] == "CENTER" and GoldIntelFrame._point[4] == 10, "back to it after the AH")
+end
+
+function T.profession_panel_goes_left_on_a_narrow_screen(ns)
+  GoldIntelDB.settings.profPanel = true
+  ProfessionsFrame = CreateFrame("Frame", "ProfessionsFrame")
+  ProfessionsFrame.GetLeft = function() return 500 end
+  ProfessionsFrame.GetRight = function() return 1150 end
+  UIParent.GetWidth = function() return 1229 end
+  fire("TRADE_SKILL_SHOW")
+  advance(1)
+  expectEq(GoldIntelProfPanel.side, "left", "no room on the right")
+  expectEq(GoldIntelProfPanel._point[1], "TOPRIGHT")
+  ProfessionsFrame = nil
 end
 
 function T.post_helper_sits_under_the_docked_window(ns)

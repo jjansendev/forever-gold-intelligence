@@ -41,6 +41,7 @@ WoW: Forever client
                  │
 core/goldintel (Python 3.11+, stdlib only)
   companion/   svparser (safe Lua-data parser) · importer (idempotent) · watch
+               · datafile (GoldIntelData.lua) · ingame/ (one section per in-game tab: docs/INGAME_TABS.md)
   sources/     http (retry, Retry-After) · blizzard (OAuth, ruleset houses) · hub (shared data repo: hourly
                snapshots from data-repo/fetch.py via GitHub Actions, sha256-checked) · community (ahfyi, Everloot)
   ingest/      parsers → validate → dedup → batches        db/  schema.sql v2 · SQLiteRepository

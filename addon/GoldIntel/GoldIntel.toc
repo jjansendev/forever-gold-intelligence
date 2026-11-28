@@ -33,3 +33,8 @@ Professions.lua
 Helpers.lua
 Options.lua
 RouteMap.lua
+Tabs.lua
+TabDeals.lua
+TabCraft.lua
+TabAuctions.lua
+TabIntel.lua

@@ -72,7 +72,7 @@ local function build()
   if panel then return panel end
   local ui = ns.ui
   local f = ui.window("GoldIntelProfPanel", host() or UIParent, 300, 420, "Most profitable", { movable = false, escape = false })
-  if host() then f:SetPoint("TOPLEFT", host(), "TOPRIGHT", 4, -24) else f:SetPoint("CENTER") end
+  f:SetPoint("CENTER")
   f.list = ui.list(f.body, 26, { onClick = function(d)
     selected = d.recipe
     if C_TradeSkillUI.OpenRecipe then pcall(C_TradeSkillUI.OpenRecipe, d.recipe) end
@@ -91,6 +91,14 @@ local function show()
   if not GoldIntelDB.settings.profPanel then return end
   local f = build()
   if host() and f:GetParent() ~= host() then f:SetParent(host()) end
+  -- beside the profession window on the side with room (its left on a narrow screen; GI-038, C-09)
+  local h = host()
+  if h then
+    local side = ns.ui.sideWithRoom(h, 300)
+    f:ClearAllPoints()
+    if side == "left" then f:SetPoint("TOPRIGHT", h, "TOPLEFT", -4, -24) else f:SetPoint("TOPLEFT", h, "TOPRIGHT", 4, -24) end
+    f.side = side or "right"
+  end
   f:Show()
   refresh()
 end
