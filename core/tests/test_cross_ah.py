@@ -58,7 +58,8 @@ def test_finds_flips_in_both_directions_after_the_right_cut():
 
     b = by[(str(CHEAP_AT_HORDE), "horde -> neutral")]
     assert b["cut_rate"] == 0.15 and b["sell_unit"] == 4000      # sells at the neutral house: 15%
-    assert b["cut_total"] == -(-b["units"] * 4000 * 15 // 100)
+    gross = b["units"] * 4000 - b["impact_cost"]                  # after market impact (rounding: +-1c)
+    assert abs(b["cut_total"] - -(-gross * 15 // 100)) <= 1
 
 
 def test_rejections_are_explained():
