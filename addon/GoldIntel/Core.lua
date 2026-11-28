@@ -50,7 +50,9 @@ end
 function ns.on(event, fn)
   if not handlers[event] then
     handlers[event] = {}
-    frame:RegisterEvent(event)
+    -- an event this client doesn't have raises in RegisterEvent: recorded, never an addon load error (GI-104)
+    local ok, err = pcall(frame.RegisterEvent, frame, event)
+    if not ok then ns.logError("RegisterEvent " .. tostring(event), err) end
   end
   table.insert(handlers[event], fn)
 end
