@@ -347,7 +347,7 @@ def shopping_for(svc, market_id: str) -> list | None:
 
 # Top-level keys that come from what you set in the app (cart, rules, plans), not from prices.
 # Sending the cart rewrites only these into the last full build: seconds, not minutes.
-USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "post", "cb", "xs", "snipe", "route", "fees", "durations")
+USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "cartDone", "post", "cb", "xs", "snipe", "route", "fees", "durations")
 
 
 def user_state(svc, now: int) -> dict:
@@ -360,6 +360,10 @@ def user_state(svc, now: int) -> dict:
     mp = mail_plan(repo)
     if mp:
         out["mailPlan"] = mp
+    from .importer import CART_DONE_SETTING
+    done = repo.get_setting(CART_DONE_SETTING) or {}
+    if done:                   # in-game cart additions the app deleted or refused: the game drops them (GI-068)
+        out["cartDone"] = sorted(done)
     cart = repo.get_setting("cart") or []
     if cart:
         # house kinds as the addon names them: neutral | alliance | horde

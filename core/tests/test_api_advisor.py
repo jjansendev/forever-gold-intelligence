@@ -433,3 +433,33 @@ def test_cart_items_added_in_game_reach_the_app(app):
     from goldintel.services import Services
     d = build(Services(repo))
     assert d["cart"][0]["k"] == "g1795" and d["app"].startswith("http://127.0.0.1:")
+
+
+def test_cart_line_deleted_in_the_app_is_not_brought_back_by_the_game(app):
+    """GI-068: the in-game copy of an addition (not yet pruned) re-added a line you deleted in the app,
+    and additions over the 100-line cap were re-sent forever."""
+    import json as _j
+    from goldintel.companion import importer as I
+    from goldintel.companion.datafile import build
+    from goldintel.services import Services
+    repo = app.services().repo
+    repo.set_setting("cart", [])
+    repo.set_setting(I.CART_DONE_SETTING, None)
+    repo.commit()
+    sv = (b'GoldIntelDB = { ["schema"] = 1, ["cartAdd"] = { { ["k"] = "g1795", ["id"] = 2589, ["q"] = 20, ["max"] = 100, '
+          b'["at"] = "horde", ["to"] = "", ["g"] = "item" } } }')
+    I.import_export(repo, sv)
+    assert [c["k"] for c in repo.get_setting("cart")] == ["g1795"]
+    r = call(app, "POST", "/api/cart", None, _j.dumps({"items": []}).encode())       # deleted in the app
+    assert r["saved"] == 0 and "g1795" in repo.get_setting(I.CART_DONE_SETTING)
+    I.import_export(repo, sv)                                                         # the game still has it
+    assert repo.get_setting("cart") == []
+    assert build(Services(repo))["cartDone"] == ["g1795"]                            # the game drops it
+    # a full cart: the extra addition is refused once, recorded, and reported
+    repo.set_setting("cart", [{"k": f"c{i}", "id": 2589, "q": 1, "max": 1, "from": "horde", "to": "", "group": "item"}
+                              for i in range(I.MAX_CART)])
+    repo.commit()
+    sv2 = sv.replace(b"g1795", b"g2000")
+    rep = I.import_export(repo, sv2)
+    assert len(repo.get_setting("cart")) == I.MAX_CART and "g2000" not in {c["k"] for c in repo.get_setting("cart")}
+    assert "g2000" in repo.get_setting(I.CART_DONE_SETTING) and any("cart full" in w for w in rep.warnings)

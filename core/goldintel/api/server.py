@@ -1681,6 +1681,12 @@ class App:
 
         def write() -> None:
             vals = {"cart": items}
+            from ..companion.importer import CART_DONE_SETTING, trim_cart_done
+            gone = set(prev) - {it["k"] for it in items} - {None, ""}
+            if gone:               # deleted here: an in-game copy not heard back about can't re-add it (GI-068)
+                done = dict(s.repo.get_setting(CART_DONE_SETTING) or {})
+                done.update({k: s.clock() for k in gone})
+                vals[CART_DONE_SETTING] = trim_cart_done(done)
             checks = s.repo.get_setting("cart.check") or {}
             if checks:     # a line that changed price or left the cart loses its old check
                 keep = {it["k"] for it in items if (prev.get(it["k"]) or {}).get("price") == it.get("price")}

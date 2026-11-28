@@ -595,6 +595,15 @@ def _import_positions(ctx: _Ctx, db: dict) -> None:
             continue
 
 
+MAX_CART = 100
+CART_DONE_SETTING = "cart.done"      # {cart key: when}: in-game additions the app deleted or refused (GI-068)
+CART_DONE_MAX = 300
+
+
+def trim_cart_done(done: dict) -> dict:
+    return dict(sorted(done.items(), key=lambda kv: -int(kv[1] or 0))[:CART_DONE_MAX])
+
+
 def _import_cart(ctx: _Ctx, db: dict) -> None:
     repo = ctx.repo
     # items added to the cart in game (right-click > Add to cart): into the app's cart once
@@ -602,17 +611,30 @@ def _import_cart(ctx: _Ctx, db: dict) -> None:
     if isinstance(adds, (list, dict)) and adds:
         cart = repo.get_setting("cart") or []
         have = {c.get("k") for c in cart}
+        # GI-068: keys already dealt with (deleted in the app, or refused because the cart was full)
+        # are never added again; the game is told (cartDone) so it stops sending them
+        done = dict(repo.get_setting(CART_DONE_SETTING) or {})
+        now = now_ms()
+        full = 0
         for a in as_list(adds):
             if not isinstance(a, dict):
                 continue
             k, iid, q, mx, at = str(a.get("k") or "")[:24], _int(a.get("id")), _int(a.get("q")), _int(a.get("max")), a.get("at")
-            if not k or k in have or not iid or not q or q <= 0 or not mx or mx <= 0 or at not in ("neutral", "alliance", "horde"):
+            if not k or k in have or k in done or not iid or not q or q <= 0 or not mx or mx <= 0 \
+                    or at not in ("neutral", "alliance", "horde"):
+                continue
+            if len(cart) >= MAX_CART:
+                full += 1
+                done[k] = now
                 continue
             name = (repo.items([iid]).get(iid) or {}).get("name") or ""
             cart.append({"k": k, "id": iid, "q": min(q, 10_000), "max": mx, "from": at, "to": "", "sell": 0,
                          "name": name[:80], "group": "item", "why": "added in game"})
             have.add(k)
-        repo.set_setting("cart", cart[:100])
+        if full:
+            ctx.rep.warnings.append(f"cart full ({MAX_CART} lines): {full} item(s) added in game were not added")
+            repo.set_setting(CART_DONE_SETTING, trim_cart_done(done))
+        repo.set_setting("cart", cart[:MAX_CART])
     # cart purchases the addon counted (per cart entry key; cumulative)
     cb = db.get("cartBought")
     if isinstance(cb, dict):
