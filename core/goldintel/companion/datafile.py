@@ -57,6 +57,34 @@ def _kind(market_id: str) -> str | None:
     return tail if tail in ("horde", "alliance", "neutral") else None
 
 
+MAX_VARIANTS = 400
+
+
+def variant_prices(repo, market_id: str, today: int) -> dict:
+    """Random-suffix variants' prices for the tooltip (GI-033): {itemID: {suffixID: "mv,med,days,age"}}
+    with mv = the newest day's market value, med = the median of the daily values (30 days), days = how
+    many days that is, age = days since the newest. Only `sfx:` keys: those the game can match from an
+    item link (item-string field 7; whether Forever puts the suffix there is client check C-14).
+    The most-listed MAX_VARIANTS of the last 14 days."""
+    from statistics import median
+    keys = [r["item_key"] for r in repo.query(
+        "SELECT item_key, MAX(units_listed) u FROM price_daily WHERE market_id=? AND day>=? AND item_key LIKE '%|sfx:%' "
+        "GROUP BY item_key ORDER BY u DESC LIMIT ?", (market_id, today - 14, MAX_VARIANTS))]
+    out: dict = {}
+    for k in keys:
+        base, _, var = k.partition("|sfx:")
+        if not base.isdigit() or not var.lstrip("-").isdigit():
+            continue
+        rows = [r for r in repo.query("SELECT day, market_value FROM price_daily WHERE market_id=? AND item_key=? "
+                                      "AND day>=? AND market_value>0 ORDER BY day", (market_id, k, today - 30))]
+        if not rows:
+            continue
+        vals = [r["market_value"] for r in rows]
+        out.setdefault(int(base), {})[int(var)] = (f"{vals[-1]},{round(median(vals))},{len(vals)},"
+                                                   f"{max(0, today - rows[-1]['day'])}")
+    return out
+
+
 def export_markets(repo, market_ids: list[str]) -> list[str]:
     """One market per house kind for the file. Per-realm markets (markets.per_realm, off by default
     until C-22): the realm of the character seen most recently, else the regional market; off: the
@@ -260,6 +288,12 @@ def build(svc, now: int | None = None) -> dict:
                               if _ID.match(o["item_key"])],
                     "watch": [int(r["item_key"]) for r in repo.query("SELECT item_key FROM watchlist WHERE market_id=?", (m,))
                               if _ID.match(r["item_key"])]}
+        try:
+            vars_ = variant_prices(repo, m, today)
+            if vars_:
+                mk["vars"] = vars_
+        except Exception as e:  # noqa: BLE001 - variant prices are extra; the file goes without them
+            log.warning("datafile variants %s: %s", m, e)
         if kind != "neutral":
             try:
                 cx = svc.cross_ah(m)["opportunities"][:30]

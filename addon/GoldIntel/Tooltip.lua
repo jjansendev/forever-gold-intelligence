@@ -9,7 +9,24 @@ local LABEL, VALUE = { 0.8, 0.8, 0.8 }, { 1, 1, 1 }
 local KIND = { horde = "Horde AH", alliance = "Alliance AH", neutral = "Neutral AH" }
 
 -- Pure: the lines for an item, as { left, right } pairs (right may be nil). Tested offline.
-function ns.tooltipLines(itemID, stack)
+-- A random-suffix item's own prices (GoldIntelData markets[kind].vars, GI-033): the suffix is field 7
+-- of the item string ("item:id:enchant:g1:g2:g3:g4:suffix:..."; whether Forever puts it there is C-14).
+function ns.variantOf(link)
+  if type(link) ~= "string" or ns.isSecret(link) then return nil end
+  local s = string.match(link, "item:%-?%d+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%-?%d+)")
+  s = tonumber(s)
+  if s and s ~= 0 then return s end
+end
+function D.variant(itemID, suffix, kind)
+  local m = D.market(kind or D.currentKind())
+  local v = m and type(m.vars) == "table" and (m.vars[itemID] or m.vars[tostring(itemID)])
+  local raw = v and suffix and (v[suffix] or v[tostring(suffix)])
+  if type(raw) ~= "string" then return nil end
+  local mv, med, days, age = string.match(raw, "^(%d*),(%d*),(%d*),(%d*)")
+  return { mv = tonumber(mv), med = tonumber(med), days = tonumber(days), age = tonumber(age) }
+end
+
+function ns.tooltipLines(itemID, stack, link)
   local s = GoldIntelDB.settings
   if not s.tooltip or not D.ok() then return {} end
   local kind = D.currentKind()
@@ -101,6 +118,14 @@ function ns.tooltipLines(itemID, stack)
       table.insert(lines, { "Craft cost", ns.money(c.cost) .. "  (profit " .. ns.money(c.profit) .. ")" })
     end
   end
+  local suffix = ns.variantOf(link)
+  local v = suffix and D.variant(itemID, suffix)
+  if v and v.mv then
+    if #lines == 0 then table.insert(lines, { "Gold Intel", "", header = true }) end
+    table.insert(lines, { "This variant", amt(v.mv) .. (v.med and v.med ~= v.mv and ("  (median " .. amt(v.med) .. ", "
+      .. (v.days or 0) .. " day" .. (v.days == 1 and "" or "s") .. ")") or "")
+      .. ((v.age or 0) > 0 and ("  " .. D.BADGE_WARN .. v.age .. "d old|r") or "") })
+  end
   if s.tooltipVendor then
     local vb = D.vendorBuy(itemID)
     if vb then
@@ -111,14 +136,18 @@ function ns.tooltipLines(itemID, stack)
   return lines
 end
 
-local function add(tt, itemID)
+local function add(tt, itemID, link)
   if not itemID or ns.isSecret(itemID) or type(itemID) ~= "number" then return end
   local stack
   if IsShiftKeyDown and IsShiftKeyDown() then
     local e = GoldIntelDB.items[itemID]
     stack = e and e.stack
   end
-  local ok, lines = pcall(ns.tooltipLines, itemID, stack)
+  if not link and tt and tt.GetItem then
+    local okL, _, l = pcall(tt.GetItem, tt)
+    if okL then link = l end
+  end
+  local ok, lines = pcall(ns.tooltipLines, itemID, stack, link)
   if not ok then ns.logError("tooltip", lines); return end
   if #lines == 0 then return end
   for _, l in ipairs(lines) do
@@ -136,14 +165,14 @@ if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and
     if type(data) ~= "table" or not tt or not tt.AddDoubleLine then return end
     local id = data.id
     if ns.isSecret(id) then return end
-    add(tt, id)
+    add(tt, id, type(data.hyperlink) == "string" and data.hyperlink or nil)
   end)
 elseif GameTooltip and GameTooltip.HookScript then
   -- older clients: OnTooltipSetItem + the link's item id
   local function onSet(tt)
     local ok, _, link = pcall(tt.GetItem, tt)
     if ok and type(link) == "string" and not ns.isSecret(link) then
-      add(tt, tonumber(string.match(link, "item:(%d+)")))
+      add(tt, tonumber(string.match(link, "item:(%d+)")), link)
     end
   end
   GameTooltip:HookScript("OnTooltipSetItem", onSet)
