@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from .money import format_copper
 import re
+import threading
 import time
 from statistics import median
 
@@ -54,6 +55,57 @@ def _passes(o: dict, f: dict) -> bool:
 
 _CROSS_MEMO: dict = {}          # the last Neutral/Faction evaluation (see Services.cross_ah)
 
+
+
+# ── shared results of the heavy page builders ──────────────────────────────────────────────────────
+# Overview and Briefing are built from Crafting, Neutral ⇄ Faction, Flipping, movers and Farming; the
+# warmer and the pages build the same things. Each result is kept until new price data lands
+# (analysis.data_token) or you change something (SETTINGS_EPOCH, bumped by the server on every save),
+# so one build serves all of them instead of each rebuilding (Overview: ~22 s -> a few seconds).
+import copy as _copy
+import functools as _functools
+from collections import OrderedDict as _OrderedDict
+
+SETTINGS_EPOCH = [0]
+MEMO_ENABLED = [False]                 # switched on by the running app (api.server.serve), off in tests
+_MEMO: "_OrderedDict" = _OrderedDict()
+_MEMO_LOCK = threading.Lock()
+_MEMO_TTL_S = 15 * 60
+_MEMO_MAX = 48
+
+
+def bump_settings_epoch() -> None:
+    SETTINGS_EPOCH[0] += 1
+    with _MEMO_LOCK:
+        _MEMO.clear()
+
+
+def _shared(fn):
+    @_functools.wraps(fn)
+    def wrap(self, *args, **kwargs):
+        if not MEMO_ENABLED[0]:
+            return fn(self, *args, **kwargs)
+        try:
+            r = self.repo.one("SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch) b, "
+                              "(SELECT value FROM user_setting WHERE key='rollup_version') v")
+            key = (fn.__name__, getattr(self.repo, "cache_id", id(self.repo)), args, tuple(sorted(kwargs.items())),
+                   (r["b"], r["v"]) if r else None, SETTINGS_EPOCH[0])
+            hash(key)
+        except TypeError:                       # unhashable argument: just compute
+            return fn(self, *args, **kwargs)
+        now = time.monotonic()
+        with _MEMO_LOCK:
+            hit = _MEMO.get(key)
+            if hit and now - hit[0] < _MEMO_TTL_S:
+                _MEMO.move_to_end(key)
+                return _copy.deepcopy(hit[1])
+        out = fn(self, *args, **kwargs)
+        with _MEMO_LOCK:
+            _MEMO[key] = (now, _copy.deepcopy(out))
+            while len(_MEMO) > _MEMO_MAX:
+                _MEMO.popitem(last=False)
+        return out
+    return wrap
 
 class Services:
     def __init__(self, repo: SQLiteRepository, clock=now_ms) -> None:
@@ -173,6 +225,7 @@ class Services:
         }
 
     # ── items ───────────────────────────────────────────────────────────────
+    @_shared
     def search_items(self, market_id: str, q: str = "", limit: int = 100) -> list[dict]:
         today = epoch_day(self.clock())
         rows = self.repo.query(
@@ -621,6 +674,7 @@ class Services:
                 "weekdays": self.weekday_profile(market_id, item_key)}
 
     # ── flips / signals / capital ───────────────────────────────────────────
+    @_shared
     def flips(self, market_id: str, strategy: str = "balanced", limit_items: int = 400,
               short_history: bool | None = None) -> dict:
         """short_history None = the saved choice (Flipping page toggle; the addon's Deals tab follows it)."""
@@ -1344,6 +1398,7 @@ class Services:
                              AND scope='all' ORDER BY observed_at DESC LIMIT 1""", (market_id,))
         return dict(r) if r else None
 
+    @_shared
     def cross_ah(self, market_id: str, min_roi: float | None = None, limit_items: int = 2000,
                  capital: int | None = None, max_share: float | None = None,
                  plan_filter: dict | None = None) -> dict:
@@ -1557,6 +1612,7 @@ class Services:
         reag = FirstAvailable([buy, CraftedCost(buy, recipes)]) if recipes else buy
         return reag, FirstAvailable([CurrentMarketProvider(self.h, market_id, now, selling=True), hist])
 
+    @_shared
     def crafting(self, market_id: str, *, character_id: int | None = None, method: str = "current",
                  capital: int | None = None, user_costs: dict[int, int] | None = None, budget: int | None = None,
                  sell_days: int = 3, max_share: float = 0.5, use_held: bool = True,
@@ -1914,6 +1970,7 @@ class Services:
         return ((item_info.get(i) or {}).get("name") or (cat_items.get(i) or {}).get("name") or f"item {i}")
 
     # ── farming ─────────────────────────────────────────────────────────────
+    @_shared
     def farming(self, market_id: str) -> dict:
         cur = CurrentMarketProvider(self.h, market_id, self.clock(), selling=True)
         sessions = []

@@ -290,6 +290,11 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
         ack[key] = max(saved, int(ack.get(key) or 0))
         repo.set_setting("sv_ack", ack)
         repo.commit()
+    try:                                  # bags, recipes, mail and trackers feed the pages too
+        from ..services import bump_settings_epoch
+        bump_settings_epoch()
+    except Exception:  # noqa: BLE001
+        pass
     return rep
 
 

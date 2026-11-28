@@ -280,3 +280,34 @@ def test_compact_database_analyzes_and_vacuums(tmp_path):
     assert "error" not in res and "statistics" in res["steps"] and "vacuum" in res["steps"]
     assert res["after_mb"] < res["before_mb"] and db_stats(repo)["free_mb"] == 0
     assert _has_stats(repo)
+
+
+def test_shared_page_results_refresh_on_new_data_settings_and_imports(tmp_path):
+    from goldintel import services as S
+    db, repo, ing = setup(tmp_path)
+    svc = Services(repo, clock=lambda: NOW)
+    calls = []
+    real = S.Services.search_items.__wrapped__
+
+    def counted(self, *a, **k):
+        calls.append(1)
+        return real(self, *a, **k)
+    S.MEMO_ENABLED[0] = True
+    orig = S.Services.search_items
+    S.Services.search_items = S._shared(counted)
+    try:
+        S.bump_settings_epoch()
+        svc.search_items("forever.us.pvp.horde")
+        svc.search_items("forever.us.pvp.horde")
+        assert len(calls) == 1                                    # second call shared
+        scan(ing, "forever.us.pvp.horde", NOW - 60_000, range(1, 5), "new")
+        repo.commit()
+        svc.search_items("forever.us.pvp.horde")
+        assert len(calls) == 2                                    # new data: rebuilt
+        S.bump_settings_epoch()                                   # a save / an addon import
+        svc.search_items("forever.us.pvp.horde")
+        assert len(calls) == 3
+    finally:
+        S.Services.search_items = orig
+        S.MEMO_ENABLED[0] = False
+        S.bump_settings_epoch()

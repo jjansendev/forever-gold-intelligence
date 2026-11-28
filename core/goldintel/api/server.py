@@ -304,6 +304,8 @@ class App:
                   seen_at: float | None = None):
         if method != "GET" and path not in self.NO_INVALIDATE:
             self._cache.clear()
+            from ..services import bump_settings_epoch
+            bump_settings_epoch()
             if self.warmer:
                 self.warmer.poke()                       # rebuild what the dashboard just showed
         for m, pat, fn in self.routes:
@@ -1513,6 +1515,8 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
     from ..maintenance import MaintenanceWorker
     from ..db.repository import start_lock_watchdog
     start_lock_watchdog(log)
+    from .. import services as _services
+    _services.MEMO_ENABLED[0] = True
     App.maintenance_worker = MaintenanceWorker(db_path)
     App.maintenance_worker.start()
     threading.Thread(target=_demand_backfill, args=(db_path,), name="goldintel-demand", daemon=True).start()
