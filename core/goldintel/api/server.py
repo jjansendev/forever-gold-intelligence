@@ -715,6 +715,7 @@ class App:
                           use_held=q.get("use_held", "1") != "0", plan_profession=q.get("profession") or None,
                           include_unverified=q.get("unverified") == "1",
                           include_unlisted=q.get("unlisted") == "1",
+                          catalog=q.get("catalog", "1") != "0",       # recipes you haven't captured, flagged
                           exclude={int(x) for x in (q.get("exclude") or "").split(",") if x.strip().isdigit()},
                           prefer={int(x) for x in (q.get("prefer") or "").split(",") if x.strip().isdigit()},
                           max_crafts=(_int(q, "max_crafts") or None))

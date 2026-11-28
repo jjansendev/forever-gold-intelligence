@@ -298,7 +298,57 @@ def newest_scan(repo, market_id: str, now: int) -> int:
     return int(r["t"] or 0) if r else 0
 
 
+class BuildMemo:
+    """The Services of one data-file build, with the heavy per-house lists computed once.
+
+    The core file (deals, cross, vendor flips, recipes) and the in-game sections (ext.deals,
+    ext.crafting) ask for the same lists per house; without this each was computed twice per house
+    (flips alone ~0.8 s per house on dv2). Calls are keyed by their bound arguments with defaults
+    applied, so flips(m) and flips(m, "balanced") are one call. The first caller gets the result, a
+    pristine copy is kept (pickled) and every later caller gets its own copy (callers may change what they
+    get: GI-107). A call that raises is not kept. Everything else goes straight to the Services."""
+    SHARED = ("flips", "cross_ah", "vendor_flips_both", "crafting")
+
+    def __init__(self, svc) -> None:
+        self._svc = svc
+        self._memo: dict = {}
+        self.computed: dict[str, int] = {}
+        self.reused: dict[str, int] = {}
+
+    def __getattr__(self, name: str):
+        attr = getattr(self._svc, name)
+        if name not in self.SHARED or not callable(attr):
+            return attr
+        import copy
+        import inspect
+        import pickle
+        sig = inspect.signature(getattr(type(self._svc), name))
+
+        def call(*args, **kwargs):
+            try:
+                b = sig.bind(self._svc, *args, **kwargs)
+                b.apply_defaults()
+                key = (name, tuple(b.arguments.items())[1:])
+                hash(key)
+            except TypeError:                 # unhashable or unexpected arguments: just compute
+                return attr(*args, **kwargs)
+            if key in self._memo:
+                self.reused[name] = self.reused.get(name, 0) + 1
+                kept = self._memo[key]
+                return pickle.loads(kept[1]) if kept[0] else copy.deepcopy(kept[1])
+            out = attr(*args, **kwargs)
+            try:                              # a pickle round trip is ~3x cheaper than deepcopy here
+                self._memo[key] = (True, pickle.dumps(out, pickle.HIGHEST_PROTOCOL))
+            except (pickle.PicklingError, TypeError, AttributeError):
+                self._memo[key] = (False, copy.deepcopy(out))
+            self.computed[name] = self.computed.get(name, 0) + 1
+            return out
+        return call
+
+
 def build(svc, now: int | None = None) -> dict:
+    if not isinstance(svc, BuildMemo):
+        svc = BuildMemo(svc)                  # one computation per list and house for the whole build
     now = now or svc.clock()
     repo = svc.repo
     today = epoch_day(now)
@@ -376,7 +426,9 @@ def build(svc, now: int | None = None) -> dict:
         if shop is not None:
             mk["shopping"] = shop
         try:
-            cr = svc.crafting(m)["all"]
+            # the same call as the Crafting tab (BuildMemo shares it); this list keeps the recipes
+            # your characters have (D.recipe / D.craftFor in game: "your best recipe for this item")
+            cr = [r for r in svc.crafting(m, catalog=True)["all"] if r.get("recipe_source") != "catalog"]
         except Exception as e:  # noqa: BLE001
             log.warning("datafile crafting %s: %s", m, e)
             cr = []

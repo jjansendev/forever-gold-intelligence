@@ -302,6 +302,7 @@ T.register({
         if r.d then out[#out + 1] = { "Sells a day (est.)", tostring(r.d) } end
         if r.dts then out[#out + 1] = { "Days to sell one", tostring(r.dts) } end
         if r.uv then out[#out + 1] = "Unverified sell price: little history here, or far above other houses." end
+        if r.nk then out[#out + 1] = "None of your characters knows this recipe (from the shared recipe database): learn it first." end
         out[#out + 1] = "Profit is after the AH cut and the expected deposit cost (the app's Crafting Profits page)."
         for _, m in ipairs(r.m or {}) do
           out[#out + 1] = { m[2] .. "x " .. ns.itemName(m[1]), (m[4] == 1 and "vendor " or m[4] == 2 and "make it " or "") .. ns.money(m[3]) }
