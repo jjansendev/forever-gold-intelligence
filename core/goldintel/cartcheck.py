@@ -18,7 +18,8 @@ import logging
 log = logging.getLogger(__name__)
 
 HOUSES = ("neutral", "alliance", "horde")
-CUT = {"neutral": 0.15, "alliance": 0.05, "horde": 0.05}
+from .fees import cut_rate as _cut, kind_cuts
+CUT = kind_cuts()                 # the one table (fees.py)
 DEFAULT_THRESHOLD = 0.10          # flag a line whose price moved more than 10%
 STALE_H = 12                      # ... or whose newest price is older than this (Blizzard snapshots come every 4-10 h)
 
@@ -73,9 +74,14 @@ def buy_market(svc, it: dict, fallback: str | None = None) -> str | None:
 
 
 def price_now(svc, market_id: str, item_id: int, now: int) -> dict:
+    """The latest price of a line, with the shared buy-side quote (market/quote.py): `buy` is what buying
+    costs by the trust model (live listings; not current: the higher of the median and the last price
+    seen, flagged), `quote` its basis, age, confidence and flags."""
     pv = svc.h.live_price(market_id, str(item_id), now)
+    from .market.quote import TrustModel
+    q = TrustModel(svc.repo, svc.h, market_id, now).buy_price(str(item_id))
     return {"value": pv.value if pv.is_live else None, "last": pv.last_value, "observed_at": pv.observed_at,
-            "live": pv.is_live, "source": pv.source}
+            "live": pv.is_live, "source": pv.source, "buy": q.value, "quote": q}
 
 
 def fill_prices(svc, items: list[dict], prev: dict[str, dict], market_hint: str | None, now: int) -> None:
@@ -84,7 +90,7 @@ def fill_prices(svc, items: list[dict], prev: dict[str, dict], market_hint: str 
         old = prev.get(it["k"])
         same = (old is not None and int(old.get("id", -1)) == it["id"] and old.get("from") == it["from"]
                 and it.get("added") in (None, old.get("added")))      # a new "added" = added again: price it again
-        for k in ("added", "price", "seen", "market", "profit"):
+        for k in ("added", "price", "seen", "market", "profit", "basis", "conf"):
             if k not in it and same and old.get(k) is not None:
                 it[k] = old[k]
         it.setdefault("added", now)
@@ -100,9 +106,12 @@ def fill_prices(svc, items: list[dict], prev: dict[str, dict], market_hint: str 
         except Exception as e:  # noqa: BLE001
             log.warning("cart: couldn't price %s at %s: %s", it.get("id"), it.get("from"), e)
             continue
-        v = p["value"] or p["last"]
+        q = p["quote"]
+        v = p["value"] or q.value or p["last"]
         if v:
-            it["price"], it["seen"] = int(v), p["observed_at"]
+            # the trust model's buy price: never a median below the last price seen (GI-002)
+            it["price"], it["seen"] = int(v), (p["observed_at"] if p["value"] else q.observed_at or p["observed_at"])
+            it["basis"], it["conf"] = q.basis, q.confidence
 
 
 def profit_of(it: dict) -> tuple[int | None, str | None]:
@@ -116,11 +125,11 @@ def profit_of(it: dict) -> tuple[int | None, str | None]:
         return None, None
     to = it.get("to") or ""
     if to in HOUSES:
-        return round(sell * (1 - CUT[to]) - price), f"estimate: sell {sell}c less the {to} AH cut, minus price {price}c"
+        return round(sell * (1 - _cut(to)) - price), f"estimate: sell {sell}c less the {to} AH cut, minus price {price}c"
     if to == "vendor":
         return round(sell - price), f"estimate: vendor pays {sell}c, minus price {price}c"
     if it.get("group") == "item" and it.get("from") in HOUSES:
-        return (round(sell * (1 - CUT[it["from"]]) - price),
+        return (round(sell * (1 - _cut(it["from"])) - price),
                 f"estimate: 30-day median {sell}c less the AH cut, minus price {price}c")
     return round(sell - price), f"estimate: worth {sell}c, minus price {price}c"
 
@@ -150,6 +159,10 @@ def recheck(svc, items: list[dict], *, market_hint: str | None, now: int,
         r["seen"] = p["observed_at"]
         r["now"] = p["value"]
         r["last"] = p["last"]
+        q = p.get("quote")
+        if q is not None:                                 # the shared trust fields (market/quote.py)
+            r.update(quote=q.to_dict(), conf=q.confidence, age=q.age_s, basis=q.basis, buy_now=q.value,
+                     trust_flags=list(q.flags))
         if not p["observed_at"]:
             r["flags"].append("no_data")
             r["note"] = "no observations of this item at this house"

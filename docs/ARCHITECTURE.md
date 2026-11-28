@@ -48,7 +48,7 @@ core/goldintel (Python 3.11+, stdlib only)
   fees         5%/15% cut (verified) · deposit unknown unless observed or configured
   crafting/    profit (multi-output, break-even) · valuation (current/historical/user/vendor) · ranking · leveling
   flipping/    strategies · flip evaluation · signals · capital allocation · alerts
-  farming/     session GPH (observed vs estimated) · theoretical GPH (user rate required) · rankings · routes
+  farming/     session GPH (observed vs estimated) · realised GPH (realized.py: coin + matched AH sales) · rankings · routes (route_value.py: theoretical, user times required)
   ledger/      transactions · cross-source dedup · alt-transfer detection · analytics
   advisor/     read-only tools · grounding check · Anthropic/OpenAI-compatible providers · rule-based fallback
   services     facade used by the API and the advisor

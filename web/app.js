@@ -66,7 +66,7 @@ function fresh(ms, liveHours = 2) {
   return h("span", { class: "pill " + (hrs <= liveHours ? "ok" : hrs <= 24 ? "warn" : "bad"), title: new Date(ms).toLocaleString() }, age(ms));
 }
 const conf = (c) => h("span", { class: "pill " + (c >= 0.7 ? "ok" : c >= 0.4 ? "warn" : "bad"), title: "Confidence = source reliability × sample size × market depth × age" }, (c ?? 0).toFixed(2));
-const info = (text) => h("i", { class: "info", title: text }, "i");
+const info = (text) => h("i", { class: "info", title: text, tabindex: 0, role: "note", "aria-label": text }, "i");
 const qname = (name, q, key) => name ? h("span", { class: "q" + (q ?? 1) }, name)
   : h("span", { class: "muted", title: "Name not loaded yet. The addon loads names in the background after a scan; they appear after your next save." }, "Item " + String(key).split("|")[0]);
 function flags(list) {
@@ -131,17 +131,48 @@ function pageToken(refresh) {
   }
   return csrfLoading;
 }
+// Requests time out (GI-080): a page read after REQUEST_TIMEOUT_MS, a save after SAVE_TIMEOUT_MS
+// (opts.timeout overrides; imports pass a longer one). A page's reads are also cancelled when you
+// leave the page (pageAbort, renewed by render()), so a slow page no longer keeps loading behind
+// the next one. The server may still finish the work: its result is cached for the next visit.
+const REQUEST_TIMEOUT_MS = 120_000, SAVE_TIMEOUT_MS = 200_000, LONG_TIMEOUT_MS = 600_000;   // a save may wait 180 s for a busy database (userwrite.py)
+// jobs that legitimately take minutes: imports, the AI model, backups, update install, syncs
+const LONG_REQUEST = /^\/api\/(import\/|advisor\/chat|backups\/|app-update\/install|hub|backfill|everloot\/sync|guides\/refresh|calibration\/refresh)/;
+const NOT_PAGE_BOUND = /^\/api\/(version|status|csrf|addon-data|deals)(\/|\?|$)/;   // chrome and background polls
+let pageAbort = new AbortController();
+class RequestTimeout extends Error {}
 async function apiFetch(path, opts = {}, retried = false) {
   const headers = { "Content-Type": opts.raw ? "application/octet-stream" : "application/json", "X-GI-Seen": String(seenAt) };
   const tok = store.get("token", "");
   if (tok) headers.Authorization = "Bearer " + tok;
   const csrf = await pageToken(false);
   if (csrf) headers["X-GoldIntel-Token"] = csrf;
-  const res = await fetch(path, { method: opts.method || "GET", headers, body: opts.body });
+  const method = opts.method || "GET";
+  const ctl = new AbortController();
+  const limit = opts.timeout || (LONG_REQUEST.test(path) ? LONG_TIMEOUT_MS : method === "GET" ? REQUEST_TIMEOUT_MS : SAVE_TIMEOUT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, limit);
+  // only reads belong to the page; a save in flight is never cancelled by navigating away
+  const page = method === "GET" && opts.page !== false && !NOT_PAGE_BOUND.test(path) ? pageAbort.signal : null;
+  const onLeave = () => ctl.abort();
+  if (page) { if (page.aborted) ctl.abort(); else page.addEventListener("abort", onLeave, { once: true }); }
+  let res;
+  try {
+    res = await fetch(path, { method, headers, body: opts.body, signal: ctl.signal });
+  } catch (e) {
+    if (timedOut) throw new RequestTimeout(method === "GET"
+      ? `the app took over ${Math.round(limit / 1000)} s to answer. It may still be working on it (big database or a busy moment): try again in a minute.`
+      : `no answer within ${Math.round(limit / 1000)} s, so it's unknown whether it was saved. Reload the page to check before trying again.`);
+    if (ctl.signal.aborted) { const a = new Error("cancelled: you left the page"); a.name = "AbortError"; throw a; }
+    throw new Error("can't reach Gold Intel (is the app running?)");
+  } finally {
+    clearTimeout(timer);
+    if (page) page.removeEventListener("abort", onLeave);
+  }
   let data;
   try { data = await res.json(); } catch { data = { error: "invalid response" }; }
   if (res.status === 403 && data.code === "csrf" && !retried) { await pageToken(true); return apiFetch(path, opts, true); }
-  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  if (!res.ok) { const err = new Error(data.error || ("HTTP " + res.status)); err.status = res.status; err.field = data.field; throw err; }
   return data;
 }
 const post = (path, obj) => api(path, { method: "POST", body: JSON.stringify(obj) });
@@ -165,24 +196,35 @@ function table(cols, rows, opts = {}) {
         });
       }
     }
+    // sortable headers and clickable rows work from the keyboard too (Tab, then Enter or Space) (GI-081)
+    const resort = (c) => { sort = { key: c.key, asc: sort && sort.key === c.key ? !sort.asc : false }; store.set(key, sort); render();
+      const th = wrap.querySelector(`th[data-key="${CSS.escape(String(c.key))}"]`); if (th) th.focus(); };
+    const keyed = (fn) => (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); fn(); } };
     const thead = h("thead", {}, h("tr", {}, cols.map((c) => h("th", {
       class: (c.num ? "num " : "") + (sort && sort.key === c.key ? "sorted" + (sort.asc ? " asc" : "") : ""),
-      title: c.tip || "", onclick: () => { sort = { key: c.key, asc: sort && sort.key === c.key ? !sort.asc : false }; store.set(key, sort); render(); },
+      scope: "col", tabindex: c.label ? 0 : null, "data-key": c.key,
+      "aria-sort": sort && sort.key === c.key ? (sort.asc ? "ascending" : "descending") : null,
+      title: c.tip || "", onclick: () => resort(c), onkeydown: keyed(() => resort(c)),
     }, c.label))));
     const tbody = h("tbody");
     for (const r of sorted.slice(0, opts.limit || 500)) {
-      const tr = h("tr", { class: ((opts.onRow || opts.detail) ? "clickable" : "") + (opts.rowClass ? " " + (opts.rowClass(r) || "") : "") },
+      const clickable = !!(opts.onRow || opts.detail);
+      const tr = h("tr", { class: (clickable ? "clickable" : "") + (opts.rowClass ? " " + (opts.rowClass(r) || "") : ""),
+        tabindex: clickable ? 0 : null, "aria-expanded": opts.detail && !opts.onRow ? "false" : null },
         cols.map((c) => h("td", { class: c.num ? "num" : "" }, c.render ? c.render(r) : (r[c.key] ?? ""))));
       tbody.append(tr);
-      if (opts.onRow) tr.addEventListener("click", () => opts.onRow(r));
+      if (opts.onRow) { tr.addEventListener("click", () => opts.onRow(r)); tr.addEventListener("keydown", keyed(() => opts.onRow(r))); }
       else if (opts.detail) {
-        tr.addEventListener("click", () => {
-          if (tr.nextSibling && tr.nextSibling.classList && tr.nextSibling.classList.contains("detail")) { tr.nextSibling.remove(); return; }
+        const toggle = () => {
+          if (tr.nextSibling && tr.nextSibling.classList && tr.nextSibling.classList.contains("detail")) { tr.nextSibling.remove(); tr.setAttribute("aria-expanded", "false"); return; }
           tr.after(h("tr", { class: "detail" }, h("td", { colspan: cols.length }, opts.detail(r))));
-        });
+          tr.setAttribute("aria-expanded", "true");
+        };
+        tr.addEventListener("click", toggle);
+        tr.addEventListener("keydown", keyed(toggle));
       }
     }
-    wrap.replaceChildren(h("table", {}, thead, tbody));
+    wrap.replaceChildren(h("table", {}, opts.caption ? h("caption", { class: "sr-only" }, opts.caption) : null, thead, tbody));
     wrap._sorted = sorted;
   }
   render();
@@ -257,7 +299,7 @@ function lineChart(series, opts = {}) {
 
 function card(title, ...body) { return h("div", { class: "card" }, h("h3", {}, ...[].concat(title)), ...body); }
 const loading = (t = "Loading…") => h("div", { class: "loading" }, t);
-const errorBox = (e) => h("div", { class: "error" }, "Could not load: " + e.message);
+const errorBox = (e) => h("div", { class: "error", role: "alert" }, "Could not load: " + e.message);
 
 // ── small in-page dialogs (instead of the browser's prompt/confirm/alert, which block the page) ──
 // modal(title, body, buttons): buttons = [{ label, value, primary, danger }]; resolves with the clicked
@@ -367,8 +409,18 @@ function setupFinder() {
   });
 }
 
+// small screens: the Menu button folds the page list; picking a page folds it again
+function setupNavToggle() {
+  const nav = $("#nav"), btn = $("#nav-toggle");
+  if (!nav || !btn) return;
+  const set = (open) => { nav.classList.toggle("open", open); btn.setAttribute("aria-expanded", open ? "true" : "false"); btn.textContent = open ? "Close menu" : "Menu"; };
+  btn.addEventListener("click", () => set(!nav.classList.contains("open")));
+  window.addEventListener("hashchange", () => set(false));
+}
+
 async function boot() {
   setupFinder();
+  setupNavToggle();
   applyStreamer();
   try {
     state.status = await api("/api/status?full=0");
@@ -529,21 +581,29 @@ function tokenPrompt() {
       tok, h("button", { class: "primary" }, "Sign in")));
 }
 
-let renderSeq = 0;
+let renderSeq = 0, lastRendered = null;
 async function render(opts = {}) {
   const hash = location.hash.replace(/^#\//, "") || "overview";
   const [name, ...rest] = hash.split("/");
   const r = routes[name] || routes.overview;
   const seq = ++renderSeq;
+  pageAbort.abort();                       // the previous page's reads are no longer wanted
+  pageAbort = new AbortController();
   document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#/" + (name === "item" ? "auction" : name)));
   $("#page-title").textContent = r.title;
   // show a spinner only if the page takes a moment; quiet refreshes keep the old page visible
   const spin = opts && opts.quiet ? null : setTimeout(() => { if (seq === renderSeq) view().replaceChildren(loading()); }, 150);
   try {
     const node = await r.fn(decodeURIComponent(rest.join("/")));
-    if (seq === renderSeq && node) view().replaceChildren(node);
+    if (seq === renderSeq && node) {
+      view().replaceChildren(node);
+      const navigated = !(opts && opts.quiet) && lastRendered !== hash;
+      lastRendered = hash;
+      // a page change moves keyboard focus to the new page's title, unless you're typing somewhere
+      if (navigated && document.activeElement && !userIsEditing() && document.activeElement.closest("nav, .topbar")) $("#page-title").focus({ preventScroll: true });
+    }
   } catch (e) {
-    if (seq === renderSeq) view().replaceChildren(errorBox(e));
+    if (seq === renderSeq && e.name !== "AbortError") view().replaceChildren(errorBox(e));
   } finally {
     clearTimeout(spin);
   }
@@ -584,11 +644,13 @@ route("overview", "Overview", async () => {
       best("Best crafting", o.best_craft, (c) => h("div", {}, h("div", { class: "kpi" }, money(c.profit)),
         h("div", { class: "sub" }, `${c.name} · ROI ${pct(c.roi)} · data `, fresh(c.data_as_of)), h("div", { class: "sub" }, "Estimate after AH cut"))),
       best("Best flip", o.best_flip, (f) => h("div", {}, h("div", { class: "kpi" }, money(f.expected_net_profit)),
-        h("div", { class: "sub" }, `${f.name || f.item_key} · buy ≤ `, money(f.buy_below), ` · ROI ${pct(f.roi)} · risk ${f.risk}`)), o.best_flip_reason)),
+        h("div", { class: "sub" }, `${f.name || f.item_key} · buy ≤ `, money(f.buy_below), ` · ROI ${pct(f.roi)} · risk ${f.risk}`),
+        h("div", { class: "sub" }, f.theoretical ? "Theoretical: sell-through unknown" : "Expected after AH cut, sell-through and deposits")), o.best_flip_reason)),
     h("div", { class: "grid g2" },
       best("Best Neutral ⇄ Faction flip", o.best_cross, (c) => h("a", { href: "#/cross", style: { color: "inherit", textDecoration: "none" } },
         h("div", { class: "kpi" }, money(c.profit)),
-        h("div", { class: "sub" }, `${c.name || c.item_key} · ${c.direction} · ${c.units} at ≤ `, money(c.buy_below), ` · ROI ${pct(c.roi)}`))),
+        h("div", { class: "sub" }, `${c.name || c.item_key} · ${c.direction} · ${c.units} at ≤ `, money(c.buy_below), ` · ROI ${pct(c.roi)}`),
+        h("div", { class: "sub" }, c.theoretical ? "Theoretical: no demand evidence at the house you sell to" : "Expected after AH cut, sell-through and deposits"))),
       card("Coming up", (o.next_events || []).length ? h("div", {}, ...o.next_events.map((e) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
         h("a", { href: "#/events/" + e.event_id }, e.name.replace(/\s*\(.*\)$/, "")),
         h("span", { class: "pill" + (e.days_until <= 3 ? " warn" : "") }, e.days_until === 0 ? "today" : `in ${e.days_until} d`))))
@@ -1107,6 +1169,9 @@ route("posting", "Posting & Sniper Rules", async () => {
   const rules = JSON.parse(JSON.stringify(d.rules));
   const msg = h("span", { class: "note" });
   const num = (v, w = 70) => h("input", { type: "number", value: v ?? "", style: { width: w + "px" } });
+  // duration codes 1/2/3 -> hours from the app's one duration table (assumed until seen in game, GI-015)
+  const dt = d.durations || { hours: { 1: 2, 2: 8, 3: 24 }, source: "assumed" };
+  const durLabel = (c) => `${dt.hours[c] ?? dt.hours[String(c)]} h${dt.source === "assumed" ? " (assumed)" : ""}`;
   // on/off for a field; item and type rules also offer "same" (inherit)
   const tri = (v, partial) => h("select", {}, (partial ? [["", "same"]] : []).concat([["1", "on"], ["0", "off"]])
     .map(([k, l]) => h("option", { value: k, selected: (v === undefined || v === null ? "" : v ? "1" : "0") === k || (!partial && k === "1" && v === undefined) }, l)));
@@ -1116,7 +1181,7 @@ route("posting", "Posting & Sniper Rules", async () => {
       mode: h("select", {}, (partial ? [["", "same"]] : []).concat([["match", "match the cheapest"], ["undercut", "one step under"]]).map(([v, l]) => h("option", { value: v, selected: (r.mode ?? "") === v }, l))),
       below: h("select", {}, (partial ? [["", "same"]] : []).concat([["hold", "hold"], ["min", "post at min"]]).map(([v, l]) => h("option", { value: v, selected: (r.below ?? "") === v }, l))),
       keep: num(r.keep, 60), cap: num(r.cap, 60),
-      dur: h("select", {}, (partial ? [["", "same"]] : []).concat([["1", "12 h"], ["2", "24 h"], ["3", "48 h"]]).map(([v, l]) => h("option", { value: v, selected: String(r.dur ?? "") === v }, l))),
+      dur: h("select", {}, (partial ? [["", "same"]] : []).concat([1, 2, 3].map((c) => [String(c), durLabel(c)])).map(([v, l]) => h("option", { value: v, selected: String(r.dur ?? "") === v }, l))),
       hold: h("input", { type: "checkbox", checked: !!r.hold }),
       max_expires: num(r.max_expires, 50),
       ignore_short: tri(r.ignore_short, partial), cost_floor: tri(r.cost_floor, partial),
@@ -1265,12 +1330,16 @@ route("intel", "Market Intelligence", async () => {
       { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], sigRows, { id: "signals", sort: { key: "signal", asc: true }, detail: (r) => `${r.rule}: ${r.explanation}` })),
     h("div", { class: "grid g2" },
       card("Watchlist", table([{ key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) }, { key: "value", label: "Now", num: true, render: (r) => money(r.value) },
-        { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], watch, { id: "watch", onRow: (r) => { location.hash = "#/item/" + r.item_key; }, empty: "Add items from an item page." })),
+        { key: "market_id", label: "House", render: (r) => r.market_id === state.market ? "" : marketLabel(r.market_id) },
+        { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) },
+        { key: "remove", label: "", render: (r) => h("button", { title: "Stop watching this item", "aria-label": "Remove " + (r.name || "item " + r.item_key) + " from the watchlist",
+          onclick: async (e) => { e.stopPropagation(); try { await post("/api/watchlist/delete", { market_id: r.market_id, item_key: r.item_key }); toast("Removed from your watchlist"); render({ quiet: true }); } catch (err) { toast("Couldn't remove: " + err.message); } } }, "Remove") }],
+        watch, { id: "watch", onRow: (r) => { location.hash = "#/item/" + r.item_key; }, empty: "Nothing watched yet. Open an item (search box, top) and press Watch." })),
       card("Price alerts", table([{ key: "item_key", label: "Item" },
         { key: "direction", label: "When", render: (r) => ({ below: "price below", above: "price above", pct_under_median: "under 30-day median by", supply_below: "fewer listed than" })[r.direction] || r.direction },
         { key: "threshold", label: "Threshold", num: true, render: (r) => r.direction === "pct_under_median" ? r.threshold + "%" : r.direction === "supply_below" ? String(r.threshold) : money(r.threshold) },
         { key: "last_triggered_at", label: "Last fired", render: (r) => r.last_triggered_at ? age(r.last_triggered_at) : "never" },
-        { key: "alert_id", label: "", render: (r) => h("button", { onclick: async (e) => { e.stopPropagation(); await post(`/api/alerts/${r.alert_id}/delete`, {}); render(); } }, "Delete") }], alerts, { id: "alertlist", empty: "No alerts. Create one from an item page." }))),
+        { key: "alert_id", label: "", render: (r) => h("button", { "aria-label": "Delete this alert", onclick: async (e) => { e.stopPropagation(); try { await post(`/api/alerts/${r.alert_id}/delete`, {}); render({ quiet: true }); } catch (err) { toast("Couldn't delete: " + err.message); } } }, "Delete") }], alerts, { id: "alertlist", empty: "No alerts. Create one from an item page." }))),
     marketSignals(),
     hoursCard("/api/hours", true));
 });
@@ -1437,7 +1506,7 @@ route("flips", "Flipping Opportunities", async () => {
               h("span", {}, r.reason), h("span", { class: "pill" }, r.count + " item" + (r.count === 1 ? "" : "s")))),
             h("p", { class: "note" }, "History builds up every hour from the shared data repo, which also keeps 30 days of daily history for the days this computer was off (auctionhouse.fyi adds little for Forever). Too few days yet? Tick “Short history” for provisional results from 3 days. Strategies that need a demand estimate also need Blizzard API data."))
         : null;
-      out.replaceChildren(h("p", { class: "note" }, `${d.evaluated} items evaluated, ${d.opportunities.length} pass the strategy${d.provisional ? ` (${d.provisional} provisional)` : ""}, ${rows.length} pass your filters. AH cut ${pct(d.fees.cut_rate[d.fees.house_type] ?? 0.15)} applied. Click a row for the calculation.`), why, demotedNote,
+      out.replaceChildren(h("p", { class: "note" }, `${d.evaluated} items evaluated, ${d.opportunities.length} pass the strategy${d.provisional ? ` (${d.provisional} provisional)` : ""}, ${rows.length} pass your filters. AH cut ${pct(d.fees.rate ?? d.fees.cut_rate[d.fees.house_type] ?? Math.max(...Object.values(d.fees.cut_rate)))} applied. Click a row for the calculation.`), why, demotedNote,
         table([
           { key: "name", label: "Item", render: (r) => r.provisional || r.demoted
               ? h("span", {}, qname(r.name, null, r.item_key), r.provisional ? [" ", h("span", { class: "pill warn", title: "Under the strategy's usual days of history; check the price chart before buying" }, "provisional")] : "",
@@ -1510,6 +1579,13 @@ function demandPill(m, units) {
 // ── 4b. Neutral <-> faction auction house flips ─────────────────────────────
 function marketLabel(id) {
   const m = String(id || "").match(/^forever\.(\w+)\.(\w+)\.(alliance|horde|neutral)$/);
+  // a Blizzard-numbered house not matched to a ruleset yet: "US house 114 · Horde", not the raw id
+  const b = !m && String(id || "").match(/^forever\.(\w+)\.house-(\d+)$/);
+  if (b) {
+    const mk = ((state.status && state.status.markets) || []).find((k) => k.market_id === id);
+    const f = mk && mk.faction && mk.faction !== "vendor" ? " · " + mk.faction[0].toUpperCase() + mk.faction.slice(1) : "";
+    return `${b[1].toUpperCase()} house ${b[2]}${f}`;
+  }
   if (!m) return id;
   const rs = { pvp: "PvP", normal: "Normal", rp: "RP", rppvp: "RP-PvP" }[m[2]] || m[2];
   return `${m[1].toUpperCase()} ${rs} · ${m[3] === "neutral" ? "Neutral (Gadgetzan/Booty Bay/Everlook)" : m[3][0].toUpperCase() + m[3].slice(1)}`;
@@ -1555,7 +1631,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
       const sh = Math.min(100, Math.max(5, +f.share || 100)) / 100;
       const d = await api("/api/cross-ah?" + mq("&min_roi=" + roi + (cap ? `&capital=${cap}&max_share=${sh}&dir=${f.dir}&demand=${f.demand}&min_profit=${f.minProfit ? parseMoney(f.minProfit) : 0}&quest=${f.quest}&plan_from=${f.planFrom}${f.planFrom === "cart" ? "&cv=" + cartSig() : ""}` : "")));
       if (!d.pairs.length) {
-        out.replaceChildren(h("div", { class: "card empty" }, "Choose your faction or neutral market in the market selector (top right). Provisional Blizzard houses can't be paired until they're matched to your market."));
+        out.replaceChildren(h("div", { class: "card empty", role: "status" }, d.no_pair_reason || "Choose your faction or neutral market in the market selector (top right)."));
         return;
       }
       const houses = card(["Your auction house data", info("Both houses need recent scans. You can only buy what's listed now, so the buy side must be scanned within the last 6 hours; prices also move while you travel.")],
@@ -1706,22 +1782,38 @@ const Cart = {
   key() { return "c" + Date.now().toString(36) + Math.floor(Math.random() * 46656).toString(36); },
   same(a, b) { return a.group === b.group && +a.id === +b.id && a.from === b.from && (a.to || "") === (b.to || "") && (a.why || "") === (b.why || ""); },
   find(e) { return this.items.find((c) => this.same(c, e)); },
+  // An edit the app couldn't save (busy database, app restarting, offline) is kept in this browser
+  // (gi.cart.unsaved) and saved again by itself, also after a reload (GI-080). It wins over the
+  // app's copy because it is the newer edit.
   async load() {
+    const unsaved = store.get("cart.unsaved", null);
     try { const r = await api("/api/cart"); this.items = r.items || []; this.loaded = true; } catch { /* ignore */ }
+    if (unsaved && Array.isArray(unsaved.items)) { this.items = unsaved.items; this.changed(); this.save(false); return; }
     this.changed();
   },
+  _retry: null, _retryN: 0,
   async save(send) {
     if (send) { this.sending = true; this.sent = null; this.changed(); }
     const since = Date.now() - 2000;
+    clearTimeout(this._retry);
+    const mine = this.items;
     try {
-      const r = await post("/api/cart", { items: this.items, send: !!send, market: state.market });
-      this.items = r.items;
+      const r = await post("/api/cart", { items: mine, send: !!send, market: state.market });
+      if (this.items === mine) this.items = r.items;      // an edit made meanwhile is saved by its own call
+      store.set("cart.unsaved", null); this._retryN = 0; this.unsaved = false;
       if (send && !r.sending) { this.sending = false; this.sent = r.addon_data || { state: "disabled" }; }
       else if (send) this.waitForFile(since);
     } catch (e) {
       this.sending = false;
       if (send) this.sent = { state: "error", error: /not found|404/i.test(e.message) ? "the app is older than this page: quit and restart Gold Intel, then try again" : e.message };
-      toast("Couldn't send the cart: " + e.message);
+      const permanent = e.status >= 400 && e.status < 500 && ![401, 403, 408, 409, 429].includes(e.status);   // the app refused this cart: retrying won't help
+      if (permanent) { store.set("cart.unsaved", null); toast("Couldn't save the cart: " + e.message); }
+      else {
+        store.set("cart.unsaved", { at: Date.now(), items: this.items }); this.unsaved = true;
+        const wait = Math.min(120_000, 5000 * 2 ** this._retryN++);
+        this._retry = setTimeout(() => this.save(false), wait);
+        toast((send ? "Couldn't send the cart: " : "Couldn't save the cart: ") + e.message + ` Your edit is kept in this browser and saved again in ${Math.round(wait / 1000)} s.`);
+      }
     }
     this.changed();
   },
@@ -1801,7 +1893,6 @@ function planToCart(p, nm) {
   return keys;
 }
 
-const NET = { neutral: 0.85, alliance: 0.95, horde: 0.95 };
 // a Neutral/Faction opportunity's planned unit price, its age and profit per unit, for the cart line
 const crossPrice = (o) => o.units ? { price: o.cost / o.units, profit: o.profit_per_unit, seen: o.buy_observed_at } : {};
 const CHECK_FLAG = { moved_up: ["warn", "price up"], moved_down: ["ok", "price down"], over_limit: ["bad", "over your limit"],
@@ -1893,7 +1984,9 @@ function cartCard(onlyGroup) {
         h("span", { class: "row", style: { gap: "6px" } },
           h("button", { onclick: async () => { if (await confirmBox("Empty the whole cart? This also clears it in game after the next send.", "Empty cart", { title: "Clear cart" })) { Cart.items = []; Cart.save(true); } } }, "Clear all"),
           h("button", { class: "primary", disabled: !!Cart.sending, onclick: () => Cart.save(true) }, Cart.sending ? "Sending…" : "Send to game"))),
-      sent ? h("p", { class: "note", style: { color: st && st.state !== "ok" && !Cart.sending ? "var(--warn)" : "" } }, sent) : null));
+      sent ? h("p", { class: "note", style: { color: st && st.state !== "ok" && !Cart.sending ? "var(--warn)" : "" } }, sent) : null,
+      Cart.unsaved ? h("p", { class: "note", role: "status", style: { color: "var(--warn)" } }, "Not saved in the app yet: your changes are kept in this browser and saved again by themselves. ",
+        h("button", { onclick: () => Cart.save(false) }, "Save now")) : null));
   }
   paint.el = el; Cart.subscribe(paint); paint();
   return el;
@@ -1927,6 +2020,8 @@ function fmtGold(c) {
 function parseMoney(s) {
   s = String(s).trim();
   if (/^\d+$/.test(s)) return +s;
+  const dec = s.match(/^(\d+\.\d+)\s*([gs])$/i);        // "1.20g" (how moneyText writes it) = 1g 20s
+  if (dec) return Math.round(+dec[1] * (dec[2].toLowerCase() === "g" ? 10000 : 100));
   const m = s.match(/^(?:(\d+)\s*g)?\s*(?:(\d+)\s*s)?\s*(?:(\d+)\s*c)?$/i);
   return m ? (+(m[1] || 0)) * 10000 + (+(m[2] || 0)) * 100 + (+(m[3] || 0)) : 0;
 }
@@ -2246,7 +2341,12 @@ route("planner", "Profession Planner", async () => {
       const d = await api("/api/leveling?" + mq(`&character=${ch.value}&profession=${encodeURIComponent(prof.value)}&target=${target.value}`
         + `&current=${current.value || ""}&credit=${credit.value}&known_only=${knownOnly.checked && ch.value ? 1 : 0}&exclude=${[...removed].join(",")}&objective=${objective.value}`));
       if (!current.value) current.placeholder = String(d.current);
-      if (!d.plan) { out.replaceChildren(h("div", { class: "card empty" }, d.note)); return; }
+      if (!d.plan) {
+        out.replaceChildren(h("div", { class: "card empty", role: "status" }, d.note));
+        // the recipe database is on its way: look again by itself (the page cache clears when it lands)
+        if (d.downloading && view().contains(out)) setTimeout(() => { if (view().contains(out)) { clientCacheClear(); load(); } }, 8000);
+        return;
+      }
       const p = d.plan;
       const who = ch.value ? (d.has_profession ? `${ch.selectedOptions[0].text.replace(/ \(.*/, "")} has ${prof.value} at ${d.current}` : `${ch.selectedOptions[0].text.replace(/ \(.*/, "")} doesn't have ${prof.value}: planned from ${d.current}`) : `Planned from ${d.current}`;
       const legs = p.legs.map((l) => ({ ...l, range: `${l.skill_from}–${l.skill_to}` }));
@@ -2269,6 +2369,7 @@ route("planner", "Profession Planner", async () => {
           card("Crafts", h("div", { class: "kpi" }, String(Math.round(p.crafts ?? p.legs.reduce((a, l) => a + l.expected_crafts, 0)))), h("div", { class: "sub" }, `${p.legs.filter((l) => l.kind !== "gather").length} recipe steps, in order` + (p.gather_points ? ` · ${p.gather_points} points from mining nodes` : ""))),
           card("Recipes", h("div", { class: "kpi" }, String(d.recipes_in_database)), h("div", { class: "sub" }, `in the ${prof.value} database · ${d.excluded.length} left out`))),
         d.profession_note ? h("p", { class: "note" }, d.profession_note) : null,
+        d.recipe_source ? h("p", { class: "note" }, d.recipe_source.note) : null,
         p.ranks.length ? h("p", { class: "note" }, "Train the next rank before you pass its cap: ", ...p.ranks.map((r, i) => h("span", {}, i ? " · " : "", h("strong", {}, r.rank), ` (cap ${r.cap}, train from ${r.train_at}, level ${r.level})`)), ". Classic rules; Forever's trainer may differ.") : null,
         card(["Route", info("For each skill point, the recipe that fits the Route choice in the toolbar (cheapest, fewest crafts or balanced). Mining: steps marked as nodes use standard Classic node skills. Colour = how the recipe looks when you start it. Thresholds are orange/yellow/green/grey from Forever's own game data. A learn skill marked ~ is estimated (the game data doesn't carry trainer requirements): open the trainer once and the addon records the real one.")],
           table([{ key: "range", label: "Skill", sortVal: (l) => l.skill_from },
@@ -2352,27 +2453,36 @@ route("farming", "Farming Rankings", async () => {
   if (!state.market) return noMarket();
   const d = await api("/api/farming?" + mq());
   const r = d.rankings;
-  const tabsEl = h("div", { class: "tabs" }), out = h("div");
+  // realised = observed income so far; "sold" = share of the looted units matched to AH sales
+  const realisedCell = (v, share) => v === null || v === undefined ? h("span", { class: "sub" }, "–")
+    : h("span", { title: share === null || share === undefined ? "" : `${pct(share)} of the looted units matched to AH sales so far` }, money(v),
+      share !== null && share !== undefined && share < 1 ? h("span", { class: "sub" }, ` · ${pct(share)} sold`) : null);
+  const tabsEl = h("div", { class: "tabs", role: "tablist" }), out = h("div");
   const T = [["highest_gph", "Highest GPH"], ["low_level", "Low level"], ["mid_level", "Mid level"], ["level_60", "Level 60"], ["cloth", "Cloth"], ["profession_materials", "Profession mats"], ["raw_gold", "Raw gold"]];
   let tab = store.get("farm.tab", "highest_gph");
   const cols = [{ key: "zone", label: "Zone" }, { key: "median_net_gph", label: "Net GPH (est.)", num: true, render: (x) => money(x.median_net_gph), tip: "Median over your sessions: coin + items at market value − AH cut − consumables" },
+    { key: "realized_gph", label: "Realised GPH", num: true, render: (x) => realisedCell(x.realized_gph, x.sold_share), tip: "What actually came in over all your sessions here: " + (d.realized_basis || "") },
     { key: "median_raw_gph", label: "Raw coin GPH", num: true, render: (x) => money(x.median_raw_gph), tip: "Observed looted coin only" },
     { key: "sessions", label: "Sessions", num: true }, { key: "hours", label: "Hours", num: true }, { key: "category", label: "Type" },
     { key: "levels", label: "Levels", render: (x) => x.levels.join(", ") || "?" }, { key: "evidence", label: "Evidence" }, { key: "data_as_of", label: "Prices", render: (x) => fresh(x.data_as_of) }];
   function show() {
-    tabsEl.replaceChildren(...T.map(([k, l]) => h("button", { class: tab === k ? "on" : "", onclick: () => { tab = k; store.set("farm.tab", k); show(); } }, l)));
+    tabsEl.replaceChildren(...T.map(([k, l]) => h("button", { class: tab === k ? "on" : "", role: "tab", "aria-selected": tab === k ? "true" : "false", onclick: () => { tab = k; store.set("farm.tab", k); show(); } }, l)));
     out.replaceChildren(table(cols, r[tab], { id: "farm." + tab, empty: "No recorded sessions in this category. Record sessions in game with /gi start and /gi stop." }));
   }
   show();
   return h("div", { class: "grid" }, h("p", { class: "note" }, r.note), tabsEl, out,
-    card(["Recorded sessions", info("Observed = what happened. Estimated = items valued at current market prices, assuming they sell.")], table([
+    card(["Recorded sessions", info("Observed = what happened. Estimated = items valued at current market prices, assuming they sell. Realised = " + (d.realized_basis || ""))], table([
       { key: "zone", label: "Zone" }, { key: "hours", label: "Hours", num: true },
       { key: "raw_gold", label: "Coin looted (observed)", num: true, render: (x) => money(x.raw_gold) },
       { key: "item_value", label: "Item value (market)", num: true, render: (x) => money(x.item_value) },
       { key: "est_ah_fees", label: "AH fees", num: true, render: (x) => money(x.est_ah_fees) },
       { key: "gph_raw", label: "Raw GPH", num: true, render: (x) => money(x.gph_raw) },
       { key: "gph_net_estimated", label: "Net GPH (est.)", num: true, render: (x) => money(x.gph_net_estimated) },
-      { key: "realized_sales", label: "Realized", render: () => "not matched yet" },
+      { key: "realized_sales", label: "AH sales (matched)", num: true, tip: "Your AH sales of the items looted in this session (auction mail, after the cut), matched first-in first-out",
+        render: (x) => x.realized && x.realized.units_sold ? h("span", { title: `${x.realized.units_sold} of ${x.realized.units_looted} units sold` + (x.realized.units_sold_no_amount ? ` (${x.realized.units_sold_no_amount} without an amount in the mail)` : "") }, money(x.realized.ah_sales))
+          : h("span", { class: "sub", title: "No AH sale of these items recorded since the session (the addon reads sales from your mailbox)" }, "none yet") },
+      { key: "realized_gph", label: "Realised GPH", num: true, sortVal: (x) => x.realized ? x.realized.realized_gph : null, tip: "Coin looted + matched AH sales − consumables, per hour",
+        render: (x) => x.realized ? realisedCell(x.realized.realized_gph, x.realized.sold_share) : h("span", { class: "sub" }, "–") },
       { key: "item_value_priced_share", label: "Priced", num: true, render: (x) => pct(x.item_value_priced_share) }], d.sessions,
       { id: "sessions", detail: (x) => "Assumptions:\n- " + x.assumptions.join("\n- ") + (x.unpriced_items.length ? "\nUnpriced items: " + x.unpriced_items.join(", ") : "") })));
 });
@@ -2635,8 +2745,16 @@ route("ledger", "Gold Ledger", async () => {
   }
   function manualForm() {
     const amt = h("input", { type: "text", placeholder: "-2g 50s or 10g" }), cat = h("select", {}, ["adjustment", "auction_sale", "auction_purchase", "vendor_sale", "vendor_purchase", "crafting_expense", "consumable", "repair", "training"].map((c) => h("option", { value: c }, c)));
-    return h("form", { class: "inline", onsubmit: async (e) => { e.preventDefault(); try { await post("/api/ledger/manual", { amount: amt.value, category: cat.value, character_id: ch.value || null }); load(); } catch (err) { toast("Couldn't add: " + err.message); } } },
-      h("label", {}, "Amount ", amt), h("label", {}, "Category ", cat), h("button", {}, "Add"));
+    const err = h("div", { class: "field-error", role: "alert" });
+    return h("div", {}, h("form", { class: "inline", novalidate: true, onsubmit: async (e) => {
+      e.preventDefault();
+      const v = amt.value.trim(), copper = parseMoney(v.replace(/^[-−]/, ""));
+      const bad = !v ? "Enter an amount, e.g. 10g, or -2g 50s for money out." : !(copper > 0) ? "Couldn't read that amount. Use e.g. 10g, 1g 20s, -2g 50s or 12000 (copper)." : null;
+      err.textContent = bad || ""; amt.setAttribute("aria-invalid", bad ? "true" : "false");
+      if (bad) return;
+      try { await post("/api/ledger/manual", { amount: v.replace(/^−/, "-"), category: cat.value, character_id: ch.value || null }); load(); }
+      catch (x) { err.textContent = "Couldn't add: " + x.message; } } },
+      h("label", {}, "Amount ", amt), h("label", {}, "Category ", cat), h("button", {}, "Add")), err);
   }
   ch.addEventListener("change", load);
   load();
@@ -2668,14 +2786,67 @@ function salesCard(sl) {
 // ── 10. Portfolio ────────────────────────────────────────────────────────────
 route("portfolio", "Investment Portfolio", async () => {
   const d = await api("/api/portfolio");
-  const item = h("input", { type: "text", placeholder: "item id" }), qty = h("input", { type: "number", placeholder: "qty" }), cost = h("input", { type: "text", placeholder: "unit cost e.g. 12s" });
+  const open = d.positions.filter((r) => r.status === "open"), closed = d.positions.filter((r) => r.status !== "open");
+  const STATUS = { open: "open", sold: "sold", written_off: "written off" };
+  const sellBox = async (r) => {
+    const v = await askBox("Close position: " + (r.name || "item " + r.item_key), [
+      { key: "status", label: "What happened", value: "sold", options: [["sold", "Sold"], ["written_off", "Written off (used, lost, worthless)"]] },
+      { key: "quantity", label: `How many (of ${r.quantity})`, type: "number", value: String(r.quantity), min: 1, width: "100px",
+        check: (x) => { const n = Math.round(+x); return Number.isInteger(+x) && n >= 1 && n <= r.quantity ? null : `Enter a whole number from 1 to ${r.quantity}.`; } },
+      { key: "unit_sale", label: "Price per unit", placeholder: "e.g. 1g 20s", value: r.current_value && r.quantity ? fmtGold(r.current_value / r.quantity) : "",
+        hint: "Ignored for a write-off.", check: (x, all) => all.status === "written_off" || parseMoney(x) > 0 || String(x).trim() === "0" ? null : "Couldn't read that price. Use e.g. 1g 20s or 12000 (copper)." },
+      { key: "sold_via", label: "That price is", value: "ah", options: [["ah", "the AH price (the house's cut comes off)"], ["net", "what I received (after any cut)"]] }],
+      "Close position", "The realised result (what came in minus what you paid) is recorded on the closed position.");
+    if (!v) return;
+    try {
+      const res = await post(`/api/portfolio/${r.position_id}/close`, { status: v.status, quantity: Math.round(+v.quantity),
+        unit_sale: v.status === "sold" ? String(parseMoney(v.unit_sale)) : "0", sold_via: v.sold_via });
+      toast("Closed: realised " + moneyText(res.realized));
+      render({ quiet: true });
+    } catch (e) { toast("Couldn't close: " + e.message); }
+  };
+  const del = async (r) => {
+    if (!await confirmBox(`Remove ${r.name || "item " + r.item_key} × ${r.quantity} from the portfolio? Use this for a position entered by mistake; for a sale use Close.`, "Remove", { title: "Remove position" })) return;
+    try { await post(`/api/portfolio/${r.position_id}/delete`, {}); render({ quiet: true }); } catch (e) { toast("Couldn't remove: " + e.message); }
+  };
+  const actions = (r) => h("span", { class: "row", style: { gap: "4px" } },
+    r.status === "open" ? h("button", { onclick: (e) => { e.stopPropagation(); sellBox(r); }, "aria-label": "Close or sell " + (r.name || "item " + r.item_key) }, "Close…") : null,
+    h("button", { title: "Remove (entered by mistake)", "aria-label": "Remove " + (r.name || "item " + r.item_key), onclick: (e) => { e.stopPropagation(); del(r); } }, "✕"));
+  const base = [{ key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) }, { key: "quantity", label: "Qty", num: true }, { key: "unit_cost", label: "Unit cost", num: true, render: (r) => money(r.unit_cost) },
+    { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) }];
+  // the add form: errors next to the field, not only in a toast
+  const err = h("div", { class: "field-error", role: "alert" });
+  const pick = h("span", { class: "sub" }, "");
+  let picked = null;
+  const finder = itemPicker((it) => { picked = it; pick.textContent = (it.name || "item " + it.item_id) + " #" + it.item_id; err.textContent = ""; });
+  const qty = h("input", { type: "number", min: 1, step: 1, placeholder: "qty", "aria-label": "Quantity", style: { width: "80px" } });
+  const cost = h("input", { type: "text", placeholder: "unit cost e.g. 12s", "aria-label": "Unit cost", style: { width: "140px" } });
+  const submit = async (e) => {
+    e.preventDefault();
+    const n = +qty.value, c = parseMoney(cost.value);
+    const bad = !picked ? "Pick the item first (type its name or id)." : !(Number.isInteger(n) && n > 0) ? "Quantity: a whole number, 1 or more."
+      : !(c > 0 || cost.value.trim() === "0") ? "Unit cost: e.g. 12s, 1g 20s or 12000 (copper)." : null;
+    err.textContent = bad || "";
+    for (const [el, on] of [[qty, /Quantity/.test(bad || "")], [cost, /Unit cost/.test(bad || "")]]) el.setAttribute("aria-invalid", on ? "true" : "false");
+    if (bad) return;
+    try { await post("/api/portfolio", { market_id: state.market, item_key: String(picked.item_id), quantity: n, unit_cost: String(c) }); render({ quiet: true }); }
+    catch (x) { err.textContent = "Couldn't add: " + x.message; }
+  };
   return h("div", { class: "grid" },
-    h("div", { class: "grid g3" }, card("Open cost basis", h("div", { class: "kpi" }, money(d.open_cost))), card("Open value (live prices)", h("div", { class: "kpi" }, money(d.open_value_live)), h("div", { class: "sub" }, d.note)),
-      card("Unrealized", h("div", { class: "kpi" }, money(d.open_value_live - d.open_cost)), h("div", { class: "sub" }, "Before AH cut; stale positions excluded"))),
-    card("Positions", table([{ key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) }, { key: "quantity", label: "Qty", num: true }, { key: "unit_cost", label: "Unit cost", num: true, render: (r) => money(r.unit_cost) },
-      { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) }, { key: "current_value", label: "Value now", num: true, render: (r) => money(r.current_value) },
-      { key: "unrealized", label: "Unrealized", num: true, render: (r) => money(r.unrealized) }, { key: "status", label: "Status" }, { key: "price_observed_at", label: "Price seen", render: (r) => fresh(r.price_observed_at) }], d.positions, { id: "pos", empty: "No positions. Add purchases you're holding as investments." })),
-    card("Add position", h("form", { class: "inline", onsubmit: async (e) => { e.preventDefault(); try { await post("/api/portfolio", { market_id: state.market, item_key: item.value, quantity: +qty.value, unit_cost: cost.value }); render(); } catch (err) { toast("Couldn't add: " + err.message); } } }, item, qty, cost, h("button", {}, "Add"))));
+    h("div", { class: "grid g4" }, card("Open cost basis", h("div", { class: "kpi" }, money(d.open_cost))), card("Open value (live prices)", h("div", { class: "kpi" }, money(d.open_value_live)), h("div", { class: "sub" }, d.note)),
+      card("Unrealized", h("div", { class: "kpi" }, money(d.open_value_live - d.open_cost)), h("div", { class: "sub" }, "Before AH cut; stale positions excluded")),
+      card(["Realised", info("Closed positions: what came in (after the AH cut) minus what you paid. Write-offs count as a loss of their cost.")], h("div", { class: "kpi" }, money(d.realized_total ?? 0)), h("div", { class: "sub" }, `${closed.length} closed position${closed.length === 1 ? "" : "s"}`))),
+    card("Open positions", table(base.concat([{ key: "current_value", label: "Value now", num: true, render: (r) => money(r.current_value) },
+      { key: "unrealized", label: "Unrealized", num: true, render: (r) => money(r.unrealized) }, { key: "price_observed_at", label: "Price seen", render: (r) => fresh(r.price_observed_at) },
+      { key: "act", label: "", render: actions }]), open, { id: "pos", empty: "No open positions. Add items you're holding as investments below." })),
+    closed.length ? card("Closed positions", table(base.concat([{ key: "status", label: "Result", render: (r) => STATUS[r.status] || r.status },
+      { key: "unit_sale", label: "Got per unit", num: true, render: (r) => r.status === "sold" ? money(r.unit_sale) : "" },
+      { key: "realized", label: "Realised", num: true, render: (r) => h("span", { class: (r.realized ?? 0) >= 0 ? "up" : "down" }, money(r.realized)) },
+      { key: "closed_at", label: "Closed", render: (r) => r.closed_at ? new Date(r.closed_at).toLocaleDateString() : "", sortVal: (r) => r.closed_at || 0 },
+      { key: "act", label: "", render: actions }]), closed, { id: "pos.closed", sort: { key: "closed_at", asc: false } })) : null,
+    card("Add position", h("form", { class: "inline", novalidate: true, onsubmit: submit },
+      h("label", {}, "Item ", finder), pick, h("label", {}, "Qty ", qty), h("label", {}, "Unit cost ", cost), h("button", { class: "primary" }, "Add")), err,
+      h("p", { class: "sub" }, "Added at the market selected at the top: " + (state.market ? marketLabel(state.market) : "none"))));
 });
 
 // ── 11. Characters ───────────────────────────────────────────────────────────
@@ -3495,7 +3666,7 @@ route("scorecard", "Signal Scorecard", async () => {
   const st = { win: "ok", loss: "bad", pending: "", "no data": "" };
   return h("div", { class: "grid" },
     h("div", { class: "grid g3" },
-      card("Hit rate", h("div", { class: "kpi" }, d.hit_rate === null ? "n/a" : pct(d.hit_rate)), h("div", { class: "sub" }, `${d.wins} of ${d.evaluated} signals older than ${d.horizon_days} days`)),
+      card(`Up after ${d.horizon_days} days`, h("div", { class: "kpi" }, d.hit_rate === null ? "n/a" : pct(d.hit_rate)), h("div", { class: "sub" }, `${d.wins} of ${d.evaluated} signals, judged at the horizon after the cut` + (d.hindsight_rate == null ? "" : ` (hindsight best: ${pct(d.hindsight_rate)}, optimistic)`))),
       card(`Median return after ${d.horizon_days} days`, h("div", { class: "kpi" }, d.median_return === null ? "n/a" : trend(d.median_return)), h("div", { class: "sub" }, `after the ${pct(d.cut_rate)} cut`)),
       card("Signals recorded", h("div", { class: "kpi" }, String(d.signals.length)), h("div", { class: "sub" }, "from the Alerts feature"))),
     h("p", { class: "note" }, d.note),
@@ -3504,7 +3675,7 @@ route("scorecard", "Signal Scorecard", async () => {
       { key: "title", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_key }, r.title) },
       { key: "entry", label: "Price then", num: true, render: (r) => money(r.entry) },
       { key: "price_at_horizon", label: `After ${d.horizon_days}d`, num: true, render: (r) => money(r.price_at_horizon) },
-      { key: "best_price", label: "Best within", num: true, render: (r) => money(r.best_price ?? r.best_so_far) },
+      { key: "best_price", label: "Best within (hindsight)", num: true, render: (r) => money(r.best_price ?? r.best_so_far) },
       { key: "return_at_horizon", label: "Return", num: true, render: (r) => r.return_at_horizon === undefined ? "" : trend(r.return_at_horizon) },
       { key: "status", label: "Result", render: (r) => h("span", { class: "pill " + (st[r.status] || "") }, r.status) }],
       d.signals, { id: "scorecard", sort: { key: "at", asc: false }, empty: "No BUY signals recorded yet. They're recorded by the Alerts feature from now on." }),

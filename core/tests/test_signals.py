@@ -313,8 +313,8 @@ def test_flip_sizing_accounts_for_impact():
         pytest.skip("fixture builder not importable")
     now = _flip_market(m)
     a = analyse_item(m.repo, m.h, MKT, str(ORE), now + EH)
+    a.demand = {**a.demand, "units_per_day": 10.0, "sizing_per_day": 10.0}
     base, _ = evaluate_flip(m.repo, a, STRATEGIES["aggressive"], house_type="faction", fee_model=FM)
-    a.demand = {**a.demand, "units_per_day": 10.0}
     opp, why = evaluate_flip(m.repo, a, STRATEGIES["aggressive"], house_type="faction", fee_model=FM,
                              impact={"k": 0.6, "source": "default"})
     assert opp is not None, why

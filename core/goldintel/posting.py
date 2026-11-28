@@ -9,7 +9,7 @@ market value) or as a fixed copper amount:
   mode    "match": the cheapest listing's price (on Forever the newest listing at a price sells
           first); "undercut": 1 copper under it.
   keep    leave this many in your bags; cap: post at most this many per item (0 = all).
-  dur     1 = 12 h, 2 = 24 h, 3 = 48 h.
+  dur     the client's duration code 1/2/3 (hours: market/durations.py, assumed 2/8/24 h until seen in game).
 Floors always apply: a vendor's price + 1c, and (if craft_floor) the item's crafting cost.
 Posting v2 (TSM-style deposit protection):
   max_expires  stop reposting an item after this many expiries in a row (no sale in between); 0 = off.
@@ -108,6 +108,8 @@ def cost_floor(cost: float | None, cut_rate: float, deposit: float | None = None
     """The lowest unit price that gets your cost (and the deposit you paid) back after the AH cut."""
     if not cost or cost <= 0:
         return None
+    if not 0 <= cut_rate < 1:
+        raise ValueError("cut_rate must be in [0, 1)")
     return math.ceil((cost + (deposit or 0)) / (1 - cut_rate))
 
 
@@ -119,7 +121,7 @@ def lowest_competitor(listings, rule: dict) -> int | None:
 
 
 def price(rule: dict, usual: int | None, lowest: int | None, vendor: int = 0, craft: int | None = None, *,
-          cost_basis: float | None = None, cut_rate: float = 0.05, deposit: float | None = None,
+          cost_basis: float | None = None, cut_rate: float | None = None, deposit: float | None = None,
           expires: int = 0) -> dict:
     """The same decision the addon makes, for previews in the app. {'action': post|hold, 'price', 'why'}.
     cost_basis/deposit: per unit; expires: expiries in a row since your last sale of the item."""
@@ -133,6 +135,9 @@ def price(rule: dict, usual: int | None, lowest: int | None, vendor: int = 0, cr
         return {"action": "hold", "price": None,
                 "why": f"expired {expires} times in a row: not reposting (rule: stop after {rule['max_expires']})"}
     lo, normal, hi = amt("min", "min_c"), amt("normal", "normal_c"), amt("max", "max_c")
+    if cut_rate is None:                         # house unknown: the conservative default (fees.py)
+        from .fees import DEFAULT_CUT
+        cut_rate = DEFAULT_CUT
     cf = cost_floor(cost_basis, cut_rate, deposit) if rule.get("cost_floor") else None
     floor = max(vendor + 1, (craft or 0) if rule.get("craft_floor") else 0, lo or 0, cf or 0)
     if lowest is None:

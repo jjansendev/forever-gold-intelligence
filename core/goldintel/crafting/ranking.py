@@ -46,14 +46,36 @@ class RankedCraft:
             "shrink": self.shrink, "deposit_risk": self.deposit_risk, "profit_before_deposit": self.profit_before_deposit,
             "reagents": [{"item_id": x.item_id, "quantity": x.quantity, "unit_cost": x.unit_cost, "total": x.total,
                           "method": x.price.method if x.price else None, "source": x.price.source if x.price else None,
-                          "observed_at": x.price.observed_at if x.price else None} for x in r.reagents],
+                          "observed_at": x.price.observed_at if x.price else None, **_leg(x.price)} for x in r.reagents],
             "outputs": [{"item_id": o.item_id, "expected_qty": o.expected_qty, "unit_value": o.unit_value,
                          "disposition": o.disposition, "gross": o.gross, "ah_cut": o.ah_cut, "net": o.net,
+                         **_leg(o.price),
                          **({"raw_unit_value": self.shrink["raw_unit_value"], "raw_net": self.shrink["raw_net"]}
                             if self.shrink and i == 0 else {})}
                         for i, o in enumerate(r.outputs)],
             "explain": r.explain(),
+            # the shared trust fields (market/quote.py): lowest leg's confidence, oldest market leg's age,
+            # weakest basis, every flag
+            **_trust(r),
         }
+
+
+def _leg(pp) -> dict:
+    q = getattr(pp, "quote", None) if pp is not None else None
+    if q is None:
+        return {"basis": None, "conf": pp.confidence if pp is not None else None, "age": None, "flags": []}
+    return {"basis": q.basis, "conf": q.confidence, "age": q.age_s, "flags": list(q.flags), "label": q.label}
+
+
+def _trust(r: CraftResult) -> dict:
+    from ..market.quote import combine
+    legs = [x.price.quote for x in r.reagents if x.price is not None and getattr(x.price, "quote", None) is not None]
+    legs += [o.price.quote for o in r.outputs if o.price is not None and getattr(o.price, "quote", None) is not None]
+    t = combine(legs)
+    if r.complete:
+        t["conf"] = r.confidence
+    t.pop("observed_at", None)
+    return t
 
 
 PRESETS = {
@@ -86,7 +108,7 @@ def rank(repo: SQLiteRepository, history: HistoryService, recipes: list[Recipe],
         demand = a.demand.get("units_per_day")
         sz = a.demand.get("sizing_per_day", demand)
         from ..market.demand import share as dshare
-        days = round(main.qty_min * crafts / (sz * dshare(a.demand)), 1) if sz else None
+        days = round(main.expected()[0] * crafts / (sz * dshare(a.demand)), 1) if sz else None   # expected yield (ENG-020)
         reasons = [f.detail for f in a.flags if f.severity != "info"]
         checks = craft_checks(repo, history, market_id, now, res, a.days_of_history or 0, memo)
         res, shrink = _shrunk(rc, res, checks, output_prices, reagent_prices, fee_model, house_type, crafts,
@@ -174,6 +196,21 @@ def _deposit_risk(repo, market_id: str, now: int, res: CraftResult, a, memo: dic
         cheaper = cheaper_units(current_listings(repo, market_id, a.item_key, a.observed_at), main.unit_value)
     est = risk.assess(market_id, main.item_id, math.ceil(main.expected_qty), a.demand, cheaper)
     before = res.profit
+    # GI-013: an expectation: only the expected share of what you list sells, the rest goes to a vendor
+    sell = risk.sell_through(market_id, main.item_id, math.ceil(main.expected_qty), a.demand, cheaper)
+    if sell.get("fraction") is not None and main.net is not None:
+        from ..market.expiry import expected_value
+        ev = expected_value(main.net, math.ceil(main.expected_qty), sell["fraction"], risk.vendor_sell(main.item_id))
+        est = {**est, "sell_through": {**ev, "basis": sell["basis"], "source": sell["source"]}}
+        if ev["lost"]:
+            res.profit -= ev["lost"]
+            res.margin = res.profit / res.gross_revenue if res.gross_revenue else None
+            res.roi = res.profit / res.material_cost if res.material_cost else None
+        res.assumptions = [x for x in res.assumptions if "assumed 100%" not in x]
+        res.assumptions.append(f"expected sell-through {sell['fraction']:.0%} ({sell['basis']}): "
+                               f"{ev['lost']}c off the profit (unsold units at the vendor price)")
+    else:
+        res.assumptions.append("theoretical: " + (sell.get("basis") or "sell-through not estimated"))
     if est.get("known") and est["cost"]:
         res.profit -= est["cost"]
         res.margin = res.profit / res.gross_revenue if res.gross_revenue else None

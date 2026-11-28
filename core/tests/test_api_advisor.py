@@ -384,7 +384,9 @@ def test_cart_saved_sent_and_counted(app):
     from goldintel.companion.datafile import build
     from goldintel.services import Services
     d = build(Services(repo))
+    trust = {k: d["cart"][0].pop(k) for k in ("cf", "ag", "fl", "vd") if k in d["cart"][0]}
     assert d["cart"] == [{"k": "c1", "id": 2589, "q": 15, "max": 100, "at": "horde", "to": "neutral", "s": 200, "g": "cross"}]
+    assert trust["cf"] == 0 and "x" in trust["fl"] and trust["vd"] == "!"     # no price there: flagged (TRU-016)
     from goldintel.companion.importer import import_export
     import_export(repo, b'GoldIntelDB = { ["schema"] = 1, ["cartBought"] = { ["c1"] = 10, ["gone"] = 3 } }')
     v = call(app, "GET", "/api/cart")

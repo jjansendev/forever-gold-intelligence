@@ -231,8 +231,11 @@ class App:
         r("GET", r"/api/characters/worth", self.characters_worth)
         r("GET", r"/api/portfolio", lambda s, q, b: s.portfolio())
         r("POST", r"/api/portfolio", self.add_position)
+        r("POST", r"/api/portfolio/(?P<pid>\d+)/close", self.close_position)
+        r("POST", r"/api/portfolio/(?P<pid>\d+)/delete", self.delete_position)
         r("GET", r"/api/watchlist", self.watchlist)
         r("POST", r"/api/watchlist", self.add_watch)
+        r("POST", r"/api/watchlist/delete", self.del_watch)
         r("GET", r"/api/alerts", lambda s, q, b: s.repo.query("SELECT * FROM price_alert ORDER BY created_at DESC"))
         r("POST", r"/api/alerts", self.add_alert)
         r("POST", r"/api/alerts/(?P<aid>\d+)/delete", self.del_alert)
@@ -689,6 +692,7 @@ class App:
                           max_share=min(1.0, max(0.05, float(share))) if share else 0.5,
                           use_held=q.get("use_held", "1") != "0", plan_profession=q.get("profession") or None,
                           include_unverified=q.get("unverified") == "1",
+                          include_unlisted=q.get("unlisted") == "1",
                           exclude={int(x) for x in (q.get("exclude") or "").split(",") if x.strip().isdigit()},
                           prefer={int(x) for x in (q.get("prefer") or "").split(",") if x.strip().isdigit()},
                           max_crafts=(_int(q, "max_crafts") or None))
@@ -944,6 +948,74 @@ class App:
             s.repo.commit()
         return {"ok": True}
 
+    CLOSE_STATUS = ("sold", "written_off")
+
+    def close_position(self, s, q, b, pid):
+        """Close (part of) an open position: sold at a unit price, or written off (realised result
+        recorded on the closed row). unit_sale is what you got per unit; with sold_via "ah" it's the
+        AH price and the house's AH cut comes off (rounded down per unit: never more than you got).
+        A partial close splits the position: the closed units become their own row."""
+        d = _json(b)
+        pos = s.repo.one("SELECT * FROM portfolio_position WHERE position_id=?", (int(pid),))
+        if pos is None:
+            raise ApiError(404, "no such position")
+        if pos["status"] != "open":
+            raise ApiError(409, "that position is already closed")
+        status = d.get("status") or "sold"
+        if status not in self.CLOSE_STATUS:
+            raise ApiError(400, "status must be sold or written_off")
+        qty = d.get("quantity")
+        try:
+            qty = pos["quantity"] if qty in (None, "") else int(qty)
+        except (TypeError, ValueError):
+            raise ApiError(400, "quantity must be a whole number") from None
+        if not 1 <= qty <= pos["quantity"]:
+            raise ApiError(400, f"quantity must be 1-{pos['quantity']}")
+        unit = 0
+        if status == "sold":
+            try:
+                raw = d["unit_sale"]
+                unit = int(raw) if isinstance(raw, int) and not isinstance(raw, bool) else parse_money(str(raw))
+            except (KeyError, ValueError, TypeError):
+                raise ApiError(400, "unit_sale: the price you sold at per unit, e.g. 1g 20s") from None
+            if unit < 0:
+                raise ApiError(400, "unit_sale can't be negative")
+            via = d.get("sold_via") or "ah"
+            if via not in ("ah", "net"):
+                raise ApiError(400, "sold_via must be ah (AH price, cut taken off) or net (what you received)")
+            if via == "ah" and unit:
+                from ..fees import ah_cut
+                from ..services import FEES
+                unit -= ah_cut(unit, s.house_type(pos["market_id"]), FEES)[0]
+        closed_at = _int(d, "closed_at") or self.clock()
+        if closed_at < pos["acquired_at"]:
+            raise ApiError(400, "closed_at is before the position was acquired")
+
+        def write():
+            c = s.repo.conn
+            if qty == pos["quantity"]:
+                c.execute("UPDATE portfolio_position SET status=?, closed_at=?, unit_sale=? WHERE position_id=? AND status='open'",
+                          (status, closed_at, unit, pos["position_id"]))
+                return pos["position_id"]
+            c.execute("UPDATE portfolio_position SET quantity=quantity-? WHERE position_id=? AND status='open' AND quantity>?",
+                      (qty, pos["position_id"], qty))
+            cur = c.execute("INSERT INTO portfolio_position (character_id, market_id, item_key, quantity, unit_cost, acquired_at, "
+                            "status, closed_at, unit_sale, source) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                            (pos["character_id"], pos["market_id"], pos["item_key"], qty, pos["unit_cost"], pos["acquired_at"],
+                             status, closed_at, unit, pos["source"]))
+            return cur.lastrowid
+        closed_id = self._user_write(s, write, "position close")
+        return {"ok": True, "position_id": closed_id, "unit_sale": unit,
+                "realized": (unit - pos["unit_cost"]) * qty}
+
+    def delete_position(self, s, q, b, pid):
+        """Remove a position entered by mistake (open or closed). Closing is for real sales."""
+        if s.repo.one("SELECT 1 FROM portfolio_position WHERE position_id=?", (int(pid),)) is None:
+            raise ApiError(404, "no such position")
+        self._user_write(s, lambda: s.repo.conn.execute("DELETE FROM portfolio_position WHERE position_id=?", (int(pid),)),
+                         "position removal")
+        return {"ok": True}
+
     def watchlist(self, s, q, b):
         out = []
         for w in s.repo.query("SELECT * FROM watchlist ORDER BY created_at DESC"):
@@ -954,12 +1026,27 @@ class App:
 
     def add_watch(self, s, q, b):
         d = _json(b)
-        if s.repo.get_market(d.get("market_id", "")) is None:
+        if s.repo.get_market(str(d.get("market_id") or "")) is None:
             raise ApiError(400, "unknown market")
+        key = str(d.get("item_key") or "").strip()
+        if not key or len(key) > 64:
+            raise ApiError(400, "item_key is required")
         with self.write_lock:
             s.repo.conn.execute("INSERT OR REPLACE INTO watchlist (market_id, item_key, created_at) VALUES (?,?,?)",
-                                (d["market_id"], str(d["item_key"]), self.clock()))
+                                (d["market_id"], key, self.clock()))
             s.repo.commit()
+        return {"ok": True}
+
+    def del_watch(self, s, q, b):
+        """Stop watching an item at one market (GI-096: there was no way to remove one)."""
+        d = _json(b)
+        mk, key = str(d.get("market_id") or ""), str(d.get("item_key") or "")
+        if not mk or not key:
+            raise ApiError(400, "market_id and item_key are required")
+        n = self._user_write(s, lambda: s.repo.conn.execute("DELETE FROM watchlist WHERE market_id=? AND item_key=?",
+                                                            (mk, key)).rowcount, "watchlist change")
+        if not n:
+            raise ApiError(404, "that item isn't on your watchlist")
         return {"ok": True}
 
     def add_alert(self, s, q, b):
@@ -1277,8 +1364,9 @@ class App:
         from .. import posting
         rules = posting.load(s.repo)
         names = s.names(list(rules["items"]))
+        from ..market import durations
         return {"rules": rules, "classes": {str(k): v for k, v in posting.CLASSES.items()}, "defaults": posting.DEFAULT,
-                "item_names": names}
+                "item_names": names, "durations": durations.table(s.repo)}
 
     def set_post_rules(self, s, q, b):
         from .. import posting

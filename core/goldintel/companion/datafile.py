@@ -5,8 +5,10 @@ at login and on each UI reload (which is what the addon's "Save now" does). So t
 file into Interface/AddOns/GoldIntel/ whenever its data changes; the next reload picks it up.
 
 Per market (faction houses and the Neutral house) it carries, for every item with recent prices:
-  "mv,min,dpd,med,sig"  market value, current cheapest (copper; blank if no current scan),
-                        demand units/day (blank if unknown), 30-day median, signal letter
+  "mv,min,dpd,med,sig,..."  market value, current cheapest (copper; blank if no current scan),
+                        demand units/day (blank if unknown), N-day median (N up to 30), signal letter,
+                        then the trust fields (format minor `vm` 1; companion/trustexport.py): the app's
+                        resale (sell quote), buy verdict, confidence, age, basis, flags, N, demand lo80
 plus short lists for the AH panel (deals, Neutral/faction flips, vendor flips, the shopping list,
 the watchlist) and crafting cost/profit per known recipe. Every number has the same meaning and
 caveats as on the dashboard; the file is regenerated, never edited by hand.
@@ -89,25 +91,31 @@ def drop_data(repo) -> dict:
     return out
 
 
-def bulk_items(repo, svc, market_id: str, keys: list[str], sig: dict, now: int) -> tuple[dict, int]:
+def bulk_items(repo, svc, market_id: str, keys: list[str], sig: dict, now: int,
+               trust_out: dict | None = None) -> tuple[dict, int]:
     """Tooltip prices for thousands of items in a few set queries (per-item analyses took minutes on a
     big database): market value and cheapest from the newest scan of each scope (up to 12 h old),
-    30-day median of daily market values, sales/day, and a buy/stockpile signal."""
-    from statistics import median
-
+    the median of daily market values (with its true number of days), sales/day, a buy/stockpile signal,
+    and the trust fields (companion/trustexport.py: the app's sell quote, verdict, confidence, age,
+    basis, flags, demand lo80 + trust; GI-004, GI-040)."""
     from ..market.demand import estimate_market
     from ..market.history import NEWEST_SCAN_MAX_MS
+    from ..market.quote import TrustModel
     from ..market.stats import Listing, snapshot_stats
+    from . import trustexport as TX
     want = set(keys)
     batches = repo.query("""SELECT scope, MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND complete=1
                             AND status='ok' AND source!='ahfyi' AND observed_at BETWEEN ? AND ? GROUP BY scope""",
                          (market_id, now - NEWEST_SCAN_MAX_MS, now))
     listings: dict[str, tuple[int, list]] = {}
+    src: dict[str, str | None] = {}
     for b in batches:
-        ids = [r["batch_id"] for r in repo.query("SELECT batch_id FROM ingest_batch WHERE market_id=? AND scope=? "
-                                                 "AND observed_at=? AND complete=1", (market_id, b["scope"], b["t"]))]
+        rows = repo.query("SELECT batch_id, source FROM ingest_batch WHERE market_id=? AND scope=? "
+                          "AND observed_at=? AND complete=1", (market_id, b["scope"], b["t"]))
+        ids = [r["batch_id"] for r in rows]
         if not ids:
             continue
+        bsrc = rows[0]["source"]
         for r in repo.query(f"SELECT item_key, unit_buyout, quantity, listing_count FROM auction_observation "
                             f"WHERE batch_id IN ({','.join('?' * len(ids))}) AND unit_buyout IS NOT NULL", ids):
             k = r["item_key"]
@@ -116,32 +124,59 @@ def bulk_items(repo, svc, market_id: str, keys: list[str], sig: dict, now: int) 
             cur = listings.get(k)
             if cur is None or cur[0] < b["t"]:
                 listings[k] = (b["t"], [])
+                src[k] = bsrc
                 cur = listings[k]
             if cur[0] == b["t"]:
                 cur[1].append(Listing(r["unit_buyout"], r["quantity"], r["listing_count"]))
     today = now // 86_400_000
-    hist: dict[str, list[int]] = {}
-    for r in repo.query("SELECT item_key, market_value FROM price_daily WHERE market_id=? AND day BETWEEN ? AND ? "
-                        "AND market_value > 0", (market_id, today - 30, today)):
-        if r["item_key"] in want:
-            hist.setdefault(r["item_key"], []).append(r["market_value"])
+    hist: dict[str, list[tuple[int, int]]] = {}
+    units: dict[str, list[int]] = {}
+    snaps: dict[str, int] = {}
+    for r in repo.query("SELECT item_key, day, market_value, units_listed, snapshots FROM price_daily WHERE market_id=? "
+                        "AND day BETWEEN ? AND ? AND market_value > 0 ORDER BY day", (market_id, today - 30, today)):
+        k = r["item_key"]
+        if k in want:
+            hist.setdefault(k, []).append((r["day"], r["market_value"]))
+            units.setdefault(k, []).append(r["units_listed"] or 0)
+            if r["day"] == today:
+                snaps[k] = r["snapshots"] or 1          # snapshots today: the 24 h sample, from the rollup
     dem = estimate_market(repo, market_id, now, keys=want)
-    items, latest = {}, 0
+    model = TrustModel(repo, getattr(svc, "h", None), market_id, now)
+    rows_t: dict[int, tuple[list, dict]] = {}
+    latest = 0
+    from statistics import median as _median
     for k in keys:
         st = snapshot_stats(listings[k][1], svc.h.floor_fraction) if k in listings else None
-        mv = st.market_value if st else None
         hv = hist.get(k) or []
-        med = int(median(hv)) if len(hv) >= 3 else None
+        if (st is None or st.market_value is None) and len(hv) < 3:
+            continue
+        us = units.get(k)
+        t = TX.item_trust(model, k, st=st if st and st.market_value is not None else None,
+                          observed_at=listings[k][0] if k in listings else None, source=src.get(k), hv_days=hv,
+                          units_usual=_median(us) if us else None, snapshots=snaps.get(k, 1), demand=dem.get(k), now=now,
+                          seen_at=lambda k=k: repo.latest_snapshot_time(market_id, k, now))
+        mv, med = t["mv"], t["med"]
         if mv is None and med is None:
             continue
         s = sig.get(k)
         if not s and mv and med and len(hv) >= 14 and mv <= 0.8 * med:
             s = "STOCKPILE"
-        items[int(k)] = ",".join((_n(mv), _n(st.min_unit if st else None),
-                                  _n((dem.get(k) or {}).get("units_per_day")), _n(med), SIG.get(s, "")))
+        rows_t[int(k)] = ([_n(mv), _n(st.min_unit if st else None), _n((dem.get(k) or {}).get("units_per_day")),
+                           _n(med), SIG.get(s, "")], t)
         if k in listings:
             latest = max(latest, listings[k][0])
+    tr = TX.house_defaults(t for _, t in rows_t.values())
+    items = {iid: TX.item_row(legacy, t, latest, now, _n, tr) for iid, (legacy, t) in rows_t.items()}
+    if trust_out is not None:
+        trust_out["tr"] = tr
     return items, latest
+
+
+def newest_scan(repo, market_id: str, now: int) -> int:
+    """The newest complete scan of a house, however old (TRU-014: the game always shows how old it is)."""
+    r = repo.one("SELECT MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND complete=1 AND status='ok' "
+                 "AND source!='ahfyi' AND observed_at<=?", (market_id, now))
+    return int(r["t"] or 0) if r else 0
 
 
 def build(svc, now: int | None = None) -> dict:
@@ -150,7 +185,8 @@ def build(svc, now: int | None = None) -> dict:
     repo = svc.repo
     today = epoch_day(now)
     from .importer import ack_for_addon
-    out: dict = {"v": FORMAT, "t": now // 1000, "markets": {}, "vendor": {}, "recipes": {},
+    from .trustexport import FORMAT_MINOR, row_fields
+    out: dict = {"v": FORMAT, "vm": FORMAT_MINOR, "t": now // 1000, "markets": {}, "vendor": {}, "recipes": {},
                  "ext": {"v": EXT_VERSION}, "ack": ack_for_addon(repo)}
     from ..market.disenchant import DisenchantTable
     de_table = DisenchantTable(repo)
@@ -182,11 +218,14 @@ def build(svc, now: int | None = None) -> dict:
             log.warning("datafile flips %s: %s", m, e)
             fl = {"opportunities": [], "signals": []}
         sig = {s["item_key"]: s["signal"] for s in fl["signals"]}
-        items, latest = bulk_items(repo, svc, m, keys, sig, now)
-        mk: dict = {"id": m, "t": latest // 1000, "items": items,
+        trust: dict = {}
+        items, latest = bulk_items(repo, svc, m, keys, sig, now, trust)
+        # t: the newest scan of the house, however old (TRU-014); cur=0: none is current (<= 12 h)
+        mk: dict = {"id": m, "t": max(latest, newest_scan(repo, m, now)) // 1000, "cur": 1 if latest else 0,
+                    "items": items, "tr": trust.get("tr") or {},
                     "deals": [{"id": int(o["item_key"]), "n": o.get("name") or "", "b": o["buy_below"],
                                "u": o["units_available"], "s": o["expected_resale_unit"], "p": o["expected_net_profit"],
-                               **({"pv": 1} if o.get("provisional") else {})}
+                               **({"pv": 1} if o.get("provisional") else {}), **row_fields(o)}
                               for o in [x for x in fl["opportunities"] if not x.get("demoted")][:25]
                               if _ID.match(o["item_key"])],
                     "watch": [int(r["item_key"]) for r in repo.query("SELECT item_key FROM watchlist WHERE market_id=?", (m,))
@@ -199,7 +238,8 @@ def build(svc, now: int | None = None) -> dict:
                 cx = []
             mk["cross"] = [{"id": int(o["item_key"]), "n": o.get("name") or "",
                             "from": "n" if o["direction"].startswith("neutral") else kind[0],
-                            "b": o["buy_below"], "s": o["sell_unit"], "u": o["units"], "p": o["profit"]}
+                            "b": o["buy_below"], "s": o["sell_unit"], "u": o["units"], "p": o["profit"],
+                            **({"th": 1} if o.get("theoretical") else {}), **row_fields(o)}     # th: no demand evidence (GI-013)
                            for o in cx if _ID.match(o["item_key"])]
         try:
             vf = svc.vendor_flips_both(m)
@@ -224,11 +264,15 @@ def build(svc, now: int | None = None) -> dict:
         for r in cr:
             if r.get("complete") and r.get("material_cost") is not None:
                 out_id = (r.get("outputs") or [{}])[0].get("item_id") or 0
-                rec[int(r["recipe_id"])] = f"{int(r['material_cost'])},{int(r['profit'] or 0)},{int(out_id)}"
+                # cost,profit,output[,conf %,code,age min]: the craft's weakest leg (market/quote.py combine)
+                tf = row_fields(r) if r.get("conf") is not None else None
+                rec[int(r["recipe_id"])] = (f"{int(r['material_cost'])},{int(r['profit'] or 0)},{int(out_id)}"
+                                            + (f",{tf['cf']},{tf['fl']},{tf.get('ag', '')}" if tf else ""))
         mk["recipes"] = rec
         _extras(svc, m, kind, mk, None)
         out["markets"][kind] = mk
-    for r in repo.query("SELECT item_id, MIN(price) p FROM vendor_price GROUP BY item_id"):
+    # "Vendor sells for": unlimited stock at a gold price only (GI-044: not limited-stock items, not 0c tokens)
+    for r in repo.query("SELECT item_id, MIN(price) p FROM vendor_price WHERE limited=0 AND price>0 GROUP BY item_id"):
         if r["p"]:
             out["vendor"][int(r["item_id"])] = int(r["p"])
     _extras(svc, None, None, None, out)
@@ -263,8 +307,9 @@ def shopping_for(svc, market_id: str) -> list | None:
         return None
     try:
         sl = svc.shopping_list(market_id, wants, craft_intermediates=bool(repo.get_setting("shopping.craft", True)))
+        from .trustexport import row_fields
         return [{"id": int(x["item"]), "q": x["qty"], "max": x.get("max_unit") or 0,
-                 "src": x.get("source") or ""} for x in sl["buy"]]
+                 "src": x.get("source") or "", **(row_fields(x) if x.get("source") == "AH" else {})} for x in sl["buy"]]
     except Exception as e:  # noqa: BLE001
         log.warning("datafile shopping %s: %s", market_id, e)
         return None
@@ -272,7 +317,7 @@ def shopping_for(svc, market_id: str) -> list | None:
 
 # Top-level keys that come from what you set in the app (cart, rules, plans), not from prices.
 # Sending the cart rewrites only these into the last full build: seconds, not minutes.
-USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "post", "cb", "xs", "snipe", "route")
+USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "post", "cb", "xs", "snipe", "route", "fees", "durations")
 
 
 def user_state(svc, now: int) -> dict:
@@ -292,7 +337,17 @@ def user_state(svc, now: int) -> dict:
         out["cart"] = [{"k": c["k"], "id": int(c["id"]), "q": int(c["q"]), "max": int(c["max"]), "at": c["from"],
                         "to": c.get("to") or "", "s": int(c.get("sell") or 0), "g": c.get("group") or "cross",
                         **({"w": c["why"]} if c.get("why") else {})} for c in cart]
+        try:                     # per-row confidence and age where it's bought (TRU-016)
+            from .trustexport import cart_trust, market_ids
+            for i, f in cart_trust(svc, cart, market_ids(repo, epoch_day(now)), now).items():
+                out["cart"][i].update(f)
+        except Exception as e:  # noqa: BLE001 - the cart still goes to the game without them
+            log.warning("datafile cart trust: %s", e)
     from .. import posting
+    from ..fees import for_addon as fees_for_addon
+    out["fees"] = fees_for_addon()               # the AH cut table (fees.py is the one source, GI-061)
+    from ..market import durations
+    out["durations"] = durations.for_addon(repo)  # duration codes -> hours, and whether that's assumed (GI-015)
     out["post"] = posting.for_addon(posting.load(repo))
     try:                         # posting v2: cost basis (floor) and expiries in a row (stop reposting)
         out.update(posting.for_addon_v2(svc, now))

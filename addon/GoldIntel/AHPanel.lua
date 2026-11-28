@@ -393,19 +393,27 @@ function ns.postPrice(itemID, kind)
   if sp.action == "post" then
     out = { price = sp.price, why = sp.why .. (lowest and (" (" .. ns.money(lowest) .. ")") or "") }
   else
+    -- the usual price as the app's posting rules define it (posting.py: the median, else the market value)
     local usual = e.med or e.mv
     if not usual then return nil end
     local cat = GoldIntelDB.items[itemID]
-    out = { price = math.max(usual, (cat and cat.sell or 0) + 1), why = "the cheapest listing is far below the usual price; posting at the 30-day level",
+    out = { price = math.max(usual, (cat and cat.sell or 0) + 1),
+            why = "the cheapest listing is far below the usual price; posting at the " .. (e.med and string.lower(D.medianLabel(e)) or "market value") .. " level",
             warn = "Your rules say hold: consider waiting until the cheap listings sell." }
   end
   if ns.ignoredShort(itemID) then
     out.why = out.why .. string.format("\nIgnored %d cheaper auction(s) about to expire (under 30 min left)", A.othersShort[itemID] or 0)
   end
   if e.dpd then
-    out.why = out.why .. string.format("\nSells about %s a day here (estimate, upper bound)%s",
-      e.dpd >= 10 and tostring(math.floor(e.dpd + 0.5)) or tostring(e.dpd),
-      e.dpd < 1 and ": post a few at a time" or string.format(": up to ~%d covers 2 days", math.max(1, math.floor(e.dpd * 2 * 0.25 + 0.5))))
+    -- sizing on the low end of the app's 80% range when the file has it (TRU-009), else a quarter of the estimate
+    local size = e.lo and math.max(1, math.floor(e.lo * 2 + 0.5)) or math.max(1, math.floor(e.dpd * 2 * 0.25 + 0.5))
+    out.why = out.why .. string.format("\nSells about %s a day here (estimate%s)%s",
+      e.dpd >= 10 and tostring(math.floor(e.dpd + 0.5)) or tostring(e.dpd), e.dt and (", trust " .. e.dt) or "",
+      e.dpd < 1 and ": post a few at a time" or string.format(": up to ~%d covers 2 days", size))
+  end
+  local r = D.resale(e, kind)
+  if r and r.trust and r.vd == "no" and r.why ~= "" then
+    out.warn = (out.warn and (out.warn .. " ") or "") .. "Market: " .. r.why .. "."
   end
   if e.sig == "H" or e.sig == "A" then
     out.warn = (out.warn and (out.warn .. " ") or "") .. "Gold Intel's signal: " .. D.SIGNALS[e.sig] .. "."
@@ -472,23 +480,42 @@ end
 
 -- ── the lists (shown by the Gold Intel window's Buy, Cart, Sell, My auctions and Snipe pages) ──
 
+-- A row's trust note (deals, flips, cart, shopping): why it's marked "~", or nil when it's solid.
+function ns.rowTrustNote(t, provisional)
+  if not t then
+    return provisional and "Provisional: under 7 days of price history. Check the price before buying." or nil
+  end
+  local why = D.why(t.flags, t.listings)
+  if t.flags and t.flags.over_max then why = (why ~= "" and (why .. ", ") or "") .. "the cheapest now costs more than your max" end
+  if t.vd == "ok" and why == "" then return nil end
+  local head = t.vd == "no" and "Don't trust this price: " or "Check the price before buying: "
+  return head .. (why ~= "" and why or "low confidence") .. string.format(" (confidence %d%%, %s).",
+    math.floor((t.conf or 0) * 100 + 0.5), ns.ago(t.age))
+end
+
 local function rowsFor(which)
   local here, home = D.currentKind(), D.playerKind()
   local m, hm = D.market(here), D.market(home)
   local out = {}
   if which == "Deals" then
     for _, d in ipairs(m and m.deals or {}) do
-      out[#out + 1] = { id = d.id, max = d.b, want = d.u, left = (d.pv and "~ " or "") .. d.n, profit = d.p, price = d.b,
-                        right = "buy <= " .. ns.money(d.b) .. "  +" .. ns.money(d.p),
-                        note = d.pv and "Provisional: under 7 days of price history. Check the price before buying." or nil }
+      local t = D.rowTrust(d, here)
+      local badge = t and ns.trustBadge(t) or ""
+      local warn = t and t.vd ~= "ok"
+      out[#out + 1] = { id = d.id, max = d.b, want = d.u, left = ((d.pv or warn) and "~ " or "") .. d.n, profit = d.p, price = d.b,
+                        right = "buy <= " .. ns.money(d.b) .. "  +" .. ns.money(d.p) .. (badge ~= "" and ("  " .. badge) or ""),
+                        note = ns.rowTrustNote(t, d.pv) }
     end
   elseif which == "Flips" then
     for _, c in ipairs(hm and hm.cross or {}) do
       local buyHere = (here == "neutral") == (c.from == "n")
       local where = c.from == "n" and (home == "horde" and "Horde" or "Alliance") or "Neutral"
       if buyHere then
-        out[#out + 1] = { id = c.id, max = c.b, want = c.u, left = c.n, profit = c.p, price = c.b,
-                          right = "buy <= " .. ns.money(c.b) .. " -> " .. where .. " " .. ns.money(c.s) }
+        local t = D.rowTrust(c, here)
+        local badge = t and ns.trustBadge(t) or ""
+        out[#out + 1] = { id = c.id, max = c.b, want = c.u, left = ((t and t.vd ~= "ok") and "~ " or "") .. c.n, profit = c.p, price = c.b,
+                          right = "buy <= " .. ns.money(c.b) .. " -> " .. where .. " " .. ns.money(c.s) .. (badge ~= "" and ("  " .. badge) or ""),
+                          note = ns.rowTrustNote(t) }
       end
     end
   elseif which == "Vendor" then
@@ -519,15 +546,19 @@ local function rowsFor(which)
         table.insert(byGroup[g].rest, { id = c.id, left = c.q .. "x " .. name, color = C.good, right = "bought",
                                         note = label .. ": all " .. c.q .. " bought" .. why .. "." })
       else
+        local t = D.rowTrust(c, here)
+        local badge = t and ns.trustBadge(t) or ""
         local right = "<= " .. ns.money(c.max)
         if g == "cross" then right = right .. " -> " .. (HOUSE[c.to] or c.to)
         elseif g == "vendor" then right = right .. ", vendor " .. ns.money(c.s or 0)
         elseif (c.s or 0) > 0 and g ~= "craft" and g ~= "shuffle" then right = right .. ", sell ~" .. ns.money(c.s) end
+        local tn = ns.rowTrustNote(t)
         table.insert(byGroup[g].now, { id = c.id, max = c.max, want = left, cart = true,
-          left = left .. "x " .. name .. (left < c.q and (" (" .. (c.q - left) .. " bought)") or ""), right = right,
+          left = ((t and t.vd ~= "ok") and "~ " or "") .. left .. "x " .. name .. (left < c.q and (" (" .. (c.q - left) .. " bought)") or ""),
+          right = right .. (badge ~= "" and ("  " .. badge) or ""),
           note = label .. why .. ": buy up to " .. left .. " at " .. ns.money(c.max) .. " or less"
             .. (g == "cross" and (", then sell at " .. (HOUSE[c.to] or c.to) .. ((c.s or 0) > 0 and (" " .. ns.money(c.s)) or "")) or "")
-            .. ". Click, then Buy." })
+            .. ". Click, then Buy." .. (tn and (" " .. tn) or "") })
       end
     end
     for _, g in ipairs(CART_ORDER) do
@@ -543,8 +574,12 @@ local function rowsFor(which)
       out[#out + 1] = { header = true, left = "Shopping list", color = C.gold, right = "", note = "From the app's Shopping List page." }
     end
     for _, s in ipairs(hm and hm.shopping or {}) do
-      out[#out + 1] = { id = s.id, max = s.src ~= "vendor" and s.max or nil, want = s.q, left = s.q .. "x " .. ns.itemName(s.id),
-                        right = (s.src == "vendor" and "vendor " or "<= ") .. ns.money(s.max) }
+      local t = s.src ~= "vendor" and D.rowTrust(s, home) or nil
+      local badge = t and ns.trustBadge(t) or ""
+      out[#out + 1] = { id = s.id, max = s.src ~= "vendor" and s.max or nil, want = s.q,
+                        left = ((t and t.vd ~= "ok") and "~ " or "") .. s.q .. "x " .. ns.itemName(s.id),
+                        right = (s.src == "vendor" and "vendor " or "<= ") .. ns.money(s.max) .. (badge ~= "" and ("  " .. badge) or ""),
+                        note = ns.rowTrustNote(t) }
     end
   elseif which == "Snipe" then
     return ns.sniperRows()

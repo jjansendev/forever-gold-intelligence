@@ -20,9 +20,9 @@ def item_value(svc, market_id: str | None, item_id: int, vendor_sell: int | None
             return {"unit": int(pv.value), "basis": "ah_now", "observed_at": pv.observed_at}
         s = svc.h.summary(market_id, key, epoch_day(now))
         if s.get("median_30d"):
-            last = s.get("last_day")
+            # dated by the newest raw observation behind the median, never the end of its day (GI-002)
             return {"unit": int(s["median_30d"]), "basis": "ah_median",
-                    "observed_at": (last + 1) * 86_400_000 if last is not None else None,
+                    "observed_at": svc.h.median_observed_at(market_id, key, s.get("last_day"), now),
                     "days": s.get("days_of_history")}
     if vendor_sell:
         return {"unit": int(vendor_sell), "basis": "vendor", "observed_at": None}

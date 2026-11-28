@@ -425,6 +425,7 @@ def test_planner_starts_the_recipe_download_in_the_background(tmp_path, monkeypa
         r.conn.commit()
         return "offline"
     monkeypatch.setattr(hub, "ensure_recipe_catalog", slow_ensure)
+    monkeypatch.setattr(catalog_fetch, "BUNDLED", None)   # no bundled snapshot: the download path (P3-08 test covers it)
     done = threading.Event()
     catalog_fetch.ON_DONE.append(done.set)
     try:

@@ -9,8 +9,9 @@
 <body>
 <div id="sample-banner" hidden>SAMPLE DATA — development database with synthetic values. Not real market data.</div>
 <div class="shell">
-  <nav id="nav">
+  <nav id="nav" aria-label="Pages">
     <div class="brand"><span class="coin"></span>Gold Intel<small>WoW: Forever</small></div>
+    <button id="nav-toggle" class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
     <a href="#/overview">Overview</a>
     <a href="#/alerts">Alerts</a>
     <a href="#/cart">Cart</a>
@@ -51,14 +52,14 @@
   </nav>
   <main>
     <header class="topbar">
-      <h1 id="page-title">Overview</h1>
+      <h1 id="page-title" tabindex="-1">Overview</h1>
       <div class="topbar-right">
         <div class="finder"><input id="finder" type="search" placeholder="Find an item…  ( / )" autocomplete="off" aria-label="Find an item"><div id="finder-list" class="finder-list" hidden></div></div>
         <label>Market <select id="market-select"></select></label>
         <span id="freshness" class="pill"></span>
       </div>
     </header>
-    <section id="view" aria-live="polite"></section>
+    <section id="view" aria-labelledby="page-title"></section>
   </main>
 </div>
 <script src="app.js"></script>

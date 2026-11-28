@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from ..db.repository import SQLiteRepository
 from ..fees import FeeModel, ah_cut
+from ..fees import cut_rate as _cut_rate
 from ..market.analysis import ItemAnalysis, current_listings
 from ..market.history import HistoryService
 
@@ -26,17 +27,25 @@ class Strategy:
     description: str
 
 
+# Minimum confidences are on the shared trust model's scale (market/quote.py: source x real snapshots in
+# 24 h x depth x age x history days x demand trust x spread). Calibrated so that (GI-014, ENG-001):
+#   official data with 4+ snapshots a day, deep, fresh, 14+ days, rough demand, stable    ~0.75-0.8
+#   your addon scans twice a day, deep, fresh, 7-14 days, scan-churn ("poor") demand      ~0.43-0.50
+#   the same seen once in 24 h, or thin (a couple of listings), or hours old              well under 0.4
+# conservative/commodity need frequent snapshots (Blizzard data or 4+ scans a day); balanced works on
+# twice-daily addon scans; every strategy can fire on an ideal market (test_strategies_can_fire.py).
 STRATEGIES: dict[str, Strategy] = {s.name: s for s in (
     Strategy("conservative", 0.30, 0.10, 0.6, 14, 3, True, "Liquid items, low volatility, 30%+ ROI after fees"),
-    Strategy("balanced", 0.20, 0.20, 0.5, 7, 7, True, "Moderate ROI and volatility"),
-    Strategy("aggressive", 0.10, 0.40, 0.4, 7, 14, False, "Lower margins, more volatile items"),
-    Strategy("commodity", 0.08, 0.15, 0.6, 7, 2, True, "High-volume stackables, thin margins, fast turnover"),
-    Strategy("rare", 0.50, 0.60, 0.3, 3, 30, False, "Slow, expensive items; big margins required"),
-    Strategy("long_term", 0.25, 0.30, 0.4, 30, None, False, "Buy below long-run median and hold"),
+    Strategy("balanced", 0.20, 0.20, 0.4, 7, 7, True, "Moderate ROI and volatility"),
+    Strategy("aggressive", 0.10, 0.40, 0.3, 7, 14, False, "Lower margins, more volatile items"),
+    Strategy("commodity", 0.08, 0.15, 0.55, 7, 2, True, "High-volume stackables, thin margins, fast turnover"),
+    Strategy("rare", 0.50, 0.60, 0.25, 3, 30, False, "Slow, expensive items; big margins required"),
+    Strategy("long_term", 0.25, 0.30, 0.3, 30, None, False, "Buy below long-run median and hold"),
 )}
 
 
 SHORT_HISTORY_DAYS = 3             # short-history mode: strategies may run on this many days
+OPEN_HORIZON_DAYS = 30             # a strategy with no days-to-sell limit (long_term) still sizes on 30 days of demand
 
 
 @dataclass
@@ -64,6 +73,8 @@ class FlipOpportunity:
     impact_pct: float | None = None    # market impact (market/impact.py): average discount on resale
     impact_cost: int = 0               # gold that discount costs on this many units
     impact_basis: str | None = None
+    cheaper_units: int = 0             # units listed below the resale price you wait behind (GI-046)
+    horizon_days: float | None = None  # the days of demand the quantity was sized on
 
     def to_dict(self) -> dict:
         return self.__dict__.copy()
@@ -74,7 +85,7 @@ def _risk(a: ItemAnalysis) -> str:
     vol = a.volatility_30d if a.volatility_30d is not None else 0.5
     score += 2 if vol > 0.3 else 1 if vol > 0.12 else 0
     score += 2 if any(f.code in ("possible_manipulation", "thin_market") for f in a.flags) else 0
-    score += 1 if a.confidence < 0.5 else 0
+    score += 1 if a.confidence < 0.4 else 0       # the trust model's scale (market/quote.py): balanced's minimum
     score += 1 if a.days_of_history < 14 else 0
     return "high" if score >= 4 else "medium" if score >= 2 else "low"
 
@@ -83,6 +94,26 @@ def _liquidity(a: ItemAnalysis) -> str:
     from ..market.demand import level
     lv = level(a.demand)
     return "low" if lv == "none seen" else lv
+
+
+def strategy_gate(strategy: Strategy, *, volatility: float | None, confidence: float, manipulation: bool,
+                  demand_known: bool, demand_positive: bool) -> list[str]:
+    """The live rules a strategy applies before looking at listings (why it rejects; [] = passes). One
+    predicate for the Flipping page and the Scorecard replay (GI-048: the replay judges the live rules)."""
+    why: list[str] = []
+    if volatility is not None and volatility > strategy.max_volatility:
+        why.append(f"volatility {volatility:.2f} > {strategy.max_volatility}")
+    if confidence < strategy.min_confidence:
+        why.append(f"confidence {confidence:.2f} < {strategy.min_confidence}")
+    if manipulation:
+        why.append("possible manipulation flagged")
+    if strategy.require_demand and not demand_known:
+        why.append("demand cannot be estimated (needs Blizzard snapshots)")
+    if not why and not demand_positive:
+        # every strategy needs evidence that the item sells (GI-013): no 60-unit buys on no demand
+        why.append("no demand evidence: nothing says it sells here (every strategy needs it)"
+                   if not demand_known else "no sales seen: demand estimate is 0")
+    return why
 
 
 def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *, house_type: str,
@@ -99,21 +130,18 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
     if a.hist_median_30d is None or a.days_of_history < need:
         return None, [f"needs {need}+ days of history (have {a.days_of_history})"]
     provisional = a.days_of_history < strategy.min_history_days
-    if a.volatility_30d is not None and a.volatility_30d > strategy.max_volatility:
-        why.append(f"volatility {a.volatility_30d:.2f} > {strategy.max_volatility}")
     conf = a.confidence * (a.days_of_history / strategy.min_history_days if provisional else 1)
-    if a.confidence < strategy.min_confidence:
-        why.append(f"confidence {a.confidence:.2f} < {strategy.min_confidence}")
-    if any(f.code == "possible_manipulation" for f in a.flags):
-        why.append("possible manipulation flagged")
-    if strategy.require_demand and a.demand.get("units_per_day") is None:
-        why.append("demand cannot be estimated (needs Blizzard snapshots)")
+    from ..market.demand import sizing as _sizing
+    why = strategy_gate(strategy, volatility=a.volatility_30d, confidence=a.confidence,
+                        manipulation=any(f.code == "possible_manipulation" for f in a.flags),
+                        demand_known=a.demand.get("units_per_day") is not None,
+                        demand_positive=(_sizing(a.demand) or 0) > 0)
     if why:
         return None, why
     resale = a.hist_median_30d
     if a.trends.get("30d") is not None and a.trends["30d"] < -0.15:
         resale = min(resale, a.market_value or resale)  # falling market: don't assume recovery
-    cut_rate = fee_model.cut_rate.get(house_type, max(fee_model.cut_rate.values()))
+    cut_rate = _cut_rate(house_type, fee_model)
     net_unit = resale * (1 - cut_rate)
     buy_below = math.floor(net_unit / (1 + strategy.min_roi))
     listings = sorted(current_listings(repo, a.market_id, a.item_key, a.observed_at), key=lambda l: l.unit)
@@ -125,20 +153,30 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
         cost += l.unit * l.quantity
     if units == 0:
         return None, [f"no listings at or below {buy_below}c (cheapest {listings[0].unit if listings else 'n/a'}c)"]
-    days = None
     from ..market.demand import share as dshare
     from ..market.demand import sizing
     demand = sizing(a.demand)            # the low end of the 80% range: size on what surely sells
     capture = dshare(a.demand)           # your measured share of sales (calibration.py), else 25%
-    if demand:
-        days = round(units / (demand * capture), 1)  # assume we capture that share while competing sellers exist
-        if strategy.max_days_to_sell and days > strategy.max_days_to_sell:
-            # scale down to what we can sell in time
-            max_units = int(demand * capture * strategy.max_days_to_sell)
-            if max_units <= 0:
-                return None, ["demand too low to sell within the strategy horizon"]
-            units, cost = _take_cheapest(listings, buy_below, max_units)
-            days = strategy.max_days_to_sell
+    from ..market.expiry import days_to_sell, max_units_within
+    # units listed below the resale price that you don't buy sell before yours (GI-046): the market clears
+    # them first, then you win your share: days = cheaper/V + yours/(V x share)
+    below = sum(l.quantity for l in listings if l.unit < resale)
+    pool = units                                         # everything at or below buy_below
+    ahead_fixed = below - pool                           # listed between buy_below and resale: never bought
+    horizon = strategy.max_days_to_sell or OPEN_HORIZON_DAYS
+
+    def _days(n: int) -> float:
+        return round(days_to_sell(n, ahead_fixed + pool - n, demand, capture), 1)
+    days = _days(units)
+    if days > horizon:
+        # scale down to what can sell in time (GI-013: Q capped at demand x horizon, behind the cheaper stock)
+        max_units = max_units_within(horizon, demand, capture, ahead_fixed, pool)
+        if max_units <= 0:
+            return None, [f"demand too low to sell within {horizon:g} days ({below} units listed below the resale "
+                          f"price, ~{demand:g} sold/day)"]
+        units, cost = _take_cheapest(listings, buy_below, max_units)
+        days = _days(units)
+    cheaper = ahead_fixed + pool - units
     imp_pct, imp_cost, imp_basis = None, 0, None
     v = a.demand.get("units_per_day")
     window = strategy.max_days_to_sell or 7
@@ -153,8 +191,8 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
                 best = (pr, n, c)
         if best[1] and best[1] < units:
             units, cost = _take_cheapest(listings, buy_below, best[1])
-            if days is not None and demand:
-                days = round(units / (demand * capture), 1)
+            cheaper = ahead_fixed + pool - units
+            days = _days(units)
         imp_pct = discount(impact["k"], units, v, window) or 0.0
         imp_cost = round(resale * units * imp_pct)
         imp_basis = (f"selling {units} into ~{v:g}/day over {window} day(s): ~{imp_pct:.0%} below the resale price "
@@ -176,10 +214,11 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
         expl.insert(0, f"PROVISIONAL: only {a.days_of_history} days of history; this strategy normally needs "
                        f"{strategy.min_history_days}. A short-lived dip or spike can look like a bargain, so check "
                        f"the price chart before buying. Confidence scaled down to {conf:.2f}.")
-    if days is not None:
-        expl.append(f"Estimated {days} day(s) to sell, assuming you capture {capture:.0%} of estimated demand "
-                    + ("(your measured share) " if (a.demand.get("share_basis") or {}).get("source") == "yours" else "")
-                    + f"({demand} units/day, {a.demand['method']}).")
+    expl.append(f"Estimated {days} day(s) to sell"
+                + (f" ({cheaper} units listed below the resale price sell first, then your {units})" if cheaper else "")
+                + f", assuming you capture {capture:.0%} of estimated demand "
+                + ("(your measured share) " if (a.demand.get("share_basis") or {}).get("source") == "yours" else "")
+                + f"({demand} units/day, {a.demand['method']}).")
     if imp_basis:
         expl.append(f"Market impact: {imp_basis} = {imp_cost}c off the resale, included above.")
     return FlipOpportunity(
@@ -189,7 +228,7 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
         ["deposit excluded (formula unverified)", "resale price may not hold if many sellers react",
          "demand is an estimate from snapshots (see its range and trust label)"]
         + ([f"30-day median taken from only {a.days_of_history} days"] if provisional else []), provisional,
-        round(imp_pct, 4) if imp_pct is not None else None, imp_cost, imp_basis), []
+        round(imp_pct, 4) if imp_pct is not None else None, imp_cost, imp_basis, cheaper, horizon), []
 
 
 def _take_cheapest(listings, limit_price: int, max_units: int) -> tuple[int, int]:
@@ -277,6 +316,8 @@ def allocate(opps: list[FlipOpportunity], rules: CapitalRules) -> tuple[list[All
         budget = min(per_item, left)
         if budget <= 0:
             break
+        if not o.units_available or o.units_available <= 0:      # malformed row (ENG-022): nothing to allocate
+            continue
         unit = o.acquisition_cost / o.units_available
         units = min(o.units_available, int(budget // unit)) if unit > 0 else 0
         if units <= 0:

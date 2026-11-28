@@ -169,9 +169,69 @@ def _best_per_day(rows) -> list[dict]:
     return [best[d] for d in sorted(best)]
 
 
+def _gamma_p(a: float, x: float) -> float:
+    """Regularised lower incomplete gamma P(a, x) (series below a+1, continued fraction above)."""
+    if x <= 0:
+        return 0.0
+    lg = a * math.log(x) - x - math.lgamma(a)
+    if x < a + 1:
+        term = tot = 1.0 / a
+        n = a
+        for _ in range(1000):
+            n += 1
+            term *= x / n
+            tot += term
+            if abs(term) < abs(tot) * 1e-14:
+                break
+        return min(1.0, tot * math.exp(lg))
+    # Lentz's continued fraction for Q(a, x)
+    tiny = 1e-300
+    b_ = x + 1 - a
+    c, d = 1 / tiny, 1 / b_
+    h = d
+    for i in range(1, 1000):
+        an = -i * (i - a)
+        b_ += 2
+        d = an * d + b_
+        d = tiny if abs(d) < tiny else d
+        c = b_ + an / c
+        c = tiny if abs(c) < tiny else c
+        d = 1 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1) < 1e-14:
+            break
+    return max(0.0, 1.0 - math.exp(lg) * h)
+
+
+def gamma_quantile(a: float, p: float) -> float:
+    """Exact quantile of Gamma(a, 1) by bisection on P(a, x) = p (ENG-015: Wilson-Hilferty is off at small a)."""
+    if p <= 0:
+        return 0.0
+    if p >= 1:
+        return float("inf")
+    lo, hi = 0.0, max(1.0, a)
+    while _gamma_p(a, hi) < p:
+        hi *= 2
+        if hi > 1e12:
+            return hi
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if _gamma_p(a, mid) < p:
+            lo = mid
+        else:
+            hi = mid
+        if hi - lo <= 1e-12 * max(1.0, hi):
+            break
+    return (lo + hi) / 2
+
+
 def _gamma_q(a: float, z: float) -> float:
-    """Quantile of Gamma(a, 1) (Wilson-Hilferty)."""
+    """Quantile of Gamma(a, 1) at the normal z-score z: exact for a < 3 (ENG-015), Wilson-Hilferty above
+    (accurate there to well under 1%)."""
     a = max(a, 1e-3)
+    if a < 3:
+        return gamma_quantile(a, 0.5 * (1 + math.erf(z / math.sqrt(2))))
     return max(0.0, a * (1 - 1 / (9 * a) + z * math.sqrt(1 / (9 * a))) ** 3)
 
 
@@ -184,6 +244,8 @@ def estimate(repo: SQLiteRepository, market_id: str, item_key: str, now: int, da
 
 
 def from_rows(rows: list[dict], today: int) -> dict | None:
+    # a row without a snapshot pair says nothing (ENG-014: it used to crash the caveat): left out
+    rows = [r for r in rows or [] if (r.get("pairs") if isinstance(r, dict) else r["pairs"]) or 0]
     if not rows:
         return None
     units = sum(r["partial"] + r["early"] for r in rows)
@@ -235,7 +297,7 @@ def from_rows(rows: list[dict], today: int) -> dict | None:
             "coverage": {"hours": round(span / 3_600_000, 1), "pairs": pairs, "rough_pairs": rough,
                          "avg_gap_h": round(avg_gap_h, 1) if avg_gap_h else None, "max_gap_h": round(max_gap_h, 1)},
             "caveat": (f"estimated sales from {pairs} snapshot pair(s) over {span / 3_600_000:.0f} h "
-                       f"(gaps ~{avg_gap_h:.1f} h): bought-out units and listings gone before they could expire, "
+                       f"(gaps ~{(avg_gap_h or 0):.1f} h): bought-out units and listings gone before they could expire, "
                        "weighted for cancels; 80% range shown")}
 
 

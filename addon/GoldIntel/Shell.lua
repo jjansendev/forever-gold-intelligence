@@ -186,7 +186,11 @@ local function decorate(rows)
       if r.profit and r.profit > 0 then card[#card + 1] = { "Expected profit", ns.money(r.profit) } end
       if e then
         if e.mv then card[#card + 1] = { "Market value", ns.money(e.mv) } end
-        if e.med then card[#card + 1] = { "30-day median", ns.money(e.med) } end
+        if e.med then card[#card + 1] = { D.medianLabel(e), ns.money(e.med) } end
+        local rv = D.resale(e)
+        if rv and rv.value ~= e.mv then card[#card + 1] = { "Resale value", ((rv.trust and rv.vd ~= "ok") and "~" or "") .. ns.money(rv.value) } end
+        if e.trust then card[#card + 1] = { "Confidence", (ns.trustBadge({ conf = e.conf, age = D.rowAge(e.ag), basis = e.basis, vd = e.vd })) } end
+        if rv and rv.trust and rv.vd ~= "ok" and rv.why ~= "" then card[#card + 1] = { "Caution", rv.why } end
         if e.min then card[#card + 1] = { "Lowest listed" .. (e.minLive and " (just now)" or ""), ns.money(e.min) } end
         if e.dpd then card[#card + 1] = { "Sells per day (est.)", tostring(e.dpd) } end
         if e.sig then card[#card + 1] = { "App signal", e.sig } end
@@ -453,8 +457,10 @@ local function refreshBadges()
   local upd = ns.addonUpdateNote and ns.addonUpdateNote()
   b.update:Set(upd and upd.short or "", C.warn, upd and upd.long)
   local age = D.ok() and D.age(D.currentKind())
-  b.data:Set(age and ("Prices " .. ns.ago(age)) or "No prices", (not age or age > 6 * 3600) and C.warn or C.muted,
-    "When the app last wrote prices for this house. Save now (or /reload) loads newer ones.")
+  local noCur = D.ok() and D.noCurrentScan(D.currentKind())
+  b.data:Set(age and ("Prices " .. ns.ago(age) .. (noCur and " (not current)" or "")) or "No prices",
+    (not age or age > 6 * 3600 or noCur) and C.warn or C.muted,
+    "The newest scan of this house in the app's data. Over 12 h old: no current prices (the app values from medians). Save now (or /reload) loads newer ones.")
   local prev
   for _, k in ipairs({ "update", "gold", "session", "sold", "listed", "under", "cart", "data" }) do
     local x = b[k]

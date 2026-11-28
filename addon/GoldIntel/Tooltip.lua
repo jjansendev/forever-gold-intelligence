@@ -18,16 +18,42 @@ function ns.tooltipLines(itemID, stack)
   local mult = (stack and stack > 1) and stack or 1
   local function amt(c) if not c then return nil end; return ns.money(c * mult) end
   if e then
+    -- the house's newest scan, always (TRU-014); "no current scan" when there is none within 12 h
     local age = D.age(kind)
+    local noCur = D.noCurrentScan(kind)
     table.insert(lines, { "Gold Intel" .. (mult > 1 and (" (x" .. mult .. ")") or ""),
-                          KIND[kind] .. (age and (", " .. ns.ago(age)) or ""), header = true })
-    if e.mv then table.insert(lines, { "Market value", amt(e.mv) }) end
+                          KIND[kind] .. (age and (", " .. ns.ago(age)) or ", scan time unknown")
+                          .. (noCur and (D.BADGE_WARN .. " (no current scan)|r") or ""), header = true })
+    if e.mv then
+      local n = e.listings and e.flags and e.flags.thin
+        and (" (" .. e.listings .. " listing" .. (e.listings == 1 and "" or "s") .. ")") or ""
+      if n == "" and not e.trust and e.med and e.mv >= D.LONE_HIGH_RATIO * e.med then n = " (lone high listing?)" end
+      table.insert(lines, { "Market value", amt(e.mv) .. n })
+    elseif noCur or e.trust then
+      table.insert(lines, { "Market value", D.BADGE_WARN .. "no current price|r" })
+    end
     if e.min then
       table.insert(lines, { e.minLive and "Lowest (your search)" or "Lowest listed", amt(e.min) })
     end
-    if e.med and e.med ~= e.mv then table.insert(lines, { "30-day median", amt(e.med) }) end
+    if e.med and e.med ~= e.mv then table.insert(lines, { D.medianLabel(e), amt(e.med) }) end
+    local r = D.resale(e, kind)
+    if r and (r.value ~= e.mv or (r.trust and r.vd ~= "ok")) then
+      table.insert(lines, { "Resale value", ((r.trust and r.vd ~= "ok") and "~" or "") .. amt(r.value) })
+    end
+    if r and r.vd == "no" and r.why ~= "" then
+      table.insert(lines, { "Caution", D.BADGE_BAD .. r.why .. ": no resale advice|r" })
+    end
+    if e.trust then
+      table.insert(lines, { "Confidence", (ns.trustBadge({ conf = e.conf, age = D.rowAge(e.ag, kind), basis = e.basis, vd = e.vd })) })
+    end
     if s.tooltipDemand and e.dpd then
-      table.insert(lines, { "Demand", string.format("~%s/day (upper bound)", e.dpd >= 10 and tostring(math.floor(e.dpd + 0.5)) or tostring(e.dpd)) })
+      local d = e.dpd >= 10 and tostring(math.floor(e.dpd + 0.5)) or tostring(e.dpd)
+      if e.lo then
+        local lo = e.lo >= 10 and tostring(math.floor(e.lo + 0.5)) or tostring(e.lo)
+        table.insert(lines, { "Est. sales", string.format("~%s/day (at least ~%s%s)", d, lo, e.dt and (", trust " .. e.dt) or "") })
+      else
+        table.insert(lines, { "Est. sales", string.format("~%s/day (estimate)", d) })
+      end
     end
     if e.sig and D.SIGNALS[e.sig] then table.insert(lines, { "Signal", D.SIGNALS[e.sig] }) end
   end
@@ -53,11 +79,18 @@ function ns.tooltipLines(itemID, stack)
     if n and (n.min or n.mv) then
       if #lines == 0 then table.insert(lines, { "Gold Intel", "", header = true }) end
       table.insert(lines, { KIND[other] or other, amt(n.min or n.mv) .. (n.min and "" or " (value)") })
-      local sell = n.med or n.mv
+      -- what it sells for there: the app's resale value and verdict for that house (GI-004)
+      local r = D.resale(n, other)
       local buy = e and e.min
-      if sell and buy then
-        local net = math.floor(sell * (1 - (other == "neutral" and 0.15 or 0.05)) - buy)
-        if net > 0 then table.insert(lines, { "Flip there", "+" .. amt(net) .. string.format(" (%d%%)", math.floor(net / buy * 100)) }) end
+      if r and buy then
+        local net = math.floor(r.value * (1 - D.cutRate(other)) - buy)
+        if net > 0 and r.vd == "no" then
+          table.insert(lines, { "Flip there", D.BADGE_BAD .. "not advised: " .. (r.why ~= "" and r.why or "low confidence") .. "|r" })
+        elseif net > 0 then
+          local c = r.trust and r.vd == "caution"
+          table.insert(lines, { "Flip there", (c and "~" or "") .. "+" .. amt(net)
+            .. string.format(" (%d%%)", math.floor(net / buy * 100)) .. ((c and r.why ~= "") and (" " .. r.why) or "") })
+        end
       end
     end
   end

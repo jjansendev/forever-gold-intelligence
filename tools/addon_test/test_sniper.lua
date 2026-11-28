@@ -21,8 +21,8 @@ local function setup()
   GoldIntelDB.settings.sniperMinProfit = 100
   GoldIntelDB.settings.autoScan = false
   MOCK.browse = {
-    { itemKey = key(2589), minPrice = 600, totalQuantity = 30 },      -- resale: 54% under usual 1300, sells 40/day
-    { itemKey = key(2772), minPrice = 450, totalQuantity = 12 },      -- flip: Neutral ~2100 -> 1785 after 15%
+    { itemKey = key(2589), minPrice = 600, totalQuantity = 30 },      -- resale: 50% under the market value 1200, sells 40/day
+    { itemKey = key(2772), minPrice = 450, totalQuantity = 12 },      -- flip: Neutral market 2000 -> 1700 after 15%
     { itemKey = key(4306), minPrice = 1000, totalQuantity = 5 },      -- under usual but sells 0.2/day: no
     { itemKey = key(6000), minPrice = 1500, totalQuantity = 1 },      -- vendor pays 40s
     { itemKey = key(3575), minPrice = 100, totalQuantity = 1 },       -- nothing known: no
@@ -35,12 +35,12 @@ function T.values_the_three_ways(ns)
   local v = ns.snipeValue(6000, 1500)
   expect(v.kind == "vendor" and v.profit == 2500 and v.max == 3999, "vendor pays 40s")
   local f = ns.snipeValue(2772, 450)
-  expect(f.kind == "flip" and f.where == "Neutral AH" and f.profit == math.floor(2100 * 0.85 - 450), "flip to Neutral")
+  expect(f.kind == "flip" and f.where == "Neutral AH" and f.profit == math.floor(2000 * 0.85 - 450), "flip to Neutral (its market value, as the app)")
   local r = ns.snipeValue(2589, 600)
-  expect(r.kind == "resale" and r.profit == math.floor(1300 * 0.95 - 600), "resale here")
-  expect(ns.snipeValue(2589, 1000) == nil, "only 23% under usual: not a snipe (needs 40%)")
+  expect(r.kind == "resale" and r.profit == math.floor(1200 * 0.95 - 600), "resale here (market value, not the median)")
+  expect(ns.snipeValue(2589, 1000) == nil, "only 17% under the market: not a snipe (needs 40%)")
   expect(ns.snipeValue(4306, 1000) == nil, "sells too slowly")
-  expect(r.max == math.floor(1300 * 0.95 / 1.2), "buys only while it still makes 20%")
+  expect(r.max == math.floor(1200 * 0.95 / 1.2), "buys only while it still makes 20%")
 end
 
 local function count(prefix)

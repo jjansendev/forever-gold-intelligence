@@ -222,7 +222,7 @@ class AppRepoMixin:
             """SELECT vp.item_id, vp.price, vp.unit_qty, vp.source, vp.observed_at FROM vendor_price vp
                JOIN (SELECT npc_id, item_id, MAX(observed_at) t FROM vendor_price GROUP BY npc_id, item_id) m
                  ON vp.npc_id=m.npc_id AND vp.item_id=m.item_id AND vp.observed_at=m.t
-               WHERE vp.limited=0""")
+               WHERE vp.limited=0 AND vp.price>0""")       # 0c = tokens/currency, not free (GI-044)
         best: dict[int, tuple[int, str, int]] = {}
         for r in rows:
             per = -(-r["price"] // max(1, r["unit_qty"]))

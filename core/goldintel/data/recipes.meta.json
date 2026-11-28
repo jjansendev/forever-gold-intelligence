@@ -1,0 +1,12 @@
+{
+ "format": 1,
+ "what": "Bundled snapshot of the shared data repo recipes.json.gz (WoW: Forever client recipe and item data), used only when the recipe database is missing and has not been downloaded yet (first run offline). The regular data-repo sync replaces it with the current file.",
+ "path": "recipes.json.gz",
+ "sha256": "71c2888f898143af76af4ae05a52aff4690bfcb1f0e5ebaf9b17ba20c450b398",
+ "build": "1.60.1.71139",
+ "generated_at": 1795877229243,
+ "count": 2510,
+ "items": 19403,
+ "data_repo_commit": "bd3bcc9",
+ "snapshot": "2026-11-28T14:47Z"
+}
