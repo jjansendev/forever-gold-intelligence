@@ -982,8 +982,11 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
 def parse_owned_line(line) -> dict | None:
     """One of your auctions as the addon wrote it (the one shared reading of the contract, GI-031):
     'itemID,qty,buyout,status,timeLeftSec,auctionID[,unit]'.
-      buyout = the whole auction's buyout (copper); unit = per unit, written by schema-2 addons once the
-      game said whether the item is a commodity (empty: unknown, then unit = buyout / qty as before).
+      unit given: buyout = the whole auction's buyout (copper), unit = per unit (schema-2 addons, once the
+      game said whether the item is a commodity).
+      unit empty: buyout = the game's raw buyoutAmount, per unit for a commodity and for the whole auction
+      otherwise (every schema-1 line; schema 2 while the game hadn't said). Stored as recorded; read with
+      the app's knowledge of the item by market/owned.py (never divided by the quantity blindly).
     status 1 = sold (money waiting in the mailbox)."""
     p_ = [_int(x) for x in str(line).split(",")]
     if len(p_) < 5 or not p_[0] or not p_[1] or p_[1] <= 0:

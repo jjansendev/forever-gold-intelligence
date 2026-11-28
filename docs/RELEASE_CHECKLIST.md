@@ -36,7 +36,7 @@ One-press rule and server confirmations (addon; audit §6.3). The addon gates ev
 | C-03 | Each AH call from a press works: scan, search, sniper page, Read my auctions, post, confirm, cancel, buy | One-press flows |
 | C-04 | ReplicateItems throttle on Forever (15 min on Retail?) | Scan cooldown |
 | C-05 | A post far below market: `needsConfirmation` / `AUCTION_HOUSE_POST_WARNING`, then Post next confirms (ConfirmPostItem/Commodity) | Confirm press |
-| C-06 | `GetOwnedAuctionInfo().buyoutAmount` for a 20x commodity: per unit or total | Own-auction unit price |
+| C-06 | `GetOwnedAuctionInfo().buyoutAmount` for a 20x commodity: per unit or total. Seen per unit on 2026-11-28 (326 Aquadynamic Fish Attractors, 454 = 4s 54c each); still check: after a /reload at the AH, My auctions shows each auction once (source "live"), with the same "Each" in the app's My Auctions page after the next save | Own-auction unit price, merge |
 | C-07 | `GetCancelCost` read before `CancelAuction` shows the cost in the Cancel message | Cancel cost |
 | C-08 | `/console taintLog 1`: search with Gold Intel, then buy with Blizzard's buttons; no Gold Intel taint | AH taint |
 | C-09 | At UI scale 1 on 16:9 (1365 px) and 16:10: the window docks right, left, or not at all, never over the AH; the post helper sits under the docked window | Layout |

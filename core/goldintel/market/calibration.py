@@ -51,8 +51,13 @@ def track_owned(repo: SQLiteRepository, character_id: int, house: str, seen_at: 
     """Fold the current own_auction rows of one character and house into own_auction_track."""
     rows = repo.query("SELECT * FROM own_auction WHERE character_id=? AND house=? AND auction_id IS NOT NULL",
                       (character_id, house))
+    from .owned import commodity_status, resolve
+    commodity = commodity_status(repo, {r["item_id"] for r in rows if not r.get("unit_price") and r["quantity"] > 1}, now)
     for r in rows:
         active = r["status"] != 1
+        # the whole auction's buyout (a commodity row without a unit holds the per-unit amount; GI-031);
+        # unknown: the amount as recorded
+        buyout = resolve(r["buyout"], r["quantity"], r.get("unit_price"), commodity.get(r["item_id"]))["total"] or r["buyout"]
         repo.conn.execute(
             """INSERT INTO own_auction_track (auction_id, character_id, house, market_id, item_id, quantity, buyout,
                  first_seen, last_seen, last_active, time_left_s, first_time_left_s, seen_sold, updated_at)
@@ -65,11 +70,12 @@ def track_owned(repo: SQLiteRepository, character_id: int, house: str, seen_at: 
                                   THEN excluded.time_left_s ELSE time_left_s END,
                  last_active=CASE WHEN excluded.last_active IS NOT NULL AND (last_active IS NULL OR excluded.last_active > last_active)
                                   THEN excluded.last_active ELSE last_active END,
+                 buyout=CASE WHEN excluded.last_seen >= last_seen THEN excluded.buyout ELSE buyout END,
                  last_seen=MAX(last_seen, excluded.last_seen),
                  seen_sold=MAX(seen_sold, excluded.seen_sold),
                  gone_at=CASE WHEN gone_at IS NOT NULL AND gone_at <= excluded.last_seen THEN NULL ELSE gone_at END,
                  updated_at=excluded.updated_at""",
-            (r["auction_id"], character_id, house, r["market_id"], r["item_id"], r["quantity"], r["buyout"],
+            (r["auction_id"], character_id, house, r["market_id"], r["item_id"], r["quantity"], buyout,
              seen_at, seen_at, seen_at if active else None, r["time_left_s"] if active else None,
              r["time_left_s"] if active else None, 0 if active else 1, now))
     ids = [r["auction_id"] for r in rows]
@@ -218,7 +224,8 @@ def _candidate_cost(a: dict, m: dict) -> float | None:
         cost += lo - ev
     if hi is not None and ev > hi + SLACK_MS:
         cost += ev - hi
-    if kind == "sale" and m["gross"] is not None and m["gross"] != a["buyout"]:
+    # (rows tracked before GI-031 was resolved may hold a commodity's per-unit amount as the buyout)
+    if kind == "sale" and m["gross"] is not None and m["gross"] not in (a["buyout"], a["buyout"] * a["quantity"]):
         cost += 60_000                      # bought at a bid, or a different auction of the same size
     return cost
 

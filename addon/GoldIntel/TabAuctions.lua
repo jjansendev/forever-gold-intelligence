@@ -123,6 +123,46 @@ local function liveOwned()
   return S
 end
 
+-- Is an app row this character's? The app may store the name with a realm ("Name-Realm") or a
+-- second name part ("Name Suffix"): compare the GUID when the row has one, else the bare name
+-- (character names hold neither a hyphen nor a space).
+local function bareName(n)
+  if type(n) ~= "string" or n == "" then return nil end
+  return string.lower(n:match("^[^%-%s]+") or n)
+end
+TA.bareName = bareName
+function TA.isMine(r)
+  local key = ns.charKey and ns.charKey()
+  if r.g and type(key) == "string" and key:find("^Player%-") then return r.g == key end
+  local me = bareName(myName())
+  return me ~= nil and bareName(r.ch) == me
+end
+
+-- Which live auction each app row is (keys: index in `app`). By auction id first (an id names one
+-- auction at one house, whatever house the app filed it under); only for app rows without an id (older
+-- saves), the first unclaimed live auction of the same item, quantity and unit price (within a copper:
+-- the app rounds, the game floors) at this house.
+local function matchLive(app, byAid, kind)
+  local match, used = {}, {}
+  for i, r in ipairs(app) do
+    local aid = tonumber(r.aid)
+    if aid and r.st == "a" and byAid[aid] and not used[aid] and TA.isMine(r) then
+      match[i], used[aid] = byAid[aid], true
+    end
+  end
+  for i, r in ipairs(app) do
+    if not r.aid and r.st == "a" and (r.h == nil or r.h == kind) and TA.isMine(r) then
+      for aid, a in pairs(byAid) do
+        if not used[aid] and a.id == r.item and a.qty == r.q and (not r.u or math.abs((a.unit or 0) - r.u) <= 1) then
+          match[i], used[aid] = a, true
+          break
+        end
+      end
+    end
+  end
+  return match, used
+end
+
 local mineMemo = {}
 function TA.mineRows(sec)
   local S = liveOwned()
@@ -134,17 +174,20 @@ function TA.mineRows(sec)
   local out = {}
   local byAid, state, cancel = {}, {}, {}
   if S then
-    for _, a in ipairs(S.owned or {}) do if not S.cancelled[a.auctionID] then byAid[a.auctionID] = a end end
+    for _, a in ipairs(S.owned or {}) do
+      local aid = tonumber(a.auctionID)
+      if aid and not S.cancelled[a.auctionID] then byAid[aid] = a end
+    end
     for _, g in ipairs(ns.mineRows()) do state[g.id] = g end
     for _, c in ipairs(ns.cancelRows()) do cancel[c.auctionID] = c end
   end
-  local used = {}
-  for _, r in ipairs(app) do
+  local match, used = {}, {}
+  if S then match, used = matchLive(app, byAid, kind) end
+  for i, r in ipairs(app) do
     local o = copy(r)
-    local mineHere = S and r.st == "a" and r.ch == me and r.h == kind
-    local a = mineHere and r.aid and byAid[r.aid]
+    local mineHere = S and r.st == "a" and r.h == kind and TA.isMine(r)
+    local a = match[i]
     if a then
-      used[r.aid] = true
       o.src, o.au = "live", (r.u ~= a.unit) and r.u or nil      -- au: the app's unit when the two differ (GI-031)
       o.u, o.q = a.unit, a.qty
       local g = state[a.id]
@@ -157,7 +200,6 @@ function TA.mineRows(sec)
     else
       o.src = "app"
       o.state = r.st == "s" and "sold" or (r.uc and "undercut") or "active"
-      if r.st == "s" then o.src = "app" end
     end
     out[#out + 1] = o
   end
@@ -165,7 +207,7 @@ function TA.mineRows(sec)
     for aid, a in pairs(byAid) do
       if not used[aid] then
         local g = state[a.id]
-        local c = cancel[aid]
+        local c = cancel[a.auctionID]
         out[#out + 1] = { id = "live:" .. aid, item = a.id, n = ns.itemName(a.id), ch = me, h = kind, aid = aid, q = a.qty,
                           u = a.unit, st = "a", src = "new", state = g and g.state or "unchecked", lowest = g and g.lowest,
                           cancel = c and true or nil, repost = c and c.repost }

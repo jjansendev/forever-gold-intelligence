@@ -146,8 +146,10 @@ function T.owned_auction_exports_an_explicit_unit(ns)
   C_AuctionHouse.GetItemKeyInfo = function() return nil end
   local cat = GoldIntelDB.items[2589]
   GoldIntelDB.items[2589] = nil                           -- nor the catalogue (else its stack size decides)
+  MOCK.items[2589].uncached = true                        -- nor the client's item cache (GetItemInfo)
   fire("OWNED_AUCTIONS_UPDATED")
   GoldIntelDB.items[2589] = cat
+  MOCK.items[2589].uncached = nil
   expectEq(ns.char().owned.f.list[1], "2589,20,25,0,3600,11,", "unknown: no unit field")
   C_AuctionHouse.GetItemKeyInfo = real
   fire("ITEM_KEY_ITEM_INFO_RECEIVED")
