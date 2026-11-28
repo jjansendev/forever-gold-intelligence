@@ -745,3 +745,31 @@ def test_snapshot_pairing_after_commit_matches_inline_pairing(tmp_path, monkeypa
     assert jobs.idle(20)
     assert jobs.last["snapshot pairing"]["ok"]                 # it really ran on the job thread
     assert dump(repo) == want
+
+
+# ── regression after the trust/logic merge: per-item Gamma quantiles (datafile 50 s -> 9 s) ─────
+def test_gamma_quantile_newton_matches_bisection():
+    import random
+    from goldintel.market.demand import _gamma_p, _gamma_quantile_bisect, gamma_quantile
+    rnd = random.Random(7)
+    cases = [(a, p) for a in (1e-3, 0.01, 0.1, 0.5, 1.0, 1.7, 2.5, 2.999) for p in (1e-6, 0.01, 0.1, 0.5, 0.9, 0.99, 1 - 1e-6)]
+    cases += [(rnd.uniform(1e-3, 3), rnd.uniform(1e-3, 0.999)) for _ in range(400)]
+    for a, p in cases:
+        x, y = gamma_quantile(a, p), _gamma_quantile_bisect(a, p)
+        assert abs(x - y) <= 1e-9 * max(1.0, y), (a, p, x, y)
+        if 1e-9 < x < 1e6:
+            assert _gamma_p(a, x) == pytest.approx(p, abs=1e-9)
+
+
+def test_rates_market_is_estimate_markets_mean(tmp_path):
+    from goldintel.market import demand as dm
+    repo = SQLiteRepository(str(tmp_path / "d.db"))
+    repo.upsert_market(canonical_market("us", "pvp", "horde"))
+    ing = IngestService(repo, clock=lambda: T0 + 30 * H)
+    for k in range(10):
+        doc = {"auctions": [{"id": 100 * k + i if i % 3 else i, "item": {"id": 2589 + i % 9}, "quantity": 1 + i % 3,
+                             "unit_price": 40 + i, "time_left": "LONG"} for i in range(80 - 4 * k)]}
+        ing.import_bytes("blizzard_api", json.dumps(doc).encode(), market_id=HORDE, observed_at=T0 + k * H, scope="commodities")
+    full = dm.estimate_market(repo, HORDE, T0 + 12 * H, days=7)
+    rates = dm.rates_market(repo, HORDE, T0 + 12 * H, days=7)
+    assert full and rates == {k: e["units_per_day"] for k, e in full.items()}
