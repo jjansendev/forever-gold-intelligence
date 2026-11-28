@@ -327,6 +327,39 @@ class Advisor:
     def __init__(self, svc: Services, provider: Provider | None = None) -> None:
         self.svc, self.provider = svc, provider
 
+    LIST_ROWS = 15               # the model reads the top rows; the rest only cost prompt time
+
+    def _data(self, obj: Any) -> str:
+        """Data for the model, packed: no empty fields, rounded decimals, ages instead of raw
+        timestamps, the top rows of each list. A local model reads every token of the prompt before it
+        answers, so this is most of what an answer costs (copper amounts stay exact for grounding)."""
+        now = self.svc.clock()
+
+        def age(ms: int) -> str:
+            h = (now - ms) / 3_600_000
+            return f"{h * 60:.0f} min ago" if 0 <= h < 2 else f"{h:.1f} h ago" if 0 <= h < 48 else f"{h / 24:.0f} days ago"
+
+        def pack(o: Any, key: str = "") -> Any:
+            if isinstance(o, dict):
+                out = {}
+                for k, v in o.items():
+                    pv = pack(v, str(k))
+                    if pv is None or pv == "" or pv == [] or pv == {}:
+                        continue
+                    out[k] = pv
+                return out
+            if isinstance(o, (list, tuple)):
+                return [pack(v, key) for v in list(o)[:self.LIST_ROWS]]
+            if isinstance(o, bool):
+                return o
+            if isinstance(o, int) and 1_400_000_000_000 < o < 2_500_000_000_000 and (
+                    key.endswith(("_at", "at", "time", "ts", "seen", "freshness")) or key in ("t", "day_ms")):
+                return age(o)
+            if isinstance(o, float):
+                return round(o, 2) if abs(o) < 1000 else round(o)
+            return o
+        return json.dumps(pack(obj), separators=(",", ":"), default=str)[:self.DATA_CHARS]
+
     def _save(self, conv: str, role: str, content: str, tool_json: Any = None) -> None:
         self.svc.repo.conn.execute(
             "INSERT INTO advisor_message (conversation_id, role, content, tool_json, created_at) VALUES (?,?,?,?,?)",
@@ -397,7 +430,7 @@ class Advisor:
                      "not found in your data.)")
             return kept, removed, False
         prompt = (f"Question: {question}\n\nDATA FROM THE USER'S GOLD INTEL DATABASE (JSON; money in copper per item):\n"
-                  f"{json.dumps(results, default=str)[:self.DATA_CHARS]}\n\nYOUR DRAFT ANSWER:\n{text}\n\n"
+                  f"{self._data(results)}\n\nYOUR DRAFT ANSWER:\n{text}\n\n"
                   f"These amounts in the draft are NOT in the data: {', '.join(dict.fromkeys(bad))}.\n"
                   "Rewrite the answer using only amounts that appear in the data. Remove any suggestion the data "
                   "doesn't support instead of guessing. Reply with the rewritten answer only.")
@@ -435,7 +468,7 @@ class Advisor:
         content = question
         if results:
             content += ("\n\nDATA ALREADY FETCHED FROM THE USER'S GOLD INTEL DATABASE (JSON; money in copper per item):\n"
-                        + json.dumps(results, default=str)[:self.DATA_CHARS]
+                        + self._data(results)
                         + "\n\nUse the tools if you need anything else.")
         messages = prior + [{"role": "user", "content": content}]
         specs = [{"name": t.name, "description": t.description,
@@ -448,13 +481,13 @@ class Advisor:
             for tc in turn.tool_calls:
                 out = self._call(tools, tc["name"], tc.get("input"), results, calls_made)
                 messages.append({"role": "tool", "tool_call_id": tc["id"], "name": tc["name"],
-                                 "content": json.dumps(out, default=str)[:self.DATA_CHARS]})
+                                 "content": self._data(out)})
         return "I could not finish the analysis within the tool-call limit. Please narrow the question."
 
     def _context_mode(self, question, results, draft) -> tuple[str, str]:
         """For models without tool calling: Gold Intel fetched the data (same routing as the
         rule-based advisor); the model writes the answer from that data only."""
-        data = json.dumps(results, default=str)[:self.DATA_CHARS]
+        data = self._data(results)
         prompt = (f"{question}\n\nDATA FROM THE USER'S GOLD INTEL DATABASE (JSON; money in copper per item):\n{data}\n\n"
                   "Answer using only this data. If it doesn't contain what's needed, say so.")
         try:

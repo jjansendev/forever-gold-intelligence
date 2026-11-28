@@ -193,5 +193,16 @@ def restart_in_place(delay_s: float = 1.0) -> None:
     def go() -> None:
         import time
         time.sleep(delay_s)
-        os.execv(sys.executable, [sys.executable, *sys.argv])
+        os.execv(sys.executable, [sys.executable, *restart_argv()])
     threading.Thread(target=go, name="goldintel-restart", daemon=True).start()
+
+
+def restart_argv() -> list[str]:
+    """The command line that started us. Started as `python -m goldintel.cli`, sys.argv[0] is the
+    file's path, and running that path directly breaks the package's relative imports: use -m again."""
+    main = sys.modules.get("__main__")
+    spec = getattr(main, "__spec__", None)
+    if spec is not None and getattr(spec, "name", None) and not getattr(sys, "frozen", False):
+        name = spec.name[:-len(".__main__")] if spec.name.endswith(".__main__") else spec.name
+        return ["-m", name, *sys.argv[1:]]
+    return list(sys.argv)
