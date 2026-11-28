@@ -23,7 +23,7 @@ ns.sell = S
 
 local FRESH = 120                          -- seconds a search/scan price counts as current for posting
 local DEFAULT_RULE = { min = 70, normal = 100, max = 300, mode = "match", below = "hold", keep = 0, cap = 0, dur = 2,
-                       craft_floor = true, max_expires = 3, ignore_short = true, cost_floor = true }
+                       craft_floor = true, max_expires = 3, ignore_short = true, cost_floor = true, usual = "median" }
 
 local function num(v) if type(v) == "number" and not ns.isSecret(v) then return v end end
 
@@ -162,7 +162,10 @@ function ns.sellPrice(itemID, lowest)
                                  streak, rule.max_expires) }
   end
   local e = D.item(itemID) or {}
-  local usual = e.med or e.mv
+  -- "usual price": the median (default), or the app's resale value (its sell quote) when the rule
+  -- says so and the data file has one for the item; the median otherwise (posting.usual_price)
+  local rs = rule.usual == "resale" and e.trust and D.resale(e) or nil
+  local usual = (rs and rs.value) or e.med or e.mv
   local cat = GoldIntelDB.items[itemID]
   local vendor = cat and cat.sell or 0
   local function amt(pct, c)

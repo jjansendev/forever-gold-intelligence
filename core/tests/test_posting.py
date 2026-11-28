@@ -62,3 +62,18 @@ def test_sniper_settings_api_and_data_file(tmp_path):
         app.dispatch("POST", "/api/sniper-settings", {}, json.dumps({"vendor": False, "flip": False, "resale": False}).encode())
     sn = build(app.services())["snipe"]
     assert sn["pct"] == 30 and sn["min_profit"] == 15000 and sn["resale"] is False and sn["t"] > 0
+
+
+def test_usual_price_setting_median_by_default_resale_opt_in():
+    import pytest as _pt
+    from goldintel import posting as P
+    r = P.validate({})
+    assert r["default"]["usual"] == "median"                 # the user hasn't decided: the median stays
+    assert P.usual_price(r["default"], 1500, 500, resale=450) == 1500
+    r = P.validate({"default": {"usual": "resale"}, "items": {"2772": {"usual": "median"}}})
+    assert P.usual_price(r["default"], 1500, 500, resale=450) == 450
+    assert P.usual_price(r["default"], 1500, 500, resale=None) == 1500      # no quote: the median
+    assert P.usual_price(r["default"], None, 500) == 500
+    assert P.resolve(r, 2772, None)["usual"] == "median" and P.for_addon(r)["d"]["usual"] == "resale"
+    with _pt.raises(ValueError):
+        P.validate({"default": {"usual": "average"}})

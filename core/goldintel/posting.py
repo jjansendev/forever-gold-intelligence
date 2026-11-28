@@ -1,7 +1,9 @@
 """Posting rules: how the addon prices what you sell (Sell tab, Post next, Cancel next).
 
-A rule sets, as a percentage of the item's usual price (its 30-day median at that house, else its
-market value) or as a fixed copper amount:
+A rule sets, as a percentage of the item's usual price or as a fixed copper amount:
+  usual   what "usual price" means: "median" (default: its 30-day median at that house, else its
+          market value) or "resale" (the app's sell quote, market/quote.py: what it would really sell
+          for now, lower in a falling market; the median when the data file has no quote for it)
   min     never post below this (default 70% of usual). If the cheapest listing is under it you HOLD
           (or post at min, if `below` is "min").
   normal  the price when nobody else lists the item (default 100% of usual).
@@ -26,7 +28,8 @@ from __future__ import annotations
 import math
 
 DEFAULT = {"min": 70, "normal": 100, "max": 300, "mode": "match", "below": "hold", "keep": 0, "cap": 0, "dur": 2,
-           "craft_floor": True, "max_expires": 3, "ignore_short": True, "cost_floor": True}
+           "craft_floor": True, "max_expires": 3, "ignore_short": True, "cost_floor": True, "usual": "median"}
+USUAL = ("median", "resale")
 PCT_FIELDS = ("min", "normal", "max")
 COPPER_FIELDS = ("min_c", "normal_c", "max_c")
 CLASSES = {0: "Consumables", 2: "Weapons", 4: "Armour", 5: "Reagents", 7: "Trade goods", 9: "Recipes",
@@ -52,6 +55,10 @@ def _clean(r: dict, partial: bool) -> dict:
         if r["mode"] not in ("match", "undercut"):
             raise ValueError("mode must be match or undercut")
         out["mode"] = r["mode"]
+    if r.get("usual") not in (None, ""):
+        if r["usual"] not in USUAL:
+            raise ValueError("usual must be median or resale")
+        out["usual"] = r["usual"]
     if r.get("below") not in (None, ""):
         if r["below"] not in ("hold", "min"):
             raise ValueError("below must be hold or min")
@@ -118,6 +125,14 @@ def lowest_competitor(listings, rule: dict) -> int | None:
     With ignore_short, auctions about to expire don't set the price."""
     keep = [u for u, band in listings if not (rule.get("ignore_short") and band == 0)]
     return min(keep) if keep else None
+
+
+def usual_price(rule: dict, median: int | None, market_value: int | None = None, resale: int | None = None) -> int | None:
+    """The price a rule's percentages are of: the sell quote when the rule says "resale" and there is
+    one, else the median, else the market value (as the addon's Selling.lua does)."""
+    if rule.get("usual") == "resale" and resale:
+        return resale
+    return median or market_value or None
 
 
 def price(rule: dict, usual: int | None, lowest: int | None, vendor: int = 0, craft: int | None = None, *,
