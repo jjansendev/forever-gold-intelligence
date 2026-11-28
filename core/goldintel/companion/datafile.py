@@ -519,8 +519,9 @@ class DataFileWorker:
         return True
 
     def quick_once(self) -> dict:
-        repo = SQLiteRepository(self.db_path)
+        repo = None
         try:
+            repo = SQLiteRepository(self.db_path)       # inside the try: a busy database is retried (GI-012)
             target = addon_dir(self.sv_path_fn())
             if target is None:
                 st = {"state": "no_addon", "checked_at": now_ms()}
@@ -541,18 +542,21 @@ class DataFileWorker:
             log.warning("addon data quick write: %s", e)
             st = {"state": "error", "error": str(e)[:300], "checked_at": now_ms()}
             try:
-                repo.set_setting("addon_data", st)
+                if repo is not None:
+                    repo.set_setting("addon_data", st)
             except Exception:  # noqa: BLE001
                 pass
             return st
         finally:
-            repo.close()
+            if repo is not None:
+                repo.close()
 
     def run_once(self, force: bool = False) -> dict:
         from ..market.analysis import data_token
         from ..services import Services
-        repo = SQLiteRepository(self.db_path)
+        repo = None
         try:
+            repo = SQLiteRepository(self.db_path)       # inside the try: a busy database is retried (GI-012)
             target = addon_dir(self.sv_path_fn())
             if target is None:
                 st = {"state": "no_addon", "checked_at": now_ms()}
@@ -592,20 +596,23 @@ class DataFileWorker:
             log.warning("addon data file: %s", e)
             st = {"state": "error", "error": str(e)[:300], "checked_at": now_ms()}
             try:
-                repo.set_setting("addon_data", st)
+                if repo is not None:
+                    repo.set_setting("addon_data", st)
             except Exception:  # noqa: BLE001
                 pass
             return st
         finally:
-            repo.close()
+            if repo is not None:
+                repo.close()
 
     def start(self) -> threading.Thread:
-        def loop() -> None:
+        from .. import supervisor
+
+        def loop(w: "supervisor.Worker") -> None:
             self._wake.wait(30)
             while True:
                 self._wake.clear()
-                self.run_once()
-                self._wake.wait(self.every_s)
-        t = threading.Thread(target=loop, name="goldintel-addondata", daemon=True)
-        t.start()
-        return t
+                # run_once reports its own failures as state "error": those back off too
+                w.run(self.run_once, check=lambda st: (st.get("error") or "error") if (st or {}).get("state") == "error" else None)
+                self._wake.wait(w.wait_s(self.every_s))
+        return supervisor.spawn("addondata", loop)

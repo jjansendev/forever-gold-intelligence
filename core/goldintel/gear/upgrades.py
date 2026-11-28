@@ -223,7 +223,11 @@ def upgrades(svc, character_id: int | None, market_id: str | None, *, neutral: b
            "specs": list(rules.TREES.get(cls, ())), "stat_labels": rules.STAT_LABEL,
            "gear": [], "rows": [], "vary": [], "excluded": {}, "markets": [], "notes": []}
     if cls not in rules.TREES:
+        # same shape as a full answer, so the page can render it (GI-054: `basis` was missing)
         out["note"] = "This character's class isn't known yet: log in with the addon once."
+        out["notes"].append(out["note"])
+        out.update({"basis": [], "counts": {"shown": 0, "upgrades": 0, "excluded": 0}, "stats_check": None,
+                    "gear_at": None})
         return out
     excluded: dict[str, int] = {}
 

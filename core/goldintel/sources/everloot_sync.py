@@ -140,21 +140,21 @@ class EverlootWorker:
         self._wake.set()
 
     def start(self) -> threading.Thread:
-        def loop() -> None:
+        from .. import supervisor
+
+        def once(force: bool) -> None:
+            with self._lock:
+                r = run_everloot(self.db_path, force=force)
+            log.info("everloot sync: world %s %s/%s, drops %s %s/%s",
+                     r["world"].get("state"), r["world"].get("offset"), r["world"].get("total"),
+                     r["drops"].get("state"), r["drops"].get("offset"), r["drops"].get("total"))
+
+        def loop(w: "supervisor.Worker") -> None:
             self._wake.wait(self.first_delay_s)
             while True:
                 self._wake.clear()
                 force, self._force = self._force, False
-                with self._lock:
-                    try:
-                        r = run_everloot(self.db_path, force=force)
-                        log.info("everloot sync: world %s %s/%s, drops %s %s/%s",
-                                 r["world"].get("state"), r["world"].get("offset"), r["world"].get("total"),
-                                 r["drops"].get("state"), r["drops"].get("offset"), r["drops"].get("total"))
-                    except Exception as e:  # noqa: BLE001 - never kill the server
-                        log.error("everloot world sync failed: %s", e)
-                self._wake.wait(self.every_s)
+                w.run(once, force)                        # never kills the server; failures back off
+                self._wake.wait(w.wait_s(self.every_s))
 
-        t = threading.Thread(target=loop, name="goldintel-everloot", daemon=True)
-        t.start()
-        return t
+        return supervisor.spawn("everloot", loop)

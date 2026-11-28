@@ -48,6 +48,8 @@ class AutoWatcher:
         self.db_path, self.fixed_path, self.wow_dir = db_path, sv_path, wow_dir
         self.interval_s = interval_s
         self.last_sig: tuple | None = None
+        self.last_error: str | None = None        # database busy/unopenable: the loop backs off
+        self.last_file_error: str | None = None   # the file couldn't be imported (not retried until it changes)
         self._stop = threading.Event()
         self.thread: threading.Thread | None = None
 
@@ -57,8 +59,11 @@ class AutoWatcher:
     def check_once(self) -> dict | None:
         """Import if the file changed since the last check. Returns the import report, if any."""
         p = self.path()
-        repo = SQLiteRepository(self.db_path)
+        repo = None
         try:
+            # Opening runs migrations/PRAGMAs and can fail while another job holds the database:
+            # inside the try, so the watcher records it and tries again (GI-012).
+            repo = SQLiteRepository(self.db_path)
             if not p or not os.path.isfile(p):
                 repo.set_setting("autowatch", {"path": p, "state": "waiting", "checked_at": now_ms()})
                 return None
@@ -78,6 +83,7 @@ class AutoWatcher:
                 from ..sources.house_match import match_houses
                 match_houses(repo)
             self.last_sig = sig
+            self.last_error = None
             from ..alerts import evaluate_soon
             evaluate_soon(self.db_path, "addon import")    # deals and undercuts on what just arrived
             repo.set_setting("autowatch", {"path": p, "state": "imported", "checked_at": now_ms(),
@@ -87,15 +93,22 @@ class AutoWatcher:
         except sqlite3.OperationalError as e:
             # The database was busy (another job writing): not the file's fault. Try again next tick.
             log.warning("import of %s postponed: %s", p, e)
+            self.last_error = str(e)
             try:
-                repo.set_setting("autowatch", {"path": p, "state": "busy", "error": str(e), "checked_at": now_ms()})
+                if repo is not None:
+                    repo.set_setting("autowatch", {"path": p, "state": "busy", "error": str(e), "checked_at": now_ms()})
             except Exception:  # noqa: BLE001
                 pass
             return None
         except Exception as e:  # noqa: BLE001 - a bad file must not stop the watcher
             log.error("import of %s failed: %s", p, e)
+            if repo is None:              # the database itself couldn't be opened: back off and retry
+                self.last_error = str(e)
+            else:                         # the file is bad: shown in the status, retried when it changes
+                self.last_file_error = str(e)
             try:
-                repo.set_setting("autowatch", {"path": p, "state": "error", "error": str(e), "checked_at": now_ms()})
+                if repo is not None:
+                    repo.set_setting("autowatch", {"path": p, "state": "error", "error": str(e), "checked_at": now_ms()})
             except Exception:  # noqa: BLE001
                 pass
             if p and os.path.isfile(p):
@@ -103,7 +116,11 @@ class AutoWatcher:
                 self.last_sig = (p, st.st_mtime_ns, st.st_size)   # don't retry the same broken file
             return None
         finally:
-            repo.close()
+            if repo is not None:
+                try:
+                    repo.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def retry(self) -> dict | None:
         """Import the current file now, even if it failed before."""
@@ -111,12 +128,18 @@ class AutoWatcher:
         return self.check_once()
 
     def start(self) -> threading.Thread:
-        def loop() -> None:
+        from .. import supervisor
+
+        def loop(w: "supervisor.Worker") -> None:
             while not self._stop.is_set():
-                self.check_once()
-                self._stop.wait(self.interval_s)
-        self.thread = threading.Thread(target=loop, name="goldintel-autowatch", daemon=True)
-        self.thread.start()
+                self.last_error = self.last_file_error = None
+                # check_once catches a busy/unopenable database itself: count it as a failure (backs off)
+                ok, _ = w.run(self.check_once, check=lambda _r: self.last_error)
+                if ok and self.last_file_error:
+                    w.soft_error("import failed: " + self.last_file_error)
+                self._stop.wait(w.wait_s(self.interval_s))
+        # a busy database backs off 3 s, 6 s, 12 s… up to 5 minutes, then keeps trying
+        self.thread = supervisor.spawn("autowatch", loop, stop=self._stop, max_backoff_s=300.0)
         return self.thread
 
     def stop(self) -> None:

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
@@ -324,8 +325,25 @@ class Advisor:
     MAX_TOOL_ROUNDS = 5
     DATA_CHARS = 8_000           # ~2k tokens: a local model reads all of it before answering
 
-    def __init__(self, svc: Services, provider: Provider | None = None) -> None:
-        self.svc, self.provider = svc, provider
+    def __init__(self, svc: Services, provider: Provider | None = None, write_lock=None) -> None:
+        # write_lock (the API's): held only around the message INSERTs, never across a model call (GI-018)
+        self.svc, self.provider, self.write_lock = svc, provider, write_lock
+
+    _conv_locks: dict = {}
+    _conv_locks_guard = threading.Lock()
+
+    @classmethod
+    def _conversation_lock(cls, conv: str):
+        """One question at a time per conversation (keeps its messages in order); other conversations
+        and every other save carry on meanwhile."""
+        with cls._conv_locks_guard:
+            lk = cls._conv_locks.get(conv)
+            if lk is None:
+                if len(cls._conv_locks) > 200:            # bounded: drop idle ones
+                    for k in [k for k, v in cls._conv_locks.items() if not v.locked()][:100]:
+                        cls._conv_locks.pop(k, None)
+                lk = cls._conv_locks[conv] = threading.Lock()
+            return lk
 
     LIST_ROWS = 10               # the model reads the top rows; the rest only cost prompt time
 
@@ -360,10 +378,16 @@ class Advisor:
         return json.dumps(pack(obj), separators=(",", ":"), default=str)[:self.DATA_CHARS]
 
     def _save(self, conv: str, role: str, content: str, tool_json: Any = None) -> None:
-        self.svc.repo.conn.execute(
-            "INSERT INTO advisor_message (conversation_id, role, content, tool_json, created_at) VALUES (?,?,?,?,?)",
-            (conv, role, content, json.dumps(tool_json, default=str) if tool_json is not None else None, now_ms()))
-        self.svc.repo.commit()
+        def write() -> None:
+            self.svc.repo.conn.execute(
+                "INSERT INTO advisor_message (conversation_id, role, content, tool_json, created_at) VALUES (?,?,?,?,?)",
+                (conv, role, content, json.dumps(tool_json, default=str) if tool_json is not None else None, now_ms()))
+            self.svc.repo.commit()
+        if self.write_lock is None:
+            write()
+            return
+        from ..userwrite import user_write
+        user_write(self.svc.repo, write, what="advisor message", lock=self.write_lock)
 
     def history(self, conv: str) -> list[dict]:
         return self.svc.repo.query("SELECT role, content, tool_json, created_at FROM advisor_message "
@@ -375,6 +399,10 @@ class Advisor:
         question = question.strip()[:2000]
         if not question:
             raise ValueError("empty question")
+        with self._conversation_lock(conv):
+            return self._ask(question, conv, character_id, market_id, profile)
+
+    def _ask(self, question: str, conv: str, character_id: int | None, market_id: str | None, profile: str) -> dict:
         self._save(conv, "user", question)
         tools = build_tools(self.svc, market_id, character_id, profile)
         results: list[Any] = []

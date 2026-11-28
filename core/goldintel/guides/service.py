@@ -109,18 +109,22 @@ def resolve_channel(http: HttpClient, url: str) -> tuple[str, str | None]:
     return cid, (nm.group(1) if nm else None)
 
 
-def follow_channel(repo: SQLiteRepository, http: HttpClient, url: str) -> dict:
+def follow_channel(repo: SQLiteRepository, http: HttpClient, url: str, lock=None) -> dict:
+    """`lock` (the API's write lock), if given, is taken for the INSERT only: never during the
+    YouTube lookup (up to 20 s, GI-018)."""
     url = url.strip()
     if not re.match(r"^https://(www\.|m\.)?(youtube\.com|youtu\.be)/", url):
         raise ValueError("paste a youtube.com channel or video link")
     cid, name = resolve_channel(http, url)
-    existing = repo.one("SELECT source_key FROM guide_source WHERE channel_id=?", (cid,))
-    key = existing["source_key"] if existing else f"yt:{cid}"
-    repo.conn.execute(
-        """INSERT INTO guide_source (source_key, platform, name, url, channel_id, follow, origin)
-           VALUES (?,?,?,?,?,1,'user') ON CONFLICT(source_key) DO UPDATE SET follow=1, channel_id=excluded.channel_id""",
-        (key, "youtube", name or cid, url, cid))
-    repo.commit()
+    import contextlib
+    with lock if lock is not None else contextlib.nullcontext():
+        existing = repo.one("SELECT source_key FROM guide_source WHERE channel_id=?", (cid,))
+        key = existing["source_key"] if existing else f"yt:{cid}"
+        repo.conn.execute(
+            """INSERT INTO guide_source (source_key, platform, name, url, channel_id, follow, origin)
+               VALUES (?,?,?,?,?,1,'user') ON CONFLICT(source_key) DO UPDATE SET follow=1, channel_id=excluded.channel_id""",
+            (key, "youtube", name or cid, url, cid))
+        repo.commit()
     return dict(repo.one("SELECT * FROM guide_source WHERE source_key=?", (key,)))
 
 
@@ -247,24 +251,25 @@ class GuideFeedWorker:
         self._wake.set()
 
     def start(self) -> threading.Thread:
-        def loop() -> None:
+        from .. import supervisor
+
+        def once(force: bool) -> None:
+            repo = SQLiteRepository(self.db_path)
+            try:
+                st = refresh_feeds(repo, force=force)
+                log.info("guide feeds: %s new, %s channels", st["added"], st["channels_checked"])
+            finally:
+                repo.close()
+
+        def loop(w: "supervisor.Worker") -> None:
             self._wake.wait(self.first_delay_s)
             while True:
                 self._wake.clear()
                 force, self._force = self._force, False
-                repo = SQLiteRepository(self.db_path)
-                try:
-                    st = refresh_feeds(repo, force=force)
-                    log.info("guide feeds: %s new, %s channels", st["added"], st["channels_checked"])
-                except Exception as e:  # noqa: BLE001 - never kill the server
-                    log.error("guide feeds failed: %s", e)
-                finally:
-                    repo.close()
-                self._wake.wait(self.every_s)
+                w.run(once, force)                        # never kills the server; failures back off
+                self._wake.wait(w.wait_s(self.every_s))
 
-        t = threading.Thread(target=loop, name="goldintel-guides", daemon=True)
-        t.start()
-        return t
+        return supervisor.spawn("guides", loop)
 
 
 def enabled() -> bool:

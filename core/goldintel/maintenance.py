@@ -197,19 +197,20 @@ class MaintenanceWorker:
         self._wake.set()
 
     def start(self) -> threading.Thread:
-        def loop() -> None:
+        from . import supervisor
+
+        def once() -> None:
+            repo = SQLiteRepository(self.db_path)
+            try:
+                prune(repo)
+            finally:
+                repo.close()
+
+        def loop(w: "supervisor.Worker") -> None:
             self._wake.wait(self.first_delay_s)
             while True:
                 self._wake.clear()
-                repo = SQLiteRepository(self.db_path)
-                try:
-                    prune(repo)
-                except Exception as e:  # noqa: BLE001 - never kill the server
-                    log.error("maintenance failed: %s", e)
-                finally:
-                    repo.close()
-                self._wake.wait(self.every_s)
+                w.run(once)                               # never kills the server; failures back off
+                self._wake.wait(w.wait_s(self.every_s))
 
-        t = threading.Thread(target=loop, name="goldintel-maintenance", daemon=True)
-        t.start()
-        return t
+        return supervisor.spawn("maintenance", loop)

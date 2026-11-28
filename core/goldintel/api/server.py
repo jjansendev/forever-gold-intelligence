@@ -25,6 +25,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .. import supervisor
 from ..advisor.advisor import PROFILES, Advisor
 from ..advisor.providers import provider_from_settings, provider_status
 from ..companion.importer import import_export
@@ -34,6 +35,7 @@ from ..ingest.service import IngestService
 from ..ledger import ledger
 from ..money import parse_money
 from ..services import Services
+from ..userwrite import WriteBusy, set_settings as set_settings_atomic, user_write
 
 log = logging.getLogger("goldintel.api")
 MAX_BODY = 128 * 1024 * 1024
@@ -90,7 +92,8 @@ class App:
         self.db_path, self.clock = db_path, clock
         self.local = threading.local()
         self.write_lock = threading.Lock()
-        self._cache: dict = {}
+        self._cache: "collections.OrderedDict" = collections.OrderedDict()   # LRU, bounded by bytes (GI-051)
+        self._cache_sizes: dict = {}
         self._recent: "collections.OrderedDict" = collections.OrderedDict()
         self._inflight: dict = {}
         self._refreshing: set = set()
@@ -102,7 +105,7 @@ class App:
         r("GET", r"/api/version", self.version)
         r("GET", r"/api/markets", lambda s, q, b: s.repo.query("SELECT * FROM market ORDER BY market_id"))
         r("GET", r"/api/overview", lambda s, q, b: s.overview(self.market(s, q)))
-        r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), _int(q, "limit", 100)))
+        r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), self._limit(q)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/signals", lambda s, q, b, key: s.item_signals(self.market(s, q, True), key))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/hours", self.item_hours)
@@ -235,13 +238,45 @@ class App:
         r("GET", r"/api/meta", lambda s, q, b: {"strategies": {k: v.__dict__ for k, v in STRATEGIES.items()},
                                                  "profiles": list(PROFILES)})
 
+    ITEMS_MAX = 500
+
+    @classmethod
+    def _limit(cls, q: dict, default: int = 100) -> int:
+        """`limit` clamped to 1..ITEMS_MAX (limit=-1 meant "everything": 18.6 s and 29 MB, GI-077)."""
+        n = _int(q, "limit", default)
+        return max(1, min(cls.ITEMS_MAX, default if n is None else n))
+
     def route(self, method: str, pattern: str, fn) -> None:
         self.routes.append((method, re.compile(f"^{pattern}$"), fn))
 
+    REQUEST_CACHE_KB = 16384            # page cache of a request connection (the default 64 MB is per connection)
+
     def services(self) -> Services:
-        if not hasattr(self.local, "svc"):
-            self.local.svc = Services(SQLiteRepository(self.db_path), self.clock)
-        return self.local.svc
+        svc = getattr(self.local, "svc", None)
+        if svc is None:
+            repo = SQLiteRepository(self.db_path)
+            if self.db_path != ":memory:" and not getattr(self.local, "keep_conn", False):
+                try:
+                    repo.conn.execute(f"PRAGMA cache_size = -{self.REQUEST_CACHE_KB}")
+                except Exception:  # noqa: BLE001
+                    pass
+            svc = self.local.svc = Services(repo, self.clock)
+        return svc
+
+    def release_thread(self) -> None:
+        """Close this thread's connection (GI-051): HTTP request threads are one-shot, and their
+        connections used to stay open until garbage collection (77 open fds, 1.27 GB idle)."""
+        svc = self.local.__dict__.pop("svc", None)
+        repo = getattr(svc, "repo", None)
+        conn = getattr(repo, "conn", None)
+        if conn is None:
+            return
+        try:
+            if conn.in_transaction:
+                conn.rollback()
+            repo.close()
+        except Exception as e:  # noqa: BLE001
+            log.debug("closing a request connection: %s", e)
 
     FLOW_FLAGS = ("supply building", "dump", "draining")
 
@@ -323,14 +358,26 @@ class App:
                     except Exception:  # noqa: BLE001
                         pass
 
+    def _invalidate(self) -> None:
+        self._cache.clear()
+        from ..services import bump_settings_epoch
+        bump_settings_epoch()
+        if self.warmer:
+            self.warmer.poke()                           # rebuild what the dashboard just showed
+
     def _dispatch(self, s, method: str, path: str, query: dict, body: bytes, *, warming: bool = False,
                   seen_at: float | None = None):
         if method != "GET" and path not in self.NO_INVALIDATE:
-            self._cache.clear()
-            from ..services import bump_settings_epoch
-            bump_settings_epoch()
-            if self.warmer:
-                self.warmer.poke()                       # rebuild what the dashboard just showed
+            # Invalidate after the write, not before: a page built while the write runs must not be
+            # cached as current for 5 minutes (GI-050). Also on failure (it may have written part).
+            try:
+                return self._route(s, method, path, query, body, warming=warming, seen_at=seen_at)
+            finally:
+                self._invalidate()
+        return self._route(s, method, path, query, body, warming=warming, seen_at=seen_at)
+
+    def _route(self, s, method: str, path: str, query: dict, body: bytes, *, warming: bool = False,
+               seen_at: float | None = None):
         for m, pat, fn in self.routes:
             if m != method:
                 continue
@@ -347,7 +394,17 @@ class App:
     # for a rebuild just because new data arrived; the refresh button still gets you the new numbers.
     STALE_MAX_S = 1800
 
+    WAIT_MAX_S = 900                    # a waiter gives up (503) rather than build the same page twice
+    WAIT_POLL_S = 30.0
+    CACHE_MAX_ENTRIES = 300
+    CACHE_MAX_BYTES = 96 * 1024 * 1024  # estimated JSON size of everything cached (GI-051)
+    CACHE_ITEM_MAX_BYTES = 12 * 1024 * 1024
+
     def _cached(self, s, path: str, query: dict, compute, warming: bool, seen_at: float | None = None):
+        """One build per key at a time (GI-050): concurrent requests wait for the build in progress
+        (however long it takes, up to WAIT_MAX_S) instead of starting their own after 2 x 60 s, and
+        only the builder removes its in-flight marker. A copy at least as new as what the dashboard
+        shows is served at once while a rebuild runs (stale-while-wait)."""
         key = (path, tuple(sorted(query.items())))
         if not warming:
             with self._lock:                              # the warmer recomputes these after new data
@@ -356,11 +413,14 @@ class App:
                 while len(self._recent) > 30:
                     self._recent.popitem(last=False)
         fp = self._fingerprint(s)
-        for _ in range(2):
+        give_up = time.monotonic() + self.WAIT_MAX_S
+        while True:
             hit = self._cache.get(key)
-            if hit and hit[0] == fp and time.monotonic() - hit[1] < self.CACHE_TTL_S:
+            now = time.monotonic()
+            if hit and hit[0] == fp and now - hit[1] < self.CACHE_TTL_S:
+                self._touch(key)
                 return hit[2]
-            if hit and not warming and time.monotonic() - hit[1] < self.STALE_MAX_S and (
+            if hit and not warming and now - hit[1] < self.STALE_MAX_S and (
                     hit[0] == fp or (seen_at is not None and hit[3] >= seen_at)):
                 self._refresh_later(key, path, query)
                 return hit[2]
@@ -369,23 +429,56 @@ class App:
                 mine = ev is None
                 if mine:
                     ev = self._inflight[key] = threading.Event()
+                    ev.error = ev.result = None
             if mine:
                 break
-            ev.wait(60)                                  # someone (often the warmer) is computing it
+            left = give_up - time.monotonic()
+            if left <= 0:
+                raise ApiError(503, "this page is still being built (it takes long on a big database); try again shortly")
+            if ev.wait(min(left, self.WAIT_POLL_S)):
+                if ev.error is not None:
+                    raise ev.error                        # the build everyone waited for failed: same answer
+                if ev.result is not None and getattr(ev, "fp", None) == fp:
+                    return ev.result                      # e.g. too big to cache: still built only once
         try:
-            return self._store(key, fp, compute)
+            out = self._store(key, fp, compute)
+            ev.result, ev.fp = out, fp
+            return out
+        except Exception as e:
+            ev.error = e
+            raise
         finally:
             with self._lock:
-                ev = self._inflight.pop(key, None)
-            if ev:
-                ev.set()
+                if self._inflight.get(key) is ev:         # only the builder removes its own marker
+                    del self._inflight[key]
+            ev.set()
+
+    def _touch(self, key) -> None:
+        try:
+            self._cache.move_to_end(key)
+        except (KeyError, AttributeError):
+            pass
 
     def _store(self, key, fp, compute):
         started = time.time()
         out = compute()
-        if len(self._cache) > 300:
-            self._cache.clear()
-        self._cache[key] = (fp, time.monotonic(), out, started)
+        size = _approx_size(out)
+        if size > self.CACHE_ITEM_MAX_BYTES:              # too big to keep: computed, served, not cached
+            self._cache.pop(key, None)
+            return out
+        with self._lock:
+            self._cache[key] = (fp, time.monotonic(), out, started)
+            self._cache_sizes[key] = size
+            self._touch(key)
+            total = sum(self._cache_sizes.get(k, 0) for k in self._cache)
+            while self._cache and (len(self._cache) > self.CACHE_MAX_ENTRIES or total > self.CACHE_MAX_BYTES):
+                old = next(iter(self._cache))             # least recently used first
+                if old == key:
+                    break
+                self._cache.pop(old, None)
+                total -= self._cache_sizes.pop(old, 0)
+            for k in [k for k in self._cache_sizes if k not in self._cache]:
+                del self._cache_sizes[k]
         return out
 
     def _refresh_later(self, key, path: str, query: dict) -> None:
@@ -403,6 +496,7 @@ class App:
             finally:
                 with self._lock:
                     self._refreshing.discard(key)
+                self.release_thread()
         threading.Thread(target=run, daemon=True, name="page-refresh").start()
 
     def is_warm(self, key, fp) -> bool:
@@ -415,6 +509,8 @@ class App:
     def status(self, s, q, b):
         st = s.status(full=q.get("full") != "0")
         st["autowatch"] = s.repo.get_setting("autowatch")
+        st["workers"] = supervisor.status()          # heartbeat, last error, state per background worker
+        st["workers_down"] = supervisor.problems()
         return st
 
     def version(self, s, q, b):
@@ -436,6 +532,7 @@ class App:
         return {"version": f"{game}|{market}", "game": game, "market": market,
                 "last_import": aw.get("imported_at"), "watch_state": aw.get("state"),
                 "backfill": {"state": bf.get("state"), "done": bf.get("done"), "total": bf.get("total")},
+                "workers_down": supervisor.problems(),
                 "boot": App.BOOT}          # changes when the app restarts (e.g. after an update): the page reloads
 
     def flips(self, s, q, b):
@@ -558,10 +655,13 @@ class App:
                          "held_by": {str(k)[:40]: int(v) for k, v in (m.get("held_by") or {}).items()}} for m in p.get("shopping", [])][:120]
         except (KeyError, TypeError, ValueError) as e:
             raise ApiError(400, f"bad plan: {e}") from None
-        s.repo.set_setting("craft_plan", {"saved_at": now_ms(), "market_id": p.get("market_id"), "budget": int(p.get("budget") or 0),
-                                          "spend": int(p.get("spend") or 0), "profit": int(p.get("profit") or 0),
-                                          "crafts": crafts, "shopping": shopping})
-        s.repo.commit()
+        try:
+            plan = {"saved_at": now_ms(), "market_id": p.get("market_id"), "budget": int(p.get("budget") or 0),
+                    "spend": int(p.get("spend") or 0), "profit": int(p.get("profit") or 0),
+                    "crafts": crafts, "shopping": shopping}
+        except (TypeError, ValueError) as e:
+            raise ApiError(400, f"bad plan: {e}") from None
+        self._user_write(s, lambda: set_settings_atomic(s.repo, {"craft_plan": plan}), "craft plan")
         return self.craft_plan(s, q, b)
 
     def craft_plan_clear(self, s, q, b):
@@ -813,30 +913,59 @@ class App:
         return {k: s.repo.get_setting(k) for k in self.SETTINGS}
 
     def set_settings(self, s, q, b):
+        """Validate every key first, then write them all in one transaction: an invalid key or value
+        changes nothing (GI-077). A busy database is retried, not a lost edit (GI-017)."""
         d = _json(b)
-        with self.write_lock:
-            for k, v in d.items():
-                if k not in self.SETTINGS:
-                    raise ApiError(400, f"unknown setting {k}")
-                allowed = self.SETTINGS[k]
-                if allowed and v not in allowed:
-                    raise ApiError(400, f"{k} must be one of {allowed}")
-                if k == "default_market" and v and s.repo.get_market(v) is None:
-                    raise ApiError(400, "unknown market")
-                if k == "user_costs":
+        clean: dict = {}
+        for k, v in d.items():
+            if k not in self.SETTINGS:
+                raise ApiError(400, f"unknown setting {k}")
+            allowed = self.SETTINGS[k]
+            if allowed and v not in allowed:
+                raise ApiError(400, f"{k} must be one of {allowed}")
+            if k == "default_market" and v is not None and (not isinstance(v, str) or (v and s.repo.get_market(v) is None)):
+                raise ApiError(400, "unknown market")
+            if k == "user_costs":
+                if v is not None and not isinstance(v, dict):
+                    raise ApiError(400, "user_costs must be an object {item_id: price}")
+                try:
                     v = {str(int(i)): parse_money(c) for i, c in (v or {}).items()}
-                if k == "llm":
-                    if not isinstance(v, dict) or v.get("provider") not in ("none", "ollama", "anthropic", "openai"):
-                        raise ApiError(400, "llm.provider must be none|ollama|anthropic|openai")
-                    if any(x in v for x in ("api_key", "key", "secret")):
-                        raise ApiError(400, "API keys belong in settings.env, not in the database")
-                    url = str(v.get("url") or "")
-                    if url and not re.match(r"^http://(localhost|127\.0\.0\.1)(:\d+)?$", url):
-                        raise ApiError(400, "Ollama URL must be a local http://localhost:<port> address")
-                    v = {"provider": v["provider"], "model": (str(v.get("model") or "").strip() or None),
-                         **({"url": url} if url else {})}
-                s.repo.set_setting(k, v)
+                except (TypeError, ValueError) as e:
+                    raise ApiError(400, f"user_costs: {e}") from None
+                if any(c is not None and (not isinstance(c, int) or c < 0) for c in v.values()):
+                    raise ApiError(400, "user_costs: prices must be zero or more")
+            if k in ("capital", "reserve") and v is not None:
+                # not read by any page yet (GI-077: kept for compatibility); at least a sane amount
+                if not isinstance(v, (int, str)) or isinstance(v, bool):
+                    raise ApiError(400, f"{k} must be an amount")
+                try:
+                    v = v if isinstance(v, int) else parse_money(v)
+                except (TypeError, ValueError) as e:
+                    raise ApiError(400, f"{k}: {e}") from None
+                if v is None or v < 0:
+                    raise ApiError(400, f"{k} must be zero or more")
+            if k == "llm":
+                if not isinstance(v, dict) or v.get("provider") not in ("none", "ollama", "anthropic", "openai"):
+                    raise ApiError(400, "llm.provider must be none|ollama|anthropic|openai")
+                if any(x in v for x in ("api_key", "key", "secret")):
+                    raise ApiError(400, "API keys belong in settings.env, not in the database")
+                url = str(v.get("url") or "")
+                if url and not re.match(r"^http://(localhost|127\.0\.0\.1)(:\d+)?$", url):
+                    raise ApiError(400, "Ollama URL must be a local http://localhost:<port> address")
+                v = {"provider": v["provider"], "model": (str(v.get("model") or "").strip() or None),
+                     **({"url": url} if url else {})}
+            clean[k] = v
+        if clean:
+            self._user_write(s, lambda: set_settings_atomic(s.repo, clean), "settings change")
         return self.get_settings(s, q, b)
+
+    def _user_write(self, s, fn, what: str):
+        """A user's save: retried with backoff while the database is busy, under the API write lock
+        (held per attempt only). 503 with a clear "NOT saved" message if it never gets a turn."""
+        try:
+            return user_write(s.repo, fn, what=what, lock=self.write_lock)
+        except WriteBusy as e:
+            raise ApiError(503, str(e)) from None
 
     def import_sv(self, s, q, b):
         if not b:
@@ -956,8 +1085,7 @@ class App:
         if "min_profit" in d:
             v = d["min_profit"]
             cur["min_profit"] = max(0, v if isinstance(v, int) else (parse_money(str(v)) or DEFAULTS["min_profit"]))
-        with self.write_lock:
-            s.repo.set_setting("alerts", cur)
+        self._user_write(s, lambda: set_settings_atomic(s.repo, {"alerts": cur}), "alert settings")
         return cur
 
     def test_notify(self, s, q, b):
@@ -1020,9 +1148,8 @@ class App:
             if d.get("follow") and App.guide_worker:
                 App.guide_worker.trigger()
             return {"ok": True}
-        try:
-            with self.write_lock:
-                src = follow_channel(s.repo, HttpClient(timeout=20, retries=1), str(d.get("url", "")))
+        try:       # the network lookup runs outside the write lock; only the INSERT takes it (GI-018)
+            src = follow_channel(s.repo, HttpClient(timeout=20, retries=1), str(d.get("url", "")), lock=self.write_lock)
         except (ValueError, HttpError, OSError) as e:
             raise ApiError(400, f"couldn't follow that channel: {e}") from None
         if App.guide_worker:
@@ -1266,12 +1393,15 @@ class App:
         prev = {c.get("k"): c for c in s.repo.get_setting("cart") or []}
         mk = b.get("market") if isinstance(b.get("market"), str) and s.repo.get_market(b["market"]) else None
         fill_prices(s, items, prev, mk, s.clock())
-        s.repo.set_setting("cart", items)
-        checks = s.repo.get_setting("cart.check") or {}
-        if checks:     # a line that changed price or left the cart loses its old check
-            keep = {it["k"] for it in items if (prev.get(it["k"]) or {}).get("price") == it.get("price")}
-            s.repo.set_setting("cart.check", {k: v for k, v in checks.items() if k in keep})
-        s.repo.commit()
+
+        def write() -> None:
+            vals = {"cart": items}
+            checks = s.repo.get_setting("cart.check") or {}
+            if checks:     # a line that changed price or left the cart loses its old check
+                keep = {it["k"] for it in items if (prev.get(it["k"]) or {}).get("price") == it.get("price")}
+                vals["cart.check"] = {k: v for k, v in checks.items() if k in keep}
+            set_settings_atomic(s.repo, vals)
+        self._user_write(s, write, "cart")       # retried while the database is busy, never silently lost
         out = {"saved": len(items), "sending": False}
         view = cart_view(s.repo)
         if App.datafile_worker:
@@ -1318,9 +1448,8 @@ class App:
         b = _json(b) or {}
         items = [{"rid": int(w["rid"]), "n": max(1, min(10_000, int(w["n"])))} for w in b.get("items", [])
                  if str(w.get("rid", "")).isdigit() and str(w.get("n", "")).isdigit()][:200]
-        s.repo.set_setting("shopping.list", items)
-        s.repo.set_setting("shopping.craft", bool(b.get("craft", True)))
-        s.repo.commit()
+        self._user_write(s, lambda: set_settings_atomic(
+            s.repo, {"shopping.list": items, "shopping.craft": bool(b.get("craft", True))}), "shopping list")
         if App.datafile_worker:
             App.datafile_worker.trigger()
         return {"saved": len(items)}
@@ -1401,13 +1530,15 @@ class App:
             prov = provider_from_settings(s.repo)
         except RuntimeError as e:
             raise ApiError(400, f"AI model not configured: {e}") from None
-        with self.write_lock:
-            try:
-                return Advisor(s, prov).ask(str(d.get("message", "")), conversation_id=d.get("conversation_id"),
-                                            character_id=_int(d, "character_id"), market_id=d.get("market_id"),
-                                            profile=prof)
-            except ValueError as e:
-                raise ApiError(400, str(e)) from None
+        # No write lock around the model call (GI-018): the advisor takes it only for its INSERTs.
+        try:
+            return Advisor(s, prov, write_lock=self.write_lock).ask(
+                str(d.get("message", "")), conversation_id=d.get("conversation_id"),
+                character_id=_int(d, "character_id"), market_id=d.get("market_id"), profile=prof)
+        except WriteBusy as e:
+            raise ApiError(503, str(e)) from None
+        except ValueError as e:
+            raise ApiError(400, str(e)) from None
 
 
 CART_MAX = 100
@@ -1460,6 +1591,34 @@ def _json(b: bytes) -> dict:
     if not isinstance(d, dict):
         raise ApiError(400, "expected a JSON object")
     return d
+
+
+def _approx_size(o, _depth: int = 0) -> int:
+    """Rough JSON size of a response (bytes), sampling long lists: for the cache's byte budget."""
+    if isinstance(o, dict):
+        return 2 + sum(len(str(k)) + 4 + _approx_size(v, _depth + 1) for k, v in o.items())
+    if isinstance(o, (list, tuple)):
+        n = len(o)
+        if n > 64:
+            sample = o[:: max(1, n // 32)][:32]
+            return 2 + int(sum(_approx_size(v, _depth + 1) + 1 for v in sample) * n / len(sample))
+        return 2 + sum(_approx_size(v, _depth + 1) + 1 for v in o)
+    if isinstance(o, str):
+        return len(o) + 2
+    return 8
+
+
+class AppServer(ThreadingHTTPServer):
+    """Closes each request thread's database connection when the request is done (GI-051)."""
+    app: "App | None" = None
+    daemon_threads = True
+
+    def process_request_thread(self, request, client_address):  # noqa: D401
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            if self.app is not None:
+                self.app.release_thread()
 
 
 def make_handler(app: App, token: str | None, local_only: bool = True):
@@ -1559,7 +1718,13 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
         if len(token) < MIN_TOKEN_LEN:
             raise SystemExit(f"GOLDINTEL_API_TOKEN must be at least {MIN_TOKEN_LEN} characters for a public bind.")
     app = App(db_path)
-    srv = ThreadingHTTPServer((host, port), make_handler(app, token, local_only=host in ("127.0.0.1", "localhost", "::1")))
+    srv = AppServer((host, port), make_handler(app, token, local_only=host in ("127.0.0.1", "localhost", "::1")))
+    srv.app = app
+    from ..sources import catalog_fetch
+
+    def _recipes_arrived() -> None:
+        App._cache_epoch += 1                      # the planner page shows the new recipe database
+    catalog_fetch.ON_DONE.append(_recipes_arrived)
     if host in ("127.0.0.1", "localhost", "::1"):
         from .remote import RemoteControl
         App.remote = RemoteControl(app, make_handler)
@@ -1578,9 +1743,17 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
     App.maintenance_worker = MaintenanceWorker(db_path)
     App.maintenance_worker.start()
     threading.Thread(target=_demand_backfill, args=(db_path,), name="goldintel-demand", daemon=True).start()
-    from ..appupdate import UpdateChecker, current_version, git_mode
+    from ..appupdate import CHECK_EVERY_S, UpdateChecker, current_version, git_mode
     if current_version() or (git_mode() and os.environ.get("GOLDINTEL_GIT_UPDATES", "1") != "0"):   # Windows build, or a git checkout (Mac)
+        upd = supervisor.register("appupdate")
+
         def save(r, _db=db_path):
+            # Called on the update checker's thread: an exception here would end that thread for good
+            # (GI-012), so failures are recorded and the next scheduled check tries again.
+            upd.run(_save, r, _db)
+            upd.wait_s(CHECK_EVERY_S)
+
+        def _save(r, _db):
             repo = SQLiteRepository(_db)
             try:
                 repo.set_setting("app_update", {**r, "checked_at": now_ms()})
@@ -1671,28 +1844,31 @@ class CacheWarmer:
         return n
 
     def start(self) -> threading.Thread:
-        def loop() -> None:
+        def once() -> None:
+            t = time.monotonic()
+            n = self.run_once()
+            if n:
+                log.info("pre-built %s page(s) in %.1fs", n, time.monotonic() - t)
+
+        def loop(w) -> None:
+            self.app.local.keep_conn = True          # one long-lived connection for this thread
             time.sleep(3)
             while True:
-                try:
-                    t = time.monotonic()
-                    n = self.run_once()
-                    if n:
-                        log.info("pre-built %s page(s) in %.1fs", n, time.monotonic() - t)
-                except Exception as e:  # noqa: BLE001
-                    log.warning("cache warmer: %s", e)
-                self._wake.wait(self.every_s)
+                w.run(once)
+                self._wake.wait(w.wait_s(self.every_s))
                 self._wake.clear()
 
-        t = threading.Thread(target=loop, name="goldintel-warmer", daemon=True)
-        t.start()
-        return t
+        return supervisor.spawn("warmer", loop)
 
 
 def _demand_backfill(db_path: str) -> None:
     """One-off after updating: pair Blizzard snapshots imported before demand was pre-computed."""
     from ..market.demand import backfill
-    repo = SQLiteRepository(db_path)
+    try:
+        repo = SQLiteRepository(db_path)
+    except Exception as e:  # noqa: BLE001 - one-off; tried again at the next start
+        log.warning("demand backfill skipped: %s", e)
+        return
     try:
         t = time.monotonic()
         n = backfill(repo)
@@ -1714,7 +1890,11 @@ def _demand_backfill(db_path: str) -> None:
 def _hours_backfill(db_path: str) -> None:
     """One-off after updating: fold the raw Blizzard snapshots still kept into price_hourly (market/hours.py)."""
     from ..market.hours import backfill
-    repo = SQLiteRepository(db_path)
+    try:
+        repo = SQLiteRepository(db_path)
+    except Exception as e:  # noqa: BLE001 - one-off; tried again at the next start
+        log.warning("hour-of-day backfill skipped: %s", e)
+        return
     try:
         t = time.monotonic()
         r = backfill(repo)
@@ -1731,8 +1911,9 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
     """One scheduled cycle: Blizzard auctions -> rollups -> alerts. Errors are logged, never raised."""
     from ..flipping.engine import check_alerts
     from ..sources.blizzard import BlizzardClient, sync_auctions
-    repo = SQLiteRepository(db_path)
+    repo = None
     try:
+        repo = SQLiteRepository(db_path)        # inside the try: a busy database must not escape (GI-012)
         from ..sources.hub import hub_is_fresh
         if hub_is_fresh(repo, now()) and (client is None or own_sync_enabled(repo)):
             # the shared repo is delivering: fetch only your own houses, and only those it left behind
@@ -1764,12 +1945,14 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
     except Exception as e:  # noqa: BLE001 - a failed cycle must not kill the server
         log.error("scheduled sync failed: %s", e)
         try:
-            repo.set_setting("last_scheduled_sync", {"error": str(e), "at": now()})
+            if repo is not None:
+                repo.set_setting("last_scheduled_sync", {"error": str(e), "at": now()})
         except Exception:  # noqa: BLE001
             pass
         return {"error": str(e)}
     finally:
-        repo.close()
+        if repo is not None:
+            repo.close()
 
 
 def own_sync_enabled(repo) -> bool:
@@ -1827,13 +2010,14 @@ def start_background_sync(db_path: str) -> threading.Thread | None:
         return None
     interval = max(15.0, float(os.environ.get("GOLDINTEL_SYNC_MINUTES") or 60)) * 60
 
-    def loop():
+    def loop(w):
         while True:
-            log.info("scheduled sync: %s", sync_once(db_path))
-            time.sleep(interval)
+            # sync_once never raises: its {"error": …} counts as a failed cycle (backs off)
+            ok, r = w.run(sync_once, db_path, check=lambda r: (r or {}).get("error"))
+            log.info("scheduled sync: %s", r)
+            time.sleep(w.wait_s(interval))
 
-    _sync_thread = threading.Thread(target=loop, name="goldintel-sync", daemon=True)
-    _sync_thread.start()
+    _sync_thread = supervisor.spawn("sync", loop)
     return _sync_thread
 
 
