@@ -158,3 +158,46 @@ def test_addon_diagnostic_has_one_row_per_check():
     import_export(repo, with_save(FIX).encode())
     import_export(repo, with_save(FIX, SAVED + 10).encode())
     assert repo.one("SELECT COUNT(*) n FROM addon_diagnostic")["n"] == 2
+
+
+def _realm_fixture():
+    txt = FIX.replace('["guid"] = "Player-0-0A1B2C3D",', '["guid"] = "Player-0-0A1B2C3D",\n\t\t\t\t["realm"] = "Living Flame",', 1)
+    return with_save(txt.replace('\t["settings"]', '\t["deposits"] = { ["9000001:20:1:horde"] = "60,quote,1795001000" },\n\t["settings"]', 1))
+
+
+def test_per_realm_markets_are_a_switch_off_by_default():
+    """GI-030 remainder: per-realm markets exist in the data model behind markets.per_realm (off until
+    the client shows each realm has its own auction houses, C-22). Off: the ids stay as they were."""
+    repo = SQLiteRepository()
+    import_export(repo, _realm_fixture().encode())
+    assert {r["market_id"] for r in repo.query("SELECT market_id FROM ingest_batch")} == {"forever.us.pvp.horde"}
+    assert repo.get_market("forever.us.pvp.horde").realm is None
+
+
+def test_per_realm_markets_file_the_addons_data_by_realm():
+    from goldintel.companion.datafile import export_markets
+    from goldintel.markets import PER_REALM_SETTING, canonical_market, realm_slug
+    from goldintel.services import Services
+    assert realm_slug("Living Flame") == "living-flame" and realm_slug("") is None
+    m = canonical_market("us", "pvp", "horde", "Living Flame")
+    assert m.market_id == "forever.us.pvp.r-living-flame.horde" and m.realm == "living-flame" and m.house_type == "faction"
+    repo = SQLiteRepository()
+    repo.set_setting(PER_REALM_SETTING, True)
+    repo.commit()
+    rep = import_export(repo, _realm_fixture().encode())
+    rid = "forever.us.pvp.r-living-flame.horde"
+    assert {r["market_id"] for r in repo.query("SELECT market_id FROM ingest_batch")} == {rid}
+    assert repo.get_market(rid).realm == "living-flame" and repo.get_market(rid).faction == "horde"
+    assert {r["home_market_id"] for r in repo.query("SELECT home_market_id FROM character WHERE realm='Living Flame'")} == {rid}
+    assert rep.deposits == 1 and {r["market_id"] for r in repo.query("SELECT market_id FROM auction_deposit")} == {rid}
+    # the Neutral pair is the same realm's
+    svc = Services(repo)
+    assert svc.house_pairs(rid) == [(rid, "forever.us.pvp.r-living-flame.neutral")]
+    assert svc.house_pairs("forever.us.pvp.horde") == [("forever.us.pvp.horde", "forever.us.pvp.neutral")]
+    # the in-game file: the current realm's market wins over the regional one; switched off, regional only
+    repo.upsert_market(canonical_market("us", "pvp", "horde"))
+    repo.upsert_market(canonical_market("us", "pvp", "horde", "Other"))
+    ids = ["forever.us.pvp.horde", rid, "forever.us.pvp.r-other.horde", "forever.us.pvp.neutral"]
+    assert export_markets(repo, ids) == [rid, "forever.us.pvp.neutral"]
+    repo.set_setting(PER_REALM_SETTING, False)
+    assert export_markets(repo, ids) == ["forever.us.pvp.horde", "forever.us.pvp.neutral"]

@@ -1569,7 +1569,7 @@ class Services:
         m = self.repo.get_market(market_id)
         if not m or m.provisional or not m.ruleset:
             return []
-        base = f"forever.{m.region}.{m.ruleset}"
+        base = market_id.rsplit(".", 1)[0]          # forever.region.ruleset[.r-realm]: the same realm's houses
         if m.faction == "neutral":
             return [(f"{base}.{f}", market_id) for f in ("alliance", "horde") if self.repo.get_market(f"{base}.{f}")]
         return [(market_id, f"{base}.neutral")]

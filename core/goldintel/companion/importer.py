@@ -216,6 +216,7 @@ class _Ctx:
     account: str
     char_ids: dict = field(default_factory=dict)      # addon key -> character_id
     char_info: dict = field(default_factory=dict)     # addon key -> {region, faction, realm}
+    per_realm: bool = False                            # markets.per_realm: file the data per realm (C-22)
 
     def missing(self, kind: str, n: int = 1) -> None:
         self.rep.missing_time[kind] = self.rep.missing_time.get(kind, 0) + n
@@ -227,6 +228,15 @@ class _Ctx:
         """Time of a state record (catalogue row, trainer): its own, else the save's (an upper bound for
         when it was seen), else now (as before). Observations without a time are skipped instead."""
         return _t_ms(v) or (_t_ms(self.saved) if self.saved else None) or now_ms()
+
+    def realm(self, realm) -> str | None:
+        """The realm to key markets by: only with per-realm markets switched on."""
+        return realm if self.per_realm and isinstance(realm, str) and realm else None
+
+    def file_realm(self) -> str | None:
+        """The realm of the file's characters when they all play on one (account-wide records: deposits)."""
+        realms = {i.get("realm") for i in self.char_info.values() if i.get("realm")}
+        return self.realm(next(iter(realms))) if len(realms) == 1 else None
 
     def file_region(self) -> str:
         regions = [i["region"] for i in self.char_info.values() if i.get("region")]
@@ -272,6 +282,8 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
     try:
         ruleset = default_ruleset or repo.get_setting("ruleset", "pvp")
         ctx = _Ctx(repo, rep, ruleset, default_region, saved, account)
+        from ..markets import per_realm
+        ctx.per_realm = per_realm(repo)
         tx.begin()
         _import_all(tx, ctx, db)
         _write_ack(ctx, db, tx)
@@ -489,14 +501,14 @@ def _import_one_character(ctx: _Ctx, key: str, c: dict) -> None:
     info = c["info"]
     region = (info.get("region") or ctx.default_region).lower()
     faction = (info.get("faction") or "").lower() or None
-    home = canonical_market(region, ctx.ruleset, faction) if faction in ("alliance", "horde") else None
+    realm = info.get("realm") if isinstance(info.get("realm"), str) else None
+    home = canonical_market(region, ctx.ruleset, faction, ctx.realm(realm)) if faction in ("alliance", "horde") else None
     if home and repo.get_market(home.market_id) is None:
         repo.upsert_market(home)
     name = info.get("name") or str(key)
     if info.get("nameSuffix"):
         name = f"{name} {info['nameSuffix']}"
     guid = info.get("guid") if isinstance(info.get("guid"), str) else (key if key.startswith("Player-") else None)
-    realm = info.get("realm") if isinstance(info.get("realm"), str) else None
     cid = repo.upsert_character(name, region, faction=faction, cls=info.get("class"), race=info.get("race"),
                                 level=_int(info.get("level")), home_market_id=home.market_id if home else None,
                                 guid=guid, realm=realm)
@@ -504,7 +516,7 @@ def _import_one_character(ctx: _Ctx, key: str, c: dict) -> None:
     rep.characters += 1
     _import_character(repo, cid, c, rep, region, ctx.ruleset, faction, ctx)
     _import_gear(repo, cid, c, rep)
-    _import_mail(repo, cid, c, region, ctx.ruleset, rep)
+    _import_mail(repo, cid, c, region, ctx.ruleset, rep, realm=ctx.realm(realm))
 
 
 def _import_item_stats(ctx: _Ctx, db: dict) -> None:
@@ -533,7 +545,7 @@ def _import_deposits(ctx: _Ctx, db: dict) -> None:
     def _dep_market(house):
         if house not in ("alliance", "horde", "neutral"):
             return None
-        m = canonical_market(region, ctx.ruleset, house)
+        m = canonical_market(region, ctx.ruleset, house, ctx.file_realm())
         if repo.get_market(m.market_id) is None:
             repo.upsert_market(m)
         return m.market_id
@@ -878,7 +890,8 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
                 continue
             mk = None
             try:
-                mk = canonical_market(region, ruleset, "neutral" if house == "n" else faction).market_id \
+                realm = ctx.realm((c.get("info") or {}).get("realm")) if ctx else None
+                mk = canonical_market(region, ruleset, "neutral" if house == "n" else faction, realm).market_id \
                     if house == "n" or faction in ("alliance", "horde") else None
             except ValueError:
                 mk = None
@@ -991,12 +1004,12 @@ def _import_gear(repo: SQLiteRepository, cid: int, c: dict, rep: ImportReport) -
                                        _int(tab.get("points")), str(tl.get("via") or "") or None, t))
 
 
-def _mail_market(house: str | None, region: str, ruleset: str) -> str | None:
+def _mail_market(house: str | None, region: str, ruleset: str, realm: str | None = None) -> str | None:
     h = (house or "").lower()
     if not h:
         return None
     faction = "horde" if "horde" in h else "alliance" if "alliance" in h else "neutral"
-    return canonical_market(region, ruleset, faction).market_id
+    return canonical_market(region, ruleset, faction, realm).market_id
 
 
 def mail_fingerprint(cid: int, kind: str, r: dict, qty: int, amount: int | None) -> str:
@@ -1009,7 +1022,8 @@ def mail_fingerprint(cid: int, kind: str, r: dict, qty: int, amount: int | None)
     return fp if k <= 1 else f"{fp}#{k}"
 
 
-def _import_mail(repo: SQLiteRepository, cid: int, c: dict, region: str, ruleset: str, rep: ImportReport) -> None:
+def _import_mail(repo: SQLiteRepository, cid: int, c: dict, region: str, ruleset: str, rep: ImportReport,
+                 realm: str | None = None) -> None:
     """Sales, purchases and expired/cancelled auctions the addon read from the mailbox (0.7.0+)."""
     by_name = None
     for list_name, kind_of in (("sales", lambda r: "sale"), ("purchases", lambda r: "purchase"),
@@ -1033,7 +1047,7 @@ def _import_mail(repo: SQLiteRepository, cid: int, c: dict, region: str, ruleset
             cur = repo.conn.execute(
                 "INSERT OR IGNORE INTO auction_mail (character_id, kind, occurred_at, market_id, item_id, item_name, quantity,"
                 " gross, cut, deposit, net, counterparty, fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (cid, kind, t * 1000, _mail_market(r.get("house"), region, ruleset), item_id, r.get("name"), qty,
+                (cid, kind, t * 1000, _mail_market(r.get("house"), region, ruleset, realm), item_id, r.get("name"), qty,
                  amount, _int(r.get("cut")), _int(r.get("deposit")), _int(r.get("net")),
                  r.get("buyer") or r.get("seller"), fp))
             rep.mail += cur.rowcount
@@ -1070,7 +1084,7 @@ def _import_scan(repo, ing: IngestService, sc: dict, ruleset: str, default_regio
         return
     # the scanning character's region (GI-029), else the file's characters', else the default
     region = (owner or {}).get("region") or (ctx.file_region() if ctx else default_region)
-    m = canonical_market(region, ruleset, faction)
+    m = canonical_market(region, ruleset, faction, ctx.realm((owner or {}).get("realm")) if ctx else None)
     if repo.get_market(m.market_id) is None:
         repo.upsert_market(m)
     observations = []

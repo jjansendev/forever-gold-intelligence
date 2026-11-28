@@ -1101,7 +1101,8 @@ class App:
         return {"ok": True}
 
     SETTINGS = {"ruleset": ("pvp", "normal", "rp", "rppvp"), "default_market": None, "user_costs": None,
-                "capital": None, "reserve": None, "llm": None, "flip.short_history": (True, False)}
+                "capital": None, "reserve": None, "llm": None, "flip.short_history": (True, False),
+                "markets.per_realm": (True, False)}      # per-realm markets (markets.py): off until C-22
 
     def get_settings(self, s, q, b):
         return {k: s.repo.get_setting(k) for k in self.SETTINGS}

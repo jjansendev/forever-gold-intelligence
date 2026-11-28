@@ -57,6 +57,36 @@ def _kind(market_id: str) -> str | None:
     return tail if tail in ("horde", "alliance", "neutral") else None
 
 
+def export_markets(repo, market_ids: list[str]) -> list[str]:
+    """One market per house kind for the file. Per-realm markets (markets.per_realm, off by default
+    until C-22): the realm of the character seen most recently, else the regional market; off: the
+    regional markets only (realm markets left from a time it was on are not exported)."""
+    from ..markets import per_realm
+    on = per_realm(repo)
+    realm_of = {}
+    for mid in market_ids:
+        m = repo.get_market(mid)
+        realm_of[mid] = getattr(m, "realm", None) if m else None
+    current = None
+    if on:
+        from ..markets import realm_slug
+        # the character whose gold the addon saw last (every login records it), else the newest row
+        r = repo.one("SELECT c.realm FROM character c JOIN gold_snapshot g USING (character_id) WHERE c.realm<>'' "
+                     "ORDER BY g.observed_at DESC LIMIT 1") or repo.one(
+            "SELECT realm FROM character WHERE realm<>'' ORDER BY character_id DESC LIMIT 1")
+        current = realm_slug(r["realm"]) if r else None
+    out: dict[str, str] = {}
+    for mid in market_ids:
+        kind, realm = _kind(mid), realm_of[mid]
+        if not kind or (realm and (not on or realm != current)):
+            continue
+        # the realm's market beats the regional one; otherwise the later one wins (as before)
+        if kind not in out or bool(realm) >= bool(realm_of[out[kind]]):
+            out[kind] = mid
+    keep = set(out.values())
+    return [m for m in market_ids if m in keep]
+
+
 MAX_DROPS_PER_SOURCE = 8
 
 
@@ -203,7 +233,7 @@ def build(svc, now: int | None = None) -> dict:
     out.update(user_state(svc, now))
     markets = [r["market_id"] for r in repo.query(
         "SELECT DISTINCT market_id FROM price_daily WHERE day>=? AND market_id NOT LIKE '%.provisional%'", (today - 14,))]
-    for m in markets:
+    for m in export_markets(repo, markets):
         kind = _kind(m)
         if not kind:
             continue
