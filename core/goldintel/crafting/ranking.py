@@ -86,7 +86,7 @@ def rank(repo: SQLiteRepository, history: HistoryService, recipes: list[Recipe],
         demand = a.demand.get("units_per_day")
         sz = a.demand.get("sizing_per_day", demand)
         from ..market.demand import share as dshare
-        days = round(main.qty_min * crafts / (sz * dshare(a.demand)), 1) if sz else None
+        days = round(main.expected()[0] * crafts / (sz * dshare(a.demand)), 1) if sz else None   # expected yield (ENG-020)
         reasons = [f.detail for f in a.flags if f.severity != "info"]
         checks = craft_checks(repo, history, market_id, now, res, a.days_of_history or 0, memo)
         res, shrink = _shrunk(rc, res, checks, output_prices, reagent_prices, fee_model, house_type, crafts,
@@ -174,6 +174,21 @@ def _deposit_risk(repo, market_id: str, now: int, res: CraftResult, a, memo: dic
         cheaper = cheaper_units(current_listings(repo, market_id, a.item_key, a.observed_at), main.unit_value)
     est = risk.assess(market_id, main.item_id, math.ceil(main.expected_qty), a.demand, cheaper)
     before = res.profit
+    # GI-013: an expectation: only the expected share of what you list sells, the rest goes to a vendor
+    sell = risk.sell_through(market_id, main.item_id, math.ceil(main.expected_qty), a.demand, cheaper)
+    if sell.get("fraction") is not None and main.net is not None:
+        from ..market.expiry import expected_value
+        ev = expected_value(main.net, math.ceil(main.expected_qty), sell["fraction"], risk.vendor_sell(main.item_id))
+        est = {**est, "sell_through": {**ev, "basis": sell["basis"], "source": sell["source"]}}
+        if ev["lost"]:
+            res.profit -= ev["lost"]
+            res.margin = res.profit / res.gross_revenue if res.gross_revenue else None
+            res.roi = res.profit / res.material_cost if res.material_cost else None
+        res.assumptions = [x for x in res.assumptions if "assumed 100%" not in x]
+        res.assumptions.append(f"expected sell-through {sell['fraction']:.0%} ({sell['basis']}): "
+                               f"{ev['lost']}c off the profit (unsold units at the vendor price)")
+    else:
+        res.assumptions.append("theoretical: " + (sell.get("basis") or "sell-through not estimated"))
     if est.get("known") and est["cost"]:
         res.profit -= est["cost"]
         res.margin = res.profit / res.gross_revenue if res.gross_revenue else None

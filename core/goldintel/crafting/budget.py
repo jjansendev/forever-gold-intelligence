@@ -120,7 +120,9 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
         shrunk = r.get("demand_shrunk") or {}
         if (not d or d < 1) and shrunk.get("lo80"):                # thin here: borrowed from other houses
             d, v_mean = max(d or 0, shrunk["lo80"]), shrunk.get("units_per_day") or v_mean
-        cap = max(1, math.floor(d * (r.get("demand_share") or SHARE_OF_DEMAND) * sell_days / out_qty)) if d else UNKNOWN_DEMAND_CRAFTS
+        ahead = (r.get("deposit_risk") or {}).get("cheaper") or 0     # listed below your price: sells first (GI-046)
+        cap = (max(1, math.floor((r.get("demand_share") or SHARE_OF_DEMAND) * max(0.0, d * sell_days - ahead) / out_qty))
+               if d else UNKNOWN_DEMAND_CRAFTS)
         by_you = bool(max_crafts and cap > max_crafts)
         if by_you:
             cap = max_crafts                         # your limit: how many you're willing to make and sell
@@ -193,9 +195,12 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
         r = p["r"]
         imp = _impact_line(p, impact, sell_days)
         dr = _deposit_line(p, deposit_risk, market_id)
-        crafts.append({"recipe_id": r["recipe_id"], "name": r["name"], "profession": r["profession"], "crafts": p["crafts"],
+        st = _sell_line(p, deposit_risk, market_id, imp["cost"], sell_days)
+        crafts.append({**({"theoretical": True} if st.get("sold_share") is None else {}), "sell_through": st,
+                       "recipe_id": r["recipe_id"], "name": r["name"], "profession": r["profession"], "crafts": p["crafts"],
                        "cost": p["spent"], "net": round(p["net"] * p["crafts"]),
-                       "profit": round(p["net"] * p["crafts"] - imp["cost"] - p["spent"] - (dr["cost"] if dr.get("known") else 0)),
+                       "profit": round(p["net"] * p["crafts"] - imp["cost"] - p["spent"] - (dr["cost"] if dr.get("known") else 0)
+                                       - (st.get("lost") or 0)),
                        "deposit_risk": dr, "shrink": r.get("shrink"),
                        "profit_before_impact": round(p["net"] * p["crafts"] - p["spent"]), "impact": imp,
                        "value_factor": p["vf"], "demand_from_other_houses": p["shrunk_demand"],
@@ -205,7 +210,8 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
                                     ("demand (borrowed from other houses)" if p["shrunk_demand"] else "demand")
                                     if p["demand_known"] else "unknown demand (3 crafts)"),
                        "checks": [c for c in r.get("checks") or [] if c["level"] != "info"],
-                       "chosen": p["pref"], **_demand(r, r["outputs"][0]["expected_qty"] * p["crafts"])})
+                       "chosen": p["pref"], **_demand(r, r["outputs"][0]["expected_qty"] * p["crafts"],
+                                                      (r.get("deposit_risk") or {}).get("cheaper") or 0)})
         for x in r["reagents"]:
             n = need.setdefault(x["item_id"], {"item_id": x["item_id"], "name": (names or {}).get(str(x["item_id"])),
                                                "need": 0, "source": "vendor" if (x["method"] or "").startswith("vendor") else "auction"})
@@ -268,6 +274,29 @@ def _deposit_line(p: dict, risk, market_id: str) -> dict:
                        base.get("cheaper") or 0)
 
 
+def _sell_line(p: dict, risk, market_id: str, impact_cost: float, sell_days: int) -> dict:
+    """Expected sell-through of what this line makes (GI-013): {"sold_share", "lost", ...}; sold_share None
+    (theoretical: every unit assumed sold) when it can't be estimated."""
+    r = p["r"]
+    units = math.ceil(p["out_qty"] * p["crafts"])
+    if risk is None or not r.get("outputs") or r["outputs"][0].get("disposition") != "auction":
+        return {"sold_share": None, "lost": 0, "basis": "sell-through not estimated (assumed 100%: theoretical)"}
+    demand = {"units_per_day": r.get("liquidity_units_per_day"), "sizing_per_day": r.get("demand_sizing"),
+              "share": r.get("demand_share")}
+    if demand["units_per_day"] is None:
+        demand = None
+    item = r["outputs"][0]["item_id"]
+    sell = risk.sell_through(market_id, item, units, demand, (r.get("deposit_risk") or {}).get("cheaper") or 0,
+                             horizon_days=sell_days)
+    if sell.get("fraction") is None:
+        return {"sold_share": None, "lost": 0, "basis": sell.get("basis")}
+    from ..market.expiry import expected_value
+    main_net = (r["outputs"][0].get("net") or 0) / (sum(o.get("net") or 0 for o in r["outputs"]) or 1)
+    revenue = (p["net"] * p["crafts"] - impact_cost) * main_net       # the main output's share of the revenue
+    ev = expected_value(revenue, units, sell["fraction"], risk.vendor_sell(item))
+    return {**ev, "source": sell.get("source"), "basis": sell.get("basis"), "horizon_days": sell.get("horizon_days")}
+
+
 def _impact_net(p: dict, n: int, model: dict | None, sell_days: int) -> float:
     """What n crafts sell for after the market-impact discount (market/impact.py)."""
     if n <= 0:
@@ -285,12 +314,14 @@ def _impact_line(p: dict, model: dict | None, sell_days: int) -> dict:
     return line(p["net"] / p["out_qty"], units, model, p["v"], sell_days)
 
 
-def _demand(r: dict, units: float | None) -> dict:
+def _demand(r: dict, units: float | None, cheaper: int = 0) -> dict:
     """Demand signal for a recipe's main output: estimated sales a day (an upper bound) and, for a
     planned amount, roughly how many days your share (a quarter of sales) takes to sell it."""
     from ..market.demand import level as dlevel
     d = r.get("liquidity_units_per_day")
     sz = r.get("demand_sizing", d)
-    days = round(units / (sz * (r.get("demand_share") or SHARE_OF_DEMAND)), 1) if (units and sz) else None
+    from ..market.expiry import days_to_sell
+    dts = days_to_sell(units, cheaper, sz, r.get("demand_share") or SHARE_OF_DEMAND) if units else None
+    days = round(dts, 1) if dts is not None else None
     return {"demand_per_day": d, "demand_level": dlevel({"units_per_day": d}), "days_to_sell": days,
             "demand_lo80": r.get("demand_lo80"), "demand_hi80": r.get("demand_hi80"), "demand_trust": r.get("demand_trust")}

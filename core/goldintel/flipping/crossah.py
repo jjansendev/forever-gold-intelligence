@@ -65,6 +65,8 @@ class CrossFlip:
     impact_basis: str | None = None
     impact: dict | None = None           # {"k", "source", "v", "days", "units_best"}: for the capital plan
     sell_cheaper: int | None = None      # units listed below your sell price at the house you sell to
+    theoretical: bool = False            # no demand evidence: the quantity is a guess, not sized on sales (GI-013)
+    horizon_days: float | None = None    # the days of demand the quantity was sized on
 
     def to_dict(self) -> dict:
         return self.__dict__.copy()
@@ -76,7 +78,7 @@ DEMAND_LABELS = {"lifecycle_v2": "Blizzard snapshots: bought-out units and listi
                  "scan_churn_upper_bound": "your scans: listings gone between scans (sold, cancelled or relisted)"}
 
 
-def demand_marker(a: ItemAnalysis, units: int | None = None) -> dict:
+def demand_marker(a: ItemAnalysis, units: int | None = None, cheaper: int = 0) -> dict:
     """A compact demand marker: level, estimated units/day (upper bound), how it was measured and,
     for a planned quantity, roughly how many days selling it would take."""
     d = a.demand or {}
@@ -90,7 +92,9 @@ def demand_marker(a: ItemAnalysis, units: int | None = None) -> dict:
     level = dlevel(d)
     sz = sizing(d) or 0
     from ..market.demand import share as dshare
-    days = round(units / (sz * dshare(d)), 1) if units and sz > 0 else None
+    from ..market.expiry import days_to_sell
+    dts = days_to_sell(units, cheaper or 0, sz, dshare(d)) if units else None   # cheaper stock first (GI-046)
+    days = round(dts, 1) if dts is not None else None
     return {"level": level, "units_per_day": upd, "lo80": d.get("lo80"), "hi80": d.get("hi80"),
             "sizing_per_day": sz or None,
             "trust": d.get("label"), "coverage": d.get("coverage"), "method": DEMAND_LABELS.get(d.get("method"), d.get("method")),
@@ -136,17 +140,24 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
 
     from ..market.demand import sizing
     demand = sizing(sell.demand)
+    ahead = _cheaper(repo, sell, sell_unit) or 0          # listed below your sell price there: sells first (GI-046)
+    theoretical = False
     if demand:
         from ..market.demand import share as dshare
         capture = dshare(sell.demand)
-        cap = int(demand * capture * SELL_HORIZON_DAYS)
+        # days(n) = ahead/V + n/(V x share) <= horizon  ->  n <= share x (V x horizon - ahead)
+        cap = int(capture * max(0.0, demand * SELL_HORIZON_DAYS - ahead) + 1e-9)
         cap_note = (f"capped at {cap} units: {capture:.0%} of estimated sales at the {sname} house "
-                    f"({demand}/day, the low end of the estimate) over {SELL_HORIZON_DAYS} days")
+                    f"({demand}/day, the low end of the estimate) over {SELL_HORIZON_DAYS} days"
+                    + (f", after the {ahead} listed cheaper there" if ahead else ""))
+    elif (sell.demand or {}).get("units_per_day") is not None:
+        return None, [f"no sales seen at the {sname} house (demand estimate 0)"]
     else:
+        theoretical = True                                  # GI-013: no demand evidence: labelled, not an expectation
         typical = sell.supply_units_typical or sell.units or 0
         cap = int(typical * 0.5)
         cap_note = (f"capped at {cap} units: half of what is normally listed at the {sname} house "
-                    "(no demand estimate available)")
+                    "(no demand estimate available: theoretical)")
     if cap <= 0:
         return None, [f"too little trade at the {sname} house to sell into"]
 
@@ -250,7 +261,9 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
     if not sell.live:
         assumptions.append(f"no current scan of the {sname} house; sell price is its 30-day median")
         conf = round(conf * 0.7, 3)
-    sd, bd = demand_marker(sell, units), demand_marker(buy)
+    if theoretical:
+        assumptions.append(f"theoretical: no demand evidence at the {sname} house; nothing says {units} will sell")
+    sd, bd = demand_marker(sell, units, ahead), demand_marker(buy)
     if sd["days_to_sell"] is not None:
         expl.append(f"Demand at the {sname} house: {sd['level']} (~{sd['units_per_day']}/day, range {sd.get('lo80')}-{sd.get('hi80')}, {sd.get('trust')}); "
                     f"selling {units} at {sd['share']:.0%} of that takes about {sd['days_to_sell']} day(s).")
@@ -265,7 +278,7 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
                      _risk(sell), _liquidity(sell), round(conf, 3), buy.observed_at, sell.observed_at,
                      expl, assumptions, avail, limited_by, tiers, sd, bd,
                      round(imp_pct, 4) if imp_pct is not None else None, imp_cost, imp_basis, imp_info,
-                     _cheaper(repo, sell, sell_unit)), []
+                     _cheaper(repo, sell, sell_unit), theoretical, SELL_HORIZON_DAYS), []
 
 
 def _cheaper(repo, sell: ItemAnalysis, price: int) -> int | None:

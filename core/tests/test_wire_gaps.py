@@ -253,8 +253,16 @@ def test_good_own_history_is_not_shrunk():
     assert TRUST_OWN_DAYS <= 14
 
 
-def test_flips_subtract_expected_deposit_cost():
+def test_flips_subtract_expected_deposit_cost(monkeypatch):
     from test_engines import DAY_MS, MKT, ORE, T0, Market
+    import goldintel.services as S
+    real = S.analyse_item
+
+    def with_demand(*a, **k):                                    # demand evidence (GI-013 requires it)
+        r = real(*a, **k)
+        r.demand = {**r.demand, "units_per_day": 12.0, "sizing_per_day": 10.0, "method": "test"}
+        return r
+    monkeypatch.setattr(S, "analyse_item", with_demand)
     from goldintel.market.history import epoch_day
     from goldintel.services import Services
     mk = Market()
@@ -275,6 +283,9 @@ def test_flips_subtract_expected_deposit_cost():
     assert d["known"] and d["p"] == 0.5 and d["deposit"] == 10 * o["units_available"]
     assert d["cost"] == round(d["deposit"] * expected_expiries(0.5, 3))
     assert o["expected_net_profit"] == o["expected_net_profit_before_deposit"] - d["cost"]
+    st = o["sell_through"]                                       # p 0.5 a listing over 14 days of 8 h listings
+    assert st["source"] == "your auctions" and st["sold_share"] == round(1 - 0.5 ** 42, 4)
+    assert o["expected_net_profit_before_deposit"] == o["expected_net_profit_if_all_sell"] - st["lost"]
     assert o["roi"] == round(o["expected_net_profit"] / o["acquisition_cost"], 4)
     assert any(a.startswith("deposit counted") for a in o["assumptions"])
     # the capital planner still takes these rows (extra keys are ignored)

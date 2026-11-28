@@ -726,10 +726,21 @@ class Services:
         apply_to_opportunities(self.repo, opps, market_key=None, market_id=market_id, units_key="units_available",
                                fmt=format_copper)
         from .market.expiry import apply as apply_deposit_risk
+        kept = []
         for o in opps:                                   # expected deposit cost: lost on each expiry before a sale
             dm, cheaper = risk_in.get(o["item_key"], (None, 0))
-            apply_deposit_risk(o, risk.assess(market_id, split_item_key(o["item_key"])[0], o["units_available"], dm,
-                                              cheaper), profit_key="expected_net_profit", cost_key="acquisition_cost")
+            iid = split_item_key(o["item_key"])[0]
+            # GI-013: an expectation, not the all-sell maximum: the expected share sells, the rest at vendor price
+            sell = risk.sell_through(market_id, iid, o["units_available"], dm, cheaper, horizon_days=o.get("horizon_days"))
+            apply_deposit_risk(o, risk.assess(market_id, iid, o["units_available"], dm, cheaper),
+                               profit_key="expected_net_profit", cost_key="acquisition_cost", sell=sell,
+                               net_revenue=o["expected_net_profit"] + o["acquisition_cost"], units=o["units_available"],
+                               salvage_unit=risk.vendor_sell(iid))
+            if o["expected_net_profit"] <= 0:
+                reasons["no expected profit after sell-through and deposits"] += 1
+                continue
+            kept.append(o)
+        opps = kept
         opps.sort(key=lambda o: -o["expected_net_profit"])
         from .flipping import scorecard as _sc          # rules the Scorecard demoted: marked, ranked last
         demoted = _sc.apply(self, market_id, opps, signals)
@@ -1523,10 +1534,21 @@ class Services:
         from .market.expiry import DepositRisk
         from .market.expiry import apply as apply_deposit_risk
         risk = DepositRisk(self.repo, self.clock(), FEES)
+        kept = []
         for o in opps:                                   # expected deposit cost at the house you sell to
-            apply_deposit_risk(o, risk.assess(o["sell_market"], split_item_key(o["item_key"])[0], o["units"],
+            iid = split_item_key(o["item_key"])[0]
+            # GI-013: an expectation: the expected share sells over the horizon, the rest at vendor price
+            sell = risk.sell_through(o["sell_market"], iid, o["units"], o.get("sell_demand"), o.get("sell_cheaper") or 0,
+                                     horizon_days=o.get("horizon_days"))
+            apply_deposit_risk(o, risk.assess(o["sell_market"], iid, o["units"],
                                               o.get("sell_demand"), o.get("sell_cheaper") or 0),
-                               profit_key="profit", cost_key="cost")
+                               profit_key="profit", cost_key="cost", sell=sell, net_revenue=o["profit"] + o["cost"],
+                               units=o["units"], salvage_unit=risk.vendor_sell(iid))
+            if o["profit"] <= 0:
+                reasons["no expected profit after sell-through and deposits"] += 1
+                continue
+            kept.append(o)
+        opps[:] = kept
         opps.sort(key=lambda o: -o["profit"])
         from .sources import questdb
         ids = {split_item_key(o["item_key"])[0] for o in opps}
@@ -1577,9 +1599,14 @@ class Services:
             for r in plan["rows"]:
                 o = by.get((r["item_key"], r["direction"]))
                 if o:
-                    apply_deposit_risk(r, risk.assess(o["sell_market"], split_item_key(o["item_key"])[0], r["units"],
+                    iid = split_item_key(o["item_key"])[0]
+                    sell = risk.sell_through(o["sell_market"], iid, r["units"], o.get("sell_demand"),
+                                             o.get("sell_cheaper") or 0, horizon_days=o.get("horizon_days"))
+                    apply_deposit_risk(r, risk.assess(o["sell_market"], iid, r["units"],
                                                       o.get("sell_demand"), o.get("sell_cheaper") or 0),
-                                       profit_key="profit", cost_key="cost", explanation_key=None, assumptions_key=None)
+                                       profit_key="profit", cost_key="cost", explanation_key=None, assumptions_key=None,
+                                       sell=sell, net_revenue=r["profit"] + r["cost"], units=r["units"],
+                                       salvage_unit=risk.vendor_sell(iid))
             plan["rows"].sort(key=lambda r: -r["profit"])
             plan["profit"] = sum(r["profit"] for r in plan["rows"])
         for o in opps:
