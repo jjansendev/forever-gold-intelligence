@@ -22,7 +22,8 @@ markets[kind].tr = {c=, cf=, days=, dt=} (that keeps the file within a few % of 
 Trailing empty fields are dropped (the first five are always written).
 
 Rows of deals, Neutral/Faction flips, the shopping list and the cart get `cf` (percent), `ag`
-(minutes at write time), `fl` (code as above) and `vd` (only when not ok).
+(minutes at write time), `fl` (code as above) and `vd` (only when not ok). Deals and Neutral/Faction
+rows, which the quick write keeps from the last full build, also get `ob` (unix s observed; `observed`).
 """
 from __future__ import annotations
 
@@ -83,6 +84,15 @@ def row_fields(row: dict) -> dict:
     if v:
         out["vd"] = v
     return out
+
+
+def observed(row: dict, now_ms: int) -> dict:
+    """{"ob": unix s of the row's newest observation} for a core-list row (deals, Neutral/Faction flips):
+    `ag` counts from the file's `t`, which the quick write (cart send) moves on while these rows stay from
+    the last full build, so the addon dates a row by `ob` when it has one (Data.lua D.rowTrust)."""
+    if row.get("age") is None:
+        return {}
+    return {"ob": int(now_ms) // 1000 - int(row["age"])}
 
 
 def _lo(d: dict | None) -> str:

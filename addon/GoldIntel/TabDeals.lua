@@ -1,3 +1,276 @@
--- Reserved for the P5-03 Deals & flips tab (one file per tab; docs/INGAME_TABS.md). Its PR replaces this
--- file with an ns.tabs.register{ ext = "deals", ... } call; the app side is core/goldintel/companion/ingame/deals.py.
--- Listed in GoldIntel.toc already, so adding the tab touches no shared file.
+-- Deals & flips (audit P5-03; contract: docs/INGAME_TABS.md). The dashboard's Flip & trade lists, per
+-- house, as the app computed them (core/goldintel/companion/ingame/deals.py writes GoldIntelData.ext.deals):
+--   Flips          #/flips        buy here below "Buy <=", resell here
+--   N <-> Faction  #/cross        buy at one house, sell at the other
+--   AH > vendor    #/vendorflips  listings under what a vendor pays
+--   Vendor > AH    #/vendorflips  unlimited vendor stock that sells on the AH for more
+-- Same row ids and numbers as the app (the ids are the app's cart identity: "flip:2589", ...), with the
+-- shared trust badge (confidence, basis, age counted from the section's own build time).
+-- Actions: Cart (not a press: adds to the in-game cart for the row's buy house) and Search (kind "ah":
+-- one AH search per press, at the row's buy house only; it sets the target, so the action bar's Buy, the
+-- existing one-press buy, buys under the row's limit). A row click opens the item in the app (never a press).
+local _, ns = ...
+local T = ns.tabs
+local D = ns.data
+local ui, C = ns.ui, ns.ui.C
+
+local VIEWS = {
+  { key = "flips", label = "Flips", page = "flips",
+    empty = "No flips at this house with the app's current data (the app's Flipping page says why items were skipped)." },
+  { key = "cross", label = "N <-> Faction", page = "cross",
+    empty = "No Neutral <-> Faction flips above 15% return with the app's current data." },
+  { key = "tovendor", label = "AH > vendor", page = "vendorflips",
+    empty = "Nothing listed below vendor price in the app's latest full scan of this house." },
+  { key = "fromvendor", label = "Vendor > AH", page = "vendorflips",
+    empty = "No vendor item currently sells on the AH here for more than it costs." },
+}
+local HOUSE = { horde = "Horde", alliance = "Alliance", neutral = "Neutral" }
+local SHORT = { horde = "H", alliance = "A", neutral = "N" }
+local RISK = { l = "low", m = "medium", h = "high" }
+local DEMAND = { h = "high", m = "medium", l = "low", n = "none seen", u = "unknown" }
+local CHECK_ROI = 3          -- the app marks a return above 300% "check" (often a mistyped listing that's gone)
+
+local function S() return ns.shell.settings() end
+
+local function pct(r)
+  if r == nil then return "" end
+  return string.format("%d%%", math.floor(r * 100 + 0.5))
+end
+
+local function appURL(path)
+  local base = D.ok() and GoldIntelData.app or "http://127.0.0.1:8765"
+  return base .. "/#/" .. path
+end
+
+-- the house whose lists show: the one you picked, else the one you stand at / your faction's
+local function houseOf(sec)
+  local h = S().dealsHouse
+  if h and type(sec) == "table" and type(sec.houses) == "table" and sec.houses[h] then return h end
+  return D.currentKind()
+end
+
+local function listOf(sec, view, house)
+  local hs = type(sec) == "table" and type(sec.houses) == "table" and sec.houses[house] or nil
+  return type(hs) == "table" and type(hs[view]) == "table" and hs[view] or nil
+end
+
+-- where a row is bought: cross rows name it, every other list buys at the house shown
+local function buyHouse(r, house) return r.at or house end
+
+-- ── actions ────────────────────────────────────────────────────────────────
+-- Add to the in-game cart for the row's buy house (not a press: no AH request). Here it is the shared
+-- ns.cartAddLocal; for another house (a Neutral <-> Faction row bought at the other house) the same
+-- entry is written for that house, so the cart and the app put it where it is bought.
+local function addToCart(r, q, max, at, to, group)
+  if not r.item or not max or max <= 0 then return end
+  q = math.max(1, q or 1)
+  local c
+  if at == D.currentKind() then
+    c = ns.cartAddLocal(r.item, q, max)
+  else
+    GoldIntelDB.cartAdd = GoldIntelDB.cartAdd or {}
+    for _, x in ipairs(GoldIntelDB.cartAdd) do if x.id == r.item and x.at == at then c = x end end
+    if c then c.q, c.max = q, max
+    else
+      c = { k = "g" .. tostring(ns.now()) .. tostring(r.item), id = r.item, q = q, max = max, at = at, to = "" }
+      table.insert(GoldIntelDB.cartAdd, c)
+    end
+    ns.print(string.format("Added %dx %s to your cart (buy at the %s house, up to %s each). It goes to the app with your next save.",
+      q, ns.itemName(r.item), HOUSE[at] or tostring(at), ns.money(max)))
+    ns.emit("AHPANEL")
+  end
+  if c then c.to, c.g, c.w = to or "", group, "Deals & flips tab" end
+  return c
+end
+
+-- One AH search for the row's item, with the row's price limit and quantity as the target (the action
+-- bar's Buy then buys under it, one press per purchase). Runs only as its own button's press (kind "ah").
+local function search(r, max, want)
+  local ok = ns.ah.search(r.item, max)
+  if ok and ns.ah.target then ns.ah.target.want = want end
+  if ns.sell then ns.sell.message = nil end
+  return ok
+end
+
+local function canSearch(r, house)
+  return ns.scan.ahOpen and r.item ~= nil and buyHouse(r, house) == D.currentKind()
+end
+
+-- ── columns and tooltips per list ──────────────────────────────────────────
+local function roiCol()
+  return { key = "r", label = "ROI", width = 42, align = "RIGHT", text = function(r) return pct(r.r) end,
+           color = function(r) return (r.r and r.r >= CHECK_ROI) and C.warn or nil end }
+end
+local function money(label, v) return { label, v and ns.money(v) or "n/a" } end
+
+local function flipTip(r, sec)
+  local out = { money("Buy at or below", r.b), { "Units", tostring(r.u or "?") }, money("Cost", r.c),
+                money("Resale each", r.s), money("AH cut", r.ct), money("Net profit (expected)", r.p) }
+  if r.im then out[#out + 1] = money("Market impact (taken off)", r.im) end
+  if r.dp then out[#out + 1] = money("Deposit risk (taken off)", r.dp) end
+  if r.ds then out[#out + 1] = { "Days to sell (est.)", tostring(r.ds) } end
+  if r.rk then out[#out + 1] = { "Risk", RISK[r.rk] or r.rk } end
+  if r.lq then out[#out + 1] = { "Liquidity", tostring(r.lq) } end
+  if r.pv then out[#out + 1] = "Provisional: under the strategy's usual days of history." end
+  return out
+end
+local function crossTip(r)
+  local out = { { "Buy at", HOUSE[r.at] or tostring(r.at) }, { "Sell at", HOUSE[r.to] or tostring(r.to) },
+                money("Buy at or below", r.b), money("Cart limit", r.cm), { "Units", tostring(r.u or "?") }, money("Cost", r.c),
+                money("Sell at", r.s), money("AH cut", r.ct), money("Profit (expected)", r.p) }
+  if r.im then out[#out + 1] = money("Market impact (taken off)", r.im) end
+  if r.dp then out[#out + 1] = money("Deposit risk (taken off)", r.dp) end
+  if r.dm then out[#out + 1] = { "Demand (sell side)", (DEMAND[r.dm] or r.dm) .. (r.dd and (" · ~" .. r.dd .. "/day") or "") } end
+  if r.rk then out[#out + 1] = { "Risk", RISK[r.rk] or r.rk } end
+  if r.th then out[#out + 1] = "No demand evidence at the selling house: the profit is theoretical." end
+  if r.r and r.r >= CHECK_ROI then out[#out + 1] = "Unusually high return: check the listing in game before buying." end
+  return out
+end
+local function toVendorTip(r)
+  return { { "Units", tostring(r.u or "?") }, money("Cheapest", r.ch), money("Buy up to", r.b), money("Vendor pays", r.vs),
+           money("Cost", r.c), money("Profit", r.p), "Others may buy these first: the listings are from the app's latest full scan." }
+end
+local function fromVendorTip(r)
+  local out = { money("Vendor price", r.vp), money("Sells on the AH for", r.s), money("Profit each", r.pu),
+                { "Sells per day (est.)", tostring(r.sd or "?") }, money("Profit per day*", r.pd),
+                { "Stock to buy", tostring(r.su or "?") } }
+  if r.sy then out[#out + 1] = { "Stock listed", r.sy .. " days" } end
+  if r.w then out[#out + 1] = "Check the item page in the app before stocking up (see the app's note)." end
+  out[#out + 1] = "* at 25% of the sales (or your measured share). Buy from the vendor, then post here."
+  return out
+end
+
+local function makeTable(pg, v)
+  local house = function() return houseOf(pg.sec) end
+  local cols, actions, tooltip, sort
+  local openApp = { label = "App", kind = "open", width = 40, tip = "The link to this item in the app",
+                    run = function(r) ns.shell.showURL(appURL("item/" .. tostring(r.item)), ns.itemName(r.item)) end }
+  if v.key == "flips" then
+    sort = { key = "p", desc = true }
+    cols = { T.col.item("Item"), T.col.money("b", "Buy <=", 62), T.col.number("u", "Units", 36), T.col.money("p", "Profit", 66),
+             roiCol(), T.col.trust() }
+    tooltip = flipTip
+    actions = {
+      { label = "Cart", kind = "cart", width = 40, tip = "Add to your cart for this house (up to the Buy <= price)",
+        run = function(r) addToCart(r, r.u, r.b, house(), house(), "flip") end, enabled = function(r) return r.b ~= nil end },
+      { label = "Search", kind = "ah", width = 52, tip = "Search the AH for it (one search). Then Buy buys under the limit.",
+        run = function(r) search(r, r.b, r.u) end, enabled = function(r) return canSearch(r, house()) end },
+    }
+  elseif v.key == "cross" then
+    sort = { key = "p", desc = true }
+    cols = { T.col.item("Item"), { key = "at", label = "Route", width = 40, text = function(r) return (SHORT[r.at] or "?") .. " > " .. (SHORT[r.to] or "?") end },
+             T.col.money("b", "Buy <=", 62), T.col.number("u", "Units", 36), T.col.money("p", "Profit", 66), roiCol(), T.col.trust() }
+    tooltip = crossTip
+    actions = {
+      { label = "Cart", kind = "cart", width = 40, tip = "Add to your cart for the house you buy it at (the app's cart limit)",
+        run = function(r) addToCart(r, r.u, r.cm or r.b, r.at, r.to, "cross") end, enabled = function(r) return (r.cm or r.b) ~= nil end },
+      { label = "Search", kind = "ah", width = 52, tip = "Search the AH for it (one search), at the house you buy it at",
+        run = function(r) search(r, r.cm or r.b, r.u) end, enabled = function(r) return canSearch(r, house()) end },
+    }
+  elseif v.key == "tovendor" then
+    sort = { key = "p", desc = true }
+    cols = { T.col.item("Item"), T.col.number("u", "Units", 36), T.col.money("b", "Buy <=", 62), T.col.money("vs", "Vendor", 62),
+             T.col.money("p", "Profit", 66), T.col.trust() }
+    tooltip = toVendorTip
+    actions = {
+      { label = "Cart", kind = "cart", width = 40, tip = "Add to your cart for this house (to sell to a vendor)",
+        run = function(r) addToCart(r, r.u, r.b, house(), "vendor", "vendor") end, enabled = function(r) return r.b ~= nil end },
+      { label = "Search", kind = "ah", width = 52, tip = "Search the AH for it (one search). Then Buy buys under the limit.",
+        run = function(r) search(r, r.b, r.u) end, enabled = function(r) return canSearch(r, house()) end },
+    }
+  else
+    sort = { key = "pd", desc = true }
+    cols = { T.col.item("Item"), T.col.money("vp", "Vendor", 58), T.col.money("s", "Sells for", 62),
+             { key = "sd", label = "/day", width = 36, align = "RIGHT" }, T.col.money("pd", "Profit/d", 66), T.col.trust() }
+    tooltip = fromVendorTip
+    actions = { openApp }        -- bought from a vendor: nothing to search or buy on the AH
+  end
+  local tb = T.table(pg.body, {
+    sortId = "tab:TabDeals:" .. v.key, sort = sort, empty = v.empty, columns = cols, tooltip = tooltip, actions = actions,
+    hint = "Click: the item in the app",
+    onClick = function(r) if r.item then ns.shell.showURL(appURL("item/" .. tostring(r.item)), ns.itemName(r.item)) end end,
+  })
+  tb:SetPoint("TOPLEFT", 0, -28)
+  tb:SetPoint("BOTTOMRIGHT")
+  return tb
+end
+
+local function viewIndex()
+  local k = S().dealsView
+  for i, v in ipairs(VIEWS) do if v.key == k then return i end end
+  return 1
+end
+
+local function houseList(sec)
+  local out = {}
+  for _, k in ipairs({ "horde", "alliance", "neutral" }) do
+    if type(sec) == "table" and type(sec.houses) == "table" and sec.houses[k] then out[#out + 1] = k end
+  end
+  return out
+end
+
+T.register({
+  key = "TabDeals", label = "Deals & flips", icon = "Interface\\Icons\\INV_Misc_Bag_10", order = 10,
+  ext = "deals", versions = { 1 },
+  staleAfter = 6 * 3600,               -- listings move: past 6 h the banner says to let the app update
+  build = function(pg)
+    pg.lists = {}
+    local names = {}
+    for i, v in ipairs(VIEWS) do names[i] = v.label end
+    pg.viewBar = ui.tabs(pg.body, names, function(i)
+      S().dealsView = VIEWS[i].key
+      ns.shell.refresh()
+    end)
+    pg.viewBar:SetPoint("TOPLEFT")
+    pg.viewBar:SetPoint("RIGHT", -120, 0)
+    -- the house shown: the one you stand at, or click to look at another
+    pg.houseChip = ui.chip(pg.body, "", function()
+      local hs = houseList(pg.sec)
+      if #hs == 0 then return end
+      local cur, nextH = houseOf(pg.sec), hs[1]
+      for i, h in ipairs(hs) do if h == cur then nextH = hs[i % #hs + 1] end end
+      S().dealsHouse = (nextH ~= D.currentKind()) and nextH or nil
+      ns.shell.refresh()
+    end)
+    pg.houseChip:SetPoint("TOPRIGHT", 0, -2)
+    pg.houseChip.tip = "The house these lists are for. Click for another house; Search only works at the house you buy at."
+    for i, v in ipairs(VIEWS) do pg.lists[i] = makeTable(pg, v) end
+  end,
+  refresh = function(pg, sec)
+    pg.sec = sec
+    local idx = viewIndex()
+    pg.viewBar:Select(idx, true)
+    local house = houseOf(sec)
+    pg.houseChip:SetText((HOUSE[house] or house) .. (house == D.currentKind() and " (here)" or ""))
+    pg.houseChip:SetOn(S().dealsHouse ~= nil)
+    local shown, total, extra = 0, 0, {}
+    for i, v in ipairs(VIEWS) do
+      local tb = pg.lists[i]
+      local L = listOf(sec, v.key, house)
+      local rows = L and type(L.rows) == "table" and L.rows or {}
+      if not L then tb.opts.empty = "The app wrote no " .. v.label .. " list for the " .. (HOUSE[house] or house) .. " house."
+      elseif L.err then tb.opts.empty = "The app couldn't build this list (the app's log has the details)."
+      elseif #rows == 0 and L.why and L.why ~= "" then tb.opts.empty = L.why
+      else tb.opts.empty = v.empty end
+      tb:SetRows(rows, sec)
+      tb:SetShown(i == idx)
+      if i == idx then
+        shown, total = #rows, tonumber(L and L.total) or #rows
+        extra[#extra + 1] = HOUSE[house] or house
+        if L and L.sh then extra[#extra + 1] = "short history" end
+      end
+    end
+    return shown, total, table.concat(extra, " · ")
+  end,
+  -- the action bar: the existing one-press Buy once a Search found listings under the row's limit
+  action = function(pg, sec)
+    local S2 = ns.sell
+    if ns.scan.ahOpen and ((S2 and S2.buy) or ns.buyPlan()) then
+      local label = (S2 and S2.buy and S2.buy.state == "quoted") and "Confirm buy" or "Buy"
+      return label, true, ns.buyNext, "Save now", true, ns.askSave, ns.ah.status and ns.ah.status() or ""
+    end
+    return "Save now", true, ns.askSave, nil, nil, nil,
+      (ns.scan.ahOpen and "Search a row, then Buy buys under its limit (one press each). " or "Open the Auction House to search and buy. ")
+        .. T.ageText(sec, 6 * 3600) .. "."
+  end,
+})

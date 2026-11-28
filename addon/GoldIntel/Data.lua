@@ -143,11 +143,15 @@ function D.rowAge(ag, kind)
   return D.age(kind)
 end
 
--- Trust fields of a deal / flip / shopping / cart row: { conf, age, basis, flags, vd } or nil (older file)
+-- Trust fields of a deal / flip / shopping / cart row: { conf, age, basis, flags, vd } or nil (older file).
+-- A row with `ob` (unix s observed: deals and Neutral/Faction rows, which a quick write of the cart keeps
+-- from the last full build while it moves the file's t) is dated by it; others by ag + the file's age.
 function D.rowTrust(r, kind)
   if type(r) ~= "table" or r.cf == nil then return nil end
   local basis, flags, listings = D.parseCode(r.fl)
-  return { conf = (tonumber(r.cf) or 0) / 100, age = D.rowAge(tonumber(r.ag), kind), basis = basis, flags = flags,
+  local ob = tonumber(r.ob)
+  local age = ob and math.max(0, ns.now() - ob) or D.rowAge(tonumber(r.ag), kind)
+  return { conf = (tonumber(r.cf) or 0) / 100, age = age, basis = basis, flags = flags,
            listings = listings, vd = VERDICT[r.vd or ""] or "caution" }
 end
 
