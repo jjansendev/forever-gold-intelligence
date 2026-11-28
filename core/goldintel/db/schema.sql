@@ -825,3 +825,28 @@ CREATE TABLE IF NOT EXISTS own_auction_hist_match (
     snap_class     TEXT,                       -- same verdicts as own_auction_track.snap_class
     updated_at     INTEGER NOT NULL
 );
+
+-- "Upgrades for you" (gear/upgrades.py): what each character wears, per equipment slot (1-19), as the
+-- addon saw it (GetInventoryItemLink). Replaced per character on every import with newer data.
+CREATE TABLE IF NOT EXISTS character_gear (
+    character_id INTEGER NOT NULL REFERENCES character(character_id),
+    slot         INTEGER NOT NULL,               -- inventory slot: 1 head ... 16 main hand, 17 off hand, 18 ranged
+    item_id      INTEGER NOT NULL,
+    link         TEXT,                           -- the full item link (enchant, random suffix, bonus ids)
+    enchant_id   INTEGER,
+    suffix_id    INTEGER,                        -- random suffix / property id from the link, NULL = none
+    bonus_ids    TEXT,                           -- JSON [ids] from the link, NULL = none
+    stats        TEXT,                           -- JSON {ITEM_MOD_..._SHORT: n} from GetItemStats(link), NULL = not reported
+    observed_at  INTEGER NOT NULL,
+    PRIMARY KEY (character_id, slot)
+);
+-- Talent points per tree (tab 1-3 in the client's order), for the dominant tree -> spec.
+CREATE TABLE IF NOT EXISTS character_talents (
+    character_id INTEGER NOT NULL REFERENCES character(character_id),
+    tab          INTEGER NOT NULL,
+    name         TEXT,                           -- the client's (possibly localised) tree name
+    points       INTEGER,                        -- NULL = the client didn't say
+    via          TEXT,
+    observed_at  INTEGER NOT NULL,
+    PRIMARY KEY (character_id, tab)
+);

@@ -41,6 +41,11 @@ function T.full_session_export(ns)
   GoldIntelDB.settings.minimap.angle = 123.456789
   ns.route.start(); advance(1); ns.route.stop()
   ns.toggleUI(1); ns.toggleUI(3)
+  -- gear and talents (Gear.lua)
+  MOCK.equipped = { [16] = "|cff1eff00|Hitem:15210:0:0:0:0:0:1017:0:0|h[Raider Shortsword of the Tiger]|h|r" }
+  MOCK.linkStats[MOCK.equipped[16]] = { ITEM_MOD_STRENGTH_SHORT = 4 }
+  MOCK.talentTabs = { { name = "Arcane", ranks = { 2 } }, { name = "Fire", ranks = { 5, 5 } }, { name = "Frost", ranks = { 0 } } }
+  fire("PLAYER_EQUIPMENT_CHANGED", 16, false); fire("CHARACTER_POINTS_CHANGED", -1); advance(1)
   fire("PLAYER_LOGOUT")
   if EXPORT_PATH then
     local f = assert(io.open(EXPORT_PATH, "w"))

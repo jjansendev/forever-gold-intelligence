@@ -20,7 +20,13 @@ ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL"),
                  ("recipe_catalog", "cooldown_ms", "INTEGER"),  # transmutes, Mooncloth...
                  ("catalog_item", "quality", "INTEGER"), ("catalog_item", "item_level", "INTEGER"),
                  ("catalog_item", "class_id", "INTEGER"), ("catalog_item", "subclass_id", "INTEGER"),  # market/demand.py: paired batch, -1 = none
-                 ("content_event", "recurs", "TEXT")]          # events.py: None, 'weekly:<weekday>' or 'dmf'
+                 ("content_event", "recurs", "TEXT"),          # events.py: None, 'weekly:<weekday>' or 'dmf'
+                 # gear stats from Forever's client data (recipes.json.gz "gear" export; gear/upgrades.py)
+                 ("catalog_item", "inv_type", "INTEGER"), ("catalog_item", "allow_class", "INTEGER"),
+                 ("catalog_item", "req_level", "INTEGER"), ("catalog_item", "armor", "INTEGER"),
+                 ("catalog_item", "stats", "TEXT"), ("catalog_item", "dmg_min", "REAL"),
+                 ("catalog_item", "dmg_max", "REAL"), ("catalog_item", "speed_ms", "INTEGER"),
+                 ("catalog_item", "random_stats", "INTEGER")]
 
 
 # Tables up to this many raw rows get the narrow dedup index during migration (a second or two);

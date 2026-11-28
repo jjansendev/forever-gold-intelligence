@@ -1594,7 +1594,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
 // Entry: { k, group, id, name, q, max (pay up to), from (house to buy at, or "vendor"), to (house/"vendor"/""),
 //          sell (expected sale price), why (short note: recipe, event...) }
 const CART_GROUPS = { cross: "Neutral ⇄ Faction", flip: "Resale flip", swing: "Swing trade", event: "Content event",
-  craft: "Crafting materials", shuffle: "Shuffle", disenchant: "To disenchant", vendor: "AH → vendor", vendor_ah: "Vendor → AH", item: "Picked by hand" };
+  craft: "Crafting materials", shuffle: "Shuffle", disenchant: "To disenchant", vendor: "AH → vendor", vendor_ah: "Vendor → AH", item: "Picked by hand", upgrade: "Gear upgrade" };
 const HOUSE_NAME = { neutral: "Neutral", alliance: "Alliance", horde: "Horde", vendor: "a vendor", "": "" };
 const houseOf = (m) => { const x = String(m || "").match(/\.(alliance|horde|neutral)$/); if (x) return x[1];
   // Blizzard-numbered houses (forever.us.house-110): the market table knows their faction
@@ -3021,6 +3021,117 @@ route("disenchant", "Disenchanting", async () => {
   load();
   return h("div", { class: "grid" }, h("div", { class: "toolbar" }, h("label", {}, "Min ROI %", minRoi), h("label", {}, "Show", kind),
     h("label", {}, "My Enchanting skill", maxSkill), h("button", { class: "primary", onclick: load }, "Refresh")), out);
+});
+
+// ── Upgrades for you: AH gear that beats what a character wears, for its class and build ──────
+route("upgrades", "Upgrades for you", async () => {
+  const charSel = h("select", {});
+  const slot = h("select", {}, [["", "All slots"], ["head", "Head"], ["neck", "Neck"], ["shoulder", "Shoulder"], ["back", "Back"],
+    ["chest", "Chest"], ["wrist", "Wrist"], ["hands", "Hands"], ["waist", "Waist"], ["legs", "Legs"], ["feet", "Feet"],
+    ["finger", "Rings"], ["trinket", "Trinkets"], ["weapon", "Main & off hand"], ["main_hand", "Main hand"], ["off_hand", "Off hand"],
+    ["ranged", "Ranged / relic"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("up.slot", "") }, l)));
+  const maxPrice = h("input", { type: "text", placeholder: "any", value: store.get("up.max", ""), style: { width: "80px" }, title: "Most you'd pay, e.g. 25g" });
+  const discOnly = h("input", { type: "checkbox", checked: !!store.get("up.disc", false) });
+  const neutral = h("input", { type: "checkbox", checked: !!store.get("up.neutral", false) });
+  const house = h("select", { title: "Which auction house to search" }, [["home", "My character's faction AH"], ["top", "The market picked at the top"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("up.house", "home") }, l)));
+  const ahead = h("select", { title: "Also show items you can wear in a few levels" }, [0, 1, 2, 3].map((n) => h("option", { value: n, selected: n === +store.get("up.ahead", 0) }, n ? `up to level +${n}` : "my level")));
+  const out = h("div", {}, loading());
+  let lastChars = null;
+  const fmtStat = (k, labels) => labels[k] || (k === "weapon_dps" ? "Weapon DPS" : k);
+  const signed = (v) => (v > 0 ? "+" : "") + (Math.round(v * 100) / 100);
+  function diffText(d, labels) {
+    const e = Object.entries(d || {}).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+    return e.length ? e.map(([k, v]) => `${signed(v)} ${fmtStat(k, labels)}`).join(", ") : "–";
+  }
+  function weightsCard(d) {
+    const ch = d.character;
+    const keys = [...new Set([...Object.keys(d.default_weights || {}), ...Object.keys(d.weights || {}), "str", "agi", "sta", "int", "spi"])];
+    const inputs = {};
+    const grid = h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px" } }, keys.map((k) => {
+      inputs[k] = h("input", { type: "number", step: "any", value: d.weights[k] ?? "", placeholder: "0", style: { width: "70px" } });
+      return h("label", { title: `default ${d.default_weights[k] ?? "–"}` }, fmtStat(k, d.stat_labels) + " ", inputs[k]);
+    }));
+    const save = async (reset) => {
+      const w = {};
+      if (!reset) for (const [k, el] of Object.entries(inputs)) if (el.value !== "" && Number.isFinite(+el.value)) w[k] = +el.value;
+      try { await post("/api/upgrades/weights", { class: ch.class, spec: ch.spec, weights: reset ? null : w }); toast(reset ? "Back to the default weights" : "Weights saved"); load(); }
+      catch (e) { toast("Couldn't save: " + e.message); }
+    };
+    return card([`Stat weights: ${ch.spec || "?"} ${ch.class ? ch.class.toLowerCase() : ""}`, info("Points per 1 of each stat (Hit/Crit: per 1%; weapon DPS: per 1 DPS). " + d.weights_label + ".")],
+      h("p", { class: "sub" }, d.weights_source === "yours" ? "Your weights for this spec." : "Community default weights (approximate Classic-era values, not measured on Forever) — edit them to match your build."),
+      grid, h("div", { class: "row", style: { marginTop: "8px" } }, h("button", { class: "primary", onclick: () => save(false) }, "Save weights"),
+        d.weights_source === "yours" ? h("button", { onclick: () => save(true) }, "Reset to defaults") : null));
+  }
+  async function load() {
+    store.set("up.slot", slot.value); store.set("up.max", maxPrice.value); store.set("up.disc", discOnly.checked);
+    store.set("up.neutral", neutral.checked); store.set("up.ahead", +ahead.value); store.set("up.house", house.value);
+    out.replaceChildren(loading("Comparing AH gear with what you wear…"));
+    const mp = maxPrice.value.trim() ? parseMoney(maxPrice.value) : null;
+    const qs = new URLSearchParams({ character_id: charSel.value || store.get("up.char", ""), slot: slot.value, neutral: neutral.checked ? 1 : 0,
+      discount_only: discOnly.checked ? 1 : 0, level_ahead: ahead.value, ...(mp ? { max_price: mp } : {}), ...(house.value === "top" && state.market ? { market: state.market } : {}) });
+    try {
+      const d = await api("/api/upgrades?" + qs.toString());
+      if (!d.character) { out.replaceChildren(h("div", { class: "card empty" }, d.note || "No characters yet.")); return; }
+      if (JSON.stringify(d.characters) !== lastChars) {
+        lastChars = JSON.stringify(d.characters);
+        charSel.replaceChildren(...d.characters.map((c) => h("option", { value: c.character_id, selected: c.character_id === d.character.character_id }, `${c.name} (${c.level ?? "?"} ${c.class ? c.class.toLowerCase() : "?"})`)));
+      }
+      store.set("up.char", d.character.character_id);
+      const ch = d.character, L = d.stat_labels;
+      const exN = Object.values(d.excluded).reduce((a, b) => a + b, 0);
+      const gear = table([
+        { key: "slot_name", label: "Slot", sortVal: (r) => r.slot },
+        { key: "name", label: "Wearing", render: (r) => qname(r.name, r.quality, r.item_id) },
+        { key: "score", label: "Score", num: true, tip: "Weighted stats with your weights", render: (r) => r.score === null ? h("span", { class: "muted", title: r.basis }, "unknown") : String(r.score) },
+        { key: "basis", label: "Stats from", render: (r) => h("span", { class: "sub" }, r.basis) },
+        { key: "stats", label: "Stats", render: (r) => h("span", { class: "sub" }, Object.entries(r.stats || {}).map(([k, v]) => `${v} ${fmtStat(k, L)}`).concat(r.dps ? [`${r.dps} DPS`] : []).join(", ") || "–") }],
+        d.gear, { id: "upgear", sort: { key: "slot_name", asc: true }, empty: "No gear recorded yet for this character." });
+      const bySlot = {};
+      for (const r of d.rows) (bySlot[r.slot_name] = bySlot[r.slot_name] || []).push(r);
+      const cols = [
+        { key: "name", label: "Item", render: (r) => h("span", {}, qname(r.name, r.quality, r.item_key), r.flags.length ? h("span", { class: "pill warn", style: { marginLeft: "6px" } }, r.flags.join(", ")) : null) },
+        { key: "cart", label: "", render: (r) => Cart.button({ group: "upgrade", id: r.item_id, name: r.name, q: 1, max: r.price, from: r.house || houseOf(r.market_id), to: "", sell: 0,
+            market: r.market_id, why: `upgrade: ${r.slot_name} (+${r.gain})`.slice(0, 60), price: r.price, seen: r.observed_at }) },
+        { key: "gain", label: "Upgrade", num: true, tip: "Weighted stats of this item minus what you wear in that slot",
+          render: (r) => h("span", { class: "up", title: `${r.score} vs ${r.current_score} (${r.replaces ? r.replaces.name || "your item" : "empty slot"}${r.replaces_also ? " + " + (r.replaces_also.name || "off hand") : ""}). Stats: ${r.stats_basis}.` +
+            (r.unscored.length ? ` Not scored: ${r.unscored.join(", ")}.` : "") + "\n" + Object.entries(r.parts).map(([k, [a, w, p]]) => `${a} ${fmtStat(k, L)} × ${w} = ${p}`).join("\n") }, "+" + r.gain) },
+        { key: "diff", label: "Stat change", render: (r) => h("span", { class: "sub" }, diffText(r.diff, L)), sortVal: (r) => r.gain },
+        { key: "replaces", label: "Replaces", render: (r) => r.replaces ? h("span", { class: "sub" }, (r.replaces.name || "Item " + r.replaces.item_id) + (r.replaces_also ? " + " + (r.replaces_also.name || "off hand") : "") + (r.note ? ` (${r.note})` : "")) : h("span", { class: "sub" }, "empty slot" + (r.note ? ` (${r.note})` : "")) },
+        { key: "price", label: "Price", num: true, tip: "Cheapest buyout in the newest full scan", render: (r) => money(r.price) },
+        { key: "typical", label: "Typical", num: true, tip: "30-day median of the item's daily market value at that house", render: (r) => r.typical ? h("span", { title: r.typical_basis }, money(r.typical)) : h("span", { class: "muted", title: r.typical_basis }, "no history") },
+        { key: "discount", label: "Discount", num: true, tip: "1 − price ÷ typical", render: (r) => r.discount === null ? h("span", { class: "muted" }, "n/a") : h("span", { class: r.discount > 0 ? "up" : "down" }, pct(r.discount)) },
+        { key: "per_gold", label: "Per gold", num: true, tip: "Upgrade points per gold of price", render: (r) => String(r.per_gold) },
+        { key: "house", label: "House", render: (r) => HOUSE_NAME[r.house] || r.house || "" },
+        { key: "listing_age_h", label: "Listed", num: true, tip: "How long the cheapest listing has been up (by auction id)", render: (r) => r.listing_age_h === null ? "–" : `${r.listing_age_h} h` }];
+      const slotCards = Object.entries(bySlot).sort((a, b) => a[1][0].slot - b[1][0].slot).map(([nm, rows]) =>
+        card([`${nm}`, info("Ranked by upgrade per gold.")], table(cols, rows, { id: "upslot", sort: { key: "per_gold", asc: false } })));
+      const exList = Object.entries(d.excluded).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v} ${k}`).join(" · ");
+      out.replaceChildren(
+        h("div", { class: "grid g4" },
+          card("Character", h("div", { class: "kpi" }, ch.name), h("div", { class: "sub" }, `Level ${ch.level || "?"} ${ch.race || ""} ${ch.class ? ch.class.toLowerCase() : ""}`)),
+          card(["Build", info(ch.spec_basis || "")], h("div", { class: "kpi" }, ch.spec || "?"), h("div", { class: "sub" }, ch.spec_basis), ch.talents_at ? h("div", { class: "sub" }, `talents seen ${age(ch.talents_at)}`) : null),
+          card("Upgrades found", h("div", { class: "kpi" }, String(d.counts ? d.counts.upgrades : 0)), h("div", { class: "sub" }, `showing ${d.rows.length}; gear seen ${d.gear_at ? age(d.gear_at) : "never"}`)),
+          card(["Left out", info("Items not shown, by reason. Nothing is scored without its stats: unknown stats are left out, never guessed.")], h("div", { class: "kpi" }, String(exN)), h("div", { class: "sub" }, exList || "none"))),
+        d.notes.length ? h("div", { class: "card", style: { borderColor: "var(--warn)" } }, d.notes.map((n) => h("p", { class: "note" }, n))) : null,
+        h("p", { class: "note" }, d.markets.map((m) => `${HOUSE_NAME[m.house] || m.name}: ${m.scan_at ? "scan " + age(m.scan_at) : "no recent scan"}`).join(" · ")),
+        slotCards.length ? slotCards : h("div", { class: "card empty" }, "No upgrades on the AH right now with these filters."),
+        d.vary.length ? card(["Stats vary by suffix", info("Random-suffix items (\"of the Bear\"…) you can use: the suffix's stats aren't in the client data we import, so they're listed, not scored. Check the tooltip in game.")],
+          table([{ key: "name", label: "Item", render: (r) => qname(r.name, r.quality, r.item_key) }, { key: "slot_group", label: "Slot" },
+            { key: "req_level", label: "Level", num: true }, { key: "price", label: "Price", num: true, render: (r) => money(r.price) }, { key: "house", label: "House", render: (r) => HOUSE_NAME[r.house] || "" },
+            { key: "cart", label: "", render: (r) => Cart.button({ group: "upgrade", id: r.item_id, name: r.name, q: 1, max: r.price, from: r.house || houseOf(r.market_id), to: "", sell: 0, market: r.market_id, why: "upgrade? stats vary by suffix", price: r.price }) }],
+            d.vary, { id: "upvary", sort: { key: "price", asc: true } })) : null,
+        card(["What you wear", info("From the addon: your equipped items per slot. Stats from Forever's client data, or for random-suffix items the in-game stats of your exact item.")], gear),
+        weightsCard(d),
+        h("p", { class: "note" }, d.basis.join(" ")));
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  }
+  charSel.addEventListener("change", () => { store.set("up.char", charSel.value); load(); });
+  [slot, discOnly, neutral, ahead, house].forEach((x) => x.addEventListener("change", load));
+  maxPrice.addEventListener("change", load);
+  load();
+  return h("div", { class: "grid" }, h("div", { class: "toolbar" }, h("label", {}, "Character ", charSel), h("label", {}, "House ", house), h("label", {}, "Slot ", slot),
+    h("label", {}, "Max price ", maxPrice), h("label", {}, discOnly, " below typical price only"), h("label", {}, neutral, " include Neutral AH"),
+    h("label", {}, "Levels ", ahead), h("button", { class: "primary", onclick: load }, "Refresh")), out);
 });
 
 // ── Shopping list ────────────────────────────────────────────────────────────

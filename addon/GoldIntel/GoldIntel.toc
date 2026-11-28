@@ -13,6 +13,7 @@ GoldIntelData.lua
 Data.lua
 Style.lua
 Collectors.lua
+Gear.lua
 Scanner.lua
 AHButton.lua
 AHPanel.lua

@@ -203,8 +203,8 @@ local function addUnique(list, seen, id) if id and not seen[id] then seen[id] = 
 local HOUSE = { neutral = "Neutral", alliance = "Alliance", horde = "Horde", vendor = "a vendor" }
 local CART_GROUPS = { cross = "Neutral <-> Faction", flip = "Resale flip", swing = "Swing trade", event = "Content event",
                       craft = "Crafting materials", shuffle = "Shuffle", vendor = "AH -> vendor", vendor_ah = "Vendor -> AH",
-                      disenchant = "To disenchant", item = "Picked by hand" }
-local CART_ORDER = { "cross", "flip", "swing", "event", "craft", "shuffle", "disenchant", "vendor", "vendor_ah", "item" }
+                      disenchant = "To disenchant", item = "Picked by hand", upgrade = "Gear upgrade" }
+local CART_ORDER = { "cross", "flip", "swing", "event", "craft", "shuffle", "disenchant", "vendor", "vendor_ah", "item", "upgrade" }
 -- the app's cart plus items added in game (right-click > Add to cart) that the app hasn't sent back yet
 local function cartList()
   local list = D.ok() and type(GoldIntelData.cart) == "table" and GoldIntelData.cart or {}

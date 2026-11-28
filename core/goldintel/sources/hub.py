@@ -293,10 +293,12 @@ def import_recipe_catalog(repo: SQLiteRepository, payload: dict) -> int:
                      makes_qty, orange, orange_source, yellow, green, grey, learn, teach_item, teach_skill, build,
                      cooldown_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
     c.execute("DELETE FROM catalog_item")
-    c.executemany("INSERT OR REPLACE INTO catalog_item (item_id, name, buy, sell, quality, item_level, class_id, subclass_id) "
-                  "VALUES (?,?,?,?,?,?,?,?)",
+    c.executemany("INSERT OR REPLACE INTO catalog_item (item_id, name, buy, sell, quality, item_level, class_id, subclass_id, "
+                  "inv_type, allow_class, req_level, armor, stats, dmg_min, dmg_max, speed_ms, random_stats) "
+                  "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                   [(int(k), v.get("name"), v.get("buy"), v.get("sell"), v.get("q"), v.get("ilvl"), v.get("cls"), v.get("sub"))
-                   for k, v in (payload.get("items") or {}).items()])
+                   + _gear_columns(v) for k, v in (payload.get("items") or {}).items()])
+    repo.set_setting("catalog.gear_fields", payload.get("gear_fields"))
     # quality / item level / class from Forever's own data (Retail's static data differs for some items)
     c.execute("""UPDATE item SET
                    quality=COALESCE((SELECT k.quality FROM catalog_item k WHERE k.item_id=item.item_id), quality),
@@ -324,6 +326,17 @@ def import_recipe_catalog(repo: SQLiteRepository, payload: dict) -> int:
                  WHERE recipe_id IN (SELECT recipe_id FROM recipe_catalog)""")
     repo.commit()
     return len(rows)
+
+
+def _gear_columns(v: dict) -> tuple:
+    """recipes.json.gz gear fields (data repo build_gear) -> catalog_item's gear columns. A field the
+    client data didn't have stays NULL (unknown), so Upgrades for you never scores an invented 0."""
+    if not v.get("inv"):
+        return (None,) * 9
+    st = v.get("st")
+    stats = json.dumps({"base": st, "equip": v.get("fx") or {}}, sort_keys=True) if isinstance(st, dict) else None
+    dmg = v.get("dmg") if isinstance(v.get("dmg"), list) and len(v["dmg"]) == 2 else [None, None]
+    return (v.get("inv"), v.get("acls"), v.get("req"), v.get("armor"), stats, dmg[0], dmg[1], v.get("spd"), v.get("rnd"))
 
 
 def _import_items(repo: SQLiteRepository, items: dict) -> int:
