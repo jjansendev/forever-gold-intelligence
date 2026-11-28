@@ -352,6 +352,8 @@ def _import_all(tx: _Atomic, ctx: _Ctx, db: dict) -> None:
     tx.section("vendors", _import_vendors, ctx, db)
     tx.section("positions", _import_positions, ctx, db)
     tx.section("cart", _import_cart, ctx, db)
+    if db.get("tabReq"):
+        tx.section("in-game requests", _import_tab_requests, ctx, db)
     tx.section("npcLevels", _import_npc_levels, ctx, db)
     tx.section("trainers", _import_trainers, ctx, db)
     tx.section("drops", _import_drops, ctx, db)
@@ -645,6 +647,13 @@ def _import_cart(ctx: _Ctx, db: dict) -> None:
             cur.update({k: max(v, int(cur.get(k) or 0)) for k, v in keep.items()})
             live = {c["k"] for c in (repo.get_setting("cart") or [])}
             repo.set_setting("cart.bought", {k: v for k, v in cur.items() if k in live})
+
+
+def _import_tab_requests(ctx: _Ctx, db: dict) -> None:
+    """Requests queued in game by the My auctions & trackers tab (watch, unwatch, tracker removals):
+    applied once each by key (companion/ingame/auctions.py; the keys go back in its section)."""
+    from .ingame.auctions import apply_requests
+    apply_requests(ctx.repo, db["tabReq"], now_ms(), ctx.rep.warnings)
 
 
 def _import_npc_levels(ctx: _Ctx, db: dict) -> None:
