@@ -185,7 +185,11 @@ def build_recipes(t: dict[str, list[dict]]) -> dict:
              "req": _i(s.get("RequiredLevel"), None) or None,
              "cls": (item_cls.get(i) or (None, None))[0], "sub": (item_cls.get(i) or (None, None))[1]}
         item_info[str(i)] = {k: v for k, v in e.items() if v is not None}
-    gear, gear_fields = build_gear(t, sparse, item_cls)
+    try:                                   # never let the gear export cost the recipe database
+        gear, gear_fields = build_gear(t, sparse, item_cls)
+    except Exception as e:  # noqa: BLE001
+        print(f"gear export failed, skipped: {type(e).__name__}: {e}")
+        gear, gear_fields = {}, {"error": f"{type(e).__name__}: {e}"}
     for i, g in gear.items():
         if str(i) in item_info:
             item_info[str(i)].update(g)
