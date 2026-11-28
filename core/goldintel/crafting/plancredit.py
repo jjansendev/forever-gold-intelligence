@@ -72,9 +72,9 @@ def cap(item_units: dict[int, float], sell_through: Callable[[int, int], dict],
     for item, u in item_units.items():
         n = max(1, int(round(u)))
         ah, v = ah_each(item), vendor_each(item)
-        st = sell_through(item, n) if ah and ah > (v or 0) else {"fraction": None, "source": None,
+        st: dict = sell_through(item, n) if ah and ah > (v or 0) else {"fraction": None, "source": None,
                                                                  "basis": "no AH value above the vendor price"}
-        f = st.get("fraction")
+        f: float | None = st.get("fraction")
         each = expected_each(ah, v, f)
         if not ah or ah <= (v or 0):
             basis = "vendor price: the AH doesn't pay more"

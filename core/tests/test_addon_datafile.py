@@ -180,6 +180,7 @@ def test_variant_prices_reach_the_game(tmp_path):
                {"item_id": 9000004, "variant": "bz:1;", "quantity": 1, "unit_buyout": 1, "auction_ref": f"z{d}"}]
         ing.import_bytes("addon", _j.dumps({"observed_at": NOW - d * DAY_MS - 3_600_000, "complete": True,
                                             "observations": obs}).encode(), parser="json", market_id="forever.us.pvp.horde")
+    from goldintel.services import Services
     svc = Services(repo, clock=lambda: NOW)
     svc.refresh_rollups(NOW - 5 * DAY_MS)
     today = NOW // DAY_MS
