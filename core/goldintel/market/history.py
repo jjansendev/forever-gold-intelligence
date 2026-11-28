@@ -64,6 +64,7 @@ class PriceView:
     stats: SnapshotStats | None
     confidence: Confidence | None
     notes: list[str] = field(default_factory=list)
+    snapshots_24h: int = 0          # real snapshots of the item in the 24 h up to observed_at
 
     @property
     def is_live(self) -> bool:
@@ -131,8 +132,34 @@ class HistoryService:
         if st:
             notes.extend(st.reasons)
         mv = st.market_value if st else None
-        conf = confidence(source or "", 1, st.thin if st else True, age, stale_after)
-        return PriceView(market_id, item_key, None if stale else mv, stale, ts, source, mv, st, conf, notes)
+        # the real number of snapshots of this item in the last 24 h (GI-014: a fixed 1 capped every
+        # live price at 0.594, so the strategies needing 0.6 could never fire)
+        n24 = self.snapshots_24h(market_id, item_key, ts)
+        conf = confidence(source or "", n24, st.thin if st else True, age, stale_after)
+        return PriceView(market_id, item_key, None if stale else mv, stale, ts, source, mv, st, conf, notes, n24)
+
+    def snapshots_24h(self, market_id: str, item_key: str, until: int) -> int:
+        """How many distinct snapshots of this item were taken in the 24 h up to `until` (at least 1)."""
+        r = self.repo.one("SELECT COUNT(DISTINCT observed_at) n FROM auction_observation WHERE market_id=? "
+                          "AND item_key=? AND observed_at>? AND observed_at<=?",
+                          (market_id, item_key, until - DAY_MS, until))
+        return max(1, (r["n"] if r else 0) or 0)
+
+    def median_observed_at(self, market_id: str, item_key: str, last_day: int | None, now: int) -> int | None:
+        """When the newest RAW observation behind a median taken up to `last_day` was made (GI-002).
+        Never a day boundary and never later than `now`: a median used to be stamped at the end of its
+        last UTC day, which is in the future for today's row ("just now", "data -53 min ago").
+        A day row without raw observations here (the data repo's daily rows, auctionhouse.fyi days,
+        pruned raw data) is dated at the START of its day: the oldest it can honestly be said to be."""
+        if last_day is None:
+            return None
+        lo, hi = last_day * DAY_MS, min(now, (last_day + 1) * DAY_MS - 1)
+        if hi < lo:
+            return None
+        t = self.repo.latest_snapshot_time(market_id, item_key, hi)
+        if t is not None and t >= lo:
+            return t
+        return lo
 
     # ── daily rollups ───────────────────────────────────────────────────────
     def rollup_day(self, market_id: str, item_key: str, day: int) -> dict | None:

@@ -54,6 +54,16 @@ class ItemAnalysis:
     confidence: float
     flags: list[Flag] = field(default_factory=list)
     history_sources: dict = field(default_factory=dict)
+    # trust model inputs (market/quote.py): the live price before the lone-high substitution (what you
+    # would actually pay), whether that substitution happened, the newest observation's value even when
+    # it is too old to be current, real snapshots in the last 24 h, and when the newest raw observation
+    # behind the median was made (never a future day boundary, GI-002)
+    raw_live_value: int | None = None
+    lone_high: bool = False
+    last_value: int | None = None
+    snapshots_24h: int = 0
+    median_observed_at: int | None = None
+    confidence_parts: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         d = self.__dict__.copy()
@@ -209,7 +219,23 @@ def _analyse_item(repo: SQLiteRepository, history: HistoryService, market_id: st
         round(dev, 4) if dev is not None else None, s["avg_units_listed_30d"], demand,
         pv.confidence.score if pv.confidence else 0.0)
     a.history_sources = s.get("history_sources", {})
+    a.raw_live_value = pv.value if pv.is_live else None
+    a.lone_high = bool(lone_high)
+    a.last_value = pv.last_value
+    a.median_observed_at = history.median_observed_at(market_id, item_key, s.get("last_day"), now)
     a.flags = _flags(a, pv, st)
+    # One honest confidence (GI-014): snapshot quality (real 24 h sample, depth, age) x history days x
+    # demand trust x spread, on the shared trust model's scale (market/quote.py).
+    a.snapshots_24h = pv.snapshots_24h
+    if pv.observed_at is not None:
+        from .quote import score
+        from .history import STALE_AFTER_MS, NEWEST_SCAN_MAX_MS
+        thin = bool(st.thin if st else True) or any(f.code == "thin_market" for f in a.flags)
+        a.confidence, a.confidence_parts = score(
+            source=pv.source, snapshots_24h=a.snapshots_24h, thin=thin, age_ms=max(0, now - pv.observed_at),
+            window_ms=STALE_AFTER_MS.get(pv.source or "", NEWEST_SCAN_MAX_MS), days=a.days_of_history,
+            demand_label=demand.get("label"), volatility=a.volatility_30d,
+            basis="live" if a.live else "last_seen", flags=("lone_high",) if lone_high else ())
     if lone_high:
         a.flags.append(Flag("lone_high_listing", "warn",
                             f"only {st.listings} listing(s) seen, at {lone_high}c buyout: {lone_high / s['median_30d']:.0f}x the "

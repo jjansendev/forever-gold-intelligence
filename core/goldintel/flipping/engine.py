@@ -26,13 +26,20 @@ class Strategy:
     description: str
 
 
+# Minimum confidences are on the shared trust model's scale (market/quote.py: source x real snapshots in
+# 24 h x depth x age x history days x demand trust x spread). Calibrated so that (GI-014, ENG-001):
+#   official data with 4+ snapshots a day, deep, fresh, 14+ days, rough demand, stable    ~0.75-0.8
+#   your addon scans twice a day, deep, fresh, 7-14 days, scan-churn ("poor") demand      ~0.43-0.50
+#   the same seen once in 24 h, or thin (a couple of listings), or hours old              well under 0.4
+# conservative/commodity need frequent snapshots (Blizzard data or 4+ scans a day); balanced works on
+# twice-daily addon scans; every strategy can fire on an ideal market (test_strategies_can_fire.py).
 STRATEGIES: dict[str, Strategy] = {s.name: s for s in (
     Strategy("conservative", 0.30, 0.10, 0.6, 14, 3, True, "Liquid items, low volatility, 30%+ ROI after fees"),
-    Strategy("balanced", 0.20, 0.20, 0.5, 7, 7, True, "Moderate ROI and volatility"),
-    Strategy("aggressive", 0.10, 0.40, 0.4, 7, 14, False, "Lower margins, more volatile items"),
-    Strategy("commodity", 0.08, 0.15, 0.6, 7, 2, True, "High-volume stackables, thin margins, fast turnover"),
-    Strategy("rare", 0.50, 0.60, 0.3, 3, 30, False, "Slow, expensive items; big margins required"),
-    Strategy("long_term", 0.25, 0.30, 0.4, 30, None, False, "Buy below long-run median and hold"),
+    Strategy("balanced", 0.20, 0.20, 0.4, 7, 7, True, "Moderate ROI and volatility"),
+    Strategy("aggressive", 0.10, 0.40, 0.3, 7, 14, False, "Lower margins, more volatile items"),
+    Strategy("commodity", 0.08, 0.15, 0.55, 7, 2, True, "High-volume stackables, thin margins, fast turnover"),
+    Strategy("rare", 0.50, 0.60, 0.25, 3, 30, False, "Slow, expensive items; big margins required"),
+    Strategy("long_term", 0.25, 0.30, 0.3, 30, None, False, "Buy below long-run median and hold"),
 )}
 
 
@@ -74,7 +81,7 @@ def _risk(a: ItemAnalysis) -> str:
     vol = a.volatility_30d if a.volatility_30d is not None else 0.5
     score += 2 if vol > 0.3 else 1 if vol > 0.12 else 0
     score += 2 if any(f.code in ("possible_manipulation", "thin_market") for f in a.flags) else 0
-    score += 1 if a.confidence < 0.5 else 0
+    score += 1 if a.confidence < 0.4 else 0       # the trust model's scale (market/quote.py): balanced's minimum
     score += 1 if a.days_of_history < 14 else 0
     return "high" if score >= 4 else "medium" if score >= 2 else "low"
 

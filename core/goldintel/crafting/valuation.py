@@ -15,73 +15,126 @@ from ..models import make_item_key
 @dataclass(frozen=True)
 class PricePoint:
     value: int                      # copper per unit
-    method: str                     # current_market | historical_median_30d | user | vendor
+    method: str                     # current_market | historical_median_30d | last_seen | user | vendor | crafted_cost
     source: str                     # data source (blizzard_api, user, vendor-db, ...)
-    observed_at: int | None         # ms; None for user-entered values
+    observed_at: int | None         # ms of the newest raw observation behind it; None for user-entered values
     confidence: float
     notes: tuple[str, ...] = field(default_factory=tuple)
+    quote: object | None = field(default=None, compare=False)   # market/quote.PriceQuote (basis, age, flags)
 
 
 class PriceProvider(Protocol):
     def price(self, item_id: int, variant: str | None = None) -> PricePoint | None: ...
 
 
+METHOD_OF_BASIS = {"live": "current_market", "median": "historical_median_30d", "last_seen": "last_seen"}
+
+
+def _model(history: HistoryService, market_id: str, now: int, model=None):
+    if model is not None:
+        return model
+    from ..market.quote import TrustModel
+    return TrustModel(history.repo, history, market_id, now)
+
+
+def _point(q, notes: tuple[str, ...] = ()) -> PricePoint | None:
+    if q is None or q.value is None:
+        return None
+    method = METHOD_OF_BASIS.get(q.basis, q.basis)
+    source = "price_daily" if q.basis == "median" else (q.source or "?")
+    return PricePoint(int(q.value), method, source, q.observed_at, q.confidence, tuple(q.notes) + notes, q)
+
+
 class CurrentMarketProvider:
-    """Live market value. Returns None if the latest observation is stale.
+    """Live market value (the shared trust model, market/quote.py). Returns None if the latest
+    observation isn't current.
 
     With `selling=True` (valuing things you'll put on the AH: crafted items, loot) a current value
     5x or more above the item's 30-day median isn't trusted: a few overpriced listings, or a partial
     look at the AH (a search page, a sniper browse), don't say what a stack of them will sell for.
-    The 30-day median is used instead, and the note says why."""
+    The 30-day median is used instead, and the note says why. Buying (the default) prices what is
+    actually listed, a lone high listing included (GI-003)."""
     SPIKE_RATIO = 5.0
 
-    def __init__(self, history: HistoryService, market_id: str, now: int, *, selling: bool = False) -> None:
+    def __init__(self, history: HistoryService, market_id: str, now: int, *, selling: bool = False,
+                 model=None) -> None:
         self.h, self.market_id, self.now, self.selling = history, market_id, now, selling
+        self.model = _model(history, market_id, now, model)
 
     def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
         key = make_item_key(item_id, variant)
-        pv = self.h.live_price(self.market_id, key, self.now)
-        if not pv.is_live or pv.confidence is None:
+        q = (self.model.sell_price(key, allow_stale=False) if self.selling
+             else self.model.buy_price(key, allow_stale=False))
+        if q.value is None:
             return None
-        if self.selling and pv.value:
-            s = self.h.summary(self.market_id, key, epoch_day(self.now))
-            med = s["median_30d"]
-            if med and s["days_of_history"] >= 3 and pv.value >= self.SPIKE_RATIO * med:
-                return PricePoint(med, "historical_median_30d", "price_daily", pv.observed_at,
-                                  round(min(1.0, s["days_of_history"] / 14) * 0.8, 3),
-                                  (f"current price {pv.value}c is {pv.value / med:.0f}x the 30-day median ({med}c); "
-                                   "using the median, since a few high listings don't say what it sells for",))
-        return PricePoint(pv.value, "current_market", pv.source or "?", pv.observed_at,
-                          pv.confidence.score, tuple(pv.notes))
+        return _point(q)
+
+
+class BuyQuoteProvider:
+    """What a material costs to BUY (market/quote.TrustModel.buy_price): live listings as they are;
+    when nothing is current, max(median, last seen) with `stale` (and `diverging` when the last price
+    seen is over 1.25x the median: GI-002, the 5s-median / 15s-last-seen case is priced at 15s)."""
+
+    def __init__(self, history: HistoryService, market_id: str, now: int, *, model=None,
+                 median_min_days: int = 3, allow_stale: bool = True) -> None:
+        self.model = _model(history, market_id, now, model)
+        self.min_days, self.allow_stale = median_min_days, allow_stale
+
+    def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
+        return _point(self.model.buy_price(make_item_key(item_id, variant), median_min_days=self.min_days,
+                                           allow_stale=self.allow_stale))
+
+
+class SellQuoteProvider:
+    """What an item SELLS for (market/quote.TrustModel.sell_price): live, outlier-guarded (5x the median
+    -> the median); when nothing is current, min(median, last seen), flagged."""
+
+    def __init__(self, history: HistoryService, market_id: str, now: int, *, model=None,
+                 median_min_days: int = 3, allow_stale: bool = True) -> None:
+        self.model = _model(history, market_id, now, model)
+        self.min_days, self.allow_stale = median_min_days, allow_stale
+
+    def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
+        return _point(self.model.sell_price(make_item_key(item_id, variant), median_min_days=self.min_days,
+                                            allow_stale=self.allow_stale))
 
 
 class LastSeenProvider:
-    """Last resort for estimates (the profession planner): the item's last market value, even if
-    older than 'current', up to `max_age_ms`. Says how old it is."""
-    def __init__(self, history: HistoryService, market_id: str, now: int, max_age_ms: int = 14 * DAY_MS) -> None:
+    """Last resort for estimates: the item's last market value, even if older than 'current', up to
+    `max_age_ms`. Says how old it is; its confidence decays with that age (market/quote.score)."""
+    def __init__(self, history: HistoryService, market_id: str, now: int, max_age_ms: int = 14 * DAY_MS,
+                 model=None) -> None:
         self.h, self.market_id, self.now, self.max_age = history, market_id, now, max_age_ms
+        self.model = _model(history, market_id, now, model)
 
     def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
-        pv = self.h.live_price(self.market_id, make_item_key(item_id, variant), self.now)
-        if not pv.last_value or not pv.observed_at or self.now - pv.observed_at > self.max_age:
+        a = self.model.analysis(make_item_key(item_id, variant))
+        if not a.last_value or not a.observed_at or self.now - a.observed_at > self.max_age:
             return None
-        return PricePoint(pv.last_value, "last_seen", pv.source or "?", pv.observed_at, 0.4,
-                          (f"last seen {(self.now - pv.observed_at) / 3_600_000:.0f}h ago",))
+        from ..market.quote import PriceQuote
+        flags = ("stale",) if not a.live else ()
+        conf, parts = self.model._score(a, "last_seen", a.observed_at, flags)
+        age = max(0, self.now - a.observed_at) // 1000
+        note = f"last seen {age / 3600:.0f}h ago"
+        q = PriceQuote(int(a.last_value), "last_seen", "buy", a.observed_at, age, conf, flags, a.source, note,
+                       a.days_of_history, a.hist_median_30d, int(a.last_value), a.observed_at, None,
+                       a.listings, a.units, (note,), parts)
+        return PricePoint(int(a.last_value), "last_seen", a.source or "?", a.observed_at, conf, (note,), q)
 
 
 class HistoricalProvider:
-    """30-day median of daily market values (requires rollups)."""
-    def __init__(self, history: HistoryService, market_id: str, now: int, min_days: int = 3) -> None:
+    """30-day median of daily market values (requires rollups). Dated by the newest raw observation
+    behind it (never the end of its UTC day, which is in the future for today: GI-002)."""
+    def __init__(self, history: HistoryService, market_id: str, now: int, min_days: int = 3, model=None) -> None:
         self.h, self.market_id, self.now, self.min_days = history, market_id, now, min_days
+        self.model = _model(history, market_id, now, model)
 
     def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
-        s = self.h.summary(self.market_id, make_item_key(item_id, variant), epoch_day(self.now))
-        if s["median_30d"] is None or s["days_of_history"] < self.min_days:
+        q = self.model.median_price(make_item_key(item_id, variant), min_days=self.min_days)
+        if q.value is None:
             return None
-        last_ms = (s["last_day"] + 1) * DAY_MS if s["last_day"] is not None else None
-        conf = min(1.0, s["days_of_history"] / 14) * 0.8
-        return PricePoint(s["median_30d"], "historical_median_30d", "price_daily", last_ms, round(conf, 3),
-                          (f"{s['days_of_history']} day(s) of history",))
+        return PricePoint(int(q.value), "historical_median_30d", "price_daily", q.observed_at, q.confidence,
+                          (f"{q.days} day(s) of history",) + tuple(q.notes), q)
 
 
 class UserCostProvider:
@@ -94,7 +147,9 @@ class UserCostProvider:
     def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
         if item_id not in self.costs:
             return None
-        return PricePoint(self.costs[item_id], "user", "user", None, 1.0, (self.note,))
+        from ..market.quote import PriceQuote
+        return PricePoint(self.costs[item_id], "user", "user", None, 1.0, (self.note,),
+                          PriceQuote(self.costs[item_id], "user", "buy", None, None, 1.0, (), "user", self.note))
 
 
 class VendorProvider:
@@ -106,7 +161,9 @@ class VendorProvider:
         if item_id not in self.prices:
             return None
         v, src, ts = self.prices[item_id]
-        return PricePoint(v, "vendor", src, ts, 0.95, ("unlimited vendor supply assumed",))
+        from ..market.quote import PriceQuote
+        return PricePoint(v, "vendor", src, ts, 0.95, ("unlimited vendor supply assumed",),
+                          PriceQuote(v, "vendor", "buy", None, None, 0.95, (), src, "vendor price"))
 
 
 class FirstAvailable:
@@ -155,7 +212,7 @@ class CraftedCost:
             for r in self.by_output[item_id]:
                 out = next(o for o in r.outputs if o.item_id == item_id)
                 made, _ = out.expected()
-                total, conf, ts = 0, 1.0, []
+                total, conf, ts, legs = 0, 1.0, [], []
                 for rg in r.reagents:
                     pp = self.base.price(rg.item_id) or self.price(rg.item_id)
                     if pp is None:
@@ -163,12 +220,19 @@ class CraftedCost:
                         break
                     total += pp.value * rg.quantity
                     conf = min(conf, pp.confidence)
+                    legs.append(pp.quote)
                     if pp.observed_at:
                         ts.append(pp.observed_at)
                 if total is None or made <= 0:
                     continue
-                pp = PricePoint(round(total / made), "crafted_cost", f"your recipe {r.name}", min(ts) if ts else None,
-                                round(conf * 0.9, 3), (f"not for sale: priced at what you'd spend making it ({r.name})",))
+                from ..market.quote import PriceQuote
+                flags = tuple(dict.fromkeys(f for q in legs if q is not None for f in q.flags))
+                note = f"not for sale: priced at what you'd spend making it ({r.name})"
+                t0 = min(ts) if ts else None
+                pp = PricePoint(round(total / made), "crafted_cost", f"your recipe {r.name}", t0,
+                                round(conf * 0.9, 3), (note,),
+                                PriceQuote(round(total / made), "crafted", "buy", t0, None, round(conf * 0.9, 3),
+                                           flags, "recipe", note))
                 if best is None or pp.value < best.value:
                     best = pp
         finally:
@@ -195,4 +259,5 @@ class ShrunkOutputProvider:
             return pp
         return PricePoint(int(value), "shrunk", pp.source, pp.observed_at, pp.confidence,
                           (f"shrunk from {pp.value}c ({pp.method}): little history here, so weighed against other "
-                           f"houses and similar items ({brief.get('n_eff_days')} effective days of evidence)",) + tuple(pp.notes))
+                           f"houses and similar items ({brief.get('n_eff_days')} effective days of evidence)",) + tuple(pp.notes),
+                          pp.quote)

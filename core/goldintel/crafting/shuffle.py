@@ -29,6 +29,9 @@ class Price:
     demand_per_day: float | None = None
     units_listed: int | None = None
     share: float | None = None  # your share of its sales (market/demand.share): measured, else 25%
+    conf: float | None = None   # the shared trust model's confidence (market/quote.py)
+    flags: tuple = ()           # stale, thin, lone_high, diverging, provisional, falling
+    age: int | None = None      # seconds since the newest observation behind the price
 
 
 @dataclass
@@ -45,9 +48,13 @@ class Plan:
 class ShuffleEngine:
     def __init__(self, *, recipes, ah_price: Callable[[int], Price | None], vendor_buy: dict[int, int],
                  vendor_sell: dict[int, int], disenchant: Callable[[int], list[tuple[int, float]] | None],
-                 cut: float, can_disenchant: bool, recipe_owner: dict[int, str] | None = None) -> None:
+                 cut: float, can_disenchant: bool, recipe_owner: dict[int, str] | None = None,
+                 ah_buy: Callable[[int], Price | None] | None = None) -> None:
+        """`ah_price` values what you SELL on the AH; `ah_buy` prices what you BUY there (GI-003: the two
+        legs differ: a lone high listing is the buy price, never the median). Defaults to `ah_price`."""
         self.recipes = recipes
         self.ah, self.vbuy, self.vsell, self.de = ah_price, vendor_buy, vendor_sell, disenchant
+        self.ah_buy = ah_buy or ah_price
         self.cut, self.can_de = cut, can_disenchant
         self.owner = recipe_owner or {}
         self.uses: dict[int, list] = {}
@@ -76,7 +83,8 @@ class ShuffleEngine:
         if p and not p.basis.endswith("(thin)"):          # a lone listing isn't a price you can sell at
             consider(Plan("sell", item, p.value * (1 - self.cut),
                           {"price": p.value, "basis": p.basis, "cut": self.cut, "observed_at": p.observed_at,
-                           "demand_per_day": p.demand_per_day, "units_listed": p.units_listed, "share": p.share}))
+                           "demand_per_day": p.demand_per_day, "units_listed": p.units_listed, "share": p.share,
+                           "conf": p.conf, "flags": list(p.flags), "age": p.age}))
         if self.vsell.get(item):
             consider(Plan("vendor", item, float(self.vsell[item]), {"price": self.vsell[item]}))
         if depth > 0 and item not in path:
@@ -127,10 +135,11 @@ class ShuffleEngine:
         if key in self._acq and not path:
             return self._acq[key]
         best: Plan | None = None
-        p = self.ah(item)
+        p = self.ah_buy(item)
         if p:
             best = Plan("ah", item, float(p.value), {"price": p.value, "basis": p.basis, "observed_at": p.observed_at,
-                                                     "units_listed": p.units_listed, "demand_per_day": p.demand_per_day})
+                                                     "units_listed": p.units_listed, "demand_per_day": p.demand_per_day,
+                                                     "conf": p.conf, "flags": list(p.flags), "age": p.age})
         if self.vbuy.get(item) and (best is None or self.vbuy[item] < best.value):
             best = Plan("vendor_buy", item, float(self.vbuy[item]), {"price": self.vbuy[item]})
         if depth > 0 and item not in path:
@@ -277,7 +286,8 @@ def _final_sales(p: Plan, mult: float = 1.0) -> list[dict]:
     if p.kind in ("sell", "vendor"):
         return [{"item": p.item, "qty": round(mult, 6), "how": "AH" if p.kind == "sell" else "vendor",
                  "demand_per_day": p.detail.get("demand_per_day"), "units_listed": p.detail.get("units_listed"),
-                 "share": p.detail.get("share")}]
+                 "share": p.detail.get("share"), "conf": p.detail.get("conf"), "flags": p.detail.get("flags") or [],
+                 "age": p.detail.get("age")}]
     per = 1.0 / p.detail["uses"] if p.kind == "craft" else 1.0
     for c in p.children:
         out += _final_sales(c, mult * per * c.detail.get("qty", 1))
@@ -308,6 +318,8 @@ def shopping_per_unit(buy: Plan, route: Plan) -> tuple[list[dict], list[dict]]:
     def add_buy(p: Plan, qty: float, why: str | None) -> None:
         e = buys.setdefault((p.item, p.kind), {"item": p.item, "kind": p.kind, "qty": 0.0, "value": round(p.value, 2),
                                                 "observed_at": p.detail.get("observed_at"),
+                                                "conf": p.detail.get("conf"), "flags": p.detail.get("flags") or [],
+                                                "age": p.detail.get("age"),
                                                 "basis": p.detail.get("basis") or ("vendor" if p.kind == "vendor_buy" else None),
                                                 "for": []})
         e["qty"] += qty

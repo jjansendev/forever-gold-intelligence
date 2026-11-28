@@ -46,14 +46,36 @@ class RankedCraft:
             "shrink": self.shrink, "deposit_risk": self.deposit_risk, "profit_before_deposit": self.profit_before_deposit,
             "reagents": [{"item_id": x.item_id, "quantity": x.quantity, "unit_cost": x.unit_cost, "total": x.total,
                           "method": x.price.method if x.price else None, "source": x.price.source if x.price else None,
-                          "observed_at": x.price.observed_at if x.price else None} for x in r.reagents],
+                          "observed_at": x.price.observed_at if x.price else None, **_leg(x.price)} for x in r.reagents],
             "outputs": [{"item_id": o.item_id, "expected_qty": o.expected_qty, "unit_value": o.unit_value,
                          "disposition": o.disposition, "gross": o.gross, "ah_cut": o.ah_cut, "net": o.net,
+                         **_leg(o.price),
                          **({"raw_unit_value": self.shrink["raw_unit_value"], "raw_net": self.shrink["raw_net"]}
                             if self.shrink and i == 0 else {})}
                         for i, o in enumerate(r.outputs)],
             "explain": r.explain(),
+            # the shared trust fields (market/quote.py): lowest leg's confidence, oldest market leg's age,
+            # weakest basis, every flag
+            **_trust(r),
         }
+
+
+def _leg(pp) -> dict:
+    q = getattr(pp, "quote", None) if pp is not None else None
+    if q is None:
+        return {"basis": None, "conf": pp.confidence if pp is not None else None, "age": None, "flags": []}
+    return {"basis": q.basis, "conf": q.confidence, "age": q.age_s, "flags": list(q.flags), "label": q.label}
+
+
+def _trust(r: CraftResult) -> dict:
+    from ..market.quote import combine
+    legs = [x.price.quote for x in r.reagents if x.price is not None and getattr(x.price, "quote", None) is not None]
+    legs += [o.price.quote for o in r.outputs if o.price is not None and getattr(o.price, "quote", None) is not None]
+    t = combine(legs)
+    if r.complete:
+        t["conf"] = r.confidence
+    t.pop("observed_at", None)
+    return t
 
 
 PRESETS = {

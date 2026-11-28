@@ -50,6 +50,7 @@ def craft_checks(repo, history, market_id: str, now: int, result, own_days: int,
             checks.extend(_shrink_checks(repo, market_id, now, result, main, pp, own_days, memo, from_now))
         if pp.method == "historical_median_30d" and any("30-day median" in n for n in pp.notes):
             checks.append({"code": "sell_price_spiked", "level": "info", "detail": pp.notes[0]})
+    checks.extend(_trust_checks(result))
     for rl in result.reagents:
         p = rl.price
         if p is None or p.method != "current_market":
@@ -66,6 +67,40 @@ def craft_checks(repo, history, market_id: str, now: int, result, own_days: int,
         checks.append({"code": "extreme_return", "level": "warn",
                        "detail": f"a {result.roi:.0%} return is unusually high: check the sell price in game before buying"})
     return checks
+
+
+NOW_VS_BASIS = 1.25        # a material costs this much more today than the price the craft was costed at
+
+
+def _trust_checks(result) -> list[dict]:
+    """Checks from the shared trust model (market/quote.py) on the materials:
+    - material_now_vs_basis (GI-042): costed at its median (the "historical" method) while it is listed,
+      or was last seen, at 1.25x+ that: warn, with the profit at today's price (`profit_now`);
+    - material_not_current (GI-002): no current price, so it was costed from the last price seen or the
+      median (the higher of them): warn, re-scan before buying."""
+    out, delta, lines = [], 0, []
+    for rl in result.reagents:
+        p = rl.price
+        q = getattr(p, "quote", None) if p is not None else None
+        if q is None:
+            continue
+        if p.method == "historical_median_30d":
+            now_v = q.live_value or q.last_seen
+            if now_v and p.value and now_v >= NOW_VS_BASIS * p.value:
+                delta += (now_v - p.value) * rl.quantity
+                lines.append(f"material {rl.item_id} is {'listed now' if q.live_value else 'last seen'} at {now_v}c, "
+                             f"{now_v / p.value:.1f}x the {p.value}c median it was costed at")
+        elif q.basis in ("last_seen", "median"):
+            out.append({"code": "material_not_current", "level": "warn", "item_id": rl.item_id,
+                        "flags": list(q.flags), "age_s": q.age_s,
+                        "detail": f"material {rl.item_id} isn't listed now: costed at {p.value}c from its {q.label}"
+                                  + ("; " + q.notes[0] if q.notes else "") + ". Re-scan the AH before buying"})
+    if lines:
+        now_profit = (result.profit - delta) if result.profit is not None else None
+        out.append({"code": "material_now_vs_basis", "level": "warn", "profit_now": now_profit,
+                    "detail": "; ".join(lines) + (f": profit at today's prices {now_profit}c, not {result.profit}c"
+                                                  if now_profit is not None else "")})
+    return out
 
 
 def _shrink_checks(repo, market_id: str, now: int, result, main, pp, own_days: int, memo: dict, from_now: bool) -> list[dict]:
