@@ -56,6 +56,8 @@ def addon_category(ctx: str, delta: int) -> tuple[str, float]:
     pos = delta > 0
     table = {
         "vendor": ("vendor_sale", "vendor_purchase", 0.8), "auction": ("unknown_in", "auction_spend", 0.6),
+        # just after a post (addon 0.11+): the money taken is the deposit (GI-094)
+        "auction_post": ("unknown_in", "auction_deposit", 0.85),
         "mail": ("mail_in", "mail_out", 0.6), "loot": ("loot", "unknown_out", 0.85),
         "quest": ("quest", "unknown_out", 0.8), "trainer": ("unknown_in", "training", 0.85),
         "repair": ("unknown_in", "repair", 0.85), "trade": ("trade_in", "trade_out", 0.85),
@@ -98,6 +100,43 @@ def record(repo: SQLiteRepository, t: TxIn) -> str:
         else:
             repo.conn.execute("UPDATE gold_transaction SET duplicate_of=? WHERE tx_id=?", (match["tx_id"], new_id))
     return status
+
+
+def mark_auction_sales(repo: SQLiteRepository) -> int:
+    """GI-094: gold taken from an AH sale mail is an AH sale, not 'mail in'. A mail_in on a character whose
+    amount equals the money on one of its sale mails (auction_mail kind 'sale', net), taken after the mail
+    arrived and within 31 days, becomes 'auction_sale'. Each sale mail explains one transaction (counted
+    per character and amount, so re-imports don't relabel twice). Returns rows relabelled."""
+    since = max(0, (repo.one("SELECT MAX(occurred_at) t FROM gold_transaction")["t"] or 0) - 30 * 86_400_000)
+    try:
+        mails = repo.query("SELECT character_id, occurred_at, net FROM auction_mail WHERE kind='sale' AND net>0 "
+                           "AND occurred_at>=? ORDER BY occurred_at", (since - 31 * 86_400_000,))
+    except Exception:  # noqa: BLE001 - no mail table yet
+        return 0
+    if not mails:
+        return 0
+    avail: dict[tuple, list[int]] = defaultdict(list)
+    for m in mails:
+        avail[(m["character_id"], m["net"])].append(m["occurred_at"])
+    for r in repo.query("SELECT character_id, amount, COUNT(*) n FROM gold_transaction WHERE category='auction_sale' "
+                        "AND duplicate_of IS NULL AND occurred_at>=? GROUP BY character_id, amount", (since,)):
+        lst = avail.get((r["character_id"], r["amount"]))
+        if lst:
+            del lst[:r["n"]]                       # already explained by an earlier import
+    n = 0
+    for t in repo.query("SELECT tx_id, character_id, occurred_at, amount FROM gold_transaction WHERE category='mail_in' "
+                        "AND duplicate_of IS NULL AND occurred_at>=? ORDER BY occurred_at", (since,)):
+        lst = avail.get((t["character_id"], t["amount"]))
+        if not lst:
+            continue
+        ok = [i for i, at in enumerate(lst) if at - 60_000 <= t["occurred_at"] <= at + 31 * 86_400_000]
+        if not ok:
+            continue
+        lst.pop(ok[0])
+        repo.conn.execute("UPDATE gold_transaction SET category='auction_sale' WHERE tx_id=? OR duplicate_of=?",
+                          (t["tx_id"], t["tx_id"]))
+        n += 1
+    return n
 
 
 def mark_transfers(repo: SQLiteRepository) -> int:

@@ -4,8 +4,9 @@ haven't picked up yet.
 
 Per skill point it picks the recipe with the lowest expected cost for that point:
   (material cost - what the item it makes is worth to you) / chance of a skill-up
-plus, for a recipe not learned yet, its learning cost (recipe item price, or the trainer's fee when
-the addon has seen it) spread over the points that recipe can still give. Skill-up chance: orange
+among the recipes worth learning: a recipe not learned yet is learned only when the route's total cost
+(materials + its one-time recipe item price or trainer fee) is lower with it (choose_learnables,
+ENG-010). The "crafts" and "balanced" objectives still spread a learn cost over the points it can give. Skill-up chance: orange
 (and below yellow) 100%; from yellow to grey (grey - skill) / (grey - yellow); grey 0%. That's the
 long-standing Classic formula; Forever's own thresholds come from its client data.
 
@@ -102,6 +103,54 @@ def _best_gather(gather: list[Candidate], s: int):
     return best
 
 
+def _point_cost(c: Candidate, s: int) -> float | None:
+    p = c.bands.chance(s)
+    return max(0, c.cost - c.credit) / p if p > 0 else None
+
+
+def choose_learnables(cands: list[Candidate], current: int, target: int, learned: set[int]) -> set[int]:
+    """Which recipes to learn for the cheapest route (ENG-010). Spreading a one-time learn cost over
+    the points a recipe can still give (the old greedy) isn't optimal: it paid a 500c trainer fee to save
+    10c a point over 30 points. Here the route's TOTAL cost is compared with and without each recipe that
+    costs something to learn: start from the free ones (known, auto, no fee) and add, one at a time, the
+    recipe that lowers the total most (materials + fees), until none does. Points no chosen recipe can
+    give count as unaffordable, so a recipe that is the only way past a skill is always taken."""
+    big = 1e15
+    free = {c.recipe_id for c in cands if c.recipe_id in learned or not c.learn_cost}
+    paid = [c for c in cands if c.recipe_id not in free]
+    pts = range(current, target)
+    costs = {c.recipe_id: [_point_cost(c, s) for s in pts] for c in cands}
+    reachable = [any(costs[c.recipe_id][i] is not None for c in cands) for i in range(len(pts))]
+
+    def total(allowed: set[int]) -> float:
+        best = [big] * len(pts)
+        for rid in allowed:
+            for i, v in enumerate(costs[rid]):
+                if v is not None and v < best[i]:
+                    best[i] = v
+        t = sum(b for b, r in zip(best, reachable) if r)
+        # a paid recipe's fee counts once, and only if some point uses it
+        for c in cands:
+            if c.recipe_id in allowed and c.recipe_id not in free and any(
+                    v is not None and v <= best[i] for i, v in enumerate(costs[c.recipe_id])):
+                t += c.learn_cost
+        return t
+    chosen = set(free)
+    cur = total(chosen)
+    while True:
+        best_r, best_t = None, cur
+        for c in paid:
+            if c.recipe_id in chosen:
+                continue
+            t = total(chosen | {c.recipe_id})
+            if t < best_t - 1e-9:
+                best_r, best_t = c.recipe_id, t
+        if best_r is None:
+            return chosen
+        chosen.add(best_r)
+        cur = best_t
+
+
 def route(cands: list[Candidate], current: int, target: int, *, objective: str = "gold",
           gather: list[Candidate] | None = None, ranks: list | None = None) -> dict:
     """objective: "gold" = cheapest expected cost per point; "crafts" = fewest expected crafts per point
@@ -117,14 +166,17 @@ def route(cands: list[Candidate], current: int, target: int, *, objective: str =
     legs: list[Leg] = []
     shopping: dict[int, float] = {}
     total, learn_total, blocked, gross = 0.0, 0, None, 0.0
+    allowed = choose_learnables(cands, current, target, learned) if objective == "gold" else None
     for s in range(current, target):
         opts = []
         for c in cands:
             p = c.bands.chance(s)
             if p <= 0:
                 continue
+            if allowed is not None and c.recipe_id not in allowed:
+                continue                       # gold: only the recipes worth learning (fees counted once)
             per = max(0, c.cost - c.credit) / p
-            if c.recipe_id not in learned and c.learn_cost:
+            if allowed is None and c.recipe_id not in learned and c.learn_cost:
                 per += c.learn_cost / max(1, c.bands.grey - s)
             opts.append((per, 1 / p, c, p))
         g = _best_gather(gather, s)

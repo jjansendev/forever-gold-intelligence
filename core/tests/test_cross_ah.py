@@ -15,9 +15,12 @@ CHEAP_AT_NEUTRAL, CHEAP_AT_HORDE, SAME, STALE = 9_100_001, 9_100_002, 9_100_003,
 
 def scan(ing, market, ts, prices, tag):
     obs = []
+    # the price steps by a copper every other scan: yesterday's listings are gone (sold: demand evidence,
+    # which every flip needs, GI-013)
+    step = int(tag[1:]) % 2 if tag[1:].isdigit() else 0
     for item, unit in prices.items():
         for i in range(3):
-            obs.append({"item_id": item, "quantity": 20, "unit_buyout": unit + i, "auction_ref": f"{tag}:{item}:{i}"})
+            obs.append({"item_id": item, "quantity": 20, "unit_buyout": unit + i + step, "auction_ref": f"{tag}:{item}:{i}"})
     ing.import_bytes("addon", json.dumps({"observed_at": ts, "complete": True, "observations": obs},
                                          sort_keys=True).encode(), parser="json", market_id=market, scope="all")
 
@@ -49,11 +52,14 @@ def test_finds_flips_in_both_directions_after_the_right_cut():
     a = by[(str(CHEAP_AT_NEUTRAL), "neutral -> horde")]
     assert a["sell_unit"] == 3000 and a["cut_rate"] == 0.05      # sells at the faction house: 5%
     assert a["units"] > 0 and 1000 * a["units"] <= a["cost"] <= a["buy_below"] * a["units"]
-    assert a["profit"] == a["units"] * 3000 - a["cut_total"] - a["cost"]
+    # (market impact applies now that the faction house has a sales estimate)
+    assert abs(a["profit_if_all_sell"] - (a["units"] * 3000 - a["impact_cost"] - a["cut_total"] - a["cost"])) <= 1
+    assert a["profit"] <= a["profit_if_all_sell"] and a["sell_through"]["sold_share"] is not None   # an expectation
 
     b = by[(str(CHEAP_AT_HORDE), "horde -> neutral")]
     assert b["cut_rate"] == 0.15 and b["sell_unit"] == 4000      # sells at the neutral house: 15%
-    assert b["cut_total"] == -(-b["units"] * 4000 * 15 // 100)
+    gross = b["units"] * 4000 - b["impact_cost"]                  # after market impact (rounding: +-1c)
+    assert abs(b["cut_total"] - -(-gross * 15 // 100)) <= 1
 
 
 def test_rejections_are_explained():
@@ -107,15 +113,15 @@ def test_capital_limits_units_to_what_you_can_buy():
     a_full = full[(str(CHEAP_AT_NEUTRAL), "neutral -> horde")]
     assert a_full["limited_by"] in ("demand", "listings") and a_full["units_max"] == a_full["units"]
 
-    r = svc.cross_ah(HORDE, capital=25_000)          # 2g 50s
+    r = svc.cross_ah(HORDE, capital=2_500)          # 25s
     by = {(o["item_key"], o["direction"]): o for o in r["opportunities"]}
     a = by[(str(CHEAP_AT_NEUTRAL), "neutral -> horde")]
-    assert a["limited_by"] == "capital" and a["cost"] <= 25_000 and a["units"] == 24   # 1000c each, cheapest 20 + 4 at 1001c
+    assert a["limited_by"] == "capital" and a["cost"] <= 2_500 and a["units"] == 2     # 1000c each (demand caps it at 3)
     assert a["units_max"] == a_full["units"] and "tiers" not in a
     assert any("Your capital" in line for line in a["explanation"])
 
     p = r["plan"]
-    assert p["spent"] + p["left"] == 25_000 and p["spent"] <= 25_000
+    assert p["spent"] + p["left"] == 2_500 and p["spent"] <= 2_500
     assert sum(x["cost"] for x in p["rows"]) == p["spent"]
     # Best return per gold first: 1000c -> 4000c less 15% (+2400c/unit) beats 1000c -> 3000c less 5% (+1850c).
     assert p["rows"][0]["direction"] == "horde -> neutral"
@@ -219,7 +225,8 @@ def test_spending_plan_from_the_cart_only(tmp_path):
         {"k": "c", "group": "craft", "id": CHEAP_AT_NEUTRAL, "q": 9, "max": 2000, "from": "horde", "to": ""}])
     r = svc.cross_ah(HORDE, capital=1_000_000, plan_filter={"from_cart": True})
     rows = r["plan"]["rows"]
-    assert [x["item_key"] for x in rows] == [str(CHEAP_AT_HORDE)] and rows[0]["units"] == 4
+    # the cart's 4, within what demand at the Neutral house takes in 3 days (3 units)
+    assert [x["item_key"] for x in rows] == [str(CHEAP_AT_HORDE)] and rows[0]["units"] == 3
     assert r["plan_cart"]["used"] == 1 and [m["name"] for m in r["plan_cart"]["missing"]] == ["Same"]
     # without from_cart the plan picks from every flip as before
     assert len(svc.cross_ah(HORDE, capital=1_000_000)["plan"]["rows"]) == 2
@@ -267,7 +274,8 @@ def test_screen_ignores_stray_cheap_listings_and_checks_the_biggest_flips_first(
     DECOY, SMALL, TRIGGER = 9_200_001, 9_200_002, 9_299_999
 
     def scan2(market, ts, prices, tag, stray=None):
-        obs = [{"item_id": item, "quantity": qty, "unit_buyout": unit + i, "auction_ref": f"{tag}:{item}:{i}"}
+        step = int(tag[1:]) % 2                    # yesterday's listings gone: demand evidence (GI-013)
+        obs = [{"item_id": item, "quantity": qty, "unit_buyout": unit + i + step, "auction_ref": f"{tag}:{item}:{i}"}
                for item, (unit, qty) in prices.items() for i in range(3)]
         if stray:
             obs.append({"item_id": stray, "quantity": 1, "unit_buyout": 1, "auction_ref": f"{tag}:stray"})

@@ -184,10 +184,13 @@ def _slope(pts: list[tuple[int, float]]) -> float:
     return sum((d - mx) * (x - my) for d, x in pts) / sxx if sxx else 0.0
 
 
-def dips(repo, history, market_id: str, now: int, *, cut: float = 0.05, include_declining: bool = False,
+def dips(repo, history, market_id: str, now: int, *, cut: float | None = None, include_declining: bool = False,
          min_days: int = DIP_MIN_DAYS, limit: int = 100, names: dict | None = None, pool: int = 1500) -> dict:
     from . import demand as dm
     from .analysis import analyse_item
+    if cut is None:                         # house unknown: the conservative default (fees.py)
+        from ..fees import DEFAULT_CUT
+        cut = DEFAULT_CUT
     today = epoch_day(now)
     last = repo.one("SELECT MAX(day) d FROM price_daily WHERE market_id=? AND day<=?", (market_id, today))
     if not last or last["d"] is None:

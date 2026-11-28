@@ -338,7 +338,8 @@ BASIS_WORDS = {"live": "live scan", "last_seen": "last price seen", "median": "m
 FLAG_WORDS = {"stale": "stale: not the current AH price", "diverging": "last seen and median disagree",
               "thin": "few listings", "lone_high": "only a few listed", "provisional": "short history",
               "falling": "falling market", "short_depth": "not enough listed", "not_listed": "not listed now",
-              "no_price": "part unpriced", "estimate": "estimate", "rough": "rough data"}
+              "no_price": "part unpriced", "estimate": "estimate", "rough": "rough data",
+              "theoretical": "theoretical: no demand evidence"}
 
 
 def conf_level(c: float | None) -> str:
@@ -363,6 +364,8 @@ def trust_words(r: dict, now: int, ts_key: str = "data_as_of") -> str:
     if b == "median" and isinstance(r.get("quote"), dict) and r["quote"].get("days"):
         bw = f"{r['quote']['days']}-day median"
     fl = [FLAG_WORDS[f] for f in (r.get("trust_flags") or r.get("flags") or []) if isinstance(f, str) and f in FLAG_WORDS]
+    if r.get("theoretical") and FLAG_WORDS["theoretical"] not in fl:
+        fl.append(FLAG_WORDS["theoretical"])
     out = (f"confidence {c:.2f} ({conf_level(c)})" if c is not None else "confidence unrated") + f", {age}"
     if bw:
         out += f", from the {bw}"

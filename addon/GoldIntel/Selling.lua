@@ -143,12 +143,11 @@ function ns.costBasis(itemID)
   return { cost = tonumber(c), dep = tonumber(d), src = s == "c" and "craft" or "flip" }
 end
 
-local CUT = { neutral = 0.15, horde = 0.05, alliance = 0.05 }
 -- Lowest unit price that returns the cost basis plus the deposit you paid after this house's cut.
 function ns.costFloor(itemID, kind)
   local cb = ns.costBasis(itemID)
   if not cb or cb.cost <= 0 then return nil end
-  local cut = CUT[kind or D.currentKind()] or 0.15
+  local cut = D.cutRate(kind or D.currentKind())
   return math.ceil((cb.cost + cb.dep) / (1 - cut)), cb
 end
 

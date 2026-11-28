@@ -19,14 +19,14 @@ def test_import_and_learn():
     assert rep.deposits == 4                          # malformed key, unknown duration and house skipped
     h = learned(repo, M)
     # what you were charged beats the client's quote, even for a smaller stack
-    assert h[2589][24]["source"] == "paid" and h[2589][24]["per_unit"] == 7
+    assert h[2589][2]["source"] == "paid" and h[2589][2]["per_unit"] == 7
     assert deposit_for(h, 2589, 10) == 70 and deposit_for(h, 2589, 3) == 21
-    assert deposit_for(h, 2589, 20, 12) == 60 and deposit_for(h, 2589, 20, 48) is None
+    assert deposit_for(h, 2589, 20, 1) == 60 and deposit_for(h, 2589, 20, 3) is None
     assert deposit_for(h, 9999, 1) is None
-    assert learned(repo, "forever.us.pvp.neutral")[6000][48]["deposit"] == 180
+    assert learned(repo, "forever.us.pvp.neutral")[6000][3]["deposit"] == 180
     # re-import is idempotent; a newer observation replaces an older one
     import_export(repo, SV.replace(b'"70,paid,1795000100"', b'"80,paid,1795009999"'))
-    assert learned(repo, M)[2589][24]["deposit"] == 80
+    assert learned(repo, M)[2589][2]["deposit"] == 80
 
 
 def test_note_and_caveat_swap():
@@ -34,7 +34,7 @@ def test_note_and_caveat_swap():
     import_export(repo, SV)
     h = learned(repo, M)
     line = note(h, 2589, 40)
-    assert "deposit 280c for 40 at 24 h" in line and "scaled from a stack of 10" in line and "charged in game" in line
+    assert "deposit 280c for 40 at 8 h (assumed)" in line and "scaled from a stack of 10" in line and "charged in game" in line
     opps = [{"item_key": "2589", "units_available": 40, "assumptions": ["deposit excluded (formula unverified)", "x"]},
             {"item_key": "1234", "units_available": 5, "assumptions": ["deposit excluded (formula unverified)"]}]
     assert apply_to_opportunities(repo, opps, market_key=None, market_id=M, units_key="units_available") == 1

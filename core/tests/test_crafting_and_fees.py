@@ -52,7 +52,8 @@ def test_configured_and_observed_deposit():
     assert deposit(100, 1, 24, FM, observed_deposit=37)[0] == 37
     with pytest.raises(ValueError):
         deposit(100, 1, 48, fm)
-    q = quote(10_000, house_type="faction", model=fm, vendor_sell=100, quantity=20, sell_probability=0.5)
+    q = quote(10_000, house_type="faction", model=fm, vendor_sell=100, quantity=20, sell_probability=0.5,
+              duration_h=24)
     assert q.expected_deposit_loss == 300 and q.net_if_sold == 9_500
 
 

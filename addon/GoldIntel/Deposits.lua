@@ -1,6 +1,6 @@
 -- Learn the AH deposit in game. Read-only: asks the client what a posting would cost, and notes what
 -- your gold dropped by right after you post. Never posts, never needs a key press.
---   * at the AH (once per visit, spread over frames): each item stack in your bags, 12/24/48 h
+--   * at the AH (once per visit, spread over frames): each item stack in your bags, duration codes 1/2/3
 --   * when anything posts (this addon's Post next or Blizzard's own sell frame): that posting
 --   * the money taken just after a single post ("paid": what the game really charged)
 -- APIs are feature-detected: C_AuctionHouse.CalculateItemDeposit(itemLocation, duration, quantity)
@@ -129,6 +129,7 @@ local function onPost(loc, dur, qty, commodity)
   qty = num(qty) or 1
   local d = ns.quoteDeposit(loc, id, dur, qty, commodity)
   if d then store(id, qty, dur, d, "post") end
+  if dur == 1 or dur == 2 or dur == 3 then dep.lastPost = { id = id, dur = dur, at = GetTime() } end
   local okM, money = pcall(GetMoney)
   if dep.pending and GetTime() - dep.pending.at < PAID_WINDOW then
     dep.pending.multiple = true                   -- two posts in a row: can't tell whose money is whose
@@ -155,6 +156,78 @@ ns.on("PLAYER_MONEY", function()
   dep.pending = nil
   if paid and paid > 0 then store(p.id, p.qty, p.dur, paid, "paid") end
 end)
+
+-- ── Auction durations (GI-015, in-client check C-01) ───────────────────────
+-- What the client's duration codes 1/2/3 mean in hours, so the app can stop assuming. Read-only:
+--   label  the numbers in the client's own duration labels (AUCTION_DURATION_ONE/TWO/THREE), if any
+--   owned  the seconds left on your newest auction just after you posted it with a code (rounded up
+--          to whole hours): what the server actually gave the listing. Wins over the label in the app.
+-- Saved: GoldIntelDB.durations[code] = { label = hours, owned = hours, t = time }.
+local DUR_GLOBALS = { "AUCTION_DURATION_ONE", "AUCTION_DURATION_TWO", "AUCTION_DURATION_THREE" }
+local OWNED_WINDOW = 120                     -- seconds after a post in which the newest auction is that post
+
+local function durRec(code)
+  local db = GoldIntelDB
+  db.durations = type(db.durations) == "table" and db.durations or {}
+  db.durations[code] = type(db.durations[code]) == "table" and db.durations[code] or {}
+  return db.durations[code]
+end
+
+function ns.hoursFromLabel(text)
+  if type(text) ~= "string" or ns.isSecret(text) then return nil end
+  local n = tonumber(string.match(text, "(%d+)"))
+  if n and n >= 1 and n <= 168 then return n end
+  return nil
+end
+
+function ns.readDurationLabels()
+  local n = 0
+  for code, g in ipairs(DUR_GLOBALS) do
+    local h = ns.hoursFromLabel(_G[g])
+    if h then
+      local r = durRec(code)
+      if r.label ~= h then r.label = h; r.t = ns.now() end
+      n = n + 1
+    end
+  end
+  return n
+end
+
+-- After a post: the newest of your auctions (highest id) is that post; its seconds left give the hours.
+function ns.learnDurationFromOwned()
+  local p = dep.lastPost
+  local A = C_AuctionHouse
+  if not p or GetTime() - p.at > OWNED_WINDOW then return nil end
+  if not (A and A.GetNumOwnedAuctions and A.GetOwnedAuctionInfo) then return nil end
+  local okN, n = pcall(A.GetNumOwnedAuctions)
+  if not okN or not num(n) then return nil end
+  local newest
+  for i = 1, n do
+    local ok, a = pcall(A.GetOwnedAuctionInfo, i)
+    if ok and type(a) == "table" and num(a.auctionID) and (not newest or a.auctionID > newest.auctionID) then newest = a end
+  end
+  local secs = newest and num(newest.timeLeftSeconds)
+  local item = newest and newest.itemKey and num(newest.itemKey.itemID)
+  if not secs or secs <= 0 or item ~= p.id or newest.status == 1 then return nil end
+  local h = math.ceil(secs / 3600)
+  if h < 1 or h > 168 then return nil end
+  local r = durRec(p.dur)
+  r.owned, r.t = h, ns.now()
+  dep.lastPost = nil
+  return h
+end
+ns.on("OWNED_AUCTIONS_UPDATED", function() pcall(ns.learnDurationFromOwned) end)
+ns.on("ADDON_LOADED", function(_, name) if name == "GoldIntel" then pcall(ns.readDurationLabels) end end)
+
+-- the app's duration table (GoldIntelData.durations: { h = {..}, src }), else what was seen here
+function ns.durationHours(code)
+  local f = type(GoldIntelData) == "table" and type(GoldIntelData.durations) == "table" and GoldIntelData.durations
+  local h = f and type(f.h) == "table" and f.h[code]
+  if type(h) == "number" then return h, f.src ~= "assumed" end
+  local r = GoldIntelDB.durations and GoldIntelDB.durations[code]
+  if type(r) == "table" and (r.owned or r.label) then return r.owned or r.label, r.owned ~= nil end
+  return nil, false
+end
 
 ns.on("AUCTION_HOUSE_SHOW", function()
   C_Timer.After(2, function() if ns.scan and ns.scan.ahOpen then pcall(ns.quoteBagDeposits) end end)

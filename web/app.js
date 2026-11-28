@@ -92,6 +92,7 @@ const TRUST_FLAG = {
   no_price: ["no price", "No current, recent or historical price: this part isn't priced."],
   estimate: ["estimate", "A projection, not a recorded result."],
   rough: ["rough data", "Snapshots are hours apart: the estimate is rough."],
+  theoretical: ["theoretical", "No demand evidence where you'd sell: the quantity isn't sized on sales, so this assumes everything sells. Treat it as a ceiling, not an expectation."],
 };
 const TRUST_CODES = new Set(Object.keys(TRUST_FLAG));
 function trustAgeWords(s) {
@@ -117,6 +118,7 @@ function trustOf(row, o = {}) {
   const addF = (list) => (list || []).forEach((f) => { const c = typeof f === "string" ? f : f && f.code; if (TRUST_CODES.has(c) && !fl.includes(c)) fl.push(c); });
   addF(o.flags); addF(row.trust_flags); addF(row.flags); addF(q && q.flags);
   if (o.estimate) addF(["estimate"]);
+  if (row.theoretical) addF(["theoretical"]);        // logic's GI-013 label: no demand evidence
   return { conf: conf === undefined ? null : +conf, age: age === undefined ? null : age, basis: basis || null, flags: fl,
     label: pick(o.label, q && q.label, ""), days: pick(o.days, q && q.days, row.days_of_history, typeof row.days === "number" ? row.days : undefined), notes: (q && q.notes) || [],
     listings: q ? q.listings : null, parts: q ? q.parts : null, why: o.why || null };
@@ -738,7 +740,9 @@ route("overview", "Overview", async () => {
   const best = (title, item, body, why) => { const c = card(title, item ? body(item) : h("div", { class: "empty" }, why ? `Nothing yet: most items ${why}.` : "Nothing qualifies with current data."));
     if (item) { c.append(h("div", { class: "kpi-trust" }, trustBadge(item))); if (trustDeemph(trustOf(item))) c.classList.add("t-deemph"); }
     return c; };
-  const EST = "Estimate after the AH cut and the expected deposit loss; assumes it sells at that price (not guaranteed).";
+  const EST = "Expected after the AH cut, sell-through and deposits: an estimate, not a guaranteed sale.";
+  const THEO_FLIP = "Theoretical: sell-through unknown (no demand evidence), so this assumes it all sells.";
+  const THEO_CROSS = "Theoretical: no demand evidence at the house you sell to, so this assumes it all sells.";
   const brief = h("div", {}, loading("Writing briefing…"));
   const loadBrief = async (ai) => {
     brief.replaceChildren(loading(ai ? "Asking the AI model…" : "Writing briefing…"));
@@ -765,12 +769,12 @@ route("overview", "Overview", async () => {
         h("div", { class: "sub" }, actTag(), " ", f.realized_gph == null ? "no sales matched yet" : [money(f.realized_gph), " /h came in"]))),
       best("Best crafting", o.best_craft, (c) => h("div", {}, h("div", { class: "kpi" }, money(c.profit), estTag()),
         h("div", { class: "sub" }, `${c.name} · ROI ${pct(c.roi)}`), h("div", { class: "sub" }, EST))),
-      best("Best flip", o.best_flip, (f) => h("div", {}, h("div", { class: "kpi" }, money(f.expected_net_profit), estTag()),
-        h("div", { class: "sub" }, `${f.name || f.item_key} · buy ≤ `, money(f.buy_below), ` · ROI ${pct(f.roi)} · risk ${f.risk}`), h("div", { class: "sub" }, EST)), o.best_flip_reason)),
+      best("Best flip", o.best_flip, (f) => h("div", {}, h("div", { class: "kpi" }, money(f.expected_net_profit), estTag(f.theoretical ? "theoretical" : "expected")),
+        h("div", { class: "sub" }, `${f.name || f.item_key} · buy ≤ `, money(f.buy_below), ` · ROI ${pct(f.roi)} · risk ${f.risk}`), h("div", { class: "sub" }, f.theoretical ? THEO_FLIP : EST)), o.best_flip_reason)),
     h("div", { class: "grid g2" },
       best("Best Neutral ⇄ Faction flip", o.best_cross, (c) => h("a", { href: "#/cross", style: { color: "inherit", textDecoration: "none" } },
-        h("div", { class: "kpi" }, money(c.profit), estTag()),
-        h("div", { class: "sub" }, `${c.name || c.item_key} · ${c.direction} · ${c.units} at ≤ `, money(c.buy_below), ` · ROI ${pct(c.roi)}`), h("div", { class: "sub" }, EST))),
+        h("div", { class: "kpi" }, money(c.profit), estTag(c.theoretical ? "theoretical" : "expected")),
+        h("div", { class: "sub" }, `${c.name || c.item_key} · ${c.direction} · ${c.units} at ≤ `, money(c.buy_below), ` · ROI ${pct(c.roi)}`), h("div", { class: "sub" }, c.theoretical ? THEO_CROSS : EST))),
       card("Coming up", (o.next_events || []).length ? h("div", {}, ...o.next_events.map((e) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
         h("a", { href: "#/events/" + e.event_id }, e.name.replace(/\s*\(.*\)$/, "")),
         h("span", { class: "pill" + (e.days_until <= 3 ? " warn" : "") }, e.days_until === 0 ? "today" : `in ${e.days_until} d`))))
@@ -1295,6 +1299,9 @@ route("posting", "Posting & Sniper Rules", async () => {
   const rules = JSON.parse(JSON.stringify(d.rules));
   const msg = h("span", { class: "note" });
   const num = (v, w = 70) => h("input", { type: "number", value: v ?? "", style: { width: w + "px" } });
+  // duration codes 1/2/3 -> hours from the app's one duration table (assumed until seen in game, GI-015)
+  const dt = d.durations || { hours: { 1: 2, 2: 8, 3: 24 }, source: "assumed" };
+  const durLabel = (c) => `${dt.hours[c] ?? dt.hours[String(c)]} h${dt.source === "assumed" ? " (assumed)" : ""}`;
   // on/off for a field; item and type rules also offer "same" (inherit)
   const tri = (v, partial) => h("select", {}, (partial ? [["", "same"]] : []).concat([["1", "on"], ["0", "off"]])
     .map(([k, l]) => h("option", { value: k, selected: (v === undefined || v === null ? "" : v ? "1" : "0") === k || (!partial && k === "1" && v === undefined) }, l)));
@@ -1304,7 +1311,7 @@ route("posting", "Posting & Sniper Rules", async () => {
       mode: h("select", {}, (partial ? [["", "same"]] : []).concat([["match", "match the cheapest"], ["undercut", "one step under"]]).map(([v, l]) => h("option", { value: v, selected: (r.mode ?? "") === v }, l))),
       below: h("select", {}, (partial ? [["", "same"]] : []).concat([["hold", "hold"], ["min", "post at min"]]).map(([v, l]) => h("option", { value: v, selected: (r.below ?? "") === v }, l))),
       keep: num(r.keep, 60), cap: num(r.cap, 60),
-      dur: h("select", {}, (partial ? [["", "same"]] : []).concat([["1", "12 h"], ["2", "24 h"], ["3", "48 h"]]).map(([v, l]) => h("option", { value: v, selected: String(r.dur ?? "") === v }, l))),
+      dur: h("select", {}, (partial ? [["", "same"]] : []).concat([1, 2, 3].map((c) => [String(c), durLabel(c)])).map(([v, l]) => h("option", { value: v, selected: String(r.dur ?? "") === v }, l))),
       hold: h("input", { type: "checkbox", checked: !!r.hold }),
       max_expires: num(r.max_expires, 50),
       ignore_short: tri(r.ignore_short, partial), cost_floor: tri(r.cost_floor, partial),
@@ -1628,7 +1635,7 @@ route("flips", "Flipping Opportunities", async () => {
               h("span", {}, r.reason), h("span", { class: "pill" }, r.count + " item" + (r.count === 1 ? "" : "s")))),
             h("p", { class: "note" }, "History builds up every hour from the shared data repo, which also keeps 30 days of daily history for the days this computer was off (auctionhouse.fyi adds little for Forever). Too few days yet? Tick “Short history” for provisional results from 3 days. Strategies that need a demand estimate also need Blizzard API data."))
         : null;
-      out.replaceChildren(h("p", { class: "note" }, `${d.evaluated} items evaluated, ${d.opportunities.length} pass the strategy${d.provisional ? ` (${d.provisional} provisional)` : ""}, ${rows.length} pass your filters. AH cut ${pct(d.fees.cut_rate[d.fees.house_type] ?? 0.15)} applied. Click a row for the calculation.`), why, demotedNote,
+      out.replaceChildren(h("p", { class: "note" }, `${d.evaluated} items evaluated, ${d.opportunities.length} pass the strategy${d.provisional ? ` (${d.provisional} provisional)` : ""}, ${rows.length} pass your filters. AH cut ${pct(d.fees.rate ?? d.fees.cut_rate[d.fees.house_type] ?? Math.max(...Object.values(d.fees.cut_rate)))} applied. Click a row for the calculation.`), why, demotedNote,
         table([
           { key: "name", label: "Item", render: (r) => r.provisional || r.demoted
               ? h("span", {}, qname(r.name, null, r.item_key), r.provisional ? [" ", h("span", { class: "pill warn", title: "Under the strategy's usual days of history; check the price chart before buying" }, "provisional")] : "",
@@ -3796,7 +3803,7 @@ route("scorecard", "Signal Scorecard", async () => {
   const st = { win: "ok", loss: "bad", pending: "", "no data": "" };
   return h("div", { class: "grid" },
     h("div", { class: "grid g3" },
-      card("Hit rate", h("div", { class: "kpi" }, d.hit_rate === null ? "n/a" : pct(d.hit_rate)), h("div", { class: "sub" }, `${d.wins} of ${d.evaluated} signals older than ${d.horizon_days} days`)),
+      card(`Up after ${d.horizon_days} days`, h("div", { class: "kpi" }, d.hit_rate === null ? "n/a" : pct(d.hit_rate)), h("div", { class: "sub" }, `${d.wins} of ${d.evaluated} signals, judged at the horizon after the cut` + (d.hindsight_rate == null ? "" : ` (hindsight best: ${pct(d.hindsight_rate)}, optimistic)`))),
       card(`Median return after ${d.horizon_days} days`, h("div", { class: "kpi" }, d.median_return === null ? "n/a" : trend(d.median_return)), h("div", { class: "sub" }, `after the ${pct(d.cut_rate)} cut`)),
       card("Signals recorded", h("div", { class: "kpi" }, String(d.signals.length)), h("div", { class: "sub" }, "from the Alerts feature"))),
     h("p", { class: "note" }, d.note),
@@ -3805,7 +3812,7 @@ route("scorecard", "Signal Scorecard", async () => {
       { key: "title", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_key }, r.title) },
       { key: "entry", label: "Price then", num: true, render: (r) => money(r.entry) },
       { key: "price_at_horizon", label: `After ${d.horizon_days}d`, num: true, render: (r) => money(r.price_at_horizon) },
-      { key: "best_price", label: "Best within", num: true, render: (r) => money(r.best_price ?? r.best_so_far) },
+      { key: "best_price", label: "Best within (hindsight)", num: true, render: (r) => money(r.best_price ?? r.best_so_far) },
       { key: "return_at_horizon", label: "Return", num: true, render: (r) => r.return_at_horizon === undefined ? "" : trend(r.return_at_horizon) },
       { key: "status", label: "Result", render: (r) => h("span", { class: "pill " + (st[r.status] || "") }, r.status) }],
       d.signals, { id: "scorecard", sort: { key: "at", asc: false }, empty: "No BUY signals recorded yet. They're recorded by the Alerts feature from now on." }),

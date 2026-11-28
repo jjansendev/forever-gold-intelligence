@@ -45,9 +45,9 @@ Z80 = 1.2816
 
 
 def _gamma_q(a: float, z: float) -> float:
-    """Quantile of Gamma(a, 1) (Wilson-Hilferty), as in demand.py."""
-    a = max(a, 1e-3)
-    return max(0.0, a * (1 - 1 / (9 * a) + z * math.sqrt(1 / (9 * a))) ** 3)
+    """Quantile of Gamma(a, 1): the same function as demand.py (exact for a < 3, ENG-015)."""
+    from .demand import _gamma_q as gq
+    return gq(a, z)
 
 
 def _mad_sd(xs: list[float]) -> float:

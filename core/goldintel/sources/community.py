@@ -178,6 +178,9 @@ def _iso_ms(v) -> int:
 
 WORLD_KINDS = "vendor,npc_sighting,object_sighting,map_bounds"
 POSITION_KINDS = {"npc", "interaction", "vignette", "player"}   # Everloot positionKind values we accept
+# fields that would mark a vendor item as bought with something other than gold (Everloot's naming for
+# them is UNVERIFIED: checklist C-13); any of them set -> not a gold price
+EXTENDED_COST_KEYS = ("extendedCost", "costItems", "currency", "currencies", "itemCost", "tokens")
 
 
 def save_world_records(repo: SQLiteRepository, recs: list[dict], counts: dict[str, int]) -> None:
@@ -187,6 +190,12 @@ def save_world_records(repo: SQLiteRepository, recs: list[dict], counts: dict[st
         try:
             if k == "vendor" and r.get("vendorNpcId"):
                 for it in r.get("items") or []:
+                    # GI-044: a 0c price (sold for tokens / another currency) or an extended cost is not a
+                    # gold price: counted as skipped, never stored as "free"
+                    if it.get("itemId") and (not isinstance(it.get("priceCopper"), (int, float))
+                                             or it["priceCopper"] <= 0 or any(it.get(x) for x in EXTENDED_COST_KEYS)):
+                        counts["vendor_items_skipped"] = counts.get("vendor_items_skipped", 0) + 1
+                        continue
                     if it.get("itemId") and it.get("priceCopper") is not None:
                         repo.add_vendor_price(int(r["vendorNpcId"]), f"npc {r['vendorNpcId']}", int(it["itemId"]),
                                               int(it["priceCopper"]), 1, bool(it.get("limitedStock")), ts, "everloot")

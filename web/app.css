@@ -193,7 +193,7 @@ details.unused summary { cursor: pointer; color: var(--muted); padding: 6px 2px;
 .trust .t-age, .trust .t-basis { color: var(--muted); background: #1f2430; }
 .trust .t-flag { background: #3d3118; color: var(--warn); }
 .trust .t-flag-stale, .trust .t-flag-diverging, .trust .t-flag-no_price, .trust .t-flag-falling { background: #45201f; color: var(--down); }
-.trust .t-flag-estimate { background: #1d2a3d; color: var(--info); }
+.trust .t-flag-estimate, .trust .t-flag-theoretical { background: #1d2a3d; color: var(--info); }
 .trust.t-stale .t-age { color: var(--down); }
 .kpi-trust { margin-top: 6px; }
 tr.t-deemph td { opacity: .62; }

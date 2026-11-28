@@ -1308,8 +1308,9 @@ class App:
         from .. import posting
         rules = posting.load(s.repo)
         names = s.names(list(rules["items"]))
+        from ..market import durations
         return {"rules": rules, "classes": {str(k): v for k, v in posting.CLASSES.items()}, "defaults": posting.DEFAULT,
-                "item_names": names}
+                "item_names": names, "durations": durations.table(s.repo)}
 
     def set_post_rules(self, s, q, b):
         from .. import posting
