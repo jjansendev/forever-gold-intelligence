@@ -172,6 +172,11 @@ class App:
         r("POST", r"/api/app-update/install", self.app_update_install)
         r("POST", r"/api/app-update/seen", self.app_update_seen)
         r("POST", r"/api/app-update/auto", self.app_update_auto)
+        r("POST", r"/api/app-update/channel", self.app_update_channel)
+        r("GET", r"/api/backups", self.backups)
+        r("POST", r"/api/backups/create", self.backups_create)
+        r("POST", r"/api/backups/restore", self.backups_restore)
+        r("POST", r"/api/backups/keep", self.backups_keep)
         r("GET", r"/api/perf", self.perf)
         r("GET", r"/api/profile", self.profile)
         r("POST", r"/api/hub", self.hub_update)
@@ -896,6 +901,7 @@ class App:
     update_checker = None
     guide_worker = None
     db_path = None
+    last_request_at = 0.0          # time.time() of the last dashboard request (automatic updates wait for idle)
 
     remote = None
 
@@ -1117,36 +1123,61 @@ class App:
             raise ApiError(404, "no such event") from None
 
     def app_update(self, s, q, b):
-        from ..appupdate import STALE_AFTER_MS, current_version, git_mode
-        cur = current_version()
-        git = not cur and git_mode()
+        from .. import appupdate as au
+        cur = au.current_version()
+        git = not cur and au.git_mode()
+        off = bool(git and au.git_disabled())
         last = s.repo.get_setting("app_update") or {}
-        if (cur or git) and App.update_checker is not None and now_ms() - int(last.get("checked_at") or 0) > STALE_AFTER_MS:
+        if (cur or git) and not off and App.update_checker is not None \
+                and now_ms() - int(last.get("checked_at") or 0) > au.STALE_AFTER_MS:
             App.update_checker.check_soon()      # answer now from the last check; the page asks again shortly
-        out = {"enabled": bool(cur or git), "mode": "git" if git else ("windows" if cur else None), "current": cur}
-        if cur or git:
-            out.update({k: v for k, v in last.items() if not (cur and k == "current")})
+        out = {"enabled": bool(cur or git) and not off, "mode": "git" if git else ("windows" if cur else None), "current": cur}
+        if off:                                  # GI-078: say why, instead of "enabled, auto"
+            out.update({"disabled_reason": "setting", "disabled": "Updates are turned off on this computer (GOLDINTEL_GIT_UPDATES=0)."})
+        if git:
+            out.update(au.local_version())       # the version without waiting for a check
+        if (cur or git) and not off:
+            out.update({k: v for k, v in last.items() if k not in ("current", "addon_version")})   # the running ones are read locally
+            if git and last.get("channel") and last.get("channel") != au.channel_setting(s.repo):
+                out.update({"newer": False, "behind": 0, "notes": ""})    # checked on the other channel: wait for the re-check
         out["last_install"] = s.repo.get_setting("app_update_result")
-        out["auto"] = bool(s.repo.get_setting("app_update_auto", True)) if git else False
+        if git:
+            a = au.auto_setting(s.repo)
+            out.update({"auto": a["on"], "auto_notice": a["notice"], "auto_idle_min": au.IDLE_S // 60,
+                        "channel": au.channel_setting(s.repo), "require_signed": au.require_signed(),
+                        "install": dict(au.PROGRESS) or None, "checking": bool(App.update_checker and App.update_checker.busy())})
+            res = au.last_result(App.db_path or s.repo.path)
+            if res:
+                out["last_result"] = res
+        else:
+            out["auto"] = False
         return out
 
     def app_update_check(self, s, q, b):
+        from .. import appupdate as au
+        if au.git_mode() and not au.current_version() and au.git_disabled():
+            raise ApiError(409, "Updates are turned off on this computer (GOLDINTEL_GIT_UPDATES=0).")
         if App.update_checker is None:
             raise ApiError(409, "Updates aren't available for this copy (not a git checkout or the Windows app).")
-        App.update_checker.run_once()
+        App.update_checker.run_once()            # one at a time: a second click waits for the running check
         return self.app_update(s, q, b)
 
     def app_update_install(self, s, q, b):
         import subprocess
         import sys
-        from ..appupdate import git_mode
+        from .. import appupdate as au
         info = self.app_update(s, q, b)
-        if info.get("mode") == "git" and git_mode():
-            try:
-                r = git_update_now(s.repo)
-            except RuntimeError as e:
-                raise ApiError(409, str(e)) from None
-            return {"ok": True, "restarting": True, **r}
+        if info.get("mode") == "git" and au.git_mode():
+            if info.get("disabled_reason"):
+                raise ApiError(409, info["disabled"])
+            if not info.get("newer"):
+                raise ApiError(409, "There's no update to install.")
+            if au.INSTALL_LOCK.locked():
+                raise ApiError(409, "An update is already being installed.")
+            db = App.db_path or s.repo.path
+            threading.Thread(target=_git_update_thread, args=(db, info.get("target")), name="goldintel-update",
+                             daemon=True).start()
+            return {"ok": True, "installing": True, "steps": ["backing_up", "downloading", "testing", "restarting"]}
         if not info.get("enabled") or not getattr(sys, "frozen", False):
             raise ApiError(409, "App updates apply to the installed Windows version.")
         if not info.get("newer"):
@@ -1157,12 +1188,63 @@ class App:
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
         return {"ok": True, "installing": info.get("latest")}
 
+    def app_update_channel(self, s, q, b):
+        from .. import appupdate as au
+        ch = (_json(b) or {}).get("channel")
+        if ch not in au.CHANNELS:
+            raise ApiError(400, "channel must be release or branch")
+        s.repo.set_setting("app_update_channel", ch)
+        s.repo.commit()
+        if App.update_checker is not None:
+            App.update_checker.check_soon()
+        return self.app_update(s, q, b)
+
+    # ── Settings -> Backups (GI-020) ─────────────────────────────────────
+    def backups(self, s, q, b):
+        from .. import backup
+        return backup.status(App.db_path or s.repo.path, s.repo)
+
+    def backups_create(self, s, q, b):
+        from .. import backup
+        db = App.db_path or s.repo.path
+        if not backup.create_in_background(db, "manual", backup.keep_count(s.repo)):
+            raise ApiError(409, "A backup is already being written.")
+        return {**backup.status(db, s.repo), "busy": True}
+
+    def backups_keep(self, s, q, b):
+        from .. import backup
+        try:
+            n = int((_json(b) or {}).get("keep"))
+        except (TypeError, ValueError):
+            raise ApiError(400, "keep must be a number from 1 to 50") from None
+        if not 1 <= n <= 50:
+            raise ApiError(400, "keep must be a number from 1 to 50")
+        s.repo.set_setting("backup.keep", n)
+        s.repo.commit()
+        return backup.status(App.db_path or s.repo.path, s.repo)
+
+    def backups_restore(self, s, q, b):
+        """Restore needs every connection closed: note the request and restart; the next start
+        restores before opening the database (the current file is kept, renamed)."""
+        from .. import appupdate, backup
+        db = App.db_path or s.repo.path
+        try:
+            r = backup.request_restore(db, str((_json(b) or {}).get("name") or ""))
+        except ValueError as e:
+            raise ApiError(404, str(e)) from None
+        if getattr(__import__("sys"), "frozen", False):
+            return {**r, "restart": "manual", "message": "Quit Gold Intel and open it again to finish restoring."}
+        log.warning("restore of %s requested; restarting", r["name"])
+        appupdate.restart_in_place()
+        return {**r, "restart": "now"}
+
     _timings: list = []
     BOOT = f"{os.getpid()}-{int(time.time())}"
 
     @classmethod
     def note_timing(cls, method: str, path: str, secs: float, size: int) -> None:
         """Slow requests (over 1 s), newest last, for Settings > Speed and the log."""
+        cls.last_request_at = time.time()          # automatic updates wait until the dashboard is idle
         if secs < 1.0:
             return
         log.warning("slow request: %s %s took %.1fs (%d KB)", method, path, secs, size // 1024)
@@ -1220,11 +1302,10 @@ class App:
                 "threads": sorted(t.name for t in threading.enumerate() if t.name.startswith("goldintel"))}
 
     def app_update_auto(self, s, q, b):
+        from ..appupdate import set_auto
         on = bool((_json(b) or {}).get("on"))
-        s.repo.set_setting("app_update_auto", on)
+        set_auto(s.repo, on)                         # an explicit choice (GI-007: off unless chosen)
         s.repo.commit()
-        if on and App.update_checker is not None:
-            App.update_checker.check_soon()          # installs right away if an update is waiting
         return self.app_update(s, q, b)
 
     def app_update_seen(self, s, q, b):
@@ -1434,22 +1515,33 @@ def cart_extra(w: dict) -> dict:
     return clean_extra(w)
 
 
-def git_update_now(repo) -> dict:
-    """Pull, update the addon in WoW, note the result and restart this app with the new code."""
-    from ..appupdate import git_install, restart_in_place
+def git_update_now(repo, db_path: str | None = None, target: str | None = None, *, auto: bool = False) -> dict:
+    """Backup, fast-forward to the release (or branch), self-test the new code, update the addon,
+    note the result and restart with the new code (appupdate.safe_update; GI-007). Raises
+    RuntimeError with a message for the user when it stops; the running version is then unchanged."""
+    from ..appupdate import restart_in_place, safe_update
     try:
-        r = git_install()
-    except Exception as e:  # noqa: BLE001 - shown to the user
-        msg = str(e)
-        if "local changes" in msg or "would be overwritten" in msg or "Not possible to fast-forward" in msg:
-            msg = "files in your Gold Intel folder were changed by hand; undo those changes (or ask for help), then update again"
-        raise RuntimeError("Couldn't update: " + msg) from None
+        r = safe_update(db_path or App.db_path or repo.path, target, auto=auto)
+    except RuntimeError as e:
+        raise RuntimeError("Couldn't update: " + str(e)) from None
     repo.set_setting("app_update_result", {**r, "at": now_ms(), "seen": False})
     repo.set_setting("app_update", {**(repo.get_setting("app_update") or {}), "newer": False, "behind": 0, "current": r["to"]})
     repo.commit()
     log.info("updated %s -> %s; restarting", r["from"], r["to"])
     restart_in_place()
     return r
+
+
+def _git_update_thread(db_path: str, target: str | None) -> None:
+    repo = SQLiteRepository(db_path)
+    try:
+        git_update_now(repo, db_path, target)
+    except RuntimeError as e:
+        log.warning("update: %s", e)
+    except Exception:  # noqa: BLE001 - shown in Settings via appupdate.PROGRESS
+        log.error("update failed\n%s", traceback.format_exc(limit=5))
+    finally:
+        repo.close()
 
 
 def _json(b: bytes) -> dict:
@@ -1578,23 +1670,34 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
     App.maintenance_worker = MaintenanceWorker(db_path)
     App.maintenance_worker.start()
     threading.Thread(target=_demand_backfill, args=(db_path,), name="goldintel-demand", daemon=True).start()
-    from ..appupdate import UpdateChecker, current_version, git_mode
-    if current_version() or (git_mode() and os.environ.get("GOLDINTEL_GIT_UPDATES", "1") != "0"):   # Windows build, or a git checkout (Mac)
+    from .. import appupdate as _au
+    if _au.current_version() or (_au.git_mode() and not _au.git_disabled()):   # Windows build, or a git checkout (Mac)
         def save(r, _db=db_path):
             repo = SQLiteRepository(_db)
             try:
                 repo.set_setting("app_update", {**r, "checked_at": now_ms()})
                 repo.commit()
-                # Mac: install by itself when it's on (the default) and nothing was edited by hand
+                # Mac: install by itself only if you turned that on, only while the dashboard is idle,
+                # and never over files edited by hand (GI-007)
                 if (r.get("mode") == "git" and r.get("newer") and not r.get("dirty")
-                        and repo.get_setting("app_update_auto", True)):
-                    try:
-                        git_update_now(repo)
-                    except RuntimeError as e:
-                        log.warning("automatic update: %s", e)
+                        and _au.auto_setting(repo)["on"]):
+                    if not _au.idle(App.last_request_at) or repo.get_setting("db.compact_requested"):
+                        log.info("automatic update waits: the app is in use")
+                    else:
+                        try:
+                            git_update_now(repo, _db, r.get("target"), auto=True)
+                        except RuntimeError as e:
+                            log.warning("automatic update: %s", e)
             finally:
                 repo.close()
-        App.update_checker = UpdateChecker(save)
+
+        def channel(_db=db_path):
+            repo = SQLiteRepository(_db)
+            try:
+                return _au.channel_setting(repo)
+            finally:
+                repo.close()
+        App.update_checker = _au.UpdateChecker(save, channel_fn=channel)
         App.update_checker.start()
     if os.environ.get("GOLDINTEL_WARM", "1") != "0":
         app.warmer = CacheWarmer(app)

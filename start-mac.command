@@ -66,16 +66,29 @@ if [ -z "$WOW" ] || [ ! -d "$WOW" ]; then
   WOW="${WOW%/}"; WOW="${WOW%\'}"; WOW="${WOW#\'}"; WOW="$(echo "$WOW" | sed 's/\\ / /g')"
 fi
 
+# Install an addon folder atomically (GI-063): copy beside the old one, carry over the prices file the
+# app wrote (GoldIntelData.lua), then swap by rename. A failure leaves the old addon as it was.
+swap_addon() {  # $1 = source GoldIntel folder, $2 = the AddOns folder
+  local src="$1" dir="$2"
+  /bin/mkdir -p "$dir" || return 1
+  /bin/rm -rf "$dir/GoldIntel.new" "$dir/GoldIntel.old"
+  /bin/cp -R "$src" "$dir/GoldIntel.new" || { /bin/rm -rf "$dir/GoldIntel.new"; return 1; }
+  [ -f "$dir/GoldIntel/GoldIntelData.lua" ] && /bin/cp -p "$dir/GoldIntel/GoldIntelData.lua" "$dir/GoldIntel.new/GoldIntelData.lua"
+  if [ -d "$dir/GoldIntel" ]; then /bin/mv "$dir/GoldIntel" "$dir/GoldIntel.old" || { /bin/rm -rf "$dir/GoldIntel.new"; return 1; }; fi
+  /bin/mv "$dir/GoldIntel.new" "$dir/GoldIntel" || { /bin/mv "$dir/GoldIntel.old" "$dir/GoldIntel"; return 1; }
+  /bin/rm -rf "$dir/GoldIntel.old"
+}
+
 # ── 3. Install or update the addon ─────────────────────────────────────────
 if [ -n "$WOW" ] && [ -d "$WOW" ]; then
   ADDONS="$WOW/Interface/AddOns"
   SRC="$HERE/addon/GoldIntel"
   if [ ! -d "$ADDONS/GoldIntel" ]; then
     read -r -p "[Gold Intel] The addon isn't installed. Install it into $ADDONS now? [Y/n] " ans
-    case "$ans" in [nN]*) ;; *) mkdir -p "$ADDONS" && cp -R "$SRC" "$ADDONS/" && say "Addon installed. Fully restart WoW to load it." ;; esac
-  elif ! diff -rq "$SRC" "$ADDONS/GoldIntel" >/dev/null 2>&1; then
+    case "$ans" in [nN]*) ;; *) swap_addon "$SRC" "$ADDONS" && say "Addon installed. Fully restart WoW to load it." ;; esac
+  elif ! diff -rq -x GoldIntelData.lua "$SRC" "$ADDONS/GoldIntel" >/dev/null 2>&1; then
     read -r -p "[Gold Intel] A newer addon version is in this repo. Update the installed copy? [Y/n] " ans
-    case "$ans" in [nN]*) ;; *) rm -rf "$ADDONS/GoldIntel" && cp -R "$SRC" "$ADDONS/" && say "Addon updated. Fully restart WoW to load it." ;; esac
+    case "$ans" in [nN]*) ;; *) swap_addon "$SRC" "$ADDONS" && say "Addon updated. Fully restart WoW to load it." ;; esac
   fi
 fi
 

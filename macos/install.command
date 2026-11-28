@@ -15,6 +15,18 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 DOMAIN="gui/$(id -u)"
 export PATH="/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/Current/bin:$PATH"
 
+# Install an addon folder atomically (GI-063): copy beside the old one, carry over the prices file the
+# app wrote (GoldIntelData.lua), then swap by rename. A failure leaves the old addon as it was.
+swap_addon() {  # $1 = source GoldIntel folder, $2 = the AddOns folder
+  local src="$1" dir="$2"
+  /bin/mkdir -p "$dir" || return 1
+  /bin/rm -rf "$dir/GoldIntel.new" "$dir/GoldIntel.old"
+  /bin/cp -R "$src" "$dir/GoldIntel.new" || { /bin/rm -rf "$dir/GoldIntel.new"; return 1; }
+  [ -f "$dir/GoldIntel/GoldIntelData.lua" ] && /bin/cp -p "$dir/GoldIntel/GoldIntelData.lua" "$dir/GoldIntel.new/GoldIntelData.lua"
+  if [ -d "$dir/GoldIntel" ]; then /bin/mv "$dir/GoldIntel" "$dir/GoldIntel.old" || { /bin/rm -rf "$dir/GoldIntel.new"; return 1; }; fi
+  /bin/mv "$dir/GoldIntel.new" "$dir/GoldIntel" || { /bin/mv "$dir/GoldIntel.old" "$dir/GoldIntel"; return 1; }
+  /bin/rm -rf "$dir/GoldIntel.old"
+}
 say()  { printf '\033[1;33m[Gold Intel]\033[0m %s\n' "$*"; }
 fail() { printf '\033[1;31m[Gold Intel]\033[0m %s\n' "$*"; read -r -p "Press Return to close." _; exit 1; }
 
@@ -49,10 +61,8 @@ if [ -n "$WOW" ] && [ -d "$WOW" ]; then
   say "WoW: $WOW"
   if ! diff -rq -x GoldIntelData.lua "$REPO/addon/GoldIntel" "$WOW/Interface/AddOns/GoldIntel" >/dev/null 2>&1; then
     read -r -p "[Gold Intel] Install/update the in-game addon? [Y/n] " ans
-    case "$ans" in [nN]*) ;; *) KEEP="$(mktemp)"; cp "$WOW/Interface/AddOns/GoldIntel/GoldIntelData.lua" "$KEEP" 2>/dev/null
-      mkdir -p "$WOW/Interface/AddOns" && rm -rf "$WOW/Interface/AddOns/GoldIntel" \
-      && cp -R "$REPO/addon/GoldIntel" "$WOW/Interface/AddOns/" && say "Addon installed (fully restart WoW to load it)."
-      [ -s "$KEEP" ] && cp "$KEEP" "$WOW/Interface/AddOns/GoldIntel/GoldIntelData.lua"; rm -f "$KEEP" ;; esac
+    case "$ans" in [nN]*) ;; *) swap_addon "$REPO/addon/GoldIntel" "$WOW/Interface/AddOns" \
+      && say "Addon installed (fully restart WoW to load it)." || say "The addon couldn't be copied; the old one is unchanged." ;; esac
   fi
 else
   WOW=""

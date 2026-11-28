@@ -163,6 +163,7 @@ class SQLiteRepository(AppRepoMixin):
 
     # ── schema ──────────────────────────────────────────────────────────────
     def migrate(self) -> None:
+        __import__("goldintel.backup", fromlist=["before_migrate"]).before_migrate(self)   # GI-020: backup before a schema change
         sql = resources.files("goldintel.db").joinpath("schema.sql").read_text(encoding="utf-8")
         self.conn.executescript(sql)
         from ..world_maps import seed as seed_maps

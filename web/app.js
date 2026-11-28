@@ -80,7 +80,7 @@ function flags(list) {
 // one loads in the background for next time. Pages never change content by themselves.
 const CLIENT_CACHEABLE = /^\/api\/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|shopping-list|best-days|hours|my-items|scorecard|briefing|meta|guides|sales|signals)(\/|\?|$)/;
 // Saving these changes no page (same list as the server's NO_INVALIDATE), so they keep the cache.
-const KEEPS_CACHE = /^\/api\/(shopping-list\/save|cart(\/recheck)?|deals\/seen|addon-data|app-update\/(check|seen|install|auto)|craft-plan(\/clear)?)(\?|$)/;
+const KEEPS_CACHE = /^\/api\/(shopping-list\/save|cart(\/recheck)?|deals\/seen|addon-data|app-update\/(check|seen|install|auto|channel)|backups\/(create|keep)|craft-plan(\/clear)?)(\?|$)/;
 const clientCache = new Map();
 const CLIENT_TTL_MS = 180_000;
 const CLIENT_STALE_MS = 1_800_000;
@@ -2905,20 +2905,30 @@ async function installAppUpdate(latest, u = {}) {
   const mac = u.mode === "git";
   const what = mac ? `${u.behind} update${u.behind === 1 ? "" : "s"}` : `Gold Intel ${latest}`;
   const notes = mac && u.notes ? "\n\nWhat's new:\n" + u.notes.split("\n").slice(0, 12).join("\n") : "";
-  if (!await confirmBox(mac ? `Install ${what} now?${notes}\n\nGold Intel restarts by itself in a few seconds and updates the in-game addon too; your data and keys are kept.`
+  if (!await confirmBox(mac ? `Install ${what} now?${notes}\n\nGold Intel first backs up your database, tests the new version, then restarts by itself and updates the in-game addon too; if the new version doesn't start, it goes back to this one. Your data and keys are kept.`
     : `Install ${what} now?\n\nIt takes about a minute. Gold Intel closes, updates and reopens by itself; your data and keys are kept.`, "Install", { title: "App update" })) return;
   if (!mac) {
     try { await post("/api/app-update/install", {}); toast("Downloading the update… Gold Intel will close and reopen in about a minute."); }
     catch (e) { toast(e.message); }
     return;
   }
-  toast("Updating… Gold Intel restarts in a few seconds.");
+  toast("Updating… backing up your database and testing the new version first (a minute or so).");
+  let boot0 = null;
+  try { boot0 = (await apiFetch("/api/version")).boot; } catch { /* ignore */ }
   try { await post("/api/app-update/install", {}); } catch (e) { toast(e.message); return; }
-  // wait for the restarted app, then reload the page with the new code
-  await new Promise((r) => setTimeout(r, 2500));
-  for (let i = 0; i < 60; i++) {
-    try { const r = await fetch("/healthz", { cache: "no-store" }); if (r.ok) { location.reload(); return; } } catch { /* restarting */ }
-    await new Promise((r) => setTimeout(r, 1000));
+  // follow the steps (backup, download, self-test), then wait for the restarted app and reload
+  const STEP = { checking: "Checking…", backing_up: "Backing up your database…", downloading: "Downloading…", testing: "Testing the new version…", restarting: "Restarting…" };
+  let last = "";
+  for (let i = 0; i < 600; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    let v = null;
+    try { v = await apiFetch("/api/version"); } catch { continue; /* restarting */ }
+    if (v && boot0 && v.boot && v.boot !== boot0) { location.reload(); return; }
+    let u = null;
+    try { u = await apiFetch("/api/app-update"); } catch { continue; }
+    const st = u && u.install;
+    if (st && st.state === "failed") { toast("Update stopped: " + (st.error || "see the server log") + " Gold Intel is still on the current version."); paintAppUpdate(false); return; }
+    if (st && STEP[st.state] && st.state !== last) { last = st.state; toast(STEP[st.state]); }
   }
   toast("Gold Intel is taking a while to restart. Reopen it if this page doesn't come back.");
 }
@@ -3029,6 +3039,42 @@ function dbCompactCard() {
   function poll() { setTimeout(async () => { const d = await apiFetch("/api/db-compact").catch(() => null); if (d) load(d); if (!d || d.requested) poll(); }, 10000); }
   load();
   return card("Compact database", body);
+}
+
+// Settings: database backups (made before updates, migrations and Compact, and daily) and restore.
+function backupsCard() {
+  const body = h("div", {}, "Checking…");
+  const mb = (n) => n == null ? "?" : n >= 1000 ? (n / 1000).toFixed(1) + " GB" : n + " MB";
+  const REASON = { "pre-update": "before an app update", "pre-migrate": "before a database upgrade", "pre-compact": "before Compact", daily: "daily", manual: "by you" };
+  async function load(d) {
+    try { d = d || await apiFetch("/api/backups"); } catch (e) { body.replaceChildren(errorBox(e)); return; }
+    if (!d.enabled) { body.replaceChildren(h("p", { class: "note" }, "Backups need a database file (this copy runs in memory).")); return; }
+    const msg = h("span", { class: "note" });
+    const last = d.last, hl = d.health || {};
+    const keep = h("input", { type: "number", min: 1, max: 50, value: d.keep, style: { width: "56px" } });
+    body.replaceChildren(
+      h("div", { class: "sub" }, `Kept: the newest ${d.keep}, beside the database in ${d.dir}. Disk free: ${mb(d.disk_free_mb)}.`),
+      hl.ok === false ? h("div", { class: "flag sev-danger" }, `The database check found a problem: ${hl.detail}. Restore a backup below.`) : null,
+      last && last.state === "skipped" ? h("div", { class: "flag sev-warn" }, `Last backup skipped ${age(last.at)}: ${last.detail || last.reason}. Free some disk space.`) : null,
+      last && last.state === "error" ? h("div", { class: "flag sev-warn" }, `Last backup failed ${age(last.at)}: ${last.detail}`) : null,
+      d.last_restore && d.last_restore.state === "ok" ? h("div", { class: "sub" }, `Restored ${age(d.last_restore.at)}${d.last_restore.restored ? " from " + d.last_restore.restored : " (started fresh)"}; the replaced file is kept as ${d.last_restore.kept_old_as || "?"}.`) : null,
+      d.restore_pending ? h("div", { class: "flag sev-warn" }, "A restore is waiting for Gold Intel to restart.") : null,
+      d.backups.length ? table([{ key: "created_at", label: "Made", render: (r) => age(r.created_at) }, { key: "reason", label: "Why", render: (r) => REASON[r.reason] || r.reason },
+        { key: "mb", label: "Size", num: true, render: (r) => mb(r.mb) },
+        { key: "name", label: "", render: (r) => h("button", { onclick: async () => {
+          if (!await confirmBox(`Restore the backup made ${age(r.created_at)}?\n\nEverything recorded since then (scans, sales, settings) is replaced by the backup. The current database is kept beside it, renamed. Gold Intel restarts.`, "Restore", { title: "Restore backup" })) return;
+          try { const x = await post("/api/backups/restore", { name: r.name }); toast(x.message || "Restoring… Gold Intel restarts."); } catch (e) { msg.textContent = e.message; }
+        } }, "Restore") }], d.backups, { id: "backups", limit: 10 })
+        : h("p", { class: "note" }, "No backups yet."),
+      h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap", marginTop: "6px" } },
+        d.busy ? h("span", { class: "note" }, "Writing a backup… (Gold Intel keeps working meanwhile)")
+          : h("button", { onclick: async () => { try { load(await post("/api/backups/create", {})); poll(); } catch (e) { msg.textContent = e.message; } } }, "Back up now"),
+        h("label", {}, "Keep ", keep, " ", h("button", { onclick: async () => { try { load(await post("/api/backups/keep", { keep: Number(keep.value) })); } catch (e) { msg.textContent = e.message; } } }, "Save")),
+        msg));
+  }
+  function poll() { setTimeout(async () => { const d = await apiFetch("/api/backups").catch(() => null); if (d) load(d); if (!d || d.busy) poll(); }, 3000); }
+  load();
+  return card(["Backups", info("A copy of the database is written before each app update, before a database upgrade, before Compact and once a day, while the app keeps running. Skipped (with a warning here) when free disk is short. Restore replaces the database by a backup after a restart; the current file is kept, renamed.")], body);
 }
 
 // ── My auctions ──────────────────────────────────────────────────────────────
@@ -3789,13 +3835,16 @@ function speedCard() {
 
 function appUpdateCard() {
   const body = h("div", {}, loading());
-  const box = card(["App updates", info("Windows: new versions are published by the Gold Intel build, checked hourly and when the app opens, verified against their checksum and installed silently. Mac: the app checks GitHub hourly; Update now pulls the new code (never over files you changed by hand), copies the new addon into your WoW folder and restarts. Your data, keys and settings are kept either way.")], body);
+  const box = card(["App updates", info("Windows: new versions are published by the Gold Intel build, checked hourly and when the app opens, verified against their checksum and installed when you say yes. Mac: the app checks GitHub hourly and shows when an update is out. Update now backs up your database, moves to the new release (never over files you changed by hand), tests it in the background, copies the new addon into your WoW folder and restarts; if the new version fails its test or doesn't start, Gold Intel goes back to the version you had. Your data, keys and settings are kept either way.")], body);
   async function load(r) {
     let u = r;
     try { u = u || await apiFetch("/api/app-update"); } catch (e) { body.replaceChildren(errorBox(e)); return; }
+    if (!u.enabled && u.disabled_reason) { body.replaceChildren(h("p", { class: "note" }, u.disabled + " Remove that setting to check for updates.")); return; }
     if (!u.enabled) { box.remove(); return; }
     const mac = u.mode === "git";
     const msg = h("span", { class: "note" });
+    const res = u.last_result, inst = u.install;
+    const STEP = { checking: "checking", backing_up: "backing up the database", downloading: "downloading", testing: "testing the new version", restarting: "restarting" };
     body.replaceChildren(
       h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
         h("span", {}, mac ? `Version ${u.current || "?"}${u.addon_version ? ` · addon ${u.addon_version}` : ""}` : `Installed: ${u.current}`),
@@ -3804,9 +3853,20 @@ function appUpdateCard() {
         h("button", { onclick: async () => { msg.textContent = "Checking…"; try { load(await post("/api/app-update/check", {})); paintAppUpdate(); } catch (e) { msg.textContent = e.message; } } }, "Check now"),
         msg),
       u.checked_at ? h("div", { class: "sub" }, "Last checked ", age(u.checked_at), u.error ? ` · couldn't reach GitHub (${u.error})` : "") : null,
+      inst && STEP[inst.state] ? h("div", { class: "sub" }, `Installing: ${STEP[inst.state]}…`) : null,
+      inst && inst.state === "failed" ? h("div", { class: "flag sev-warn" }, `The last update stopped: ${inst.error || "see the server log"}. You're still on the version you had.`) : null,
+      res && res.state === "rolled_back" ? h("div", { class: "flag sev-warn" }, `The last update was undone ${age(res.at)}: ${res.reason}. Gold Intel went back to the version you had (${res.to.slice(0, 7)}).`) : null,
+      res && res.state === "rollback_failed" ? h("div", { class: "flag sev-danger" }, `The last update failed and couldn't be undone automatically (${res.error}). Ask for help.`) : null,
+      mac && u.auto_notice ? h("div", { class: "flag sev-warn" }, "Automatic updates are now OFF by default, for safety: updates install only when you click Update now. Tick the box below if you want them to install by themselves again (only while Gold Intel is idle).") : null,
       mac ? h("label", { class: "row", style: { gap: "6px", alignItems: "center", marginTop: "6px" } },
         h("input", { type: "checkbox", checked: !!u.auto, onchange: async (e) => { try { load(await post("/api/app-update/auto", { on: e.target.checked })); } catch (err) { msg.textContent = err.message; } } }),
-        "Install updates automatically (checked hourly; the app restarts by itself in a few seconds, then type /reload in WoW)") : null,
+        `Install updates by themselves when Gold Intel is idle (dashboard not used for ${u.auto_idle_min || 15} minutes; database backed up first; then type /reload in WoW)`) : null,
+      mac ? h("label", { class: "row", style: { gap: "6px", alignItems: "center", marginTop: "6px" } }, "Updates from ",
+        h("select", { onchange: async (e) => { try { load(await post("/api/app-update/channel", { channel: e.target.value })); } catch (err) { msg.textContent = err.message; } } },
+          h("option", { value: "release", selected: u.channel !== "branch" }, "releases only (tags like v1.2.3)"),
+          h("option", { value: "branch", selected: u.channel === "branch" }, `every change on ${u.branch || "the tracked branch"} (testers)`)),
+        u.require_signed ? h("span", { class: "pill ok" }, "signed only") : null) : null,
+      mac && u.info ? h("div", { class: "sub" }, u.info) : null,
       u.dirty ? h("p", { class: "note", style: { color: "var(--warn)" } }, "Some Gold Intel files were changed by hand, so an update could stop with an error. Undo those changes, or ask for help.") : null,
       u.newer && u.notes ? h("pre", { class: "note", style: { whiteSpace: "pre-wrap" } }, u.notes) : null);
   }
@@ -4073,7 +4133,7 @@ route("settings", "Settings & Data", async () => {
       card("Addon diagnostics", table([{ key: "check_name", label: "Feature" }, { key: "ok", label: "Status", render: (r) => r.ok ? h("span", { class: "pill ok" }, "available")
         : (String(r.detail || "").startsWith("optional") ? h("span", { class: "pill", title: "Older API used only as a fallback; not needed on this client" }, "fallback not needed") : h("span", { class: "pill bad" }, "unavailable")) }, { key: "detail", label: "Missing" }, { key: "client_build", label: "Client" }], st.diagnostics, { id: "diag", empty: "Import an addon export to see which game APIs your client supports." }))),
     h("div", { class: "grid g2" },
-      dbCompactCard(),
+      dbCompactCard(), backupsCard(),
       card("Data quality", table([{ key: "kind", label: "Issue" }, { key: "n", label: "Count", num: true }], st.quality_issues, { id: "dq", empty: "No data-quality issues recorded." })),
       card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); msg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save")),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),

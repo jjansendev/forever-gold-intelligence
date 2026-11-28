@@ -6,6 +6,7 @@
   (GOLDINTEL_BLIZZARD_RETENTION_DAYS): they're paired for demand when imported. Daily aggregates (price_daily) are
   kept forever, so charts, 30-day medians and trends are unaffected; demand estimates use 7 days.
 Deletes run in small chunks so the dashboard keeps answering while they run.
+A database backup is written before Compact and once a day (goldintel/backup.py).
 """
 from __future__ import annotations
 
@@ -140,6 +141,13 @@ def compact_database(repo: SQLiteRepository, now: int) -> dict:
     t0 = _t.monotonic()
     before = db_stats(repo)
     out: dict = {"at": now, "before_mb": before["size_mb"], "free_before_mb": before["free_mb"], "steps": []}
+    if repo.path != ":memory:":                    # GI-020: a snapshot first (skipped with a warning when disk is short)
+        from .backup import create_backup
+        repo.commit()
+        bk = create_backup(repo.path, "pre-compact", repo=repo)
+        out["backup"] = {k: bk.get(k) for k in ("state", "name", "reason", "detail") if bk.get(k) is not None}
+        if bk.get("state") == "ok":
+            out["steps"].append("backup")
     try:
         idx = compact_observation_index(repo)
         if idx:
@@ -206,6 +214,11 @@ class MaintenanceWorker:
                     prune(repo)
                 except Exception as e:  # noqa: BLE001 - never kill the server
                     log.error("maintenance failed: %s", e)
+                try:
+                    from .backup import maybe_daily
+                    maybe_daily(self.db_path, repo)          # GI-020: one backup a day (online, rotating)
+                except Exception as e:  # noqa: BLE001
+                    log.error("daily backup failed: %s", e)
                 finally:
                     repo.close()
                 self._wake.wait(self.every_s)
