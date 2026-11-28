@@ -136,3 +136,30 @@ def test_cart_send_patches_the_last_build_quickly(tmp_path, market_db):
     if luarun.find_lib():
         L = luarun.Lua()
         assert L.run((after + "assert(GoldIntelData.cart[1].id == 2589 and GoldIntelData.cart[1].q == 20)").encode(), "c") is None
+
+
+def test_concurrent_writers_never_swap_in_a_torn_file(tmp_path):
+    """GI-064: every writer has a temp file of its own (they shared `<name>.tmp`)."""
+    import threading
+    from goldintel.companion import datafile as DF
+    out = tmp_path / "GoldIntelData.lua"
+    bodies = [{"v": 2, "t": i, "markets": {"horde": {"items": {j: "x" * 200 for j in range(300)}}}} for i in range(8)]
+    renders = {DF.render(b) for b in bodies}
+    errs = []
+
+    def w(b):
+        try:
+            for _ in range(5):
+                DF.write(out, b)
+                DF.save_cache(str(tmp_path / "g.db"), b)
+        except Exception as e:  # pragma: no cover - the test reports it
+            errs.append(e)
+    ts = [threading.Thread(target=w, args=(b,)) for b in bodies]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert not errs and out.read_text() in renders
+    assert not [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+    import json
+    assert json.loads(DF.cache_path(str(tmp_path / "g.db")).read_text())["v"] == 2

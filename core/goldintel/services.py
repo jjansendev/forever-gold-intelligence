@@ -1872,7 +1872,7 @@ class Services:
                 for r in self.repo.query(
                         """SELECT s.item_id, c.name, SUM(s.quantity) q FROM inventory_snapshot s
                            JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
-                                 WHERE location IN ('bags','bank','reagentbank','mail') GROUP BY character_id, location) m
+                                 WHERE location IN ('bags','bank') GROUP BY character_id, location) m
                              ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
                            JOIN character c ON c.character_id=s.character_id
                            WHERE (? IS NULL OR s.character_id=?) GROUP BY s.item_id, c.name""", (character_id, character_id)):
@@ -2248,7 +2248,7 @@ class Services:
         if character_id:
             for r in self.repo.query("""SELECT s.item_id, SUM(s.quantity) q FROM inventory_snapshot s
                     JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
-                          WHERE location IN ('bags','bank','reagentbank','mail') GROUP BY character_id, location) m
+                          WHERE location IN ('bags','bank') GROUP BY character_id, location) m
                       ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
                     GROUP BY s.item_id"""):
                 held[r["item_id"]] = r["q"]

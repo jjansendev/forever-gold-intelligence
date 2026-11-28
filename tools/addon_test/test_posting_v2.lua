@@ -78,6 +78,22 @@ function T.gear_short_band_and_no_cancel_over_an_expiring_undercut(ns)
   expectEq(#calls("CancelAuction"), 0)
 end
 
+function T.expire_streak_boundary_is_the_apps_import_cutoff(ns)
+  -- GI-069: an expiry mailed after the app's last import of this account but before its file was
+  -- written was counted by neither side (the boundary was the file time)
+  GoldIntelData.xs = { [2589] = 1 }
+  GoldIntelData.t = MOCK.time
+  GoldIntelData.ack = { [GoldIntelDB.accountKey] = { t = MOCK.time - 100, skip = {} } }
+  setup()
+  local c = ns.char()
+  c.returns = { { t = MOCK.time - 200, id = 2589, name = "Linen Cloth", qty = 20, why = "expired" },   -- imported
+                { t = MOCK.time - 50, id = 2589, name = "Linen Cloth", qty = 20, why = "expired" } }   -- after the cut-off
+  expectEq(ns.expireStreak(2589), 2, "the app's 1 (with the imported one) + the one after its import")
+  GoldIntelData.ack = nil
+  ns.invalidateStreaks()
+  expectEq(ns.expireStreak(2589), 1, "no ack for this account: the file time (older files)")
+end
+
 function T.stop_reposting_after_n_expiries_in_a_row(ns)
   GoldIntelData.xs = { [2589] = 2 }                  -- the app saw 2 expiries in a row
   setup()

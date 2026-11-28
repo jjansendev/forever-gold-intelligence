@@ -407,12 +407,26 @@ def cache_path(db_path: str) -> Path:
     return Path(str(db_path) + ".addondata.json")
 
 
+def _replace_atomically(path: Path, data: bytes) -> None:
+    """Write beside `path` under a name of its own, then swap it in (GI-064: the writers in this process
+    and the child build used to share one `.tmp`, so two at once could swap in a torn file)."""
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def save_cache(db_path: str, data: dict) -> None:
     import json as _json
-    p = cache_path(db_path)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(_json.dumps(data, separators=(",", ":")))
-    os.replace(tmp, p)
+    _replace_atomically(cache_path(db_path), _json.dumps(data, separators=(",", ":")).encode("utf-8"))
 
 
 def _int_keys(o):
@@ -511,16 +525,15 @@ def render(data: dict) -> str:
 
 def write(path: Path, data: dict) -> int:
     text = render(data).encode("utf-8")
-    tmp = path.with_suffix(".tmp")
-    tmp.write_bytes(text)
-    os.replace(tmp, path)
+    _replace_atomically(Path(path), text)
     return len(text)
 
 
 def mail_plan(repo: SQLiteRepository) -> dict | None:
     """From your saved crafting plan: which materials each crafter still needs mailed to them
     ({id = plan, items = [{to, id, q}]}). Needed = what that crafter's crafts use minus what they
-    hold now (bags, bank, mail at your last save); the addon sends from whoever is at the mailbox."""
+    hold now (bags and bank at your last save: the addon records no mailbox contents, GI-070); the addon
+    sends from whoever is at the mailbox."""
     p = repo.get_setting("craft_plan")
     if not p or not p.get("crafts"):
         return None
@@ -529,7 +542,7 @@ def mail_plan(repo: SQLiteRepository) -> dict | None:
     for r in repo.query(
             """SELECT c.name, s.item_id, SUM(s.quantity) q FROM inventory_snapshot s
                JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
-                     WHERE location IN ('bags','bank','reagentbank','mail') GROUP BY character_id, location) m
+                     WHERE location IN ('bags','bank') GROUP BY character_id, location) m
                  ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
                JOIN character c ON c.character_id=s.character_id GROUP BY c.name, s.item_id"""):
         holds[(r["name"], r["item_id"])] = r["q"]

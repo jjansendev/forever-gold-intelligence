@@ -83,12 +83,13 @@ function ns.ignoredShort(itemID)
 end
 
 -- Expiries in a row since your last sale of the item: the app's count (all characters, as of its
--- data file) plus the auction mail this account read since then.
+-- last import of this account's saves) plus the auction mail this account read after that cut-off.
 -- Memoised for every item in one pass over the mail history (GI-037): rebuilt only when the history
 -- or the app's data changes (a cheap signature of each character's lists, plus mail events).
 local streak = { sig = nil, by = {} }
 local function historySig()
-  local parts = { tostring(D.ok() and GoldIntelData.t or 0), tostring(D.ok() and GoldIntelData.xs) }
+  local parts = { tostring(D.ok() and GoldIntelData.t or 0), tostring(D.ok() and GoldIntelData.xs),
+                  tostring(ns.ackFor and ns.ackFor(GoldIntelDB) or "") }
   for k, c in pairs(GoldIntelDB.characters or {}) do
     local sl, rl = type(c.sales) == "table" and c.sales or nil, type(c.returns) == "table" and c.returns or nil
     local ls, lr = sl and sl[#sl], rl and rl[#rl]
@@ -99,7 +100,10 @@ local function historySig()
   return table.concat(parts, "|")
 end
 local function buildStreaks()
-  local since = D.ok() and tonumber(GoldIntelData.t) or 0
+  -- the app's count covers this account's mail up to what it imported (the ack's save stamp, GI-069);
+  -- the file's own time is the fallback for files without an ack for this account
+  local acked = ns.ackFor and ns.ackFor(GoldIntelDB) or nil
+  local since = tonumber(acked) or (D.ok() and tonumber(GoldIntelData.t)) or 0
   local ev = {}
   local function add(id, t, x)
     local l = ev[id]
