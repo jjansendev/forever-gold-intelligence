@@ -1944,7 +1944,7 @@ class Services:
             return None
 
     # ── market signals: shortage, supply flow, dips, borrowed strength (market/watch.py, flow.py, shrinkage.py)
-    SIGNAL_TRUST_ROWS = 150        # rows of a signal list that get per-row trust fields (the UI shows up to this)
+    SIGNAL_TRUST_ROWS = 500        # rows of a signal list that get per-row trust fields (a dashboard table shows 500)
 
     def _signal_trust(self, market_id: str, rows: list[dict], rough=lambda x: False) -> None:
         """Trust fields on Intel signal rows (P3-03): the item's price quote (conf, age, basis, flags) and

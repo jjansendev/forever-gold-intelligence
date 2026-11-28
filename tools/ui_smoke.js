@@ -2,19 +2,20 @@
 // trust badge (P3-03, GI-041): on every recommendation page each row of each recommendation table
 // (table[data-rec]) carries a badge (.trust: confidence, data age, basis, flags), and the page shows at
 // least one badge unless it says it has nothing to show (.empty).
-// Usage: BASE=http://127.0.0.1:8765 PLAYWRIGHT_PATH=playwright [CHROME=/usr/bin/google-chrome] node tools/ui_smoke.js
+// Usage: BASE=http://127.0.0.1:8765 PLAYWRIGHT_PATH=playwright [CHROME=/usr/bin/google-chrome] [ITEM=2589] node tools/ui_smoke.js
 const { chromium } = require(process.env.PLAYWRIGHT_PATH || 'playwright');
 const BASE = process.env.BASE || 'http://127.0.0.1:8765';
 const OUT = process.env.OUT || '/tmp';
+const ITEM = 'item/' + (process.env.ITEM || '9000001');     // an item that exists in the database under test
 
 // every route of web/app.js; REC = the ones that recommend something (a badge on every row)
-const ROUTES = ['overview', 'auction', 'item/9000001', 'swing', 'tracker', 'crafttracker', 'events', 'posting', 'intel', 'flips',
+const ROUTES = ['overview', 'auction', ITEM, 'swing', 'tracker', 'crafttracker', 'events', 'posting', 'intel', 'flips',
   'cross', 'cart', 'crafting', 'planner', 'farming', 'routes', 'ledger', 'portfolio', 'characters', 'advisor', 'shuffles',
   'alerts', 'vendorflips', 'myauctions', 'disenchant', 'upgrades', 'shopping', 'myitems', 'stockhealth', 'scorecard', 'guides', 'settings'];
-const REC = new Set(['overview', 'item/9000001', 'swing', 'intel', 'flips', 'cross', 'cart', 'crafting', 'planner', 'farming',
+const REC = new Set(['overview', ITEM, 'swing', 'intel', 'flips', 'cross', 'cart', 'crafting', 'planner', 'farming',
   'portfolio', 'characters', 'shuffles', 'vendorflips', 'myauctions', 'disenchant', 'upgrades', 'shopping', 'myitems']);
 
-async function settle(page, ms = 15000) {
+async function settle(page, ms = 90000) {   // a big database: the first Overview can take a while
   // lazy cards (briefing, hours, signals) fill in after the page: wait until nothing is loading
   const t0 = Date.now();
   await page.waitForTimeout(500);
@@ -32,11 +33,9 @@ async function settle(page, ms = 15000) {
   const errors = [];
   let failed = false;
   // the browser's own favicon.ico request (the app has no icon) is not an app error
-  const failed404 = [];
-  page.on('response', (r) => { if (r.status() >= 400) failed404.push(r.url()); });
   page.on('console', (m) => {
     if (m.type() !== 'error') return;
-    if (/Failed to load resource/.test(m.text()) && failed404.length && failed404.every((u) => /\/favicon\.ico$/.test(u))) return;
+    if (/Failed to load resource/.test(m.text()) && /\/favicon\.ico$/.test((m.location() || {}).url || '')) return;
     errors.push(m.text());
   });
   page.on('pageerror', (e) => errors.push('PAGEERROR ' + e.message));

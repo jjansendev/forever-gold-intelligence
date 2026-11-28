@@ -129,7 +129,7 @@ const trustDeemph = (t) => t.flags.includes("stale") || t.flags.includes("diverg
 function trustRowClass(row) { const t = trustOf(row); return trustDeemph(t) ? "t-deemph" : ""; }
 function trustBasisWords(t) {
   const b = t.basis;
-  if (!b) return null;
+  if (!b || (b === "none" && t.flags.includes("no_price"))) return null;   // the "no price" flag says it
   if (b === "median") return (t.days ? t.days + "-day " : "") + "median";
   if (b === "live" && trustDeemph(t)) return "last scan";      // never "live" when stale/diverging
   return TRUST_BASIS[b] || b;
