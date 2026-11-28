@@ -169,6 +169,7 @@ class App:
         r("POST", r"/api/app-update/seen", self.app_update_seen)
         r("POST", r"/api/app-update/auto", self.app_update_auto)
         r("GET", r"/api/perf", self.perf)
+        r("GET", r"/api/profile", self.profile)
         r("POST", r"/api/hub", self.hub_update)
         r("GET", r"/api/shuffles", lambda s, q, b: s.shuffles(
             self.market(s, q, True), character_id=_int(q, "character"), depth=_int(q, "depth", 3) or 3,
@@ -1107,6 +1108,48 @@ class App:
         log.warning("slow request: %s %s took %.1fs (%d KB)", method, path, secs, size // 1024)
         cls._timings.append({"at": now_ms(), "path": path, "seconds": round(secs, 2), "kb": size // 1024})
         del cls._timings[:-40]
+
+    def profile(self, s, q, b):
+        """Diagnostics: build one page fresh (no cache) under the profiler and say where the time went,
+        including time spent waiting for the database. /api/profile?path=/api/overview&market=..."""
+        import cProfile
+        import pstats
+        path = q.get("path") or ""
+        if not path.startswith("/api/") or path.startswith("/api/profile"):
+            raise ApiError(400, "path must be a dashboard page such as /api/overview")
+        query = {k: v for k, v in q.items() if k not in ("path", "top")}
+        target = None
+        for m, pat, fn in self.routes:
+            mt = pat.match(path) if m == "GET" else None
+            if mt:
+                target = (fn, mt.groupdict())
+                break
+        if target is None:
+            raise ApiError(404, "no such page")
+        wait = {"s": 0.0, "n": 0}
+        busy = s.repo.conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        pr = cProfile.Profile()
+        t0 = time.monotonic()
+        pr.enable()
+        err = None
+        try:
+            target[0](s, query, b"", **target[1])
+        except Exception as e:  # noqa: BLE001
+            err = f"{type(e).__name__}: {e}"
+        pr.disable()
+        wall = time.monotonic() - t0
+        st = pstats.Stats(pr)
+        rows = []
+        for (fname, line, func), (cc, nc, tt, ct, _) in st.stats.items():
+            short = fname.split("goldintel/")[-1] if "goldintel/" in fname else fname.rsplit("/", 1)[-1]
+            rows.append({"fn": f"{short}:{line} {func}", "calls": nc, "own_s": round(tt, 3), "total_s": round(ct, 3)})
+        top = int(q.get("top") or 40)
+        by_total = sorted((r for r in rows if "goldintel" in r["fn"] or "/" in r["fn"] or r["fn"].startswith(("services", "market", "crafting", "flipping"))),
+                          key=lambda r: -r["total_s"])[:top]
+        by_own = sorted(rows, key=lambda r: -r["own_s"])[:20]
+        sql = [r for r in rows if "sqlite3" in r["fn"] or "execute" in r["fn"] or "fetch" in r["fn"]]
+        return {"path": path, "query": query, "wall_s": round(wall, 2), "error": err, "busy_timeout_ms": busy,
+                "sql_s": round(sum(r["own_s"] for r in sql), 2), "by_total": by_total, "by_own": by_own}
 
     def perf(self, s, q, b):
         jobs = {k: s.repo.get_setting(k) for k in ("addon_data", "ahfyi_backfill")}
