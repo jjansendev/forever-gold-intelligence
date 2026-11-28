@@ -39,6 +39,7 @@ class ImportReport:
     positions: int = 0
     drop_rates: int = 0
     deposits: int = 0                                         # learned AH deposits (addon 0.10.8+)
+    item_stats: int = 0                                       # in-game item stats per variant (GoldIntelDB.itemStats)
     batch_ids: list[int] = field(default_factory=list)       # new scan batches (for scoped rollups)
     warnings: list[str] = field(default_factory=list)
 
@@ -126,6 +127,16 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
         _import_character(repo, cid, c, rep, region, ruleset, faction)
         _import_gear(repo, cid, c, rep)
         _import_mail(repo, cid, c, region, ruleset, rep)
+
+    # ── item stats the game reported per variant (Gear.lua), for Upgrades for you; older saves have none ──
+    if isinstance(db.get("itemStats"), dict) and db["itemStats"]:
+        from ..gear import itemstats
+        rep.item_stats = itemstats.import_saved(repo, db["itemStats"], ms=_ms)
+        if rep.item_stats:
+            try:
+                itemstats.log_check(repo)
+            except Exception:                                   # the check is a report, never an import failure
+                log.exception("item stats check failed")
 
     # ── AH deposits the addon learned (quotes at the AH, at posting, and what you were charged) ──
     if db.get("deposits"):

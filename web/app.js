@@ -3161,6 +3161,18 @@ route("upgrades", "Upgrades for you", async () => {
       grid, h("div", { class: "row", style: { marginTop: "8px" } }, h("button", { class: "primary", onclick: () => save(false) }, "Save weights"),
         d.weights_source === "yours" ? h("button", { onclick: () => save(true) }, "Reset to defaults") : null));
   }
+  function statsCheckCard(c, labels) {
+    if (!c || c.error) return c && c.error ? h("p", { class: "note" }, "Stats check failed: " + c.error) : null;
+    const head = ["Stats check: game vs game files", info(c.basis)];
+    if (!c.compared) return card(head, h("p", { class: "sub" }, c.variants_in_game ? `${c.variants_in_game} item variants seen in game, none of them a plain item that's also in the game files yet.` : "No in-game item stats yet: scan the AH with the updated addon (it reads the stats of the gear it sees), then import."));
+    const fmt = (o) => Object.entries(o || {}).map(([k, v]) => `${v} ${fmtStat(k, labels)}`).join(", ") || "none";
+    return card(head,
+      h("p", {}, `${c.compared} items compared, ${c.matching} match (${pct(c.matching / c.compared)}).` + (c.mismatched ? ` Differ: ${Object.entries(c.by_stat).map(([k, n]) => `${fmtStat(k, labels)} ${n}`).join(", ")}.` : "")),
+      c.mismatches.length ? table([{ key: "name", label: "Item", render: (r) => qname(r.name || "Item " + r.item_id, null, r.item_id) },
+        { key: "game_files", label: "Game files", render: (r) => h("span", { class: "sub" }, fmt(r.game_files)) },
+        { key: "in_game", label: "In game", render: (r) => h("span", { class: "sub" }, fmt(r.in_game)) },
+        { key: "differs", label: "Differs", render: (r) => r.differs.map((k) => fmtStat(k, labels)).join(", ") }], c.mismatches, { id: "upcheck" }) : null);
+  }
   async function load() {
     store.set("up.slot", slot.value); store.set("up.max", maxPrice.value); store.set("up.disc", discOnly.checked);
     store.set("up.neutral", neutral.checked); store.set("up.ahead", +ahead.value); store.set("up.house", house.value);
@@ -3182,7 +3194,7 @@ route("upgrades", "Upgrades for you", async () => {
         { key: "slot_name", label: "Slot", sortVal: (r) => r.slot },
         { key: "name", label: "Wearing", render: (r) => qname(r.name, r.quality, r.item_id) },
         { key: "score", label: "Score", num: true, tip: "Weighted stats with your weights", render: (r) => r.score === null ? h("span", { class: "muted", title: r.basis }, "unknown") : String(r.score) },
-        { key: "basis", label: "Stats from", render: (r) => h("span", { class: "sub" }, r.basis) },
+        { key: "basis", label: "Stats from", render: (r) => h("span", { class: "sub", title: r.basis }, r.stats_source || r.basis) },
         { key: "stats", label: "Stats", render: (r) => h("span", { class: "sub" }, Object.entries(r.stats || {}).map(([k, v]) => `${v} ${fmtStat(k, L)}`).concat(r.dps ? [`${r.dps} DPS`] : []).join(", ") || "–") }],
         d.gear, { id: "upgear", sort: { key: "slot_name", asc: true }, empty: "No gear recorded yet for this character." });
       const bySlot = {};
@@ -3195,6 +3207,8 @@ route("upgrades", "Upgrades for you", async () => {
           render: (r) => h("span", { class: "up", title: `${r.score} vs ${r.current_score} (${r.replaces ? r.replaces.name || "your item" : "empty slot"}${r.replaces_also ? " + " + (r.replaces_also.name || "off hand") : ""}). Stats: ${r.stats_basis}.` +
             (r.unscored.length ? ` Not scored: ${r.unscored.join(", ")}.` : "") + "\n" + Object.entries(r.parts).map(([k, [a, w, p]]) => `${a} ${fmtStat(k, L)} × ${w} = ${p}`).join("\n") }, "+" + r.gain) },
         { key: "diff", label: "Stat change", render: (r) => h("span", { class: "sub" }, diffText(r.diff, L)), sortVal: (r) => r.gain },
+        { key: "stats_source", label: "Stats", tip: "Where this item's stats come from: in game = what the game showed the addon for this exact item (scan, bags, gear); game files = Forever's client data",
+          render: (r) => h("span", { class: "pill" + (r.stats_source === "in game" ? " ok" : ""), title: r.stats_basis + (r.stats_at ? ` (read ${age(r.stats_at)})` : "") }, r.stats_source || "?") },
         { key: "replaces", label: "Replaces", render: (r) => r.replaces ? h("span", { class: "sub" }, (r.replaces.name || "Item " + r.replaces.item_id) + (r.replaces_also ? " + " + (r.replaces_also.name || "off hand") : "") + (r.note ? ` (${r.note})` : "")) : h("span", { class: "sub" }, "empty slot" + (r.note ? ` (${r.note})` : "")) },
         { key: "price", label: "Price", num: true, tip: "Cheapest buyout in the newest full scan", render: (r) => money(r.price) },
         { key: "typical", label: "Typical", num: true, tip: "30-day median of the item's daily market value at that house", render: (r) => r.typical ? h("span", { title: r.typical_basis }, money(r.typical)) : h("span", { class: "muted", title: r.typical_basis }, "no history") },
@@ -3214,13 +3228,15 @@ route("upgrades", "Upgrades for you", async () => {
         d.notes.length ? h("div", { class: "card", style: { borderColor: "var(--warn)" } }, d.notes.map((n) => h("p", { class: "note" }, n))) : null,
         h("p", { class: "note" }, d.markets.map((m) => `${HOUSE_NAME[m.house] || m.name}: ${m.scan_at ? "scan " + age(m.scan_at) : "no recent scan"}`).join(" · ")),
         slotCards.length ? slotCards : h("div", { class: "card empty" }, "No upgrades on the AH right now with these filters."),
-        d.vary.length ? card(["Stats vary by suffix", info("Random-suffix items (\"of the Bear\"…) you can use: the suffix's stats aren't in the client data we import, so they're listed, not scored. Check the tooltip in game.")],
+        d.vary.length ? card(["Stats vary by suffix", info("Random-suffix items (\"of the Bear\"…) you can use whose exact suffix the addon hasn't seen in game yet: listed, not scored. The addon reads the stats of every weapon/armour it sees in an AH scan or your bags; after your next scan and import they're scored.")],
           table([{ key: "name", label: "Item", render: (r) => qname(r.name, r.quality, r.item_key) }, { key: "slot_group", label: "Slot" },
+            { key: "stats_source", label: "Stats", render: (r) => h("span", { class: "sub" }, r.stats_source || "stats vary") },
             { key: "req_level", label: "Level", num: true }, { key: "price", label: "Price", num: true, render: (r) => money(r.price) }, { key: "house", label: "House", render: (r) => HOUSE_NAME[r.house] || "" },
             { key: "cart", label: "", render: (r) => Cart.button({ group: "upgrade", id: r.item_id, name: r.name, q: 1, max: r.price, from: r.house || houseOf(r.market_id), to: "", sell: 0, market: r.market_id, why: "upgrade? stats vary by suffix", price: r.price }) }],
             d.vary, { id: "upvary", sort: { key: "price", asc: true } })) : null,
-        card(["What you wear", info("From the addon: your equipped items per slot. Stats from Forever's client data, or for random-suffix items the in-game stats of your exact item.")], gear),
+        card(["What you wear", info("From the addon: your equipped items per slot. Stats: what the game showed the addon for your exact item (in game), else Forever's client data (game files).")], gear),
         weightsCard(d),
+        statsCheckCard(d.stats_check, L),
         h("p", { class: "note" }, d.basis.join(" ")));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }

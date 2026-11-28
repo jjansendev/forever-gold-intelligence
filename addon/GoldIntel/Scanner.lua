@@ -136,6 +136,11 @@ local function readRow(idx, wantLinks)
     local l = C_AuctionHouse.GetReplicateItemLink(idx)
     if type(l) == "string" and not ns.isSecret(l) then link = string.match(l, "|H(item:[^|]+)|h") or "" end
   end
+  -- weapon/armour stats for the app (Gear.lua reads them later, a few per frame; never breaks the row)
+  if ns.noteItemLink then
+    if link ~= "" then pcall(ns.noteItemLink, link)
+    elseif quality and quality < 2 then pcall(ns.noteItemLink, "item:" .. int(itemID)) end   -- no random suffix below green
+  end
   -- compact row: itemID,count,buyoutTotal,minBid,quality,level,itemString
   return table.concat({ int(itemID), int(count), int(buyout), int(minBid),
     quality and int(quality) or "", level and int(level) or "", link }, ",")

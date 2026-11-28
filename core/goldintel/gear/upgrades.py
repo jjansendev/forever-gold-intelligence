@@ -3,10 +3,11 @@ build, ranked by upgrade per gold, with the discount against the item's typical 
 
 Basis of every number:
 - current gear: the addon (GetInventoryItemLink per slot; GetItemStats for the exact link);
-- item stats: Forever's client data (recipes.json.gz from the data repo -> catalog_item); for a worn
-  random-suffix item, the in-game stats of your exact item; a listing with a random suffix ("of the
-  Bear") isn't scored ("stats vary by suffix") because the suffix's stats aren't in the client data
-  we import;
+- item stats, per row with its source (stats_source): first the stats the game itself reported for that
+  exact variant (addon GetItemStats cache -> item_link_stats, gear/itemstats.py: "in game"), then
+  Forever's client data (recipes.json.gz from the data repo -> catalog_item: "game files"); a random-
+  suffix listing ("of the Bear") the addon hasn't seen yet isn't scored ("stats vary — not seen in game
+  yet"). Items the client files lack are scored from the game's stats alone;
 - build: the talent tree with the most points (addon), else the class's usual leveling build;
 - weights: community default weights per class and spec (rules.DEFAULT_WEIGHTS) or yours (settings);
 - price: the cheapest buyout in the newest full scan of the house (12 h at most); typical price: the
@@ -19,7 +20,7 @@ import json
 from statistics import median
 
 from ..market.history import NEWEST_SCAN_MAX_MS, epoch_day
-from . import rules
+from . import itemstats, rules
 
 SETTING = "upgrades.weights"          # {"WARRIOR:Arms": {stat: weight}}
 MAX_PER_SLOT = 15
@@ -239,6 +240,7 @@ def upgrades(svc, character_id: int | None, market_id: str | None, *, neutral: b
                             "database from the data repo once it has been rebuilt with gear stats "
                             "(Settings → Shared data). Until then nothing can be scored.")
     cat = catalog_rows(repo, [r["item_id"] for r in worn_rows])
+    worn_ig = itemstats.rows_for_items(repo, [r["item_id"] for r in worn_rows]) if worn_rows else {}
     names = svc.names([str(r["item_id"]) for r in worn_rows]) if worn_rows else {}
     worn: dict[int, dict] = {}
     for r in worn_rows:
@@ -247,14 +249,20 @@ def upgrades(svc, character_id: int | None, market_id: str | None, *, neutral: b
         c = cat.get(r["item_id"])
         variant = bool(r["suffix_id"] or r["bonus_ids"])
         ig = json.loads(r["stats"]) if r["stats"] else None
-        p = profile(c, variant=variant, ingame=ig)
+        ig_row = worn_ig.get(itemstats.key_from_link(r["link"]) if r["link"] else itemstats.make_key(r["item_id"]))
+        if ig_row and (variant or not (c or {}).get("random_stats")):
+            p = itemstats.ingame_profile(ig_row, c)            # the game's stats for this exact item (cache)
+        else:
+            p = profile(c, variant=variant, ingame=ig)
+            p["source"] = (itemstats.SOURCE_GAME if p["basis"].startswith("in game") else
+                           itemstats.SOURCE_FILES if p["known"] else None)
         kind = slot_kind(r["slot"], c)
         sc = rules.score(p["stats"], weights, dps=p["dps"], slot_kind=kind) if p["known"] else None
         e = {"slot": r["slot"], "slot_name": rules.SLOT_NAME.get(r["slot"]), "item_id": r["item_id"],
              "name": names.get(str(r["item_id"])) or (c or {}).get("name"), "quality": (c or {}).get("quality"),
              "inv_type": (c or {}).get("inv_type"), "subclass_id": (c or {}).get("subclass_id"),
              "class_id": (c or {}).get("class_id"), "link": r["link"], "suffix": variant,
-             "known": p["known"], "basis": p["basis"], "stats": p["stats"], "dps": p["dps"],
+             "known": p["known"], "basis": p["basis"], "stats_source": p.get("source"), "stats": p["stats"], "dps": p["dps"],
              "score": sc["score"] if sc else None, "unscored": sc["unscored"] if sc else [], "kind": kind}
         worn[r["slot"]] = e
         out["gear"].append(e)
@@ -296,6 +304,13 @@ def upgrades(svc, character_id: int | None, market_id: str | None, *, neutral: b
             f"""SELECT o.item_key, o.item_id, o.unit_buyout, o.quantity, o.observed_at FROM auction_observation o
                 JOIN catalog_item k ON k.item_id=o.item_id
                 WHERE o.batch_id IN ({q}) AND o.unit_buyout > 0 AND k.class_id IN (2,4) AND k.inv_type IS NOT NULL""", ids)
+        # items Forever's client files lack, but whose stats the game showed the addon (item_link_stats)
+        listings = list(listings) + list(repo.query(
+            f"""SELECT o.item_key, o.item_id, o.unit_buyout, o.quantity, o.observed_at FROM auction_observation o
+                WHERE o.batch_id IN ({q}) AND o.unit_buyout > 0
+                  AND o.item_id IN (SELECT item_id FROM item_link_stats WHERE inv_type IS NOT NULL AND class_id IN (2,4))
+                  AND o.item_id NOT IN (SELECT item_id FROM catalog_item WHERE class_id IN (2,4) AND inv_type IS NOT NULL)""",
+            ids))
         fams: dict[str, dict] = {}
         for r in listings:
             fk = family(r["item_key"])[0]
@@ -305,6 +320,16 @@ def upgrades(svc, character_id: int | None, market_id: str | None, *, neutral: b
             if r["unit_buyout"] < f["cheapest"]:
                 f["cheapest"], f["key"], f["at"] = r["unit_buyout"], r["item_key"], r["observed_at"]
         info = catalog_rows(repo, [f["item_id"] for f in fams.values()])
+        ig_rows = itemstats.rows_for_items(repo, [f["item_id"] for f in fams.values()]) if fams else {}
+        missing = {f["item_id"] for f in fams.values()} - {i for i, c in info.items() if c.get("inv_type") is not None}
+        if missing:
+            items = repo.items(sorted(missing))
+            for row in ig_rows.values():
+                if row["item_id"] in missing and row["item_id"] not in info:
+                    it = items.get(row["item_id"])
+                    sc = itemstats.synth_catalog(row, dict(it) if it else None)
+                    if sc:
+                        info[row["item_id"]] = sc
         names = svc.names([str(f["item_id"]) for f in fams.values()]) if fams else {}
         for fk, f in fams.items():
             c = info.get(f["item_id"])
@@ -320,13 +345,22 @@ def upgrades(svc, character_id: int | None, market_id: str | None, *, neutral: b
                 continue
             group = rules.INV_GROUP[c["inv_type"]]
             name = names.get(str(f["item_id"])) or c.get("name")
-            p = profile(c, variant=f["suffix"])
-            if p["vary"] or (c.get("random_stats") and not f["suffix"]):
+            # stats: the game's own for this exact variant, else the client files, else unknown
+            ig_row = ig_rows.get(itemstats.key_from_item_key(f["key"]) or "")
+            if ig_row and (f["suffix"] or not c.get("random_stats")):
+                p = itemstats.ingame_profile(ig_row, c)
+            else:
+                p = profile(c, variant=f["suffix"] or bool(c.get("from_game")))
+                p["source"] = itemstats.SOURCE_FILES
+            if c.get("from_game"):
+                flags = flags + ["class restriction not checked (not in the game files)"]
+            if p["vary"] or (c.get("random_stats") and not f["suffix"] and p["source"] != itemstats.SOURCE_GAME):
                 skip("stats vary by suffix")
                 if len(vary) < 60:
                     vary.append({"item_id": f["item_id"], "item_key": f["key"], "name": name, "quality": c.get("quality"),
                                  "slot_group": group, "price": f["cheapest"], "market_id": m,
-                                 "house": mk.faction if mk else None, "req_level": c.get("req_level")})
+                                 "house": mk.faction if mk else None, "req_level": c.get("req_level"),
+                                 "stats_source": itemstats.SOURCE_VARY})
                 continue
             if not p["known"]:
                 skip("no stats in your item database")
@@ -410,7 +444,8 @@ def upgrades(svc, character_id: int | None, market_id: str | None, *, neutral: b
                              "replaces_also": {"item_id": also.get("item_id"), "name": also.get("name")} if also else None,
                              "score": s_c["score"], "current_score": round(base, 2), "gain": gain,
                              "parts": {k: list(v) for k, v in s_c["parts"].items()}, "unscored": s_c["unscored"],
-                             "diff": _diff(cand_stats, cur_stats), "stats_basis": p["basis"],
+                             "diff": _diff(cand_stats, cur_stats), "stats_basis": p["basis"], "stats_source": p["source"],
+                             "stats_at": p.get("observed_at"),
                              "price": f["cheapest"], "units": f["units"], "market_id": m, "house": mk.faction if mk else None,
                              "observed_at": f["at"], "flags": flags})
             if added == 0:
@@ -439,6 +474,10 @@ def upgrades(svc, character_id: int | None, market_id: str | None, *, neutral: b
         if len(kept) >= limit:
             break
     out["rows"] = kept
+    try:
+        out["stats_check"] = itemstats.stats_check(repo)
+    except Exception as e:                       # a report, never a reason the page fails
+        out["stats_check"] = {"error": str(e)[:200]}
     out["counts"] = {"shown": len(kept), "upgrades": len(rows), "excluded": sum(excluded.values())}
     out["basis"] = ["Upgrade = weighted stats of the item − what you wear in that slot (rings and trinkets: the "
                     "weaker one; two-handers: main + off hand). Weapon DPS counts for melee (off hand at half) and, "

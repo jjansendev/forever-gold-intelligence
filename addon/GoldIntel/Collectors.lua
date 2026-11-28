@@ -331,6 +331,7 @@ local function readContainers(indexes)
         local okI, info = ns.safe(C_Container.GetContainerItemInfo, bag, slot)
         if okI and type(info) == "table" and info.itemID and not ns.isSecret(info.itemID) then
           counts[info.itemID] = (counts[info.itemID] or 0) + (info.stackCount or 1)
+          if ns.noteItemLink and type(info.hyperlink) == "string" then pcall(ns.noteItemLink, info.hyperlink) end
         end
       end
     end
