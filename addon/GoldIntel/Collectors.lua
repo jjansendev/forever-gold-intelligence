@@ -119,6 +119,12 @@ ns.on("QUEST_TURNED_IN", function() pulse("quest", 3) end)
 if hooksecurefunc and RepairAllItems then
   hooksecurefunc("RepairAllItems", function() pulse("repair", 2) end)   -- post-hook only; no taint
 end
+-- a post (this addon's or Blizzard's sell frame): the money that goes right after is the deposit (GI-094)
+if hooksecurefunc and C_AuctionHouse then
+  for _, fn in ipairs({ "PostItem", "PostCommodity" }) do
+    if C_AuctionHouse[fn] then hooksecurefunc(C_AuctionHouse, fn, function() pulse("auction_post", 3) end) end
+  end
+end
 
 local lastMoney
 local function readMoney()

@@ -154,11 +154,12 @@ function T.recipe_rows_carry_confidence(ns)
   expect(old.cost == 200 and old.conf == nil, "older recipe rows still read")
 end
 
-function T.cut_hook_reads_the_apps_fees_when_sent(ns)
-  expectEq(ns.data.cut("neutral"), 0.15, "default")
-  GoldIntelData.fees = { cut = { neutral = 0.2 } }
-  expectEq(ns.data.cut("neutral"), 0.2, "from the app (GI-061 hook)")
-  expectEq(ns.data.cut("horde"), 0.05, "missing house: default")
+function T.resale_decisions_use_the_apps_cut(ns)
+  setup()
+  GoldIntelData.fees = { cut = { horde = 0.1, neutral = 0.15, alliance = 0.05 } }
+  local v = ns.snipeValue(2318, 500, 20)
+  expectEq(v.profit, math.floor(1100 * 0.9 - 500), "resale after the app's cut (fees.py via D.cutRate)")
+  expectEq(ns.data.verdict(3575, "horde").net, 450, "verdict after the app's cut")
 end
 
 function T.badge_colours(ns)

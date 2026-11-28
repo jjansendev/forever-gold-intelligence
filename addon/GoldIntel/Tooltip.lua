@@ -83,7 +83,7 @@ function ns.tooltipLines(itemID, stack)
       local r = D.resale(n, other)
       local buy = e and e.min
       if r and buy then
-        local net = math.floor(r.value * (1 - D.cut(other)) - buy)
+        local net = math.floor(r.value * (1 - D.cutRate(other)) - buy)
         if net > 0 and r.vd == "no" then
           table.insert(lines, { "Flip there", D.BADGE_BAD .. "not advised: " .. (r.why ~= "" and r.why or "low confidence") .. "|r" })
         elseif net > 0 then

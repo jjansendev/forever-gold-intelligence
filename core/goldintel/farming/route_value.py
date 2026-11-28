@@ -97,7 +97,8 @@ class ItemValuer:
         if self.cur:
             pp = self.cur.price(item_id) or self.hist.price(item_id)
         info = self.repo.items([item_id]).get(item_id) or {}
-        cut = self.fm.cut_rate.get(self.ht, max(self.fm.cut_rate.values()))
+        from ..fees import cut_rate as _cut_rate
+        cut = _cut_rate(self.ht, self.fm)
         ah_net = int(pp.value * (1 - cut)) if pp else None
         vendor = info.get("vendor_sell") or None
         if ah_net is not None and (vendor is None or ah_net >= vendor):

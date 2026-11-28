@@ -66,14 +66,14 @@ function ns.snipeValue(itemID, price, qty)
   if kinds.resale ~= false and r and r.vd == "no" and SN.stats then SN.stats.guarded = (SN.stats.guarded or 0) + 1 end
   if kinds.resale ~= false and r and r.vd ~= "no" and demand and demand >= 1
      and price <= r.value * (1 - setting("sniperPct", 40) / 100) then
-    consider("resale", r.value * (1 - D.cut(here)), "here", r.value, r)
+    consider("resale", r.value * (1 - D.cutRate(here)), "here", r.value, r)
   end
   local other = here == "neutral" and D.playerKind() or "neutral"
   local o = D.item(itemID, other)
   local ro = D.resale(o, other)
   local odemand = o and (o.lo or o.dpd)
   if kinds.flip ~= false and ro and ro.vd ~= "no" and odemand and odemand >= 0.5 then
-    consider("flip", ro.value * (1 - D.cut(other)), other == "neutral" and "Neutral AH" or "faction AH", ro.value, ro)
+    consider("flip", ro.value * (1 - D.cutRate(other)), other == "neutral" and "Neutral AH" or "faction AH", ro.value, ro)
   end
   return best
 end

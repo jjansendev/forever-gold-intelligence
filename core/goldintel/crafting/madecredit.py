@@ -92,10 +92,17 @@ def de_value(facts: dict, qty: int, table, price: Callable[[int], object | None]
     return out
 
 
-def pick(mode: str, vendor: int | None, ah: int | None, de: int | None) -> tuple[str | None, int]:
+def pick(mode: str, vendor: int | None, ah: int | None, de: int | None,
+         de_ok: bool = True) -> tuple[str | None, int]:
     """(what's used, credit for all units made) for the plan's choice. 'ah' never goes below vendor
-    (the long-standing planner rule); 'best' takes the highest known of the three per item."""
+    (the long-standing planner rule); 'best' takes the highest known of the three per item.
+    de_ok False (GI-049: no character on the account has Enchanting at the skill the item needs): the
+    disenchant value is never credited; 'de' falls back to the better of the AH and the vendor."""
     vendor, ah, de = vendor or 0, ah or 0, de or 0
+    if not de_ok:
+        de = 0
+        if mode == "de":
+            mode = "ah"
     if mode == "vendor":
         return ("vendor", vendor) if vendor else (None, 0)
     if mode == "ah":

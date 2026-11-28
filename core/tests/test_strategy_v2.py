@@ -167,13 +167,17 @@ def test_recorded_signals_scored_after_fees_and_against_a_random_pick(tmp_path):
 def test_replay_demotes_a_losing_rule_and_flips_rank_it_last(tmp_path):
     repo = _repo(tmp_path)
     today = (T0 + 200 * D) // D
-    # 60 items at 10s; every 10 days each dips to 8s, and a week later it crashes for a day: buying the
-    # dip loses (the crash day is under 1s, so the replay never buys it)
+    # 60 items at 1s50; every 10 days each dips to 1s20, and a week later it drops to 95c for a day: buying
+    # the dip loses (the drop day is under 1s, so the replay never buys it). They sell (demand evidence
+    # every day) and their daily log-return volatility (~0.23) is within the aggressive rule's 0.4: the
+    # replay applies the live rules (GI-048)
     for i in range(60):
         key = str(2000 + i)
         for d in range(today - 150, today + 1):
             phase = (d + i) % 10
-            _daily(repo, HO, key, d, {0: 800, 7: 50}.get(phase, 1000))
+            _daily(repo, HO, key, d, {0: 120, 7: 95}.get(phase, 150))
+            repo.conn.execute("INSERT INTO demand2_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                              (HO, key, d, "blizzard_api", 5.0, 5, 5, 5, 0, 0, 0, 5, 86_400_000, 24, 0, 3_600_000, 5000))
     repo.commit()
     svc = Services(repo, lambda: today * D + 3_600_000)
     t = time.time()

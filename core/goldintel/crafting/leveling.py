@@ -3,8 +3,10 @@
 Skill-up chance model (stated, not verified for Forever): the long-standing classic community
 formula — orange 100%; between yellow and grey: chance = (grey - skill) / (grey - yellow);
 grey 0%. Recipes without known yellow/grey thresholds are excluded *with a reason* rather than
-guessed. Each skill point is an independent choice, so picking the cheapest expected cost per
-point at every level is optimal for expected total cost.
+guessed. With no one-time learn costs each skill point is an independent choice, so picking the
+cheapest expected cost per point at every level is optimal for expected total cost. One-time recipe
+costs break that (ENG-010): the levelling guide (levelguide.choose_learnables) compares route totals
+with and without each recipe worth learning.
 """
 from __future__ import annotations
 

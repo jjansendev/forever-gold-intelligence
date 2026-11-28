@@ -147,8 +147,8 @@ P[2] = {
     local s = ns.scan
     if s.ahOpen then
       local neutral = s.house and s.house.neutral
-      p.house:SetText(neutral and (ui.hex(C.warn) .. "Neutral auction house|r  (" .. (s.house.place or "?") .. ", 15% cut)")
-        or "Faction auction house  (5% cut)")
+      p.house:SetText(neutral and (ui.hex(C.warn) .. "Neutral auction house|r  (" .. (s.house.place or "?") .. ", " .. D.cutLabel("neutral") .. " cut)")
+        or ("Faction auction house  (" .. D.cutLabel(D.playerKind()) .. " cut)"))
     else
       p.house:SetText(ui.hex(C.muted) .. "Auction House closed|r")
     end
@@ -199,7 +199,7 @@ P[3] = {
       local e = D.item(id, D.playerKind())
       local cat = GoldIntelDB.items[id]
       -- the better of the AH (after the cut) and the vendor; junk with no AH price counts at vendor price
-      local cut = D.playerKind() == "neutral" and 0.15 or 0.05
+      local cut = D.cutRate(D.playerKind())
       local ah = e and (e.mv or e.med) and math.floor((e.mv or e.med) * (1 - cut)) or 0
       local unit = math.max(ah, cat and cat.sell or 0)
       total = total + unit * n

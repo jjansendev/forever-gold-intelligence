@@ -15,6 +15,34 @@ from dataclasses import dataclass, field
 
 from .money import ceil_copper
 
+# ── The AH cut: the ONE table (GI-061). Every Python use and the addon (via GoldIntelData.lua "fees")
+# read these; tests/test_fees_single_source.py fails if another cut constant appears anywhere else.
+CUT_RATES: dict[str, float] = {"faction": 0.05, "neutral": 0.15}      # VERIFIED in client 2026-11-13
+# An unknown house (no market row, unrecognised type): the highest known rate, so a net profit is
+# never overstated (conservative default).
+DEFAULT_CUT: float = max(CUT_RATES.values())
+# The addon names houses by kind (alliance / horde / neutral); faction houses take the faction rate.
+KIND_TYPE = {"alliance": "faction", "horde": "faction", "neutral": "neutral"}
+
+
+def cut_rate(house_type: str | None, model: "FeeModel | None" = None) -> float:
+    """The AH cut rate (0..1) for a house type ("faction" | "neutral") or kind ("alliance" | "horde" |
+    "neutral"); DEFAULT_CUT when it is unknown."""
+    rates = model.cut_rate if model is not None else CUT_RATES
+    ht = KIND_TYPE.get(house_type or "", house_type)
+    r = rates.get(ht) if ht else None
+    return float(r) if r is not None else max(rates.values()) if rates else DEFAULT_CUT
+
+
+def kind_cuts() -> dict[str, float]:
+    """{alliance, horde, neutral: rate} for code that names houses by kind (cart, addon)."""
+    return {k: CUT_RATES[t] for k, t in KIND_TYPE.items()}
+
+
+def for_addon() -> dict:
+    """The cut table as the addon reads it (GoldIntelData.fees): per house kind, plus the default."""
+    return {"cut": kind_cuts(), "default": DEFAULT_CUT}
+
 
 @dataclass(frozen=True)
 class DepositRule:
@@ -28,7 +56,7 @@ class DepositRule:
 @dataclass(frozen=True)
 class FeeModel:
     version: str = "forever-1.60.1/2026-11-24"
-    cut_rate: dict[str, float] = field(default_factory=lambda: {"faction": 0.05, "neutral": 0.15})
+    cut_rate: dict[str, float] = field(default_factory=lambda: dict(CUT_RATES))
     cut_verified: bool = True
     deposit_rule: DepositRule | None = None   # None = unknown
 
@@ -46,12 +74,10 @@ class FeeQuote:
 
 def ah_cut(sale_price: int, house_type: str, model: FeeModel) -> tuple[int, list[str]]:
     notes: list[str] = []
-    if house_type not in model.cut_rate:
+    rate = cut_rate(house_type, model)
+    if KIND_TYPE.get(house_type, house_type) not in model.cut_rate:
         # unknown house type: be conservative and use the highest known rate
-        rate = max(model.cut_rate.values())
         notes.append(f"house type '{house_type}' unknown; using highest cut rate {rate:.0%}")
-    else:
-        rate = model.cut_rate[house_type]
     notes.append("cut rounding unverified; rounded up (conservative)")
     if not model.cut_verified:
         notes.append("AH cut rate unverified")
@@ -75,7 +101,7 @@ def deposit(vendor_sell: int | None, quantity: int, duration_h: int, model: FeeM
 
 
 def quote(sale_price: int, *, house_type: str, model: FeeModel, vendor_sell: int | None = None,
-          quantity: int = 1, duration_h: int = 24, sell_probability: float | None = None,
+          quantity: int = 1, duration_h: int | None = None, sell_probability: float | None = None,
           observed_deposit: int | None = None) -> FeeQuote:
     """Fees for selling one posting (stack) at `sale_price` (total, copper).
 
@@ -84,6 +110,9 @@ def quote(sale_price: int, *, house_type: str, model: FeeModel, vendor_sell: int
     if sale_price < 0:
         raise ValueError("sale_price must be >= 0")
     cut, notes = ah_cut(sale_price, house_type, model)
+    if duration_h is None:                    # the posting default's hours (market/durations.py; assumed)
+        from .market.durations import hours as _hours
+        duration_h = _hours()
     dep, dnotes = deposit(vendor_sell, quantity, duration_h, model, observed_deposit)
     notes += dnotes
     if sell_probability is None:

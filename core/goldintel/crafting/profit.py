@@ -8,6 +8,7 @@ import math
 from dataclasses import dataclass, field
 
 from ..fees import FeeModel, quote
+from ..fees import cut_rate as _cut_rate
 from ..money import format_copper
 from .valuation import PricePoint, PriceProvider
 
@@ -106,7 +107,7 @@ class CraftResult:
 def calculate(recipe: Recipe, *, reagent_prices: PriceProvider, output_prices: PriceProvider,
               fee_model: FeeModel, house_type: str, crafts: int = 1,
               vendor_sell: dict[int, int] | None = None, sell_probability: dict[int, float] | None = None,
-              observed_deposit: dict[int, int] | None = None, duration_h: int = 24) -> CraftResult:
+              observed_deposit: dict[int, int] | None = None, duration_h: int | None = None) -> CraftResult:
     if crafts <= 0:
         raise ValueError("crafts must be positive")
     if not recipe.outputs:
@@ -196,7 +197,7 @@ def _break_even(olines: list[OutputLine], material: int, model: FeeModel, house_
     if primary.expected_qty <= 0:
         return None
     others = sum(o.net for o in olines[1:])            # type: ignore[misc]
-    rate = 0.0 if primary.disposition == "vendor" else model.cut_rate.get(house_type, max(model.cut_rate.values()))
+    rate = 0.0 if primary.disposition == "vendor" else _cut_rate(house_type, model)
     needed = material + primary.expected_deposit_loss - others
     if needed <= 0:
         return 0

@@ -96,10 +96,18 @@ def _flip_market(mk):
 def test_flip_found_and_explained(mk):
     now = _flip_market(mk)
     a = analyse_item(mk.repo, mk.h, MKT, str(ORE), now + H)
+    # GI-013: no demand evidence -> no opportunity, even for a strategy without a demand requirement
+    opp, why = evaluate_flip(mk.repo, a, STRATEGIES["aggressive"], house_type="faction", fee_model=FM)
+    assert opp is None and "no demand evidence" in why[0]
+    # with demand (low end V = 10/day, default share s = 25%) the 60 cheap units can't all sell in 14 days:
+    # the ones you leave stay ahead of you, days(n) = (60 - n)/V + n/(V s) <= 14  ->  n <= (140-60)s/(1-s) = 26.7
+    a.demand = {"units_per_day": 12.0, "sizing_per_day": 10.0, "method": "test", "trust": "good"}
     opp, why = evaluate_flip(mk.repo, a, STRATEGIES["aggressive"], house_type="faction", fee_model=FM)
     assert opp is not None, why
-    assert opp.expected_resale_unit == 1000 and opp.units_available == 60 and opp.acquisition_cost == 36000
-    assert opp.expected_net_profit == 60 * 1000 - 3000 - 36000
+    assert opp.expected_resale_unit == 1000 and opp.units_available == 26 and opp.acquisition_cost == 26 * 600
+    assert opp.expected_net_profit == 26 * 1000 - 1300 - 26 * 600
+    assert opp.est_days_to_sell == round(34 / 10 + 26 / 2.5, 1) == 13.8
+    assert opp.cheaper_units == 34 and opp.horizon_days == 14
     assert opp.buy_below == int(950 / 1.10)
     assert any("30-day median" in e for e in opp.explanation)
     assert signal_for(a, flip=opp).signal == "BUY_NOW"
@@ -226,6 +234,7 @@ def test_short_history_mode_gives_provisional_flips(mk):
                         observed_at=now, scope="commodities")
     a = analyse_item(mk.repo, mk.h, MKT, str(ORE), now + H)
     st = STRATEGIES["aggressive"]
+    a.demand = {"units_per_day": 12.0, "sizing_per_day": 10.0, "method": "test", "trust": "good"}
     assert evaluate_flip(mk.repo, a, st, house_type="faction", fee_model=FM)[0] is None
     opp, why = evaluate_flip(mk.repo, a, st, house_type="faction", fee_model=FM, short_history=True)
     assert opp is not None, why

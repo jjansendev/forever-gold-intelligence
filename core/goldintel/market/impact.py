@@ -8,8 +8,8 @@ below the item's value: the more of the market's flow you are, the further down 
 post (or the longer you wait). The discount is capped at MAX_DISCOUNT.
 
 k is calibrated per house from the current listings: for the items with a sales estimate, how far
-above the cheapest price the Q-th cheapest unit sits, for Q of a half, one, two and four days of
-sales, divided by sqrt(Q / V). A seller who wants to move Q units competes with that much of the
+above the cheapest price the AVERAGE of the Q cheapest units sits (the integral of the book up to Q,
+GI-047), for Q of a half, one, two and four days of sales, divided by sqrt(Q / V). A seller who wants to move Q units competes with that much of the
 book, so the same slope is used for the way down. When too few items can be measured, DEFAULT_K is
 used and labelled as a default. Either way it is an estimate; it is calibrated from your own sale
 prices once those exist (not yet).
@@ -37,6 +37,28 @@ def net_after_impact(net_per_unit: float, q: float, k: float, v_per_day: float |
     """Total net for q units after the impact discount (no discount when demand is unknown)."""
     d = discount(k, q, v_per_day, days) or 0.0
     return net_per_unit * q * (1 - d)
+
+
+def average_premium(listings, q: float) -> float | None:
+    """How far above the cheapest price the AVERAGE of the q cheapest units sits (GI-047: the model's
+    discount is an average over all q units, so it is calibrated on the average, not on the q-th unit's
+    marginal price, which overstated impact about 2x on a linear book). `listings` sorted by unit price.
+    None when q < 1 or the book holds fewer than q units."""
+    if q < 1 or not listings:
+        return None
+    floor = listings[0].unit
+    if not floor or floor <= 0:
+        return None
+    cum = cost = 0.0
+    for l in listings:
+        take = min(l.quantity, q - cum)
+        if take <= 0:
+            break
+        cum += take
+        cost += take * l.unit
+        if cum >= q:
+            return cost / cum / floor - 1
+    return None
 
 
 _MEMO: dict = {}
@@ -74,21 +96,17 @@ def _calibrate(repo, market_id: str, now: int, demand: dict | None) -> dict:
             floor = ls[0].unit
             used = False
             for mult in DEPTHS:
-                q = v * mult
-                cum = 0
-                for l in ls:
-                    cum += l.quantity
-                    if cum >= q:
-                        if q >= 1:
-                            ks.append((l.unit / floor - 1) / math.sqrt(mult))
-                            used = True
-                        break
+                prem = average_premium(ls, v * mult)
+                if prem is not None:
+                    ks.append(prem / math.sqrt(mult))
+                    used = True
             items += used
     if items >= MIN_ITEMS and ks:
         k = round(min(1.5, max(0.05, median(ks))), 3)
         return {"k": k, "items": items, "source": "listing depth", "estimate": True,
                 "basis": (f"k = {k} calibrated from the current listings of {items} items with a sales estimate on this "
-                          "house (how far above the cheapest price the book sits half a day to four days of sales deep)")}
+                          "house (how far above the cheapest price the average unit of the book sits, half a day to four days "
+                          "of sales deep)")}
     return {"k": DEFAULT_K, "items": items, "source": "default", "estimate": True,
             "basis": (f"k = {DEFAULT_K}: a default (only {items} items here have both a sales estimate and enough "
                       f"listings to calibrate it; {MIN_ITEMS} needed)")}

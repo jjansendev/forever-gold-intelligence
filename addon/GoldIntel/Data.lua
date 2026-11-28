@@ -151,19 +151,6 @@ function D.rowTrust(r, kind)
            listings = listings, vd = VERDICT[r.vd or ""] or "caution" }
 end
 
--- The AH cut at a house. Hook for the single fee source (GI-061, done separately): reads
--- GoldIntelData.fees when the app sends it ({ cut = { neutral = 0.15, ... } } or { neutral = 0.15, ... }).
-local CUT_DEFAULT = { neutral = 0.15, horde = 0.05, alliance = 0.05 }
-function D.cut(kind)
-  kind = kind or D.currentKind()
-  local f = D.ok() and type(GoldIntelData.fees) == "table" and GoldIntelData.fees
-  if f then
-    local c = type(f.cut) == "table" and tonumber(f.cut[kind]) or tonumber(f[kind])
-    if c and c >= 0 and c < 1 then return c end
-  end
-  return CUT_DEFAULT[kind] or 0.05
-end
-
 -- { mv, min, dpd, med, sig, minLive } or nil. min prefers what you saw this session on that house.
 -- From a file with trust fields also: trust = true, rs, conf (0-1), ag (minutes), basis, flags, listings,
 -- vd ("ok"|"caution"|"no"), days (N of the N-day median), lo (demand lo80), dt (good|rough|poor).
@@ -324,7 +311,22 @@ function D.isEnchanter()
   return D.ok() and type(GoldIntelData.de) == "table" and GoldIntelData.de.ench == true
 end
 
-local CUT = CUT_DEFAULT
+-- The AH cut: the ONE table on the addon side (GI-061). The app ships its own (fees.py) in
+-- GoldIntelData.fees = { cut = { alliance, horde, neutral }, default }; this built-in copy is only used
+-- without an app file. An unknown house gets the highest rate, so a profit is never overstated.
+local CUT = { neutral = 0.15, horde = 0.05, alliance = 0.05 }
+local CUT_DEFAULT = 0.15
+function D.cutRate(kind)
+  local f = type(GoldIntelData) == "table" and type(GoldIntelData.fees) == "table" and GoldIntelData.fees or nil
+  local t = f and type(f.cut) == "table" and f.cut or CUT
+  local r = t[kind]
+  if type(r) == "number" and r >= 0 and r < 1 then return r end
+  local d = f and f.default
+  if type(d) == "number" and d >= 0 and d < 1 then return d end
+  return CUT_DEFAULT
+end
+-- "15%" for the house kind, for labels
+function D.cutLabel(kind) return string.format("%d%%", math.floor(D.cutRate(kind) * 100 + 0.5)) end
 function D.disenchant(itemID, kind)
   local bs = bands()
   if not bs then return nil end
@@ -349,7 +351,7 @@ function D.disenchant(itemID, kind)
       end
       if not priced then return nil end
       local value = math.floor(total + 0.5)
-      return { value = value, net = math.floor(value * (1 - (CUT[kind] or 0.05))), mats = b.mats }
+      return { value = value, net = math.floor(value * (1 - D.cutRate(kind))), mats = b.mats }
     end
   end
   return nil
@@ -374,7 +376,7 @@ function D.drops(kind, id, house)
   house = house or D.currentKind()
   local key = kind .. id .. house .. (useOwn and (":" .. own.w .. ":" .. (own.cw or 0)) or "")
   if dropCache[key] then return dropCache[key] end
-  local cut = house == "neutral" and 0.15 or 0.05
+  local cut = D.cutRate(house)
   local entries = {}
   local out
   if useOwn then
@@ -434,7 +436,7 @@ function D.verdict(itemID, kind)
     if vendor > 0 then return { auction = false, text = "Vendor it (no AH price)" } end
     return nil
   end
-  local net = math.floor(value * (1 - D.cut(kind)))
+  local net = math.floor(value * (1 - D.cutRate(kind)))
   local de = D.isEnchanter() and D.disenchant(itemID, kind)
   if de and de.net > net and de.net > vendor then
     return { auction = false, disenchant = true, text = "Disenchant it (mats ~" .. ns.money(de.net) .. " after the cut)" }

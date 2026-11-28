@@ -238,7 +238,8 @@ def build(svc, now: int | None = None) -> dict:
                 cx = []
             mk["cross"] = [{"id": int(o["item_key"]), "n": o.get("name") or "",
                             "from": "n" if o["direction"].startswith("neutral") else kind[0],
-                            "b": o["buy_below"], "s": o["sell_unit"], "u": o["units"], "p": o["profit"], **row_fields(o)}
+                            "b": o["buy_below"], "s": o["sell_unit"], "u": o["units"], "p": o["profit"],
+                            **({"th": 1} if o.get("theoretical") else {}), **row_fields(o)}     # th: no demand evidence (GI-013)
                            for o in cx if _ID.match(o["item_key"])]
         try:
             vf = svc.vendor_flips_both(m)
@@ -270,7 +271,8 @@ def build(svc, now: int | None = None) -> dict:
         mk["recipes"] = rec
         _extras(svc, m, kind, mk, None)
         out["markets"][kind] = mk
-    for r in repo.query("SELECT item_id, MIN(price) p FROM vendor_price GROUP BY item_id"):
+    # "Vendor sells for": unlimited stock at a gold price only (GI-044: not limited-stock items, not 0c tokens)
+    for r in repo.query("SELECT item_id, MIN(price) p FROM vendor_price WHERE limited=0 AND price>0 GROUP BY item_id"):
         if r["p"]:
             out["vendor"][int(r["item_id"])] = int(r["p"])
     _extras(svc, None, None, None, out)
@@ -315,7 +317,7 @@ def shopping_for(svc, market_id: str) -> list | None:
 
 # Top-level keys that come from what you set in the app (cart, rules, plans), not from prices.
 # Sending the cart rewrites only these into the last full build: seconds, not minutes.
-USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "post", "cb", "xs", "snipe", "route")
+USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "post", "cb", "xs", "snipe", "route", "fees", "durations")
 
 
 def user_state(svc, now: int) -> dict:
@@ -342,6 +344,10 @@ def user_state(svc, now: int) -> dict:
         except Exception as e:  # noqa: BLE001 - the cart still goes to the game without them
             log.warning("datafile cart trust: %s", e)
     from .. import posting
+    from ..fees import for_addon as fees_for_addon
+    out["fees"] = fees_for_addon()               # the AH cut table (fees.py is the one source, GI-061)
+    from ..market import durations
+    out["durations"] = durations.for_addon(repo)  # duration codes -> hours, and whether that's assumed (GI-015)
     out["post"] = posting.for_addon(posting.load(repo))
     try:                         # posting v2: cost basis (floor) and expiries in a row (stop reposting)
         out.update(posting.for_addon_v2(svc, now))
