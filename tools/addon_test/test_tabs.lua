@@ -51,7 +51,9 @@ function T.addNav_orders_tabs_before_settings_and_refuses_duplicates(ns)
   ns.addNav({ key = "Early", label = "Early", order = 10 })
   ns.addNav({ key = "Plain", label = "Plain" })                  -- no order: 100
   ns.addNav({ key = "Early2", label = "Early 2", order = 10 })   -- same order: in the order added
-  local keys = table.concat(ns.shell.navKeys(), ",")
+  local own = {}                                                 -- leave out the shipped tabs (TabIntel, ...)
+  for _, k in ipairs(ns.shell.navKeys()) do if not ns.tabs.registered[k] then own[#own + 1] = k end end
+  local keys = table.concat(own, ",")
   expect(keys:find("Route,Early,Early2,Later,Plain,More", 1, true), keys)
   for _, bad in ipairs({ { key = "Buy", label = "x" }, { key = "Early", label = "x" }, { key = "has space", label = "x" },
                          { label = "no key" }, { key = "NoLabel" }, { key = "BadOrder", label = "x", order = "1" } }) do
