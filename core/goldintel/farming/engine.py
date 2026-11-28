@@ -159,23 +159,43 @@ def theoretical_gph(repo: SQLiteRepository, *, npc_ids: list[int], kills_per_hou
     if kills_per_hour <= 0:
         raise ValueError("kills_per_hour must be provided by the user and > 0")
     rows = repo.query(f"SELECT * FROM loot_table_entry WHERE npc_id IN ({','.join('?' * len(npc_ids))})", npc_ids)
-    lines, gross, fees, skipped = [], 0, 0, []
+    lines, gross, fees, vendor_total, skipped = [], 0, 0, 0, []
+    from ..fees import cut_rate as _cut_rate
+    cut = _cut_rate(house_type, fee_model)
+    vendor = {i: (v or {}).get("vendor_sell") for i, v in repo.items({r["item_id"] for r in rows}).items()} if rows else {}
+    unknown_qty = False
     for r in rows:
         if r["drop_rate"] is None or (r["sample_size"] or 0) < min_sample:
             skipped.append({"item_id": r["item_id"], "reason": f"sample {r['sample_size']} < {min_sample}"})
             continue
         pp = prices.price(r["item_id"])
-        if pp is None:
+        vend = vendor.get(r["item_id"]) or 0
+        if pp is None and not vend:
             skipped.append({"item_id": r["item_id"], "reason": "no trusted price"})
             continue
-        per_hour = r["drop_rate"] * kills_per_hour
-        v = round(per_hour * pp.value)
-        gross += v
-        fees += ah_cut(v, house_type, fee_model)[0]
+        # ENG-012: items per drop (stack size), and the better of the AH (after the cut) and a vendor
+        qty = r["avg_quantity"] if (r["avg_quantity"] or 0) > 0 else 1.0
+        if not (r["avg_quantity"] or 0) > 0:
+            unknown_qty = True
+        per_hour = r["drop_rate"] * kills_per_hour * qty
+        ah_net = pp.value * (1 - cut) if pp else None
+        if ah_net is not None and ah_net >= vend:
+            v = round(per_hour * pp.value)
+            gross += v
+            fees += ah_cut(v, house_type, fee_model)[0]
+            how = "auction"
+        else:
+            v = round(per_hour * vend)
+            vendor_total += v
+            how = "vendor"
         lines.append({"item_id": r["item_id"], "drop_rate": r["drop_rate"], "sample": r["sample_size"],
-                      "tier": r["verification"], "per_hour": round(per_hour, 2), "value_per_hour": v})
-    return {"estimate": True, "gross_gph": gross, "net_gph": gross - fees, "lines": lines, "skipped": skipped,
+                      "tier": r["verification"], "avg_quantity": round(qty, 3), "per_hour": round(per_hour, 2),
+                      "value_per_hour": v, "sold_to": how})
+    return {"estimate": True, "gross_gph": gross + vendor_total, "net_gph": gross - fees + vendor_total,
+            "vendor_gph": vendor_total, "lines": lines, "skipped": skipped,
             "assumptions": [f"{kills_per_hour} kills/hour (your input)", "drop rate = drops per loot window (Everloot)",
+                            "items per drop from the loot data" + ("; 1 where unknown" if unknown_qty else ""),
+                            "each item at the better of the AH (after the cut) and a vendor",
                             "excludes coin drops and consumables", "assumes everything sells at market value"]}
 
 

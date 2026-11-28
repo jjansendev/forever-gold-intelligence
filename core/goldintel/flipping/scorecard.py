@@ -6,7 +6,8 @@ Two sources of evidence, never mixed:
             `horizon` days later.
   replay    a walk-forward replay of the flip strategies and the stockpile rule over the daily price
             history: on each day a rule only sees the days before it. A rough check, labelled as
-            such: it buys at the daily market value (not the real listings) and has no demand check.
+            such: it buys at the daily market value (not the real listings); it applies the live strategy
+            rules (strategy_gate) with the demand evidence and volatility of each day.
 For every signal: net return = (price at horizon x (1 - AH cut) - deposit per unit) / entry - 1. The
 deposit is the one you actually paid for that item (your sale mail) when known, else left out (and
 counted). Baseline = the average return of a random pick from the same pool: every other item at
@@ -15,7 +16,7 @@ same history the rule requires). Returns are clipped to [-95%, +300%] so a mispr
 can't swing an average.
 
 Per rule (and per tag: risk, liquidity, provisional): number of signals, hit rate, mean net return
-and mean return over the baseline with 90% intervals (normal approximation). A verdict needs at
+and mean return over the baseline with 90% intervals (a by-day block bootstrap: GI-048). A verdict needs at
 least MIN_SIGNALS signals; below that the numbers are shown but nothing is claimed. A rule whose
 whole 90% interval of net return is below zero "loses money" and is demoted: its rows are ranked
 last and hidden behind a toggle on the Flipping page, and it raises no alerts.
@@ -29,6 +30,8 @@ from collections import defaultdict
 DAY_MS = 86_400_000
 MIN_SIGNALS = 20
 Z90 = 1.645
+BOOT_REPS = 400               # block-bootstrap resamples (by day)
+DEMAND_DAYS = 14              # replay: demand evidence = sales estimated in the 14 days before the signal
 CLIP = (-0.95, 3.0)
 BAND = 4.0                    # baseline pool: items priced within 4x of the signal's entry
 MIN_POOL = 5
@@ -63,7 +66,35 @@ def record(repo, alert_key: str, created_at: int, rule: str, opp: dict | None) -
                        int(bool(o.get("provisional"))) if o else None, o.get("confidence")))
 
 
-def stats(rets: list[float], base: list[float | None], min_n: int = MIN_SIGNALS) -> dict:
+def block_bootstrap_ci(xs: list[float], days: list[int], reps: int = BOOT_REPS, seed: int = 1729) -> list[float] | None:
+    """90% interval of the mean of xs, resampling whole DAYS (GI-048): signals on the same day move together
+    (one market), so an i.i.d. interval is too narrow. Deterministic (fixed seed). None below 5 values or
+    with fewer than 2 distinct days (nothing to resample)."""
+    if len(xs) < 5 or len(xs) != len(days):
+        return None
+    by: dict[int, list[float]] = defaultdict(list)
+    for x, d in zip(xs, days):
+        by[d].append(x)
+    blocks = [(sum(v), len(v)) for v in by.values()]
+    if len(blocks) < 2:
+        return None
+    import random
+    rng = random.Random(seed)
+    k = len(blocks)
+    means = []
+    for _ in range(reps):
+        tot = cnt = 0
+        for _ in range(k):
+            s_, c_ = blocks[rng.randrange(k)]
+            tot += s_
+            cnt += c_
+        means.append(tot / cnt)
+    means.sort()
+    lo, hi = means[int(0.05 * (reps - 1))], means[int(math.ceil(0.95 * (reps - 1)))]
+    return [round(lo, 4), round(hi, 4)]
+
+
+def stats(rets: list[float], base: list[float | None], min_n: int = MIN_SIGNALS, days: list[int] | None = None) -> dict:
     n = len(rets)
     out: dict = {"n": n, "wins": sum(1 for r in rets if r > 0)}
     out["hit_rate"] = round(out["wins"] / n, 3) if n else None
@@ -80,7 +111,15 @@ def stats(rets: list[float], base: list[float | None], min_n: int = MIN_SIGNALS)
         se = statistics.stdev(xs) / math.sqrt(len(xs))
         m = statistics.fmean(xs)
         return [round(m - Z90 * se, 4), round(m + Z90 * se, 4)]
-    out["net_ci90"], out["excess_ci90"] = ci(rets), ci(ex)
+    if days is not None and len(days) == n:
+        ex_days = [d for d, b in zip(days, base) if b is not None]
+        nb, eb = block_bootstrap_ci(rets, days), block_bootstrap_ci(ex, ex_days)
+        # with too few distinct days to resample, nothing is claimed (rather than an overconfident interval)
+        out["net_ci90"], out["excess_ci90"] = nb, eb
+        out["ci_method"] = "by-day block bootstrap"
+    else:
+        out["net_ci90"], out["excess_ci90"] = ci(rets), ci(ex)
+        out["ci_method"] = "normal approximation"
     out["demoted"] = False
     if n < min_n:
         out["verdict"] = f"too few signals to judge ({n} of {min_n} needed)"
@@ -134,7 +173,7 @@ def recorded(svc, market_id: str, horizon: int, cut: float) -> dict:
     tags = {(r["alert_key"], r["created_at"]): r for r in repo.query("SELECT * FROM signal_tag")}
     deps = _deposits(repo)
     cache: dict = {}
-    groups: dict[tuple[str, str], tuple[list, list]] = defaultdict(lambda: ([], []))
+    groups: dict[tuple[str, str], tuple[list, list, list]] = defaultdict(lambda: ([], [], []))
     signals, dep_known, pending = [], 0, 0
     for r in repo.query("SELECT * FROM deal_alert WHERE kind='buy_signal' AND market_id=? ORDER BY created_at DESC "
                         "LIMIT 2000", (market_id,)):
@@ -164,6 +203,7 @@ def recorded(svc, market_id: str, horizon: int, cut: float) -> dict:
         for k in keys:
             groups[k][0].append(ret)
             groups[k][1].append(base)
+            groups[k][2].append(d0)
         signals.append({"item_key": r["item_key"], "at": r["created_at"], "rule": rule, "net_return": round(ret, 4),
                         "baseline": round(base, 4) if base is not None else None})
     return {"groups": groups, "evaluated": len(signals), "pending": pending, "deposit_known": dep_known,
@@ -184,6 +224,25 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
                         "AND market_value>0", (market_id, today - REPLAY_DAYS - 30)):
         if r["item_key"] in keys:
             series[r["item_key"]][r["day"]] = r["v"]
+    # demand evidence the live engine requires (GI-013): estimated sales in the days before the signal
+    sold: dict[str, dict[int, float]] = defaultdict(dict)
+    try:
+        for r in repo.query("SELECT item_key, day, SUM(sales_est) s FROM demand2_daily WHERE market_id=? AND day>=? "
+                            "GROUP BY item_key, day", (market_id, today - REPLAY_DAYS - 30)):
+            if r["item_key"] in keys and r["s"]:
+                sold[r["item_key"]][r["day"]] = r["s"]
+    except Exception:  # noqa: BLE001 - no demand table: no demand evidence anywhere
+        pass
+    thin_by: dict[tuple[str, int], bool] = {}
+    for r in repo.query("SELECT item_key, day, listings, units_listed FROM price_daily WHERE market_id=? AND day>=?",
+                        (market_id, today - REPLAY_DAYS - 30)):
+        if r["item_key"] in keys:
+            thin_by[(r["item_key"], r["day"])] = (r["units_listed"] or 0) < 5 or (r["listings"] or 0) < 3
+    from ..market.history import confidence as _confidence
+    from ..market.stats import trend as _trend
+    from ..market.stats import volatility as _volatility
+    from .engine import strategy_gate
+    live_rel = _confidence("blizzard_api", 1, False, 0, 1).score         # what a fresh live price can score
     rules = {f"flip_{s.name}": s for s in STRATEGIES.values()}
     rules["below_long_run_median"] = None
     hits: dict[str, list[tuple[int, str, float]]] = defaultdict(list)     # rule -> (day, item, entry)
@@ -204,8 +263,13 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
                 continue
             returns[(d, key)] = vh * (1 - cut) / v - 1
             med = statistics.median(past)
-            mean = statistics.fmean(past)
-            vol = statistics.pstdev(past) / mean if mean else 1
+            # GI-048: the live engine's volatility (population stdev of daily log returns, market/stats.py),
+            # not the spread of price levels
+            vol = _volatility(past)
+            tr = _trend([(x, s[x]) for x in days[max(0, i - 30):i] if x >= d - 30], 30)
+            tr30 = tr.pct_change if tr else None
+            seen = sum(v_ for dd, v_ in sold.get(key, {}).items() if d - DEMAND_DAYS <= dd < d)
+            conf = live_rel * (0.5 if thin_by.get((key, d)) else 1.0)
             for name, st in rules.items():
                 need = 14 if st is None else st.min_history_days
                 if len(past) < min(need, 30):
@@ -214,9 +278,14 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
                 if st is None:
                     old = s.get(next((x for x in days[:i] if x >= d - 30), d))
                     trend = (past[-1] / old - 1) if old else 0
-                    hit = v <= 0.8 * med and trend > -0.1 and vol < 0.3
+                    hit = v <= 0.8 * med and trend > -0.1 and (vol if vol is not None else 1) < 0.3
                 else:
-                    hit = vol <= st.max_volatility and v <= med * (1 - cut) / (1 + st.min_roi)
+                    # the live strategy's own gates (confidence, demand evidence, volatility) ...
+                    gate = strategy_gate(st, volatility=vol, confidence=conf, manipulation=False,
+                                         demand_known=key in sold, demand_positive=seen > 0)
+                    # ... and its resale anchor: a falling market isn't assumed to recover
+                    resale = min(med, v) if (tr30 is not None and tr30 < -0.15) else med
+                    hit = not gate and v <= resale * (1 - cut) / (1 + st.min_roi)
                 if hit and d >= last_hit.get(name, -10**9) + horizon:      # one signal per item per horizon
                     last_hit[name] = d
                     hits[name].append((d, key, v))
@@ -235,22 +304,25 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
         return pools[k]
     groups = {}
     for name in rules:
-        rets, base = [], []
+        rets, base, hdays = [], [], []
         for d, key, v in hits.get(name, []):
             r = _clip(returns[(d, key)])
             rets.append(r)
+            hdays.append(d)
             prices, pre = pool(name, d)
             lo, hi = bisect.bisect_left(prices, v / BAND), bisect.bisect_right(prices, v * BAND)
             n = hi - lo - 1                                    # without the signal's own item
             base.append((pre[hi] - pre[lo] - r) / n if n >= MIN_POOL else None)
-        groups[("rule", name)] = (rets, base)
+        groups[("rule", name)] = (rets, base, hdays)
     return {"groups": groups, "days": REPLAY_DAYS, "items": len(series)}
 
 
 def _table(groups: dict, source: str) -> list[dict]:
     out = []
-    for (dim, val), (rets, base) in groups.items():
-        out.append({"dimension": dim, "value": val, "source": source, **stats(rets, base)})
+    for (dim, val), g in groups.items():
+        rets, base = g[0], g[1]
+        out.append({"dimension": dim, "value": val, "source": source,
+                    **stats(rets, base, days=g[2] if len(g) > 2 else None)})
     out.sort(key=lambda x: (x["dimension"] != "rule", x["dimension"], -x["n"]))
     return out
 
@@ -300,12 +372,15 @@ def evaluate(svc, market_id: str, horizon: int = 7, with_replay: bool = True) ->
                "(from your sale mail; left out when unknown), vs the signal's price",
                "baseline = the average return of a random item at this house priced within 4x of the signal, "
                "over the same days: the gap shows whether the rule picks better than chance",
-               f"a verdict needs {MIN_SIGNALS}+ signals; 90% intervals use a normal approximation. With "
+               f"a verdict needs {MIN_SIGNALS}+ signals; 90% intervals resample whole days (signals on the same "
+               f"day move together, so a per-signal interval would be too narrow). With "
                f"{tested} verdicts on this page, about {tested // 10} could look significant by chance",
                f"primary = a rule's own recorded signals once it has {MIN_SIGNALS}+ of them, else the replay "
                "(labelled 'replayed on past prices', with its sample size); both are shown side by side",
-               "replay: walk-forward over daily market values, one signal per item per horizon; buys at the "
-               "daily value, not real listings, and ignores demand. A rough check, not a record",
+               "replay: walk-forward over daily market values, one signal per item per horizon, through the live "
+               "strategy rules (volatility of daily log returns, the confidence a live price can reach, demand "
+               "evidence in the 14 days before, no recovery assumed in a falling market); buys at the daily value, "
+               "not real listings, and can't see the manipulation flag. A rough check, not a record",
                "a rule whose whole 90% interval of net return is below zero is demoted: ranked last and "
                "hidden on the Flipping page (a toggle shows it), and it raises no alerts"]}
     if len(_MEMO) > 16:

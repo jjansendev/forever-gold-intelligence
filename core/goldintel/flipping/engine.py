@@ -89,6 +89,26 @@ def _liquidity(a: ItemAnalysis) -> str:
     return "low" if lv == "none seen" else lv
 
 
+def strategy_gate(strategy: Strategy, *, volatility: float | None, confidence: float, manipulation: bool,
+                  demand_known: bool, demand_positive: bool) -> list[str]:
+    """The live rules a strategy applies before looking at listings (why it rejects; [] = passes). One
+    predicate for the Flipping page and the Scorecard replay (GI-048: the replay judges the live rules)."""
+    why: list[str] = []
+    if volatility is not None and volatility > strategy.max_volatility:
+        why.append(f"volatility {volatility:.2f} > {strategy.max_volatility}")
+    if confidence < strategy.min_confidence:
+        why.append(f"confidence {confidence:.2f} < {strategy.min_confidence}")
+    if manipulation:
+        why.append("possible manipulation flagged")
+    if strategy.require_demand and not demand_known:
+        why.append("demand cannot be estimated (needs Blizzard snapshots)")
+    if not why and not demand_positive:
+        # every strategy needs evidence that the item sells (GI-013): no 60-unit buys on no demand
+        why.append("no demand evidence: nothing says it sells here (every strategy needs it)"
+                   if not demand_known else "no sales seen: demand estimate is 0")
+    return why
+
+
 def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *, house_type: str,
                   fee_model: FeeModel, short_history: bool = False,
                   impact: dict | None = None) -> tuple[FlipOpportunity | None, list[str]]:
@@ -103,20 +123,12 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
     if a.hist_median_30d is None or a.days_of_history < need:
         return None, [f"needs {need}+ days of history (have {a.days_of_history})"]
     provisional = a.days_of_history < strategy.min_history_days
-    if a.volatility_30d is not None and a.volatility_30d > strategy.max_volatility:
-        why.append(f"volatility {a.volatility_30d:.2f} > {strategy.max_volatility}")
     conf = a.confidence * (a.days_of_history / strategy.min_history_days if provisional else 1)
-    if a.confidence < strategy.min_confidence:
-        why.append(f"confidence {a.confidence:.2f} < {strategy.min_confidence}")
-    if any(f.code == "possible_manipulation" for f in a.flags):
-        why.append("possible manipulation flagged")
-    if strategy.require_demand and a.demand.get("units_per_day") is None:
-        why.append("demand cannot be estimated (needs Blizzard snapshots)")
     from ..market.demand import sizing as _sizing
-    if not why and not (_sizing(a.demand) or 0) > 0:
-        # every strategy needs evidence that the item sells (GI-013): no 60-unit buys on no demand
-        why.append("no demand evidence: nothing says it sells here (every strategy needs it)"
-                   if a.demand.get("units_per_day") is None else "no sales seen: demand estimate is 0")
+    why = strategy_gate(strategy, volatility=a.volatility_30d, confidence=a.confidence,
+                        manipulation=any(f.code == "possible_manipulation" for f in a.flags),
+                        demand_known=a.demand.get("units_per_day") is not None,
+                        demand_positive=(_sizing(a.demand) or 0) > 0)
     if why:
         return None, why
     resale = a.hist_median_30d

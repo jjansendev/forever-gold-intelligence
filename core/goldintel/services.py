@@ -23,6 +23,8 @@ from .market.history import DAY_MS, HistoryService, epoch_day
 from .models import split_item_key
 
 FEES = FeeModel()
+AH_TO_VENDOR_MIN_C = 50          # AH -> vendor: at least this many copper a unit ...
+AH_TO_VENDOR_MIN_ROI = 0.05      # ... or this return on the price (GI-045)
 # Standard trade-supply vendor items (thread, vials, flux, rods, dyes, spices...): when the addon hasn't
 # seen a vendor sell one yet, the planner uses the client's vendor price for it.
 TRADE_SUPPLIES = {2320, 2321, 4291, 8343, 14341, 3371, 3372, 8925, 18256, 2880, 3466, 6217, 4470, 4289, 2324,
@@ -1103,7 +1105,11 @@ class Services:
                                 AND scope='all' AND status='ok' AND source!='ahfyi' ORDER BY observed_at DESC LIMIT 1""",
                              (market_id,))
         to_vendor = []
-        if last:
+        from .market.history import NEWEST_SCAN_MAX_MS
+        now = self.clock()
+        scan_age_h = round((now - last["observed_at"]) / 3_600_000, 1) if last else None
+        stale = bool(last) and now - last["observed_at"] > NEWEST_SCAN_MAX_MS     # GI-045: listings that old are gone
+        if last and not stale:
             rows = self.repo.query(
                 """SELECT o.item_id, i.name, i.quality, i.vendor_sell, o.unit_buyout, SUM(o.quantity) qty, COUNT(*) n
                    FROM auction_observation o JOIN item i ON i.item_id=o.item_id
@@ -1111,6 +1117,10 @@ class Services:
                    GROUP BY o.item_id, o.unit_buyout ORDER BY o.item_id, o.unit_buyout""", (last["batch_id"],))
             agg: dict[int, dict] = {}
             for r in rows:
+                # GI-045: a minimum return per unit: 5% or 50c (a 0.09% "flip" isn't worth the trip)
+                gain = r["vendor_sell"] - r["unit_buyout"]
+                if gain < AH_TO_VENDOR_MIN_C and gain < AH_TO_VENDOR_MIN_ROI * r["unit_buyout"]:
+                    continue
                 a = agg.setdefault(r["item_id"], {"item_id": r["item_id"], "name": r["name"], "quality": r["quality"],
                                                   "vendor_sell": r["vendor_sell"], "units": 0, "cost": 0,
                                                   "cheapest": r["unit_buyout"], "max_unit": 0, "listings": 0})
@@ -1123,11 +1133,16 @@ class Services:
                 a["roi"] = round(a["profit"] / a["cost"], 3) if a["cost"] else None
             to_vendor = sorted(agg.values(), key=lambda a: -a["profit"])[:limit]
         return {"vendor_to_ah": to_ah, "vendor_to_ah_skipped": skipped, "ah_to_vendor": to_vendor,
-                "scan_at": last["observed_at"] if last else None,
+                "scan_at": last["observed_at"] if last else None, "scan_age_h": scan_age_h, "scan_stale": stale,
+                "ah_to_vendor_min": {"copper": AH_TO_VENDOR_MIN_C, "roi": AH_TO_VENDOR_MIN_ROI},
+                **({"ah_to_vendor_note": f"your latest full scan is {scan_age_h} h old (over "
+                                         f"{NEWEST_SCAN_MAX_MS // 3_600_000} h): scan again to see listings below "
+                                         f"vendor price"} if stale else {}),
                 "cut_rate": cut_rate(self.house_type(market_id)),
                 "notes": ["vendor prices: unlimited stock only, as recorded by the addon or Everloot",
                           "vendor -> AH sells at what the item actually left the AH at (7 days), never at the asking price alone",
-                          "AH -> vendor uses the listings in your latest full scan; others may buy them first"]}
+                          "AH -> vendor uses the listings in your latest full scan (only when it is under 12 h old); others "
+                          "may buy them first; at least 5% or 50c a unit"]}
 
     def shopping_list(self, market_id: str, wants: list[tuple[int, int]], *, character_id: int | None = None,
                       craft_intermediates: bool = True) -> dict:
@@ -2287,7 +2302,7 @@ class Services:
         now = self.clock()
         rows = self.repo.query("SELECT * FROM deal_alert WHERE kind='buy_signal' AND market_id=? ORDER BY created_at DESC "
                                "LIMIT 500", (market_id,))
-        out, wins, done, rets = [], 0, 0, []
+        out, wins, done, rets, hind = [], 0, 0, [], 0
         for r in rows:
             age = (now - r["created_at"]) / DAY_MS
             entry = r["value"]
@@ -2310,17 +2325,23 @@ class Services:
                 else:
                     ret = later["at_h"] * (1 - cut) / entry - 1
                     best = later["hi"] * (1 - cut) / entry - 1
-                    res.update(status="win" if best > 0 else "loss", return_at_horizon=round(ret, 4),
-                               best_return=round(best, 4), price_at_horizon=later["at_h"], best_price=later["hi"])
+                    # GI-048: a win is judged at the horizon (an exit you can plan), not at the best price
+                    # in hindsight; the hindsight best is kept for reference only
+                    res.update(status="win" if ret > 0 else "loss", return_at_horizon=round(ret, 4),
+                               best_return_hindsight=round(best, 4), price_at_horizon=later["at_h"], best_price=later["hi"])
                     done += 1
-                    wins += best > 0
+                    wins += ret > 0
+                    hind += best > 0
                     rets.append(ret)
             out.append(res)
         rets.sort()
         return {"signals": out, "evaluated": done, "wins": wins, "hit_rate": round(wins / done, 3) if done else None,
+                "hindsight_rate": round(hind / done, 3) if done else None,
                 "median_return": rets[len(rets) // 2] if rets else None, "horizon_days": horizon_days, "cut_rate": cut,
-                "note": "A win = the price rose above the signal price after the AH cut at some point within the "
-                        "horizon. Signals are recorded from when the alerts feature started running."}
+                "note": f"A win = the price {horizon_days} days after the signal, after the AH cut, is above the signal "
+                        "price (the exit you could have planned). 'Hindsight' = it was above it on some day within the "
+                        "horizon: optimistic, for reference only. Signals are recorded from when the alerts feature "
+                        "started running."}
 
     def scorecard_rules(self, market_id: str, horizon_days: int = 7) -> dict:
         """Scorecard v2 (flipping/scorecard.py): per rule, after fees, vs a random pick."""

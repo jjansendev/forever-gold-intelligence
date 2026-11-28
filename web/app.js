@@ -3494,7 +3494,7 @@ route("scorecard", "Signal Scorecard", async () => {
   const st = { win: "ok", loss: "bad", pending: "", "no data": "" };
   return h("div", { class: "grid" },
     h("div", { class: "grid g3" },
-      card("Hit rate", h("div", { class: "kpi" }, d.hit_rate === null ? "n/a" : pct(d.hit_rate)), h("div", { class: "sub" }, `${d.wins} of ${d.evaluated} signals older than ${d.horizon_days} days`)),
+      card(`Up after ${d.horizon_days} days`, h("div", { class: "kpi" }, d.hit_rate === null ? "n/a" : pct(d.hit_rate)), h("div", { class: "sub" }, `${d.wins} of ${d.evaluated} signals, judged at the horizon after the cut` + (d.hindsight_rate == null ? "" : ` (hindsight best: ${pct(d.hindsight_rate)}, optimistic)`))),
       card(`Median return after ${d.horizon_days} days`, h("div", { class: "kpi" }, d.median_return === null ? "n/a" : trend(d.median_return)), h("div", { class: "sub" }, `after the ${pct(d.cut_rate)} cut`)),
       card("Signals recorded", h("div", { class: "kpi" }, String(d.signals.length)), h("div", { class: "sub" }, "from the Alerts feature"))),
     h("p", { class: "note" }, d.note),
@@ -3503,7 +3503,7 @@ route("scorecard", "Signal Scorecard", async () => {
       { key: "title", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_key }, r.title) },
       { key: "entry", label: "Price then", num: true, render: (r) => money(r.entry) },
       { key: "price_at_horizon", label: `After ${d.horizon_days}d`, num: true, render: (r) => money(r.price_at_horizon) },
-      { key: "best_price", label: "Best within", num: true, render: (r) => money(r.best_price ?? r.best_so_far) },
+      { key: "best_price", label: "Best within (hindsight)", num: true, render: (r) => money(r.best_price ?? r.best_so_far) },
       { key: "return_at_horizon", label: "Return", num: true, render: (r) => r.return_at_horizon === undefined ? "" : trend(r.return_at_horizon) },
       { key: "status", label: "Result", render: (r) => h("span", { class: "pill " + (st[r.status] || "") }, r.status) }],
       d.signals, { id: "scorecard", sort: { key: "at", asc: false }, empty: "No BUY signals recorded yet. They're recorded by the Alerts feature from now on." }),

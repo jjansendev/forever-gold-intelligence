@@ -228,7 +228,8 @@ def build(svc, now: int | None = None) -> dict:
         mk["recipes"] = rec
         _extras(svc, m, kind, mk, None)
         out["markets"][kind] = mk
-    for r in repo.query("SELECT item_id, MIN(price) p FROM vendor_price GROUP BY item_id"):
+    # "Vendor sells for": unlimited stock at a gold price only (GI-044: not limited-stock items, not 0c tokens)
+    for r in repo.query("SELECT item_id, MIN(price) p FROM vendor_price WHERE limited=0 AND price>0 GROUP BY item_id"):
         if r["p"]:
             out["vendor"][int(r["item_id"])] = int(r["p"])
     _extras(svc, None, None, None, out)
