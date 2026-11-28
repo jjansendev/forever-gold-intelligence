@@ -20,7 +20,7 @@ def setup(auctions):
     cid = repo.upsert_character("Grukk", "us", faction="horde", home_market_id=MK)
     repo.upsert_item(2770, name="Copper Ore", source="addon", updated_at=T0)
     for item, qty, buyout, seen, left, aid in auctions:
-        repo.conn.execute("INSERT INTO own_auction VALUES (?,?,?,?,?,?,?,?,?,?)",
+        repo.conn.execute("INSERT INTO own_auction (character_id, house, market_id, auction_id, item_id, quantity, buyout, status, time_left_s, seen_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                           (cid, "f", MK, aid, item, qty, buyout, 0, left, seen))
     repo.commit()
     return repo

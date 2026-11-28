@@ -31,10 +31,12 @@ end
 -- GoldIntelDB.account.evicted, so a loss is never silent.
 local DEFAULT_SCAN_BYTES = 32 * 1024 * 1024
 
+local sizeOf = setmetatable({}, { __mode = "k" })     -- scan -> bytes (not saved; a stored scan doesn't change)
 function ns.scanBytes(sc)
-  if sc._bytes then return sc._bytes end
+  if sizeOf[sc] then return sizeOf[sc] end
   local n = 64
   for _, row in ipairs(sc.entries or {}) do n = n + #row + 6 end
+  sizeOf[sc] = n
   return n
 end
 
