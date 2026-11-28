@@ -465,6 +465,43 @@ def _int_keys(o):
     return o
 
 
+def _shift_field(row: str, i: int, shift_s: int) -> str:
+    """Field i (0-based) of a comma row is an age in minutes at the build: make it the age at the
+    build + shift_s seconds (blank stays blank: that row is dated by the house's newest scan)."""
+    f = row.split(",")
+    if len(f) <= i or not f[i].isdigit():
+        return row
+    f[i] = str((int(f[i]) * 60 + shift_s) // 60)
+    return ",".join(f)
+
+
+def rebase_ages(data: dict, shift_s: int) -> None:
+    """Every `ag` under markets counts minutes back from the file's `t` (Data.lua D.rowAge: ag * 60 +
+    the file's age). The quick write keeps those rows from the full build but moves `t` on by shift_s,
+    so without this an item, recipe, deal or Neutral/Faction row looked shift_s younger in game. The
+    cache keeps the build's own ages, so repeated quick writes never add up. Shopping rows are rebuilt
+    at the quick write and the cart is user state: neither is touched."""
+    if shift_s <= 0:
+        return
+    for mk in (data.get("markets") or {}).values():
+        if not isinstance(mk, dict):
+            continue
+        items = mk.get("items")
+        if isinstance(items, dict):            # mv,min,dpd,med,sig,code,lo,cf,days,ag,rs
+            for k, row in items.items():
+                if isinstance(row, str) and row.count(",") >= 9:
+                    items[k] = _shift_field(row, 9, shift_s)
+        recs = mk.get("recipes")
+        if isinstance(recs, dict):             # cost,profit,output,conf,code,ag
+            for k, row in recs.items():
+                if isinstance(row, str) and row.count(",") >= 5:
+                    recs[k] = _shift_field(row, 5, shift_s)
+        for lst in ("deals", "cross"):         # these also carry `ob` (absolute), which newer addons prefer
+            for r in mk.get(lst) or []:
+                if isinstance(r, dict) and isinstance(r.get("ag"), int):
+                    r["ag"] = (r["ag"] * 60 + shift_s) // 60
+
+
 def quick_write(db_path: str, out_path: Path, now: int | None = None) -> dict | None:
     """Rewrite the file from the last full build with your current cart, shopping list, rules and
     plans. None when there's no full build to start from (then a full build is needed)."""
@@ -484,7 +521,10 @@ def quick_write(db_path: str, out_path: Path, now: int | None = None) -> dict | 
         for k in USER_KEYS:
             data.pop(k, None)
         data.update(user_state(svc, now))
+        built = data.get("t")
         data["t"] = now // 1000
+        if isinstance(built, int):
+            rebase_ages(data, data["t"] - built)
         data["v"] = FORMAT                        # a cache from an older build: only ack's shape changed
         data.setdefault("ext", {"v": EXT_VERSION})
         for kind, mk in (data.get("markets") or {}).items():

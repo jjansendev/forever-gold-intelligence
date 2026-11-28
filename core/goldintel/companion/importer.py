@@ -607,6 +607,28 @@ def trim_cart_done(done: dict) -> dict:
     return dict(sorted(done.items(), key=lambda kv: -int(kv[1] or 0))[:CART_DONE_MAX])
 
 
+# the groups and sell destinations the app's cart accepts (api/server.py CART_GROUPS / save_cart)
+_CART_GROUPS = ("cross", "flip", "swing", "event", "craft", "shuffle", "disenchant", "vendor", "vendor_ah", "item", "upgrade")
+_CART_TO = ("neutral", "alliance", "horde", "vendor", "")
+
+
+def _cart_add_route(a: dict, at: str) -> tuple[str, str, int, str]:
+    """(group, sell house, sell price each, why) of an in-game cart addition, validated like the app's own
+    cart save: a tab (Deals & flips) sends g/to/s/w; anything missing or invalid falls back to a plain
+    "item" line with no sell house, so a malformed entry is still kept, never dropped."""
+    g, to, w = a.get("g"), a.get("to"), a.get("w")
+    group = g if isinstance(g, str) and g in _CART_GROUPS and g != "vendor_ah" else "item"   # vendor_ah buys at a vendor, not here
+    to = to if isinstance(to, str) and to in _CART_TO else ""
+    if group == "cross" and (to == at or to not in ("neutral", "alliance", "horde")):
+        group, to = "item", ""            # a cross line needs another house to sell at
+    if group == "item":
+        to = ""                           # a hand-picked line has no sell destination in the app's cart
+    s = a.get("s")
+    sell = int(s) if isinstance(s, (int, float)) and not isinstance(s, bool) and 0 < s < 10**12 else 0
+    why = w.strip()[:60] if isinstance(w, str) and w.strip() else "added in game"
+    return group, to, sell, why
+
+
 def _import_cart(ctx: _Ctx, db: dict) -> None:
     repo = ctx.repo
     # items added to the cart in game (right-click > Add to cart): into the app's cart once
@@ -631,8 +653,9 @@ def _import_cart(ctx: _Ctx, db: dict) -> None:
                 done[k] = now
                 continue
             name = (repo.items([iid]).get(iid) or {}).get("name") or ""
-            cart.append({"k": k, "id": iid, "q": min(q, 10_000), "max": mx, "from": at, "to": "", "sell": 0,
-                         "name": name[:80], "group": "item", "why": "added in game"})
+            group, to, sell, why = _cart_add_route(a, at)
+            cart.append({"k": k, "id": iid, "q": min(q, 10_000), "max": mx, "from": at, "to": to, "sell": sell,
+                         "name": name[:80], "group": group, "why": why})
             have.add(k)
         if full:
             ctx.rep.warnings.append(f"cart full ({MAX_CART} lines): {full} item(s) added in game were not added")

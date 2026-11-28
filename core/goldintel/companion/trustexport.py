@@ -15,7 +15,8 @@ Item rows (format minor 1) append to the five legacy fields; old addons read onl
   lo    demand lo80 (units/day), + trust letter g/r/p unless it is the house's default
   cf    confidence, percent (0-100)
   days  N: the days of history behind the median ("N-day median", never "30-day" from 3 days)
-  ag    age of the quote in minutes when the file was written (blank: the house's newest scan, `t`)
+  ag    age of the quote in minutes at the file's `t` (blank: the house's newest scan, `t`); the quick
+        write re-bases it when it moves `t` on (datafile.rebase_ages)
   rs    resale: the app's sell quote (blank: same as mv)
 A blank code, cf, days or demand letter means the house's most common value, written once per house as
 markets[kind].tr = {c=, cf=, days=, dt=} (that keeps the file within a few % of its old size; GI-040).
