@@ -598,7 +598,7 @@ class App:
             return s.leveling(self.market(s, q, True), _int(q, "character") or None, q.get("profession", ""),
                               _int(q, "target", 150), current=int(cur) if cur and cur.isdigit() else None,
                               known_only=q.get("known_only") == "1",
-                              credit=q.get("credit") if q.get("credit") in ("none", "vendor", "ah") else "vendor",
+                              credit=q.get("credit") if q.get("credit") in ("none", "vendor", "ah", "de", "best") else "vendor",
                               exclude={int(x) for x in (q.get("exclude") or "").split(",") if x.strip().isdigit()},
                               objective=q.get("objective") if q.get("objective") in ("gold", "crafts", "balanced") else "gold")
         except ValueError as e:

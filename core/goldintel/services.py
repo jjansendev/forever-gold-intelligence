@@ -1844,6 +1844,8 @@ class Services:
         def vendor_sell(i):
             return (item_info.get(i) or {}).get("vendor_sell") or (cat_items.get(i) or {}).get("sell") or 0
 
+        made_value = self._leveling_made_values(market_id, character_id, profession, cut, sell_side, item_info,
+                                                cat_items, vendor_sell)
         cands, excluded, price_src = [], [], {}
         for r in rows:
             rid = r["recipe_id"]
@@ -1884,7 +1886,9 @@ class Services:
                                  + ", ".join(self._iname(i, item_info, cat_items) for i in missing), "missing": missing})
                 continue
             value = 0
-            if r["makes_item"] and credit != "none":
+            if r["makes_item"] and credit in ("de", "best"):
+                value = made_value(r["makes_item"], r["makes_qty"] or 1, credit)["credit"]
+            elif r["makes_item"] and credit != "none":
                 qty = r["makes_qty"] or 1
                 v = vendor_sell(r["makes_item"])
                 if credit == "ah":
@@ -1919,6 +1923,12 @@ class Services:
         mining, poisons = profession.lower() == "mining", profession.lower() == "poisons"
         plan = route(cands, start, target, objective=objective, gather=mining_nodes() if mining else None,
                      ranks=[] if poisons else None)
+        makes = {c.recipe_id: c.makes for c in cands}
+        for leg in plan["legs"]:
+            mk = makes.get(leg["recipe_id"]) if leg.get("kind") == "craft" else None
+            if mk and mk[0]:
+                leg["made"] = made_value(mk[0], mk[1] or 1, credit)
+                leg["made"]["counted"] = min(leg["credit_per_craft"], leg["cost_per_craft"])
         ids = set(plan["shopping"]) | {m for e in excluded for m in e.get("missing", [])}
         names = {str(i): self._iname(i, item_info, cat_items) for i in ids}
         shopping = []
@@ -1962,9 +1972,76 @@ class Services:
                     "costs are expected values: luck changes how many crafts each point takes",
                     {"none": "made items are counted as worth nothing",
                      "vendor": "made items are counted at their vendor price (you can always sell them there)",
-                     "ah": "made items are counted at their AH value after the cut (selling them isn't guaranteed)"}[credit],
+                     "ah": "made items are counted at their AH value after the cut (selling them isn't guaranteed)",
+                     "de": "made weapons and armour (uncommon or better) are counted at the expected value of "
+                           "disenchanting them: each material's average yield x its price here (after the AH cut "
+                           "unless you'd keep them for Enchanting); items that don't disenchant count as nothing",
+                     "best": "each made item is counted at the best of vendor, AH (after the cut) and disenchant"}[credit],
+                    "a made item's credit only lowers its craft's cost to zero: profit from selling it isn't counted"
+                    if credit != "none" else "made items are kept: no credit",
                     "materials not on a vendor or the AH can't be priced, so recipes needing them are left out",
                 ]}
+
+    def _leveling_made_values(self, market_id, character_id, profession, cut, sell_side, item_info, cat_items,
+                              vendor_sell):
+        """For the Profession Planner: made item -> vendor / AH / disenchant value (each with its basis)
+        and the credit for the plan's choice (crafting/madecredit.py). Cached per item."""
+        from .crafting.madecredit import METHOD_LABEL, de_value, item_facts, pick
+        from .market.disenchant import ClassicDisenchantTable, table_for
+        table = table_for(self.repo)
+        table_label = ("Classic disenchant table (built in; Forever may differ)" if isinstance(table, ClassicDisenchantTable)
+                       else "Everloot's player-reported disenchant results")
+        ench = None
+        if character_id:
+            pid = self.repo.profession_id("Enchanting")
+            row = next((p for p in self.repo.character_professions(character_id) if p["profession_id"] == pid), None)
+            ench = row["skill"] if row else None
+        # leveling Enchanting now, or the character has it: they may keep the materials
+        keep = profession.lower() == "enchanting" or ench is not None
+        price_cache: dict = {}
+        from .crafting.valuation import LastSeenProvider
+        last_seen = LastSeenProvider(self.h, market_id, self.clock())
+
+        def mat_price(i):
+            # market value now (spike-guarded), else the 30-day median, else the last price seen (<= 14 days,
+            # labelled with its age): the same order the planner buys materials by
+            if i not in price_cache:
+                price_cache[i] = sell_side.price(i) or last_seen.price(i)
+            return price_cache[i]
+
+        mat_names: dict = {}
+
+        def mname(i):
+            if i not in mat_names:
+                info = self.repo.items([i]).get(i)
+                mat_names[i] = (info or {}).get("name") or (cat_items.get(i) or {}).get("name") or f"item {i}"
+            return mat_names[i]
+
+        cache: dict = {}
+
+        def value(item_id, qty, mode):
+            key = (item_id, qty)
+            if key not in cache:
+                facts = item_facts(item_info.get(item_id), cat_items.get(item_id))
+                v = vendor_sell(item_id) or None
+                sp = sell_side.price(item_id)
+                ah = {"each_gross": sp.value, "each": int(sp.value * (1 - cut)), "value": int(sp.value * (1 - cut)) * qty,
+                      "basis": f"{METHOD_LABEL.get(sp.method, sp.method)}, after the {round(cut * 100)}% AH cut",
+                      "observed_at": sp.observed_at} if sp else None
+                de = de_value(facts, qty, table, mat_price, cut=cut, keep_mats=keep, enchanting_skill=ench, names=mname)
+                de["table"] = table_label
+                cache[key] = {"item_id": item_id, "name": self._iname(item_id, item_info, cat_items), "qty": qty,
+                              "quality": facts.get("quality"), "item_level": facts.get("item_level"),
+                              "vendor": {"each": v, "value": v * qty, "basis": "vendor sell price (game data)"} if v else None,
+                              "ah": ah, "ah_note": None if ah else "no AH price for it at this house",
+                              "de": de}
+            d = dict(cache[key])
+            d["mode"] = mode
+            d["used"], d["credit"] = pick(mode, (d["vendor"] or {}).get("value"), (d["ah"] or {}).get("value"),
+                                          d["de"]["value"])
+            return d
+
+        return value
 
     def _iname(self, i, item_info, cat_items) -> str:
         return ((item_info.get(i) or {}).get("name") or (cat_items.get(i) or {}).get("name") or f"item {i}")

@@ -68,6 +68,9 @@ class Leg:
     reagents: dict = field(default_factory=dict)
     kind: str = "craft"               # craft | gather
     alt: str | None = None            # Mining: the node that also gives points here ("or mine ...")
+    credit_per_craft: int = 0         # what each craft's product is worth to you (the plan's choice)
+    gross_cost: int = 0               # materials for the expected crafts, before that credit
+    credit_total: int = 0             # credit counted: gross_cost - expected_cost (never above the materials)
 
 
 def colour(b: SkillBands, s: int) -> str:
@@ -113,7 +116,7 @@ def route(cands: list[Candidate], current: int, target: int, *, objective: str =
     learned: set[int] = {c.recipe_id for c in cands if c.learn in ("known", "auto")}
     legs: list[Leg] = []
     shopping: dict[int, float] = {}
-    total, learn_total, blocked = 0.0, 0, None
+    total, learn_total, blocked, gross = 0.0, 0, None, 0.0
     for s in range(current, target):
         opts = []
         for c in cands:
@@ -147,6 +150,8 @@ def route(cands: list[Candidate], current: int, target: int, *, objective: str =
         _, _, c, p = best
         crafts = 1 / p
         point_cost = max(0, c.cost - c.credit) * crafts
+        point_gross = c.cost * crafts
+        gross += point_gross
         if c.recipe_id not in learned:
             learned.add(c.recipe_id)
             learn_total += c.learn_cost
@@ -159,10 +164,12 @@ def route(cands: list[Candidate], current: int, target: int, *, objective: str =
             leg.skill_to = s + 1
             leg.expected_crafts += crafts
             leg.expected_cost += round(point_cost)
+            leg._gross = getattr(leg, "_gross", 0.0) + point_gross
         else:
             leg = Leg(s, s + 1, c.recipe_id, c.name, colour(c.bands, s), crafts, round(point_cost), c.cost,
                       c.learn, c.learn_cost if new_learn else 0, c.learn_note, c.orange_estimated,
-                      (c.bands.orange, c.bands.yellow, c.bands.green, c.bands.grey))
+                      (c.bands.orange, c.bands.yellow, c.bands.green, c.bands.grey), credit_per_craft=c.credit)
+            leg._gross = point_gross
             if g is not None:
                 leg.alt = f"or {g[0].name[0].lower()}{g[0].name[1:]} ({colour(g[0].bands, s)} at {s})"
             legs.append(leg)
@@ -170,6 +177,9 @@ def route(cands: list[Candidate], current: int, target: int, *, objective: str =
             leg.reagents[item] = leg.reagents.get(item, 0) + q * crafts
             shopping[item] = shopping.get(item, 0) + q * crafts
     for leg in legs:
+        if hasattr(leg, "_gross"):
+            leg.gross_cost = round(leg.__dict__.pop("_gross"))
+            leg.credit_total = max(0, leg.gross_cost - leg.expected_cost)
         leg.expected_crafts = round(leg.expected_crafts, 1)
         leg.reagents = {k: round(v, 1) for k, v in leg.reagents.items()}
     ranks = [{"cap": cap, "rank": name, "train_at": at, "level": lvl}
@@ -179,5 +189,6 @@ def route(cands: list[Candidate], current: int, target: int, *, objective: str =
             "objective": objective, "crafts": round(sum(leg.expected_crafts for leg in crafted), 1),
             "gather_points": sum(leg.skill_to - leg.skill_from for leg in legs if leg.kind == "gather"),
             "legs": [leg.__dict__ for leg in legs], "materials_cost": round(total), "learn_cost": learn_total,
-            "total_cost": round(total) + learn_total, "shopping": {k: round(v, 1) for k, v in shopping.items()},
+            "total_cost": round(total) + learn_total,
+            "gross_cost": round(gross), "credit_total": max(0, round(gross) - round(total)), "net_cost": round(total), "shopping": {k: round(v, 1) for k, v in shopping.items()},
             "ranks": ranks}
