@@ -93,3 +93,56 @@ def test_rekey_history_moves_old_keys_and_rebuilds_their_days():
     assert out["rows"] == 2 and out["keys"] == 2
     assert {r["item_key"] for r in repo.query("SELECT DISTINCT item_key FROM auction_observation")} == {"10057|bz:12718;"}
     assert repo.one("SELECT snapshots FROM price_daily WHERE item_key='10057|bz:12718;' AND day=?", (day,))["snapshots"] == 2
+
+
+def _old_keys_db(path=None):
+    repo = SQLiteRepository(path) if path else SQLiteRepository()
+    repo.upsert_market(canonical_market("us", "pvp", "horde"))
+    ing = IngestService(repo, clock=lambda: NOW + DAY)
+    day = NOW // DAY
+    for k, (mod, price) in enumerate(((5239, 500), (5251, 600))):
+        obs = [{"item_id": 10057, "variant": f"bz:12718;28={mod}", "quantity": 1, "unit_buyout": price, "auction_ref": f"r{k}"}]
+        ing.import_bytes("addon", json.dumps({"observed_at": day * DAY + k * 3_600_000, "complete": True,
+                                              "observations": obs}).encode(), parser="json", market_id=MK)
+    return repo
+
+
+def test_auto_rekey_runs_once_after_a_backup(tmp_path):
+    """GI-033: the re-key runs by itself once per database, only after a backup, in write slices."""
+    db = str(tmp_path / "g.db")
+    repo = _old_keys_db(db)
+    calls, turns = [], []
+    ok = lambda p, reason: calls.append(reason) or {"state": "ok", "name": "b1"}
+    import contextlib
+
+    def turn(what):
+        turns.append(what)
+        return contextlib.nullcontext()
+    res = variants.auto_rekey(db, repo, backup=ok, now=lambda: 7, turn=turn)
+    assert res["state"] == "done" and res["rows"] == 2 and res["backup"] == "b1" and calls == ["rekey-variants"]
+    assert "rekey variants" in turns
+    assert {r["item_key"] for r in repo.query("SELECT DISTINCT item_key FROM auction_observation")} == {"10057|bz:12718;"}
+    again = variants.auto_rekey(db, repo, backup=ok)
+    assert again["state"] == "already" and calls == ["rekey-variants"]          # once: no second backup or pass
+
+
+def test_auto_rekey_waits_without_a_backup_and_stamps_clean_databases(tmp_path):
+    db = str(tmp_path / "g.db")
+    repo = _old_keys_db(db)
+    res = variants.auto_rekey(db, repo, backup=lambda p, r: {"state": "skipped", "reason": "low_disk", "detail": "disk"})
+    assert res["state"] == "waiting" and res["reason"] == "disk"
+    assert repo.get_setting(variants.REKEY_SETTING) is None                      # tried again next start
+    assert repo.one("SELECT COUNT(*) n FROM auction_observation WHERE item_key LIKE '%28=%'")["n"] == 2   # untouched
+    clean = SQLiteRepository()
+    called = []
+    out = variants.auto_rekey(":memory:", clean, backup=lambda p, r: called.append(1))
+    assert out["state"] == "nothing" and not called and clean.get_setting(variants.REKEY_SETTING)["rows"] == 0
+
+
+def test_rekey_goes_by_market_and_key(monkeypatch):
+    """Every update uses the raw listings' (market_id, item_key, ...) index, not a scan per key."""
+    repo = _old_keys_db()
+    plans = [r["detail"] for r in repo.query("EXPLAIN QUERY PLAN UPDATE auction_observation SET item_key=? WHERE market_id=? AND item_key=?",
+                                      ("a", MK, "b"))]
+    assert any("ix_obs_item_time" in p for p in plans), plans
+    assert variants.rekey_history(repo, chunk=1)["rows"] == 2

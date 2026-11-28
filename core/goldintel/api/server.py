@@ -2075,6 +2075,8 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
         JOBS.start(db_path)
     if worker_enabled("GOLDINTEL_INDEX_BUILD"):
         threading.Thread(target=_batch_ref_index, args=(db_path,), name="goldintel-obsindex", daemon=True).start()
+    if worker_enabled("GOLDINTEL_REKEY_VARIANTS"):
+        threading.Thread(target=_rekey_variants, args=(db_path,), name="goldintel-rekey", daemon=True).start()
     if worker_enabled("GOLDINTEL_MAINTENANCE"):
         App.maintenance_worker = MaintenanceWorker(db_path)
         App.maintenance_worker.start()
@@ -2298,6 +2300,7 @@ WORKER_SWITCHES = {
     "GOLDINTEL_BACKFILLS": "one-off demand / supply-flow / hour-of-day backfills at start",
     "GOLDINTEL_POSTCOMMIT": "post-commit jobs (rollups and calibration after imports; off = inline)",
     "GOLDINTEL_INDEX_BUILD": "one-off (batch_id, auction_ref) index on old databases at start",
+    "GOLDINTEL_REKEY_VARIANTS": "one-off move of listings to the canonical variant keys after an update (backup first)",
     "GOLDINTEL_LOCK_WATCHDOG": "log of write transactions held open for long",
     "GOLDINTEL_SYNC": "scheduled Blizzard sync (needs Blizzard keys)",
     "GOLDINTEL_UPDATE_CHECK": "update checks",
@@ -2326,6 +2329,28 @@ def _batch_ref_index(db_path: str) -> None:
         log.info("observation index: %s", res)
     except Exception as e:  # noqa: BLE001
         log.warning("observation index not built: %s", e)
+    finally:
+        repo.close()
+
+
+def _rekey_variants(db_path: str) -> None:
+    """One-off after updating (GI-033): listings stored under the old per-auction variant keys move to the
+    canonical keys, after a backup, in background write slices (ingest/variants.auto_rekey). Not done
+    (no backup possible) -> tried again at the next start."""
+    from ..ingest.variants import auto_rekey
+    from ..writer import background
+    time.sleep(20)                       # after the start-up work (index, backfills) has had its turn
+    try:
+        repo = SQLiteRepository(db_path)
+    except Exception as e:  # noqa: BLE001 - tried again at the next start
+        log.warning("variant re-key skipped: %s", e)
+        return
+    try:
+        res = auto_rekey(db_path, repo, turn=lambda what: background(what, conn=repo.conn))
+        if res["state"] in ("done", "waiting"):
+            log.info("variant re-key: %s", res)
+    except Exception as e:  # noqa: BLE001 - leaves the stamp unset: tried again at the next start
+        log.warning("variant re-key failed: %s", e)
     finally:
         repo.close()
 
