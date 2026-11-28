@@ -61,7 +61,7 @@ local function buyHouse(r, house) return r.at or house end
 -- Add to the in-game cart for the row's buy house (not a press: no AH request). Here it is the shared
 -- ns.cartAddLocal; for another house (a Neutral <-> Faction row bought at the other house) the same
 -- entry is written for that house, so the cart and the app put it where it is bought.
-local function addToCart(r, q, max, at, to, group)
+local function addToCart(r, q, max, at, to, group, sell)
   if not r.item or not max or max <= 0 then return end
   q = math.max(1, q or 1)
   local c
@@ -79,7 +79,7 @@ local function addToCart(r, q, max, at, to, group)
       q, ns.itemName(r.item), HOUSE[at] or tostring(at), ns.money(max)))
     ns.emit("AHPANEL")
   end
-  if c then c.to, c.g, c.w = to or "", group, "Deals & flips tab" end
+  if c then c.to, c.g, c.w, c.s = to or "", group, "Deals & flips tab", sell end
   return c
 end
 
@@ -153,7 +153,7 @@ local function makeTable(pg, v)
     tooltip = flipTip
     actions = {
       { label = "Cart", kind = "cart", width = 40, tip = "Add to your cart for this house (up to the Buy <= price)",
-        run = function(r) addToCart(r, r.u, r.b, house(), house(), "flip") end, enabled = function(r) return r.b ~= nil end },
+        run = function(r) addToCart(r, r.u, r.b, house(), house(), "flip", r.s) end, enabled = function(r) return r.b ~= nil end },
       { label = "Search", kind = "ah", width = 52, tip = "Search the AH for it (one search). Then Buy buys under the limit.",
         run = function(r) search(r, r.b, r.u) end, enabled = function(r) return canSearch(r, house()) end },
     }
@@ -164,7 +164,7 @@ local function makeTable(pg, v)
     tooltip = crossTip
     actions = {
       { label = "Cart", kind = "cart", width = 40, tip = "Add to your cart for the house you buy it at (the app's cart limit)",
-        run = function(r) addToCart(r, r.u, r.cm or r.b, r.at, r.to, "cross") end, enabled = function(r) return (r.cm or r.b) ~= nil end },
+        run = function(r) addToCart(r, r.u, r.cm or r.b, r.at, r.to, "cross", r.s) end, enabled = function(r) return (r.cm or r.b) ~= nil end },
       { label = "Search", kind = "ah", width = 52, tip = "Search the AH for it (one search), at the house you buy it at",
         run = function(r) search(r, r.cm or r.b, r.u) end, enabled = function(r) return canSearch(r, house()) end },
     }
@@ -175,7 +175,7 @@ local function makeTable(pg, v)
     tooltip = toVendorTip
     actions = {
       { label = "Cart", kind = "cart", width = 40, tip = "Add to your cart for this house (to sell to a vendor)",
-        run = function(r) addToCart(r, r.u, r.b, house(), "vendor", "vendor") end, enabled = function(r) return r.b ~= nil end },
+        run = function(r) addToCart(r, r.u, r.b, house(), "vendor", "vendor", r.vs) end, enabled = function(r) return r.b ~= nil end },
       { label = "Search", kind = "ah", width = 52, tip = "Search the AH for it (one search). Then Buy buys under the limit.",
         run = function(r) search(r, r.b, r.u) end, enabled = function(r) return canSearch(r, house()) end },
     }

@@ -437,6 +437,37 @@ def test_cart_items_added_in_game_reach_the_app(app):
     assert d["cart"][0]["k"] == "g1795" and d["app"].startswith("http://127.0.0.1:")
 
 
+def test_cart_lines_from_a_tab_keep_their_group_sell_house_and_price(app):
+    """Deals & flips adds flip/cross/vendor lines in game with g/to/s/w: they reached the app as a bare
+    "item" line with no sell house (and so no profit). Kept now, validated like the app's own cart save."""
+    repo = app.services().repo
+    repo.set_setting("cart", [])
+    repo.commit()
+    from goldintel.companion.importer import import_export
+    from goldintel.cartcheck import profit_of
+    e = ('{ ["k"] = "%s", ["id"] = 2589, ["q"] = 5, ["max"] = 100, ["at"] = "%s", ["to"] = "%s", ["g"] = "%s", '
+         '["s"] = %s, ["w"] = "Deals & flips tab" }')
+    rows = [e % ("f1", "horde", "horde", "flip", "150"),            # flip: sell here
+            e % ("x1", "neutral", "horde", "cross", "200"),         # cross: buy Neutral, sell Horde
+            e % ("v1", "horde", "vendor", "vendor", "120"),         # to a vendor
+            e % ("x2", "horde", "horde", "cross", "200"),           # invalid cross (same house): plain item
+            e % ("b1", "horde", "moon", "bogus", "1e400"),          # bogus group/house/price: plain item
+            e % ("n1", "horde", "alliance", "item", "-5")]          # an item line has no sell house
+    sv = ('GoldIntelDB = { ["schema"] = 1, ["cartAdd"] = { %s } }' % ", ".join(rows)).encode()
+    import_export(repo, sv)
+    cart = {c["k"]: c for c in repo.get_setting("cart")}
+    got = {k: (c["group"], c["from"], c["to"], c["sell"]) for k, c in cart.items()}
+    assert got == {"f1": ("flip", "horde", "horde", 150), "x1": ("cross", "neutral", "horde", 200),
+                   "v1": ("vendor", "horde", "vendor", 120), "x2": ("item", "horde", "", 200),
+                   "b1": ("item", "horde", "", 0), "n1": ("item", "horde", "", 0)}
+    assert cart["f1"]["why"] == "Deals & flips tab"
+    # the sell house now gives a profit: sell * (1 - that house's AH cut) - price; a vendor pays sell - price
+    from goldintel.cartcheck import _cut
+    line = dict(cart["f1"], price=100)
+    assert profit_of(line)[0] == round(150 * (1 - _cut("horde")) - 100)
+    assert profit_of(dict(cart["v1"], price=100))[0] == 20
+
+
 def test_cart_line_deleted_in_the_app_is_not_brought_back_by_the_game(app):
     """GI-068: the in-game copy of an addition (not yet pruned) re-added a line you deleted in the app,
     and additions over the 100-line cap were re-sent forever."""

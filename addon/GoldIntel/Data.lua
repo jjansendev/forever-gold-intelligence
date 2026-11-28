@@ -74,6 +74,18 @@ function D.age(kind)
   return math.max(0, ns.now() - m.t)
 end
 
+-- The app found no verified market for this house kind and shows a Blizzard house instead (app:
+-- datafile.unverified_houses): its house id, else nil. That house may not be the one you stand at.
+function D.unverified(kind)
+  local m = D.market(kind)
+  return m and tonumber(m.uv) or nil
+end
+-- " · unverified house 114" (or "") for headers and status lines
+function D.unverifiedNote(kind)
+  local h = D.unverified(kind)
+  return h and (" · unverified house " .. h) or ""
+end
+
 -- A scan older than this is not a current price (the app's NEWEST_SCAN_MAX, market/history.py).
 D.LIVE_MAX = 12 * 3600
 -- true when the house has no current scan in the file (cur = 0, or the newest scan is too old)
@@ -642,7 +654,9 @@ end)
 -- Whether the item is a commodity comes from the item key (C_AuctionHouse.GetItemKeyInfo().isCommodity;
 -- GetItemCommodityStatus needs a bag slot, which a listed auction doesn't have). nil while the game
 -- hasn't loaded the key yet: the caller then re-reads on ITEM_KEY_ITEM_INFO_RECEIVED instead of
--- guessing. UNVERIFIED on Forever (client check C-06).
+-- guessing. Seen in the client (2026-11-28, Neutral AH): 326 Aquadynamic Fish Attractors listed at
+-- 4s 54c each read buyoutAmount 454, i.e. per unit (C-06). The app reads lines without a unit the same
+-- way (core/goldintel/market/owned.py).
 function ns.auctionIsCommodity(itemKey)
   local A = C_AuctionHouse
   local id = type(itemKey) == "table" and itemKey.itemID
@@ -658,12 +672,32 @@ function ns.ownedAuctionPrice(a)
   local raw = tonumber(a and a.buyoutAmount)
   if not raw or raw <= 0 or ns.isSecret(raw) then return nil, nil, false end
   local commodity = ns.auctionIsCommodity(a.itemKey)
-  if commodity == nil and qty > 1 and a.itemKey and GoldIntelDB and GoldIntelDB.items then
-    local cat = GoldIntelDB.items[a.itemKey.itemID]                  -- catalogue stack size: stackable = commodity
+  if commodity == nil and qty > 1 and a.itemKey then
+    -- the stack size, from the catalogue or the client's item cache: stackable = commodity
+    local id = a.itemKey.itemID
+    local cat = GoldIntelDB and GoldIntelDB.items and GoldIntelDB.items[id]
     local st = cat and tonumber(cat.stack)
+    if not st and type(id) == "number" then
+      local fn = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+      local ok, name, _, _, _, _, _, _, stack = ns.safe(fn, id)
+      if ok and name and not ns.isSecret(stack) then st = tonumber(stack) end
+    end
     if st then commodity = st > 1 end
   end
   if commodity then return raw, raw * qty, true end
   local unit = qty > 1 and math.floor(raw / qty) or raw
   return unit, raw, commodity ~= nil
+end
+
+-- One saved owned-auction line ('id,qty,buyout,status,timeLeft,auctionID[,unit]', AHButton.lua) of item
+-- `id` -> the whole auction's buyout, qty; nil for another item or no price. With a unit the buyout is
+-- the whole auction; without one it is the raw buyoutAmount: read as ns.ownedAuctionPrice does.
+function ns.ownedLineTotal(line, id)
+  local lid, qty, buyout, unit = string.match(tostring(line), "^(%d+),(%d+),(%d+),[^,]*,[^,]*,[^,]*,?(%d*)")
+  if not lid then lid, qty, buyout = string.match(tostring(line), "^(%d+),(%d+),(%d+)") end
+  lid, qty, buyout = tonumber(lid), tonumber(qty) or 1, tonumber(buyout)
+  if lid ~= id or not buyout or buyout <= 0 then return nil end
+  if unit and unit ~= "" then return buyout, qty end
+  local _, total = ns.ownedAuctionPrice({ quantity = qty, buyoutAmount = buyout, itemKey = { itemID = lid } })
+  return total, qty
 end

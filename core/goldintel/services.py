@@ -123,6 +123,9 @@ def _shared(fn):
         return out
     return wrap
 
+CATALOG_SOURCE = "catalog:recipes.json"      # a recipe from the shared data repo's recipe database
+
+
 class Services:
     def __init__(self, repo: SQLiteRepository, clock=now_ms) -> None:
         self.repo, self.h, self.clock = repo, HistoryService(repo), clock
@@ -560,7 +563,8 @@ class Services:
         """Every character's auctions at every house, as the addon last saw them: undercut or not, what
         they'd pay after the cut, against what you paid (Flip/Craft Tracker) and the market."""
         now = self.clock()
-        rows = self.repo.query("""SELECT a.*, c.name character FROM own_auction a JOIN character c USING (character_id)
+        rows = self.repo.query("""SELECT a.*, c.name character, c.guid character_guid FROM own_auction a
+                                  JOIN character c USING (character_id)
                                   ORDER BY a.seen_at DESC""")
         names = self.names([str(r["item_id"]) for r in rows])
         try:
@@ -570,11 +574,16 @@ class Services:
             paid = {}
         out, cache, tms = [], {}, {}
         from .market.expiry import DepositRisk
+        from .market.owned import commodity_status, resolve
         risk = DepositRisk(self.repo, now, FEES)
+        # a row the addon sent without a unit holds the game's raw buyoutAmount: per unit for a commodity,
+        # the whole auction otherwise; read with what the app knows about the item (market/owned.py)
+        commodity = commodity_status(self.repo, {r["item_id"] for r in rows
+                                                 if not r.get("unit_price") and (r["quantity"] or 1) > 1}, now)
         for r in rows:
             m, iid, qty = r["market_id"], r["item_id"], max(1, r["quantity"])
-            # the addon's explicit unit price when it sent one (GI-031); older rows: the whole buyout / quantity
-            unit = r.get("unit_price") or (r["buyout"] / qty if r["buyout"] else None)
+            price = resolve(r["buyout"], qty, r.get("unit_price"), commodity.get(iid))
+            unit, total = price["unit"], price["total"]
             a = None
             if m:
                 key = (m, iid)
@@ -588,15 +597,17 @@ class Services:
                 ahead = sum(l.quantity for l in current_listings(self.repo, m, str(iid), a.observed_at) if l.unit < unit)
             sold = r["status"] == 1
             undercut = (not sold) and cheapest is not None and unit is not None and cheapest < unit
-            net = round(r["buyout"] * (1 - cut)) if r["buyout"] else None
+            net = round(total * (1 - cut)) if total else None
             cost = paid.get(iid)
             from .market.demand import sizing
             from .market.demand import share as _dshare
             dpd = sizing(a.demand) if a else None
-            out.append({"character": r["character"], "character_id": r["character_id"], "auction_id": r["auction_id"],
+            out.append({"character": r["character"], "character_id": r["character_id"],
+                        "character_guid": r.get("character_guid"), "auction_id": r["auction_id"],
                         "house": "neutral" if r["house"] == "n" else "faction",
                         "market_id": m, "item_id": iid, "name": names.get(str(iid)), "quantity": qty,
-                        "buyout": r["buyout"], "unit": round(unit) if unit else None, "status": "sold" if sold else "active",
+                        "buyout": total, "unit": round(unit) if unit else None, "unit_basis": price["basis"],
+                        "status": "sold" if sold else "active",
                         "time_left_h": round(r["time_left_s"] / 3600, 1) if r["time_left_s"] else None,
                         "seen_at": r["seen_at"], "cheapest": cheapest, "undercut": undercut,
                         "undercut_by": round(unit - cheapest) if undercut else None, "units_ahead": ahead,
@@ -1849,14 +1860,38 @@ class Services:
                  sell_days: int = 3, max_share: float = 0.5, use_held: bool = True,
                  plan_profession: str | None = None, max_crafts: int | None = None,
                  include_unverified: bool = False, exclude: set[int] | None = None,
-                 prefer: set[int] | None = None, include_unlisted: bool = False) -> dict:
-        recipes = self.repo.recipes()
+                 prefer: set[int] | None = None, include_unlisted: bool = False, catalog: bool = False) -> dict:
+        """catalog: also rank the shared recipe database's recipes (recipe_catalog, from the data repo)
+        that no character of yours has shown the addon (the `recipe` table holds only those the addon
+        captured from an open profession window). Every row says `known` (one of your characters knows
+        it) and `recipe_source` ("addon" captured, "catalog" from the shared database). Crafted
+        materials are still costed only through the recipes you have, and the budget plan only plans
+        recipes you know."""
+        own = self.repo.recipes()
+        recipes = own
+        if catalog:
+            have = {r.recipe_id for r in own}
+            recipes = own + [r for r in self._catalog_recipes() if r.recipe_id not in have]
+        known_any = self.repo.known_recipe_ids()
         if character_id:
             known = self.repo.known_recipe_ids(character_id)
             recipes = [r for r in recipes if r.recipe_id in known]
-        reag, out = self._providers(market_id, method, user_costs, recipes=self.repo.recipes())
+        reag, out = self._providers(market_id, method, user_costs, recipes=own)
         res = rank(self.repo, self.h, recipes, market_id=market_id, now=self.clock(), reagent_prices=reag,
                    output_prices=out, fee_model=FEES, house_type=self.house_type(market_id), capital=capital)
+        src = {r.recipe_id: ("catalog" if r.source == CATALOG_SOURCE else "addon") for r in recipes}
+        mine = {r.recipe_id for r in own}
+        seen_rows: set[int] = set()
+        for lst in res.values():
+            for r in lst if isinstance(lst, list) else []:
+                if isinstance(r, dict) and "recipe_id" in r and id(r) not in seen_rows:
+                    seen_rows.add(id(r))
+                    rid = r["recipe_id"]
+                    r["recipe_source"] = src.get(rid, "addon")
+                    # captured by the addon = a character of yours had it in a profession window
+                    r["known"] = rid in known_any or rid in mine
+        res["catalog"] = {"included": catalog, "recipes": sum(1 for v in src.values() if v == "catalog"),
+                          "yours": sum(1 for v in src.values() if v == "addon")}
         names = self.names({str(x["item_id"]) for r in res["all"] for x in r["reagents"] + r["outputs"]})
         res["item_names"] = names
         res["method"] = method
@@ -1875,7 +1910,8 @@ class Services:
                            WHERE (? IS NULL OR s.character_id=?) GROUP BY s.item_id, c.name""", (character_id, character_id)):
                     held[r["item_id"]] = held.get(r["item_id"], 0) + r["q"]
                     held_by.setdefault(r["item_id"], {})[r["name"]] = r["q"]
-            pool = [r for r in res["all"] if not plan_profession or r["profession"] == plan_profession]
+            pool = [r for r in res["all"] if (not plan_profession or r["profession"] == plan_profession)
+                    and r.get("known", True)]          # never plan a craft none of your characters can make
             impact = self._shrink_and_impact(market_id, pool)
             bp = budget_plan(self.repo, self.h, market_id, self.clock(), pool, budget,
                              sell_days=sell_days, max_share=max_share, held=held, names=names, max_crafts=max_crafts,
@@ -1927,6 +1963,35 @@ class Services:
         res["missing_items"] = [{"item_id": i, "name": mnames.get(str(i)), "recipes": n,
                                  "professions": sorted(miss_prof[i])} for i, n in top]
         return res
+
+    def _catalog_recipes(self) -> list:
+        """The shared recipe database (recipe_catalog) as Recipes: those that make an item, of a
+        profession this app knows (source CATALOG_SOURCE, verification "catalog")."""
+        import json as _json
+        import logging
+        import math
+
+        from .crafting.profit import Output, Reagent, Recipe
+        log = logging.getLogger("goldintel.services")
+        profs = {r["name"].lower(): r["name"] for r in self.repo.query("SELECT name FROM profession")}
+        out = []
+        for r in self.repo.query("SELECT recipe_id, name, profession, reagents, makes_item, makes_qty FROM recipe_catalog "
+                                 "WHERE makes_item IS NOT NULL ORDER BY recipe_id"):
+            prof = profs.get((r["profession"] or "").lower())
+            if not prof:
+                continue                       # e.g. Poisons: not a profession the Crafting page prices
+            try:
+                reag = tuple(Reagent(int(i), int(q)) for i, q in _json.loads(r["reagents"] or "[]"))
+            except (TypeError, ValueError):
+                log.warning("recipe catalog: recipe %s has unreadable reagents; skipped", r["recipe_id"])
+                continue
+            if not reag:
+                continue
+            qty = float(r["makes_qty"] or 1)
+            out.append(Recipe(int(r["recipe_id"]), r["name"], prof, reag,
+                              (Output(int(r["makes_item"]), max(1, math.floor(qty)), max(1, math.ceil(qty)), qty),),
+                              None, CATALOG_SOURCE, "catalog"))
+        return out
 
     def _shrink_and_impact(self, market_id: str, pool: list[dict]) -> dict | None:
         """Budget plan inputs: demand borrowed from other houses for thin outputs (market/shrinkage.py),

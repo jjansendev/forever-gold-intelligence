@@ -43,8 +43,8 @@ def _rollback(conn) -> None:
     if conn is not None and conn.in_transaction:
         try:
             conn.rollback()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            log.warning("rollback after a failed user write: %s", exc)
 
 
 def user_write(repo, fn: Callable[[], Any], *, what: str = "change", lock: threading.Lock | None = None,
@@ -94,8 +94,8 @@ def user_write(repo, fn: Callable[[], Any], *, what: str = "change", lock: threa
             if conn is not None:
                 try:
                     conn.execute(f"PRAGMA busy_timeout = {DEFAULT_BUSY_MS}")
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("couldn't restore busy_timeout: %s", exc)
             WRITER.release()
             if lock is not None:
                 lock.release()

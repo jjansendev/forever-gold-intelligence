@@ -2277,7 +2277,8 @@ route("crafting", "Crafting Profits", async () => {
       return;
     }
     out.replaceChildren(table([
-      { key: "name", label: "Recipe", render: (r) => h("span", {}, r.name, priceChecks(r.checks)) }, { key: "profession", label: "Profession" },
+      { key: "name", label: "Recipe", render: (r) => h("span", {}, r.name, priceChecks(r.checks),
+        r.known === false ? [" ", h("span", { class: "pill warn", title: "None of your characters knows this recipe (it comes from the shared recipe database). Learn it before crafting." }, "not known")] : "") }, { key: "profession", label: "Profession" },
       { key: "material_cost", label: "Materials", num: true, render: (r) => money(r.material_cost) },
       { key: "net_revenue", label: "Net revenue", num: true, render: (r) => money(r.net_revenue), tip: "Sale value minus AH cut (and deposit if known)" },
       { key: "profit", label: "Profit", num: true, tip: "After the AH cut and the expected deposit cost; thin outputs at the shrunk price (raw price and effective sample size below it)", render: craftProfitCell },

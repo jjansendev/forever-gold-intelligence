@@ -130,8 +130,8 @@ def request_recipe_catalog(repo, now=now_ms) -> tuple[str | None, bool]:
             for fn in list(ON_DONE):
                 try:
                     fn()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("recipe catalog: a done-callback failed: %s", exc)
 
     threading.Thread(target=run, name="goldintel-recipes-download", daemon=True).start()
     return None, True

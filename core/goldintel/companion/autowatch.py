@@ -137,8 +137,8 @@ class AutoWatcher:
             try:
                 if repo is not None:
                     repo.set_setting("autowatch", {"path": p, "state": "busy", "error": str(e), "checked_at": now_ms()})
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log.warning("autowatch: couldn't record the postponed import: %s", exc)
             return None
         except Exception as e:  # noqa: BLE001 - a bad file must not stop the watcher
             log.error("import of %s failed: %s", p, e)
@@ -149,8 +149,8 @@ class AutoWatcher:
             try:
                 if repo is not None:
                     repo.set_setting("autowatch", {"path": p, "state": "error", "error": str(e), "checked_at": now_ms()})
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log.warning("autowatch: couldn't record the import error: %s", exc)
             if p and os.path.isfile(p):
                 st = os.stat(p)
                 self.last_sig = (p, st.st_mtime_ns, st.st_size)   # don't retry the same broken file
@@ -159,8 +159,8 @@ class AutoWatcher:
             if repo is not None:
                 try:
                     repo.close()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("autowatch: closing the database failed: %s", exc)
 
     def _after_import(self, scans: bool):
         db_path = self.db_path

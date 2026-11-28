@@ -114,6 +114,68 @@ def export_markets(repo, market_ids: list[str]) -> list[str]:
     return [m for m in market_ids if m in keep]
 
 
+_HOUSE = re.compile(r"^forever\.[a-z]+\.house-(\d+)$")
+
+
+def is_provisional_house(repo, market_id: str) -> bool:
+    """A Blizzard house not (yet) matched to one of your markets: flagged provisional, or still
+    named forever.<region>.house-<id> (some older databases have the flag 0 on those)."""
+    if _HOUSE.match(market_id):
+        return True
+    m = repo.get_market(market_id)
+    return bool(m and m.provisional)
+
+
+def unverified_houses(repo, today: int, have: set[str]) -> dict[str, dict]:
+    """House kinds the file has no verified market for -> the provisional Blizzard house shown instead:
+    {kind: {"id": market id, "house": Blizzard house id, "of": how many such houses had data}}.
+
+    Blizzard lists 5 houses per faction and the house -> your realm/ruleset mapping is unverified
+    (docs/ARCHITECTURE.md "Market identity"; sources/house_match.py pairs them using your own scans).
+    Until one is matched the game used to get no market at all for that kind, so every tab was empty.
+    Now it gets one house, labelled unverified (markets[kind].uv), never merged with anything: a
+    character's home house if one is such a house, else the one with the most recent price history
+    (the busiest; ties: the lower house id). Matching later replaces it with your verified market."""
+    homes = {r["home_market_id"] for r in repo.query(
+        "SELECT home_market_id FROM character WHERE home_market_id IS NOT NULL")}
+    cand: dict[str, list] = {}
+    for r in repo.query("SELECT market_id, COUNT(*) n FROM price_daily WHERE day>=? GROUP BY market_id", (today - 14,)):
+        mid = r["market_id"]
+        if not is_provisional_house(repo, mid):
+            continue
+        m = repo.get_market(mid)
+        kind = m.faction if m else None
+        if kind not in ("horde", "alliance", "neutral") or kind in have:
+            continue
+        hm = _HOUSE.match(mid)
+        cand.setdefault(kind, []).append((mid in homes, int(r["n"]), -(int(hm.group(1)) if hm else 0), mid))
+    out = {}
+    for kind, xs in cand.items():
+        xs.sort(reverse=True)
+        mid = xs[0][3]
+        hm = _HOUSE.match(mid)
+        out[kind] = {"id": mid, "house": int(hm.group(1)) if hm else 0, "of": len(xs)}
+        log.info("datafile: no verified %s market; showing unverified Blizzard house %s (busiest of %d)",
+                 kind, mid, len(xs))
+    return out
+
+
+def file_markets(repo, today: int) -> list[tuple[str, str, dict | None]]:
+    """[(kind, market id, unverified info or None)]: the markets GoldIntelData.lua carries, one per
+    house kind. Verified markets (your addon's, or Blizzard houses matched to them) first
+    (export_markets); a kind with none gets an unverified provisional house (unverified_houses)."""
+    markets = [r["market_id"] for r in repo.query(
+        "SELECT DISTINCT market_id FROM price_daily WHERE day>=? AND market_id NOT LIKE '%.provisional%'", (today - 14,))]
+    out: list[tuple[str, str, dict | None]] = []
+    for m in export_markets(repo, markets):
+        kind = _kind(m)
+        if kind and kind not in {k for k, _, _ in out}:
+            out.append((kind, m, None))
+    for kind, uv in unverified_houses(repo, today, {k for k, _, _ in out}).items():
+        out.append((kind, uv["id"], uv))
+    return out
+
+
 MAX_DROPS_PER_SOURCE = 8
 
 
@@ -236,7 +298,57 @@ def newest_scan(repo, market_id: str, now: int) -> int:
     return int(r["t"] or 0) if r else 0
 
 
+class BuildMemo:
+    """The Services of one data-file build, with the heavy per-house lists computed once.
+
+    The core file (deals, cross, vendor flips, recipes) and the in-game sections (ext.deals,
+    ext.crafting) ask for the same lists per house; without this each was computed twice per house
+    (flips alone ~0.8 s per house on dv2). Calls are keyed by their bound arguments with defaults
+    applied, so flips(m) and flips(m, "balanced") are one call. The first caller gets the result, a
+    pristine copy is kept (pickled) and every later caller gets its own copy (callers may change what they
+    get: GI-107). A call that raises is not kept. Everything else goes straight to the Services."""
+    SHARED = ("flips", "cross_ah", "vendor_flips_both", "crafting")
+
+    def __init__(self, svc) -> None:
+        self._svc = svc
+        self._memo: dict = {}
+        self.computed: dict[str, int] = {}
+        self.reused: dict[str, int] = {}
+
+    def __getattr__(self, name: str):
+        attr = getattr(self._svc, name)
+        if name not in self.SHARED or not callable(attr):
+            return attr
+        import copy
+        import inspect
+        import pickle
+        sig = inspect.signature(getattr(type(self._svc), name))
+
+        def call(*args, **kwargs):
+            try:
+                b = sig.bind(self._svc, *args, **kwargs)
+                b.apply_defaults()
+                key = (name, tuple(b.arguments.items())[1:])
+                hash(key)
+            except TypeError:                 # unhashable or unexpected arguments: just compute
+                return attr(*args, **kwargs)
+            if key in self._memo:
+                self.reused[name] = self.reused.get(name, 0) + 1
+                kept = self._memo[key]
+                return pickle.loads(kept[1]) if kept[0] else copy.deepcopy(kept[1])
+            out = attr(*args, **kwargs)
+            try:                              # a pickle round trip is ~3x cheaper than deepcopy here
+                self._memo[key] = (True, pickle.dumps(out, pickle.HIGHEST_PROTOCOL))
+            except (pickle.PicklingError, TypeError, AttributeError):
+                self._memo[key] = (False, copy.deepcopy(out))
+            self.computed[name] = self.computed.get(name, 0) + 1
+            return out
+        return call
+
+
 def build(svc, now: int | None = None) -> dict:
+    if not isinstance(svc, BuildMemo):
+        svc = BuildMemo(svc)                  # one computation per list and house for the whole build
     now = now or svc.clock()
     repo = svc.repo
     today = epoch_day(now)
@@ -257,12 +369,7 @@ def build(svc, now: int | None = None) -> dict:
         out["addon"] = {"v": av, "restart": bool((last.get("addon") or {}).get("restart_wow"))}
     out["app"] = f"http://127.0.0.1:{int(os.environ.get('GOLDINTEL_PORT') or 8765)}"     # for "Show in the app"
     out.update(user_state(svc, now))
-    markets = [r["market_id"] for r in repo.query(
-        "SELECT DISTINCT market_id FROM price_daily WHERE day>=? AND market_id NOT LIKE '%.provisional%'", (today - 14,))]
-    for m in export_markets(repo, markets):
-        kind = _kind(m)
-        if not kind:
-            continue
+    for kind, m, uv in file_markets(repo, today):
         keys = [r["item_key"] for r in repo.query(
             "SELECT item_key, MAX(units_listed) u FROM price_daily WHERE market_id=? AND day>=? GROUP BY item_key "
             "ORDER BY u DESC LIMIT ?", (m, today - 30, MAX_ITEMS)) if _ID.match(r["item_key"])]
@@ -285,6 +392,8 @@ def build(svc, now: int | None = None) -> dict:
                               if _ID.match(o["item_key"])],
                     "watch": [int(r["item_key"]) for r in repo.query("SELECT item_key FROM watchlist WHERE market_id=?", (m,))
                               if _ID.match(r["item_key"])]}
+        if uv:          # not matched to your market: the game labels it (Data.lua D.unverified)
+            mk["uv"], mk["uvn"] = uv["house"], uv["of"]
         try:
             vars_ = variant_prices(repo, m, today)
             if vars_:
@@ -317,7 +426,9 @@ def build(svc, now: int | None = None) -> dict:
         if shop is not None:
             mk["shopping"] = shop
         try:
-            cr = svc.crafting(m)["all"]
+            # the same call as the Crafting tab (BuildMemo shares it); this list keeps the recipes
+            # your characters have (D.recipe / D.craftFor in game: "your best recipe for this item")
+            cr = [r for r in svc.crafting(m, catalog=True)["all"] if r.get("recipe_source") != "catalog"]
         except Exception as e:  # noqa: BLE001
             log.warning("datafile crafting %s: %s", m, e)
             cr = []
@@ -450,14 +561,62 @@ def _replace_atomically(path: Path, data: bytes) -> None:
         raise
 
 
+CACHE_INT_KEYS = "_ik"      # in the JSON cache: the paths of the dicts whose keys were ints (GI-105)
+
+
+def _int_key_paths(o, path: list, out: list) -> None:
+    if isinstance(o, dict):
+        if any(isinstance(k, int) and not isinstance(k, bool) for k in o):
+            out.append(list(path))
+        for k, v in o.items():
+            if isinstance(v, (dict, list)):
+                _int_key_paths(v, path + [str(k)], out)
+    elif isinstance(o, list):
+        for i, v in enumerate(o):
+            if isinstance(v, (dict, list)):
+                _int_key_paths(v, path + [i], out)
+
+
 def save_cache(db_path: str, data: dict) -> None:
+    """The full build as JSON, for the quick write. JSON makes every key a string, so the paths of the
+    maps the build keyed by number (items, recipes, vendor, drops, variant maps, any section's own)
+    go with it under CACHE_INT_KEYS: loading puts back exactly those keys, nothing else (GI-105)."""
     import json as _json
-    _replace_atomically(cache_path(db_path), _json.dumps(data, separators=(",", ":")).encode("utf-8"))
+    paths: list = []
+    _int_key_paths(data, [], paths)
+    body = {**data, CACHE_INT_KEYS: paths}
+    _replace_atomically(cache_path(db_path), _json.dumps(body, separators=(",", ":")).encode("utf-8"))
+
+
+def load_cache(text: str) -> dict:
+    """A save_cache file back to the build it came from (the numeric keys ints again). A cache from an
+    older app (no CACHE_INT_KEYS) falls back to converting every all-digit key (_int_keys)."""
+    import json as _json
+    data = _json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("not a data file cache")
+    paths = data.pop(CACHE_INT_KEYS, None)
+    if not isinstance(paths, list):
+        return _int_keys(data)
+    for path in sorted(paths, key=len, reverse=True):       # inner maps first: their path names the parent's keys
+        node = data
+        try:
+            for step in path:
+                node = node[step]
+        except (KeyError, IndexError, TypeError):
+            log.warning("addon data cache: int-key path %r not found; left as is", path)
+            continue
+        if isinstance(node, dict):
+            fixed = {(int(k) if isinstance(k, str) and k.lstrip("-").isdigit() and str(int(k)) == k else k): v
+                     for k, v in node.items()}       # "007" was never an int key: it stays a string
+            node.clear()
+            node.update(fixed)
+    return data
 
 
 def _int_keys(o):
-    """JSON turns the build's numeric keys (item, recipe and vendor maps) into strings; the addon looks
-    them up by number, so a file written back from the cache had no prices in game. Put them back."""
+    """Legacy caches (before GI-105): every all-digit string key back to an int. JSON turns the build's
+    numeric keys (item, recipe and vendor maps) into strings; the addon looks them up by number."""
     if isinstance(o, dict):
         return {(int(k) if isinstance(k, str) and k.isdigit() else k): _int_keys(v) for k, v in o.items()}
     if isinstance(o, list):
@@ -465,16 +624,52 @@ def _int_keys(o):
     return o
 
 
+def _shift_field(row: str, i: int, shift_s: int) -> str:
+    """Field i (0-based) of a comma row is an age in minutes at the build: make it the age at the
+    build + shift_s seconds (blank stays blank: that row is dated by the house's newest scan)."""
+    f = row.split(",")
+    if len(f) <= i or not f[i].isdigit():
+        return row
+    f[i] = str((int(f[i]) * 60 + shift_s) // 60)
+    return ",".join(f)
+
+
+def rebase_ages(data: dict, shift_s: int) -> None:
+    """Every `ag` under markets counts minutes back from the file's `t` (Data.lua D.rowAge: ag * 60 +
+    the file's age). The quick write keeps those rows from the full build but moves `t` on by shift_s,
+    so without this an item, recipe, deal or Neutral/Faction row looked shift_s younger in game. The
+    cache keeps the build's own ages, so repeated quick writes never add up. Shopping rows are rebuilt
+    at the quick write and the cart is user state: neither is touched."""
+    if shift_s <= 0:
+        return
+    for mk in (data.get("markets") or {}).values():
+        if not isinstance(mk, dict):
+            continue
+        items = mk.get("items")
+        if isinstance(items, dict):            # mv,min,dpd,med,sig,code,lo,cf,days,ag,rs
+            for k, row in items.items():
+                if isinstance(row, str) and row.count(",") >= 9:
+                    items[k] = _shift_field(row, 9, shift_s)
+        recs = mk.get("recipes")
+        if isinstance(recs, dict):             # cost,profit,output,conf,code,ag
+            for k, row in recs.items():
+                if isinstance(row, str) and row.count(",") >= 5:
+                    recs[k] = _shift_field(row, 5, shift_s)
+        for lst in ("deals", "cross"):         # these also carry `ob` (absolute), which newer addons prefer
+            for r in mk.get(lst) or []:
+                if isinstance(r, dict) and isinstance(r.get("ag"), int):
+                    r["ag"] = (r["ag"] * 60 + shift_s) // 60
+
+
 def quick_write(db_path: str, out_path: Path, now: int | None = None) -> dict | None:
     """Rewrite the file from the last full build with your current cart, shopping list, rules and
     plans. None when there's no full build to start from (then a full build is needed)."""
-    import json as _json
     from ..services import Services
     p = cache_path(db_path)
     if not p.exists():
         return None
     try:
-        data = _int_keys(_json.loads(p.read_text()))
+        data = load_cache(p.read_text())
     except (OSError, ValueError):
         return None
     repo = SQLiteRepository(db_path)
@@ -484,7 +679,10 @@ def quick_write(db_path: str, out_path: Path, now: int | None = None) -> dict | 
         for k in USER_KEYS:
             data.pop(k, None)
         data.update(user_state(svc, now))
+        built = data.get("t")
         data["t"] = now // 1000
+        if isinstance(built, int):
+            rebase_ages(data, data["t"] - built)
         data["v"] = FORMAT                        # a cache from an older build: only ack's shape changed
         data.setdefault("ext", {"v": EXT_VERSION})
         for kind, mk in (data.get("markets") or {}).items():
@@ -679,8 +877,8 @@ class DataFileWorker:
             try:
                 if repo is not None:
                     repo.set_setting("addon_data", st)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log.warning("addon data: couldn't record the quick-write error: %s", exc)
             return st
         finally:
             if repo is not None:
@@ -734,8 +932,8 @@ class DataFileWorker:
             try:
                 if repo is not None:
                     repo.set_setting("addon_data", st)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log.warning("addon data: couldn't record the error: %s", exc)
             return st
         finally:
             if repo is not None:

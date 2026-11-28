@@ -219,12 +219,10 @@
 1 goldintel/services.py: [list-item] List item 0 has incompatible type "int"; expected "str"
 1 goldintel/services.py: [list-item] List item 1 has incompatible type "int"; expected "str"
 1 goldintel/services.py: [misc] Generator has incompatible item type "int"; expected "bool"
-1 goldintel/services.py: [operator] Unsupported left operand type for - ("None")
 1 goldintel/services.py: [operator] Unsupported operand types for * ("None" and "float")
 1 goldintel/services.py: [operator] Unsupported operand types for + ("str" and "float")
 1 goldintel/services.py: [operator] Unsupported operand types for + ("str" and "int")
 1 goldintel/services.py: [operator] Unsupported operand types for + ("str" and "list[Any]")
-1 goldintel/services.py: [operator] Unsupported operand types for - ("None" and "int")
 2 goldintel/services.py: [return-value] Incompatible return value type (got "dict[Any, Any] | None", expected "dict[Any, Any]")
 1 goldintel/services.py: [type-var] Value of type variable "SupportsRichComparisonT" of "sorted" cannot be "Any | None"
 1 goldintel/services.py: [union-attr] Item "FlipOpportunity" of "FlipOpportunity | None" has no attribute "get"

@@ -25,6 +25,8 @@ import math
 from ..db.repository import SQLiteRepository
 from .history import DAY_MS, epoch_day
 from .lifecycle import FIELDS, classify_pair
+import logging
+log = logging.getLogger("goldintel.market.demand")
 
 DECAY = 0.85                 # per day: half-life ~4 days
 PRIOR_A, PRIOR_B = 0.1, 0.1  # weak prior: about 1 buy a day, worth ~2.4 h of evidence
@@ -60,8 +62,8 @@ def record_pair(repo: SQLiteRepository, batch_id: int) -> str:
     try:                                         # the same pair, spread over its hours (market/hours.py)
         from .hours import add_pair_sales
         add_pair_sales(repo, b["market_id"], batch_id, a["observed_at"], b["observed_at"], rows)
-    except Exception:  # noqa: BLE001 - never stops demand being recorded
-        pass
+    except Exception as exc:  # noqa: BLE001 - never stops demand being recorded
+        log.warning("demand: hour-of-day pairing failed for batch %s: %s", batch_id, exc)
     return _mark(repo, batch_id, a["batch_id"], "paired")
 
 

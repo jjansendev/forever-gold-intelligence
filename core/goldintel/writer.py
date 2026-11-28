@@ -358,8 +358,8 @@ def after_commit(name: str, fn: Callable[[Any], Any], repo=None, *, raise_inline
         try:
             if repo is not None and repo.conn.in_transaction:
                 repo.conn.rollback()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            log.warning("post-commit job: rollback failed: %s", exc)
     return "inline"
 
 

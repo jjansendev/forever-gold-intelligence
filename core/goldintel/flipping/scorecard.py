@@ -26,6 +26,8 @@ from __future__ import annotations
 import math
 import statistics
 from collections import defaultdict
+import logging
+log = logging.getLogger("goldintel.flipping.scorecard")
 
 DAY_MS = 86_400_000
 MIN_SIGNALS = 20
@@ -267,8 +269,8 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
                 if r["s"]:
                     sold[r["item_key"]][r["day"]] = r["s"]
                 cover[r["item_key"]][r["day"]] = ((r["sp"] or 0) / 3_600_000, r["n"] or 0)
-    except Exception:  # noqa: BLE001 - no demand table: no demand evidence anywhere
-        pass
+    except Exception as exc:  # noqa: BLE001 - no demand table: no demand evidence anywhere
+        log.warning("scorecard: no demand evidence (demand2_daily unreadable): %s", exc)
     thin_by: dict[tuple[str, int], bool] = {}
     snaps_by: dict[tuple[str, int], tuple[int, str]] = {}
     for r in repo.query("SELECT item_key, day, listings, units_listed, snapshots, sources FROM price_daily "

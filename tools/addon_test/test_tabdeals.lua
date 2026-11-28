@@ -121,7 +121,7 @@ function T.search_is_one_request_per_press_cart_and_row_click_none(ns)
   line:GetScript("OnClick")(line, "LeftButton")                     -- row click: the app link
   expectEq(#MOCK.calls - n0, 0, "Cart and a row click send nothing")
   local c = GoldIntelDB.cartAdd[1]
-  expect(c.id == 2772 and c.q == 5 and c.max == 900 and c.at == "horde" and c.g == "flip", "cart entry")
+  expect(c.id == 2772 and c.q == 5 and c.max == 900 and c.at == "horde" and c.g == "flip" and c.to == "horde" and c.s == 1400, "cart entry")
 end
 
 function T.cross_bought_at_the_other_house(ns)

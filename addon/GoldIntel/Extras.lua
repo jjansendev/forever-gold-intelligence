@@ -55,8 +55,8 @@ local function listedAt(id)
   if best then return best.total, best.qty end
   local c = ns.char()
   for _, line in ipairs(c and c.inventory and c.inventory.auctions and c.inventory.auctions.list or {}) do
-    local lid, qty, buyout = string.match(line, "^(%d+),(%d+),(%d+)")
-    if tonumber(lid) == id and tonumber(buyout) and tonumber(buyout) > 0 then return tonumber(buyout), tonumber(qty) end
+    local total, qty = ns.ownedLineTotal(line, id)
+    if total then return total, qty end
   end
   return nil
 end

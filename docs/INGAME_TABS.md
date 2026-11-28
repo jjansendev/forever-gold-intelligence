@@ -60,7 +60,11 @@ The app writes `GoldIntelData.ext.deals = {v = 1, t = <build time, unix s>, hous
   and keys short.
 - The quick write (Send to game: the cart, plans) keeps sections from the last full build unchanged,
   so `ext[NAME].t` stays the section's build time while `GoldIntelData.t` moves on. Use the
-  section's `t` for ages, never the file's.
+  section's `t` for ages, never the file's. (The core rows' `ag` under `markets` is re-based by the quick write, `datafile.rebase_ages`.)
+- One build computes each heavy service list once per house (`datafile.BuildMemo`: `flips`,
+  `cross_ah`, `vendor_flips_both`, `crafting`); `ctx.svc` is that wrapper, and each caller gets its own copy.
+- `ctx.houses` can name an unverified Blizzard house (`ctx.data["markets"][kind].uv`); the framework's tab
+  header already says so.
 
 ### Data shape conventions
 

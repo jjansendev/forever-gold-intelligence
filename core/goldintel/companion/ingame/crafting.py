@@ -104,11 +104,13 @@ def craft_row(ctx, r: dict, who: list[int], names: dict) -> dict:
         row["k"] = who
     if any(c.get("level") == "block" for c in r.get("checks") or []):
         row["uv"] = 1                       # unverified sell price (the page's price-check mark)
+    if r.get("known") is False:
+        row["nk"] = 1                       # no character of yours knows it (the shared recipe database)
     return row
 
 
 def _crafts(ctx, market_id: str, knows: dict, per: int) -> dict:
-    res = ctx.svc.crafting(market_id)
+    res = ctx.svc.crafting(market_id, catalog=True)    # with the shared recipe database (rows say nk)
     names = res.get("item_names") or {}
     done = sorted((r for r in res.get("all") or [] if r.get("complete") and r.get("profit") is not None),
                   key=lambda r: (-(r["profit"] or 0), r["recipe_id"]))

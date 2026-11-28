@@ -70,7 +70,7 @@ web/ (plain JS, no build step): 32 views, including the AI Advisor and Settings
 ## 4. Key design decisions
 
 ### Market identity
-The canonical ID is `forever.{region}.{ruleset}.{faction}`. Blizzard houses are stored as **provisional** markets (`forever.us.house-110`) until someone verifies the house → ruleset/faction mapping, and they are never merged silently. Addon scans go to the ruleset you configure (default `pvp`). Neutral houses are detected from the subzone name (Gadgetzan, Booty Bay, Everlook), and that detection is flagged as unverified.
+The canonical ID is `forever.{region}.{ruleset}.{faction}`. Blizzard houses are stored as **provisional** markets (`forever.us.house-110`) until someone verifies the house → ruleset/faction mapping, and they are never merged silently. Addon scans go to the ruleset you configure (default `pvp`). Neutral houses are detected from the subzone name (Gadgetzan, Booty Bay, Everlook), and that detection is flagged as unverified. In the in-game data file, a house kind with no verified market (e.g. a data-repo-only database) gets one provisional Blizzard house of that faction (a character's home house, else the busiest), written as `markets[kind].uv = <house id>`; the addon labels it "unverified house" (tooltip, price status, tab headers). It is shown, never merged (`companion/datafile.py` `unverified_houses`).
 
 ### Prices
 - **Market value** is the quantity-weighted mean of the cheapest 15% of units, after removing outliers. Outliers are found with a unit-weighted modified z-score on log price; a near-zero MAD triggers a 10× fallback rule. One listing can never set the market value.
@@ -79,7 +79,7 @@ The canonical ID is `forever.{region}.{ruleset}.{faction}`. Blizzard houses are 
 - **Demand** is estimated from consecutive Blizzard snapshots of the same house (`market/demand.py`, `market/expiry.py`, `market/calibration.py`): listings that vanished sooner than they could have expired count as bought or cancelled with weights calibrated against your own auction mail, days are combined by a Gamma-Poisson filter into a middle estimate, an 80% range and a trust label (details in `USER_GUIDE.md`). Without Blizzard data it compares your own full scans and is an upper bound.
 
 ### Recipes (risk R3, resolved)
-Recipes come from the addon's `GetRecipeSchematic` capture for the user's own characters. They are stored as `source=addon:GetRecipeSchematic`, `verification=confirmed`. Skill-colour thresholds are never guessed: the planner excludes recipes without them and tells you why.
+Recipes come from the addon's `GetRecipeSchematic` capture for the user's own characters. They are stored as `source=addon:GetRecipeSchematic`, `verification=confirmed`. The Crafting page and the in-game Crafting tab also rank the shared data repo's recipe database (`recipe_catalog`): those rows are flagged `known=false` / `recipe_source=catalog` ("not known"), crafted materials are costed only through your own recipes, and the budget plan plans only recipes you know (`Services.crafting(catalog=True)`; `/api/crafting?catalog=0` turns it off). Skill-colour thresholds are never guessed: the planner excludes recipes without them and tells you why.
 
 ### Fees
 The cut is verified. The deposit is **unknown by default**: it is left out of the cost and an assumption is added to every result. It is included only if an observed deposit or a user-configured formula is supplied. The cut is rounded up (conservative), and that rounding is stated.
