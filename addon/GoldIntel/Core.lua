@@ -3,7 +3,7 @@
 -- scan, sniper round, post, cancel, buy) and every vendor sale or mail it sends happens on your own
 -- press, one per press (Press.lua); nothing runs on a timer.
 local ADDON, ns = ...
-ns.VERSION = "0.11.0"
+ns.VERSION = "0.12.0"
 -- SavedVariables export schema (the app's importer reads 1 and 2):
 --   2: mail records carry k (occurrence in one mailbox pass), owned-auction lines a unit price, and
 --      scans stay until the app acknowledged them.
