@@ -44,6 +44,8 @@ One-press rule and server confirmations (addon; audit §6.3). The addon gates ev
 | C-12 | Bag 5 is the reagent bag (NUM_TOTAL_EQUIPPED_BAG_SLOTS); the bank count updates after a deposit with the bank open | Inventory |
 | C-21 | Send crafting materials: press 1 attaches (split stacks show in the slots), press 2 sends; credited counts match the mail | Crafting plan |
 | C-16 | Settings shows "Saved data: about N MB"; compare with the SavedVariables file size | SV bounds |
+| C-22 | How many realms share a region and ruleset on Forever, and whether each realm has its own auction houses. If they do, turn on per-realm markets (`POST /api/settings {"markets.per_realm": true}`; off by default): the addon's scans, deposits, own auctions, mail and home markets are then filed under `forever.<region>.<ruleset>.r-<realm>.<house>` and the in-game file carries the current realm's houses | Markets |
+| C-14 | Whether a random-suffix item's suffix is item-string field 7 or a bonus id (variant keys) | Variants |
 
 ## Open — requires credentials or network
 | # | Check |

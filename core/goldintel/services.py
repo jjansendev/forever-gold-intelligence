@@ -1068,11 +1068,16 @@ class Services:
         return out
 
     def cleared(self, market_id: str, item_key: str, days: int = 7) -> dict | None:
-        """What actually left the AH: units bought out of stacks, and auctions gone before they could have
-        expired (commodity cancels excluded), between Blizzard snapshots up to 12 h apart, with the prices
-        they were listed at (an upper bound on sales: other cancels can't be told apart).
-        {units, per_day, median_unit, low_unit, high_unit, pairs} or None without Blizzard snapshots."""
-        from .market.stats import weighted_median, weighted_quantile
+        """What actually left the AH, between Blizzard snapshots up to 12 h apart, counted by the same
+        removal classifier as demand (market/lifecycle.classify_pair, with the weights measured on your
+        own auctions; ENG-018): units bought out of stacks (certain), early removals weighted by how
+        likely they were sales (cancels excluded), ambiguous ones by the chance they went before
+        expiring, and listings posted and bought between two snapshots.
+        {units (expected sales), certain_units, per_day, sold_unit (the price they sold around:
+        sold value / expected units, as demand's cleared_price), pairs, span_days} or None without
+        Blizzard snapshot pairs."""
+        from .market.demand import _weights
+        from .market.lifecycle import FIELDS, MAX_GAP_MS, classify_pair
         now = self.clock()
         since = now - days * DAY_MS
         rows = self.repo.query(
@@ -1086,43 +1091,34 @@ class Services:
         scope = rows[-1]["scope"]
         snaps: dict[int, dict] = {}
         for r in rows:
-            snaps.setdefault(r["observed_at"], {})[r["auction_ref"]] = (r["quantity"], r["unit_buyout"], r["time_left"])
+            snaps.setdefault(r["observed_at"], {})[r["auction_ref"]] = (item_key, r["quantity"], r["unit_buyout"],
+                                                                         r["time_left"])
         times = [t["observed_at"] for t in self.repo.query(
             "SELECT observed_at FROM ingest_batch WHERE market_id=? AND source='blizzard_api' AND complete=1 "
             "AND status='ok' AND scope=? AND observed_at>=? ORDER BY observed_at", (market_id, scope, since))]
-        from .market.lifecycle import BUCKET_H, MAX_GAP_MS
-        prices, weights, pairs, span_ms = [], [], 0, 0
+        w_near, w_high = _weights(self.repo)
+        i_est, i_part, i_val = FIELDS.index("sales_est"), FIELDS.index("partial"), FIELDS.index("sold_value")
+        est = certain = value = 0.0
+        pairs, span_ms = 0, 0
         for a, b in zip(times, times[1:]):
             g = b - a
             if g <= 0 or g > MAX_GAP_MS:
                 continue
             pairs += 1
             span_ms += g
-            before, after = snaps.get(a, {}), snaps.get(b, {})
-            surv = [after[r][1] for r in before if r in after and after[r][1]]
-            floor = min(surv) if surv else None
-            for ref, (qty, unit, tl) in before.items():
-                if not unit:
-                    continue
-                if ref in after:                                   # bought out of the stack: certain
-                    if after[ref][0] < qty:
-                        prices.append(unit)
-                        weights.append(qty - after[ref][0])
-                    continue
-                if BUCKET_H.get(tl, (0, 0))[0] * 3_600_000 < g:    # could have expired
-                    continue
-                if scope == "commodities" and floor is not None and unit > floor:
-                    continue                                       # a cheaper unit stayed: cancelled
-                prices.append(unit)
-                weights.append(qty)
+            row = classify_pair(snaps.get(a, {}), snaps.get(b, {}), g, scope == "commodities",
+                                w_near=w_near, w_high=w_high).get(item_key)
+            if row:
+                est += row[i_est]
+                certain += row[i_part]
+                value += row[i_val]
         if not pairs:
             return None
         span = span_ms / DAY_MS or 1
-        units = sum(weights)
-        out = {"units": units, "per_day": round(units / span, 2), "pairs": pairs, "span_days": round(span, 2)}
-        if units:
-            out.update(median_unit=round(weighted_median(prices, weights)), low_unit=round(weighted_quantile(prices, weights, 0.25)),
-                       high_unit=max(prices))
+        out = {"units": round(est, 2), "certain_units": certain, "per_day": round(est / span, 2), "pairs": pairs,
+               "span_days": round(span, 2)}
+        if est > 0:
+            out["sold_unit"] = round(value / est)
         return out
 
     def cheapest_listing_age_h(self, market_id: str, item_key: str, at: int) -> float | None:
@@ -1168,7 +1164,7 @@ class Services:
                 if not cl["units"]:
                     skipped["listed above vendor price, but none sold in 7 days"] += 1
                     continue
-                sell, per_day, basis = min(ask, cl["median_unit"]), cl["per_day"], "sold price (7d median)"
+                sell, per_day, basis = min(ask, cl["sold_unit"]), cl["per_day"], "sold price (7 days, as the demand model counts sales)"
             else:
                 per_day = a.demand.get("units_per_day")
                 if not per_day:
@@ -1572,7 +1568,7 @@ class Services:
         m = self.repo.get_market(market_id)
         if not m or m.provisional or not m.ruleset:
             return []
-        base = f"forever.{m.region}.{m.ruleset}"
+        base = market_id.rsplit(".", 1)[0]          # forever.region.ruleset[.r-realm]: the same realm's houses
         if m.faction == "neutral":
             return [(f"{base}.{f}", market_id) for f in ("alliance", "horde") if self.repo.get_market(f"{base}.{f}")]
         return [(market_id, f"{base}.neutral")]
@@ -1873,7 +1869,7 @@ class Services:
                 for r in self.repo.query(
                         """SELECT s.item_id, c.name, SUM(s.quantity) q FROM inventory_snapshot s
                            JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
-                                 WHERE location IN ('bags','bank','reagentbank','mail') GROUP BY character_id, location) m
+                                 WHERE location IN ('bags','bank') GROUP BY character_id, location) m
                              ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
                            JOIN character c ON c.character_id=s.character_id
                            WHERE (? IS NULL OR s.character_id=?) GROUP BY s.item_id, c.name""", (character_id, character_id)):
@@ -2206,11 +2202,21 @@ class Services:
         plan = route(cands, start, target, objective=objective, gather=mining_nodes() if mining else None,
                      ranks=[] if poisons else None)
         makes = {c.recipe_id: c.makes for c in cands}
+        sold_cap = None
+        if credit in ("ah", "best") and plan.get("legs"):
+            plan, sold_cap = self._leveling_demand_cap(market_id, model, cut, cands, plan, start, target, credit,
+                                                       made_value, vendor_sell, sell_side, objective, mining, poisons)
         for leg in plan["legs"]:
             mk = makes.get(leg["recipe_id"]) if leg.get("kind") == "craft" else None
             if mk and mk[0]:
                 leg["made"] = made_value(mk[0], mk[1] or 1, credit)
+                if sold_cap and mk[0] in sold_cap:
+                    leg["made"]["sell_through"] = sold_cap[mk[0]]
+                    leg["made"]["credit"] = leg["credit_per_craft"]
                 leg["made"]["counted"] = min(leg["credit_per_craft"], leg["cost_per_craft"])
+        if sold_cap is not None:
+            plan["sell_through"] = [{"item_id": i, "name": self._iname(i, item_info, cat_items), **v}
+                                    for i, v in sorted(sold_cap.items(), key=lambda kv: -kv[1]["units"])]
         ids = set(plan["shopping"]) | {m for e in excluded for m in e.get("missing", [])}
         names = {str(i): self._iname(i, item_info, cat_items) for i in ids}
         shopping = []
@@ -2238,7 +2244,7 @@ class Services:
         if character_id:
             for r in self.repo.query("""SELECT s.item_id, SUM(s.quantity) q FROM inventory_snapshot s
                     JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
-                          WHERE location IN ('bags','bank','reagentbank','mail') GROUP BY character_id, location) m
+                          WHERE location IN ('bags','bank') GROUP BY character_id, location) m
                       ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
                     GROUP BY s.item_id"""):
                 held[r["item_id"]] = r["q"]
@@ -2268,15 +2274,88 @@ class Services:
                     "costs are expected values: luck changes how many crafts each point takes",
                     {"none": "made items are counted as worth nothing",
                      "vendor": "made items are counted at their vendor price (you can always sell them there)",
-                     "ah": "made items are counted at their AH value after the cut (selling them isn't guaranteed)",
+                     "ah": "made items are counted at their AH value after the cut, for the share of the units the plan "
+                           "makes that is expected to sell there (the item's demand and what's listed cheaper; your own "
+                           "auctions of it when there are enough); the rest at the vendor price, and only the vendor "
+                           "price without demand evidence",
                      "de": "made weapons and armour (uncommon or better) are counted at the expected value of "
                            "disenchanting them: each material's average yield x its price here (after the AH cut "
                            "unless you'd keep them for Enchanting); items that don't disenchant count as nothing",
-                     "best": "each made item is counted at the best of vendor, AH (after the cut) and disenchant"}[credit],
+                     "best": "each made item is counted at the best of vendor, AH (after the cut, for the share expected "
+                             "to sell; the rest at the vendor price) and disenchant"}[credit],
                     "a made item's credit only lowers its craft's cost to zero: profit from selling it isn't counted"
                     if credit != "none" else "made items are kept: no credit",
                     "materials not on a vendor or the AH can't be priced, so recipes needing them are left out",
                 ]}
+
+    def _leveling_demand_cap(self, market_id, model, cut, cands, plan, start, target, credit, made_value,
+                             vendor_sell, sell_side, objective, mining, poisons):
+        """ENG-011: the AH credit for made items, capped by the expected sell-through of the units the
+        plan makes (crafting/plancredit.py). Plans again with those credits, then reprices the shown plan
+        for the units it makes. Returns (plan, {item: sell-through row})."""
+        from .crafting import plancredit
+        from .crafting.levelguide import mining_nodes, route
+        from .crafting.madecredit import pick
+        from .market.expiry import DepositRisk, cheaper_units
+        risk = DepositRisk(self.repo, self.clock(), FEES)
+        ah_cache: dict = {}
+
+        def ah_each(i):
+            if i not in ah_cache:
+                sp = sell_side.price(i)
+                ah_cache[i] = (int(sp.value * (1 - cut)), sp.value) if sp and sp.value else (None, None)
+            return ah_cache[i][0]
+
+        def sell_through(i, n):
+            ah_each(i)
+            gross = ah_cache[i][1]
+            try:
+                a = model.analysis(i)
+                cheaper = cheaper_units(model.listings(i), gross) if gross else 0
+                return risk.sell_through(market_id, i, n, a.demand, cheaper)
+            except Exception as e:  # noqa: BLE001 - no demand data: counted as unknown (vendor only)
+                return {"fraction": None, "source": None, "basis": f"demand not available ({e})"}
+
+        def credits(caps):
+            out = {}
+            for c in cands:
+                if not c.makes or not c.makes[0] or c.kind != "craft":
+                    continue
+                item, q = c.makes[0], c.makes[1] or 1
+                row = caps.get(item)
+                if row is None:
+                    continue
+                exp_ah = int(row["each"] * q)
+                if credit == "ah":
+                    out[c.recipe_id] = exp_ah
+                else:
+                    d = made_value(item, q, "best")
+                    out[c.recipe_id] = pick("best", (d["vendor"] or {}).get("value"), exp_ah,
+                                            d["de"]["value"], de_ok=d["de"].get("credited", False))[1]
+            return out
+
+        made = plancredit.units_made(plan["legs"], {c.recipe_id: c.makes for c in cands})
+        guess = dict(made)
+        for c in cands:                          # products the first plan didn't use: at least a craft a point
+            if c.makes and c.makes[0] and c.makes[0] not in guess and c.kind == "craft":
+                lo, hi = max(start, c.bands.orange), min(target, c.bands.grey)
+                guess[c.makes[0]] = max(guess.get(c.makes[0], 0), (c.makes[1] or 1) * max(1, hi - lo))
+        caps = plancredit.cap(guess, sell_through, ah_each, vendor_sell)
+        new = credits(caps)
+        for c in cands:
+            if c.recipe_id in new:
+                c.credit = new[c.recipe_id]
+        plan = route(cands, start, target, objective=objective, gather=mining_nodes() if mining else None,
+                     ranks=[] if poisons else None)
+        made = plancredit.units_made(plan["legs"], {c.recipe_id: c.makes for c in cands})
+        final = plancredit.cap(made, sell_through, ah_each, vendor_sell)
+        by_recipe = credits(final)
+        for c in cands:
+            if c.recipe_id in by_recipe:
+                c.credit = by_recipe[c.recipe_id]
+        plancredit.reprice(plan, {leg["recipe_id"]: by_recipe[leg["recipe_id"]] for leg in plan["legs"]
+                                  if leg.get("kind") == "craft" and leg["recipe_id"] in by_recipe})
+        return plan, final
 
     def _leveling_made_values(self, market_id, character_id, profession, cut, sell_side, item_info, cat_items,
                               vendor_sell, mats_side=None):

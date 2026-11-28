@@ -135,3 +135,59 @@ def test_cart_send_patches_the_last_build_quickly(tmp_path, market_db):
     if luarun.find_lib():
         L = luarun.Lua()
         assert L.run((after + "assert(GoldIntelData.cart[1].id == 2589 and GoldIntelData.cart[1].q == 20)").encode(), "c") is None
+
+
+def test_concurrent_writers_never_swap_in_a_torn_file(tmp_path):
+    """GI-064: every writer has a temp file of its own (they shared `<name>.tmp`)."""
+    import threading
+    from goldintel.companion import datafile as DF
+    out = tmp_path / "GoldIntelData.lua"
+    bodies = [{"v": 2, "t": i, "markets": {"horde": {"items": {j: "x" * 200 for j in range(300)}}}} for i in range(8)]
+    renders = {DF.render(b) for b in bodies}
+    errs = []
+
+    def w(b):
+        try:
+            for _ in range(5):
+                DF.write(out, b)
+                DF.save_cache(str(tmp_path / "g.db"), b)
+        except Exception as e:  # pragma: no cover - the test reports it
+            errs.append(e)
+    ts = [threading.Thread(target=w, args=(b,)) for b in bodies]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert not errs and out.read_text() in renders
+    assert not [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+    import json
+    assert json.loads(DF.cache_path(str(tmp_path / "g.db")).read_text())["v"] == 2
+
+
+def test_variant_prices_reach_the_game(tmp_path):
+    """GI-033 remainder: random-suffix variants' own prices go to the in-game file (by suffix id)."""
+    import json as _j
+    from goldintel.ingest.service import IngestService
+    from goldintel.markets import canonical_market
+    from goldintel.market.history import DAY_MS
+    NOW = 1_795_000_000_000
+    repo = SQLiteRepository()
+    repo.upsert_market(canonical_market("us", "pvp", "horde"))
+    ing = IngestService(repo, clock=lambda: NOW)
+    for d, price in ((2, 5000), (1, 7000), (0, 6000)):
+        obs = [{"item_id": 9000004, "variant": "sfx:1203", "quantity": 1, "unit_buyout": price, "auction_ref": f"v{d}"},
+               {"item_id": 9000004, "quantity": 1, "unit_buyout": 900, "auction_ref": f"b{d}"},
+               {"item_id": 9000004, "variant": "bz:1;", "quantity": 1, "unit_buyout": 1, "auction_ref": f"z{d}"}]
+        ing.import_bytes("addon", _j.dumps({"observed_at": NOW - d * DAY_MS - 3_600_000, "complete": True,
+                                            "observations": obs}).encode(), parser="json", market_id="forever.us.pvp.horde")
+    svc = Services(repo, clock=lambda: NOW)
+    svc.refresh_rollups(NOW - 5 * DAY_MS)
+    today = NOW // DAY_MS
+    v = datafile.variant_prices(repo, "forever.us.pvp.horde", today)
+    assert list(v) == [9000004] and list(v[9000004]) == [1203]           # only suffix variants (bz: can't be matched)
+    mv, med, days, age = v[9000004][1203].split(",")
+    assert (int(mv), int(med), int(days), int(age)) == (6000, 6000, 3, 0)  # newest 6000; median of 5000/7000/6000
+    d = datafile.build(svc, now=NOW)
+    assert d["markets"]["horde"]["vars"][9000004][1203] == v[9000004][1203]
+    lua = datafile.render(d)
+    assert "vars=" in lua and "[1203]=" in lua

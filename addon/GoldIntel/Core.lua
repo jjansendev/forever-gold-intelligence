@@ -35,6 +35,14 @@ function ns.safe(fn, ...)
   return pcall(fn, ...)
 end
 
+function ns.keyEntropy()
+  local src = tostring(UnitGUID and UnitGUID("player") or "") .. ":" ..
+              tostring(debugprofilestop and debugprofilestop() or 0) .. ":" .. tostring(math.random(0, 0x7fffffff))
+  local h = 5381
+  for i = 1, #src do h = (h * 33 + string.byte(src, i)) % 2147483647 end
+  return h
+end
+
 function ns.print(msg)
   DEFAULT_CHAT_FRAME:AddMessage("|cffd4af37Gold Intel|r: " .. tostring(msg))
 end
@@ -42,7 +50,9 @@ end
 function ns.on(event, fn)
   if not handlers[event] then
     handlers[event] = {}
-    frame:RegisterEvent(event)
+    -- an event this client doesn't have raises in RegisterEvent: recorded, never an addon load error (GI-104)
+    local ok, err = pcall(frame.RegisterEvent, frame, event)
+    if not ok then ns.logError("RegisterEvent " .. tostring(event), err) end
   end
   table.insert(handlers[event], fn)
 end
@@ -141,7 +151,9 @@ ns.on("ADDON_LOADED", function(_, name)
   if db.settings.pressRule ~= 1 then db.settings.autoScan, db.settings.pressRule = false, 1 end
   db.account = db.account or {}      -- account-wide state, e.g. lastReplicateT
   -- identifies this WoW account's saved data, so the app's "imported" note never prunes another account's
-  if not db.accountKey then db.accountKey = string.format("%x-%x", ns.now(), math.random(0, 0x7fffffff)) end
+  -- The random part was always 0 on this client (math.random unseeded there, GI-067/C-15): mix in the
+  -- character's GUID and the high-resolution timer, so two accounts made in the same second differ.
+  if not db.accountKey then db.accountKey = string.format("%x-%x", ns.now(), ns.keyEntropy()) end
   GoldIntelCharDB = GoldIntelCharDB or {}
   local version, build = GetBuildInfo()
   db.clientBuild = tostring(version) .. "." .. tostring(build)

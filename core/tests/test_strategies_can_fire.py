@@ -84,3 +84,39 @@ def test_one_snapshot_or_a_thin_market_scores_lower():
     for worse in ({"snapshots_24h": 1}, {"thin": True}, {"days": 3}, {"demand_label": "poor"},
                   {"volatility": 0.3}, {"age_ms": 8 * H}, {"source": "addon"}):
         assert score(**{**base, **worse})[0] < best, worse
+
+
+def test_scorecard_replay_uses_the_live_trust_models_confidence(market):
+    """GI-048 remainder: the replay gates each day's signal on the confidence the shared trust model
+    (market/quote.py score) gives that day's price, not a fixed 'fresh live price' number (which,
+    on the old scale, kept the conservative and commodity strategies from ever firing in the replay)."""
+    from goldintel.flipping import scorecard as SC
+    from goldintel.market.quote import score
+    from goldintel.market.stats import volatility
+    a = AN.analyse_item(market.repo, market.h, M, str(IT), NOW)
+    today = NOW // DAY_MS
+    d = today - 1
+    row = market.repo.one("SELECT snapshots, sources, listings, units_listed FROM price_daily WHERE market_id=? "
+                          "AND item_key=? AND day=?", (M, str(IT), d))
+    cover = {r["day"]: ((r["sp"] or 0) / H, r["n"] or 0) for r in market.repo.query(
+        "SELECT day, SUM(span_ms) sp, SUM(pairs) n FROM demand2_daily WHERE market_id=? AND item_key=? GROUP BY day",
+        (M, str(IT)))}
+    label = SC.demand_label_at(cover, d)
+    assert label == a.demand.get("label") and label is not None     # the same trust label as the live model
+    assert SC.demand_label_at({}, d) is None and SC.demand_label_at({d - 1: (4.0, 1)}, d) == "poor"
+    assert SC.demand_label_at({d - k: (24.0, 12) for k in range(1, 8)}, d) == "good"
+    assert SC.demand_label_at({d - 1: (20.0, 4)}, d) == "rough"
+    past = [r["market_value"] for r in market.repo.query(
+        "SELECT market_value FROM price_daily WHERE market_id=? AND item_key=? AND day>=? AND day<? ORDER BY day",
+        (M, str(IT), d - 30, d))]
+    vol = volatility(past)
+    got = SC.replay_confidence((row["snapshots"], row["sources"].split(",")[0]), False, len(past), vol, cover, d)
+    exp, _ = score(source="blizzard_api", snapshots_24h=row["snapshots"], thin=False, age_ms=0,
+                   window_ms=__import__("goldintel.market.history", fromlist=["x"]).STALE_AFTER_MS["blizzard_api"],
+                   days=len(past), demand_label=label, volatility=vol, basis="live")
+    assert got == exp
+    assert got >= STRATEGIES["conservative"].min_confidence             # what the live engine gives: it can fire
+    assert abs(got - a.confidence) < 0.1                                # close to today's live confidence
+    thin = SC.replay_confidence((row["snapshots"], "blizzard_api"), True, len(past), vol, cover, d)
+    short = SC.replay_confidence((row["snapshots"], "blizzard_api"), False, 3, vol, cover, d)
+    assert thin < got and short < got

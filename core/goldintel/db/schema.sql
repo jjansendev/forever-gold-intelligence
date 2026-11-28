@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS market (
     faction     TEXT CHECK (faction IN ('alliance','horde','neutral') OR faction IS NULL),
     house_type  TEXT NOT NULL CHECK (house_type IN ('faction','neutral','unknown')),
     provisional INTEGER NOT NULL DEFAULT 0,       -- 1 = identity not yet verified
-    note        TEXT
+    note        TEXT,
+    realm       TEXT                              -- per-realm markets only (markets.py; setting markets.per_realm)
 );
 
 CREATE TABLE IF NOT EXISTS market_alias (

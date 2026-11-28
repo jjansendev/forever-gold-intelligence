@@ -42,12 +42,24 @@ def find_saved_variables(wow_dir: str | None = None) -> str | None:
     return None
 
 
+def all_saved_variables(wow_dir: str | None = None) -> list[str]:
+    """Every account's GoldIntel.lua (GI-067: a second account used to be imported only once its file
+    became the newest), newest first."""
+    roots = [wow_dir] if wow_dir else [os.path.expanduser(r) for r in WOW_ROOTS]
+    out: list[str] = []
+    for root in roots:
+        if root and os.path.isdir(root):
+            out += glob.glob(os.path.join(root, "WTF", "Account", "*", "SavedVariables", "GoldIntel.lua"))
+    return sorted(set(out), key=os.path.getmtime, reverse=True)
+
+
 class AutoWatcher:
     def __init__(self, db_path: str, sv_path: str | None = None, wow_dir: str | None = None,
                  interval_s: float = 3.0) -> None:
         self.db_path, self.fixed_path, self.wow_dir = db_path, sv_path, wow_dir
         self.interval_s = interval_s
-        self.last_sig: tuple | None = None
+        self.last_sig: tuple | None = None        # the file checked last (newest account)
+        self.sigs: dict[str, tuple] = {}            # every other account's file: its last imported signature
         self.last_error: str | None = None        # database busy/unopenable: the loop backs off
         self.last_file_error: str | None = None   # the file couldn't be imported (not retried until it changes)
         self._stop = threading.Event()
@@ -56,9 +68,37 @@ class AutoWatcher:
     def path(self) -> str | None:
         return self.fixed_path or find_saved_variables(self.wow_dir)
 
+    def others(self, main: str | None) -> list[str]:
+        """The other accounts' files (none with a fixed path)."""
+        if self.fixed_path:
+            return []
+        return [f for f in all_saved_variables(self.wow_dir) if f != main]
+
     def check_once(self) -> dict | None:
-        """Import if the file changed since the last check. Returns the import report, if any."""
+        """Import the newest file if it changed since the last check, then any other account's file that
+        changed (GI-067). Returns the newest file's import report, if any."""
         p = self.path()
+        if p and self.last_sig is not None and self.last_sig[0] == p:
+            self.sigs[p] = self.last_sig                 # retry() / a caller reset last_sig: honoured
+        elif p and self.last_sig is None:
+            self.sigs.pop(p, None)
+        rep = self._check_tracked(p)
+        main_sig = self.last_sig
+        for other in self.others(p):
+            self._check_tracked(other)
+        self.last_sig = main_sig
+        return rep
+
+    def _check_tracked(self, p: str | None) -> dict | None:
+        """One file, with its own last imported signature (each account's file separately)."""
+        self.last_sig = self.sigs.get(p) if p else None
+        try:
+            return self._check(p)
+        finally:
+            if p and self.last_sig is not None:
+                self.sigs[p] = self.last_sig
+
+    def _check(self, p: str | None) -> dict | None:
         repo = None
         try:
             # Opening runs migrations/PRAGMAs and can fail while another job holds the database:
@@ -141,6 +181,7 @@ class AutoWatcher:
     def retry(self) -> dict | None:
         """Import the current file now, even if it failed before."""
         self.last_sig = None
+        self.sigs.clear()
         return self.check_once()
 
     def start(self) -> threading.Thread:

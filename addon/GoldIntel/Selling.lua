@@ -23,7 +23,7 @@ ns.sell = S
 
 local FRESH = 120                          -- seconds a search/scan price counts as current for posting
 local DEFAULT_RULE = { min = 70, normal = 100, max = 300, mode = "match", below = "hold", keep = 0, cap = 0, dur = 2,
-                       craft_floor = true, max_expires = 3, ignore_short = true, cost_floor = true }
+                       craft_floor = true, max_expires = 3, ignore_short = true, cost_floor = true, usual = "median" }
 
 local function num(v) if type(v) == "number" and not ns.isSecret(v) then return v end end
 
@@ -83,12 +83,13 @@ function ns.ignoredShort(itemID)
 end
 
 -- Expiries in a row since your last sale of the item: the app's count (all characters, as of its
--- data file) plus the auction mail this account read since then.
+-- last import of this account's saves) plus the auction mail this account read after that cut-off.
 -- Memoised for every item in one pass over the mail history (GI-037): rebuilt only when the history
 -- or the app's data changes (a cheap signature of each character's lists, plus mail events).
 local streak = { sig = nil, by = {} }
 local function historySig()
-  local parts = { tostring(D.ok() and GoldIntelData.t or 0), tostring(D.ok() and GoldIntelData.xs) }
+  local parts = { tostring(D.ok() and GoldIntelData.t or 0), tostring(D.ok() and GoldIntelData.xs),
+                  tostring(ns.ackFor and ns.ackFor(GoldIntelDB) or "") }
   for k, c in pairs(GoldIntelDB.characters or {}) do
     local sl, rl = type(c.sales) == "table" and c.sales or nil, type(c.returns) == "table" and c.returns or nil
     local ls, lr = sl and sl[#sl], rl and rl[#rl]
@@ -99,7 +100,10 @@ local function historySig()
   return table.concat(parts, "|")
 end
 local function buildStreaks()
-  local since = D.ok() and tonumber(GoldIntelData.t) or 0
+  -- the app's count covers this account's mail up to what it imported (the ack's save stamp, GI-069);
+  -- the file's own time is the fallback for files without an ack for this account
+  local acked = ns.ackFor and ns.ackFor(GoldIntelDB) or nil
+  local since = tonumber(acked) or (D.ok() and tonumber(GoldIntelData.t)) or 0
   local ev = {}
   local function add(id, t, x)
     local l = ev[id]
@@ -162,7 +166,10 @@ function ns.sellPrice(itemID, lowest)
                                  streak, rule.max_expires) }
   end
   local e = D.item(itemID) or {}
-  local usual = e.med or e.mv
+  -- "usual price": the median (default), or the app's resale value (its sell quote) when the rule
+  -- says so and the data file has one for the item; the median otherwise (posting.usual_price)
+  local rs = rule.usual == "resale" and e.trust and D.resale(e) or nil
+  local usual = (rs and rs.value) or e.med or e.mv
   local cat = GoldIntelDB.items[itemID]
   local vendor = cat and cat.sell or 0
   local function amt(pct, c)

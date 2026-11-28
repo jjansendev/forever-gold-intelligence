@@ -220,11 +220,17 @@ local CART_GROUPS = { cross = "Neutral <-> Faction", flip = "Resale flip", swing
                       disenchant = "To disenchant", item = "Picked by hand", upgrade = "Gear upgrade" }
 local CART_ORDER = { "cross", "flip", "swing", "event", "craft", "shuffle", "disenchant", "vendor", "vendor_ah", "item", "upgrade" }
 -- the app's cart plus items added in game (right-click > Add to cart) that the app hasn't sent back yet
+-- GoldIntelData.cartDone: keys of in-game additions the app deleted or refused (cart full): dropped here (GI-068)
+local function cartDone()
+  local done = {}
+  for _, k in ipairs(D.ok() and type(GoldIntelData.cartDone) == "table" and GoldIntelData.cartDone or {}) do done[k] = true end
+  return done
+end
 local function cartList()
   local list = D.ok() and type(GoldIntelData.cart) == "table" and GoldIntelData.cart or {}
   local adds = GoldIntelDB.cartAdd
   if not adds or #adds == 0 then return list end
-  local seen, out = {}, {}
+  local seen, out = cartDone(), {}
   for _, c in ipairs(list) do seen[c.k] = true; out[#out + 1] = c end
   for _, c in ipairs(adds) do if not seen[c.k] then out[#out + 1] = c end end
   return out
@@ -270,9 +276,9 @@ function ns.cartNoteBought(id, qty)
 end
 ns.on("PLAYER_LOGIN", function()
   -- in-game additions the app now sends back are the app's again
-  if GoldIntelDB.cartAdd and D.ok() and type(GoldIntelData.cart) == "table" then
-    local inApp = {}
-    for _, c in ipairs(GoldIntelData.cart) do inApp[c.k] = true end
+  if GoldIntelDB.cartAdd and D.ok() and (type(GoldIntelData.cart) == "table" or type(GoldIntelData.cartDone) == "table") then
+    local inApp = cartDone()                -- and the ones the app deleted or refused
+    for _, c in ipairs(type(GoldIntelData.cart) == "table" and GoldIntelData.cart or {}) do inApp[c.k] = true end
     for i = #GoldIntelDB.cartAdd, 1, -1 do if inApp[GoldIntelDB.cartAdd[i].k] then table.remove(GoldIntelDB.cartAdd, i) end end
   end
   if not GoldIntelDB.cartBought then return end

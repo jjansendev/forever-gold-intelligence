@@ -32,7 +32,7 @@ trainers, bags) is only replaced by a newer observation; drop totals are kept pe
 
 ## Conventions
 - **Money:** integer copper. **Time:** integer Unix ms, UTC. **Days:** UTC epoch day (`ms // 86_400_000`).
-- **`item_key`** is the text `"itemId"` or `"itemId|variant"`. Variants are never flattened into the base item. Blizzard variants are encoded as `bz:<bonus_lists>;<modifiers>` without the per-auction modifier type 28 (`ingest/variants.py`; `python -m goldintel.cli rekey-variants` moves older rows), addon random suffixes as `sfx:<suffixID>`, auctionhouse.fyi variants as `fyi:<n>`. These encodings are not yet mapped to each other (RISKS R2/R7; whether Forever's suffix is a bonus id is client check C-14).
+- **`item_key`** is the text `"itemId"` or `"itemId|variant"`. Variants are never flattened into the base item. Blizzard variants are encoded as `bz:<bonus_lists>;<modifiers>` without the per-auction modifier type 28 (`ingest/variants.py`; older rows are moved once, in the background, after a backup, the first time the updated app starts (`GOLDINTEL_REKEY_VARIANTS=0` turns that off); `python -m goldintel.cli rekey-variants` does it by hand), addon random suffixes as `sfx:<suffixID>`, auctionhouse.fyi variants as `fyi:<n>`. These encodings are not yet mapped to each other (RISKS R2/R7; whether Forever's suffix is a bonus id is client check C-14).
 - Every fact row carries `source` and a `verification` (`confirmed`/`reported`/`unverified`) or `confidence` (0–1).
 
 ## Layers

@@ -75,29 +75,74 @@ def canonical_key(item_key: str) -> str:
     return base if not v else f"{base}|{v}"
 
 
-def rekey_history(repo, *, chunk: int = 2000) -> dict:
+def _old_pairs(repo) -> list[tuple[str, str]]:
+    """(market_id, item_key) pairs stored under an old-style key (one pass over the raw listings)."""
+    like = [f"%|bz:%;%{t}=%" for t in sorted(PER_AUCTION_MODIFIERS)]
+    return sorted({(r["market_id"], r["item_key"]) for q in like for r in repo.query(
+        "SELECT DISTINCT market_id, item_key FROM auction_observation WHERE item_key LIKE ?", (q,))})
+
+
+def rekey_history(repo, *, chunk: int = 200, turn=None) -> dict:
     """Re-label stored observations from old-style variant keys (with per-auction modifiers) to the
     canonical key, then rebuild the canonical keys' daily aggregates from those raw rows. Raw rows are
     re-labelled, never deleted; the old keys' price_daily rows are left as they were (their raw rows may
-    be gone already: GI-056). Heavy on big databases: run on purpose, not at start-up."""
-    like = [f"%|bz:%;%{t}=%" for t in sorted(PER_AUCTION_MODIFIERS)]
-    keys = sorted({r["item_key"] for q in like for r in repo.query(
-        "SELECT DISTINCT item_key FROM auction_observation WHERE item_key LIKE ?", (q,))})
+    be gone already: GI-056). One pass finds the old keys; every update then goes by (market, key), the
+    raw listings' index, in short transactions of `chunk` keys. `turn(what)`: a context manager each
+    write slice runs in (the writer queue's background turn when the app runs it)."""
+    import contextlib
+    turn = turn or (lambda what: contextlib.nullcontext())
+    pairs = _old_pairs(repo)
     moved, cells = 0, set()
-    for i in range(0, len(keys), chunk):
-        with repo.conn:
-            for k in keys[i:i + chunk]:
-                new = canonical_key(k)
-                if new == k:
-                    continue
-                for r in repo.query("SELECT DISTINCT market_id, observed_at / 86400000 AS day FROM auction_observation "
-                                    "WHERE item_key=?", (k,)):
-                    cells.add((r["market_id"], new, int(r["day"])))
-                moved += repo.conn.execute("UPDATE auction_observation SET item_key=? WHERE item_key=?", (new, k)).rowcount
+    for i in range(0, len(pairs), chunk):
+        with turn("rekey variants"):
+            with repo.conn:
+                for m, k in pairs[i:i + chunk]:
+                    new = canonical_key(k)
+                    if new == k:
+                        continue
+                    for r in repo.query("SELECT DISTINCT observed_at / 86400000 AS day FROM auction_observation "
+                                        "WHERE market_id=? AND item_key=?", (m, k)):
+                        cells.add((m, new, int(r["day"])))
+                    moved += repo.conn.execute("UPDATE auction_observation SET item_key=? WHERE market_id=? AND item_key=?",
+                                               (new, m, k)).rowcount
     if cells:
         from ..services import Services
         svc = Services(repo)
-        for m, k, d in sorted(cells):
-            svc.h.rollup_day(m, k, d)
+        todo = sorted(cells)
+        for i in range(0, len(todo), chunk):
+            with turn("rekey variants: daily prices"):
+                for m, k, d in todo[i:i + chunk]:
+                    svc.h.rollup_day(m, k, d)
+                repo.commit()
+    return {"keys": len({k for _, k in pairs}), "rows": moved, "rollups": len(cells)}
+
+
+REKEY_SETTING = "variants.rekeyed"
+
+
+def auto_rekey(db_path: str, repo, *, backup=None, now=None, turn=None) -> dict:
+    """Once per database, in the background after an update (GI-033): move listings stored under the
+    old per-auction variant keys to the canonical keys, after a backup. Without a backup (no disk,
+    another backup running) nothing is changed and it is tried again at the next start.
+    {"state": "done" | "nothing" | "already" | "waiting", ...}; the result is kept in settings."""
+    import time as _t
+    stamp = repo.get_setting(REKEY_SETTING)
+    if stamp:
+        return {**stamp, "state": "already"}
+    now = now or (lambda: int(_t.time() * 1000))
+    like = [f"%|bz:%;%{t}=%" for t in sorted(PER_AUCTION_MODIFIERS)]
+    if not any(repo.one("SELECT 1 x FROM auction_observation WHERE item_key LIKE ? LIMIT 1", (q,)) for q in like):
+        res = {"state": "nothing", "at": now(), "rows": 0}
+        repo.set_setting(REKEY_SETTING, res)
         repo.commit()
-    return {"keys": len(keys), "rows": moved, "rollups": len(cells)}
+        return res
+    if backup is None:
+        from ..backup import create_backup as backup
+    b = backup(db_path, "rekey-variants")
+    if (b or {}).get("state") != "ok":
+        return {"state": "waiting", "reason": (b or {}).get("detail") or (b or {}).get("reason") or "no backup"}
+    out = rekey_history(repo, turn=turn)
+    res = {"state": "done", "at": now(), **out, "backup": b.get("path") or b.get("name")}
+    repo.set_setting(REKEY_SETTING, res)
+    repo.commit()
+    return res

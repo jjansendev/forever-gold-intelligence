@@ -210,6 +210,39 @@ def recorded(svc, market_id: str, horizon: int, cut: float) -> dict:
             "signals": signals}
 
 
+def demand_label_at(cover: dict[int, tuple[float, int]], day: int) -> str | None:
+    """The demand model's trust label (market/demand.py) as it stood on `day`, from the 7 days of
+    snapshot pairs before it: good (36+ h paired, pairs <= 2.2 h apart on average), rough (12+ h,
+    <= 6.5 h), else poor; None without any pair (unknown). The noise-ratio part of the live rule
+    needs the full estimate and is not replayed."""
+    week = [cover[d] for d in range(day - 7, day) if d in cover]
+    hours, pairs = sum(h for h, _ in week), sum(n for _, n in week)
+    if not pairs:
+        return None
+    gap = hours / pairs
+    if hours >= 36 and gap <= 2.2:
+        return "good"
+    if hours >= 12 and gap <= 6.5:
+        return "rough"
+    return "poor"
+
+
+def replay_confidence(snap: tuple[int, str] | None, thin: bool, days: int, vol: float | None,
+                      cover: dict[int, tuple[float, int]], day: int) -> float:
+    """The confidence the live engine would have given that day's price: the shared trust model's
+    score (market/quote.py) for a fresh observation from that day's source, with that day's snapshot
+    count, depth, the days of history behind it, the volatility and the demand trust as they stood
+    then (GI-048: the replay judges a rule by the confidence its gate really sees)."""
+    from ..market.history import NEWEST_SCAN_MAX_MS, STALE_AFTER_MS
+    from ..market.quote import score
+    n, source = snap or (1, "blizzard_api")
+    source = source or "blizzard_api"
+    conf, _ = score(source=source, snapshots_24h=n, thin=thin, age_ms=0,
+                    window_ms=STALE_AFTER_MS.get(source, NEWEST_SCAN_MAX_MS), days=days,
+                    demand_label=demand_label_at(cover, day), volatility=vol, basis="live")
+    return conf
+
+
 def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
     """Walk-forward replay of the flip strategies and the stockpile rule over daily market values."""
     from .engine import STRATEGIES
@@ -226,23 +259,26 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
             series[r["item_key"]][r["day"]] = r["v"]
     # demand evidence the live engine requires (GI-013): estimated sales in the days before the signal
     sold: dict[str, dict[int, float]] = defaultdict(dict)
+    cover: dict[str, dict[int, tuple[float, int]]] = defaultdict(dict)    # day -> (hours paired, pairs)
     try:
-        for r in repo.query("SELECT item_key, day, SUM(sales_est) s FROM demand2_daily WHERE market_id=? AND day>=? "
-                            "GROUP BY item_key, day", (market_id, today - REPLAY_DAYS - 30)):
-            if r["item_key"] in keys and r["s"]:
-                sold[r["item_key"]][r["day"]] = r["s"]
+        for r in repo.query("SELECT item_key, day, SUM(sales_est) s, SUM(span_ms) sp, SUM(pairs) n FROM demand2_daily "
+                            "WHERE market_id=? AND day>=? GROUP BY item_key, day", (market_id, today - REPLAY_DAYS - 30)):
+            if r["item_key"] in keys:
+                if r["s"]:
+                    sold[r["item_key"]][r["day"]] = r["s"]
+                cover[r["item_key"]][r["day"]] = ((r["sp"] or 0) / 3_600_000, r["n"] or 0)
     except Exception:  # noqa: BLE001 - no demand table: no demand evidence anywhere
         pass
     thin_by: dict[tuple[str, int], bool] = {}
-    for r in repo.query("SELECT item_key, day, listings, units_listed FROM price_daily WHERE market_id=? AND day>=?",
-                        (market_id, today - REPLAY_DAYS - 30)):
+    snaps_by: dict[tuple[str, int], tuple[int, str]] = {}
+    for r in repo.query("SELECT item_key, day, listings, units_listed, snapshots, sources FROM price_daily "
+                        "WHERE market_id=? AND day>=?", (market_id, today - REPLAY_DAYS - 30)):
         if r["item_key"] in keys:
             thin_by[(r["item_key"], r["day"])] = (r["units_listed"] or 0) < 5 or (r["listings"] or 0) < 3
-    from ..market.history import confidence as _confidence
+            snaps_by[(r["item_key"], r["day"])] = (r["snapshots"] or 1, (r["sources"] or "").split(",")[0])
     from ..market.stats import trend as _trend
     from ..market.stats import volatility as _volatility
     from .engine import strategy_gate
-    live_rel = _confidence("blizzard_api", 1, False, 0, 1).score         # what a fresh live price can score
     rules = {f"flip_{s.name}": s for s in STRATEGIES.values()}
     rules["below_long_run_median"] = None
     hits: dict[str, list[tuple[int, str, float]]] = defaultdict(list)     # rule -> (day, item, entry)
@@ -269,7 +305,8 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
             tr = _trend([(x, s[x]) for x in days[max(0, i - 30):i] if x >= d - 30], 30)
             tr30 = tr.pct_change if tr else None
             seen = sum(v_ for dd, v_ in sold.get(key, {}).items() if d - DEMAND_DAYS <= dd < d)
-            conf = live_rel * (0.5 if thin_by.get((key, d)) else 1.0)
+            conf = replay_confidence(snaps_by.get((key, d)), thin_by.get((key, d), True), len(past), vol,
+                                     cover.get(key, {}), d)
             for name, st in rules.items():
                 need = 14 if st is None else st.min_history_days
                 if len(past) < min(need, 30):
@@ -378,7 +415,7 @@ def evaluate(svc, market_id: str, horizon: int = 7, with_replay: bool = True) ->
                f"primary = a rule's own recorded signals once it has {MIN_SIGNALS}+ of them, else the replay "
                "(labelled 'replayed on past prices', with its sample size); both are shown side by side",
                "replay: walk-forward over daily market values, one signal per item per horizon, through the live "
-               "strategy rules (volatility of daily log returns, the confidence a live price can reach, demand "
+               "strategy rules (volatility of daily log returns, the trust model's confidence for that day's price, demand "
                "evidence in the 14 days before, no recovery assumed in a falling market); buys at the daily value, "
                "not real listings, and can't see the manipulation flag. A rough check, not a record",
                "a rule whose whole 90% interval of net return is below zero is demoted: ranked last and "

@@ -1105,7 +1105,8 @@ class App:
 
     SETTINGS = {"ruleset": ("pvp", "normal", "rp", "rppvp"), "default_market": None, "user_costs": None,
                 "capital": None, "reserve": None, "llm": None, "flip.short_history": (True, False),
-                "privacy.cloud_llm": (True, False, None)}
+                "privacy.cloud_llm": (True, False, None),
+                "markets.per_realm": (True, False)}      # per-realm markets (markets.py): off until C-22
 
     def get_settings(self, s, q, b):
         return {k: s.repo.get_setting(k) for k in self.SETTINGS}
@@ -1698,6 +1699,12 @@ class App:
 
         def write() -> None:
             vals = {"cart": items}
+            from ..companion.importer import CART_DONE_SETTING, trim_cart_done
+            gone = set(prev) - {it["k"] for it in items} - {None, ""}
+            if gone:               # deleted here: an in-game copy not heard back about can't re-add it (GI-068)
+                done = dict(s.repo.get_setting(CART_DONE_SETTING) or {})
+                done.update({k: s.clock() for k in gone})
+                vals[CART_DONE_SETTING] = trim_cart_done(done)
             checks = s.repo.get_setting("cart.check") or {}
             if checks:     # a line that changed price or left the cart loses its old check
                 keep = {it["k"] for it in items if (prev.get(it["k"]) or {}).get("price") == it.get("price")}
@@ -1919,14 +1926,21 @@ def _approx_size(o, _depth: int = 0) -> int:
 
 
 class AppServer(ThreadingHTTPServer):
-    """Closes each request thread's database connection when the request is done (GI-051)."""
+    """Closes each request thread's database connection when the request is done (GI-051), and counts
+    the requests being answered (a graceful stop waits for them: shutdown.py, GI-106)."""
     app: "App | None" = None
     daemon_threads = True
+    active = 0
+    _active_lock = threading.Lock()
 
     def process_request_thread(self, request, client_address):  # noqa: D401
+        with self._active_lock:
+            self.active += 1
         try:
             super().process_request_thread(request, client_address)
         finally:
+            with self._active_lock:
+                self.active -= 1
             if self.app is not None:
                 self.app.release_thread()
 
@@ -2093,6 +2107,8 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
         JOBS.start(db_path)
     if worker_enabled("GOLDINTEL_INDEX_BUILD"):
         threading.Thread(target=_batch_ref_index, args=(db_path,), name="goldintel-obsindex", daemon=True).start()
+    if worker_enabled("GOLDINTEL_REKEY_VARIANTS"):
+        threading.Thread(target=_rekey_variants, args=(db_path,), name="goldintel-rekey", daemon=True).start()
     if worker_enabled("GOLDINTEL_MAINTENANCE"):
         App.maintenance_worker = MaintenanceWorker(db_path)
         App.maintenance_worker.start()
@@ -2271,7 +2287,12 @@ class CacheWarmer:
                         self.app.dispatch("GET", path, q, b"", warming=True)
                     n += 1
                 except Exception as e:  # noqa: BLE001 - a page that errors is just not pre-built
-                    log.debug("warm %s failed: %s", path, e)
+                    # shown, not hidden at DEBUG (GI-099): the log and the warmer's status (/api/status workers)
+                    self.failures = getattr(self, "failures", 0) + 1
+                    log.warning("warm %s failed: %s", path, e)
+                    w = supervisor.get("warmer")
+                    if w is not None:
+                        w.soft_error(f"pre-building {path} failed ({self.failures} so far): {e}")
         finally:
             if conn is not None and wp is None:
                 conn.set_progress_handler(None, 0)
@@ -2316,6 +2337,7 @@ WORKER_SWITCHES = {
     "GOLDINTEL_BACKFILLS": "one-off demand / supply-flow / hour-of-day backfills at start",
     "GOLDINTEL_POSTCOMMIT": "post-commit jobs (rollups and calibration after imports; off = inline)",
     "GOLDINTEL_INDEX_BUILD": "one-off (batch_id, auction_ref) index on old databases at start",
+    "GOLDINTEL_REKEY_VARIANTS": "one-off move of listings to the canonical variant keys after an update (backup first)",
     "GOLDINTEL_LOCK_WATCHDOG": "log of write transactions held open for long",
     "GOLDINTEL_SYNC": "scheduled Blizzard sync (needs Blizzard keys)",
     "GOLDINTEL_UPDATE_CHECK": "update checks",
@@ -2344,6 +2366,28 @@ def _batch_ref_index(db_path: str) -> None:
         log.info("observation index: %s", res)
     except Exception as e:  # noqa: BLE001
         log.warning("observation index not built: %s", e)
+    finally:
+        repo.close()
+
+
+def _rekey_variants(db_path: str) -> None:
+    """One-off after updating (GI-033): listings stored under the old per-auction variant keys move to the
+    canonical keys, after a backup, in background write slices (ingest/variants.auto_rekey). Not done
+    (no backup possible) -> tried again at the next start."""
+    from ..ingest.variants import auto_rekey
+    from ..writer import background
+    time.sleep(20)                       # after the start-up work (index, backfills) has had its turn
+    try:
+        repo = SQLiteRepository(db_path)
+    except Exception as e:  # noqa: BLE001 - tried again at the next start
+        log.warning("variant re-key skipped: %s", e)
+        return
+    try:
+        res = auto_rekey(db_path, repo, turn=lambda what: background(what, conn=repo.conn))
+        if res["state"] in ("done", "waiting"):
+            log.info("variant re-key: %s", res)
+    except Exception as e:  # noqa: BLE001 - leaves the stamp unset: tried again at the next start
+        log.warning("variant re-key failed: %s", e)
     finally:
         repo.close()
 

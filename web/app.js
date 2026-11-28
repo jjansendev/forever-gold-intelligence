@@ -1310,6 +1310,7 @@ route("posting", "Posting & Sniper Rules", async () => {
       min: num(r.min), normal: num(r.normal), max: num(r.max),
       mode: h("select", {}, (partial ? [["", "same"]] : []).concat([["match", "match the cheapest"], ["undercut", "one step under"]]).map(([v, l]) => h("option", { value: v, selected: (r.mode ?? "") === v }, l))),
       below: h("select", {}, (partial ? [["", "same"]] : []).concat([["hold", "hold"], ["min", "post at min"]]).map(([v, l]) => h("option", { value: v, selected: (r.below ?? "") === v }, l))),
+      usual: h("select", {}, (partial ? [["", "same"]] : []).concat([["median", "the median"], ["resale", "its resale value"]]).map(([v, l]) => h("option", { value: v, selected: (r.usual ?? (partial ? "" : "median")) === v }, l))),
       keep: num(r.keep, 60), cap: num(r.cap, 60),
       dur: h("select", {}, (partial ? [["", "same"]] : []).concat([1, 2, 3].map((c) => [String(c), durLabel(c)])).map(([v, l]) => h("option", { value: v, selected: String(r.dur ?? "") === v }, l))),
       hold: h("input", { type: "checkbox", checked: !!r.hold }),
@@ -1320,14 +1321,15 @@ route("posting", "Posting & Sniper Rules", async () => {
       const o = {};
       for (const k of ["min", "normal", "max", "keep", "cap", "max_expires"]) if (f[k].value !== "") o[k] = +f[k].value;
       for (const k of ["ignore_short", "cost_floor"]) if (f[k].value !== "") o[k] = f[k].value === "1";
-      for (const k of ["mode", "below"]) if (f[k].value) o[k] = f[k].value;
+      for (const k of ["mode", "below", "usual"]) if (f[k].value) o[k] = f[k].value;
       if (f.dur.value) o.dur = +f.dur.value;
       if (f.hold.checked) o.hold = true;
       if (!partial) o.craft_floor = r.craft_floor !== false;
       return o;
     };
     const row = h("div", { class: "toolbar", style: { flexWrap: "wrap" } },
-      h("label", { title: "% of the usual (30-day median) price" }, "Min % ", f.min), h("label", {}, "Normal % ", f.normal), h("label", {}, "Max % ", f.max),
+      h("label", { title: "What the percentages are of. The median: the 30-day median at that house (else its market value). Its resale value: what the app expects it to really sell for now (its sell quote: lower in a falling market; the median when there's no quote)." }, "Usual price ", f.usual),
+      h("label", { title: "% of the usual price" }, "Min % ", f.min), h("label", {}, "Normal % ", f.normal), h("label", {}, "Max % ", f.max),
       h("label", {}, "Price ", f.mode), h("label", {}, "Under min ", f.below), h("label", { title: "leave this many in your bags" }, "Keep ", f.keep),
       h("label", { title: "post at most this many (0 = all)" }, "Post up to ", f.cap), h("label", {}, "Duration ", f.dur), h("label", {}, f.hold, " never post"),
       h("label", { title: "Stop reposting an item after this many expiries in a row (no sale in between, last 14 days, all your characters). 0 = never stop. A sale resets it." }, "Stop after expiries ", f.max_expires),
@@ -2564,6 +2566,9 @@ route("planner", "Profession Planner", async () => {
         { key: "de", label: "Disenchant", num: true, sortVal: (l) => l.made.de.value, render: (l) => l.made.de.eligible ? (l.made.de.value ? h("span", { title: l.made.de.basis + " · " + l.made.de.table }, money(l.made.de.value), l.made.de.unpriced.length ? h("span", { class: "sub" }, " partial") : "") : h("span", { class: "muted", title: l.made.de.basis }, "no price")) : h("span", { class: "muted" }, "—") },
         { key: "vendor", label: "Vendor", num: true, sortVal: (l) => (l.made.vendor || {}).value, render: (l) => val(l.made.vendor) },
         { key: "ah", label: "AH", num: true, sortVal: (l) => (l.made.ah || {}).value, render: (l) => l.made.ah ? val(l.made.ah) : h("span", { class: "muted", title: l.made.ah_note }, "no data") },
+        { key: "sells", label: "Expected to sell", num: true, sortVal: (l) => (l.made.sell_through || {}).fraction, tip: "The share of the units this plan makes that is expected to sell on the AH (its demand here and what's listed cheaper); the AH credit counts only that share, the rest at the vendor price",
+          render: (l) => { const st = l.made.sell_through; if (!st) return h("span", { class: "muted" }, "—");
+            return h("span", { title: st.basis }, st.fraction == null ? h("span", { class: "pill warn" }, "no demand data") : `${Math.round(st.fraction * 100)}% of ${st.units}`); } },
         { key: "used", label: "Used", render: (l) => l.made.used ? h("strong", {}, USED[l.made.used]) : h("span", { class: "sub" }, l.made.mode === "none" ? "kept (no credit)" : "no credit: no value known") },
         { key: "gross_cost", label: "Gross", num: true, render: (l) => money(l.gross_cost), tip: "Materials for the step's expected crafts" },
         { key: "credit_total", label: "Credit", num: true, render: (l) => money(l.credit_total), tip: "What the made items are worth for the step (only down to zero per craft)" },

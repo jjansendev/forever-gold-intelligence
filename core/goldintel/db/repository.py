@@ -27,7 +27,8 @@ ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL"),
                  ("catalog_item", "req_level", "INTEGER"), ("catalog_item", "armor", "INTEGER"),
                  ("catalog_item", "stats", "TEXT"), ("catalog_item", "dmg_min", "REAL"),
                  ("catalog_item", "dmg_max", "REAL"), ("catalog_item", "speed_ms", "INTEGER"),
-                 ("catalog_item", "random_stats", "INTEGER")]
+                 ("catalog_item", "random_stats", "INTEGER"),
+                 ("market", "realm", "TEXT")]                   # per-realm markets (markets.py; off by default)
 
 
 
@@ -535,11 +536,13 @@ class SQLiteRepository(AppRepoMixin):
     # ── markets ─────────────────────────────────────────────────────────────
     def upsert_market(self, m: Market) -> None:
         self.conn.execute(
-            """INSERT INTO market (market_id, region, ruleset, faction, house_type, provisional, note)
-               VALUES (?,?,?,?,?,?,?)
+            """INSERT INTO market (market_id, region, ruleset, faction, house_type, provisional, note, realm)
+               VALUES (?,?,?,?,?,?,?,?)
                ON CONFLICT(market_id) DO UPDATE SET ruleset=excluded.ruleset, faction=excluded.faction,
-                 house_type=excluded.house_type, provisional=excluded.provisional, note=excluded.note""",
-            (m.market_id, m.region, m.ruleset, m.faction, m.house_type, int(m.provisional), m.note),
+                 house_type=excluded.house_type, provisional=excluded.provisional, note=excluded.note,
+                 realm=excluded.realm""",
+            (m.market_id, m.region, m.ruleset, m.faction, m.house_type, int(m.provisional), m.note,
+             getattr(m, "realm", None)),
         )
         self.conn.commit()
 
@@ -548,7 +551,7 @@ class SQLiteRepository(AppRepoMixin):
         if not r:
             return None
         return Market(r["market_id"], r["region"], r["ruleset"], r["faction"], r["house_type"],
-                      bool(r["provisional"]), r["note"])
+                      bool(r["provisional"]), r["note"], r["realm"] if "realm" in r.keys() else None)
 
     def add_market_alias(self, source: str, external_id: str, market_id: str, verified: bool) -> None:
         self.conn.execute(

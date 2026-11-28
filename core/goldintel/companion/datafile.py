@@ -56,6 +56,64 @@ def _kind(market_id: str) -> str | None:
     return tail if tail in ("horde", "alliance", "neutral") else None
 
 
+MAX_VARIANTS = 400
+
+
+def variant_prices(repo, market_id: str, today: int) -> dict:
+    """Random-suffix variants' prices for the tooltip (GI-033): {itemID: {suffixID: "mv,med,days,age"}}
+    with mv = the newest day's market value, med = the median of the daily values (30 days), days = how
+    many days that is, age = days since the newest. Only `sfx:` keys: those the game can match from an
+    item link (item-string field 7; whether Forever puts the suffix there is client check C-14).
+    The most-listed MAX_VARIANTS of the last 14 days."""
+    from statistics import median
+    keys = [r["item_key"] for r in repo.query(
+        "SELECT item_key, MAX(units_listed) u FROM price_daily WHERE market_id=? AND day>=? AND item_key LIKE '%|sfx:%' "
+        "GROUP BY item_key ORDER BY u DESC LIMIT ?", (market_id, today - 14, MAX_VARIANTS))]
+    out: dict = {}
+    for k in keys:
+        base, _, var = k.partition("|sfx:")
+        if not base.isdigit() or not var.lstrip("-").isdigit():
+            continue
+        rows = [r for r in repo.query("SELECT day, market_value FROM price_daily WHERE market_id=? AND item_key=? "
+                                      "AND day>=? AND market_value>0 ORDER BY day", (market_id, k, today - 30))]
+        if not rows:
+            continue
+        vals = [r["market_value"] for r in rows]
+        out.setdefault(int(base), {})[int(var)] = (f"{vals[-1]},{round(median(vals))},{len(vals)},"
+                                                   f"{max(0, today - rows[-1]['day'])}")
+    return out
+
+
+def export_markets(repo, market_ids: list[str]) -> list[str]:
+    """One market per house kind for the file. Per-realm markets (markets.per_realm, off by default
+    until C-22): the realm of the character seen most recently, else the regional market; off: the
+    regional markets only (realm markets left from a time it was on are not exported)."""
+    from ..markets import per_realm
+    on = per_realm(repo)
+    realm_of = {}
+    for mid in market_ids:
+        m = repo.get_market(mid)
+        realm_of[mid] = getattr(m, "realm", None) if m else None
+    current = None
+    if on:
+        from ..markets import realm_slug
+        # the character whose gold the addon saw last (every login records it), else the newest row
+        r = repo.one("SELECT c.realm FROM character c JOIN gold_snapshot g USING (character_id) WHERE c.realm<>'' "
+                     "ORDER BY g.observed_at DESC LIMIT 1") or repo.one(
+            "SELECT realm FROM character WHERE realm<>'' ORDER BY character_id DESC LIMIT 1")
+        current = realm_slug(r["realm"]) if r else None
+    out: dict[str, str] = {}
+    for mid in market_ids:
+        kind, realm = _kind(mid), realm_of[mid]
+        if not kind or (realm and (not on or realm != current)):
+            continue
+        # the realm's market beats the regional one; otherwise the later one wins (as before)
+        if kind not in out or bool(realm) >= bool(realm_of[out[kind]]):
+            out[kind] = mid
+    keep = set(out.values())
+    return [m for m in market_ids if m in keep]
+
+
 MAX_DROPS_PER_SOURCE = 8
 
 
@@ -201,7 +259,7 @@ def build(svc, now: int | None = None) -> dict:
     out.update(user_state(svc, now))
     markets = [r["market_id"] for r in repo.query(
         "SELECT DISTINCT market_id FROM price_daily WHERE day>=? AND market_id NOT LIKE '%.provisional%'", (today - 14,))]
-    for m in markets:
+    for m in export_markets(repo, markets):
         kind = _kind(m)
         if not kind:
             continue
@@ -227,6 +285,12 @@ def build(svc, now: int | None = None) -> dict:
                               if _ID.match(o["item_key"])],
                     "watch": [int(r["item_key"]) for r in repo.query("SELECT item_key FROM watchlist WHERE market_id=?", (m,))
                               if _ID.match(r["item_key"])]}
+        try:
+            vars_ = variant_prices(repo, m, today)
+            if vars_:
+                mk["vars"] = vars_
+        except Exception as e:  # noqa: BLE001 - variant prices are extra; the file goes without them
+            log.warning("datafile variants %s: %s", m, e)
         if kind != "neutral":
             try:
                 cx = svc.cross_ah(m)["opportunities"][:30]
@@ -305,7 +369,7 @@ def shopping_for(svc, market_id: str) -> list | None:
 
 # Top-level keys that come from what you set in the app (cart, rules, plans), not from prices.
 # Sending the cart rewrites only these into the last full build: seconds, not minutes.
-USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "post", "cb", "xs", "snipe", "route", "fees", "durations")
+USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "cartDone", "post", "cb", "xs", "snipe", "route", "fees", "durations")
 
 
 def user_state(svc, now: int) -> dict:
@@ -318,6 +382,10 @@ def user_state(svc, now: int) -> dict:
     mp = mail_plan(repo)
     if mp:
         out["mailPlan"] = mp
+    from .importer import CART_DONE_SETTING
+    done = repo.get_setting(CART_DONE_SETTING) or {}
+    if done:                   # in-game cart additions the app deleted or refused: the game drops them (GI-068)
+        out["cartDone"] = sorted(done)
     cart = repo.get_setting("cart") or []
     if cart:
         # house kinds as the addon names them: neutral | alliance | horde
@@ -365,17 +433,11 @@ def cache_path(db_path: str) -> Path:
     return Path(str(db_path) + ".addondata.json")
 
 
-def save_cache(db_path: str, data: dict) -> None:
-    import json as _json
-    _replace_atomically(cache_path(db_path), _json.dumps(data, separators=(",", ":")).encode("utf-8"))
-
-
 def _replace_atomically(path: Path, data: bytes) -> None:
-    """Write beside `path` under a unique temp name, then rename over it (GI-064): two writers (the build
-    process and a quick cart write) never share a temp file, so neither can rename the other's half-written
-    one into place. The temp file is created private (600; GI-086)."""
+    """Write beside `path` under a name of its own, then swap it in (GI-064: the writers in this process
+    and the child build used to share one `.tmp`, so two at once could swap in a torn file)."""
     import tempfile
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -386,6 +448,11 @@ def _replace_atomically(path: Path, data: bytes) -> None:
         except OSError:
             pass
         raise
+
+
+def save_cache(db_path: str, data: dict) -> None:
+    import json as _json
+    _replace_atomically(cache_path(db_path), _json.dumps(data, separators=(",", ":")).encode("utf-8"))
 
 
 def _int_keys(o):
@@ -484,14 +551,15 @@ def render(data: dict) -> str:
 
 def write(path: Path, data: dict) -> int:
     text = render(data).encode("utf-8")
-    _replace_atomically(path, text)
+    _replace_atomically(Path(path), text)
     return len(text)
 
 
 def mail_plan(repo: SQLiteRepository) -> dict | None:
     """From your saved crafting plan: which materials each crafter still needs mailed to them
     ({id = plan, items = [{to, id, q}]}). Needed = what that crafter's crafts use minus what they
-    hold now (bags, bank, mail at your last save); the addon sends from whoever is at the mailbox."""
+    hold now (bags and bank at your last save: the addon records no mailbox contents, GI-070); the addon
+    sends from whoever is at the mailbox."""
     p = repo.get_setting("craft_plan")
     if not p or not p.get("crafts"):
         return None
@@ -500,7 +568,7 @@ def mail_plan(repo: SQLiteRepository) -> dict | None:
     for r in repo.query(
             """SELECT c.name, s.item_id, SUM(s.quantity) q FROM inventory_snapshot s
                JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
-                     WHERE location IN ('bags','bank','reagentbank','mail') GROUP BY character_id, location) m
+                     WHERE location IN ('bags','bank') GROUP BY character_id, location) m
                  ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
                JOIN character c ON c.character_id=s.character_id GROUP BY c.name, s.item_id"""):
         holds[(r["name"], r["item_id"])] = r["q"]
