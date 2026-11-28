@@ -45,7 +45,7 @@ def test_build_has_items_lists_and_loads_in_lua(market_db):
     assert {"horde", "neutral"} <= set(d["markets"])
     h = d["markets"]["horde"]
     assert h["items"] and all(isinstance(k, int) for k in h["items"])
-    mv, mn, dpd, med, sig = next(iter(h["items"].values())).split(",")
+    mv, mn, dpd, med, sig = next(iter(h["items"].values())).split(",")[:5]     # + trust fields (vm 1)
     assert mv.isdigit() and sig in ("", "B", "S", "K", "A", "H")
     assert h["cross"] and {"id", "n", "from", "b", "s", "u", "p"} <= set(h["cross"][0])
     if luarun.find_lib():

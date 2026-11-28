@@ -45,9 +45,14 @@ local function refresh()
   local list = {}
   for _, d in ipairs(rows) do
     local r = D.recipe(d.id, D.playerKind())
-    list[#list + 1] = { id = r and r.out ~= 0 and r.out or nil, left = d.name,
-      right = ns.ui.hex(d.profit >= 0 and C.good or C.bad) .. (d.profit >= 0 and "+" or "") .. ns.money(d.profit) .. "|r",
-      tip = { "Materials: " .. ns.money(d.cost), "Profit after the AH cut: " .. ns.money(d.profit) },
+    -- the app's confidence in the craft (its weakest price leg), when the file has it
+    local badge = r and r.conf and ns.trustBadge({ conf = r.conf, age = r.age, basis = r.basis, vd = r.vd }) or ""
+    local why = r and r.flags and D.why(r.flags) or ""
+    list[#list + 1] = { id = r and r.out ~= 0 and r.out or nil, left = ((r and r.vd and r.vd ~= "ok") and "~ " or "") .. d.name,
+      right = ns.ui.hex(d.profit >= 0 and C.good or C.bad) .. (d.profit >= 0 and "+" or "") .. ns.money(d.profit) .. "|r"
+        .. (badge ~= "" and ("  " .. badge) or ""),
+      tip = { "Materials: " .. ns.money(d.cost), "Profit after the AH cut: " .. ns.money(d.profit),
+              why ~= "" and ("Caution: " .. why) or nil },
       hint = "Click to open the recipe", recipe = d.id }
   end
   panel.list:SetRows(list, true)

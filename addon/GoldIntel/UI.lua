@@ -108,8 +108,11 @@ P[1] = {
     local rows = {}
     local m = D.market(D.playerKind())
     for _, d in ipairs(m and m.deals or {}) do
-      rows[#rows + 1] = { id = d.id, left = d.n ~= "" and d.n or ns.itemName(d.id),
-                          right = "buy <= " .. ns.money(d.b) .. "   " .. ui.hex(C.good) .. "+" .. ns.money(d.p) .. "|r",
+      local t = D.rowTrust(d, D.playerKind())
+      local badge = t and ns.trustBadge(t) or ""
+      rows[#rows + 1] = { id = d.id, left = ((d.pv or (t and t.vd ~= "ok")) and "~ " or "") .. (d.n ~= "" and d.n or ns.itemName(d.id)),
+                          right = "buy <= " .. ns.money(d.b) .. "   " .. ui.hex(C.good) .. "+" .. ns.money(d.p) .. "|r"
+                            .. (badge ~= "" and ("  " .. badge) or ""),
                           onClick = function()
                             if ns.scan.ahOpen then ns.ah.search(d.id, d.b) else ns.print("Open the Auction House, then click the deal again.") end
                           end }

@@ -66,16 +66,107 @@ function D.market(kind)
   return GoldIntelData.markets[kind or D.currentKind()]
 end
 
--- seconds since the market's newest price in the file (nil if no file/market)
+-- seconds since the market's newest scan in the file (nil if no file/market). The app writes the
+-- newest scan time however old it is (TRU-014); older files wrote 0 when no scan was current.
 function D.age(kind)
   local m = D.market(kind)
   if not m or not m.t or m.t == 0 then return nil end
   return math.max(0, ns.now() - m.t)
 end
 
+-- A scan older than this is not a current price (the app's NEWEST_SCAN_MAX, market/history.py).
+D.LIVE_MAX = 12 * 3600
+-- true when the house has no current scan in the file (cur = 0, or the newest scan is too old)
+function D.noCurrentScan(kind)
+  local m = D.market(kind)
+  if not m then return true end
+  if m.cur == 0 then return true end
+  local age = D.age(kind)
+  return age == nil or age > D.LIVE_MAX
+end
+
 local function num(s) if s == nil or s == "" then return nil end; return tonumber(s) end
 
+-- ── trust fields (the app's companion/trustexport.py; GI-004, GI-040) ─────────
+-- Item rows: mv,min,dpd,med,sig[,code,lo,cf,days,ag,rs] (GoldIntelData.vm >= 1). code = basis letter
+-- (none: live) + flag letters + the app's buy verdict ("?" caution, "!" don't buy to resell). A blank
+-- code / cf / days / demand letter is the house's most common one (markets[kind].tr).
+D.BASIS = { S = "last_seen", M = "median", V = "vendor", U = "user", C = "crafted", X = "none" }
+D.FLAGS = { t = "thin", l = "lone_high", s = "stale", p = "provisional", f = "falling", d = "diverging",
+            h = "short_depth", n = "not_listed", x = "no_price", o = "over_max" }
+local VERDICT = { [""] = "ok", ["?"] = "caution", ["!"] = "no" }
+local DEMAND_TRUST = { g = "good", r = "rough", p = "poor" }
+
+local function split(s)
+  local out, i = {}, 1
+  while true do
+    local j = string.find(s, ",", i, true)
+    if not j then out[#out + 1] = string.sub(s, i); return out end
+    out[#out + 1] = string.sub(s, i, j - 1)
+    i = j + 1
+  end
+end
+
+-- "Mt2pf" -> basis, { thin = true, ... }, listings (the number after t)
+function D.parseCode(code)
+  code = code or ""
+  local basis = "live"
+  local flags, listings = {}, nil
+  local i = 1
+  while i <= #code do
+    local ch = string.sub(code, i, i)
+    if D.BASIS[ch] then basis = D.BASIS[ch]
+    elseif D.FLAGS[ch] then
+      flags[D.FLAGS[ch]] = true
+      if ch == "t" then
+        local n = string.match(code, "^%d+", i + 1)
+        if n then listings = tonumber(n); i = i + #n end
+      end
+    end
+    i = i + 1
+  end
+  return basis, flags, listings
+end
+
+-- the file carries the app's trust fields (format minor >= 1)
+function D.hasTrust() return D.ok() and (tonumber(GoldIntelData.vm) or 0) >= 1 end
+
+-- seconds since the app wrote the file
+function D.fileAge()
+  if not D.ok() or not GoldIntelData.t then return 0 end
+  return math.max(0, ns.now() - GoldIntelData.t)
+end
+
+-- age now (seconds) of a row whose age was `ag` minutes when the file was written; nil ag: the house's scan
+function D.rowAge(ag, kind)
+  if ag then return ag * 60 + D.fileAge() end
+  return D.age(kind)
+end
+
+-- Trust fields of a deal / flip / shopping / cart row: { conf, age, basis, flags, vd } or nil (older file)
+function D.rowTrust(r, kind)
+  if type(r) ~= "table" or r.cf == nil then return nil end
+  local basis, flags, listings = D.parseCode(r.fl)
+  return { conf = (tonumber(r.cf) or 0) / 100, age = D.rowAge(tonumber(r.ag), kind), basis = basis, flags = flags,
+           listings = listings, vd = VERDICT[r.vd or ""] or "caution" }
+end
+
+-- The AH cut at a house. Hook for the single fee source (GI-061, done separately): reads
+-- GoldIntelData.fees when the app sends it ({ cut = { neutral = 0.15, ... } } or { neutral = 0.15, ... }).
+local CUT_DEFAULT = { neutral = 0.15, horde = 0.05, alliance = 0.05 }
+function D.cut(kind)
+  kind = kind or D.currentKind()
+  local f = D.ok() and type(GoldIntelData.fees) == "table" and GoldIntelData.fees
+  if f then
+    local c = type(f.cut) == "table" and tonumber(f.cut[kind]) or tonumber(f[kind])
+    if c and c >= 0 and c < 1 then return c end
+  end
+  return CUT_DEFAULT[kind] or 0.05
+end
+
 -- { mv, min, dpd, med, sig, minLive } or nil. min prefers what you saw this session on that house.
+-- From a file with trust fields also: trust = true, rs, conf (0-1), ag (minutes), basis, flags, listings,
+-- vd ("ok"|"caution"|"no"), days (N of the N-day median), lo (demand lo80), dt (good|rough|poor).
 function D.item(itemID, kind)
   kind = kind or D.currentKind()
   local e
@@ -86,8 +177,25 @@ function D.item(itemID, kind)
     if e == nil then
       local raw = m.items[itemID] or m.items[tostring(itemID)]
       if raw then
-        local mv, mn, dpd, med, sig = string.match(raw, "^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*)")
-        e = { mv = num(mv), min = num(mn), dpd = num(dpd), med = num(med), sig = (sig ~= "" and sig) or nil }
+        local f = split(raw)
+        e = { mv = num(f[1]), min = num(f[2]), dpd = num(f[3]), med = num(f[4]), sig = (f[5] and f[5] ~= "" and f[5]) or nil }
+        if D.hasTrust() then                    -- trust fields (format minor 1)
+          local tr = type(m.tr) == "table" and m.tr or {}
+          local function pick(v, d) if v == nil or v == "" then return d end; return v end
+          local code = pick(f[6], tr.c or "")
+          e.trust = true
+          e.code = code
+          e.basis, e.flags, e.listings = D.parseCode(code)
+          local vd = string.match(code, "[%?!]$") or ""
+          e.vd = VERDICT[vd]
+          local lo, dt = string.match(f[7] or "", "^([%d%.]*)(%a?)$")
+          e.lo = num(lo)
+          e.dt = e.lo and DEMAND_TRUST[(dt ~= "" and dt) or tr.dt or ""] or nil
+          e.conf = (tonumber(pick(f[8], tr.cf)) or 0) / 100
+          e.days = tonumber(pick(f[9], tr.days))
+          e.ag = num(f[10])
+          e.rs = num(f[11])
+        end
       else
         e = false
       end
@@ -102,6 +210,96 @@ function D.item(itemID, kind)
     return out
   end
   return e or nil
+end
+
+-- ── resale: the one sell-side value every in-game decision uses (GI-004) ────────
+-- { value, vd = "ok"|"caution"|"no", why, conf, age, basis, flags, days, trust } or nil (no price).
+-- From the app's trust fields: its sell quote (falling-market, stale and lone-listing guards) and verdict.
+-- An older file without them: the app's rule as far as the file allows (the market value, as the app's
+-- sell quote uses the live price), never more trusting than the app:
+--   market >= 5x median  -> the median (a lone high listing), caution
+--   market < 0.8x median -> the market (a falling market), no resale recommendation
+--   median only (no current scan) -> the median, no resale recommendation
+D.LONE_HIGH_RATIO, D.FALLING_RATIO = 5, 0.8
+local WHY = { falling = "falling market (below its median)", stale = "no current price", diverging = "last price far from its median",
+              lone_high = "a lone high listing (median used)", thin = "thin market", provisional = "short price history",
+              no_price = "no price", short_depth = "not enough listed", not_listed = "not listed now" }
+local WHY_ORDER = { "no_price", "falling", "stale", "diverging", "lone_high", "thin", "provisional", "short_depth", "not_listed" }
+
+function D.why(flags, listings, days)
+  local out = {}
+  for _, f in ipairs(WHY_ORDER) do
+    if flags and flags[f] then
+      local w = WHY[f]
+      if f == "thin" and listings then w = "thin market (" .. listings .. " listing" .. (listings == 1 and "" or "s") .. ")" end
+      if f == "provisional" and days then w = "only " .. days .. " day" .. (days == 1 and "" or "s") .. " of history" end
+      out[#out + 1] = w
+    end
+  end
+  return table.concat(out, ", ")
+end
+
+function D.resale(e, kind)
+  if not e then return nil end
+  if e.trust then
+    if e.basis == "none" then return nil end
+    local v = e.rs or e.mv or (e.basis ~= "live" and e.med) or nil
+    if not v or v <= 0 then return nil end
+    local why = D.why(e.flags, e.listings, e.days)
+    if why == "" and e.vd ~= "ok" then why = "low confidence" end
+    return { value = v, vd = e.vd or "caution", why = why, conf = e.conf, age = D.rowAge(e.ag, kind), basis = e.basis,
+             flags = e.flags, days = e.days, trust = true }
+  end
+  local mv, med = e.mv, e.med
+  local age = D.age(kind)
+  if mv and med and mv >= D.LONE_HIGH_RATIO * med then
+    return { value = med, vd = "caution", why = WHY.lone_high, basis = "median", flags = { lone_high = true }, age = age }
+  elseif mv and med and mv < D.FALLING_RATIO * med then
+    return { value = mv, vd = "no", why = WHY.falling, basis = "live", flags = { falling = true }, age = age }
+  elseif mv then
+    return { value = mv, vd = "caution", why = "", basis = "live", flags = {}, age = age }
+  elseif med then
+    return { value = med, vd = "no", why = WHY.stale, basis = "median", flags = { stale = true }, age = age }
+  end
+  return nil
+end
+
+-- the value of one unit to sell here (resale value, else nil): for valuations that aren't buy decisions
+function D.value(e, kind)
+  local r = D.resale(e, kind)
+  return r and r.value or nil
+end
+
+-- "N-day median" (honest N from the app; older files: "median")
+function D.medianLabel(e)
+  if e and e.days and e.days > 0 then return e.days .. "-day median" end
+  return "Median"
+end
+
+-- ── the shared trust badge (TRU-013/014): "62% · live 35m", coloured ──────────
+local BASIS_WORD = { live = "live", last_seen = "last seen", median = "median", vendor = "vendor", user = "yours",
+                     crafted = "crafted", none = "no price" }
+local function shortAge(sec)
+  if not sec then return "?" end
+  if sec < 90 then return "now" end
+  if sec < 5400 then return math.floor(sec / 60) .. "m" end
+  if sec < 172800 then return math.floor(sec / 3600) .. "h" end
+  return math.floor(sec / 86400) .. "d"
+end
+ns.shortAge = shortAge
+D.BADGE_GOOD, D.BADGE_WARN, D.BADGE_BAD = "|cff40c040", "|cffffb000", "|cffff5050"
+-- t: { conf (0-1), age (s), basis, vd } -> text (with colour codes), plain text, colour code
+function ns.trustBadge(t)
+  if not t then return "", "", nil end
+  local stale = t.age and t.age > D.LIVE_MAX
+  local col = D.BADGE_GOOD
+  if t.vd == "no" or (t.conf and t.conf < 0.15) or t.basis == "none" then col = D.BADGE_BAD
+  elseif t.vd == "caution" or stale or (t.conf and t.conf < 0.35) or (t.basis and t.basis ~= "live") then col = D.BADGE_WARN end
+  local parts = {}
+  if t.conf then parts[#parts + 1] = math.floor(t.conf * 100 + 0.5) .. "%" end
+  parts[#parts + 1] = (BASIS_WORD[t.basis or "live"] or t.basis or "") .. " " .. shortAge(t.age)
+  local plain = table.concat(parts, " · ")
+  return col .. plain .. "|r", plain, col
 end
 
 -- Disenchanting: average materials per disenchant for the item's class/quality/item-level band
@@ -126,7 +324,7 @@ function D.isEnchanter()
   return D.ok() and type(GoldIntelData.de) == "table" and GoldIntelData.de.ench == true
 end
 
-local CUT = { neutral = 0.15, horde = 0.05, alliance = 0.05 }
+local CUT = CUT_DEFAULT
 function D.disenchant(itemID, kind)
   local bs = bands()
   if not bs then return nil end
@@ -217,15 +415,17 @@ function D.drops(kind, id, house)
   return out
 end
 
--- Auction it or vendor it? { auction = bool, text } for one unit at this house, or nil with no prices.
--- Net AH value = market value (or 30-day median) after the house cut; deposit not included.
+-- Auction it or vendor it? { auction = bool, text, net, resale } for one unit at this house, or nil with no prices.
+-- Net AH value = the app's resale value (D.resale: its sell quote, guarded against lone high listings and
+-- falling markets) after the house cut; deposit not included. "~" and the reason when it's not solid.
 -- Disenchanting is an option only when one of your characters has Enchanting (from the app).
 function D.verdict(itemID, kind)
   kind = kind or D.currentKind()
   local e = D.item(itemID, kind)
   local cat = GoldIntelDB.items and GoldIntelDB.items[itemID]
   local vendor = cat and cat.sell or 0
-  local value = e and (e.mv or e.med)
+  local r = D.resale(e, kind)
+  local value = r and r.value
   if not value then
     local de = D.isEnchanter() and D.disenchant(itemID, kind)
     if de and de.net > vendor then
@@ -234,7 +434,7 @@ function D.verdict(itemID, kind)
     if vendor > 0 then return { auction = false, text = "Vendor it (no AH price)" } end
     return nil
   end
-  local net = math.floor(value * (1 - (CUT[kind] or 0.05)))
+  local net = math.floor(value * (1 - D.cut(kind)))
   local de = D.isEnchanter() and D.disenchant(itemID, kind)
   if de and de.net > net and de.net > vendor then
     return { auction = false, disenchant = true, text = "Disenchant it (mats ~" .. ns.money(de.net) .. " after the cut)" }
@@ -244,7 +444,8 @@ function D.verdict(itemID, kind)
   end
   local text = "Auction it" .. (vendor > 0 and (" (+" .. ns.money(net - vendor) .. " over vendor)") or "")
   if e.dpd and e.dpd < 1 then text = text .. ", slow seller" end
-  return { auction = true, text = text, net = net }
+  if r.vd ~= "ok" and r.why ~= "" then text = "~ " .. text .. " (" .. r.why .. ")" end
+  return { auction = true, text = text, net = net, resale = r }
 end
 
 function D.vendorBuy(itemID)
@@ -257,7 +458,15 @@ function D.recipe(recipeID, kind)
   local raw = m and m.recipes and (m.recipes[recipeID] or m.recipes[tostring(recipeID)])
   if not raw then return nil end
   local c, p, o = string.match(raw, "^(-?%d+),(-?%d+),(%d+)")
-  return { cost = tonumber(c), profit = tonumber(p), out = tonumber(o) }
+  local r = { cost = tonumber(c), profit = tonumber(p), out = tonumber(o) }
+  local cf, code, ag = string.match(raw, "^%-?%d+,%-?%d+,%d+,(%d+),([^,]*),?(%d*)")     -- trust (format minor 1)
+  if cf then
+    r.conf = tonumber(cf) / 100
+    r.age = D.rowAge(tonumber(ag), kind)
+    r.basis, r.flags = D.parseCode(code)
+    r.vd = VERDICT[string.match(code, "[%?!]$") or ""]
+  end
+  return r
 end
 
 -- best (most profitable) known recipe that makes itemID: { recipeID, cost, profit }

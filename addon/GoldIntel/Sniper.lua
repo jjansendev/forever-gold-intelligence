@@ -16,7 +16,6 @@ local SN = { running = false, hits = {}, byId = {}, round = 0, done = 0, manual 
              stats = { read = 0, priced = 0 } }
 ns.sniper = SN
 
-local CUT = { neutral = 0.15, horde = 0.05, alliance = 0.05 }
 local ANSWER_WAIT = 10                       -- seconds before a query without an answer counts as failed
 local function num(v) if type(v) == "number" and not ns.isSecret(v) then return v end end
 local function setting(k, d) local v = GoldIntelDB.settings[k]; if v == nil then return d end; return v end
@@ -30,7 +29,7 @@ function ns.snipeValue(itemID, price, qty)
   -- the minimum profit is for the whole hit (up to 100 units of what's listed), not per unit: cheap
   -- trade goods flip for copper a unit but by the stack
   local lot = math.max(1, math.min(qty or 1, 100))
-  local function consider(kind, net, where, sellAt)
+  local function consider(kind, net, where, sellAt, trust)
     if not net or net <= price then return end
     local profit = net - price
     if profit < 1 or profit / price < minRoi or profit * lot < minProfit then
@@ -41,7 +40,8 @@ function ns.snipeValue(itemID, price, qty)
     end
     if not best or profit > best.profit then
       best = { kind = kind, profit = math.floor(profit), max = math.floor(net / (1 + minRoi)), where = where, sellAt = sellAt,
-               lot = lot }
+               lot = lot, caution = trust and trust.trust and trust.vd == "caution" or nil, why = trust and trust.why or nil,
+               conf = trust and trust.conf, age = trust and trust.age, basis = trust and trust.basis }
     end
   end
   local kinds = GoldIntelDB.settings.sniperKinds or {}
@@ -57,16 +57,23 @@ function ns.snipeValue(itemID, price, qty)
       best = { kind = "vendor", profit = profit, max = cat.sell - 1, where = "vendor", sellAt = cat.sell, lot = lot }
     end
   end
+  -- resale and flips use the app's resale value and verdict (D.resale: its sell quote with the
+  -- falling-market, stale and lone-listing guards; GI-004): a "don't" verdict is no recommendation, a
+  -- caution one is marked "~". Demand: the low end of the app's 80% range when the file has it.
   local e = D.item(itemID, here)
-  local usual = e and (e.med or e.mv)
-  if kinds.resale ~= false and usual and e.dpd and e.dpd >= 1 and price <= usual * (1 - setting("sniperPct", 40) / 100) then
-    consider("resale", usual * (1 - (CUT[here] or 0.05)), "here", usual)
+  local r = D.resale(e, here)
+  local demand = e and (e.lo or e.dpd)
+  if kinds.resale ~= false and r and r.vd == "no" and SN.stats then SN.stats.guarded = (SN.stats.guarded or 0) + 1 end
+  if kinds.resale ~= false and r and r.vd ~= "no" and demand and demand >= 1
+     and price <= r.value * (1 - setting("sniperPct", 40) / 100) then
+    consider("resale", r.value * (1 - D.cut(here)), "here", r.value, r)
   end
   local other = here == "neutral" and D.playerKind() or "neutral"
   local o = D.item(itemID, other)
-  local ov = o and (o.med or o.mv)
-  if kinds.flip ~= false and ov and o.dpd and o.dpd >= 0.5 then
-    consider("flip", ov * (1 - (CUT[other] or 0.05)), other == "neutral" and "Neutral AH" or "faction AH", ov)
+  local ro = D.resale(o, other)
+  local odemand = o and (o.lo or o.dpd)
+  if kinds.flip ~= false and ro and ro.vd ~= "no" and odemand and odemand >= 0.5 then
+    consider("flip", ro.value * (1 - D.cut(other)), other == "neutral" and "Neutral AH" or "faction AH", ro.value, ro)
   end
   return best
 end
@@ -104,7 +111,8 @@ readList = function(list, from)
       if v then
         local prev = SN.byId[id]
         local hit = { id = id, price = price, qty = qty, kind = v.kind, profit = v.profit,
-                      max = v.max, where = v.where, sellAt = v.sellAt, t = ns.now(), key = key }
+                      max = v.max, where = v.where, sellAt = v.sellAt, t = ns.now(), key = key,
+                      caution = v.caution, why = v.why, conf = v.conf, age = v.age, basis = v.basis }
         if not prev or prev.price ~= price then
           new = new + 1
           if not prev or price < prev.price then alert(hit) end
@@ -253,10 +261,14 @@ function ns.sniperRows()
   local out = {}
   for _, h in ipairs(SN.hits) do
     local label = h.kind == "vendor" and "vendor " .. ns.money(h.sellAt) or h.kind == "flip" and (h.where .. " " .. ns.money(h.sellAt))
-      or ("usual " .. ns.money(h.sellAt))
-    out[#out + 1] = { id = h.id, left = (h.qty > 1 and (h.qty .. "x ") or "") .. ns.itemName(h.id),
-                      right = ns.money(h.price) .. " +" .. ns.money(h.profit), hit = h, profit = h.profit, price = h.price,
-                      note = string.format("%s: %s. Buys at or under %s each. Seen %s.", h.kind, label, ns.money(h.max), ns.ago(ns.now() - h.t)),
+      or ("resale " .. ns.money(h.sellAt))
+    local badge = h.kind ~= "vendor" and h.conf
+      and ns.trustBadge({ conf = h.conf, age = h.age, basis = h.basis, vd = h.caution and "caution" or "ok" }) or ""
+    out[#out + 1] = { id = h.id, left = (h.caution and "~ " or "") .. (h.qty > 1 and (h.qty .. "x ") or "") .. ns.itemName(h.id),
+                      right = ns.money(h.price) .. " +" .. ns.money(h.profit) .. (badge ~= "" and ("  " .. badge) or ""),
+                      hit = h, profit = h.profit, price = h.price,
+                      note = string.format("%s: %s. Buys at or under %s each. Seen %s.", h.kind, label, ns.money(h.max), ns.ago(ns.now() - h.t))
+                        .. (h.caution and (" Caution: " .. ((h.why and h.why ~= "") and h.why or "check the price") .. ".") or ""),
                       hint = "Click: buy it (search first)   Right-click: never snipe this item",
                       color = h.kind == "vendor" and ns.ui.C.good or nil }
   end
