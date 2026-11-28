@@ -1,7 +1,6 @@
 """In-game "My auctions & trackers" tab (P5-05): the section (companion/ingame/auctions.py), its parity with
 the dashboard's API, the in-game requests, and the tab rendered by the mock client (TabAuctions.lua).
 All ids, names and prices are SYNTHETIC."""
-import json
 import sys
 from pathlib import Path
 
