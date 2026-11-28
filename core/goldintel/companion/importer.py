@@ -305,8 +305,8 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
         except Exception:  # noqa: BLE001 - e.g. the database is locked: the error is raised anyway
             try:
                 repo.conn.rollback()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                log.warning("import: rollback after a failed import failed: %s", e)
         raise
     try:                                  # your auctions -> mail outcomes -> measured demand weights / share
         # after the commit, as a post-commit job when the app runs one (writer.py): the import
@@ -317,13 +317,13 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
         rep.warnings.append(f"demand calibration skipped: {e}")
         try:
             repo.conn.rollback()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            log.warning("import: rollback after calibration failed: %s", e)
     try:                                  # bags, recipes, mail and trackers feed the pages too
         from ..services import bump_settings_epoch
         bump_settings_epoch()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as e:  # noqa: BLE001
+        log.warning("import: couldn't invalidate the page caches: %s", e)
     return rep
 
 

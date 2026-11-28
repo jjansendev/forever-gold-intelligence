@@ -32,6 +32,8 @@ from collections import defaultdict
 from statistics import median
 
 from .stats import Listing, snapshot_stats
+import logging
+log = logging.getLogger("goldintel.market.hours")
 
 HOUR_MS = 3_600_000
 DAY_MS = 86_400_000
@@ -208,6 +210,16 @@ def prune(repo, today: int) -> int:
 
 
 # ── reading ─────────────────────────────────────────────────────────────────
+_ZONE_WARNED: set = set()
+
+
+def _warn_zone(name: str, e: Exception) -> None:
+    """Once per zone name (tz_from runs per request): the zone couldn't be loaded."""
+    if name not in _ZONE_WARNED:
+        _ZONE_WARNED.add(name)
+        log.warning("unknown time zone %r (%s); using the offset sent, else UTC", name, e)
+
+
 def tz_from(name: str | None, offset_min: int | None):
     """A tzinfo for the browser's zone: its IANA name when this Python knows it (handles daylight
     saving), else the fixed offset it sent (minutes east of UTC), else UTC. Returns (tzinfo, label)."""
@@ -215,8 +227,8 @@ def tz_from(name: str | None, offset_min: int | None):
         try:
             from zoneinfo import ZoneInfo
             return ZoneInfo(name), name
-        except Exception:  # noqa: BLE001 - unknown zone or no tz database (Windows without tzdata)
-            pass
+        except Exception as e:  # noqa: BLE001 - unknown zone or no tz database (Windows without tzdata)
+            _warn_zone(name, e)
     if offset_min is not None and -14 * 60 <= offset_min <= 14 * 60:
         sign = "+" if offset_min >= 0 else "-"
         label = f"UTC{sign}{abs(offset_min) // 60:02d}:{abs(offset_min) % 60:02d}"

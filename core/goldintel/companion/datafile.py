@@ -830,8 +830,8 @@ class DataFileWorker:
             try:
                 if repo is not None:
                     repo.set_setting("addon_data", st)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                log.warning("addon data: couldn't record the quick-write error: %s", e)
             return st
         finally:
             if repo is not None:
@@ -885,8 +885,8 @@ class DataFileWorker:
             try:
                 if repo is not None:
                     repo.set_setting("addon_data", st)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                log.warning("addon data: couldn't record the error: %s", e)
             return st
         finally:
             if repo is not None:

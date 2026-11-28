@@ -31,6 +31,8 @@ import math
 from statistics import median
 
 from .history import epoch_day
+import logging
+log = logging.getLogger("goldintel.market.shrinkage")
 
 WINDOW_DAYS = 14
 DEFAULT_SW2 = 0.04          # ~20% day-to-day noise (labelled default when it can't be fitted)
@@ -117,8 +119,8 @@ class Shrinker:
                 for r in self.repo.query("SELECT item_id, class_id, subclass_id, quality, item_level FROM catalog_item "
                                          "WHERE class_id IS NOT NULL"):
                     m[r["item_id"]] = (r["class_id"], r["subclass_id"], r["quality"], r["item_level"])
-            except Exception:  # noqa: BLE001 - older catalog without the columns
-                pass
+            except Exception as e:  # noqa: BLE001 - older catalog without the columns
+                log.warning("shrinkage: catalog item classes unreadable (older catalog?): %s", e)
             for r in self.repo.query("SELECT item_id, class_id, subclass_id, quality, item_level FROM item "
                                      "WHERE class_id IS NOT NULL"):
                 m[r["item_id"]] = (r["class_id"], r["subclass_id"], r["quality"], r["item_level"])

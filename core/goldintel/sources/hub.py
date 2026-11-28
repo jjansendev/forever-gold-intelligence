@@ -300,8 +300,8 @@ def _rollback(repo) -> None:
     if conn is not None and conn.in_transaction:
         try:
             conn.rollback()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            log.warning("data repo: rollback failed: %s", e)
 
 
 def ensure_recipe_catalog(repo: SQLiteRepository, http: HttpClient | None = None, now=now_ms) -> str | None:
@@ -474,8 +474,8 @@ def hub_sync_once(db_path: str, http: HttpClient | None = None, now=now_ms) -> d
         try:
             if repo is not None:
                 repo.set_setting("hub.last", out)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            log.warning("data repo: couldn't record the sync error: %s", e)
         return out
     finally:
         if repo is not None:

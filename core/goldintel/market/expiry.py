@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import math
 from statistics import median
+import logging
+log = logging.getLogger("goldintel.market.expiry")
 
 MIN_OUTCOMES = 10            # your auctions of the item at the house with a sale or expiry before p is measured
 OUTCOME_DAYS = 30
@@ -171,8 +173,8 @@ class DepositRisk:
                 for r in self.repo.query("SELECT item_id, quantity, deposit FROM auction_mail WHERE kind='sale' AND deposit>0 "
                                          "AND quantity>0 AND item_id IS NOT NULL AND market_id=?", (market_id,)):
                     per.setdefault(r["item_id"], []).append(r["deposit"] / r["quantity"])
-            except Exception:  # noqa: BLE001 - no mail table
-                pass
+            except Exception as e:  # noqa: BLE001 - no mail table
+                log.warning("expiry: auction mail deposits unreadable: %s", e)
             self._mail[market_id] = {k: median(v) for k, v in per.items()}
         return self._mail[market_id]
 
@@ -223,8 +225,8 @@ class DepositRisk:
                         "WHERE market_id=? AND outcome IN ('sold','expired') AND outcome_at>=? GROUP BY item_id",
                         (market_id, self.now - OUTCOME_DAYS * 86_400_000)):
                     out[r["item_id"]] = (r["s"] or 0, r["e"] or 0)
-            except Exception:  # noqa: BLE001 - no calibration table yet
-                pass
+            except Exception as e:  # noqa: BLE001 - no calibration table yet
+                log.warning("expiry: own auction outcomes unreadable: %s", e)
             self._outcomes[market_id] = out
         return self._outcomes[market_id]
 

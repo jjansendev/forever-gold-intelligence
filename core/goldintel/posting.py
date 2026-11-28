@@ -26,6 +26,8 @@ Rules layer: item rule > item-class rule > default. Only the fields set at a lay
 from __future__ import annotations
 
 import math
+import logging
+log = logging.getLogger("goldintel.posting")
 
 DEFAULT = {"min": 70, "normal": 100, "max": 300, "mode": "match", "below": "hold", "keep": 0, "cap": 0, "dur": 2,
            "craft_floor": True, "max_expires": 3, "ignore_short": True, "cost_floor": True, "usual": "median"}
@@ -235,8 +237,8 @@ def cost_basis(svc) -> dict[int, dict]:
                   "item_name": None, "quantity": x["quantity"], "value": x["value"]}
                  for x in repo.query("SELECT * FROM tracker_removal WHERE tracker='flip'")]
         rows.sort(key=lambda r: (r["occurred_at"], r["kind"] == "removal"))
-    except Exception:  # noqa: BLE001 - older database without removals
-        pass
+    except Exception as e:  # noqa: BLE001 - older database without removals
+        log.warning("posting: tracker removals unreadable: %s", e)
     _, open_lots = match(rows)
     for iid, lots in open_lots.items():
         q = sum(l["qty"] for l in lots)
@@ -248,8 +250,8 @@ def cost_basis(svc) -> dict[int, dict]:
             for s in track(svc, 90).get("open", []):
                 if s.get("avg_cost") and s["avg_cost"] > out.get(s["item_id"], {}).get("cost", 0):
                     out[s["item_id"]] = {"cost": s["avg_cost"], "source": "craft"}
-        except Exception:  # noqa: BLE001 - no recipe database: no craft cost basis
-            pass
+        except Exception as e:  # noqa: BLE001 - no recipe database: no craft cost basis
+            log.warning("posting: no craft cost basis: %s", e)
     deps = _deposits(repo)
     for iid, v in out.items():
         v["deposit"] = deps.get(str(iid))
