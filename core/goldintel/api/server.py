@@ -33,10 +33,13 @@ from ..flipping.engine import STRATEGIES, CapitalRules
 from ..ingest.service import IngestService
 from ..ledger import ledger
 from ..money import parse_money
+from . import httpguard
 from ..services import Services
 
 log = logging.getLogger("goldintel.api")
 MAX_BODY = 128 * 1024 * 1024
+HANDLER_TIMEOUT_S = 30
+MAX_CONNECTIONS = 64
 WEB_DIR = Path(os.environ.get("GOLDINTEL_WEB_DIR") or Path(__file__).resolve().parents[3] / "web")
 
 
@@ -1333,14 +1336,14 @@ class App:
         return inventory_health(s, self.market(s, q, False), days)
 
     def hub_status(self, s, q, b):
-        from ..sources.hub import hub_settings
-        return {**hub_settings(s.repo), "last": s.repo.get_setting("hub.last"),
+        from ..sources.hub import DEFAULT_REPO, hub_settings
+        return {**hub_settings(s.repo), "last": s.repo.get_setting("hub.last"), "default_repo": DEFAULT_REPO,
                 "all_houses": bool(s.repo.get_setting("hub.all_houses", False)),
                 "running": App.hub_worker is not None,
                 "local_keys": bool(os.environ.get("BLIZZARD_CLIENT_ID") and os.environ.get("BLIZZARD_CLIENT_SECRET"))}
 
     def hub_update(self, s, q, b):
-        from ..sources.hub import base_url, hub_settings
+        from ..sources.hub import DEFAULT_REPO, canonical_spec, hub_settings
         b = _json(b) or {}
         if "repo" in b or "enabled" in b:
             if hub_settings(s.repo)["from_env"]:
@@ -1350,9 +1353,15 @@ class App:
                 s.repo.set_setting("hub.repo", "off")
             else:
                 try:
-                    base_url(spec)
+                    spec = canonical_spec(spec)          # GitHub raw only (sources/hub.py base_url)
                 except ValueError as e:
                     raise ApiError(400, str(e)) from None
+                # every price, name and recipe comes from this repo: a new one needs an explicit yes
+                # from the Settings card (the default, or the one already in use, doesn't)
+                cur = str(s.repo.get_setting("hub.repo", DEFAULT_REPO) or "")
+                if spec not in (cur, DEFAULT_REPO) and b.get("confirm") is not True:
+                    raise ApiError(409, f"Confirm the change: Gold Intel would import prices, item names and recipes from {spec}. "
+                                        "Use only a data repo you trust.")
                 s.repo.set_setting("hub.repo", spec)
                 s.repo.set_setting("hub.imported", [])
                 s.repo.set_setting("hub.items_sha", None)
@@ -1463,38 +1472,47 @@ def _json(b: bytes) -> dict:
 
 
 def make_handler(app: App, token: str | None, local_only: bool = True):
+    slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "GoldIntel/0.2"
+        timeout = HANDLER_TIMEOUT_S           # socket timeout: a stalled client can't hold a thread forever
 
         def log_message(self, fmt, *args):  # path only; never headers/bodies
             log.info("%s %s", self.command, urllib.parse.urlsplit(self.path).path)
 
-        def _send(self, status: int, body: bytes, ctype: str = "application/json") -> None:
+        def _send(self, status: int, body: bytes, ctype: str = "application/json", headers: dict | None = None) -> None:
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'")
+            for k, v in httpguard.SECURITY_HEADERS:     # nosniff, CSP (+ frame-ancestors), X-Frame-Options
+                self.send_header(k, v)
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 
         def _authorised(self) -> bool:
             if not token:
                 return True
-            got = self.headers.get("Authorization", "")
-            return hmac.compare_digest(got, f"Bearer {token}")
+            return httpguard.same_bytes(self.headers.get("Authorization") or "", f"Bearer {token}")
 
-        def _same_site(self) -> bool:
+        def _same_site(self, method: str = "GET") -> bool:
             """Refuse requests a web page on another site makes to this local server (CSRF), and
-            DNS-rebinding requests that reach 127.0.0.1 under a foreign host name."""
-            host = (self.headers.get("Host") or "").lower()
-            if local_only and host.rsplit(":", 1)[0].strip("[]") not in ("127.0.0.1", "localhost", "::1"):
-                return False
-            origin = self.headers.get("Origin")
-            if origin and origin != "null":
-                o = urllib.parse.urlsplit(origin)
-                return o.netloc.lower() == host
-            return True
+            DNS-rebinding requests that reach 127.0.0.1 under a foreign host name (api/httpguard.py)."""
+            return httpguard.host_ok(self.headers, local_only) and httpguard.origin_refusal(method, self.headers) is None
+
+        def handle(self):  # one slot per connection: a flood can't start unlimited handler threads
+            if not slots.acquire(timeout=5):
+                try:
+                    self.connection.sendall(b"HTTP/1.0 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                except OSError:
+                    pass
+                return
+            try:
+                super().handle()
+            finally:
+                slots.release()
 
         def _handle(self, method: str) -> None:
             u = urllib.parse.urlsplit(self.path)
@@ -1502,17 +1520,37 @@ def make_handler(app: App, token: str | None, local_only: bool = True):
                 return self._send(200, b'{"ok":true}')
             if not u.path.startswith("/api/"):
                 return self._static(u.path)
-            if not self._authorised():
-                return self._send(401, b'{"error":"unauthorised"}')
-            if not self._same_site():
-                return self._send(403, b'{"error":"cross-site request refused"}')
-            q = {k: v[-1] for k, v in urllib.parse.parse_qs(u.query).items()}
-            n = int(self.headers.get("Content-Length") or 0)
-            if n > MAX_BODY:
-                return self._send(413, b'{"error":"body too large"}')
-            body = self.rfile.read(n) if n else b""
             t0 = time.monotonic()
             try:
+                if not self._authorised():
+                    return self._send(401, b'{"error":"unauthorised"}')
+                if not self._same_site(method):
+                    return self._send(403, b'{"error":"cross-site request refused"}')
+                if u.path == "/api/csrf" and method == "GET":      # the dashboard's per-boot write token
+                    return self._send(200, json.dumps({"token": httpguard.CSRF_TOKEN, "header": httpguard.CSRF_HEADER}).encode(),
+                                      headers={"Cache-Control": "no-store"})
+                q = {k: v[-1] for k, v in urllib.parse.parse_qs(u.query).items()}
+                # Bearer-token clients (hosted mode, `watch --remote`) are exempt: browsers never send
+                # that header cross-site on their own.
+                if not token and (method != "GET" or httpguard.sensitive_get(u.path, q)):
+                    if method != "GET" and not httpguard.content_type_ok(u.path, self.headers):
+                        return self._send(403, json.dumps({"error": "refused: send Content-Type: application/json"
+                                                           + (" or application/octet-stream" if u.path in httpguard.RAW_BODY_ROUTES else ""),
+                                                           "code": "content_type"}).encode())
+                    if not httpguard.csrf_ok(self.headers):
+                        return self._send(403, json.dumps({"error": "refused: missing or expired page token; reload the page",
+                                                           "code": "csrf"}).encode())
+                if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
+                    return self._send(411, b'{"error":"send a Content-Length"}')
+                try:
+                    n = httpguard.body_length(self.headers, u.path, MAX_BODY)
+                except OverflowError:
+                    return self._send(413, b'{"error":"body too large"}')
+                except ValueError:
+                    return self._send(400, b'{"error":"bad Content-Length"}')
+                body = self.rfile.read(n) if n else b""
+                if len(body) < n:
+                    return self._send(400, b'{"error":"incomplete body"}')
                 try:
                     seen_at = float(self.headers.get("X-GI-Seen") or "") / 1000
                 except ValueError:
@@ -1523,8 +1561,12 @@ def make_handler(app: App, token: str | None, local_only: bool = True):
                 App.note_timing(method, u.path, time.monotonic() - t0, len(data))
             except ApiError as e:
                 self._send(e.status, json.dumps({"error": str(e)}).encode())
+            except (TimeoutError, ConnectionError):        # slow or vanished client (handler timeout)
+                log.info("client gone on %s %s", method, u.path)
             except Exception:  # noqa: BLE001
                 log.error("unhandled error on %s %s\n%s", method, u.path, traceback.format_exc(limit=5))
+                if not local_only:                     # hosted / remote view: no internals to strangers
+                    return self._send(500, b'{"error":"internal error (details in the server log)"}')
                 e = sys.exc_info()[1]          # local app: say what broke, so a screenshot is enough to fix it
                 where = traceback.extract_tb(e.__traceback__)[-1] if e and e.__traceback__ else None
                 detail = f"{type(e).__name__}: {str(e)[:160]}" + (f" ({Path(where.filename).name}:{where.lineno})" if where else "")

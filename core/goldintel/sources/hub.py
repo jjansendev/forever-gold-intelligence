@@ -6,7 +6,13 @@ Layout on the repo's `data` branch (format 1): manifest.json, snapshots/<house>/
 item per finished day, computed by the same rules as our own rollups, which fills days this computer
 was off (and gives a new install the repo's whole history window). Each payload's sha256 is checked before import,
 and it is stored exactly like a local `sync-blizzard` (source blizzard_api, observed at Blizzard's
-Last-Modified time), so batch de-duplication works across both paths.
+Last-Modified time), so batch de-duplication works across both paths; the batch note names the repo.
+Daily history rows from the repo are labelled sources='repo:blizzard_api' and never replace your own.
+
+Trust (GI-006): a sha256 only proves a file arrived intact. The repo must be on GitHub's raw host,
+changing it needs a confirmation in Settings, every value is checked (hub_validate.py) and a file
+with a bad value is rejected whole; gzip output is capped per file (GI-025); the recipe catalog is
+swapped in one transaction (GI-024).
 """
 from __future__ import annotations
 
@@ -24,7 +30,8 @@ from ..market.demand import add_rows as add_demand_rows
 from ..market.lifecycle import FIELDS as DEMAND_FIELDS
 from ..ingest.service import IngestService
 from .blizzard import house_market, item_record
-from .http import HttpClient
+from .http import HttpClient, gunzip_limited
+from . import hub_validate as hv
 
 log = logging.getLogger("goldintel.hub")
 DEFAULT_REPO = "jjansendev/Gold-Intel-Database"
@@ -33,6 +40,10 @@ MAX_FILES_PER_RUN = 120
 HISTORY_FIELDS = ["min_unit", "p10_unit", "median_unit", "mean_unit", "max_unit", "market_value",
                   "units_listed", "listings", "snapshots", "outliers_removed", "thin"]
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+# price_daily.sources of rows filled from the data repo: the repo's Blizzard data, told apart from
+# this computer's own Blizzard sync ('blizzard_api'). Snapshot batches keep source 'blizzard_api'
+# (batch de-duplication and every snapshot analysis rely on it); their note names the repo.
+REPO_SOURCE = "repo:blizzard_api"
 
 
 def hub_settings(repo: SQLiteRepository) -> dict:
@@ -42,18 +53,46 @@ def hub_settings(repo: SQLiteRepository) -> dict:
     return {"repo": spec if enabled else "", "enabled": enabled, "from_env": env is not None}
 
 
+RAW_HOST = "raw.githubusercontent.com"
+_RAW_URL_RE = re.compile(r"^https://raw\.githubusercontent\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$")
+
+
 def base_url(spec: str) -> str:
-    """'owner/repo' -> raw URL of its data branch; a full https URL is used as given."""
+    """'owner/repo' -> raw URL of its data branch. A full URL is accepted only on GitHub's raw host
+    (https://raw.githubusercontent.com/owner/name/branch): the data repo supplies every price and
+    recipe, so it can't be pointed at an arbitrary server."""
     spec = spec.strip().rstrip("/")
-    if spec.startswith("https://"):
+    m = _RAW_URL_RE.match(spec)
+    if m and ".." not in m.groups():
         return spec + "/"
-    if not _REPO_RE.match(spec):
+    if spec.lower().startswith(("https://", "http://")):
+        raise ValueError(f"only GitHub data repos are supported: enter owner/name (or a https://{RAW_HOST}/owner/name/branch URL)")
+    if not _REPO_RE.match(spec) or ".." in spec:
         raise ValueError("enter the data repo as owner/name, e.g. jjansendev/Gold-Intel-Database")
-    return f"https://raw.githubusercontent.com/{spec}/data/"
+    return f"https://{RAW_HOST}/{spec}/data/"
 
 
-def _gunzip(data: bytes) -> bytes:
-    return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
+def canonical_spec(spec: str) -> str:
+    """The form stored in settings: 'owner/name' for the default data branch, else the raw URL."""
+    url = base_url(spec)
+    m = re.match(rf"^https://{re.escape(RAW_HOST)}/([^/]+)/([^/]+)/data/$", url)
+    return f"{m.group(1)}/{m.group(2)}" if m else url.rstrip("/")
+
+
+# Decompressed size limits (GI-025, gzip bomb). Largest real files (data repo, Nov 2026): history day
+# 31 MB, snapshot 20 MB, recipes 3.2 MB, items 1.4 MB, manifest 0.14 MB; roughly 8x headroom.
+LIMIT_MANIFEST = 16 * 1024 * 1024
+LIMIT_SNAPSHOT = 192 * 1024 * 1024
+LIMIT_HISTORY = 256 * 1024 * 1024
+LIMIT_CATALOG = 64 * 1024 * 1024
+
+
+def _gunzip(data: bytes, limit: int = LIMIT_SNAPSHOT) -> bytes:
+    if data[:2] != b"\x1f\x8b":
+        if len(data) > limit:
+            raise ValueError(f"file too large ({len(data)} bytes > {limit})")
+        return data
+    return gunzip_limited(data, limit)
 
 
 def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, now=now_ms) -> dict:
@@ -61,9 +100,10 @@ def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, 
     http = http or HttpClient(retries=2)
     base = base_url(spec)
     # Query string sidesteps the raw CDN's ~5 min cache for the small manifest only.
-    m = json.loads(_gunzip(http.get(base + "manifest.json", {"t": now() // 60_000}).body))
-    if m.get("format") != FORMAT:
-        raise ValueError(f"data repo uses format {m.get('format')!r}; this Gold Intel reads format {FORMAT}. Update Gold Intel.")
+    m = json.loads(_gunzip(http.get(base + "manifest.json", {"t": now() // 60_000}).body, LIMIT_MANIFEST))
+    if not isinstance(m, dict) or m.get("format") != FORMAT:
+        raise ValueError(f"data repo uses format {m.get('format') if isinstance(m, dict) else None!r}; this Gold Intel reads format {FORMAT}. Update Gold Intel.")
+    hv.check_manifest(m)                         # whole manifest rejected on any bad entry
     region = str(m.get("region") or "us")
     done = set(repo.get_setting("hub.imported", []) or [])
     listed = {s["sha256"] for s in m.get("snapshots", [])}
@@ -75,7 +115,7 @@ def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, 
     results, errors, accepted = [], [], 0
     for s in todo[:MAX_FILES_PER_RUN]:
         try:
-            raw = _gunzip(http.get(base + s["path"]).body)
+            raw = _gunzip(http.get(base + s["path"]).body, LIMIT_SNAPSHOT)
             if hashlib.sha256(raw).hexdigest() != s["sha256"]:
                 raise ValueError("checksum mismatch")
             target = house_market(repo, region, int(s["house_id"]), str(s.get("house_name") or ""))
@@ -96,21 +136,24 @@ def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, 
     meta = m.get("items") or {}
     if meta.get("sha256") and meta["sha256"] != repo.get_setting("hub.items_sha"):
         try:
-            raw = _gunzip(http.get(base + meta.get("path", "items.json.gz")).body)
+            raw = _gunzip(http.get(base + meta.get("path", "items.json.gz")).body, LIMIT_CATALOG)
             if hashlib.sha256(raw).hexdigest() != meta["sha256"]:
                 raise ValueError("items checksum mismatch")
-            items_added = _import_items(repo, json.loads(raw))
+            doc = json.loads(raw)
+            hv.check_items(doc)                  # before any write: a bad file changes nothing
+            items_added = _import_items(repo, doc)
             repo.set_setting("hub.items_sha", meta["sha256"])
         except Exception as e:  # noqa: BLE001
+            repo.conn.rollback()
             errors.append(f"items: {e}")
     recipes_added = 0
     rmeta = m.get("recipes") or {}
     if rmeta.get("sha256") and rmeta["sha256"] != repo.get_setting("hub.recipes_sha"):
         try:
-            raw = _gunzip(http.get(base + rmeta.get("path", "recipes.json.gz")).body)
+            raw = _gunzip(http.get(base + rmeta.get("path", "recipes.json.gz")).body, LIMIT_CATALOG)
             if hashlib.sha256(raw).hexdigest() != rmeta["sha256"]:
                 raise ValueError("recipes checksum mismatch")
-            recipes_added = import_recipe_catalog(repo, json.loads(raw))
+            recipes_added = import_recipe_catalog(repo, json.loads(raw))   # validates; all or nothing
             repo.set_setting("hub.recipes_sha", rmeta["sha256"])
         except Exception as e:  # noqa: BLE001
             errors.append(f"recipes: {e}")
@@ -196,12 +239,13 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
             skipped += 1
             continue
         try:
-            raw = _gunzip(http.get(base + h["path"]).body)
+            raw = _gunzip(http.get(base + h["path"]).body, LIMIT_HISTORY)
             if hashlib.sha256(raw).hexdigest() != h["sha256"]:
                 raise ValueError("checksum mismatch")
             doc = json.loads(raw)
-            if doc.get("fields") != HISTORY_FIELDS:
+            if not isinstance(doc, dict) or doc.get("fields") != HISTORY_FIELDS:
                 raise ValueError("unknown history layout; update Gold Intel")
+            hv.check_history(doc, HISTORY_FIELDS, DEMAND_FIELDS)   # whole file rejected on any bad value
             market = house_market(repo, region, int(h["house_id"]), str(h.get("house_name") or ""))
             day = int(doc["day"])
             have = {r["item_key"]: (r["sources"], r["snapshots"] or 0) for r in repo.query(
@@ -213,15 +257,15 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
             confs: dict[tuple, float] = {}
             put = []
             for key, v in (doc.get("items") or {}).items():
-                if not isinstance(v, list) or len(v) != len(HISTORY_FIELDS):
-                    continue
                 own = have.get(key)
-                if own and (own[0] != "blizzard_api" or own[1] >= v[i_snap]):
+                # your own data (addon, more Blizzard snapshots) always wins; a repo row only replaces
+                # a thinner Blizzard-only or earlier repo row
+                if own and (own[0] not in ("blizzard_api", REPO_SOURCE) or own[1] >= v[i_snap]):
                     continue
                 ck = (v[i_snap], bool(v[i_thin]))
                 if ck not in confs:
                     confs[ck] = confidence("blizzard_api", ck[0], ck[1], 0, 1).score
-                put.append((market, key, day, *[v[i] for i in keep], "blizzard_api", confs[ck], now))
+                put.append((market, key, day, *[v[i] for i in keep], REPO_SOURCE, confs[ck], now))
             if put:
                 upd = ", ".join(f"{k}=excluded.{k}" for k in cols if k not in ("market_id", "item_key", "day"))
                 repo.conn.executemany(f"INSERT INTO price_daily ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)}) "
@@ -238,6 +282,7 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
             days += 1
             rows += len(put)
         except Exception as e:  # noqa: BLE001 - one bad file must not stop the rest
+            repo.conn.rollback()             # nothing of a bad file is kept
             errors.append(f"{h.get('path')}: {e}")
     repo.set_setting("hub.history_done", sorted(done & listed))
     # how deep the published history is (every listed day is imported; the repo keeps history_days)
@@ -261,11 +306,14 @@ def ensure_recipe_catalog(repo: SQLiteRepository, http: HttpClient | None = None
     http = http or HttpClient()
     try:
         base = base_url(cfg["repo"] or DEFAULT_REPO)
-        m = json.loads(http.get(base + "manifest.json").body)
+        m = json.loads(_gunzip(http.get(base + "manifest.json").body, LIMIT_MANIFEST))
+        if not isinstance(m, dict):
+            raise ValueError("unreadable manifest")
+        hv.check_manifest(m)
         rmeta = m.get("recipes") or {}
         if not rmeta.get("sha256"):
             raise ValueError("the data repo has no recipe database yet")
-        raw = _gunzip(http.get(base + rmeta.get("path", "recipes.json.gz")).body)
+        raw = _gunzip(http.get(base + rmeta.get("path", "recipes.json.gz")).body, LIMIT_CATALOG)
         if hashlib.sha256(raw).hexdigest() != rmeta["sha256"]:
             raise ValueError("checksum mismatch")
         import_recipe_catalog(repo, json.loads(raw))
@@ -280,14 +328,34 @@ def ensure_recipe_catalog(repo: SQLiteRepository, http: HttpClient | None = None
 
 def import_recipe_catalog(repo: SQLiteRepository, payload: dict) -> int:
     """Replace the recipe catalog (every Forever profession recipe and its thresholds)."""
-    if payload.get("format") != 1 or not isinstance(payload.get("recipes"), list):
+    if not isinstance(payload, dict) or payload.get("format") != 1 or not isinstance(payload.get("recipes"), list):
         raise ValueError("unknown recipes format")
+    hv.check_recipes(payload)                    # every field typed and in range, or nothing changes
     build = payload.get("build")
+    # build every row before touching the tables (GI-024: a bad file used to empty the catalog)
     rows = [(r["id"], r["name"], r["profession"], r["skill"], json.dumps(r["reagents"]),
              (r.get("makes") or [None, None])[0], (r.get("makes") or [None, None])[1], r.get("orange"),
              r.get("orange_source"), r["yellow"], r["green"], r["grey"], r.get("learn") or "trainer",
              r.get("teach_item"), r.get("teach_skill"), build, r.get("cooldown_ms")) for r in payload["recipes"]]
+    item_rows = [(int(k), v.get("name"), v.get("buy"), v.get("sell"), v.get("q"), v.get("ilvl"), v.get("cls"), v.get("sub"))
+                 + _gear_columns(v) for k, v in (payload.get("items") or {}).items()]
+    if not rows and repo.one("SELECT 1 FROM recipe_catalog LIMIT 1"):
+        raise ValueError("the recipe database has no recipes; keeping the current one")
+    if not item_rows and repo.one("SELECT 1 FROM catalog_item LIMIT 1"):
+        raise ValueError("the recipe database has no items; keeping the current one")
     c = repo.conn
+    if c.in_transaction:
+        repo.commit()                            # start clean: the catalog swap is its own transaction
+    try:
+        _replace_catalog(repo, c, rows, item_rows, payload)
+    except BaseException:
+        c.rollback()                             # never leave a half-replaced (or empty) catalog
+        raise
+    repo.commit()
+    return len(rows)
+
+
+def _replace_catalog(repo: SQLiteRepository, c, rows: list, item_rows: list, payload: dict) -> None:
     c.execute("DELETE FROM recipe_catalog")
     c.executemany("""INSERT OR REPLACE INTO recipe_catalog (recipe_id, name, profession, skill_line, reagents, makes_item,
                      makes_qty, orange, orange_source, yellow, green, grey, learn, teach_item, teach_skill, build,
@@ -295,10 +363,10 @@ def import_recipe_catalog(repo: SQLiteRepository, payload: dict) -> int:
     c.execute("DELETE FROM catalog_item")
     c.executemany("INSERT OR REPLACE INTO catalog_item (item_id, name, buy, sell, quality, item_level, class_id, subclass_id, "
                   "inv_type, allow_class, req_level, armor, stats, dmg_min, dmg_max, speed_ms, random_stats) "
-                  "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                  [(int(k), v.get("name"), v.get("buy"), v.get("sell"), v.get("q"), v.get("ilvl"), v.get("cls"), v.get("sub"))
-                   + _gear_columns(v) for k, v in (payload.get("items") or {}).items()])
-    repo.set_setting("catalog.gear_fields", payload.get("gear_fields"))
+                  "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", item_rows)
+    # same write as repo.set_setting, without its commit: the swap stays one transaction
+    c.execute("INSERT INTO user_setting (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+              ("catalog.gear_fields", json.dumps(payload.get("gear_fields"))))
     # quality / item level / class from Forever's own data (Retail's static data differs for some items)
     c.execute("""UPDATE item SET
                    quality=COALESCE((SELECT k.quality FROM catalog_item k WHERE k.item_id=item.item_id), quality),
@@ -324,8 +392,6 @@ def import_recipe_catalog(repo: SQLiteRepository, payload: dict) -> int:
                    skill_green=COALESCE(skill_green, (SELECT green FROM recipe_catalog k WHERE k.recipe_id=recipe.recipe_id)),
                    skill_grey=COALESCE(skill_grey, (SELECT grey FROM recipe_catalog k WHERE k.recipe_id=recipe.recipe_id))
                  WHERE recipe_id IN (SELECT recipe_id FROM recipe_catalog)""")
-    repo.commit()
-    return len(rows)
 
 
 def _gear_columns(v: dict) -> tuple:

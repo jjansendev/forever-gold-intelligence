@@ -117,13 +117,30 @@ async function api(path, opts = {}) {
   return data;
 }
 
-async function apiFetch(path, opts = {}) {
+// Per-boot page token (api/httpguard.py): sent on every request, required on writes. A restart (app
+// update) makes a new one: a write refused with code "csrf" fetches it again and retries once.
+let csrfToken = null, csrfLoading = null;
+function pageToken(refresh) {
+  if (refresh) csrfToken = null;
+  if (csrfToken !== null) return Promise.resolve(csrfToken);
+  if (!csrfLoading) {
+    const tok = store.get("token", "");
+    csrfLoading = fetch("/api/csrf", { headers: tok ? { Authorization: "Bearer " + tok } : {}, cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : {})).then((d) => { csrfToken = d.token || ""; return csrfToken; })
+      .catch(() => "").finally(() => { csrfLoading = null; });
+  }
+  return csrfLoading;
+}
+async function apiFetch(path, opts = {}, retried = false) {
   const headers = { "Content-Type": opts.raw ? "application/octet-stream" : "application/json", "X-GI-Seen": String(seenAt) };
   const tok = store.get("token", "");
   if (tok) headers.Authorization = "Bearer " + tok;
+  const csrf = await pageToken(false);
+  if (csrf) headers["X-GoldIntel-Token"] = csrf;
   const res = await fetch(path, { method: opts.method || "GET", headers, body: opts.body });
   let data;
   try { data = await res.json(); } catch { data = { error: "invalid response" }; }
+  if (res.status === 403 && data.code === "csrf" && !retried) { await pageToken(true); return apiFetch(path, opts, true); }
   if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
   return data;
 }
@@ -3557,6 +3574,7 @@ function remoteCard() {
         r.enabled && r.url ? [" Open ", h("strong", {}, r.url), " on your phone or tablet (same Wi-Fi)."] : ""),
       pin ? h("p", {}, "PIN: ", h("strong", { style: { fontSize: "20px", letterSpacing: ".2em" } }, pin), h("span", { class: "note" }, "  — shown only now; pair each device with it.")) : null,
       r.enabled ? h("p", { class: "note" }, `${r.paired_devices} device(s) paired. Remote devices can only look, never change anything.`) : null,
+      r.warning ? h("p", { class: "note", style: { color: "var(--warn)" } }, r.warning) : null,
       h("div", { class: "row", style: { gap: "8px" } },
         h("button", { class: r.enabled ? "" : "primary", onclick: async () => { const x = await post("/api/remote", { enabled: !r.enabled }); paint(x, x.pin); } }, r.enabled ? "Turn off" : "Turn on"),
         r.enabled ? h("button", { onclick: async () => { const x = await post("/api/remote", { enabled: true, new_pin: true }); paint(x, x.pin); } }, "New PIN (unpairs devices)") : null));
@@ -3843,12 +3861,21 @@ function hubCard() {
     body.replaceChildren(
       stale ? h("div", { class: "note warn" }, `The shared data is ${age(last.manifest_at).replace(" ago", "")} old (over 2 h): the repo's last run is late. Prices on every page are from then; Check now looks again.`) : null,
       h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } }, pill, input,
-        h("button", { class: "primary", disabled: st.from_env, onclick: () => act({ repo: input.value.trim(), enabled: true, sync_now: true }, "Saving and checking…") }, "Save"),
+        h("button", { class: "primary", disabled: st.from_env, onclick: () => {
+          // a different repo is trusted for every price, item name and recipe: say so and ask first
+          const repo = input.value.trim(), payload = { repo, enabled: true, sync_now: true };
+          if (repo && repo !== (st.repo || "") && repo !== st.default_repo) {
+            if (!confirm(`Use ${repo} as your data repo?\n\nGold Intel will import its prices, item names, vendor prices and recipes, and they reach your deals, cart and in-game buy limits. Only use a repo you trust.`)) return;
+            payload.confirm = true;
+          }
+          act(payload, "Saving and checking…");
+        } }, "Save"),
         st.enabled ? h("button", { onclick: () => act({ sync_now: true }, "Checking…") }, "Check now") : null,
         st.enabled && !st.from_env ? h("button", { onclick: () => act({ enabled: false }, "Turning off…") }, "Turn off") : null, msg),
       ...info1,
       result && result.state === "ok" ? h("div", { class: "note" }, `Imported ${result.new_files} new snapshot(s).`) : null,
       hubHousesLine(st, act),
+      st.enabled && st.repo && st.default_repo && st.repo !== st.default_repo ? h("div", { class: "note", style: { color: "var(--warn)" } }, `Not the default data repo: prices and recipes come from ${st.repo}.`) : null,
       h("p", { class: "note" }, "Every Blizzard auction house, every hour, with no API keys: a GitHub Action fetches the snapshots into a public repo and Gold Intel downloads the new ones every 15 minutes. ",
         st.local_keys ? "You also have Blizzard keys saved: while the data repo is current, the local hourly Blizzard sync is skipped so the same data isn't fetched twice; it takes over if the repo goes stale for 2 hours. " : "",
         st.from_env ? "Set by GOLDINTEL_HUB in settings.env. " : "",

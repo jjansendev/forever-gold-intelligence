@@ -2,18 +2,19 @@
 Retry-After handling. The transport is injectable so tests replay recorded responses."""
 from __future__ import annotations
 
-import gzip
 import json
 import logging
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from dataclasses import dataclass, field
 from typing import Callable
 
 log = logging.getLogger("goldintel.http")
 MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024   # gzip bomb guard (GI-025); largest real payload ~31 MB
 USER_AGENT = "ForeverGoldIntel/0.2 (personal use; contact: local)"
 
 
@@ -64,8 +65,31 @@ def urllib_transport(method: str, url: str, headers: dict[str, str], body: bytes
     if len(raw) > MAX_RESPONSE_BYTES:
         raise HttpError(413, url)
     if hdrs.get("content-encoding") == "gzip":
-        raw = gzip.decompress(raw)
+        raw = gunzip_limited(raw, MAX_DECOMPRESSED_BYTES)
     return Response(status, raw, hdrs)
+
+
+def gunzip_limited(data: bytes, limit: int) -> bytes:
+    """gzip.decompress that stops at `limit` output bytes (ValueError) instead of filling memory:
+    a few hundred KB can expand to gigabytes. Concatenated gzip members are read like gzip does."""
+    out, total = [], 0
+    while data:
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        while True:
+            chunk = d.decompress(data, max(1, min(1 << 20, limit + 1 - total)))
+            total += len(chunk)
+            if total > limit:
+                raise ValueError(f"decompressed size over the {limit // (1024 * 1024)} MB limit")
+            out.append(chunk)
+            data = d.unconsumed_tail
+            if d.eof:
+                break
+            if not chunk and not data:
+                raise ValueError("truncated gzip data")
+        data = d.unused_data
+        if data[:2] != b"\x1f\x8b":              # padding after the last member isn't data
+            break
+    return b"".join(out)
 
 
 class HttpClient:

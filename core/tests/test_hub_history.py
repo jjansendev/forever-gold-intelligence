@@ -132,7 +132,7 @@ def test_history_fills_gaps_but_never_replaces_own_scans(tmp_path):
     rows = {x["item_key"]: x for x in r.query("SELECT * FROM price_daily WHERE day=?", (day,))}
     assert rows["2770"]["sources"] == "addon" and rows["2770"]["market_value"] == 1      # own in-game scan kept
     assert rows["2771"]["snapshots"] > 2 and rows["2771"]["market_value"] > 1            # thinner Blizzard day replaced
-    assert rows["2772"]["sources"] == "blizzard_api"                                      # missing day filled
+    assert rows["2772"]["sources"] == "repo:blizzard_api"                                 # missing day filled (labelled)
     # A later rollup from this computer's few snapshots doesn't undo the fuller day.
     assert r.one("SELECT 1 FROM auction_observation LIMIT 1") is None
     snaps_before = rows["2772"]["snapshots"]

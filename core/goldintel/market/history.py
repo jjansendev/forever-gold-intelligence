@@ -177,7 +177,7 @@ class HistoryService:
         }
         prev = self.repo.one("SELECT * FROM price_daily WHERE market_id=? AND item_key=? AND day=?",
                              (market_id, item_key, day))
-        if (prev and prev["sources"] == "blizzard_api" and row["sources"] == "blizzard_api"
+        if (prev and prev["sources"] in ("blizzard_api", "repo:blizzard_api") and row["sources"] == "blizzard_api"
                 and (prev["snapshots"] or 0) > row["snapshots"]):
             # The data repo's full-day row (sources/hub.py) covers more of the day's Blizzard snapshots
             # than this computer has; keep it rather than replace it with a thinner one.
