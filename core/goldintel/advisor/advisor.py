@@ -46,7 +46,8 @@ Rules you must follow:
    flips data lists it. Crafting turns materials into a DIFFERENT item; farming gathers items for free.
 7. Money in the data is in copper per single item (1g = 100s = 10000c). Write amounts as gold/silver/copper,
    e.g. 150 copper -> "1s 50c each", 160000 copper -> "16g". Never write forms like "150/c".
-Keep answers short and plain; use simple bullet lists, no tables."""
+Keep answers short and plain (under about 150 words unless the user asks for detail); use simple
+bullet lists, no tables. Quote amounts exactly as they appear in the data rather than working out new totals."""
 
 
 # ── tools ──────────────────────────────────────────────────────────────────
@@ -388,6 +389,13 @@ class Advisor:
         bad = [a.span for a in find_amounts(text) if not _grounded(a.copper, nums)]
         if not bad:
             return text, 0, False
+        # A rewrite is a whole second answer from the model (about a minute on a local 14B model). When
+        # dropping the few unsupported suggestions still leaves most of the answer, do just that.
+        kept, removed = prune_unverified(text, nums)
+        if len(kept.strip()) >= 0.6 * len(text.strip()) and len(kept.strip()) >= 80:
+            kept += (f"\n\n(Removed {removed} suggestion{'s' if removed > 1 else ''} that relied on prices "
+                     "not found in your data.)")
+            return kept, removed, False
         prompt = (f"Question: {question}\n\nDATA FROM THE USER'S GOLD INTEL DATABASE (JSON; money in copper per item):\n"
                   f"{json.dumps(results, default=str)[:self.DATA_CHARS]}\n\nYOUR DRAFT ANSWER:\n{text}\n\n"
                   f"These amounts in the draft are NOT in the data: {', '.join(dict.fromkeys(bad))}.\n"
