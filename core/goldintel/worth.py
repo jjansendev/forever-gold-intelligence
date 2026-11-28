@@ -29,6 +29,26 @@ def item_value(svc, market_id: str | None, item_id: int, vendor_sell: int | None
     return {"unit": None, "basis": None, "observed_at": None}
 
 
+TRUST_BASIS = {"ah_now": "live", "ah_median": "median", "vendor": "vendor"}
+
+
+def _trust(svc, tms: dict, market_id: str | None, item_id: int, v: dict, now: int) -> dict:
+    """The row's trust fields (conf, age, basis, flags): the AH value's confidence from the shared trust
+    model (market/quote.py), dated by the observation the value rests on; a vendor price is fixed."""
+    if v["basis"] is None:
+        return {"conf": 0.0, "age": None, "trust_basis": "none", "trust_flags": ["no_price"]}
+    if v["basis"] == "vendor" or not market_id:
+        return {"conf": 0.95, "age": None, "trust_basis": "vendor", "trust_flags": []}
+    from .market.quote import TrustModel
+    tm = tms.setdefault(market_id, TrustModel(svc.repo, svc.h, market_id, now))
+    q = tm.sell_price(str(item_id))
+    flags = [f for f in q.flags if f != "lone_high"]
+    if v["basis"] == "ah_median" and "stale" not in flags:
+        flags.append("stale")
+    return {"conf": q.confidence, "age": None if not v["observed_at"] else max(0, (now - v["observed_at"]) // 1000),
+            "trust_basis": TRUST_BASIS[v["basis"]], "trust_flags": flags, "days": v.get("days") or q.days}
+
+
 def add_worth(svc, chars: list[dict], market_id: str | None) -> dict:
     """Adds names and values to each character's inventory rows, and per-character totals. Returns the
     account totals."""
@@ -47,6 +67,7 @@ def add_worth(svc, chars: list[dict], market_id: str | None) -> dict:
             if e.get("quality") is None:
                 e["quality"] = r["quality"]
     memo: dict[tuple[str | None, int], dict] = {}
+    tms: dict = {}                               # market -> TrustModel (trust fields per row, P3-03)
     acct = {"gold": 0, "gold_known": 0, "stock_value": 0, "unpriced_types": 0, "net_worth": 0, "by_basis": {}}
     seen_unpriced: set[int] = set()
     for c in chars:
@@ -62,6 +83,7 @@ def add_worth(svc, chars: list[dict], market_id: str | None) -> dict:
                 memo[k] = item_value(svc, mk, iid, (info.get(iid) or {}).get("vendor_sell"), now)
             v = memo[k]
             r["unit_value"], r["basis"], r["price_observed_at"] = v["unit"], v["basis"], v["observed_at"]
+            r.update(_trust(svc, tms, mk, iid, v, now))
             r["value"] = v["unit"] * r["quantity"] if v["unit"] is not None else None
             if r["value"] is None:
                 unpriced += 1

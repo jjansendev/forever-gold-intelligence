@@ -21,6 +21,7 @@ from .ledger import ledger
 from .market.analysis import depth_costs, analyse_item, current_listings
 from .market.history import DAY_MS, HistoryService, epoch_day
 from .market.quote import TrustModel, combine as combine_quotes
+from .trust_rows import farm_trust, snapshot_trust
 from .models import split_item_key
 
 FEES = FeeModel()
@@ -381,10 +382,21 @@ class Services:
                    "current_min": a.current_min if a.live else None, "units": a.units if a.live else None,
                    "demand_per_day": a.demand.get("units_per_day"), "observed_at": a.observed_at, "cut_rate": cut}
             row["same_realm"] = m == market_id or same_realm(m)
+            tm = TrustModel(self.repo, self.h, m, self.clock())     # trust fields of the row (P3-03)
+            tm._a[str(item_key)] = a
             if m != market_id and buy and sell and row["same_realm"]:
                 net = sell * (1 - cut)
                 row["flip_profit"] = round(net - buy)
                 row["flip_roi"] = round((net - buy) / buy, 4)
+                th = TrustModel(self.repo, self.h, market_id, self.clock())
+                th._a[str(item_key)] = here
+                legs = [th.buy_price(item_key, allow_stale=False),
+                        tm.median_price(item_key, side="sell") if a.hist_median_30d else tm.sell_price(item_key)]
+                t = combine_quotes(legs)
+                t.pop("observed_at", None)
+                row.update(t)
+            else:
+                row.update(tm.sell_price(item_key).fields())
             out.append(row)
         return sorted(out, key=lambda r: (not r["here"], -(r.get("flip_profit") or -10**12)))
 
@@ -469,6 +481,15 @@ class Services:
                          "market_value": a.market_value, "demand_per_day": dpd, "backtest": bt,
                          "data_as_of": a.observed_at})
         opps.sort(key=lambda o: -o["expected_profit"])
+        # trust fields (P3-03): the buy leg is today's listings (the shared buy quote); the sale is a model
+        # forecast, so the row is an estimate and its confidence is the lower of the price's and the
+        # forecast's own chance of a profit
+        tm = TrustModel(self.repo, self.h, market_id, self.clock())
+        for o in opps:
+            q = tm.buy_price(o["item_key"])
+            o.update(q.fields())
+            o["conf"] = round(min(q.confidence, o["prob_profit"]), 3)
+            o["flags"] = o["flags"] + ["estimate"]
         tot = sum(n for _, n, _ in skills)
         summary = None
         if tot:
@@ -529,7 +550,7 @@ class Services:
             paid = {p["item_id"]: p["avg_cost"] for p in track(self, 90)["open"]}
         except Exception:  # noqa: BLE001 - no mail data
             paid = {}
-        out, cache = [], {}
+        out, cache, tms = [], {}, {}
         from .market.expiry import DepositRisk
         risk = DepositRisk(self.repo, now, FEES)
         for r in rows:
@@ -565,6 +586,15 @@ class Services:
                         "net": net, "cost_each": cost,
                         "expected_profit": round(net - cost * qty) if (net is not None and cost) else None,
                         "days_to_sell": round(((ahead or 0) + qty) / (dpd * _dshare(a.demand)), 1) if dpd else None})
+            if not sold and m and a is not None:
+                # trust of "cheapest now" / the expected sale (P3-03): the item's sell quote at that house
+                tm = tms.setdefault(m, TrustModel(self.repo, self.h, m, now))
+                tm._a.setdefault(str(iid), a)
+                out[-1].update(tm.sell_price(str(iid)).fields())
+            elif sold:
+                # sold: the mail says what came in (actual); dated by when the addon saw it
+                out[-1].update(conf=0.95, age=max(0, (now - r["seen_at"]) // 1000) if r["seen_at"] else None,
+                               basis="sales", flags=[])
             if not sold and m:
                 # expected deposit cost: this listing's deposit is lost if it expires, and each relist pays again
                 from .market.expiry import apply as apply_deposit_risk
@@ -687,7 +717,11 @@ class Services:
             houses = self.item_houses(market_id, item_key)
         except Exception:  # noqa: BLE001
             houses = []
+        tm = TrustModel(self.repo, self.h, market_id, now)          # the shared quotes (P3-03): what buying /
+        tm._a[str(item_key)] = a                                     # selling it costs / fetches, with trust
+        bq, sq = tm.buy_price(item_key), tm.sell_price(item_key)
         return {"forecast": fcast, "houses": houses, "analysis": a.to_dict(), "meta": meta, "variant": variant, "history": hist, "disenchant": de,
+                "buy_quote": bq.to_dict(), "sell_quote": sq.to_dict(),
                 "your_sales": your_sales[0] if your_sales else None,
                 "listings": listings, "snapshots": obs, "held_units": held, "signal": sig.__dict__, "depth": depth,
                 "weekdays": self.weekday_profile(market_id, item_key)}
@@ -1772,7 +1806,9 @@ class Services:
         fields = {x.name for x in dataclasses.fields(FlipOpportunity)}   # rows carry extra keys (deposits, demotion)
         opps = [FlipOpportunity(**{k: v for k, v in o.items() if k in fields}) for o in f["opportunities"]]
         allocs, summ = allocate(opps, rules)
-        return {"allocations": [a.__dict__ for a in allocs], "summary": summ, "strategy": strategy}
+        out = [dict(a.__dict__) for a in allocs]
+        _copy_trust(out, {o["item_key"]: o for o in f["opportunities"]}, lambda a: a.get("item_key"))
+        return {"allocations": out, "summary": summ, "strategy": strategy}
 
     # ── crafting ────────────────────────────────────────────────────────────
     def _providers(self, market_id: str, method: str, user_costs: dict[int, int] | None = None, recipes=None):
@@ -1908,12 +1944,28 @@ class Services:
             return None
 
     # ── market signals: shortage, supply flow, dips, borrowed strength (market/watch.py, flow.py, shrinkage.py)
+    SIGNAL_TRUST_ROWS = 500        # rows of a signal list that get per-row trust fields (a dashboard table shows 500)
+
+    def _signal_trust(self, market_id: str, rows: list[dict], rough=lambda x: False) -> None:
+        """Trust fields on Intel signal rows (P3-03): the item's price quote (conf, age, basis, flags) and
+        `estimate` (a signal is a projection), `rough` where the signal's own data is rough. Rows past
+        SIGNAL_TRUST_ROWS get `estimate` alone (the UI then says "Unrated")."""
+        tm = TrustModel(self.repo, self.h, market_id, self.clock())
+        for i, x in enumerate(rows):
+            if i < self.SIGNAL_TRUST_ROWS:
+                t = tm.sell_price(x["item_key"]).fields()
+                t["flags"] = t["flags"] + ["estimate"] + (["rough"] if rough(x) else [])
+                x.update(t)
+            else:
+                x.update(conf=None, age=None, basis=None, flags=list(x.get("flags") or []) + ["estimate"])
+
     def signals_shortage(self, market_id: str) -> dict:
         from .market.watch import shortage
         out = shortage(self.repo, self.h, market_id, self.clock())
         nm = self.names({x["item_key"] for x in out["items"]})
         for x in out["items"]:
             x["name"] = nm.get(x["item_key"])
+        self._signal_trust(market_id, out["items"], lambda x: x.get("demand_trust") in ("rough", "poor"))
         return out
 
     def signals_flow(self, market_id: str, flag: str | None = None, days: int = 3) -> dict:
@@ -1922,6 +1974,15 @@ class Services:
         nm = self.names({x["item_key"] for x in out["items"]})
         for x in out["items"]:
             x["name"] = nm.get(x["item_key"])
+            x["flow_flags"] = list(x.get("flags") or [])       # dump / supply building / draining
+        tm = TrustModel(self.repo, self.h, market_id, self.clock())
+        for i, x in enumerate(out["items"]):                    # `flags` stays the flow flags (the UI reads both)
+            if i < self.SIGNAL_TRUST_ROWS:
+                q = tm.sell_price(x["item_key"])
+                x.update(quote=q.to_dict(), conf=q.confidence, age=q.age_s, basis=q.basis,
+                         trust_flags=list(q.flags) + ["estimate"] + (["rough"] if (x.get("pairs") or 0) < 3 else []))
+            else:
+                x.update(conf=None, age=None, basis=None, trust_flags=["estimate"])
         return out
 
     def signals_dips(self, market_id: str, include_declining: bool = False) -> dict:
@@ -1931,6 +1992,7 @@ class Services:
         nm = self.names({x["item_key"] for x in out["items"] + out["declining"]})
         for x in out["items"] + out["declining"]:
             x["name"] = nm.get(x["item_key"])
+        self._signal_trust(market_id, out["items"] + out["declining"], lambda x: bool(out.get("rough")))
         return out
 
     def item_signals(self, market_id: str, item_key: str) -> dict:
@@ -2298,6 +2360,9 @@ class Services:
             if isinstance(lst, list):
                 for z in lst:
                     z.update(zones.get(z.get("zone"), {"realized_gph": None, "sold_share": None}))
+                    z.update(farm_trust(z.get("sessions"), z.get("data_as_of"), self.clock()))
+        for x in sessions:
+            x.update(farm_trust(1, x.get("data_as_of"), self.clock()))
         return {"rankings": rankings, "sessions": sessions, "realized_basis": REALIZED_BASIS}
 
     # ── ledger / characters / portfolio ─────────────────────────────────────
@@ -2335,6 +2400,7 @@ class Services:
         rows = self.repo.query("SELECT * FROM portfolio_position ORDER BY acquired_at DESC")
         now = self.clock()
         out, invested, value, realized_total = [], 0, 0, 0
+        tms: dict = {}
         for r in rows:
             pv = self.h.live_price(r["market_id"], r["item_key"], now)
             cost = r["quantity"] * r["unit_cost"]
@@ -2347,8 +2413,13 @@ class Services:
             if r["status"] == "open":
                 invested += cost
                 value += cur or 0
-            out.append({**r, "cost": cost, "current_value": cur, "unrealized": (cur - cost) if cur is not None else None,
-                        "realized": realized, "price_live": pv.is_live, "price_observed_at": pv.observed_at})
+            row = {**r, "cost": cost, "current_value": cur, "unrealized": (cur - cost) if cur is not None else None,
+                   "realized": realized, "price_live": pv.is_live, "price_observed_at": pv.observed_at}
+            if r["status"] == "open" and r["market_id"]:
+                # trust of the "value now" (P3-03): what selling it would fetch, by the shared trust model
+                tm = tms.setdefault(r["market_id"], TrustModel(self.repo, self.h, r["market_id"], now))
+                row.update(tm.sell_price(r["item_key"]).fields())
+            out.append(row)
         names = self.names({r["item_key"] for r in rows})
         for r in out:
             r["name"] = names.get(r["item_key"])
@@ -2389,33 +2460,67 @@ class Services:
                            for x in rises],
                  "ah_to_vendor": [{"name": v["name"], "profit": v["profit"]} for v in vf["ah_to_vendor"][:3]],
                  "your_items_value": mine["total_value"], "your_items_change_7d": mine["change_7d"]}
-        lines = []
+        lines, trust = [], []                     # trust[i]: the trust fields of lines[i] (P3-03), or None
+
+        def tr(rows, basis="live", flags=()):
+            """The weakest confidence and the oldest data among the rows a line rests on."""
+            confs = [r.get("conf", r.get("confidence")) for r in rows if r.get("conf", r.get("confidence")) is not None]
+            ats = [r.get("observed_at") for r in rows if r.get("observed_at")]
+            return {"conf": round(min(confs), 3) if confs else None,
+                    "age": max(0, (now - min(ats)) // 1000) if ats else None, "basis": basis, "flags": list(flags)}
+
+        def words(t):
+            bits = []
+            if t.get("conf") is not None:
+                bits.append(f"confidence {t['conf']:.2f}")
+            if t.get("age") is not None:
+                bits.append(f"data {t['age'] / 3600:.1f} h old")
+            return f" ({', '.join(bits)})" if bits else ""
         if facts["scan"]:
             lines.append(f"Latest full scan {round((now - facts['scan']['at']) / 3_600_000, 1)} h ago: "
                          f"{facts['scan']['listings']:,} listings; {len(items)} items have live prices.")
+            trust.append(None)                    # the line states its own age; nothing is recommended
         else:
             lines.append("No full scan of this house yet: open the Auction House with the addon to scan.")
+            trust.append(None)
         if buys:
-            lines.append(f"{len(buys)} BUY signal(s): " + ", ".join(x.get("name") or x["item_key"] for x in buys[:5]) + ".")
+            t = tr(buys[:5])
+            lines.append(f"{len(buys)} BUY signal(s): " + ", ".join(x.get("name") or x["item_key"] for x in buys[:5])
+                         + words(t) + ".")
+            trust.append(t)
         if facts["best_flip"]:
             b = facts["best_flip"]
             lines.append(f"Best flip: {b['name']} (expected +{format_copper(b['expected_net_profit'])}, ROI {b['roi']:.0%}"
                          + (f", confidence {b['conf']:.2f}" if b.get("conf") is not None else "")
-                         + (f", data {b['age'] / 3600:.1f} h old" if b.get("age") is not None else "") + ").")
+                         + (f", data {b['age'] / 3600:.1f} h old" if b.get("age") is not None else "") + "; an estimate).")
+            trust.append({"conf": b.get("conf"), "age": b.get("age"), "basis": b.get("basis"),
+                          "flags": list(b.get("flags") or []) + ["estimate"]})
         if drops:
+            t = tr(drops)
             lines.append("Cheaper than usual: " + ", ".join(
-                f"{d['name']} {format_copper(d['price'])} ({d['vs_30d_avg']:+.0%} vs 30-day avg)" for d in facts["drops"]) + ".")
+                f"{d['name']} {format_copper(d['price'])} ({d['vs_30d_avg']:+.0%} vs 30-day avg)" for d in facts["drops"])
+                + words(t) + ".")
+            trust.append(t)
         if rises:
+            t = tr(rises)
             lines.append("Pricier than usual (sell?): " + ", ".join(
-                f"{d['name']} {format_copper(d['price'])} ({d['vs_30d_avg']:+.0%})" for d in facts["rises"]) + ".")
+                f"{d['name']} {format_copper(d['price'])} ({d['vs_30d_avg']:+.0%})" for d in facts["rises"]) + words(t) + ".")
+            trust.append(t)
         if facts["ah_to_vendor"]:
+            t = tr(vf["ah_to_vendor"][:3])
+            if t["age"] is None and vf.get("scan_at"):
+                t["age"] = max(0, (now - vf["scan_at"]) // 1000)
             lines.append("Listed below vendor price: " + ", ".join(
-                f"{v['name']} (+{format_copper(v['profit'])})" for v in facts["ah_to_vendor"]) + ".")
+                f"{v['name']} (+{format_copper(v['profit'])})" for v in facts["ah_to_vendor"]) + words(t) + ".")
+            trust.append(t)
         if mine["total_value"]:
             ch = mine["change_7d"]
-            lines.append(f"Your items are worth about {format_copper(mine['total_value'])} at today's prices"
+            lines.append(f"Your items are worth about {format_copper(mine['total_value'])} at today's prices (an estimate)"
                          + (f" ({ch:+.0%} over 7 days)." if ch is not None else "."))
-        return {"lines": lines, "facts": facts, "generated_at": now, "method": "rules"}
+            t = tr([x for x in mine["items"] if x.get("conf") is not None], basis="mixed", flags=["estimate"])
+            t["age"] = None                       # bags are valued at many items' prices of different ages
+            trust.append(t)
+        return {"lines": lines, "line_trust": trust, "facts": facts, "generated_at": now, "method": "rules"}
 
     def my_items(self, market_id: str | None) -> dict:
         """Everything you hold (bags, bank, your auctions, all characters) valued at today's prices."""
@@ -2440,6 +2545,7 @@ class Services:
         de_table = DisenchantTable(self.repo) if market_id else None
         enchanter = bool(de_table) and self.has_enchanter()
         mat_prices: dict[int, int | None] = {}
+        tm = TrustModel(self.repo, self.h, market_id, now) if market_id else None
         for e in by_item.values():
             a = analyse_item(self.repo, self.h, market_id, str(e["item_id"]), now) if market_id else None
             unit = (a.market_value if a and a.live and a.market_value else (a.hist_median_30d if a else None))
@@ -2465,6 +2571,12 @@ class Services:
             e["value"] = (e["unit_value"] or 0) * e["total"]
             e["trend_7d"] = a.trends.get("7d") if a else None
             e["signal"] = signal_for(a, held_units=e["total"]).signal if a and unit else None
+            if a is not None and unit:              # trust of the AH value (P3-03); the row keeps its own `basis`
+                tm._a.setdefault(str(e["item_id"]), a)
+                q = tm.sell_price(str(e["item_id"]))
+                e.update(quote=q.to_dict(), conf=q.confidence, age=q.age_s, trust_basis=q.basis, trust_flags=list(q.flags))
+            elif e["basis"] == "vendor":
+                e.update(conf=0.95, age=None, trust_basis="vendor", trust_flags=[])
             total += e["value"]
             if e["basis"] == "AH" and market_id:
                 old = self.repo.one("SELECT market_value FROM price_daily WHERE market_id=? AND item_key=? AND day<=? "
@@ -2553,6 +2665,8 @@ class Services:
         caps = {k: v for k, v in (("max_item_pct", max_item_pct), ("max_group_pct", max_group_pct)) if v}
         res = capital.rank(self, rows, "flips", bankroll_override=bankroll, **caps)
         res.update(source=source, strategy=strategy if source == "flips" else None, left_out=skip_note)
+        by_key = {(f"{o['item_key']}|{o['direction']}" if source == "cross" else o["item_key"]): o for o in opps}
+        _copy_trust(res.get("rows") or [], by_key, lambda r: r.get("key"))
         return res
 
     def overview(self, market_id: str | None) -> dict:
@@ -2624,6 +2738,17 @@ class Services:
     def own_sync_status(self) -> dict:
         from .sources.own_sync import decide
         return {**decide(self.repo, self.clock()), "last": self.repo.get_setting("own_sync.last")}
+
+
+def _copy_trust(rows: list[dict], by_key: dict, key) -> None:
+    """Copies the trust fields (P3-03) of the opportunity each derived row (capital plan, capital rank)
+    came from; the row's own `flags` are kept, the trust flags go to `trust_flags`."""
+    for r in rows:
+        o = by_key.get(key(r))
+        if not o:
+            continue
+        r.update({k: o.get(k) for k in ("quote", "conf", "age", "basis") if k in o})
+        r["trust_flags"] = list(o.get("flags") or [])
 
 
 def _trust_rows(model, rows: list[dict], *, buy: str | None = None, sell: str | None = None,

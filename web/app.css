@@ -182,3 +182,24 @@ tr.flagged td { background: #2a2212; }
 details.unused summary { cursor: pointer; color: var(--muted); padding: 6px 2px; }
 .note.warn { color: var(--warn); }
 #view .finder-list { min-width: 360px; }
+/* trust badge: confidence + data age + basis + flags on every recommendation (P3-03, GI-041) */
+.trust { display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap; font-size: 10.5px; line-height: 1.3; white-space: nowrap; cursor: help; vertical-align: middle; }
+.trust > span { border-radius: 3px; padding: 1px 5px; }
+.trust .t-conf { font-weight: 650; border: 1px solid var(--line); }
+.trust.t-high .t-conf { color: var(--up); border-color: #24553c; }
+.trust.t-medium .t-conf { color: var(--warn); border-color: #5c4519; }
+.trust.t-low .t-conf { color: var(--down); border-color: #5c2726; }
+.trust.t-none .t-conf { color: var(--muted); }
+.trust .t-age, .trust .t-basis { color: var(--muted); background: #1f2430; }
+.trust .t-flag { background: #3d3118; color: var(--warn); }
+.trust .t-flag-stale, .trust .t-flag-diverging, .trust .t-flag-no_price, .trust .t-flag-falling { background: #45201f; color: var(--down); }
+.trust .t-flag-estimate, .trust .t-flag-theoretical { background: #1d2a3d; color: var(--info); }
+.trust.t-stale .t-age { color: var(--down); }
+.kpi-trust { margin-top: 6px; }
+tr.t-deemph td { opacity: .62; }
+tr.t-deemph td:hover, tr.t-deemph:focus-within td { opacity: 1; }
+.card.t-deemph { opacity: .75; }
+.tag-est, .tag-act { display: inline-block; font-size: 10px; padding: 0 5px; border-radius: 3px; margin-left: 4px; text-transform: uppercase; letter-spacing: .04em; vertical-align: middle; }
+.tag-est { background: #1d2a3d; color: var(--info); }
+.tag-act { background: #143d27; color: #6ee7a6; }
+.kpi-trust .trust, li .trust, .note .trust { flex-wrap: wrap; white-space: normal; }
