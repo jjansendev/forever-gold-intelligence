@@ -66,7 +66,7 @@ def _clean(d: dict) -> dict:
 
 def _candidates(ctx, kind: str, market_id: str, upgrades: dict) -> dict[str, set]:
     """item key -> why letters, for one house."""
-    svc, repo = ctx.svc, ctx.svc.repo
+    repo = ctx.svc.repo
     why: dict[str, set] = {}
 
     def add(key, letter):
@@ -133,7 +133,7 @@ def hours_for(svc, market_id: str, key: str, tz_name, tz_offset) -> dict:
     from ...api.server import App
     from ...market.hours import item_profile
     out = item_profile(svc.repo, market_id, key, svc.clock(), tz_name=tz_name, tz_offset=tz_offset, days=30)
-    return App._hours_trust(App, svc, market_id, out)      # the route's own trust rule (no instance state)
+    return App._hours_trust(svc, market_id, out)      # the route's own trust rule (no instance state)
 
 
 def _hours_row(h: dict) -> dict | None:

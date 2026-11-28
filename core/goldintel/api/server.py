@@ -328,14 +328,15 @@ class App:
 
     HOURS_CONF = {"high": 0.8, "medium": 0.55, "low": 0.3}
 
-    def _hours_trust(self, s: Services, market_id: str, out: dict) -> dict:
+    @classmethod
+    def _hours_trust(cls, s: Services, market_id: str, out: dict) -> dict:
         """Trust fields of an hour-of-day profile (P3-03): the price pattern's confidence (no reliable
         pattern: 0.2), the age of the newest Blizzard snapshot of the house, an estimate."""
         from ..trust_rows import snapshot_trust
         if not out:
             return out
         p = out.get("price") or {}
-        conf = self.HOURS_CONF.get(p.get("confidence"), 0.2 if out.get("days") else 0.0)
+        conf = cls.HOURS_CONF.get(p.get("confidence"), 0.2 if out.get("days") else 0.0)
         last = s.repo.one("SELECT MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND complete=1 "
                           "AND source!='ahfyi'", (market_id,))
         out["trust"] = snapshot_trust(conf, last["t"] if last else None, s.clock(),
