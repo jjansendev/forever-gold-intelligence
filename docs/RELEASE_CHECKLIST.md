@@ -63,7 +63,7 @@ One-press rule and server confirmations (addon; audit §6.3). The addon gates ev
 ## Known limitations (documented, not bugs)
 - Demand is an upper-bound estimate (cancellations look like sales).
 - The skill-up model is the classic community formula and is unverified for Forever. Recipes need user-entered thresholds.
-- Farming rankings use only your own sessions. Theoretical GPH requires your own kills/hour input.
+- Farming rankings use only your own sessions. Theoretical GPH (Farming Routes) requires your own speed and time per kill/gather; realised GPH counts coin plus AH sales matched to the looted items.
 - Realized sales aren't yet matched to farming sessions ("Realized: not matched yet").
 - Item icons aren't shown (quality-coloured names instead).
 - The dashboard is plain JS and the API is stdlib, chosen deliberately for zero dependencies (see ARCHITECTURE §3).

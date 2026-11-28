@@ -9,7 +9,7 @@ from goldintel.crafting.profit import Output, Reagent, Recipe
 from goldintel.crafting.ranking import rank
 from goldintel.crafting.valuation import CurrentMarketProvider, UserCostProvider
 from goldintel.db.repository import SQLiteRepository
-from goldintel.farming.engine import plan_route, rankings, session_gph, theoretical_gph
+from goldintel.farming.engine import plan_route, rankings, session_gph
 from goldintel.fees import FeeModel
 from goldintel.flipping.engine import (STRATEGIES, CapitalRules, FlipOpportunity, allocate, check_alerts,
                                        evaluate_flip, signal_for)
@@ -190,14 +190,19 @@ def test_session_gph_and_rankings(mk):
     assert r["highest_gph"][0]["evidence"] == "observed (few sessions)"
 
 
-def test_theoretical_gph_requires_inputs_and_sample(mk):
-    repo = mk.repo
-    repo.conn.execute("INSERT INTO loot_table_entry (npc_id, item_id, drop_rate, sample_size, source, verification) "
-                      "VALUES (5, ?, 0.5, 200, 'everloot', 'confirmed'), (5, ?, 0.9, 3, 'everloot', 'reported')", (ORE, BAR))
-    with pytest.raises(ValueError):
-        theoretical_gph(repo, npc_ids=[5], kills_per_hour=0, prices=UserCostProvider({}), fee_model=FM)
-    t = theoretical_gph(repo, npc_ids=[5], kills_per_hour=100, prices=UserCostProvider({ORE: 1000, BAR: 1}), fee_model=FM)
-    assert t["estimate"] and t["gross_gph"] == 50_000 and t["skipped"][0]["item_id"] == BAR
+def test_theoretical_value_from_drops_counts_stack_size_and_sample(mk):
+    """GI-091 / ENG-012: the one theoretical estimate (route_value) uses the stack size per drop and
+    ignores rates from too few loot windows. 0.5 drops/kill x 4 per drop x 950 (1000 after a 5% cut)
+    = 1900 per kill; at 100 kills/h that is 190,000/h (the removed theoretical_gph said 50,000)."""
+    from goldintel.farming.route_value import Drop, visit_value
+
+    class V:                                  # a fixed item value: 1000 gross, 950 after the cut
+        def value(self, iid):
+            return {"unit": 950, "basis": "AH after 5% cut", "name": str(iid), "quality": 1, "observed_at": None}
+    v = visit_value([Drop(ORE, 0.5, 4.0, 200, "your loot"), Drop(BAR, 0.9, None, 3, "Everloot")], V())
+    assert v["value"] == 0.5 * 4 * 950 == 1900
+    assert v["low_sample"] and not v["materials"][1]["used"]          # n=3 < 10: shown, not counted
+    assert round(v["value"] * 100) == 190_000
 
 
 def test_route_planner():

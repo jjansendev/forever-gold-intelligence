@@ -86,6 +86,26 @@ tr.detail td { white-space: pre-wrap; background: #11141b; color: var(--muted); 
 form.inline { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; }
 @media (max-width: 1100px) { .g4 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .g3 { grid-template-columns: 1fr; } }
 @media (max-width: 760px) { .shell { grid-template-columns: 1fr; } nav { position: static; height: auto; display: flex; flex-wrap: wrap; } nav a { padding: 5px 8px; } .g2, .g4 { grid-template-columns: 1fr; } }
+/* small screens: the page list folds behind a Menu button instead of filling the first screen (GI-081) */
+.nav-toggle { display: none; }
+@media (max-width: 760px) {
+  .shell { align-content: start; }
+  nav { align-items: center; padding: 8px 10px; } .brand { margin: 0 8px 0 0; }
+  .nav-toggle { display: inline-block; margin-left: auto; }
+  nav:not(.open) > a, nav:not(.open) > .nav-sec, nav:not(.open) > .nav-foot { display: none; }
+  nav.open > .nav-sec { width: 100%; }
+  .topbar { flex-wrap: wrap; gap: 8px; } .topbar-right { flex-wrap: wrap; }
+}
+/* keyboard focus is always visible */
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+tr.clickable:focus-visible td { background: #1d2230; }
+th:focus-visible { outline-offset: -2px; }
+#page-title:focus { outline: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+/* a form's error, next to the form (not only in a toast) */
+.field-error { color: var(--down); font-size: 12px; margin-top: 6px; min-height: 0; }
+.field-error:empty { display: none; }
+[aria-invalid="true"] { border-color: var(--down) !important; }
 
 #toast { position: fixed; right: 20px; bottom: 20px; background: var(--panel2); border: 1px solid var(--gold-dim); color: var(--text);
   padding: 10px 14px; border-radius: 8px; display: flex; gap: 12px; align-items: center; box-shadow: 0 6px 24px rgba(0,0,0,.45);

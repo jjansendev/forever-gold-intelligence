@@ -1,5 +1,6 @@
-"""Farming engine: gold per hour from recorded sessions (observed) and from verified drop data
-(theoretical, only with user-supplied kill/gather rate), rankings, and a route planner.
+"""Farming engine: gold per hour from recorded sessions (observed coin + loot at market value),
+rankings, and a route planner. Realised income (what sold): realized.py. Theoretical value from
+drop data with your own kill/gather time: route_value.py.
 
 Never invented: coordinates come from world_position (Everloot/addon), drop rates from
 loot_table_entry with their tier and sample size, GPH from sessions. Theoretical figures are
@@ -153,30 +154,11 @@ def rankings(repo: SQLiteRepository, prices: PriceProvider, *, fee_model: FeeMod
     }
 
 
-def theoretical_gph(repo: SQLiteRepository, *, npc_ids: list[int], kills_per_hour: float, prices: PriceProvider,
-                    fee_model: FeeModel, house_type: str = "faction", min_sample: int = 30) -> dict:
-    """ESTIMATE from verified drop data. kills_per_hour is the user's assumption (required)."""
-    if kills_per_hour <= 0:
-        raise ValueError("kills_per_hour must be provided by the user and > 0")
-    rows = repo.query(f"SELECT * FROM loot_table_entry WHERE npc_id IN ({','.join('?' * len(npc_ids))})", npc_ids)
-    lines, gross, fees, skipped = [], 0, 0, []
-    for r in rows:
-        if r["drop_rate"] is None or (r["sample_size"] or 0) < min_sample:
-            skipped.append({"item_id": r["item_id"], "reason": f"sample {r['sample_size']} < {min_sample}"})
-            continue
-        pp = prices.price(r["item_id"])
-        if pp is None:
-            skipped.append({"item_id": r["item_id"], "reason": "no trusted price"})
-            continue
-        per_hour = r["drop_rate"] * kills_per_hour
-        v = round(per_hour * pp.value)
-        gross += v
-        fees += ah_cut(v, house_type, fee_model)[0]
-        lines.append({"item_id": r["item_id"], "drop_rate": r["drop_rate"], "sample": r["sample_size"],
-                      "tier": r["verification"], "per_hour": round(per_hour, 2), "value_per_hour": v})
-    return {"estimate": True, "gross_gph": gross, "net_gph": gross - fees, "lines": lines, "skipped": skipped,
-            "assumptions": [f"{kills_per_hour} kills/hour (your input)", "drop rate = drops per loot window (Everloot)",
-                            "excludes coin drops and consumables", "assumes everything sells at market value"]}
+# Theoretical GPH from drop data lives in route_value.py (drop rate × stack size × the better of AH
+# after the cut and vendor, per kill/gather, with your own time per loop): the Farming Routes page.
+# The older theoretical_gph here was reachable only from tests and ignored stack sizes (GI-091,
+# ENG-012: 3000/h instead of 12000/h with a stack of 4), so it was removed rather than kept as a
+# second estimate that disagrees.
 
 
 # ── route planner ──────────────────────────────────────────────────────────

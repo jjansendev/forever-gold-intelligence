@@ -1427,7 +1427,27 @@ class Services:
             pairs_out, opps, reasons, evaluated = self._cross_evaluate(market_id, roi, capital, limit_items, today, now)
             _CROSS_MEMO.clear()
             _CROSS_MEMO[memo_key] = copy.deepcopy((pairs_out, opps, reasons, evaluated))
-        return self._cross_finish(pairs_out, opps, reasons, evaluated, roi, capital, max_share, plan_filter)
+        out = self._cross_finish(pairs_out, opps, reasons, evaluated, roi, capital, max_share, plan_filter)
+        if not out.get("pairs"):
+            out["no_pair_reason"] = self.no_pair_reason(market_id)
+        return out
+
+    def no_pair_reason(self, market_id: str) -> str:
+        """Why a market has no Neutral ⇄ Faction pair, in words (GI-082: a house without a known
+        ruleset was called "provisional" even when it wasn't)."""
+        m = self.repo.get_market(market_id)
+        if not m:
+            return "Choose your faction or neutral market in the market selector (top right)."
+        if m.provisional:
+            return ("This is a provisional Blizzard house: it can't be paired until it's matched to your market "
+                    "(that happens by itself after an addon scan of the same house).")
+        if not m.ruleset:
+            return ("This house's ruleset (Normal, PvP, Hardcore…) isn't known, so its Neutral or faction partner can't be "
+                    "found. A scan with the addon at your auction house adds your market by ruleset (e.g. US PvP · Horde): "
+                    "pick that one in the market selector, top right.")
+        if m.faction not in ("alliance", "horde", "neutral"):
+            return "Neutral ⇄ Faction compares an Alliance or Horde house with the Neutral one: choose one of those markets."
+        return "No partner house has any data yet: scan both your faction house and a Neutral house (Gadgetzan, Booty Bay, Everlook)."
 
     def _cross_evaluate(self, market_id, roi, capital, limit_items, today, now):
         import re
@@ -1779,6 +1799,7 @@ class Services:
                            "basis": model["basis"] + ("; selling over 1 day into the estimated sales" if sizes else
                                                       "; no sales estimate here or elsewhere: impact not estimated")}}
 
+    BUNDLED_WAIT_S = 3.0           # how long the planner waits for the bundled recipe snapshot to import
     LEVEL_PROFESSIONS = ["Alchemy", "Blacksmithing", "Cooking", "Enchanting", "Engineering", "First Aid",
                          "Leatherworking", "Mining", "Tailoring", "Poisons"]
 
@@ -1807,14 +1828,25 @@ class Services:
                 "professions": self.LEVEL_PROFESSIONS, "recipes_in_database": len(rows)}
         if not rows:
             # never download inside the request (GI-053): a background download, and this page says so
-            from .sources.catalog_fetch import request_recipe_catalog
-            err, fetching = request_recipe_catalog(self.repo, now=self.clock)
+            from .sources import catalog_fetch
+            err, fetching = catalog_fetch.request_recipe_catalog(self.repo, now=self.clock)
+            if fetching and catalog_fetch.bundled_meta():
+                # the bundled snapshot takes well under a second: wait for it rather than say "downloading"
+                catalog_fetch.wait(str(getattr(self.repo, "path", "")), self.BUNDLED_WAIT_S)
+                fetching = catalog_fetch.downloading(str(getattr(self.repo, "path", "")))
             rows = self.repo.query("SELECT * FROM recipe_catalog WHERE lower(profession)=lower(?)", (profession,))
             base["recipes_in_database"] = len(rows)
             if not rows and fetching:
                 return {**base, "plan": None, "downloading": True,
                         "note": "Downloading the recipe database from the shared data repo in the background "
                                 "(usually under a minute): refresh this page shortly."}
+        bundled = self.repo.get_setting("recipes.bundled")
+        if rows and bundled and not self.repo.get_setting("hub.recipes_sha"):
+            base["recipe_source"] = {"kind": "bundled", "build": bundled.get("build"),
+                                     "generated_at": bundled.get("generated_at"),
+                                     "note": "Recipe database: the snapshot that came with the app (client build "
+                                             f"{bundled.get('build') or '?'}). The shared data repo sync replaces it "
+                                             "with the current one when it runs."}
         if not rows:
             return {**base, "plan": None, "note": (err + ". " if err else "") +
                     "The recipe database comes from the shared data repo (Settings → Shared data); try again in a few minutes."}
@@ -2066,8 +2098,20 @@ class Services:
                                             house_type=self.house_type(market_id)).__dict__)
             except ValueError:
                 pass
-        return {"rankings": farm_rankings(self.repo, cur, fee_model=FEES, house_type=self.house_type(market_id)),
-                "sessions": sessions}
+        # what actually came in (coin + matched AH sales − consumables), next to the estimate (GI-096)
+        from .farming.realized import BASIS as REALIZED_BASIS, by_zone, realized_by_session
+        real = realized_by_session(self.repo)
+        for x in sessions:
+            r = real.get(x["session_id"])
+            x["realized"] = r
+            x["realized_sales"] = r["ah_sales"] if r and r["units_sold"] else None
+        rankings = farm_rankings(self.repo, cur, fee_model=FEES, house_type=self.house_type(market_id))
+        zones = by_zone(self.repo.query("SELECT session_id, zone FROM farming_session WHERE ended_at IS NOT NULL"), real)
+        for lst in rankings.values():
+            if isinstance(lst, list):
+                for z in lst:
+                    z.update(zones.get(z.get("zone"), {"realized_gph": None, "sold_share": None}))
+        return {"rankings": rankings, "sessions": sessions, "realized_basis": REALIZED_BASIS}
 
     # ── ledger / characters / portfolio ─────────────────────────────────────
     def ledger(self, days: int = 30, character_id: int | None = None) -> dict:
@@ -2103,12 +2147,16 @@ class Services:
     def portfolio(self) -> dict:
         rows = self.repo.query("SELECT * FROM portfolio_position ORDER BY acquired_at DESC")
         now = self.clock()
-        out, invested, value = [], 0, 0
+        out, invested, value, realized_total = [], 0, 0, 0
         for r in rows:
             pv = self.h.live_price(r["market_id"], r["item_key"], now)
             cost = r["quantity"] * r["unit_cost"]
             cur = pv.value * r["quantity"] if (r["status"] == "open" and pv.is_live) else None
-            realized = (r["unit_sale"] * r["quantity"] - cost) if r["status"] == "sold" and r["unit_sale"] else None
+            # closed rows (POST /api/portfolio/{id}/close): unit_sale = what came in per unit, after the AH cut
+            realized = (((r["unit_sale"] or 0) if r["status"] == "sold" else 0) * r["quantity"] - cost) \
+                if r["status"] in ("sold", "written_off") and (r["status"] == "written_off" or r["unit_sale"] is not None) else None
+            if realized is not None:
+                realized_total += realized
             if r["status"] == "open":
                 invested += cost
                 value += cur or 0
@@ -2117,7 +2165,7 @@ class Services:
         names = self.names({r["item_key"] for r in rows})
         for r in out:
             r["name"] = names.get(r["item_key"])
-        return {"positions": out, "open_cost": invested, "open_value_live": value,
+        return {"positions": out, "open_cost": invested, "open_value_live": value, "realized_total": realized_total,
                 "note": "Open value uses live prices only; stale positions show no value (not zero)."}
 
     # ── overview ────────────────────────────────────────────────────────────
