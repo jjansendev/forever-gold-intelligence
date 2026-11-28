@@ -113,3 +113,22 @@ def test_unreachable_model_falls_back_to_data_answer(db):
     r = Advisor(Services(SQLiteRepository(db)), prov).ask("what should I craft?", character_id=1)
     assert r["mode"] == "rule_based_fallback" and r["answer"].startswith("(The AI model isn't running")
     assert r["grounding"]["unverified"] == []
+
+
+def test_ollama_asks_for_no_thinking_and_keeps_the_model_loaded():
+    http, calls = client(lambda url, req: chat("hi"))
+    p = OllamaProvider(http=http, model="qwen3:14b")
+    assert p.complete("sys", [{"role": "user", "content": "q"}], []).text == "hi"
+    req = calls[0][2]
+    assert req["think"] is False and req["keep_alive"] == "30m"
+
+
+def test_ollama_without_the_think_switch_retries_without_it():
+    def handler(url, req):
+        if "think" in req:
+            return Response(400, b'{"error":"registry.ollama.ai/library/llama3 does not support thinking"}')
+        return chat("ok")
+    http, calls = client(handler)
+    p = OllamaProvider(http=http, model="llama3")
+    assert p.complete("sys", [{"role": "user", "content": "q"}], []).text == "ok"
+    assert "think" not in calls[-1][2] and p.think_off is False

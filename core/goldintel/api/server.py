@@ -841,6 +841,7 @@ class App:
     hub_worker = None
     datafile_worker = None
     maintenance_worker = None
+    _ai_briefings: dict = {}
     autowatcher = None
     update_checker = None
     guide_worker = None
@@ -869,11 +870,18 @@ class App:
         prov = provider_from_settings(s.repo)
         if prov is None:
             return {**out, "ai_note": "No AI model configured (Settings → AI model)."}
+        key = (getattr(prov, "model", ""), json.dumps(out["facts"], sort_keys=True, default=str))
+        hit = App._ai_briefings.get(key)
+        if hit and time.monotonic() - hit[0] < 3600:        # same facts: same briefing (the model takes ~a minute)
+            return {**out, **hit[1], "ai_cached": True}
         try:
             turn = prov.complete(SYSTEM_PROMPT, [{"role": "user", "content":
                 "Write a short, friendly market briefing (4-6 bullet points) for a WoW: Forever gold maker from these facts "
                 "only. Money values are copper.\n" + json.dumps(out["facts"], default=str)}], [])
             text, unverified = render_amounts(turn.text, tool_numbers([out["facts"]]))
+            App._ai_briefings[key] = (time.monotonic(), {"ai_text": text, "ai_unverified": unverified})
+            while len(App._ai_briefings) > 20:
+                App._ai_briefings.pop(next(iter(App._ai_briefings)))
             return {**out, "ai_text": text, "ai_unverified": unverified}
         except Exception as e:  # noqa: BLE001 - the rule-based briefing is always there
             return {**out, "ai_note": f"AI model unavailable ({e}); showing the rule-based briefing."}

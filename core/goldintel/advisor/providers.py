@@ -19,6 +19,8 @@ import sys
 from ..sources.http import HttpClient, HttpError
 from .advisor import ModelTurn
 
+import logging
+_log = logging.getLogger("goldintel.advisor")
 _THINK = re.compile(r"<think>.*?</think>\s*", re.S)
 
 
@@ -158,6 +160,7 @@ class OllamaProvider(OpenAICompatibleProvider):
     sends, and a model that can't see the data starts inventing numbers."""
     DEFAULT_MODEL = "qwen3:8b"     # Qwen models have reliable tool-call parsing in Ollama
     CONTEXT_TOKENS = 16384
+    KEEP_ALIVE = "30m"
 
     def __init__(self, http: HttpClient | None = None, model: str | None = None, url: str | None = None,
                  status_http: HttpClient | None = None) -> None:
@@ -168,6 +171,7 @@ class OllamaProvider(OpenAICompatibleProvider):
                          base_url=f"{self.root}/v1")
         self.num_ctx = int(os.environ.get("GOLDINTEL_OLLAMA_CTX", self.CONTEXT_TOKENS))
         self.supports_tools = True
+        self.think_off = os.environ.get("GOLDINTEL_OLLAMA_THINK", "0") != "1"
 
     def installed_models(self) -> list[str]:
         doc = self.status_http.get_json(f"{self.root}/api/tags")
@@ -183,18 +187,31 @@ class OllamaProvider(OpenAICompatibleProvider):
                 msgs.append({"role": "tool", "content": m["content"], "tool_name": m.get("name", "")})
             else:
                 msgs.append({"role": m["role"], "content": m["content"]})
-        payload = {"model": self.model, "messages": msgs, "stream": False,
+        # think=False: Qwen3 and other "thinking" models otherwise write a long hidden reasoning first
+        # (several times the answer's length) on every turn. keep_alive: Ollama unloads a model after 5
+        # idle minutes and reloading a 14B one costs seconds on the next question.
+        payload = {"model": self.model, "messages": msgs, "stream": False, "keep_alive": self.KEEP_ALIVE,
                    "options": {"num_ctx": self.num_ctx, "temperature": 0.2}}
+        if self.think_off:
+            payload["think"] = False
         if tools:
             payload["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"],
                                                                   "parameters": t["input_schema"]}} for t in tools]
+        import time as _time
+        t0 = _time.monotonic()
         try:
             r = self.http.request("POST", f"{self.root}/api/chat", body=json.dumps(payload).encode(),
                                   headers={"content-type": "application/json"}).json()
         except HttpError as e:
-            if tools and e.status == 400 and b"support" in (e.body or b"") and b"tool" in (e.body or b""):
+            body = (e.body or b"").lower()
+            if e.status == 400 and b"think" in body and self.think_off:
+                self.think_off = False                 # model or Ollama version without the switch
+                return self.complete(system, messages, tools)
+            if tools and e.status == 400 and b"support" in body and b"tool" in body:
                 raise ToolsUnsupported(self.model) from None
             raise
+        _log.info("ollama %s: %.1fs (load %.1fs, prompt %s tok, answer %s tok)", self.model, _time.monotonic() - t0,
+                  (r.get("load_duration") or 0) / 1e9, r.get("prompt_eval_count"), r.get("eval_count"))
         msg = r.get("message") or {}
         calls = []
         for i, t in enumerate(msg.get("tool_calls") or []):
