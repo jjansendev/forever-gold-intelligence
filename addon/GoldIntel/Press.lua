@@ -44,8 +44,14 @@ function ns.ahRequest(what, fn, ...)
   P.sent = P.sent + 1
   P.perPress[P.id] = (P.perPress[P.id] or 0) + 1
   P.last = { what = what, t = GetTime(), press = P.id }
+  P.seq = (P.seq or 0) + 1
+  local seq = P.seq
+  P.inCall = seq
   local r = { pcall(fn, ...) }
+  P.inCall = nil
   if not r[1] then return false, tostring(r[2]), false end
+  -- the client raised FORBIDDEN / BLOCKED while we called it: the request didn't go
+  if P.blockedCall == seq then return false, "blocked by the client", false end
   return true, unpack(r, 2)
 end
 
@@ -61,6 +67,7 @@ end
 function ns.refusalText(why)
   if why == "busy" then return "The Auction House is busy: press again in a moment." end
   if why == "one per press" then return "One Auction House request per press: press again." end
+  if why == "blocked by the client" then return "The game blocked this Gold Intel action: see /gi diag." end
   if why == "no press" then return "Press the button (or your key) to do this: Gold Intel never queries the AH on its own." end
   return "Couldn't reach the Auction House: " .. tostring(why)
 end
@@ -71,6 +78,7 @@ end
 local function onBlocked(event, addon, fn)
   if addon ~= ADDON then return end
   fn = type(fn) == "string" and not ns.isSecret(fn) and fn or "?"
+  if P.inCall then P.blockedCall = P.inCall end
   local db = GoldIntelDB
   if db then
     db.diagnostics = db.diagnostics or {}

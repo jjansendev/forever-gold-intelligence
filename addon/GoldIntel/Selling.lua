@@ -790,6 +790,23 @@ ns.on("AUCTION_HOUSE_PURCHASE_COMPLETED", function(_, auctionID)
   local a = findAct(function(x) return x.what == "bid" and (x.auctionID == auctionID or not num(auctionID)) end)
   if a then resolveAct(a, true) end
 end)
+-- the client refused the call itself (FORBIDDEN / BLOCKED): that action failed, say so now
+ns.listen("ACTION_BLOCKED", function(fn)
+  fn = tostring(fn)
+  local what = (fn:find("Post") and "post") or (fn:find("CancelAuction") and "cancel") or (fn:find("PlaceBid") and "bid") or nil
+  if what then
+    local a = findAct(function(x) return x.what == what end)
+    if a then resolveAct(a, false, "blocked by the client: " .. fn) end
+  elseif fn:find("Commodit") and S.buy then
+    if S.buy.timer then S.buy.timer:Cancel() end
+    S.buy = nil
+    S.message = "The client blocked the purchase (" .. fn .. "). Nothing bought."
+    ns.emit("AHPANEL")
+  end
+end)
+
+function ns.postNeedsConfirm() return findAct(function(a) return a.what == "post" and a.state == "confirm" end) ~= nil end
+
 -- an AH error (not enough gold, item gone, database error...): the oldest waiting action failed
 ns.on("AUCTION_HOUSE_SHOW_ERROR", function(_, code)
   local a = S.acts[1]

@@ -75,6 +75,7 @@ function Sh.listName()
   return ah and ah.lists and ah.lists[1] or "Deals"
 end
 function Sh.current() return cur end
+function Sh.page(key) return pages and pages[key or cur] end
 
 -- ── filters, sorting and row decoration for the AH lists ───────────────────
 local function cls(r)

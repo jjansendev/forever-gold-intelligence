@@ -155,7 +155,8 @@ local function watch(state)
 end
 
 local function refused(why)
-  if ns.sell then ns.sell.message = ns.refusalText(why) end
+  -- a block already explained itself (ACTION_BLOCKED handler below)
+  if ns.sell and why ~= "blocked by the client" then ns.sell.message = ns.refusalText(why) end
   ns.emit("AHPANEL")
   return false
 end

@@ -13,6 +13,9 @@
 | `/gi diag` | run diagnostics and print the results |
 | `/gi start`, `/gi stop` | start or stop a farming session |
 | `/gi save` | save data for Gold Intel now (reloads the UI) |
+| `/gi quick` | the next quick-scan search (one per press) |
+| `/gi selljunk` | sell up to 10 grey items at an open merchant |
+| `/gi size` | how big the saved data is |
 
 ## What it records (and when)
 | Data | Trigger | API |
@@ -21,16 +24,32 @@
 | Gold and every change, with context (vendor, AH, mail, loot, quest, trainer, repair, trade) | `PLAYER_MONEY` | `GetMoney` |
 | Professions and skill | login, `SKILL_LINES_CHANGED` | `GetProfessions` + `GetProfessionInfo`; `C_TradeSkillUI.GetAllProfessionTradeSkillLines` + `GetProfessionInfoBySkillLineID` for First Aid and other secondaries |
 | Known recipes with **exact reagents and quantities** | when you open a profession window | `C_TradeSkillUI.GetAllRecipeIDs`, `GetRecipeInfo`, `GetRecipeSchematic` |
-| Bags (login/logout); bank (when opened) | — | `C_Container.*` (modern tabbed bank or classic containers, detected) |
+| Bags (login/logout, incl. the reagent bag where the client has one); bank (when opened, and again when its slots change while open) | — | `C_Container.*` (modern tabbed bank or classic containers, detected) |
 | Vendor prices | when a merchant opens | `GetMerchantItemID` + `C_MerchantFrame.GetItemInfo` |
 | Item names, quality, vendor price, class | whenever an item is seen | `C_Item.GetItemInfo` / `GetItemInfo` |
-| AH scan | **only when you click "Start scan"** | `C_AuctionHouse.ReplicateItems` + `GetReplicateItemInfo` |
-| Farming loot | during a session, as bag-count increases (not while a vendor/mail/AH/trade/bank window is open) | `BAG_UPDATE_DELAYED` |
+| AH scan | **only when you press** the AH's Gold Intel scan button or Start full scan | `C_AuctionHouse.ReplicateItems` + `GetReplicateItemInfo` |
+| Your auctions | when the AH sends them (its Auctions tab, a post or cancel), or on your first My auctions press of a visit | `QueryOwnedAuctions`, `GetOwnedAuctionInfo` |
+| Farming loot | during a session, bag-count increases while a loot window is open (or just closed), not while a vendor/mail/AH/trade/bank window is open | `LOOT_OPENED`/`LOOT_CLOSED`, `BAG_UPDATE_DELAYED` |
 
-**It never:** buys, posts, cancels, sends mail or addon messages, reads other players' names, or makes network calls. Auction owner and bidder fields are not read.
+## One press, one action
+Every Auction House request (full scan, search, sniper page, quick-scan step, reading your auctions,
+post, confirm, cancel, buy) runs only on your press of a Gold Intel button, list row, key binding or
+slash command, and **one request per press** (`Press.lua` refuses a second one and anything from a
+timer or event). Idling at the AH sends nothing. The same goes for the rest:
+- **Sniper:** Start sniper reads the first page; each Next press reads one more page, or starts the next round.
+- **Quick scan:** each press searches the next item on the list.
+- **Scan reminder** (off by default): when the AH opens and a full scan is possible, the button says "Scan available" and, with the reminder on, chat tells you once. The scan waits for your press.
+- **Post / cancel / buy** count only when the AH confirms them (`AUCTION_HOUSE_AUCTION_CREATED`, `AUCTION_CANCELED`, `AUCTION_HOUSE_PURCHASE_COMPLETED`); an error or no answer within 15 s is reported and nothing is counted. A post the AH asks you to confirm takes one more press.
+- **Sell junk:** a button beside the merchant window; each press sells up to 10 grey items.
+- **Send crafting materials:** press 1 attaches, press 2 sends that one mail; only what the game shows attached is counted as sent.
+- **Mail collection** (Collect all / cart items) is one press that then takes one mail item every 0.35 s; the one-press rule as written covers sends.
+- If the client refuses a Gold Intel call (`ADDON_ACTION_FORBIDDEN` or `ADDON_ACTION_BLOCKED`), the feature stops, says why, and `/gi diag` lists it.
+- Gold Intel no longer drives Blizzard's AH window (no `SetDisplayMode` / `StartSearch`); an option types the searched item's name into its search box.
+
+**It never:** sends addon messages or makes network calls. It buys, posts, cancels and mails only on your press, as above. It reads auction owner names only to recognise your own listings in a scan, and it stores the buyer or seller named in your auction mail.
 
 ## Scanner
-- Open the Auction House, go to the **Scanner** tab, and click **Start scan**.
+- Open the Auction House and click **Scan available** (the Gold Intel button beside the AH) or **Start full scan** on the Scan page. One press, one scan.
 - The full scan uses `ReplicateItems`. On Mainline that call allows one scan per 15 minutes per account, so the addon tracks your last successful scan and shows a countdown. The Forever throttle hasn't been verified; diagnostics will reveal it.
 - Results are read in small chunks (up to 500 rows and about 8 ms per frame) so the game stays smooth. The progress bar shows rows read out of the total.
 - A row that can't be read (unexpected or hidden "secret" value) is skipped and counted, never fatal. When the scan ends, chat shows how many rows were skipped and the first error, so it can be reported.
@@ -54,4 +73,4 @@ Data is written to `WTF/Account/<ACCOUNT>/SavedVariables/GoldIntel.lua` when you
 - **Errors:** the last 50 are stored in the export (`errors`) and counted in the Settings tab.
 
 ## Verification status
-The addon passes a structural Lua lint (`tools/lua_lint.py`). It has **not yet been run in the game client.** See `RELEASE_CHECKLIST.md`, items A1–A8, for the in-client checks to do before relying on it.
+The addon passes the Lua 5.1 lint and the offline tests (`python3 tools/luarun.py`). It loads and scans in the game client (2026-11-24). Which AH calls Forever restricts, the events it raises, `needsConfirmation`, and the window layout at UI scale 1 still need checking in the client: see `docs/RELEASE_CHECKLIST.md`, items A1–A8 and C-02…C-21.

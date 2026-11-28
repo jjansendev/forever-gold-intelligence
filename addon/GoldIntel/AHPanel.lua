@@ -200,7 +200,7 @@ function A.search(itemID, maxPrice)
   local ok, why = sendSearch(itemID)
   if not ok then
     if why == "not available on this client" then ns.print("Search the AH for: " .. ns.itemName(itemID)) end
-    if ns.sell then ns.sell.message = ns.refusalText(why) end
+    if ns.sell and why ~= "blocked by the client" then ns.sell.message = ns.refusalText(why) end
     ns.emit("AHPANEL")
     return false, why
   end
@@ -626,7 +626,7 @@ function A.currentTab() return ns.shell and ns.shell.listName() or "Deals" end
 
 function A.nextLabel(name)
   local S = ns.sell
-  if name == "Sell" then return "Post next" end
+  if name == "Sell" then return ns.postNeedsConfirm() and "Confirm post" or "Post next" end
   if name == "Mine" then
     if not S.ownedAt then return "Read my auctions" end
     return (#ns.cancelRows() == 0 and ns.uncheckedCount() > 0) and "Check next" or "Cancel next"

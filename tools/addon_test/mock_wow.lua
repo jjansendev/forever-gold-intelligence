@@ -34,7 +34,13 @@ function Obj:HookScript(s, fn)
   self._scripts[s] = function(...) if old then old(...) end; fn(...) end
 end
 function Obj:RegisterEvent(e) self._events[e] = true; frames[self] = true end
-function Obj:RegisterUnitEvent(e, ...) self._events[e] = true; self._units = { ... }; frames[self] = true end
+function Obj:RegisterUnitEvent(e, ...)
+  self._events[e] = true; frames[self] = true
+  self._unitsFor = self._unitsFor or {}
+  self._unitsFor[e] = { ... }
+  MOCK.unitEvents = MOCK.unitEvents or {}
+  MOCK.unitEvents[e] = table.concat({ ... }, ",")
+end
 function Obj:UnregisterEvent(e) self._events[e] = nil end
 function Obj:UnregisterAllEvents() self._events = {} end
 function Obj:RegisterForClicks() end
@@ -95,7 +101,14 @@ UIErrorsFrame = { AddMessage = function(_, m) table.insert(MOCK.printed, "[err] 
 -- fire an event at every frame that registered it
 function fire(event, ...)
   for f in pairs(frames) do
-    if f._events[event] and f._scripts.OnEvent then f._scripts.OnEvent(f, event, ...) end
+    local units = f._unitsFor and f._unitsFor[event]
+    local unitOk = true
+    if units then
+      unitOk = false
+      local u = ...
+      for _, x in ipairs(units) do if x == u then unitOk = true end end
+    end
+    if unitOk and f._events[event] and f._scripts.OnEvent then f._scripts.OnEvent(f, event, ...) end
   end
 end
 
