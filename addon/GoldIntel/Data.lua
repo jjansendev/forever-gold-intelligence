@@ -74,6 +74,18 @@ function D.age(kind)
   return math.max(0, ns.now() - m.t)
 end
 
+-- The app found no verified market for this house kind and shows a Blizzard house instead (app:
+-- datafile.unverified_houses): its house id, else nil. That house may not be the one you stand at.
+function D.unverified(kind)
+  local m = D.market(kind)
+  return m and tonumber(m.uv) or nil
+end
+-- " · unverified house 114" (or "") for headers and status lines
+function D.unverifiedNote(kind)
+  local h = D.unverified(kind)
+  return h and (" · unverified house " .. h) or ""
+end
+
 -- A scan older than this is not a current price (the app's NEWEST_SCAN_MAX, market/history.py).
 D.LIVE_MAX = 12 * 3600
 -- true when the house has no current scan in the file (cur = 0, or the newest scan is too old)

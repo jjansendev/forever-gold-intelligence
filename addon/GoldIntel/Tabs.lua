@@ -132,6 +132,7 @@ function T.header(parent)
     local text, col, stale = T.ageText(sec, staleAfter)
     if total and shown and total > shown then text = text .. " · top " .. shown .. " of " .. total end
     if sec and sec.warn then text = text .. " · " .. tostring(sec.warn) end
+    if D.ok() then text = text .. D.unverifiedNote(D.currentKind()) end    -- a Blizzard house not matched to yours
     if extra and extra ~= "" then text = text .. " · " .. extra end
     self.text:SetText(text)
     self.text:SetTextColor(col[1], col[2], col[3])

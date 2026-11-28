@@ -230,10 +230,5 @@ def cart_trust(svc, cart: list[dict], market_ids: dict[str, str], now: int) -> d
 
 def market_ids(repo, today: int) -> dict[str, str]:
     """House kind (horde/alliance/neutral) -> market id, as the data file names them."""
-    out: dict[str, str] = {}
-    for r in repo.query("SELECT DISTINCT market_id FROM price_daily WHERE day>=? AND market_id NOT LIKE '%.provisional%'",
-                        (today - 14,)):
-        tail = r["market_id"].rsplit(".", 1)[-1]
-        if tail in ("horde", "alliance", "neutral"):
-            out.setdefault(tail, r["market_id"])
-    return out
+    from .datafile import file_markets
+    return {kind: m for kind, m, _ in file_markets(repo, today)}

@@ -476,9 +476,11 @@ local function refreshBadges()
   b.update:Set(upd and upd.short or "", C.warn, upd and upd.long)
   local age = D.ok() and D.age(D.currentKind())
   local noCur = D.ok() and D.noCurrentScan(D.currentKind())
-  b.data:Set(age and ("Prices " .. ns.ago(age) .. (noCur and " (not current)" or "")) or "No prices",
-    (not age or age > 6 * 3600 or noCur) and C.warn or C.muted,
-    "The newest scan of this house in the app's data. Over 12 h old: no current prices (the app values from medians). Save now (or /reload) loads newer ones.")
+  local uv = D.ok() and D.unverified(D.currentKind())
+  b.data:Set(age and ("Prices " .. ns.ago(age) .. (noCur and " (not current)" or "") .. (uv and " (unverified house)" or "")) or "No prices",
+    (not age or age > 6 * 3600 or noCur or uv) and C.warn or C.muted,
+    "The newest scan of this house in the app's data. Over 12 h old: no current prices (the app values from medians). Save now (or /reload) loads newer ones."
+    .. (uv and (" Unverified: these prices are Blizzard house " .. uv .. ", not yet matched to your auction house (scan here once so the app can match it).") or ""))
   local prev
   for _, k in ipairs({ "update", "gold", "session", "sold", "listed", "under", "cart", "data" }) do
     local x = b[k]

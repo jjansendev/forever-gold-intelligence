@@ -40,7 +40,8 @@ function ns.tooltipLines(itemID, stack, link)
     local noCur = D.noCurrentScan(kind)
     table.insert(lines, { "Gold Intel" .. (mult > 1 and (" (x" .. mult .. ")") or ""),
                           KIND[kind] .. (age and (", " .. ns.ago(age)) or ", scan time unknown")
-                          .. (noCur and (D.BADGE_WARN .. " (no current scan)|r") or ""), header = true })
+                          .. (noCur and (D.BADGE_WARN .. " (no current scan)|r") or "")
+                          .. (D.unverified(kind) and (D.BADGE_WARN .. " (unverified house)|r") or ""), header = true })
     if e.mv then
       local n = e.listings and e.flags and e.flags.thin
         and (" (" .. e.listings .. " listing" .. (e.listings == 1 and "" or "s") .. ")") or ""

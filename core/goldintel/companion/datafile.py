@@ -114,6 +114,68 @@ def export_markets(repo, market_ids: list[str]) -> list[str]:
     return [m for m in market_ids if m in keep]
 
 
+_HOUSE = re.compile(r"^forever\.[a-z]+\.house-(\d+)$")
+
+
+def is_provisional_house(repo, market_id: str) -> bool:
+    """A Blizzard house not (yet) matched to one of your markets: flagged provisional, or still
+    named forever.<region>.house-<id> (some older databases have the flag 0 on those)."""
+    if _HOUSE.match(market_id):
+        return True
+    m = repo.get_market(market_id)
+    return bool(m and m.provisional)
+
+
+def unverified_houses(repo, today: int, have: set[str]) -> dict[str, dict]:
+    """House kinds the file has no verified market for -> the provisional Blizzard house shown instead:
+    {kind: {"id": market id, "house": Blizzard house id, "of": how many such houses had data}}.
+
+    Blizzard lists 5 houses per faction and the house -> your realm/ruleset mapping is unverified
+    (docs/ARCHITECTURE.md "Market identity"; sources/house_match.py pairs them using your own scans).
+    Until one is matched the game used to get no market at all for that kind, so every tab was empty.
+    Now it gets one house, labelled unverified (markets[kind].uv), never merged with anything: a
+    character's home house if one is such a house, else the one with the most recent price history
+    (the busiest; ties: the lower house id). Matching later replaces it with your verified market."""
+    homes = {r["home_market_id"] for r in repo.query(
+        "SELECT home_market_id FROM character WHERE home_market_id IS NOT NULL")}
+    cand: dict[str, list] = {}
+    for r in repo.query("SELECT market_id, COUNT(*) n FROM price_daily WHERE day>=? GROUP BY market_id", (today - 14,)):
+        mid = r["market_id"]
+        if not is_provisional_house(repo, mid):
+            continue
+        m = repo.get_market(mid)
+        kind = m.faction if m else None
+        if kind not in ("horde", "alliance", "neutral") or kind in have:
+            continue
+        hm = _HOUSE.match(mid)
+        cand.setdefault(kind, []).append((mid in homes, int(r["n"]), -(int(hm.group(1)) if hm else 0), mid))
+    out = {}
+    for kind, xs in cand.items():
+        xs.sort(reverse=True)
+        mid = xs[0][3]
+        hm = _HOUSE.match(mid)
+        out[kind] = {"id": mid, "house": int(hm.group(1)) if hm else 0, "of": len(xs)}
+        log.info("datafile: no verified %s market; showing unverified Blizzard house %s (busiest of %d)",
+                 kind, mid, len(xs))
+    return out
+
+
+def file_markets(repo, today: int) -> list[tuple[str, str, dict | None]]:
+    """[(kind, market id, unverified info or None)]: the markets GoldIntelData.lua carries, one per
+    house kind. Verified markets (your addon's, or Blizzard houses matched to them) first
+    (export_markets); a kind with none gets an unverified provisional house (unverified_houses)."""
+    markets = [r["market_id"] for r in repo.query(
+        "SELECT DISTINCT market_id FROM price_daily WHERE day>=? AND market_id NOT LIKE '%.provisional%'", (today - 14,))]
+    out: list[tuple[str, str, dict | None]] = []
+    for m in export_markets(repo, markets):
+        kind = _kind(m)
+        if kind and kind not in {k for k, _, _ in out}:
+            out.append((kind, m, None))
+    for kind, uv in unverified_houses(repo, today, {k for k, _, _ in out}).items():
+        out.append((kind, uv["id"], uv))
+    return out
+
+
 MAX_DROPS_PER_SOURCE = 8
 
 
@@ -257,12 +319,7 @@ def build(svc, now: int | None = None) -> dict:
         out["addon"] = {"v": av, "restart": bool((last.get("addon") or {}).get("restart_wow"))}
     out["app"] = f"http://127.0.0.1:{int(os.environ.get('GOLDINTEL_PORT') or 8765)}"     # for "Show in the app"
     out.update(user_state(svc, now))
-    markets = [r["market_id"] for r in repo.query(
-        "SELECT DISTINCT market_id FROM price_daily WHERE day>=? AND market_id NOT LIKE '%.provisional%'", (today - 14,))]
-    for m in export_markets(repo, markets):
-        kind = _kind(m)
-        if not kind:
-            continue
+    for kind, m, uv in file_markets(repo, today):
         keys = [r["item_key"] for r in repo.query(
             "SELECT item_key, MAX(units_listed) u FROM price_daily WHERE market_id=? AND day>=? GROUP BY item_key "
             "ORDER BY u DESC LIMIT ?", (m, today - 30, MAX_ITEMS)) if _ID.match(r["item_key"])]
@@ -285,6 +342,8 @@ def build(svc, now: int | None = None) -> dict:
                               if _ID.match(o["item_key"])],
                     "watch": [int(r["item_key"]) for r in repo.query("SELECT item_key FROM watchlist WHERE market_id=?", (m,))
                               if _ID.match(r["item_key"])]}
+        if uv:          # not matched to your market: the game labels it (Data.lua D.unverified)
+            mk["uv"], mk["uvn"] = uv["house"], uv["of"]
         try:
             vars_ = variant_prices(repo, m, today)
             if vars_:
