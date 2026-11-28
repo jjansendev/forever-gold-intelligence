@@ -1,7 +1,9 @@
 -- Working the Auction House: Post next, Cancel next, Buy, Search next.
--- Every action that changes anything is ONE press of a button or of your key binding (Blizzard
--- requires a key or mouse press for each post, buy and cancel, and so does Gold Intel: nothing here
--- runs on a timer). Prices follow your posting rules from the app (Posting Rules page, sent in
+-- Every AH request is ONE press of a button or of your key binding, one request per press (Press.lua):
+-- nothing here runs on a timer. Posts, cancels and gear buys count only when the AH confirms them
+-- (AUCTION_HOUSE_AUCTION_CREATED, AUCTION_CANCELED, AUCTION_HOUSE_PURCHASE_COMPLETED); an error event or
+-- no answer within 15 s says so and counts nothing. A post the AH asks you to confirm
+-- (needsConfirmation / AUCTION_HOUSE_POST_WARNING) waits for one more press. Prices follow your posting rules from the app (Posting Rules page, sent in
 -- GoldIntelData.lua as `post`); without them the defaults below apply.
 --   Post next    posts the next item in your bags at its rule price. If that item's price isn't
 --                fresh (searched or scanned in the last 2 minutes), the press searches it first and
@@ -16,7 +18,7 @@ local _, ns = ...
 local D = ns.data
 local A = ns.ah
 
-local S = { posted = {}, skipped = {}, pending = nil, buy = nil, owned = {}, cancelled = {}, used = {} }
+local S = { posted = {}, skipped = {}, pending = nil, buy = nil, owned = {}, cancelled = {}, used = {}, acts = {}, gen = 0 }
 ns.sell = S
 
 local FRESH = 120                          -- seconds a search/scan price counts as current for posting
@@ -82,23 +84,55 @@ end
 
 -- Expiries in a row since your last sale of the item: the app's count (all characters, as of its
 -- data file) plus the auction mail this account read since then.
-function ns.expireStreak(itemID)
-  local base = D.ok() and type(GoldIntelData.xs) == "table" and tonumber(GoldIntelData.xs[itemID]) or 0
+-- Memoised for every item in one pass over the mail history (GI-037): rebuilt only when the history
+-- or the app's data changes (a cheap signature of each character's lists, plus mail events).
+local streak = { sig = nil, by = {} }
+local function historySig()
+  local parts = { tostring(D.ok() and GoldIntelData.t or 0), tostring(D.ok() and GoldIntelData.xs) }
+  for k, c in pairs(GoldIntelDB.characters or {}) do
+    local sl, rl = type(c.sales) == "table" and c.sales or nil, type(c.returns) == "table" and c.returns or nil
+    local ls, lr = sl and sl[#sl], rl and rl[#rl]
+    parts[#parts + 1] = table.concat({ tostring(k), tostring(sl), sl and #sl or 0, tostring(ls and (ls.rt or ls.t)),
+      tostring(rl), rl and #rl or 0, tostring(lr and (lr.rt or lr.t)) }, ":")
+  end
+  table.sort(parts)
+  return table.concat(parts, "|")
+end
+local function buildStreaks()
   local since = D.ok() and tonumber(GoldIntelData.t) or 0
   local ev = {}
+  local function add(id, t, x)
+    local l = ev[id]
+    if not l then l = {}; ev[id] = l end
+    l[#l + 1] = { t = t, x = x }
+  end
   for _, c in pairs(GoldIntelDB.characters or {}) do
     for _, r in ipairs(type(c.returns) == "table" and c.returns or {}) do
-      if r.id == itemID and r.why == "expired" and (r.t or 0) > since then ev[#ev + 1] = { t = r.t, x = true } end
+      if r.id and r.why == "expired" and (r.t or 0) > since then add(r.id, r.t, true) end
     end
     for _, r in ipairs(type(c.sales) == "table" and c.sales or {}) do
-      if r.id == itemID and (r.t or 0) > since then ev[#ev + 1] = { t = r.t, x = false } end
+      if r.id and (r.t or 0) > since then add(r.id, r.t, false) end
     end
   end
-  table.sort(ev, function(a, b) return a.t < b.t end)
-  local n = base
-  for _, e in ipairs(ev) do if e.x then n = n + 1 else n = 0 end end
-  return n
+  local by = {}
+  for id, l in pairs(ev) do
+    table.sort(l, function(a, b) return a.t < b.t end)
+    local n, sold = 0, false
+    for _, e in ipairs(l) do if e.x then n = n + 1 else n, sold = 0, true end end
+    by[id] = { n = n, sold = sold }
+  end
+  return by
 end
+function ns.invalidateStreaks() streak.sig = nil end
+function ns.expireStreak(itemID)
+  local base = D.ok() and type(GoldIntelData.xs) == "table" and tonumber(GoldIntelData.xs[itemID]) or 0
+  local sig = historySig()
+  if sig ~= streak.sig then streak.by, streak.sig = buildStreaks(), sig end
+  local e = streak.by[itemID]
+  if not e then return base end
+  return e.sold and e.n or base + e.n
+end
+for _, ev in ipairs({ "MAIL_INBOX_UPDATE", "MAIL_CLOSED", "MAIL_SHOW" }) do ns.on(ev, ns.invalidateStreaks) end
 
 -- Your cost basis for the item (Flip/Craft Tracker, from the app): { cost, dep, src } per unit.
 function ns.costBasis(itemID)
@@ -164,7 +198,7 @@ end
 -- itemID -> { have, slots = { {bag, slot, count} } } for items you could sell
 function ns.sellableBags()
   local out = {}
-  for bag = 0, (NUM_BAG_SLOTS or 4) + 1 do
+  for bag = 0, ns.lastBag() do
     local okN, slots = ns.safe(C_Container.GetContainerNumSlots, bag)
     if okN and num(slots) then
       for slot = 1, slots do
@@ -199,7 +233,7 @@ function ns.sellRows()
     if e or A.others[id] or A.results[id] then
       local rule = ns.ruleFor(id)
       local qty = b.have - (rule.keep or 0)
-      if rule.cap and rule.cap > 0 then qty = math.min(qty, rule.cap - (S.posted[id] or 0)) end
+      if rule.cap and rule.cap > 0 then qty = math.min(qty, rule.cap - (S.posted[id] or 0) - ns.pendingPostQty(id)) end
       if qty > 0 then
         local lowest, age = ns.postLowest(id, rule)
         local p = ns.sellPrice(id, lowest)
@@ -217,6 +251,47 @@ function ns.sellRows()
   return rows
 end
 
+-- ── actions waiting for the server ─────────────────────────────────────────
+-- Each sent post / cancel / gear buy waits here until its event confirms it (or an error event, or
+-- 15 s without an answer). Only then do counts, the cart and the message change.
+local ACT_WAIT = 15
+local resolveAct
+
+local function addAct(a)
+  a.t = GetTime()
+  S.acts[#S.acts + 1] = a
+  a.timer = C_Timer.NewTimer(ACT_WAIT, function() a.timer = nil; resolveAct(a, false, "timeout") end)
+  return a
+end
+
+-- the oldest waiting action that matches
+local function findAct(match)
+  for i, a in ipairs(S.acts) do if match(a) then return a, i end end
+end
+
+function ns.pendingPostQty(id)
+  local n = 0
+  for _, a in ipairs(S.acts) do if a.what == "post" and a.id == id then n = n + (a.qty or 0) end end
+  return n
+end
+
+local function postCall(a, confirm)
+  local A_ = C_AuctionHouse
+  local fn
+  if a.commodity then fn = confirm and A_.ConfirmPostCommodity or A_.PostCommodity
+  else fn = confirm and A_.ConfirmPostItem or A_.PostItem end
+  if confirm and not fn then return false, "this client has no confirm call: post it from Blizzard's sell window" end
+  if a.commodity then return ns.ahRequest(confirm and "ConfirmPostCommodity" or "PostCommodity", fn, a.loc, a.dur, a.qty, a.price) end
+  return ns.ahRequest(confirm and "ConfirmPostItem" or "PostItem", fn, a.loc, a.dur, 1, nil, a.price)
+end
+
+local function askConfirm(a)
+  a.state = "confirm"
+  S.message = string.format("The AH asks you to confirm %dx %s at %s each (far from the usual price?). Press Post next again to confirm.",
+    a.qty, ns.itemName(a.id), ns.money(a.price))
+  ns.emit("AHPANEL")
+end
+
 -- ── Post next ──────────────────────────────────────────────────────────────
 local function postOne(row)
   local id = row.id
@@ -225,25 +300,31 @@ local function postOne(row)
   local slot = b.slots[1]
   local loc = ItemLocation and ItemLocation.CreateFromBagAndSlot and ItemLocation:CreateFromBagAndSlot(slot.bag, slot.slot)
   if not loc then return false, "this client can't post from an addon" end
-  local price = row.plan.price
-  local dur = row.plan.rule.dur or 2
   local commodity = isCommodity(loc, id)
-  local qty = commodity and math.min(row.qty, slot.count) or 1
-  local ok, err
-  if commodity then
-    ok, err = ns.safe(C_AuctionHouse.PostCommodity, loc, dur, qty, price)
-  else
-    ok, err = ns.safe(C_AuctionHouse.PostItem, loc, dur, 1, nil, price)
-  end
-  if not ok then return false, tostring(err) end
-  S.posted[id] = (S.posted[id] or 0) + qty
+  local a = { what = "post", id = id, loc = loc, bag = slot.bag, slot = slot.slot, price = row.plan.price, dur = row.plan.rule.dur or 2,
+              commodity = commodity and true or false, qty = commodity and math.min(row.qty, slot.count) or 1, state = "sent" }
+  local ok, needsConfirmation, refused = postCall(a)
+  if not ok then return false, refused and ns.refusalText(needsConfirmation) or tostring(needsConfirmation) end
   S.used[slot.bag * 100 + slot.slot] = true      -- until the bags update, don't pick this slot again
-  S.last = { what = "post", id = id, qty = qty, price = price, t = ns.now() }
-  return true, string.format("Posted %dx %s at %s each.", qty, ns.itemName(id), ns.money(price))
+  addAct(a)
+  if needsConfirmation == true then askConfirm(a); return true, S.message end
+  return true, string.format("Posting %dx %s at %s each...", a.qty, ns.itemName(id), ns.money(a.price))
 end
 
 function ns.postNext()
   if not ns.scan.ahOpen then return ns.print("Open the Auction House first.") end
+  -- a post the AH wants confirmed: this press confirms it
+  local c = findAct(function(a) return a.what == "post" and a.state == "confirm" end)
+  if c then
+    local ok, err, refused = postCall(c, true)
+    if ok then
+      c.state = "sent"
+      S.message = string.format("Confirmed %dx %s at %s each...", c.qty, ns.itemName(c.id), ns.money(c.price))
+    else
+      S.message = refused and ns.refusalText(err) or ("Couldn't confirm: " .. tostring(err))
+    end
+    return ns.emit("AHPANEL")
+  end
   local rows = ns.sellRows()
   local row
   -- the Sell page's search and chips pick a group to post (ns.sellFilter); one press per post
@@ -251,14 +332,15 @@ function ns.postNext()
     if r.plan.action == "post" and not r.skipped and (not ns.sellFilter or ns.sellFilter(r)) then row = r; break end
   end
   if not row then
-    S.message = "Nothing to post: everything is posted, held by your rules or skipped."
+    S.message = #S.acts > 0 and "Waiting for the AH to confirm your last action..." or "Nothing to post: everything is posted, held by your rules or skipped."
     ns.emit("AHPANEL")
     return
   end
   if not row.fresh then
-    S.pending = { what = "post", id = row.id }
-    A.search(row.id)                       -- this press is the search; the next one posts
-    S.message = "Checking " .. ns.itemName(row.id) .. "'s price... press again to post."
+    if A.search(row.id) then                -- this press is the search; the next one posts
+      S.pending = { what = "post", id = row.id }
+      S.message = "Checking " .. ns.itemName(row.id) .. "'s price... press again to post."
+    end
     ns.emit("AHPANEL")
     return
   end
@@ -281,26 +363,46 @@ function ns.skipNext()
 end
 
 -- ── Cancel next ────────────────────────────────────────────────────────────
+-- One reader for an owned auction's unit price (ADD-006 / GI-031): for a commodity buyoutAmount is
+-- per unit, for an item it is for the stack. Is it a commodity? The item key's info when the client
+-- has it cached; else the catalogue's stack size (stackable = commodity); else unknown (nil) and the
+-- auction is read again when ITEM_KEY_ITEM_INFO_RECEIVED arrives. (Per-unit vs total for commodities
+-- on Forever is UNVERIFIED, C-06.)
+function ns.ownedUnit(a)
+  local qty = num(a.quantity) or 1
+  local total = num(a.buyoutAmount)
+  if not total or total <= 0 then return nil end
+  if qty <= 1 then return total end
+  local commodity
+  local okK, info = ns.safe(C_AuctionHouse.GetItemKeyInfo, a.itemKey)
+  if okK and type(info) == "table" and info.isCommodity ~= nil then commodity = info.isCommodity and true or false end
+  if commodity == nil then
+    local cat = GoldIntelDB.items[a.itemKey.itemID]
+    if cat and num(cat.stack) then commodity = cat.stack > 1 end
+  end
+  if commodity == nil then return nil, true end
+  return commodity and total or math.floor(total / qty)
+end
+
 -- Your auctions with their ids (OWNED_AUCTIONS_UPDATED), for cancelling.
-ns.on("OWNED_AUCTIONS_UPDATED", function()
+local function readOwned()
   local okN, n = ns.safe(C_AuctionHouse.GetNumOwnedAuctions)
   if not okN or not num(n) then return end
-  local list = {}
+  local list, unsure = {}, 0
   for i = 1, n do
     local ok, a = ns.safe(C_AuctionHouse.GetOwnedAuctionInfo, i)
     if ok and type(a) == "table" and num(a.auctionID) and a.itemKey and num(a.itemKey.itemID) and a.status ~= 1 then
-      local qty = num(a.quantity) or 1
-      local total = num(a.buyoutAmount)
-      if total and total > 0 then
-        -- the item key's commodity flag says whether buyoutAmount is per unit or for the stack
-        local unit = total
-        local okK, info = ns.safe(C_AuctionHouse.GetItemKeyInfo, a.itemKey)
-        if not (okK and type(info) == "table" and info.isCommodity) and qty > 1 then unit = math.floor(total / qty) end
-        list[#list + 1] = { auctionID = a.auctionID, id = a.itemKey.itemID, qty = qty, unit = unit }
+      local unit, pending = ns.ownedUnit(a)
+      if unit then
+        list[#list + 1] = { auctionID = a.auctionID, id = a.itemKey.itemID, qty = num(a.quantity) or 1, unit = unit }
+      elseif pending then
+        unsure = unsure + 1                  -- left out until the client knows the item (never a wrong price)
+        ns.catalogItem(a.itemKey.itemID)
       end
     end
   end
-  S.owned = list
+  S.owned, S.ownedAt, S.ownedUnsure = list, ns.now(), unsure
+  S.gen = S.gen + 1
   -- your cheapest listing of each item, from the auctions themselves (not only from searches/scans)
   local lowestMine = {}
   for _, a in ipairs(list) do
@@ -311,7 +413,19 @@ ns.on("OWNED_AUCTIONS_UPDATED", function()
   for id in pairs(A.mine) do if not lowestMine[id] then A.mine[id] = nil end end   -- sold, cancelled or expired
   A.undercuts = ns.computeUndercuts(A.mine, A.others)
   ns.emit("AHPANEL")
-end)
+end
+ns.on("OWNED_AUCTIONS_UPDATED", readOwned)
+local rereadOwned = ns.coalesce(function() if (S.ownedUnsure or 0) > 0 then readOwned() end end, 0.3)
+ns.on("ITEM_KEY_ITEM_INFO_RECEIVED", function() if (S.ownedUnsure or 0) > 0 then rereadOwned() end end)
+ns.on("GET_ITEM_INFO_RECEIVED", function() if (S.ownedUnsure or 0) > 0 then rereadOwned() end end)
+
+-- One press: ask the AH for your auction list (the first My auctions press of a visit).
+function ns.queryOwned()
+  local ok, err, refused = ns.ahRequest("QueryOwnedAuctions", C_AuctionHouse.QueryOwnedAuctions, {})
+  S.message = ok and "Reading your auctions... press again." or (refused and ns.refusalText(err) or ("Couldn't read your auctions: " .. tostring(err)))
+  ns.emit("AHPANEL")
+  return ok
+end
 
 -- Browsing (the sniper's rounds, or any browse) shows each item's cheapest price: enough to see
 -- that someone went under you without a search. A tie at your exact price doesn't show this way.
@@ -334,7 +448,19 @@ end
 local CHECK_AGE = 15 * 60
 -- Every item you have listed, with what's known about the competition:
 -- state = "undercut" | "matched" | "lowest" | "unchecked"
-function ns.mineRows()
+-- Mine and cancel rows are asked for several times per window refresh (list, action label, badges):
+-- build each once per frame and price state (GI-037).
+local rowCache = {}
+local function cached(name, build)
+  local key = tostring(GetTime()) .. ":" .. tostring(A.gen or 0) .. ":" .. tostring(S.gen)
+  local c = rowCache[name]
+  if c and c.key == key then return c.rows end
+  local rows = build()
+  rowCache[name] = { key = key, rows = rows }
+  return rows
+end
+
+local function buildMineRows()
   local by, order = {}, {}
   for _, a in ipairs(S.owned) do
     if not S.cancelled[a.auctionID] then
@@ -360,6 +486,7 @@ function ns.mineRows()
   end)
   return order
 end
+function ns.mineRows() return cached("mine", buildMineRows) end
 
 -- One search per press: the listed item whose price was read longest ago (or never).
 function ns.checkNext()
@@ -371,8 +498,7 @@ function ns.checkNext()
     return ns.emit("AHPANEL")
   end
   local g = todo[1]
-  A.search(g.id)
-  S.message = string.format("Checking %s (%d left to check).", ns.itemName(g.id), #todo - 1)
+  if A.search(g.id) then S.message = string.format("Checking %s (%d left to check).", ns.itemName(g.id), #todo - 1) end
   ns.emit("AHPANEL")
 end
 function ns.uncheckedCount()
@@ -383,7 +509,7 @@ end
 
 -- Your auctions worth cancelling now: undercut or matched, and your rules would repost lower (not
 -- under min). Biggest gap first.
-function ns.cancelRows()
+local function buildCancelRows()
   local rows = {}
   for _, a in ipairs(S.owned) do
     if not S.cancelled[a.auctionID] then
@@ -404,6 +530,7 @@ function ns.cancelRows()
   end)
   return rows
 end
+function ns.cancelRows() return cached("cancel", buildCancelRows) end
 
 function ns.cancelCost(auctionID)
   if not C_AuctionHouse.GetCancelCost then return nil end
@@ -413,6 +540,7 @@ end
 
 function ns.cancelNext()
   if not ns.scan.ahOpen then return ns.print("Open the Auction House first.") end
+  if not S.ownedAt then return ns.queryOwned() end      -- the AH hasn't sent your auctions this visit
   local row = ns.cancelRows()[1]
   if not row and ns.uncheckedCount() > 0 then return ns.checkNext() end
   if not row then
@@ -420,14 +548,16 @@ function ns.cancelNext()
     ns.emit("AHPANEL")
     return
   end
-  local ok, err = ns.safe(C_AuctionHouse.CancelAuction, row.auctionID)
+  local cost = ns.cancelCost(row.auctionID)            -- before cancelling: afterwards it's gone (GI-076)
+  local ok, err, refused = ns.ahRequest("CancelAuction", C_AuctionHouse.CancelAuction, row.auctionID)
   if ok then
-    S.cancelled[row.auctionID] = true
-    local cost = ns.cancelCost(row.auctionID)
-    S.message = string.format("Cancelled %s (%s each%s). It comes back by mail; repost at %s.", ns.itemName(row.id),
+    S.cancelled[row.auctionID] = "pending"           -- not offered again while the AH answers
+    S.gen = S.gen + 1
+    addAct({ what = "cancel", auctionID = row.auctionID, id = row.id, unit = row.unit, repost = row.repost, cost = cost })
+    S.message = string.format("Cancelling %s (%s each%s)... repost at %s once it's back.", ns.itemName(row.id),
       ns.money(row.unit), cost and cost > 0 and (", cancel cost " .. ns.money(cost)) or "", ns.money(row.repost))
   else
-    S.message = "Couldn't cancel: " .. tostring(err)
+    S.message = refused and ns.refusalText(err) or ("Couldn't cancel: " .. tostring(err))
   end
   ns.emit("AHPANEL")
 end
@@ -464,7 +594,7 @@ function ns.buyPlan()
   local items = S.itemListings[t.id]
   if items and #items > 0 then
     for _, l in ipairs(items) do
-      if not l.bought and l.buyout / l.qty <= t.max then
+      if not l.bought and not l.pending and not l.unconfirmed and l.buyout / l.qty <= t.max then
         return { kind = "item", id = t.id, listing = l, qty = l.qty, cost = l.buyout, unit = math.floor(l.buyout / l.qty) }
       end
     end
@@ -488,9 +618,14 @@ function ns.buyNext()
       S.message = string.format("That's %s (%d%% of your gold). Press once more to buy.", ns.money(b.total), math.floor(b.total / math.max(1, GetMoney()) * 100))
       return ns.emit("AHPANEL")
     end
-    local ok, err = ns.safe(C_AuctionHouse.ConfirmCommoditiesPurchase, b.id, b.qty)
+    local ok, err, refused = ns.ahRequest("ConfirmCommoditiesPurchase", C_AuctionHouse.ConfirmCommoditiesPurchase, b.id, b.qty)
+    if not ok then
+      if not refused then S.buy = nil end         -- refused: the quote stays; press again
+      S.message = refused and ns.refusalText(err) or ("Couldn't buy: " .. tostring(err))
+      return ns.emit("AHPANEL")
+    end
     S.buy = { state = "buying", id = b.id, qty = b.qty, total = b.total }
-    if not ok then S.buy = nil; S.message = "Couldn't buy: " .. tostring(err) end
+    ns.buyTimeout()
     return ns.emit("AHPANEL")
   end
   if b and (b.state == "quoting" or b.state == "buying") then
@@ -503,9 +638,10 @@ function ns.buyNext()
     return ns.emit("AHPANEL")
   end
   if plan.kind == "commodity" then
-    local ok, err = ns.safe(C_AuctionHouse.StartCommoditiesPurchase, plan.id, plan.qty)
-    if not ok then S.message = "Couldn't get a quote: " .. tostring(err); return ns.emit("AHPANEL") end
+    local ok, err, refused = ns.ahRequest("StartCommoditiesPurchase", C_AuctionHouse.StartCommoditiesPurchase, plan.id, plan.qty)
+    if not ok then S.message = refused and ns.refusalText(err) or ("Couldn't get a quote: " .. tostring(err)); return ns.emit("AHPANEL") end
     S.buy = { state = "quoting", id = plan.id, qty = plan.qty, max = A.target.max, expect = plan.cost }
+    ns.buyTimeout()
     S.message = "Getting the price for " .. plan.qty .. "x " .. ns.itemName(plan.id) .. "..."
     return ns.emit("AHPANEL")
   end
@@ -517,15 +653,14 @@ function ns.buyNext()
       math.floor(l.buyout / math.max(1, GetMoney()) * 100))
     return ns.emit("AHPANEL")
   end
-  local ok, err = ns.safe(C_AuctionHouse.PlaceBid, l.auctionID, l.buyout)
+  local ok, err, refused = ns.ahRequest("PlaceBid", C_AuctionHouse.PlaceBid, l.auctionID, l.buyout)
   if ok then
-    l.bought = true
+    l.pending = true                               -- counted only when the AH confirms the purchase
     S.confirmItem = nil
-    if ns.cartNoteBought then ns.cartNoteBought(plan.id, l.qty) end
-    if A.target and A.target.id == plan.id and A.target.want then A.target.want = math.max(0, A.target.want - l.qty) end
-    S.message = string.format("Bought %s for %s.", ns.itemName(plan.id), ns.money(l.buyout))
+    addAct({ what = "bid", auctionID = l.auctionID, id = plan.id, qty = l.qty, listing = l, cost = l.buyout })
+    S.message = string.format("Buying %s for %s...", ns.itemName(plan.id), ns.money(l.buyout))
   else
-    S.message = "Couldn't buy: " .. tostring(err)
+    S.message = refused and ns.refusalText(err) or ("Couldn't buy: " .. tostring(err))
   end
   ns.emit("AHPANEL")
 end
@@ -552,6 +687,7 @@ end)
 local function bought(ok)
   local b = S.buy
   if not b then return end
+  if b.timer then b.timer:Cancel() end
   S.buy = nil
   S.message = ok and string.format("Bought %dx %s.", b.qty, ns.itemName(b.id)) or "The purchase didn't go through (sold out or price changed)."
   if ok and A.target and A.target.id == b.id and A.target.want then A.target.want = math.max(0, A.target.want - b.qty) end
@@ -560,6 +696,105 @@ local function bought(ok)
 end
 ns.on("COMMODITY_PURCHASE_SUCCEEDED", function() bought(true) end)
 ns.on("COMMODITY_PURCHASE_FAILED", function() bought(false) end)
+ns.on("COMMODITY_PRICE_UNAVAILABLE", function()
+  local b = S.buy
+  if not b or b.state ~= "quoting" then return end
+  if b.timer then b.timer:Cancel() end
+  S.buy = nil
+  S.message = "No price from the AH for " .. ns.itemName(b.id) .. " (sold out?). Nothing bought."
+  ns.emit("AHPANEL")
+end)
+
+-- a quote or a purchase the AH never answers: give up after a while (nothing counted)
+function ns.buyTimeout()
+  local b = S.buy
+  if not b then return end
+  if b.timer then b.timer:Cancel() end
+  b.timer = C_Timer.NewTimer(ACT_WAIT, function()
+    if S.buy == b and (b.state == "quoting" or b.state == "buying") then
+      if b.state == "quoting" then ns.safe(C_AuctionHouse.CancelCommoditiesPurchase) end
+      S.buy = nil
+      S.message = "No answer from the AH for " .. ns.itemName(b.id) .. ": nothing counted. Check your bags and mail."
+      ns.emit("AHPANEL")
+    end
+  end)
+end
+
+-- ── the server's answers to posts, cancels and gear buys ───────────────────
+resolveAct = function(a, ok, why)
+  local _, i = findAct(function(x) return x == a end)
+  if not i then return end
+  table.remove(S.acts, i)
+  if a.timer then a.timer:Cancel(); a.timer = nil end
+  local name = ns.itemName(a.id)
+  if a.what == "post" then
+    if ok then
+      S.posted[a.id] = (S.posted[a.id] or 0) + a.qty
+      S.last = { what = "post", id = a.id, qty = a.qty, price = a.price, t = ns.now() }
+      S.message = string.format("Posted %dx %s at %s each.", a.qty, name, ns.money(a.price))
+    elseif why == "timeout" then
+      S.message = a.state == "confirm" and ("Not confirmed: " .. name .. " wasn't posted.")
+        or ("No answer from the AH for " .. name .. "'s post: not counted. Check My auctions.")
+    else
+      S.used[a.bag * 100 + a.slot] = nil
+      S.message = "The AH didn't post " .. name .. (why and (" (" .. tostring(why) .. ")") or "") .. "."
+    end
+  elseif a.what == "cancel" then
+    if ok then
+      S.cancelled[a.auctionID] = true
+      S.message = string.format("Cancelled %s (%s each%s). It comes back by mail; repost at %s.", name, ns.money(a.unit),
+        a.cost and a.cost > 0 and (", cancel cost " .. ns.money(a.cost)) or "", ns.money(a.repost))
+    elseif why == "timeout" then
+      S.message = "No answer from the AH for the cancel of " .. name .. ". Check My auctions."
+    else
+      S.cancelled[a.auctionID] = nil
+      S.message = "The AH didn't cancel " .. name .. (why and (" (" .. tostring(why) .. ")") or "") .. "."
+    end
+    S.gen = S.gen + 1
+  elseif a.what == "bid" then
+    local l = a.listing
+    l.pending = nil
+    if ok then
+      l.bought = true
+      if ns.cartNoteBought then ns.cartNoteBought(a.id, a.qty) end
+      if A.target and A.target.id == a.id and A.target.want then A.target.want = math.max(0, A.target.want - a.qty) end
+      S.message = string.format("Bought %s for %s.", name, ns.money(a.cost))
+    elseif why == "timeout" then
+      l.unconfirmed = true                          -- not offered again; not counted toward the cart
+      S.message = "No answer from the AH for " .. name .. ": not counted toward your cart. Check your mail."
+    else
+      S.message = "The purchase of " .. name .. " didn't go through (sold, or not enough gold)" .. (why and (" (" .. tostring(why) .. ")") or "") .. "."
+    end
+  end
+  ns.emit("AHPANEL")
+end
+ns.resolveAct = resolveAct
+
+ns.on("AUCTION_HOUSE_AUCTION_CREATED", function()
+  local a = findAct(function(x) return x.what == "post" and x.state == "sent" end)
+  if a then resolveAct(a, true) end
+end)
+ns.on("AUCTION_HOUSE_POST_WARNING", function()
+  local a = findAct(function(x) return x.what == "post" and x.state == "sent" end)
+  if a then askConfirm(a) end
+end)
+ns.on("AUCTION_HOUSE_POST_ERROR", function()
+  local a = findAct(function(x) return x.what == "post" end)
+  if a then resolveAct(a, false, "post error") end
+end)
+ns.on("AUCTION_CANCELED", function(_, auctionID)
+  local a = findAct(function(x) return x.what == "cancel" and (x.auctionID == auctionID or not num(auctionID)) end)
+  if a then resolveAct(a, true) end
+end)
+ns.on("AUCTION_HOUSE_PURCHASE_COMPLETED", function(_, auctionID)
+  local a = findAct(function(x) return x.what == "bid" and (x.auctionID == auctionID or not num(auctionID)) end)
+  if a then resolveAct(a, true) end
+end)
+-- an AH error (not enough gold, item gone, database error...): the oldest waiting action failed
+ns.on("AUCTION_HOUSE_SHOW_ERROR", function(_, code)
+  local a = S.acts[1]
+  if a and a.state ~= "confirm" then resolveAct(a, false, "error " .. tostring(num(code) or "?")) end
+end)
 
 -- ── Search next (one search per press, round your watch items) ─────────────
 function ns.searchNext()
@@ -569,7 +804,7 @@ function ns.searchNext()
   S.searchIdx = ((S.searchIdx or 0) % #items) + 1
   local id = items[S.searchIdx]
   local max = A.targetFor and A.targetFor(id) or nil
-  A.search(id, max)
+  if not A.search(id, max) then S.searchIdx = S.searchIdx - 1; return ns.emit("AHPANEL") end
   if A.target then A.target.want = A.wantFor and A.wantFor(id) or nil end
   S.message = string.format("Searching %s (%d of %d)%s", ns.itemName(id), S.searchIdx, #items, max and (", target " .. ns.money(max)) or "")
   ns.emit("AHPANEL")
@@ -585,12 +820,12 @@ function ns.nextAction()
   return ns.searchNext()
 end
 
--- Key bindings (Bindings.xml): each key press is a real hardware event.
-function GoldIntel_NextAction() ns.nextAction() end
-function GoldIntel_PostNext() ns.postNext() end
-function GoldIntel_CancelNext() ns.cancelNext() end
-function GoldIntel_BuyNext() ns.buyNext() end
-function GoldIntel_SearchNext() ns.searchNext() end
+-- Key bindings (Bindings.xml): each key press is a real hardware event, and one AH request.
+GoldIntel_NextAction = ns.pressed(function() ns.nextAction() end)
+GoldIntel_PostNext = ns.pressed(function() ns.postNext() end)
+GoldIntel_CancelNext = ns.pressed(function() ns.cancelNext() end)
+GoldIntel_BuyNext = ns.pressed(function() ns.buyNext() end)
+GoldIntel_SearchNext = ns.pressed(function() ns.searchNext() end)
 BINDING_HEADER_GOLDINTEL = "Gold Intel"
 BINDING_NAME_GOLDINTEL_NEXT = "Next action (post, cancel, buy or search)"
 BINDING_NAME_GOLDINTEL_POST = "Post next"
@@ -599,7 +834,9 @@ BINDING_NAME_GOLDINTEL_BUY = "Buy / confirm"
 BINDING_NAME_GOLDINTEL_SEARCH = "Search next watched item"
 
 ns.on("AUCTION_HOUSE_SHOW", function()
+  for _, a in ipairs(S.acts) do if a.timer then a.timer:Cancel() end end
   S.posted, S.skipped, S.cancelled, S.used, S.pending, S.buy, S.message = {}, {}, {}, {}, nil, nil, nil
+  S.acts, S.ownedAt, S.gen = {}, nil, S.gen + 1
 end)
 ns.on("BAG_UPDATE_DELAYED", function() S.used = {} end)
 ns.on("AUCTION_HOUSE_CLOSED", function()

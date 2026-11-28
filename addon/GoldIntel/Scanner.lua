@@ -1,4 +1,5 @@
--- Auction House scanner. Manual start only; reads listings, never buys/posts/cancels.
+-- Auction House scanner. Starts only on your press (the Gold Intel scan button or the Scan page's
+-- Start full scan): one ReplicateItems per press (Press.lua). Reads listings, never buys/posts/cancels.
 -- Uses C_AuctionHouse.ReplicateItems (present in Forever 1.60.1). On Mainline that call has a
 -- 15-minute account-wide throttle; we track our own last successful call and refuse earlier.
 -- Results are processed in small batches per frame (Mainline caps ~2000 replicate events/frame).
@@ -77,6 +78,7 @@ function ns.startScan(auto)
   if S.state == "requesting" or S.state == "receiving" then return end
   local cd = ns.scanCooldown()
   if cd > 0 then return setState("idle", string.format("Throttled: wait %dm %ds", math.floor(cd / 60), math.floor(cd % 60))) end
+  if not ns.canRequest() then return setState("idle", "Press the Gold Intel scan button to scan (one press, one scan).") end
   current = {
     id = ns.charKey() .. "-" .. tostring(ns.now()), t = ns.now(), mode = "replicate",
     faction = string.lower(UnitFactionGroup("player") or "unknown"),
@@ -88,7 +90,7 @@ function ns.startScan(auto)
   current.neutral = house.neutral
   current.houseBy = house.by
   if ns.beforeFullScan then ns.beforeFullScan() end
-  local ok, err = ns.safe(C_AuctionHouse.ReplicateItems)
+  local ok, err = ns.ahRequest("ReplicateItems", C_AuctionHouse.ReplicateItems)
   if not ok then
     current.error = tostring(err)
     return finish("failed", "ReplicateItems call failed: " .. tostring(err))

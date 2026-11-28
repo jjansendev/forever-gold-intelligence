@@ -80,22 +80,32 @@ function T.sells_grey_items_with_total(ns)
   for i = 4, 16 do MOCK.bags[0][i] = { itemID = 4865, stackCount = 1, quality = 0 } end
   MerchantFrame:Show()
   fire("MERCHANT_SHOW")
-  advance(2)
-  local sold = 0
-  for _, c in ipairs(MOCK.calls) do if c:find("UseContainerItem") then sold = sold + 1 end end
-  expectEq(sold, 15, "2 + 13 grey stacks, not the linen")
+  advance(60)
+  local function sold() local n = 0; for _, c in ipairs(MOCK.calls) do if c:find("UseContainerItem") then n = n + 1 end end; return n end
+  expectEq(sold(), 0, "nothing sold without a press")
+  ns.sellJunk(true)                                  -- the button's press (Helpers.lua wires it with ns.pressed)
+  expectEq(sold(), 10, "one press: up to 10")
+  expect(contains(MOCK.printed, "Sold 10 junk item%(s%) for .* 5 more: press again"), "says what's left")
+  advance(60)
+  expectEq(sold(), 10, "the rest waits for the next press")
+  ns.sellJunk(true)
+  expectEq(sold(), 15, "2 + 13 grey stacks, not the linen")
   expect(MOCK.bags[0][2] ~= nil, "linen kept")
-  expect(contains(MOCK.printed, "Sold 15 junk item%(s%) for"), "total printed")
 end
 
 function T.junk_selling_turns_off_if_blocked(ns)
   MOCK.items[4865] = { name = "Ruined Pelt", quality = 0, sell = 5 }
   MOCK.bags[0] = { { itemID = 4865, stackCount = 1, quality = 0 }, { itemID = 4865, stackCount = 1, quality = 0 } }
-  MOCK.blockUse = true
+  MOCK.forbid.UseContainerItem = true                 -- the client raises ADDON_ACTION_FORBIDDEN
   MerchantFrame:Show()
   fire("MERCHANT_SHOW"); advance(2)
+  ns.sellJunk(true)
   expect(GoldIntelDB.settings.sellJunkBlocked, "remembered")
   expect(contains(MOCK.printed, "doesn't let addons sell"), "explained")
+  local n = 0
+  for _, c in ipairs(MOCK.calls) do if c:find("UseContainerItem") then n = n + 1 end end
+  expectEq(n, 1, "stopped at the first refusal")
+  expect(GoldIntelDB.diagnostics.blocked[1].event == "ADDON_ACTION_FORBIDDEN", "recorded for /gi diag")
 end
 
 -- ── options + minimap + slash ─────────────────────────────────────────────

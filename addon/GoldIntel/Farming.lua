@@ -1,6 +1,7 @@
 -- Farming sessions. Item gains are measured as bag-count increases (not by parsing loot chat,
--- which may be restricted), and only while no vendor/mail/AH/trade/bank window is open so
--- purchases and mail pickups are not counted as farmed loot.
+-- which may be restricted), only while a loot window is open (or just closed: auto-loot closes it
+-- before the bags update) and no vendor/mail/AH/trade/bank window is open. So purchases, mail
+-- pickups, crafts and quest rewards are not counted as farmed loot (GI-073).
 local _, ns = ...
 
 ns.session = nil
@@ -23,6 +24,14 @@ for ev, key in pairs({ MERCHANT_CLOSED = "m", MAIL_CLOSED = "mail", AUCTION_HOUS
     if ns.session then baseline = ns.bagCounts() end   -- re-baseline after a window closes
   end)
 end
+
+-- loot windows: gains count while one is open and for LOOT_GRACE seconds after it closes
+local LOOT_GRACE = 3
+local lootOpen, lootUntil = false, 0
+ns.on("LOOT_OPENED", function() lootOpen = true end)
+ns.on("LOOT_CLOSED", function() lootOpen = false; lootUntil = GetTime() + LOOT_GRACE end)
+local function looting() return lootOpen or GetTime() <= lootUntil end
+ns.farmLooting = looting
 
 local function money()
   local ok, m = ns.safe(GetMoney)
@@ -50,6 +59,7 @@ function ns.stopSession()
   s.endT = ns.now()
   s.endMoney = money()
   table.insert(GoldIntelDB.sessions, s)
+  if ns.capSessions then ns.capSessions() end
   if ns.markDirty then ns.markDirty("sessions") end
   ns.session = nil
   GoldIntelCharDB.activeSession = nil
@@ -64,6 +74,7 @@ ns.on("BAG_UPDATE_DELAYED", function()
   if not s or isBlocked() or not baseline then return end
   local now = ns.bagCounts()
   if not now then return end
+  if not looting() then baseline = now; return end   -- not from a loot window: re-baseline only
   for id, n in pairs(now) do
     local gained = n - (baseline[id] or 0)
     if gained > 0 then

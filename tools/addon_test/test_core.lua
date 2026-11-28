@@ -15,7 +15,7 @@ function T.full_scan_records_rows(ns)
   }
   fire("AUCTION_HOUSE_SHOW")
   GoldIntelDB.settings.autoScan = false
-  ns.startScan()
+  press(ns.startScan)
   fire("REPLICATE_ITEM_LIST_UPDATE")
   advance(5)
   local sc = GoldIntelDB.scans[#GoldIntelDB.scans]

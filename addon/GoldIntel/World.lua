@@ -72,8 +72,8 @@ local function recordDrops(sources, slotItems)
   db.drops = db.drops or {}
   for key, corpses in pairs(sources) do      -- one loot window per corpse/node (AoE loot merges several)
     local e = db.drops[key]
-    if not e then e = { w = 0, items = {} }; db.drops[key] = e end
-    e.w = e.w + corpses
+    if not e and (not ns.dropsRoom or ns.dropsRoom()) then e = { w = 0, items = {} }; db.drops[key] = e end
+    if e then e.w = e.w + corpses end
   end
   for _, si in ipairs(slotItems) do
     local e = db.drops[si.src]
@@ -119,7 +119,17 @@ ns.on("LOOT_OPENED", function()
       for i = 1, #info, 2 do
         local guid, qty = info[i], info[i + 1]
         local kind, id = parseGUID(guid)
-        if kind and fresh[guid] == nil then fresh[guid] = firstTime(guid) end
+        if kind and fresh[guid] == nil then
+          fresh[guid] = firstTime(guid)
+          -- the last 20 loot sources, for the in-client check that a re-opened corpse keeps its GUID
+          -- (Forever obfuscates spawn ids; GI-103 / C-11): /gi diag shows them
+          local dg = GoldIntelDB.diagnostics
+          if dg then
+            dg.lootGuids = dg.lootGuids or {}
+            table.insert(dg.lootGuids, { t = ns.now(), guid = guid, first = fresh[guid] })
+            while #dg.lootGuids > 20 do table.remove(dg.lootGuids, 1) end
+          end
+        end
         if isMoney and kind and fresh[guid] then
           -- coins: the slot's amount per corpse (copper), if the client gives it; else shared out below
           local key = kind .. ":" .. id

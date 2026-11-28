@@ -1,7 +1,9 @@
--- A "Gold Intel" scan button on the Auction House window, automatic scans when the AH opens,
--- and a record of your own auctions. Reads only; never buys, posts or cancels anything.
+-- A "Gold Intel" scan button on the Auction House window, and a record of your own auctions.
+-- Reads only; never buys, posts or cancels anything. Scans only on your press (one press, one scan):
+-- when a full scan is possible the button says "Scan available" (and, if you turn the reminder on,
+-- Gold Intel tells you once when the AH opens). Nothing scans on its own.
 --   Left-click: scan now (respects the 15-minute ReplicateItems throttle)
---   Right-click: turn automatic scanning on/off
+--   Right-click: turn the "scan available" reminder on/off
 --   Hover: last scan, cooldown, house type
 local _, ns = ...
 
@@ -31,7 +33,7 @@ local function label()
     button:SetText("Requesting…")
   else
     local cd = ns.scanCooldown()
-    button:SetText(cd > 0 and string.format("Scan in %dm", math.ceil(cd / 60)) or "Gold Intel scan")
+    button:SetText(cd > 0 and string.format("Scan in %dm", math.ceil(cd / 60)) or "Scan available")
   end
 end
 
@@ -47,8 +49,8 @@ local function tooltip(self)
     or "Full scan available", 1, 1, 1)
   if S.message and S.message ~= "" then GameTooltip:AddLine(S.message, 0.8, 0.8, 0.8, true) end
   GameTooltip:AddLine(" ")
-  GameTooltip:AddLine("Left-click: scan now", 0.6, 0.8, 1)
-  GameTooltip:AddLine("Right-click: automatic scan when the AH opens: " ..
+  GameTooltip:AddLine("Left-click: scan now (one press, one scan)", 0.6, 0.8, 1)
+  GameTooltip:AddLine("Right-click: tell me when a scan is available as the AH opens: " ..
     (GoldIntelDB.settings.autoScan and "|cff40ff40on|r" or "|cffff6060off|r"), 0.6, 0.8, 1)
   GameTooltip:Show()
 end
@@ -64,16 +66,16 @@ local function create()
     button:SetPoint("TOP", UIParent, "TOP", 0, -120)
   end
   button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-  button:SetScript("OnClick", function(self, mouse)
+  button:SetScript("OnClick", ns.pressed(function(self, mouse)
     if mouse == "RightButton" then
       GoldIntelDB.settings.autoScan = not GoldIntelDB.settings.autoScan
-      ns.print("Automatic scan when the Auction House opens: " .. (GoldIntelDB.settings.autoScan and "on" or "off"))
+      ns.print("Tell you when a full scan is available as the Auction House opens: " .. (GoldIntelDB.settings.autoScan and "on" or "off"))
       if GameTooltip:IsOwned(self) then tooltip(self) end
     else
       ns.startScan()
     end
     label()
-  end)
+  end))
   button:HookScript("OnEnter", tooltip)
   button:HookScript("OnLeave", function() GameTooltip:Hide() end)
   -- keep the cooldown text current while the AH is open
@@ -86,19 +88,6 @@ local function create()
 end
 
 ns.listen("SCAN", label)
-
--- While you stay at the AH (sniping, posting), run the full scan again whenever its 15-minute
--- cooldown is over, so prices stay current. Never while you're in the middle of buying.
-function ns.maybeRescan()
-  local st = GoldIntelDB.settings
-  if not (st.autoScan and st.autoRescan ~= false) or not ns.scan.ahOpen or not ns.features.auctionScan then return end
-  if ns.scanCooldown() > 0 or ns.scan.state == "requesting" or ns.scan.state == "receiving" then return end
-  if (ns.sell and ns.sell.buy) or (ns.ah and ns.ah.quick) then return end
-  if not ns.scan.lastAutoAt or ns.now() - ns.scan.lastAutoAt > 60 then
-    ns.scan.lastAutoAt = ns.now()
-    ns.startScan(true)
-  end
-end
 
 -- ── your own auctions ──────────────────────────────────────────────────────
 local function readOwned()
@@ -121,6 +110,7 @@ local function readOwned()
     end
   end
   local c = ns.char()
+  if not c then return end
   -- this house's auctions (the neutral and faction houses each list only their own)
   local house = (ns.detectHouse and ns.detectHouse() or {}).neutral and "n" or "f"
   c.owned = c.owned or {}
@@ -135,21 +125,13 @@ end
 
 ns.on("OWNED_AUCTIONS_UPDATED", readOwned)
 
-local rescanTicker
-ns.on("AUCTION_HOUSE_CLOSED", function() if rescanTicker then rescanTicker:Cancel(); rescanTicker = nil end end)
-
+-- The AH sends your auction list when you open its Auctions tab, post or cancel; Gold Intel asks for
+-- it only on a press (My auctions: the first Cancel/Check next press of a visit).
 ns.on("AUCTION_HOUSE_SHOW", function()
-  if rescanTicker then rescanTicker:Cancel() end
-  rescanTicker = C_Timer.NewTicker(5, function() ns.maybeRescan() end)
   create():Show()
   label()
-  if C_AuctionHouse and C_AuctionHouse.QueryOwnedAuctions then ns.safe(C_AuctionHouse.QueryOwnedAuctions, {}) end
+  -- the reminder: one chat line; the scan itself waits for your press
   if GoldIntelDB.settings.autoScan and ns.scanCooldown() == 0 and ns.features.auctionScan then
-    C_Timer.After(1.5, function()
-      if ns.scan.ahOpen and ns.scanCooldown() == 0 and ns.scan.state ~= "requesting" and ns.scan.state ~= "receiving" then
-        ns.print("Automatic scan started (right-click the Gold Intel button on the AH to turn this off).")
-        ns.startScan()
-      end
-    end)
+    ns.print("A full scan is available: click \"Scan available\" on the Auction House (one press, one scan).")
   end
 end)

@@ -34,7 +34,7 @@ end
 
 function T.click_searches_and_counts_listings_under_target(ns)
   openAH()
-  ns.ah.search(2589, 100)
+  press(ns.ah.search, 2589, 100)
   expect(contains(MOCK.calls, "SendSearchQuery 2589"), "searched")
   MOCK.commodity[2589] = { { unitPrice = 95, quantity = 10 }, { unitPrice = 100, quantity = 5 },
                            { unitPrice = 105, quantity = 50 }, { unitPrice = 90, quantity = 3, numOwnerItems = 1 } }
@@ -62,11 +62,16 @@ function T.quick_scan_walks_the_list_and_saves(ns)
   openAH()
   local items = ns.ah.quickList()
   expect(#items >= 3, "watch + shopping + deals + flips: " .. #items)
-  ns.ah.quickStart()
-  for _, id in ipairs(items) do
+  press(ns.ah.quickStart)
+  local function searches() local n = 0; for _, c in ipairs(MOCK.calls) do if c:find("^SendSearchQuery") then n = n + 1 end end; return n end
+  for i, id in ipairs(items) do
     expectEq(MOCK.lastSearch, id, "searching in order")
+    expectEq(searches(), i, "one search per press")
     MOCK.commodity[id] = { { unitPrice = 77, quantity = 2 } }
     fire("COMMODITY_SEARCH_RESULTS_UPDATED", id)
+    advance(10)
+    expectEq(searches(), i, "an answer doesn't send the next search: the next press does")
+    if i < #items then press(ns.ah.quickNext) end
   end
   expect(ns.ah.quick == nil, "finished")
   local sc = GoldIntelDB.scans[#GoldIntelDB.scans]
@@ -76,18 +81,22 @@ end
 
 function T.quick_scan_skips_items_without_answer(ns)
   openAH()
-  ns.ah.quickStart()
+  press(ns.ah.quickStart)
   local n = #ns.ah.quick.items
-  advance(4.1 * n)
-  expect(ns.ah.quick == nil, "timed out through the list")
+  for i = 1, n do
+    advance(4.1)
+    if i < n then expect(ns.ah.quick.waiting == nil, "no answer: counted as missed"); press(ns.ah.quickNext) end
+  end
+  expect(ns.ah.quick == nil, "pressed through the list")
+  expect(contains(MOCK.printed, "without an answer"), "says how many never answered")
 end
 
 function T.blocked_search_stops_quick_scan(ns)
   openAH()
-  ns.ah.quickStart()
+  press(ns.ah.quickStart)
   fire("ADDON_ACTION_BLOCKED", "GoldIntel", "SendSearchQuery()")
   expect(ns.ah.quick == nil and GoldIntelDB.settings.quickScanBlocked, "stopped and remembered")
-  expect(contains(MOCK.printed, "one search per click"), "explained")
+  expect(contains(MOCK.printed, "doesn't let addons search"), "explained")
 end
 
 function T.undercuts_from_full_scan(ns)
@@ -99,7 +108,7 @@ function T.undercuts_from_full_scan(ns)
   }
   GoldIntelDB.settings.autoScan = false
   fire("AUCTION_HOUSE_SHOW")
-  ns.startScan()
+  press(ns.startScan)
   fire("REPLICATE_ITEM_LIST_UPDATE")
   advance(3)
   expectEq(#ns.ah.undercuts, 1)

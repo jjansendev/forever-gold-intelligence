@@ -341,10 +341,12 @@ local function bindHint()
   return k and ("  [" .. k .. "]") or ""
 end
 
+-- Quick scan: one search per press (the button shows how far it got)
 local function quickAlt()
   local q = #A.quickList()
-  return A.quick and "Stop" or ("Quick scan (" .. q .. ")"), ns.scan.ahOpen and (A.quick ~= nil or q > 0),
-    function() if A.quick then A.quickStop() else A.quickStart() end end
+  local label = A.quick and string.format("Quick scan %d/%d", math.min(A.quick.i + 1, #A.quick.items), #A.quick.items)
+    or ("Quick scan (" .. q .. ")")
+  return label, ns.scan.ahOpen and (A.quick ~= nil or q > 0), A.quickNext
 end
 
 local function listAction(name)
@@ -668,11 +670,11 @@ function Sh.build()
   bar.status:SetWordWrap(false)
   bar.main = ui.button(bar, "", 220, 28, "primary")
   bar.main:SetPoint("BOTTOMLEFT", 10, 6)
-  bar.main:SetScript("OnClick", function(self) if self.run then self.run() end end)
+  bar.main:SetScript("OnClick", ns.pressed(function(self) if self.run then self.run() end end))
   bar.main:SetTip("Next action", "One press, one action: buy, post, cancel, search or scan, depending on the page. Bind a key: Options > Key Bindings > AddOns > Gold Intel.")
   bar.alt = ui.button(bar, "", 150, 28)
   bar.alt:SetPoint("LEFT", bar.main, "RIGHT", 6, 0)
-  bar.alt:SetScript("OnClick", function(self) if self.run then self.run() end end)
+  bar.alt:SetScript("OnClick", ns.pressed(function(self) if self.run then self.run() end end))
   win.bar = bar
   -- one-second tick: badges and clocks only (Sh.tick); the rest refreshes on events
   local acc = 0
@@ -708,11 +710,32 @@ function ns.toggleUI(page)
 end
 function ns.uiShown() return win and win:IsShown() end
 
+-- Dock where the whole window fits beside the AH: its right (under the Scan button), else its left,
+-- else not at all (the window stays where you put it and can be dragged), so it never sits over the
+-- AH's own columns and buttons at a small screen or a big UI scale (GI-038; UNVERIFIED in game, C-09).
+function Sh.dockSide()
+  local ah = AuctionHouseFrame
+  local okL, l = pcall(function() return ah:GetLeft() end)
+  local okR, r = pcall(function() return ah:GetRight() end)
+  local okW, sw = pcall(function() return UIParent:GetWidth() end)
+  if not (okL and okR and okW and type(l) == "number" and type(r) == "number" and type(sw) == "number") then return "right" end
+  local need = W * (S().scale or 1) + 8
+  if sw - r >= need then return "right" end
+  if l >= need then return "left" end
+  return nil
+end
+
 local function dock()
   if not AuctionHouseFrame then return end
+  local side = Sh.dockSide()
+  if not side then Sh.docked = false; return end
   win:ClearAllPoints()
-  win:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 4, -56)     -- under the Scan button
-  Sh.docked = true
+  if side == "right" then
+    win:SetPoint("TOPLEFT", AuctionHouseFrame, "TOPRIGHT", 4, -56)     -- under the Scan button
+  else
+    win:SetPoint("TOPRIGHT", AuctionHouseFrame, "TOPLEFT", -4, -28)
+  end
+  Sh.docked = side
 end
 local function undock()
   if not Sh.docked then return end

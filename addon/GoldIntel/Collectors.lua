@@ -30,7 +30,7 @@ end
 -- Background name loader: works through a queue of item ids at a gentle pace and collects
 -- answers as the client receives them. ns.namesPending() reports what's left.
 local nameQueue, queued, pending, ticker = {}, {}, {}, nil
-local pendingCount, onDrained = 0, nil
+local pendingCount, onDrained = 0, {}
 local PER_TICK, TICK = 25, 0.1
 local lastAnswerAt = 0
 
@@ -53,9 +53,9 @@ local function tick()
   if drained() then
     if ticker then ticker:Cancel(); ticker = nil end
     wipe(pending); pendingCount = 0
-    local cb = onDrained
-    onDrained = nil
-    if cb then cb() end
+    local cbs = onDrained
+    onDrained = {}
+    for _, cb in ipairs(cbs) do local ok, err = pcall(cb); if not ok then ns.logError("names loaded", err) end end
   end
 end
 
@@ -70,10 +70,11 @@ end
 
 function ns.namesPending() return #nameQueue + pendingCount end
 
--- Run cb once the queue is empty (or immediately if nothing is loading).
+-- Run cb once the queue is empty (or immediately if nothing is loading). Every caller's callback
+-- runs (a list, GI-075: a second caller no longer drops the first, e.g. the scan's save prompt).
 function ns.whenNamesLoaded(cb)
   if not ticker and #nameQueue == 0 then return cb() end
-  onDrained = cb
+  onDrained[#onDrained + 1] = cb
 end
 
 ns.on("GET_ITEM_INFO_RECEIVED", function(_, itemID, success)
@@ -339,10 +340,14 @@ local function readContainers(indexes)
   return counts
 end
 
+-- The last equipped bag's id: Mainline counts the reagent bag (NUM_TOTAL_EQUIPPED_BAG_SLOTS = 5);
+-- old Classic has none, and its id 5 is the first bank bag (GI-070; Forever's layout UNVERIFIED, C-12).
+function ns.lastBag() return NUM_TOTAL_EQUIPPED_BAG_SLOTS or NUM_BAG_SLOTS or 4 end
+
 function ns.bagCounts()
   if not ns.features.bags then return nil end
   local idx = {}
-  for b = 0, (NUM_BAG_SLOTS or 4) do table.insert(idx, b) end
+  for b = 0, ns.lastBag() do table.insert(idx, b) end
   return readContainers(idx)
 end
 
@@ -369,14 +374,24 @@ end
 
 ns.on("PLAYER_LOGIN", snapshotBags)
 ns.on("PLAYER_LOGOUT", snapshotBags)
-ns.on("BANKFRAME_OPENED", function()
-  if not ns.features.bags then return end
-  C_Timer.After(0.5, function()
-    local counts = readContainers(bankIndexes())
-    ns.char().inventory.bank = { t = ns.now(), items = counts }
-    for id in pairs(counts) do ns.catalogItem(id) end
-  end)
-end)
+-- The bank: read when it opens and again (debounced) whenever its slots change while it's open, so
+-- deposits and withdrawals during the visit are counted (GI-070).
+local bankOpen = false
+local function readBank()
+  if not ns.features.bags or not bankOpen then return end
+  local c = ns.char()
+  if not c then return end
+  local counts = readContainers(bankIndexes())
+  c.inventory.bank = { t = ns.now(), items = counts }
+  for id in pairs(counts) do ns.catalogItem(id) end
+end
+local readBankSoon = ns.coalesce(readBank, 0.5)
+ns.on("BANKFRAME_OPENED", function() bankOpen = true; readBankSoon() end)
+ns.on("BANKFRAME_CLOSED", function() bankOpen = false end)
+for _, ev in ipairs({ "PLAYERBANKSLOTS_CHANGED", "PLAYERBANKBAGSLOTS_CHANGED", "BAG_UPDATE_DELAYED" }) do
+  local f = CreateFrame("Frame")
+  if pcall(f.RegisterEvent, f, ev) then f:SetScript("OnEvent", function() if bankOpen then readBankSoon() end end) end
+end
 
 -- ── vendor prices ──────────────────────────────────────────────────────────
 local function npcIdFromGUID(guid)
@@ -424,7 +439,7 @@ end)
 -- ── crafts you make (Craft Tracker in the app) ─────────────────────────────
 -- A successful cast of one of your saved recipes is a craft. Back-to-back crafts of the same recipe
 -- (Create All) are kept as one batch: { r = recipe, t = first, t2 = last, n = crafts }.
-ns.on("UNIT_SPELLCAST_SUCCEEDED", function(_, unit, _, spellID)
+local function onCast(_, unit, _, spellID)
   if unit ~= "player" or type(spellID) ~= "number" or ns.isSecret(spellID) then return end
   local c = ns.char()
   if not c or not c.recipes or not c.recipes[spellID] then return end
@@ -438,7 +453,16 @@ ns.on("UNIT_SPELLCAST_SUCCEEDED", function(_, unit, _, spellID)
     while #c.crafts > 400 do table.remove(c.crafts, 1) end
   end
   if ns.markDirty then ns.markDirty("crafts", 1) end
-end)
+end
+-- only your own casts (GI-074): RegisterUnitEvent where the client has it, else every unit (filtered)
+do
+  local f = CreateFrame("Frame")
+  if f.RegisterUnitEvent then f:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player") else f:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED") end
+  f:SetScript("OnEvent", function(_, event, ...)
+    local ok, err = pcall(onCast, event, ...)
+    if not ok then ns.logError(event, err) end
+  end)
+end
 
 -- ── profession trainers (Profession Planner in the app) ────────────────────
 -- What a trainer teaches, the skill and level each needs and its cost: the game data the app has

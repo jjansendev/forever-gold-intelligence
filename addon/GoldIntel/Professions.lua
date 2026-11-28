@@ -7,13 +7,17 @@ local D = ns.data
 local panel, selected = nil, nil
 
 -- Pure: profitable-first rows for the given recipe ids (only those the app has prices for).
-function ns.profRows(recipeIDs)
+-- names: optional recipeID -> name already read (saves a second GetRecipeInfo pass).
+function ns.profRows(recipeIDs, names)
   local rows = {}
   for _, rid in ipairs(recipeIDs or {}) do
     local r = D.recipe(rid, D.playerKind())
     if r then
-      local ok, info = pcall(C_TradeSkillUI.GetRecipeInfo, rid)
-      local name = ok and type(info) == "table" and info.name or ("recipe " .. rid)
+      local name = names and names[rid]
+      if not name then
+        local ok, info = pcall(C_TradeSkillUI.GetRecipeInfo, rid)
+        name = ok and type(info) == "table" and info.name or ("recipe " .. rid)
+      end
       rows[#rows + 1] = { id = rid, name = name, cost = r.cost, profit = r.profit }
     end
   end
@@ -23,13 +27,13 @@ end
 
 local function learnedIDs()
   local ok, ids = pcall(C_TradeSkillUI.GetAllRecipeIDs)
-  if not ok or type(ids) ~= "table" then return {} end
-  local out = {}
+  if not ok or type(ids) ~= "table" then return {}, {} end
+  local out, names = {}, {}
   for _, id in ipairs(ids) do
     local okI, info = pcall(C_TradeSkillUI.GetRecipeInfo, id)
-    if okI and type(info) == "table" and info.learned then out[#out + 1] = id end
+    if okI and type(info) == "table" and info.learned then out[#out + 1] = id; names[id] = info.name end
   end
-  return out
+  return out, names
 end
 
 local function host() return ProfessionsFrame or TradeSkillFrame end
@@ -37,7 +41,7 @@ local function host() return ProfessionsFrame or TradeSkillFrame end
 local function refresh()
   if not panel or not panel:IsShown() then return end
   local C = ns.ui.C
-  local rows = ns.profRows(learnedIDs())
+  local rows = ns.profRows(learnedIDs())      -- (ids, names): one GetRecipeInfo pass
   local list = {}
   for _, d in ipairs(rows) do
     local r = D.recipe(d.id, D.playerKind())
@@ -87,7 +91,9 @@ local function show()
 end
 
 ns.on("TRADE_SKILL_SHOW", function() C_Timer.After(0.3, show) end)
-ns.on("TRADE_SKILL_LIST_UPDATE", function() if panel and panel:IsShown() then refresh() end end)
+-- TRADE_SKILL_LIST_UPDATE comes in bursts: one refresh 0.3 s after the first (GI-074)
+local refreshSoon = ns.coalesce(function() if panel and panel:IsShown() then refresh() end end, 0.3)
+ns.on("TRADE_SKILL_LIST_UPDATE", refreshSoon)
 ns.on("TRADE_SKILL_CLOSE", function() if panel then panel:Hide() end end)
 
 -- The selected recipe in Blizzard's list (newer clients announce it through EventRegistry).

@@ -1,7 +1,8 @@
 -- Small helpers around town:
 --   Neutral scan reminder: entering Gadgetzan, Booty Bay or Everlook when your Neutral prices are
 --   stale (Neutral/faction flips depend on your own scans there).
---   Sell junk: grey items go to the vendor when you open a merchant (shown as a total).
+--   Sell junk: a "Sell junk" button beside the merchant window; each press sells up to 10 grey items
+--   (never on its own: one press per batch, no timers).
 local _, ns = ...
 local D = ns.data
 
@@ -43,12 +44,12 @@ for _, ev in ipairs({ "ZONE_CHANGED", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED_IND
 end
 
 -- ── sell junk ──────────────────────────────────────────────────────────────
-local selling
-local PER_TICK, TICK = 10, 0.3     -- gentle: the server drops sales sent too fast
+local PER_PRESS = 10     -- gentle: the server drops sales sent too fast; press again for the rest
+local junkBtn
 
 function ns.junkSlots()
   local out = {}
-  for bag = 0, (NUM_BAG_SLOTS or 4) do
+  for bag = 0, ns.lastBag() do
     local okN, n = pcall(C_Container.GetContainerNumSlots, bag)
     for slot = 1, (okN and type(n) == "number" and n or 0) do
       local ok, info = pcall(C_Container.GetContainerItemInfo, bag, slot)
@@ -64,47 +65,53 @@ function ns.junkSlots()
   return out
 end
 
-function ns.sellJunk(manual)
-  if selling then return end
+local function paintJunk()
+  if not junkBtn then return end
   local list = ns.junkSlots()
-  if #list == 0 then if manual then ns.print("No junk to sell.") end; return end
-  local total, i = 0, 0
+  if #list == 0 or not GoldIntelDB.settings.sellJunk or GoldIntelDB.settings.sellJunkBlocked then junkBtn:Hide(); return end
+  local total = 0
   for _, j in ipairs(list) do total = total + j.value end
-  selling = { n = #list }
-  local function step(ticker)
-    if not selling or not (MerchantFrame and MerchantFrame:IsShown()) then
-      if ticker then ticker:Cancel() end
-      selling = nil
-      return
-    end
-    for _ = 1, PER_TICK do
-      i = i + 1
-      local j = list[i]
-      if not j then break end
-      C_Container.UseContainerItem(j.bag, j.slot)
-      if not selling then return end                 -- blocked: stopped by the handler below
-    end
-    if i >= #list then
-      if ticker then ticker:Cancel() end
-      selling = nil
-      ns.print(string.format("Sold %d junk item(s) for %s.", #list, ns.money(total)))
-    end
+  junkBtn:SetText(string.format("Sell junk (%d)", #list))
+  if junkBtn.SetTip then junkBtn:SetTip("Sell junk", string.format("Sells up to %d grey items per press (%s in all). Buyback keeps the last 12.", PER_PRESS, ns.money(total))) end
+  junkBtn:Show()
+end
+
+-- One press: sell up to PER_PRESS grey items now (called from a click or /gi selljunk).
+function ns.sellJunk(manual)
+  if not (MerchantFrame and MerchantFrame:IsShown()) then if manual then ns.print("Open a merchant first.") end; return 0 end
+  local list = ns.junkSlots()
+  if #list == 0 then if manual then ns.print("No junk to sell.") end; return 0 end
+  local sold, value, blocked = 0, 0, false
+  ns.junkBlocked = nil
+  for i = 1, math.min(PER_PRESS, #list) do
+    local j = list[i]
+    C_Container.UseContainerItem(j.bag, j.slot)
+    if ns.junkBlocked then blocked = true; break end      -- set by the handler below
+    sold, value = sold + 1, value + j.value
   end
-  step(nil)
-  if selling then C_Timer.NewTicker(TICK, step) end
+  if not blocked then
+    local left = #list - sold
+    ns.print(string.format("Sold %d junk item(s) for %s.%s", sold, ns.money(value), left > 0 and string.format(" %d more: press again.", left) or ""))
+  end
+  C_Timer.After(0.5, paintJunk)
+  return sold
 end
 
 ns.on("MERCHANT_SHOW", function()
-  if GoldIntelDB.settings.sellJunk and not GoldIntelDB.settings.sellJunkBlocked then
-    C_Timer.After(0.4, function() ns.sellJunk(false) end)
+  if not junkBtn and MerchantFrame and ns.ui then
+    junkBtn = ns.ui.button(MerchantFrame, "Sell junk", 120, 22, "primary")
+    junkBtn:SetPoint("TOPLEFT", MerchantFrame, "TOPRIGHT", 4, -28)    -- outside the frame: covers nothing
+    junkBtn:SetScript("OnClick", ns.pressed(function() ns.sellJunk(true) end))
   end
+  C_Timer.After(0.4, paintJunk)
 end)
-ns.on("MERCHANT_CLOSED", function() selling = nil end)
+ns.on("BAG_UPDATE_DELAYED", function() if junkBtn and junkBtn:IsShown() then paintJunk() end end)
 
-ns.on("ADDON_ACTION_BLOCKED", function(_, addon, fn)
-  if addon ~= "GoldIntel" or not selling then return end
-  selling = nil
+ns.listen("ACTION_BLOCKED", function(fn)
+  if not tostring(fn):find("UseContainerItem") then return end
+  ns.junkBlocked = true
   GoldIntelDB.settings.sellJunkBlocked = true
-  ns.print("This client doesn't let addons sell items automatically; automatic junk selling is off. " ..
+  if junkBtn then junkBtn:Hide() end
+  ns.print("This client doesn't let addons sell items; Gold Intel's Sell junk is off. " ..
            "Use the game's own Sell Junk button.")
 end)

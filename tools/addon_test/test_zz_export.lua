@@ -18,7 +18,7 @@ function T.full_session_export(ns)
   }
   GoldIntelDB.settings.autoScan = false
   fire("AUCTION_HOUSE_SHOW")
-  ns.startScan(); fire("REPLICATE_ITEM_LIST_UPDATE"); advance(3)
+  press(ns.startScan); fire("REPLICATE_ITEM_LIST_UPDATE"); advance(3)
   -- searches (commodity + item) then close: partial scan
   MOCK.commodity[2772] = { { unitPrice = 95, quantity = 10 }, { unitPrice = 100.5, quantity = 3 } }
   fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2772)

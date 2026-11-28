@@ -8,7 +8,7 @@ function T.identical_listings_are_merged_with_a_count(ns)
                      { itemID = 2589, name = "Linen Cloth", count = 5, buyout = 600, owner = "Tester" } }
   fire("AUCTION_HOUSE_SHOW")
   GoldIntelDB.settings.autoScan = false
-  ns.startScan()
+  press(ns.startScan)
   fire("REPLICATE_ITEM_LIST_UPDATE")
   advance(5)
   local sc = GoldIntelDB.scans[#GoldIntelDB.scans]

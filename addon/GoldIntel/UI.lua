@@ -154,7 +154,7 @@ P[2] = {
     p.state:SetText((s.message ~= "" and s.message) or (cd > 0 and string.format("Next full scan in %dm %ds (15-minute server limit)",
       math.floor(cd / 60), cd % 60)) or "Full scan available")
     p.bar:SetProgress(busy and (s.total or 0) > 0 and (s.progress or 0) / s.total or (s.state == "complete" and 1 or 0))
-    p.auto:SetText("Auto-scan: " .. (GoldIntelDB.settings.autoScan and (ui.hex(C.good) .. "on|r") or (ui.hex(C.muted) .. "off|r")))
+    p.auto:SetText("Scan reminder: " .. (GoldIntelDB.settings.autoScan and (ui.hex(C.good) .. "on|r") or (ui.hex(C.muted) .. "off|r")))
     local rows = {}
     local scans = GoldIntelDB.scans or {}
     for i = #scans, 1, -1 do

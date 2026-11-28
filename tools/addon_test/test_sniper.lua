@@ -43,26 +43,50 @@ function T.values_the_three_ways(ns)
   expect(r.max == math.floor(1300 * 0.95 / 1.2), "buys only while it still makes 20%")
 end
 
+local function count(prefix)
+  local n = 0
+  for _, c in ipairs(MOCK.calls) do if c:find("^" .. prefix) then n = n + 1 end end
+  return n
+end
+
+-- one press, one page: the start press browses, each Next press reads the next page
+local function readAllPages(ns)
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  while ns.sniper.state == "more" do
+    press(ns.sniperMore)
+    fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
+  end
+end
+
 function T.rounds_page_through_the_browse_list_and_repeat(ns)
   setup()
-  ns.sniperStart()
-  expect(contains(MOCK.calls, "SendBrowseQuery "), "browse query sent")
+  ns.shell.go("Snipe")
+  press(ns.sniperStart)
+  expectEq(count("SendBrowseQuery"), 1, "browse query sent")
   fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  expectEq(ns.sniper.state, "more", "the next page waits for a press")
+  expectEq(count("RequestMoreBrowseResults"), 0, "no paging from the event handler")
+  expectEq(ns.ah.nextLabel("Snipe"), "Take top hit")
+  ns.sniper.hits = {}                                    -- (nothing to take on screen: Next pages)
+  press(ns.sniperNext)
+  expectEq(count("RequestMoreBrowseResults"), 1, "one press, one page")
   fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
+  press(ns.sniperMore)
   fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
   expectEq(ns.sniper.done, 5, "read all pages")
   local ids = {}
   for _, h in ipairs(ns.sniper.hits) do ids[h.id] = h.kind end
   expect(ids[2589] == "resale" and ids[2772] == "flip" and ids[6000] == "vendor" and not ids[4306] and not ids[3575], "three hits")
   expect(contains(MOCK.printed, "Snipe:"), "alerted")
-  local n = 0
-  for _, c in ipairs(MOCK.calls) do if c:find("^SendBrowseQuery") then n = n + 1 end end
-  advance(4)
-  local n2 = 0
-  for _, c in ipairs(MOCK.calls) do if c:find("^SendBrowseQuery") then n2 = n2 + 1 end end
-  expectEq(n2, n + 1, "next round after a short gap")
+  local n = count("SendBrowseQuery")
+  advance(16 * 60)
+  expectEq(count("SendBrowseQuery"), n, "idling: no rounds on their own")
+  expectEq(count("RequestMoreBrowseResults"), 2, "and no pages")
   table.remove(MOCK.browse, 4)                                  -- the bracers sold
-  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED"); fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
+  ns.sniper.hits = {}                                          -- (so Next runs a round, not a buy)
+  press(ns.sniperNext)
+  expectEq(count("SendBrowseQuery"), n + 1, "the next round on the next press")
+  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED"); press(ns.sniperMore); fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
   local still = false
   for _, h in ipairs(ns.sniper.hits) do if h.id == 6000 then still = true end end
   expect(not still, "a hit that's gone from the AH is dropped after the round")
@@ -72,8 +96,8 @@ end
 
 function T.taking_a_hit_searches_then_buys_within_its_max(ns)
   setup()
-  ns.sniperStart()
-  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED"); fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED"); fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
+  press(ns.sniperStart)
+  readAllPages(ns)
   ns.shell.go("Snipe")
   expectEq(ns.ah.currentTab(), "Snipe")
   local top = ns.sniper.hits[1]
@@ -89,27 +113,44 @@ function T.taking_a_hit_searches_then_buys_within_its_max(ns)
   expect(contains(MOCK.calls, "ConfirmCommoditiesPurchase " .. top.id .. " 3"), "confirmed")
 end
 
-function T.one_round_per_press_when_the_client_requires_it(ns)
+function T.a_forbidden_browse_stops_the_sniper_and_says_why(ns)
   setup()
-  MOCK.blockBrowse = true
-  ns.sniperStart()
-  expect(ns.sniper.manual and ns.sell.message:find("one AH query per press"), "switched to manual")
-  MOCK.blockBrowse = false
-  ns.shell.go("Snipe")
+  MOCK.forbid.SendBrowseQuery = true                         -- the client raises ADDON_ACTION_FORBIDDEN
+  press(ns.sniperStart)
+  expect(not ns.sniper.running and ns.sell.message:find("blocked the sniper"), tostring(ns.sell.message))
+  expect(GoldIntelDB.diagnostics.blocked[1].fn:find("SendBrowseQuery"), "recorded for /gi diag")
   local before = #MOCK.calls
-  advance(10)
-  expectEq(#MOCK.calls, before, "nothing runs on its own in manual mode")
+  advance(60)
+  expectEq(#MOCK.calls, before, "nothing retried on its own")
+  press(ns.sniperStart)
+  expectEq(#MOCK.calls, before, "not again this session")
+end
+
+function T.blocked_works_too_and_silence_times_out(ns)
+  setup()
+  MOCK.blockBrowse = true                                    -- ADDON_ACTION_BLOCKED (tainted call)
+  press(ns.sniperStart)
+  expect(not ns.sniper.running and ns.sniper.blocked, "stopped on BLOCKED as well")
+  ns.sniper.blocked = nil
+  MOCK.blockBrowse = false
+  MOCK.browse = {}
+  press(ns.sniperStart)                                      -- the query goes, the AH never answers
+  advance(11)
+  expect(ns.sniper.state == "error" and ns.sell.message:find("didn't answer"), tostring(ns.sell.message))
+  expectEq(count("SendBrowseQuery"), 2, "the timeout sends nothing")
+  ns.shell.go("Snipe")
   GoldIntel_NextAction()
-  expect(contains(MOCK.calls, "SendBrowseQuery "), "a press runs a round")
+  expectEq(count("SendBrowseQuery"), 3, "the next press tries again")
 end
 
 function T.right_click_ignores_an_item(ns)
   setup()
-  ns.sniperStart()
-  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED"); fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED"); fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
+  press(ns.sniperStart)
+  readAllPages(ns)
   ns.sniperIgnore(6000)
   for _, h in ipairs(ns.sniper.hits) do expect(h.id ~= 6000, "gone") end
-  fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED"); fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED"); fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
+  press(ns.sniperRound)
+  readAllPages(ns)
   for _, h in ipairs(ns.sniper.hits) do expect(h.id ~= 6000, "stays gone next round") end
   SlashCmdList.GOLDINTEL("snipe clear")
   expect(next(GoldIntelDB.settings.sniperIgnore) == nil, "cleared")
@@ -142,7 +183,7 @@ end
 
 function T.added_pages_use_the_event_payload_and_status_explains(ns)
   setup()
-  ns.sniperStart()
+  press(ns.sniperStart)
   local all = MOCK.browse
   MOCK.browse = { all[1], all[2] }
   fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")

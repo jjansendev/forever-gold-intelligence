@@ -15,7 +15,7 @@ local DEFAULTS = {
   tooltip = true, tooltipDemand = true, tooltipNeutral = true, tooltipCraft = true, tooltipVendor = true,
   sellJunk = true, neutralReminder = true, neutralStaleHours = 6, undercutWarning = true,
   tooltipVerdict = true, tooltipDisenchant = true, tooltipDrops = true, undercut1c = false, buyConfirmPct = 10,
-  autoRescan = true, sniperPct = 40, sniperRoi = 20, sniperMinProfit = 2000, sniperSound = true,
+  autoRescan = false, sniperPct = 40, sniperRoi = 20, sniperMinProfit = 2000, sniperSound = true,
   ahPanel = true, profPanel = true, minimap = { hide = false, angle = 205 },
 }
 

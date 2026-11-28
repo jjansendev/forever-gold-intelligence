@@ -1,7 +1,7 @@
 -- Gold Intel: core namespace, saved data, events, safe-call helpers.
--- Target: WoW: Forever 1.60.1 (TOC 16001). Lua 5.1. No network. Posts, cancels and buys auctions only
--- on your own press, one action per press (Selling.lua); otherwise the only action it takes for you is
--- selling grey junk at a vendor (optional, Helpers.lua).
+-- Target: WoW: Forever 1.60.1 (TOC 16001). Lua 5.1. No network. Every Auction House request (search,
+-- scan, sniper round, post, cancel, buy) and every vendor sale or mail it sends happens on your own
+-- press, one per press (Press.lua); nothing runs on a timer.
 local ADDON, ns = ...
 ns.VERSION = "0.10.10"
 ns.EXPORT_SCHEMA = 1
@@ -127,7 +127,9 @@ ns.on("ADDON_LOADED", function(_, name)
   -- a full scan of a big house is ~8 MB of saved data: 10 kept made /reload and logout slow
   if db.settings.keepScans == nil or db.settings.keepScans == 10 then db.settings.keepScans = 2 end
   if db.settings.promptSave == nil then db.settings.promptSave = true end
-  if db.settings.autoScan == nil then db.settings.autoScan = true end
+  -- autoScan now only reminds you that a full scan is available (you press to scan): off by default,
+  -- and switched off once for saves from before the one-press rule
+  if db.settings.pressRule ~= 1 then db.settings.autoScan, db.settings.pressRule = false, 1 end
   db.account = db.account or {}      -- account-wide state, e.g. lastReplicateT
   -- identifies this WoW account's saved data, so the app's "imported" note never prunes another account's
   if not db.accountKey then db.accountKey = string.format("%x-%x", ns.now(), math.random(0, 0x7fffffff)) end
