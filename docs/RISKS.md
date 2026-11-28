@@ -1,4 +1,4 @@
-# Risks and open questions (updated 2026-11-24)
+# Risks and open questions (updated 2026-11-28)
 
 | ID | Risk | Status / mitigation |
 |---|---|---|
@@ -14,7 +14,8 @@
 | R10 | auctionhouse.fyi terms not stated | Manual or limited reads only; check before scheduling. ⏳ N3 |
 | R11 | api.wowgoldfarms.com has no API docs | Excluded |
 | R12 | gold-forever/addon is all-rights-reserved | No code reused |
-| R13 | The build environment has no WoW client, Lua or package network | Stdlib core; Lua lint; in-client and live checks listed as release gates |
+| R13 | The build environment has no WoW client or package network | Stdlib core; the addon's Lua tests run against a WoW API mock (`tools/luarun.py`, Lua 5.4 while the client is 5.1); in-client and live checks listed as release gates |
+| R16 | Windows installers are not code-signed yet | Updates are checked against the published sha256; Authenticode verification is built in and turns on with the certificate thumbprint (`docs/WINDOWS.md`) |
 | R14 | Non-English clients: profession and zone names | The importer warns on unknown profession names; neutral-AH detection needs localisation (A8) |
 | R15 | The classic skill-up formula may not match Forever | Planner labels it; thresholds are never guessed |
 

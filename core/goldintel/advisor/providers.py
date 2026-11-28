@@ -229,10 +229,14 @@ class OllamaProvider(OpenAICompatibleProvider):
 
 
 def provider_from_settings(repo=None):
-    """Dashboard setting `llm` wins; environment variables are the fallback."""
+    """Dashboard setting `llm` wins; environment variables are the fallback. A cloud provider is used only
+    while cloud AI is allowed (privacy.cloud_llm, GOLDINTEL_NO_CLOUD_LLM; GI-086)."""
+    from ..privacy import cloud_llm_allowed, is_cloud
     cfg = (repo.get_setting("llm") if repo is not None else None) or {}
     p = (cfg.get("provider") or os.environ.get("GOLDINTEL_LLM_PROVIDER", "none")).lower()
     model = cfg.get("model") or None
+    if is_cloud(p) and not cloud_llm_allowed(repo):
+        return None
     if p == "ollama":
         return OllamaProvider(model=model, url=cfg.get("url"))
     if p == "anthropic":
@@ -244,9 +248,14 @@ def provider_from_settings(repo=None):
 
 def provider_status(repo, status_http: HttpClient | None = None) -> dict:
     """What the advisor will use, and for Ollama whether it is running and the model installed."""
+    from ..privacy import CLOUD_LLM_DISCLOSURE, cloud_llm_allowed, is_cloud
     cfg = repo.get_setting("llm") or {}
     p = (cfg.get("provider") or os.environ.get("GOLDINTEL_LLM_PROVIDER", "none")).lower()
-    out = {"provider": p, "model": cfg.get("model"), "ready": p == "none", "note": ""}
+    out = {"provider": p, "model": cfg.get("model"), "ready": p == "none", "note": "",
+           "cloud": is_cloud(p), "cloud_allowed": cloud_llm_allowed(repo), "disclosure": CLOUD_LLM_DISCLOSURE}
+    if is_cloud(p) and not out["cloud_allowed"]:
+        out["note"] = "Cloud AI providers are turned off (privacy): the advisor uses its rule-based answers."
+        return out
     if p == "ollama":
         prov = OllamaProvider(model=cfg.get("model"), url=cfg.get("url"), status_http=status_http)
         out["model"] = prov.model
@@ -274,6 +283,8 @@ def provider_status(repo, status_http: HttpClient | None = None) -> dict:
 
 def provider_from_env():
     p = os.environ.get("GOLDINTEL_LLM_PROVIDER", "none").lower()
+    if p in ("anthropic", "openai") and os.environ.get("GOLDINTEL_NO_CLOUD_LLM") == "1":
+        return None
     if p == "anthropic":
         return AnthropicProvider()
     if p == "openai":

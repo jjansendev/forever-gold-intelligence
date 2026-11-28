@@ -16,7 +16,6 @@ swapped in one transaction (GI-024).
 """
 from __future__ import annotations
 
-import gzip
 import hashlib
 import json
 import logging

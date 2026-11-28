@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol, Sequence
 
-from ..market.history import DAY_MS, HistoryService, epoch_day
+from ..market.history import DAY_MS, HistoryService
 from ..models import make_item_key
 
 

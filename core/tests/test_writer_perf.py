@@ -5,7 +5,6 @@ byte-bounded memo, migrate-without-write, the (batch_id, auction_ref) index on o
 query-plan checks, the debounced/yielding warmer and the warm process."""
 import json
 import os
-import shutil
 import sqlite3
 import subprocess
 import sys

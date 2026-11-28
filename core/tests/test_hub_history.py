@@ -4,7 +4,6 @@ import gzip
 import json
 import random
 
-import pytest
 
 from goldintel.db.repository import SQLiteRepository
 from goldintel.market import demand

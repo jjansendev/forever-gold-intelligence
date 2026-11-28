@@ -11,6 +11,10 @@ services:
     disk:
       name: data
       mountPath: /data
+      # GI-092: 1 GB is too small for a long-running database: measured databases are 1.4-1.7 GB after a
+      # few weeks and grow with every hourly snapshot (about 4.5 GB at 16 M observations). Render bills
+      # per GB, so choose it yourself: 10 GB is a comfortable start; the disk can grow later but not
+      # shrink. When it fills up SQLite writes fail (imports and syncs stop; reads keep working).
       sizeGB: 1
     envVars:
       - key: GOLDINTEL_API_TOKEN

@@ -1,6 +1,6 @@
 # Forever Gold Intelligence — Architecture
 
-Status: **v0.2 (2026-11-24), as built.** Facts about the game and data sources were checked on 2026-11-24 and are listed with their sources in §2. Anything not verified is marked **UNVERIFIED** and tracked in `RISKS.md`.
+Status: **as built (revised 2026-11-28 against the code).** The version is the addon TOC's (the one version source, §6). Facts about the game and data sources were checked on 2026-11-24 and are listed with their sources in §2. Anything not verified is marked **UNVERIFIED** and tracked in `RISKS.md`.
 
 ---
 
@@ -11,7 +11,7 @@ Status: **v0.2 (2026-11-24), as built.** Facts about the game and data sources w
 **Principles (enforced in code and tests):**
 1. **No fabricated data.** Missing prices, recipes, drop rates and coordinates stay missing. Estimates are labelled as estimates, with their assumptions listed.
 2. **Provenance on every number:** `source`, `observed_at`, `market_id` and `confidence`.
-3. **Raw observations are append-only.** Daily aggregates can be rebuilt from them.
+3. **Raw observations are kept for a limited time; daily aggregates are kept.** Raw listings are deleted after `GOLDINTEL_RAW_RETENTION_DAYS` (default 21) and Blizzard snapshots after `GOLDINTEL_BLIZZARD_RETENTION_DAYS` (default 4; they are paired for demand when imported), see `maintenance.py`. Daily aggregates (`price_daily`) are kept and are never replaced by one built from fewer snapshots, so a day can be rebuilt from raw rows only within the retention window.
 4. **Stale data is never shown as current.** A stale price comes back as `value=None` with `last_value` filled in.
 5. **Integer copper** for all money.
 6. **Respect the client and the ToS.** The addon records and displays. It buys, posts and cancels only on your press, one action per press, never on a timer; the one thing it does for you is sell grey junk at a vendor, which you can turn off. No memory reading, no network from the addon: the app passes prices in through `GoldIntelData.lua`, which WoW loads at login and reload.
@@ -37,14 +37,15 @@ Status: **v0.2 (2026-11-24), as built.** Facts about the game and data sources w
 ```
 WoW: Forever client
   addon/GoldIntel (Lua, TOC 16001): Diagnostics · Collectors · Scanner · Farming · UI
-      └─ SavedVariables GoldIntel.lua (export schema v1), written on logout or /reload
+      └─ SavedVariables GoldIntel.lua (export schema 2; the importer reads 1 and 2), written on logout or /reload
+      ◄─ GoldIntelData.lua (prices, flips, cart, plans for the addon; v = 2), written by the app, read at login/reload
                  │
 core/goldintel (Python 3.11+, stdlib only)
-  companion/   svparser (safe Lua-data parser) · importer (idempotent) · watch
+  companion/   svparser (safe Lua-data parser) · importer (idempotent, one transaction per file) · autowatch
                · datafile (GoldIntelData.lua) · ingame/ (one section per in-game tab: docs/INGAME_TABS.md)
   sources/     http (retry, Retry-After) · blizzard (OAuth, ruleset houses) · hub (shared data repo: hourly
                snapshots from data-repo/fetch.py via GitHub Actions, sha256-checked) · community (ahfyi, Everloot)
-  ingest/      parsers → validate → dedup → batches        db/  schema.sql v2 · SQLiteRepository
+  ingest/      parsers → validate → dedup → batches        db/  schema.sql (baseline 6 + numbered steps) · SQLiteRepository
   market/      stats (outliers, floor value) · history (freshness, rollups, trends) · analysis (flags, demand est.)
   fees         5%/15% cut (verified) · deposit unknown unless observed or configured
   crafting/    profit (multi-output, break-even) · valuation (current/historical/user/vendor) · ranking · leveling
@@ -53,13 +54,16 @@ core/goldintel (Python 3.11+, stdlib only)
   ledger/      transactions · cross-source dedup · alt-transfer detection · analytics
   advisor/     read-only tools · grounding check · Anthropic/OpenAI-compatible providers · rule-based fallback
   services     facade used by the API and the advisor
-  api/server   stdlib HTTP JSON API + static dashboard (localhost only; token required otherwise)
-  cli          import-sv · watch · import-obs · sync-* · rollup · serve
+  api/server   stdlib HTTP JSON API (about 130 routes, docs/API.md) + static dashboard (localhost only; token required
+               otherwise) · remote (read-only LAN view) · warmproc (page pre-builder process)
+  workers      writer queue · post-commit jobs · hub/deal/data-file workers · supervisor · backup · appupdate
+  cli          import-sv · watch · import-obs · sync-blizzard/items/ahfyi/everloot/hub · rollup · rekey-variants ·
+               serve · selftest · backup
                  │
-web/ (plain JS, no build step): 12 sections + AI Advisor
+web/ (plain JS, no build step): 32 views, including the AI Advisor and Settings
 ```
 
-**Dependency rule:** `api/advisor → services → {crafting, flipping, farming, ledger} → market → db`. The engines are pure functions over dataclasses wherever practical.
+**Layering (intended, not enforced):** `api/advisor → services → {crafting, flipping, farming, ledger} → market → db`. In practice several engines and API handlers also run SQL directly through `repo.query`/`repo.conn` (about half of the modules contain SQL), and background work (syncs, backfills, the git updater) is started from `api/server.py`. Moving handler SQL into services and workers out of the API module is roadmap item P4-07. The engines are pure functions over dataclasses wherever practical.
 
 **Deviations from the draft plan, and why:** FastAPI and React were planned, but this environment has no package network. So the API uses `http.server` and the dashboard is plain JS. Both are dependency-free and fully tested. The FastAPI/React upgrade path is unchanged, because routes and payloads are framework-neutral.
 
@@ -72,7 +76,7 @@ The canonical ID is `forever.{region}.{ruleset}.{faction}`. Blizzard houses are 
 - **Market value** is the quantity-weighted mean of the cheapest 15% of units, after removing outliers. Outliers are found with a unit-weighted modified z-score on log price; a near-zero MAD triggers a 10× fallback rule. One listing can never set the market value.
 - **Freshness windows:** Blizzard 2 h, addon/ahfyi 6 h, files and manual entries 24 h. An item missing from a *newer complete scan of the same source and scope* is reported as possibly sold out.
 - **Confidence** = source reliability × sample factor × depth × age, and is shown with its components.
-- **Demand** is estimated: units disappearing with ≥12 h left between Blizzard snapshots, which counts sales *or* cancellations. It is an upper bound.
+- **Demand** is estimated from consecutive Blizzard snapshots of the same house (`market/demand.py`, `market/expiry.py`, `market/calibration.py`): listings that vanished sooner than they could have expired count as bought or cancelled with weights calibrated against your own auction mail, days are combined by a Gamma-Poisson filter into a middle estimate, an 80% range and a trust label (details in `USER_GUIDE.md`). Without Blizzard data it compares your own full scans and is an upper bound.
 
 ### Recipes (risk R3, resolved)
 Recipes come from the addon's `GetRecipeSchematic` capture for the user's own characters. They are stored as `source=addon:GetRecipeSchematic`, `verification=confirmed`. Skill-colour thresholds are never guessed: the planner excludes recipes without them and tells you why.
@@ -134,8 +138,17 @@ Measured with `tools/make_perf_db.py` (2,500 items, two faction houses hourly wi
   `api/server.py` `WORKER_SWITCHES`); `GOLDINTEL_WARM_PROCESS=0` keeps the warmer in-process.
 
 ## 5. Security
-- The server binds to localhost. Any other bind requires `GOLDINTEL_API_TOKEN`, checked with a constant-time comparison.
+- The server binds to localhost. Any other bind requires `GOLDINTEL_API_TOKEN`, checked with a constant-time comparison. Requests are checked for the Host header and, for writes, the Origin/`Sec-Fetch-Site` (CSRF tests in `test_csrf.py`).
 - Request bodies are capped, JSON is validated, SQL is always parameterised, and static files are served from `web/` only (path-traversal tests included).
 - SavedVariables are parsed by a whitelist data parser that never executes code, with size, depth and node limits and fuzz tests.
-- Secrets come from environment variables only. URLs are redacted in logs, and the Blizzard token is sent in a header, never in a URL.
+- Secrets: API keys are entered in Settings and kept in the macOS login Keychain (saved through `security -i` on stdin, so the value is never on a command line) or in the private `settings.env` (written atomically, permissions 600). They are never stored in the database or returned by the API.
+- Logs mask key values, Discord webhook tokens, `Bearer`/`token=` credentials, the home folder and WoW account folder names (`logsetup.py`). New databases, log files and the in-game data file are created owner-only (600).
+- The remote (LAN) view is off by default, read-only, binds the private LAN address only, pairs with an 8-digit PIN that expires after 10 minutes, and limits pairing attempts per device. It is plain HTTP: use it only on a home network you trust (`api/remote.py`).
 - The dashboard inserts data with `textContent` only, and the CSP is `default-src 'self'`.
+- Windows updates are checked against the published sha256 and, once a signing certificate is configured, against its Authenticode signature (fails closed; `docs/WINDOWS.md`). Mac updates can require signed tags (`GOLDINTEL_UPDATE_REQUIRE_SIGNED=1`).
+- What leaves the computer: `PRIVACY.md`.
+
+## 6. Operations
+- **Logging** (`logsetup.py`): every line is timestamped. The Mac service writes `~/Library/Logs/GoldIntel/server.log` itself (`GOLDINTEL_LOG_FILE`), rotated at 2 MB with 5 old files kept (`GOLDINTEL_LOG_MAX_MB`, `GOLDINTEL_LOG_KEEP`); output from before logging starts goes to `console.log`. Windows: `%LOCALAPPDATA%\GoldIntel\logs\server.log`, 2 MB × 3.
+- **One version**: the addon TOC's `## Version:` line. Core.lua's `ns.VERSION` and `core/pyproject.toml` are checked against it (`tools/check_version.py`, `--write` syncs them); the server header, `/api/version` (`app_version`, `addon_version`), the HTTP User-Agent and the Mac app bundle read it at run or install time. Windows releases start from it (`windows/release_decide.sh`); a Windows-only fix without an addon change is the next patch number.
+- **CI** (`.github/workflows/ci.yml`): pytest on 3.11 and 3.12, the addon's Lua tests with liblua 5.4 required, `ruff check .` (rule set F), the mypy ratchet (`tools/mypy_ratchet.py`: only errors missing from `core/mypy-baseline.txt` fail), the version check and the API reference check (`tools/gen_api_docs.py --check`).

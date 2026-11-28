@@ -21,6 +21,7 @@ Generate a token with `python3 -c "import secrets; print(secrets.token_urlsafe(3
 1. New → **Blueprint** → choose this GitHub repo. Render reads `render.yaml`.
 2. Fill in the prompted secrets. `GOLDINTEL_API_TOKEN` is generated for you; copy it from the service's Environment tab.
 3. Check that the plan in `render.yaml` supports persistent disks, and change it if Render asks you to.
+4. **Disk size:** `render.yaml` asks for 1 GB, which is too small for long use: databases measured 1.4–1.7 GB after a few weeks and grow with every hourly snapshot (about 4.5 GB at 16 M observations). Render bills per GB; 10 GB is a comfortable start. A disk can grow later but not shrink. When it is full, SQLite writes fail: imports and syncs stop, reading keeps working. Shorter raw retention keeps it smaller (`GOLDINTEL_RAW_RETENTION_DAYS`, default 21; `GOLDINTEL_BLIZZARD_RETENTION_DAYS`, default 4).
 
 ## Railway
 1. New Project → **Deploy from GitHub repo** → choose this repo. Railway detects the `Dockerfile`.
@@ -42,3 +43,5 @@ The addon writes `GoldIntel.lua` on your PC. Send it to the hosted app in either
 - All `/api/*` routes require `Authorization: Bearer <token>`. Only `/healthz` is open, and it returns `{"ok": true}` and nothing else.
 - Keep the token secret. Anyone with it can read your character, ledger and market data.
 - Back up `/data/goldintel.db` occasionally; volume snapshots are host-specific.
+- In hosted mode error responses carry no file names or line numbers; details go to the service log (stdout, timestamped, secrets masked).
+- The container runs as root so a freshly mounted volume is writable without extra setup (GI-110, accepted for now: the image holds only this app). TLS is the host's (Render and Railway serve HTTPS).

@@ -1,15 +1,24 @@
 """Read-only remote view: open the dashboard on a phone or tablet on your home network.
 
 Off by default. When turned on in Settings, a second listener (port 8766, GOLDINTEL_REMOTE_PORT) serves
-the dashboard to your local network. A device pairs once with a 6-digit PIN shown in Settings and then
+the dashboard to your local network. A device pairs once with an 8-digit PIN shown in Settings and then
 gets a long random cookie. Remote devices can only READ: every POST is refused (except pairing), as are
 API keys/settings endpoints. Turning it off (or making a new PIN) unpairs every device.
+
+Hardening (GI-027):
+  * the listener binds the computer's LAN address only (not 0.0.0.0), and only when that address is a
+    private one (192.168.x, 10.x, 172.16-31.x, link-local); GOLDINTEL_REMOTE_BIND overrides the address
+    (e.g. 0.0.0.0 to listen everywhere, at your own risk). Requests from public addresses are refused;
+  * the PIN expires GOLDINTEL_REMOTE_PIN_MINUTES (default 10) after it is shown; "New PIN" makes another;
+    devices paired before it expired stay paired (a new PIN unpairs all of them);
+  * pairing is limited per device and overall (below);
+  * plain HTTP, no TLS: see PLAIN_HTTP_WARNING; use it only on a home network you trust.
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
-import json
+import ipaddress
 import logging
 import os
 import secrets
@@ -23,6 +32,11 @@ from .httpguard import SECURITY_HEADERS
 
 log = logging.getLogger("goldintel.remote")
 PORT = int(os.environ.get("GOLDINTEL_REMOTE_PORT", "8766"))
+PIN_DIGITS = 8
+try:
+    PIN_TTL_S = max(60.0, float(os.environ.get("GOLDINTEL_REMOTE_PIN_MINUTES", "10")) * 60)
+except ValueError:
+    PIN_TTL_S = 600.0
 BLOCKED_GET = ("/api/secrets", "/api/alert-settings", "/api/advisor", "/api/csrf")
 # pairing attempts: per device (IP) 5 a minute and 20 failures an hour before a 1 h lockout, so a
 # guesser on the network can neither brute-force the PIN quickly nor lock the owner out; plus a
@@ -37,7 +51,7 @@ text-align:center;letter-spacing:.3em;padding:8px;border-radius:8px;border:1px s
 button{margin-top:14px;font-size:16px;padding:8px 22px;border-radius:8px;border:0;background:#d4af37;color:#111}
 h1{color:#d4af37;font-size:22px}p{color:#8a93a6}</style></head><body><form method="post" action="/remote/pair">
 <h1>Gold Intel</h1><p>Enter the PIN shown on your Mac<br>(Settings → Remote view)</p>
-<input name="pin" inputmode="numeric" maxlength="6" autofocus><br><button>Pair this device</button>%s</form></body></html>"""
+<input name="pin" inputmode="numeric" maxlength="8" autofocus><br><button>Pair this device</button>%s</form></body></html>"""
 
 
 def lan_ip() -> str | None:
@@ -47,6 +61,30 @@ def lan_ip() -> str | None:
             return s.getsockname()[0]
     except OSError:
         return None
+
+
+def private_address(ip: str | None) -> bool:
+    """Loopback, RFC 1918, link-local or unique-local: an address that is not reachable from the internet."""
+    try:
+        a = ipaddress.ip_address((ip or "").split("%")[0])
+    except ValueError:
+        return False
+    if a.version == 6 and a.ipv4_mapped:
+        a = a.ipv4_mapped
+    return a.is_private or a.is_loopback or a.is_link_local
+
+
+def bind_address() -> str | None:
+    """Where the remote view listens: GOLDINTEL_REMOTE_BIND, else the LAN address when it's private."""
+    forced = os.environ.get("GOLDINTEL_REMOTE_BIND", "").strip()
+    if forced:
+        return forced
+    ip = lan_ip()
+    return ip if ip and private_address(ip) else None
+
+
+def new_pin() -> str:
+    return f"{secrets.randbelow(10 ** PIN_DIGITS):0{PIN_DIGITS}d}"
 
 
 def _h(pin: str) -> str:
@@ -91,17 +129,31 @@ class RemoteControl:
 
     def status(self, repo) -> dict:
         c = self.cfg(repo)
-        ip = lan_ip()
-        return {"enabled": bool(c.get("enabled")), "running": RemoteControl.server is not None,
+        srv = RemoteControl.server
+        addr = srv.server_address[0] if srv is not None else bind_address()
+        ip = addr.decode() if isinstance(addr, bytes) else addr
+        if ip in ("0.0.0.0", "::", None):
+            ip = lan_ip()
+        exp = c.get("pin_expires")
+        return {"enabled": bool(c.get("enabled")), "running": srv is not None,
                 "url": f"http://{ip}:{PORT}/" if ip else None, "paired_devices": len(c.get("tokens") or []),
-                "port": PORT, "warning": PLAIN_HTTP_WARNING}
+                "port": PORT, "warning": PLAIN_HTTP_WARNING,
+                "pin_expires_at": int(exp * 1000) if exp else None,
+                "pin_active": bool(exp and exp > time.time()),
+                "bind_note": (None if bind_address() else
+                              "No private network address found: the remote view only listens on a home/LAN network.")}
+
+    def _fresh_pin(self, c: dict) -> str:
+        pin = new_pin()
+        c.update(pin_hash=_h(pin), pin_expires=time.time() + PIN_TTL_S)
+        return pin
 
     def enable(self, repo, on: bool) -> dict:
         c = self.cfg(repo)
         pin = None
         if on and not c.get("enabled"):
-            pin = f"{secrets.randbelow(10**6):06d}"
-            c = {"enabled": True, "pin_hash": _h(pin), "tokens": []}
+            c = {"enabled": True, "tokens": []}
+            pin = self._fresh_pin(c)
         elif not on:
             c = {"enabled": False}
         repo.set_setting("remote", c)
@@ -112,21 +164,25 @@ class RemoteControl:
         c = self.cfg(repo)
         if not c.get("enabled"):
             raise ValueError("turn the remote view on first")
-        pin = f"{secrets.randbelow(10**6):06d}"
-        c.update(pin_hash=_h(pin), tokens=[])
+        pin = self._fresh_pin(c)
+        c["tokens"] = []
         repo.set_setting("remote", c)
         return {**self.status(repo), "pin": pin}
 
     def apply(self, repo) -> None:
         on = bool(self.cfg(repo).get("enabled"))
         if on and RemoteControl.server is None:
+            host = bind_address()
+            if host is None:
+                log.warning("remote view not started: no private (home network) address on this computer")
+                return
             try:
-                RemoteControl.server = ThreadingHTTPServer(("0.0.0.0", PORT), self.handler())
+                RemoteControl.server = ThreadingHTTPServer((host, PORT), self.handler())
             except OSError as e:
-                log.error("remote view could not start on port %s: %s", PORT, e)
+                log.error("remote view could not start on %s:%s: %s", host, PORT, e)
                 return
             threading.Thread(target=RemoteControl.server.serve_forever, name="goldintel-remote", daemon=True).start()
-            log.info("remote view on port %s", PORT)
+            log.info("remote view on %s:%s (LAN only)", host, PORT)
         elif not on and RemoteControl.server is not None:
             srv, RemoteControl.server = RemoteControl.server, None
             threading.Thread(target=srv.shutdown, daemon=True).start()
@@ -156,7 +212,13 @@ class RemoteControl:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _public_client(self) -> bool:
+                ip = self.client_address[0] if self.client_address else None
+                return not private_address(ip) and not os.environ.get("GOLDINTEL_REMOTE_BIND")
+
             def do_GET(self):  # noqa: N802
+                if self._public_client():
+                    return self._send(403, b"the remote view answers only on your home network", "text/plain")
                 if not rc.cfg(rc.app.services().repo).get("enabled"):
                     return self._send(404, b"not found", "text/plain")
                 path = urllib.parse.urlsplit(self.path).path
@@ -171,6 +233,8 @@ class RemoteControl:
                 c = rc.cfg(repo)
                 if urllib.parse.urlsplit(self.path).path != "/remote/pair" or not c.get("enabled"):
                     return self._send(403, b'{"error":"the remote view is read-only"}')
+                if self._public_client():
+                    return self._send(403, b"the remote view answers only on your home network", "text/plain")
                 ip = self.client_address[0] if self.client_address else "?"
                 if not RemoteControl.pair_allowed(ip, time.monotonic()):
                     return self._page(429, PAIR_PAGE % "<p>Too many attempts from this device. Wait a while.</p>")
@@ -183,6 +247,9 @@ class RemoteControl:
                 pin = (form.get("pin") or [""])[0].strip()
                 if not (pin.isdigit() and hmac.compare_digest(_h(pin), c.get("pin_hash") or "")):
                     return self._page(401, PAIR_PAGE % "<p>Wrong PIN.</p>")
+                if not (c.get("pin_expires") or 0) > time.time():     # expired, or set before PINs expired
+                    return self._page(401, PAIR_PAGE % "<p>This PIN has expired. Make a new one in Settings → "
+                                                        "Remote view.</p>")
                 RemoteControl.pair_succeeded(ip)
                 token = secrets.token_urlsafe(32)
                 c.setdefault("tokens", []).append(hashlib.sha256(token.encode()).hexdigest())

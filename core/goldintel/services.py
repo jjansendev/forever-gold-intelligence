@@ -9,7 +9,7 @@ import threading
 import time
 from statistics import median
 
-from .crafting.leveling import SkillBands, plan as level_plan
+from .crafting.leveling import SkillBands
 from .crafting.ranking import rank
 from .crafting.valuation import (BuyQuoteProvider, Cheapest, CraftedCost, CurrentMarketProvider, FirstAvailable,
                                  HistoricalProvider, SellQuoteProvider, UserCostProvider, VendorProvider)
@@ -21,7 +21,7 @@ from .ledger import ledger
 from .market.analysis import depth_costs, analyse_item, current_listings
 from .market.history import DAY_MS, HistoryService, epoch_day
 from .market.quote import TrustModel, combine as combine_quotes
-from .trust_rows import farm_trust, snapshot_trust
+from .trust_rows import farm_trust
 from .models import split_item_key
 
 FEES = FeeModel()
@@ -1265,7 +1265,6 @@ class Services:
         import math
         from collections import Counter
         from .crafting.shuffle import Price, ShuffleEngine
-        from .market.analysis import depth_costs
         now = self.clock()
         cut = cut_rate(self.house_type(market_id))
         all_recipes = {r.recipe_id: r for r in self.repo.recipes()}
@@ -1589,9 +1588,7 @@ class Services:
                  plan_filter: dict | None = None) -> dict:
         """capital (copper): units per row are what that much gold buys; also returns a plan that
         splits it across rows (best return per gold first, at most max_share of it per item)."""
-        import re
-        from collections import Counter
-        from .flipping.crossah import MIN_ROI, evaluate_cross, plan_capital
+        from .flipping.crossah import MIN_ROI
         roi = MIN_ROI if min_roi is None else min_roi
         if capital is not None and capital <= 0:
             capital = None
@@ -2054,7 +2051,6 @@ class Services:
         import json as _json
 
         from .crafting.levelguide import MINING_NODES_SOURCE, Candidate, mining_nodes, route
-        from .crafting.leveling import SkillBands
         from .crafting.profit import Output, Reagent, Recipe
         exclude = set(exclude or ())
         rows = self.repo.query("SELECT * FROM recipe_catalog WHERE lower(profession)=lower(?)", (profession,))

@@ -5,7 +5,7 @@ profit fields are None. It never treats a missing price as zero."""
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from ..fees import FeeModel, quote
 from ..fees import cut_rate as _cut_rate

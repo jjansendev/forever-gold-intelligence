@@ -1,12 +1,10 @@
 """Kalman-filter forecasts (market/forecast.py) and swing trades built on them."""
-import json
 import math
 import random
 
 import pytest
 
 from goldintel.market import forecast as F
-from goldintel.market.analysis import analyse_item
 from goldintel.market.history import DAY_MS, epoch_day
 from goldintel.services import Services
 

@@ -3,7 +3,6 @@ P2-09, P2-10). Includes the replay of every historical schema.sql in git history
 import sqlite3
 import subprocess
 import sys
-import types
 from pathlib import Path
 
 import pytest

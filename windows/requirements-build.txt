@@ -1,0 +1,3 @@
+# Hash-locked build dependencies: NOT GENERATED YET (no internet access where this was prepared).
+# Run `python tools/lock_build_deps.py` once and commit the result; until then the workflow installs the
+# exact versions in requirements-build.in without hash checking and prints a warning.

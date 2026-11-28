@@ -6,7 +6,7 @@ from goldintel.flipping.engine import STRATEGIES, evaluate_flip
 from goldintel.fees import FeeModel
 from goldintel.ingest.service import IngestService
 from goldintel.market.analysis import analyse_item
-from goldintel.market.history import DAY_MS, HistoryService, epoch_day
+from goldintel.market.history import HistoryService, epoch_day
 from goldintel.markets import canonical_market, provisional_blizzard_house
 from goldintel.sources.backfill import ahfyi_market, candidates, run_backfill
 from goldintel.sources.http import HttpClient, Response

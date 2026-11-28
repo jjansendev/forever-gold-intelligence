@@ -1,13 +1,15 @@
-# Release checklist — v0.2.0
+# Release checklist
 
-**Verdict: NOT production-ready.** Everything that could be verified in the build environment passes. Several critical checks need a real WoW: Forever client or live API credentials, and are still **open**. This build is suitable for personal testing with the caveats below.
+**Verdict: beta for personal use; a broader release still needs the open checks below** (and the audit's release gates:
+`AUDIT_MASTER_REPORT.md` §8). The version being released is the addon TOC's (`python3 tools/check_version.py`).
 
-## Automated (verified 2026-11-24)
+## Automated (every push: `.github/workflows/ci.yml`; counts as of 2026-11-28)
 | # | Check | Result |
 |---|---|---|
-| T1 | `pytest` — 107 tests: AH prices, fees, deposits, crafting (multi-output, price changes, missing data), farming GPH, flips/investments, history/volatility, ledger, imports, dedup, characters, API, advisor, security | ✅ pass |
+| T1 | `python3 -m pytest -q core/tests` (about 780 tests: prices, fees, deposits, demand, crafting, farming, flips, ledger, imports and migrations, workers, API routes, advisor, security, privacy, logging, version, docs) and `python3 tools/luarun.py` (about 180 addon tests in Lua 5.4 with a WoW API mock) | run in CI; a red run blocks the Windows build |
+| T1b | `ruff check .` (rule set F) clean; `tools/mypy_ratchet.py` no new type errors; `tools/check_version.py`; `tools/gen_api_docs.py --check` | run in CI |
 | T2 | End to end: addon SavedVariables → companion → DB → engines → API (`test_e2e_perf.py`) | ✅ pass |
-| T3 | Dashboard: all 13 sections load with no console errors (`tools/ui_smoke.js`, sample DB) | ✅ pass |
+| T3 | Dashboard: all 32 views load with no console errors (`tools/ui_smoke.js`, sample DB; manual, needs Playwright) | run before a release |
 | T4 | Calculations checked against hand-worked examples (smelt profit/ROI/break-even, multi-output break-even, flip 20@15c → 80c, allocation caps, leveling expected cost) | ✅ pass |
 | T5 | Performance: 70,000-auction house (6.8 MB) imports in ~0.9 s (budget 10 s); 1,500-item daily rollup ~1 s; overview 0.05 s on the sample DB | ✅ pass |
 | T6 | Security: hostile SavedVariables rejected (code, deep nesting, bad escapes, 3,000-case fuzz); path traversal blocked; token auth with constant-time compare; refuses a public bind without a token; secrets kept out of URLs and logs | ✅ pass |
@@ -53,6 +55,14 @@ One-press rule and server confirmations (addon; audit §6.3). The addon gates ev
 | N5 | Advisor with a real model: answers cite tool data and the grounding check reports zero unverified amounts on 10 test questions |
 | N6 | Deposit: compare `C_AuctionHouse.CalculateCommodityDeposit` / `CalculateItemDeposit` on a few items against the configured model |
 
+## Open — release engineering (needs the maintainer)
+| # | Check |
+|---|---|
+| R1 | Windows code signing (GI-026): certificate bought and configured (`docs/WINDOWS.md` → Signing); one signed release published; an installed copy updates to it |
+| R2 | `windows/requirements-build.txt` generated with hashes (`python tools/lock_build_deps.py`) and committed |
+| R3 | GitHub Actions pinned by commit SHA (now by tag) |
+| R4 | macOS: Keychain save through `security -i` confirmed on a Mac (Settings → API keys: save a key, then `security find-generic-password -s GoldIntel -a <KEY> -w` shows it; `ps` never shows it) |
+
 ## Open — hosted deployment
 | # | Check |
 |---|---|
@@ -67,3 +77,4 @@ One-press rule and server confirmations (addon; audit §6.3). The addon gates ev
 - Realized sales aren't yet matched to farming sessions ("Realized: not matched yet").
 - Item icons aren't shown (quality-coloured names instead).
 - The dashboard is plain JS and the API is stdlib, chosen deliberately for zero dependencies (see ARCHITECTURE §3).
+- The remote (LAN) view is plain HTTP (no TLS): trusted home networks only.

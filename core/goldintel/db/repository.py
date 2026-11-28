@@ -1,8 +1,8 @@
-"""Repository abstraction. Engines depend on the `Repository` protocol only; SQLiteRepository
-is the first implementation. SQL is kept to the portable subset (plus INSERT OR IGNORE,
-isolated in `_insert_ignore`) so a PostgreSQL implementation can follow."""
+"""Repository: SQLiteRepository and the `Repository` protocol. Many engines and API handlers also run
+SQLite SQL directly through `repo.query` / `repo.conn` (GI-058: the protocol alone isn't the boundary)."""
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 import time
@@ -127,6 +127,16 @@ import threading as _threading
 import weakref as _weakref
 
 _OPEN = _weakref.WeakSet()
+
+
+def _make_private(path: str) -> None:
+    """chmod 600 a database file this process just created (SQLite creates it with the umask, usually 644)."""
+    try:
+        if not os.path.exists(path):
+            open(path, "ab").close()
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
 _WRITE_WORDS = ("INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "DROP", "ALTER", "BEGIN")
 LOCK_WARN_S = 45
 
@@ -191,7 +201,10 @@ class SQLiteRepository(AppRepoMixin):
         self.path = str(path)
         # Cache identity: the file for on-disk databases (shared by all threads), unique for in-memory ones.
         self.cache_id = self.path if self.path != ":memory:" else f"mem:{next(_MEM_IDS)}"
+        new_file = self.path != ":memory:" and not self.path.startswith("file:") and not os.path.exists(self.path)
         self.conn = sqlite3.connect(str(path), timeout=60)
+        if new_file:
+            _make_private(self.path)            # your sales, gold and characters: owner-only (GI-086)
         self.conn.row_factory = sqlite3.Row
         if self.path != ":memory:":
             _watch(self)
@@ -233,8 +246,6 @@ class SQLiteRepository(AppRepoMixin):
         c = self.conn
         if c.in_transaction:
             c.commit()
-        existed = c.execute("SELECT 1 FROM sqlite_master WHERE name='schema_migrations'").fetchone() is not None
-        before = c.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0] if existed else None
         self._recover_rebuilds(sql)                     # a rebuild interrupted by an older version (GI-089)
         c.executescript(sql)
         from ..world_maps import seed as seed_maps

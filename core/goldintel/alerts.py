@@ -253,7 +253,8 @@ def notify(repo, deals: list[dict], *, runner=subprocess.run, poster=None) -> li
                     headers={"content-type": "application/json"})
             sent.append("discord")
         except Exception as e:  # noqa: BLE001
-            log.warning("discord webhook failed: %s", e)
+            from .logsetup import redact
+            log.warning("discord webhook failed: %s", redact(str(e)))   # never the URL's token (GI-085)
     for d in deals:
         repo.conn.execute("UPDATE deal_alert SET notified=? WHERE alert_key=?", (",".join(sent), d["alert_key"]))
     repo.commit()
