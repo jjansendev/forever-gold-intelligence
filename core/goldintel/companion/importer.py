@@ -3,14 +3,18 @@
 Idempotent: re-importing the same file changes nothing (scan batches are hashed, money events
 carry (character, seq, t) refs, sessions carry their addon id). Every row keeps source 'addon'.
 
-Atomic (GI-011): the file is parsed completely first, then written in ONE transaction. Each section
-(and each scan) runs in its own savepoint: a section that fails is rolled back alone and reported,
-a scan that can't be stored is skipped and named in the ack's skip list. Nothing is committed
-half-way, and a failure rolls back before any status is written.
+Atomic (GI-011, GI-023): the file is parsed completely first, then written in ONE transaction
+(BEGIN IMMEDIATE ... COMMIT). Each section and each scan runs in its own savepoint:
+  * a scan that can't be stored (e.g. a time ahead of the file's own save time, GI-023) is rolled
+    back alone, reported, and named in the ack's skip list: the rest of the file still imports;
+  * any other section that raises rolls the WHOLE import back (all or nothing), and only then is the
+    status written (last_addon_import + the in-game receipt name the failed section).
+Helpers that commit on their own (write_batch, upsert_market, set_setting, ...) write into the
+import's transaction while it runs (_NoCommitConn).
 
 Honest ack (GI-001): the addon deletes records the app acknowledged. The ack names the save it
-covers (t = savedAt) and the scans it did NOT store (skip); when any non-scan section failed the
-ack is not advanced at all, so the addon keeps everything for the next import.
+covers (t = savedAt) and the scans it did NOT store (skip); a failed import writes no ack, so the
+addon keeps everything for the next try.
 """
 from __future__ import annotations
 
@@ -137,6 +141,14 @@ class _NoCommitConn:
         setattr(self._real, name, value)
 
 
+class ImportSectionError(ValueError):
+    """A section of the file could not be imported: the whole import was rolled back."""
+
+    def __init__(self, section: str, msg: str) -> None:
+        super().__init__(f"{section}: {msg}")
+        self.section = section
+
+
 class _Atomic:
     def __init__(self, repo, rep: ImportReport) -> None:
         self.repo, self.rep = repo, rep
@@ -152,7 +164,8 @@ class _Atomic:
         self.repo.conn = self.proxy
 
     def section(self, name: str, fn, *args, scan: bool = False) -> bool:
-        """Run fn in a savepoint. False (and rolled back) when it raised; database errors abort the import."""
+        """Run fn in a savepoint. A scan that raises is rolled back alone (False: skipped and reported);
+        any other section that raises aborts the whole import (ImportSectionError names it)."""
         self.n += 1
         sp = f"gi_s{self.n}"
         self.real.execute(f"SAVEPOINT {sp}")
@@ -163,14 +176,15 @@ class _Atomic:
                 raise RuntimeError("a write inside this section was rolled back")
         except sqlite3.OperationalError:
             raise                                     # locked / disk full / I-O: the whole import is retried
-        except Exception as e:  # noqa: BLE001 - one bad section or scan must not cost the rest
-            self.real.execute(f"ROLLBACK TO {sp}")
-            self.real.execute(f"RELEASE {sp}")
+        except Exception as e:  # noqa: BLE001 - one bad scan must not cost the rest
             msg = f"{type(e).__name__}: {e}"[:300]
-            log.warning("import section %s failed: %s", name, msg)
             if not scan:
                 self.rep.sections[name] = f"failed: {msg}"
                 self.failed.append(name)
+                raise ImportSectionError(name, msg) from e
+            self.real.execute(f"ROLLBACK TO {sp}")
+            self.real.execute(f"RELEASE {sp}")
+            log.warning("import of %s failed: %s", name, msg)
             self.rep.warnings.append(f"{name}: not imported ({msg})")
             return False
         self.real.execute(f"RELEASE {sp}")
@@ -266,9 +280,14 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
         tx.commit()
     except BaseException as e:
         tx.rollback()                                   # first undo everything, then say what happened
+        err = f"{type(e).__name__}: {e}"[:300]
         try:
-            repo.set_setting("last_addon_import", {"at": t_import, "ok": False, "error": f"{type(e).__name__}: {e}"[:300],
-                                                   "report": rep.__dict__})
+            repo.set_setting("last_addon_import", {"at": t_import, "ok": False, "error": err, "report": rep.__dict__})
+            if account and not isinstance(e, sqlite3.OperationalError):
+                rc = repo.get_setting("sv_receipt", {}) or {}
+                rc[account] = {"t": t_import // 1000, "saved": saved or 0, "ok": 0, "scans": 0, "skipped": 0,
+                               "rows": 0, "mail": 0, "w": 1, "msg": f"import failed, nothing stored: {err}"[:120]}
+                repo.set_setting("sv_receipt", rc)
         except Exception:  # noqa: BLE001 - e.g. the database is locked: the error is raised anyway
             try:
                 repo.conn.rollback()
@@ -793,6 +812,7 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
         repo.conn.execute("INSERT INTO craft_log VALUES (?,?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET "
                           "crafts=MAX(crafts, excluded.crafts)", (cid, rid, n, _ms(t), f"{cid}|{rid}|{t}"))
     inv = _as_dict(c.get("inventory")) or {}
+    inv_seen = None
     for loc in ("bags", "bank", "auctions"):
         snap = inv.get(loc)
         items_in = _as_dict(snap.get("items")) if isinstance(snap, dict) else None
@@ -802,17 +822,26 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
         if t is None:
             missing("inventory")
             continue
+        if inv_seen is None:
+            inv_seen = repo.get_setting("inventory.seen") or {}
         items = {int(i): int(q) for i, q in items_in.items() if _int(i) and _int(q, 0) > 0}
+        sk = f"{cid}:{loc}"
         newest = repo.one("SELECT MAX(observed_at) t FROM inventory_snapshot WHERE character_id=? AND location=?",
                           (cid, loc))
-        if newest and newest["t"] is not None and newest["t"] > t:
-            older("inventory")              # history keeps it, but it is not the current state
-            repo.replace_inventory(cid, loc, items, t)
-            continue
-        if not items:          # e.g. all your auctions sold: the location is empty now
+        newest_t = (newest or {}).get("t") or 0
+        seen_t = _int(inv_seen.get(sk), 0) or 0
+        if max(newest_t, seen_t) > t:
+            older("inventory")              # an older file: not the current state (GI-032)
+            if items and newest_t >= seen_t:
+                repo.replace_inventory(cid, loc, items, t)   # kept as history (the newer snapshot stays latest)
+            continue                        # (after an emptied location, an older snapshot would bring it back)
+        if not items:          # e.g. all your auctions sold: the location is empty now (GI-010)
             repo.conn.execute("DELETE FROM inventory_snapshot WHERE character_id=? AND location=? AND observed_at<=?",
                               (cid, loc, t))
         repo.replace_inventory(cid, loc, items, t)
+        inv_seen[sk] = t
+    if inv_seen is not None:
+        repo.set_setting("inventory.seen", inv_seen)
     owned = _as_dict(c.get("owned")) or {}
     if owned:
         faction = (faction or "").lower()
