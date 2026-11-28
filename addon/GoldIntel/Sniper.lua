@@ -16,7 +16,6 @@ local SN = { running = false, hits = {}, byId = {}, round = 0, done = 0, manual 
              stats = { read = 0, priced = 0 } }
 ns.sniper = SN
 
-local CUT = { neutral = 0.15, horde = 0.05, alliance = 0.05 }
 local ANSWER_WAIT = 10                       -- seconds before a query without an answer counts as failed
 local function num(v) if type(v) == "number" and not ns.isSecret(v) then return v end end
 local function setting(k, d) local v = GoldIntelDB.settings[k]; if v == nil then return d end; return v end
@@ -60,13 +59,13 @@ function ns.snipeValue(itemID, price, qty)
   local e = D.item(itemID, here)
   local usual = e and (e.med or e.mv)
   if kinds.resale ~= false and usual and e.dpd and e.dpd >= 1 and price <= usual * (1 - setting("sniperPct", 40) / 100) then
-    consider("resale", usual * (1 - (CUT[here] or 0.05)), "here", usual)
+    consider("resale", usual * (1 - D.cutRate(here)), "here", usual)
   end
   local other = here == "neutral" and D.playerKind() or "neutral"
   local o = D.item(itemID, other)
   local ov = o and (o.med or o.mv)
   if kinds.flip ~= false and ov and o.dpd and o.dpd >= 0.5 then
-    consider("flip", ov * (1 - (CUT[other] or 0.05)), other == "neutral" and "Neutral AH" or "faction AH", ov)
+    consider("flip", ov * (1 - D.cutRate(other)), other == "neutral" and "Neutral AH" or "faction AH", ov)
   end
   return best
 end

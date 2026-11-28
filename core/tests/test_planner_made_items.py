@@ -141,8 +141,34 @@ def build(mats_priced=True):
     return svc
 
 
+def _enchanter(svc, skill=40, name="Alt"):
+    cid = svc.repo.upsert_character(name, "us")
+    pid = svc.repo.profession_id("Enchanting")
+    if pid is None:
+        svc.repo.conn.execute("INSERT INTO profession (name, kind, max_skill) VALUES ('Enchanting','primary_crafting',300)")
+        pid = svc.repo.profession_id("Enchanting")
+    svc.repo.conn.execute("INSERT INTO character_profession (character_id, profession_id, skill, max_skill, observed_at) "
+                          "VALUES (?,?,?,?,?)", (cid, pid, skill, 75, NOW))
+    return cid
+
+
+def test_planner_gives_no_disenchant_credit_without_enchanting():
+    # GI-049: nobody on the account can disenchant it: the DE value is shown, not credited
+    svc = build()
+    de = svc.leveling(M, None, "Tailoring", 20, credit="de")
+    assert {l["recipe_name"] for l in de["plan"]["legs"]} == {"Plain Bolt"}
+    shirt = svc.leveling(M, None, "Tailoring", 20, credit="best", exclude={1})["plan"]["legs"][0]["made"]
+    assert shirt["de"]["value"] and not shirt["de"]["credited"] and "informational" in shirt["de"]["note"]
+    assert shirt["used"] != "de" and shirt["credit"] < shirt["de"]["value"]
+    # an alt with too little skill doesn't count either
+    _enchanter(svc, skill=0)
+    shirt = svc.leveling(M, None, "Tailoring", 20, credit="best", exclude={1})["plan"]["legs"][0]["made"]
+    assert shirt["de"]["skill_ok"] is False and shirt["used"] != "de"
+
+
 def test_planner_disenchant_option_end_to_end():
     svc = build()
+    _enchanter(svc)                                     # an alt with Enchanting 40: disenchanting counts
     keep = svc.leveling(M, None, "Tailoring", 20, credit="none")
     assert {l["recipe_name"] for l in keep["plan"]["legs"]} == {"Plain Bolt"}
     assert keep["plan"]["credit_total"] == 0
@@ -152,7 +178,7 @@ def test_planner_disenchant_option_end_to_end():
     leg = p["legs"][0]
     made = leg["made"]
     assert made["name"] == "Green Shirt" and made["used"] == "de" and made["de"]["eligible"]
-    assert made["de"]["needs"] == "needs Enchanting 1" and "Classic" in made["de"]["table"]
+    assert made["de"]["needs"] is None and made["de"]["skill"] == 1 and "Classic" in made["de"]["table"]
     cut = FEES.cut_rate.get(svc.house_type(M), 0.15)
     market = sum(m["per"] * m["unit"] for m in made["de"]["materials"])
     assert made["de"]["each"] == round(market * (1 - cut)) and made["credit"] == made["de"]["value"]
@@ -168,6 +194,7 @@ def test_planner_disenchant_option_end_to_end():
 
 def test_planner_unpriced_de_materials_give_no_credit():
     svc = build(mats_priced=False)
+    _enchanter(svc)
     d = svc.leveling(M, None, "Tailoring", 20, credit="de")
     assert {l["recipe_name"] for l in d["plan"]["legs"]} == {"Plain Bolt"}
     shirt = svc.leveling(M, None, "Tailoring", 20, credit="de", exclude={1})["plan"]["legs"][0]["made"]

@@ -58,6 +58,7 @@ class ImportReport:
     positions: int = 0
     drop_rates: int = 0
     deposits: int = 0                                         # learned AH deposits (addon 0.10.8+)
+    durations: int = 0                                        # auction duration codes seen in game (GI-015)
     item_stats: int = 0                                       # in-game item stats per variant (GoldIntelDB.itemStats)
     batch_ids: list[int] = field(default_factory=list)       # new scan batches (for scoped rollups)
     warnings: list[str] = field(default_factory=list)
@@ -329,6 +330,8 @@ def _import_all(tx: _Atomic, ctx: _Ctx, db: dict) -> None:
         tx.section(f"character {c['info'].get('name') or key}", _import_one_character, ctx, str(key), c)
     if isinstance(db.get("itemStats"), dict) and db["itemStats"]:
         tx.section("itemStats", _import_item_stats, ctx, db)
+    if isinstance(db.get("durations"), (dict, list)) and db["durations"]:    # before deposits: they store the hours
+        tx.section("durations", _import_durations, ctx, db)
     if db.get("deposits"):
         tx.section("deposits", _import_deposits, ctx, db)
     tx.section("vendors", _import_vendors, ctx, db)
@@ -352,6 +355,7 @@ def _import_all(tx: _Atomic, ctx: _Ctx, db: dict) -> None:
     tx.section("diagnostics", _import_diagnostics, ctx, db)
     if db.get("errors"):
         rep.warnings.append(f"addon recorded {len(as_list(db['errors']))} runtime error(s); see /gi in game")
+    tx.section("auction sales", ledger.mark_auction_sales, repo)      # before transfers (GI-094)
     tx.section("transfers", ledger.mark_transfers, repo)
     for kind, n in rep.missing_time.items():
         rep.warnings.append(f"{n} {kind} record(s) without a time were not imported")
@@ -505,6 +509,12 @@ def _import_item_stats(ctx: _Ctx, db: dict) -> None:
             itemstats.log_check(ctx.repo)
         except Exception:                                   # the check is a report, never an import failure
             log.exception("item stats check failed")
+
+
+def _import_durations(ctx: _Ctx, db: dict) -> None:
+    """What the addon saw the client's duration codes mean (hours), so the app can stop assuming (C-01)."""
+    from ..market.durations import import_saved
+    ctx.rep.durations = import_saved(ctx.repo, db.get("durations"), now_ms())
 
 
 def _import_deposits(ctx: _Ctx, db: dict) -> None:

@@ -25,7 +25,9 @@ def build():
                {"item_id": BOLT, "quantity": 1, "unit_buyout": 400, "auction_ref": f"{d}o1"},
                {"item_id": GEM, "quantity": 2, "unit_buyout": 1000, "auction_ref": f"{d}g1"},
                {"item_id": RING, "quantity": 1, "unit_buyout": 5000, "auction_ref": f"{d}r1"}]
-        ing.import_bytes("addon", json.dumps({"observed_at": ts, "complete": True, "observations": obs}).encode(),
+        # only today's scan is a complete one: no scan pairs, so demand is UNKNOWN (not a measured 0, which would
+        # mean nothing sells: GI-013), and the plan falls back to 3 crafts, labelled theoretical
+        ing.import_bytes("addon", json.dumps({"observed_at": ts, "complete": d == 0, "observations": obs}).encode(),
                          parser="json", market_id=M, scope="all")
     pid = repo.profession_id("Engineering")
     # 5 bars -> 2 bolts (sold ~400 each): 1000-ish of bars makes ~760 after the cut... profitable only at 100-each bars

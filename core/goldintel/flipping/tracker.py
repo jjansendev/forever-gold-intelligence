@@ -94,7 +94,7 @@ def match(rows: list[dict], removed: list | None = None) -> tuple[list[dict], di
 
 def track(svc, days: int = 60) -> dict:
     from ..market.analysis import analyse_item
-    from ..services import FEES
+    from ..fees import cut_rate
     repo = svc.repo
     now = svc.clock()
     since = now - days * DAY_MS
@@ -146,7 +146,7 @@ def track(svc, days: int = 60) -> dict:
             usual = a.hist_median_30d or (a.market_value if a.live else None)
             if not usual:
                 continue
-            cut = FEES.cut_rate.get(svc.house_type(m), 0.15)
+            cut = cut_rate(svc.house_type(m))
             net = usual * (1 - cut)
             if not best or net > best["net_unit"]:
                 best = {"market_id": m, "usual": round(usual), "net_unit": round(net), "cut_rate": cut,

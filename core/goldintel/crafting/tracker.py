@@ -24,7 +24,7 @@ DAY_MS = 86_400_000
 def track(svc, days: int = 60) -> dict:
     from ..crafting.valuation import Cheapest, HistoricalProvider, VendorProvider
     from ..market.analysis import analyse_item
-    from ..services import FEES
+    from ..fees import cut_rate as _cut_rate
     repo = svc.repo
     now = svc.clock()
     since = now - days * DAY_MS
@@ -200,7 +200,7 @@ def track(svc, days: int = 60) -> dict:
             usual = a.hist_median_30d or (a.market_value if a.live else None)
             if not usual:
                 continue
-            cut = FEES.cut_rate.get(svc.house_type(m), 0.15)
+            cut = _cut_rate(svc.house_type(m))
             if not best or usual * (1 - cut) > best["net_unit"]:
                 best = {"market_id": m, "usual": round(usual), "net_unit": round(usual * (1 - cut)),
                         "demand_per_day": a.demand.get("units_per_day")}
