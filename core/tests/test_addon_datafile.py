@@ -128,6 +128,7 @@ def test_cart_send_patches_the_last_build_quickly(tmp_path, market_db):
     assert st["state"] == "ok" and st["where"] == "quick" and _t.monotonic() - t0 < 5
     after = (addon / "GoldIntelData.lua").read_text()
     assert "cart=" in after
+    assert 'items={["' not in after and "items={[" in after        # numeric keys survive the cache (JSON)
     # the price part is the same build
     import re as _re
     strip = lambda t: _re.sub(r"\n(cart|t)=.*", "", t)

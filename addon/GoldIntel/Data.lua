@@ -68,7 +68,7 @@ function D.item(itemID, kind)
     cache[kind] = cache[kind] or {}
     e = cache[kind][itemID]
     if e == nil then
-      local raw = m.items[itemID]
+      local raw = m.items[itemID] or m.items[tostring(itemID)]
       if raw then
         local mv, mn, dpd, med, sig = string.match(raw, "^([^,]*),([^,]*),([^,]*),([^,]*),([^,]*)")
         e = { mv = num(mv), min = num(mn), dpd = num(dpd), med = num(med), sig = (sig ~= "" and sig) or nil }
@@ -228,13 +228,13 @@ function D.verdict(itemID, kind)
 end
 
 function D.vendorBuy(itemID)
-  return D.ok() and GoldIntelData.vendor and GoldIntelData.vendor[itemID] or nil
+  return D.ok() and GoldIntelData.vendor and (GoldIntelData.vendor[itemID] or GoldIntelData.vendor[tostring(itemID)]) or nil
 end
 
 -- crafting: recipeID -> { cost, profit, out }
 function D.recipe(recipeID, kind)
   local m = D.market(kind)
-  local raw = m and m.recipes and m.recipes[recipeID]
+  local raw = m and m.recipes and (m.recipes[recipeID] or m.recipes[tostring(recipeID)])
   if not raw then return nil end
   local c, p, o = string.match(raw, "^(-?%d+),(-?%d+),(%d+)")
   return { cost = tonumber(c), profit = tonumber(p), out = tonumber(o) }
@@ -251,7 +251,7 @@ function D.craftFor(itemID, kind)
     for rid in pairs(m.recipes) do
       local r = D.recipe(rid, kind)
       if r and r.out and r.out > 0 and (not map[r.out] or r.profit > map[r.out].profit) then
-        map[r.out] = { recipeID = rid, cost = r.cost, profit = r.profit }
+        map[r.out] = { recipeID = tonumber(rid) or rid, cost = r.cost, profit = r.profit }
       end
     end
     byOutput[kind] = map

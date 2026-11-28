@@ -301,6 +301,16 @@ def save_cache(db_path: str, data: dict) -> None:
     os.replace(tmp, p)
 
 
+def _int_keys(o):
+    """JSON turns the build's numeric keys (item, recipe and vendor maps) into strings; the addon looks
+    them up by number, so a file written back from the cache had no prices in game. Put them back."""
+    if isinstance(o, dict):
+        return {(int(k) if isinstance(k, str) and k.isdigit() else k): _int_keys(v) for k, v in o.items()}
+    if isinstance(o, list):
+        return [_int_keys(v) for v in o]
+    return o
+
+
 def quick_write(db_path: str, out_path: Path, now: int | None = None) -> dict | None:
     """Rewrite the file from the last full build with your current cart, shopping list, rules and
     plans. None when there's no full build to start from (then a full build is needed)."""
@@ -310,7 +320,7 @@ def quick_write(db_path: str, out_path: Path, now: int | None = None) -> dict | 
     if not p.exists():
         return None
     try:
-        data = _json.loads(p.read_text())
+        data = _int_keys(_json.loads(p.read_text()))
     except (OSError, ValueError):
         return None
     repo = SQLiteRepository(db_path)
