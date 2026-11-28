@@ -199,7 +199,8 @@ def build(svc, now: int | None = None) -> dict:
                 cx = []
             mk["cross"] = [{"id": int(o["item_key"]), "n": o.get("name") or "",
                             "from": "n" if o["direction"].startswith("neutral") else kind[0],
-                            "b": o["buy_below"], "s": o["sell_unit"], "u": o["units"], "p": o["profit"]}
+                            "b": o["buy_below"], "s": o["sell_unit"], "u": o["units"], "p": o["profit"],
+                            **({"th": 1} if o.get("theoretical") else {})}     # th: no demand evidence (GI-013)
                            for o in cx if _ID.match(o["item_key"])]
         try:
             vf = svc.vendor_flips_both(m)
