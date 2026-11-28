@@ -112,22 +112,22 @@ class BackfillWorker:
         self._wake.set()
 
     def start(self) -> threading.Thread:
-        def loop() -> None:
+        from .. import supervisor
+
+        def once() -> float:
+            with self._lock:
+                st = run_backfill(self.db_path)
+            log.info("backfill: %s/%s items, %s days", st["done"], st["total"], st["days"])
+            return next_wait(st, self.every_s)
+
+        def loop(w: "supervisor.Worker") -> None:
             self._wake.wait(self.first_delay_s)
             while True:
                 self._wake.clear()
-                wait = self.every_s
-                with self._lock:
-                    try:
-                        st = run_backfill(self.db_path)
-                        log.info("backfill: %s/%s items, %s days", st["done"], st["total"], st["days"])
-                        wait = next_wait(st, self.every_s)
-                    except Exception as e:  # noqa: BLE001 - never kill the server
-                        log.error("backfill failed: %s", e)
-                self._wake.wait(wait)
+                ok, wait = w.run(once)                   # never kills the server; failures back off
+                self._wake.wait(w.wait_s(wait if ok else self.every_s))
 
-        self.thread = threading.Thread(target=loop, name="goldintel-backfill", daemon=True)
-        self.thread.start()
+        self.thread = supervisor.spawn("backfill", loop)
         return self.thread
 
 

@@ -188,7 +188,11 @@ def evaluate_soon(db_path: str, reason: str) -> threading.Thread | None:
         return None
 
     def run() -> None:
-        repo = SQLiteRepository(db_path)
+        try:
+            repo = SQLiteRepository(db_path)
+        except Exception as e:  # noqa: BLE001 - the poll (DealWatcher) catches up on the next cycle
+            log.warning("alerts after %s skipped: %s", reason, e)
+            return
         try:
             evaluate_now(repo, reason)
         finally:
@@ -266,26 +270,27 @@ class DealWatcher:
         global ARRIVAL_HOOKS
         ARRIVAL_HOOKS = True              # syncs and imports now evaluate as soon as their data lands
 
-        def loop() -> None:
+        from . import supervisor
+
+        def once() -> None:
+            repo = SQLiteRepository(self.db_path)       # a busy database fails this cycle, not the thread
+            try:
+                # fallback for data that arrives some other way (manual import, merges, rollups):
+                # skip what an arrival hook already evaluated
+                key = _fingerprint(repo)
+                done = tuple((repo.get_setting("alerts.last_eval") or {}).get("fp") or ())
+                if key != self._last and key != done and settings(repo)["enabled"]:
+                    self._last = key
+                    evaluate_now(repo, "new data (poll)")
+                self._last = key
+            finally:
+                repo.close()
+
+        def loop(w: "supervisor.Worker") -> None:
             import time
             time.sleep(90)
             while True:
-                repo = SQLiteRepository(self.db_path)
-                try:
-                    # fallback for data that arrives some other way (manual import, merges, rollups):
-                    # skip what an arrival hook already evaluated
-                    key = _fingerprint(repo)
-                    done = tuple((repo.get_setting("alerts.last_eval") or {}).get("fp") or ())
-                    if key != self._last and key != done and settings(repo)["enabled"]:
-                        self._last = key
-                        evaluate_now(repo, "new data (poll)")
-                    self._last = key
-                except Exception as e:  # noqa: BLE001
-                    log.error("deal watcher failed: %s", e)
-                finally:
-                    repo.close()
-                time.sleep(self.every_s)
+                w.run(once)
+                time.sleep(w.wait_s(self.every_s))
 
-        t = threading.Thread(target=loop, name="goldintel-alerts", daemon=True)
-        t.start()
-        return t
+        return supervisor.spawn("alerts", loop)

@@ -454,6 +454,27 @@ function paintBackfill(bf) {
     + "about one item a second to stay under their rate limit. Another batch follows each hour until every item is covered, and each item is refreshed every 6 hours. "
     + "Your main history (every item, 30 days) comes from the shared data repo and isn't limited by this.";
 }
+// A background job (auto-import, in-game data file, data repo, sync…) that keeps failing, is overdue
+// or has stopped: say so, instead of only showing an old "latest import" time (GI-012).
+const WORKER_NAME = { autowatch: "Automatic addon import", addondata: "In-game data file", hub: "Shared data repo",
+  sync: "Blizzard sync", alerts: "Deal alerts", maintenance: "Database maintenance", warmer: "Page pre-builder",
+  everloot: "Everloot sync", guides: "Guide feeds", questdb: "Quest data", backfill: "Price history backfill", appupdate: "Update check" };
+function paintWorkerBanner(down) {
+  let el = $("#worker-banner");
+  // a single failure retries by itself within seconds: warn only when it persists, is overdue or stopped
+  const bad = (down || []).filter((w) => w.state !== "failing" || (w.failures || 0) >= 3);
+  if (!bad.length) { if (el) el.remove(); return; }
+  if (!el) {
+    el = h("div", { id: "worker-banner", role: "alert", class: "note warn",
+      style: { background: "#5c2b00", color: "#ffd8a8", padding: "6px 12px", textAlign: "center" } });
+    const anchor = $("#sample-banner");
+    if (anchor) anchor.after(el); else document.body.prepend(el);
+  }
+  const say = { failing: "keeps failing", stalled: "is overdue (may be stuck)", dead: "has stopped" };
+  el.textContent = bad.map((w) => `${WORKER_NAME[w.name] || w.name} ${say[w.state] || w.state}` +
+    (w.last_ok_at ? ` (last worked ${age(w.last_ok_at)})` : "") + (w.last_error ? `: ${w.last_error}` : "")).join(" · ") +
+    (bad.some((w) => w.state === "dead") ? " — restart Gold Intel to start it again." : " — it keeps retrying by itself.");
+}
 // New data never re-renders the page by itself (that felt like a forced reload). A "New data" button
 // appears in the top bar instead; it refreshes the page in place, keeping your scroll position.
 function paintUpdatePill(kind) {
@@ -480,6 +501,7 @@ async function pollVersion() {
   let v;
   try { v = await api("/api/version"); } catch { return; /* server restarting */ }
   paintBackfill(v.backfill);
+  paintWorkerBanner(v.workers_down);
   // the app restarted (an update installed itself): load the new page code
   if (v.boot && bootSeen && v.boot !== bootSeen) { location.reload(); return; }
   bootSeen = v.boot || bootSeen;
@@ -3252,7 +3274,7 @@ route("upgrades", "Upgrades for you", async () => {
       }
       store.set("up.char", d.character.character_id);
       const ch = d.character, L = d.stat_labels;
-      const exN = Object.values(d.excluded).reduce((a, b) => a + b, 0);
+      const exN = Object.values(d.excluded || {}).reduce((a, b) => a + b, 0);
       const gear = table([
         { key: "slot_name", label: "Slot", sortVal: (r) => r.slot },
         { key: "name", label: "Wearing", render: (r) => qname(r.name, r.quality, r.item_id) },
@@ -3261,7 +3283,7 @@ route("upgrades", "Upgrades for you", async () => {
         { key: "stats", label: "Stats", render: (r) => h("span", { class: "sub" }, Object.entries(r.stats || {}).map(([k, v]) => `${v} ${fmtStat(k, L)}`).concat(r.dps ? [`${r.dps} DPS`] : []).join(", ") || "–") }],
         d.gear, { id: "upgear", sort: { key: "slot_name", asc: true }, empty: "No gear recorded yet for this character." });
       const bySlot = {};
-      for (const r of d.rows) (bySlot[r.slot_name] = bySlot[r.slot_name] || []).push(r);
+      for (const r of d.rows || []) (bySlot[r.slot_name] = bySlot[r.slot_name] || []).push(r);
       const cols = [
         { key: "name", label: "Item", render: (r) => h("span", {}, qname(r.name, r.quality, r.item_key), r.flags.length ? h("span", { class: "pill warn", style: { marginLeft: "6px" } }, r.flags.join(", ")) : null) },
         { key: "cart", label: "", render: (r) => Cart.button({ group: "upgrade", id: r.item_id, name: r.name, q: 1, max: r.price, from: r.house || houseOf(r.market_id), to: "", sell: 0,
@@ -3281,17 +3303,17 @@ route("upgrades", "Upgrades for you", async () => {
         { key: "listing_age_h", label: "Listed", num: true, tip: "How long the cheapest listing has been up (by auction id)", render: (r) => r.listing_age_h === null ? "–" : `${r.listing_age_h} h` }];
       const slotCards = Object.entries(bySlot).sort((a, b) => a[1][0].slot - b[1][0].slot).map(([nm, rows]) =>
         card([`${nm}`, info("Ranked by upgrade per gold.")], table(cols, rows, { id: "upslot", sort: { key: "per_gold", asc: false } })));
-      const exList = Object.entries(d.excluded).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v} ${k}`).join(" · ");
+      const exList = Object.entries(d.excluded || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${v} ${k}`).join(" · ");
       out.replaceChildren(
         h("div", { class: "grid g4" },
           card("Character", h("div", { class: "kpi" }, ch.name), h("div", { class: "sub" }, `Level ${ch.level || "?"} ${ch.race || ""} ${ch.class ? ch.class.toLowerCase() : ""}`)),
           card(["Build", info(ch.spec_basis || "")], h("div", { class: "kpi" }, ch.spec || "?"), h("div", { class: "sub" }, ch.spec_basis), ch.talents_at ? h("div", { class: "sub" }, `talents seen ${age(ch.talents_at)}`) : null),
-          card("Upgrades found", h("div", { class: "kpi" }, String(d.counts ? d.counts.upgrades : 0)), h("div", { class: "sub" }, `showing ${d.rows.length}; gear seen ${d.gear_at ? age(d.gear_at) : "never"}`)),
+          card("Upgrades found", h("div", { class: "kpi" }, String(d.counts ? d.counts.upgrades : 0)), h("div", { class: "sub" }, `showing ${(d.rows || []).length}; gear seen ${d.gear_at ? age(d.gear_at) : "never"}`)),
           card(["Left out", info("Items not shown, by reason. Nothing is scored without its stats: unknown stats are left out, never guessed.")], h("div", { class: "kpi" }, String(exN)), h("div", { class: "sub" }, exList || "none"))),
-        d.notes.length ? h("div", { class: "card", style: { borderColor: "var(--warn)" } }, d.notes.map((n) => h("p", { class: "note" }, n))) : null,
-        h("p", { class: "note" }, d.markets.map((m) => `${HOUSE_NAME[m.house] || m.name}: ${m.scan_at ? "scan " + age(m.scan_at) : "no recent scan"}`).join(" · ")),
+        (d.notes || []).length ? h("div", { class: "card", style: { borderColor: "var(--warn)" } }, d.notes.map((n) => h("p", { class: "note" }, n))) : null,
+        h("p", { class: "note" }, (d.markets || []).map((m) => `${HOUSE_NAME[m.house] || m.name}: ${m.scan_at ? "scan " + age(m.scan_at) : "no recent scan"}`).join(" · ")),
         slotCards.length ? slotCards : h("div", { class: "card empty" }, "No upgrades on the AH right now with these filters."),
-        d.vary.length ? card(["Stats vary by suffix", info("Random-suffix items (\"of the Bear\"…) you can use whose exact suffix the addon hasn't seen in game yet: listed, not scored. The addon reads the stats of every weapon/armour it sees in an AH scan or your bags; after your next scan and import they're scored.")],
+        (d.vary || []).length ? card(["Stats vary by suffix", info("Random-suffix items (\"of the Bear\"…) you can use whose exact suffix the addon hasn't seen in game yet: listed, not scored. The addon reads the stats of every weapon/armour it sees in an AH scan or your bags; after your next scan and import they're scored.")],
           table([{ key: "name", label: "Item", render: (r) => qname(r.name, r.quality, r.item_key) }, { key: "slot_group", label: "Slot" },
             { key: "stats_source", label: "Stats", render: (r) => h("span", { class: "sub" }, r.stats_source || "stats vary") },
             { key: "req_level", label: "Level", num: true }, { key: "price", label: "Price", num: true, render: (r) => money(r.price) }, { key: "house", label: "House", render: (r) => HOUSE_NAME[r.house] || "" },
@@ -3300,7 +3322,7 @@ route("upgrades", "Upgrades for you", async () => {
         card(["What you wear", info("From the addon: your equipped items per slot. Stats: what the game showed the addon for your exact item (in game), else Forever's client data (game files).")], gear),
         weightsCard(d),
         statsCheckCard(d.stats_check, L),
-        h("p", { class: "note" }, d.basis.join(" ")));
+        h("p", { class: "note" }, (d.basis || []).join(" ")));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
   charSel.addEventListener("change", () => { store.set("up.char", charSel.value); load(); });

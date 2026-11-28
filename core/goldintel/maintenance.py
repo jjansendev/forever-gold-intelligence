@@ -205,24 +205,25 @@ class MaintenanceWorker:
         self._wake.set()
 
     def start(self) -> threading.Thread:
-        def loop() -> None:
-            self._wake.wait(self.first_delay_s)
-            while True:
-                self._wake.clear()
-                repo = SQLiteRepository(self.db_path)
-                try:
-                    prune(repo)
-                except Exception as e:  # noqa: BLE001 - never kill the server
-                    log.error("maintenance failed: %s", e)
+        from . import supervisor
+
+        def once() -> None:
+            repo = SQLiteRepository(self.db_path)
+            try:
+                prune(repo)
                 try:
                     from .backup import maybe_daily
                     maybe_daily(self.db_path, repo)          # GI-020: one backup a day (online, rotating)
                 except Exception as e:  # noqa: BLE001
                     log.error("daily backup failed: %s", e)
-                finally:
-                    repo.close()
-                self._wake.wait(self.every_s)
+            finally:
+                repo.close()
 
-        t = threading.Thread(target=loop, name="goldintel-maintenance", daemon=True)
-        t.start()
-        return t
+        def loop(w: "supervisor.Worker") -> None:
+            self._wake.wait(self.first_delay_s)
+            while True:
+                self._wake.clear()
+                w.run(once)                               # never kills the server; failures back off
+                self._wake.wait(w.wait_s(self.every_s))
+
+        return supervisor.spawn("maintenance", loop)

@@ -121,10 +121,12 @@ def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, 
             target = house_market(repo, region, int(s["house_id"]), str(s.get("house_name") or ""))
             res = ing.import_bytes("blizzard_api", raw, market_id=target, observed_at=int(s["last_modified"]),
                                    scope=s["scope"], note=f"data repo {spec} · house {s['house_id']} {s.get('house_name', '')}")
+            repo.commit()                    # never carry an open write into the next download (GI-018)
             results.append(res)
             accepted += res.accepted
             done.add(s["sha256"])
         except Exception as e:  # noqa: BLE001 - one bad file must not stop the rest
+            _rollback(repo)                  # a half-written file is retried next time, not left locking the DB
             errors.append(f"{s.get('path')}: {e}")
     # Remember only what's still listed, so the setting stays small.
     repo.set_setting("hub.imported", sorted(done & listed))
@@ -282,7 +284,7 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
             days += 1
             rows += len(put)
         except Exception as e:  # noqa: BLE001 - one bad file must not stop the rest
-            repo.conn.rollback()             # nothing of a bad file is kept
+            _rollback(repo)                  # nothing of a bad file is kept; no write held across the next download
             errors.append(f"{h.get('path')}: {e}")
     repo.set_setting("hub.history_done", sorted(done & listed))
     # how deep the published history is (every listed day is imported; the repo keeps history_days)
@@ -292,6 +294,15 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
     if days:
         repo.set_setting("rollup_version", now)      # tools and caches see the new history
     return {"days": days, "rows": rows, "errors": errors, "skipped": skipped}
+
+
+def _rollback(repo) -> None:
+    conn = getattr(repo, "conn", None)
+    if conn is not None and conn.in_transaction:
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def ensure_recipe_catalog(repo: SQLiteRepository, http: HttpClient | None = None, now=now_ms) -> str | None:
@@ -427,8 +438,9 @@ def hub_sync_once(db_path: str, http: HttpClient | None = None, now=now_ms) -> d
     from ..maintenance import prune
     from ..services import Services
     from .house_match import match_houses
-    repo = SQLiteRepository(db_path)
+    repo = None
     try:
+        repo = SQLiteRepository(db_path)        # inside the try: "never raises" includes a busy database
         cfg = hub_settings(repo)
         if not cfg["enabled"]:
             return {"state": "off"}
@@ -461,12 +473,14 @@ def hub_sync_once(db_path: str, http: HttpClient | None = None, now=now_ms) -> d
         log.warning("data repo sync failed: %s", msg)
         out = {"state": "error", "error": msg, "at": now()}
         try:
-            repo.set_setting("hub.last", out)
+            if repo is not None:
+                repo.set_setting("hub.last", out)
         except Exception:  # noqa: BLE001
             pass
         return out
     finally:
-        repo.close()
+        if repo is not None:
+            repo.close()
 
 
 def hub_is_fresh(repo: SQLiteRepository, now: int, within_ms: int = 2 * 3_600_000) -> bool:
@@ -511,16 +525,19 @@ class HubWorker:
             return hub_sync_once(self.db_path)
 
     def start(self) -> threading.Thread:
-        def loop() -> None:
+        from .. import supervisor
+
+        def loop(w: "supervisor.Worker") -> None:
             self._wake.wait(self.first_delay_s)
             while True:
                 self._wake.clear()
-                r = self.run_now()
+                ok, r = w.run(self.run_now)
+                r = r or {"state": "error"}
                 if r.get("state") == "ok":
                     log.info("data repo: %s new files, %s observations", r.get("new_files"), r.get("accepted"))
-                self._wake.wait(next_check_s(r, now_ms(), self.every_s))
+                elif r.get("state") == "error" and ok:
+                    w.soft_error(r.get("error") or "error")     # offline etc.: its own 15-minute retry
+                self._wake.wait(w.wait_s(next_check_s(r, now_ms(), self.every_s)))
                 time.sleep(0.5)
 
-        t = threading.Thread(target=loop, name="goldintel-hub", daemon=True)
-        t.start()
-        return t
+        return supervisor.spawn("hub", loop)

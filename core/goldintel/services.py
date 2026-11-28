@@ -1805,10 +1805,15 @@ class Services:
         base = {"profession": profession, "current": start, "has_profession": bool(prof_row),
                 "professions": self.LEVEL_PROFESSIONS, "recipes_in_database": len(rows)}
         if not rows:
-            from .sources.hub import ensure_recipe_catalog
-            err = ensure_recipe_catalog(self.repo, now=self.clock)
+            # never download inside the request (GI-053): a background download, and this page says so
+            from .sources.catalog_fetch import request_recipe_catalog
+            err, fetching = request_recipe_catalog(self.repo, now=self.clock)
             rows = self.repo.query("SELECT * FROM recipe_catalog WHERE lower(profession)=lower(?)", (profession,))
             base["recipes_in_database"] = len(rows)
+            if not rows and fetching:
+                return {**base, "plan": None, "downloading": True,
+                        "note": "Downloading the recipe database from the shared data repo in the background "
+                                "(usually under a minute): refresh this page shortly."}
         if not rows:
             return {**base, "plan": None, "note": (err + ". " if err else "") +
                     "The recipe database comes from the shared data repo (Settings → Shared data); try again in a few minutes."}

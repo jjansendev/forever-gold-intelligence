@@ -245,19 +245,14 @@ class QuestDataWorker:
         self._wake.set()
 
     def start(self):
-        import threading
+        from .. import supervisor
 
-        def loop() -> None:
+        def loop(w: "supervisor.Worker") -> None:
             self._wake.wait(self.first_delay_s)
             while True:
                 self._wake.clear()
                 force, self._force = self._force, False
-                try:
-                    run_sync(self.db_path, force=force)
-                except Exception as e:  # noqa: BLE001 - never kill the server
-                    log.error("quest data sync failed: %s", e)
-                self._wake.wait(self.every_s)
+                w.run(run_sync, self.db_path, force=force)      # never kills the server; failures back off
+                self._wake.wait(w.wait_s(self.every_s))
 
-        t = threading.Thread(target=loop, name="goldintel-questdb", daemon=True)
-        t.start()
-        return t
+        return supervisor.spawn("questdb", loop)
