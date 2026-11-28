@@ -241,3 +241,33 @@ def test_settings_backups_api(tmp_path):
         assert app.dispatch("POST", "/api/backups/keep", {}, b'{"keep": 3}')["keep"] == 3
     finally:
         App.db_path = None
+
+
+def test_release_channel_follows_the_branch_until_releases_are_tagged(monkeypatch):
+    from goldintel import appupdate as au
+
+    def fake_git(*args, timeout=30):
+        a = " ".join(args)
+        if a.startswith("rev-parse --short HEAD"):
+            return "aaa111"
+        if a.startswith("status"):
+            return ""
+        if a.startswith("fetch"):
+            return ""
+        if a == "rev-parse --short @{u}":
+            return "bbb222"
+        if a == "rev-parse --abbrev-ref @{u}":
+            return "origin/main"
+        if a.startswith("rev-list --count"):
+            return "3"
+        if a.startswith("log"):
+            return "fix one\nfix two\nfix three"
+        if a.startswith("tag -l"):
+            return ""
+        raise AssertionError(a)
+    monkeypatch.setattr(au, "_git", fake_git)
+    monkeypatch.setattr(au, "toc_version", lambda root: "0.11.0")
+    monkeypatch.setattr(au, "require_signed", lambda: False)
+    r = au.git_check(channel="release")
+    assert r["newer"] and r["target"] == "bbb222" and r["following"] == "branch" and r["channel"] == "release"
+    assert "no release tags yet" in r["info"]

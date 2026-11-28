@@ -215,8 +215,11 @@ def git_check(channel: str = "branch") -> dict:
         tags = _vtags()
         ahead = [t for t in tags if _git_ok("merge-base", "--is-ancestor", "HEAD", t + "^{commit}", timeout=30)]
         if not tags:
-            return {**base, "newer": False, "latest": None,
-                    "info": "no release yet (releases are git tags like v1.2.3)"}
+            # No release tags published yet: follow the tracked branch so updates still arrive (installs
+            # stay manual unless you turned automatic ones on, with backup, self-test and rollback).
+            out = git_check(channel="branch")
+            return {**out, "channel": "release", "following": "branch",
+                    "info": "no release tags yet: following the main branch until releases are tagged"}
         target = ahead[-1] if ahead else None
         if not target:
             return {**base, "newer": False, "latest": tags[-1], "info": f"you're on or past the newest release ({tags[-1]})"}
