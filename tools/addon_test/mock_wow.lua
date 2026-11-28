@@ -4,6 +4,12 @@ MOCK = {
   time = 1795600000, gametime = 1000, player = "Tester", faction = "Horde", zone = "Orgrimmar", subzone = "",
   money = 1000000, bags = {}, items = {}, merchant = nil, inbox = {}, owned = {}, replicate = {},
   commodity = {}, itemResults = {}, calls = {}, printed = {}, blocked = {}, combat = false, npcFaction = "Horde",
+  -- MOCK.forbid[name] = true: calling C_AuctionHouse[name] / UseContainerItem fires ADDON_ACTION_FORBIDDEN
+  -- (what the client raises for a call addons may not make); MOCK.blockBrowse / blockUse fire _BLOCKED.
+  -- MOCK.keyUncached[itemID]: GetItemKeyInfo returns nil (the client hasn't loaded the item yet).
+  -- MOCK.needsConfirm: PostItem / PostCommodity return needsConfirmation = true.
+  -- MOCK.attachFails[slot]: ClickSendMailItemButton leaves the item on the cursor.
+  forbid = {}, keyUncached = {}, attachFails = {},
 }
 local frames, timers = {}, {}
 
@@ -28,6 +34,13 @@ function Obj:HookScript(s, fn)
   self._scripts[s] = function(...) if old then old(...) end; fn(...) end
 end
 function Obj:RegisterEvent(e) self._events[e] = true; frames[self] = true end
+function Obj:RegisterUnitEvent(e, ...)
+  self._events[e] = true; frames[self] = true
+  self._unitsFor = self._unitsFor or {}
+  self._unitsFor[e] = { ... }
+  MOCK.unitEvents = MOCK.unitEvents or {}
+  MOCK.unitEvents[e] = table.concat({ ... }, ",")
+end
 function Obj:UnregisterEvent(e) self._events[e] = nil end
 function Obj:UnregisterAllEvents() self._events = {} end
 function Obj:RegisterForClicks() end
@@ -88,7 +101,14 @@ UIErrorsFrame = { AddMessage = function(_, m) table.insert(MOCK.printed, "[err] 
 -- fire an event at every frame that registered it
 function fire(event, ...)
   for f in pairs(frames) do
-    if f._events[event] and f._scripts.OnEvent then f._scripts.OnEvent(f, event, ...) end
+    local units = f._unitsFor and f._unitsFor[event]
+    local unitOk = true
+    if units then
+      unitOk = false
+      local u = ...
+      for _, x in ipairs(units) do if x == u then unitOk = true end end
+    end
+    if unitOk and f._events[event] and f._scripts.OnEvent then f._scripts.OnEvent(f, event, ...) end
   end
 end
 
@@ -201,6 +221,7 @@ C_Container = {
   UseContainerItem = function(bag, slot)
     table.insert(MOCK.calls, "UseContainerItem " .. bag .. "," .. slot)
     if MOCK.blockUse then fire("ADDON_ACTION_BLOCKED", "GoldIntel", "UseContainerItem()"); return end
+    if MOCK.forbid.UseContainerItem then fire("ADDON_ACTION_FORBIDDEN", "GoldIntel", "UseContainerItem()"); return end
     local it = MOCK.bags[bag] and MOCK.bags[bag][slot]
     if it then MOCK.money = MOCK.money + (MOCK.items[it.itemID].sell or 0) * (it.stackCount or 1); MOCK.bags[bag][slot] = nil end
   end,
@@ -253,7 +274,10 @@ C_Container.SplitContainerItem = function(bag, slot, n)
   local it = MOCK.bags[bag] and MOCK.bags[bag][slot]
   cursor = it and { bag = bag, slot = slot, id = it.itemID, n = n }
 end
-function ClickSendMailItemButton(i) if cursor then MOCK.sendSlots[i] = cursor; cursor = nil end end
+function ClickSendMailItemButton(i) if cursor and not MOCK.attachFails[i] then MOCK.sendSlots[i] = cursor; cursor = nil end end
+function GetSendMailItem(i) local c = MOCK.sendSlots[i]; if c then return MOCK.items[c.id] and MOCK.items[c.id].name or "x", c.id, 0, c.n, 1 end end
+function CursorHasItem() return cursor ~= nil end
+function ClearCursor() if cursor then table.insert(MOCK.calls, "ClearCursor"); cursor = nil end end
 function ClearSendMail() MOCK.sendSlots = {} end
 function SendMail(to, subject, body)
   local items = {}
@@ -290,7 +314,7 @@ C_AuctionHouse = {
     return r.name, 0, r.count, r.quality or 1, true, 1, "", 0, 0, r.buyout, 0, false, nil, r.owner, r.owner, 0, r.itemID, true
   end,
   GetReplicateItemLink = function() return nil end,
-  QueryOwnedAuctions = function() end,
+  QueryOwnedAuctions = function() table.insert(MOCK.calls, "QueryOwnedAuctions") end,
   GetNumOwnedAuctions = function() return #MOCK.owned end,
   GetOwnedAuctionInfo = function(i) return MOCK.owned[i] end,
   MakeItemKey = function(id) return { itemID = id, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 } end,
@@ -312,14 +336,19 @@ C_AuctionHouse = {
   end,
   IsThrottledMessageSystemReady = function() return true end,
   -- selling, cancelling, buying (each records its call; tests fire the result events)
-  PostItem = function(loc, dur, qty, bid, buyout) table.insert(MOCK.calls, string.format("PostItem %d,%d %d %d %d", loc.bag, loc.slot, dur, qty, buyout)) end,
-  PostCommodity = function(loc, dur, qty, unit) table.insert(MOCK.calls, string.format("PostCommodity %d,%d %d %d %d", loc.bag, loc.slot, dur, qty, unit)) end,
+  PostItem = function(loc, dur, qty, bid, buyout) table.insert(MOCK.calls, string.format("PostItem %d,%d %d %d %d", loc.bag, loc.slot, dur, qty, buyout)); return MOCK.needsConfirm == true end,
+  PostCommodity = function(loc, dur, qty, unit) table.insert(MOCK.calls, string.format("PostCommodity %d,%d %d %d %d", loc.bag, loc.slot, dur, qty, unit)); return MOCK.needsConfirm == true end,
+  ConfirmPostItem = function(loc, dur, qty, bid, buyout) table.insert(MOCK.calls, string.format("ConfirmPostItem %d,%d %d %d %d", loc.bag, loc.slot, dur, qty, buyout)) end,
+  ConfirmPostCommodity = function(loc, dur, qty, unit) table.insert(MOCK.calls, string.format("ConfirmPostCommodity %d,%d %d %d %d", loc.bag, loc.slot, dur, qty, unit)) end,
   GetItemCommodityStatus = function(loc)
     local it = MOCK.bags[loc.bag] and MOCK.bags[loc.bag][loc.slot]
     local i = it and MOCK.items[it.itemID]
     return (i and (i.stack or 20) > 1) and 2 or 1
   end,
-  GetItemKeyInfo = function(key) local i = MOCK.items[key.itemID]; return { isCommodity = (i and (i.stack or 20) > 1) or false } end,
+  GetItemKeyInfo = function(key)
+    if MOCK.keyUncached[key.itemID] then return nil end
+    local i = MOCK.items[key.itemID]; return { isCommodity = (i and (i.stack or 20) > 1) or false }
+  end,
   CancelAuction = function(id) table.insert(MOCK.calls, "CancelAuction " .. id) end,
   GetCancelCost = function() return 50 end,
   StartCommoditiesPurchase = function(id, qty) table.insert(MOCK.calls, "StartCommoditiesPurchase " .. id .. " " .. qty) end,
@@ -332,6 +361,17 @@ C_AuctionHouse = {
   GetNumItemSearchResults = function(key) return #(MOCK.itemResults[key.itemID] or {}) end,
   GetItemSearchResultInfo = function(key, i) return MOCK.itemResults[key.itemID] and MOCK.itemResults[key.itemID][i] end,
 }
+
+for name, fn in pairs(C_AuctionHouse) do
+  C_AuctionHouse[name] = function(...)
+    if MOCK.forbid[name] then
+      table.insert(MOCK.calls, "FORBIDDEN " .. name)
+      fire("ADDON_ACTION_FORBIDDEN", "GoldIntel", "C_AuctionHouse." .. name .. "()")
+      return
+    end
+    return fn(...)
+  end
+end
 
 -- tooltips (modern data-driven API)
 TooltipDataProcessor = { calls = {} }

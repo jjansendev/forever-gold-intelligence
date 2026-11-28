@@ -42,7 +42,7 @@ function T.full_scan_queues_distinct_gear_and_reads_50_per_frame(ns)
   MOCK.replicate[#MOCK.replicate + 1] = { itemID = 2589, name = "Linen Cloth", count = 20, buyout = 2000, owner = "Z" }
   fire("AUCTION_HOUSE_SHOW")
   GoldIntelDB.settings.autoScan = false
-  ns.startScan(); fire("REPLICATE_ITEM_LIST_UPDATE"); advance(5)
+  press(ns.startScan); fire("REPLICATE_ITEM_LIST_UPDATE"); advance(5)
   expect(GoldIntelDB.scans[#GoldIntelDB.scans].status == "complete", "scan complete")
   expectEq(ns.itemStatsPending(), 120, "distinct gear queued, cloth not")
   MOCK.statsCalls = 0
@@ -59,7 +59,7 @@ function T.full_scan_queues_distinct_gear_and_reads_50_per_frame(ns)
   -- a second scan of the same items doesn't read them again (fresh), only marks them seen
   MOCK.statsCalls = 0
   advance(16 * 60)
-  ns.startScan(); fire("REPLICATE_ITEM_LIST_UPDATE"); advance(5)
+  press(ns.startScan); fire("REPLICATE_ITEM_LIST_UPDATE"); advance(5)
   ns.itemStatsStep(50)
   expectEq(MOCK.statsCalls, 0, "cached -> not read again")
 end

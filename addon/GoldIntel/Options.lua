@@ -13,14 +13,14 @@ local OPTIONS = {
   { key = "tooltipDrops", label = "  ...including what mobs and nodes drop, and what a kill is worth", indent = true },
   { key = "tooltipVerdict", label = "  ...including an auction-or-vendor verdict", indent = true },
   { key = "ahPanel", label = "Open the Gold Intel window beside the Auction House" },
-  { key = "autoScan", label = "Scan automatically when the Auction House opens (every 15 min at most)" },
-  { key = "autoRescan", label = "  ...and again every 15 minutes while you stay at the Auction House", indent = true },
+  { key = "autoScan", label = "Tell me when a full scan is available as the Auction House opens (you press to scan)" },
+  { key = "blizzSearchText", label = "Type the item's name into Blizzard's AH search box when Gold Intel searches it" },
   { key = "undercutWarning", label = "Warn when you've been undercut (after a scan)" },
   { key = "undercut1c", label = "Price 1c under the cheapest listing (off: match it). Your Posting Rules in the app take over once set" },
   { key = "profPanel", label = "Show the profit panel next to the profession window" },
   { key = "routeOnMap", label = "Show your farming route on the world map" },
   { key = "neutralReminder", label = "Remind me to scan in Gadgetzan / Booty Bay / Everlook when Neutral prices are stale" },
-  { key = "sellJunk", label = "Sell grey junk automatically at vendors" },
+  { key = "sellJunk", label = "Show a Sell junk button at vendors (each press sells up to 10 grey items)" },
   { key = "promptSave", label = "Offer to save after a scan or farming session" },
   { key = "minimapShown", label = "Show the minimap button" },
 }
@@ -65,7 +65,16 @@ local function buildPanel()
     cb.key = o.key
     p.checks[i] = cb
   end
-  p:SetScript("OnShow", function(self) for _, cb in ipairs(self.checks) do cb:SetChecked(getOpt(cb.key)) end end)
+  -- how big the saved data is (GI-039): worked out each time the panel opens
+  p.size = p:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+  p.size:SetPoint("TOPLEFT", 16, -56 - #OPTIONS * 26 - 8)
+  p.size:SetPoint("RIGHT", -16, 0)
+  p.size:SetJustifyH("LEFT")
+  p:SetScript("OnShow", function(self)
+    for _, cb in ipairs(self.checks) do cb:SetChecked(getOpt(cb.key)) end
+    local ok, txt = pcall(ns.svSizeText)
+    self.size:SetText(ok and txt or "")
+  end)
   return p
 end
 
@@ -230,6 +239,8 @@ SlashCmdList.GOLDINTEL = function(msg)
     if not any then ns.print("No timings yet: open the AH panel or the Gold Intel window first.") end
   elseif cmd == "selljunk" then
     ns.sellJunk(true)
+  elseif cmd == "size" then
+    ns.print(ns.svSizeText())
   elseif toggles[cmd] then
     local k = toggles[cmd]
     setOpt(k, not getOpt(k))

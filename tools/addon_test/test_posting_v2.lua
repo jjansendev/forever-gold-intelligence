@@ -30,7 +30,7 @@ end
 
 function T.competitors_about_to_expire_dont_set_the_price(ns)
   setup()
-  ns.ah.search(2589)
+  press(ns.ah.search, 2589)
   linenSearch({ { unitPrice = 90, quantity = 5, timeLeftSeconds = 600 },        -- 10 minutes left
                 { unitPrice = 115, quantity = 10, timeLeftSeconds = 40000 } })
   local lowest = ns.postLowest(2589)
@@ -40,7 +40,7 @@ function T.competitors_about_to_expire_dont_set_the_price(ns)
   for _, r in ipairs(ns.sellRows()) do if r.id == 2589 then row = r end end
   expectEq(row.plan.price, 115, "Sell tab: match the cheapest listing that will still be there")
   MOCK.bags[0][2] = nil                                  -- only the linen left to post
-  ns.postNext()
+  press(ns.postNext)
   expectEq(#calls("PostCommodity"), 1, "one press, one post")
   expectEq(calls("PostCommodity")[1], "PostCommodity 0,1 2 20 115")
   expect(ns.postPrice(2589).why:find("about to expire"), ns.postPrice(2589).why)
@@ -50,14 +50,14 @@ function T.ignore_short_can_be_turned_off(ns)
   GoldIntelData.post = { d = { min = 70, normal = 100, max = 300, mode = "match", below = "hold", keep = 0, cap = 0, dur = 2,
                                ignore_short = false } }
   setup()
-  ns.ah.search(2589)
+  press(ns.ah.search, 2589)
   linenSearch({ { unitPrice = 90, quantity = 5, timeLeftSeconds = 600 }, { unitPrice = 115, quantity = 10 } })
   expectEq(ns.postLowest(2589), 90, "rule off: every listing counts")
 end
 
 function T.only_short_competitors_means_your_normal_price(ns)
   setup()
-  ns.ah.search(2589)
+  press(ns.ah.search, 2589)
   linenSearch({ { unitPrice = 90, quantity = 5, timeLeftSeconds = 100 } })
   expect(ns.postLowest(2589) == nil, "nobody who'll still be there")
   expectEq(ns.sellPrice(2589, ns.postLowest(2589)).why, "nobody else lists it: your normal price")
@@ -67,14 +67,14 @@ function T.gear_short_band_and_no_cancel_over_an_expiring_undercut(ns)
   setup()
   MOCK.owned = { { auctionID = 801, itemKey = { itemID = 6000 }, quantity = 1, buyoutAmount = 5000, status = 0 } }
   fire("OWNED_AUCTIONS_UPDATED")
-  ns.ah.search(6000)
+  press(ns.ah.search, 6000)
   MOCK.itemResults[6000] = { { auctionID = 81, buyoutAmount = 4700, quantity = 1, timeLeft = 0 },     -- SHORT
                              { auctionID = 82, buyoutAmount = 5100, quantity = 1, timeLeft = 3 },
                              { auctionID = 801, buyoutAmount = 5000, quantity = 1, containsOwnerItem = true, timeLeft = 3 } }
   fire("ITEM_SEARCH_RESULTS_UPDATED", { itemID = 6000 })
   expectEq(ns.postLowest(6000), 5100, "the SHORT 47s auction is ignored")
   expectEq(#ns.cancelRows(), 0, "no cancel (and no lost deposit) over an auction that's about to expire")
-  ns.cancelNext()
+  press(ns.cancelNext)
   expectEq(#calls("CancelAuction"), 0)
 end
 
@@ -88,10 +88,10 @@ function T.stop_reposting_after_n_expiries_in_a_row(ns)
   expectEq(ns.expireStreak(2589), 3, "plus the expiry read from mail since the app's file")
   local p = ns.sellPrice(2589, 110)
   expect(p.action == "hold" and p.why:find("expired 3 times in a row"), p.why)
-  ns.ah.search(2589)
+  press(ns.ah.search, 2589)
   linenSearch({ { unitPrice = 110, quantity = 5 } })
   MOCK.bags[0][2] = nil
-  ns.postNext()
+  press(ns.postNext)
   expectEq(#calls("PostCommodity"), 0, "Post next skips it")
   c.sales = { { t = MOCK.time + 10, id = 2589, name = "Linen Cloth", qty = 5, gross = 550 } }
   expectEq(ns.expireStreak(2589), 0, "a sale resets the count")

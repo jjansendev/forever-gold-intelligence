@@ -29,19 +29,33 @@ local function store(itemID, qty, dur, deposit, src)
   local new = db.deposits[key] == nil
   db.deposits[key] = string.format("%d,%s,%d", deposit, src, ns.now())
   if new then
+    if not dep.n then ns.pruneDeposits() end
     dep.n = (dep.n or 0) + 1
-    if dep.n > MAX_ROWS then
-      local n, oldK, oldT = 0, nil, math.huge
-      for k, v in pairs(db.deposits) do
-        n = n + 1
-        local t = tonumber(string.match(v, ",(%d+)$")) or 0
-        if t < oldT then oldK, oldT = k, t end
-      end
-      dep.n = n
-      if n > MAX_ROWS and oldK then db.deposits[oldK] = nil; dep.n = n - 1 end
-    end
+    -- over the cap: drop the oldest down to 95% of it (one sort now and then, not one per post)
+    if dep.n > MAX_ROWS then ns.pruneDeposits(math.floor(MAX_ROWS * 0.95)) end
   end
 end
+
+-- Keep at most `cap` rows (default MAX_ROWS), oldest first out. Counts what's saved, so the cap holds
+-- across sessions (GI-039: the count used to restart at 0 on every load). Returns rows removed.
+function ns.pruneDeposits(cap)
+  cap = cap or MAX_ROWS
+  local db = GoldIntelDB
+  if type(db.deposits) ~= "table" then dep.n = 0; return 0 end
+  local rows = {}
+  for k, v in pairs(db.deposits) do
+    rows[#rows + 1] = { k = k, t = type(v) == "string" and tonumber(string.match(v, ",(%d+)$")) or 0 }
+  end
+  local removed = 0
+  if #rows > cap then
+    table.sort(rows, function(a, b) if a.t ~= b.t then return a.t < b.t end; return tostring(a.k) < tostring(b.k) end)
+    removed = #rows - cap
+    for i = 1, removed do db.deposits[rows[i].k] = nil end
+  end
+  dep.n = #rows - removed
+  return removed
+end
+ns.on("ADDON_LOADED", function(_, name) if name == "GoldIntel" then pcall(ns.pruneDeposits) end end)
 
 -- What the game says posting `qty` of the item at `loc` for `dur` (1/2/3) costs; nil if it can't say.
 function ns.quoteDeposit(loc, itemID, dur, qty, commodity)

@@ -1,23 +1,23 @@
--- Sniper: reads the Auction House's browse list (the cheapest listing of every item) round after
--- round while you stand at the AH, and flags listings you can profit from right now:
+-- Sniper: reads the Auction House's browse list (the cheapest listing of every item) while you
+-- stand at the AH, and flags listings you can profit from right now:
 --   vendor  a vendor pays more than the listing costs (no risk, no waiting)
 --   flip    the other house (your faction's <-> Neutral) sells it for more, after its cut
 --   resale  this house's usual price is well above the listing, and the item sells here
 -- Values come from the Gold Intel app's data (GoldIntelData.lua); the vendor price from the game.
+-- One press, one AH request (Press.lua): Start sniper sends the first browse query; each Next press
+-- reads the next page (or starts the next round when the list is complete). Nothing runs on a timer.
 -- Buying stays one press at a time: the top hit's row (or Next) searches it (the game re-checks the
 -- price) and Buy then buys only what's still at or under the hit's max price.
--- If this client only lets an addon query the AH on a key/mouse press, the sniper switches to one
--- round per press (Next or the key binding) instead of running on its own.
 local _, ns = ...
 local D = ns.data
 local A = ns.ah
 
-local SN = { running = false, hits = {}, byId = {}, round = 0, done = 0, manual = false, lastSound = 0, seen = {},
+local SN = { running = false, hits = {}, byId = {}, round = 0, done = 0, manual = true, lastSound = 0, seen = {},
              stats = { read = 0, priced = 0 } }
 ns.sniper = SN
 
 local CUT = { neutral = 0.15, horde = 0.05, alliance = 0.05 }
-local ROUND_GAP = 3                          -- seconds between rounds
+local ANSWER_WAIT = 10                       -- seconds before a query without an answer counts as failed
 local function num(v) if type(v) == "number" and not ns.isSecret(v) then return v end end
 local function setting(k, d) local v = GoldIntelDB.settings[k]; if v == nil then return d end; return v end
 
@@ -140,43 +140,79 @@ local function rebuild()
   ns.emit("AHPANEL")
 end
 
-local function ready() return not C_AuctionHouse.IsThrottledMessageSystemReady or C_AuctionHouse.IsThrottledMessageSystemReady() end
+-- After a query: if the AH never answers (some clients drop restricted calls silently), say so; the
+-- next press tries again. Nothing is re-sent from here.
+local function watch(state)
+  if SN.watch then SN.watch:Cancel() end
+  SN.watch = C_Timer.NewTimer(ANSWER_WAIT, function()
+    SN.watch = nil
+    if SN.running and SN.state == state then
+      SN.state = "error"
+      if ns.sell then ns.sell.message = "The AH didn't answer the sniper's query. Press Next to try again." end
+      ns.emit("AHPANEL")
+    end
+  end)
+end
+
+local function refused(why)
+  -- a block already explained itself (ACTION_BLOCKED handler below)
+  if ns.sell and why ~= "blocked by the client" then ns.sell.message = ns.refusalText(why) end
+  ns.emit("AHPANEL")
+  return false
+end
 
 local function query()
+  if not ns.canRequest() then return refused(select(2, ns.ahRequest("SendBrowseQuery"))) end
+  if not ns.ahReady() then return refused("busy") end
+  local q = { searchString = "", sorts = { { sortOrder = (Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0, reverseSort = false } },
+              filters = {}, itemClassFilters = {} }
+  local ok, err = ns.ahRequest("SendBrowseQuery", C_AuctionHouse.SendBrowseQuery, q)
+  if not ok then SN.state = "error"; return refused(err) end
   SN.done, SN.state, SN.seen = 0, "waiting", {}
   SN.last = SN.stats
   SN.stats = { read = 0, priced = 0 }
-  local sorts = { { sortOrder = (Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0, reverseSort = false } }
-  local ok = ns.safe(C_AuctionHouse.SendBrowseQuery, { searchString = "", sorts = sorts, filters = {}, itemClassFilters = {} })
-  if not ok then SN.state = "error" end
+  watch("waiting")
+  return true
 end
 
+-- the next page of this round's browse list (one press)
 local function more()
-  if C_AuctionHouse.HasFullBrowseResults and C_AuctionHouse.HasFullBrowseResults() then
-    SN.state = "done"
-    SN.round = SN.round + 1
-    for id in pairs(SN.byId) do if not SN.seen[id] then SN.byId[id] = nil end end   -- sold out since
-    rebuild()
-    if SN.running and not SN.manual and not SN.paused then
-      SN.timer = C_Timer.NewTimer(ROUND_GAP, function() SN.timer = nil; if SN.running and ns.scan.ahOpen then ns.sniperRound() end end)
-    end
-    return
-  end
-  if not ready() then SN.timer = C_Timer.NewTimer(0.3, more); return end
+  if not ns.canRequest() then return refused(select(2, ns.ahRequest("RequestMoreBrowseResults"))) end
+  if not ns.ahReady() then return refused("busy") end
+  local ok, err = ns.ahRequest("RequestMoreBrowseResults", C_AuctionHouse.RequestMoreBrowseResults)
+  if not ok then return refused(err) end
   SN.state = "paging"
-  ns.safe(C_AuctionHouse.RequestMoreBrowseResults)
+  watch("paging")
+  return true
+end
+ns.sniperMore = more
+
+-- the round's list is complete (or the client has no paging): finish the round
+local function roundDone()
+  SN.state = "done"
+  SN.round = SN.round + 1
+  if SN.watch then SN.watch:Cancel(); SN.watch = nil end
+  for id in pairs(SN.byId) do if not SN.seen[id] then SN.byId[id] = nil end end   -- sold out since
+  rebuild()
 end
 
+local function full()
+  return not C_AuctionHouse.HasFullBrowseResults or C_AuctionHouse.HasFullBrowseResults()
+end
+
+-- one press: a new round (browse query)
 function ns.sniperRound()
-  if not ns.scan.ahOpen or not ns.features.sniper then return end
+  if not ns.scan.ahOpen or not ns.features.sniper then return false end
   if ns.scan.state == "requesting" or ns.scan.state == "receiving" then
-    SN.timer = C_Timer.NewTimer(2, ns.sniperRound); return            -- a full scan is running
+    if ns.sell then ns.sell.message = "A full scan is running: press again when it's done." end
+    ns.emit("AHPANEL")
+    return false
   end
-  if not ready() then SN.timer = C_Timer.NewTimer(0.3, ns.sniperRound); return end
-  query()
+  return query()
 end
 
 local onResults
+-- Results arrive: read them; the next page waits for your next press (state "more").
 onResults = function(first, added)
   if not SN.running or SN.state == "idle" then return end
   if not first and type(added) == "table" then
@@ -187,13 +223,19 @@ onResults = function(first, added)
     readResults(first and 1 or (SN.done + 1))
   end
   rebuild()
-  more()
+  if SN.watch then SN.watch:Cancel(); SN.watch = nil end
+  if full() then roundDone() else SN.state = "more" end
+  ns.emit("AHPANEL")
 end
 onResults = ns.timed("sniper page", onResults)
 ns.on("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", function() onResults(true) end)
 ns.on("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", function(_, added) onResults(false, added) end)
 ns.on("AUCTION_HOUSE_BROWSE_FAILURE", function()
-  if SN.running and not SN.manual then SN.timer = C_Timer.NewTimer(ROUND_GAP, ns.sniperRound) end
+  if not SN.running then return end
+  SN.state = "error"
+  if SN.watch then SN.watch:Cancel(); SN.watch = nil end
+  if ns.sell then ns.sell.message = "The AH couldn't send the browse list. Press Next to try again." end
+  ns.emit("AHPANEL")
 end)
 
 function ns.sniperLabel()
@@ -202,8 +244,9 @@ function ns.sniperLabel()
   if A.target and SN.byId[A.target.id] and ns.buyPlan() then return "Buy" end
   if SN.hits[1] then return "Take top hit" end
   if not SN.running then return "Start sniper" end
-  if SN.manual then return "Next round" end
-  return "Sniping..."
+  if SN.state == "more" then return "Next page" end
+  if SN.state == "waiting" or SN.state == "paging" then return "Reading..." end
+  return "Next round"
 end
 
 function ns.sniperRows()
@@ -225,7 +268,7 @@ function ns.sniperStatus()
   local st = (SN.state == "done" and SN.stats) or SN.last or SN.stats
   local best = st.bestRoi and string.format(" · best seen %d%% (%s)", math.floor(st.bestRoi * 100), ns.itemName(st.bestId)) or ""
   local line = string.format("Round %d: %d listings read, %d with Gold Intel prices, %d hit(s)%s%s.", SN.round + 1, st.read or 0,
-    st.priced or 0, #SN.hits, best, SN.manual and " · one round per press" or "")
+    st.priced or 0, #SN.hits, best, SN.state == "more" and " · Next reads the next page" or " · one page per press")
   if SN.round >= 1 and (st.read or 0) == 0 then
     line = line .. "\nThe AH returned no listings to the sniper's query: tell me, this client may need a search term."
   elseif SN.round >= 1 and (st.priced or 0) == 0 then
@@ -237,15 +280,19 @@ end
 function ns.sniperStart()
   if not ns.features.sniper then return ns.print("This client's Auction House API doesn't support the sniper.") end
   if not ns.scan.ahOpen then return ns.print("Open the Auction House first.") end
-  SN.running, SN.paused = true, false
-  if ns.sell then ns.sell.message = "Sniper running: rounds every few seconds. Click a hit (or press Next) to buy." end
-  ns.sniperRound()
+  if SN.blocked then return ns.print("This client blocked the sniper's AH query (see /gi diag): it can't run here.") end
+  SN.running, SN.paused, SN.state = true, false, "idle"
+  if ns.sell then ns.sell.message = "Sniper on: each press of Next reads one page of listings. Click a hit (or press Next) to buy." end
+  if not ns.sniperRound() then
+    -- the first query didn't go (busy, or no press): the next press of Next sends it
+    SN.state = "error"
+  end
   ns.emit("AHPANEL")
 end
 
 function ns.sniperStop(why)
   SN.running, SN.state = false, "idle"
-  if SN.timer then SN.timer:Cancel(); SN.timer = nil end
+  if SN.watch then SN.watch:Cancel(); SN.watch = nil end
   if why and ns.sell then ns.sell.message = "Sniper stopped: " .. why end
   ns.emit("AHPANEL")
 end
@@ -253,7 +300,7 @@ end
 function ns.sniperToggle() if SN.running then ns.sniperStop() else ns.sniperStart() end end
 
 -- On the Snipe tab, Next: the top hit -> search it (press 1), buy (press 2), confirm (press 3 for
--- commodities). In manual mode with nothing to buy, Next runs the next round.
+-- commodities). With nothing to buy, Next reads the next page, or starts the next round.
 function ns.sniperNext()
   local S = ns.sell
   if S and (S.buy or (A.target and SN.byId[A.target.id] and ns.buyPlan())) then return ns.buyNext() end
@@ -267,18 +314,21 @@ function ns.sniperNext()
     if SN.paused then ns.sniperResume() end
     return
   end
-  if SN.manual and SN.running then
-    if SN.state == "done" or SN.state == "idle" or SN.state == "error" then ns.sniperRound() else more() end
-    return
+  if SN.running then
+    if SN.state == "more" then return more() end
+    if SN.state == "waiting" or SN.state == "paging" then
+      if ns.sell then ns.sell.message = "Waiting for the AH's listings..." end
+      return ns.emit("AHPANEL")
+    end
+    return ns.sniperRound()
   end
-  if not SN.running then return ns.sniperStart() end
+  return ns.sniperStart()
 end
 
--- Take a hit: pause the rounds (our search replaces the browse list), search it with its max price.
+-- Take a hit: search it with its max price (this press's one request).
 function ns.sniperTake(hit)
-  if SN.timer then SN.timer:Cancel(); SN.timer = nil end
+  if not A.search(hit.id, hit.max) then return end
   SN.paused = SN.running
-  A.search(hit.id, hit.max)
   if A.target then A.target.want = hit.qty end
   if ns.sell then
     ns.sell.message = string.format("%s: buying up to %s each (%s). Press Buy when the listings show.", ns.itemName(hit.id),
@@ -288,12 +338,9 @@ function ns.sniperTake(hit)
   ns.emit("AHPANEL")
 end
 
--- After a purchase (or giving up on a hit), carry on with the rounds.
+-- After a purchase (or giving up on a hit), Next carries on with the pages / rounds.
 local function resume()
-  if SN.paused and SN.running then
-    SN.paused = false
-    if not SN.manual and not SN.timer then SN.timer = C_Timer.NewTimer(ROUND_GAP, ns.sniperRound) end
-  end
+  if SN.paused and SN.running then SN.paused = false end
 end
 ns.sniperResume = resume
 ns.on("COMMODITY_PURCHASE_SUCCEEDED", resume)
@@ -303,22 +350,20 @@ ns.on("AUCTION_HOUSE_PURCHASE_COMPLETED", resume)
 ns.on("AUCTION_HOUSE_CLOSED", function() ns.sniperStop() end)
 ns.on("AUCTION_HOUSE_SHOW", function() SN.byId, SN.hits, SN.round = {}, {}, 0 end)
 
--- If the client only allows AH queries on a press, the timer-driven rounds get blocked: switch to
--- one round per press.
-ns.on("ADDON_ACTION_BLOCKED", function(_, addon, fn)
-  if addon ~= "GoldIntel" or not SN.running then return end
-  if type(fn) == "string" and (fn:find("BrowseQuery") or fn:find("MoreBrowseResults")) then
-    SN.manual = true
-    GoldIntelDB.settings.sniperManual = true
-    if SN.timer then SN.timer:Cancel(); SN.timer = nil end
-    if ns.sell then ns.sell.message = "This client allows one AH query per press: press Next (or your key) for each sniper round." end
-    ns.emit("AHPANEL")
-  end
+-- The client refused the sniper's query even on a press (ADDON_ACTION_FORBIDDEN or _BLOCKED; which
+-- one Forever raises is UNVERIFIED, C-02): stop and say so instead of erroring on every press.
+ns.listen("ACTION_BLOCKED", function(fn)
+  fn = tostring(fn)
+  if not (fn:find("BrowseQuery") or fn:find("MoreBrowseResults")) then return end
+  SN.blocked = true                          -- for this session (a /reload tries again)
+  if SN.running then ns.sniperStop() end
+  if ns.sell then ns.sell.message = "This client blocked the sniper's AH query (" .. fn .. "): the sniper can't run here. See /gi diag." end
+  ns.emit("AHPANEL")
 end)
 ns.on("ADDON_LOADED", function(_, name)
   if name ~= "GoldIntel" then return end
   local S = GoldIntelDB.settings
-  SN.manual = S.sniperManual and true or false
+  SN.manual = true                           -- always one request per press (kept for older code)
   -- settings saved in the app (Posting Rules > Sniper) apply once each time they change there;
   -- /gi snipe ... changes them here until the app's are changed again
   local A = D.ok() and type(GoldIntelData.snipe) == "table" and GoldIntelData.snipe or nil
@@ -341,5 +386,5 @@ function ns.sniperIgnore(id)
   ns.emit("AHPANEL")
 end
 
-function GoldIntel_SniperToggle() ns.sniperToggle() end
+GoldIntel_SniperToggle = ns.pressed(function() ns.sniperToggle() end)
 BINDING_NAME_GOLDINTEL_SNIPER = "Sniper on/off"

@@ -6,8 +6,9 @@
 --                  0.35 s, skips cash-on-delivery mail and stops when your bags are full or you close
 --                  the mailbox.
 --   Send crafting  "Send to <crafter>" on the mailbox: mails the materials your saved crafting plan
---   materials      needs on the character that crafts them, from this character's bags. One press =
---                  one mail (up to 12 stacks); what's been sent is remembered per plan.
+--   materials      needs on the character that crafts them, from this character's bags. Press 1
+--                  attaches (up to 12 stacks), press 2 sends that one mail. Only what the game shows
+--                  attached when it sends (GetSendMailItem) is remembered as sent, per plan.
 --   Bag colours    a small mark on bag items: green = auction it, gold = vendor it, purple =
 --                  disenchant it (same verdict as the tooltip). Settings > Colour bag items.
 local _, ns = ...
@@ -189,11 +190,16 @@ function ns.mailCollect(mode)
   step()
 end
 
+-- bags full: the game's own message (the English "full" match only where the client has no ERR_INV_FULL)
 ns.on("UI_ERROR_MESSAGE", function(_, _, msg)
-  if M.running and msg and (msg == ERR_INV_FULL or (type(msg) == "string" and msg:find("full"))) then stop("Your bags are full.") end
+  if not M.running or type(msg) ~= "string" or ns.isSecret(msg) then return end
+  local full = (ERR_INV_FULL and msg == ERR_INV_FULL) or (ERR_BAG_FULL and msg == ERR_BAG_FULL)
+    or (not ERR_INV_FULL and msg:find("full"))
+  if full then stop("Your bags are full.") end
 end)
 ns.on("MAIL_CLOSED", function() stop("Mailbox closed.") end)
 
+ns.on("MAIL_CLOSED", function() prep = nil end)
 ns.on("MAIL_SHOW", function()
   if not M.bar and MailFrame then
     local bar = CreateFrame("Frame", "GoldIntelMailBar", MailFrame)
@@ -204,15 +210,15 @@ ns.on("MAIL_SHOW", function()
     ui.paint(bg, C.bg)
     bar.all = ui.button(bar, "Collect all", 100, 22, "primary")
     bar.all:SetPoint("LEFT", 4, 0)
-    bar.all:SetScript("OnClick", function() ns.mailCollect("all") end)
+    bar.all:SetScript("OnClick", ns.pressed(function() ns.mailCollect("all") end))
     bar.all:SetTip("Collect all", "Takes the gold and items from every mail (not cash on delivery). Stops when your bags are full.")
     bar.cart = ui.button(bar, "Collect cart items", 120, 22)
     bar.cart:SetPoint("LEFT", bar.all, "RIGHT", 4, 0)
-    bar.cart:SetScript("OnClick", function() ns.mailCollect("cart") end)
+    bar.cart:SetScript("OnClick", ns.pressed(function() ns.mailCollect("cart") end))
     bar.cart:SetTip("Collect cart items", "Takes only items on your Gold Intel cart (what you bought for it arrives here).")
     bar.send = ui.button(bar, "Send", 130, 22, "primary")
     bar.send:SetPoint("LEFT", bar.cart, "RIGHT", 4, 0)
-    bar.send:SetScript("OnClick", function() ns.sendNextMaterials() end)
+    bar.send:SetScript("OnClick", ns.pressed(function() ns.sendNextMaterials() end))
     bar.send:Hide()
     bar.status = ui.text(bar, "tiny", C.muted)
     bar.status:SetPoint("LEFT", bar.send, "RIGHT", 6, 0)
@@ -247,7 +253,7 @@ end
 
 local function bagStacks(id)
   local out = {}
-  for bag = 0, (NUM_BAG_SLOTS or 4) do
+  for bag = 0, ns.lastBag() do
     local ok, n = pcall(C_Container.GetContainerNumSlots, bag)
     for slot = 1, (ok and n or 0) do
       local okI, info = pcall(C_Container.GetContainerItemInfo, bag, slot)
@@ -283,16 +289,52 @@ function ns.materialsToSend()
   return order
 end
 
-local pending
+-- What the Send Mail frame really holds now: itemID -> count (nil if the client can't say).
+local function attachedNow()
+  if not GetSendMailItem then return nil end
+  local out = {}
+  for slot = 1, SEND_MAX do
+    local ok, name, itemID, _, count = pcall(GetSendMailItem, slot)
+    if ok and name and type(itemID) == "number" and not ns.isSecret(itemID) then
+      out[itemID] = (out[itemID] or 0) + (tonumber(count) or 1)
+    end
+  end
+  return out
+end
+
+-- Press 1 attaches (prep), press 2 sends: the client confirms attachments asynchronously
+-- (MAIL_SEND_INFO_UPDATE), so the mail never goes out with a half-done split (GI-036; timing on
+-- Forever UNVERIFIED, C-21). Still one press per mail sent.
+local pending, prep
 function ns.sendNextMaterials()
   if pending then return setStatus("Waiting for the last mail to go...") end
+  if prep then
+    local now = attachedNow()
+    local items, n = {}, 0
+    if now then
+      for id, q in pairs(now) do if prep.want[id] then items[id] = math.min(q, prep.want[id]); n = n + items[id] end end
+    else
+      items, n = prep.items, prep.n                    -- no read-back on this client: what was attached
+    end
+    if n == 0 then prep = nil; return setStatus("Nothing is attached any more (items locked or moved?). Press Send to try again.") end
+    local subject = "Gold Intel: crafting materials"
+    if SendMailNameEditBox then SendMailNameEditBox:SetText(prep.to) end
+    if SendMailSubjectEditBox then SendMailSubjectEditBox:SetText(subject) end
+    pending = { to = prep.to, items = items, plan = prep.plan, readBack = now ~= nil }
+    local to = prep.to
+    prep = nil
+    local ok = pcall(SendMail, to, subject, "")
+    if not ok then pending = nil; return setStatus("Couldn't send the mail.") end
+    return setStatus("Sending " .. n .. " item" .. (n == 1 and "" or "s") .. " to " .. to .. "...")
+  end
   local todo = ns.materialsToSend()[1]
   if not todo then setStatus("Nothing to send from this character for your crafting plan."); return end
   if MailFrameTab_OnClick and MailFrameTab2 then pcall(MailFrameTab_OnClick, MailFrameTab2, 2) end
   if ClearSendMail then pcall(ClearSendMail) end
-  local slot, attached = 1, {}
+  local slot, attached, want, n = 1, {}, {}, 0
   for _, it in ipairs(todo.items) do
     local left = it.qty
+    want[it.id] = it.qty
     for _, st in ipairs(bagStacks(it.id)) do
       if left <= 0 or slot > SEND_MAX then break end
       local take = math.min(left, st.count)
@@ -300,23 +342,20 @@ function ns.sendNextMaterials()
       else pcall(C_Container.PickupContainerItem, st.bag, st.slot) end
       pcall(ClickSendMailItemButton, slot)
       attached[it.id] = (attached[it.id] or 0) + take
-      slot, left = slot + 1, left - take
+      slot, left, n = slot + 1, left - take, n + take
     end
   end
+  -- anything still on the cursor (a split that didn't attach) goes back
+  if CursorHasItem and ClearCursor then local okC, has = pcall(CursorHasItem); if okC and has then pcall(ClearCursor) end end
   if slot == 1 then return setStatus("Couldn't attach anything (items locked?).") end
-  local subject = "Gold Intel: crafting materials"
-  if SendMailNameEditBox then SendMailNameEditBox:SetText(todo.to) end
-  if SendMailSubjectEditBox then SendMailSubjectEditBox:SetText(subject) end
-  pending = { to = todo.to, items = attached, plan = GoldIntelData.mailPlan.id }
-  local ok = pcall(SendMail, todo.to, subject, "")
-  if not ok then pending = nil; return setStatus("Couldn't send the mail.") end
-  local n = 0
-  for _, q in pairs(attached) do n = n + q end
-  setStatus("Sending " .. n .. " item" .. (n == 1 and "" or "s") .. " to " .. todo.to .. "...")
+  prep = { to = todo.to, items = attached, want = want, n = n, plan = GoldIntelData.mailPlan.id }
+  setStatus(string.format("Attached %d item%s for %s: press Send again to mail them.", n, n == 1 and "" or "s", todo.to))
+  if M.bar and M.bar.send then M.bar.send:SetText("Mail it to " .. todo.to) end
 end
 
 local function paintSendButton()
   if not M.bar or not M.bar.send then return end
+  if prep then return end                          -- "Mail it to ..." until that press
   local todo = ns.materialsToSend()
   local first = todo[1]
   if first then M.bar.send:Show() else M.bar.send:Hide() end
@@ -332,9 +371,9 @@ end
 ns.paintSendButton = paintSendButton
 
 ns.on("MAIL_SEND_SUCCESS", function()
-  if not pending then return end
+  if not pending then return end                 -- a mail you sent by hand: nothing to credit
   local book = sentBook(pending.plan)
-  for id, q in pairs(pending.items) do
+  for id, q in pairs(pending.items) do             -- what the game showed attached as it sent
     local k = pending.to .. ":" .. id
     book.sent[k] = (book.sent[k] or 0) + q
   end
@@ -343,6 +382,7 @@ ns.on("MAIL_SEND_SUCCESS", function()
   C_Timer.After(0.5, paintSendButton)
 end)
 ns.on("MAIL_FAILED", function()
+  prep = nil
   if pending then setStatus("The mail to " .. pending.to .. " didn't go (check the name, postage or attachments)."); pending = nil end
   if ClearSendMail then pcall(ClearSendMail) end
 end)

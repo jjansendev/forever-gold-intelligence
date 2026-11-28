@@ -3,8 +3,8 @@
 --   search the AH for it and see how many are listed at or below the target price.
 --   Prices from every AH search (yours or Blizzard's) count as this session's freshest data and are
 --   saved with your next save as a partial scan, so the app learns them too.
---   Quick scan: searches your important items one after another (watchlist, shopping list, deals,
---   flips, undercuts) when the full scan is on its 15-minute cooldown.
+--   Quick scan: your important items (watchlist, shopping list, deals, flips, undercuts), one search
+--   per press, when the full scan is on its 15-minute cooldown.
 --   Posting helper: a suggested price next to Blizzard's sell form; "Use" fills it in. You post.
 --   Undercuts: after a full scan or search, your listings that are no longer the cheapest.
 -- Posting, cancelling and buying happen only on your press (Selling.lua: Post next, Cancel next, Buy).
@@ -33,6 +33,7 @@ end
 -- Undercut: someone lists below you. Tied: someone lists at your price; on Forever the newest listing
 -- at a price sells first, so a tie posted after yours is effectively ahead of you.
 local function computeUndercuts(mine, others)
+  A.gen = (A.gen or 0) + 1                 -- price state changed: cached Mine/cancel rows are stale
   local out = {}
   for id, m in pairs(mine) do
     local o = others[id]
@@ -105,7 +106,7 @@ local function summarise(itemID, listings)
   end
   searchRows[itemID] = rows
   searchMeta[itemID] = { t = ns.now(), neutral = ns.scan.house and ns.scan.house.neutral or false }
-  if A.quick and A.quick.waiting == itemID then A.quickNext() end
+  if A.quick and A.quick.waiting == itemID then A.quickAnswered() end
   ns.emit("AHPANEL")
   return r
 end
@@ -171,27 +172,42 @@ end
 A.flushSearches = flushSearches
 
 -- ── searching ──────────────────────────────────────────────────────────────
--- Show the item in Blizzard's AH browser (text search) and ask for its listings so we can count
--- what's under the target. Called from a click, so the game sees a real key/mouse press.
-function A.search(itemID, maxPrice)
-  A.target = { id = itemID, max = maxPrice }
-  local name = ns.itemName(itemID)
+-- Ask for the item's listings so we can count what's under the target: ONE query per press
+-- (Press.lua), and only when the AH's message throttle is ready. Gold Intel no longer drives
+-- Blizzard's AH window (SetDisplayMode / StartSearch: a second query and a taint risk, GI-071); with
+-- the "fill Blizzard's search box" option it only types the item's name there for you.
+-- Returns true when the search went; false and a reason ("busy", "no press", "one per press") if not.
+local SORTS = { { sortOrder = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0, reverseSort = false } }
+
+local function sendSearch(itemID)
+  if not (C_AuctionHouse.MakeItemKey and C_AuctionHouse.SendSearchQuery) then return false, "not available on this client" end
+  if not ns.canRequest() then return ns.ahRequest("SendSearchQuery") end      -- refused: says why
+  if not ns.ahReady() then return false, "busy" end
+  local okK, key = ns.safe(C_AuctionHouse.MakeItemKey, itemID)
+  if not okK or type(key) ~= "table" then return false, "no item key" end
+  return ns.ahRequest("SendSearchQuery", C_AuctionHouse.SendSearchQuery, key, SORTS, true)
+end
+
+local function fillSearchBox(name)
+  if not GoldIntelDB.settings.blizzSearchText then return end
   local f = AuctionHouseFrame
-  local shown = false
   if type(f) == "table" and type(f.SearchBar) == "table" and type(f.SearchBar.SearchBox) == "table" then
-    shown = pcall(function()
-      if f.SetDisplayMode and AuctionHouseFrameDisplayMode then f:SetDisplayMode(AuctionHouseFrameDisplayMode.Buy) end
-      f.SearchBar.SearchBox:SetText(name)
-      f.SearchBar:StartSearch()
-    end)
+    pcall(function() f.SearchBar.SearchBox:SetText(name) end)
   end
-  if C_AuctionHouse.MakeItemKey and C_AuctionHouse.SendSearchQuery then
-    local sorts = { { sortOrder = (Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0, reverseSort = false } }
-    ns.safe(function() C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(itemID), sorts, true) end)
-  elseif not shown then
-    ns.print("Search the AH for: " .. name)
+end
+
+function A.search(itemID, maxPrice)
+  local ok, why = sendSearch(itemID)
+  if not ok then
+    if why == "not available on this client" then ns.print("Search the AH for: " .. ns.itemName(itemID)) end
+    if ns.sell and why ~= "blocked by the client" then ns.sell.message = ns.refusalText(why) end
+    ns.emit("AHPANEL")
+    return false, why
   end
+  A.target = { id = itemID, max = maxPrice }
+  fillSearchBox(ns.itemName(itemID))
   ns.emit("AHPANEL")
+  return true
 end
 
 -- ── quick scan ─────────────────────────────────────────────────────────────
@@ -284,43 +300,62 @@ function A.quickList()
   return list
 end
 
-local QUICK_WAIT = 4
+local QUICK_WAIT = 4           -- seconds to wait for an answer before the next press moves on
 
-function A.quickNext()
+-- Quick scan: each press searches the next item on the list (no timers, no chaining). The last
+-- answer (or a press after the last item) saves the searches as one partial scan.
+local function quickFinish()
+  local q = A.quick
+  if not q then return end
+  if q.timer then q.timer:Cancel() end
+  local n = flushSearches()
+  A.quick = nil
+  ns.print(string.format("Quick scan done: %d item(s) checked%s.", n, (q.missed or 0) > 0 and string.format(", %d without an answer", q.missed) or ""))
+  ns.emit("AHPANEL")
+  if n > 0 then ns.offerSave(string.format("Quick scan: %d items checked.", n)) end
+end
+
+function A.quickAnswered()
   local q = A.quick
   if not q then return end
   q.waiting = nil
   if q.timer then q.timer:Cancel(); q.timer = nil end
+  if q.i >= #q.items then quickFinish() end
+end
+
+function A.quickNext()
+  local q = A.quick
+  if not q then return A.quickStart() end
   if not ns.scan.ahOpen then A.quickStop("Auction House closed"); return end
-  q.i = q.i + 1
-  if q.i > #q.items then
-    local n = flushSearches()
-    A.quick = nil
-    ns.print(string.format("Quick scan done: %d item(s) checked.", n))
+  if q.i >= #q.items then return quickFinish() end
+  local id = q.items[q.i + 1]
+  local ok, why = sendSearch(id)
+  if not ok then
+    if ns.sell then ns.sell.message = ns.refusalText(why) end
     ns.emit("AHPANEL")
-    if n > 0 then ns.offerSave(string.format("Quick scan: %d items checked.", n)) end
-    return
+    return false
   end
-  local id = q.items[q.i]
-  local ready = not C_AuctionHouse.IsThrottledMessageSystemReady or C_AuctionHouse.IsThrottledMessageSystemReady()
-  if not ready then
-    q.i = q.i - 1
-    q.timer = C_Timer.NewTimer(0.5, A.quickNext)
-    return
-  end
-  q.waiting = id
-  local sorts = { { sortOrder = (Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0, reverseSort = false } }
-  ns.safe(function() C_AuctionHouse.SendSearchQuery(C_AuctionHouse.MakeItemKey(id), sorts, true) end)
-  q.timer = C_Timer.NewTimer(QUICK_WAIT, function() if A.quick and A.quick.waiting == id then A.quickNext() end end)
+  if q.waiting then q.missed = (q.missed or 0) + 1 end    -- the previous one never answered
+  if q.timer then q.timer:Cancel() end
+  q.i, q.waiting = q.i + 1, id
+  if ns.sell then ns.sell.message = nil end
+  -- no answer in time: count it as missed (the next press goes on; nothing is sent from here)
+  q.timer = C_Timer.NewTimer(QUICK_WAIT, function()
+    if A.quick == q and q.waiting == id then
+      q.waiting, q.timer, q.missed = nil, nil, (q.missed or 0) + 1
+      if q.i >= #q.items then quickFinish() else ns.emit("AHPANEL") end
+    end
+  end)
   ns.emit("AHPANEL")
+  return true
 end
 
 function A.quickStart()
-  if A.quick then return end
+  if A.quick then return A.quickNext() end
   local items = A.quickList()
   if #items == 0 then ns.print("Nothing to quick-scan yet: add items to your watchlist or shopping list in the app."); return end
-  A.quick = { items = items, i = 0 }
-  A.quickNext()
+  A.quick = { items = items, i = 0, missed = 0 }
+  if not A.quickNext() and A.quick and A.quick.i == 0 then A.quick = nil end
 end
 
 function A.quickStop(why)
@@ -332,13 +367,15 @@ function A.quickStop(why)
   ns.emit("AHPANEL")
 end
 
--- If this client only allows searches on a click, the game blocks the chained ones: stop cleanly.
-ns.on("ADDON_ACTION_BLOCKED", function(_, addon, fn)
-  if addon ~= "GoldIntel" then return end
+-- The client refused an addon search even on a press (ADDON_ACTION_FORBIDDEN or _BLOCKED): stop the
+-- quick scan cleanly and say so (Blizzard's own search still works).
+ns.listen("ACTION_BLOCKED", function(fn)
+  if not tostring(fn):find("Search") then return end
   if A.quick then
-    A.quickStop("this client allows one search per click. Click the rows in the panel instead.")
+    A.quickStop("this client doesn't let addons search the AH. Use Blizzard's search instead.")
     GoldIntelDB.settings.quickScanBlocked = true
   end
+  if ns.sell then ns.sell.message = "The client blocked Gold Intel's search (" .. tostring(fn) .. "). See /gi diag." end
 end)
 
 ns.on("AUCTION_HOUSE_CLOSED", function()
@@ -407,7 +444,12 @@ local function showHelper(sellFrame, itemID)
   local s = itemID and ns.postPrice(itemID)
   if not s then helper:Hide(); return end
   helper:ClearAllPoints()
-  if AuctionHouseFrame then helper:SetPoint("BOTTOMLEFT", AuctionHouseFrame, "BOTTOMRIGHT", 4, 0) else helper:SetPoint("CENTER") end
+  -- beside the AH's bottom-right corner, unless the docked Gold Intel window is there: then under it,
+  -- so it never covers the window's action bar (Post next) (GI-038; geometry UNVERIFIED, check C-09)
+  local win = _G.GoldIntelFrame
+  if win and win.IsShown and win:IsShown() and ns.shell and ns.shell.docked == "right" then
+    helper:SetPoint("TOPLEFT", win, "BOTTOMLEFT", 0, -4)
+  elseif AuctionHouseFrame then helper:SetPoint("BOTTOMLEFT", AuctionHouseFrame, "BOTTOMRIGHT", 4, 0) else helper:SetPoint("CENTER") end
   helper.price:SetText(ns.money(s.price) .. ns.ui.hex(ns.ui.C.muted) .. " each|r")
   helper.text:SetText(s.why .. (s.warn and ("\n" .. ns.ui.hex(ns.ui.C.warn) .. s.warn .. "|r") or ""))
   helper.use:SetScript("OnClick", function()
@@ -584,8 +626,11 @@ function A.currentTab() return ns.shell and ns.shell.listName() or "Deals" end
 
 function A.nextLabel(name)
   local S = ns.sell
-  if name == "Sell" then return "Post next" end
-  if name == "Mine" then return (#ns.cancelRows() == 0 and ns.uncheckedCount() > 0) and "Check next" or "Cancel next" end
+  if name == "Sell" then return ns.postNeedsConfirm() and "Confirm post" or "Post next" end
+  if name == "Mine" then
+    if not S.ownedAt then return "Read my auctions" end
+    return (#ns.cancelRows() == 0 and ns.uncheckedCount() > 0) and "Check next" or "Cancel next"
+  end
   if name == "Snipe" then return ns.sniperLabel() end
   if S.buy and S.buy.state == "quoted" then return "Confirm buy" end
   if ns.buyPlan() then return "Buy" end

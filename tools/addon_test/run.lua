@@ -20,6 +20,8 @@ local function boot()
     if not chunk then error("load " .. f .. ": " .. err) end
     chunk("GoldIntel", ns)
   end
+  -- press(fn, ...): run fn as one hardware press (a click or key), as the game would
+  press = function(fn, ...) return ns.pressed(fn)(...) end
   fire("ADDON_LOADED", "GoldIntel")
   fire("PLAYER_LOGIN")
   advance(10)

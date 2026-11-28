@@ -272,12 +272,13 @@ function ui.list(parent, rowH, opts)
     r.bar:SetPoint("BOTTOMLEFT", 2, 1)
     r.bar:SetHeight(2)
     r.bar:Hide()
-    r:SetScript("OnClick", function(self, mouse)
+    -- a row click is a press: it may make one AH request (Press.lua)
+    r:SetScript("OnClick", ns.pressed(function(self, mouse)
       local d = self.data
       if not d or d.header then return end
       if mouse == "RightButton" and opts.onRightClick then return opts.onRightClick(d, self) end
       if d.onClick then d.onClick(d, mouse) elseif opts.onClick then opts.onClick(d, mouse) end
-    end)
+    end))
     r:SetScript("OnEnter", function(self)
       local d = self.data
       if not d then return end
@@ -598,11 +599,11 @@ function ui.menu(anchor, items, title)
     r.label:SetTextColor(c[1], c[2], c[3])
     r.label:SetText((it.checked and "* " or "") .. (it.text or ""))
     w = math.max(w, (r.label:GetStringWidth() or 100) + 30)
-    r:SetScript("OnClick", function()
+    r:SetScript("OnClick", ns.pressed(function()
       if it.title or it.disabled or not it.onClick then return end
       menu:Hide()
       it.onClick()
-    end)
+    end))
     r:Show()
     y = y - 20
   end

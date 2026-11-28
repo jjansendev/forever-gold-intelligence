@@ -26,6 +26,23 @@
 | A7 | Money and item IDs aren't "secret" values outside combat | Ledger/scanner |
 | A8 | Neutral-AH detection by subzone name (non-English clients need localised names) | Market attribution |
 
+One-press rule and server confirmations (addon; audit §6.3). The addon gates every AH request to one per press and listens for both `ADDON_ACTION_FORBIDDEN` and `ADDON_ACTION_BLOCKED`; these confirm what the client itself does:
+
+| # | Check | Why it matters |
+|---|---|---|
+| C-02 | Which event (FORBIDDEN, BLOCKED or none) a debug build gets calling SendBrowseQuery / SendSearchQuery / ReplicateItems / RequestMoreBrowseResults from a timer; `/gi diag` lists what Gold Intel saw | Fallback messages |
+| C-03 | Each AH call from a press works: scan, search, sniper page, Read my auctions, post, confirm, cancel, buy | One-press flows |
+| C-04 | ReplicateItems throttle on Forever (15 min on Retail?) | Scan cooldown |
+| C-05 | A post far below market: `needsConfirmation` / `AUCTION_HOUSE_POST_WARNING`, then Post next confirms (ConfirmPostItem/Commodity) | Confirm press |
+| C-06 | `GetOwnedAuctionInfo().buyoutAmount` for a 20x commodity: per unit or total | Own-auction unit price |
+| C-07 | `GetCancelCost` read before `CancelAuction` shows the cost in the Cancel message | Cancel cost |
+| C-08 | `/console taintLog 1`: search with Gold Intel, then buy with Blizzard's buttons; no Gold Intel taint | AH taint |
+| C-09 | At UI scale 1 on 16:9 (1365 px) and 16:10: the window docks right, left, or not at all, never over the AH; the post helper sits under the docked window | Layout |
+| C-11 | Re-open a partly looted corpse: `/gi diag` "last loot source" says "seen before" | Drop rates |
+| C-12 | Bag 5 is the reagent bag (NUM_TOTAL_EQUIPPED_BAG_SLOTS); the bank count updates after a deposit with the bank open | Inventory |
+| C-21 | Send crafting materials: press 1 attaches (split stacks show in the slots), press 2 sends; credited counts match the mail | Crafting plan |
+| C-16 | Settings shows "Saved data: about N MB"; compare with the SavedVariables file size | SV bounds |
+
 ## Open — requires credentials or network
 | # | Check |
 |---|---|
