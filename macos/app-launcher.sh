@@ -14,6 +14,18 @@ DOMAIN="gui/$(id -u)"
 
 dialog() { /usr/bin/osascript -e "display dialog \"$1\" with title \"Gold Intel\" buttons {\"OK\"} default button 1 with icon caution" >/dev/null 2>&1; }
 ask()    { /usr/bin/osascript -e "button returned of (display dialog \"$1\" with title \"Gold Intel\" buttons {\"Not now\", \"$2\"} default button 2)" 2>/dev/null; }
+# Install an addon folder atomically (GI-063): copy beside the old one, carry over the prices file the
+# app wrote (GoldIntelData.lua), then swap by rename. A failure leaves the old addon as it was.
+swap_addon() {  # $1 = source GoldIntel folder, $2 = the AddOns folder
+  local src="$1" dir="$2"
+  /bin/mkdir -p "$dir" || return 1
+  /bin/rm -rf "$dir/GoldIntel.new" "$dir/GoldIntel.old"
+  /bin/cp -R "$src" "$dir/GoldIntel.new" || { /bin/rm -rf "$dir/GoldIntel.new"; return 1; }
+  [ -f "$dir/GoldIntel/GoldIntelData.lua" ] && /bin/cp -p "$dir/GoldIntel/GoldIntelData.lua" "$dir/GoldIntel.new/GoldIntelData.lua"
+  if [ -d "$dir/GoldIntel" ]; then /bin/mv "$dir/GoldIntel" "$dir/GoldIntel.old" || { /bin/rm -rf "$dir/GoldIntel.new"; return 1; }; fi
+  /bin/mv "$dir/GoldIntel.new" "$dir/GoldIntel" || { /bin/mv "$dir/GoldIntel.old" "$dir/GoldIntel"; return 1; }
+  /bin/rm -rf "$dir/GoldIntel.old"
+}
 healthy() { /usr/bin/curl -s -m 2 "http://127.0.0.1:$PORT/healthz" 2>/dev/null | grep -q '"ok"'; }
 
 [ -d "$REPO/core/goldintel" ] || { dialog "Gold Intel's files were moved or deleted ($REPO). Run macos/install.command again from the new location."; exit 1; }
@@ -35,9 +47,7 @@ WOW="$(cat "$STATE/wow-dir" 2>/dev/null)"
 if [ -n "$WOW" ] && [ -d "$WOW/Interface/AddOns/GoldIntel" ] && \
    ! /usr/bin/diff -rq -x GoldIntelData.lua "$REPO/addon/GoldIntel" "$WOW/Interface/AddOns/GoldIntel" >/dev/null 2>&1; then
   if [ "$(ask "A newer version of the Gold Intel addon is available. Update it now? Restart WoW afterwards." "Update addon")" = "Update addon" ]; then
-    KEEP="$(/usr/bin/mktemp)"; /bin/cp "$WOW/Interface/AddOns/GoldIntel/GoldIntelData.lua" "$KEEP" 2>/dev/null   # app-written prices
-    /bin/rm -rf "$WOW/Interface/AddOns/GoldIntel" && /bin/cp -R "$REPO/addon/GoldIntel" "$WOW/Interface/AddOns/"
-    [ -s "$KEEP" ] && /bin/cp "$KEEP" "$WOW/Interface/AddOns/GoldIntel/GoldIntelData.lua"; /bin/rm -f "$KEEP"
+    swap_addon "$REPO/addon/GoldIntel" "$WOW/Interface/AddOns" || dialog "The addon couldn't be updated; the old one is still installed."
   fi
 fi
 

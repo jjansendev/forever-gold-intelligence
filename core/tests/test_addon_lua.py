@@ -8,6 +8,11 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import luarun  # noqa: E402
 
+import os  # noqa: E402
+
+# CI sets GOLDINTEL_REQUIRE_LUA=1: a missing liblua is then a failure, not a silent skip (GI-028)
+if luarun.find_lib() is None and os.environ.get("GOLDINTEL_REQUIRE_LUA") == "1":
+    raise RuntimeError("liblua 5.4 not found but GOLDINTEL_REQUIRE_LUA=1 (install liblua5.4-0)")
 pytestmark = pytest.mark.skipif(luarun.find_lib() is None, reason="liblua 5.4 not installed")
 
 

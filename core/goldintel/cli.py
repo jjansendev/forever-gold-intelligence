@@ -10,6 +10,8 @@
   sync-everloot                         drops, vendors and positions (CC BY-SA 4.0)
   rollup      [--days 2]               rebuild daily aggregates
   serve       [--host 127.0.0.1] [--port 8765]
+  selftest                              check this code: imports, the database (read-only), a server on a spare port
+  backup      [--reason manual]         write a database backup now (rotating; see goldintel/backup.py)
 All commands take --db (default $GOLDINTEL_DB or goldintel.db).
 """
 from __future__ import annotations
@@ -68,15 +70,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8765")))   # PORT is set by Railway/Render
     p.add_argument("--watch", action="store_true", default=os.environ.get("GOLDINTEL_AUTOWATCH") == "1",
                    help="also watch GoldIntel.lua and import it automatically (auto-detects the WoW folder)")
+    sub.add_parser("selftest")
+    p = sub.add_parser("backup"); p.add_argument("--reason", default="manual")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
     if a.cmd == "serve":
-        from .api.server import serve
-        srv = serve(a.db, a.host, a.port, watch=a.watch)
-        print(f"Gold Intel dashboard: http://{a.host}:{a.port}/")
-        srv.serve_forever()
-        return 0
+        return serve_safely(a.db, a.host, a.port, a.watch)
+    if a.cmd == "selftest":
+        return selftest(a.db)
+    if a.cmd == "backup":
+        from .backup import create_backup
+        r = create_backup(a.db, a.reason)
+        print(json.dumps(r, indent=2))
+        return 0 if r.get("state") == "ok" else 1
     if a.cmd == "watch":
         from .companion.importer import watch
         watch(a.db, a.file, a.interval, remote=a.remote, token=os.environ.get("GOLDINTEL_API_TOKEN"))
@@ -135,6 +142,138 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         repo.close()
     return 0
+
+
+def serve_safely(db: str, host: str, port: int, watch: bool = False) -> int:
+    """`serve` with the safety steps around it (GI-020, GI-007): the post-update guard, a restore
+    asked for in Settings, a check that the database opens (else the recovery page, not a crash
+    and a restart loop), one server per database, then the app."""
+    from . import appupdate, backup
+    if appupdate.git_mode():
+        appupdate.guard_on_start(db)                  # rolls back and restarts after repeated failed starts
+    res = backup.apply_pending_restore(db)
+    if res:
+        logging.getLogger("goldintel").warning("restore: %s", res)
+    other = other_server(db)
+    if other:
+        print(f"Gold Intel is already running for this database (process {other}); not starting a second copy.")
+        return 0
+    problem = backup.startup_check(db)
+    if problem:
+        from . import recovery
+        if not recovery.run(db, host, port, problem, os.environ.get("GOLDINTEL_API_TOKEN")):
+            return 0
+    claim_pidfile(db)
+    if appupdate.git_mode():
+        appupdate.watch_health(db, port)              # the update is confirmed once /healthz answers
+    from .api.server import serve
+    srv = serve(db, host, port, watch=watch)
+    backup.background_quick_check(db)
+    print(f"Gold Intel dashboard: http://{host}:{port}/")
+    srv.serve_forever()
+    return 0
+
+
+# ── one server per database (P6-06) ───────────────────────────────────────
+def _pidfile(db: str) -> Path:
+    p = Path(db).resolve()
+    return p.with_name(p.name + ".pid")
+
+
+def _alive_goldintel(pid: int) -> bool:
+    """A live process with this pid that is a Gold Intel server (pids get reused)."""
+    if pid <= 0 or pid == os.getpid():
+        return False
+    if sys.platform == "win32":
+        return False                       # the Windows launcher checks the image itself (goldintel_win.py)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    import subprocess
+    try:
+        cmd = subprocess.run(["ps", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "goldintel" in cmd and "serve" in cmd
+
+
+def other_server(db: str) -> int | None:
+    if db == ":memory:":
+        return None
+    try:
+        pid = int(_pidfile(db).read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+    return pid if _alive_goldintel(pid) else None
+
+
+def claim_pidfile(db: str) -> None:
+    if db == ":memory:":
+        return
+    try:
+        _pidfile(db).write_text(f"{os.getpid()}\n")
+    except OSError:
+        pass
+
+
+# ── selftest (run by an update on the new code, in a child process) ───────
+def selftest(db: str) -> int:
+    """Import every module, open the database read-only, start the server on a spare port with a
+    throwaway database, ask /healthz, / and /api/status. Prints JSON; exit 0 when all pass."""
+    import importlib
+    import pkgutil
+    import sqlite3
+    import tempfile
+    import threading
+    import urllib.request
+    import goldintel
+    out: dict = {"imports": [], "checks": {}}
+    for m in pkgutil.walk_packages(goldintel.__path__, "goldintel."):
+        try:
+            importlib.import_module(m.name)
+        except Exception as e:  # noqa: BLE001
+            out["imports"].append(f"{m.name}: {type(e).__name__}: {e}"[:300])
+    ok = not out["imports"]
+    if db != ":memory:" and os.path.isfile(db):
+        try:
+            c = sqlite3.connect(f"file:{os.path.abspath(db)}?mode=ro", uri=True, timeout=30)
+            try:
+                c.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+                out["checks"]["database"] = True
+            finally:
+                c.close()
+        except sqlite3.Error as e:
+            out["checks"]["database"] = f"{e}"
+            ok = False
+    for k in ("GOLDINTEL_EVERLOOT", "GOLDINTEL_AHFYI_BACKFILL", "GOLDINTEL_GUIDES_FEED", "GOLDINTEL_HUB_WORKER",
+              "GOLDINTEL_ALERTS", "GOLDINTEL_QUESTDB", "GOLDINTEL_WARM", "GOLDINTEL_GIT_UPDATES"):
+        os.environ[k] = "0"
+    for k in ("BLIZZARD_CLIENT_ID", "BLIZZARD_CLIENT_SECRET", "GOLDINTEL_APP_VERSION"):
+        os.environ.pop(k, None)
+    tmp = tempfile.mkdtemp(prefix="goldintel-selftest-")
+    try:
+        from .api.server import serve
+        srv = serve(os.path.join(tmp, "t.db"), "127.0.0.1", 0)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        for path, must in (("/healthz", b'"ok"'), ("/", b"<"), ("/api/status", b"{")):
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=30) as r:
+                    good = r.status == 200 and must in r.read()
+            except OSError as e:
+                good = f"{e}"
+            out["checks"][path] = good
+            ok = ok and good is True
+        srv.shutdown()
+    except Exception as e:  # noqa: BLE001
+        out["error"] = f"{type(e).__name__}: {e}"[:500]
+        ok = False
+    out["ok"] = ok
+    print(json.dumps(out, indent=1))
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

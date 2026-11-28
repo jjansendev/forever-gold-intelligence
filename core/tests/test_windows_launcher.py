@@ -51,3 +51,47 @@ def test_selftest_passes_from_source(tmp_path, monkeypatch):
         os.environ.update(saved)
     import json
     assert json.loads(out.read_text())["checks"]["addon"]
+
+
+def _fake_tasklist(image, pid):
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+
+        class R:
+            stdout = f'"{image}","{pid}","Console","1","45,000 K"\n' if cmd[0] == "tasklist" else ""
+        return R()
+    return run, calls
+
+
+def test_stop_service_kills_only_our_own_program(tmp_path, monkeypatch):
+    """GI-088: a stored pid reused by another program must not be killed."""
+    import json
+    import sys
+    monkeypatch.setattr(win, "SERVICE_FILE", tmp_path / "service.json")
+    monkeypatch.setattr(win, "healthy", lambda *a, **k: False)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\Program Files\Gold Intel\GoldIntel.exe")
+    (tmp_path / "service.json").write_text(json.dumps({"pid": 4321}))
+    run, calls = _fake_tasklist("chrome.exe", 4321)
+    win.stop_service(run)
+    assert not any(c[0] == "taskkill" for c in calls)
+    (tmp_path / "service.json").write_text(json.dumps({"pid": 4321}))
+    run, calls = _fake_tasklist("GoldIntel.exe", 4321)
+    win.stop_service(run)
+    assert ["taskkill", "/PID", "4321", "/F"] in calls
+
+
+def test_addon_update_keeps_the_data_file_and_leaves_no_temp_folders(tmp_path):
+    wow = tmp_path / "_forever_"
+    wow.mkdir()
+    ok = lambda q, yes_no=False: True  # noqa: E731
+    assert win.sync_addon(wow, ok) == "installed"
+    dst = wow / "Interface" / "AddOns" / "GoldIntel"
+    (dst / "GoldIntelData.lua").write_text("GoldIntelData = {prices}")
+    toc = dst / "GoldIntel.toc"
+    toc.write_text(toc.read_text().replace("## Version:", "## Version: 0.0.1\n## Old:"))
+    assert win.sync_addon(wow, ok) == "updated"
+    assert (dst / "GoldIntelData.lua").read_text() == "GoldIntelData = {prices}"
+    assert sorted(p.name for p in dst.parent.iterdir()) == ["GoldIntel"]

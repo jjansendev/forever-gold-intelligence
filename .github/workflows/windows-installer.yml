@@ -2,11 +2,11 @@ name: Build Windows installer
 
 on:
   schedule:
-    - cron: "17 8 * * *"         # nightly, ~3:17 AM Toronto: publishes a new version only if the app changed
-  workflow_dispatch:             # Actions tab -> "Build Windows installer" -> Run workflow
+    - cron: "17 8 * * *"         # nightly, ~3:17 AM Toronto: a test build if the app changed; never publishes (GI-028)
+  workflow_dispatch:             # Actions tab -> "Build Windows installer" -> Run workflow (a person approves the release)
     inputs:
       release:
-        description: "Publish as version (e.g. 0.8.1). Empty = publish the next version if the app changed (same as the nightly run). 'test' = build only, don't publish."
+        description: "Publish as version (e.g. 0.8.1). Empty = publish the next version if the app changed. 'test' = build only, don't publish."
         required: false
         default: ""
   push:
@@ -20,6 +20,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The blocking test suite (pytest + the addon's Lua tests): nothing is built or published unless it passes.
+  tests:
+    uses: ./.github/workflows/ci.yml
+
   # Cheap Linux job: is there anything new to ship, and as which version?
   decide:
     runs-on: ubuntu-latest
@@ -41,7 +45,7 @@ jobs:
         run: bash windows/release_decide.sh
 
   build:
-    needs: decide
+    needs: [tests, decide]
     if: needs.decide.outputs.build == 'true'
     runs-on: windows-latest
     timeout-minutes: 30
@@ -64,9 +68,8 @@ jobs:
           Write-Host "Building Gold Intel $env:V (publish: $env:PUB)"
 
       - name: Tests
-        continue-on-error: true      # informational on Windows; the self-test below gates the build
-        run: |
-          python -m pip install --quiet pytest
+        run: |                       # blocking: a failing test stops the build (and so the release)
+          python -m pip install --quiet "pytest>=8,<9"
           cd core
           python -m pytest -q tests -rf
 

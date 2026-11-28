@@ -1,0 +1,48 @@
+name: Tests
+
+# Blocking checks for every push and pull request (GI-028): the Python tests and the addon's Lua
+# tests. Make "Tests / tests" a required status check on main (Settings -> Branches) so a red run
+# blocks merging. The Windows release workflow runs this too and builds only when it passes.
+on:
+  push:
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    env:
+      GOLDINTEL_REQUIRE_LUA: "1"      # test_addon_lua.py fails (instead of skipping) without liblua
+      GOLDINTEL_NO_KEYCHAIN: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install liblua 5.4 and pytest
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq liblua5.4-0
+          python -m pip install --quiet "pytest>=8,<9"
+
+      - name: Python tests
+        run: python -m pytest -q core/tests -rfE
+
+      - name: Addon (Lua) tests
+        run: python tools/luarun.py

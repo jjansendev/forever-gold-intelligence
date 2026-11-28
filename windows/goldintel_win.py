@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import threading
@@ -182,14 +181,12 @@ def sync_addon(wow: Path, ask=message) -> str:
     if not ask(q, yes_no=True):
         return "declined"
     try:
-        data = dst / "GoldIntelData.lua"
-        keep = data.read_bytes() if data.is_file() else None          # prices the app wrote; keep them
-        if dst.exists():
-            shutil.rmtree(dst)
+        # Atomic (GI-063): copied beside it, then swapped in by rename; the prices file the app wrote
+        # (GoldIntelData.lua) is carried over. A failure leaves the old addon as it was.
+        _core()
+        from goldintel.appupdate import swap_addon_dir
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, dst)
-        if keep:
-            data.write_bytes(keep)
+        swap_addon_dir(src, dst)
     except OSError as e:
         message(f"Couldn't copy the addon:\n{e}\n\nCopy this folder by hand:\n{src}\ninto\n{dst.parent}", warn=True)
         return "failed"
@@ -218,6 +215,12 @@ def run_service() -> int:
     service_env()
     if healthy():
         return 0                                         # already running
+    other = read_service()
+    if other.get("pid") and is_our_service(other["pid"]):
+        for _ in range(120):                             # another copy is still starting (double start): let it
+            if healthy():
+                return 0
+            time.sleep(0.25)
     import logging
     from logging.handlers import RotatingFileHandler
     handler = RotatingFileHandler(LOG_DIR / "server.log", maxBytes=2_000_000, backupCount=3, encoding="utf-8")
@@ -231,10 +234,35 @@ def run_service() -> int:
     return cli_main(["--db", os.environ["GOLDINTEL_DB"], "serve", "--watch", "--host", "127.0.0.1", "--port", str(PORT)])
 
 
-def stop_service() -> None:
+def pid_image(pid: int, run=subprocess.run) -> str | None:
+    """The program file name of a running process (e.g. GoldIntel.exe), None if it isn't running."""
+    if sys.platform != "win32" and run is subprocess.run:
+        return None
+    try:
+        out = run(["tasklist", "/FI", f"PID eq {int(pid)}", "/FO", "CSV", "/NH"], capture_output=True, text=True,
+                  creationflags=NO_WINDOW if sys.platform == "win32" else 0, timeout=10).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    for line in out.splitlines():
+        cols = [c.strip('"') for c in line.split('","')]
+        if len(cols) > 1 and cols[1].strip('"') == str(pid):
+            return cols[0]
+    return None
+
+
+def is_our_service(pid, run=subprocess.run) -> bool:
+    """Pids are reused: only a process running our own program counts as the service (GI-088)."""
+    if not pid or int(pid) == os.getpid():
+        return False
+    img = pid_image(int(pid), run)
+    ours = __import__("ntpath").basename(sys.executable).lower() if getattr(sys, "frozen", False) else ("python.exe", "pythonw.exe")
+    return bool(img) and (img.lower() == ours if isinstance(ours, str) else img.lower() in ours)
+
+
+def stop_service(run=subprocess.run) -> None:
     pid = read_service().get("pid")
-    if pid and sys.platform == "win32":
-        subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=NO_WINDOW)
+    if pid and (sys.platform == "win32" or run is not subprocess.run) and is_our_service(pid, run):
+        run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=NO_WINDOW if sys.platform == "win32" else 0)
     for _ in range(20):
         if not healthy(timeout=0.5):
             break
