@@ -2,8 +2,10 @@
 # Decides what the Windows build should do (run by the "decide" job of windows-installer.yml).
 #   tag vX.Y.Z or "Publish as version" X.Y.Z -> build + publish exactly that version
 #   "Publish as version" = test             -> build only (artifact), nothing published
-#   nightly schedule / empty input           -> publish the next version, but only if something that
+#   manual run with an empty input           -> publish the next version, but only if something that
 #                                               ships in the Windows app changed since the last release
+#   nightly schedule                         -> the same check, but a test build only: never publishes
+#                                               (releases come only from a tag or a person's manual run, GI-028)
 # Next version: the addon's MAJOR.MINOR when it's ahead of the last release (X.Y.0), else last + 1 patch.
 set -euo pipefail
 REPO=jjansendev/Gold-Intel-Database
@@ -55,6 +57,12 @@ elif toc[:2] > last[:2]: print("%d.%d.0" % toc[:2])
 else: print("%d.%d.%d" % (last[0], last[1], last[2] + 1))
 PY
 )
+if [[ "${GITHUB_EVENT_NAME:-}" == "schedule" ]]; then
+  out build true; out publish false; out version "$next"
+  { echo "notes<<GI_EOF"; echo "$notes"; echo "GI_EOF"; } >> "$GITHUB_OUTPUT"
+  echo "Nightly: test build of $next (not published; push a tag v$next or run the workflow by hand to release)"
+  exit 0
+fi
 out build true; out publish true; out version "$next"
 { echo "notes<<GI_EOF"; echo "$notes"; echo "GI_EOF"; } >> "$GITHUB_OUTPUT"
 echo "Publishing $next (last release: ${last:-none})"
