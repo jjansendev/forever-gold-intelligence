@@ -327,3 +327,36 @@ def test_vendor_flip_skips_a_flooded_market(mk):
     out, skipped = svc.vendor_flips(MKT, with_skipped=True)
     assert out == [] and any("14+ days of stock" in s["reason"] for s in skipped)
     assert svc.cheapest_listing_age_h(MKT, str(CLOTH), now - 6 * H) == 0      # the cheap one is new each time
+
+
+def test_cleared_counts_sales_with_the_demand_classifier(mk):
+    """ENG-018: Services.cleared (vendor flips' 'what actually sells') uses lifecycle.classify_pair, the
+    same weighted classifier as demand, not its own unweighted copy: a removal 20%+ above the cheapest
+    counts 0.3, near it 0.8, a stack bought down is certain, a commodity gone above a cheaper unit
+    that stayed is a cancel."""
+    from goldintel.market.lifecycle import FIELDS, classify_pair
+    from goldintel.services import Services
+    CLOTH = 9_200_003
+    now = T0 + 2 * DAY_MS
+    svc = Services(mk.repo, lambda: now)
+    t1, t2 = now - 8 * H, now - 2 * H
+    snap1 = [{"id": 1, "item": {"id": CLOTH}, "quantity": 10, "unit_price": 100, "time_left": "VERY_LONG"},
+             {"id": 2, "item": {"id": CLOTH}, "quantity": 4, "unit_price": 100, "time_left": "VERY_LONG"},
+             {"id": 3, "item": {"id": CLOTH}, "quantity": 5, "unit_price": 200, "time_left": "VERY_LONG"},
+             {"id": 4, "item": {"id": CLOTH}, "quantity": 2, "unit_price": 150, "time_left": "VERY_LONG"}]
+    snap2 = [{"id": 1, "item": {"id": CLOTH}, "quantity": 7, "unit_price": 100, "time_left": "VERY_LONG"},
+             {"id": 4, "item": {"id": CLOTH}, "quantity": 2, "unit_price": 150, "time_left": "VERY_LONG"}]
+    for t, a in ((t1, snap1), (t2, snap2)):
+        mk.svc.import_bytes("blizzard_api", json.dumps({"auctions": a}).encode(), market_id=MKT, observed_at=t, scope="all")
+    cl = svc.cleared(MKT, str(CLOTH))
+    # 3 bought out of stack 1 (certain), stack 2 (4 at the cheapest) gone early: 0.8 each,
+    # stack 3 (5 at 2x the cheapest) gone early: 0.3 each
+    assert cl["certain_units"] == 3 and cl["pairs"] == 1
+    assert cl["units"] == pytest.approx(3 + 4 * 0.8 + 5 * 0.3)
+    assert cl["sold_unit"] == round((3 * 100 + 4 * 0.8 * 100 + 5 * 0.3 * 200) / (3 + 3.2 + 1.5))
+    assert cl["per_day"] == pytest.approx(round(cl["units"] / (6 / 24), 2))
+    # the same numbers as the demand classifier on that pair
+    b = {r["id"]: (str(CLOTH), r["quantity"], r["unit_price"], r["time_left"]) for r in snap1}
+    a = {r["id"]: (str(CLOTH), r["quantity"], r["unit_price"], r["time_left"]) for r in snap2}
+    row = classify_pair(b, a, 6 * H, False)[str(CLOTH)]
+    assert cl["units"] == pytest.approx(row[FIELDS.index("sales_est")])

@@ -1068,11 +1068,16 @@ class Services:
         return out
 
     def cleared(self, market_id: str, item_key: str, days: int = 7) -> dict | None:
-        """What actually left the AH: units bought out of stacks, and auctions gone before they could have
-        expired (commodity cancels excluded), between Blizzard snapshots up to 12 h apart, with the prices
-        they were listed at (an upper bound on sales: other cancels can't be told apart).
-        {units, per_day, median_unit, low_unit, high_unit, pairs} or None without Blizzard snapshots."""
-        from .market.stats import weighted_median, weighted_quantile
+        """What actually left the AH, between Blizzard snapshots up to 12 h apart, counted by the same
+        removal classifier as demand (market/lifecycle.classify_pair, with the weights measured on your
+        own auctions; ENG-018): units bought out of stacks (certain), early removals weighted by how
+        likely they were sales (cancels excluded), ambiguous ones by the chance they went before
+        expiring, and listings posted and bought between two snapshots.
+        {units (expected sales), certain_units, per_day, sold_unit (the price they sold around:
+        sold value / expected units, as demand's cleared_price), pairs, span_days} or None without
+        Blizzard snapshot pairs."""
+        from .market.demand import _weights
+        from .market.lifecycle import FIELDS, MAX_GAP_MS, classify_pair
         now = self.clock()
         since = now - days * DAY_MS
         rows = self.repo.query(
@@ -1086,43 +1091,34 @@ class Services:
         scope = rows[-1]["scope"]
         snaps: dict[int, dict] = {}
         for r in rows:
-            snaps.setdefault(r["observed_at"], {})[r["auction_ref"]] = (r["quantity"], r["unit_buyout"], r["time_left"])
+            snaps.setdefault(r["observed_at"], {})[r["auction_ref"]] = (item_key, r["quantity"], r["unit_buyout"],
+                                                                         r["time_left"])
         times = [t["observed_at"] for t in self.repo.query(
             "SELECT observed_at FROM ingest_batch WHERE market_id=? AND source='blizzard_api' AND complete=1 "
             "AND status='ok' AND scope=? AND observed_at>=? ORDER BY observed_at", (market_id, scope, since))]
-        from .market.lifecycle import BUCKET_H, MAX_GAP_MS
-        prices, weights, pairs, span_ms = [], [], 0, 0
+        w_near, w_high = _weights(self.repo)
+        i_est, i_part, i_val = FIELDS.index("sales_est"), FIELDS.index("partial"), FIELDS.index("sold_value")
+        est = certain = value = 0.0
+        pairs, span_ms = 0, 0
         for a, b in zip(times, times[1:]):
             g = b - a
             if g <= 0 or g > MAX_GAP_MS:
                 continue
             pairs += 1
             span_ms += g
-            before, after = snaps.get(a, {}), snaps.get(b, {})
-            surv = [after[r][1] for r in before if r in after and after[r][1]]
-            floor = min(surv) if surv else None
-            for ref, (qty, unit, tl) in before.items():
-                if not unit:
-                    continue
-                if ref in after:                                   # bought out of the stack: certain
-                    if after[ref][0] < qty:
-                        prices.append(unit)
-                        weights.append(qty - after[ref][0])
-                    continue
-                if BUCKET_H.get(tl, (0, 0))[0] * 3_600_000 < g:    # could have expired
-                    continue
-                if scope == "commodities" and floor is not None and unit > floor:
-                    continue                                       # a cheaper unit stayed: cancelled
-                prices.append(unit)
-                weights.append(qty)
+            row = classify_pair(snaps.get(a, {}), snaps.get(b, {}), g, scope == "commodities",
+                                w_near=w_near, w_high=w_high).get(item_key)
+            if row:
+                est += row[i_est]
+                certain += row[i_part]
+                value += row[i_val]
         if not pairs:
             return None
         span = span_ms / DAY_MS or 1
-        units = sum(weights)
-        out = {"units": units, "per_day": round(units / span, 2), "pairs": pairs, "span_days": round(span, 2)}
-        if units:
-            out.update(median_unit=round(weighted_median(prices, weights)), low_unit=round(weighted_quantile(prices, weights, 0.25)),
-                       high_unit=max(prices))
+        out = {"units": round(est, 2), "certain_units": certain, "per_day": round(est / span, 2), "pairs": pairs,
+               "span_days": round(span, 2)}
+        if est > 0:
+            out["sold_unit"] = round(value / est)
         return out
 
     def cheapest_listing_age_h(self, market_id: str, item_key: str, at: int) -> float | None:
@@ -1168,7 +1164,7 @@ class Services:
                 if not cl["units"]:
                     skipped["listed above vendor price, but none sold in 7 days"] += 1
                     continue
-                sell, per_day, basis = min(ask, cl["median_unit"]), cl["per_day"], "sold price (7d median)"
+                sell, per_day, basis = min(ask, cl["sold_unit"]), cl["per_day"], "sold price (7 days, as the demand model counts sales)"
             else:
                 per_day = a.demand.get("units_per_day")
                 if not per_day:
