@@ -589,9 +589,10 @@ class Services:
         q = ",".join("?" * len(ids))
         rows = self.repo.query(
             f"""SELECT o.item_id, o.item_key, o.unit_buyout, o.quantity, i.name, i.quality, i.item_level, i.class_id,
-                       i.vendor_sell
+                       i.subclass_id, i.vendor_sell
                 FROM auction_observation o JOIN item i ON i.item_id=o.item_id
-                WHERE o.batch_id IN ({q}) AND o.unit_buyout > 0 AND i.class_id IN (2,4) AND i.quality IN (2,3,4)""", ids)
+                WHERE o.batch_id IN ({q}) AND o.unit_buyout > 0 AND i.class_id IN (2,4) AND i.quality IN (2,3,4)
+                  AND NOT (i.class_id=2 AND IFNULL(i.subclass_id, -1)=19)""", ids)
         by: dict[str, dict] = {}
         for r in rows:
             e = by.setdefault(r["item_key"], {"info": r, "listings": []})
@@ -787,6 +788,8 @@ class Services:
         def de(item: int):
             i = info(item)
             if i.get("class_id") not in DE_CLASSES or i.get("quality") not in DE_QUALITIES or not i.get("item_level"):
+                return None
+            if i.get("class_id") == 2 and i.get("subclass_id") == 19:     # wands can't be disenchanted
                 return None
             for b in bands:
                 if (b["item_class"] == i["class_id"] and b["quality"] == i["quality"]

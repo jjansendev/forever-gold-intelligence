@@ -45,7 +45,7 @@ def test_de_eligibility_follows_the_table(facts, ok, why):
 
 def test_item_facts_prefer_forever_client_data():
     assert item_facts({"class_id": 4, "quality": 3, "item_level": 9}, {"class_id": None, "quality": 2, "item_level": 15}) \
-        == {"class_id": 4, "quality": 2, "item_level": 15}
+        == {"class_id": 4, "subclass_id": None, "quality": 2, "item_level": 15}
 
 
 # ── credit math ──────────────────────────────────────────────────────────────
@@ -202,3 +202,16 @@ def test_everloot_bands_fall_back_to_the_classic_table_outside_their_levels(tmp_
     assert t.band({"class_id": 4, "quality": 2, "item_level": 32})["band_id"] == "ev-4-2-30"     # Everloot first
     b = t.band({"class_id": 4, "quality": 2, "item_level": 12})                                  # Everloot has none
     assert b and b["band_id"].startswith("classic-") and t.materials({"class_id": 4, "quality": 2, "item_level": 12})
+
+
+def test_wands_are_never_disenchantable():
+    from goldintel.crafting.madecredit import de_eligibility
+    from goldintel.market.disenchant import ClassicDisenchantTable, disenchantable_kind
+    t = ClassicDisenchantTable()
+    wand = {"class_id": 2, "subclass_id": 19, "quality": 2, "item_level": 20}
+    dagger = {"class_id": 2, "subclass_id": 15, "quality": 2, "item_level": 20}
+    assert t.band(wand) is None and t.materials(wand) is None and t.value(wand, lambda i: 100) is None
+    assert t.band(dagger) is not None
+    ok, why = de_eligibility(wand, t)
+    assert not ok and "wand" in why
+    assert not disenchantable_kind(2, 19) and disenchantable_kind(2, 15) and disenchantable_kind(4, 1)

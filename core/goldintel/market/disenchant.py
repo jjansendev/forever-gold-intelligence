@@ -11,6 +11,12 @@ from typing import Callable
 
 DE_CLASSES = (2, 4)            # weapons, armour
 DE_QUALITIES = (2, 3, 4)       # uncommon, rare, epic
+NOT_DISENCHANTABLE = {(2, 19)}  # (class, subclass) that can't be disenchanted on Forever: wands (seen in game)
+
+
+def disenchantable_kind(class_id, subclass_id) -> bool:
+    """Weapon or armour, and not a kind Forever refuses to disenchant (wands)."""
+    return class_id in DE_CLASSES and (class_id, subclass_id) not in NOT_DISENCHANTABLE
 
 
 class DisenchantTable:
@@ -26,6 +32,8 @@ class DisenchantTable:
     def band(self, info: dict) -> dict | None:
         cls, q, lvl = info.get("class_id"), info.get("quality"), info.get("item_level")
         if cls not in DE_CLASSES or q not in DE_QUALITIES or not lvl:
+            return None
+        if not disenchantable_kind(cls, info.get("subclass_id")):
             return None
         for b in self.bands:
             if b["item_class"] == cls and b["quality"] == q and (b["min_level"] or 0) <= lvl <= (b["max_level"] or 999):

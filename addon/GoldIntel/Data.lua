@@ -121,6 +121,10 @@ function D.disenchant(itemID, kind)
     cat = GoldIntelDB.items[itemID]
   end
   if not cat or not cat.cls or not cat.q or not cat.ilvl then return nil end
+  if cat.cls == 2 and GetItemInfoInstant then             -- wands can't be disenchanted on Forever
+    local ok, _, _, _, _, _, _, sub = pcall(GetItemInfoInstant, itemID)
+    if ok and sub == 19 then return nil end
+  end
   for _, b in ipairs(bs) do
     if b.cls == cat.cls and b.q == cat.q and cat.ilvl >= b.lo and cat.ilvl <= b.hi then
       local total, priced = 0, false

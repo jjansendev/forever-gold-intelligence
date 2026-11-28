@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from ..market.disenchant import DE_CLASSES, DE_QUALITIES, skill_needed
+from ..market.disenchant import DE_CLASSES, DE_QUALITIES, NOT_DISENCHANTABLE, skill_needed
 
 MODES = ("none", "vendor", "ah", "de", "best")
 METHOD_LABEL = {"current_market": "AH market value now", "historical_median_30d": "30-day median",
@@ -22,7 +22,7 @@ METHOD_LABEL = {"current_market": "AH market value now", "historical_median_30d"
 def item_facts(item_row: dict | None, catalog_row: dict | None) -> dict:
     """Class / quality / item level: Forever's client data (catalog_item) first, else the item table."""
     out = {}
-    for k in ("class_id", "quality", "item_level"):
+    for k in ("class_id", "subclass_id", "quality", "item_level"):
         v = (catalog_row or {}).get(k)
         out[k] = v if v is not None else (item_row or {}).get(k)
     return out
@@ -35,6 +35,8 @@ def de_eligibility(facts: dict, table) -> tuple[bool, str]:
         return False, "item class / quality unknown (no item data yet): can't tell if it disenchants"
     if cls not in DE_CLASSES:
         return False, "not a weapon or armour: can't be disenchanted"
+    if (cls, facts.get("subclass_id")) in NOT_DISENCHANTABLE:
+        return False, "wands can't be disenchanted"
     if q not in DE_QUALITIES:
         return False, "below uncommon (green) quality: can't be disenchanted" if q < 2 else \
             "quality the disenchant table doesn't cover"
