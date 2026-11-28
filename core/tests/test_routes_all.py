@@ -1,0 +1,463 @@
+"""Every API route, table-driven, on the sample database (P6-02, GI-059, TST-002).
+
+The route list comes from the server's own route table (App.routes): `test_every_route_has_a_case`
+fails when a route is added without a case here. Each case runs through App.dispatch (the same path
+the HTTP handler takes: cache, write invalidation, the transaction guard) and checks the status and a
+little of the answer. Background workers the handlers poke (hub, datafile, everloot, backfill, guides,
+update checker, autowatch, remote view, maintenance) are stand-ins that record what was asked; nothing
+here reaches the network (conftest.py fails a test that tries).
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+
+from make_perf_db import to_old_layout  # noqa: E402
+from make_sample_db import build  # noqa: E402
+
+from goldintel.api.server import ApiError, App  # noqa: E402
+from goldintel.db.repository import SQLiteRepository  # noqa: E402
+
+HORDE, NEUTRAL = "forever.us.pvp.horde", "forever.us.pvp.neutral"
+
+
+@pytest.fixture(scope="module")
+def sample(tmp_path_factory):
+    return build(str(tmp_path_factory.mktemp("routes") / "sample.db"))
+
+
+class FakeWorker:
+    """Records the calls a handler makes on a background worker."""
+
+    def __init__(self, result=None):
+        self.calls, self.result = [], result
+
+    def trigger(self):
+        self.calls.append("trigger")
+
+    def run_once(self, force=False):
+        self.calls.append(("run_once", force))
+        return self.result if self.result is not None else {"state": "written"}
+
+    def run_now(self):
+        self.calls.append("run_now")
+        return {"imported": 0}
+
+    def retry(self):
+        self.calls.append("retry")
+        return None
+
+    def check_soon(self):
+        self.calls.append("check_soon")
+
+    def busy(self):
+        return False
+
+
+class FakeRemote:
+    def __init__(self):
+        self.calls = []
+
+    def status(self, repo):
+        return {"enabled": False, "fake": True}
+
+    def enable(self, repo, on):
+        self.calls.append(("enable", on))
+        return {"enabled": on}
+
+    def new_pin(self, repo):
+        self.calls.append("new_pin")
+        return {"pin": "0000"}
+
+
+@pytest.fixture(scope="module")
+def env(sample, tmp_path_factory):
+    """A copy of the sample DB, an App on it, and stand-in workers (module-wide: the POST cases build
+    on each other, in table order)."""
+    d = tmp_path_factory.mktemp("routes-app")
+    db = str(d / "gi.db")
+    shutil.copy(sample, db)
+    mp = pytest.MonkeyPatch()
+    workers = {k: FakeWorker() for k in ("hub_worker", "datafile_worker", "everloot_worker", "backfill_worker",
+                                           "guide_worker", "update_checker", "autowatcher", "maintenance_worker")}
+    for k, w in workers.items():
+        mp.setattr(App, k, w)
+    remote = FakeRemote()
+    mp.setattr(App, "remote", remote)
+    mp.setattr(App, "db_path", None)
+    mp.setenv("GOLDINTEL_ENV_FILE", str(d / "settings.env"))
+    mp.setenv("GOLDINTEL_NO_KEYCHAIN", "1")
+    mp.setenv("GOLDINTEL_BACKUP_DIR", str(d / "backups"))
+    for k in ("BLIZZARD_CLIENT_ID", "BLIZZARD_CLIENT_SECRET", "DISCORD_WEBHOOK_URL", "GOLDINTEL_HUB"):
+        mp.setenv(k, "")
+        mp.delenv(k)
+    # side effects that must never happen in a test: a restart (os.execv of pytest), a git update
+    from goldintel import appupdate
+    from goldintel.api import server as srv
+    restarts, updates = [], []
+    mp.setattr(appupdate, "restart_in_place", lambda *a, **k: restarts.append(a))
+    mp.setattr(srv, "_git_update_thread", lambda *a, **k: updates.append(a))
+    import goldintel.guides.service as gsvc
+    mp.setattr(gsvc, "follow_channel", lambda repo, http, url, lock=None: {"source_key": "yt:fake", "url": url})
+    app = App(db)
+    app.local.keep_conn = True
+    yield {"app": app, "db": db, "workers": workers, "remote": remote, "restarts": restarts,
+           "updates": updates, "dir": d}
+    app.release_thread()
+    mp.undo()
+
+
+def call(app, method, path, q=None, body=None):
+    """-> (status, result) like the HTTP handler would answer."""
+    raw = body if isinstance(body, bytes) else (json.dumps(body).encode() if body is not None else b"")
+    try:
+        return 200, app.dispatch(method, path, {k: str(v) for k, v in (q or {}).items()}, raw)
+    except ApiError as e:
+        return e.status, str(e)
+
+
+def repo_of(env):
+    return env["app"].services().repo
+
+
+def _one(env, sql, args=()):
+    return repo_of(env).one(sql, args)
+
+
+class Dyn:
+    """A path with an id known only when the case runs: `shape` (any id) for the route check."""
+
+    def __init__(self, shape: str, fn):
+        self.shape, self.fn = shape, fn
+
+
+# ── the table: (method, path or callable(env) -> path, query, body, expected status, check) ──────────
+# A check gets (result, env). Cases run in this order; POSTs build on earlier ones.
+M = {"market": HORDE}
+CASES = [
+    # read pages
+    ("GET", "/api/status", {}, None, 200, lambda r, e: r["default_market"] == HORDE),
+    ("GET", "/api/version", {}, None, 200, lambda r, e: "version" in r),
+    ("GET", "/api/markets", {}, None, 200, lambda r, e: {m["market_id"] for m in r} >= {HORDE, NEUTRAL}),
+    ("GET", "/api/overview", M, None, 200, None),
+    ("GET", "/api/items", {**M, "limit": 5}, None, 200, lambda r, e: 0 < len(r) <= 5),
+    ("GET", "/api/items/9000001", M, None, 200, lambda r, e: r["listings"]),
+    ("GET", "/api/items/9000001/signals", M, None, 200, None),
+    ("GET", "/api/items/9000001/hours", M, None, 200, None),
+    ("GET", "/api/hours", M, None, 200, None),
+    ("GET", "/api/signals/shortage", M, None, 200, None),
+    ("GET", "/api/signals/flow", M, None, 200, None),
+    ("GET", "/api/signals/flow", {**M, "flag": "nonsense"}, None, 400, None),
+    ("GET", "/api/signals/dips", {**M, "declining": 1}, None, 200, None),
+    ("GET", "/api/flips", {**M, "strategy": "balanced"}, None, 200, None),
+    ("GET", "/api/craft-plan", {}, None, 200, None),
+    ("GET", "/api/craft-tracker", {}, None, 200, None),
+    ("GET", "/api/flip-tracker", {}, None, 200, None),
+    ("GET", "/api/item-names", {"q": "sample"}, None, 200, lambda r, e: len(r) >= 5),
+    ("GET", "/api/sniper-settings", {}, None, 200, None),
+    ("GET", "/api/posting-rules", {}, None, 200, None),
+    ("GET", "/api/events", {}, None, 200, lambda r, e: isinstance(r, list)),
+    ("GET", "/api/swing", M, None, 200, None),
+    ("GET", "/api/cross-ah", {**M, "min_roi": 0.15}, None, 200, None),
+    ("GET", "/api/disenchant", M, None, 200, lambda r, e: isinstance(r, (dict, list))),
+    ("GET", "/api/disenchant", {**M, "min_roi": "lots"}, None, 400, None),
+    ("GET", "/api/upgrades", M, None, 200, None),
+    ("GET", "/api/my-auctions", {}, None, 200, None),
+    ("GET", "/api/recipe-names", {}, None, 200,
+     lambda r, e: {x["recipe_id"] for x in r} >= {9100002, 9100003} and all(set(x) == {"recipe_id", "name", "profession"} for x in r)),
+    ("GET", "/api/crafting", M, None, 200, None),
+    ("GET", "/api/leveling", {**M, "profession": "Alchemy", "target": 150, "character": 1, "current": "60"}, None, 200, None),
+    ("GET", "/api/leveling", {**M, "profession": "Alchemy", "target": "x"}, None, 400, None),
+    ("GET", "/api/deposits", M, None, 200, lambda r, e: r["market_id"] == HORDE),
+    ("GET", "/api/farming", M, None, 200, None),
+    ("GET", "/api/farming/route", {**M, "map_id": 1, "refs": "npc:1,object:2,bogus"}, None, 200, None),
+    ("GET", "/api/farming/route", M, None, 400, None),
+    ("GET", "/api/farming/route/active", {}, None, 200, lambda r, e: "active" in r),
+    ("GET", "/api/world", M, None, 200, None),
+    ("GET", "/api/everloot", {}, None, 200, lambda r, e: r["enabled"] is True and r["has_key"] is False),
+    ("GET", "/api/hub", {}, None, 200, lambda r, e: r["running"] is True and r["local_keys"] is False),
+    ("GET", "/api/calibration", {}, None, 200, None),
+    ("GET", "/api/item-sales", {**M, "item": "9000001"}, None, 200, None),
+    ("GET", "/api/item-sales", {**M, "item": "x;drop"}, None, 400, None),
+    ("GET", "/api/own-sync", {}, None, 200, None),
+    ("GET", "/api/sales", {}, None, 200, None),
+    ("GET", "/api/addon-data", {}, None, 200, lambda r, e: r == {"state": "not_written"} or "state" in r),
+    ("GET", "/api/app-update", {}, None, 200, lambda r, e: "enabled" in r and "last_install" in r),
+    ("GET", "/api/backups", {}, None, 200, None),
+    ("GET", "/api/perf", {}, None, 200, None),
+    ("GET", "/api/profile", {"path": "/api/markets"}, None, 200, None),
+    ("GET", "/api/profile", {"path": "/api/profile"}, None, 400, None),
+    ("GET", "/api/profile", {"path": "/api/nope"}, None, 404, None),
+    ("GET", "/api/shuffles", {**M, "depth": 2}, None, 200, None),
+    ("GET", "/api/deals", {}, None, 200, lambda r, e: r == {"deals": [], "unseen": 0}),
+    ("GET", "/api/alert-settings", {}, None, 200, lambda r, e: r["discord_configured"] is False),
+    ("GET", "/api/briefing", M, None, 200, None),
+    ("GET", "/api/remote", {}, None, 200, lambda r, e: r.get("fake") is True),
+    ("GET", "/api/inventory-health", M, None, 200, None),
+    ("GET", "/api/my-items", {}, None, 200, None),
+    ("GET", "/api/scorecard", M, None, 200, None),
+    ("GET", "/api/scorecard/rules", {**M, "days": 99}, None, 200, None),
+    ("GET", "/api/capital-rank", M, None, 200, None),
+    ("GET", "/api/vendor-flips", M, None, 200, None),
+    ("GET", "/api/shopping-list", {**M, "items": "9100002:3,bogus,9100003:0"}, None, 200, None),
+    ("GET", "/api/shopping-list", {**M, "items": "x"}, None, 400, None),
+    ("GET", "/api/cart", {}, None, 200, lambda r, e: "items" in r),
+    ("GET", "/api/best-days", {**M, "item": "9000001"}, None, 200, None),
+    ("GET", "/api/guides", {"category": "", "q": "x" * 300}, None, 200, None),
+    ("GET", "/api/guides/check", {"id": "no-such-guide"}, None, 404, None),
+    ("GET", "/api/secrets", {}, None, 200, None),
+    ("GET", "/api/ledger", {"days": 100000}, None, 200, None),
+    ("GET", "/api/characters", {}, None, 200, lambda r, e: len(r) >= 1),
+    ("GET", "/api/characters/worth", M, None, 200, None),
+    ("GET", "/api/portfolio", {}, None, 200, None),
+    ("GET", "/api/watchlist", {}, None, 200, None),
+    ("GET", "/api/alerts", {}, None, 200, lambda r, e: len(r) == 1),
+    ("GET", "/api/settings", {}, None, 200, None),
+    ("GET", "/api/db-compact", {}, None, 200,
+     lambda r, e: r["requested"] is False and r["size_mb"] >= 0 and r["disk_free_mb"] is not None and "old_index" in r),
+    ("GET", "/api/advisor/status", {}, None, 200, None),
+    ("GET", "/api/advisor/history", {"conversation_id": "x"}, None, 200, None),
+    ("GET", "/api/meta", {}, None, 200, lambda r, e: "balanced" in r["strategies"]),
+    ("GET", "/api/nope", {}, None, 404, None),
+
+    # writes
+    ("POST", "/api/craft-plan", {}, {"plan": []}, 200, None),
+    ("POST", "/api/craft-plan/clear", {}, {}, 200, None),
+    ("POST", "/api/sniper-settings", {}, {"pct": 30, "roi": 25, "min_profit": 15000, "resale": False}, 200, None),
+    ("POST", "/api/posting-rules", {}, {"default": {"min": 80}, "items": {"9000001": {"hold": True}}}, 200, None),
+    ("POST", "/api/events", {}, {"name": "Route test night", "date": "2027-01-05"}, 200, None),
+    ("GET", Dyn("/api/events/1/plan", lambda e: f"/api/events/{_one(e, 'SELECT event_id FROM content_event WHERE name=?', ('Route test night',))['event_id']}/plan"),
+     {**M, "rise": 30, "days": 3}, None, 200, lambda r, e: isinstance(r, dict) and "items" in r),
+    ("GET", "/api/events/999999/plan", M, None, 404, None),
+    ("GET", "/api/events/1/plan", {**M, "rise": "lots"}, None, 400, None),
+    ("POST", Dyn("/api/events/1/delete", lambda e: f"/api/events/{_one(e, 'SELECT event_id FROM content_event WHERE name=?', ('Route test night',))['event_id']}/delete"),
+     {}, {}, 200, lambda r, e: _one(e, "SELECT 1 FROM content_event WHERE name='Route test night'") is None),
+    ("POST", "/api/capital-plan", M, {"bankroll": "500g"}, 200, None),
+    ("POST", "/api/capital-plan", M, {"bankroll": "lots"}, 400, None),
+    ("POST", "/api/tracker/remove", {}, {"tracker": "flip", "item_id": 9000001, "quantity": 2, "reason": "used", "value": "3s"}, 200,
+     lambda r, e: r["removal_id"] > 0),
+    ("POST", Dyn("/api/tracker/remove/1/undo", lambda e: f"/api/tracker/remove/{_one(e, 'SELECT MAX(removal_id) r FROM tracker_removal')['r']}/undo"), {}, {}, 200,
+     lambda r, e: _one(e, "SELECT COUNT(*) n FROM tracker_removal")["n"] == 0),
+    ("POST", "/api/tracker/remove/999999/undo", {}, {}, 404, None),
+    ("POST", "/api/upgrades/weights", {}, {"class": "WARRIOR", "spec": "Arms", "weights": {"str": 1.0}}, 200, None),
+    ("POST", "/api/upgrades/weights", {}, {"class": "NOPE", "spec": "x", "weights": {}}, 400, None),
+    ("POST", "/api/recipes/9100002/bands", {}, {"orange": 1, "yellow": 50, "green": 60, "grey": 70}, 200,
+     lambda r, e: _one(e, "SELECT skill_yellow y FROM recipe WHERE recipe_id=9100002")["y"] == 50),
+    ("POST", "/api/recipes/9100002/bands", {}, {"orange": 50, "yellow": 10, "green": 60, "grey": 70}, 400, None),
+    ("POST", "/api/farming/route/active", {}, {"clear": True}, 200, None),
+    ("POST", "/api/everloot/sync", {}, {}, 200, lambda r, e: e["workers"]["everloot_worker"].calls == ["trigger"]),
+    ("POST", "/api/calibration/refresh", {}, b"", 200, None),
+    ("POST", "/api/own-sync", {}, {"enabled": False, "run_now": True}, 200, lambda r, e: r["started"] is False),
+    ("POST", "/api/autowatch/retry", {}, {}, 200,
+     lambda r, e: r["imported"] is False and e["workers"]["autowatcher"].calls == ["retry"]),
+    ("POST", "/api/addon-data", {}, {}, 200,
+     lambda r, e: r == {"state": "written"} and ("run_once", True) in e["workers"]["datafile_worker"].calls),
+    ("POST", "/api/shopping-list/save", {}, {"items": [{"rid": 9100002, "n": 99999}, {"rid": "x", "n": 1}], "craft": False}, 200,
+     lambda r, e: r == {"saved": 1} and repo_of(e).get_setting("shopping.list") == [{"rid": 9100002, "n": 10000}]
+     and repo_of(e).get_setting("shopping.craft") is False and "trigger" in e["workers"]["datafile_worker"].calls),
+    ("POST", "/api/app-update/check", {}, {}, None, None),       # 200, or 409 when updates are off here
+    ("POST", "/api/app-update/seen", {}, {}, 200, None),
+    ("POST", "/api/app-update/auto", {}, {"on": False}, None, None),
+    ("POST", "/api/app-update/channel", {}, {"channel": "release"}, None, None),
+    ("POST", "/api/app-update/install", {}, {}, 409, lambda r, e: e["updates"] == []),
+    ("POST", "/api/backups/create", {}, {}, 200, None),
+    ("POST", "/api/backups/keep", {}, {"keep": 3}, 200, None),
+    ("POST", "/api/backups/restore", {}, {"name": "../../etc/passwd"}, 404, lambda r, e: e["restarts"] == []),
+    ("POST", "/api/hub", {}, {"repo": "https://evil.example/x"}, 400, None),
+    ("POST", "/api/hub", {}, {"all_houses": True, "sync_now": True}, 200,
+     lambda r, e: r["all_houses"] is True and r["result"] == {"imported": 0}
+     and e["workers"]["hub_worker"].calls == ["run_now"]),
+    ("POST", "/api/deals/seen", {}, {}, 200, None),
+    ("POST", "/api/alert-settings", {}, {"enabled": True, "mac": False, "discord": True, "min_profit": "2g"}, 200,
+     lambda r, e: r["enabled"] is True and r["min_profit"] == 20000),
+    ("POST", "/api/deals/test", {}, {}, 200,
+     lambda r, e: r["sent"] == [] and _one(e, "SELECT title FROM deal_alert WHERE alert_key='test'")["title"] == "Test alert"),
+    ("GET", "/api/deals", {}, None, 200, lambda r, e: r["unseen"] == 1 and r["deals"][0]["alert_key"] == "test"),
+    ("POST", "/api/deals/seen", {}, {}, 200, None),
+    ("GET", "/api/deals", {}, None, 200, lambda r, e: r["unseen"] == 0 and r["deals"][0]["seen_at"]),
+    ("POST", "/api/remote", {}, {"new_pin": True}, 200, lambda r, e: r == {"pin": "0000"}),
+    ("POST", "/api/remote", {}, {"enabled": True}, 200, lambda r, e: e["remote"].calls == ["new_pin", ("enable", True)]),
+    ("POST", "/api/capital-rank/crafts", {}, {"crafts": [
+        {"recipe_id": 9100002, "name": "Sample Healing Potion", "crafts": 5, "cost": 3000, "profit": 2500,
+         "output_item": 9000006, "days_to_sell": 2}, {"recipe_id": 9100003, "crafts": 0, "cost": 1, "profit": 1}],
+        "bankroll": "100g"}, 200, None),
+    ("POST", "/api/capital-rank/crafts", {}, {"crafts": [{"recipe_id": "x"}]}, 400, None),
+    ("POST", "/api/cart", {}, {"items": []}, 200, None),
+    ("POST", "/api/cart/recheck", {"market": HORDE, "threshold": 0.5}, {}, 200, None),
+    ("POST", "/api/guides/state", {}, {"guide_id": "yt:BEZJxNYR-SU", "state": "saved", "user_gph": "45g"}, 200, None),
+    ("POST", "/api/guides/state", {}, {"guide_id": "nope", "state": "saved"}, 400, None),
+    ("POST", "/api/guides/link", {}, {"url": "not a url"}, 400, None),
+    ("POST", "/api/guides/follow", {}, {"url": "https://www.youtube.com/@somechannel"}, 200,
+     lambda r, e: r["source_key"] == "yt:fake"),
+    ("POST", "/api/guides/follow", {}, {"source_key": "yt:fake", "follow": True}, 200, None),
+    ("POST", "/api/guides/refresh", {}, {}, 200, lambda r, e: e["workers"]["guide_worker"].calls.count("trigger") == 3),
+    ("POST", "/api/secrets", {}, {"name": "PATH", "value": "/tmp"}, 400, None),
+    ("POST", "/api/ledger/manual", {}, {"character_id": 1, "amount": "-1g 50s", "category": "repair"}, 200,
+     lambda r, e: _one(e, "SELECT amount FROM gold_transaction WHERE source='manual' ORDER BY tx_id DESC LIMIT 1")["amount"] == -15000),
+    ("POST", "/api/ledger/manual", {}, {"character_id": 1, "amount": 2500, "category": "loot", "ref": "manual:route-test"}, 200,
+     lambda r, e: _one(e, "SELECT amount FROM gold_transaction WHERE source_ref='manual:route-test'")["amount"] == 2500),
+    ("POST", "/api/ledger/manual", {}, {"character_id": 1}, 400, None),
+    ("POST", "/api/portfolio", {}, {"market_id": HORDE, "item_key": "9000001", "quantity": 10, "unit_cost": "1g"}, 200, None),
+    ("POST", Dyn("/api/portfolio/1/close", lambda e: f"/api/portfolio/{_one(e, 'SELECT MAX(position_id) p FROM portfolio_position')['p']}/close"), {},
+     {"unit_sale": "2g"}, 200, None),
+    ("POST", Dyn("/api/portfolio/1/delete", lambda e: f"/api/portfolio/{_one(e, 'SELECT MAX(position_id) p FROM portfolio_position')['p']}/delete"), {}, {}, 200, None),
+    ("POST", "/api/watchlist", {}, {"market_id": HORDE, "item_key": "9000001"}, 200, None),
+    ("POST", "/api/watchlist", {}, {"market_id": "nowhere", "item_key": "9000001"}, 400, None),
+    ("POST", "/api/watchlist/delete", {}, {"market_id": HORDE, "item_key": "9000001"}, 200,
+     lambda r, e: _one(e, "SELECT 1 FROM watchlist WHERE item_key='9000001'") is None),
+    ("POST", "/api/alerts", {}, {"market_id": HORDE, "item_key": "9000002", "direction": "pct_under_median", "threshold": "20%"}, 200,
+     None),
+    ("POST", "/api/alerts", {}, {"market_id": HORDE, "item_key": "1", "direction": "sideways", "threshold": "1g"}, 400, None),
+    ("POST", Dyn("/api/alerts/1/delete", lambda e: f"/api/alerts/{_one(e, 'SELECT MAX(alert_id) a FROM price_alert')['a']}/delete"), {}, {}, 200,
+     lambda r, e: _one(e, "SELECT COUNT(*) n FROM price_alert")["n"] == 1),
+    ("POST", "/api/db-compact", {}, {}, 200,
+     lambda r, e: r["requested"] is True and "trigger" in e["workers"]["maintenance_worker"].calls),
+    ("POST", "/api/settings", {}, {"api_key": "x"}, 400, None),
+    ("POST", "/api/settings", {}, {"ruleset": "pvp"}, 200, None),
+    ("POST", "/api/import/observations", {"format": "json", "market": HORDE},
+     {"observed_at": 1_795_000_000_000, "observations": [{"item_id": 9000001, "quantity": 1, "unit_buyout": 900}]}, 200,
+     lambda r, e: r["accepted"] == 1),
+    ("POST", "/api/import/observations", {"format": "xml", "market": HORDE}, b"", 400, None),
+    ("POST", "/api/import/savedvariables", {}, b'GoldIntelDB = os.exit(1)', 400, None),
+    ("POST", "/api/advisor/chat", {}, b"not json", 400, None),
+    ("POST", "/api/advisor/chat", {}, {"message": "hi", "profile": "nope"}, 400, None),
+    ("POST", "/api/backfill/ahfyi", {}, {}, 200, lambda r, e: e["workers"]["backfill_worker"].calls == ["trigger"]),
+    ("POST", "/api/nope", {}, {}, 404, None),
+]
+
+
+def _path(case, env):
+    p = case[1]
+    return p.fn(env) if isinstance(p, Dyn) else p
+
+
+def _shape(case) -> str:
+    return case[1].shape if isinstance(case[1], Dyn) else case[1]
+
+
+def _ids():
+    return [f"{i:03d}-{c[0]}-{_shape(c)}-{c[4]}" for i, c in enumerate(CASES)]
+
+
+@pytest.mark.parametrize("i", range(len(CASES)), ids=_ids())
+def test_route(env, i):
+    method, _, q, body, want, check = CASES[i]
+    path = _path(CASES[i], env)
+    status, result = call(env["app"], method, path, q, body)
+    if want is None:
+        assert status in (200, 409), (status, result)
+    else:
+        assert status == want, (path, status, result)
+    if status == 200:
+        json.dumps(result, default=str)                  # the handler can serialise every answer
+        if check is not None:
+            assert check(result, env), (path, result)
+
+
+def test_every_route_has_a_case(sample):
+    """The route table is the list: a new route needs a case above (and one that succeeds)."""
+    routes = [(m, pat) for m, pat, _ in App(sample).routes]
+    assert len(routes) >= 120
+    covered, ok = set(), set()
+    for c in CASES:
+        for m, pat in routes:                          # dispatch takes the first match
+            if m == c[0] and pat.match(_shape(c)):
+                covered.add((m, pat.pattern))
+                if c[4] in (200, None):
+                    ok.add((m, pat.pattern))
+                break
+    missing = [f"{m} {p.pattern}" for m, p in routes if (m, p.pattern) not in covered]
+    assert not missing, "routes without a case in test_routes_all.CASES: " + ", ".join(missing)
+    no_success = [f"{m} {p.pattern}" for m, p in routes if (m, p.pattern) not in ok]
+    # routes whose only cases are error paths on purpose (their success needs a real install / restart)
+    allowed = {"POST ^/api/app-update/install$", "POST ^/api/backups/restore$", "GET ^/api/guides/check$",
+               "POST ^/api/guides/link$", "POST ^/api/secrets$", "POST ^/api/import/savedvariables$",
+               "POST ^/api/advisor/chat$"}
+    assert not [r for r in no_success if r not in allowed], no_success
+
+
+def test_handler_errors_roll_back_and_leave_no_write_open(env):
+    """A handler that fails half way must not leave its write in the database or the lock held."""
+    app = env["app"]
+    before = _one(env, "SELECT COUNT(*) n FROM price_alert")["n"]
+    status, _ = call(app, "POST", "/api/alerts", {}, {"market_id": HORDE, "item_key": "9", "direction": "below",
+                                                       "threshold": "0"})
+    assert status == 400
+    assert _one(env, "SELECT COUNT(*) n FROM price_alert")["n"] == before
+    assert not repo_of(env).conn.in_transaction
+    other = SQLiteRepository(env["db"])                 # another connection can write at once
+    try:
+        other.conn.execute("PRAGMA busy_timeout = 100")
+        other.set_setting("routes.probe", 1)
+        other.commit()
+    finally:
+        other.close()
+
+
+def test_pages_work_on_an_old_layout_database(sample, tmp_path, monkeypatch):
+    """Every read page on a database whose observation table predates the narrow dedup index (GI-019,
+    TST-005): the layout the user's real database had when DB-001/DB-002 went undetected."""
+    db = str(tmp_path / "old.db")
+    shutil.copy(sample, db)
+    rows = to_old_layout(db)
+    assert rows > 1000
+    for k, w in {"hub_worker": FakeWorker(), "datafile_worker": FakeWorker(), "everloot_worker": FakeWorker(),
+                 "update_checker": FakeWorker(), "remote": FakeRemote()}.items():
+        monkeypatch.setattr(App, k, w)
+    from goldintel.db import repository as R
+    monkeypatch.setattr(R, "INLINE_REBUILD_ROWS", 0)       # as for a big database: no rebuild at start
+    app = App(db)
+    repo = app.services().repo
+    assert repo.observation_index_is_old()
+    env = {"app": app}
+    failed = {}
+    for c in CASES:
+        method, path, q, body, want, check = c
+        if method != "GET" or want != 200 or not isinstance(path, str):
+            continue
+        status, result = call(app, method, path, q, body)
+        if status != 200:
+            failed[path] = (status, result)
+    assert not failed, failed
+    assert repo.one("SELECT COUNT(*) n FROM auction_observation")["n"] == rows       # nothing lost
+    app.release_thread()
+
+
+WEB = Path(__file__).resolve().parents[2] / "web"
+HANDLER_ROUTES = {"/api/csrf"}          # answered by the HTTP handler itself (server.make_handler), not App.routes
+
+
+def test_every_api_path_the_dashboard_calls_exists(sample):
+    """web/app.js <-> the route table: a renamed or removed route is caught here, not by a user."""
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    found = set(re.findall(r"""["'`](/api/[^"'`?\s]*)""", js))
+    assert len(found) > 80
+    pats = [pat for _, pat, _ in App(sample).routes]
+    missing = []
+    for p in sorted(found):
+        path = re.sub(r"\$\{[^}]*\}", "1", p)
+        if path in HANDLER_ROUTES:
+            continue
+        if path.endswith("/"):                          # a prefix the page completes ('/api/items/' + key)
+            ok = any(pat.pattern.startswith("^" + path) for pat in pats)
+        else:
+            ok = any(pat.match(path) for pat in pats)
+        if not ok:
+            missing.append(p)
+    assert not missing, f"app.js calls API paths the server doesn't route: {missing}"
+
+
+def test_ui_smoke_visits_every_dashboard_section():
+    """tools/ui_smoke.js (Playwright, TST-007) visits every section in the nav of web/index.html."""
+    nav = set(re.findall(r'href="#/([a-z]+)"', (WEB / "index.html").read_text(encoding="utf-8")))
+    smoke = (Path(__file__).resolve().parents[2] / "tools" / "ui_smoke.js").read_text(encoding="utf-8")
+    block = re.search(r"const ROUTES = \[(.*?)\];", smoke, re.S).group(1)
+    routes = set(re.findall(r"'([a-z]+)'", block))
+    assert len(nav) >= 30 and not nav - routes, f"sections ui_smoke.js doesn't visit: {sorted(nav - routes)}"

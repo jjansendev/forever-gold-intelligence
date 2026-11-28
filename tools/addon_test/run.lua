@@ -2,7 +2,12 @@
 -- order (as WoW does: each file gets the addon name and a shared namespace table), then every
 -- test_*.lua here. Each test file returns a table of name -> function(ns). Errors abort with a
 -- summary that tools/luarun.py reports.
-dofile(TEST_DIR .. "/mock_wow.lua")
+-- On Lua 5.2+ luarun.py sets LUA51_EMULATE: compat51.lua then makes the runtime behave like WoW's 5.1
+local function loadMock()
+  dofile(TEST_DIR .. "/mock_wow.lua")
+  if LUA51_EMULATE then dofile(TEST_DIR .. "/compat51.lua") end
+end
+loadMock()
 
 local function tocFiles()
   local files = {}
@@ -52,7 +57,7 @@ for _, file in ipairs(tests) do
   for _, n in ipairs(names) do
     -- fresh mock world + fresh addon for every test
     GoldIntelDB, GoldIntelCharDB, GoldIntelData = nil, nil, nil
-    dofile(TEST_DIR .. "/mock_wow.lua")
+    loadMock()
     if suite._data then GoldIntelData = suite._data() end
     local ok, err = pcall(function() suite[n](boot()) end)
     if ok then passed = passed + 1 else failed = failed + 1; table.insert(failures, file .. " :: " .. n .. ": " .. tostring(err)) end

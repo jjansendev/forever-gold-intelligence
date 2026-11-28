@@ -4,7 +4,11 @@ Starts from the sample DB (characters, recipes, ledger) and adds what a real ins
 from the shared data repo: two faction houses snapshotted hourly (~8k listings each, persistent
 auction ids with churn) and Neutral addon scans every 4 hours, over DAYS days, then rolls up.
 
-Usage: python3 tools/make_perf_db.py perf.db [--days 7] [--items 2500] [--listings 8000]
+Usage: python3 tools/make_perf_db.py perf.db [--days 7] [--items 2500] [--listings 8000] [--old-layout]
+
+--old-layout leaves auction_observation in the layout of databases created before the narrow dedup index
+(GI-019): UNIQUE(source, market_id, auction_ref, observed_at) and ix_obs_batch, no (batch_id, auction_ref)
+index. to_old_layout(path) does the same to any database (the route tests use it on the sample DB).
 """
 from __future__ import annotations
 
@@ -12,6 +16,7 @@ import argparse
 import json
 import random
 import shutil
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -26,6 +31,35 @@ from goldintel.markets import canonical_market  # noqa: E402
 from goldintel.services import Services  # noqa: E402
 
 HOUR = 3_600_000
+OBS_COLUMNS = ("obs_id, batch_id, source, market_id, item_key, item_id, item_level, auction_ref, quantity, unit_buyout, "
+               "stack_buyout, bid, time_left, listing_count, observed_at, confidence")
+OLD_OBS_DDL = """CREATE TABLE auction_observation (
+    obs_id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id INTEGER NOT NULL REFERENCES ingest_batch(batch_id),
+    source TEXT NOT NULL, market_id TEXT NOT NULL REFERENCES market(market_id), item_key TEXT NOT NULL,
+    item_id INTEGER NOT NULL, item_level INTEGER, auction_ref TEXT NOT NULL,
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    unit_buyout INTEGER CHECK (unit_buyout IS NULL OR unit_buyout > 0), stack_buyout INTEGER, bid INTEGER,
+    time_left TEXT, listing_count INTEGER, observed_at INTEGER NOT NULL, confidence REAL NOT NULL,
+    UNIQUE (source, market_id, auction_ref, observed_at))"""
+
+
+def to_old_layout(path: str) -> int:
+    """Rewrite auction_observation (same rows, same obs_id) in the pre-GI-019 layout. -> rows copied.
+    Run it on a database no Gold Intel process has open."""
+    c = sqlite3.connect(path)
+    try:
+        c.execute("PRAGMA foreign_keys = OFF")
+        c.executescript(f"""BEGIN;
+            ALTER TABLE auction_observation RENAME TO auction_observation_new;
+            {OLD_OBS_DDL};
+            INSERT INTO auction_observation ({OBS_COLUMNS}) SELECT {OBS_COLUMNS} FROM auction_observation_new;
+            DROP TABLE auction_observation_new;
+            CREATE INDEX ix_obs_item_time ON auction_observation (market_id, item_key, observed_at);
+            CREATE INDEX ix_obs_batch ON auction_observation (batch_id);
+            COMMIT;""")
+        return c.execute("SELECT COUNT(*) FROM auction_observation").fetchone()[0]
+    finally:
+        c.close()
 
 
 def main() -> None:
@@ -34,6 +68,7 @@ def main() -> None:
     ap.add_argument("--days", type=int, default=7)
     ap.add_argument("--items", type=int, default=2500)
     ap.add_argument("--listings", type=int, default=8000)
+    ap.add_argument("--old-layout", action="store_true", help="auction_observation as in databases from before GI-019")
     a = ap.parse_args()
     import make_sample_db
     tmp = a.out + ".base"
@@ -86,6 +121,8 @@ def main() -> None:
     print(f"rollups {time.time() - t1:.0f}s; rows:",
           repo.one("SELECT COUNT(*) n FROM auction_observation")["n"], flush=True)
     repo.close()
+    if a.old_layout:
+        print("old layout:", to_old_layout(a.out), "rows", flush=True)
 
 
 if __name__ == "__main__":

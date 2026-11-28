@@ -7,6 +7,8 @@ import random
 import time
 from pathlib import Path
 
+import pytest
+
 from goldintel.api.server import App
 from goldintel.cli import main as cli
 from goldintel.db.repository import SQLiteRepository
@@ -42,6 +44,7 @@ def test_addon_to_api_pipeline(tmp_path, capsys):
     assert any(d["check_name"] == "skillLines" and not d["ok"] for d in s["diagnostics"])
 
 
+@pytest.mark.perf
 def test_large_house_import_budget(tmp_path):
     rnd = random.Random(3)
     auctions = [{"id": i, "item": {"id": 9_000_000 + rnd.randint(1, 1500)}, "quantity": rnd.randint(1, 20),
