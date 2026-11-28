@@ -355,6 +355,7 @@ def _import_all(tx: _Atomic, ctx: _Ctx, db: dict) -> None:
     tx.section("diagnostics", _import_diagnostics, ctx, db)
     if db.get("errors"):
         rep.warnings.append(f"addon recorded {len(as_list(db['errors']))} runtime error(s); see /gi in game")
+    tx.section("auction sales", ledger.mark_auction_sales, repo)      # before transfers (GI-094)
     tx.section("transfers", ledger.mark_transfers, repo)
     for kind, n in rep.missing_time.items():
         rep.warnings.append(f"{n} {kind} record(s) without a time were not imported")

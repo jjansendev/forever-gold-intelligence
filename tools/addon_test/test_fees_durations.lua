@@ -77,4 +77,19 @@ function T.duration_hours_prefer_the_app_table(ns)
   expectEq(ns.durationHours(2), nil, "unknown")
 end
 
+function T.money_right_after_a_post_is_filed_as_the_deposit(ns)
+  fire("AUCTION_HOUSE_SHOW")
+  C_AuctionHouse.PostItem({ bag = 0, slot = 1, itemID = 2589 }, 2, 1, nil, 100)
+  MOCK.money = MOCK.money - 60
+  fire("PLAYER_MONEY")
+  local c = ns.char()
+  local last = c.moneyLog[#c.moneyLog]
+  expectEq(last.delta, -60)
+  expectEq(last.ctx, "auction_post", "GI-094: the app files it under AH fees")
+  advance(5)
+  MOCK.money = MOCK.money - 500                       -- a buyout later: still the AH, not a deposit
+  fire("PLAYER_MONEY")
+  expectEq(c.moneyLog[#c.moneyLog].ctx, "auction")
+end
+
 return T

@@ -176,7 +176,13 @@ def plan(svc, market_id: str, event_id: int, rise: float = 0.2, stock_days: floa
                 skipped["sells too slowly to plan around"] = skipped.get("sells too slowly to plan around", 0) + 1
                 continue
             from .market.demand import share as _share
-            want = max(1, math.ceil(dpd * _share(a.demand) * stock_days))
+            from .market.demand import sizing as _sizing
+            # sized on the low end of the demand range like every other plan (GI-093), not the mean
+            size_v = _sizing(a.demand) or 0
+            if size_v <= 0:
+                skipped["sells too slowly to plan around"] = skipped.get("sells too slowly to plan around", 0) + 1
+                continue
+            want = max(1, math.ceil(size_v * _share(a.demand) * stock_days))
             got, cost = walk(current_listings(repo, market_id, k, a.observed_at), want)
             if not got:
                 skipped["nothing listed"] = skipped.get("nothing listed", 0) + 1
