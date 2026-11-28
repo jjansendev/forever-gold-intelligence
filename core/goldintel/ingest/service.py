@@ -99,6 +99,12 @@ class IngestService:
                                     observed_at=ts, complete=is_complete, observations=good,
                                     rejections=rejections, note=note, scope=scope)
         if res.batch_id and not res.duplicate_batch and hasattr(self.repo, "conn"):
+            try:
+                from ..market.hours import record_batch
+                record_batch(self.repo, res.batch_id, commit=False)   # hour-of-day slots (market/hours.py), once
+            except Exception as e:  # noqa: BLE001 - the hour profile must never stop an import
+                import logging
+                logging.getLogger("goldintel.hours").warning("hourly rollup of batch %s: %s", res.batch_id, e)
             from ..market.demand import record_pair
             record_pair(self.repo, res.batch_id)        # demand is worked out once, here, not per page view
             from ..market.flow import record_flow

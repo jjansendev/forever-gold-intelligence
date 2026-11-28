@@ -105,6 +105,8 @@ class App:
         r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), _int(q, "limit", 100)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/signals", lambda s, q, b, key: s.item_signals(self.market(s, q, True), key))
+        r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/hours", self.item_hours)
+        r("GET", r"/api/hours", self.house_hours)
         r("GET", r"/api/signals/shortage", lambda s, q, b: s.signals_shortage(self.market(s, q, True)))
         r("GET", r"/api/signals/flow", self.signals_flow)
         r("GET", r"/api/signals/dips", lambda s, q, b: s.signals_dips(self.market(s, q, True), q.get("declining") == "1"))
@@ -250,6 +252,25 @@ class App:
             raise ApiError(400, "days out of range")
         return s.signals_flow(self.market(s, q, True), flag, days)
 
+    # Hour of day (market/hours.py): tz = the browser's IANA zone, tzoffset = its offset in minutes east of UTC
+    @staticmethod
+    def _hours_args(q: dict) -> dict:
+        tz = q.get("tz") or None
+        if tz and not re.fullmatch(r"[A-Za-z0-9_+\-/]{1,64}", tz):
+            raise ApiError(400, "bad tz")
+        days = _int(q, "days", 30) or 30
+        if not 7 <= days <= 30:
+            raise ApiError(400, "days out of range (7-30)")
+        return {"tz_name": tz, "tz_offset": _int(q, "tzoffset"), "days": days}
+
+    def item_hours(self, s: Services, q: dict, b, key: str) -> dict:
+        from ..market.hours import item_profile
+        return item_profile(s.repo, self.market(s, q, True), key, s.clock(), **self._hours_args(q))
+
+    def house_hours(self, s: Services, q: dict, b) -> dict:
+        from ..market.hours import house_profile
+        return house_profile(s.repo, self.market(s, q, True), s.clock(), **self._hours_args(q))
+
     def market(self, s: Services, q: dict, required: bool = False) -> str | None:
         m = q.get("market") or s.default_market()
         if m and s.repo.get_market(m) is None:
@@ -261,7 +282,7 @@ class App:
     # Heavy read-only pages are cached until the data changes (new batch, rollup or game data) or for
     # CACHE_TTL_S at most, so switching between sections is instant. Any POST clears the cache.
     CACHEABLE = re.compile(r"^/api/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|"
-                           r"characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|events/\d+/plan|shopping-list|best-days|my-items|scorecard|briefing|sales|signals)(/|$)")
+                           r"characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|events/\d+/plan|shopping-list|best-days|hours|my-items|scorecard|briefing|sales|signals)(/|$)")
     CACHE_TTL_S = 300
     _cache_epoch = 0
     NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/cart", "/api/deals/seen", "/api/addon-data",
@@ -1656,6 +1677,23 @@ def _demand_backfill(db_path: str) -> None:
             App._cache_epoch += 1
     except Exception as e:  # noqa: BLE001
         log.warning("demand backfill failed: %s", e)
+    finally:
+        repo.close()
+    _hours_backfill(db_path)
+
+
+def _hours_backfill(db_path: str) -> None:
+    """One-off after updating: fold the raw Blizzard snapshots still kept into price_hourly (market/hours.py)."""
+    from ..market.hours import backfill
+    repo = SQLiteRepository(db_path)
+    try:
+        t = time.monotonic()
+        r = backfill(repo)
+        if r["snapshots"] or r["pairs"]:
+            log.info("hour-of-day: %s snapshots, %s pairs in %.1fs", r["snapshots"], r["pairs"], time.monotonic() - t)
+            App._cache_epoch += 1
+    except Exception as e:  # noqa: BLE001
+        log.warning("hour-of-day backfill failed: %s", e)
     finally:
         repo.close()
 

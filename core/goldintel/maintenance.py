@@ -73,6 +73,11 @@ def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False
                       (today - 35,))
     repo.conn.execute("DELETE FROM demand2_daily WHERE day < ?", (today - 30,))
     repo.conn.execute("DELETE FROM supply_flow_daily WHERE day < ?", (today - 30,))      # market/flow.py
+    try:
+        from .market.hours import prune as prune_hours
+        prune_hours(repo, today)                                                         # market/hours.py
+    except Exception as e:  # noqa: BLE001
+        log.warning("maintenance: hourly rollups: %s", e)
     repo.conn.commit()
     out = {"at": now, "removed_provisional": removed_prov, "removed_old": removed_old, "retention_days": keep_days,
            "pruned_until": now, "prov_done": True}

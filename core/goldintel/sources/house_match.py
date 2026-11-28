@@ -59,6 +59,8 @@ def merge_house(repo: SQLiteRepository, house_market: str, target_market: str) -
         repo.conn.execute("DELETE FROM price_daily WHERE market_id=?", (house_market,))
         repo.conn.execute("UPDATE OR IGNORE demand2_daily SET market_id=? WHERE market_id=?", (target_market, house_market))
         repo.conn.execute("DELETE FROM demand2_daily WHERE market_id=?", (house_market,))
+        repo.conn.execute("UPDATE OR IGNORE price_hourly SET market_id=? WHERE market_id=?", (target_market, house_market))
+        repo.conn.execute("DELETE FROM price_hourly WHERE market_id=?", (house_market,))
         repo.conn.execute("UPDATE market_alias SET market_id=?, verified=1 WHERE market_id=?", (target_market, house_market))
         for t in ("external_daily", "external_fetch", "watchlist", "price_alert", "portfolio_position", "data_quality_issue"):
             repo.conn.execute(f"UPDATE OR IGNORE {t} SET market_id=? WHERE market_id=?", (target_market, house_market))

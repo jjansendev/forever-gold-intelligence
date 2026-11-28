@@ -120,6 +120,17 @@ main, #view, .grid > *, .card { min-width: 0; }
 .wd-bar { width: 70%; border-radius: 3px 3px 0 0; background: var(--line); }
 .wd-bar.low { background: #3fb97a; } .wd-bar.high { background: #e0794f; }
 .wd-l { font-size: 11px; color: var(--muted); margin-top: 3px; } .wd-v { font-size: 11px; }
+/* hour of day strips (hoursCard) */
+.hours { display: grid; grid-template-columns: repeat(24, 1fr); gap: 2px; align-items: end; padding-top: 4px; border-bottom: 1px solid var(--line); }
+.hr { display: flex; align-items: flex-end; justify-content: center; height: 100%; cursor: default; }
+.hr:hover { background: var(--panel2); }
+.hr-bar { width: 80%; border-radius: 3px 3px 0 0; background: var(--line); }
+.hr-bar.low { background: #3fb97a; } .hr-bar.high { background: #e0794f; }
+.hr-bar.supply { background: #5b9be0; } .hr-bar.sales { background: #d4af37; }
+.hr.mark .hr-bar { outline: 2px solid var(--text); outline-offset: 1px; }
+.hours.unsure .hr-bar { opacity: .45; }
+.hours-x { position: relative; height: 14px; font-size: 10px; color: var(--muted); margin-bottom: 6px; }
+.hours-x span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
 /* streamer mode: hide gold amounts, character names and folder paths */
 body.streamer .money, body.streamer .pii { filter: blur(6px); transition: filter .2s; }
 body.streamer .money:hover, body.streamer .pii:hover { filter: none; }

@@ -825,3 +825,22 @@ CREATE TABLE IF NOT EXISTS own_auction_hist_match (
     snap_class     TEXT,                       -- same verdicts as own_auction_track.snap_class
     updated_at     INTEGER NOT NULL
 );
+
+-- Hour of day (market/hours.py): per house, UTC day and item, 24 hourly slots from complete Blizzard
+-- snapshots, filled once per snapshot at import (raw snapshots are kept only a few days). Blobs of 24
+-- little-endian values; 0 = no snapshot that hour. Only items with 5+ units over 3+ listings in a snapshot.
+CREATE TABLE IF NOT EXISTS price_hourly (
+    market_id TEXT NOT NULL,
+    day       INTEGER NOT NULL,               -- UTC epoch day
+    item_key  TEXT NOT NULL,
+    mv        BLOB NOT NULL,                  -- 24 x uint32: market value (copper) per UTC hour
+    units     BLOB NOT NULL,                  -- 24 x uint16: units listed (saturates at 65535)
+    snaps     BLOB NOT NULL,                  -- 24 x uint8: snapshots averaged into the slot
+    sales     BLOB,                           -- 24 x float32: estimated units sold (snapshot pairs <= 2 h apart)
+    cover     BLOB,                           -- 24 x uint16: minutes of the hour those pairs covered
+    PRIMARY KEY (market_id, day, item_key)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS price_hourly_batch (
+    batch_id INTEGER PRIMARY KEY,             -- folded into price_hourly once
+    sales    INTEGER NOT NULL DEFAULT 0       -- 1 = its pair's sales spread over the hours (or nothing to add)
+);

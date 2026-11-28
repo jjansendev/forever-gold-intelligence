@@ -78,7 +78,7 @@ function flags(list) {
 // memory until you click "New prices — refresh" (the version you're looking at changes) or you save
 // something that changes them. After 3 minutes the kept copy is still shown at once while a fresh
 // one loads in the background for next time. Pages never change content by themselves.
-const CLIENT_CACHEABLE = /^\/api\/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|shopping-list|best-days|my-items|scorecard|briefing|meta|guides|sales|signals)(\/|\?|$)/;
+const CLIENT_CACHEABLE = /^\/api\/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|shopping-list|best-days|hours|my-items|scorecard|briefing|meta|guides|sales|signals)(\/|\?|$)/;
 // Saving these changes no page (same list as the server's NO_INVALIDATE), so they keep the cache.
 const KEEPS_CACHE = /^\/api\/(shopping-list\/save|cart(\/recheck)?|deals\/seen|addon-data|app-update\/(check|seen|install|auto)|craft-plan(\/clear)?)(\?|$)/;
 const clientCache = new Map();
@@ -672,6 +672,7 @@ route("item", "Item market analysis", async (key) => {
           ["5", "20", "100"].map((n) => ({ n, c: d.depth[n] })), { id: "depth" }) : h("div", { class: "empty" }, "Needs a current full scan."),
         d.depth ? h("div", { class: "sub" }, `${d.depth.available} units listed in total`) : null),
       card(["Best days to buy / sell", info("Average price per weekday compared with this item's average over the last 90 days (from daily market values).")], weekdayStrip(d.weekdays))),
+    hoursCard("/api/items/" + encodeURIComponent(key) + "/hours", false),
     d.your_sales ? card(["Your sales (30 days)", info("From your auction mail (addon 0.7.0+).")],
       h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap" } },
         h("div", {}, h("div", { class: "sub" }, "Sold"), h("div", { class: "kpi" }, String(d.your_sales.sold))),
@@ -1144,6 +1145,66 @@ function weekdayStrip(w) {
     h("div", { class: "sub" }, `Cheapest on ${w.labels[w.cheapest_day]}, dearest on ${w.labels[w.dearest_day]} · ${w.items > 1 ? w.items + " items, " : ""}${w.days} days of data. Patterns can change; small differences are noise.`));
 }
 
+// ── Hour of day (market/hours.py): relative price, supply and sales per hour in your time zone ──
+const hourLabel = (hh) => new Date(2000, 0, 1, hh).toLocaleTimeString([], { hour: "numeric" });
+const tzQuery = () => {
+  let tz = "";
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch { /* old browser: offset only */ }
+  return (tz ? "&tz=" + encodeURIComponent(tz) : "") + "&tzoffset=" + (-new Date().getTimezoneOffset());
+};
+const signedPct = (v, d = 1) => v == null ? "n/a" : (v > 0 ? "+" : "") + pct(v, d);
+// one strip of 24 bars; bars grow from the bottom, colour says below (low) / above (high) the day's level
+function hourStrip(st, label, kind, marks = {}) {
+  const vals = st.buckets.map((b) => b.rel);
+  const max = Math.max(...vals.filter((v) => v !== null).map(Math.abs), 0.005);
+  const H = kind === "price" ? 56 : 30;
+  return h("div", { style: { marginTop: "10px" } },
+    h("div", { class: "sub" }, label),
+    h("div", { class: "hours" + (st.reliable ? "" : " unsure"), style: { height: (H + 16) + "px" } }, ...st.buckets.map((b) => {
+      const v = b.rel, m = marks[b.hour];
+      const tip = `${hourLabel(b.hour)}: ` + (v === null ? `not enough data (${b.days} days)` :
+        `${signedPct(v)} vs the day's level · ${b.days} days, ${b.snapshots} snapshots` + (b.spread != null ? ` · day-to-day spread ±${pct(b.spread, 1)}` : "")) + (m ? ` · ${m}` : "");
+      return h("div", { class: "hr" + (m ? " mark" : ""), title: tip },
+        h("div", { class: "hr-bar " + (v === null ? "" : kind === "price" ? (v < 0 ? "low" : "high") : kind), style: { height: v === null ? "2px" : Math.max(2, Math.round(H * Math.abs(v) / max)) + "px", opacity: v !== null && v < 0 && kind !== "price" ? 0.45 : 1 } }));
+    })),
+    h("div", { class: "hours-x" }, ...[0, 6, 12, 18, 23].map((hh) => h("span", { style: { left: (hh / 24 * 100 + 2) + "%" } }, hourLabel(hh)))),
+    h("div", { class: "sub" }, st.reliable ? `Pattern beats chance (shuffle test p=${st.p}, ${st.confidence} confidence) · best to worst ${pct(st.effect, 1)}`
+      : st.verdict + (st.p != null ? ` · shuffle test p=${st.p}` : "")));
+}
+function hourCallouts(d) {
+  const b = d.best, at = (x) => hourLabel(x.hour);
+  const items = [];
+  if (b.buy) items.push(["Buy around", at(b.buy), `${signedPct(b.buy.rel)} vs the day's level · ${b.buy.days} days, ${b.buy.snapshots} snapshots`]);
+  if (b.sell) items.push(["Sell around", at(b.sell), `${signedPct(b.sell.rel)} vs the day's level · ${b.sell.days} days, ${b.sell.snapshots} snapshots`]);
+  if (b.most_supply) items.push(["Most listed", at(b.most_supply), `${signedPct(b.most_supply.rel, 0)} units · ${b.most_supply.days} days`]);
+  if (b.least_supply) items.push(["Least competition", at(b.least_supply), `${signedPct(b.least_supply.rel, 0)} units · ${b.least_supply.days} days`]);
+  if (b.busiest) items.push(["Most sales", at(b.busiest), `${signedPct(b.busiest.rel, 0)} sales/hour · ${b.busiest.days} days`]);
+  if (!items.length) return h("p", { class: "note" }, "No reliable hour pattern: the differences between hours are within what chance gives. Buy or sell whenever suits you.");
+  return h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap" } }, ...items.map(([t, v, sub]) =>
+    h("div", {}, h("div", { class: "sub" }, t), h("div", { class: "kpi" }, v), h("div", { class: "sub" }, sub))));
+}
+function hoursCard(path, house) {
+  const title = [house ? "Best hours (whole house)" : "Best hours to buy / sell",
+    info((house ? "All items together: each of the most-listed items' hourly prices compared with its own level that day, then averaged weighted by units listed (no item over 5%). "
+      : "This item's market value (cheapest 15% of units) at each hour of the day, compared with the median of the 24 hours around it, so a trend over the month doesn't count as an hour effect. ") +
+      "Hours are in your time zone. From complete Blizzard snapshots (the last 30 days). A pattern is only claimed when it beats shuffling the hours within each day (99%). Supply = units listed; sales = estimated sales between snapshots at most 2 h apart.")];
+  return lazyCard(title, async () => {
+    const d = await api(path + "?" + mq(tzQuery()));
+    if (!d.days) return h("div", { class: "empty" }, "No hourly data yet: hours are collected from each Blizzard snapshot as it arrives (and the few days of snapshots still kept). " + (d.note || ""));
+    const mk = {};
+    if (d.best.buy) mk[d.best.buy.hour] = "cheapest hour";
+    if (d.best.sell) mk[d.best.sell.hour] = "dearest hour";
+    return [
+      hourCallouts(d),
+      hourStrip(d.price, house ? "Price vs the day's level (all items)" : "Price vs the day's level", "price", mk),
+      hourStrip(d.supply, "Units listed vs the day's level", "supply"),
+      d.sales && d.sales.buckets.some((b) => b.rel !== null) ? hourStrip(d.sales, "Sales per hour vs the day's level (estimated)", "sales")
+        : h("div", { class: "sub" }, "Sales by hour: not enough snapshot pairs at most 2 h apart yet (daily sales history has no hours)."),
+      h("p", { class: "note" }, (d.available ? "" : "Not enough data yet: " + d.note + ". ") + "Basis: " + d.basis + "." +
+        (d.sales_hours ? ` Sales: ${d.sales_hours} h of paired snapshots.` : "") + " Patterns can change; an estimate, not a promise.")];
+  });
+}
+
 // ── 3. Market intelligence ───────────────────────────────────────────────────
 route("intel", "Market Intelligence", async () => {
   if (!state.market) return noMarket();
@@ -1171,7 +1232,8 @@ route("intel", "Market Intelligence", async () => {
         { key: "threshold", label: "Threshold", num: true, render: (r) => r.direction === "pct_under_median" ? r.threshold + "%" : r.direction === "supply_below" ? String(r.threshold) : money(r.threshold) },
         { key: "last_triggered_at", label: "Last fired", render: (r) => r.last_triggered_at ? age(r.last_triggered_at) : "never" },
         { key: "alert_id", label: "", render: (r) => h("button", { onclick: async (e) => { e.stopPropagation(); await post(`/api/alerts/${r.alert_id}/delete`, {}); render(); } }, "Delete") }], alerts, { id: "alertlist", empty: "No alerts. Create one from an item page." }))),
-    marketSignals());
+    marketSignals(),
+    hoursCard("/api/hours", true));
 });
 
 // ── Market signals (Intel page): shortage watch, supply flow, dips. All estimates, basis shown. ──
