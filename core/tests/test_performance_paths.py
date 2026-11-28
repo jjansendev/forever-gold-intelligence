@@ -1,6 +1,8 @@
 """Keeping it fast: scoped rollups, provisional houses skipped, raw-data retention, response cache."""
 import json
 
+import pytest
+
 from goldintel.api.server import App
 from goldintel.db.repository import SQLiteRepository
 from goldintel.ingest.service import IngestService
@@ -92,6 +94,7 @@ def test_warmer_rebuilds_recent_pages_after_new_data(tmp_path):
     assert len(app.dispatch("GET", "/api/items", q, b"")) == 30 and calls == []    # served pre-built
 
 
+@pytest.mark.perf
 def test_simultaneous_requests_compute_once(tmp_path):
     import threading
     import time as _t
@@ -149,6 +152,7 @@ def test_busy_database_postpones_import_instead_of_failing(tmp_path, monkeypatch
     r.close()
 
 
+@pytest.mark.perf
 def test_rollups_let_other_writers_in(tmp_path):
     """A long rollup must not hold the write lock for its whole run: another connection with a
     short busy timeout still gets to write while it's going."""
@@ -211,6 +215,7 @@ def test_slow_requests_are_recorded(tmp_path):
     assert p["slow"][0]["path"] == "/api/overview" and all(x["path"] != "/api/flips" for x in p["slow"])
 
 
+@pytest.mark.perf
 def test_new_connections_dont_wait_for_a_writer(tmp_path):
     """A page opening a connection must not need the write lock (it used to re-run the schema and
     seed inserts every time, so it queued behind any background job that was writing)."""
@@ -241,6 +246,7 @@ def test_maps_have_zone_names(tmp_path):
     assert repo.one("SELECT name FROM map_name WHERE map_id=1413")["name"] == "The Barrens (Forever)"
 
 
+@pytest.mark.perf
 def test_switching_tabs_after_new_data_serves_the_kept_page_and_rebuilds_behind(tmp_path):
     import time as _t
     db, repo, ing = setup(tmp_path)

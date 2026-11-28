@@ -14,3 +14,6 @@ dev = ["pytest>=8"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# perf: wall-clock budgets / timing on a shared machine (TST-004). They run by default; on a loaded
+# machine `-m "not perf"` leaves them out, and CI can run them as their own step.
+markers = ["perf: timing-dependent test (wall-clock budget or sleep-based coordination)"]

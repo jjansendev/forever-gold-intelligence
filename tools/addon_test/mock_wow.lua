@@ -147,21 +147,21 @@ function advance(seconds)
 end
 
 -- ── globals and helpers WoW provides ──────────────────────────────────────
-unpack = table.unpack
+unpack = unpack or table.unpack          -- WoW's Lua 5.1 global (table.unpack is 5.2+)
 function wipe(t) for k in pairs(t) do t[k] = nil end; return t end
 tinsert, tremove = table.insert, table.remove
 format = string.format
 function strsplit(sep, s)
   local out = {}
   for part in string.gmatch(s .. sep, "(.-)" .. sep:gsub("%p", "%%%0")) do table.insert(out, part) end
-  return table.unpack(out)
+  return unpack(out)
 end
 function strtrim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
 function hooksecurefunc(a, b, c)
   if type(a) == "table" then
-    local old = a[b]; a[b] = function(...) local r = { old(...) }; c(...); return table.unpack(r) end
+    local old = a[b]; a[b] = function(...) local r = { old(...) }; c(...); return unpack(r) end
   else
-    local old = _G[a]; _G[a] = function(...) local r = { old(...) }; b(...); return table.unpack(r) end
+    local old = _G[a]; _G[a] = function(...) local r = { old(...) }; b(...); return unpack(r) end
   end
 end
 function debugprofilestop() return os.clock() * 1000 end
@@ -190,7 +190,7 @@ function GetCursorPosition() return 0, 0 end
 function ReloadUI() MOCK.reloaded = true end
 C_UI = { Reload = function() MOCK.reloaded = true end }
 issecretvalue = function(v) return type(v) == "table" and v.__secret == true end
-function GetMoneyString(c) return string.format("%dg %ds %dc", c // 10000, (c // 100) % 100, c % 100) end
+function GetMoneyString(c) return string.format("%dg %ds %dc", math.floor(c / 10000), math.floor(c / 100) % 100, c % 100) end
 NUM_BAG_SLOTS = 4
 Enum = { TooltipDataType = { Item = 0 }, ItemCommodityStatus = { Unknown = 0, Item = 1, Commodity = 2 }, AuctionHouseSortOrder = { Price = 0 }, ItemQuality = { Poor = 0 },
          BagIndex = { CharacterBankTab_1 = 6 } }

@@ -138,7 +138,10 @@ def test_secrets_saved_outside_repo_and_never_returned(app, tmp_path, monkeypatc
     monkeypatch.setenv("GOLDINTEL_ENV_FILE", str(envf))
     monkeypatch.setenv("GOLDINTEL_NO_KEYCHAIN", "1")
     for k in ("BLIZZARD_CLIENT_ID", "BLIZZARD_CLIENT_SECRET"):
-        monkeypatch.delenv(k, raising=False)
+        # setenv first: delenv of an absent name records nothing to undo, so the keys this test
+        # saves leaked into every later test (and a later serve() started a real Blizzard sync)
+        monkeypatch.setenv(k, "")
+        monkeypatch.delenv(k)
     import goldintel.api.server as srvmod
     monkeypatch.setattr(srvmod, "start_background_sync", lambda db: None)
     r = call(app, "POST", "/api/secrets", body={"name": "BLIZZARD_CLIENT_ID", "value": "0123456789abcdef0123456789abb421"})
