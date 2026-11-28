@@ -684,6 +684,28 @@ def test_worker_switches_cover_every_background_worker():
         assert name in srv.WORKER_SWITCHES and f'worker_enabled("{name}")' in src, name
 
 
+_CLOCK_KEYS = {"age", "age_s"}
+_CONF_KEYS = {"conf", "confidence"}
+
+
+def _clockless(v):
+    """A page with its wall-clock-derived fields neutralised: ages dropped, confidences only checked to
+    be numbers (they decay with age, so a rounding boundary can fall between the two clocks)."""
+    if isinstance(v, dict):
+        return {k: (isinstance(x, (int, float)) if k in _CONF_KEYS else _clockless(x))
+                for k, x in v.items() if k not in _CLOCK_KEYS}
+    if isinstance(v, list):
+        return [_clockless(x) for x in v]
+    return v
+
+
+def test_clockless_keeps_everything_but_ages():
+    a = {"signals": [{"age": 0, "quote": {"age_s": 0, "confidence": 0.7781}, "unit": 5}]}
+    b = {"signals": [{"age": 3, "quote": {"age_s": 3, "confidence": 0.7779}, "unit": 5}]}
+    assert _clockless(a) == _clockless(b)
+    assert _clockless(a) != _clockless({"signals": [{"age": 0, "quote": {"age_s": 0, "confidence": 0.7781}, "unit": 6}]})
+
+
 @pytest.mark.skipif(os.name != "posix", reason="the warm process is POSIX-only")
 def test_warm_process_returns_exactly_what_the_api_computes(tmp_path):
     sys.path.insert(0, str(ROOT / "tools"))
@@ -697,7 +719,9 @@ def test_warm_process_returns_exactly_what_the_api_computes(tmp_path):
     try:
         for path, q in (("/api/flips", {"market": m, "strategy": "balanced"}), ("/api/items", {"market": m, "q": ""})):
             want = json.loads(json.dumps(app.compute_get(path, q), default=str))
-            assert wp.build(path, q) == want
+            # the child computes a moment later on the real clock: ages (seconds) and the confidence
+            # that decays with them may move on a loaded machine (TST-004); everything else is exact
+            assert _clockless(wp.build(path, q)) == _clockless(want)
         from goldintel.api.server import ApiError
         with pytest.raises(ApiError) as e:
             wp.build("/api/flips", {"market": m, "strategy": "nope"})

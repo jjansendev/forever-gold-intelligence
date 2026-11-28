@@ -14,6 +14,9 @@ dev = ["pytest>=8"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+# perf: wall-clock budgets / timing on a shared machine (TST-004). They run by default; on a loaded
+# machine `-m "not perf"` leaves them out, and CI can run them as their own step.
+markers = ["perf: timing-dependent test (wall-clock budget or sleep-based coordination)"]
 
 # Type checking as a ratchet (GI-113): tools/mypy_ratchet.py fails CI only on errors that are not in
 # core/mypy-baseline.txt. Fix errors, then shrink the baseline with `python3 tools/mypy_ratchet.py --update`.

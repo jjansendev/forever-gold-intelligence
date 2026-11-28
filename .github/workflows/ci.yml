@@ -26,6 +26,7 @@ jobs:
         python: ["3.11", "3.12"]
     env:
       GOLDINTEL_REQUIRE_LUA: "1"      # test_addon_lua.py fails (instead of skipping) without liblua
+      GOLDINTEL_REQUIRE_LUA51: "1"    # ... and unless it is WoW's Lua 5.1 (tools/luarun.py prefers it)
       GOLDINTEL_NO_KEYCHAIN: "1"
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
@@ -35,16 +36,22 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      - name: Install liblua 5.4 and pytest
+      - name: Install liblua 5.1 (WoW's Lua), liblua 5.4 and pytest
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq liblua5.4-0
+          sudo apt-get install -y -qq liblua5.1-0 liblua5.4-0
           python -m pip install --quiet "pytest>=8,<9"
 
       - name: Python tests
         run: python -m pytest -q core/tests -rfE
 
-      - name: Addon (Lua) tests
+      - name: Addon (Lua) tests on Lua 5.1
+        run: python tools/luarun.py
+
+      - name: Addon (Lua) tests on Lua 5.4 with the 5.1 emulation layer (what a dev machine runs)
+        env:
+          GOLDINTEL_REQUIRE_LUA51: "0"
+          GOLDINTEL_LUA_LIB: /usr/lib/x86_64-linux-gnu/liblua5.4.so.0
         run: python tools/luarun.py
 
   # Lint and types (GI-113): ruff rule set F must be clean; mypy is a ratchet (only errors that are not in
