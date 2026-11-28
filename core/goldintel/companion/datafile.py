@@ -561,14 +561,62 @@ def _replace_atomically(path: Path, data: bytes) -> None:
         raise
 
 
+CACHE_INT_KEYS = "_ik"      # in the JSON cache: the paths of the dicts whose keys were ints (GI-105)
+
+
+def _int_key_paths(o, path: list, out: list) -> None:
+    if isinstance(o, dict):
+        if any(isinstance(k, int) and not isinstance(k, bool) for k in o):
+            out.append(list(path))
+        for k, v in o.items():
+            if isinstance(v, (dict, list)):
+                _int_key_paths(v, path + [str(k)], out)
+    elif isinstance(o, list):
+        for i, v in enumerate(o):
+            if isinstance(v, (dict, list)):
+                _int_key_paths(v, path + [i], out)
+
+
 def save_cache(db_path: str, data: dict) -> None:
+    """The full build as JSON, for the quick write. JSON makes every key a string, so the paths of the
+    maps the build keyed by number (items, recipes, vendor, drops, variant maps, any section's own)
+    go with it under CACHE_INT_KEYS: loading puts back exactly those keys, nothing else (GI-105)."""
     import json as _json
-    _replace_atomically(cache_path(db_path), _json.dumps(data, separators=(",", ":")).encode("utf-8"))
+    paths: list = []
+    _int_key_paths(data, [], paths)
+    body = {**data, CACHE_INT_KEYS: paths}
+    _replace_atomically(cache_path(db_path), _json.dumps(body, separators=(",", ":")).encode("utf-8"))
+
+
+def load_cache(text: str) -> dict:
+    """A save_cache file back to the build it came from (the numeric keys ints again). A cache from an
+    older app (no CACHE_INT_KEYS) falls back to converting every all-digit key (_int_keys)."""
+    import json as _json
+    data = _json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("not a data file cache")
+    paths = data.pop(CACHE_INT_KEYS, None)
+    if not isinstance(paths, list):
+        return _int_keys(data)
+    for path in sorted(paths, key=len, reverse=True):       # inner maps first: their path names the parent's keys
+        node = data
+        try:
+            for step in path:
+                node = node[step]
+        except (KeyError, IndexError, TypeError):
+            log.warning("addon data cache: int-key path %r not found; left as is", path)
+            continue
+        if isinstance(node, dict):
+            fixed = {(int(k) if isinstance(k, str) and k.lstrip("-").isdigit() and str(int(k)) == k else k): v
+                     for k, v in node.items()}       # "007" was never an int key: it stays a string
+            node.clear()
+            node.update(fixed)
+    return data
 
 
 def _int_keys(o):
-    """JSON turns the build's numeric keys (item, recipe and vendor maps) into strings; the addon looks
-    them up by number, so a file written back from the cache had no prices in game. Put them back."""
+    """Legacy caches (before GI-105): every all-digit string key back to an int. JSON turns the build's
+    numeric keys (item, recipe and vendor maps) into strings; the addon looks them up by number."""
     if isinstance(o, dict):
         return {(int(k) if isinstance(k, str) and k.isdigit() else k): _int_keys(v) for k, v in o.items()}
     if isinstance(o, list):
@@ -622,7 +670,7 @@ def quick_write(db_path: str, out_path: Path, now: int | None = None) -> dict | 
     if not p.exists():
         return None
     try:
-        data = _int_keys(_json.loads(p.read_text()))
+        data = load_cache(p.read_text())
     except (OSError, ValueError):
         return None
     repo = SQLiteRepository(db_path)

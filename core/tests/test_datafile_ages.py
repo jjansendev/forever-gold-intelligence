@@ -66,9 +66,8 @@ def test_quick_write_keeps_item_observation_times(tmp_path):
             assert abs(after[key] - ob) < 60, (key, ob, after[key])           # was: (later - build) younger
         assert data["markets"]["horde"]["items"][k].split(",")[9] == str((180 * 60 + (later - now) // 1000) // 60)
     # the cache keeps the build's own ages
-    import json
-    cached = json.loads(datafile.cache_path(db).read_text())
-    assert cached["t"] == built["t"] and _implied_obs(datafile._int_keys(cached)) == before
+    cached = datafile.load_cache(datafile.cache_path(db).read_text())
+    assert cached["t"] == built["t"] and _implied_obs(cached) == before
 
 
 def test_rebase_ages_every_row_kind():
@@ -85,3 +84,22 @@ def test_rebase_ages_every_row_kind():
     assert mk["shopping"][0]["ag"] == 5                 # rebuilt at the quick write: untouched
     datafile.rebase_ages(data, 0)
     assert mk["items"][1].split(",")[9] == "150"
+
+
+def test_cache_round_trip_restores_exactly_the_int_keys(tmp_path):
+    """GI-105 (INT-021): the cache used to turn EVERY all-digit string key into an int ("007" -> 7),
+    and left negative int keys (a variant's suffix id) strings. Now the maps keyed by number are
+    recorded at save time and only their keys come back as ints."""
+    data = {"t": 5, "markets": {"horde": {"items": {2589: "1,2", 7: "3"}, "vars": {2589: {-12: "a", 30: "b"}},
+                                          "names": {"007": "agent", "12": "a string key"}}},
+            "ack": {"6b0735b2-0": {"t": 1}}, "ext": {"v": 1, "s": {"houses": {"horde": {"rows": [{"m": {3: 1}}]}}}},
+            "vendor": {}}
+    db = str(tmp_path / "x.db")
+    datafile.save_cache(db, data)
+    back = datafile.load_cache(datafile.cache_path(db).read_text())
+    assert back == data
+    assert datafile.render(back) == datafile.render(data)
+    # an old cache (no int-key list) still loads the old way
+    import json
+    legacy = datafile.load_cache(json.dumps({"markets": {"horde": {"items": {"2589": "1"}}}}))
+    assert legacy == {"markets": {"horde": {"items": {2589: "1"}}}}
