@@ -159,6 +159,14 @@ function ns.startScan(auto)
   end)
 end
 
+-- Logout or /reload while a full scan is being read: keep the rows read so far as a partial scan
+-- (Core.lua calls this at PLAYER_LOGOUT, GB-033). Nothing to keep while still waiting for the server.
+function ns.scanSavePartial(why)
+  if not current or S.state ~= "receiving" then return false end
+  finish("partial", string.format("%s at row %d of %d", why or "Stopped", S.progress or 0, S.total or 0))
+  return true
+end
+
 -- A plain, non-secret number (secret values can't be compared or formatted by addons).
 local function num(v)
   if type(v) == "number" and not ns.isSecret(v) then return v end
