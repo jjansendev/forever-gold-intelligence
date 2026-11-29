@@ -64,6 +64,10 @@ class AutoWatcher:
         self.last_file_error: str | None = None   # the file couldn't be imported (not retried until it changes)
         self._stop = threading.Event()
         self.thread: threading.Thread | None = None
+        # called with the import report after each successful import (the server: write the in-game
+        # file's ack, receipt and request answers now, GB-147); never fails an import
+        self.on_import = None
+        self.remote: tuple[str, str] | None = None   # (url, token): push the file to a hosted server instead
 
     def path(self) -> str | None:
         return self.fixed_path or find_saved_variables(self.wow_dir)
@@ -99,7 +103,10 @@ class AutoWatcher:
                 self.sigs[p] = self.last_sig
 
     def _check(self, p: str | None) -> dict | None:
+        if self.remote:
+            return self._push(p)
         repo = None
+        sig = None
         try:
             # Opening runs migrations/PRAGMAs and can fail while another job holds the database:
             # inside the try, so the watcher records it and tries again (GI-012).
@@ -118,8 +125,9 @@ class AutoWatcher:
                 return None                                   # still being written; next tick
             from ..writer import JOB, after_commit, background
             from .importer import import_export
+            data = Path(p).read_bytes()
             with background("addon import", JOB, conn=repo.conn):   # ahead of background jobs, behind your saves
-                rep = import_export(repo, Path(p).read_bytes())     # one transaction; rolled back if it fails
+                rep = import_export(repo, data)                    # one transaction; rolled back if it fails
             self.last_sig = sig                               # stored: don't import the same file again
             # rollups, house matching and alerts: after the commit, on the post-commit job thread when the
             # app runs one (coalesced: several saves in a row roll up once), else right here
@@ -129,6 +137,11 @@ class AutoWatcher:
             repo.set_setting("autowatch", {"path": p, "state": "imported", "checked_at": now_ms(),
                                            "imported_at": now_ms()})
             log.info("imported %s: %s scans, %s characters", p, rep.scans_imported, rep.characters)
+            if self.on_import is not None:
+                try:
+                    self.on_import(rep)
+                except Exception as exc:  # noqa: BLE001 - the import is stored; the file follows later
+                    log.warning("autowatch: after-import hook failed: %s", exc)
             return rep.__dict__
         except sqlite3.OperationalError as e:
             # The database was busy (another job writing): not the file's fault. Try again next tick.
@@ -151,9 +164,11 @@ class AutoWatcher:
                     repo.set_setting("autowatch", {"path": p, "state": "error", "error": str(e), "checked_at": now_ms()})
             except Exception as exc:  # noqa: BLE001
                 log.warning("autowatch: couldn't record the import error: %s", exc)
-            if p and os.path.isfile(p):
-                st = os.stat(p)
-                self.last_sig = (p, st.st_mtime_ns, st.st_size)   # don't retry the same broken file
+            # don't retry the same broken file: the one that was READ (GB-077). Stat-ing it again here took
+            # the signature of the file WoW had finished writing meanwhile, so the complete save was
+            # never imported until WoW wrote again; a file that changed since is now retried next tick.
+            if sig is not None:
+                self.last_sig = sig
             return None
         finally:
             if repo is not None:
@@ -161,6 +176,31 @@ class AutoWatcher:
                     repo.close()
                 except Exception as exc:  # noqa: BLE001
                     log.warning("autowatch: closing the database failed: %s", exc)
+
+    def _push(self, p: str | None) -> dict | None:
+        """--remote: send a changed file to the hosted server (same stable-size check and retries)."""
+        from .importer import push_export
+        if not p or not os.path.isfile(p):
+            return None
+        try:
+            st = os.stat(p)
+            sig = (p, st.st_mtime_ns, st.st_size)
+            if sig == self.last_sig:
+                return None
+            time.sleep(0.5)
+            st2 = os.stat(p)
+            if (st2.st_mtime_ns, st2.st_size) != (st.st_mtime_ns, st.st_size):
+                return None
+            url, token = self.remote or ("", "")
+            res = push_export(url, token, Path(p).read_bytes())
+            self.last_sig = sig
+            self.last_error = None
+            log.info("pushed %s to %s: %s", p, url, res)
+            return res if isinstance(res, dict) else {"result": res}
+        except Exception as e:  # noqa: BLE001 - network or server trouble: tried again next tick
+            log.warning("push of %s failed: %s", p, e)
+            self.last_error = str(e)
+            return None
 
     def _after_import(self, scans: bool):
         db_path = self.db_path
@@ -201,3 +241,39 @@ class AutoWatcher:
 
     def stop(self) -> None:
         self._stop.set()
+
+
+def _wow_dir_of(sv_path: str) -> str | None:
+    """<WoW>/WTF/Account/<acct>/SavedVariables/GoldIntel.lua -> <WoW>, else None."""
+    parts = Path(sv_path).expanduser().resolve().parts
+    if len(parts) >= 5 and parts[-2] == "SavedVariables" and parts[-4] == "Account" and parts[-5] == "WTF":
+        return str(Path(*parts[:-5]))
+    return None
+
+
+def watch_forever(db_path: str, sv_path: str | None = None, *, interval_s: float = 5.0, once: bool = False,
+                  remote: str | None = None, token: str | None = None, wow_dir: str | None = None) -> AutoWatcher:
+    """The one watch loop for `goldintel.cli watch` / start-mac.command (decision 5): the same watcher the
+    server runs. A save in the standard WTF layout watches every account's GoldIntel.lua of that WoW
+    folder (GI-067), a half-written save is retried when WoW finishes it (GB-077), and a bad file or a
+    busy database never stops the loop (EDGE-007). once=True: one check, then return."""
+    if sv_path and not wow_dir:
+        wow_dir = _wow_dir_of(sv_path)
+    w = AutoWatcher(db_path, None if wow_dir else sv_path, wow_dir, interval_s=interval_s)
+    if remote:
+        w.remote = (remote, token or "")
+    warned = False
+    while True:
+        w.last_error = w.last_file_error = None
+        try:
+            w.check_once()
+        except Exception as e:  # noqa: BLE001 - never stop watching
+            log.error("watch: %s", e)
+            w.last_error = str(e)
+        p = w.path()
+        if (not p or not os.path.isfile(p)) and not warned:
+            log.warning("waiting for %s (written when you log out or /reload)", p or "GoldIntel.lua")
+            warned = True
+        if once:
+            return w
+        time.sleep(interval_s if not w.last_error else min(60.0, interval_s * 4))

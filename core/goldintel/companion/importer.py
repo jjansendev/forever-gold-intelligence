@@ -30,11 +30,8 @@ import contextvars
 import copy
 import json
 import logging
-import os
 import sqlite3
-import time
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from ..db.repository import SQLiteRepository, now_ms
 from ..ingest.service import IngestService
@@ -836,7 +833,7 @@ def _import_tab_requests(ctx: _Ctx, db: dict) -> None:
     """Requests queued in game by the My auctions & trackers tab (watch, unwatch, tracker removals):
     applied once each by key (companion/ingame/auctions.py; the keys go back in its section)."""
     from .ingame.auctions import apply_requests
-    apply_requests(ctx.repo, db["tabReq"], now_ms(), ctx.rep.warnings)
+    apply_requests(ctx.repo, db["tabReq"], now_ms(), ctx.rep.warnings, account=ctx.account)
 
 
 def _import_npc_levels(ctx: _Ctx, db: dict) -> None:
@@ -1381,32 +1378,9 @@ def push_export(url: str, token: str, data: bytes, http=None) -> dict:
 
 def watch(repo_path: str, sv_path: str, interval_s: float = 5.0, once: bool = False,
           remote: str | None = None, token: str | None = None) -> None:
-    """Poll the SavedVariables file and import whenever WoW rewrites it (logout or /reload).
-    With `remote`, the file is pushed to a hosted server instead of a local database."""
-    last = None
-    warned = False
-    while True:
-        try:
-            st = os.stat(sv_path)
-            sig = (st.st_mtime_ns, st.st_size)
-            if sig != last:
-                time.sleep(1.0)                      # let WoW finish writing
-                data = Path(sv_path).read_bytes()
-                if remote:
-                    log.info("pushed to %s: %s", remote, push_export(remote, token or "", data))
-                else:
-                    repo = SQLiteRepository(repo_path)
-                    try:
-                        rep = import_export(repo, data)
-                        refresh_after_import(repo, rep)     # daily aggregates for new scans (+ any left over)
-                        log.info("imported %s: %s", sv_path, rep)
-                    finally:
-                        repo.close()
-                last = sig
-        except FileNotFoundError:
-            if not warned:
-                log.warning("waiting for %s (written when you log out or /reload)", sv_path)
-                warned = True
-        if once:
-            return
-        time.sleep(interval_s)
+    """Poll the SavedVariables file and import whenever WoW rewrites it (logout or /reload). With
+    `remote`, the file is pushed to a hosted server instead of a local database. Decision 5: this is the
+    server's watcher (companion/autowatch.watch_forever: every account of that WoW folder, retries on a
+    half-written save, never stops on a bad file)."""
+    from .autowatch import watch_forever
+    watch_forever(repo_path, sv_path, interval_s=interval_s, once=once, remote=remote, token=token)

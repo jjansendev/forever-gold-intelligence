@@ -699,6 +699,14 @@ def quick_write(db_path: str, out_path: Path, now: int | None = None) -> dict | 
             rebase_ages(data, data["t"] - built)
         data["v"] = FORMAT                        # a cache from an older build: only ack's shape changed
         data.setdefault("ext", {"v": EXT_VERSION})
+        ext = data.get("ext")
+        if isinstance(ext, dict) and isinstance(ext.get("auctions"), dict):
+            # the in-game requests the app has answered since the full build (GB-147): the game drops them
+            from .ingame.auctions import DONE_KEY, done_for_file
+            ext["auctions"]["done"] = done_for_file(repo.get_setting(DONE_KEY) or [])
+            last = repo.get_setting(DONE_KEY + ".last")
+            if last:
+                ext["auctions"]["last"] = last
         for kind, mk in (data.get("markets") or {}).items():
             shop = shopping_for(svc, mk.get("id") or "")
             if shop is None:

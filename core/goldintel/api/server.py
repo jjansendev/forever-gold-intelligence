@@ -2241,6 +2241,11 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
         sv = lambda: os.environ.get("GOLDINTEL_SV") or find_saved_variables(os.environ.get("GOLDINTEL_WOW_DIR") or None)  # noqa: E731
         App.datafile_worker = DataFileWorker(db_path, sv)
         App.datafile_worker.start()
+        if App.autowatcher is not None:
+            # GB-147: after an import the game gets the ack, receipt and request answers at once (a quick
+            # write of the user state); the prices follow with the next full build (triggered here)
+            dw = App.datafile_worker
+            App.autowatcher.on_import = lambda _rep: (dw.write_soon(), dw.trigger())
     return srv
 
 
