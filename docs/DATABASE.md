@@ -12,8 +12,8 @@ recovered at start-up.
 Opening a database that is already up to date needs no write (GI-021): `migrate()` ends by stamping `PRAGMA user_version`
 with a hash of this code's schema (schema.sql, added columns, numbered steps, `MIGRATE_REV`) and of the database's schema
 cookie (`PRAGMA schema_version`, changed by SQLite on every CREATE/ALTER/DROP). A new process (the in-game data file's build,
-the CLI) whose stamp matches only reads; the built-in seeds (map names, professions, events) are checked first and written
-only when a row is missing. Any schema change since the stamp means the next open migrates.
+the CLI) whose stamp matches only reads; the built-in seeds (map names, professions, events; `db/seeds.py`, called by
+`migrate()` after `schema.sql` and after the numbered steps) are checked first and written only when a row is missing. Any schema change since the stamp means the next open migrates.
 
 Old-layout raw listings (the wide `UNIQUE(source, market_id, auction_ref, observed_at)`, databases from before the narrow
 dedup index with more than 300k rows) get a plain `ix_obs_batch_ref(batch_id, auction_ref)` in the background at start

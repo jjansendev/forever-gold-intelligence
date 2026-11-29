@@ -72,7 +72,7 @@ def house_ids(repo: SQLiteRepository, market_id: str) -> list[int]:
 
 
 def sync_region() -> str:
-    """The region the scheduled Blizzard client fetches (api/server.py)."""
+    """The region the scheduled Blizzard client fetches (workers/sync.py)."""
     return os.environ.get("GOLDINTEL_REGION", "us").lower()
 
 

@@ -46,24 +46,41 @@ core/goldintel (Python 3.11+, stdlib only)
   sources/     http (retry, Retry-After) · blizzard (OAuth, ruleset houses) · hub (shared data repo: hourly
                snapshots from data-repo/fetch.py via GitHub Actions, sha256-checked) · community (ahfyi, Everloot)
   ingest/      parsers → validate → dedup → batches        db/  schema.sql (baseline 6 + numbered steps) · SQLiteRepository
+               · seeds (built-in map names, professions, events)
   market/      stats (outliers, floor value) · history (freshness, rollups, trends) · analysis (flags, demand est.)
+               · pairing (snapshot pairing after an import's commit)
   fees         5%/15% cut (verified) · deposit unknown unless observed or configured
+  config       FEES (the fee model) · every GOLDINTEL_* variable with its default (ENV) · worker switches
   crafting/    profit (multi-output, break-even) · valuation (current/historical/user/vendor) · ranking · leveling
   flipping/    strategies · flip evaluation · signals · capital allocation · alerts
   farming/     session GPH (observed vs estimated) · realised GPH (realized.py: coin + matched AH sales) · rankings · routes (route_value.py: theoretical, user times required)
   ledger/      transactions · cross-source dedup · alt-transfer detection · analytics
   advisor/     read-only tools · grounding check · Anthropic/OpenAI-compatible providers · rule-based fallback
-  services     facade used by the API and the advisor
+  services/    the facade used by the API and the advisor: one class (Services) assembled from one part per
+               domain (items, auctions, flips, crossah, crafting, signals, guides, farming, overview, ledger,
+               settings; _common for shared helpers); the page-builder memo is in services/__init__.py
   api/server   stdlib HTTP JSON API (about 130 routes, docs/API.md) + static dashboard (localhost only; token required
-               otherwise) · remote (read-only LAN view) · warmproc (page pre-builder process)
-  workers      writer queue · post-commit jobs · hub/deal/data-file workers · supervisor · backup
+               otherwise) · remote (read-only LAN view) · warmproc (page pre-builder process). Handlers validate,
+               take the write lock and call Services; they run no table SQL themselves
+  workers/     what serve() starts besides HTTP (start.py, in a fixed order): scheduled sync (sync.py), one-off
+               start-up jobs (oneoff.py), the cache warmer (warmer.py); the domain workers (hub, deal watcher,
+               data file, Everloot, backfill, maintenance, guides, QuestieDB, autowatch) stay with their modules
+  update/      appupdate (checks, safe install, start guard, restart helpers; `goldintel.appupdate` is an alias)
+               · runner (install now, the install thread, the update checker)
+  writer       writer queue · post-commit jobs     supervisor · backup
   cli          import-sv · watch · import-obs · sync-blizzard/items/ahfyi/everloot/hub · rollup · rekey-variants ·
                serve · selftest · backup
                  │
 web/ (plain JS, no build step): 32 views, including the AI Advisor and Settings
 ```
 
-**Layering (intended, not enforced):** `api/advisor → services → {crafting, flipping, farming, ledger} → market → db`. In practice several engines and API handlers also run SQL directly through `repo.query`/`repo.conn` (about half of the modules contain SQL), and background work (syncs, backfills, the git updater) is started from `api/server.py`. Moving handler SQL into services and workers out of the API module is roadmap item P4-07. The engines are pure functions over dataclasses wherever practical.
+**Layering:** `api/advisor → services → {crafting, flipping, farming, ledger} → market → db`, with `workers/` and `update/` started by `api/server.serve()` and `config.py` read by all. Enforced in part by `core/tests/test_import_graph.py` (an ast-built import graph, lazy imports included):
+- no import cycle at import time;
+- the DB layer (`db/`) imports only infrastructure (`writer`, `backup`, `filemodes`, `models`, `markets`); two upward edges are still listed there (`market.deposits` for the legacy deposit conversion inside `migrate()`, `market.prefetch`, a leaf);
+- the lazy-import cycles may not grow (6 components, 43 modules, the largest 25; before P4-07: 6 / 47 / 27): most remaining cycles are engines and sources that build a `Services` lazily (`alerts`, `sources/hub`, `house_match`, `companion/*`), and `api/server` ⇄ `cli` / `warmproc` / `workers/start`;
+- `api/server.py` runs no table SQL (the handlers call Services methods; the write lock, `_user_write` retries and commits stay in the handler).
+
+Engines and sources still run SQL through `repo.query`/`repo.conn` (about half of the modules); there is no repository boundary beyond `SQLiteRepository`. The engines are pure functions over dataclasses wherever practical.
 
 **Deviations from the draft plan, and why:** FastAPI and React were planned, but this environment has no package network. So the API uses `http.server` and the dashboard is plain JS. Both are dependency-free and fully tested. The FastAPI/React upgrade path is unchanged, because routes and payloads are framework-neutral.
 
