@@ -141,7 +141,11 @@ function D.logBadFields()
 end
 -- at load (before any reader); the SavedVariables (the error log) exist only from ADDON_LOADED on
 pcall(D.sanitize, GoldIntelData)
-ns.on("ADDON_LOADED", function(_, name) if name == "GoldIntel" then pcall(D.logBadFields) end end)
+ns.on("ADDON_LOADED", function(_, name)
+  if name ~= "GoldIntel" then return end
+  pcall(D.logBadFields)
+  pcall(D.measureClock)
+end)
 
 -- nil, or why the app's file can't be used (shown in Settings and once in chat)
 function D.formatProblem()
@@ -176,7 +180,7 @@ end
 function D.age(kind)
   local m = D.market(kind)
   if not m or not m.t or m.t == 0 then return nil end
-  return math.max(0, ns.now() - m.t)
+  return math.max(0, ns.now() - D.fileTime(m.t))
 end
 
 -- The app found no verified market for this house kind and shows a Blizzard house instead (app:
@@ -248,10 +252,33 @@ end
 -- the file carries the app's trust fields (format minor >= 1)
 function D.hasTrust() return D.ok() and (tonumber(GoldIntelData.vm) or 0) >= 1 end
 
+-- The file's times are the computer's clock, ns.now() is the realm's (GB-149 / EDGE-016). The game
+-- reads the file after the app wrote it, so a file time ahead of the realm's clock at load means the
+-- computer is ahead by at least that much: measured once at load (2 minutes of slack), shown with the
+-- file age, and taken off the ages. A computer that is behind can't be told from an old file (IC-4).
+local CLOCK_SLACK = 120
+function D.measureClock()
+  D.skew = nil
+  if D.ok() and type(GoldIntelData.t) == "number" then
+    local ahead = GoldIntelData.t - ns.now()
+    if ahead > CLOCK_SLACK then D.skew = ahead end
+  end
+  return D.skew
+end
+-- seconds the computer's clock is ahead of the realm's (nil: not detected)
+function D.clockAhead() return D.skew end
+-- a time from the app's file (computer clock) on the realm's clock
+function D.fileTime(t) return (tonumber(t) or 0) - (D.skew or 0) end
+-- " · your computer's clock is about 1 h ahead of the realm's" (or "")
+function D.clockNote()
+  if not D.skew then return "" end
+  return " · your computer's clock is about " .. (ns.ago(D.skew):gsub(" ago$", "")) .. " ahead of the realm's"
+end
+
 -- seconds since the app wrote the file
 function D.fileAge()
   if not D.ok() or not GoldIntelData.t then return 0 end
-  return math.max(0, ns.now() - GoldIntelData.t)
+  return math.max(0, ns.now() - D.fileTime(GoldIntelData.t))
 end
 
 -- age now (seconds) of a row whose age was `ag` minutes when the file was written; nil ag: the house's scan
@@ -267,7 +294,7 @@ function D.rowTrust(r, kind)
   if type(r) ~= "table" or r.cf == nil then return nil end
   local basis, flags, listings = D.parseCode(r.fl)
   local ob = tonumber(r.ob)
-  local age = ob and math.max(0, ns.now() - ob) or D.rowAge(tonumber(r.ag), kind)
+  local age = ob and math.max(0, ns.now() - D.fileTime(ob)) or D.rowAge(tonumber(r.ag), kind)
   return { conf = (tonumber(r.cf) or 0) / 100, age = age, basis = basis, flags = flags,
            listings = listings, vd = VERDICT[r.vd or ""] or "caution" }
 end
@@ -730,7 +757,8 @@ function ns.receiptText()
   local r = ns.importReceipt()
   if not r then return nil end
   local s = string.format("Last import by the app (%s): %d scan(s), %d listing(s), %d mail(s)",
-    ns.ago(ns.now() - (tonumber(r.t) or 0)), tonumber(r.scans) or 0, tonumber(r.rows) or 0, tonumber(r.mail) or 0)
+    ns.ago(ns.now() - D.fileTime(r.t)), tonumber(r.scans) or 0, tonumber(r.rows) or 0, tonumber(r.mail) or 0)
+  if D.skew then s = s .. D.clockNote() end
   if (tonumber(r.skipped) or 0) > 0 then
     s = s .. string.format(", |cffff8040%d scan(s) not imported (kept here)|r", r.skipped)
   end
