@@ -353,15 +353,18 @@ class Services:
     # ── quick lookups ───────────────────────────────────────────────────────
     def item_names(self, q: str, market_id: str | None = None, limit: int = 12) -> list[dict]:
         """Autocomplete: items whose name contains q (or the id), ones priced at this house first."""
-        q = (q or "").strip()
-        if len(q) < 2 and not q.isdigit():
+        q = (q or "").strip()[:100]
+        # an id only for ASCII digits that fit an item id: '²' passed isdigit() and int() raised, 30 digits
+        # overflowed the SQLite bind (SVC-006 / GB-114)
+        qid = int(q) if q.isascii() and q.isdigit() and len(q) <= 10 else -1
+        if len(q) < 2 and qid < 0:
             return []
         rows = self.repo.query(
             """SELECT i.item_id, i.name, i.quality,
                       EXISTS(SELECT 1 FROM price_daily p WHERE p.market_id=? AND p.item_key=CAST(i.item_id AS TEXT)) priced
                FROM item i WHERE i.name LIKE ? OR i.item_id=?
                ORDER BY priced DESC, (i.name LIKE ?) DESC, length(i.name) LIMIT ?""",
-            (market_id or "", f"%{q}%", int(q) if q.isdigit() else -1, f"{q}%", int(limit)))
+            (market_id or "", f"%{q}%", qid, f"{q}%", int(limit)))
         out = [{"item_id": r["item_id"], "name": r["name"], "quality": r["quality"], "priced": bool(r["priced"])} for r in rows]
         if len(out) < limit:
             # Forever's own item data (recipe database download) knows items no scan or addon has named yet
@@ -371,7 +374,7 @@ class Services:
                               EXISTS(SELECT 1 FROM price_daily p WHERE p.market_id=? AND p.item_key=CAST(c.item_id AS TEXT)) priced
                        FROM catalog_item c WHERE (c.name LIKE ? OR c.item_id=?) AND c.name IS NOT NULL
                        ORDER BY priced DESC, (c.name LIKE ?) DESC, length(c.name) LIMIT ?""",
-                    (market_id or "", f"%{q}%", int(q) if q.isdigit() else -1, f"{q}%", int(limit))):
+                    (market_id or "", f"%{q}%", qid, f"{q}%", int(limit))):
                 if r["item_id"] not in have and len(out) < limit:
                     out.append({"item_id": r["item_id"], "name": r["name"], "quality": r["quality"], "priced": bool(r["priced"])})
         return out

@@ -13,6 +13,7 @@ from . import parsers
 # Classic-era gold cap (2^31-1 copper, ~214k gold). Prices above this are physically impossible
 # on the classic money model; Forever's cap is UNVERIFIED, so the limit is configurable.
 DEFAULT_MAX_UNIT_COPPER = 2_147_483_647
+SQLITE_MAX = 2 ** 63 - 1
 FUTURE_SKEW_MS = 5 * 60 * 1000
 
 PARSERS: dict[str, Callable[[bytes], ParsedBatch]] = {
@@ -26,6 +27,13 @@ PARSERS: dict[str, Callable[[bytes], ParsedBatch]] = {
 def validate(o: ObservationIn, max_unit: int = DEFAULT_MAX_UNIT_COPPER) -> str | None:
     if o.item_id <= 0:
         return "item_id must be positive"
+    # an out-of-range number is a rejected row, not an OverflowError that aborted the import (GB-114)
+    for name, v in (("item_id", o.item_id), ("quantity", o.quantity), ("listing_count", o.listing_count),
+                    ("item_level", o.item_level), ("bid", o.bid)):
+        if v is not None and not -SQLITE_MAX <= v <= SQLITE_MAX:
+            return f"{name} out of range"
+    if o.stack_buyout is not None and o.stack_buyout > SQLITE_MAX:
+        return "stack buyout out of range"
     if o.quantity <= 0:
         return "quantity must be positive"
     if o.listing_count <= 0:
