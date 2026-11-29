@@ -1,0 +1,333 @@
+"""Services: item search, detail, sales, history and forecasts (split out of services.py, GI-057). Part of the Services facade."""
+from __future__ import annotations
+
+
+from ..fees import cut_rate
+from ..flipping.engine import signal_for
+from ..market.analysis import depth_costs, analyse_item, current_listings
+from ..market.history import DAY_MS, MIN_MEDIAN_DAYS, epoch_day
+from ..market.quote import TrustModel, combine as combine_quotes
+from ..models import split_item_key
+
+from ._common import ServicesPart, _potential, shared
+
+
+class ItemsMixin(ServicesPart):
+    # ── items ───────────────────────────────────────────────────────────────
+    @shared
+    def search_items(self, market_id: str, q: str = "", limit: int = 100) -> list[dict]:
+        today = epoch_day(self.clock())
+        rows = self.repo.query(
+            """SELECT p.item_key, p.market_value, p.units_listed, p.day, p.confidence, i.name, i.quality
+               FROM price_daily p LEFT JOIN item i ON i.item_id = CAST(p.item_key AS INTEGER)
+               WHERE p.market_id=? AND p.day=(SELECT MAX(day) FROM price_daily x WHERE x.market_id=p.market_id
+                                               AND x.item_key=p.item_key)
+                 AND (?='' OR i.name LIKE ? OR p.item_key=?)
+               ORDER BY p.units_listed DESC LIMIT ?""",
+            (market_id, q, f"%{q}%", q, int(limit)))
+        out = []
+        from ..market.prefetch import scope as _prefetch
+        with _prefetch(self.repo, market_id, [r["item_key"] for r in rows], self.clock()):     # GB-050
+            for r in rows:
+                a = analyse_item(self.repo, self.h, market_id, r["item_key"], self.clock(), r["name"])
+                d20 = depth_costs(current_listings(self.repo, market_id, r["item_key"], a.observed_at), (20,)) \
+                    if a.observed_at else {}
+                out.append({"item_key": r["item_key"], "name": r["name"], "quality": r["quality"],
+                            "buy20_avg": (d20.get("20") or {}).get("avg"),
+                            "current": a.market_value, "live": a.live, "observed_at": a.observed_at,
+                            "avg_30d": a.hist_avg_30d, "trend_7d": a.trends["7d"], "units": a.units,
+                            "days_of_history": a.days_of_history,
+                            "demand_per_day": a.demand.get("units_per_day"), "deviation": a.deviation_from_avg,
+                            "confidence": a.confidence, "flags": [f.code for f in a.flags],
+                            "profit_potential": _potential(a), "last_rollup_day": r["day"], "today": today})
+        return out
+
+    def weekday_profile(self, market_id: str, item_key: str | None = None, days: int = 90) -> dict:
+        """Best days: average price per weekday relative to the item's average over the period
+        (from daily market values). For the whole market, the median across the most-listed items.
+        Needs at least 2 weeks of history to say anything."""
+        today = epoch_day(self.clock())
+        if item_key:
+            rows = self.repo.query("SELECT day, market_value v FROM price_daily WHERE market_id=? AND item_key=? "
+                                   "AND day>=? AND market_value IS NOT NULL", (market_id, item_key, today - days))
+            series = {item_key: rows}
+        else:
+            keys = [r["item_key"] for r in self.repo.query(
+                """SELECT item_key FROM price_daily WHERE market_id=? AND day>=? GROUP BY item_key
+                   HAVING COUNT(*)>=14 ORDER BY SUM(units_listed) DESC LIMIT 200""", (market_id, today - days))]
+            series = {k: self.repo.query("SELECT day, market_value v FROM price_daily WHERE market_id=? AND item_key=? "
+                                         "AND day>=? AND market_value IS NOT NULL", (market_id, k, today - days))
+                      for k in keys}
+        per_day: dict[int, list[float]] = {i: [] for i in range(7)}
+        n_days = 0
+        for rows in series.values():
+            if len(rows) < 14:
+                continue
+            avg = sum(r["v"] for r in rows) / len(rows)
+            by: dict[int, list[float]] = {i: [] for i in range(7)}
+            for r in rows:
+                by[(r["day"] + 3) % 7].append(r["v"] / avg)      # epoch day 0 was a Thursday -> 0 = Monday
+            for i in range(7):
+                if by[i]:
+                    per_day[i].append(sum(by[i]) / len(by[i]))
+            n_days = max(n_days, len(rows))
+        if not any(per_day.values()):
+            return {"available": False, "note": "needs at least 14 days of price history"}
+        def med(xs):
+            xs = sorted(xs)
+            return xs[len(xs) // 2] if xs else None
+        idx = [round(med(per_day[i]) - 1, 4) if per_day[i] else None for i in range(7)]
+        valid = [(v, i) for i, v in enumerate(idx) if v is not None]
+        return {"available": True, "relative": idx, "cheapest_day": min(valid)[1], "dearest_day": max(valid)[1],
+                "items": sum(1 for r in series.values() if len(r) >= 14), "days": n_days,
+                "labels": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]}
+
+    def sales(self, days: int = 30, item_id: int | None = None) -> dict:
+        """Your auction sales, purchases and expiries from the mail the addon read (0.7.0+)."""
+        since = self.clock() - days * DAY_MS
+        where, args = "occurred_at>=?", [since]
+        if item_id is not None:
+            where += " AND item_id=?"
+            args.append(item_id)
+        items = self.repo.query(f"""
+            SELECT item_id, MAX(item_name) name,
+                   SUM(CASE WHEN kind='sale' THEN quantity ELSE 0 END) sold,
+                   SUM(CASE WHEN kind='sale' THEN gross ELSE 0 END) gross,
+                   SUM(CASE WHEN kind='sale' THEN cut ELSE 0 END) cut,
+                   SUM(CASE WHEN kind='sale' THEN net ELSE 0 END) net,
+                   SUM(CASE WHEN kind='sale' THEN 1 ELSE 0 END) sales,
+                   SUM(CASE WHEN kind='expired' THEN quantity ELSE 0 END) expired,
+                   SUM(CASE WHEN kind='cancelled' THEN quantity ELSE 0 END) cancelled,
+                   SUM(CASE WHEN kind='purchase' THEN quantity ELSE 0 END) bought,
+                   SUM(CASE WHEN kind='purchase' THEN gross ELSE 0 END) paid,
+                   MAX(CASE WHEN kind='sale' THEN occurred_at END) last_sale
+            FROM auction_mail WHERE {where} GROUP BY COALESCE(item_id, item_name) ORDER BY net DESC""", tuple(args))
+        for r in items:
+            r["avg_unit"] = round(r["gross"] / r["sold"]) if r["sold"] else None
+            listed = (r["sold"] or 0) + (r["expired"] or 0)
+            r["sell_through"] = round(r["sold"] / listed, 3) if listed else None
+        tot = {k: sum((r[k] or 0) for r in items) for k in ("sold", "gross", "cut", "net", "sales", "expired", "bought", "paid")}
+        listed = tot["sold"] + tot["expired"]
+        tot["sell_through"] = round(tot["sold"] / listed, 3) if listed else None
+        recent = self.repo.query(
+            f"SELECT m.*, c.name AS character FROM auction_mail m LEFT JOIN character c USING (character_id) "
+            f"WHERE {where.replace('occurred_at', 'm.occurred_at').replace('item_id', 'm.item_id')} "
+            "ORDER BY m.occurred_at DESC LIMIT 100", tuple(args))
+        return {"days": days, "totals": tot, "items": items, "recent": recent,
+                "note": "From your auction mail (addon 0.7.0+), recorded when you open the mailbox. Sell-through = sold / (sold + expired)."}
+
+    # ── quick lookups ───────────────────────────────────────────────────────
+    def item_names(self, q: str, market_id: str | None = None, limit: int = 12) -> list[dict]:
+        """Autocomplete: items whose name contains q (or the id), ones priced at this house first."""
+        q = (q or "").strip()[:100]
+        # an id only for ASCII digits that fit an item id: '²' passed isdigit() and int() raised, 30 digits
+        # overflowed the SQLite bind (SVC-006 / GB-114)
+        qid = int(q) if q.isascii() and q.isdigit() and len(q) <= 10 else -1
+        if len(q) < 2 and qid < 0:
+            return []
+        rows = self.repo.query(
+            """SELECT i.item_id, i.name, i.quality,
+                      EXISTS(SELECT 1 FROM price_daily p WHERE p.market_id=? AND p.item_key=CAST(i.item_id AS TEXT)) priced
+               FROM item i WHERE i.name LIKE ? OR i.item_id=?
+               ORDER BY priced DESC, (i.name LIKE ?) DESC, length(i.name) LIMIT ?""",
+            (market_id or "", f"%{q}%", qid, f"{q}%", int(limit)))
+        out = [{"item_id": r["item_id"], "name": r["name"], "quality": r["quality"], "priced": bool(r["priced"])} for r in rows]
+        if len(out) < limit:
+            # Forever's own item data (recipe database download) knows items no scan or addon has named yet
+            have = {r["item_id"] for r in out}
+            for r in self.repo.query(
+                    """SELECT c.item_id, c.name, c.quality,
+                              EXISTS(SELECT 1 FROM price_daily p WHERE p.market_id=? AND p.item_key=CAST(c.item_id AS TEXT)) priced
+                       FROM catalog_item c WHERE (c.name LIKE ? OR c.item_id=?) AND c.name IS NOT NULL
+                       ORDER BY priced DESC, (c.name LIKE ?) DESC, length(c.name) LIMIT ?""",
+                    (market_id or "", f"%{q}%", qid, f"{q}%", int(limit))):
+                if r["item_id"] not in have and len(out) < limit:
+                    out.append({"item_id": r["item_id"], "name": r["name"], "quality": r["quality"], "priced": bool(r["priced"])})
+        return out
+
+    def item_houses(self, market_id: str, item_key: str) -> list[dict]:
+        """The item at every house you have prices for, and what buying it here and selling there makes
+        per unit after that house's cut (buy at the cheapest listing here; sell at its usual price there)."""
+        today = epoch_day(self.clock())
+        mids = [r["market_id"] for r in self.repo.query(
+            "SELECT DISTINCT p.market_id FROM price_daily p JOIN market m USING (market_id) WHERE p.item_key=? "
+            "AND p.day>=? AND m.provisional=0", (item_key, today - 14))]
+        here_m = self.repo.get_market(market_id)
+
+        def same_realm(m: str) -> bool:     # items can't move between realms: only those houses are flips
+            o = self.repo.get_market(m)
+            if not here_m or not o:
+                return False
+            return (getattr(o, "region", None), getattr(o, "ruleset", None), getattr(o, "realm", None)) == \
+                (getattr(here_m, "region", None), getattr(here_m, "ruleset", None), getattr(here_m, "realm", None))
+        here = analyse_item(self.repo, self.h, market_id, item_key, self.clock())
+        buy = here.current_min if here.live else None
+        out = []
+        for m in mids:
+            a = analyse_item(self.repo, self.h, m, item_key, self.clock())
+            cut = cut_rate(self.house_type(m))
+            # the sell anchor: the 30-day median only on MIN_MEDIAN_DAYS+ days in its window (GB-001)
+            med_ok = a.hist_median_30d if a.days_of_history >= MIN_MEDIAN_DAYS else None
+            sell = med_ok or (a.market_value if a.live else None)
+            row = {"market_id": m, "house_type": self.house_type(m), "here": m == market_id,
+                   "market_value": a.market_value if a.live else None, "median_30d": a.hist_median_30d,
+                   "current_min": a.current_min if a.live else None, "units": a.units if a.live else None,
+                   "demand_per_day": a.demand.get("units_per_day"), "observed_at": a.observed_at, "cut_rate": cut}
+            row["same_realm"] = m == market_id or same_realm(m)
+            tm = TrustModel(self.repo, self.h, m, self.clock())     # trust fields of the row (P3-03)
+            tm._a[str(item_key)] = a
+            if m != market_id and buy and sell and row["same_realm"]:
+                net = sell * (1 - cut)
+                row["flip_profit"] = round(net - buy)
+                row["flip_roi"] = round((net - buy) / buy, 4)
+                th = TrustModel(self.repo, self.h, market_id, self.clock())
+                th._a[str(item_key)] = here
+                legs = [th.buy_price(item_key, allow_stale=False),
+                        tm.median_price(item_key, side="sell") if med_ok else tm.sell_price(item_key)]
+                t = combine_quotes(legs)
+                t.pop("observed_at", None)
+                row.update(t)
+            else:
+                row.update(tm.sell_price(item_key).fields())
+            out.append(row)
+        return sorted(out, key=lambda r: (not r["here"], -(r.get("flip_profit") or -10**12)))
+
+    # ── forecasts / swing trades ────────────────────────────────────────────
+    def price_forecast(self, market_id: str, item_key: str, horizon: int = 7, check_h: int = 3,
+                       history_days: int = 60) -> dict | None:
+        """Kalman-filter forecast of the daily market value (market/forecast.py), with its backtest."""
+        from ..market import forecast as fc
+        today = epoch_day(self.clock())
+        rows = self.repo.price_daily(market_id, item_key, today - history_days + 1, today)
+        ys, ws, _ = fc.series(rows, today - history_days + 1, today)
+        f = fc.forecast(ys, ws, horizon, check_h)
+        if f:
+            f["from_day"] = today
+        return f
+
+    def unit_price(self, market_id: str, item_id: int, _cache: dict | None = None) -> int | None:
+        """What a material you GET (disenchanting) is worth: the trust model's sell price (market/quote.py):
+        market value now if live, outlier-guarded; else the lower of the median and the last price seen.
+        Never a buy price: what to pay for something is `buy_quote` (GI-003)."""
+        if _cache is not None and item_id in _cache:
+            return _cache[item_id]
+        v = self.sell_quote(market_id, item_id).value
+        if _cache is not None:
+            _cache[item_id] = v
+        return v
+
+    def sell_quote(self, market_id: str, item_id, now: int | None = None):
+        """The shared sell-side PriceQuote of one item (market/quote.py)."""
+        return TrustModel(self.repo, self.h, market_id, now if now is not None else self.clock()).sell_price(item_id)
+
+    def item_detail(self, market_id: str, item_key: str, days: int = 60) -> dict:
+        now = self.clock()
+        iid, variant = split_item_key(item_key)
+        meta = self.item_meta(iid)
+        a = analyse_item(self.repo, self.h, market_id, item_key, now, meta.get("name"))
+        hist = self.repo.price_daily(market_id, item_key, epoch_day(now) - days, epoch_day(now))
+        listings = []
+        if a.observed_at:
+            listings = sorted(({"unit": l.unit, "quantity": l.quantity, "listings": l.listings}
+                               for l in current_listings(self.repo, market_id, item_key, a.observed_at)),
+                              key=lambda x: x["unit"])[:200]
+        obs = self.repo.query(
+            """SELECT observed_at, source, COUNT(*) rows, SUM(quantity) units, MIN(unit_buyout) min_unit
+               FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at>=?
+               GROUP BY observed_at, source ORDER BY observed_at DESC LIMIT 100""",
+            (market_id, item_key, now - days * DAY_MS))
+        here = self.characters_at(market_id)          # what you hold where you can sell it (GB-176)
+        held = sum(r["quantity"] for r in self.repo.query(          # newest snapshot of each place: linear (GB-019)
+            """SELECT s.character_id, s.quantity FROM inventory_snapshot s
+               JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
+                     GROUP BY character_id, location) m
+                 ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
+               WHERE s.item_id=?""", (iid,)) if int(r["character_id"]) in here)
+        sig = signal_for(a, held_units=held)
+        depth = depth_costs(current_listings(self.repo, market_id, item_key, a.observed_at)) if a.observed_at else None
+        your_sales = self.sales(30, item_id=iid)["items"]
+        de = self.disenchant_value(market_id, iid)
+        try:
+            fcast = self.price_forecast(market_id, item_key)
+        except Exception:  # noqa: BLE001 - a forecast must never break the item page
+            fcast = None
+        try:
+            houses = self.item_houses(market_id, item_key)
+        except Exception:  # noqa: BLE001
+            houses = []
+        tm = TrustModel(self.repo, self.h, market_id, now)          # the shared quotes (P3-03): what buying /
+        tm._a[str(item_key)] = a                                     # selling it costs / fetches, with trust
+        bq, sq = tm.buy_price(item_key), tm.sell_price(item_key)
+        return {"forecast": fcast, "houses": houses, "analysis": a.to_dict(), "meta": meta, "variant": variant, "history": hist, "disenchant": de,
+                "buy_quote": bq.to_dict(), "sell_quote": sq.to_dict(),
+                "your_sales": your_sales[0] if your_sales else None,
+                "listings": listings, "snapshots": obs, "held_units": held, "signal": sig.__dict__, "depth": depth,
+                "weekdays": self.weekday_profile(market_id, item_key)}
+
+    def cleared(self, market_id: str, item_key: str, days: int = 7) -> dict | None:
+        """What actually left the AH, between Blizzard snapshots up to 12 h apart, counted by the same
+        removal classifier as demand (market/lifecycle.classify_pair, with the weights measured on your
+        own auctions; ENG-018): units bought out of stacks (certain), early removals weighted by how
+        likely they were sales (cancels excluded), ambiguous ones by the chance they went before
+        expiring, and listings posted and bought between two snapshots.
+        {units (expected sales), certain_units, per_day, sold_unit (the price they sold around:
+        sold value / expected units, as demand's cleared_price), pairs, span_days} or None without
+        Blizzard snapshot pairs."""
+        from ..market.demand import _weights
+        from ..market.lifecycle import FIELDS, MAX_GAP_MS, classify_pair
+        now = self.clock()
+        since = now - days * DAY_MS
+        rows = self.repo.query(
+            """SELECT o.observed_at, o.auction_ref, o.quantity, o.unit_buyout, o.time_left, b.scope
+               FROM auction_observation o JOIN ingest_batch b USING (batch_id)
+               WHERE o.market_id=? AND o.item_key=? AND o.source='blizzard_api' AND o.observed_at>=?
+               ORDER BY o.observed_at""",
+            (market_id, item_key, since))
+        if not rows:
+            return None
+        scope = rows[-1]["scope"]
+        snaps: dict[int, dict] = {}
+        for r in rows:
+            snaps.setdefault(r["observed_at"], {})[r["auction_ref"]] = (item_key, r["quantity"], r["unit_buyout"],
+                                                                         r["time_left"])
+        times = [t["observed_at"] for t in self.repo.query(
+            "SELECT observed_at FROM ingest_batch WHERE market_id=? AND source='blizzard_api' AND complete=1 "
+            "AND status='ok' AND scope=? AND observed_at>=? ORDER BY observed_at", (market_id, scope, since))]
+        w_near, w_high = _weights(self.repo)
+        i_est, i_part, i_val = FIELDS.index("sales_est"), FIELDS.index("partial"), FIELDS.index("sold_value")
+        est = certain = value = 0.0
+        pairs, span_ms = 0, 0
+        for a, b in zip(times, times[1:]):
+            g = b - a
+            if g <= 0 or g > MAX_GAP_MS:
+                continue
+            pairs += 1
+            span_ms += g
+            row = classify_pair(snaps.get(a, {}), snaps.get(b, {}), g, scope == "commodities",
+                                w_near=w_near, w_high=w_high).get(item_key)
+            if row:
+                est += row[i_est]
+                certain += row[i_part]
+                value += row[i_val]
+        if not pairs:
+            return None
+        span = span_ms / DAY_MS or 1
+        out = {"units": round(est, 2), "certain_units": certain, "per_day": round(est / span, 2), "pairs": pairs,
+               "span_days": round(span, 2)}
+        if est > 0:
+            out["sold_unit"] = round(value / est)
+        return out
+
+    def cheapest_listing_age_h(self, market_id: str, item_key: str, at: int) -> float | None:
+        """How long the cheapest listing in the latest snapshot has been up unsold (by auction id)."""
+        r = self.repo.one("SELECT auction_ref FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at=? "
+                          "AND unit_buyout IS NOT NULL ORDER BY unit_buyout LIMIT 1", (market_id, item_key, at))
+        if not r or not r["auction_ref"]:
+            return None
+        first = self.repo.one("SELECT MIN(observed_at) t FROM auction_observation WHERE market_id=? AND item_key=? "
+                              "AND auction_ref=?", (market_id, item_key, r["auction_ref"]))
+        return round((at - first["t"]) / 3_600_000, 1) if first and first["t"] else None
+
+    def item_sales(self, market_id: str, item_key: str, days: int = 30) -> dict:
+        from ..market.calibration import item_sales
+        return item_sales(self.repo, market_id, item_key, self.clock(), days)

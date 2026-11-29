@@ -13,7 +13,7 @@
 1 goldintel/api/server.py: [arg-type] Argument "lock" to "user_write" has incompatible type "UserLock"; expected "LockType | None"
 1 goldintel/api/server.py: [arg-type] Argument 1 to "SQLiteRepository" has incompatible type "None"; expected "str | Path"
 1 goldintel/api/server.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "str"
-1 goldintel/api/server.py: [arg-type] Argument 1 to "signals_flow" of "Services" has incompatible type "str | None"; expected "str"
+1 goldintel/api/server.py: [arg-type] Argument 1 to "signals_flow" of "SignalsMixin" has incompatible type "str | None"; expected "str"
 2 goldintel/api/server.py: [arg-type] Argument 2 to "_hours_trust" of "App" has incompatible type "str | None"; expected "str"
 1 goldintel/api/server.py: [arg-type] Argument 2 to "house_profile" has incompatible type "str | None"; expected "str"
 1 goldintel/api/server.py: [arg-type] Argument 2 to "item_profile" has incompatible type "str | None"; expected "str"
@@ -180,41 +180,42 @@
 1 goldintel/market/watch.py: [var-annotated] Need type annotation for "good" (hint: "good: list[<type>] = ...")
 1 goldintel/market/watch.py: [var-annotated] Need type annotation for "scopes" (hint: "scopes: dict[<type>, <type>] = ...")
 1 goldintel/secrets_store.py: [assignment] Incompatible types in assignment (expression has type "str | None", variable has type "str")
-1 goldintel/services.py: [arg-type] Argument 1 to "Price" has incompatible type "None"; expected "int"
-2 goldintel/services.py: [arg-type] Argument 1 to "VendorProvider" has incompatible type "dict[int, tuple[int, str, int]]"; expected "dict[int, tuple[int, str, int | None]]"
-1 goldintel/services.py: [arg-type] Argument 1 to "apply" has incompatible type "FlipOpportunity | None"; expected "dict[Any, Any]"
-1 goldintel/services.py: [arg-type] Argument 1 to "disenchant_value" of "Services" has incompatible type "str | None"; expected "str"
-1 goldintel/services.py: [arg-type] Argument 1 to "list" has incompatible type "list[Any] | float | int | Any | str"; expected "Iterable[Any]"
-1 goldintel/services.py: [arg-type] Argument 4 to "current_listings" has incompatible type "int | None"; expected "int"
-1 goldintel/services.py: [assignment] Incompatible types in assignment (expression has type "FirstAvailable", variable has type "Cheapest")
-1 goldintel/services.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any] | None", target has type "dict[Any, Any]")
-1 goldintel/services.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", variable has type "FlipOpportunity | None")
-1 goldintel/services.py: [assignment] Incompatible types in assignment (expression has type "list[FlipOpportunity | None]", variable has type "list[dict[Any, Any]]")
-3 goldintel/services.py: [assignment] Incompatible types in assignment (expression has type "list[dict[Any, Any]]", target has type "dict[Any, Any]")
-1 goldintel/services.py: [assignment] Incompatible types in assignment (expression has type "tuple[Any, str, None]", target has type "tuple[int, str, int]")
-2 goldintel/services.py: [attr-defined] "SQLiteRepository" has no attribute "pd_batch"
-6 goldintel/services.py: [index] Value of type "FlipOpportunity | None" is not indexable
-11 goldintel/services.py: [index] Value of type "dict[Any, Any] | None" is not indexable
-1 goldintel/services.py: [index] Value of type "object" is not indexable
-1 goldintel/services.py: [list-item] List item 0 has incompatible type "int"; expected "str"
-1 goldintel/services.py: [list-item] List item 1 has incompatible type "int"; expected "str"
-1 goldintel/services.py: [operator] Unsupported operand types for * ("None" and "float")
-1 goldintel/services.py: [operator] Unsupported operand types for + ("str" and "float")
-1 goldintel/services.py: [operator] Unsupported operand types for + ("str" and "int")
-1 goldintel/services.py: [operator] Unsupported operand types for + ("str" and "list[Any]")
-1 goldintel/services.py: [return-value] Incompatible return value type (got "dict[Any, Any] | None", expected "dict[Any, Any]")
-1 goldintel/services.py: [type-var] Value of type variable "SupportsRichComparisonT" of "sorted" cannot be "Any | None"
-1 goldintel/services.py: [union-attr] Item "FlipOpportunity" of "FlipOpportunity | None" has no attribute "get"
-1 goldintel/services.py: [union-attr] Item "None" of "FlipOpportunity | None" has no attribute "get"
-1 goldintel/services.py: [union-attr] Item "None" of "ItemAnalysis | None" has no attribute "demand"
-1 goldintel/services.py: [union-attr] Item "None" of "TrustModel | None" has no attribute "_a"
-1 goldintel/services.py: [union-attr] Item "None" of "TrustModel | None" has no attribute "sell_price"
-1 goldintel/services.py: [var-annotated] Need type annotation for "mats_seen" (hint: "mats_seen: set[<type>] = ...")
-1 goldintel/services.py: [var-annotated] Need type annotation for "miss"
-1 goldintel/services.py: [var-annotated] Need type annotation for "reasons"
-1 goldintel/services.py: [var-annotated] Need type annotation for "skipped"
-1 goldintel/services.py: [var-annotated] Need type annotation for "tms" (hint: "tms: dict[<type>, <type>] = ...")
-1 goldintel/services.py: [var-annotated] Need type annotation for "trust" (hint: "trust: list[<type>] = ...")
+2 goldintel/services/__init__.py: [attr-defined] "SQLiteRepository" has no attribute "pd_batch"
+8 goldintel/services/__init__.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+1 goldintel/services/auctions.py: [union-attr] Item "None" of "ItemAnalysis | None" has no attribute "demand"
+1 goldintel/services/auctions.py: [union-attr] Item "None" of "TrustModel | None" has no attribute "_a"
+1 goldintel/services/auctions.py: [union-attr] Item "None" of "TrustModel | None" has no attribute "sell_price"
+1 goldintel/services/auctions.py: [var-annotated] Need type annotation for "tms" (hint: "tms: dict[<type>, <type>] = ...")
+1 goldintel/services/crafting.py: [arg-type] Argument 1 to "Price" has incompatible type "None"; expected "int"
+2 goldintel/services/crafting.py: [arg-type] Argument 1 to "VendorProvider" has incompatible type "dict[int, tuple[int, str, int]]"; expected "dict[int, tuple[int, str, int | None]]"
+1 goldintel/services/crafting.py: [arg-type] Argument 1 to "list" has incompatible type "list[Any] | float | int | Any | str"; expected "Iterable[Any]"
+1 goldintel/services/crafting.py: [assignment] Incompatible types in assignment (expression has type "FirstAvailable", variable has type "Cheapest")
+1 goldintel/services/crafting.py: [assignment] Incompatible types in assignment (expression has type "tuple[Any, str, None]", target has type "tuple[int, str, int]")
+1 goldintel/services/crafting.py: [index] Value of type "object" is not indexable
+1 goldintel/services/crafting.py: [operator] Unsupported operand types for + ("str" and "float")
+1 goldintel/services/crafting.py: [operator] Unsupported operand types for + ("str" and "int")
+1 goldintel/services/crafting.py: [operator] Unsupported operand types for + ("str" and "list[Any]")
+1 goldintel/services/crafting.py: [type-var] Value of type variable "SupportsRichComparisonT" of "sorted" cannot be "Any | None"
+1 goldintel/services/crafting.py: [var-annotated] Need type annotation for "miss"
+1 goldintel/services/flips.py: [arg-type] Argument 1 to "apply" has incompatible type "FlipOpportunity | None"; expected "dict[Any, Any]"
+1 goldintel/services/flips.py: [arg-type] Argument 4 to "current_listings" has incompatible type "int | None"; expected "int"
+1 goldintel/services/flips.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", variable has type "FlipOpportunity | None")
+1 goldintel/services/flips.py: [assignment] Incompatible types in assignment (expression has type "list[FlipOpportunity | None]", variable has type "list[dict[Any, Any]]")
+6 goldintel/services/flips.py: [index] Value of type "FlipOpportunity | None" is not indexable
+1 goldintel/services/flips.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+1 goldintel/services/flips.py: [union-attr] Item "FlipOpportunity" of "FlipOpportunity | None" has no attribute "get"
+1 goldintel/services/flips.py: [union-attr] Item "None" of "FlipOpportunity | None" has no attribute "get"
+1 goldintel/services/flips.py: [var-annotated] Need type annotation for "mats_seen" (hint: "mats_seen: set[<type>] = ...")
+1 goldintel/services/flips.py: [var-annotated] Need type annotation for "reasons"
+1 goldintel/services/flips.py: [var-annotated] Need type annotation for "skipped"
+1 goldintel/services/guides.py: [list-item] List item 0 has incompatible type "int"; expected "str"
+1 goldintel/services/guides.py: [list-item] List item 1 has incompatible type "int"; expected "str"
+1 goldintel/services/guides.py: [operator] Unsupported operand types for * ("None" and "float")
+1 goldintel/services/guides.py: [return-value] Incompatible return value type (got "dict[Any, Any] | None", expected "dict[Any, Any]")
+1 goldintel/services/ledger.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any] | None", target has type "dict[Any, Any]")
+3 goldintel/services/ledger.py: [assignment] Incompatible types in assignment (expression has type "list[dict[Any, Any]]", target has type "dict[Any, Any]")
+2 goldintel/services/ledger.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+1 goldintel/services/overview.py: [var-annotated] Need type annotation for "trust" (hint: "trust: list[<type>] = ...")
 1 goldintel/sources/backfill.py: [arg-type] Argument 3 to "fetch_ahfyi_item" has incompatible type "str | None"; expected "str"
 1 goldintel/sources/backfill.py: [operator] Unsupported operand types for + ("object" and "int")
 1 goldintel/sources/backfill.py: [operator] Unsupported operand types for < ("int" and "object")

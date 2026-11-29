@@ -254,7 +254,7 @@ def test_good_own_history_is_not_shrunk():
 
 def test_flips_subtract_expected_deposit_cost(monkeypatch):
     from test_engines import DAY_MS, MKT, ORE, T0, Market
-    import goldintel.services as S
+    import goldintel.services.flips as S          # Services.flips lives in services/flips.py (GI-057)
     real = S.analyse_item
 
     def with_demand(*a, **k):                                    # demand evidence (GI-013 requires it)
