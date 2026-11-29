@@ -47,6 +47,23 @@ One-press rule and server confirmations (addon; audit §6.3). The addon gates ev
 | C-22 | How many realms share a region and ruleset on Forever, and whether each realm has its own auction houses. If they do, turn on per-realm markets (`POST /api/settings {"markets.per_realm": true}`; off by default): the addon's scans, deposits, own auctions, mail and home markets are then filed under `forever.<region>.<ruleset>.r-<realm>.<house>` and the in-game file carries the current realm's houses | Markets |
 | C-14 | Whether a random-suffix item's suffix is item-string field 7 or a bonus id (variant keys) | Variants |
 
+Addon trading and window (bug-hunt remediation, addontrade). Each is implemented defensively (both possible client behaviours handled, or feature-detected); confirm in the client:
+
+| # | Check | Why it matters |
+|---|---|---|
+| T-01 (GB-002) | At the AH: Sell page, then My auctions & trackers (sidebar "Trackers"): the Next-action key does exactly what the gold button shows (never posts); with the window hidden it still runs the last AH list's action | Key binding |
+| T-02 (GB-003) | Click two rows quickly at a busy AH: the bar says "busy" and Buy keeps the first item's quantity | Buy quantity |
+| C-24 (GB-015) | List 1 unit at a price another seller already uses, search it and `/dump C_AuctionHouse.GetCommoditySearchResultInfo(id, 1)`: one row with `quantity` = all units and `numOwnerItems` = yours, or one row per seller. Either way My auctions must say "matched" and Buy must count only the other seller's units (`ns.ah.mixedRows` counts grouped rows seen) | Posting / buying next to your own listing |
+| T-03 (GB-054) | Right after login, Post next a stack whose item isn't cached: it posts the whole stack as a commodity (`GetItemCommodityStatus` = Unknown falls back to the stack size) | Post quantity |
+| V-01 (GB-055) | Browse a commodity listed at several prices: is `BrowseResultInfo.totalQuantity` all units or only those at `minPrice`? The sniper now assumes one unit until a search confirms more | Sniper hits |
+| T-04 (GB-089) | `AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED` exists (`ns.throttleDropEvent` true); pressing fast shows "busy" instead of a 15 s timeout | AH throttle |
+| T-05 (GB-090) | A quote cancelled because the price rose (or the AH closed) leaves no stuck purchase; `ns.press.released` counts it | Quote release |
+| T-06 (GB-128) | `PLAYER_ENTERING_WORLD` passes isInitialLogin / isReloadingUi: the Session badge survives Save now and restarts on a real login | Session badge |
+| T-07 (GB-137) | Start a route, place your own map pin, Stop: your pin stays; start a route, /reload: the route's leftover waypoint is cleared (`C_Map.GetUserWaypoint` present) | Waypoints |
+| T-08 (GB-158) | On a day with sales but no "A buyer has been found" message, the Sold badge counts the sales read from mail | Sold badge |
+| IC-3 (GB-073) | Collect all on a busy realm: each mail's gold is taken once and the status figure equals the gold received | Mail collect |
+| T-09 (GB-132/139/159) | Sidebar labels stay inside the sidebar; the crafting plan summary pushes the table down; the Background slider stops at 85% | Layout |
+
 ## Open — requires credentials or network
 | # | Check |
 |---|---|
