@@ -46,10 +46,10 @@ Verified: `main` at `5d24ff8` (2026-11-29), in a separate clone (`/home/claude/w
 
 | Status | Critical | High | Medium | Low | Info | Total |
 |---|---|---|---|---|---|---|
-| FIXED | 1 | 6 | 45 | 86 | 30 | **168** |
+| FIXED | 1 | 6 | 45 | 87 | 31 | **170** |
 | NEEDS IN-CLIENT CHECK | 0 | 2 | 8 | 15 | 5 | **30** |
-| PARTIAL | 0 | 0 | 0 | 1 | 0 | **1** |
-| NOT FIXED | 0 | 0 | 0 | 0 | 1 | **1** |
+| PARTIAL | 0 | 0 | 0 | 0 | 0 | **0** |
+| NOT FIXED | 0 | 0 | 0 | 0 | 0 | **0** |
 | **Total** | 1 | 8 | 53 | 102 | 36 | **200** |
 
 Plus GB-130 (retired, merged into GB-045; its test `gb130_intel_detail_keeps_its_scroll` passes and repro r08 no longer reproduces).
@@ -68,6 +68,9 @@ Plus GB-130 (retired, merged into GB-045; its test `gb130_intel_detail_keeps_its
   - GB-051: the GB-011 clock guard clamps the simulated future prune.
 
 ## 4. Every item that is not FIXED, and residuals
+
+**Closed after this verification (branch fix/lastfix, 2026-11-29):** GB-146 and GB-099 (with the GB-101 side note) are FIXED;
+the text below them is kept as the verifier wrote it. See "Follow-up: last open items" at the end of this section.
 
 **NOT FIXED (1)**
 - **GB-146 (Info): version skew.**
@@ -90,6 +93,19 @@ Plus GB-130 (retired, merged into GB-045; its test `gb130_intel_detail_keeps_its
   - Whether `daysLeft` is precise enough for the 60 s match window is checklist S1 (hence NEEDS IN-CLIENT CHECK).
 - **GB-068:** fixed in `web/app.js` (the import handler re-fetches `/api/status`), but no regression test covers it. GB-161 and GB-162 (dead code removed) were verified by grep only.
 - **GB-101 side note** (from 09 EDGE-013, not a GB of its own): the per-alert `alerts.active.<key>` setting rows are still never deleted. e09 re-run: 10 rows after 10 daily evaluations.
+- **Follow-up: last open items (fix/lastfix).**
+  - **GB-146 FIXED.** `Core.lua` keeps a newer schema stamp (never downgrades it) and runs read-only: it works on a copy
+    for the session and puts the newer data back, untouched, after every PLAYER_LOGOUT handler; chat notice "This older
+    version only reads it". The importer still decides (it refuses a newer schema with a clear message, nothing
+    half-imported). No `vm` bump: the roadmap asks for one only when markets gain semantics, and none do here. Tests:
+    `test_schema_compat.lua` (3), `test_schema_compat_roundtrip.py` (2, Lua session -> SavedVariables -> importer).
+    Confirmation in the client: checklist S8.
+  - **GB-099 FIXED (+ GB-101 side note).** `maintenance.prune` now also bounds `supply_flow_batch` (batch without raw rows
+    and older than 35 days, or gone), `deal_alert` + `signal_tag` (`GOLDINTEL_ALERT_HISTORY_DAYS`, 365; an alert whose deal
+    is still active and the tags of kept announcements stay), `alerts.active.<key>` marks older than a day (alerts.py treats
+    them as absent: same announcements), and whole Advisor conversations beyond the newest
+    `GOLDINTEL_ADVISOR_KEEP_CONVERSATIONS` (50) that are also older than `GOLDINTEL_ADVISOR_KEEP_DAYS` (90). Tests:
+    `test_history_retention.py::test_gb099_*`, `::test_gb101_a_pruned_mark_does_not_change_what_is_announced`.
 - **GB-048:** the data-file build on the realistic copy took 7,608 statements / 9.2 s (snapshot: 98,622 / 30.9 s). That copy now exports only unverified houses with 0 item rows, so it is not like-for-like. Overview and briefing were comparable and clearly fixed (GB-050).
 - **GB-050:**
   - Overview cold: 764 statements / 2.17 s (was 5,125 / 4.90 s).
@@ -189,17 +205,16 @@ Network checks (N1–N5) and hosted checks (D2–D3; D1's build now runs in CI) 
 - **GI-026 / R1:** buy a code-signing certificate, configure the thumbprint (the verification hook fails closed once one is set), publish one signed release and update an installed copy to it.
 - **GI-101 / R2, R3:** generate `windows/requirements-build.txt` with hashes (`python tools/lock_build_deps.py`, needs network) and commit it; optionally pin the GitHub Actions by commit SHA (they are pinned by tag now).
 - **GI-007:** decide whether to opt in to signed git updates (auto-install is off; decision 10).
-- **GB-146:** install the addon and app from main. The installed 0.12.0 addon predates the snapshot, so none of the addon fixes reach the game until then.
+- **GB-146 (fixed in code since):** install the addon and app from main. The installed 0.12.0 addon predates the snapshot, so none of the addon fixes reach the game until then.
 - **GI-111** (optional): rotate the client ID. **GI-114:** choose a licence and confirm the API terms.
 - Run the in-client checks in §6, in that order.
 
 ## 8. Verdict
 
 **The remediation holds.** Of 200 canonical defects:
-- 168 are FIXED with passing regression tests.
+- 170 are FIXED with passing regression tests (GB-099 and GB-146 closed afterwards on fix/lastfix, §4).
 - 30 more are fixed defensively and need only the in-client confirmation named in their row.
-- 1 is PARTIAL (GB-099, Low: four small append-only tables).
-- 1 is NOT FIXED (GB-146, Info, no current impact).
+- 0 are PARTIAL or NOT FIXED.
 
 The Critical and all 8 High defects are fixed at the root cause and follow the recorded decisions. GB-002 and GB-003 await T-01 and T-02 in the client.
 
@@ -209,7 +224,7 @@ Every gate is green locally and in GitHub CI at HEAD. Every runnable reproductio
 - the 55 game-client checks (start with group 1);
 - 3 platform checks;
 - the user actions in §7;
-- two prior-audit items still open in code: GI-065 (sub-copper units) and GI-112 (WoW markup in external names). See `docs/audits/ISSUE_STATUS.md`.
+- the prior-audit items GI-065 (sub-copper units) and GI-112 (WoW markup in external names) were closed afterwards on fix/lastfix. See `docs/audits/ISSUE_STATUS.md`.
 
 ## 9. All defects
 
@@ -313,7 +328,7 @@ Every gate is green locally and in GitHub CI at HEAD. Every runnable reproductio
 | GB-096 | Low | Holdings grouped by character name: same-named characters on two realms merge (mail... | FIXED | 591de37 | test_character_identity.py (whole file) | — | — |
 | GB-097 | Low | Duplicate-batch check runs outside the write turn (second importer fails with... | FIXED | 214ba95 | test_backup_db_safety.py::test_gb097_a_payload_stored_meanwhile_by_another_importer_is_a_duplicate | — | — |
 | GB-098 | Low | Multi-statement user writes committed piecemeal; test_notify writes without the write lock | FIXED | efe97c7, 214ba95 | test_backup_db_safety.py::test_gb098_user_writes_go_through_the_retried_write_path | — | — |
-| GB-099 | Low | Orphan, write-only and unbounded tables (inventory_snapshot,... | PARTIAL | d4d9432, fea72db | test_dash_fixes.py::test_migration_10_drops_unused_tables_and_keeps_a_non_empty_orphan, test_history_retention.py::test_prune_runs_the_inventory_retention | — | — |
+| GB-099 | Low | Orphan, write-only and unbounded tables (inventory_snapshot,... | FIXED | d4d9432, fea72db, 7aeeebf | test_dash_fixes.py::test_migration_10_drops_unused_tables_and_keeps_a_non_empty_orphan, test_history_retention.py::test_prune_runs_the_inventory_retention, test_history_retention.py::test_gb099_* (+GB-101 marks) | — | — |
 | GB-100 | Low | Hour-of-day: in-game Intel profile uses one fixed UTC offset for the 30-day window;... | FIXED | 19daadf | test_bughunt_engine2.py::test_gb100_system_local_time_is_dst_aware | edge/e12 DST line n/a as written (computes the old fixed offset by hand); intel._tz uses the IANA zone (test) | C-31 |
 | GB-101 | Low | A failed Windows toast (PowerShell exit != 0) is recorded as sent | FIXED | ec4efa8 | test_security_hardening.py::test_a_failed_notification_is_not_recorded_as_sent | edge/e09: failed toast -> notify() sent [] -> does not reproduce | — |
 | GB-102 | Low | Per-process 'already migrated' cache keyed by inode: a DB deleted and re-created at... | FIXED | 214ba95 | test_backup_db_safety.py::test_gb102_a_recreated_database_at_the_same_path_is_migrated | edge/e14: re-created DB at the same inode gets its schema -> does not reproduce | — |
@@ -360,7 +375,7 @@ Every gate is green locally and in GitHub CI at HEAD. Every runnable reproductio
 | GB-143 | Info | crafting/leveling.plan is dead and picks the worst recipe on a zero-cost tie | FIXED | d4d9432 | test_engines.py::test_skill_up_chance_model | engine/t08 E: leveling.plan removed (ImportError) -> fixed | — |
 | GB-144 | Info | Configured deposit formula unreachable and has no house dimension | FIXED | 19daadf | test_crafting_and_fees.py::test_observed_deposit_and_no_configured_formula, test_wire_gaps.py::test_fallbacks_are_labelled_and_nothing_is_invented | — | — |
 | GB-145 | Info | Real data file carries two account keys for one WTF account: GoldIntelDB apparently... | FIXED | 4ad7ec9 | test_character_identity.py::test_a_reset_of_the_addons_saved_data_is_detected | — | — |
-| GB-146 | Info | Version skew: installed addon older than main (D.unverified missing; Core.lua relabels... | NOT FIXED | — | — | — | — |
+| GB-146 | Info | Version skew: installed addon older than main (D.unverified missing; Core.lua relabels... | FIXED | 7aeeebf | test_schema_compat.lua::T.gb146_*, test_schema_compat_roundtrip.py::test_gb146_* | — | S8 |
 | GB-147 | Info | 'Save now ... You also get the app's newest prices' is not what happens (no build... | FIXED | 8aeaa4a | test_autowatch_partial.py::test_quick_write_carries_request_answers_made_since_the_full_build | — | — |
 | GB-148 | Info | Addon validates only v and markets of the data file; one wrong-typed field breaks... | FIXED | 05138f8, 26f947d, 855a1b2, b27ac75, 081afef | test_addon_datafile.py::test_wrong_typed_top_level_fields_are_left_out_before_writing, test_datafile_types.lua::T._data | edge/lua/e01 S0-S6: 0 pcall failures (S4: 1 logged note); e01b: go('Buy','Deals') ok -> does not reproduce | — |
 | GB-149 | Info | Ages shown in game mix the game's clock with the computer's | NEEDS IN-CLIENT CHECK | a36342d, 1f8bc37, 081afef | test_clock_skew.lua::T._data, test_clock_skew.lua::T.computer_behind_is_detected_from_the_receipt_and_ack, test_trade_window.lua::T.gb149_settings_file_age_uses_the_realm_clock | — | IC-4, IC-4b |
