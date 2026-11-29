@@ -405,8 +405,13 @@ local function bankIndexes()
     for i = 0, 5 do table.insert(idx, first + i) end
   else
     table.insert(idx, BANK_CONTAINER or -1)
-    local nb, nbank = NUM_BAG_SLOTS or 4, NUM_BANKBAGSLOTS or 6
-    for b = nb + 1, nb + nbank do table.insert(idx, b) end
+    -- the bank bags follow the last equipped bag (the reagent bag, when the client has one), so a bag
+    -- is never counted as both a bag and a bank bag and the last bank bag isn't missed (GB-085, C-12).
+    -- Enum.BagIndex.BankBag_1 names the first one where the client has it.
+    local nbank = NUM_BANKBAGSLOTS or 6
+    local first = type(Enum) == "table" and type(Enum.BagIndex) == "table" and tonumber(Enum.BagIndex.BankBag_1)
+    first = first or (ns.lastBag() + 1)
+    for b = first, first + nbank - 1 do table.insert(idx, b) end
   end
   return idx
 end
