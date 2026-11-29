@@ -31,6 +31,8 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0              # full history: test_migrations replays every historical schema.sql (GB-172)
 
       - uses: actions/setup-python@v6
         with:
