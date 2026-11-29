@@ -67,6 +67,7 @@ class AutoWatcher:
         # called with the import report after each successful import (the server: write the in-game
         # file's ack, receipt and request answers now, GB-147); never fails an import
         self.on_import = None
+        self.allow_http_lan = False                   # --allow-http-lan for a LAN address (GB-108)
         self.remote: tuple[str, str] | None = None   # (url, token): push the file to a hosted server instead
 
     def path(self) -> str | None:
@@ -204,7 +205,7 @@ class AutoWatcher:
                 return None
             url, token = self.remote or ("", "")
             res = push_export(url, token, Path(p).read_bytes(),
-                              allow_http_lan=getattr(self, "allow_http_lan", False))
+                              allow_http_lan=self.allow_http_lan)
             self.last_sig = sig
             self.last_error = None
             log.info("pushed %s to %s: %s", p, url, res)
