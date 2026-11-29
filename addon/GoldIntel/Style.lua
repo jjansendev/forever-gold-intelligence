@@ -487,6 +487,7 @@ function ui.chip(parent, text, onClick)
   b.label = ui.text(b, "tiny", C.muted, "CENTER")
   b.label:SetPoint("CENTER")
   function b:SetText(t)
+    if type(t) ~= "string" and type(t) ~= "number" then t = "" end     -- the client's SetText refuses anything else
     self.label:SetText(t)
     self:SetSize(math.max(34, (self.label:GetStringWidth() or 40) + 16), 20)
   end

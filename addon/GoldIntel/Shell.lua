@@ -380,11 +380,16 @@ local function layoutChips(p, name)
   local prev
   for i, def in ipairs(defs) do
     local c = p.chips[i]
+    -- a chip's label can be a function (the Fit mode chip): resolve it before it reaches SetText, which
+    -- in the client takes only a string or a number (2026-11-29: Style.lua:490 "bad argument #1 to 'SetText'")
+    local label = def.t
+    if type(label) == "function" then label = label() end
+    if type(label) ~= "string" and type(label) ~= "number" then label = "" end
     if not c then
-      c = ui.chip(p, def.t)
+      c = ui.chip(p, label)
       p.chips[i] = c
     end
-    c:SetText(type(def.t) == "function" and def.t() or def.t)
+    c:SetText(label)
     c.tip = def.tip
     if def.action then                     -- an option, not a filter
       c:SetOn(def.isOn())

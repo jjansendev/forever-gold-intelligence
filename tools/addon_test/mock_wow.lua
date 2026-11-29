@@ -50,7 +50,14 @@ function Obj:Hide() self._shown = false; if self._scripts.OnHide then self._scri
 function Obj:IsShown() return self._shown end
 function Obj:IsVisible() return self._shown end
 function Obj:SetShown(v) if v then self:Show() else self:Hide() end end
-function Obj:SetText(t) self._text = t end
+-- like the client: SetText takes a string, a number or nothing ("bad argument #1 to 'SetText'" otherwise;
+-- a function label once broke the Cart page in game while every test passed)
+function Obj:SetText(t)
+  if t ~= nil and type(t) ~= "string" and type(t) ~= "number" then
+    error("bad argument #1 to 'SetText' (Usage: self:SetText([text])) [mock: got " .. type(t) .. "]", 2)
+  end
+  self._text = t
+end
 function Obj:GetText() return self._text end
 function Obj:SetFormattedText(f, ...) self._text = string.format(f, ...) end
 function Obj:SetChecked(v) self._checked = v and true or false end
