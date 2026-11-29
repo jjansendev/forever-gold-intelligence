@@ -262,3 +262,20 @@ def test_api_routes(tmp_path):
     assert o["enabled"] is True and o["stale_after_min"] == 75
     o = app.dispatch("POST", "/api/own-sync", {}, json.dumps({"enabled": False}).encode())
     assert o["enabled"] is False and o["state"] == "off"
+
+
+def test_own_sync_skips_a_house_matched_in_another_region():
+    """GB-179 (GAP-008): an eu:house:N alias made the US client download US house N into a new
+    provisional market, and the EU market stayed stale and was fetched again every hour."""
+    repo = SQLiteRepository()
+    eu = canonical_market("eu", "pvp", "horde")
+    repo.upsert_market(eu)
+    repo.conn.execute("INSERT INTO character (name, region, faction, home_market_id) VALUES ('Ann','eu','horde',?)",
+                      (eu.market_id,))
+    repo.add_market_alias("blizzard", "eu:house:116", eu.market_id, verified=True)
+    repo.commit()
+    d = own_sync.decide(repo, T, keys=True, region="us")
+    h = next(x for x in d["houses"] if x["market_id"] == eu.market_id)
+    assert h["action"] == "skip" and "region eu" in h["why"] and eu.market_id not in d["due"]
+    d = own_sync.decide(repo, T, keys=True, region="eu")
+    assert next(x for x in d["houses"] if x["market_id"] == eu.market_id)["action"] == "fetch"
