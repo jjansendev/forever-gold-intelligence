@@ -4,7 +4,7 @@
 -- press, one per press (Press.lua); nothing runs on a timer.
 local ADDON, ns = ...
 ns.ADDON = ADDON          -- the addon's folder name as WoW loaded it (GB-087: never assume "GoldIntel")
-ns.VERSION = "0.13.2"
+ns.VERSION = "0.13.3"
 -- SavedVariables export schema (the app's importer reads 1 and 2):
 --   2: mail records carry k (occurrence in one mailbox pass), owned-auction lines a unit price, and
 --      scans stay until the app acknowledged them.
@@ -78,6 +78,13 @@ function ns.logError(where, err)
   if type(db.errors) ~= "table" then db.errors = {} end
   table.insert(db.errors, { t = ns.now(), where = tostring(where), err = tostring(err) })
   while #db.errors > 50 do table.remove(db.errors, 1) end
+  -- never silent (2026-11-29: the Cart page failed with no sign): say it once per session per place
+  ns.errorsSaid = ns.errorsSaid or {}
+  local msg = tostring(err):gsub("^.-AddOns[/\\]GoldIntel[/\\]", "")
+  if not ns.errorsSaid[msg] and ns.print then      -- one line per distinct error, wherever it came from
+    ns.errorsSaid[msg] = true
+    ns.print("|cffff5050Error (" .. tostring(where) .. "):|r " .. msg:sub(1, 200) .. "  /gi errors lists them; a screenshot helps.")
+  end
 end
 
 -- Listeners for internal messages (UI refresh etc.)

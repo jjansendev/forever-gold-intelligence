@@ -682,7 +682,16 @@ local function refresh()
     if pg.failed then ok = true
     elseif nav.lists then ok, err = pcall(refreshListPage, pg, nav)
     else ok, err = pcall(ns.homePages[cur].refresh, pg) end
-    if not ok then ns.logError("page:" .. cur, err) end
+    if not ok then
+      ns.logError("page:" .. cur, err)
+      -- the page shows it instead of an empty "Nothing here yet."
+      if pg.list and pg.list.empty then
+        local msg = tostring(err):gsub("^.-AddOns[/\\]GoldIntel[/\\]", "")
+        if pg.list.SetRows then pcall(pg.list.SetRows, pg.list, {}) end
+        local set = pg.list.SetEmptyText or function(l, t) l.empty:SetText(t) end
+        set(pg.list, "Gold Intel hit an error on this page: " .. msg:sub(1, 180) .. "\n/gi errors shows it again.")
+      end
+    end
   end
   local ok, err = pcall(refreshBadges)
   if not ok then ns.logError("badges", err) end
