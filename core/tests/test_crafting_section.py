@@ -18,6 +18,7 @@ from goldintel.services import Services
 from goldintel.sources.hub import import_recipe_catalog
 
 NOW = H.NOW_MS
+needs_lua = pytest.mark.skipif(not H.luarun.find_lib(), reason="liblua 5.4 not installed")
 HO, NE = "forever.us.pvp.horde", "forever.us.pvp.neutral"
 DUST, ESS, WOOD, ROD, WAND, BAR, BOLT, FORMULA = 9_600_001, 9_600_002, 4470, 9_600_004, 9_600_005, 9_600_006, 9_600_007, 9_600_008
 ME, ALT = "Tester", "Alt"          # the mock client's player is "Tester"
@@ -226,6 +227,7 @@ def test_next_rank_cap():
     assert [crafting.next_cap(s) for s in (1, 74, 75, 133, 299, 300)] == [75, 75, 150, 150, 300, None]
 
 
+@needs_lua
 def test_tab_shows_my_crafts_plan_and_shopping_and_one_press_per_search(svc, tmp_path):
     p = H.write_file(tmp_path, [("crafting", crafting)], svc=svc, houses=HOUSES)
     snap = H.render_tab(p, "TabCraft")
@@ -280,9 +282,10 @@ def H_strip(t):
     return re.sub(r"\|c[0-9a-fA-F]{8}|\|r", "", t or "")
 
 
+@needs_lua
 def test_states_and_the_full_data_file(svc, tmp_path):
     p = H.write_file(tmp_path, [("crafting", crafting)], svc=svc, full=True)
-    data = (tmp_path / H.datafile.FILE).read_text()
+    data = (tmp_path / H.datafile.FILE).read_text(encoding="utf-8")
     assert "crafting=" in data
     snap = H.render_tab(p, "TabCraft")
     assert snap["state"] == "ok" and not snap["errors"]

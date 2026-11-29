@@ -34,7 +34,7 @@ def excluded(rel: str, patterns=None) -> bool:
 
 def _copy_sources() -> list[str]:
     srcs = []
-    for line in (ROOT / "Dockerfile").read_text().splitlines():
+    for line in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines():
         if line.strip().upper().startswith("COPY "):
             args = [a for a in shlex.split(line.strip()[5:]) if not a.startswith("--")]
             srcs += args[:-1]

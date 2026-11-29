@@ -76,7 +76,7 @@ def test_every_historical_schema_migrates_to_the_current_shape(tmp_path):
     assert len(commits) >= 30
     for i, h in enumerate(commits):
         sql = subprocess.run(["git", "-C", str(ROOT), "show", f"{h}:{SCHEMA}"], capture_output=True, text=True,
-                             timeout=60).stdout
+                             encoding="utf-8", timeout=60).stdout
         p = tmp_path / f"v{i}.db"
         c = sqlite3.connect(p)
         c.executescript(sql)

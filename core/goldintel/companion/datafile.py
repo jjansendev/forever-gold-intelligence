@@ -23,6 +23,7 @@ import threading
 import time
 from pathlib import Path
 
+from .. import atomicfile
 from ..db.repository import SQLiteRepository, now_ms
 from ..market.history import epoch_day
 from ..models import clean_name, exact_unit
@@ -608,7 +609,7 @@ def _replace_atomically(path: Path, data: bytes) -> None:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        atomicfile.replace(tmp, path)               # Windows: retried while the game has it open
     except BaseException:
         try:
             os.unlink(tmp)
@@ -725,7 +726,7 @@ def quick_write(db_path: str, out_path: Path, now: int | None = None) -> dict | 
     if not p.exists():
         return None
     try:
-        data = load_cache(p.read_text())
+        data = load_cache(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     repo = SQLiteRepository(db_path)
@@ -1100,7 +1101,7 @@ class DataFileWorker:
             if res is not None:
                 with self._lock:
                     try:
-                        os.replace(tmp, target / FILE)
+                        atomicfile.replace(tmp, target / FILE)
                     except OSError as e:
                         log.warning("addon data: couldn't swap in the new file: %s", e)
                         res = None

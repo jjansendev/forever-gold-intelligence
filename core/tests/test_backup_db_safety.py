@@ -536,7 +536,7 @@ def test_gb102_a_recreated_database_at_the_same_path_is_migrated(tmp_path):
 
 
 def test_gb040_mac_start_script_uses_the_hardened_watcher():
-    s = (Path(CORE).parent / "start-mac.command").read_text()
+    s = (Path(CORE).parent / "start-mac.command").read_text(encoding="utf-8")
     assert "goldintel.cli serve --host 127.0.0.1 --port \"$PORT\" --watch" in s
     assert "goldintel.cli watch" not in s
     assert "GOLDINTEL_WOW_DIR" in s                           # every account's file, not only the newest

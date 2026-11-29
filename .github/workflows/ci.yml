@@ -7,6 +7,7 @@ on:
   push:
   pull_request:
   workflow_call:
+  workflow_dispatch:             # Actions tab -> Tests -> Run workflow: also runs the macOS job
   workflow_dispatch:
 
 permissions:
@@ -138,6 +139,9 @@ jobs:
   # what a Mac developer runs; real Lua 5.1 is the tests job's) and a type check of the native window app, the same swiftc macos/install.command builds it with (R5). The
   # Keychain itself is left out (GOLDINTEL_NO_KEYCHAIN: a CI runner has no login keychain to unlock).
   macos:
+    # macOS runners cost 10x the Linux minutes: run only on demand (Actions tab -> Tests -> Run workflow),
+    # not on every push or inside the Windows release gate.
+    if: github.event_name == 'workflow_dispatch' && github.workflow == 'Tests'
     runs-on: macos-latest
     timeout-minutes: 30
     env:

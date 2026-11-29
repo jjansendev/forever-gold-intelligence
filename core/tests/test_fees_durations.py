@@ -83,7 +83,7 @@ def test_grep_no_other_cut_constant_in_python():
 def test_grep_one_cut_table_in_the_addon_and_none_in_the_dashboard():
     bad = _offenders(ADDON.glob("*.lua"), {"Data.lua"})
     assert bad == [], "AH cut constants outside Data.lua:\n" + "\n".join(bad)
-    data = (ADDON / "Data.lua").read_text()
+    data = (ADDON / "Data.lua").read_text(encoding="utf-8")
     assert data.count("local CUT = {") == 1 and "GoldIntelData.fees" in data
     js = _offenders([ROOT / "web" / "app.js"], set())
     assert js == [], "\n".join(js)
