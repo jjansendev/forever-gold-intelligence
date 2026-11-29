@@ -55,4 +55,44 @@ function T.half_loaded_window_never_empties_the_saved_set(ns)
   expectEq(n, 10, "nothing removed from a list shorter than the saved set")
 end
 
+-- GB-035 remainder: a profession dropped entirely (gone from the skill lines the client reports) loses
+-- its recipes, for this character only, once a complete read 60 s or more later confirms it
+function T.dropped_profession_loses_its_recipes(ns)
+  local c = ns.char()
+  local T2 = C_TradeSkillUI
+  local was = { ns.features.professions, ns.features.professionLines, T2.GetAllProfessionTradeSkillLines,
+                T2.GetProfessionInfoBySkillLineID }
+  ns.features.professions, ns.features.professionLines = false, true
+  local lines = { [164] = "Blacksmithing", [186] = "Mining" }
+  local failing = false
+  T2.GetAllProfessionTradeSkillLines = function()
+    if failing then error("not ready") end
+    local l = {}; for sl in pairs(lines) do l[#l + 1] = sl end; return l
+  end
+  T2.GetProfessionInfoBySkillLineID = function(sl)
+    return { professionName = lines[sl], skillLevel = 100, maxSkillLevel = 150 }
+  end
+  c.recipes[601] = { name = "Bolt", prof = "Blacksmithing", profFix = 2, reagents = {} }
+  c.recipes[602] = { name = "Smelt", prof = "Mining", profFix = 2, reagents = {} }
+  fire("SKILL_LINES_CHANGED")
+  expect(c.professions.Blacksmithing and c.professions.Mining, "both read")
+  lines[164] = nil                                        -- Blacksmithing unlearned
+  fire("SKILL_LINES_CHANGED")
+  expect(c.recipes[601], "one read is not enough")
+  advance(61)
+  failing = true                                          -- an incomplete read never confirms a drop
+  fire("SKILL_LINES_CHANGED")
+  expect(c.recipes[601], "an incomplete read says nothing")
+  failing = false
+  fire("SKILL_LINES_CHANGED")
+  expect(c.recipes[601] == nil, "dropped: its recipes go")
+  expect(c.recipes[602], "another profession's recipes stay")
+  expect(type(c.profDropped) == "table" and c.profDropped.Blacksmithing, "the app is told")
+  lines[164] = "Blacksmithing"                            -- learned again
+  fire("SKILL_LINES_CHANGED")
+  expect(c.profDropped.Blacksmithing == nil, "relearned: no longer dropped")
+  ns.features.professions, ns.features.professionLines, T2.GetAllProfessionTradeSkillLines,
+    T2.GetProfessionInfoBySkillLineID = was[1], was[2], was[3], was[4]
+end
+
 return T

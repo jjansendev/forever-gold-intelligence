@@ -1112,6 +1112,22 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
                 repo.add_quality_issue("profession_id_mismatch", f"{name}: client skillLine {sl} vs classic id {pid}")
             # no time: kept as the oldest possible state (0), so any timed record wins over it
             repo.set_profession(cid, pid, _int(p.get("skill"), 0), _int(p.get("max"), 0), _t_ms(p.get("t")) or 0)
+    for name, dt in (_as_dict(c.get("profDropped")) or {}).items():
+        # GB-035: the addon saw this profession dropped entirely (two complete reads of the skill lines);
+        # its recipes go for this character only, unless a newer reading of the profession is stored
+        with _rec("profession"):
+            pid, t = repo.profession_id(str(name)), _t_ms(dt)
+            if pid is None or t is None:
+                continue
+            cur = repo.one("SELECT observed_at FROM character_profession WHERE character_id=? AND profession_id=?",
+                           (cid, pid))
+            if cur is not None and (cur["observed_at"] or 0) > t:
+                continue                                   # learned again after the drop (a newer reading)
+            repo.conn.execute("DELETE FROM character_profession WHERE character_id=? AND profession_id=?", (cid, pid))
+            n = repo.conn.execute("DELETE FROM character_recipe WHERE character_id=? AND recipe_id IN "
+                                  "(SELECT recipe_id FROM recipe WHERE profession_id=?)", (cid, pid)).rowcount
+            if n or cur is not None:
+                rep.warnings.append(f"{name} dropped: {n} recipe(s) of it removed from this character")
     prof_skill = {r["name"]: r["skill"] for r in repo.character_professions(cid)}
     known = []
     for rid, r in (_as_dict(c.get("recipes")) or {}).items():

@@ -236,3 +236,23 @@ def test_grep_one_duration_table():
             if re.search(r"12\s*/\s*24\s*/\s*48|\[1\]\s*=\s*12\b", code):
                 bad.append(f"{p.relative_to(ROOT)}:{i}: {line.strip()}")
     assert bad == [], "\n".join(bad)
+
+
+def test_gb034_old_wrong_reading_is_superseded_by_two_newer_agreeing_readings():
+    """GB-034 remainder: an old wrong owned-auction reading already in the app's DB (here 4 h for code 2,
+    counted 3 times by an older addon) is marked superseded once 2 newer readings agree on another value;
+    an older save imported afterwards (another account, a restored WTF) does not bring it back."""
+    repo = SQLiteRepository()
+    repo.set_setting(durations.CLIENT_SETTING, {"codes": {"2": {"owned": 4, "owned_n": 3, "t": 100}}})
+    durations.import_saved(repo, {2: {"owned": 8, "t": 200}})
+    rec = repo.get_setting(durations.CLIENT_SETTING)["codes"]["2"]
+    assert rec["owned"] == 8 and rec["owned_n"] == 1 and "superseded" not in rec     # one reading: not yet
+    durations.import_saved(repo, {2: {"owned": 8, "t": 300}})
+    rec = repo.get_setting(durations.CLIENT_SETTING)["codes"]["2"]
+    assert rec["owned"] == 8 and rec["owned_n"] == 2 and rec["superseded"] == [4]
+    assert [x[1] for x in rec["samples"] if x[3]] == [4]                               # kept, marked
+    durations.import_saved(repo, {2: {"owned": 4, "t": 100}})                          # the old save again
+    durations.import_saved(repo, {2: {"owned": 4, "t": 150}})                          # an older account's
+    rec = repo.get_setting(durations.CLIENT_SETTING)["codes"]["2"]
+    assert rec["owned"] == 8 and rec["owned_n"] == 2
+    assert durations.table(repo)["hours"] == {1: 2, 2: 8, 3: 24}

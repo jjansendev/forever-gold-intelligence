@@ -296,10 +296,11 @@ ns.on("PLAYER_LOGIN", function()
     for _, c in ipairs(type(GoldIntelData.cart) == "table" and GoldIntelData.cart or {}) do inApp[c.k] = true end
     for i = #GoldIntelDB.cartAdd, 1, -1 do if inApp[GoldIntelDB.cartAdd[i].k] then table.remove(GoldIntelDB.cartAdd, i) end end
   end
-  if not GoldIntelDB.cartBought then return end
   -- GB-006: without a usable data file (missing, the placeholder, a newer format) the app's cart lines
   -- are unknown, not gone: keep every counter (they are the game's only record of what it bought)
   if not D.ok() then return end
+  -- a reset saved-data (no cartBought at all) still takes the app's counts from the cart rows (GB-006)
+  if type(GoldIntelDB.cartBought) ~= "table" then GoldIntelDB.cartBought = {} end
   local live = {}
   for _, c in ipairs(cartList()) do
     live[c.k] = true

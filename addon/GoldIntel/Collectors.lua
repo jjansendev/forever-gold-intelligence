@@ -160,12 +160,16 @@ local function collectProfessions()
   local c = ns.char()
   if not c then return end            -- SKILL_LINES_CHANGED during loading (GB-086): read again at login
   local profs, t = {}, ns.now()
+  -- did every reader the client has answer? Only a complete read may say a profession was dropped
+  local complete = (ns.features.professions or ns.features.professionLines) and true or false
   if ns.features.professions then
     local ok, p1, p2, arch, fish, cook = ns.safe(GetProfessions)
+    if not ok then complete = false end
     if ok then
       for _, idx in ipairs({ p1 or false, p2 or false, arch or false, fish or false, cook or false }) do
         if idx then
           local ok2, name, _, rank, maxRank, _, _, skillLine = ns.safe(GetProfessionInfo, idx)
+          if not (ok2 and name) then complete = false end
           if ok2 and name then
             profs[name] = { skill = rank, max = maxRank, skillLine = skillLine, t = t, via = "GetProfessionInfo" }
           end
@@ -177,9 +181,11 @@ local function collectProfessions()
   -- Mainline's GetProfessions no longer returns.
   if ns.features.professionLines then
     local okL, lines = ns.safe(C_TradeSkillUI.GetAllProfessionTradeSkillLines)
+    if not (okL and type(lines) == "table") then complete = false end
     if okL and type(lines) == "table" then
       for _, sl in ipairs(lines) do
         local okI, info = ns.safe(C_TradeSkillUI.GetProfessionInfoBySkillLineID, sl)
+        if not (okI and type(info) == "table") then complete = false end
         if okI and type(info) == "table" and info.professionName and type(info.skillLevel) == "number"
             and not ns.isSecret(info.skillLevel) and info.skillLevel > 0 and not profs[info.professionName] then
           profs[info.professionName] = { skill = info.skillLevel, max = info.maxSkillLevel, skillLine = sl,
@@ -200,8 +206,41 @@ local function collectProfessions()
       end
     end
   end
+  local okD, errD = pcall(ns.noteDroppedProfessions, c, profs, complete, t)
+  if not okD then ns.logError("professions", errD) end
   c.professions = profs
   ns.emit("PROFESSIONS")
+end
+
+-- A profession you dropped entirely (GB-035): its recipes go, for this character only. The drop is
+-- taken from the skill lines the client reports, and only from complete reads: a profession missing
+-- from one read is noted (profGone); missing again in a read at least DROP_CONFIRM_S later (realm
+-- time), it is dropped: its recipes are removed and profDropped[name] = t tells the app to do the same.
+-- Seen again at any time: the note is cleared.
+local DROP_CONFIRM_S = 60
+function ns.noteDroppedProfessions(c, profs, complete, t)
+  if not complete then return 0 end
+  if type(c.profGone) ~= "table" then c.profGone = {} end
+  if type(c.profDropped) ~= "table" then c.profDropped = {} end
+  for name in pairs(profs) do c.profGone[name] = nil; c.profDropped[name] = nil end
+  for name in pairs(type(c.professions) == "table" and c.professions or {}) do
+    if not profs[name] and not c.profGone[name] then c.profGone[name] = t end
+  end
+  local removed = 0
+  for name, since in pairs(c.profGone) do
+    if type(since) ~= "number" then since = t; c.profGone[name] = t end
+    if t - since >= DROP_CONFIRM_S then
+      for id, rec in pairs(type(c.recipes) == "table" and c.recipes or {}) do
+        if type(rec) == "table" and (rec.prof == name or rec.profParent == name) then
+          c.recipes[id] = nil; removed = removed + 1
+        end
+      end
+      c.profGone[name] = nil
+      c.profDropped[name] = t
+    end
+  end
+  if removed > 0 and ns.markDirty then ns.markDirty("recipes", removed) end
+  return removed
 end
 
 ns.on("PLAYER_LOGIN", collectProfessions)

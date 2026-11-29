@@ -252,26 +252,58 @@ end
 -- the file carries the app's trust fields (format minor >= 1)
 function D.hasTrust() return D.ok() and (tonumber(GoldIntelData.vm) or 0) >= 1 end
 
--- The file's times are the computer's clock, ns.now() is the realm's (GB-149 / EDGE-016). The game
--- reads the file after the app wrote it, so a file time ahead of the realm's clock at load means the
--- computer is ahead by at least that much: measured once at load (2 minutes of slack), shown with the
--- file age, and taken off the ages. A computer that is behind can't be told from an old file (IC-4).
+-- The file's times are the computer's clock, ns.now() is the realm's (GB-149 / EDGE-016). Two bounds:
+--  ahead:  the game reads the file after the app wrote it, so a file time ahead of the realm's clock at
+--          load means the computer is ahead by at least that much.
+--  behind: the app writes the file after it imported a save, and a save's savedAt (and the ack the app
+--          echoes, ack.t) is the realm's clock when the game wrote it. So the import receipt's time
+--          (computer clock) and the file's t can't be earlier than the savedAt they report: when they
+--          are, the computer is behind by at least the difference. Without an import in the file (no
+--          receipt / ack yet) a computer that is behind can't be told from an old file.
+-- Measured once at load (2 minutes of slack), shown with the file age, and taken off the ages.
+-- D.skew > 0: the computer is ahead; < 0: behind.
 local CLOCK_SLACK = 120
+local function behindBy()
+  local worst = 0
+  local ft = tonumber(GoldIntelData.t)
+  if type(GoldIntelData.ack) == "table" and ft then
+    for _, a in pairs(GoldIntelData.ack) do
+      local at = type(a) == "table" and tonumber(a.t) or tonumber(a)
+      if at and at - ft > worst then worst = at - ft end
+    end
+  end
+  if type(GoldIntelData.receipt) == "table" then
+    for _, r in pairs(GoldIntelData.receipt) do
+      local rt, sv = type(r) == "table" and tonumber(r.t), type(r) == "table" and tonumber(r.saved)
+      if rt and sv and sv > 0 and sv - rt > worst then worst = sv - rt end
+    end
+  end
+  return worst
+end
 function D.measureClock()
   D.skew = nil
   if D.ok() and type(GoldIntelData.t) == "number" then
     local ahead = GoldIntelData.t - ns.now()
     if ahead > CLOCK_SLACK then D.skew = ahead end
+    if not D.skew then
+      local ok, behind = pcall(behindBy)
+      if ok and behind > CLOCK_SLACK then D.skew = -behind end
+    end
   end
   return D.skew
 end
 -- seconds the computer's clock is ahead of the realm's (nil: not detected)
-function D.clockAhead() return D.skew end
+function D.clockAhead() return D.skew and D.skew > 0 and D.skew or nil end
+-- seconds it is behind, at least (nil: not detected)
+function D.clockBehind() return D.skew and D.skew < 0 and -D.skew or nil end
 -- a time from the app's file (computer clock) on the realm's clock
 function D.fileTime(t) return (tonumber(t) or 0) - (D.skew or 0) end
 -- " · your computer's clock is about 1 h ahead of the realm's" (or "")
 function D.clockNote()
   if not D.skew then return "" end
+  if D.skew < 0 then
+    return " · your computer's clock is at least " .. (ns.ago(-D.skew):gsub(" ago$", "")) .. " behind the realm's"
+  end
   return " · your computer's clock is about " .. (ns.ago(D.skew):gsub(" ago$", "")) .. " ahead of the realm's"
 end
 
@@ -755,6 +787,10 @@ function ns.receiptText()
     s = s .. string.format(", |cffff8040%d scan(s) not imported (kept here)|r", r.skipped)
   end
   if r.ok == 0 then s = s .. " |cffff8040- incomplete, nothing was cleaned up|r" end
+  local cart = tonumber(r.cart) or 0
+  if cart > 0 then          -- GB-026: the game said "Added ... to your cart"; the app's cart was full
+    s = s .. string.format(", |cffff8040%d cart line(s) not added: the app's cart is full|r", cart)
+  end
   if type(r.msg) == "string" and r.msg ~= "" then s = s .. "\n  " .. r.msg end
   return s
 end
@@ -770,7 +806,8 @@ ns.on("PLAYER_LOGIN", function()
     local p = D.formatProblem()
     if p then ns.print(p) end
     local r = ns.importReceipt()
-    if r and ((tonumber(r.skipped) or 0) > 0 or r.ok == 0) then
+    -- also when the app refused cart lines added in game (GB-026): else they vanish without a word
+    if r and ((tonumber(r.skipped) or 0) > 0 or r.ok == 0 or (tonumber(r.cart) or 0) > 0) then
       ns.print(ns.receiptText())
     end
   end)
