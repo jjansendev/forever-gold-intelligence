@@ -4,3 +4,6 @@
 #   python tools/lock_build_deps.py        (on any machine with internet access; see docs/WINDOWS.md)
 pyinstaller==6.16.0
 pytest==8.4.2
+# Windows has no IANA time-zone database: zoneinfo needs this package for DST-correct hour-of-day
+# (market/hours.py). Bundled into the app by the PyInstaller step (--collect-data tzdata).
+tzdata==2025.2

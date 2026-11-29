@@ -557,6 +557,11 @@ def test_gb100_system_local_time_is_dst_aware(monkeypatch):
 def test_gb198_half_hour_zones_label_the_bucket_minute():
     """h02: in Asia/Kolkata (UTC+5:30) the UTC slot 00:00-01:00 is 05:30-06:30 local: bucket 5 starts at :30."""
     from goldintel.market.hours import slot_minute, tz_from
+    try:
+        from zoneinfo import ZoneInfo
+        ZoneInfo("Asia/Kolkata")
+    except Exception:  # noqa: BLE001 - Windows without the tzdata package
+        pytest.skip("no IANA time-zone data (pip install tzdata)")
     now = 20775 * DAY_MS
     assert slot_minute(tz_from("Asia/Kolkata", None)[0], now) == 30
     assert slot_minute(tz_from("Asia/Kathmandu", None)[0], now) == 45
