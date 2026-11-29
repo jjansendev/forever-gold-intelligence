@@ -101,9 +101,12 @@ def _held(repo) -> dict[int, int]:
     """Units held per item: the newest snapshot of each character and location (as Services.item_detail)."""
     out: dict[int, int] = {}
     try:
-        rows = repo.query("SELECT item_id, quantity FROM inventory_snapshot WHERE observed_at=(SELECT MAX(observed_at) "
-                          "FROM inventory_snapshot s2 WHERE s2.character_id=inventory_snapshot.character_id "
-                          "AND s2.location=inventory_snapshot.location)")
+        # newest snapshot of each character and place, in one pass (GB-019: the correlated MAX per row was
+        # quadratic in the number of snapshots: >10 s after ~30 logins)
+        rows = repo.query("""SELECT s.item_id, s.quantity FROM inventory_snapshot s
+                             JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
+                                   GROUP BY character_id, location) m
+                               ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at""")
     except Exception as exc:  # noqa: BLE001
         log.warning("intel: inventory unreadable, held counts left out: %s", exc)
         return out

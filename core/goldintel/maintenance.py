@@ -33,6 +33,26 @@ CLOCK_SLACK_MS = DAY_MS                    # retention never reaches past the ne
 INCREMENTAL_VACUUM_PAGES = 2_000           # pages returned to the disk per write turn (~8 MB at 4 KB pages)
 
 
+# Inventory history (decision 11, GB-019): per character and place, the newest INVENTORY_KEEP_NEWEST snapshots
+# plus the newest of each day for INVENTORY_DAILY_DAYS days. Bags are snapshotted at every login and logout
+# (twice per /reload) and the bank at every visit, so without this the table only grew.
+INVENTORY_KEEP_NEWEST = 10
+INVENTORY_DAILY_DAYS = 30
+# The import log (GB-099): rejected-row details for REJECTION_KEEP_DAYS; batches whose raw rows are gone, after
+# ingest_log_days(). The newest batch of each house, source and scope always stays (status: "last seen").
+REJECTION_KEEP_DAYS = 30
+
+
+def ingest_log_days() -> int:
+    """Days an import batch's record is kept after its raw rows are gone (GOLDINTEL_INGEST_LOG_DAYS,
+    at least 35: longer than every window that reads batches). A payload re-delivered after that is no
+    longer recognised as a duplicate; its raw rows are pruned again and daily rows never get worse (GI-056)."""
+    try:
+        return max(35, int(os.environ.get("GOLDINTEL_INGEST_LOG_DAYS", "90")))
+    except ValueError:
+        return 90
+
+
 def retention_days() -> int:
     try:
         return max(8, int(os.environ.get("GOLDINTEL_RAW_RETENTION_DAYS", "21")))
@@ -115,8 +135,20 @@ def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False
                                    (bz_cut, 0 if full else max(0, since - keep_days * DAY_MS)))
     today = int(ref // DAY_MS)
     _tail_prune(repo, today)
+    history = {}
+    for name, fn in (("inventory_snapshots", prune_inventory), ("ingest_log", prune_ingest_log)):
+        try:
+            n = fn(repo, ref)
+        except Exception as e:  # noqa: BLE001 - one table's retention must not stop the rest of maintenance
+            log.warning("maintenance: %s: %s", name, e)
+            continue
+        if n:
+            history[name] = n
     out = {"at": now, "removed_provisional": removed_prov, "removed_old": removed_old, "retention_days": keep_days,
            "pruned_until": ref, "prov_done": True, "full_at": now if full else full_at}
+    if history:
+        out["removed_history"] = history
+        log.info("maintenance: history retention: %s", history)
     if ref != now:
         out["clock_clamped_to"] = ref
     if removed_prov or removed_old:
@@ -199,6 +231,71 @@ def _tail_prune_rows(repo: SQLiteRepository, today: int) -> None:
     except Exception as e:  # noqa: BLE001
         log.warning("maintenance: hourly rollups: %s", e)
     repo.conn.commit()
+
+
+def prune_inventory(repo: SQLiteRepository, ref: int) -> int:
+    """Inventory snapshots beyond decision 11 (newest INVENTORY_KEEP_NEWEST per character and place, plus the
+    newest of each day for INVENTORY_DAILY_DAYS days up to `ref`). Returns rows deleted."""
+    times: dict[tuple, list[int]] = {}
+    for r in repo.query("SELECT DISTINCT character_id, location, observed_at FROM inventory_snapshot "
+                        "ORDER BY character_id, location, observed_at DESC"):
+        times.setdefault((r["character_id"], r["location"]), []).append(int(r["observed_at"]))
+    since = ref - INVENTORY_DAILY_DAYS * DAY_MS
+    total = 0
+    for (cid, loc), ts in times.items():
+        if len(ts) <= INVENTORY_KEEP_NEWEST:
+            continue
+        keep = set(ts[:INVENTORY_KEEP_NEWEST])
+        days: set[int] = set()
+        for t in ts:                                  # newest first: the first of each day is its newest
+            if t >= since and t // DAY_MS not in days:
+                days.add(t // DAY_MS)
+                keep.add(t)
+        drop = [t for t in ts if t not in keep]
+        for i in range(0, len(drop), 500):
+            chunk = drop[i:i + 500]
+            with background("maintenance: inventory history", conn=repo.conn):
+                cur = repo.conn.execute(
+                    f"DELETE FROM inventory_snapshot WHERE character_id=? AND location=? "
+                    f"AND observed_at IN ({','.join('?' * len(chunk))})", (cid, loc, *chunk))
+                repo.commit()
+            total += max(0, cur.rowcount)
+    return total
+
+
+def prune_ingest_log(repo: SQLiteRepository, ref: int) -> int:
+    """The import log (GB-099): rejected-row details older than REJECTION_KEEP_DAYS, and batches older than
+    ingest_log_days() whose raw rows are gone, that no ledger entry points at and that aren't the newest of
+    their house, source and scope. Their accepted-row counts are added to `ingest_log.pruned` so the
+    observation total on Status stays what it was. Returns batches deleted."""
+    with background("maintenance: import log", conn=repo.conn):
+        repo.conn.execute("DELETE FROM ingest_rejection WHERE batch_id IN "
+                          "(SELECT batch_id FROM ingest_batch WHERE observed_at < ?)",
+                          (ref - REJECTION_KEEP_DAYS * DAY_MS,))
+        repo.commit()
+    ledger = {r["batch_id"] for r in repo.query(
+        "SELECT DISTINCT batch_id FROM gold_transaction WHERE batch_id IS NOT NULL")}
+    rows = [r for r in repo.query(
+        """SELECT b.batch_id, b.rows_accepted FROM ingest_batch b WHERE b.observed_at < ? AND b.market_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM auction_observation o WHERE o.batch_id=b.batch_id)
+           AND EXISTS (SELECT 1 FROM ingest_batch n WHERE n.market_id=b.market_id AND n.source=b.source
+                       AND n.scope=b.scope AND n.observed_at > b.observed_at)""",
+        (ref - ingest_log_days() * DAY_MS,)) if r["batch_id"] not in ledger]
+    deleted = 0
+    for i in range(0, len(rows), 500):
+        chunk = rows[i:i + 500]
+        ids = [r["batch_id"] for r in chunk]
+        ph = ",".join("?" * len(ids))
+        with background("maintenance: import log", conn=repo.conn):
+            repo.conn.execute(f"DELETE FROM ingest_rejection WHERE batch_id IN ({ph})", ids)
+            cur = repo.conn.execute(f"DELETE FROM ingest_batch WHERE batch_id IN ({ph})", ids)
+            st = repo.get_setting("ingest_log.pruned") or {}
+            repo.set_setting("ingest_log.pruned", {
+                "batches": int(st.get("batches") or 0) + max(0, cur.rowcount),
+                "rows_accepted": int(st.get("rows_accepted") or 0) + sum(int(r["rows_accepted"] or 0) for r in chunk)})
+            repo.commit()
+        deleted += max(0, cur.rowcount)
+    return deleted
 
 
 def _has_stats(repo: SQLiteRepository) -> bool:

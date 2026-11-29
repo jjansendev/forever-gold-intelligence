@@ -264,6 +264,12 @@ class Services:
         return len(rows)
 
     # ── status ──────────────────────────────────────────────────────────────
+    def _observations_imported(self) -> int:
+        """Listings imported, ever: the import log's counts plus those of the batches maintenance removed from
+        it (GB-099)."""
+        n = self.repo.one("SELECT IFNULL(SUM(rows_accepted),0) n FROM ingest_batch")["n"]
+        return int(n) + int((self.repo.get_setting("ingest_log.pruned") or {}).get("rows_accepted") or 0)
+
     def status(self, full: bool = True) -> dict:
         """full=False: what every page needs (markets, freshness, counts), kept small and quick.
         full=True adds the Settings page's details (diagnostics, data quality, house matching...)."""
@@ -273,7 +279,7 @@ class Services:
         if not full:
             return {
                 "now": self.clock(),
-                "counts": {"observations": q("SELECT IFNULL(SUM(rows_accepted),0) n FROM ingest_batch")["n"],
+                "counts": {"observations": self._observations_imported(),
                            "recipes": q("SELECT COUNT(*) n FROM recipe")["n"],
                            "characters": q("SELECT COUNT(*) n FROM character")["n"]},
                 "attribution": {"everloot": bool(self.repo.get_setting("attribution.everloot"))},
@@ -286,7 +292,7 @@ class Services:
         return {
             "now": self.clock(),
             "counts": {
-                "observations": q("SELECT IFNULL(SUM(rows_accepted),0) n FROM ingest_batch")["n"],  # cheap; COUNT(*) scans millions
+                "observations": self._observations_imported(),  # cheap; COUNT(*) scans millions
                 "items": q("SELECT COUNT(*) n FROM item")["n"],
                 "recipes": q("SELECT COUNT(*) n FROM recipe")["n"],
                 "characters": q("SELECT COUNT(*) n FROM character")["n"],
@@ -856,10 +862,12 @@ class Services:
                FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at>=?
                GROUP BY observed_at, source ORDER BY observed_at DESC LIMIT 100""",
             (market_id, item_key, now - days * DAY_MS))
-        held = sum(r["quantity"] for r in self.repo.query(
-            "SELECT quantity FROM inventory_snapshot WHERE item_id=? AND observed_at=(SELECT MAX(observed_at) "
-            "FROM inventory_snapshot s2 WHERE s2.character_id=inventory_snapshot.character_id "
-            "AND s2.location=inventory_snapshot.location)", (iid,)))
+        held = sum(r["quantity"] for r in self.repo.query(          # newest snapshot of each place: linear (GB-019)
+            """SELECT s.quantity FROM inventory_snapshot s
+               JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
+                     GROUP BY character_id, location) m
+                 ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
+               WHERE s.item_id=?""", (iid,)))
         sig = signal_for(a, held_units=held)
         depth = depth_costs(current_listings(self.repo, market_id, item_key, a.observed_at)) if a.observed_at else None
         your_sales = self.sales(30, item_id=iid)["items"]
