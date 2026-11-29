@@ -182,3 +182,42 @@ def test_rev_is_returned_and_bumped_by_changes(app):
     assert r2["rev"] == r["rev"]                             # nothing changed: same revision
     I.import_export(repo, sv_add("g9"))
     assert call(app, "GET", "/api/cart")["rev"] == r["rev"] + 1
+
+
+def test_shopping_list_page_reads_the_saved_list(app):
+    """GB-018 (APP-006): the page loaded its list from localStorage only and saved it on open; the app's
+    saved list (what the game shows) is now served for the page to load."""
+    call(app, "POST", "/api/shopping-list/save", {"items": [{"rid": 9100002, "n": 3}], "craft": False})
+    r = app.dispatch("GET", "/api/shopping-saved", {}, b"")
+    assert r == {"items": [{"rid": 9100002, "n": 3}], "craft": False}
+    assert call(app, "POST", "/api/shopping-list/save", {"items": "garbage"})["saved"] == 0
+
+
+def test_cart_refusal_and_bought_reach_the_real_addon(app, tmp_path):
+    """Round trip: Python data file (cart row with b, receipt with the cart-full note) -> real Lua addon."""
+    import luarun
+    from goldintel.companion.datafile import build, render
+    repo = app.services().repo
+    call(app, "POST", "/api/cart", {"items": [dict(LINE, k=f"c{i}") for i in range(100)], "seen": []})
+    I.import_export(repo, sv_add("g2000"))
+    repo.set_setting("cart.bought", {"c0": 3})
+    repo.commit()
+    data = build(Services(repo), 1795600000 * 1000)
+    out = tmp_path / "o.txt"
+    root = Path(__file__).resolve().parents[2]
+    L = luarun.Lua()
+    src = (f"ADDON_DIR = {str(root / 'addon' / 'GoldIntel')!r}; TEST_DIR = {str(root / 'tools' / 'addon_test')!r}\n"
+           + ("LUA51_EMULATE = true\n" if L.emulates51 else "")
+           + 'dofile(TEST_DIR .. "/mock_wow.lua")\nif LUA51_EMULATE then dofile(TEST_DIR .. "/compat51.lua") end\n'
+           + 'GoldIntelDB = { accountKey = "acc" }\n' + render(data)
+           + 'local ns = {}\nfor line in io.lines(ADDON_DIR .. "/GoldIntel.toc") do line = line:gsub("\\r", "")\n'
+           + '  if line ~= "" and not line:match("^#") and line ~= "GoldIntelData.lua" then assert(loadfile(ADDON_DIR .. "/" .. line))("GoldIntel", ns) end end\n'
+           + 'fire("ADDON_LOADED", "GoldIntel")\n'
+           + f'local f = assert(io.open({str(out)!r}, "w")); f:write(tostring(ns.receiptText()) .. "|" .. tostring(GoldIntelData.cart[1].b)); f:close()\n')
+    try:
+        err = L.run(src.encode(), "cartrt.lua")
+    finally:
+        L.close()
+    assert err is None, err
+    text, b = out.read_text().rsplit("|", 1)
+    assert "cart full" in text and b == "3"
