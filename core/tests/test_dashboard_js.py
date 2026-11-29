@@ -1,6 +1,7 @@
 """The dashboard's JS regression tests (tools/web_test/test_app.js): web/app.js runs under plain node on
 a tiny DOM stub (tools/web_test/dom.js), no browser and no npm packages. Covers GB-037 (controls show
-the error and go back to the server's state), GB-039 (ages on kept copies), GB-115 (polls stop),
+the error and go back to the server's state), GB-039 (ages on kept copies), GB-115 (polls stop), GB-121 (boot
+message while /api/status is slow), GB-122/123/124/160 (strategy, costs editor, sync line, capital),
 GB-116 (only the deals shown are marked seen) and GB-117 (cart card). Skipped without node."""
 from __future__ import annotations
 

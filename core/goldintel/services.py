@@ -840,6 +840,8 @@ class Services:
         """short_history None = the saved choice (Flipping page toggle; the addon's Deals tab follows it)."""
         import re
         from collections import Counter
+        if not isinstance(strategy, str) or strategy not in STRATEGIES:     # was a KeyError (SVC-010 / GB-114)
+            raise ValueError(f"unknown strategy {strategy!r}; one of {', '.join(STRATEGIES)}")
         st = STRATEGIES[strategy]
         if short_history is None:
             short_history = bool(self.repo.get_setting("flip.short_history", False))

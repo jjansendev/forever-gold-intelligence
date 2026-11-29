@@ -254,6 +254,33 @@ test("GB-160 the capital planner's bankroll and reserve are saved in the app", a
   assert.strictEqual(c.requests.filter((r) => r.method === "POST").length, 1, "nothing to save: no request");
 });
 
+// ── GB-121: the shell says what it waits for while /api/status is slow ─────────────────────────────
+test("GB-121 boot paints 'Loading', then 'database is busy', then the page once status answers", async () => {
+  const c = fresh();
+  const view = mount(c, c.h("div", { id: "view" }));
+  c.run("setupFinder = () => {}; setupNavToggle = () => {}; applyStreamer = () => {}; paintChrome = () => {};"
+    + " startLiveUpdates = () => {}; render = () => { document.querySelector('#view').replaceChildren('PAGE'); };");
+  let answer;
+  c.on("GET", "/api/status", () => new Promise((res) => { answer = res; }));
+  const done = c.boot();
+  await flush(c, 50);
+  assert.match(c.text(view), /Loading Gold Intel/);
+  await flush(c, 4100);
+  assert.match(c.text(view), /database is busy/);
+  answer({ json: { markets: [], counts: {} } });
+  await done;
+  assert.strictEqual(c.text(view), "PAGE");
+});
+
+test("GB-121 boot shows the error when status fails (not a blank page)", async () => {
+  const c = fresh();
+  const view = mount(c, c.h("div", { id: "view" }));
+  c.run("setupFinder = () => {}; setupNavToggle = () => {}; applyStreamer = () => {};");
+  c.on("GET", "/api/status", () => ({ status: 503, json: { error: "database busy: try again" } }));
+  await c.boot();
+  assert.match(c.text(view), /Could not load: database busy/);
+});
+
 // ── GB-039 / APP-004: ages on kept copies ─────────────────────────────────────────────────────────
 test("GB-039 shiftAges moves every age on, nested, without touching other numbers", () => {
   const c = fresh();
