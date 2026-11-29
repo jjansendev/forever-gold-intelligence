@@ -45,7 +45,10 @@ jobs:
           python -m pip install --quiet "pytest>=8,<9"
 
       - name: Python tests
-        run: python -m pytest -q core/tests -rfE
+        run: python -m pytest -q core/tests -rfE -m "not perf"
+
+      - name: Timing tests (marked perf, GB-185; a red one here on a busy runner is worth a re-run first)
+        run: python -m pytest -q core/tests -rfE -m perf
 
       - name: Addon (Lua) tests on Lua 5.1
         run: python tools/luarun.py
