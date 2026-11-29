@@ -82,7 +82,7 @@ function ns.applyBounds()
 end
 
 ns.on("ADDON_LOADED", function(_, name)
-  if name ~= "GoldIntel" then return end
+  if name ~= ns.ADDON then return end
   local ok, err = pcall(ns.applyBounds)
   if not ok then ns.logError("bounds", err) end
 end)

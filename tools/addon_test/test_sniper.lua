@@ -186,9 +186,9 @@ end
 function T.added_pages_use_the_event_payload_and_status_explains(ns)
   setup()
   press(ns.sniperStart)
-  local all = MOCK.browse
-  MOCK.browse = { all[1], all[2] }
+  local all = MOCK.browse                                     -- the first page shows 2 of the 5 (the round isn't full)
   fire("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+  expectEq(ns.sniper.state, "more")
   fire("AUCTION_HOUSE_BROWSE_RESULTS_ADDED", { all[3], all[4], all[5] })
   expectEq(ns.sniper.done, 5)
   local ids = {}

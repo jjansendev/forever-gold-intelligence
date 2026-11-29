@@ -55,7 +55,7 @@ function ns.pruneDeposits(cap)
   dep.n = #rows - removed
   return removed
 end
-ns.on("ADDON_LOADED", function(_, name) if name == "GoldIntel" then pcall(ns.pruneDeposits) end end)
+ns.on("ADDON_LOADED", function(_, name) if name == ns.ADDON then pcall(ns.pruneDeposits) end end)
 
 -- What the game says posting `qty` of the item at `loc` for `dur` (1/2/3) costs; nil if it can't say.
 function ns.quoteDeposit(loc, itemID, dur, qty, commodity)
@@ -222,7 +222,7 @@ function ns.learnDurationFromOwned()
   return h
 end
 ns.on("OWNED_AUCTIONS_UPDATED", function() pcall(ns.learnDurationFromOwned) end)
-ns.on("ADDON_LOADED", function(_, name) if name == "GoldIntel" then pcall(ns.readDurationLabels) end end)
+ns.on("ADDON_LOADED", function(_, name) if name == ns.ADDON then pcall(ns.readDurationLabels) end end)
 
 -- the app's duration table (GoldIntelData.durations: { h = {..}, src }), else what was seen here
 function ns.durationHours(code)

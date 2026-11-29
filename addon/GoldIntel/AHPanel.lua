@@ -195,7 +195,10 @@ local function sendSearch(itemID)
   if not ns.ahReady() then return false, "busy" end
   local okK, key = ns.safe(C_AuctionHouse.MakeItemKey, itemID)
   if not okK or type(key) ~= "table" then return false, "no item key" end
-  return ns.ahRequest("SendSearchQuery", C_AuctionHouse.SendSearchQuery, key, SORTS, true)
+  local ok, a, b = ns.ahRequest("SendSearchQuery", C_AuctionHouse.SendSearchQuery, key, SORTS, true)
+  -- a search went through: the client lets addons search after all, so Quick scan is offered again (GB-125)
+  if ok and GoldIntelDB.settings.quickScanBlocked then GoldIntelDB.settings.quickScanBlocked = nil end
+  return ok, a, b
 end
 
 local function fillSearchBox(name)
@@ -376,6 +379,15 @@ end
 
 function A.quickStart()
   if A.quick then return A.quickNext() end
+  -- the client refused the addon's searches before (remembered): don't offer the same failure again (GB-125).
+  -- A row's own search that goes through clears it.
+  if GoldIntelDB.settings.quickScanBlocked then
+    local msg = "Quick scan is off: this client blocked Gold Intel's searches last time. Click a row to try one search."
+    if ns.sell then ns.sell.message = msg end
+    ns.print(msg)
+    ns.emit("AHPANEL")
+    return
+  end
   local items = A.quickList()
   if #items == 0 then ns.print("Nothing to quick-scan yet: add items to your watchlist or shopping list in the app."); return end
   A.quick = { items = items, i = 0, missed = 0 }

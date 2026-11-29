@@ -688,7 +688,7 @@ ns.on("COMMODITY_PRICE_UPDATED", function(_, unitPrice, totalPrice)
   unitPrice, totalPrice = num(unitPrice), num(totalPrice)
   if not unitPrice or not totalPrice then return end
   if unitPrice > b.max * 1.0001 and totalPrice > b.max * b.qty then
-    ns.safe(C_AuctionHouse.CancelCommoditiesPurchase)
+    ns.releaseQuote("price above your max")
     S.buy = nil
     S.message = string.format("Cancelled: the price went up to %s each (your target %s). Someone bought the cheap ones.",
       ns.money(unitPrice), ns.money(b.max))
@@ -728,7 +728,7 @@ function ns.buyTimeout()
   if b.timer then b.timer:Cancel() end
   b.timer = C_Timer.NewTimer(ACT_WAIT, function()
     if S.buy == b and (b.state == "quoting" or b.state == "buying") then
-      if b.state == "quoting" then ns.safe(C_AuctionHouse.CancelCommoditiesPurchase) end
+      if b.state == "quoting" then ns.releaseQuote("no answer") end
       S.buy = nil
       S.message = "No answer from the AH for " .. ns.itemName(b.id) .. ": nothing counted. Check your bags and mail."
       ns.emit("AHPANEL")
@@ -823,6 +823,40 @@ end)
 
 function ns.postNeedsConfirm() return findAct(function(a) return a.what == "post" and a.state == "confirm" end) ~= nil end
 
+-- The AH dropped a message from its throttle queue (GB-089; AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED,
+-- feature-detected: registered only where the client has it, in-client check): the request sent last
+-- never reaches the server, so its action fails now instead of after 15 s.
+local DROP_WINDOW = 3
+local function onDropped()
+  local last = ns.press and ns.press.last
+  if not last or GetTime() - (last.t or 0) > DROP_WINDOW then return end
+  local b = S.buy
+  if b and (b.state == "quoting" or b.state == "buying") and (last.what == "StartCommoditiesPurchase" or last.what == "ConfirmCommoditiesPurchase") then
+    if b.timer then b.timer:Cancel() end
+    S.buy = b.state == "buying" and { state = "quoted", id = b.id, qty = b.qty, total = b.total, max = b.max } or nil
+    S.message = "The AH dropped that request (too many at once): nothing bought. Press again."
+    return ns.emit("AHPANEL")
+  end
+  local what = (last.what:find("^Post") or last.what:find("^ConfirmPost")) and "post" or (last.what == "CancelAuction" and "cancel")
+    or (last.what == "PlaceBid" and "bid") or nil
+  local newest
+  for _, a in ipairs(S.acts) do if a.what == what and a.state ~= "confirm" then newest = a end end
+  if newest then
+    resolveAct(newest, false, "dropped by the AH's throttle: press again")
+  elseif last.what == "QueryOwnedAuctions" or last.what == "SendSearchQuery" then
+    S.message = "The AH dropped that request (too many at once). Press again."
+    ns.emit("AHPANEL")
+  end
+end
+ns.onThrottleDropped = onDropped
+do
+  local f = CreateFrame("Frame")
+  if pcall(f.RegisterEvent, f, "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") then
+    ns.throttleDropEvent = true
+    f:SetScript("OnEvent", function() local ok, err = pcall(onDropped); if not ok then ns.logError("throttle dropped", err) end end)
+  end
+end
+
 -- an AH error (not enough gold, item gone, database error...): the oldest waiting action failed
 ns.on("AUCTION_HOUSE_SHOW_ERROR", function(_, code)
   local a = S.acts[1]
@@ -884,7 +918,7 @@ ns.on("AUCTION_HOUSE_SHOW", function()
 end)
 ns.on("BAG_UPDATE_DELAYED", function() S.used = {} end)
 ns.on("AUCTION_HOUSE_CLOSED", function()
-  if S.buy and S.buy.state == "quoted" then ns.safe(C_AuctionHouse.CancelCommoditiesPurchase) end
+  if S.buy and S.buy.state == "quoted" then ns.releaseQuote("Auction House closed") end
   S.buy = nil
 end)
 

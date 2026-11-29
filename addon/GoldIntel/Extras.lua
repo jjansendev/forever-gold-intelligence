@@ -140,6 +140,9 @@ end)
 local M = { running = false }
 ns.mail = M
 local GAP = 0.35
+-- the "Send crafting materials" state (below), declared before the MAIL_CLOSED handler that clears it
+-- (GB-072: it used to clear a global): prep = attached, not sent yet; pending = sent, waiting for the server
+local pending, prep
 
 local function cartIds()
   local ids = {}
@@ -152,28 +155,80 @@ local function setStatus(t)
   if M.bar then M.bar.status:SetText(t or "") end
 end
 
+-- What was taken is what arrived, not what was asked for (GB-073): gold is the money gained since the start,
+-- items the attachments gone from the mailbox. A take the server hasn't answered yet is waited for (up to
+-- WAIT s) instead of being sent again, so a slow server neither doubles the count nor the requests.
+local WAIT = 2
+local function attachments(want)
+  local okN, n = pcall(GetInboxNumItems)
+  if not okN or type(n) ~= "number" then return nil end
+  local total = 0
+  for i = 1, n do
+    local ok, _, _, _, _, _, cod, _, hasItem = pcall(GetInboxHeaderInfo, i)
+    if ok and hasItem and not (cod and cod > 0) then
+      local left = type(hasItem) == "number" and hasItem or 1
+      for a = 1, (ATTACHMENTS_MAX_RECEIVE or 12) do
+        if left <= 0 then break end
+        local okI, name, itemID = pcall(GetInboxItem, i, a)
+        if okI and name then
+          left = left - 1
+          if not want or (itemID and want[itemID]) then total = total + 1 end
+        end
+      end
+    end
+  end
+  return total
+end
+
+local function tally()
+  local money = GetMoney and GetMoney() or 0
+  M.gold = math.max(0, money - (M.money0 or money))
+  local now = attachments(M.want)
+  if now and M.items0 then M.items = math.max(0, M.items0 - now) end
+end
+
+local function stopText(why)
+  return string.format("%s Took %s and %d item%s.", why or "Done.", ns.money(M.gold), M.items, M.items == 1 and "" or "s")
+end
+
 local function stop(why)
   if not M.running then return end
   M.running = false
   if M.timer then M.timer:Cancel(); M.timer = nil end
-  setStatus(string.format("%s Took %s and %d item%s.", why or "Done.", ns.money(M.gold), M.items, M.items == 1 and "" or "s"))
+  if why ~= "Mailbox closed." then tally() end
+  M.why, M.settleUntil = why, GetTime() + WAIT     -- answers still arriving update the figure for a moment
+  setStatus(stopText(why))
   if M.bar then M.bar.all:SetText("Collect all"); M.bar.cart:SetText("Collect cart items") end
 end
+local function settle()
+  if M.running or not M.settleUntil or GetTime() > M.settleUntil or M.why == "Mailbox closed." then return end
+  tally()
+  setStatus(stopText(M.why))
+end
+ns.on("PLAYER_MONEY", settle)
+ns.on("MAIL_INBOX_UPDATE", settle)
 
 local function step()
   M.timer = nil
   if not M.running then return end
   local okN, n = pcall(GetInboxNumItems)
   if not okN or type(n) ~= "number" then return stop("Couldn't read the mailbox.") end
-  local want = M.mode == "cart" and cartIds() or nil
+  tally()
+  local want = M.want
+  local f = M.flight
   for i = n, 1, -1 do
     local ok, _, _, _, _, money, cod, _, hasItem = pcall(GetInboxHeaderInfo, i)
     if ok and not (cod and cod > 0) then
       if M.mode == "all" and money and money > 0 and not M.skip["m" .. i .. ":" .. money] then
-        M.tries["m" .. i] = (M.tries["m" .. i] or 0) + 1
-        if M.tries["m" .. i] > 3 then M.skip["m" .. i .. ":" .. money] = true
+        local key = "m" .. i .. ":" .. money
+        if f and f.key == key and GetTime() - f.at < WAIT then          -- still in flight: wait for it
+          M.timer = C_Timer.NewTimer(GAP, step)
+          return
+        end
+        M.tries[key] = (M.tries[key] or 0) + 1
+        if M.tries[key] > 3 then M.skip[key] = true
         else
-          M.gold = M.gold + money
+          M.flight = { key = key, at = GetTime() }
           pcall(TakeInboxMoney, i)
           M.timer = C_Timer.NewTimer(GAP, step)
           return
@@ -181,12 +236,16 @@ local function step()
       end
       if hasItem then
         for a = 1, (ATTACHMENTS_MAX_RECEIVE or 12) do
-          local okI, name, itemID, _, count = pcall(GetInboxItem, i, a)
+          local okI, name, itemID = pcall(GetInboxItem, i, a)
           if okI and name and (not want or (itemID and want[itemID])) then
             local key = i .. ":" .. a .. ":" .. tostring(itemID)
+            if f and f.key == key and GetTime() - f.at < WAIT then
+              M.timer = C_Timer.NewTimer(GAP, step)
+              return
+            end
             M.tries[key] = (M.tries[key] or 0) + 1
             if M.tries[key] <= 3 then
-              M.items = M.items + 1
+              M.flight = { key = key, at = GetTime() }
               pcall(TakeInboxItem, i, a)
               M.timer = C_Timer.NewTimer(GAP, step)
               return
@@ -201,7 +260,10 @@ end
 
 function ns.mailCollect(mode)
   if M.running then return stop("Stopped.") end
-  M.running, M.mode, M.gold, M.items, M.tries, M.skip = true, mode, 0, 0, {}, {}
+  M.running, M.mode, M.gold, M.items, M.tries, M.skip, M.flight = true, mode, 0, 0, {}, {}, nil
+  M.want = mode == "cart" and cartIds() or nil
+  M.money0 = GetMoney and GetMoney() or 0
+  M.items0 = attachments(M.want)
   if M.bar then
     if mode == "all" then M.bar.all:SetText("Stop") else M.bar.cart:SetText("Stop") end
   end
@@ -218,7 +280,13 @@ ns.on("UI_ERROR_MESSAGE", function(_, _, msg)
 end)
 ns.on("MAIL_CLOSED", function() stop("Mailbox closed.") end)
 
-ns.on("MAIL_CLOSED", function() prep = nil end)
+-- closing the mailbox puts the attachments back: a prepared mail is gone. A sent one still waits for its
+-- answer (it may come after the close); a stale one is dropped at the next visit.
+ns.on("MAIL_CLOSED", function()
+  prep = nil
+  if M.bar and M.bar.send and ns.paintSendButton then ns.paintSendButton() end
+end)
+ns.on("MAIL_SHOW", function() if pending and GetTime() - (pending.at or 0) > 10 then pending = nil end end)
 ns.on("MAIL_SHOW", function()
   if not M.bar and MailFrame then
     local bar = CreateFrame("Frame", "GoldIntelMailBar", MailFrame)
@@ -324,7 +392,6 @@ end
 -- Press 1 attaches (prep), press 2 sends: the client confirms attachments asynchronously
 -- (MAIL_SEND_INFO_UPDATE), so the mail never goes out with a half-done split (GI-036; timing on
 -- Forever UNVERIFIED, C-21). Still one press per mail sent.
-local pending, prep
 function ns.sendNextMaterials()
   if pending then return setStatus("Waiting for the last mail to go...") end
   if prep then
@@ -339,7 +406,7 @@ function ns.sendNextMaterials()
     local subject = "Gold Intel: crafting materials"
     if SendMailNameEditBox then SendMailNameEditBox:SetText(prep.to) end
     if SendMailSubjectEditBox then SendMailSubjectEditBox:SetText(subject) end
-    pending = { to = prep.to, items = items, plan = prep.plan, readBack = now ~= nil }
+    pending = { to = prep.to, items = items, plan = prep.plan, readBack = now ~= nil, at = GetTime() }
     local to = prep.to
     prep = nil
     local ok = pcall(SendMail, to, subject, "")

@@ -136,13 +136,14 @@ end
 ns.on("PLAYER_LOGIN", function()
   lastMoney = readMoney()
   local c = ns.char()
-  if lastMoney then c.money = { copper = lastMoney, t = ns.now() } end
+  if lastMoney and c then c.money = { copper = lastMoney, t = ns.now() } end
 end)
 
 ns.on("PLAYER_MONEY", function()
   local m = readMoney()
   if not m then return end
   local c = ns.char()
+  if not c then return end            -- before PLAYER_LOGIN (GB-086): the login reads the money
   if lastMoney and m ~= lastMoney then
     c.moneyLog = c.moneyLog or {}
     c.seq = (c.seq or 0) + 1
@@ -157,6 +158,7 @@ end)
 -- ── professions ────────────────────────────────────────────────────────────
 local function collectProfessions()
   local c = ns.char()
+  if not c then return end            -- SKILL_LINES_CHANGED during loading (GB-086): read again at login
   local profs, t = {}, ns.now()
   if ns.features.professions then
     local ok, p1, p2, arch, fish, cook = ns.safe(GetProfessions)
@@ -263,6 +265,7 @@ local function collectRecipes()
   local okIds, ids = ns.safe(C_TradeSkillUI.GetAllRecipeIDs)
   if not okIds or type(ids) ~= "table" then return end
   local c, t = ns.char(), ns.now()
+  if not c then return end            -- GB-086
   local profName
   -- last-resort label: the open window's own profession (GetChildProfessionInfo), not its "base"
   for _, fn in ipairs({ C_TradeSkillUI.GetChildProfessionInfo, C_TradeSkillUI.GetBaseProfessionInfo }) do
@@ -374,6 +377,7 @@ local function snapshotBags()
   local counts = ns.bagCounts()
   if not counts then return end
   local c = ns.char()
+  if not (c and c.inventory) then return end   -- GB-086
   c.inventory.bags = { t = ns.now(), items = counts }
   for id in pairs(counts) do ns.catalogItem(id) end
 end

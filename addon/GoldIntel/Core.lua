@@ -3,6 +3,7 @@
 -- scan, sniper round, post, cancel, buy) and every vendor sale or mail it sends happens on your own
 -- press, one per press (Press.lua); nothing runs on a timer.
 local ADDON, ns = ...
+ns.ADDON = ADDON          -- the addon's folder name as WoW loaded it (GB-087: never assume "GoldIntel")
 ns.VERSION = "0.12.0"
 -- SavedVariables export schema (the app's importer reads 1 and 2):
 --   2: mail records carry k (occurrence in one mailbox pass), owned-auction lines a unit price, and
@@ -293,7 +294,12 @@ function ns.addonUpdateNote()
   local a = GoldIntelData and type(GoldIntelData.addon) == "table" and GoldIntelData.addon
   if not a or not a.v then return nil end
   local meta = (C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata)
-  local launched = meta and select(2, pcall(meta, "GoldIntel", "Version")) or nil
+  -- pcall's first value says whether the second is the version or an error message (GB-155)
+  local launched
+  if meta then
+    local okM, v = pcall(meta, ADDON, "Version")
+    if okM then launched = v end
+  end
   if ns.VERSION ~= a.v then
     if a.restart then return { short = "Restart WoW for " .. a.v, long = "Gold Intel " .. a.v .. " is installed and adds new files: quit and restart WoW to load it." } end
     return { short = "/reload for " .. a.v, long = "Gold Intel " .. a.v .. " is installed: type /reload (or press Save now) to load it." }

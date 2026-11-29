@@ -379,6 +379,7 @@ end
 -- Quick scan: one search per press (the button shows how far it got)
 local function quickAlt()
   local q = #A.quickList()
+  if not A.quick and GoldIntelDB.settings.quickScanBlocked then return "Quick scan (blocked)", false, A.quickNext end   -- GB-125
   local label = A.quick and string.format("Quick scan %d/%d", math.min(A.quick.i + 1, #A.quick.items), #A.quick.items)
     or ("Quick scan (" .. q .. ")")
   return label, ns.scan.ahOpen and (A.quick ~= nil or q > 0), A.quickNext

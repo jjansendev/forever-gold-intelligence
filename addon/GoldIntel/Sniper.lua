@@ -238,7 +238,15 @@ end
 local onResults
 -- Results arrive: read them; the next page waits for your next press (state "more").
 onResults = function(first, added)
-  if not SN.running or SN.state == "idle" then return end
+  -- only the answer to the sniper's own query or page (GB-091): Blizzard's browse window shows its own
+  -- searches through the same events, and those aren't the sniper's round
+  if not SN.running then return end
+  if first and SN.state ~= "waiting" then
+    -- someone else's search replaced the client's browse list mid-round: the round ends with what it read
+    if SN.state == "more" or SN.state == "paging" then roundDone(); ns.emit("AHPANEL") end
+    return
+  end
+  if not first and SN.state ~= "paging" and SN.state ~= "more" then return end
   if not first and type(added) == "table" then
     -- the event carries just the new page: no need to copy the whole (growing) list each time
     readList(added, 1)
@@ -390,7 +398,7 @@ ns.listen("ACTION_BLOCKED", function(fn)
   ns.emit("AHPANEL")
 end)
 ns.on("ADDON_LOADED", function(_, name)
-  if name ~= "GoldIntel" then return end
+  if name ~= ns.ADDON then return end
   local S = GoldIntelDB.settings
   SN.manual = true                           -- always one request per press (kept for older code)
   -- settings saved in the app (Posting Rules > Sniper) apply once each time they change there;

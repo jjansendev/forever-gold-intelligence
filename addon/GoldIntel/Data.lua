@@ -20,7 +20,7 @@ local DEFAULTS = {
 }
 
 ns.on("ADDON_LOADED", function(_, name)
-  if name ~= "GoldIntel" then return end
+  if name ~= ns.ADDON then return end
   local s = GoldIntelDB.settings
   for k, v in pairs(DEFAULTS) do
     if s[k] == nil then
@@ -633,7 +633,7 @@ function ns.receiptText()
 end
 
 ns.on("ADDON_LOADED", function(_, name)
-  if name ~= "GoldIntel" then return end
+  if name ~= ns.ADDON then return end
   local ok, err = pcall(ns.pruneImported)
   if not ok then ns.logError("prune", err) end
 end)

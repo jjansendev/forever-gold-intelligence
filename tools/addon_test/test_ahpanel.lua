@@ -97,6 +97,13 @@ function T.blocked_search_stops_quick_scan(ns)
   fire("ADDON_ACTION_BLOCKED", "GoldIntel", "SendSearchQuery()")
   expect(ns.ah.quick == nil and GoldIntelDB.settings.quickScanBlocked, "stopped and remembered")
   expect(contains(MOCK.printed, "doesn't let addons search"), "explained")
+  -- GB-125: the remembered flag is consulted: Quick scan isn't tried again until a search goes through
+  local sent = ns.press.sent
+  press(ns.ah.quickStart)
+  expectEq(ns.press.sent, sent, "no search sent while blocked")
+  expect(ns.ah.quick == nil and contains(MOCK.printed, "Quick scan is off"), "says why")
+  press(ns.ah.search, 2589, 100)                               -- a row's search goes through: offered again
+  expect(not GoldIntelDB.settings.quickScanBlocked, "cleared by a search that went")
 end
 
 function T.undercuts_from_full_scan(ns)
