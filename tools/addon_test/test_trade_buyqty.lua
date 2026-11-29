@@ -48,7 +48,8 @@ local function clickRow(ns, page, id)
   r._scripts.OnClick(r, "LeftButton")
 end
 
-local function busy() C_AuctionHouse.IsThrottledMessageSystemReady = function() return false end end
+-- the AH busy: "not ready" while a message is in flight (a "not ready" alone is advisory: test_cart_click.lua)
+local function busy() C_AuctionHouse.IsThrottledMessageSystemReady = function() return false end; fire("AUCTION_HOUSE_THROTTLED_MESSAGE_SENT") end
 
 -- GB-002 (r09): on every page the key runs what the main button on screen runs
 function T.gb002_next_key_runs_the_visible_button_on_every_page(ns)

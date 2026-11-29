@@ -294,12 +294,16 @@ function ui.list(parent, rowH, opts)
     r.bar:SetPoint("BOTTOMLEFT", 2, 1)
     r.bar:SetHeight(2)
     r.bar:Hide()
+    r.flash = r:CreateTexture(nil, "OVERLAY")          -- a refused click: the row flashes (L:Flash)
+    r.flash:SetAllPoints()
+    ui.paint(r.flash, { C.warn[1], C.warn[2], C.warn[3], 0.35 })
+    r.flash:Hide()
     -- a row click is a press: it may make one AH request (Press.lua)
     r:SetScript("OnClick", ns.pressed(function(self, mouse)
       local d = self.data
       if not d or d.header then return end
       if mouse == "RightButton" and opts.onRightClick then return opts.onRightClick(d, self) end
-      if d.onClick then d.onClick(d, mouse) elseif opts.onClick then opts.onClick(d, mouse) end
+      if d.onClick then d.onClick(d, mouse, self) elseif opts.onClick then opts.onClick(d, mouse, self) end
     end))
     r:SetScript("OnEnter", function(self)
       local d = self.data
@@ -369,6 +373,15 @@ function ui.list(parent, rowH, opts)
     self:Refresh()
   end
   function L:SetEmptyText(t) self.empty:SetText(t) end
+  -- flash one row (a click that did nothing says so where you clicked); its tooltip is shown again
+  function L:Flash(row)
+    if not (row and row.flash) then return end
+    row.flash:Show()
+    row.flashAt = GetTime()
+    local at = row.flashAt
+    if C_Timer and C_Timer.After then C_Timer.After(1.2, function() if row.flashAt == at then row.flash:Hide() end end) end
+    if row.IsMouseOver and row:IsMouseOver() and row:GetScript("OnEnter") then row:GetScript("OnEnter")(row) end
+  end
 
   L:EnableMouseWheel(true)
   L:SetScript("OnMouseWheel", function(self, delta)

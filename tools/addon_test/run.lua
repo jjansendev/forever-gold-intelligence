@@ -45,7 +45,11 @@ end
 local passed, failed, failures = 0, 0, {}
 local tests = {}
 local p = io.popen('ls "' .. TEST_DIR .. '"')
-for name in p:lines() do if name:match("^test_.*%.lua$") then table.insert(tests, name) end end
+-- GI_TEST_ONLY=pattern runs only the test files whose name matches (while iterating)
+local only = os.getenv and os.getenv("GI_TEST_ONLY")
+for name in p:lines() do
+  if name:match("^test_.*%.lua$") and (not only or only == "" or name:find(only, 1, true)) then table.insert(tests, name) end
+end
 p:close()
 table.sort(tests)
 

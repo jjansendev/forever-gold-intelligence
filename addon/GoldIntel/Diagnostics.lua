@@ -93,6 +93,10 @@ function ns.runDiagnostics(verbose)
       ns.print(string.format("%s: %s%s", feature, state,
         (not r.ok and not r.optional and r.missing ~= "") and (" (missing " .. r.missing .. ")") or ""))
     end
+    -- last, where the chat window shows it: presses, the AH throttle, the last request and refusal
+    if ns.pressDiagLines then
+      for _, line in ipairs(ns.pressDiagLines()) do ns.print("|cff88ccff" .. line .. "|r") end
+    end
   end
   ns.emit("DIAGNOSTICS")
   return results

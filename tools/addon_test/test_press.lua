@@ -144,7 +144,10 @@ end
 function T.throttle_busy_waits_for_the_next_press(ns)
   setup()
   fire("AUCTION_HOUSE_SHOW")
+  -- busy = the API reads "not ready" while a message is in flight (a throttle SENT without its answer);
+  -- a "not ready" with nothing in flight is advisory only (cart-row fix, test_cart_click.lua)
   C_AuctionHouse.IsThrottledMessageSystemReady = function() return false end
+  fire("AUCTION_HOUSE_THROTTLED_MESSAGE_SENT")
   press(ns.ah.search, 2589, 100)
   expect(not contains(MOCK.calls, "SendSearchQuery 2589"), "not sent while the AH is busy")
   expect(ns.sell.message:find("busy"), ns.sell.message)

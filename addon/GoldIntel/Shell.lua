@@ -112,7 +112,7 @@ local profitChips = {
 }
 local CHIPS = {
   Deals = profitChips, Flips = profitChips, Vendor = profitChips,
-  Shopping = { { k = "here", t = "To buy here", f = function(r) return (r.want or 0) > 0 and r.max ~= nil end } },
+  Shopping = { { k = "here", t = "To buy here", f = function(r) return (r.want or 0) > 0 and (r.max ~= nil or r.cart == true) end } },
   Sell = {
     { k = "post", t = "To post", f = function(r) return r.postable end },
     { k = "c7", t = "Trade goods", group = "cls", f = function(r) return cls(r) == 7 end },
@@ -211,6 +211,12 @@ local function decorate(rows)
   for _, r in ipairs(rows) do
     if r.warn then r.color = C.warn end
     if r.note and r.note ~= "" then r.tip = { r.note } end
+    -- the last refused click on this item (under a minute ago): its tooltip says why (A.search)
+    local lr = A.lastRefused
+    if lr and r.id and lr.id == r.id and not r.header and GetTime() - lr.t < 60 then
+      r.tip = r.tip or {}
+      r.tip[#r.tip + 1] = ui.hex(C.warn) .. "Not searched: " .. lr.text .. "|r"
+    end
     if r.header then r.icon = false end
     if top > 0 and r.profit and r.profit > 0 then r.bar = r.profit / top end
     if r.id and not r.header then
@@ -317,11 +323,28 @@ local function buildListPage(p, nav)
   p.hint:SetPoint("RIGHT", p.sort, "LEFT", -8, 0)
   p.hint:SetWordWrap(false)
   p.list = ui.list(p, 26, { quality = true, hint = "Click: search the AH   Right-click: more",
-    onClick = function(d, mouse)
+    onClick = function(d, mouse, row)
       if d.hit then return ns.sniperTake(d.hit) end
       if not d.id then return end
-      -- a refused search changes nothing and its message stays on the bar (GB-003)
-      if A.search(d.id, d.max, d.want) and ns.sell then ns.sell.message = nil end
+      -- a refused search changes nothing and its message stays on the bar (GB-003); the row says why too
+      local ok, why
+      local ahf = AuctionHouseFrame
+      if not ns.scan.ahOpen and not (type(ahf) == "table" and ahf.IsShown and ahf:IsShown()) then
+        why = "ah closed"
+        A.refuse(d.id, why)
+      else
+        ok, why = A.search(d.id, d.max, d.want)
+      end
+      if ok then
+        if ns.sell then ns.sell.message = nil end
+      elseif row then
+        if A.lastRefused and A.lastRefused.id == d.id then
+          d.tip = d.tip or {}
+          d.tip[#d.tip + 1] = ui.hex(C.warn) .. "Not searched: " .. A.lastRefused.text .. "|r"
+        end
+        p.list:Flash(row)
+      end
+      return ok, why
     end,
     onRightClick = function(d) if d.id then Sh.rowMenu(Sh.listName(), d) end end })
   p.list:SetPoint("TOPLEFT", 0, y - 44)

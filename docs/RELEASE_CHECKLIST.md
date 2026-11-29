@@ -80,6 +80,17 @@ Addon trading and window (bug-hunt remediation, addontrade). Each is implemented
 | IC-3 (GB-073) | Collect all on a busy realm: each mail's gold is taken once and the status figure equals the gold received | Mail collect |
 | T-09 (GB-132/139/159) | Sidebar labels stay inside the sidebar; the crafting plan summary pushes the table down; the Background slider stops at 85% | Layout |
 
+Cart row clicks and the AH throttle (fix/cartfix, 2026-11-29: "clicking a cart row doesn't search"). The throttle API is now advisory (Press.lua `ns.ahReady`); `/gi diag` ends with four lines: presses / requests sent / refused, the throttle API and its events, the last AH request, the last refusal (what, why, when, item). Confirm in the client:
+
+| # | Check | Why it matters |
+|---|---|---|
+| C-40 | At the AH, before any search: `/dump C_AuctionHouse.IsThrottledMessageSystemReady()` (exists? true/false/nil?), and again 5 s after a search. `/gi diag` line "AH throttle API: present, now …; 'not ready' overridden N" — N > 0 means Forever reads false at rest (the cause of the cart-row bug) | AH throttle |
+| C-41 | Which throttle events Forever raises: `/gi diag` "events QUEUED=… SENT=… RESPONSE_RECEIVED=… DROPPED=… SYSTEM_READY=…" after a few searches (0 everywhere: none fire, the addon then never waits on them) | AH throttle |
+| C-42 | Click a Cart row: exactly one search goes (Blizzard's list shows the item; `/gi diag` "last AH request: SendSearchQuery"). Click a second row before the first answers: the chat says "not searched … hasn't answered yet", the row flashes, its tooltip says why; a click after the answer works | Cart row click |
+| C-43 | Click a cart row for an item never seen this session (after a fresh login): it still searches (`ns.ah.keyFallback` / `ns.ah.loadRequested` count the plain key / the item load), and the results show the right item | Uncached items |
+| C-44 | Settings "Type the item's name into Blizzard's AH search box" on: a Cart row click types the name; Buy then buys that row's quantity (or, with "Fit cart to my gold" on, the allocated N) | Search box, Buy |
+| C-45 | Cart page "Fit to my gold" on: the lines read "buy N of M", the header shows the total vs your gold minus the reserve; Buy / Next stop at N; off again restores the full quantities | Capital split |
+
 ## Open — requires credentials or network
 | # | Check |
 |---|---|

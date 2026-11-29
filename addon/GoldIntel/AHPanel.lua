@@ -189,17 +189,38 @@ A.flushSearches = flushSearches
 -- quantity and the refusal message as they were. want = how many to buy (nil: every unit under max).
 local SORTS = { { sortOrder = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0, reverseSort = false } }
 
-local function sendSearch(itemID)
-  if not (C_AuctionHouse.MakeItemKey and C_AuctionHouse.SendSearchQuery) then return false, "not available on this client" end
-  if not ns.canRequest() then return ns.ahRequest("SendSearchQuery") end      -- refused: says why
-  if not ns.ahReady() then return false, "busy" end
+-- The item's search key. A cart line for an item this session never loaded still searches: the client is
+-- asked to load the item (no AH request), and a plain key (what MakeItemKey makes for any item ID) stands in
+-- when MakeItemKey gives nothing for it yet.
+local function itemKeyFor(itemID)
+  local CI = C_Item
+  if CI and CI.IsItemDataCachedByID and CI.RequestLoadItemDataByID then
+    local ok, cached = pcall(CI.IsItemDataCachedByID, itemID)
+    if ok and cached == false then pcall(CI.RequestLoadItemDataByID, itemID); A.loadRequested = (A.loadRequested or 0) + 1 end
+  end
   local okK, key = ns.safe(C_AuctionHouse.MakeItemKey, itemID)
-  if not okK or type(key) ~= "table" then return false, "no item key" end
-  local ok, a, b = ns.ahRequest("SendSearchQuery", C_AuctionHouse.SendSearchQuery, key, SORTS, true)
+  if okK and type(key) == "table" then return key end
+  A.keyFallback = (A.keyFallback or 0) + 1                 -- /gi diag
+  return { itemID = itemID, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+end
+A.itemKeyFor = itemKeyFor
+
+local function sendSearch(itemID)
+  if not (C_AuctionHouse.MakeItemKey and C_AuctionHouse.SendSearchQuery) then
+    ns.noteRefusal("SendSearchQuery", "not available on this client", itemID)
+    return false, "not available on this client"
+  end
+  if type(itemID) ~= "number" then ns.noteRefusal("SendSearchQuery", "no item key", itemID); return false, "no item key" end
+  -- refused (no press, one per press, busy, a search still on its way): ahRequest says why, nothing is spent
+  local ok, a, b
+  if not ns.canRequest() then ok, a, b = ns.ahRequest("SendSearchQuery")
+  else ok, a, b = ns.ahRequest("SendSearchQuery", C_AuctionHouse.SendSearchQuery, itemKeyFor(itemID), SORTS, true) end
+  if not ok and ns.press.lastRefusal and ns.press.lastRefusal.what == "SendSearchQuery" then ns.press.lastRefusal.id = itemID end
   -- a search went through: the client lets addons search after all, so Quick scan is offered again (GB-125)
   if ok and GoldIntelDB.settings.quickScanBlocked then GoldIntelDB.settings.quickScanBlocked = nil end
   return ok, a, b
 end
+A.sendSearch = sendSearch
 
 local function fillSearchBox(name)
   if not GoldIntelDB.settings.blizzSearchText then return end
@@ -209,16 +230,32 @@ local function fillSearchBox(name)
   end
 end
 
+-- A refused search is said where you are looking: the action bar, one chat line and the clicked row
+-- (A.lastRefused: its tooltip and a short flash, Shell.lua). /gi diag shows it too (Press.lua).
+local function sayRefused(itemID, why)
+  local text = ns.refusalText(why)
+  A.lastRefused = { id = itemID, why = why, text = text, t = GetTime() }
+  if ns.sell and why ~= "blocked by the client" then ns.sell.message = text end
+  if why == "not available on this client" then
+    ns.print("Search the AH for: " .. ns.itemName(itemID))
+  else
+    ns.print(ns.itemName(itemID) .. ": not searched. " .. text)
+  end
+end
+
+A.refuse = function(itemID, why) ns.noteRefusal("SendSearchQuery", why, itemID); sayRefused(itemID, why); ns.emit("AHPANEL") end
+
 function A.search(itemID, maxPrice, want)
+  -- the "type it into Blizzard's search box" option: on every click, sent or not (it is no AH request)
+  if itemID then fillSearchBox(ns.itemName(itemID)) end
   local ok, why = sendSearch(itemID)
   if not ok then
-    if why == "not available on this client" then ns.print("Search the AH for: " .. ns.itemName(itemID)) end
-    if ns.sell and why ~= "blocked by the client" then ns.sell.message = ns.refusalText(why) end
+    sayRefused(itemID, why)
     ns.emit("AHPANEL")
     return false, why
   end
+  A.lastRefused = nil
   A.target = { id = itemID, max = maxPrice, want = want }
-  fillSearchBox(ns.itemName(itemID))
   ns.emit("AHPANEL")
   return true
 end

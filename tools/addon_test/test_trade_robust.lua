@@ -100,6 +100,7 @@ function T.gb089_every_request_respects_the_throttle(ns)
   items(ns)
   fire("AUCTION_HOUSE_SHOW")
   C_AuctionHouse.IsThrottledMessageSystemReady = function() return false end
+  fire("AUCTION_HOUSE_THROTTLED_MESSAGE_SENT")          -- in flight (a "not ready" alone is advisory)
   press(ns.queryOwned)
   expectEq(#calls("QueryOwnedAuctions"), 0, "not sent while busy")
   expect(ns.sell.message:find("busy"), ns.sell.message)
