@@ -160,25 +160,27 @@ def shortage(repo, history, market_id: str, now: int, *, max_ratio: float = SHOR
             cands.append((k, cur, u, p, n))
     cands.sort(key=lambda c: -(c[3] or 0) * c[2])
     out = []
-    for k, cur, u, p, n in cands[:600]:
-        d = dm.estimate(repo, market_id, k, now)
-        if not d or not d.get("units_per_day") or (d.get("lo80") or 0) < MIN_SOLD_LO:
-            continue
-        cover = round(cur / d["units_per_day"], 2)
-        if cover > MAX_COVER:
-            continue                                             # low for it, but still plenty for its sales
-        a = analyse_item(repo, history, market_id, k, now)
-        price_now = a.market_value if (a.live and cur) else None
-        rise = (price_now / p - 1) if (price_now and p) else None
-        if rise is not None and rise > max_rise:
-            continue                                             # the price already reacted
-        out.append({"item_key": k, "name": (names or {}).get(k), "listed_now": cur, "typical_listed": round(u, 1),
-                    "ratio": round(cur / u, 3), "price_now": price_now, "price_typical": p,
-                    "price_change": round(rise, 3) if rise is not None else None,
-                    "sold_per_day": d["units_per_day"], "sold_lo80": d.get("lo80"), "sold_hi80": d.get("hi80"),
-                    "demand_trust": d.get("label"), "days_of_cover": cover,
-                    "at_stake_per_day": round(d["units_per_day"] * p) if p else None,
-                    "out_of_stock": cur == 0, "samples": n, "estimate": True})
+    from .prefetch import scope
+    with scope(repo, market_id, [c[0] for c in cands[:600]], now):     # per-house bulk reads (GB-050)
+        for k, cur, u, p, n in cands[:600]:
+            d = dm.estimate(repo, market_id, k, now)
+            if not d or not d.get("units_per_day") or (d.get("lo80") or 0) < MIN_SOLD_LO:
+                continue
+            cover = round(cur / d["units_per_day"], 2)
+            if cover > MAX_COVER:
+                continue                                             # low for it, but still plenty for its sales
+            a = analyse_item(repo, history, market_id, k, now)
+            price_now = a.market_value if (a.live and cur) else None
+            rise = (price_now / p - 1) if (price_now and p) else None
+            if rise is not None and rise > max_rise:
+                continue                                             # the price already reacted
+            out.append({"item_key": k, "name": (names or {}).get(k), "listed_now": cur, "typical_listed": round(u, 1),
+                        "ratio": round(cur / u, 3), "price_now": price_now, "price_typical": p,
+                        "price_change": round(rise, 3) if rise is not None else None,
+                        "sold_per_day": d["units_per_day"], "sold_lo80": d.get("lo80"), "sold_hi80": d.get("hi80"),
+                        "demand_trust": d.get("label"), "days_of_cover": cover,
+                        "at_stake_per_day": round(d["units_per_day"] * p) if p else None,
+                        "out_of_stock": cur == 0, "samples": n, "estimate": True})
     out.sort(key=lambda x: (-(x["at_stake_per_day"] or 0)))
     out = out[:limit]
     if mode == "daily":
@@ -285,42 +287,44 @@ def dips(repo, history, market_id: str, now: int, *, cut: float | None = None, i
         if z > -DIP_Z or cur[1] > (1 - DIP_DROP) * math.exp(ew):
             continue
         found.append((k, rows, base, cur, ew, sd, z))
-    for k, rows, base, cur, ew, sd, z in sorted(found, key=lambda f: f[6])[:300]:
-        a = analyse_item(repo, history, market_id, k, now)
-        mv = a.market_value if a.live and a.market_value else cur[1]
-        z = (math.log(mv) - ew) / sd
-        if z > -DIP_Z or mv > (1 - DIP_DROP) * math.exp(ew):
-            continue                                             # live price already back
-        recent = [(d, math.log(v)) for d, v, _ in base if d >= day_now - 30]
-        trend30 = math.exp(_slope(recent) * 30) - 1 if len(recent) >= DECLINE_MIN_DAYS else None
-        d7 = dm.estimate(repo, market_id, k, now, days=7)
-        d28 = dm.estimate(repo, market_id, k, now, days=28)
-        ratio = None
-        if d7 and d28 and d28.get("units_per_day") and (d28.get("span_days") or 0) >= 1.5 * (d7.get("span_days") or 0) + 1:
-            ratio = round((d7.get("units_per_day") or 0) / d28["units_per_day"], 3)
-        typical_u = median(u for _, _, u in base)
-        shock = (cur[2] / typical_u) if typical_u else None
-        why = []
-        if trend30 is not None and trend30 <= DECLINE_30D:
-            why.append(f"price trend {trend30:+.0%} over 30 days")
-        elif trend30 is None:
-            short = _short_decline(recent)
-            if short is not None:
-                why.append(f"steady fall over the last {len(recent)} days (about {short:+.0%} a month; short history)")
-        if ratio is not None and ratio < DEMAND_FALL:
-            why.append(f"sales falling: last 7 days at {ratio:.0%} of the 28-day rate")
-        stab = min(1.2, max(0.5, ratio)) if ratio is not None else 1.0
-        score = -z * min(2.0, max(0.5, shock or 1.0)) * stab
-        avg = round(math.exp(ew))
-        row = {"item_key": k, "name": (names or {}).get(k), "price_now": mv, "average": avg,
-               "below_average": round(1 - mv / avg, 3), "z": round(z, 2), "noise": round(sd, 3),
-               "rebound_margin_after_cut": round((avg * (1 - cut) - mv) / mv, 3),
-               "trend_30d": round(trend30, 3) if trend30 is not None else None,
-               "sales_7d_vs_28d": ratio, "supply_vs_usual": round(shock, 2) if shock is not None else None,
-               "sold_per_day": (d7 or {}).get("units_per_day"), "demand_trust": (d7 or {}).get("label"),
-               "score": round(score, 2), "days": len(base), "structural_decline": bool(why), "decline_why": why,
-               "observed_at": a.observed_at, "estimate": True}
-        (declining if why else good).append(row)
+    from .prefetch import scope
+    with scope(repo, market_id, [f[0] for f in sorted(found, key=lambda f: f[6])[:300]], now):     # GB-050
+        for k, rows, base, cur, ew, sd, z in sorted(found, key=lambda f: f[6])[:300]:
+            a = analyse_item(repo, history, market_id, k, now)
+            mv = a.market_value if a.live and a.market_value else cur[1]
+            z = (math.log(mv) - ew) / sd
+            if z > -DIP_Z or mv > (1 - DIP_DROP) * math.exp(ew):
+                continue                                             # live price already back
+            recent = [(d, math.log(v)) for d, v, _ in base if d >= day_now - 30]
+            trend30 = math.exp(_slope(recent) * 30) - 1 if len(recent) >= DECLINE_MIN_DAYS else None
+            d7 = dm.estimate(repo, market_id, k, now, days=7)
+            d28 = dm.estimate(repo, market_id, k, now, days=28)
+            ratio = None
+            if d7 and d28 and d28.get("units_per_day") and (d28.get("span_days") or 0) >= 1.5 * (d7.get("span_days") or 0) + 1:
+                ratio = round((d7.get("units_per_day") or 0) / d28["units_per_day"], 3)
+            typical_u = median(u for _, _, u in base)
+            shock = (cur[2] / typical_u) if typical_u else None
+            why = []
+            if trend30 is not None and trend30 <= DECLINE_30D:
+                why.append(f"price trend {trend30:+.0%} over 30 days")
+            elif trend30 is None:
+                short = _short_decline(recent)
+                if short is not None:
+                    why.append(f"steady fall over the last {len(recent)} days (about {short:+.0%} a month; short history)")
+            if ratio is not None and ratio < DEMAND_FALL:
+                why.append(f"sales falling: last 7 days at {ratio:.0%} of the 28-day rate")
+            stab = min(1.2, max(0.5, ratio)) if ratio is not None else 1.0
+            score = -z * min(2.0, max(0.5, shock or 1.0)) * stab
+            avg = round(math.exp(ew))
+            row = {"item_key": k, "name": (names or {}).get(k), "price_now": mv, "average": avg,
+                   "below_average": round(1 - mv / avg, 3), "z": round(z, 2), "noise": round(sd, 3),
+                   "rebound_margin_after_cut": round((avg * (1 - cut) - mv) / mv, 3),
+                   "trend_30d": round(trend30, 3) if trend30 is not None else None,
+                   "sales_7d_vs_28d": ratio, "supply_vs_usual": round(shock, 2) if shock is not None else None,
+                   "sold_per_day": (d7 or {}).get("units_per_day"), "demand_trust": (d7 or {}).get("label"),
+                   "score": round(score, 2), "days": len(base), "structural_decline": bool(why), "decline_why": why,
+                   "observed_at": a.observed_at, "estimate": True}
+            (declining if why else good).append(row)
     rows = sorted(good, key=lambda r: -r["score"])
     declining.sort(key=lambda r: -r["score"])
     out = rows + (declining if include_declining else [])

@@ -324,18 +324,20 @@ class Services:
                ORDER BY p.units_listed DESC LIMIT ?""",
             (market_id, q, f"%{q}%", q, int(limit)))
         out = []
-        for r in rows:
-            a = analyse_item(self.repo, self.h, market_id, r["item_key"], self.clock(), r["name"])
-            d20 = depth_costs(current_listings(self.repo, market_id, r["item_key"], a.observed_at), (20,)) \
-                if a.observed_at else {}
-            out.append({"item_key": r["item_key"], "name": r["name"], "quality": r["quality"],
-                        "buy20_avg": (d20.get("20") or {}).get("avg"),
-                        "current": a.market_value, "live": a.live, "observed_at": a.observed_at,
-                        "avg_30d": a.hist_avg_30d, "trend_7d": a.trends["7d"], "units": a.units,
-                        "days_of_history": a.days_of_history,
-                        "demand_per_day": a.demand.get("units_per_day"), "deviation": a.deviation_from_avg,
-                        "confidence": a.confidence, "flags": [f.code for f in a.flags],
-                        "profit_potential": _potential(a), "last_rollup_day": r["day"], "today": today})
+        from .market.prefetch import scope as _prefetch
+        with _prefetch(self.repo, market_id, [r["item_key"] for r in rows], self.clock()):     # GB-050
+            for r in rows:
+                a = analyse_item(self.repo, self.h, market_id, r["item_key"], self.clock(), r["name"])
+                d20 = depth_costs(current_listings(self.repo, market_id, r["item_key"], a.observed_at), (20,)) \
+                    if a.observed_at else {}
+                out.append({"item_key": r["item_key"], "name": r["name"], "quality": r["quality"],
+                            "buy20_avg": (d20.get("20") or {}).get("avg"),
+                            "current": a.market_value, "live": a.live, "observed_at": a.observed_at,
+                            "avg_30d": a.hist_avg_30d, "trend_7d": a.trends["7d"], "units": a.units,
+                            "days_of_history": a.days_of_history,
+                            "demand_per_day": a.demand.get("units_per_day"), "deviation": a.deviation_from_avg,
+                            "confidence": a.confidence, "flags": [f.code for f in a.flags],
+                            "profit_potential": _potential(a), "last_rollup_day": r["day"], "today": today})
         return out
 
     def weekday_profile(self, market_id: str, item_key: str | None = None, days: int = 90) -> dict:
@@ -2218,6 +2220,7 @@ class Services:
             else:
                 x.update(conf=None, age=None, basis=None, flags=list(x.get("flags") or []) + ["estimate"])
 
+    @_shared                                   # GB-050: 1.5 s warm, it wasn't kept
     def signals_shortage(self, market_id: str) -> dict:
         from .market.watch import shortage
         out = shortage(self.repo, self.h, market_id, self.clock())
