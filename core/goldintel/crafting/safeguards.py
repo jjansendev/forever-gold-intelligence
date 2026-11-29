@@ -8,7 +8,6 @@ on other houses and similar items (market/shrinkage.py): a `shrunk_price` check 
 `value_factor` the budget plan sells at, and only contradictory or missing evidence blocks."""
 from __future__ import annotations
 
-from statistics import median
 
 from ..market.history import epoch_day
 
@@ -16,23 +15,6 @@ EXTREME_ROI = 3.0           # a return above 300% is usually a mispriced listing
 FAR_ABOVE = 5.0             # this many times the usual price elsewhere
 MIN_OWN_DAYS = 3            # fewer days of history than this: contradictions block (and no evidence at all blocks)
 TRUST_OWN_DAYS = 7          # with this much history here, this house's own price wins over others'
-
-
-def other_houses_price(repo, market_id: str, item_id: int, now: int) -> tuple[int, int] | None:
-    """Typical price of the item on the other auction houses over 30 days: (median, houses)."""
-    today = epoch_day(now)
-    per: dict[str, list[int]] = {}
-    others = [r["market_id"] for r in repo.query("SELECT market_id FROM market WHERE market_id!=?", (market_id,))]
-    if not others:
-        return None
-    # one indexed probe per house (market_id, item_key, day): "market_id != ?" scanned the whole table
-    for r in repo.query(f"SELECT market_id, market_value FROM price_daily WHERE market_id IN ({','.join('?' * len(others))}) "
-                        "AND item_key=? AND day BETWEEN ? AND ? AND market_value > 0",
-                        (*others, str(item_id), today - 30, today)):
-        per.setdefault(r["market_id"], []).append(r["market_value"])
-    if not per:
-        return None
-    return round(median(median(v) for v in per.values())), len(per)
 
 
 def craft_checks(repo, history, market_id: str, now: int, result, own_days: int, memo: dict | None = None) -> list[dict]:

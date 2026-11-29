@@ -81,6 +81,8 @@ def load_library(repo: SQLiteRepository) -> int:
                                   status, claimed_gph, claim_note, summary, how_to_check, details_json, origin, added_at)
                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'curated',?)
                ON CONFLICT(guide_id) DO UPDATE SET title=excluded.title, category=excluded.category,
+                 url=excluded.url, published_at=excluded.published_at, source_key=excluded.source_key,
+                 kind=excluded.kind,
                  level_min=excluded.level_min, level_max=excluded.level_max, status=excluded.status,
                  claimed_gph=excluded.claimed_gph, claim_note=excluded.claim_note, summary=excluded.summary,
                  how_to_check=excluded.how_to_check, details_json=excluded.details_json, origin='curated'""",
@@ -146,19 +148,36 @@ def parse_feed(xml_bytes: bytes) -> list[dict]:
     return [x for x in out if x["video_id"]]
 
 
+# "300 gold per hour", "1,200 gold/hr", "10000g/h", "1.5k gold an hour" (GB-182: the old pattern took
+# 2-4 digits anywhere, so "1,200" read as 200 and "10000" as nothing)
+_GPH = re.compile(r"(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k)?\s*(?:g|gold)\s*(?:/|per|an?)\s*(?:h|hr|hour)\b", re.I)
+GPH_MAX_GOLD = 1_000_000          # above this a title is not a claim we repeat
+
+
+def claimed_gph(title: str) -> int | None:
+    """The gold-per-hour a video title claims, in copper; None when there's none or it's implausible."""
+    m = _GPH.search(title or "")
+    if not m:
+        return None
+    gold = float(m.group(1).replace(",", "")) * (1000 if m.group(2) else 1)
+    if not 1 <= gold <= GPH_MAX_GOLD:
+        return None
+    return int(round(gold * 10000))
+
+
 def _add_feed_guide(repo, source_key: str, v: dict) -> bool:
     gid = f"yt:{v['video_id']}"
     if repo.one("SELECT 1 FROM guide WHERE guide_id=?", (gid,)):
         return False
     excerpt = re.sub(r"\s+", " ", v.get("description") or "").strip()
     excerpt = excerpt[:EXCERPT].rsplit(" ", 1)[0] + "…" if len(excerpt) > EXCERPT else excerpt
-    m = re.search(r"(\d{2,4})\s*(?:g|gold)\s*(?:/|per|an?)\s*(?:h|hr|hour)", v["title"], re.I)
+    gph = claimed_gph(v["title"])
     repo.conn.execute(
         """INSERT INTO guide (guide_id, source_key, kind, title, url, published_at, category, status, claimed_gph,
                               claim_note, summary, details_json, origin, added_at)
            VALUES (?,?,?,?,?,?,?,'unreviewed',?,?,?,'{}','feed',?)""",
         (gid, source_key, "video", v["title"][:300], v["url"], _ms(v.get("published")), guess_category(v["title"]),
-         int(m.group(1)) * 10000 if m else None, "creator's claim in the title" if m else None, excerpt or None,
+         gph, "creator's claim in the title" if gph else None, excerpt or None,
          now_ms()))
     return True
 

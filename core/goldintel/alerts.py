@@ -49,7 +49,7 @@ def _add(repo, now, out, key, kind, market, item, title, detail, value) -> None:
 
 
 def find_deals(svc, now: int | None = None) -> list[dict]:
-    from .flipping.engine import check_alerts
+    from .flipping.engine import STRATEGIES, check_alerts
     repo = svc.repo
     now = now or svc.clock()
     cfg = settings(repo)
@@ -58,7 +58,9 @@ def find_deals(svc, now: int | None = None) -> list[dict]:
         return []
     new: list[dict] = []
     if cfg["buy_signals"]:
-        st = repo.get_setting("flip_strategy") or "balanced"
+        st = repo.get_setting("flip_strategy") or "balanced"      # set by the Flipping page (GB-122)
+        if st not in STRATEGIES:
+            st = "balanced"
         fl = svc.flips(market, st)
         opp_by_key = {o["item_key"]: o for o in fl.get("opportunities", [])}
         for sgl in fl.get("signals", []):

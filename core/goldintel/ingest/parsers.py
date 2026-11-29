@@ -82,11 +82,10 @@ def parse_blizzard_house(raw: bytes) -> ParsedBatch:
             unit = num(a.get("unit_price"))
             buyout = num(a.get("buyout"))
             if unit is None and buyout is not None:
-                if qty <= 0 or buyout % qty:
-                    # keep exact copper: non-divisible stack buyouts store the floor and say so
-                    unit = buyout // qty if qty > 0 else None
-                else:
-                    unit = buyout // qty
+                # per-unit price from the stack buyout: a stack that doesn't divide evenly is floored to whole
+                # copper, silently (no flag or note; data-repo/fetch.py does the same, so both stay in parity).
+                # A non-positive quantity gives no unit price (GB-191: the old comment said it was flagged).
+                unit = buyout // qty if qty > 0 else None
             tl = str(a.get("time_left") or "UNKNOWN").upper()
             append(ObservationIn(
                 item_id=item_id, quantity=qty, unit_buyout=unit, auction_ref=f"bz:{aid}",

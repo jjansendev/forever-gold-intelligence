@@ -38,6 +38,7 @@ from ..ingest.service import IngestService
 from ..ledger import ledger
 from ..money import parse_money
 from . import httpguard
+from .inputs import ApiError, as_bool, as_float, as_int, as_money, as_str, bad, choice, SQLITE_MAX  # noqa: F401 - ApiError re-exported
 from ..services import Services
 from ..userwrite import WriteBusy, set_settings as set_settings_atomic, user_write
 from ..version import addon_version, app_version, server_header
@@ -50,20 +51,14 @@ MAX_CONNECTIONS = 64
 WEB_DIR = Path(os.environ.get("GOLDINTEL_WEB_DIR") or Path(__file__).resolve().parents[3] / "web")
 
 
-class ApiError(Exception):
-    def __init__(self, status: int, msg: str) -> None:
-        super().__init__(msg)
-        self.status = status
-
-
 def _int(q: dict, k: str, default=None):
-    v = q.get(k)
-    if v in (None, ""):
-        return default
-    try:
-        return int(v)
-    except ValueError:
-        raise ApiError(400, f"{k} must be an integer") from None
+    """A query integer: ASCII digits within SQLite's range, else 400 naming `k` (GB-114)."""
+    return as_int(q.get(k), k, default=default)
+
+
+def _id_set(v) -> set[int]:
+    """Comma-separated ids; anything else in the list is ignored (int('²') raised, GB-114)."""
+    return {int(x) for x in (v or "").split(",") if x.strip().isascii() and x.strip().isdigit() and len(x.strip()) <= 12}
 
 
 def _money_or_none(v):
@@ -77,19 +72,17 @@ def _float(q: dict, k: str, default=None):
     v = q.get(k)
     if v in (None, ""):
         return default
-    try:
-        f = float(v)
-    except ValueError:
-        raise ApiError(400, f"{k} must be a number") from None
+    f = as_float(v, k)
     if not 0 <= f <= 10:
-        raise ApiError(400, f"{k} out of range")
+        raise ApiError(400, f"{k} out of range", k)
     return f
 
 
-def _item_key(q: dict) -> str:
+def _item_key(q: dict, field: str = "item") -> str:
     k = str(q.get("item") or "")
-    if not re.match(r"^[0-9]+(?:\|[\w:.;=,-]+)?$", k):
-        raise ApiError(400, "item must be an item id")
+    m = re.match(r"^([0-9]{1,19})(?:\|[\w:.;=,-]+)?$", k, re.ASCII)
+    if not m or int(m.group(1)) > SQLITE_MAX:
+        raise ApiError(400, f"{field} must be an item id", field)
     return k
 
 
@@ -155,9 +148,6 @@ class App:
         r("GET", r"/api/recipe-names", self.recipe_names)
         r("GET", r"/api/crafting", self.crafting)
         r("GET", r"/api/leveling", self.leveling)
-        r("GET", r"/api/deposits", lambda s, q, b: {"market_id": self.market(s, q, True), "deposits": {
-            str(k): v for k, v in __import__("goldintel.market.deposits", fromlist=["learned"]).learned(
-                s.repo, self.market(s, q, True)).items()}})
         r("POST", r"/api/recipes/(?P<rid>\d+)/bands", self.set_bands)
         r("GET", r"/api/farming", lambda s, q, b: s.farming(self.market(s, q, True)))
         r("GET", r"/api/farming/route", self.route_plan)
@@ -221,7 +211,6 @@ class App:
         r("GET", r"/api/cart", lambda s, q, b: cart_view(s.repo))
         r("POST", r"/api/cart", self.save_cart)
         r("POST", r"/api/cart/recheck", self.recheck_cart)
-        r("GET", r"/api/best-days", lambda s, q, b: s.weekday_profile(self.market(s, q, True), q.get("item") or None))
         r("GET", r"/api/guides", lambda s, q, b: s.guides(
             self.market(s, q, False) if q.get("market") else s.default_market(), category=q.get("category") or None,
             state=q.get("state") or None, level=_int(q, "level"), q=q.get("q", "")[:100],
@@ -360,7 +349,7 @@ class App:
     # Heavy read-only pages are cached until the data changes (new batch, rollup or game data) or for
     # CACHE_TTL_S at most, so switching between sections is instant. Any POST clears the cache.
     CACHEABLE = re.compile(r"^/api/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|"
-                           r"characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|events/\d+/plan|shopping-list|best-days|hours|my-items|scorecard|briefing|sales|signals)(/|$)")
+                           r"characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|events/\d+/plan|shopping-list|hours|my-items|scorecard|briefing|sales|signals)(/|$)")
     CACHE_TTL_S = 300
     _cache_epoch = 0
     NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/cart", "/api/deals/seen", "/api/addon-data",
@@ -483,6 +472,10 @@ class App:
                 continue
             mt = pat.match(path)
             if mt:
+                for k, v in mt.groupdict().items():      # ids in the path: SQLite can't bind > 2^63 (GB-114)
+                    n = re.match(r"\d+", v or "")
+                    if n and (len(n.group()) > 19 or int(n.group()) > SQLITE_MAX):
+                        raise ApiError(400, f"{k} is out of range", k)
                 if method == "GET" and self.CACHEABLE.match(path) and query.get("ai") != "1":
                     return self._cached(s, path, query, lambda: fn(s, query, body, **mt.groupdict()), warming, seen_at)
                 return fn(s, query, body, **mt.groupdict())
@@ -516,16 +509,17 @@ class App:
                     self._recent_at.pop(old, None)
         fp = self._fingerprint(s)
         give_up = time.monotonic() + self.WAIT_MAX_S
+        self.local.built_at = time.time()
         while True:
             hit = self._cache.get(key)
             now = time.monotonic()
             if hit and hit[0] == fp and now - hit[1] < self.CACHE_TTL_S:
                 self._touch(key)
-                return hit[2]
+                return self._served(hit, warming)
             if hit and not warming and now - hit[1] < self.STALE_MAX_S and (
                     hit[0] == fp or (seen_at is not None and hit[3] >= seen_at)):
                 self._refresh_later(key, path, query)
-                return hit[2]
+                return self._served(hit, warming)
             with self._lock:
                 ev = self._inflight.get(key)
                 mine = ev is None
@@ -563,6 +557,15 @@ class App:
                 if self._inflight.get(key) is ev:         # only the builder removes its own marker
                     del self._inflight[key]
             ev.set()
+
+    def _served(self, hit, warming: bool):
+        """A cached page as of now (GB-039): ages moved on by the time since it was built, `stale`
+        re-evaluated; the build time goes out in the X-GI-Built-At header."""
+        self.local.built_at = hit[3]
+        if warming:
+            return hit[2]
+        from .ages import shift_ages
+        return shift_ages(hit[2], int(time.time() - hit[3]))
 
     def _touch(self, key) -> None:
         with self._lock:                                 # GB-110: _store iterates the LRU under this lock
@@ -634,6 +637,8 @@ class App:
             from .. import backup as _bk
             st["pre_migrate_skipped"] = _bk.pre_migrate_skipped(App.db_path)   # GB-093: sticky until a good backup
         st["warm_process"] = self.warm_process.status() if self.warm_process else None
+        # the scheduled Blizzard sync (GOLDINTEL_SYNC_MINUTES): its last result or error, shown on Settings (GB-124)
+        st["last_scheduled_sync"] = s.repo.get_setting("last_scheduled_sync")
         return st
 
     def version(self, s, q, b):
@@ -671,18 +676,19 @@ class App:
 
     def capital_plan(self, s, q, b):
         d = _json(b)
-        try:
-            rules = CapitalRules(bankroll=parse_money(d["bankroll"]), reserve=parse_money(d.get("reserve", 0)),
-                                 max_total=parse_money(d["max_total"]) if d.get("max_total") else None,
-                                 max_per_item=parse_money(d["max_per_item"]) if d.get("max_per_item") else None,
-                                 max_per_item_pct=float(d.get("max_per_item_pct", 0.25)),
-                                 min_profit=parse_money(d.get("min_profit", 0)), min_roi=float(d.get("min_roi", 0)),
-                                 risk_tolerance=d.get("risk_tolerance", "medium"))
-        except (KeyError, ValueError) as e:
-            raise ApiError(400, f"invalid capital rules: {e}") from None
-        if not 0 < rules.max_per_item_pct <= 1 or rules.risk_tolerance not in ("low", "medium", "high"):
-            raise ApiError(400, "invalid max_per_item_pct or risk_tolerance")
-        return s.capital_plan(self.market(s, q, True), d.get("strategy", "balanced"), rules)
+        rules = CapitalRules(bankroll=as_money(d.get("bankroll"), "bankroll", required=True), reserve=as_money(d.get("reserve"), "reserve", default=0),
+                             max_total=as_money(d.get("max_total") or None, "max_total"),
+                             max_per_item=as_money(d.get("max_per_item") or None, "max_per_item"),
+                             max_per_item_pct=as_float(d.get("max_per_item_pct"), "max_per_item_pct", default=0.25),
+                             min_profit=as_money(d.get("min_profit"), "min_profit", default=0),
+                             min_roi=as_float(d.get("min_roi"), "min_roi", default=0.0),
+                             risk_tolerance=choice(d.get("risk_tolerance"), "risk_tolerance", ("low", "medium", "high"),
+                                                   default="medium"))
+        if not 0 < rules.max_per_item_pct <= 1:
+            raise ApiError(400, "invalid max_per_item_pct or risk_tolerance", "max_per_item_pct")
+        # an unknown strategy reached STRATEGIES[...] (KeyError -> 500) (SVC-010 / GB-114)
+        strategy = choice(d.get("strategy"), "strategy", tuple(STRATEGIES), default="balanced")
+        return s.capital_plan(self.market(s, q, True), strategy, rules)
 
     def capital_rank(self, s, q, b):
         src = q.get("source", "flips")
@@ -706,12 +712,13 @@ class App:
         from ..flipping import capital
         d = _json(b) or {}
         try:
-            crafts = [{"recipe_id": int(c["recipe_id"]), "name": str(c.get("name") or "")[:80], "crafts": int(c["crafts"]),
-                       "cost": int(c["cost"]), "profit": int(c["profit"]), "output_item": c.get("output_item"),
-                       "days_to_sell": float(c["days_to_sell"]) if c.get("days_to_sell") is not None else None}
+            crafts = [{"recipe_id": as_int(c["recipe_id"], "recipe_id", required=True), "name": str(c.get("name") or "")[:80],
+                       "crafts": as_int(c["crafts"], "crafts", required=True), "cost": as_int(c["cost"], "cost", required=True),
+                       "profit": as_int(c["profit"], "profit", required=True), "output_item": as_int(c.get("output_item"), "output_item"),
+                       "days_to_sell": as_float(c.get("days_to_sell"), "days_to_sell", lo=0)}
                       for c in d.get("crafts") or []][:200]
-            bank = parse_money(str(d["bankroll"])) if d.get("bankroll") else None
-        except (KeyError, TypeError, ValueError) as e:
+            bank = as_money(d.get("bankroll") or None, "bankroll")
+        except (KeyError, TypeError, AttributeError) as e:
             raise ApiError(400, f"bad crafts: {e}") from None
         return capital.rank(s, capital.rows_from_crafts([c for c in crafts if c["crafts"] > 0]), "crafts",
                             bankroll_override=bank)
@@ -725,13 +732,12 @@ class App:
         out = s.crafting(self.market(s, q, True), character_id=_int(q, "character"), method=method,
                           capital=_int(q, "capital"), user_costs=costs, budget=_int(q, "budget"),
                           sell_days=max(1, min(14, _int(q, "sell_days", 3))),
-                          max_share=min(1.0, max(0.05, float(share))) if share else 0.5,
+                          max_share=min(1.0, max(0.05, as_float(share, "max_share"))) if share else 0.5,
                           use_held=q.get("use_held", "1") != "0", plan_profession=q.get("profession") or None,
                           include_unverified=q.get("unverified") == "1",
                           include_unlisted=q.get("unlisted") == "1",
                           catalog=q.get("catalog", "1") != "0",       # recipes you haven't captured, flagged
-                          exclude={int(x) for x in (q.get("exclude") or "").split(",") if x.strip().isdigit()},
-                          prefer={int(x) for x in (q.get("prefer") or "").split(",") if x.strip().isdigit()},
+                          exclude=_id_set(q.get("exclude")), prefer=_id_set(q.get("prefer")),
                           max_crafts=(_int(q, "max_crafts") or None))
         # the result is shared (services memo, GI-107): this page changes only its own shallow copies
         out = {**out}
@@ -767,6 +773,8 @@ class App:
     def craft_plan_save(self, s, q, b):
         body = _json(b) or {}
         p = body.get("plan") or {}
+        if not isinstance(p, dict):
+            raise bad("plan", "plan must be an object")
         try:
             crafts = [{"recipe_id": int(c["recipe_id"]), "name": str(c["name"])[:80], "profession": c.get("profession"),
                        "crafts": int(c["crafts"]), "units": float(c.get("units") or 0), "output_item": c.get("output_item"),
@@ -781,7 +789,7 @@ class App:
                          "cart_keys": [str(k)[:24] for k in m.get("cart_keys", [])][:10],
                          "send_to": [str(x)[:40] for x in (m.get("send_to") or [])][:6],
                          "held_by": {str(k)[:40]: int(v) for k, v in (m.get("held_by") or {}).items()}} for m in p.get("shopping", [])][:120]
-        except (KeyError, TypeError, ValueError) as e:
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as e:
             raise ApiError(400, f"bad plan: {e}") from None
         try:
             plan = {"saved_at": now_ms(), "market_id": p.get("market_id"), "budget": int(p.get("budget") or 0),
@@ -838,18 +846,16 @@ class App:
         """Take bought/crafted units off the Flip or Craft Tracker: used, disenchanted, given away..."""
         from ..flipping.tracker import REASONS
         d = _json(b)
-        tracker, reason = d.get("tracker"), d.get("reason")
-        if tracker not in ("flip", "craft"):
-            raise ApiError(400, "tracker must be flip or craft")
-        if reason not in REASONS:
-            raise ApiError(400, f"reason must be one of {', '.join(REASONS)}")
-        try:
-            item, qty = int(d.get("item_id")), int(d.get("quantity"))
-        except (TypeError, ValueError):
-            raise ApiError(400, "item_id and quantity are required") from None
+        tracker = choice(d.get("tracker"), "tracker", ("flip", "craft"))
+        reason = choice(d.get("reason"), "reason", tuple(REASONS))
+        if tracker is None or reason is None:
+            raise ApiError(400, f"tracker must be flip or craft, reason one of {', '.join(REASONS)}")
+        item, qty = as_int(d.get("item_id"), "item_id"), as_int(d.get("quantity"), "quantity")
+        if item is None or qty is None:
+            raise ApiError(400, "item_id and quantity are required")
         if qty <= 0:
-            raise ApiError(400, "quantity must be at least 1")
-        value = parse_money(d["value"]) if d.get("value") not in (None, "") else None
+            raise ApiError(400, "quantity must be at least 1", "quantity")
+        value = as_money(d.get("value"), "value")       # "got back" text the parser can't read was a 500
         note = str(d.get("note") or "")[:200] or None
         with self.write_lock:
             rid = s.repo.conn.execute(
@@ -889,7 +895,10 @@ class App:
         """Your own skill colours for a recipe (when the game shows different ones): used by the planner
         instead of the database's, and filled into your recipe if a character knows it."""
         d = _json(b)
-        vals = [int(d[k]) for k in ("orange", "yellow", "green", "grey")]
+        for k in ("orange", "yellow", "green", "grey"):        # a missing or text field was a 500 (GB-114)
+            if d.get(k) in (None, ""):
+                raise bad(k, f"{k} is required (the skill where the recipe turns {k})")
+        vals = [as_int(d[k], k, lo=0, hi=1000) for k in ("orange", "yellow", "green", "grey")]
         if not vals[0] <= vals[1] <= vals[2] <= vals[3]:
             raise ApiError(400, "bands must satisfy orange <= yellow <= green <= grey")
         def write() -> None:                   # GB-098: the override and the recipe in ONE transaction
@@ -962,12 +971,13 @@ class App:
     def manual_tx(self, s, q, b):
         d = _json(b)
         try:
-            amount = int(d["amount"]) if isinstance(d["amount"], int) else parse_money(str(d["amount"]).lstrip("-"))
-            if str(d["amount"]).startswith("-"):
-                amount = -abs(amount)
-            tx = ledger.TxIn(_int(d, "character_id"), int(d.get("occurred_at") or self.clock()), amount,
-                             d.get("category", "adjustment"), "manual", d.get("ref") or f"manual:{now_ms()}", 1.0,
+            amount = as_money(d.get("amount"), "amount", allow_negative=True, required=True)
+            tx = ledger.TxIn(_int(d, "character_id"), as_int(d.get("occurred_at") or None, "occurred_at", default=self.clock()),
+                             amount, as_str(d.get("category"), "category", default="adjustment", max_len=40), "manual",
+                             as_str(d.get("ref") or None, "ref", max_len=200) or f"manual:{now_ms()}", 1.0,
                              _int(d, "item_id"), _int(d, "quantity"))
+            if tx.character_id is not None and s.repo.one("SELECT 1 FROM character WHERE character_id=?", (tx.character_id,)) is None:
+                raise bad("character_id", "unknown character")
             with self.write_lock:
                 res = ledger.record(s.repo, tx)
                 s.repo.commit()
@@ -978,8 +988,13 @@ class App:
     def add_position(self, s, q, b):
         d = _json(b)
         try:
-            vals = (_int(d, "character_id"), d["market_id"], str(d["item_key"]), int(d["quantity"]),
-                    parse_money(d["unit_cost"]), int(d.get("acquired_at") or self.clock()), "manual")
+            vals = (_int(d, "character_id"), as_str(d["market_id"], "market_id"), str(d["item_key"]),
+                    as_int(d["quantity"], "quantity"), as_money(d["unit_cost"], "unit_cost"),
+                    as_int(d.get("acquired_at") or None, "acquired_at", default=self.clock()), "manual")
+            if vals[4] is None:
+                raise bad("unit_cost", "unit_cost is required")
+            if vals[3] is None:
+                raise bad("quantity", "quantity is required")
         except (KeyError, ValueError) as e:
             raise ApiError(400, f"invalid position: {e}") from None
         if s.repo.get_market(vals[1]) is None or vals[3] <= 0:
@@ -1019,7 +1034,9 @@ class App:
                 raw = d["unit_sale"]
                 unit = int(raw) if isinstance(raw, int) and not isinstance(raw, bool) else parse_money(str(raw))
             except (KeyError, ValueError, TypeError):
-                raise ApiError(400, "unit_sale: the price you sold at per unit, e.g. 1g 20s") from None
+                raise ApiError(400, "unit_sale: the price you sold at per unit, e.g. 1g 20s", "unit_sale") from None
+            if unit > SQLITE_MAX:
+                raise ApiError(400, "unit_sale is out of range", "unit_sale")
             if unit < 0:
                 raise ApiError(400, "unit_sale can't be negative")
             via = d.get("sold_via") or "ah"
@@ -1070,9 +1087,9 @@ class App:
         d = _json(b)
         if s.repo.get_market(str(d.get("market_id") or "")) is None:
             raise ApiError(400, "unknown market")
-        key = str(d.get("item_key") or "").strip()
-        if not key or len(key) > 64:
-            raise ApiError(400, "item_key is required")
+        key = _item_key({"item": str(d.get("item_key") or "").strip()}, "item_key")   # "garbage!!" was accepted
+        if len(key) > 64:
+            raise ApiError(400, "item_key is required", "item_key")
         with self.write_lock:
             s.repo.conn.execute("INSERT OR REPLACE INTO watchlist (market_id, item_key, created_at) VALUES (?,?,?)",
                                 (d["market_id"], key, self.clock()))
@@ -1105,13 +1122,14 @@ class App:
                 thr = int(str(d["threshold"]).strip())
             else:
                 raise ValueError("direction must be below, above, pct_under_median or supply_below")
-            if thr <= 0 or s.repo.get_market(d["market_id"]) is None:
+            if thr <= 0 or thr > SQLITE_MAX or s.repo.get_market(as_str(d["market_id"], "market_id")) is None:
                 raise ValueError("threshold must be > 0 and the market must exist")
-        except (KeyError, ValueError) as e:
-            raise ApiError(400, str(e)) from None
+            key = _item_key({"item": d.get("item_key")}, "item_key")    # "" was accepted (APP-009)
+        except (KeyError, ValueError, TypeError) as e:
+            raise ApiError(400, str(e), getattr(e, "field", None)) from None
         with self.write_lock:
             s.repo.conn.execute("INSERT INTO price_alert (market_id, item_key, direction, threshold, created_at) "
-                                "VALUES (?,?,?,?,?)", (d["market_id"], str(d["item_key"]), direction, thr, self.clock()))
+                                "VALUES (?,?,?,?,?)", (d["market_id"], key, direction, thr, self.clock()))
             s.repo.commit()
         return {"ok": True}
 
@@ -1123,8 +1141,12 @@ class App:
 
     SETTINGS = {"ruleset": ("pvp", "normal", "rp", "rppvp"), "default_market": None, "user_costs": None,
                 "capital": None, "reserve": None, "llm": None, "flip.short_history": (True, False),
+                "flip_strategy": tuple(STRATEGIES),     # the Flipping page's choice: deal alerts and the briefing follow it (GB-122)
                 "privacy.cloud_llm": (True, False, None),
                 "markets.per_realm": (True, False)}      # per-realm markets (markets.py): off until C-22
+    # GB-160: default_market (read by every page without ?market=) and markets.per_realm (read by the
+    # importer and the data file) have no dashboard control on purpose: the market picker remembers your
+    # choice per browser, and per-realm filing waits for in-client check C-22. Both are API-only.
 
     def get_settings(self, s, q, b):
         return {k: s.repo.get_setting(k) for k in self.SETTINGS}
@@ -1152,7 +1174,7 @@ class App:
                 if any(c is not None and (not isinstance(c, int) or c < 0) for c in v.values()):
                     raise ApiError(400, "user_costs: prices must be zero or more")
             if k in ("capital", "reserve") and v is not None:
-                # not read by any page yet (GI-077: kept for compatibility); at least a sane amount
+                # the Flipping page's capital planner reads and saves these (GB-160); at least a sane amount
                 if not isinstance(v, (int, str)) or isinstance(v, bool):
                     raise ApiError(400, f"{k} must be an amount")
                 try:
@@ -1315,12 +1337,30 @@ class App:
             return {**out, "ai_note": f"AI model unavailable ({e}); showing the rule-based briefing."}
 
     def deals(self, s, q, b):
-        rows = s.repo.query("SELECT * FROM deal_alert ORDER BY created_at DESC LIMIT 200")
-        return {"deals": rows, "unseen": sum(1 for r in rows if not r["seen_at"])}
+        rows = s.repo.query(f"SELECT * FROM deal_alert ORDER BY created_at DESC LIMIT {self.DEALS_SHOWN}")
+        # every unseen deal, not just those in the newest 200 (the badge was capped by the window, GB-116)
+        n = s.repo.one("SELECT COUNT(*) n FROM deal_alert WHERE seen_at IS NULL")["n"]
+        return {"deals": rows, "unseen": n}
+
+    DEALS_SHOWN = 200
 
     def deals_seen(self, s, q, b):
+        """Mark seen the deals the Alerts page showed (`keys`), never older ones it didn't (GB-116 /
+        APP-016). Without `keys` (an older page): the newest DEALS_SHOWN, which is what it showed."""
+        d = _json(b) or {}
+        keys = d.get("keys")
+        if keys is not None and (not isinstance(keys, list) or not all(isinstance(k, str) for k in keys)):
+            raise bad("keys", "keys must be a list of deal keys")
         with self.write_lock:
-            s.repo.conn.execute("UPDATE deal_alert SET seen_at=? WHERE seen_at IS NULL", (self.clock(),))
+            if keys is None:
+                s.repo.conn.execute(
+                    "UPDATE deal_alert SET seen_at=? WHERE seen_at IS NULL AND alert_key IN "
+                    f"(SELECT alert_key FROM deal_alert ORDER BY created_at DESC LIMIT {self.DEALS_SHOWN})", (self.clock(),))
+            else:
+                for i in range(0, min(len(keys), 1000), 400):
+                    part = keys[i:i + 400]
+                    s.repo.conn.execute(f"UPDATE deal_alert SET seen_at=? WHERE seen_at IS NULL AND alert_key IN "
+                                        f"({','.join('?' * len(part))})", (self.clock(), *part))
             s.repo.commit()
         return {"ok": True}
 
@@ -1330,10 +1370,11 @@ class App:
         cur = settings(s.repo)
         for k in ("enabled", "mac", "discord", "buy_signals", "vendor_flips", "price_alerts", "undercuts"):
             if k in d:
-                cur[k] = bool(d[k])
+                cur[k] = as_bool(d[k], k)                 # bool("no") was True (GB-114)
         if "min_profit" in d:
-            v = d["min_profit"]
-            cur["min_profit"] = max(0, v if isinstance(v, int) else (parse_money(str(v)) or DEFAULTS["min_profit"]))
+            # 400 naming the field for "zz" (was a 500); "0" is a valid amount, not "use the default"
+            v = as_money(d["min_profit"], "min_profit")
+            cur["min_profit"] = DEFAULTS["min_profit"] if v is None else v
         self._user_write(s, lambda: set_settings_atomic(s.repo, {"alerts": cur}), "alert settings")
         return cur
 
@@ -1366,15 +1407,14 @@ class App:
 
     def guide_state(self, s, q, b):
         d = _json(b)
-        gph = d.get("user_gph")
-        if gph not in (None, ""):
-            gph = gph if isinstance(gph, int) else parse_money(str(gph))
-        else:
-            gph = None
+        gph = as_money(d.get("user_gph"), "user_gph")          # "zz" was a 500 (GB-114)
+        state = choice(d.get("state"), "state", ("new", "saved", "tried", "hidden"))
+        status = choice(d.get("status"), "status", ("active", "caution", "exploit_banned", "nerfed", "unreviewed"))
+        notes = as_str(d.get("notes"), "notes", max_len=100_000)
         try:
             with self.write_lock:
-                return s.set_guide_state(str(d.get("guide_id", "")), state=d.get("state"), notes=d.get("notes"),
-                                         user_gph=gph, status=d.get("status"))
+                return s.set_guide_state(str(d.get("guide_id", "")), state=state, notes=notes,
+                                         user_gph=gph, status=status)
         except ValueError as e:
             raise ApiError(400, str(e)) from None
 
@@ -1438,7 +1478,7 @@ class App:
         from .. import posting
         try:
             rules = posting.validate(_json(b))
-        except (ValueError, TypeError) as e:
+        except (ValueError, TypeError, AttributeError, OverflowError) as e:      # a list where an object goes (GB-114)
             raise ApiError(400, str(e)) from None
         with self.write_lock:
             s.repo.set_setting(posting.SETTING, rules)
@@ -1449,7 +1489,7 @@ class App:
         from .. import posting
         try:
             v = posting.sniper_validate(_json(b), self.clock())
-        except (ValueError, TypeError) as e:
+        except (ValueError, TypeError, OverflowError) as e:                     # "inf" (GB-114)
             raise ApiError(400, str(e)) from None
         with self.write_lock:
             s.repo.set_setting(posting.SNIPER_SETTING, v)
@@ -1463,16 +1503,20 @@ class App:
         try:
             day = datetime.date.fromisoformat(str(d["date"])).toordinal() - datetime.date(1970, 1, 1).toordinal()
             name = str(d["name"]).strip()[:120]
-            cats = [c for c in (d.get("categories") or ["raid_consumables", "consumable_mats"]) if c in CATEGORIES]
+            raw = d.get("categories") or ["raid_consumables", "consumable_mats"]
+            if not isinstance(raw, list):
+                raise ValueError("categories must be a list")
+            cats = [c for c in raw if isinstance(c, str) and c in CATEGORIES]
             if not name or not cats:
                 raise ValueError("a name and at least one category are needed")
-        except (KeyError, ValueError) as e:
+            note = as_str(d.get("note") or None, "note", max_len=10_000)
+        except (KeyError, ValueError, OverflowError) as e:
             raise ApiError(400, f"bad event: {e}") from None
         with self.write_lock:
             recurs = f"weekly:{datetime.date.fromisoformat(str(d['date'])).weekday()}" if d.get("weekly") else None
             s.repo.conn.execute("INSERT INTO content_event (name, day, categories, note, source, created_at, recurs) "
                                 "VALUES (?,?,?,?,?,?,?)",
-                                (name, day, ",".join(cats), (d.get("note") or "")[:300] or None, "you", self.clock(), recurs))
+                                (name, day, ",".join(cats), (note or "")[:300] or None, "you", self.clock(), recurs))
             s.repo.commit()
         return {"ok": True}
 
@@ -1659,7 +1703,7 @@ class App:
         for (fname, line, func), (cc, nc, tt, ct, _) in st.stats.items():
             short = fname.split("goldintel/")[-1] if "goldintel/" in fname else fname.rsplit("/", 1)[-1]
             rows.append({"fn": f"{short}:{line} {func}", "calls": nc, "own_s": round(tt, 3), "total_s": round(ct, 3)})
-        top = int(q.get("top") or 40)
+        top = _int(q, "top", 40) or 40
         by_total = sorted((r for r in rows if "goldintel" in r["fn"] or "/" in r["fn"] or r["fn"].startswith(("services", "market", "crafting", "flipping"))),
                           key=lambda r: -r["total_s"])[:top]
         by_own = sorted(rows, key=lambda r: -r["own_s"])[:20]
@@ -1822,7 +1866,8 @@ class App:
         b = _json(b) or {}
         raw = b.get("items") if isinstance(b.get("items"), list) else []
         items = [{"rid": int(w["rid"]), "n": max(1, min(10_000, int(w["n"])))} for w in raw
-                 if isinstance(w, dict) and str(w.get("rid", "")).isdigit() and str(w.get("n", "")).isdigit()][:200]
+                 if isinstance(w, dict) and all(str(w.get(k, "")).isascii() and str(w.get(k, "")).isdigit()
+                                                and len(str(w.get(k, ""))) <= 12 for k in ("rid", "n"))][:200]
         self._user_write(s, lambda: set_settings_atomic(
             s.repo, {"shopping.list": items, "shopping.craft": bool(b.get("craft", True))}), "shopping list")
         if App.datafile_worker:
@@ -1881,7 +1926,7 @@ class App:
         from ..sources.own_sync import SETTING
         d = _json(b) or {}
         if "enabled" in d:
-            s.repo.set_setting(SETTING, bool(d["enabled"]))
+            s.repo.set_setting(SETTING, as_bool(d["enabled"], "enabled"))     # bool("no") was True (APP-009)
             s.repo.commit()
         started = False
         if d.get("run_now") and App.db_path:
@@ -1904,7 +1949,7 @@ class App:
     def chat(self, s, q, b):
         d = _json(b)
         prof = d.get("profile", "balanced")
-        if prof not in PROFILES:
+        if not isinstance(prof, str) or prof not in PROFILES:
             raise ApiError(400, "unknown profile")
         try:
             prov = provider_from_settings(s.repo)
@@ -2162,12 +2207,16 @@ def make_handler(app: App, token: str | None, local_only: bool = True, auth="aut
                     seen_at = float(self.headers.get("X-GI-Seen") or "") / 1000
                 except ValueError:
                     seen_at = None
+                loc = getattr(app, "local", None)
+                if loc is not None:
+                    loc.built_at = None
                 out = app.dispatch(method, path, q, body, seen_at=seen_at)
                 data = json.dumps(out, default=str).encode()
-                self._send(200, data)
+                built = getattr(loc, "built_at", None)           # a cached page: when it was built (GB-039)
+                self._send(200, data, headers={"X-GI-Built-At": str(int(built * 1000))} if built else None)
                 App.note_timing(method, path, time.monotonic() - t0, len(data))
             except ApiError as e:
-                self._send(e.status, json.dumps({"error": str(e)}).encode())
+                self._send(e.status, json.dumps({"error": str(e), **({"field": e.field} if e.field else {})}).encode())
             except (TimeoutError, ConnectionError):        # slow or vanished client (handler timeout)
                 log.info("client gone on %s %s", method, path)
             except Exception:  # noqa: BLE001
@@ -2623,7 +2672,7 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
         if hub_is_fresh(repo, now()) and (client is None or own_sync_enabled(repo)):
             # the shared repo is delivering: fetch only your own houses, and only those it left behind
             out = own_sync_once(repo, client, now)
-            repo.set_setting("last_scheduled_sync", out)
+            repo.set_setting("last_scheduled_sync", {**out, "at": out.get("at") or now()} if isinstance(out, dict) else out)
             return out
         svc = Services(repo, now)
         client = client or BlizzardClient(os.environ.get("GOLDINTEL_REGION", "us"))

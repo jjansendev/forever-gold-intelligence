@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Protocol, Sequence
 
-from ..market.history import DAY_MS, HistoryService
+from ..market.history import HistoryService
 from ..models import make_item_key
 
 
@@ -97,29 +97,6 @@ class SellQuoteProvider:
     def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
         return _point(self.model.sell_price(make_item_key(item_id, variant), median_min_days=self.min_days,
                                             allow_stale=self.allow_stale, last_seen_alone=self.last_alone))
-
-
-class LastSeenProvider:
-    """Last resort for estimates: the item's last market value, even if older than 'current', up to
-    `max_age_ms`. Says how old it is; its confidence decays with that age (market/quote.score)."""
-    def __init__(self, history: HistoryService, market_id: str, now: int, max_age_ms: int = 14 * DAY_MS,
-                 model=None) -> None:
-        self.h, self.market_id, self.now, self.max_age = history, market_id, now, max_age_ms
-        self.model = _model(history, market_id, now, model)
-
-    def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
-        a = self.model.analysis(make_item_key(item_id, variant))
-        if not a.last_value or not a.observed_at or self.now - a.observed_at > self.max_age:
-            return None
-        from ..market.quote import PriceQuote
-        flags = ("stale",) if not a.live else ()
-        conf, parts = self.model._score(a, "last_seen", a.observed_at, flags)
-        age = max(0, self.now - a.observed_at) // 1000
-        note = f"last seen {age / 3600:.0f}h ago"
-        q = PriceQuote(int(a.last_value), "last_seen", "buy", a.observed_at, age, conf, flags, a.source, note,
-                       a.days_of_history, a.hist_median_30d, int(a.last_value), a.observed_at, None,
-                       a.listings, a.units, (note,), parts)
-        return PricePoint(int(a.last_value), "last_seen", a.source or "?", a.observed_at, conf, (note,), q)
 
 
 class HistoricalProvider:

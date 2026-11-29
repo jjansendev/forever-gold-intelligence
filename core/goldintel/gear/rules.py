@@ -190,10 +190,6 @@ def ingame_key(key: str, value) -> str:
     return INGAME_STAT.get(key, key)
 
 
-def _w(**kw) -> dict:
-    return kw
-
-
 _MELEE = dict(str=1.0, agi=0.7, sta=0.3, ap=0.5, crit=14, hit=15, armor=0.005, dps=7, rdps=0.3)
 _TANK = dict(sta=1.0, armor=0.06, def_=1.5, dodge=12, parry=10, block=5, blockval=0.3, str=0.5, agi=0.6, hit=6, dps=2)
 _CASTER = dict(sp=1.0, int=0.4, spi=0.15, sta=0.2, spellhit=12, spellcrit=9, mp5=1.0, rdps=0.5)

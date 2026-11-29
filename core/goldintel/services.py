@@ -305,6 +305,11 @@ class Services:
             "sources": last_batches,
             "diagnostics": self.repo.query("SELECT * FROM addon_diagnostic ORDER BY check_name"),
             "quality_issues": self.repo.query("SELECT kind, COUNT(*) n FROM data_quality_issue GROUP BY kind"),
+            # rows imports refused in the last 7 days, by reason (ingest_rejection was write-only, GB-099)
+            "recent_rejections": self.repo.query(
+                """SELECT r.reason, COUNT(*) n, MAX(b.observed_at) last_at FROM ingest_rejection r
+                   JOIN ingest_batch b ON b.batch_id = r.batch_id WHERE b.observed_at >= ?
+                   GROUP BY r.reason ORDER BY n DESC LIMIT 10""", (self.clock() - 7 * 86_400_000,)),
             "attribution": {"everloot": self.repo.get_setting("attribution.everloot")},
             "last_addon_import": self.repo.get_setting("last_addon_import"),
             "ahfyi_backfill": self.repo.get_setting("ahfyi_backfill"),
@@ -417,15 +422,18 @@ class Services:
     # ── quick lookups ───────────────────────────────────────────────────────
     def item_names(self, q: str, market_id: str | None = None, limit: int = 12) -> list[dict]:
         """Autocomplete: items whose name contains q (or the id), ones priced at this house first."""
-        q = (q or "").strip()
-        if len(q) < 2 and not q.isdigit():
+        q = (q or "").strip()[:100]
+        # an id only for ASCII digits that fit an item id: '²' passed isdigit() and int() raised, 30 digits
+        # overflowed the SQLite bind (SVC-006 / GB-114)
+        qid = int(q) if q.isascii() and q.isdigit() and len(q) <= 10 else -1
+        if len(q) < 2 and qid < 0:
             return []
         rows = self.repo.query(
             """SELECT i.item_id, i.name, i.quality,
                       EXISTS(SELECT 1 FROM price_daily p WHERE p.market_id=? AND p.item_key=CAST(i.item_id AS TEXT)) priced
                FROM item i WHERE i.name LIKE ? OR i.item_id=?
                ORDER BY priced DESC, (i.name LIKE ?) DESC, length(i.name) LIMIT ?""",
-            (market_id or "", f"%{q}%", int(q) if q.isdigit() else -1, f"{q}%", int(limit)))
+            (market_id or "", f"%{q}%", qid, f"{q}%", int(limit)))
         out = [{"item_id": r["item_id"], "name": r["name"], "quality": r["quality"], "priced": bool(r["priced"])} for r in rows]
         if len(out) < limit:
             # Forever's own item data (recipe database download) knows items no scan or addon has named yet
@@ -435,7 +443,7 @@ class Services:
                               EXISTS(SELECT 1 FROM price_daily p WHERE p.market_id=? AND p.item_key=CAST(c.item_id AS TEXT)) priced
                        FROM catalog_item c WHERE (c.name LIKE ? OR c.item_id=?) AND c.name IS NOT NULL
                        ORDER BY priced DESC, (c.name LIKE ?) DESC, length(c.name) LIMIT ?""",
-                    (market_id or "", f"%{q}%", int(q) if q.isdigit() else -1, f"{q}%", int(limit))):
+                    (market_id or "", f"%{q}%", qid, f"{q}%", int(limit))):
                 if r["item_id"] not in have and len(out) < limit:
                     out.append({"item_id": r["item_id"], "name": r["name"], "quality": r["quality"], "priced": bool(r["priced"])})
         return out
@@ -639,10 +647,6 @@ class Services:
         if _cache is not None:
             _cache[item_id] = v
         return v
-
-    def buy_quote(self, market_id: str, item_id, now: int | None = None):
-        """The shared buy-side PriceQuote of one item (market/quote.py)."""
-        return TrustModel(self.repo, self.h, market_id, now if now is not None else self.clock()).buy_price(item_id)
 
     def sell_quote(self, market_id: str, item_id, now: int | None = None):
         """The shared sell-side PriceQuote of one item (market/quote.py)."""
@@ -902,6 +906,8 @@ class Services:
         """short_history None = the saved choice (Flipping page toggle; the addon's Deals tab follows it)."""
         import re
         from collections import Counter
+        if not isinstance(strategy, str) or strategy not in STRATEGIES:     # was a KeyError (SVC-010 / GB-114)
+            raise ValueError(f"unknown strategy {strategy!r}; one of {', '.join(STRATEGIES)}")
         st = STRATEGIES[strategy]
         if short_history is None:
             short_history = bool(self.repo.get_setting("flip.short_history", False))
@@ -1595,14 +1601,26 @@ class Services:
         if not re.match(r"^https://", url):
             raise ValueError("link must start with https://")
         vid = video_id(url)
-        gid = f"yt:{vid}" if vid else "web:" + re.sub(r"[^a-z0-9]+", "-", url.lower())[8:90]
+        # GB-180 / SVC-005: the id was a slug cut to [8:90] (2 host characters lost, the rest past 90 ignored,
+        # '_' == '-'), so page 2 of a forum thread collided with page 1 and INSERT OR IGNORE dropped it while
+        # the call returned page 1 as if saved. Now: a readable slug plus a hash of the whole URL.
+        import hashlib
+        slug = re.sub(r"[^a-z0-9]+", "-", re.sub(r"^https://(www\.)?", "", url.lower())).strip("-")[:60]
+        gid = f"yt:{vid}" if vid else f"web:{slug}-{hashlib.sha1(url.encode('utf-8')).hexdigest()[:10]}"
+        old = self.repo.one("SELECT * FROM guide WHERE guide_id=? OR (url=? AND origin='user')", (gid, url))
+        if old is not None:
+            # already in the library (yours, or a curated guide with this video): say so, and save it if it isn't
+            if old["user_state"] in (None, "new"):
+                self.repo.conn.execute("UPDATE guide SET user_state='saved' WHERE guide_id=?", (old["guide_id"],))
+                self.repo.commit()
+            return {**(self.repo.one("SELECT * FROM guide WHERE guide_id=?", (old["guide_id"],)) or {}), "already": True}
         title = (title or "").strip() or url
         self.repo.conn.execute(
-            """INSERT OR IGNORE INTO guide (guide_id, kind, title, url, category, status, details_json, origin, added_at,
-                                            user_state) VALUES (?,?,?,?,?,'unreviewed','{}','user',?,'saved')""",
+            """INSERT INTO guide (guide_id, kind, title, url, category, status, details_json, origin, added_at,
+                                  user_state) VALUES (?,?,?,?,?,'unreviewed','{}','user',?,'saved')""",
             (gid, "video" if vid else "article", title[:300], url, category or guess_category(title), self.clock()))
         self.repo.commit()
-        return self.repo.one("SELECT * FROM guide WHERE guide_id=?", (gid,))
+        return {**(self.repo.one("SELECT * FROM guide WHERE guide_id=?", (gid,)) or {}), "already": False}
 
     # ── farming routes ──────────────────────────────────────────────────────
     def _valuer(self, market_id):

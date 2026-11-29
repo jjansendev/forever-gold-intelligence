@@ -193,7 +193,7 @@ const actTag = (text = "actual") => h("span", { class: "tag-act", title: "Record
 // memory until you click "New prices — refresh" (the version you're looking at changes) or you save
 // something that changes them. After 3 minutes the kept copy is still shown at once while a fresh
 // one loads in the background for next time. Pages never change content by themselves.
-const CLIENT_CACHEABLE = /^\/api\/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|shopping-list|best-days|hours|my-items|scorecard|briefing|meta|guides|sales|signals)(\/|\?|$)/;
+const CLIENT_CACHEABLE = /^\/api\/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|shopping-list|hours|my-items|scorecard|briefing|meta|guides|sales|signals)(\/|\?|$)/;
 // Saving these changes no page (same list as the server's NO_INVALIDATE), so they keep the cache.
 const KEEPS_CACHE = /^\/api\/(shopping-list\/save|cart(\/recheck)?|deals\/seen|addon-data|app-update\/(check|seen|install|auto|channel)|backups\/(create|keep)|craft-plan(\/clear)?)(\?|$)/;
 const clientCache = new Map();
@@ -211,25 +211,42 @@ async function api(path, opts = {}) {
     const hit = clientCache.get(path);
     if (hit && hit.ver === ver) {
       const age = Date.now() - hit.at;
-      if (age < CLIENT_TTL_MS) return structuredClone(hit.data);
+      // a kept copy's data ages move on by the time it has been kept (GB-039): "18 min ago" stays true
+      if (age < CLIENT_TTL_MS) return shiftAges(structuredClone(hit.data), age / 1000);
       if (age < CLIENT_STALE_MS) {
         if (!hit.refreshing) {
           hit.refreshing = true;
-          apiFetch(path, opts).then((data) => clientCache.set(path, { ver, at: Date.now(), data: structuredClone(data) }))
+          const meta = {};
+          apiFetch(path, { ...opts, meta }).then((data) => clientCache.set(path, { ver, at: Date.now(), built: meta.builtAt, data: structuredClone(data) }))
             .catch(() => { hit.refreshing = false; });
         }
-        return structuredClone(hit.data);
+        return shiftAges(structuredClone(hit.data), age / 1000);
       }
     }
   } else if (method !== "GET" && !KEEPS_CACHE.test(path)) {
     clientCacheClear();
   }
-  const data = await apiFetch(path, opts);
+  const meta = {};
+  const data = await apiFetch(path, { ...opts, meta });
   if (cacheable) {
     if (clientCache.size > 80) clientCache.delete(clientCache.keys().next().value);
-    clientCache.set(path, { ver, at: Date.now(), data: structuredClone(data) });
+    clientCache.set(path, { ver, at: Date.now(), built: meta.builtAt, data: structuredClone(data) });
   }
   return data;
+}
+// Every `age` / `age_s` (seconds since the price was seen) in a page, moved on by `secs` (GB-039). The
+// server does the same for its cached copies when it serves them (api/ages.py; their build time comes
+// in the X-GI-Built-At header), so a page kept here or there never shows an age frozen at build time.
+function shiftAges(o, secs, depth = 0) {
+  secs = Math.floor(secs);
+  if (!(secs > 0) || depth > 12 || o === null || typeof o !== "object") return o;
+  if (Array.isArray(o)) { for (let i = 0; i < o.length; i++) o[i] = shiftAges(o[i], secs, depth + 1); return o; }
+  for (const k of Object.keys(o)) {
+    const v = o[k];
+    if ((k === "age" || k === "age_s") && typeof v === "number") o[k] = v + secs;
+    else if (v && typeof v === "object") shiftAges(v, secs, depth + 1);
+  }
+  return o;
 }
 
 // Per-boot page token (api/httpguard.py): sent on every request, required on writes. A restart (app
@@ -288,6 +305,7 @@ async function apiFetch(path, opts = {}, retried = false) {
   try { data = await res.json(); } catch { data = { error: "invalid response" }; }
   if (res.status === 403 && data.code === "csrf" && !retried) { await pageToken(true); return apiFetch(path, opts, true); }
   if (!res.ok) { const err = new Error(data.error || ("HTTP " + res.status)); err.status = res.status; err.field = data.field; err.code = data.code; throw err; }
+  if (opts.meta) opts.meta.builtAt = +(res.headers && res.headers.get("X-GI-Built-At")) || null;
   return data;
 }
 const post = (path, obj) => api(path, { method: "POST", body: JSON.stringify(obj) });
@@ -609,6 +627,39 @@ function toast(text, action) {
   t.classList.add("show");
   clearTimeout(t._timer);
   if (!action) t._timer = setTimeout(() => t.classList.remove("show"), 4000);
+}
+// A control whose change is saved on the server (GB-037 / APP-010). On success `ok(answer)` runs (show
+// the server's state); on failure a toast says it was NOT saved and the control is put back to what the
+// server has (`reload()` -> `set(value)`), or to `prev` when the server can't be reached either.
+// Returns the server's answer, or undefined when the save failed.
+async function saveControl(fn, { ok, set, prev, reload, what } = {}) {
+  let r;
+  try { r = await fn(); } catch (e) {
+    toast(`Not saved${what ? " (" + what + ")" : ""}: ${e.message}`);
+    if (set) { let v = prev; if (reload) { try { v = await reload(); } catch { /* server unreachable: previous value */ } } set(v); }
+    return undefined;
+  }
+  if (ok) { try { await ok(r); } catch (e) { toast("Saved, but the page couldn't show it: " + e.message); } }
+  return r;
+}
+// A card's poll while a job runs (GB-115 / APP-015): it stops when the card has left the page, backs off
+// after each failed request (x2, up to 60 s) and gives up after POLL_MAX_FAILS in a row, saying so on the
+// card. `more(d)` says whether to keep polling after an answer. POLL_SCALE shortens the waits in tests.
+const POLL_MAX_FAILS = 5;
+let POLL_SCALE = 1;
+function pollWhile(el, fetchFn, onData, more, baseMs, _fails = 0, _ms = baseMs) {
+  setTimeout(async () => {
+    if (!el.isConnected) return;
+    let d = null;
+    try { d = await fetchFn(); } catch { d = null; }
+    if (!el.isConnected) return;
+    if (d) { onData(d); if (more(d)) pollWhile(el, fetchFn, onData, more, baseMs); return; }
+    if (_fails + 1 >= POLL_MAX_FAILS) {
+      el.append(h("div", { class: "flag sev-warn poll-stopped" }, "Lost contact with Gold Intel: this card stopped updating. Reload the page to check again."));
+      return;
+    }
+    pollWhile(el, fetchFn, onData, more, baseMs, _fails + 1, Math.min(_ms * 2, 60000));
+  }, _ms * POLL_SCALE);
 }
 function userIsEditing() {
   const a = document.activeElement;
@@ -1282,7 +1333,10 @@ route("events", "Content Events", async (eid) => {
     ...cats.map((c) => h("label", {}, c[1], " " + c[2])), h("button", { class: "primary" }, "Add"), msg),
     h("div", { class: "sub" }, "Events you add can be removed; the built-in ones (raid unlock, fishing tournament, Darkmoon Faire) stay."),
     ...evs.filter((e) => !e.key).map((e) => h("div", { class: "row" }, h("span", {}, `${e.name} (${dayDate(e.day)})`),
-      h("button", { onclick: async () => { await post(`/api/events/${e.event_id}/delete`, {}); render(); } }, "Remove"))));
+      h("button", { onclick: async () => {
+        if (!await confirmBox(`Remove the event "${e.name}" (${dayDate(e.day)})?`, "Remove", { title: "Remove event" })) return;
+        await saveControl(() => post(`/api/events/${e.event_id}/delete`, {}), { what: "remove event", ok: () => render(), set: () => render() });
+      } }, "Remove"))));
   [rise, days].forEach((x) => x.addEventListener("change", load));
   load();
   return h("div", { class: "grid" }, list, out, form);
@@ -1624,12 +1678,21 @@ function itemSignals(key) {
 // ── 4. Flipping ──────────────────────────────────────────────────────────────
 route("flips", "Flipping Opportunities", async () => {
   if (!state.market) return noMarket();
-  const meta = await api("/api/meta");
+  const [meta, saved] = await Promise.all([api("/api/meta"), api("/api/settings").catch(() => ({}))]);
   const fs = store.get("flip.filters", { strategy: "balanced", minProfit: "", minRoi: "", maxRisk: "high", minConf: "", short: false });
+  // the app's copy wins (deal alerts and the Overview briefing use it, GB-122); this browser's is the fallback
+  if (saved.flip_strategy && meta.strategies[saved.flip_strategy]) fs.strategy = saved.flip_strategy;
+  if (typeof saved["flip.short_history"] === "boolean") fs.short = saved["flip.short_history"];
   const short = h("input", { type: "checkbox", checked: !!fs.short });
   // the addon's Deals tab follows this choice: save it when you change it (never just by viewing)
-  short.addEventListener("change", () => post("/api/settings", { "flip.short_history": short.checked }).catch(() => {}));
+  // a failed save says so and the box goes back to what the addon follows (GB-037)
+  short.addEventListener("change", () => saveControl(() => post("/api/settings", { "flip.short_history": short.checked }), {
+    what: "Short history", set: (v) => { short.checked = !!v; load(); }, prev: !short.checked,
+    reload: async () => (await api("/api/settings"))["flip.short_history"] }));
   const strat = h("select", {}, Object.keys(meta.strategies).map((s) => h("option", { value: s, selected: s === fs.strategy }, s)));
+  // your strategy is saved in the app: deal alerts and the briefing follow it (GB-122)
+  strat.dataset.saved = saved.flip_strategy || "balanced";
+  strat.addEventListener("change", () => saveFlipStrategy(strat));
   const minProfit = h("input", { type: "text", placeholder: "e.g. 5g", value: fs.minProfit });
   const minRoi = h("input", { type: "number", step: "1", placeholder: "%", value: fs.minRoi });
   const maxRisk = h("select", {}, ["low", "medium", "high"].map((r) => h("option", { value: r, selected: r === fs.maxRisk }, r)));
@@ -1686,7 +1749,11 @@ route("flips", "Flipping Opportunities", async () => {
   }
   [strat, maxRisk, short].forEach((x) => x.addEventListener("change", load));
   // capital planner
+  // bankroll and reserve are kept in the app too (settings capital / reserve, GB-160): another browser or the
+  // Mac app starts from what you entered last; this browser's copy is the fallback
   const cp = store.get("capital", { bankroll: "", reserve: "", risk: "medium" });
+  if (!cp.bankroll && saved.capital) cp.bankroll = fmtGold(saved.capital);
+  if (!cp.reserve && saved.reserve) cp.reserve = fmtGold(saved.reserve);
   const bank = h("input", { type: "text", placeholder: "e.g. 50g", value: cp.bankroll });
   const reserve = h("input", { type: "text", placeholder: "e.g. 10g", value: cp.reserve });
   const risk = h("select", {}, ["low", "medium", "high"].map((r) => h("option", { value: r, selected: r === cp.risk }, r)));
@@ -1694,6 +1761,7 @@ route("flips", "Flipping Opportunities", async () => {
   async function runPlan(e) {
     e.preventDefault();
     store.set("capital", { bankroll: bank.value, reserve: reserve.value, risk: risk.value });
+    saveCapital(bank.value, reserve.value);
     plan.replaceChildren(loading());
     try {
       const p = await post("/api/capital-plan?" + mq(), { bankroll: bank.value || "0", reserve: reserve.value || "0", risk_tolerance: risk.value, strategy: strat.value });
@@ -1716,6 +1784,20 @@ route("flips", "Flipping Opportunities", async () => {
     h("p", { class: "note" }, "* Days to sell assumes you capture 25% of estimated demand (or your measured share: item page, Your sales at this house). Resale is anchored to the 30-day median, never to a current spike."));
 });
 
+// the capital planner's amounts, kept in the app (settings capital / reserve); a failed save only says so
+function saveCapital(bankroll, reserve) {
+  const body = {};
+  if (bankroll.trim()) body.capital = bankroll.trim();
+  if (reserve.trim()) body.reserve = reserve.trim();
+  if (!Object.keys(body).length) return Promise.resolve(undefined);
+  return saveControl(() => post("/api/settings", body), { what: "bankroll and reserve" });
+}
+function saveFlipStrategy(sel) {
+  const prev = sel.dataset.saved || null;
+  return saveControl(() => post("/api/settings", { flip_strategy: sel.value }), { what: "strategy for alerts",
+    ok: (x) => { sel.dataset.saved = x.flip_strategy || sel.value; },
+    set: (v) => { if (v) sel.value = v; }, prev, reload: async () => (await api("/api/settings")).flip_strategy });
+}
 // sales/day for display: whole numbers once it's 100+, one decimal below
 const perDay = (v) => v == null ? "n/a" : v >= 100 ? Math.round(v).toLocaleString() : String(Math.round(v * 10) / 10);
 // Demand marker: level pill + units/day; tooltip says how it was measured and days to sell.
@@ -2129,7 +2211,7 @@ function cartCard(onlyGroup) {
     checking = false; Cart.changed();
   }
   function paint() {
-    const items = Cart.items.filter((c) => !onlyGroup || c.group === onlyGroup || true);
+    const items = Cart.items.filter((c) => !onlyGroup || c.group === onlyGroup);   // `|| true` made onlyGroup dead (GB-117)
     if (!items.length) { el.replaceChildren(onlyGroup ? "" : h("div", { class: "card empty" }, "Your cart is empty. Use + Cart on Flipping, Neutral ⇄ Faction, Swing Trades, Content Events, Crafting Profits, Profession Shuffles, Vendor Flips or an item page.")); return; }
     const left = (c) => Math.max(0, c.q - (c.bought || 0));
     const cost = items.filter((c) => c.from !== "vendor").reduce((a, c) => a + c.max * left(c), 0);
@@ -2174,7 +2256,7 @@ function cartCard(onlyGroup) {
           { key: "price", label: "Price", num: true, tip: "The unit price this line was planned on", render: (c) => c.price ? money(c.price) : h("span", { class: "sub" }, "–") },
           { key: "seen", label: "Price age", sortVal: (c) => (c.check && c.check.seen) || c.seen || 0, tip: "When that price was observed (the latest data after a re-check)", render: priceAge },
           { key: "max", label: "Pay up to", num: true, render: (c) => money(c.max) },
-          { key: "cost", label: "Max cost", num: true, sortVal: (c) => c.max * c.q, render: (c) => money(c.max * left(c)) },
+          { key: "cost", label: "Max cost", num: true, sortVal: (c) => c.max * left(c), render: (c) => money(c.max * left(c)) },   // sorts on what it shows (GB-117)
           { key: "sell", label: "Sell at", num: true, render: (c) => c.sell ? money(c.sell) : "" },
           { key: "profit", label: "Exp. profit", num: true, sortVal: lineProfit, tip: "Expected profit for the units still to buy, from the page that added the line (or an estimate: sell price after the AH cut minus the price). A shuffle's whole profit sits on its main input.",
             render: (c) => { const p = lineProfit(c); if (p === null) return h("span", { class: "sub", title: g === "shuffle" || g === "craft" ? "Part of a plan: its profit is counted on the plan's main line / the Crafting page" : "No sale price for this line" }, "–");
@@ -2296,10 +2378,51 @@ function craftProfitCell(r) {
 // a saved plan's line: its data was this old when saved, and the plan has aged since
 const savedAge = (x, p) => ({ age: x.age == null || !p.saved_at ? (p.saved_at ? (Date.now() - p.saved_at) / 1000 : null) : x.age + (Date.now() - p.saved_at) / 1000,
   why: "Prices from when you saved the plan." });
+// Your own reagent costs (setting user_costs, {item id: copper per unit}), used by Crafting's "My acquisition
+// costs" before the AH price (GB-123 / decision 14). Names come from the item finder, kept in this browser.
+async function userCostCount() {
+  try { return Object.keys((await api("/api/settings")).user_costs || {}).length; } catch { return 0; }
+}
+function userCostsCard(settings) {
+  let costs = { ...(settings.user_costs || {}) };
+  const names = store.get("costs.names", {});
+  const body = h("div"), msg = h("span", { class: "note" });
+  const save = (next, what) => saveControl(() => post("/api/settings", { user_costs: next }), { what,
+    ok: (x) => { costs = { ...(x.user_costs || {}) }; paint(); msg.textContent = "Saved."; },
+    set: (v) => { costs = { ...(v || {}) }; paint(); }, prev: { ...costs }, reload: async () => (await api("/api/settings")).user_costs });
+  function paint() {
+    const ids = Object.keys(costs).sort((a, b) => (names[a] || a).localeCompare(names[b] || b));
+    body.replaceChildren(ids.length ? table([
+      { key: "id", label: "Item", render: (r) => h("span", {}, qname(names[r.id] || null, null, r.id), h("span", { class: "sub" }, " #" + r.id)) },
+      { key: "cost", label: "Your cost each", num: true, render: (r) => h("input", { type: "text", value: fmtGold(r.cost), style: { width: "90px" }, "data-cost": r.id,
+        onchange: (e) => save({ ...costs, [r.id]: e.target.value.trim() }, "cost of " + (names[r.id] || "item " + r.id)) }) },
+      { key: "x", label: "", render: (r) => h("button", { title: "Remove", onclick: () => { const next = { ...costs }; delete next[r.id]; save(next, "remove cost"); } }, "✕") }],
+      ids.map((id) => ({ id, cost: costs[id] })), { id: "usercosts", limit: 500 })
+      : h("p", { class: "note" }, "No costs yet. Add the reagents you farm or buy cheaper than the AH; Crafting Profits then offers “My acquisition costs”."));
+  }
+  const price = h("input", { type: "text", placeholder: "e.g. 1g 50s", style: { width: "90px" } });
+  let picked = null;
+  const pickedEl = h("span", { class: "sub" });
+  const picker = itemPicker((it) => { picked = it; pickedEl.textContent = (it.name || "item") + " #" + it.item_id; });
+  const add = h("button", { onclick: () => {
+    if (!picked) { msg.textContent = "Pick an item first."; return; }
+    if (!price.value.trim()) { msg.textContent = "Enter what one costs you."; return; }
+    if (picked.name) { names[picked.item_id] = picked.name; store.set("costs.names", names); }
+    save({ ...costs, [picked.item_id]: price.value.trim() }, "add cost").then((x) => { if (x) { price.value = ""; picked = null; pickedEl.textContent = ""; } });
+  } }, "Add");
+  paint();
+  return card(["My acquisition costs", info("What a reagent really costs you (farmed, bought cheaper, made yourself). Crafting Profits uses it with “My acquisition costs”; items without one are priced from the AH as usual.")],
+    body, h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap", marginTop: "6px" } }, picker, pickedEl, price, add, msg));
+}
 route("crafting", "Crafting Profits", async () => {
   if (!state.market) return noMarket();
   const ch = await charSelect("craft.char");
-  const method = h("select", {}, [["current", "Current AH cost"], ["historical", "30-day median cost"], ["user", "My acquisition costs"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("craft.method", "current") }, l)));
+  // "My acquisition costs" only once you have entered some (Settings -> My acquisition costs): with none it
+  // priced exactly like "Current AH cost" under another label (GB-123, decision 14)
+  const myCosts = await userCostCount();
+  const methods = [["current", "Current AH cost"], ["historical", "30-day median cost"], ...(myCosts ? [["user", `My acquisition costs (${myCosts})`]] : [])];
+  const wantMethod = store.get("craft.method", "current");
+  const method = h("select", {}, methods.map(([v, l]) => h("option", { value: v, selected: v === (methods.some((m) => m[0] === wantMethod) ? wantMethod : "current") }, l)));
   const capital = h("input", { type: "text", placeholder: "e.g. 500g", value: store.get("craft.capital", ""), style: { width: "90px" } });
   const sellDays = h("select", {}, [[1, "1 day"], [3, "3 days"], [7, "a week"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("craft.selldays", 3) }, l)));
   const maxShare = h("input", { type: "number", min: 5, max: 100, step: 5, value: store.get("craft.share", 50), style: { width: "60px" } });
@@ -2893,7 +3016,8 @@ route("routes", "Farming Routes", async () => {
       h("span", { class: "pill ok" }, "in game"),
       h("span", {}, `${a.name} · ${a.stops} stops · set ${age(a.set_at)}`),
       h("span", { class: "note" }, "In WoW: Save now (or /reload), then /gi route or the Route tab. The route also shows on your world map."),
-      h("button", { style: { marginLeft: "auto" }, onclick: async () => { await post("/api/farming/route/active", { clear: true }); paintActive(); } }, "Stop showing")));
+      h("button", { style: { marginLeft: "auto" }, onclick: () => saveControl(() => post("/api/farming/route/active", { clear: true }),
+        { what: "stop showing", ok: () => paintActive(), set: () => paintActive() }) }, "Stop showing")));
   }
   paintActive();
   return h("div", { class: "grid" }, activeBar,
@@ -3391,6 +3515,7 @@ async function paintAppUpdate(again = true) {
   el.onclick = () => installAppUpdate(u.latest, u);
 }
 
+const dealsToMarkSeen = (deals) => (deals || []).filter((r) => !r.seen_at).map((r) => r.alert_key);
 async function paintDealBadge() {
   try {
     const d = await api("/api/deals");
@@ -3403,8 +3528,12 @@ async function paintDealBadge() {
 }
 route("alerts", "Alerts", async () => {
   const d = await api("/api/deals");
-  if (d.unseen) { post("/api/deals/seen", {}).then(paintDealBadge).catch(() => {}); }
+  // only the deals shown here are marked seen (GB-116): older unseen ones beyond the newest 200 stay unseen
+  const shownUnseen = dealsToMarkSeen(d.deals);
+  if (shownUnseen.length) { post("/api/deals/seen", { keys: shownUnseen }).then(paintDealBadge).catch(() => {}); }
+  const older = d.unseen - shownUnseen.length;
   return h("div", { class: "grid" },
+    older > 0 ? h("p", { class: "note" }, `${older} older unseen deal(s) aren't shown (the newest ${d.deals.length} are); they stay unseen.`) : null,
     h("p", { class: "note" }, "Deals found as soon as new data arrives (shared data, Blizzard sync or your addon save), announced once: BUY signals, your price alerts, AH listings below vendor price, vendor items that beat the AH, and your own auctions that someone undercut. New ones also arrive as a desktop notification (and on Discord if you set it up) — see Settings → Notifications."),
     table([
       { key: "created_at", label: "When", sortVal: (r) => r.created_at, render: (r) => h("span", { class: r.seen_at ? "" : "unseen" }, age(r.created_at)) },
@@ -3472,10 +3601,11 @@ function dbCompactCard() {
         + "Lookups already use the narrow index built at start-up.") : "",
       d.requested ? h("div", { class: "sub" }, "Compacting… background imports and syncs are paused until it finishes"
         + (d.workers_paused ? " (paused now)" : "") + "; your own saves wait their turn and are retried. This card updates when it's done.")
-        : h("button", { onclick: async () => { load(await post("/api/db-compact", {})); poll(); } }, "Compact database now"),
+        : h("button", { onclick: () => saveControl(() => post("/api/db-compact", {}), { what: "Compact", ok: (x) => { load(x); poll(); },
+            set: () => load(), prev: null }) }, "Compact database now"),
       last || "");
   }
-  function poll() { setTimeout(async () => { const d = await apiFetch("/api/db-compact").catch(() => null); if (d) load(d); if (!d || d.requested) poll(); }, 10000); }
+  function poll() { pollWhile(body, () => apiFetch("/api/db-compact"), load, (d) => d.requested, 10000); }
   load();
   return card("Compact database", body);
 }
@@ -3511,7 +3641,7 @@ function backupsCard() {
         h("label", {}, "Keep ", keep, " ", h("button", { onclick: async () => { try { load(await post("/api/backups/keep", { keep: Number(keep.value) })); } catch (e) { msg.textContent = e.message; } } }, "Save")),
         msg));
   }
-  function poll() { setTimeout(async () => { const d = await apiFetch("/api/backups").catch(() => null); if (d) load(d); if (!d || d.busy) poll(); }, 3000); }
+  function poll() { pollWhile(body, () => apiFetch("/api/backups"), load, (d) => d.busy, 3000); }
   load();
   return card(["Backups", info("A copy of the database is written before each app update, before a database upgrade, before Compact and once a day, while the app keeps running. Skipped (with a warning here) when free disk is short. Restore replaces the database by a backup after a restart; the current file is kept, renamed.")], body);
 }
@@ -4032,14 +4162,21 @@ function notifyCard() {
   (async () => {
     const c = await api("/api/alert-settings");
     const chk = (k, label) => h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", display: "flex", margin: "4px 0" } },
-      h("input", { type: "checkbox", checked: c[k], onchange: (e) => post("/api/alert-settings", { [k]: e.target.checked }).then(() => toast("Saved.")) }), label);
-    const minp = h("input", { type: "text", value: fmtGold(c.min_profit), style: { width: "90px" }, onchange: (e) => post("/api/alert-settings", { min_profit: e.target.value }).then(() => toast("Saved.")) });
+      h("input", { type: "checkbox", checked: c[k], "data-setting": k, onchange: (e) => { const el = e.target;
+        saveControl(() => post("/api/alert-settings", { [k]: el.checked }), { what: label, ok: (r) => { el.checked = !!r[k]; toast("Saved."); },
+          set: (v) => { el.checked = !!v; }, prev: !el.checked, reload: async () => (await api("/api/alert-settings"))[k] }); } }), label);
+    const minp = h("input", { type: "text", value: fmtGold(c.min_profit), style: { width: "90px" }, "data-setting": "min_profit", onchange: (e) => {
+      const prev = c.min_profit;
+      saveControl(() => post("/api/alert-settings", { min_profit: e.target.value }), { what: "minimum profit",
+        ok: (r) => { c.min_profit = r.min_profit; minp.value = fmtGold(r.min_profit); toast("Saved."); },
+        set: (v) => { minp.value = fmtGold(v); }, prev, reload: async () => (await api("/api/alert-settings")).min_profit }); } });
     body.replaceChildren(chk("enabled", "Look for deals after each scan"), chk("mac", "Desktop notification (Mac or Windows)"),
       chk("discord", c.discord_configured ? "Discord message (webhook saved)" : "Discord message (add the webhook URL under API keys)"),
       chk("buy_signals", "BUY signals"), chk("price_alerts", "My price alerts"), chk("vendor_flips", "Vendor flips"),
       chk("undercuts", "My auctions undercut (once per auction each time it happens)"),
       h("label", { style: { display: "flex", gap: "6px", alignItems: "center" } }, "Minimum vendor-flip profit", minp),
-      h("button", { onclick: async () => { const r = await post("/api/deals/test", {}); toast(r.sent.length ? "Sent to: " + r.sent.join(", ") : "Nothing sent — enable a channel first."); } }, "Send a test"));
+      h("button", { onclick: async () => { try { const r = await post("/api/deals/test", {}); toast(r.sent.length ? "Sent to: " + r.sent.join(", ") : "Nothing sent — enable a channel first."); }
+        catch (e) { toast("Test not sent: " + e.message); } } }, "Send a test"));
   })().catch((e) => body.replaceChildren(errorBox(e)));
   return card(["Notifications", info("Each deal is announced once. Discord: in your server, Channel settings → Integrations → Webhooks → New webhook → Copy URL, then paste it under API keys.")], body);
 }
@@ -4055,9 +4192,12 @@ function remoteCard() {
       r.enabled ? h("p", { class: "note" }, `${r.paired_devices} device(s) paired. Remote devices can only look, never change anything.`) : null,
       r.warning ? h("p", { class: "note", style: { color: "var(--warn)" } }, r.warning) : null,
       h("div", { class: "row", style: { gap: "8px" } },
-        h("button", { class: r.enabled ? "" : "primary", onclick: async () => { const x = await post("/api/remote", { enabled: !r.enabled }); paint(x, x.pin); } }, r.enabled ? "Turn off" : "Turn on"),
-        r.enabled ? h("button", { onclick: async () => { const x = await post("/api/remote", { enabled: true, new_pin: true }); paint(x, x.pin); } }, "New PIN (unpairs devices)") : null));
+        h("button", { class: r.enabled ? "" : "primary", onclick: () => change({ enabled: !r.enabled }, r.enabled ? "turn off" : "turn on") }, r.enabled ? "Turn off" : "Turn on"),
+        r.enabled ? h("button", { onclick: () => change({ enabled: true, new_pin: true }, "new PIN") }, "New PIN (unpairs devices)") : null));
   }
+  // a failed change says so and shows what the server has now (GB-037)
+  const change = (payload, what) => saveControl(() => post("/api/remote", payload), { what, ok: (x) => paint(x, x.pin),
+    set: (x) => x && paint(x), reload: () => api("/api/remote") });
   api("/api/remote").then((r) => paint(r)).catch((e) => body.replaceChildren(errorBox(e)));
   return card(["Remote view", info("A read-only copy of the dashboard for other devices on your home network. Your computer's firewall may ask once whether Gold Intel (or Python) can accept incoming connections: allow it for private networks.")], body);
 }
@@ -4200,7 +4340,7 @@ route("guides", "Gold Guides", async () => {
   function addLinkForm() {
     const url = h("input", { type: "text", placeholder: "https://… (video or article)", style: { width: "100%" } });
     const title = h("input", { type: "text", placeholder: "Title (optional)", style: { width: "100%", marginTop: "6px" } });
-    return h("form", { onsubmit: async (e) => { e.preventDefault(); try { await post("/api/guides/link", { url: url.value, title: title.value }); url.value = title.value = ""; toast("Added to Saved."); load(); } catch (err) { toast(err.message); } } },
+    return h("form", { onsubmit: async (e) => { e.preventDefault(); try { const g = await post("/api/guides/link", { url: url.value, title: title.value }); url.value = title.value = ""; toast(g.already ? `Already in your guides: “${g.title}” (it's in Saved).` : "Added to Saved."); load(); } catch (err) { toast(err.message); } } },
       url, title, h("button", { class: "primary", style: { marginTop: "6px" } }, "Add"));
   }
 
@@ -4248,20 +4388,23 @@ function aiCard(settings) {
   async function paintPrivacy(p) {
     try { p = p || await api("/api/privacy"); } catch (e) { priv.textContent = e.message; return; }
     const allow = h("input", { type: "checkbox", checked: p.cloud_llm_allowed, disabled: p.cloud_llm_forced_off,
-      onchange: async () => { await post("/api/settings", { "privacy.cloud_llm": allow.checked }); paintPrivacy(); check(); } });
+      onchange: () => saveControl(() => post("/api/settings", { "privacy.cloud_llm": allow.checked }), { what: "cloud AI switch",
+        ok: () => { paintPrivacy(); check(); }, set: (x) => paintPrivacy(x || { ...p }), reload: () => api("/api/privacy") }) });
     priv.replaceChildren(
       h("p", {}, p.disclosure),
       h("label", { style: { display: "flex", gap: "6px", alignItems: "center" } }, allow,
         p.cloud_llm_forced_off ? "Cloud AI providers are turned off on this computer (GOLDINTEL_NO_CLOUD_LLM=1)" : "Allow cloud AI providers (Claude, OpenAI-compatible services)"),
       p.stored_player_names ? h("p", {}, `${p.stored_player_names} auction mail(s) from older versions still hold other players' names. `,
-        h("button", { type: "button", onclick: async () => paintPrivacy(await post("/api/privacy/purge-names", {})) }, "Forget them"),
+        h("button", { type: "button", onclick: () => saveControl(() => post("/api/privacy/purge-names", {}), { what: "forget names",
+          ok: (x) => paintPrivacy(x), set: (x) => paintPrivacy(x || p), reload: () => api("/api/privacy") }) }, "Forget them"),
         " They are replaced by a keyed code that can't be turned back into a name without this computer's secret file."
         + " Backups made before that still contain the names: you can delete them afterwards.") : null,
       // GB-109: backups made before the purge still hold the names; deleting them is a separate, confirmed choice
       p.backups_with_names ? h("p", {}, `${p.backups_with_names} backup(s) made before you forgot the names still contain them. `,
         h("button", { type: "button", onclick: async () => {
           if (!confirm(`Delete every backup made before now (${p.backups_with_names} or more)? You can't restore them afterwards. A new backup is made by the next daily run or Settings -> Back up now.`)) return;
-          paintPrivacy(await post("/api/privacy/purge-names", { purge_backups: true, confirm: true }));
+          await saveControl(() => post("/api/privacy/purge-names", { purge_backups: true, confirm: true }), { what: "delete backups",
+            ok: (x) => paintPrivacy(x), set: (x) => paintPrivacy(x || p), reload: () => api("/api/privacy") });
         } }, "Also delete backups older than now")) : null);
   }
   paintPrivacy();
@@ -4545,6 +4688,14 @@ function keysCard() {
 
 // Data sources: your own houses first; every other Blizzard house folded into one line you can open
 const CANONICAL_MARKET = /^forever\.[a-z]+\.[a-z]+\.(alliance|horde|neutral)$/;
+// The scheduled Blizzard sync's last result (GB-124): a failing hourly sync was visible only in the server log.
+function scheduledSyncLine(r) {
+  if (!r) return null;
+  if (r.error) return h("div", { class: "flag sev-warn", role: "alert" }, `Scheduled Blizzard sync failed ${r.at ? age(r.at) : ""}: ${r.error}. The data shown may be older than you expect; details in the server log.`);
+  const what = r.batches !== undefined ? `${r.batches} snapshot(s)` + (r.accepted !== undefined ? `, ${r.accepted.toLocaleString()} listings, ${r.alerts_fired || 0} alert(s)` : " of your own houses")
+    : r.reason || r.state || (r.fetched !== undefined ? `${r.fetched} house(s) fetched` : "done");
+  return h("div", { class: "sub" }, `Scheduled Blizzard sync ${r.at ? age(r.at) : "ran"}: ${what}.`);
+}
 function dataSourcesCard(st) {
   const homes = new Set((state.chars || []).map((c) => c.home_market_id).filter(Boolean));
   const mine = (m) => CANONICAL_MARKET.test(m) || m === state.market || homes.has(m);
@@ -4556,6 +4707,7 @@ function dataSourcesCard(st) {
   const newest = Math.max(0, ...other.map((r) => r.at || 0));
   return card(["Data sources", info("Your houses (your own markets and the one selected at the top). Other Blizzard houses are shared data you don't trade on: kept for a while for history and house matching, folded into one line.")],
     used.length || !other.length ? table(cols, used, { id: "src", empty: "Nothing imported yet." }) : h("div", { class: "sub" }, "None of your own houses has data yet."),
+    scheduledSyncLine(st.last_scheduled_sync),
     other.length ? h("details", { class: "unused" }, h("summary", {}, `${houses.size} other house${houses.size === 1 ? "" : "s"} you don't trade on (${other.length} source${other.length === 1 ? "" : "s"}, newest `, age(newest), ")"),
       table(cols, other, { id: "src-other" })) : null);
 }
@@ -4589,6 +4741,7 @@ route("settings", "Settings & Data", async () => {
   const [st, settings] = await Promise.all([api("/api/status"), api("/api/settings")]);
   const ruleset = h("select", {}, ["pvp", "normal", "rp", "rppvp"].map((r) => h("option", { value: r, selected: r === (settings.ruleset || "pvp") }, r)));
   const msg = h("div", { class: "note" });
+  const rmsg = h("span", { class: "note" });
   const file = h("input", { type: "file", accept: ".lua,.csv,.json" });
   const fmt = h("select", {}, [["savedvariables", "GoldIntel.lua (addon export)"], ["csv", "CSV observations"], ["json", "JSON observations"], ["blizzard_api", "Blizzard API response"], ["ahfyi", "auctionhouse.fyi book"]].map(([v, l]) => h("option", { value: v }, l)));
   const obsAt = h("input", { type: "datetime-local" });
@@ -4610,7 +4763,11 @@ route("settings", "Settings & Data", async () => {
   const tok = h("input", { type: "password", placeholder: "only if the server requires one", value: store.get("token", "") });
   return h("div", { class: "grid" },
     h("div", { class: "grid g2" },
-      card("Your realm type", h("form", { class: "inline", onsubmit: async (e) => { e.preventDefault(); await post("/api/settings", { ruleset: ruleset.value }); msg.textContent = "Saved."; } }, h("label", {}, "Ruleset ", ruleset), h("button", {}, "Save")),
+      card("Your realm type", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault();
+        // its own message (its "Saved." showed in the Import card's), and the saved value back on failure (GB-037)
+        saveControl(() => post("/api/settings", { ruleset: ruleset.value }), { what: "realm type", ok: (x) => { ruleset.value = x.ruleset || ruleset.value; rmsg.textContent = "Saved."; },
+          set: (v) => { ruleset.value = v || "pvp"; rmsg.textContent = "Not saved."; }, prev: settings.ruleset, reload: async () => (await api("/api/settings")).ruleset }); } },
+        h("label", {}, "Ruleset ", ruleset), h("button", {}, "Save"), rmsg),
         h("p", { class: "note" }, "Addon scans are filed under forever.<region>.<ruleset>.<faction>. Neutral (Blackwater) houses are detected from the zone name — unverified.")),
       card("Import data", h("form", { class: "inline", onsubmit: doImport }, fmt, file, h("label", {}, "Observed at (if not in file) ", obsAt), h("button", { class: "primary" }, "Import")), msg,
         h("p", { class: "note" }, "SavedVariables are parsed as data only — never executed. Re-importing the same file changes nothing."))),
@@ -4620,7 +4777,10 @@ route("settings", "Settings & Data", async () => {
         : (String(r.detail || "").startsWith("optional") ? h("span", { class: "pill", title: "Older API used only as a fallback; not needed on this client" }, "fallback not needed") : h("span", { class: "pill bad" }, "unavailable")) }, { key: "detail", label: "Missing" }, { key: "client_build", label: "Client" }], st.diagnostics, { id: "diag", empty: "Import an addon export to see which game APIs your client supports." }))),
     h("div", { class: "grid g2" },
       dbCompactCard(), backupsCard(),
-      card("Data quality", table([{ key: "kind", label: "Issue" }, { key: "n", label: "Count", num: true }], st.quality_issues, { id: "dq", empty: "No data-quality issues recorded." })),
+      card("Data quality", table([{ key: "kind", label: "Issue" }, { key: "n", label: "Count", num: true }], st.quality_issues, { id: "dq", empty: "No data-quality issues recorded." }),
+        (st.recent_rejections || []).length ? h("div", {}, h("h4", {}, "Rows imports refused (last 7 days)"),
+          table([{ key: "reason", label: "Why" }, { key: "n", label: "Rows", num: true }, { key: "last_at", label: "Latest", render: (r) => age(r.last_at) }],
+            st.recent_rejections, { id: "dq-rej" })) : null),
       card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); msg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save")),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),
     appUpdateCard(), speedCard(),
@@ -4632,6 +4792,7 @@ route("settings", "Settings & Data", async () => {
     remoteCard(),
     streamerCard(),
     aiCard(settings),
+    userCostsCard(settings),
     backfillCard(st),
     houseCard(st),
     card("Attribution", h("p", { class: "note" }, "Market data: your own scans, Blizzard Game Data API, auctionhouse.fyi (player-contributed scans; price history uses their daily 'last' value). Game facts (drops, vendors, positions): Everloot, CC BY-SA 4.0. World of Warcraft and game data © Blizzard Entertainment. Not affiliated with Blizzard.")));

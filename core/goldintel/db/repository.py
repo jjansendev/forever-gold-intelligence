@@ -75,10 +75,39 @@ def _m9_own_auction_unit(repo, sql: str) -> None:
     c.commit()
 
 
+# GB-099 / DB-901: tables nothing reads. demand v1 (demand_daily, demand_repo_daily) was emptied on every
+# maintenance pass and is dropped; crafting_session, market_recommendation and loot_event were never
+# written by any version: dropped only when empty (a row there came from something we don't know about,
+# so it is kept and logged). farm_location stays: loot_table_entry and farming_session reference it.
+# Write-only tables that stay, on purpose: vendor (parent of vendor_price's foreign key), ingest_rejection
+# (the record of every rejected row: shown on Settings -> Data quality), recipe_difficulty_obs (in-game
+# skill colours observed per skill: evidence kept for checking the recipe bands).
+UNUSED_TABLES_ALWAYS = ("demand_daily", "demand_repo_daily")
+UNUSED_TABLES_IF_EMPTY = ("crafting_session", "market_recommendation", "loot_event")
+
+
+def _m10_drop_unused_tables(repo, sql: str) -> None:
+    c = repo.conn
+    names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    c.execute("BEGIN IMMEDIATE")
+    for t in UNUSED_TABLES_ALWAYS:
+        if t in names:
+            c.execute(f"DROP TABLE {t}")
+    for t in UNUSED_TABLES_IF_EMPTY:
+        if t in names:
+            if c.execute(f"SELECT 1 FROM {t} LIMIT 1").fetchone():
+                import logging
+                logging.getLogger("goldintel.db").warning("table %s has rows although nothing writes it: kept", t)
+                continue
+            c.execute(f"DROP TABLE {t}")
+    c.commit()
+
+
 MIGRATIONS = [
     (7, "addon_diagnostic: one row per check", _m7_addon_diagnostic_unique),
     (8, "character: guid + realm identity", _m8_character_identity),
     (9, "own_auction: explicit unit price", _m9_own_auction_unit),
+    (10, "drop unused tables (demand v1, never-written orphans)", _m10_drop_unused_tables),
 ]
 LATEST_VERSION = max(v for v, *_ in MIGRATIONS)
 
@@ -123,7 +152,6 @@ class MigrationBlocked(RuntimeError):
 class Repository(Protocol):
     def upsert_market(self, m: Market) -> None: ...
     def add_market_alias(self, source: str, external_id: str, market_id: str, verified: bool) -> None: ...
-    def resolve_market_alias(self, source: str, external_id: str) -> str | None: ...
     def get_market(self, market_id: str) -> Market | None: ...
     def batch_exists(self, content_sha256: str) -> int | None: ...
     def write_batch(self, *, source: str, content_sha256: str, market_id: str, observed_at: int,
@@ -745,11 +773,6 @@ class SQLiteRepository(AppRepoMixin):
             (source, external_id, market_id, int(verified)),
         )
         self.conn.commit()
-
-    def resolve_market_alias(self, source: str, external_id: str) -> str | None:
-        r = self.conn.execute("SELECT market_id FROM market_alias WHERE source=? AND external_id=?",
-                              (source, external_id)).fetchone()
-        return r[0] if r else None
 
     # ── ingestion ───────────────────────────────────────────────────────────
     def batch_exists(self, content_sha256: str) -> int | None:

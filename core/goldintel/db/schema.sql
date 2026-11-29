@@ -251,15 +251,6 @@ CREATE TABLE IF NOT EXISTS farming_session_item (
     PRIMARY KEY (session_id, item_id)
 );
 
-CREATE TABLE IF NOT EXISTS crafting_session (
-    session_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    character_id INTEGER REFERENCES character(character_id),
-    recipe_id INTEGER NOT NULL,
-    crafts INTEGER NOT NULL,
-    material_cost INTEGER,
-    occurred_at INTEGER NOT NULL,
-    source TEXT NOT NULL
-);
 
 CREATE TABLE IF NOT EXISTS gold_transaction (
     tx_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -277,16 +268,6 @@ CREATE TABLE IF NOT EXISTS gold_transaction (
 );
 CREATE INDEX IF NOT EXISTS ix_tx_fp ON gold_transaction (fingerprint);
 
-CREATE TABLE IF NOT EXISTS market_recommendation (
-    rec_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    created_at INTEGER NOT NULL,
-    kind TEXT NOT NULL,                           -- flip|craft|farm|invest
-    signal TEXT,                                  -- BUY_NOW|SELL_NOW|HOLD|STOCKPILE|AVOID|WATCH
-    market_id TEXT, item_key TEXT, recipe_id INTEGER, location_id INTEGER,
-    payload_json TEXT NOT NULL,                   -- full explainable calculation
-    data_as_of INTEGER NOT NULL,
-    confidence REAL NOT NULL
-);
 
 CREATE TABLE IF NOT EXISTS watchlist (
     market_id TEXT NOT NULL, item_key TEXT NOT NULL,
@@ -305,17 +286,6 @@ CREATE TABLE IF NOT EXISTS inventory_snapshot (
     PRIMARY KEY (character_id, location, item_id, observed_at)
 );
 
-CREATE TABLE IF NOT EXISTS loot_event (
-    character_id INTEGER NOT NULL REFERENCES character(character_id),
-    occurred_at  INTEGER NOT NULL,
-    seq          INTEGER NOT NULL,                -- per-character sequence from the addon
-    item_id      INTEGER,                         -- NULL for money loot
-    quantity     INTEGER NOT NULL,
-    copper       INTEGER NOT NULL DEFAULT 0,
-    session_ref  TEXT,
-    source       TEXT NOT NULL,
-    PRIMARY KEY (character_id, seq, occurred_at)
-);
 
 CREATE TABLE IF NOT EXISTS addon_diagnostic (
     character_id INTEGER REFERENCES character(character_id),
@@ -511,27 +481,9 @@ CREATE TABLE IF NOT EXISTS deal_alert (
 );
 CREATE INDEX IF NOT EXISTS ix_deal_alert_time ON deal_alert (created_at);
 
--- ── Pre-computed demand (market/demand.py) ─────────────────────────────────
-CREATE TABLE IF NOT EXISTS demand_daily (
-    market_id     TEXT NOT NULL,
-    item_key      TEXT NOT NULL,
-    day           INTEGER NOT NULL,
-    removed_units INTEGER NOT NULL,     -- units of auctions gone early between consecutive snapshots
-    span_ms       INTEGER NOT NULL,     -- time covered by those snapshot pairs
-    pairs         INTEGER NOT NULL,
-    PRIMARY KEY (market_id, item_key, day)
-) WITHOUT ROWID;
--- Demand per day from the shared data repo (sources/hub.py), for days this computer has no pairs
--- of its own (it was off). market/demand.py summed() takes, per day, whichever has more pairs.
-CREATE TABLE IF NOT EXISTS demand_repo_daily (
-    market_id     TEXT NOT NULL,
-    item_key      TEXT NOT NULL,
-    day           INTEGER NOT NULL,
-    removed_units INTEGER NOT NULL,
-    span_ms       INTEGER NOT NULL,
-    pairs         INTEGER NOT NULL,
-    PRIMARY KEY (market_id, item_key, day)
-) WITHOUT ROWID;
+-- ── Pre-computed demand ────────────────────────────────────────────────────
+-- (demand v1's demand_daily / demand_repo_daily, and the never-used crafting_session,
+--  market_recommendation and loot_event, are dropped by migration 10: GB-099)
 CREATE INDEX IF NOT EXISTS ix_batch_market_src_time ON ingest_batch (market_id, source, scope, observed_at);
 
 -- ── Auction mail read by the addon (Mail.lua): sales, purchases, expired/cancelled ─────────────

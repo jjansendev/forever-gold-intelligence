@@ -30,7 +30,7 @@ PAGES = [
     "/api/status", "/api/markets", "/api/overview", "/api/briefing", "/api/items?q=", "/api/items/{item}",
     "/api/flips", "/api/cross-ah", "/api/cross-ah&capital=5000000", "/api/vendor-flips", "/api/crafting",
     "/api/leveling", "/api/shuffles", "/api/farming", "/api/world", "/api/deals", "/api/my-items",
-    "/api/scorecard", "/api/best-days", "/api/shopping-list&items={recipe}:5", "/api/guides", "/api/ledger",
+    "/api/scorecard", "/api/shopping-list&items={recipe}:5", "/api/guides", "/api/ledger",
     "/api/characters", "/api/portfolio", "/api/watchlist", "/api/alerts", "/api/settings", "/api/meta",
     "/api/swing", "/api/events/1/plan", "/api/events/2/plan", "/api/events/3/plan", "/api/posting-rules",
     "/api/sales", "/api/hub", "/api/version", "/api/flips&short=1",
@@ -78,8 +78,6 @@ def main() -> None:
             if "=" in part:
                 k, v = part.split("=", 1)
                 query[k] = v
-        if "best-days" in path:
-            query["item"] = a.item
         if a.warm:
             app._cache.clear()                         # still no response cache: the page is computed
         else:

@@ -463,15 +463,17 @@ def upgrades(svc, character_id: int | None, market_id: str | None, *, neutral: b
     per_slot: dict[int, int] = {}
     kept = []
     for r in rows:
-        per_slot[r["slot"]] = per_slot.get(r["slot"], 0) + 1
-        if per_slot[r["slot"]] > MAX_PER_SLOT:
+        if per_slot.get(r["slot"], 0) >= MAX_PER_SLOT:
             continue
         t = typical_price(svc, r["market_id"], r["item_key"], today)
         r["typical"], r["typical_basis"], r["typical_days"] = t["value"], t["basis"], t["days"]
         r["discount"] = round(1 - r["price"] / t["value"], 4) if t["value"] else None
+        # the "below typical price" filter runs BEFORE a row takes one of its slot's MAX_PER_SLOT places: rows
+        # it removes used up the quota, so a slot could show none though discounted upgrades existed (GB-181)
         if discount_only and not (r["discount"] and r["discount"] > 0):
             excluded["not below its typical price"] = excluded.get("not below its typical price", 0) + 1
             continue
+        per_slot[r["slot"]] = per_slot.get(r["slot"], 0) + 1
         r["per_gold"] = round(r["gain"] / (r["price"] / 10_000), 3)
         r["listing_age_h"] = svc.cheapest_listing_age_h(r["market_id"], r["item_key"], r["observed_at"])
         kept.append(r)
