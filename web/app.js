@@ -2176,7 +2176,7 @@ const Cart = {
   // The app deletes only seen lines the page left out: a failed load (nothing seen) or a line the game
   // added after the page opened is never deleted by this page's save.
   seen: new Set(), rev: null, base: new Map(), _saving: 0,
-  EDIT_FIELDS: ["group", "id", "name", "q", "max", "from", "to", "sell", "why", "price", "seen", "profit", "added", "market"],
+  EDIT_FIELDS: ["group", "id", "name", "q", "q0", "max", "from", "to", "sell", "why", "price", "seen", "profit", "added", "market"],
   sig(c) { return JSON.stringify(this.EDIT_FIELDS.map((f) => c[f] ?? null)); },
   adopt(r) {
     this.items = r.items || [];
@@ -2213,12 +2213,14 @@ const Cart = {
   _retry: null, _retryN: 0,
   // Resolves to true when every line the page sent is in the app's cart; lines the app couldn't store
   // are named in a message, never shown as added (GB-036).
-  async save(send) {
+  // extra: more fields for the app (Send to game: fit = the Cart page's "Fit to my capital" when it is on,
+  // so the game gets the split's quantities; without it the full quantities)
+  async save(send, extra) {
     if (send) { this.sending = true; this.sent = null; this.changed(); }
     const since = Date.now() - 2000;
     clearTimeout(this._retry);
     const mine = this.items;
-    const body = { items: mine, seen: [...this.seen], edited: this.edited(), send: !!send, market: state.market };
+    const body = { items: mine, seen: [...this.seen], edited: this.edited(), send: !!send, market: state.market, ...(extra || {}) };
     if (this.rev !== null) body.base_rev = this.rev;
     let ok = false;
     this._saving++;
@@ -2233,6 +2235,7 @@ const Cart = {
       const dropped = r.dropped || [];
       ok = !dropped.length;
       if (dropped.length) toast(`Not in the cart: ${dropped.slice(0, 3).map((d) => `${d.name || "item"} (${d.why})`).join("; ")}${dropped.length > 3 ? ` and ${dropped.length - 3} more` : ""}`);
+      if (send) this.fitSent = r.fit_sent || null;
       if (send && !r.sending) { this.sending = false; this.sent = r.addon_data || { state: "disabled" }; }
       else if (send) this.waitForFile(since);
     } catch (e) {
@@ -2258,7 +2261,7 @@ const Cart = {
       let st;
       try { st = await apiFetch("/api/addon-data"); } catch { continue; }
       const done = (st.state === "ok" && st.written_at >= since) || ((st.state === "error" || st.state === "no_addon") && (st.checked_at || 0) >= since);
-      if (done) { this.sending = false; this.sent = st; this.changed(); if (st.state === "ok") toast("Cart sent to the game. In WoW: /gi save"); return; }
+      if (done) { this.sending = false; this.sent = st; this.changed(); if (st.state === "ok") toast("Cart sent to the game. Now type /reload in WoW: the game reads it only at login or /reload."); return; }
     }
     this.sending = false;
     this.sent = { state: "error", error: "the app is still building the price data; it will finish on its own (see Settings → In-game data)" };
@@ -2278,7 +2281,7 @@ const Cart = {
     if (have) {
       if (clean.price === undefined) { delete have.price; delete have.seen; }      // re-added: the server prices it again
       if (clean.profit === undefined) delete have.profit;
-      delete have.check;
+      delete have.check; delete have.q0;          // a re-add is the full quantity again
       Object.assign(have, clean);
     } else this.items.push({ k: this.key(), ...clean });
     return true;
@@ -2386,11 +2389,34 @@ function cartCard(onlyGroup) {
         r.house === "all" && r.houses.length > 1 ? h("span", {}, " · ", r.houses.map((x) => `${HOUSE_NAME[x.house] ?? x.house} ${moneyText(x.spent)}`).join(", ")) : null);
     }
     return h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px", margin: "4px 0" } },
-      h("label", { title: "A view only: the cart keeps its quantities. In game, the Cart page's 'Fit to my gold' does the same with your gold." }, on, " Fit to my capital"),
+      h("label", { title: "Qty shows what your capital covers, and Send to game sends those quantities to the game (off: the full quantities). Apply to cart writes them into the cart. In game, 'Fit to my gold' divides what's left of them by your gold." }, on, " Fit to my capital"),
       o.on ? h("label", { class: "sub" }, mode) : null, o.on ? h("label", { class: "sub" }, house) : null,
-      o.on ? h("label", { class: "sub" }, "amount ", amount) : null, summary);
+      o.on ? h("label", { class: "sub" }, "amount ", amount) : null, summary,
+      o.on && r ? h("button", { title: "Set each line's quantity to the split (the cart changes; Restore full quantities undoes it)", onclick: applyFit }, "Apply to cart") : null,
+      Cart.items.some((c) => c.q0 > c.q) ? h("button", { title: "Put back each line's quantity from before Apply to cart", onclick: restoreFull }, "Restore full quantities") : null);
   }
   const fitOf = (c) => fit.opts.on && fit.res ? (fit.res.lines || []).find((x) => x.k === c.k) : null;
+  // the quantity the game gets with Fit to my capital on: what's bought + the units the capital covers
+  const fitQty = (c) => { const a = fitOf(c); return a && a.state !== "done" ? Math.min(c.q, (c.bought || 0) + a.n) : null; };
+  const fitBody = () => fit.opts.on ? { fit: { on: true, mode: fit.opts.mode || "best", house: fit.opts.house || "all",
+    ...((fit.opts.override || "").trim() ? { capital: fit.opts.override.trim() } : {}) } } : null;
+  // Apply to cart: the split becomes the cart's quantities (q0 keeps each line's own for Restore)
+  function applyFit() {
+    let n = 0;
+    for (const c of Cart.items) {
+      const q = fitQty(c);
+      if (q === null || q >= c.q) continue;
+      if (!(c.q0 > c.q)) c.q0 = c.q;
+      c.q = q; n++;
+    }
+    if (!n) { toast("Nothing to change: every line fits your capital."); return; }
+    Cart.save(false); toast(`${n} line${n === 1 ? "" : "s"} set to the capital split. Restore full quantities puts them back.`);
+  }
+  function restoreFull() {
+    let n = 0;
+    for (const c of Cart.items) if (c.q0 > c.q) { c.q = c.q0; delete c.q0; n++; } else if (c.q0) delete c.q0;
+    Cart.save(false); toast(`${n} line${n === 1 ? "" : "s"} back to the full quantity.`);
+  }
   const threshold = h("input", { type: "number", min: 1, max: 500, step: 1, value: store.get("cart.threshold", 10), style: { width: "64px" }, title: "Flag lines whose price moved more than this" });
   let checking = false;
   async function recheck() {
@@ -2418,9 +2444,12 @@ function cartCard(onlyGroup) {
     const lineProfit = (c) => c.profit_unit === null || c.profit_unit === undefined ? null : c.profit_unit * left(c);
     const sumProfit = (rows) => rows.reduce((a, c) => a + (lineProfit(c) ?? 0), 0);
     const flagged = (c) => c.check && c.check.flags.some((f) => f !== "vendor");
+    const byHouse = {};
+    for (const c of items) byHouse[c.from] = (byHouse[c.from] || 0) + 1;
+    const whereText = Object.entries(byHouse).map(([k, n]) => `${k === "vendor" ? "vendors" : (HOUSE_NAME[k] ?? k) + " AH"}: ${n}`).join(", ");
     const st = Cart.sent;
     const sent = Cart.sending ? "Writing the in-game file…"
-      : st ? (st.state === "ok" ? `✓ Sent at ${new Date(st.written_at).toLocaleTimeString()}. In WoW: /gi save (or /reload), then open the Auction House at the house to buy at: Gold Intel window → Cart, grouped like here. Click a row, then Buy.`
+      : st ? (st.state === "ok" ? `✓ Sent at ${new Date(st.written_at).toLocaleTimeString()}${Cart.fitSent ? ` with your capital split (${moneyText(Cart.fitSent.capital)}: the game buys the bold quantities)` : ""}. Now type /reload in WoW: the game reads the app's file only at login or /reload, so until then it shows the cart from before. Then open the Auction House at the house to buy at (${whereText}): Gold Intel window → Cart. Click a row, then Buy.`
       : st.state === "no_addon" ? "Couldn't find the addon folder to write to. Check Settings → In-game data (the app needs to know where WoW is)."
       : st.state === "disabled" ? "The in-game data file is turned off in this app (GOLDINTEL_ADDON_DATA=0)."
       : "Couldn't send: " + (st.error || "unknown error")) : "";
@@ -2451,8 +2480,17 @@ function cartCard(onlyGroup) {
           { key: "name", label: "Item", render: (c) => h("span", {}, qname(c.name, null, String(c.id)), c.why ? h("span", { class: "sub", title: c.why,
               style: { display: "inline-block", maxWidth: "220px", overflow: "hidden", textOverflow: "ellipsis", verticalAlign: "bottom", margin: 0 } }, " · " + c.why) : null) },
           { key: "from", label: "Buy at → sell", render: (c) => `${HOUSE_NAME[c.from] ?? c.from}${c.to ? " → " + (HOUSE_NAME[c.to] ?? c.to) : ""}` },
-          { key: "q", label: "Qty", num: true, render: (c) => h("input", { type: "number", min: 1, value: c.q, style: { width: "80px" }, onclick: (e) => e.stopPropagation(),
-              onchange: (e) => { c.q = Math.max(1, Math.round(+e.target.value || 1)); Cart.save(false); } }) },
+          { key: "q", label: "Qty", num: true, sortVal: (c) => fitQty(c) ?? c.q,
+            tip: "How many to buy. With Fit to my capital on: what your capital covers (bold), of the line's quantity; Send to game sends that to the game.",
+            render: (c) => {
+              const full = c.q0 && c.q0 > c.q ? c.q0 : null;      // Apply to cart put the split in q
+              const input = h("input", { type: "number", min: full ? 0 : 1, value: c.q, style: { width: "70px" }, onclick: (e) => e.stopPropagation(),
+                title: full ? `Applied capital split: ${c.q} of ${full}. Restore full quantities puts ${full} back.` : "The line's quantity",
+                onchange: (e) => { c.q = Math.max(full ? 0 : 1, Math.round(+e.target.value || 0)); if (c.q0 && c.q >= c.q0) delete c.q0; Cart.save(false); } });
+              const n = fitQty(c);
+              if (n !== null && n < c.q) return h("span", { class: "fit-qty", title: `Fit to my capital: buy ${n} of ${c.q}. Send to game sends ${n}.` },
+                h("strong", {}, String(n)), h("span", { class: "sub" }, " of "), input);
+              return full ? h("span", { class: "fit-qty" }, input, h("span", { class: "sub" }, ` of ${full}`)) : input; } },
           { key: "price", label: "Price", num: true, tip: "The unit price this line was planned on", render: (c) => c.price ? money(c.price) : h("span", { class: "sub" }, "–") },
           { key: "seen", label: "Price age", sortVal: (c) => (c.check && c.check.seen) || c.seen || 0, tip: "When that price was observed (the latest data after a re-check)", render: priceAge },
           { key: "max", label: "Pay up to", num: true, render: (c) => money(c.max) },
@@ -2476,11 +2514,13 @@ function cartCard(onlyGroup) {
     const totalP = sumProfit(items), anyProfit = items.some((c) => lineProfit(c) !== null);
     const checkedAt = Math.max(0, ...items.map((c) => (c.check && c.check.at) || 0));
     const nFlag = items.filter(flagged).length;
-    el.replaceChildren(card(["Cart: " + items.length + " item" + (items.length === 1 ? "" : "s"), info("Send to game writes the cart into the addon's data file. In game each item appears in the Shopping tab under its group (Neutral ⇄ Faction, Crafting materials, ...) at the house where you buy it, with the price limit and how many are left. Buy never pays more than the limit; what you buy counts down and the app sees it after your next save. Vendor items are reminders: buy them from the merchant.")],
+    el.replaceChildren(card(["Cart: " + items.length + " item" + (items.length === 1 ? "" : "s"), info("Send to game writes the cart into the addon's data file; WoW reads that file only at login or /reload, so type /reload after sending. In game each item appears on the Gold Intel window's Cart page under the house where you buy it, then its group (Neutral ⇄ Faction, Crafting materials, ...) at the house where you buy it, with the price limit and how many are left. Buy never pays more than the limit; what you buy counts down and the app sees it after your next save. Vendor items are reminders: buy them from the merchant.")],
       h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px", marginBottom: "4px" } },
         h("button", { disabled: checking, title: "Look up every line's price in the latest data: flags lines whose price moved more than the threshold, went over your price limit, or whose data is stale", onclick: recheck }, checking ? "Checking…" : "Re-check prices"),
         h("label", { class: "sub" }, "flag moves over ", threshold, " %"),
         checkedAt ? h("span", { class: "sub" }, `last checked ${age(checkedAt)}` + (nFlag ? ` · ${nFlag} line${nFlag === 1 ? "" : "s"} flagged` : " · nothing flagged")) : h("span", { class: "sub" }, "not re-checked yet: prices are as of when each line was added")),
+      onlyGroup ? null : h("p", { class: "note", style: { margin: "2px 0" } }, h("strong", {}, "Where to buy: "), whereText,
+        ". In game the Cart page lists the house you're at first; lines for other houses are under their own heading."),
       onlyGroup ? null : fitPanel(),
       ...sections,
       h("div", { class: "row", style: { justifyContent: "space-between", marginTop: "10px", flexWrap: "wrap", gap: "8px" } },
@@ -2488,7 +2528,8 @@ function cartCard(onlyGroup) {
           anyProfit ? h("span", { title: "Sum of the lines' expected profit for what's still to buy. Estimates from the prices shown, before deposits; they move." }, " · expected profit ", money(totalP), " (estimate)") : null),
         h("span", { class: "row", style: { gap: "6px" } },
           h("button", { onclick: async () => { if (await confirmBox("Empty the whole cart? This also clears it in game after the next send.", "Empty cart", { title: "Clear cart" })) { Cart.items = []; Cart.save(true); } } }, "Clear all"),
-          h("button", { class: "primary", disabled: !!Cart.sending, onclick: () => Cart.save(true) }, Cart.sending ? "Sending…" : "Send to game"))),
+          h("button", { class: "primary", disabled: !!Cart.sending, title: fit.opts.on ? "Writes the cart into the game's data file with the capital split's quantities (the bold Qty)" : "Writes the cart into the game's data file",
+            onclick: () => Cart.save(true, fitBody()) }, Cart.sending ? "Sending…" : fit.opts.on ? "Send to game (capital split)" : "Send to game"))),
       sent ? h("p", { class: "note", style: { color: st && st.state !== "ok" && !Cart.sending ? "var(--warn)" : "" } }, sent) : null,
       Cart.unsaved ? h("p", { class: "note", role: "status", style: { color: "var(--warn)" } }, "Not saved in the app yet: your changes are kept in this browser and saved again by themselves. ",
         h("button", { onclick: () => Cart.save(false) }, "Save now")) : null));

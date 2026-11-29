@@ -181,6 +181,7 @@ function ns.pressDiagLines()
   local r = P.lastRefusal
   out[#out + 1] = r and string.format("last refusal: %s, why: %s, %s%s", tostring(r.what), tostring(r.why), ago(r.t),
     r.id and (" (item " .. tostring(r.id) .. ")") or "") or "last refusal: none this session"
+  if ns.ah and ns.ah.searchDiagLine then out[#out + 1] = ns.ah.searchDiagLine() end
   return out
 end
 

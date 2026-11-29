@@ -15,6 +15,7 @@ local OPTIONS = {
   { key = "ahPanel", label = "Open the Gold Intel window beside the Auction House" },
   { key = "autoScan", label = "Tell me when a full scan is available as the Auction House opens (you press to scan)" },
   { key = "blizzSearchText", label = "Type the item's name into Blizzard's AH search box when Gold Intel searches it" },
+  { key = "blizzShow", label = "Show the item in Blizzard's AH window when Gold Intel searches it (experimental: Blizzard's window makes the one search)" },
   { key = "undercutWarning", label = "Warn when you've been undercut (after a scan)" },
   { key = "undercut1c", label = "Price 1c under the cheapest listing (off: match it). Your Posting Rules in the app take over once set" },
   { key = "profPanel", label = "Show the profit panel next to the profession window" },

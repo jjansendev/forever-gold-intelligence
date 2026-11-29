@@ -45,10 +45,10 @@ end
 -- counted in D.badFields and logged once. Unknown fields are left as they are. The ack is never
 -- converted (it decides what the addon deletes): a wrong-typed ack entry is dropped.
 local ROW_NUM = { id = true, b = true, u = true, s = true, p = true, c = true, q = true, max = true,
-                  cf = true, ag = true, ob = true, pv = true, th = true, rs = true }
+                  cf = true, ag = true, ob = true, pv = true, th = true, rs = true, q0 = true }
 local ROW_STR = { n = true, v = true, src = true, from = true, to = true, fl = true, vd = true, k = true, at = true, w = true }
 local MARKET_ROWS = { "deals", "cross", "vendorFlips", "toVendor", "shopping" }
-local TOP_TABLES = { "recipes", "receipt", "cartDone", "fees", "post", "cb", "xs", "snipe", "route", "de", "drops", "addon" }
+local TOP_TABLES = { "recipes", "receipt", "cartDone", "cartFit", "fees", "post", "cb", "xs", "snipe", "route", "de", "drops", "addon" }
 
 function D.sanitize(data)
   local bad, first = 0, nil
@@ -90,7 +90,7 @@ function D.sanitize(data)
     end
   end
   if type(data) ~= "table" then return 0 end
-  numField(data, "t", "file"); numField(data, "vm", "file")
+  numField(data, "t", "file"); numField(data, "vm", "file"); numField(data, "cartRev", "file")
   if type(data.markets) == "table" then
     for kind, m in pairs(data.markets) do
       if type(m) ~= "table" then data.markets[kind] = nil; note("markets." .. tostring(kind))

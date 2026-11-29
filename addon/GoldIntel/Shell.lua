@@ -224,6 +224,15 @@ local function decorate(rows)
       r.tip[#r.tip + 1] = ui.hex(C.warn) .. "Not searched: " .. lr.text .. "|r"
     end
     if r.header then r.icon = false end
+    -- the clicked row's search: searching…, then what the AH answered (A.searchBadge)
+    if r.id and not r.header and not r.pin and A.searchBadge then
+      local sb = A.searchBadge(r.id)
+      if sb then
+        r.right = sb .. (r.right and r.right ~= "" and ("  " .. r.right) or "")
+        r.tip = r.tip or {}
+        r.tip[#r.tip + 1] = "Searched: " .. (sb:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) .. ". The results are read here; Blizzard's AH window doesn't list an addon's search."
+      end
+    end
     if top > 0 and r.profit and r.profit > 0 then r.bar = r.profit / top end
     if r.id and not r.header then
       local e = D.item(r.id)
@@ -338,6 +347,8 @@ local function buildListPage(p, nav)
       if not ns.scan.ahOpen and not (type(ahf) == "table" and ahf.IsShown and ahf:IsShown()) then
         why = "ah closed"
         A.refuse(d.id, why)
+      elseif d.elsewhere and d.elsewhere ~= D.currentKind() then
+        ok, why = A.refuseElsewhere(d.id, d.elsewhere)     -- a cart line bought at another house: no request
       else
         ok, why = A.search(d.id, d.max, d.want)
       end
@@ -423,7 +434,7 @@ local function refreshListPage(p, nav)
   local shown, total = 0, 0
   for _, r in ipairs(rows) do if not r.header then shown = shown + 1 end end
   for _, r in ipairs(all) do if not r.header then total = total + 1 end end
-  p.hint:SetText((A.SUB[name] or "") .. (shown < total and (ui.hex(C.gold) .. "   showing " .. shown .. " of " .. total .. "|r") or ""))
+  p.hint:SetText(((A.subText and A.subText(name)) or A.SUB[name] or "") .. (shown < total and (ui.hex(C.gold) .. "   showing " .. shown .. " of " .. total .. "|r") or ""))
   p.list:SetRows(rows, p.lastName == name)
   p.lastName = name
   p.list:SetEmptyText(total > 0 and "Nothing matches the search or filters." or A.emptyText(name))
@@ -1094,7 +1105,7 @@ local GUIDE = {
   { target = "bar", title = "One button for the next thing",
     text = "The gold button always does the next useful thing on this page: buy, post, cancel, check or scan. One press, one action. Bind a key for it: Options > Key Bindings > AddOns > Gold Intel." },
   { target = "badges", title = "Your status at a glance",
-    text = "Gold, this session, sales today, undercuts, the cart and how fresh prices are. Click a badge to jump there. In the app, + Cart on any page and Send to game fills the Cart page. - in the header makes the window compact." },
+    text = "Gold, this session, sales today, undercuts, the cart and how fresh prices are. Click a badge to jump there. In the app, + Cart on any page and Send to game fills the Cart page after a /reload here. - in the header makes the window compact." },
 }
 local guideFrame
 function Sh.guide(step)

@@ -1720,11 +1720,14 @@ class App:
             k = str(w.get("k") or "")[:24] if isinstance(w, dict) else ""
             name = str(w.get("name") or "")[:80] if isinstance(w, dict) else ""
             try:
-                it = {"id": int(w["id"]), "q": max(1, min(10_000, int(w["q"]))), "max": max(1, int(w["max"])),
+                q0 = _q0_of(w)
+                it = {"id": int(w["id"]), "q": max(0 if q0 else 1, min(10_000, int(w["q"]))), "max": max(1, int(w["max"])),
                       "from": str(w["from"]), "to": str(w.get("to") or ""), "sell": max(0, int(w.get("sell") or 0)),
                       "name": name, "k": k,
                       "group": str(w.get("group") or "cross"), "why": str(w.get("why") or "")[:60]}
                 it.update(cart_extra(w))
+                if q0 and q0 > it["q"]:
+                    it["q0"] = q0          # Apply to cart: the line's own quantity, for Restore full quantities
             except (KeyError, TypeError, ValueError, OverflowError):
                 dropped.append({"k": k, "name": name, "why": "the item id, quantity or price isn't a number"})
                 continue
@@ -1779,6 +1782,10 @@ class App:
         stored = {c.get("k") for c in (s.repo.get_setting("cart") or [])}
         out = {"saved": sum(1 for it in items if it["k"] in stored), "sending": False, "dropped": dropped,
                "stale": bool(res.get("stale")), "deleted": res.get("deleted", [])}
+        if b.get("send"):
+            snap = self._cart_fit_send(s, b.get("fit"))
+            out["fit_sent"] = ({"lines": len(snap["q"]), "capital": snap["capital"], "mode": snap["mode"]}
+                               if snap else None)
         view = cart_view(s.repo)
         if App.datafile_worker:
             if b.get("send"):
@@ -1808,19 +1815,29 @@ class App:
         mode = choice(q.get("mode") or "best", "mode", MODES)
         house = choice(q.get("house") or "all", "house", ("all",) + CART_HOUSES + ("vendor",))
         override = as_money(q.get("capital"), "capital")
-        saved = s.repo.get_setting("capital")
-        reserve = s.repo.get_setting("reserve")
-        saved = saved if isinstance(saved, int) and not isinstance(saved, bool) else None
-        reserve = reserve if isinstance(reserve, int) and not isinstance(reserve, bool) and reserve > 0 else 0
-        if override is not None:
-            capital, source = override, "override"
-        elif saved is not None:
-            capital, source = max(0, saved - reserve), "saved"
-        else:
-            capital, source = 0, "none"
+        capital, source, saved, reserve = _fit_capital(s.repo, override)
         res = plan_cart(cart_view(s.repo)["items"], capital, mode, house)
         res.update(source=source, saved_capital=saved, reserve=reserve)
         return res
+
+    def _cart_fit_send(self, s, fit) -> dict | None:
+        """Send to game with "Fit to my capital" on: the allocated quantities go to the game (cartalloc
+        send_snapshot, applied to the data file's cart rows by datafile.user_state: q = allocated, q0 = the
+        line's own). Off (or no fit): the snapshot is cleared, so the next file has the full quantities."""
+        from ..cartalloc import FIT_SEND_SETTING, MODES, plan_cart, send_snapshot
+        snap = None
+        if isinstance(fit, dict) and fit.get("on") is True:
+            mode = choice(fit.get("mode") or "best", "fit.mode", MODES)
+            house = choice(fit.get("house") or "all", "fit.house", ("all",) + CART_HOUSES + ("vendor",))
+            override = as_money(fit.get("capital"), "fit.capital")
+            capital, source, _saved, _reserve = _fit_capital(s.repo, override)
+            items = cart_view(s.repo)["items"]
+            snap = send_snapshot(items, plan_cart(items, capital, mode, house), mode=mode, house=house,
+                                 capital=capital, source=source, at=s.clock())
+        if snap is None and s.repo.get_setting(FIT_SEND_SETTING) is None:
+            return None
+        self._user_write(s, lambda: set_settings_atomic(s.repo, {FIT_SEND_SETTING: snap}), "cart fit")
+        return snap
 
     def recheck_cart(self, s, q, b):
         """Re-price the cart from the latest data; flags lines that moved, went over the limit or are stale."""
@@ -1982,9 +1999,31 @@ def cart_view(repo) -> dict:
     return {"items": items, "addon_data": repo.get_setting("addon_data"), "rev": current_rev(repo)}
 
 
+def _fit_capital(repo, override: int | None) -> tuple[int, str, int | None, int]:
+    """(capital, source, saved capital, reserve) for Fit to my capital: the amount typed (override), else
+    the capital planner's saved bankroll minus its reserve (GB-160 settings), else 0."""
+    saved = repo.get_setting("capital")
+    reserve = repo.get_setting("reserve")
+    saved = saved if isinstance(saved, int) and not isinstance(saved, bool) else None
+    reserve = reserve if isinstance(reserve, int) and not isinstance(reserve, bool) and reserve > 0 else 0
+    if override is not None:
+        return override, "override", saved, reserve
+    if saved is not None:
+        return max(0, saved - reserve), "saved", saved, reserve
+    return 0, "none", saved, reserve
+
+
 def cartsync_limit() -> int:
     """How many posted lines are read: the cap plus room for lines the page sends that the app drops."""
     return CART_MAX * 2
+
+
+def _q0_of(w) -> int | None:
+    """A posted line's q0 (its full quantity before Apply to cart put the capital split in q), or None."""
+    v = w.get("q0") if isinstance(w, dict) else None
+    if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 10_000:
+        return None
+    return v
 
 
 def cart_extra(w: dict) -> dict:

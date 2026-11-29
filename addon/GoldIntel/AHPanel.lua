@@ -93,6 +93,12 @@ local function summarise(itemID, listings)
   for _, l in ipairs(listings) do if not l.mine then others[#others + 1] = { unit = l.unit, qty = l.qty } end end
   local r = { id = itemID, lowest = lowest, target = target, under = under, cost = cost, count = #listings, t = ns.now(), others = others }
   A.results[itemID] = r
+  local ls = A.lastSearch
+  if ls and ls.id == itemID then
+    local units = 0
+    for _, l in ipairs(listings) do if not l.mine then units = units + l.qty end end
+    ls.answered, ls.count, ls.units, ls.lowest, ls.under = true, #listings, units, lowest, under
+  end
   local kind = D.currentKind()
   if otherMin then D.seen(itemID, otherMin, kind) end
   -- undercut state for this item from the search
@@ -187,6 +193,7 @@ A.flushSearches = flushSearches
 -- Returns true when the search went; false and a reason ("busy", "no press", "one per press") if not.
 -- Only a search that went sets the buy target (GB-003): a refused one leaves the previous target, its
 -- quantity and the refusal message as they were. want = how many to buy (nil: every unit under max).
+local HOUSE_NAMES = { neutral = "Neutral", alliance = "Alliance", horde = "Horde", vendor = "a vendor" }
 local SORTS = { { sortOrder = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0, reverseSort = false } }
 
 -- The item's search key. A cart line for an item this session never loaded still searches: the client is
@@ -205,7 +212,35 @@ local function itemKeyFor(itemID)
 end
 A.itemKeyFor = itemKeyFor
 
+-- The "Show it in Blizzard's AH window" option (off by default; needs in-client verification, C-44):
+-- Blizzard's AH window lists only searches it made itself. With the option on, a click asks Blizzard's
+-- window to open the item (AuctionHouseFrame:SelectBrowseResult, its own browse-row click): Blizzard's
+-- code then sends ITS search, and that is the press's ONE request instead of Gold Intel's
+-- SendSearchQuery. The results reach Gold Intel through the same events either way. If the client
+-- blocks it (ADDON_ACTION_BLOCKED / FORBIDDEN, or an error), the option turns itself off and says so.
+local function blizzShowFn()
+  local f = AuctionHouseFrame
+  if not GoldIntelDB.settings.blizzShow then return nil end
+  if not (type(f) == "table" and type(f.SelectBrowseResult) == "function" and f.IsShown and f:IsShown()) then return nil end
+  return function(key)
+    f:SelectBrowseResult({ itemKey = key, minPrice = 0, totalQuantity = 0, containsOwnerItem = false })
+  end
+end
+A.blizzShowFn = blizzShowFn
+
 local function sendSearch(itemID)
+  local show = type(itemID) == "number" and blizzShowFn() or nil
+  if show and ns.canRequest() then
+    local ok, a, b = ns.ahRequest("SendSearchQuery", show, itemKeyFor(itemID))
+    if ok then A.lastVia = "blizzard"; return true end
+    if b == false then                             -- the call was made and failed (an error, or blocked)
+      GoldIntelDB.settings.blizzShow = nil         -- tainted or refused: back to Gold Intel's own search
+      ns.print("Blizzard's AH window refused to show the item (" .. tostring(a) .. "): \"Show it in Blizzard's AH window\" is now off. Click again.")
+    end
+    if ns.press.lastRefusal and ns.press.lastRefusal.what == "SendSearchQuery" then ns.press.lastRefusal.id = itemID end
+    return false, a, b
+  end
+  A.lastVia = "addon"
   if not (C_AuctionHouse.MakeItemKey and C_AuctionHouse.SendSearchQuery) then
     ns.noteRefusal("SendSearchQuery", "not available on this client", itemID)
     return false, "not available on this client"
@@ -244,6 +279,18 @@ local function sayRefused(itemID, why)
 end
 
 A.refuse = function(itemID, why) ns.noteRefusal("SendSearchQuery", why, itemID); sayRefused(itemID, why); ns.emit("AHPANEL") end
+-- a cart line bought at another house: not searched here (no AH request); says where to buy it
+function A.refuseElsewhere(itemID, house)
+  local name = HOUSE_NAMES[house] or tostring(house)
+  local hereName = HOUSE_NAMES[D.currentKind()] or D.currentKind()
+  local text = "Bought at the " .. name .. " AH, not here (" .. hereName .. "): not searched. Go to the " .. name .. " Auction House."
+  ns.noteRefusal("SendSearchQuery", "other house (" .. name .. ")", itemID)
+  A.lastRefused = { id = itemID, why = "other house", text = text, t = GetTime() }
+  if ns.sell then ns.sell.message = text end
+  ns.print(ns.itemName(itemID) .. ": " .. text)
+  ns.emit("AHPANEL")
+  return false, "other house"
+end
 
 function A.search(itemID, maxPrice, want)
   -- the "type it into Blizzard's search box" option: on every click, sent or not (it is no AH request)
@@ -256,8 +303,56 @@ function A.search(itemID, maxPrice, want)
   end
   A.lastRefused = nil
   A.target = { id = itemID, max = maxPrice, want = want }
+  A.noteSearchSent(itemID, maxPrice)
   ns.emit("AHPANEL")
   return true
+end
+
+-- ── what the last search did, where you are looking ────────────────────────
+-- Blizzard's AH window doesn't show the results of a search an addon sends (it lists only its own), so a
+-- click looked like nothing happened (the 2026-11-29 report). The clicked row says it instead:
+-- "searching…", then "N listed · cheapest X" (and how many are under the line's limit), or "no answer"
+-- when the AH sent nothing back in ANSWER_WAIT s; the action bar's status and Buy use the same result.
+-- /gi diag prints it. (Gold Intel still doesn't drive Blizzard's window by default: GI-071, README.)
+local ANSWER_WAIT = 6
+A.ANSWER_WAIT = ANSWER_WAIT
+function A.noteSearchSent(itemID, maxPrice)
+  local seq = ((A.lastSearch and A.lastSearch.seq) or 0) + 1
+  A.lastSearch = { id = itemID, max = maxPrice, t = GetTime(), at = ns.now(), seq = seq, house = D.currentKind(), via = A.lastVia }
+  -- the row turns from "searching…" to "no answer" by itself (a redraw only: no request)
+  if C_Timer and C_Timer.After then
+    C_Timer.After(ANSWER_WAIT + 0.1, function() if A.lastSearch and A.lastSearch.seq == seq then ns.emit("AHPANEL") end end)
+  end
+end
+-- state of the last search for an item: nil (not the last one), "searching", "none" (no answer), "done"
+function A.searchState(itemID)
+  local ls = A.lastSearch
+  if not ls or ls.id ~= itemID then return nil end
+  if ls.answered then return "done", ls end
+  if GetTime() - ls.t >= ANSWER_WAIT then return "none", ls end
+  return "searching", ls
+end
+-- the short text a row shows for its last search (nil: none, or over 10 minutes old)
+function A.searchBadge(itemID)
+  local st, ls = A.searchState(itemID)
+  if not st or ns.now() - (ls.at or 0) > 600 then return nil end
+  local C = ns.ui.C
+  if st == "searching" then return ns.ui.hex(C.gold) .. "searching…|r" end
+  if st == "none" then return ns.ui.hex(C.warn) .. "no answer from the AH|r" end
+  if (ls.count or 0) == 0 then return ns.ui.hex(C.warn) .. "none listed|r" end
+  local t = ls.count .. " listed · cheapest " .. ns.money(ls.lowest)
+  if ls.max then t = t .. " · " .. ns.ui.hex((ls.under or 0) > 0 and C.good or C.warn) .. (ls.under or 0) .. " under limit|r" end
+  return t
+end
+function A.searchDiagLine()
+  local ls = A.lastSearch
+  if not ls then return "last search: none this session" end
+  local st = A.searchState(ls.id)
+  local res = st == "done" and string.format("answered: %d listing row(s), %d unit(s) under the limit, cheapest %s",
+      ls.count or 0, ls.under or 0, ls.lowest and tostring(ls.lowest) .. "c" or "-")
+    or st == "none" and "no answer (no search results event)" or "waiting for the answer"
+  return string.format("last search: %s (item %d) at %s, %.1f s ago, via %s; %s", ns.itemName(ls.id), ls.id, tostring(ls.house),
+    GetTime() - ls.t, ls.via == "blizzard" and "Blizzard's AH window" or "SendSearchQuery", res)
 end
 
 -- ── quick scan ─────────────────────────────────────────────────────────────
@@ -572,6 +667,160 @@ function ns.rowTrustNote(t, provisional)
     math.floor((t.conf or 0) * 100 + 0.5), ns.ago(t.age))
 end
 
+-- ── the Cart page's lines, by house (the "data not sent to the cart" report, 2026-11-29) ──────────────
+-- Every line of the app's cart is shown, never filtered out silently: the house you stand at first, with
+-- its lines by group (what to buy now); then each other house under its own heading ("Buy at the Alliance
+-- AH: 25 lines, up to 1,234g · you're at Neutral"), then vendor reminders. The "To buy here" chip hides
+-- the other houses' rows, but their headings stay (and say so). A line at another house isn't searched
+-- here (the price here isn't the one it was planned on): its click says where to buy it. A faction house
+-- your character can't use (a Horde character, an Alliance line) is said in its heading.
+local HOUSE_ORDER = { "neutral", "alliance", "horde" }
+
+local function hereOnly()
+  local u = GoldIntelDB.settings.ui
+  local f = type(u) == "table" and type(u.filters) == "table" and u.filters.Shopping
+  return type(f) == "table" and f.here and true or false
+end
+A.cartHereOnly = hereOnly
+
+-- what the line asks the game to buy: q (the capital split's quantity when the app sent one) of q0
+local function splitOf(c)
+  local q0 = type(c.q0) == "number" and c.q0 > (c.q or 0) and c.q0 or nil
+  return q0
+end
+
+local function cartRows(out, here, fit)
+  local C = ns.ui.C
+  local atAH = ns.scan.ahOpen and true or false
+  local me = D.playerKind()
+  local byHouse, order, seenHouse = {}, {}, {}
+  local function addHouse(h) if not seenHouse[h] then seenHouse[h] = true; order[#order + 1] = h end end
+  addHouse(here)
+  for _, h in ipairs(HOUSE_ORDER) do addHouse(h) end
+  local list = cartList()
+  for _, c in ipairs(list) do
+    local h = type(c.at) == "string" and c.at ~= "" and c.at or "?"
+    if h ~= "vendor" then addHouse(h) end
+    byHouse[h] = byHouse[h] or {}
+    table.insert(byHouse[h], c)
+  end
+  addHouse("vendor")
+  if #list == 0 then return end
+  local nHere = #(byHouse[here] or {})
+  local others = #list - nHere - #(byHouse.vendor or {})
+  local hereName = HOUSE[here] or here
+  local hidden = hereOnly()
+  local function cost(lines)
+    local t = 0
+    for _, c in ipairs(lines) do t = t + (c.max or 0) * ns.cartLeft(c) end
+    return t
+  end
+  if nHere == 0 and others > 0 then
+    local where = {}
+    for _, h in ipairs(order) do
+      if h ~= here and h ~= "vendor" and byHouse[h] then where[#where + 1] = #byHouse[h] .. " at the " .. (HOUSE[h] or h) .. " AH" end
+    end
+    out[#out + 1] = { pin = true, color = C.warn,
+      left = "Nothing in your cart to buy " .. (atAH and ("here at the " .. hereName .. " AH") or ("at your " .. hereName .. " AH")),
+      right = table.concat(where, ", "),
+      note = "Your cart's lines are bought at another house (listed below, by house): go to that Auction House"
+        .. " with a character of its faction (Neutral: any). In the app, Buy at → sell on the Cart page says where each line is bought." }
+  end
+  for _, h in ipairs(order) do
+    local lines = byHouse[h]
+    if lines and #lines > 0 then
+      local name = HOUSE[h] or h
+      if h == here then
+        if others > 0 or byHouse.vendor then
+          out[#out + 1] = { pin = true, color = C.gold,
+            left = (atAH and "Buy here: " or "Your house: ") .. name .. " AH",
+            right = #lines .. " line" .. (#lines == 1 and "" or "s") .. " · up to " .. ns.money(cost(lines)),
+            note = "The cart's lines bought at the " .. name .. " Auction House. Click a row to search it, then Buy." }
+        end
+        local byGroup = {}
+        for _, c in ipairs(lines) do
+          local g = CART_GROUPS[c.g] and c.g or "cross"
+          byGroup[g] = byGroup[g] or { now = {}, rest = {} }
+          local left = ns.cartLeft(c)
+          local iname = ns.itemName(c.id)
+          local why = c.w and c.w ~= "" and (" · " .. c.w) or ""
+          local label = CART_GROUPS[g]
+          local q0 = splitOf(c)
+          local split = q0 and (" (capital split: " .. (c.q or 0) .. " of " .. q0 .. ")") or ""
+          if left == 0 then
+            local none = q0 and boughtOf(c.k) == 0
+            table.insert(byGroup[g].rest, { id = c.id, left = (none and ("0 of " .. q0) or c.q) .. "x " .. iname,
+              color = none and C.muted or C.good, right = none and "not in the capital split" or "bought",
+              note = label .. (none and (": the app's Fit to my capital gave this line 0 of " .. q0 .. why .. ". Send to game with it off for the full quantity.")
+                or (": all " .. c.q .. " bought" .. split .. why .. ".")) })
+          else
+            local t = D.rowTrust(c, here)
+            local badge = t and ns.trustBadge(t) or ""
+            local right = "<= " .. ns.money(c.max)
+            if g == "cross" then right = right .. " -> " .. (HOUSE[c.to] or c.to)
+            elseif g == "vendor" then right = right .. ", vendor " .. ns.money(c.s or 0)
+            elseif (c.s or 0) > 0 and g ~= "craft" and g ~= "shuffle" then right = right .. ", sell ~" .. ns.money(c.s) end
+            local tn = ns.rowTrustNote(t)
+            local a = fit and fit.byKey[c.k]
+            local want = a and a.n or left
+            local qtyText = a and ("buy " .. a.n .. " of " .. left .. "  ") or (left .. (q0 and (" of " .. (q0 - (c.q - left))) or "") .. "x ")
+            local fitNote = ""
+            if a then
+              fitNote = a.state == "all" and " Fits your gold." or a.state == "part" and (" Your gold covers " .. a.n .. " of " .. left .. ".")
+                or " Doesn't fit your gold now (nothing to buy while Fit to my gold is on)."
+            end
+            if q0 then fitNote = " The app's capital split sent " .. c.q .. " of the line's " .. q0 .. "." .. fitNote end
+            table.insert(byGroup[g].now, { id = c.id, max = c.max, want = want, cart = true, fit = a and a.state or nil, k = c.k,
+              color = (a and a.n == 0) and C.muted or nil,
+              left = ((t and t.vd ~= "ok") and "~ " or "") .. qtyText .. iname .. (left < c.q and (" (" .. (c.q - left) .. " bought)") or ""),
+              right = (a and a.n == 0) and "doesn't fit" or (right .. (badge ~= "" and ("  " .. badge) or "")),
+              note = label .. why .. ": buy up to " .. want .. " at " .. ns.money(c.max) .. " or less"
+                .. (g == "cross" and (", then sell at " .. (HOUSE[c.to] or c.to) .. ((c.s or 0) > 0 and (" " .. ns.money(c.s)) or "")) or "")
+                .. "." .. fitNote .. " Click, then Buy." .. (tn and (" " .. tn) or "") })
+          end
+        end
+        for _, g in ipairs(CART_ORDER) do
+          local b = byGroup[g]
+          if b then
+            out[#out + 1] = { header = true, left = CART_GROUPS[g], color = C.gold,
+                              right = #b.now > 0 and (#b.now .. " to buy here") or "", note = "From the app's cart." }
+            for _, r in ipairs(b.now) do out[#out + 1] = r end
+            for _, r in ipairs(b.rest) do out[#out + 1] = r end
+          end
+        end
+      else
+        local vendor = h == "vendor"
+        local barred = (h == "alliance" or h == "horde") and h ~= me
+        local left = 0
+        for _, c in ipairs(lines) do if ns.cartLeft(c) > 0 then left = left + 1 end end
+        local head = vendor and "Buy from a vendor" or ("Buy at the " .. name .. " AH")
+        local right = #lines .. " line" .. (#lines == 1 and "" or "s")
+          .. (vendor and "" or (" · up to " .. ns.money(cost(lines))))
+          .. ((not vendor and atAH) and (" · you're at " .. hereName) or "")
+        out[#out + 1] = { pin = true, color = barred and C.warn or C.gold, left = head, right = right,
+          note = (vendor and "Reminders: buy these from a merchant." or ("These lines are bought at the " .. name .. " Auction House"
+              .. (atAH and (", not here at the " .. hereName .. " one") or "") .. ": they're searched and bought there."))
+            .. (barred and (" Your character is " .. (HOUSE[me] or me) .. ": the " .. name .. " AH is for " .. name .. " characters (buy these on one, or change the line's house in the app).") or "")
+            .. (hidden and (" Hidden by the \"To buy here\" filter: turn it off to see them (" .. left .. " still to buy).") or "") }
+        for _, c in ipairs(lines) do
+          local g = CART_GROUPS[c.g] and c.g or "cross"
+          local why = c.w and c.w ~= "" and (" · " .. c.w) or ""
+          local l = ns.cartLeft(c)
+          local q0 = splitOf(c)
+          local rest = { id = c.id, color = l == 0 and C.good or C.muted, elsewhere = h, k = c.k,
+            left = (l == 0 and c.q or l) .. (q0 and (" of " .. q0) or "") .. "x " .. ns.itemName(c.id),
+            right = l == 0 and "bought" or (vendor and ("vendor " .. ns.money(c.max)) or ("<= " .. ns.money(c.max) .. " at " .. name)),
+            note = CART_GROUPS[g] .. why .. (vendor and ": buy from a merchant." or (": buy at the " .. name .. " house"
+              .. (g == "cross" and c.to and c.to ~= "" and (", sell at " .. (HOUSE[c.to] or c.to)) or "") .. "."))
+              .. (q0 and (" The app's capital split sent " .. c.q .. " of " .. q0 .. ".") or "") }
+          if vendor then rest.elsewhere = nil end     -- a vendor reminder: a click still looks it up here
+          out[#out + 1] = rest
+        end
+      end
+    end
+  end
+end
+
 local function rowsFor(which)
   local here, home = D.currentKind(), D.playerKind()
   local m, hm = D.market(here), D.market(home)
@@ -607,7 +856,6 @@ local function rowsFor(which)
     end
   elseif which == "Shopping" then
     local C = ns.ui.C
-    local byGroup = {}
     -- "Fit to my gold" (CartFit.lua): the lines bought here get the units your gold covers; Buy stops there
     local fit = ns.cartFit and ns.cartFit(here)
     if fit then
@@ -621,56 +869,7 @@ local function rowsFor(which)
               or "Every line scaled by the same share.")
           .. " Buy stops at each line's N. Only lines bought at this house; turn it off for the full quantities." }
     end
-    for _, c in ipairs(cartList()) do
-      local g = CART_GROUPS[c.g] and c.g or "cross"
-      byGroup[g] = byGroup[g] or { now = {}, rest = {} }
-      local left = ns.cartLeft(c)
-      local name = ns.itemName(c.id)
-      local why = c.w and c.w ~= "" and (" · " .. c.w) or ""
-      local label = CART_GROUPS[g]
-      if c.at == "vendor" then
-        table.insert(byGroup[g].rest, { id = c.id, left = c.q .. "x " .. name, color = C.muted, right = "vendor " .. ns.money(c.max),
-                                        note = label .. ": buy from a merchant" .. why .. "." })
-      elseif c.at ~= here then
-        table.insert(byGroup[g].rest, { id = c.id, left = c.q .. "x " .. name, color = C.muted, right = "buy at " .. (HOUSE[c.at] or c.at),
-                                        note = label .. ": buy at the " .. (HOUSE[c.at] or c.at) .. " house" .. why .. "." })
-      elseif left == 0 then
-        table.insert(byGroup[g].rest, { id = c.id, left = c.q .. "x " .. name, color = C.good, right = "bought",
-                                        note = label .. ": all " .. c.q .. " bought" .. why .. "." })
-      else
-        local t = D.rowTrust(c, here)
-        local badge = t and ns.trustBadge(t) or ""
-        local right = "<= " .. ns.money(c.max)
-        if g == "cross" then right = right .. " -> " .. (HOUSE[c.to] or c.to)
-        elseif g == "vendor" then right = right .. ", vendor " .. ns.money(c.s or 0)
-        elseif (c.s or 0) > 0 and g ~= "craft" and g ~= "shuffle" then right = right .. ", sell ~" .. ns.money(c.s) end
-        local tn = ns.rowTrustNote(t)
-        local a = fit and fit.byKey[c.k]
-        local want = a and a.n or left
-        local qtyText = a and ("buy " .. a.n .. " of " .. left .. "  ") or (left .. "x ")
-        local fitNote = ""
-        if a then
-          fitNote = a.state == "all" and " Fits your gold." or a.state == "part" and (" Your gold covers " .. a.n .. " of " .. left .. ".")
-            or " Doesn't fit your gold now (nothing to buy while Fit to my gold is on)."
-        end
-        table.insert(byGroup[g].now, { id = c.id, max = c.max, want = want, cart = true, fit = a and a.state or nil,
-          color = (a and a.n == 0) and C.muted or nil,
-          left = ((t and t.vd ~= "ok") and "~ " or "") .. qtyText .. name .. (left < c.q and (" (" .. (c.q - left) .. " bought)") or ""),
-          right = (a and a.n == 0) and "doesn't fit" or (right .. (badge ~= "" and ("  " .. badge) or "")),
-          note = label .. why .. ": buy up to " .. want .. " at " .. ns.money(c.max) .. " or less"
-            .. (g == "cross" and (", then sell at " .. (HOUSE[c.to] or c.to) .. ((c.s or 0) > 0 and (" " .. ns.money(c.s)) or "")) or "")
-            .. "." .. fitNote .. " Click, then Buy." .. (tn and (" " .. tn) or "") })
-      end
-    end
-    for _, g in ipairs(CART_ORDER) do
-      local b = byGroup[g]
-      if b then
-        out[#out + 1] = { header = true, left = CART_GROUPS[g], color = C.gold,
-                          right = #b.now > 0 and (#b.now .. " to buy here") or "", note = "From the app's cart." }
-        for _, r in ipairs(b.now) do out[#out + 1] = r end
-        for _, r in ipairs(b.rest) do out[#out + 1] = r end
-      end
-    end
+    cartRows(out, here, fit)
     if #out > 0 and hm and hm.shopping and #hm.shopping > 0 then
       out[#out + 1] = { header = true, left = "Shopping list", color = C.gold, right = "", note = "From the app's Shopping List page." }
     end
@@ -742,8 +941,15 @@ local function status()
   if A.quick then
     return string.format("Quick scan: %d of %d · %s", A.quick.i, #A.quick.items, A.quick.waiting and ns.itemName(A.quick.waiting) or "waiting…")
   end
+  local st, ls = nil, nil
+  if A.target and A.searchState then st, ls = A.searchState(A.target.id) end
+  if st == "searching" then return "Searching " .. ns.itemName(ls.id) .. "… (results show here and on the row)" end
+  if st == "none" then
+    return ns.ui.hex(C.warn) .. ns.itemName(ls.id) .. ": no answer from the AH yet|r. Click the row again; /gi diag shows the last search."
+  end
   local r = A.target and A.results[A.target.id]
   if r and r.t and ns.now() - r.t < 120 then
+    if (r.count or 0) == 0 then return ns.ui.hex(C.warn) .. ns.itemName(r.id) .. ": none listed at this AH right now|r" end
     if r.target then
       local good = r.under > 0
       return string.format("%s: %s%d at or under %s|r (%s) · cheapest %s", ns.itemName(r.id),
@@ -790,14 +996,28 @@ A.SUB = SUB
 A.EMPTY = {
   Mine = "No auctions listed here (or the AH hasn't sent your list yet).",
   Sell = "Nothing in your bags with a price here yet. Scan or search first.",
-  Shopping = "Nothing to buy. In the app, press + Cart on any page and Send to game, then /gi save.",
+  Shopping = "Your cart is empty in game. In the app: + Cart on any page, then Cart -> Send to game, then type /reload here: WoW reads the app's file only at login or /reload.",
   Deals = "No deals in the latest data. The app refreshes them as prices change.",
   Flips = "No flips to buy at this house right now.",
   Vendor = "Nothing to resell to a vendor right now.",
 }
+-- the Cart page's line under the search box: which cart file the game has, and that /reload loads a newer one
+function A.subText(name)
+  if name ~= "Shopping" then return SUB[name] end
+  if not D.ok() then return "No data file from the app loaded: let the app run, then /reload" end
+  local n = type(GoldIntelData.cart) == "table" and #GoldIntelData.cart or 0
+  local t = tonumber(GoldIntelData.t)
+  local when = t and type(date) == "function" and date("%H:%M", t) or (t and ns.ago(ns.now() - D.fileTime(t))) or "?"
+  local fit = type(GoldIntelData.cartFit) == "table" and " · capital split" or ""
+  return "App's cart: " .. n .. " line" .. (n == 1 and "" or "s") .. fit .. ", file of " .. when .. " · after Send to game: /reload"
+end
+
 function A.emptyText(name)
   if name == "Snipe" then
     return ns.sniper.running and "Watching... hits appear here with a sound." or "Press Start sniper: it reads every listing round after round."
+  end
+  if name == "Shopping" and not D.ok() then
+    return "No data file from the app is loaded. Start the Gold Intel app (it writes the file), then /reload here."
   end
   return A.EMPTY[name] or "Nothing here right now."
 end

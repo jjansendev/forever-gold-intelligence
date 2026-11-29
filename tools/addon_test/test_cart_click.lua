@@ -190,11 +190,13 @@ function T.diag_ends_with_press_throttle_and_last_refusal(ns)
   SlashCmdList.GOLDINTEL("diag")
   local out = {}
   for i = n + 1, #MOCK.printed do out[#out + 1] = MOCK.printed[i] end
-  local last = out[#out]
+  -- last: the last search and what it got (the 2026-11-29 cartgame fix: "I can't see it come up")
+  expect(out[#out]:find("last search: Linen Cloth %(item 2589%)") and out[#out]:find("waiting for the answer"), out[#out])
+  local last = out[#out - 1]
   expect(last:find("last refusal: SendSearchQuery, why: search in flight") and last:find("item 7777"), last)
-  expect(out[#out - 1]:find("last AH request: SendSearchQuery"), out[#out - 1])
-  expect(out[#out - 2]:find("AH throttle API: present, now false"), out[#out - 2])
-  expect(out[#out - 3]:find("presses: %d+, AH requests sent: 1, refused: 1"), out[#out - 3])
+  expect(out[#out - 2]:find("last AH request: SendSearchQuery"), out[#out - 2])
+  expect(out[#out - 3]:find("AH throttle API: present, now false"), out[#out - 3])
+  expect(out[#out - 4]:find("presses: %d+, AH requests sent: 1, refused: 1"), out[#out - 4])
 end
 
 return T

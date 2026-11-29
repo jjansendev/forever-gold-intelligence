@@ -510,7 +510,7 @@ def shopping_for(svc, market_id: str) -> list | None:
 
 # Top-level keys that come from what you set in the app (cart, rules, plans), not from prices.
 # Sending the cart rewrites only these into the last full build: seconds, not minutes.
-USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "cartDone", "cap", "post", "cb", "xs", "snipe", "route", "fees", "durations")
+USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "cartDone", "cartFit", "cartRev", "cap", "post", "cb", "xs", "snipe", "route", "fees", "durations")
 
 
 def _safe_int(v) -> int | None:
@@ -540,7 +540,17 @@ def user_state(svc, now: int) -> dict:
         # g = group (why you're buying it), w = short note (recipe, event...); at may be "vendor"
         out["cart"] = [{"k": c["k"], "id": int(c["id"]), "q": int(c["q"]), "max": int(c["max"]), "at": c["from"],
                         "to": c.get("to") or "", "s": int(c.get("sell") or 0), "g": c.get("group") or "cross",
-                        **({"w": c["why"]} if c.get("why") else {})} for c in cart]
+                        **({"w": c["why"]} if c.get("why") else {}),
+                        **({"q0": int(c["q0"])} if isinstance(c.get("q0"), int) and c["q0"] > int(c["q"]) else {})}
+                       for c in cart]
+        # Send to game with "Fit to my capital" on: the split's quantities (q; the line's own in q0)
+        from ..cartalloc import FIT_SEND_SETTING, apply_snapshot
+        snap = repo.get_setting(FIT_SEND_SETTING)
+        if apply_snapshot(out["cart"], snap):
+            out["cartFit"] = {"mode": str(snap.get("mode") or "best"), "capital": _safe_int(snap.get("capital")) or 0,
+                              "at": (_safe_int(snap.get("at")) or 0) // 1000}
+        from .cartsync import current_rev
+        out["cartRev"] = current_rev(repo)       # which cart this file holds (/gi diag; the Cart page's note)
         # GB-006: what the game reported bought of each line goes back with it, so a session that had
         # no usable data file (and so lost its own counter) doesn't ask to buy the whole line again
         # p: expected profit per unit (cartcheck.profit_of, the Cart page's figure), for "Fit to my gold" in
@@ -819,7 +829,7 @@ def to_lua(v, indent: int = 0) -> str:
 # out (logged), never written.
 SHAPE = {"v": int, "t": int, "markets": dict, "vendor": dict, "recipes": dict, "drops": dict, "de": dict,
          "addon": dict, "app": str, "ext": dict, "ack": dict, "receipt": dict, "mailPlan": dict, "cart": list,
-         "cartDone": list, "cap": dict, "fees": dict, "durations": dict, "post": dict, "snipe": dict, "route": dict}
+         "cartDone": list, "cartFit": dict, "cartRev": int, "cap": dict, "fees": dict, "durations": dict, "post": dict, "snipe": dict, "route": dict}
 
 
 def check_shape(data: dict) -> list[str]:

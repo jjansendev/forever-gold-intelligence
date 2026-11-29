@@ -219,6 +219,75 @@ test("cart Fit to my capital: asks the app, shows buy N of M and the total vs ca
   assert.doesNotMatch(c.text(el), /buy 8 of 8/, "off: the Fit column is gone");
 });
 
+// ── Fit to my capital -> the quantities the game gets (cartgame, 2026-11-29) ─────────────────────────
+const fitAnswer = { json: { mode: "best", house: "all", capital: 2000, spent: 1800, total: 5800, left: 200, source: "override", saved_capital: null, reserve: 0,
+  houses: [{ house: "alliance", lines: 2, spent: 1800, total: 5800 }],
+  lines: [{ k: "a", q: 8, max: 100, p: 50, n: 8, cost: 800, state: "all" }, { k: "b", q: 5, max: 1000, p: null, n: 1, cost: 1000, state: "part" }] } };
+const fitCart = (c) => c.run(`Cart.items = [
+    { k: "a", group: "cross", id: 1, name: "Linen", q: 10, bought: 2, max: 100, from: "alliance", to: "neutral", profit_unit: 50 },
+    { k: "b", group: "cross", id: 2, name: "Ore", q: 5, bought: 0, max: 1000, from: "alliance", to: "neutral" }];
+    Cart.dirty = () => false;`);
+async function fitOn(c, el) {
+  const box = el.querySelectorAll("input").find((i) => i.getAttribute("type") === "checkbox");
+  box.checked = true; change(c, box);
+  await flush(c, 60);
+}
+test("cart Fit on: Qty shows the split (bold) of the line's quantity; Send to game posts fit", async () => {
+  const c = fresh();
+  fitCart(c);
+  c.on("GET", "/api/cart/allocation", () => fitAnswer);
+  let posted = null;
+  c.on("POST", "/api/cart", (r) => { posted = r.body; return { json: { items: r.body.items, rev: 2, dropped: [], sending: false, addon_data: { state: "ok", written_at: Date.now() }, fit_sent: { lines: 2, capital: 2000, mode: "best" } } }; });
+  const el = mount(c, c.cartCard());
+  await fitOn(c, el);
+  const cells = el.querySelectorAll(".fit-qty").map((x) => c.text(x));
+  assert.ok(cells.some((t) => /^1 of/.test(t)), "Ore: bold 1 of the input (5): " + JSON.stringify(cells));
+  assert.ok(!cells.some((t) => /^10 of/.test(t)), "Linen: 2 bought + 8 = 10 = the whole line: plain input");
+  assert.match(c.text(el), /Where to buy: Alliance AH: 2/);
+  const sendBtn = el.querySelectorAll("button").find((b) => /Send to game/.test(c.text(b)));
+  assert.match(c.text(sendBtn), /capital split/);
+  sendBtn.dispatchEvent(new c.Event("click"));
+  await flush(c, 60);
+  assert.ok(posted && posted.send === true, "sent");
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(posted.fit)), { on: true, mode: "best", house: "all" }, "fit in the payload");
+  assert.strictEqual(posted.items[1].q, 5, "the cart's own quantity is posted; the app applies the split to the file");
+  assert.match(c.text(el), /\/reload/, "says /reload");
+  assert.match(c.text(el), /capital split/);
+});
+test("cart Fit off: Send to game posts no fit (the full quantities)", async () => {
+  const c = fresh();
+  fitCart(c);
+  let posted = null;
+  c.on("POST", "/api/cart", (r) => { posted = r.body; return { json: { items: r.body.items, rev: 2, dropped: [], sending: false, addon_data: { state: "ok", written_at: Date.now() } } }; });
+  const el = mount(c, c.cartCard());
+  await flush(c);
+  el.querySelectorAll("button").find((b) => c.text(b) === "Send to game").dispatchEvent(new c.Event("click"));
+  await flush(c, 60);
+  assert.ok(posted && posted.send === true && posted.fit === undefined, "no fit: " + JSON.stringify(posted && posted.fit));
+});
+test("cart Apply to cart writes the split with q0; Restore full quantities puts it back", async () => {
+  const c = fresh();
+  fitCart(c);
+  c.on("GET", "/api/cart/allocation", () => fitAnswer);
+  const posts = [];
+  c.on("POST", "/api/cart", (r) => { posts.push(JSON.parse(JSON.stringify(r.body))); return { json: { items: r.body.items, rev: 3, dropped: [] } }; });
+  const el = mount(c, c.cartCard());
+  await fitOn(c, el);
+  el.querySelectorAll("button").find((b) => c.text(b) === "Apply to cart").dispatchEvent(new c.Event("click"));
+  await flush(c, 60);
+  const ap = posts.pop();
+  const ore = ap.items.find((x) => x.k === "b"), linen = ap.items.find((x) => x.k === "a");
+  assert.ok(ore.q === 1 && ore.q0 === 5, "Ore: 1 of 5 " + JSON.stringify(ore));
+  assert.ok(linen.q === 10 && linen.q0 === undefined, "Linen fits: unchanged");
+  assert.ok(ap.edited.includes("b"), "sent as an edit of that line");
+  const restore = el.querySelectorAll("button").find((b) => c.text(b) === "Restore full quantities");
+  assert.ok(restore, "Restore offered");
+  restore.dispatchEvent(new c.Event("click"));
+  await flush(c, 60);
+  const rs = posts.pop().items.find((x) => x.k === "b");
+  assert.ok(rs.q === 5 && rs.q0 === undefined, "Ore back to 5 " + JSON.stringify(rs));
+});
+
 // ── GB-122: the Flipping page's strategy is saved in the app ───────────────────────────────────────
 test("GB-122 choosing a strategy saves flip_strategy; a failed save puts the saved one back", async () => {
   const c = fresh();

@@ -216,3 +216,6 @@ tr.t-deemph td:hover, tr.t-deemph:focus-within td { opacity: 1; }
 .tag-est { background: #1d2a3d; color: var(--info); }
 .tag-act { background: #143d27; color: #6ee7a6; }
 .kpi-trust .trust, li .trust, .note .trust { flex-wrap: wrap; white-space: normal; }
+
+/* Cart: Fit to my capital quantity (bold split "of" the line's quantity) */
+.fit-qty { white-space: nowrap; }

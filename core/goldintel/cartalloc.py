@@ -99,3 +99,47 @@ def plan_cart(items: list[dict], capital: int, mode: str = "best", house: str = 
                            "total": sum(ln["q"] * ln["max"] for ln in mine if ln["max"] > 0)})
     res.update(house=house, houses=houses)
     return res
+
+
+# ── Send to game with "Fit to my capital" on: the split becomes the game's quantities ──────────────────
+# The page's view is not enough: the game shows and buys what the data file says. At Send to game with
+# the option on, the app keeps a snapshot of the split (FIT_SEND_SETTING) and every data file written
+# after it gives each line q = what's bought + the allocated units, and q0 = the line's own quantity (the
+# game shows "N of M"). It is a snapshot, not recomputed at each write: the gold you spend meanwhile is
+# not counted twice. A line whose quantity changed since (edited, or another send) goes back to its own
+# quantity; Send to game with the option off clears the snapshot (the next file has the full quantities).
+FIT_SEND_SETTING = "cart.fit_send"
+
+
+def send_snapshot(items: list[dict], plan: dict, *, mode: str, house: str, capital: int, source: str,
+                  at: int) -> dict:
+    """{mode, house, capital, source, at, q: {key: [line quantity, quantity for the game]}} from plan_cart's
+    result. Only lines the plan covers (house = all: every line); a line's game quantity is bought + n."""
+    by = {it.get("k"): it for it in items}
+    q: dict[str, list[int]] = {}
+    for ln in plan.get("lines") or []:
+        it = by.get(ln.get("k"))
+        if not it or ln.get("state") == "done":
+            continue
+        full, bought = _int(it.get("q")), _int(it.get("bought"))
+        q[str(ln["k"])] = [full, min(full, bought + _int(ln.get("n")))]
+    return {"mode": mode, "house": house, "capital": _int(capital), "source": source, "at": _int(at), "q": q}
+
+
+def apply_snapshot(rows: list[dict], snap) -> int:
+    """The data file's cart rows (k, q, ...) with the snapshot's quantities: q = the split, q0 = the line's
+    own. A row whose quantity isn't the one the split was made for is left as it is. Returns how many changed."""
+    if not isinstance(snap, dict) or not isinstance(snap.get("q"), dict):
+        return 0
+    n = 0
+    for row in rows:
+        v = snap["q"].get(row.get("k"))
+        if not (isinstance(v, list) and len(v) == 2 and all(isinstance(x, int) and not isinstance(x, bool) for x in v)):
+            continue
+        full, fit = v
+        if row.get("q") != full or not 0 <= fit < full:
+            continue                     # edited since, or the split gives the whole line: nothing to show
+        row["q0"] = full if "q0" not in row else row["q0"]
+        row["q"] = fit
+        n += 1
+    return n
