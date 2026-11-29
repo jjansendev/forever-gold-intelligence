@@ -103,8 +103,9 @@ def _mine_row(ctx, a: dict) -> dict:
 def _mine(ctx) -> tuple[dict, dict]:
     d = ctx.svc.my_auctions()
     rank = {True: 0, False: 1}
-    # the dashboard's default order: undercut first, then active, then sold; newest seen first within
-    rows = sorted(d["auctions"], key=lambda a: (2 if a["status"] == "sold" else rank[bool(a.get("undercut"))],
+    # the dashboard's default order: undercut first, then active, then sold; newest seen first within.
+    # Auctions past their time left have ended (GB-170): not sent as active
+    rows = sorted([a for a in d["auctions"] if a["status"] != "ended"], key=lambda a: (2 if a["status"] == "sold" else rank[bool(a.get("undercut"))],
                                                 -(a.get("seen_at") or 0)))
     out = ctx.cap([_mine_row(ctx, a) for a in rows], LIMIT_MINE)
     summary = _clean({"active": d["active"], "undercut": d["undercut"], "lv": d["listed_value"],

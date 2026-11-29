@@ -66,6 +66,11 @@ def _client_hours(rec) -> tuple[dict[int, int] | None, str | None]:
             continue
         for s in CLIENT_SOURCES:
             if isinstance(e.get(s), (int, float)):
+                if (s == "owned" and isinstance(e.get("label"), (int, float))
+                        and int(round(e["owned"])) != int(round(e["label"])) and (e.get("owned_n") or 1) < 2):
+                    # GB-034 (app side): one owned-auction reading that contradicts the post frame's label may
+                    # have measured an older auction; the label stands until a second sample agrees
+                    continue
                 best[c] = e[s]
                 srcs.add(s)
                 break
@@ -176,6 +181,9 @@ def import_saved(repo, raw, now_ms: int | None = None) -> int:
         if not isinstance(e, dict):
             continue
         rec = dict(codes.get(str(c)) or {})
+        prev_owned, prev_t = rec.get("owned"), rec.get("t")
+        t = e.get("t")
+        t = int(t) if isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t) else None
         for s in CLIENT_SOURCES:
             v = e.get(s)
             if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
@@ -184,9 +192,15 @@ def import_saved(repo, raw, now_ms: int | None = None) -> int:
             if MIN_H <= h <= MAX_H:
                 rec[s] = h
         if rec:
-            t = e.get("t")
-            if isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t):
-                rec["t"] = int(t)
+            if "owned" in rec:
+                # agreeing owned-auction samples (GB-034): a new sample (a newer t) with the same hours counts
+                # again; a different reading starts over; the same save imported twice is not a new sample
+                if rec["owned"] != prev_owned:
+                    rec["owned_n"] = 1
+                elif t is not None and t != prev_t:
+                    rec["owned_n"] = int(rec.get("owned_n") or 1) + 1
+            if t is not None:
+                rec["t"] = t
             codes[str(c)] = rec
             n += 1
     if n:

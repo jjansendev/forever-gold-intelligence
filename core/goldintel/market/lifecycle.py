@@ -188,7 +188,9 @@ def classify_pair(before: dict, after: dict, gap_ms: int, commodity: bool,
             invisible = cap_inv
         est += invisible
         sold_value += invisible_value       # counted sales carry their value: the "sold around" price isn't biased low
-        out[key] = [round(est, 2), partial, partial + early + amb_units, partial, early, cancels, amb_units,
+        # the upper bound includes the never-seen estimate, so sales_hi >= sales_est always (GB-064)
+        out[key] = [round(est, 2), partial, partial + early + amb_units + math.ceil(invisible - 1e-9), partial, early,
+                    cancels, amb_units,
                     events, gap_ms, 1, rough, gap_ms, round(sold_value)]
     return out
 

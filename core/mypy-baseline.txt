@@ -112,7 +112,6 @@
 1 goldintel/farming/engine.py: [var-annotated] Need type annotation for "merged" (hint: "merged: list[<type>] = ...")
 1 goldintel/farming/realized.py: [index] Unsupported target for indexed assignment ("tuple[Any, int, Any]")
 1 goldintel/farming/realized.py: [misc] List comprehension has incompatible type List[list[Any]]; expected List[tuple[Any, int, Any]]
-1 goldintel/farming/route_value.py: [union-attr] Item "None" of "HistoricalProvider | None" has no attribute "price"
 1 goldintel/farming/route_value.py: [union-attr] Item "None" of "PricePoint | None" has no attribute "method"
 1 goldintel/farming/route_value.py: [union-attr] Item "None" of "PricePoint | None" has no attribute "observed_at"
 2 goldintel/flipping/capital.py: [arg-type] Argument "key" to "min" has incompatible type overloaded function; expected "Callable[[str], SupportsDunderLT[Any] | SupportsDunderGT[Any]]"
@@ -167,12 +166,10 @@
 1 goldintel/market/expiry.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", variable has type "None")
 1 goldintel/market/forecast.py: [arg-type] Argument 1 to "_start" has incompatible type "float | None"; expected "float"
 1 goldintel/market/forecast.py: [operator] Unsupported operand types for - ("None" and "float")
-4 goldintel/market/history.py: [arg-type] Argument 1 to "round" has incompatible type "int | None"; expected "_SupportsRound1[int]"
-1 goldintel/market/history.py: [no-redef] Name "notes" already defined on line 105
+1 goldintel/market/history.py: [no-redef] Name "notes" already defined on line 109
 1 goldintel/market/history.py: [operator] Unsupported operand types for > ("int" and "object")
 1 goldintel/market/history.py: [type-var] Value of type variable "SupportsRichComparisonT" of "max" cannot be "int | None"
 1 goldintel/market/history.py: [type-var] Value of type variable "SupportsRichComparisonT" of "min" cannot be "int | None"
-4 goldintel/market/history.py: [type-var] Value of type variable "_NumberT" of "median" cannot be "int | None"
 8 goldintel/market/history_match.py: [index] Value of type "dict[Any, Any] | None" is not indexable
 1 goldintel/market/hours.py: [arg-type] Argument "key" to "max" has incompatible type "Callable[[int], int | None]"; expected "Callable[[int], SupportsDunderLT[Any] | SupportsDunderGT[Any]]"
 1 goldintel/market/hours.py: [arg-type] Argument "key" to "min" has incompatible type "Callable[[int], int | None]"; expected "Callable[[int], SupportsDunderLT[Any] | SupportsDunderGT[Any]]"
@@ -205,7 +202,7 @@
 1 goldintel/services.py: [arg-type] Argument 1 to "apply" has incompatible type "FlipOpportunity | None"; expected "dict[Any, Any]"
 1 goldintel/services.py: [arg-type] Argument 1 to "disenchant_value" of "Services" has incompatible type "str | None"; expected "str"
 1 goldintel/services.py: [arg-type] Argument 1 to "list" has incompatible type "list[Any] | float | int | Any | str"; expected "Iterable[Any]"
-2 goldintel/services.py: [arg-type] Argument 4 to "current_listings" has incompatible type "int | None"; expected "int"
+1 goldintel/services.py: [arg-type] Argument 4 to "current_listings" has incompatible type "int | None"; expected "int"
 1 goldintel/services.py: [assignment] Incompatible types in assignment (expression has type "FirstAvailable", variable has type "Cheapest")
 1 goldintel/services.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any] | None", target has type "dict[Any, Any]")
 1 goldintel/services.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", variable has type "FlipOpportunity | None")
@@ -218,7 +215,6 @@
 1 goldintel/services.py: [index] Value of type "object" is not indexable
 1 goldintel/services.py: [list-item] List item 0 has incompatible type "int"; expected "str"
 1 goldintel/services.py: [list-item] List item 1 has incompatible type "int"; expected "str"
-1 goldintel/services.py: [misc] Generator has incompatible item type "int"; expected "bool"
 1 goldintel/services.py: [operator] Unsupported operand types for * ("None" and "float")
 1 goldintel/services.py: [operator] Unsupported operand types for + ("str" and "float")
 1 goldintel/services.py: [operator] Unsupported operand types for + ("str" and "int")

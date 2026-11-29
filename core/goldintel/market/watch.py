@@ -41,22 +41,41 @@ DEMAND_FALL = 0.6
 EWMA_SPAN = 14
 
 
-def _latest_batches(repo, market_id: str, now: int) -> list[dict]:
-    """The newest complete snapshot of each scope (within 12 h of the newest one)."""
+STALE_SCOPE_MS = 12 * 3_600_000
+# one source family per house (GB-194): an addon full scan (scope 'all') lists commodities and items together;
+# Blizzard's snapshots split them into 'commodities' and 'items' (disjoint). Adding the two families together
+# counted the same listings twice.
+FAMILY = {"all": "full", "commodities": "split", "items": "split"}
+
+
+def _scope_batches(repo, market_id: str, now: int) -> tuple[list[dict], list[dict]]:
+    """(batches to count "listed now" from, stale batches whose items are unknown now).
+    The newest complete snapshot of each scope, of ONE family: the one with the newest snapshot. Within it, a
+    scope more than 12 h staler than the newest is not "0 listed": its items are unknown (GB-194)."""
     rows = repo.query("SELECT scope, MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND complete=1 "
                       "AND status='ok' AND source!='ahfyi' AND observed_at<=? GROUP BY scope", (market_id, now))
     if not rows:
-        return []
-    top = max(r["t"] for r in rows)
-    out = []
+        return [], []
+    newest = max(rows, key=lambda r: r["t"])
+    fam = FAMILY.get(newest["scope"], newest["scope"])
+    top = newest["t"]
+    use: list[dict] = []
+    stale: list[dict] = []
     for r in rows:
-        if top - r["t"] > 12 * 3_600_000:
+        if FAMILY.get(r["scope"], r["scope"]) != fam:
             continue
+        # the same filters as the lookup above (GB-194: this one dropped status and the ahfyi source)
         b = repo.one("SELECT batch_id, scope, observed_at, source FROM ingest_batch WHERE market_id=? AND scope=? "
-                     "AND complete=1 AND observed_at=? ORDER BY batch_id DESC LIMIT 1", (market_id, r["scope"], r["t"]))
+                     "AND complete=1 AND status='ok' AND source!='ahfyi' AND observed_at=? ORDER BY batch_id DESC "
+                     "LIMIT 1", (market_id, r["scope"], r["t"]))
         if b:
-            out.append(dict(b))
-    return out
+            (stale if top - r["t"] > STALE_SCOPE_MS else use).append(dict(b))
+    return use, stale
+
+
+def _latest_batches(repo, market_id: str, now: int) -> list[dict]:
+    """The newest complete snapshot of each scope of the house's newest source family, within 12 h of it."""
+    return _scope_batches(repo, market_id, now)[0]
 
 
 def _units_by_batch(repo, batch_ids: list[int]) -> dict[int, dict[str, int]]:
@@ -72,9 +91,11 @@ def shortage(repo, history, market_id: str, now: int, *, max_ratio: float = SHOR
     from . import demand as dm
     from .analysis import analyse_item
     today = epoch_day(now)
-    latest = _latest_batches(repo, market_id, now)
+    latest, stale = _scope_batches(repo, market_id, now)
     if not latest:
         return {"items": [], "estimate": True, "basis": "no data: no complete scan of this house yet"}
+    # items whose scope wasn't scanned in the last 12 h: unknown now, never "out of stock" (GB-194)
+    unknown = {k for u in _units_by_batch(repo, [b["batch_id"] for b in stale]).values() for k in u}
     now_units: dict[str, int] = {}
     item_scope: dict[str, str] = {}
     for bid, units in _units_by_batch(repo, [b["batch_id"] for b in latest]).items():
@@ -132,6 +153,8 @@ def shortage(repo, history, market_id: str, now: int, *, max_ratio: float = SHOR
         return {"items": [], "estimate": True, "basis": "no data: " + need, "mode": mode}
     cands = []
     for k, (u, p, n) in typical.items():
+        if k not in now_units and k in unknown:
+            continue
         cur = now_units.get(k, 0)
         if u >= MIN_TYPICAL and cur <= max_ratio * u:
             cands.append((k, cur, u, p, n))
@@ -174,6 +197,29 @@ def _ewma(xs: list[float], span: int = EWMA_SPAN) -> float:
     for x in xs[1:]:
         m = a * x + (1 - a) * m
     return m
+
+
+SHORT_TREND_T = -2.0        # short history: a decline that is 2+ standard errors below flat (GB-193)
+
+
+def _short_decline(pts: list[tuple[int, float]]) -> float | None:
+    """With 3 to DECLINE_MIN_DAYS-1 days (GB-193): the price per 30 days of a steady log-linear decline that is
+    both -15%/30 days or worse AND statistically clear (slope t <= -2 against the residual noise); None
+    otherwise. On 5-6 days a steady -3%/day fall used to look like a 'dip' with a positive rebound margin,
+    because the 30-day trend filter needs 7+ days."""
+    n = len(pts)
+    if n < 3:
+        return None
+    b = _slope(pts)
+    mx = sum(d for d, _ in pts) / n
+    my = sum(x for _, x in pts) / n
+    sxx = sum((d - mx) ** 2 for d, _ in pts)
+    if not sxx:
+        return None
+    resid = [x - (my + b * (d - mx)) for d, x in pts]
+    se = math.sqrt(max(sum(r * r for r in resid) / max(1, n - 2), 1e-12) / sxx)
+    tr = math.exp(b * 30) - 1
+    return tr if (tr <= DECLINE_30D and b / se <= SHORT_TREND_T) else None
 
 
 def _slope(pts: list[tuple[int, float]]) -> float:
@@ -257,6 +303,10 @@ def dips(repo, history, market_id: str, now: int, *, cut: float | None = None, i
         why = []
         if trend30 is not None and trend30 <= DECLINE_30D:
             why.append(f"price trend {trend30:+.0%} over 30 days")
+        elif trend30 is None:
+            short = _short_decline(recent)
+            if short is not None:
+                why.append(f"steady fall over the last {len(recent)} days (about {short:+.0%} a month; short history)")
         if ratio is not None and ratio < DEMAND_FALL:
             why.append(f"sales falling: last 7 days at {ratio:.0%} of the 28-day rate")
         stab = min(1.2, max(0.5, ratio)) if ratio is not None else 1.0

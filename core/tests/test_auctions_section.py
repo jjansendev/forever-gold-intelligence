@@ -43,9 +43,10 @@ def make(path=":memory:", extra_auctions=0, extra_mail=0, extra_watch=0):
         (1, "f", HORDE, 101, UNDER, 5, 7500, 0, 43200, NOW - HR, 1500),           # undercut: ~1000 listed
         (1, "f", HORDE, 102, CHEAPEST, 1, 1900, 0, 3600, NOW - HR, 1900),         # the cheapest
         (1, "f", HORDE, 103, FLIPPED, 2, 6000, 1, None, NOW - HR, 3000),          # sold: money in the mailbox
-        (2, "n", NEUTRAL, 201, UNDER, 1, 4500, 0, 7200, NOW - 3 * HR, 4500),      # another character and house
+        (2, "n", NEUTRAL, 201, UNDER, 1, 4500, 0, 14400, NOW - 3 * HR, 4500),     # another character and house
+        # (time left at the save > the time since: still listed; GB-170 drops auctions past their time left)
     ]
-    own += [(2, "n", NEUTRAL, 300 + i, CHEAPEST, 1, 2500 + i, 0, 7200, NOW - 4 * HR, 2500 + i) for i in range(extra_auctions)]
+    own += [(2, "n", NEUTRAL, 300 + i, CHEAPEST, 1, 2500 + i, 0, 18000, NOW - 4 * HR, 2500 + i) for i in range(extra_auctions)]
     c.executemany("INSERT INTO own_auction (character_id, house, market_id, auction_id, item_id, quantity, buyout, status, "
                   "time_left_s, seen_at, unit_price) VALUES (?,?,?,?,?,?,?,?,?,?,?)", own)
     mail = [  # character, kind, at, market, item, name, qty, gross, cut, deposit, net

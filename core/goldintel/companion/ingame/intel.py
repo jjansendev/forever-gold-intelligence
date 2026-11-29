@@ -30,7 +30,6 @@ the tab says so and points to the app.
 from __future__ import annotations
 
 import logging
-import os
 import re
 import time
 
@@ -49,11 +48,11 @@ WHY_ORDER = "cwaudi"              # priority when the cap cuts: cart, watchlist,
 
 
 def _tz() -> tuple[str | None, int]:
-    """The computer's time zone (the game runs on it): TZ when it names a zone, plus the offset now."""
-    name = os.environ.get("TZ") or None
-    if name and not re.fullmatch(r"[A-Za-z0-9_+\-/]{1,64}", name):
-        name = None
-    return name, int(time.localtime().tm_gmtoff // 60)
+    """The computer's time zone (the game runs on it), as the dashboard does it with the browser's (GB-100): its
+    IANA zone (daylight saving included) when it can be found, else this computer's own DST-aware local time;
+    never one fixed offset for the whole 30-day window. Plus the offset now."""
+    from ...market.hours import SYSTEM_LOCAL, system_zone_name
+    return system_zone_name() or SYSTEM_LOCAL, int(time.localtime().tm_gmtoff // 60)
 
 
 def _r(v, nd=3):
@@ -243,4 +242,7 @@ def build(ctx):
             if h:
                 r["hr"] = h
         houses[kind] = out
-    return {"houses": houses, "tz": tz_from(*tz)[1]}
+    from ...market.hours import slot_minute
+    zone = tz_from(*tz)
+    # tzm: minutes past the hour the hourly buckets start at in a :30/:45 zone (GB-198); left out when 0
+    return {"houses": houses, "tz": zone[1], **({"tzm": m} if (m := slot_minute(zone[0], svc.clock())) else {})}

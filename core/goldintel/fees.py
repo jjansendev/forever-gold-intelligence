@@ -5,9 +5,11 @@ VERIFIED (ConquestCapped, in-client check 2026-11-13): cut 5% at faction houses,
 UNVERIFIED: the deposit formula (Blizzard has not published it for Forever), cut rounding,
 and the minimum deposit (announced 1s -> 1c, deferred to the 2026-11-17 maintenance).
 
-So the default deposit model is "unknown": it is *excluded* and an assumption is reported,
-unless the caller provides an observed deposit (e.g. captured by the addon from
-C_AuctionHouse.CalculateItemDeposit) or explicitly configures a formula.
+So the deposit is "unknown" here: it is *excluded* and an assumption is reported, unless the caller
+provides an observed deposit (e.g. captured by the addon from C_AuctionHouse.CalculateItemDeposit).
+The learned/observed deposit (market/deposits.py, market/expiry.DepositRisk) is the one source; the
+configured-formula setting was unreachable (nothing ever built one) and had no house dimension, so it
+was removed (GB-144, decision 7).
 """
 from __future__ import annotations
 
@@ -45,20 +47,10 @@ def for_addon() -> dict:
 
 
 @dataclass(frozen=True)
-class DepositRule:
-    """Optional, user-configured deposit formula: rate x vendor sell price per duration (hours)."""
-    rate_by_duration_h: dict[int, float]
-    min_deposit: int
-    verified: bool = False
-    note: str = "user-configured deposit formula"
-
-
-@dataclass(frozen=True)
 class FeeModel:
     version: str = "forever-1.60.1/2026-11-24"
     cut_rate: dict[str, float] = field(default_factory=lambda: dict(CUT_RATES))
     cut_verified: bool = True
-    deposit_rule: DepositRule | None = None   # None = unknown
 
 
 @dataclass
@@ -86,18 +78,10 @@ def ah_cut(sale_price: int, house_type: str, model: FeeModel) -> tuple[int, list
 
 def deposit(vendor_sell: int | None, quantity: int, duration_h: int, model: FeeModel,
             observed_deposit: int | None = None) -> tuple[int | None, list[str]]:
+    """The observed deposit, else unknown (None). No formula: Forever's is unpublished (GB-144, decision 7)."""
     if observed_deposit is not None:
         return observed_deposit, ["deposit taken from in-game observation"]
-    rule = model.deposit_rule
-    if rule is None:
-        return None, ["deposit formula unknown for Forever; deposit excluded from expected cost"]
-    if vendor_sell is None:
-        return None, ["item vendor price unknown; deposit cannot be computed"]
-    if duration_h not in rule.rate_by_duration_h:
-        raise ValueError(f"no deposit rate configured for {duration_h}h")
-    amt = max(rule.min_deposit, ceil_copper(vendor_sell * quantity * rule.rate_by_duration_h[duration_h]))
-    notes = [rule.note] + ([] if rule.verified else ["deposit formula unverified"])
-    return amt, notes
+    return None, ["deposit formula unknown for Forever; deposit excluded from expected cost"]
 
 
 def quote(sale_price: int, *, house_type: str, model: FeeModel, vendor_sell: int | None = None,

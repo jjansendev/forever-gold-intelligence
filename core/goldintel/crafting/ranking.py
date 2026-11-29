@@ -127,7 +127,7 @@ def rank(repo: SQLiteRepository, history: HistoryService, recipes: list[Recipe],
         for r in pool:
             roi = min(r.result.roi or 0, 3) / 3
             liq = (r.liquidity_units_per_day or 0) / maxd
-            vol = 1 - min(r.volatility or 0.5, 1)
+            vol = 1 - min(0.5 if r.volatility is None else r.volatility, 1)   # 0.0 = flat, not unknown (GB-062)
             s = wp * r.result.profit / maxp + wr * roi + wl * liq + wv * vol
             out.append((s * r.result.confidence, r))
         out.sort(key=lambda x: x[0], reverse=True)

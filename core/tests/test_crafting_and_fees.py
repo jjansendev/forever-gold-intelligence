@@ -8,7 +8,7 @@ from goldintel.crafting.profit import Output, Reagent, Recipe, calculate
 from goldintel.crafting.valuation import (Cheapest, CurrentMarketProvider, FirstAvailable, HistoricalProvider,
                                           UserCostProvider, VendorProvider)
 from goldintel.db.repository import SQLiteRepository
-from goldintel.fees import DepositRule, FeeModel, ah_cut, deposit, quote
+from goldintel.fees import FeeModel, ah_cut, deposit, quote
 from goldintel.ingest.service import IngestService
 from goldintel.market.history import DAY_MS, HistoryService, epoch_day
 from goldintel.markets import canonical_market
@@ -45,15 +45,16 @@ def test_deposit_unknown_by_default_is_stated_not_zeroed():
     assert any("assumed 100%" in a for a in q.assumptions)
 
 
-def test_configured_and_observed_deposit():
-    fm = FeeModel(deposit_rule=DepositRule({12: 0.15, 24: 0.30}, min_deposit=1))
-    assert deposit(100, 20, 24, fm)[0] == 600
-    assert deposit(0, 1, 12, fm)[0] == 1                     # minimum deposit
+def test_observed_deposit_and_no_configured_formula():
+    # GB-144 (decision 7): the configured deposit formula was unreachable and is removed; the learned/observed
+    # deposit is the source. An observed deposit is used as is; without one the deposit is unknown.
+    import dataclasses
+    assert "deposit_rule" not in {f.name for f in dataclasses.fields(FeeModel)}
     assert deposit(100, 1, 24, FM, observed_deposit=37)[0] == 37
-    with pytest.raises(ValueError):
-        deposit(100, 1, 48, fm)
-    q = quote(10_000, house_type="faction", model=fm, vendor_sell=100, quantity=20, sell_probability=0.5,
-              duration_h=24)
+    assert deposit(100, 20, 24, FM)[0] is None
+    q = quote(10_000, house_type="faction", model=FM, quantity=20, sell_probability=0.5, duration_h=24,
+              observed_deposit=600)
+    # expected deposit loss = ceil(600 x (1 - 0.5)) = 300; net if sold = 10,000 - ceil(0.05 x 10,000) = 9,500
     assert q.expected_deposit_loss == 300 and q.net_if_sold == 9_500
 
 

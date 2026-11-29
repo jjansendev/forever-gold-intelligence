@@ -19,7 +19,7 @@ from .fees import FeeModel, cut_rate
 from .flipping.engine import STRATEGIES, CapitalRules, allocate, check_alerts, evaluate_flip, signal_for
 from .ledger import ledger
 from .market.analysis import depth_costs, analyse_item, current_listings
-from .market.history import DAY_MS, HistoryService, epoch_day
+from .market.history import DAY_MS, MIN_MEDIAN_DAYS, HistoryService, epoch_day
 from .market.quote import TrustModel, combine as combine_quotes
 from .trust_rows import farm_trust
 from .models import split_item_key
@@ -397,7 +397,9 @@ class Services:
         for m in mids:
             a = analyse_item(self.repo, self.h, m, item_key, self.clock())
             cut = cut_rate(self.house_type(m))
-            sell = a.hist_median_30d or (a.market_value if a.live else None)
+            # the sell anchor: the 30-day median only on MIN_MEDIAN_DAYS+ days in its window (GB-001)
+            med_ok = a.hist_median_30d if a.days_of_history >= MIN_MEDIAN_DAYS else None
+            sell = med_ok or (a.market_value if a.live else None)
             row = {"market_id": m, "house_type": self.house_type(m), "here": m == market_id,
                    "market_value": a.market_value if a.live else None, "median_30d": a.hist_median_30d,
                    "current_min": a.current_min if a.live else None, "units": a.units if a.live else None,
@@ -412,7 +414,7 @@ class Services:
                 th = TrustModel(self.repo, self.h, market_id, self.clock())
                 th._a[str(item_key)] = here
                 legs = [th.buy_price(item_key, allow_stale=False),
-                        tm.median_price(item_key, side="sell") if a.hist_median_30d else tm.sell_price(item_key)]
+                        tm.median_price(item_key, side="sell") if med_ok else tm.sell_price(item_key)]
                 t = combine_quotes(legs)
                 t.pop("observed_at", None)
                 row.update(t)
@@ -451,6 +453,8 @@ class Services:
             (market_id, today - 30, fc.MIN_OBS, limit))]
         names = self.names(keys)
         opps, skipped, skills = [], Counter(), []
+        from .market.expiry import DepositRisk
+        risk = DepositRisk(self.repo, now, FEES)       # the AH leg's expected deposit loss (GB-174, decision 6)
         for k in keys:
             f = self.price_forecast(market_id, k, horizon, horizon)
             if not f:
@@ -494,7 +498,9 @@ class Services:
                 skipped[f"under {min_prob:.0%} chance of a profit"] += 1
                 continue
             profit = round(exp_sell * (1 - cut) * units - cost)
-            opps.append({"item_key": k, "name": names.get(k), "buy_below": buy_below, "units": units, "cost": cost,
+            dep = _ah_deposit(risk, market_id, k, units, a.demand)
+            profit -= dep["deposit_cost"] or 0
+            opps.append({**dep, "item_key": k, "name": names.get(k), "buy_below": buy_below, "units": units, "cost": cost,
                          "avg_cost": round(avg), "expected_sell": round(exp_sell), "sell_lo": d["lo"], "sell_hi": d["hi"],
                          "expected_profit": profit, "roi": round(profit / cost, 4) if cost else None,
                          "prob_profit": round(p, 3), "horizon_days": horizon, "model": f["model"],
@@ -518,6 +524,7 @@ class Services:
                        "skill": round(sum(sk * n for sk, n, _ in skills) / tot, 3),
                        "coverage80": round(sum(c * n for _, n, c in skills) / tot, 3), "points": tot}
         return {"horizon_days": horizon, "cut_rate": cut, "evaluated": len(keys), "opportunities": opps,
+                "deposit_note": DEPOSIT_NOTE,
                 "skipped": [{"reason": r, "count": n} for r, n in skipped.most_common()], "backtest": summary,
                 "rules": {"min_prob": min_prob, "min_roi": min_roi, "capture": 0.25}}
 
@@ -580,9 +587,26 @@ class Services:
         # the whole auction otherwise; read with what the app knows about the item (market/owned.py)
         commodity = commodity_status(self.repo, {r["item_id"] for r in rows
                                                  if not r.get("unit_price") and (r["quantity"] or 1) > 1}, now)
+        from .alerts import MAX_AUCTION_MS
+        # GB-170: one rule with alerts.py: an auction ends at seen_at + its time left (capped at the longest
+        # duration, 48 h; unknown time left: 48 h). A row past that hasn't sold (no sale mail yet) and is
+        # no longer listed: "ended", out of every total, never "active".
+        prices: dict[int, dict] = {}
+        own: dict[tuple, list] = {}
+        for r in rows:
+            qty = max(1, r["quantity"])
+            prices[id(r)] = resolve(r["buyout"], qty, r.get("unit_price"), commodity.get(r["item_id"]))
+            left = r["time_left_s"] * 1000 if r["time_left_s"] else MAX_AUCTION_MS     # 0/None: not recorded
+            ends = (r["seen_at"] or 0) + min(max(0, left), MAX_AUCTION_MS)
+            r_state = "sold" if r["status"] == 1 else ("ended" if now > ends else "active")   # alerts.py: ends < now
+            prices[id(r)].update(ends=ends, state=r_state)
+            if r_state == "active" and r["market_id"]:
+                own.setdefault((r["market_id"], r["item_id"]), []).append(
+                    (r["auction_id"], prices[id(r)]["unit"], qty))
+        comp_cache: dict = {}
         for r in rows:
             m, iid, qty = r["market_id"], r["item_id"], max(1, r["quantity"])
-            price = resolve(r["buyout"], qty, r.get("unit_price"), commodity.get(iid))
+            price = prices[id(r)]
             unit, total = price["unit"], price["total"]
             a = None
             if m:
@@ -591,12 +615,20 @@ class Services:
                     cache[key] = analyse_item(self.repo, self.h, m, str(iid), now)
                 a = cache[key]
             cut = cut_rate(self.house_type(m) if m else None)
-            cheapest = a.current_min if a and a.live else None
+            # other sellers' listings only (GB-066): your own cheaper auction of the item is not an undercut
+            comp = None
+            if a and a.live and a.observed_at is not None:
+                ck = (m, iid)
+                if ck not in comp_cache:
+                    comp_cache[ck] = _competitor_listings(self.repo, m, str(iid), a.observed_at, own.get(ck, []))
+                comp = comp_cache[ck]
+            cheapest = min((u for u, _ in comp), default=None) if comp is not None else None
             ahead = None
-            if a and a.live and unit:
-                ahead = sum(l.quantity for l in current_listings(self.repo, m, str(iid), a.observed_at) if l.unit < unit)
-            sold = r["status"] == 1
-            undercut = (not sold) and cheapest is not None and unit is not None and cheapest < unit
+            if comp is not None and unit:
+                ahead = sum(q for u, q in comp if u < unit)
+            state = price["state"]
+            sold = state == "sold"
+            undercut = state == "active" and cheapest is not None and unit is not None and cheapest < unit
             net = round(total * (1 - cut)) if total else None
             cost = paid.get(iid)
             from .market.demand import sizing
@@ -607,15 +639,19 @@ class Services:
                         "house": "neutral" if r["house"] == "n" else "faction",
                         "market_id": m, "item_id": iid, "name": names.get(str(iid)), "quantity": qty,
                         "buyout": total, "unit": round(unit) if unit else None, "unit_basis": price["basis"],
-                        "status": "sold" if sold else "active",
-                        "time_left_h": round(r["time_left_s"] / 3600, 1) if r["time_left_s"] else None,
+                        "status": state,
+                        # the time left NOW (GB-170): seen_at + time left at the last save, minus what has passed
+                        "time_left_h": (round(max(0, price["ends"] - now) / 3_600_000, 1)
+                                        if state == "active" and r["time_left_s"] else None),
+                        "time_left_seen_h": round(r["time_left_s"] / 3600, 1) if r["time_left_s"] else None,
+                        "ends_at": price["ends"] if not sold else None,
                         "seen_at": r["seen_at"], "cheapest": cheapest, "undercut": undercut,
                         "undercut_by": round(unit - cheapest) if undercut else None, "units_ahead": ahead,
                         "market_value": a.market_value if a and a.live else (a.hist_median_30d if a else None),
                         "net": net, "cost_each": cost,
                         "expected_profit": round(net - cost * qty) if (net is not None and cost) else None,
                         "days_to_sell": round(((ahead or 0) + qty) / (dpd * _dshare(a.demand)), 1) if dpd else None})
-            if not sold and m and a is not None:
+            if state == "active" and m and a is not None:
                 # trust of "cheapest now" / the expected sale (P3-03): the item's sell quote at that house
                 tm = tms.setdefault(m, TrustModel(self.repo, self.h, m, now))
                 tm._a.setdefault(str(iid), a)
@@ -624,13 +660,14 @@ class Services:
                 # sold: the mail says what came in (actual); dated by when the addon saw it
                 out[-1].update(conf=0.95, age=max(0, (now - r["seen_at"]) // 1000) if r["seen_at"] else None,
                                basis="sales", flags=[])
-            if not sold and m:
+            if state == "active" and m:
                 # expected deposit cost: this listing's deposit is lost if it expires, and each relist pays again
                 from .market.expiry import apply as apply_deposit_risk
                 apply_deposit_risk(out[-1], risk.assess(m, iid, qty, a.demand if a else None, ahead or 0),
                                    profit_key="expected_profit", roi_key=None, explanation_key=None, assumptions_key=None)
         active = [o for o in out if o["status"] == "active"]
-        return {"auctions": out, "active": len(active), "undercut": sum(1 for o in active if o["undercut"]),
+        return {"auctions": out, "active": len(active), "ended": sum(1 for o in out if o["status"] == "ended"),
+                "undercut": sum(1 for o in active if o["undercut"]),
                 "listed_value": sum(o["net"] or 0 for o in active),
                 "sold_waiting": sum(o["net"] or 0 for o in out if o["status"] == "sold"),
                 "expected_profit": sum(o["expected_profit"] or 0 for o in active),
@@ -710,7 +747,11 @@ class Services:
                 "table": "Classic disenchant table (built in; Forever may differ)" if isinstance(table, ClassicDisenchantTable)
                          else "Everloot's player-reported disenchant results (Classic table where they have none)",
                 "has_enchanter": self.has_enchanter(),
+                "deposit_note": "deposits not included: the materials' AH deposits (lost when a listing expires) "
+                                "are not taken off the profit",
                 "notes": ["value = the average outcome of one disenchant; a single one can give less (or a shard)",
+                          "deposits not included: the materials' AH deposits (lost when a listing expires) are not "
+                          "taken off the profit (GB-174)",
                           "materials valued at their market value now (else 30-day median) after the AH cut, as if you sell them",
                           "buy at or below 'Buy ≤' for at least your minimum return"]}
 
@@ -1160,6 +1201,8 @@ class Services:
             "SELECT DISTINCT item_key FROM price_daily WHERE market_id=? AND instr(item_key,'|')=0", (market_id,))}
         names = self.repo.items([i for i in vend if i in have])
         out = []
+        from .market.expiry import DepositRisk
+        risk = DepositRisk(self.repo, self.clock(), FEES)   # expected deposit loss per unit (GB-174, decision 6)
         for iid, (price, source, _) in vend.items():
             if iid not in have:
                 continue
@@ -1196,18 +1239,26 @@ class Services:
                 continue
             from .market.demand import share as _share
             daily_units = per_day * _share(a.demand)
+            suggest = max(1, round(daily_units * 3))
+            dep = _ah_deposit(risk, market_id, str(iid), suggest, a.demand)
+            # per unit: the expected deposit lost on the suggested stack (deposit x expected expiries) / units
+            dep_unit = (dep["deposit_cost"] or 0) / suggest
+            if net - price - dep_unit <= 0:
+                skipped["no profit after the expected deposit loss"] += 1
+                continue
             info = names.get(iid) or {}
             warn = None
             if (info.get("class_id") in (2, 4) and (info.get("quality") or 0) <= 1 and sell > 5 * price):
                 warn = "white/grey gear far above its vendor price: check the item page before stocking up"
             if stuck_h is not None and stuck_h >= 24:
                 warn = (warn + "; " if warn else "") + f"the cheapest listing has sat unsold for {int(stuck_h)}h"
-            out.append({"item_id": iid, "name": a.name, "vendor_price": price, "vendor_source": source,
-                        "ah_value": sell, "ask": ask, "basis": basis,
-                        "profit_per_unit": net - price, "roi": round((net - price) / price, 3) if price else None,
-                        "sold_per_day": per_day, "profit_per_day": round((net - price) * daily_units),
+            ppu = round(net - price - dep_unit)
+            out.append({**dep, "item_id": iid, "name": a.name, "vendor_price": price, "vendor_source": source,
+                        "ah_value": sell, "ask": ask, "basis": basis, "deposit_per_unit": round(dep_unit, 2),
+                        "profit_per_unit": ppu, "roi": round((net - price - dep_unit) / price, 3) if price else None,
+                        "sold_per_day": per_day, "profit_per_day": round((net - price - dep_unit) * daily_units),
                         "supply_days": supply_days, "cheapest_age_h": stuck_h,
-                        "suggest_units": max(1, round(daily_units * 3)),
+                        "suggest_units": suggest,
                         "demand_per_day": a.demand.get("units_per_day"), "units_listed": a.units,
                         "warn": warn, "observed_at": a.observed_at})
         _trust_rows(TrustModel(self.repo, self.h, market_id, self.clock()), out, sell="item_id", keep_basis=True)
@@ -1379,6 +1430,19 @@ class Services:
             total += line["total"] or 0
             lines.append(line)
         value = sum(x["qty"] * (x["price"] or 0) for x in produce)
+        # selling the products on the AH: the expected deposit loss (GB-174, decision 6)
+        from .market.expiry import DepositRisk
+        risk = DepositRisk(self.repo, now, FEES)
+        dep_total, dep_unknown = 0, 0
+        for x in produce:
+            if not x["price"] or x["qty"] <= 0:
+                continue
+            d = _ah_deposit(risk, market_id, str(x["item"]), x["qty"], model.analysis(x["item"]).demand)
+            x.update(d)
+            if d["deposit_cost"] is None:
+                dep_unknown += 1
+            else:
+                dep_total += d["deposit_cost"]
         ids = {x["item"] for x in lines} | {x["item"] for x in produce} | {c.get("makes") for c in crafts if c.get("makes")}
         names = {str(i): (self.repo.items([i]).get(i) or {}).get("name") for i in ids if i}
         # an expected profit only when every material can be bought now at the listed total
@@ -1389,7 +1453,10 @@ class Services:
         return {"buy": lines, "crafts": crafts, "produce": produce, "total_cost": total,
                 "produce_value": round(value), "produce_net": round(value * (1 - cut)), "cut_rate": cut,
                 "complete": complete, "not_buyable_now": short,
-                "expected_profit": round(value * (1 - cut)) - total if complete else None,
+                "expected_profit": round(value * (1 - cut)) - total - dep_total if complete else None,
+                "deposit_cost": dep_total,
+                "deposit_note": (f"deposits not included for {dep_unknown} product(s): not known here" if dep_unknown
+                                 else "expected deposit loss included (deposit x expected expiries)"),
                 "profit_note": None if complete else
                 "no expected profit: some materials aren't listed now, or not in that quantity (see each line)",
                 "missing_recipes": missing, "names": names, **t,
@@ -2307,11 +2374,13 @@ class Services:
             shopping.append(line)
         held = {}
         if character_id:
+            # what the selected leveller holds (GB-095): their own bags and bank, not every character's
             for r in self.repo.query("""SELECT s.item_id, SUM(s.quantity) q FROM inventory_snapshot s
                     JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
-                          WHERE location IN ('bags','bank') GROUP BY character_id, location) m
+                          WHERE location IN ('bags','bank') AND character_id=? GROUP BY character_id, location) m
                       ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
-                    GROUP BY s.item_id"""):
+                    WHERE s.character_id=?
+                    GROUP BY s.item_id""", (character_id, character_id)):
                 held[r["item_id"]] = r["q"]
         for sh in shopping:
             sh["have"] = held.get(sh["item_id"], 0)
@@ -2558,6 +2627,7 @@ class Services:
         rows = self.repo.query("SELECT * FROM portfolio_position ORDER BY acquired_at DESC")
         now = self.clock()
         out, invested, value, realized_total = [], 0, 0, 0
+        cost_live, unpriced = 0, 0             # GB-038: Unrealized compares like with like (live positions only)
         tms: dict = {}
         for r in rows:
             pv = self.h.live_price(r["market_id"], r["item_key"], now)
@@ -2571,6 +2641,10 @@ class Services:
             if r["status"] == "open":
                 invested += cost
                 value += cur or 0
+                if cur is not None:
+                    cost_live += cost
+                else:
+                    unpriced += 1
             row = {**r, "cost": cost, "current_value": cur, "unrealized": (cur - cost) if cur is not None else None,
                    "realized": realized, "price_live": pv.is_live, "price_observed_at": pv.observed_at}
             if r["status"] == "open" and r["market_id"]:
@@ -2582,6 +2656,7 @@ class Services:
         for r in out:
             r["name"] = names.get(r["item_key"])
         return {"positions": out, "open_cost": invested, "open_value_live": value, "realized_total": realized_total,
+                "open_cost_live": cost_live, "unrealized_live": value - cost_live, "open_unpriced": unpriced,
                 "note": "Open value uses live prices only; stale positions show no value (not zero)."}
 
     # ── overview ────────────────────────────────────────────────────────────
@@ -2699,8 +2774,10 @@ class Services:
         today = epoch_day(now)
         cut = cut_rate(self.house_type(market_id) if market_id else None)
         best_total = 0
-        from .market.disenchant import DisenchantTable
-        de_table = DisenchantTable(self.repo) if market_id else None
+        # the same table as the item page and the Disenchant finder: Everloot's bands with the built-in Classic
+        # table as fallback (GB-178; DisenchantTable alone gave no verdict without Everloot bands)
+        from .market.disenchant import table_for
+        de_table = table_for(self.repo) if market_id else None
         enchanter = bool(de_table) and self.has_enchanter()
         mat_prices: dict[int, int | None] = {}
         tm = TrustModel(self.repo, self.h, market_id, now) if market_id else None
@@ -2770,12 +2847,15 @@ class Services:
                                       "AND day>?", (market_id, r["item_key"], d0))
                 res.update(status="pending", best_so_far=later["hi"] if later else None)
             else:
+                # GB-171: the price at the horizon is the newest day AFTER the signal day and within the horizon
+                # (never a day before the signal), and the window must hold a price (hi) at all
                 later = self.repo.one("""SELECT MAX(market_value) hi, (SELECT market_value FROM price_daily
-                                         WHERE market_id=? AND item_key=? AND day<=? ORDER BY day DESC LIMIT 1) at_h
+                                         WHERE market_id=? AND item_key=? AND day>? AND day<=? AND market_value>0
+                                         ORDER BY day DESC LIMIT 1) at_h
                                          FROM price_daily WHERE market_id=? AND item_key=? AND day>? AND day<=?""",
-                                      (market_id, r["item_key"], d0 + horizon_days, market_id, r["item_key"], d0,
+                                      (market_id, r["item_key"], d0, d0 + horizon_days, market_id, r["item_key"], d0,
                                        d0 + horizon_days))
-                if not later or not later["at_h"]:
+                if not later or not later["at_h"] or not later["hi"]:
                     res.update(status="no data")
                 else:
                     ret = later["at_h"] * (1 - cut) / entry - 1
@@ -2930,6 +3010,47 @@ def _trust_rows(model, rows: list[dict], *, buy: str | None = None, sell: str | 
 def _deposit_risk(repo, now: int):
     from .market.expiry import DepositRisk
     return DepositRisk(repo, now, FEES)
+
+
+def _competitor_listings(repo, market_id: str, item_key: str, at: int, own: list) -> list[tuple[int, int]]:
+    """[(unit, qty)] of the snapshot at `at` without your own active auctions (GB-066): a Blizzard listing is
+    yours when its id is one of your auction ids (bz:<id>); an addon scan has no ids, so your auctions' units
+    are taken off the listings at the same unit price."""
+    mine_ids = {f"bz:{aid}" for aid, _, _ in own if aid}
+    rows = repo.query("SELECT auction_ref, unit_buyout, quantity FROM auction_observation WHERE market_id=? "
+                      "AND item_key=? AND observed_at=? AND unit_buyout>0", (market_id, item_key, at))
+    matched = {r["auction_ref"] for r in rows if r["auction_ref"] in mine_ids}
+    left: dict[int, int] = {}
+    for aid, unit, qty in own:
+        if unit and f"bz:{aid}" not in matched:
+            left[round(unit)] = left.get(round(unit), 0) + qty
+    out = []
+    for r in sorted(rows, key=lambda x: x["unit_buyout"]):
+        if r["auction_ref"] in matched:
+            continue
+        q, u = int(r["quantity"]), int(r["unit_buyout"])
+        take = min(q, left.get(u, 0))
+        if take:
+            left[u] -= take
+            q -= take
+        if q > 0:
+            out.append((u, q))
+    return out
+
+
+DEPOSIT_NOTE = ("expected deposit loss included where the deposit is known here (deposit x expected expiries; a sale "
+                "refunds it); rows marked 'deposits not included' have no learned or mail deposit")
+
+
+def _ah_deposit(risk, market_id: str, item_key: str, units: float, demand: dict | None) -> dict:
+    """The AH leg's expected deposit loss for listing `units` (GB-174, decision 6): DepositRisk.assess (deposit x
+    expected expiries before a sale; a refunded deposit is not a cost). {"deposit_cost": copper or None when not
+    known, "deposit_basis"}: a page that can't model it says "deposits not included"."""
+    iid = split_item_key(str(item_key))[0]
+    est = risk.assess(market_id, iid, units, demand)
+    if est.get("known"):
+        return {"deposit_cost": int(est["cost"]), "deposit_basis": est.get("basis")}
+    return {"deposit_cost": None, "deposit_basis": "deposits not included: " + str(est.get("basis") or "not known here")}
 
 
 def _potential(a) -> str | None:

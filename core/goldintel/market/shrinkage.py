@@ -186,12 +186,14 @@ class Shrinker:
         return self._sizes
 
     def _house_sizes(self) -> dict[str, float]:
+        """Mean units sold a day over the last 7 FINISHED days (GB-196): today's partial day made a house whose
+        data is current look up to ~12% smaller than one whose newest day is complete."""
         per: dict[tuple[str, int], float] = {}
         spans: dict[str, set] = {}
         try:
             rows = self.repo.query(
                 "SELECT market_id, day, source, SUM(sales_est) s FROM demand2_daily WHERE day BETWEEN ? AND ? "
-                "GROUP BY market_id, day, source", (self.today - 7, self.today))
+                "GROUP BY market_id, day, source", (self.today - 7, self.today - 1))   # finished days only (GB-196)
         except Exception:  # noqa: BLE001 - no demand table yet
             rows = []
         for r in rows:

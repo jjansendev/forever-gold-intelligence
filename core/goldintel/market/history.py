@@ -8,7 +8,7 @@ from statistics import median
 
 from ..db.repository import SQLiteRepository, now_ms
 from ..models import SOURCE_RELIABILITY
-from .stats import Listing, SnapshotStats, snapshot_stats, trend, volatility, Trend
+from .stats import Listing, SnapshotStats, median_value, snapshot_stats, trend, volatility, Trend
 
 DAY_MS = 86_400_000
 
@@ -24,6 +24,10 @@ STALE_AFTER_MS: dict[str, int] = {
 # A price from the newest scan of a house counts as current up to this age, whatever the source.
 NEWEST_SCAN_MAX_MS = 12 * 3_600_000
 DISAGREEMENT_TOLERANCE = 0.25   # >25% gap between sources' daily market values -> quality issue
+# A 30-day median is only an anchor (resale, "usual price", valuation) when it rests on at least this many
+# distinct days inside the same 30-day window (GB-001, decision 1). summary()'s days_of_history counts
+# exactly those days, so every "N+ days of history" guard tests the window the median is taken over.
+MIN_MEDIAN_DAYS = 5
 
 
 def epoch_day(ms: int) -> int:
@@ -189,11 +193,11 @@ class HistoryService:
         row = {
             "market_id": market_id, "item_key": item_key, "day": day,
             "min_unit": min(s.min_unit for s in stats),
-            "p10_unit": round(median(s.p10_unit for s in stats)),
-            "median_unit": round(median(s.median_unit for s in stats)),
-            "mean_unit": round(median(s.mean_unit for s in stats)),
+            "p10_unit": median_value(s.p10_unit for s in stats),
+            "median_unit": median_value(s.median_unit for s in stats),
+            "mean_unit": median_value(s.mean_unit for s in stats),
             "max_unit": max(s.max_unit for s in stats),
-            "market_value": round(median(s.market_value for s in stats)),
+            "market_value": median_value(s.market_value for s in stats),
             "units_listed": round(sum(s.units for s in stats) / len(stats)),
             "listings": round(sum(s.listings for s in stats) / len(stats)),
             "snapshots": len(stats),
@@ -235,9 +239,11 @@ class HistoryService:
 
         vals30 = [v for _, v in window(30)]
         return {
-            "days_of_history": len(series),
+            # the days the 30-day median and volatility rest on (GB-001): not the 60-day count
+            "days_of_history": len(vals30),
+            "days_60d": len(series),
             "avg_30d": round(sum(vals30) / len(vals30)) if vals30 else None,
-            "median_30d": round(median(vals30)) if vals30 else None,
+            "median_30d": median_value(vals30) if vals30 else None,
             "trend_7d": tr(7), "trend_14d": tr(14), "trend_30d": tr(30),
             "trend_60d": tr(60) if len(series) >= 30 else None,
             "volatility_30d": volatility(vals30),

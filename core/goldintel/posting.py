@@ -18,8 +18,9 @@ Posting v2 (TSM-style deposit protection):
   ignore_short ignore other sellers' auctions with SHORT time left (under 30 min) when picking the
                price to match or undercut: they're about to expire.
   cost_floor   never post below your cost basis (what you paid in the Flip Tracker, or the material
-               cost in the Craft Tracker) plus the AH cut and the deposit you paid before. Turn it off
-               for an item (or by type) to override.
+               cost in the Craft Tracker) after the AH cut, plus the deposit you can expect to lose:
+               deposit x P(the listing expires) (decision 6, GB-057). A deposit refunded with the sale is
+               not a cost. Turn it off for an item (or by type) to override.
 
 Rules layer: item rule > item-class rule > default. Only the fields set at a layer override.
 """
@@ -114,12 +115,15 @@ def resolve(rules: dict, item_id: int, class_id: int | None) -> dict:
 
 
 def cost_floor(cost: float | None, cut_rate: float, deposit: float | None = None) -> int | None:
-    """The lowest unit price that gets your cost (and the deposit you paid) back after the AH cut."""
+    """The lowest unit price that gets your cost back after the AH cut, plus the EXPECTED unrefunded deposit
+    per unit (`deposit` = deposit x P(expire), decision 6): ceil(cost / (1 - cut) + deposit). The deposit is not
+    grossed up by the cut (the AH doesn't take a cut of it) and a refunded deposit costs nothing (GB-057).
+    Inputs are unrounded per-unit amounts (GB-058). Same formula as the addon's ns.costFloor (Selling.lua)."""
     if not cost or cost <= 0:
         return None
     if not 0 <= cut_rate < 1:
         raise ValueError("cut_rate must be in [0, 1)")
-    return math.ceil((cost + (deposit or 0)) / (1 - cut_rate))
+    return math.ceil(cost / (1 - cut_rate) + (deposit or 0))
 
 
 def lowest_competitor(listings, rule: dict) -> int | None:
@@ -224,8 +228,9 @@ def expire_streaks(repo, now: int) -> dict[int, int]:
 
 def cost_basis(svc) -> dict[int, dict]:
     """Per item you still hold from a flip or a craft: {'cost': unit cost, 'source': flip|craft,
-    'deposit': deposit per unit you paid before (or None)}. The higher of the two when both apply."""
-    from .flipping.scorecard import _deposits
+    'deposit': the expected unrefunded deposit per unit (deposit paid x P(expire), decision 6) or None,
+    'deposit_paid', 'p_expire'}. The higher of the two costs when both apply."""
+    from .flipping.scorecard import deposit_losses
     from .flipping.tracker import match
     repo = svc.repo
     out: dict[int, dict] = {}
@@ -252,14 +257,25 @@ def cost_basis(svc) -> dict[int, dict]:
                     out[s["item_id"]] = {"cost": s["avg_cost"], "source": "craft"}
         except Exception as exc:  # noqa: BLE001 - no recipe database: no craft cost basis
             log.warning("posting: no craft cost basis: %s", exc)
-    deps = _deposits(repo)
+    deps = deposit_losses(repo)
     for iid, v in out.items():
-        v["deposit"] = deps.get(str(iid))
+        d = deps.get(str(iid))
+        v["deposit"] = d["loss"] if d else None
+        v["deposit_paid"] = d["deposit"] if d else None
+        v["p_expire"] = round(d["p_expire"], 4) if d else None
     return out
 
 
+def _num(x: float) -> str:
+    """A per-unit amount for the data file without rounding it to whole copper (GB-058): up to 4 decimals."""
+    s = f"{float(x):.4f}".rstrip("0").rstrip(".")
+    return s or "0"
+
+
 def for_addon_v2(svc, now: int) -> dict:
-    """{'cb': {item: 'cost,deposit,src'}, 'xs': {item: expiries in a row}} for GoldIntelData.lua."""
-    cb = {int(i): f"{math.ceil(v['cost'])},{math.ceil(v['deposit'] or 0)},{v['source'][0]}"
+    """{'cb': {item: 'cost,deposit,src'}, 'xs': {item: expiries in a row}} for GoldIntelData.lua.
+    cost and deposit (the expected unrefunded deposit) are per unit and NOT rounded up to whole copper (GB-058):
+    the addon computes the same floor as the app (ceil once, at the end)."""
+    cb = {int(i): f"{_num(v['cost'])},{_num(v['deposit'] or 0)},{v['source'][0]}"
           for i, v in cost_basis(svc).items()}
     return {"cb": cb, "xs": {int(k): int(v) for k, v in expire_streaks(svc.repo, now).items()}}

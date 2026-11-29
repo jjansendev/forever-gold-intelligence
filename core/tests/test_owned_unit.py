@@ -101,8 +101,9 @@ def test_my_auctions_units_totals_and_profit():
     assert d["listed_value"] == sum(a["net"] or 0 for a in active) == \
         round(148_004 * (1 - cut)) + round(7_900 * (1 - cut)) + round(2_070 * (1 - cut)) + round(9_000 * (1 - cut))
     assert d["sold_waiting"] == round(4_540 * (1 - cut))
-    # undercut against the live floor uses the right unit: diamonds at 100 are the cheapest (100, 110, 120)
-    assert by[9002]["cheapest"] == 100 and by[9002]["undercut"] is False
+    # undercut against the live floor uses the right unit: diamonds at 100 are the cheapest (100, 110, 120). The 100c
+    # listing is this auction itself, so the cheapest OTHER seller is 110 (GB-066: your own listing isn't a competitor)
+    assert by[9002]["cheapest"] == 110 and by[9002]["undercut"] is False
 
 
 def test_api_and_ingame_section_show_the_same_units(tmp_path):

@@ -46,6 +46,10 @@ One-press rule and server confirmations (addon; audit §6.3). The addon gates ev
 | C-16 | Settings shows "Saved data: about N MB"; compare with the SavedVariables file size | SV bounds |
 | C-22 | How many realms share a region and ruleset on Forever, and whether each realm has its own auction houses. If they do, turn on per-realm markets (`POST /api/settings {"markets.per_realm": true}`; off by default): the addon's scans, deposits, own auctions, mail and home markets are then filed under `forever.<region>.<ruleset>.r-<realm>.<house>` and the in-game file carries the current realm's houses | Markets |
 | C-14 | Whether a random-suffix item's suffix is item-string field 7 or a bonus id (variant keys) | Variants |
+| C-01 | Post with duration code 2 and read the AH's own time left (and codes 1 and 3): 2/8/24 h or 12/24/48 h. Until then the share-of-sales calibration dates posts against both tables (GB-061), and one owned-auction reading that contradicts the post frame's label is ignored until a second sample agrees (GB-034, app side) | Calibration, expiry and deposit models |
+| C-23 | A sale mail's money is gross − cut + the deposit (the deposit is refunded on a sale on Forever). The app counts a refunded deposit as neither cost nor income, and only the expected unrefunded deposit (deposit × P(expire)) in the posting cost floor (decision 6; GB-029, GB-057) | Realised income, cost floor |
+| C-24 | Cost floor in game equals the app's preview for an item with a fractional cost basis (`cb` now carries decimals, e.g. `1000.4,2.5,c`: GB-058); Selling.lua holds only below ceil(cost/(1−cut) + expected deposit loss) | Posting |
+| C-25 | Intel tab "Best hours" in a :30 zone (e.g. India) shows hh:30 times; after a DST change the in-game best hour matches the dashboard's (GB-100, GB-198) | Hour of day |
 
 ## Open — requires credentials or network
 | # | Check |

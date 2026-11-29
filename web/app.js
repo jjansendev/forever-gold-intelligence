@@ -858,7 +858,7 @@ route("item", "Item market analysis", async (key) => {
       h("button", { class: "primary", title: "Add to the cart you send to the game", onclick: async () => {
         const v = await askBox("Add to cart: " + (a.name || m.name || "item " + key), [
           { key: "q", label: "How many to buy", type: "number", value: "10", min: 1, width: "100px", check: (x) => Math.round(+x) > 0 ? null : "Enter how many (1 or more)." },
-          { key: "max", label: "Pay at most (each)", value: moneyText(a.market_value || a.hist_median_30d || a.current_min || 0), hint: "e.g. 1g 20s, or 12000 (copper). The addon never pays more.",
+          { key: "max", label: "Pay at most (each)", value: fmtGold(a.market_value || a.hist_median_30d || a.current_min || 0), hint: "e.g. 1g 20s, or 12000 (copper). The addon never pays more.",
             check: (x) => parseMoney(x) ? null : "Couldn't read that price. Use e.g. 1g 20s or 12000 (copper)." }], "Add to cart");
         if (!v) return;
         const price = a.live && a.market_value ? a.market_value : null;
@@ -1274,7 +1274,7 @@ function sniperCard() {
   (async () => {
     const v = await api("/api/sniper-settings");
     const n = (x, w = 80) => h("input", { type: "number", value: x, style: { width: w + "px" } });
-    const pctI = n(v.pct), roiI = n(v.roi), minI = h("input", { type: "text", value: moneyText(v.min_profit), style: { width: "90px" } });
+    const pctI = n(v.pct), roiI = n(v.roi), minI = h("input", { type: "text", value: fmtGold(v.min_profit), style: { width: "90px" } });
     const chk = (on) => h("input", { type: "checkbox", checked: on !== false });
     const vend = chk(v.vendor), flip = chk(v.flip), res = chk(v.resale), snd = chk(v.sound);
     const msg = h("span", { class: "note" });
@@ -1382,7 +1382,10 @@ function weekdayStrip(w) {
 }
 
 // ── Hour of day (market/hours.py): relative price, supply and sales per hour in your time zone ──
-const hourLabel = (hh) => new Date(2000, 0, 1, hh).toLocaleTimeString([], { hour: "numeric" });
+// slotMin: minutes past the hour the buckets start at in a :30/:45 time zone (the answer's slot_minute, GB-198)
+let slotMin = 0;
+const hourLabel = (hh) => slotMin ? new Date(2000, 0, 1, hh, slotMin).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
+  : new Date(2000, 0, 1, hh).toLocaleTimeString([], { hour: "numeric" });
 const tzQuery = () => {
   let tz = "";
   try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch { /* old browser: offset only */ }
@@ -1426,6 +1429,7 @@ function hoursCard(path, house) {
       "Hours are in your time zone. From complete Blizzard snapshots (the last 30 days). A pattern is only claimed when it beats shuffling the hours within each day (99%). Supply = units listed; sales = estimated sales between snapshots at most 2 h apart.")];
   return lazyCard(title, async () => {
     const d = await api(path + "?" + mq(tzQuery()));
+    slotMin = d.slot_minute || 0;
     if (!d.days) return h("div", { class: "empty" }, "No hourly data yet: hours are collected from each Blizzard snapshot as it arrives (and the few days of snapshots still kept). " + (d.note || ""));
     const mk = {};
     if (d.best.buy) mk[d.best.buy.hour] = "cheapest hour";
@@ -2437,7 +2441,8 @@ route("crafting", "Crafting Profits", async () => {
         ...p.skipped.filter((x) => x.check).slice(0, 5).map((x, i) => h("span", { title: x.why, style: { cursor: "help", textDecoration: "underline dotted" } }, (i ? ", " : "") + x.recipe)),
         `. Their sell price has nothing to check it against (too little history, or far above other auction houses). Tick "Include unverified" to plan them anyway.`) : null,
       p.skipped.some((x) => !x.check) ? h("p", { class: "note" }, "Left out: " + p.skipped.filter((x) => !x.check).slice(0, 6).map((x) => `${x.recipe} (${x.why})`).join("; ")) : null,
-      p.limited.length ? h("p", { class: "note" }, "Not planned: " + p.limited.slice(0, 6).map((x) => `${x.recipe} (${x.why})`).join("; ")) : null);
+      p.limited.length ? h("p", { class: "note" }, "Not planned: " + p.limited.slice(0, 6).map((x) => `${x.recipe} (${x.why})`).join("; ")) : null,
+      p.step_cap_note ? h("p", { class: "note" }, p.step_cap_note) : null);
   }
   loadSaved().then(load);
   return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Profession", profSel), h("label", {}, "Reagent valuation", method), h("label", { title: "How much gold to spend on materials. The budget plan picks what to craft and what to buy." }, "Budget for materials", capital),
@@ -2978,7 +2983,7 @@ route("portfolio", "Investment Portfolio", async () => {
   };
   return h("div", { class: "grid" },
     h("div", { class: "grid g4" }, card(["Open cost basis", actTag("paid")], h("div", { class: "kpi" }, money(d.open_cost))), card(["Open value (live prices)", estTag()], h("div", { class: "kpi" }, money(d.open_value_live)), h("div", { class: "sub" }, d.note)),
-      card(["Unrealized", estTag()], h("div", { class: "kpi" }, money(d.open_value_live - d.open_cost)), h("div", { class: "sub" }, "Before AH cut; stale positions excluded")),
+      card(["Unrealized", estTag()], h("div", { class: "kpi" }, money(d.unrealized_live ?? (d.open_value_live - d.open_cost))), h("div", { class: "sub" }, "Before AH cut; stale positions excluded" + (d.open_unpriced ? ` (${d.open_unpriced})` : ""))),
       card(["Realised", actTag(), info("Closed positions: what came in (after the AH cut) minus what you paid. Write-offs count as a loss of their cost.")], h("div", { class: "kpi" }, money(d.realized_total ?? 0)), h("div", { class: "sub" }, `${closed.length} closed position${closed.length === 1 ? "" : "s"}`))),
     card("Open positions", table(base.concat([{ key: "current_value", label: "Value now (estimate)", num: true, render: (r) => money(r.current_value) },
       { key: "unrealized", label: "Unrealized (estimate)", num: true, render: (r) => money(r.unrealized) }, { key: "price_observed_at", label: "Price seen", render: (r) => fresh(r.price_observed_at) },
@@ -2994,7 +2999,7 @@ route("portfolio", "Investment Portfolio", async () => {
 });
 
 // ── 11. Characters ───────────────────────────────────────────────────────────
-const WORTH_BASIS = { ah_now: ["ok", "AH now"], ah_median: ["warn", "30-day median"], vendor: ["", "vendor"] };
+const WORTH_BASIS = { ah_now: ["ok", "AH now"], ah_median: ["warn", "30-day median"], ah_last_seen: ["warn", "last seen"], vendor: ["", "vendor"] };
 route("characters", "Characters", async () => {
   let d;
   try { d = await api("/api/characters/worth?" + mq()); }
@@ -3452,7 +3457,7 @@ route("myauctions", "My Auctions", async () => {
       { key: "quantity", label: "Qty", num: true },
       { key: "unit", label: "Your price each", num: true, render: (r) => money(r.unit) },
       { key: "cheapest", label: "Cheapest now", num: true, render: (r) => money(r.cheapest) },
-      { key: "undercut", label: "Status", sortVal: (r) => r.status === "sold" ? 2 : r.undercut ? 0 : 1, render: (r) => r.status === "sold" ? h("span", { class: "pill ok" }, "sold") : r.undercut ? h("span", { class: "pill bad", title: `${r.units_ahead ?? "?"} unit(s) listed cheaper` }, "undercut " + moneyText(r.undercut_by)) : h("span", { class: "pill" }, "cheapest") },
+      { key: "undercut", label: "Status", sortVal: (r) => r.status === "sold" ? 2 : r.status === "ended" ? 3 : r.undercut ? 0 : 1, render: (r) => r.status === "sold" ? h("span", { class: "pill ok" }, "sold") : r.status === "ended" ? h("span", { class: "pill", title: "Past its time left: no longer listed (expired, or sold and the mail not read yet)" }, "ended") : r.undercut ? h("span", { class: "pill bad", title: `${r.units_ahead ?? "?"} unit(s) listed cheaper` }, "undercut " + moneyText(r.undercut_by)) : h("span", { class: "pill" }, "cheapest") },
       { key: "units_ahead", label: "Units cheaper", num: true },
       { key: "time_left_h", label: "Time left", num: true, render: (r) => r.time_left_h == null ? "" : r.time_left_h + " h" },
       { key: "net", label: "Pays (after cut)", num: true, tip: "Sold: what the sale paid (actual). Active: what it pays if it sells at your price (estimate).", render: (r) => h("span", {}, money(r.net), r.status === "sold" ? actTag("sold") : estTag("est")) },
@@ -3944,7 +3949,7 @@ function notifyCard() {
     const c = await api("/api/alert-settings");
     const chk = (k, label) => h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", display: "flex", margin: "4px 0" } },
       h("input", { type: "checkbox", checked: c[k], onchange: (e) => post("/api/alert-settings", { [k]: e.target.checked }).then(() => toast("Saved.")) }), label);
-    const minp = h("input", { type: "text", value: moneyText(c.min_profit), style: { width: "90px" }, onchange: (e) => post("/api/alert-settings", { min_profit: e.target.value }).then(() => toast("Saved.")) });
+    const minp = h("input", { type: "text", value: fmtGold(c.min_profit), style: { width: "90px" }, onchange: (e) => post("/api/alert-settings", { min_profit: e.target.value }).then(() => toast("Saved.")) });
     body.replaceChildren(chk("enabled", "Look for deals after each scan"), chk("mac", "Desktop notification (Mac or Windows)"),
       chk("discord", c.discord_configured ? "Discord message (webhook saved)" : "Discord message (add the webhook URL under API keys)"),
       chk("buy_signals", "BUY signals"), chk("price_alerts", "My price alerts"), chk("vendor_flips", "Vendor flips"),

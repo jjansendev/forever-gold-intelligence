@@ -28,6 +28,7 @@ from ..market.analysis import analyse_item, current_listings
 from ..models import make_item_key
 
 UNKNOWN_DEMAND_CRAFTS = 3
+MAX_PLAN_STEPS = 20_000       # crafts the planner allocates one at a time; stopping there is reported (GB-188)
 SHARE_OF_DEMAND = 0.25
 
 
@@ -160,7 +161,11 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
     left, steps, limited = budget, 0, {}
     limited.update(cd_limits)
     per_cap = budget * max_share
-    while steps < 20_000:
+    step_capped = False
+    while True:
+        if steps >= MAX_PLAN_STEPS:
+            step_capped = True               # GB-188: never silent: the plan says it stopped here
+            break
         steps += 1
         best = None
         for p in pool:
@@ -270,7 +275,10 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
             "removed": removed, "alternatives": alternatives,
             "impact_model": impact, "impact_cost": sum(c["impact"]["cost"] for c in crafts),
             "deposit_cost": sum(c["deposit_risk"]["cost"] for c in crafts if c["deposit_risk"].get("known")),
-            "limited": [{"recipe": k, "why": v} for k, v in limited.items() if not any(c["name"] == k for c in crafts)][:20]}
+            "limited": [{"recipe": k, "why": v} for k, v in limited.items() if not any(c["name"] == k for c in crafts)][:20],
+            "step_capped": step_capped,
+            "step_cap_note": (f"stopped after {MAX_PLAN_STEPS:,} crafts (the planner's limit): the rest of the budget "
+                              f"({budget - spend:,}c) is unspent, not unprofitable" if step_capped else None)}
 
 
 def _deposit_line(p: dict, risk, market_id: str) -> dict:

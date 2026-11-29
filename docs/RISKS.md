@@ -5,7 +5,7 @@
 | R1 | The Blizzard Forever auction API is undocumented and has already changed (trailing-slash behaviour) | Tolerant parser, per-row rejections, recorded-response tests. ⏳ live check N1 |
 | R2 | The Blizzard house ID → ruleset/faction mapping is unknown (15 houses, identical across rulesets) | Houses are stored as **provisional** markets and never merged. ⏳ N2 |
 | R3 | No licensed recipe dataset | **Resolved:** recipes come from the addon's `GetRecipeSchematic` capture (confirmed). ⏳ A3 |
-| R4 | Deposit formula unpublished; minimum deposit 1s→1c (deferred to 2026-11-17) | Excluded by default with a stated assumption; observed or configured deposit supported. ⏳ N6 |
+| R4 | Deposit formula unpublished; minimum deposit 1s→1c (deferred to 2026-11-17) | Excluded by default with a stated assumption; observed (learned/mail) deposit supported; no configured formula (GB-144). ⏳ N6 |
 | R5 | Secret values could block addon data | Diagnostics plus `issecretvalue` guards on every read; loot comes from bag deltas, not chat. ⏳ A7 |
 | R6 | `ReplicateItems` throttle and buyout semantics on Forever | 15-minute self-throttle; whole-auction buyout divided by count. ⏳ A2 |
 | R7 | 43% of auctioned items are missing from Forever static data | Fallback: addon item catalogue → Retail static API (flagged `unverified`) → data-quality issue |

@@ -22,11 +22,12 @@ from ..db.repository import SQLiteRepository
 from ..fees import FeeModel, ah_cut
 from ..fees import cut_rate as _cut_rate
 from ..market.analysis import ItemAnalysis, current_listings
+from ..market.history import MIN_MEDIAN_DAYS
 from ..money import format_copper as g
 from .engine import _liquidity, _risk
 
 MIN_ROI = 0.15                 # profit must be at least 15% of what you pay
-MIN_HISTORY_FOR_MEDIAN = 3     # days of destination history before its median is trusted
+MIN_HISTORY_FOR_MEDIAN = MIN_MEDIAN_DAYS   # days in the 30-day window before its median is trusted (GB-001)
 SELL_HORIZON_DAYS = 3
 DEMAND_SHARE = 0.25            # share of estimated destination demand you can expect to capture
 
@@ -116,8 +117,13 @@ def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis
     if not buy.live or buy.observed_at is None:
         return None, [f"no current scan of the {bname} house"]
     candidates = []
-    if sell.live and sell.current_min:
-        candidates.append((sell.current_min, f"matches the current lowest listing at the {sname} house"))
+    # the cheapest listing that isn't an excluded low outlier: a junk 1c listing is not a price you must match
+    # (GB-060); the raw minimum when the analysis has no screened one
+    sell_min: int | None = sell.current_min_kept or sell.current_min
+    if sell.live and sell_min:
+        candidates.append((sell_min, f"matches the current lowest listing at the {sname} house"
+                           + (f" (a {sell.current_min}c listing excluded as an outlier)"
+                              if sell.current_min and sell_min != sell.current_min else "")))
     if sell.hist_median_30d and sell.days_of_history >= MIN_HISTORY_FOR_MEDIAN:
         candidates.append((sell.hist_median_30d, f"{sname} house 30-day median ({sell.days_of_history} days of data)"))
     if not candidates:

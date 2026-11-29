@@ -167,10 +167,12 @@ def track(svc, days: int = 60) -> dict:
 
     # open stock: crafted, not sold; capped at what you still hold (recorded after the craft)
     held: dict[int, dict] = defaultdict(lambda: {"qty": 0, "on_ah": 0, "at": 0})
+    snap_newest = 0                              # the newest holding snapshot of any item, any place
     for r in repo.query(
             """SELECT s.item_id, s.location, s.quantity, s.observed_at FROM inventory_snapshot s
                JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot GROUP BY character_id, location) m
                  ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at"""):
+        snap_newest = max(snap_newest, r["observed_at"] or 0)
         h = held[r["item_id"]]
         h["qty"] += r["quantity"]
         h["at"] = max(h["at"], r["observed_at"])
@@ -186,7 +188,9 @@ def track(svc, days: int = 60) -> dict:
         qty = sum(l["qty"] for l in ls)
         h = held.get(iid)
         newest = max(l["at"] for l in ls)
-        if h is None or h["at"] > newest:
+        # cap at what you hold only once the addon recorded your holdings after the craft (GB-177): an item in
+        # no snapshot is "not held" only if some snapshot is newer than the craft, not when all of them predate it
+        if (h is not None and h["at"] > newest) or (h is None and snap_newest > newest):
             qty = min(qty, h["qty"] if h else 0)
         if qty <= 0:
             continue

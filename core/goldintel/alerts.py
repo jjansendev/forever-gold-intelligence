@@ -125,7 +125,9 @@ def undercut_alerts(svc, now: int, out: list[dict]) -> None:
             mine.setdefault((a["market_id"], a["item_id"]), set()).add(a["unit"])
     current: dict = {}
     for a in auctions:
-        ends = a["seen_at"] + (a["time_left_h"] * 3_600_000 if a.get("time_left_h") is not None else MAX_AUCTION_MS)
+        # my_auctions dates the end itself (GB-170: seen_at + time left at the save, capped at 48 h)
+        ends = a.get("ends_at") or (a["seen_at"] + (a["time_left_h"] * 3_600_000 if a.get("time_left_h") is not None
+                                                      else MAX_AUCTION_MS))
         if not a["undercut"] or ends < now or now - a["seen_at"] > MAX_AUCTION_MS:
             continue
         if a["cheapest"] in mine.get((a["market_id"], a["item_id"]), set()):

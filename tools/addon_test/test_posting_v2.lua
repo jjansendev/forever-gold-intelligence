@@ -117,11 +117,25 @@ function T.stop_reposting_after_n_expiries_in_a_row(ns)
   expectEq(ns.sellPrice(2589, 110).action, "post", "max_expires 0 = off")
 end
 
+function T.cost_basis_keeps_fractions(ns)
+  -- GB-058: the app sends unrounded per-unit amounts; the floor rounds up once, as posting.cost_floor does
+  GoldIntelData.cb = { [6001] = "1000.4,2.5,c" }
+  setup()
+  local cb = ns.costBasis(6001)
+  expectEq(cb.cost, 1000.4, "decimals kept")
+  expectEq(cb.dep, 2.5)
+  expectEq(cb.src, "craft")
+  expectEq(ns.costFloor(6001), 1056, "ceil(1000.4/0.95 + 2.5) = ceil(1055.555)")
+  GoldIntelData.cb = { [6002] = "4800,0,f" }
+  expectEq(ns.costFloor(6002), 5053, "integers still parse: ceil(4800/0.95) = ceil(5052.63)")
+end
+
 function T.floor_at_cost_basis_plus_fees(ns)
-  GoldIntelData.cb = { [6000] = "4800,100,f" }       -- bought at 48s, paid a 1s deposit before
+  GoldIntelData.cb = { [6000] = "4800,100,f" }       -- bought at 48s, expects to lose 1s of deposit per unit
   setup()
   local floor = ns.costFloor(6000)
-  expectEq(floor, math.ceil(4900 / 0.95), "cost + deposit, after the 5% faction cut")
+  -- GB-057: the expected deposit loss is added after the cut, not grossed up: ceil(4800/0.95 + 100) = 5153
+  expectEq(floor, 5153, "cost after the 5% faction cut + expected deposit loss")
   local p = ns.sellPrice(6000, 4900)
   expect(p.action == "hold" and p.why:find("buy cost %+ fees"), p.why)
   expectEq(ns.sellPrice(6000, 6000).price, 6000, "above the floor: matches as usual")

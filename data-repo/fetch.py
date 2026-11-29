@@ -222,6 +222,26 @@ def _wq(vals, wts, q):
     return pairs[-1][0]
 
 
+def _wmed(vals, wts):
+    """Weighted median; the midpoint on an exact even split (Gold Intel's market/stats.weighted_median, GB-141)."""
+    pairs = sorted(zip(vals, wts))
+    total = sum(w for _, w in pairs)
+    target, acc = 0.5 * total, 0.0
+    for i, (v, w) in enumerate(pairs):
+        acc += w
+        if acc >= target - 1e-12:
+            if abs(acc - target) <= 1e-12 * max(1.0, total) and i + 1 < len(pairs):
+                return (v + pairs[i + 1][0]) / 2
+            return v
+    return pairs[-1][0]
+
+
+def _half_up(x):
+    """Copper rounding half up (Gold Intel's market/stats.round_half_up)."""
+    import math
+    return math.floor(x + 0.5)
+
+
 def snapshot_stats(rows, floor_fraction=0.15, min_units=5, min_listings=3):
     """-> [min, p10, median, mean, max, market_value, units, listings, outliers_low+high, thin] or None."""
     import math
@@ -231,12 +251,12 @@ def snapshot_stats(rows, floor_fraction=0.15, min_units=5, min_listings=3):
     units, n_list = sum(q for _, q in priced), len(priced)
     vals, w = [u for u, _ in priced], [q for _, q in priced]
     kept, out = priced, 0
-    if len(priced) >= 3:
+    if len(priced) >= 2:                     # two listings: the 10x band (GB-059)
         logs = [math.log(u) for u in vals]
-        med = _wq(logs, w, 0.5)
-        mad = _wq([abs(x - med) for x in logs], w, 0.5)
+        med = _wmed(logs, w)
+        mad = _wmed([abs(x - med) for x in logs], w)
         kept = []
-        if mad < 1e-12:
+        if mad < 1e-12 or len(priced) == 2:
             lim = math.log(10.0)
             for r, x in zip(priced, logs):
                 (kept.append(r) if med - lim <= x <= med + lim else None)
@@ -256,7 +276,7 @@ def snapshot_stats(rows, floor_fraction=0.15, min_units=5, min_listings=3):
         acc_v += t * u
         if acc_u >= take:
             break
-    return [min(vals), round(_wq(vals, w, 0.10)), round(_wq(vals, w, 0.5)),
+    return [min(vals), round(_wq(vals, w, 0.10)), _half_up(_wmed(vals, w)),
             round(sum(v * q for v, q in zip(vals, w)) / units), max(vals), round(acc_v / acc_u),
             units, n_list, out, 1 if (units < min_units or n_list < min_listings) else 0]
 
@@ -264,8 +284,8 @@ def snapshot_stats(rows, floor_fraction=0.15, min_units=5, min_listings=3):
 def fold_day(stats: list[list[int]]) -> list[int]:
     """Daily row from per-snapshot stats, as Gold Intel's rollup_day does for one source."""
     col = list(zip(*stats))
-    return [min(col[0]), round(median(col[1])), round(median(col[2])), round(median(col[3])), max(col[4]),
-            round(median(col[5])), round(sum(col[6]) / len(stats)), round(sum(col[7]) / len(stats)),
+    return [min(col[0]), _half_up(median(col[1])), _half_up(median(col[2])), _half_up(median(col[3])), max(col[4]),
+            _half_up(median(col[5])), round(sum(col[6]) / len(stats)), round(sum(col[7]) / len(stats)),
             len(stats), sum(col[8]), 1 if median(col[9]) >= 0.5 else 0]
 
 

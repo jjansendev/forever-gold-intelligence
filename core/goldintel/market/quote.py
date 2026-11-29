@@ -35,13 +35,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ..models import SOURCE_RELIABILITY
-from .history import DAY_MS, NEWEST_SCAN_MAX_MS, STALE_AFTER_MS
+from .history import DAY_MS, MIN_MEDIAN_DAYS, NEWEST_SCAN_MAX_MS, STALE_AFTER_MS
 
 STALE_DIVERGENCE = 1.25       # last seen / median above this: the median doesn't describe today's market
 FALLING_RATIO = 0.8           # current (or last seen) below 0.8 x median: a falling market
 LONE_HIGH_RATIO = 5.0         # same rule as market/analysis.py and CurrentMarketProvider(selling=True)
 LAST_SEEN_MAX_MS = 14 * DAY_MS
-MEDIAN_MIN_DAYS = 3
+MEDIAN_MIN_DAYS = MIN_MEDIAN_DAYS   # 5 distinct days in the 30-day window (GB-001, decision 1)
 FULL_HISTORY_DAYS = 14
 PROVISIONAL_DAYS = 7
 MEDIAN_RELIABILITY = 0.8      # a median from daily rows (own scans, the data repo, auctionhouse.fyi)
@@ -220,7 +220,9 @@ class TrustModel:
         return None, None
 
     def _median(self, a, min_days: int) -> int | None:
-        return a.hist_median_30d if a.hist_median_30d and a.days_of_history >= min_days else None
+        # never fewer than MIN_MEDIAN_DAYS days in the window the median is taken over (GB-001)
+        need = max(min_days, MIN_MEDIAN_DAYS)
+        return a.hist_median_30d if a.hist_median_30d and a.days_of_history >= need else None
 
     # ── quotes ─────────────────────────────────────────────────────────────
     def buy_price(self, item, *, median_min_days: int = MEDIAN_MIN_DAYS, allow_stale: bool = True,

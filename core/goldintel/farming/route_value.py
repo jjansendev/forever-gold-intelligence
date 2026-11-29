@@ -6,8 +6,9 @@ Inputs and where they come from (nothing is invented):
   size) and Everloot's player-reported rates ('everloot:...', drops per loot window, no stack size).
   The source with the larger sample is used; when that is Everloot, the stack size comes from your
   own loot of the same item from the same source if you have 10+ loot windows of it.
-- Item value: the higher of what it sells for on the AH after the cut (current market value, else the
-  30-day median) and what a vendor pays. Items with neither are listed but valued at 0 and flagged.
+- Item value: the higher of what it sells for on the AH after the cut (the sell quote: current market value,
+  else the lower of the 30-day median and the last price seen) and what a vendor pays. Items with neither
+  are listed but valued at 0 and flagged.
 - Time per loop: travel (route length / your speed) + your seconds per gather or kill.
 - Coin: the coins you looted from each mob (addon, your share in groups) over every corpse you
   looted, coins or not. Everloot has no coin data, so mobs you haven't looted have none.
@@ -19,7 +20,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 
-from ..crafting.valuation import CurrentMarketProvider, HistoricalProvider, PricePoint
+from ..crafting.valuation import PricePoint, SellQuoteProvider
 from ..db.repository import SQLiteRepository
 from ..fees import FeeModel
 
@@ -86,8 +87,9 @@ def coin_table(repo: SQLiteRepository, refs: list[tuple[str, int]]) -> dict[tupl
 class ItemValuer:
     def __init__(self, repo, history, market_id: str | None, now: int, fee_model: FeeModel, house_type: str) -> None:
         self.repo, self.fm, self.ht = repo, fee_model, house_type
-        self.cur = CurrentMarketProvider(history, market_id, now, selling=True) if market_id else None
-        self.hist = HistoricalProvider(history, market_id, now) if market_id else None
+        # the sell quote (GB-028, GI-002): live with the 5x-median guard; when not live, min(median, last seen
+        # <= 14 d), flagged stale. Never the plain median of a falling market.
+        self.cur = SellQuoteProvider(history, market_id, now, allow_stale=True) if market_id else None
         self.cache: dict[int, dict] = {}
 
     def value(self, item_id: int) -> dict:
@@ -95,15 +97,15 @@ class ItemValuer:
             return self.cache[item_id]
         pp: PricePoint | None = None
         if self.cur:
-            pp = self.cur.price(item_id) or self.hist.price(item_id)
+            pp = self.cur.price(item_id)
         info = self.repo.items([item_id]).get(item_id) or {}
         from ..fees import cut_rate as _cut_rate
         cut = _cut_rate(self.ht, self.fm)
         ah_net = int(pp.value * (1 - cut)) if pp else None
         vendor = info.get("vendor_sell") or None
         if ah_net is not None and (vendor is None or ah_net >= vendor):
-            out = {"unit": ah_net, "basis": f"AH {'now' if pp.method == 'current_market' else '30-day median'} "
-                                            f"after {cut:.0%} cut", "observed_at": pp.observed_at}
+            word = {"current_market": "now", "last_seen": "last seen"}.get(pp.method, "30-day median")
+            out = {"unit": ah_net, "basis": f"AH {word} after {cut:.0%} cut", "observed_at": pp.observed_at}
         elif vendor:
             out = {"unit": int(vendor), "basis": "vendor", "observed_at": None}
         else:

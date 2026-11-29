@@ -138,21 +138,24 @@ function ns.expireStreak(itemID)
 end
 for _, ev in ipairs({ "MAIL_INBOX_UPDATE", "MAIL_CLOSED", "MAIL_SHOW" }) do ns.on(ev, ns.invalidateStreaks) end
 
--- Your cost basis for the item (Flip/Craft Tracker, from the app): { cost, dep, src } per unit.
+-- Your cost basis for the item (Flip/Craft Tracker, from the app): { cost, dep, src } per unit. cost and dep
+-- may carry decimals (not rounded up to whole copper, GB-058); dep is the EXPECTED unrefunded deposit per unit
+-- (deposit x P(expire), decision 6), not the deposit refunded with a sale.
 function ns.costBasis(itemID)
   local raw = D.ok() and type(GoldIntelData.cb) == "table" and GoldIntelData.cb[itemID]
   if type(raw) ~= "string" then return nil end
-  local c, d, s = string.match(raw, "^(%d+),(%d+),(%a)")
+  local c, d, s = string.match(raw, "^(%d+%.?%d*),(%d+%.?%d*),(%a)")
   if not c then return nil end
   return { cost = tonumber(c), dep = tonumber(d), src = s == "c" and "craft" or "flip" }
 end
 
--- Lowest unit price that returns the cost basis plus the deposit you paid after this house's cut.
+-- Lowest unit price that returns the cost basis after this house's cut, plus the expected deposit loss
+-- (not grossed up by the cut: GB-057). Same formula as the app's posting.cost_floor.
 function ns.costFloor(itemID, kind)
   local cb = ns.costBasis(itemID)
   if not cb or cb.cost <= 0 then return nil end
   local cut = D.cutRate(kind or D.currentKind())
-  return math.ceil((cb.cost + cb.dep) / (1 - cut)), cb
+  return math.ceil(cb.cost / (1 - cut) + cb.dep), cb
 end
 
 -- What to do with one unit of the item here: { action = "post"|"hold", price, why, rule }

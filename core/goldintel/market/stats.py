@@ -40,7 +40,34 @@ def weighted_quantile(values: Sequence[float], weights: Sequence[float], q: floa
 
 
 def weighted_median(values: Sequence[float], weights: Sequence[float]) -> float:
-    return weighted_quantile(values, weights, 0.5)
+    """The one median convention (GB-141): the weighted median, and on an exact even split (the cumulative
+    weight reaches half exactly at a value) the midpoint of that value and the next: [10, 20] -> 15, the same
+    as statistics.median. Prices are then rounded half up (round_half_up), never to even."""
+    if not values:
+        raise ValueError("empty input")
+    pairs = sorted(zip(values, weights))
+    total = sum(w for _, w in pairs)
+    if total <= 0:
+        raise ValueError("weights must sum to > 0")
+    target, acc = 0.5 * total, 0.0
+    for i, (v, w) in enumerate(pairs):
+        acc += w
+        if acc >= target - 1e-12:
+            if abs(acc - target) <= 1e-12 * max(1.0, total) and i + 1 < len(pairs):
+                return (v + pairs[i + 1][0]) / 2
+            return v
+    return pairs[-1][0]
+
+
+def round_half_up(x: float) -> int:
+    """Copper rounding for medians and means: half up (101.5 -> 102, 102.5 -> 103), not Python's half-to-even."""
+    return math.floor(x + 0.5)
+
+
+def median_value(values) -> int:
+    """The median of plain values (daily rollups, the 30-day median), rounded half up (GB-141)."""
+    from statistics import median
+    return round_half_up(median(list(values)))
 
 
 @dataclass
@@ -51,15 +78,17 @@ class OutlierReport:
 
 
 def split_outliers(listings: Sequence[Listing]) -> OutlierReport:
-    """Unit-weighted modified z-score on log price. Returns kept/low/high listings."""
-    if len(listings) < 3:
+    """Unit-weighted modified z-score on log price. Returns kept/low/high listings.
+    Two listings (GB-059): no MAD to speak of, so the 10x band around their unit-weighted median applies
+    (1c x1 + 100000c x20: the 1c listing is a low outlier)."""
+    if len(listings) < 2:
         return OutlierReport(kept=list(listings))
     logs = [math.log(l.unit) for l in listings]
     w = [l.quantity for l in listings]
     med = weighted_median(logs, w)
     mad = weighted_median([abs(x - med) for x in logs], w)
     rep = OutlierReport(kept=[])
-    if mad < 1e-12:
+    if mad < 1e-12 or len(listings) == 2:
         lim = math.log(ZERO_MAD_RATIO)
         for l, x in zip(listings, logs):
             (rep.low if x < med - lim else rep.high if x > med + lim else rep.kept).append(l)
@@ -85,6 +114,7 @@ class SnapshotStats:
     outliers_high: int
     thin: bool                       # too little supply to trust a market value
     reasons: tuple[str, ...] = ()
+    min_kept_unit: int | None = None  # cheapest listing after outlier removal: the price you must match (GB-060)
 
 
 def snapshot_stats(listings: Sequence[Listing], floor_fraction: float = 0.15,
@@ -121,10 +151,11 @@ def snapshot_stats(listings: Sequence[Listing], floor_fraction: float = 0.15,
     return SnapshotStats(
         units=units, listings=n_list, min_unit=min(vals),
         p10_unit=round(weighted_quantile(vals, w, 0.10)),
-        median_unit=round(weighted_median(vals, w)),
+        median_unit=round_half_up(weighted_median(vals, w)),
         mean_unit=round(sum(v * q for v, q in zip(vals, w)) / units),
         max_unit=max(vals), market_value=mv,
         outliers_low=len(rep.low), outliers_high=len(rep.high), thin=thin, reasons=tuple(reasons),
+        min_kept_unit=min(l.unit for l in kept),
     )
 
 

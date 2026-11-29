@@ -7,8 +7,8 @@ time costs nothing, and one that needs relisting costs a deposit per expiry. Her
 
   deposit     learned in game for this item and house (market/deposits.py: what you were charged, or
               the client's quote; for the duration code your posting rules use), else the deposit on your sale mail for it there (the duration
-              isn't recorded there), else the configured deposit formula (fees.py, unverified) if one is
-              set. None of these: no cost is computed and the row keeps its "deposit excluded" caveat.
+              isn't recorded there). Neither: no cost is computed and the row keeps its "deposit excluded"
+              caveat (there is no configured formula: GB-144, decision 7).
   p           the chance a unit sells within one listing (of the hours that duration code means:
               market/durations.py, assumed until the client confirms them):
                 measured: your own auctions of this item at this house (market/calibration.py outcomes,
@@ -182,7 +182,6 @@ class DepositRisk:
         """(deposit for posting `quantity` with duration code `duration` (default: the posting rules'),
         {"source", "label"}); None when nothing is known."""
         code = self.duration_code(item_id) if duration is None else duration
-        duration_h = self.durations()["hours"][code]
         from .deposits import deposit_for, learned
         if quantity <= 0:
             return None, {"source": None, "label": "nothing to list"}
@@ -200,20 +199,9 @@ class DepositRisk:
         if per:
             return math.ceil(per * quantity), {"source": "mail", "label": "from your sale mail here (median per unit; "
                                                                            "listing length not recorded)"}
-        fm = self.fee_model
-        if fm is not None and getattr(fm, "deposit_rule", None) is not None:
-            from ..fees import deposit as fdeposit
-            if item_id not in self._vendor:
-                info = self.repo.items([item_id]).get(item_id) or {}
-                self._vendor[item_id] = info.get("vendor_sell")
-            try:
-                d, notes = fdeposit(self._vendor[item_id], quantity, duration_h, fm)
-            except ValueError as e:                # the formula has no rate for this listing length
-                d, notes = None, [str(e)]
-            if d is not None:
-                return d, {"source": "formula", "label": "formula: " + "; ".join(notes)}
+        # no configured formula (GB-144, decision 7): the learned/observed deposit is the source
         return None, {"source": None, "label": "deposit not known for this item here (no learned deposit, "
-                                                "no sale mail, no formula)"}
+                                                "no sale mail)"}
 
     def outcomes(self, market_id: str) -> dict[int, tuple[int, int]]:
         if market_id not in self._outcomes:

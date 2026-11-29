@@ -137,8 +137,11 @@ def add_pair_sales(repo, market_id: str, batch_id: int, t_a: int, t_b: int, rows
     """Spread one snapshot pair's estimated sales (lifecycle.classify_pair rows: {item: [FIELDS]},
     sales_est first) over the hours between the snapshots. Updates only items that already have a
     row that day. Marks the later batch so it's done once. Returns rows updated."""
-    mark = repo.one("SELECT sales FROM price_hourly_batch WHERE batch_id=?", (batch_id,))
-    if mark is not None and mark["sales"]:
+    # check-and-mark in one write (GB-195): claiming the batch takes the write lock, so the start-up backfill on
+    # another connection and the job thread can't both pass the check and add the same pair twice
+    claim = repo.conn.execute("INSERT INTO price_hourly_batch (batch_id, sales) VALUES (?, 1) "
+                              "ON CONFLICT(batch_id) DO UPDATE SET sales=1 WHERE sales=0", (batch_id,))
+    if claim.rowcount == 0:
         return 0
     n = 0
     if 0 < t_b - t_a <= PAIR_MAX_GAP_MS and rows:
@@ -160,8 +163,6 @@ def add_pair_sales(repo, market_id: str, batch_id: int, t_a: int, t_b: int, rows
                 upd.append((_F.pack(*s), _H.pack(*c), market_id, day, k))
             repo.conn.executemany("UPDATE price_hourly SET sales=?, cover=? WHERE market_id=? AND day=? AND item_key=?", upd)
             n += len(upd)
-    repo.conn.execute("INSERT INTO price_hourly_batch (batch_id, sales) VALUES (?, 1) "
-                      "ON CONFLICT(batch_id) DO UPDATE SET sales=1", (batch_id,))
     return n
 
 
@@ -220,9 +221,69 @@ def _warn_zone(name: str, e: Exception) -> None:
         log.warning("unknown time zone %r (%s); using the offset sent, else UTC", name, e)
 
 
+class _SystemLocal(_dt.tzinfo):
+    """This computer's own local time, daylight saving included (the OS rules, per timestamp): for the in-game
+    profile when the zone has no IANA name Python can load (GB-100: never one fixed offset for 30 days)."""
+
+    def fromutc(self, dt):
+        import time as _time
+        ts = dt.replace(tzinfo=_dt.timezone.utc).timestamp()
+        return (dt + _dt.timedelta(seconds=_time.localtime(ts).tm_gmtoff)).replace(tzinfo=self)
+
+    def utcoffset(self, dt):
+        import time as _time
+        if dt is None:
+            return _dt.timedelta(seconds=_time.localtime().tm_gmtoff)
+        return _dt.timedelta(seconds=_time.localtime(_time.mktime(dt.replace(tzinfo=None).timetuple())).tm_gmtoff)
+
+    def dst(self, dt):
+        return None
+
+    def tzname(self, dt):
+        return "local"
+
+
+SYSTEM_LOCAL = "localtime"            # tz_from name for this computer's own zone (DST-aware)
+
+
+def system_zone_name() -> str | None:
+    """This computer's IANA zone when it can be found: TZ when it names a loadable zone, else the zone
+    /etc/localtime links to (macOS and Linux). None on Windows and elsewhere (then SYSTEM_LOCAL)."""
+    import os
+    import re as _re
+    from zoneinfo import ZoneInfo
+    cands = [os.environ.get("TZ") or ""]
+    try:
+        p = os.path.realpath("/etc/localtime")
+        i = p.find("zoneinfo/")
+        if i >= 0:
+            cands.append(p[i + len("zoneinfo/"):])
+    except OSError:
+        pass
+    for c in cands:
+        c = c.lstrip(":")
+        if c and _re.fullmatch(r"[A-Za-z0-9_+\-/]{1,64}", c):
+            try:
+                ZoneInfo(c)
+                return c
+            except Exception:  # noqa: BLE001 - not a zone this Python knows
+                continue
+    return None
+
+
+def slot_minute(tz, now_ms: int) -> int:
+    """The minutes past the local hour at which the UTC hour slots start in this zone (GB-198): 0 in whole-hour
+    zones, 30 in India or Newfoundland, 45 in Nepal. Hour buckets are then hh:30-hh:30 (or hh:45), not hh:00."""
+    off = _dt.datetime.fromtimestamp(now_ms / 1000, tz).utcoffset()
+    return int((off.total_seconds() // 60) % 60) if off is not None else 0
+
+
 def tz_from(name: str | None, offset_min: int | None):
     """A tzinfo for the browser's zone: its IANA name when this Python knows it (handles daylight
-    saving), else the fixed offset it sent (minutes east of UTC), else UTC. Returns (tzinfo, label)."""
+    saving), else the fixed offset it sent (minutes east of UTC), else UTC. Returns (tzinfo, label).
+    SYSTEM_LOCAL: this computer's own local time (DST-aware), for the in-game file (GB-100)."""
+    if name == SYSTEM_LOCAL:
+        return _SystemLocal(), "this computer's local time"
     if name:
         try:
             from zoneinfo import ZoneInfo
@@ -438,7 +499,9 @@ def item_profile(repo, market_id: str, item_key: str, now_ms: int, *, tz_name: s
     basis = (f"{cells['days']} days ({cells['snapshots']} hourly Blizzard snapshots) of this item's market value "
              f"(cheapest 15% of units) per hour, each compared with the median of the 24 hours around it; hours in {label}")
     out = _summary(cells, label, basis)
-    out.update(item_key=item_key, market_id=market_id, window_days=days)
+    out.update(item_key=item_key, market_id=market_id, window_days=days, slot_minute=slot_minute(tz, now_ms))
+    if out["slot_minute"]:
+        out["basis"] += f"; each hour runs from :{out['slot_minute']:02d} (the hourly slots are UTC hours)"
     return out
 
 
@@ -505,5 +568,7 @@ def house_profile(repo, market_id: str, now_ms: int, *, tz_name: str | None = No
              f"per item); each item's hourly market value compared with its own median of the 24 hours around it, then averaged weighted "
              f"by units listed (no item over {cap:.0%}); hours in {label}")
     out = _summary(cells, label, basis)
-    out.update(market_id=market_id, window_days=days, items=len(per))
+    out.update(market_id=market_id, window_days=days, items=len(per), slot_minute=slot_minute(tz, now_ms))
+    if out["slot_minute"]:
+        out["basis"] += f"; each hour runs from :{out['slot_minute']:02d} (the hourly slots are UTC hours)"
     return out

@@ -33,9 +33,10 @@ local function num(x)
   if x >= 10 then return tostring(math.floor(x + 0.5)) end
   return (string.format("%.1f", x):gsub("%.0$", ""))
 end
-local function hour(h)
+local function hour(h, m)
   h = tonumber(h)
-  return h and string.format("%02d:00", h) or "?"
+  -- m: minutes past the hour the buckets start at in a :30/:45 time zone (the file's tzm, GB-198)
+  return h and string.format("%02d:%02d", h, tonumber(m) or 0) or "?"
 end
 function I.whyText(w)
   local out = {}
@@ -104,7 +105,8 @@ function I.lines(r, sec, kind)
   local h = r.hr
   local tz = sec and sec.tz and (" (" .. sec.tz .. ")") or ""
   if type(h) == "table" and h.b then
-    add("Best hours", "buy ~" .. hour(h.b) .. " (" .. pct(h.br) .. "), sell ~" .. hour(h.s) .. " (" .. pct(h.sr) .. ")"
+    local tzm = sec and sec.tzm
+    add("Best hours", "buy ~" .. hour(h.b, tzm) .. " (" .. pct(h.br) .. "), sell ~" .. hour(h.s, tzm) .. " (" .. pct(h.sr) .. ")"
       .. (h.cf and (" · " .. h.cf .. "%") or "") .. " · " .. tostring(h.n) .. " days" .. tz)
   elseif type(h) == "table" then
     add("Best hours", "no reliable pattern (" .. tostring(h.n) .. " days of hourly data): any time" .. tz)

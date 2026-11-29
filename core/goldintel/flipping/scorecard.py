@@ -40,6 +40,7 @@ MIN_POOL = 5
 MIN_PRICE = 100               # replay: ignore items under 1s (junk listings dominate)
 REPLAY_DAYS = 120
 REPLAY_ITEMS = 400            # as many candidates as the Flipping page evaluates
+CANDIDATE_BLOCK_DAYS = 7      # replay: the candidate pool is re-ranked weekly, from the 30 days before (GB-175)
 UNRECORDED = "flip (rule not recorded)"
 
 _MEMO: dict = {}
@@ -150,6 +151,24 @@ def _deposits(repo) -> dict[str, float]:
     return {k: statistics.median(v) for k, v in per.items()}
 
 
+def _expire_odds(repo) -> dict[str, float]:
+    """P(a listing of the item expires) from your auction mail: (expired + 1) / (sold + expired + 2), a uniform
+    prior (no mail: 0.5). Each sale or expiry mail is one auction's outcome."""
+    se: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    for r in repo.query("SELECT item_id, kind, COUNT(*) n FROM auction_mail WHERE kind IN ('sale','expired') "
+                        "AND item_id IS NOT NULL GROUP BY item_id, kind"):
+        se[str(r["item_id"])][0 if r["kind"] == "sale" else 1] += int(r["n"] or 0)
+    return {k: (e + 1) / (s + e + 2) for k, (s, e) in se.items()}
+
+
+def deposit_losses(repo) -> dict[str, dict]:
+    """Per item: the EXPECTED unrefunded deposit per unit = deposit paid per unit x P(expire) (decision 6,
+    GB-057). The deposit on a sale mail came back with the sale: it is never a cost by itself; only the share
+    of listings that expire loses it. {item: {"loss", "deposit", "p_expire"}}."""
+    deps, odds = _deposits(repo), _expire_odds(repo)
+    return {k: {"loss": d * odds.get(k, 0.5), "deposit": d, "p_expire": odds.get(k, 0.5)} for k, d in deps.items()}
+
+
 def _day_pairs(repo, market_id: str, d0: int, dh: int, cache: dict) -> dict[str, tuple[int, int]]:
     k = (d0, dh)
     if k not in cache:
@@ -173,7 +192,7 @@ def recorded(svc, market_id: str, horizon: int, cut: float) -> dict:
     ensure_table(repo)
     now = svc.clock()
     tags = {(r["alert_key"], r["created_at"]): r for r in repo.query("SELECT * FROM signal_tag")}
-    deps = _deposits(repo)
+    deps = {k: v["loss"] for k, v in deposit_losses(repo).items()}   # expected loss, not the refunded deposit
     cache: dict = {}
     groups: dict[tuple[str, str], tuple[list, list, list]] = defaultdict(lambda: ([], [], []))
     signals, dep_known, pending = [], 0, 0
@@ -250,10 +269,20 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
     from .engine import STRATEGIES
     repo = svc.repo
     today = svc.clock() // DAY_MS
-    # the same candidates the Flipping page evaluates: the most-listed items of the last 30 days
-    keys = {r["item_key"] for r in repo.query(
-        "SELECT item_key, MAX(units_listed) u FROM price_daily WHERE market_id=? AND day>=? GROUP BY item_key "
-        "ORDER BY u DESC LIMIT ?", (market_id, today - 30, REPLAY_ITEMS))}
+    # the same candidates the Flipping page evaluates: the most-listed items of the 30 days BEFORE each day
+    # (GB-175: not today's most-listed items, which would pick the pool with knowledge of the future). Ranked
+    # once per week-long block, from the 30 days before the block's first day.
+    first = today - REPLAY_DAYS
+    pool_of: dict[int, set] = {}                 # block start day -> candidate items
+    for b in range(first, today + 1, CANDIDATE_BLOCK_DAYS):
+        pool_of[b] = {r["item_key"] for r in repo.query(
+            "SELECT item_key, MAX(units_listed) u FROM price_daily WHERE market_id=? AND day>=? AND day<? "
+            "GROUP BY item_key ORDER BY u DESC LIMIT ?", (market_id, b - 30, b, REPLAY_ITEMS))}
+    keys = set().union(*pool_of.values()) if pool_of else set()
+
+    def candidate(key: str, d: int) -> bool:
+        b = first + ((d - first) // CANDIDATE_BLOCK_DAYS) * CANDIDATE_BLOCK_DAYS
+        return key in pool_of.get(b, ())
     series: dict[str, dict[int, int]] = defaultdict(dict)
     for r in repo.query("SELECT item_key, day, market_value v FROM price_daily WHERE market_id=? AND day>=? "
                         "AND market_value>0", (market_id, today - REPLAY_DAYS - 30)):
@@ -306,7 +335,11 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
             vol = _volatility(past)
             tr = _trend([(x, s[x]) for x in days[max(0, i - 30):i] if x >= d - 30], 30)
             tr30 = tr.pct_change if tr else None
+            if not candidate(key, d):
+                continue
             seen = sum(v_ for dd, v_ in sold.get(key, {}).items() if d - DEMAND_DAYS <= dd < d)
+            # demand evidence as it stood that day (GB-175): snapshot pairs in the days before, never after
+            known = any(d - DEMAND_DAYS <= dd < d and (pn or 0) > 0 for dd, (_, pn) in cover.get(key, {}).items())
             conf = replay_confidence(snaps_by.get((key, d)), thin_by.get((key, d), True), len(past), vol,
                                      cover.get(key, {}), d)
             for name, st in rules.items():
@@ -321,7 +354,7 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
                 else:
                     # the live strategy's own gates (confidence, demand evidence, volatility) ...
                     gate = strategy_gate(st, volatility=vol, confidence=conf, manipulation=False,
-                                         demand_known=key in sold, demand_positive=seen > 0)
+                                         demand_known=known, demand_positive=seen > 0)
                     # ... and its resale anchor: a falling market isn't assumed to recover
                     resale = min(med, v) if (tr30 is not None and tr30 < -0.15) else med
                     hit = not gate and v <= resale * (1 - cut) / (1 + st.min_roi)

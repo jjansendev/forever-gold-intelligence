@@ -132,10 +132,19 @@ def test_durations_learned_from_the_addon():
     assert rep.durations == 3
     t = durations.table(repo)
     assert t["source"] == "client" and t["verified"] and t["hours"] == {1: 12, 2: 24, 3: 48}
-    # the owned auction beats the label for a code
+    # the owned auction beats a contradicting label only once a second sample agrees (GB-034: one reading may have
+    # measured an older auction of the item); the same save imported again is not a second sample
     repo2 = SQLiteRepository()
-    durations.import_saved(repo2, {1: {"label": 2}, 2: {"label": 9, "owned": 8}, 3: {"label": 24}})
+    durations.import_saved(repo2, {1: {"label": 2}, 2: {"label": 9, "owned": 8, "t": 100}, 3: {"label": 24}})
+    assert durations.table(repo2)["hours"] == {1: 2, 2: 9, 3: 24}
+    durations.import_saved(repo2, {2: {"label": 9, "owned": 8, "t": 100}})
+    assert durations.table(repo2)["hours"] == {1: 2, 2: 9, 3: 24}
+    durations.import_saved(repo2, {2: {"label": 9, "owned": 8, "t": 200}})
     assert durations.table(repo2)["hours"] == {1: 2, 2: 8, 3: 24}
+    # an owned reading that agrees with the label needs no second sample
+    repo2b = SQLiteRepository()
+    durations.import_saved(repo2b, {1: {"label": 2}, 2: {"label": 8, "owned": 8}, 3: {"label": 24}})
+    assert durations.table(repo2b)["hours"] == {1: 2, 2: 8, 3: 24}
     # one code seen on an owned auction singles out the 12/24/48 table
     repo3 = SQLiteRepository()
     durations.import_saved(repo3, {2: {"owned": 24}})

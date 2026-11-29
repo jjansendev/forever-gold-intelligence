@@ -225,29 +225,47 @@ def extract_amounts(text: str) -> list[tuple[str, int]]:
     return [(a.span, a.copper) for a in find_amounts(text)]
 
 
-def _numbers(obj: Any, acc: set[int]) -> set[int]:
+# GB-168: only money-typed fields ground an amount. A count, a day, a limit or an item id is not a price, and
+# "1g" used to be "grounded" by any number from 1 to 19,999 in the tool results.
+_MONEY_KEY = re.compile(r"(price|cost|value|profit|net|gross|cut|deposit|buy|sell|median|min|max|avg|mean|fee|income|"
+                        r"expense|gold|copper|spend|budget|money|total|paid|proceeds|revenue|worth|floor|cheapest|"
+                        r"ask|bid|unit|each|loss|lost|resale|entry|amount|balance|bankroll|capital|gph|earn|"
+                        r"salvage|vendor|market|usual|reserve|allocated|invest|_c$)", re.I)
+_NOT_MONEY_KEY = re.compile(r"(_id$|^id$|_ids$|_at$|_ms$|_s$|_h$|day|count|qty|quantit|units|listing|share|pct|"
+                            r"percent|roi|conf|rate|level|skill|rank|pairs|hours|age|limit|points|snapshot|"
+                            r"version|ratio|prob|margin|_n$|^n$|score|weight|crafts|sold_per|stack|"
+                            r"expir|index|evaluated|days)", re.I)
+
+
+def _money_key(key: Any) -> bool:
+    return isinstance(key, str) and bool(_MONEY_KEY.search(key)) and not _NOT_MONEY_KEY.search(key)
+
+
+def _numbers(obj: Any, acc: set[int], key: Any = None) -> set[int]:
+    """The money amounts in tool results: numbers under a money-typed key (a list inherits its key)."""
     if isinstance(obj, bool):
         return acc
     if isinstance(obj, (int, float)):
-        acc.add(int(round(obj)))
+        if _money_key(key):
+            acc.add(int(round(obj)))
     elif isinstance(obj, dict):
-        for v in obj.values():
-            _numbers(v, acc)
+        for k, v in obj.items():
+            _numbers(v, acc, k)
     elif isinstance(obj, (list, tuple)):
         for v in obj:
-            _numbers(v, acc)
+            _numbers(v, acc, key)
     return acc
 
 
 def _matches(copper: int, n: int) -> bool:
-    """An amount is grounded if it equals a tool number, or is that number rounded for display
-    (to whole gold or whole silver), allowing 0.5% relative slack for 'k' abbreviations."""
+    """An amount is grounded if it equals a tool amount (0.5% slack for 'k' abbreviations), or is that amount
+    rounded for display to whole gold or whole silver, with the rounding no more than 10% of the value
+    (GB-168: relative slack; '1g' no longer matches 1c..1g 99s 99c)."""
     if abs(copper - n) <= max(1, 0.005 * abs(n)):
         return True
-    if copper % 10000 == 0 and abs(n - copper) < 10000:
-        return True
-    if copper % 100 == 0 and abs(n - copper) < 100:
-        return True
+    for step in (10000, 100):
+        if copper % step == 0 and abs(n - copper) < step and abs(n - copper) <= 0.1 * abs(n):
+            return True
     return False
 
 

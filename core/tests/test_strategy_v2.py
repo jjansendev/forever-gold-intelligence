@@ -158,8 +158,11 @@ def test_recorded_signals_scored_after_fees_and_against_a_random_pick(tmp_path):
     r = scorecard.evaluate(svc, HO, 7, with_replay=False)
     rule = next(x for x in r["rules"] if x["dimension"] == "rule")
     assert rule["value"] == "flip_balanced" and rule["n"] == 1 and rule["verdict_code"] == "too_few"
-    assert rule["mean_net"] == pytest.approx(150 * 0.95 / 100 - 1 - 0.05, abs=1e-4)     # cut and deposit
-    assert rule["mean_baseline"] == pytest.approx(0.95 - 1 - 0.05, abs=1e-4)
+    # cut and the EXPECTED deposit loss (GB-057, decision 6): 5c/unit deposit x P(expire) = 5 x (0+1)/(1+0+2)
+    # = 1.6667c -> 0.016667 of the 100c entry (the refunded 5c itself is not a cost; it was -0.05 before)
+    loss = 5 * (1 / 3) / 100
+    assert rule["mean_net"] == pytest.approx(150 * 0.95 / 100 - 1 - loss, abs=1e-4)
+    assert rule["mean_baseline"] == pytest.approx(0.95 - 1 - loss, abs=1e-4)
     assert {x["dimension"] for x in r["rules"]} >= {"rule", "risk", "liquidity", "provisional"}
     assert r["deposit_known"] == 1 and r["demoted"] == {}
 
@@ -224,9 +227,13 @@ def test_posting_v2_price_decisions():
     held = posting.price(rule, 1000, 950, expires=3)
     assert held["action"] == "hold" and "expired 3 times" in held["why"]
     assert posting.price(rule, 1000, 950, expires=2)["action"] == "post"
-    assert posting.cost_floor(900, 0.05, 50) == 1000
+    # GB-057 (decision 6): `deposit` is the EXPECTED unrefunded deposit (deposit x P(expire)), added after the cut,
+    # never grossed up: ceil(900/0.95 + 50) = ceil(947.37 + 50) = 998 (the old (900+50)/0.95 = 1000 grossed up a
+    # deposit that a sale refunds)
+    assert posting.cost_floor(900, 0.05, 50) == 998
+    assert posting.cost_floor(1000, 0.05, 0) == 1053          # bug hunt t08 C: break-even on a sale = ceil(1000/0.95)
     p = posting.price(rule, 1000, 950, cost_basis=900, deposit=50, cut_rate=0.05)
-    assert p["action"] == "hold" and "cost + fees" in p["why"] and p["floor"] == 1000
+    assert p["action"] == "hold" and "cost + fees" in p["why"] and p["floor"] == 998
     assert posting.price({**rule, "cost_floor": False}, 1000, 950, cost_basis=900)["price"] == 950
     assert posting.price(rule, 1000, None, cost_basis=1200, cut_rate=0.05)["price"] == posting.cost_floor(1200, 0.05)
 
@@ -245,4 +252,7 @@ def test_expire_streaks_and_cost_basis_for_the_addon(tmp_path):
     assert posting.expire_streaks(repo, now) == {1: 2}
     v2 = posting.for_addon_v2(Services(repo, lambda: now), now)
     assert v2["xs"] == {1: 2}
-    assert v2["cb"][3] == "200,10,f"                       # 2s cost, 10c deposit per unit paid before
+    # 2s cost; 10c deposit per unit paid, refunded by the sale: the expected loss is 10 x P(expire), with
+    # P(expire) = (expired + 1) / (sold + expired + 2) = (0 + 1) / (1 + 0 + 2) = 1/3 -> 3.3333c, sent unrounded
+    # (GB-057, GB-058; the old "200,10,f" counted the refunded deposit as a cost)
+    assert v2["cb"][3] == "200,3.3333,f"

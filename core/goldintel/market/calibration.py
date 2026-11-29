@@ -40,7 +40,7 @@ SHARE_WINDOW_DAYS = 14
 SALE_MAIL_DELAY_MS = 65 * 60_000  # sale money arrives about an hour after the sale
 SLACK_MS = 10 * 60_000            # mail times are +-1 min; saves are minutes apart
 EXPIRY_TOL_MS = 45 * 60_000       # an expiry mail must arrive this close to the auction's end
-DURATIONS_S = (2 * 3600, 8 * 3600, 24 * 3600)
+DURATIONS_S = tuple(h * 3600 for h in (2, 8, 12, 24, 48))   # both C-01 outcomes (2/8/24 h or 12/24/48 h)
 EVIDENCE_DAYS = 30
 BANDS = {"early_near": W_NEAR, "early_high": W_HIGH}
 Z80 = 1.2816
@@ -336,11 +336,29 @@ def weights(repo: SQLiteRepository) -> tuple[float, float, dict]:
 
 
 # ── your share of sales ──────────────────────────────────────────────────────────────────────────
-def _post_time(a: dict) -> int:
+def candidate_durations(repo=None) -> tuple[tuple[int, ...], str]:
+    """The listing lengths (seconds) a posted auction can have (GB-061): the duration table (market/durations.py).
+    While it is only assumed (in-client check C-01 open), both possible tables count: 2/8/24 h (assumed) and
+    12/24/48 h (the retail family), so a listing seen with 40 h left is dated as a 48 h one, not 16 h into the
+    future. Once the client (or the user) settled the table, only its hours."""
+    from . import durations
+    tab = durations.table(repo)
+    hrs = set(tab["hours"].values())
+    if tab["source"] == "assumed":
+        hrs |= set(durations.ASSUMED_HOURS.values()) | set(durations.LEGACY_HOURS.values())
+    return tuple(sorted(h * 3600 for h in hrs)), tab["source"]
+
+
+def _post_time(a: dict, durations_s: tuple[int, ...] = DURATIONS_S) -> int:
+    """When the auction was posted: first seen + (time left then - its listing length), the listing length
+    being the shortest candidate that holds that much time left. More time left than the longest candidate:
+    not a known length, so first seen (never a post time after it was seen)."""
     tl = a["first_time_left_s"]
     if tl is None:
         return a["first_seen"]
-    dur = next((d for d in DURATIONS_S if d >= tl), DURATIONS_S[-1])
+    dur = next((d for d in durations_s if d >= tl), None)
+    if dur is None:
+        return a["first_seen"]
     return a["first_seen"] + (tl - dur) * 1000
 
 
@@ -377,8 +395,9 @@ def compute_shares(repo: SQLiteRepository, now: int) -> int:
     for a in rows:
         by.setdefault((a["market_id"], str(a["item_id"])), []).append(a)
     out = []
+    durs, _src = candidate_durations(repo)          # learned client durations, or both tables (GB-061)
     for (mk, key), group in by.items():
-        listed_h = _union_h([(max(since, _post_time(a)), _end_time(a)) for a in group])
+        listed_h = _union_h([(max(since, _post_time(a, durs)), _end_time(a)) for a in group])
         sold = sum(a["quantity"] for a in group if a["outcome"] == "sold")
         d = estimate(repo, mk, key, now)
         est = d.get("units_per_day") if d else None

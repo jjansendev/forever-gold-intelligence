@@ -83,7 +83,7 @@ def test_measured_outcomes_replace_the_formula_from_the_threshold():
 
 
 def test_fallbacks_are_labelled_and_nothing_is_invented():
-    from goldintel.fees import DepositRule, FeeModel
+    from goldintel.fees import FeeModel
     repo = SQLiteRepository()
     none = DepositRisk(repo, NOW).assess(M, ITEM, 5, DEMAND)
     assert not none["known"] and none["cost"] == 0 and "deposit not known" in none["basis"]
@@ -94,11 +94,10 @@ def test_fallbacks_are_labelled_and_nothing_is_invented():
                       "deposit, fingerprint) VALUES (1, 'sale', ?, ?, ?, 4, 400, 20, 'f1')", (NOW - H, M, ITEM))
     mail = DepositRisk(repo, NOW).assess(M, ITEM, 8, DEMAND)
     assert mail["known"] and mail["deposit"] == 40 and mail["deposit_source"] == "mail" and "sale mail" in mail["basis"]
-    # the configured formula, when there is one, labelled as such
+    # no configured formula any more (GB-144, decision 7): a vendor price alone gives no deposit
     repo.conn.execute("INSERT INTO item (item_id, vendor_sell, source, updated_at) VALUES (777, 100, 'test', 0)")
-    fm = FeeModel(deposit_rule=DepositRule({8: 0.15}, 1))   # code 2 = 8 h (assumed table, GI-015)
-    f = DepositRisk(repo, NOW, fm).assess(M, 777, 2, DEMAND)
-    assert f["known"] and f["deposit"] == 30 and f["deposit_source"] == "formula" and "unverified" in f["basis"]
+    f = DepositRisk(repo, NOW, FeeModel()).assess(M, 777, 2, DEMAND)
+    assert not f["known"] and f["deposit_source"] is None and "deposit not known" in f["basis"]
 
 
 def test_apply_takes_it_off_the_profit_and_swaps_the_caveat():
@@ -267,10 +266,10 @@ def test_flips_subtract_expected_deposit_cost(monkeypatch):
     from goldintel.services import Services
     mk = Market()
     ids = None
-    for d in range(4):
+    for d in range(5):          # MIN_MEDIAN_DAYS (GB-001, decision 1)
         ids = mk.snap(T0 + d * DAY_MS, ORE, 1000, n=10)
         mk.h.rollup_day(MKT, str(ORE), epoch_day(T0) + d)
-    now = T0 + 4 * DAY_MS
+    now = T0 + 5 * DAY_MS
     cheap = [{"id": 90000 + i, "item": {"id": ORE}, "quantity": 20, "unit_price": 600, "time_left": "VERY_LONG"} for i in range(3)]
     rest = [{"id": a, "item": {"id": ORE}, "quantity": 20, "unit_price": 1000, "time_left": "VERY_LONG"} for a in ids[3:]]
     mk.svc.import_bytes("blizzard_api", json.dumps({"auctions": cheap + rest}).encode(), market_id=MKT,

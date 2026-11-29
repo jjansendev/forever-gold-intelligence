@@ -119,6 +119,15 @@ def add_rows(repo: SQLiteRepository, market_id: str, day: int, source: str, rows
 
 def _mark(repo: SQLiteRepository, batch_id: int, prev: int, outcome: str) -> str:
     repo.conn.execute("UPDATE ingest_batch SET demand2_prev=? WHERE batch_id=?", (prev, batch_id))
+    if prev == -1:
+        # declined (first snapshot, out of order, gap too long): the hour-of-day sales follow the demand pairing,
+        # so the batch is done there too; otherwise the start-up backfill pairs it again and an interval the later
+        # snapshot's pair already covered is counted twice (GB-195)
+        try:
+            repo.conn.execute("INSERT INTO price_hourly_batch (batch_id, sales) VALUES (?, 1) "
+                              "ON CONFLICT(batch_id) DO UPDATE SET sales=1", (batch_id,))
+        except Exception as exc:  # noqa: BLE001 - an older database without the hourly table
+            log.debug("demand: price_hourly_batch not marked for %s: %s", batch_id, exc)
     repo.conn.commit()
     return outcome
 
@@ -227,6 +236,11 @@ def gamma_quantile(a: float, p: float) -> float:
             x = math.exp((math.log(p) + math.lgamma(a + 1)) / a)
         except (OverflowError, ValueError):
             x = None
+        # GB-142: for a tiny shape the root sits far below the bisection's 1e-12 resolution (a = 0.001, p = 0.1:
+        # ~1e-1000). There the series start is exact to double precision (relative error ~x), and it underflows
+        # to 0.0 when the root is below the smallest double: accept it instead of stopping at ~4.5e-13.
+        if x is not None and x < 1e-8:
+            return x
     if x is None or not (lo < x < hi):
         x = max(0.0, a * (1 - 1 / (9 * a) + _norm_ppf(p) * math.sqrt(1 / (9 * a))) ** 3) if a >= 1e-2 else 0.0
         if not (lo < x < hi):
@@ -348,8 +362,14 @@ def rates_market(repo: SQLiteRepository, market_id: str, now: int, days: int = 1
         post = _posterior(_best_per_day(rows), today)
         if post is not None:
             _r, s, a, b = post
-            out[k] = round(s * a / b, 1)
+            out[k] = round(_middle(s, a, b), 1)
     return out
+
+
+def _middle(s: float, a: float, b: float) -> float:
+    """The middle estimate of units a day (GB-065): the posterior mean s*a/b, or with a Gamma shape under 1 (the
+    mean then lies outside the 80% range) the posterior median. One rule for from_rows and rates_market."""
+    return s * gamma_quantile(a, 0.5) / b if a < 1 else s * a / b
 
 
 def from_rows(rows: list[dict], today: int) -> dict | None:
@@ -383,7 +403,14 @@ def from_rows(rows: list[dict], today: int) -> dict | None:
         label = "poor"
     sold_units = sum(r["sales_est"] for r in rows)
     certain = sum(r["sales_lo"] for r in rows) / span_d if span_d else None
-    return {"units_per_day": round(mean, 1), "lo80": round(lo, 1), "hi80": round(hi, 1),
+    # GB-065: with no sale seen, the rate is the prior alone (a = b = 0.1, ~1 buy a day): say so, and don't
+    # hand the prior's mean (0.7/day after an hour) to sell-through as a middle estimate. With a Gamma shape
+    # under 1 the mean sits outside the 80% range, so the middle estimate is the posterior median, which
+    # always lies inside [lo80, hi80].
+    prior_only = sold_units <= 0
+    mid = _middle(s, a, b)
+    return {"units_per_day": round(mid, 1), "lo80": round(lo, 1), "hi80": round(max(hi, mid), 1),
+            "prior_only": prior_only, "mean_per_day": round(mean, 1),
             "sizing_per_day": round(lo, 1),
             "certain_per_day": round(certain, 1) if certain is not None else None,
             "turnover_per_day": round(sum(r["sales_hi"] for r in rows) / span_d, 1) if span_d else None,
@@ -401,6 +428,8 @@ def level(d: dict | None) -> str:
     """One scale everywhere (flips, Neutral/Faction, crafting, swing)."""
     if not d or d.get("units_per_day") is None:
         return "unknown"
+    if d.get("prior_only"):
+        return "none seen"                   # no sale seen: the prior is not demand (GB-065)
     u = d["units_per_day"]
     return "high" if u >= 50 else "medium" if u >= 5 else "low" if u > 0.2 else "none seen"
 

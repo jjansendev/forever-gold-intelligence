@@ -32,11 +32,12 @@ BASIS = ("coin looted + AH sales of the looted items (auction mail, after the AH
 
 
 def _sale_net(r) -> int | None:
-    if r["net"] is not None:
-        return int(r["net"])
-    if r["gross"] is not None and r["cut"] is not None:
-        return int(r["gross"]) - int(r["cut"])
-    return None
+    """What the sale earned: gross - cut. The sale mail's money also carries the refunded deposit, which was
+    your own gold paid at posting: it is never income (GB-029, decision 6). The flip and craft trackers'
+    rule (flipping/tracker._proceeds)."""
+    from ..flipping.tracker import _proceeds
+    v = _proceeds({"gross": r["gross"], "cut": r["cut"], "net": r["net"], "deposit": r["deposit"]})
+    return None if v is None else int(v)
 
 
 def realized_by_session(repo: SQLiteRepository, session_ids: list[int] | None = None) -> dict[int, dict]:
@@ -72,7 +73,7 @@ def realized_by_session(repo: SQLiteRepository, session_ids: list[int] | None = 
                             f"AND item_id IN ({marks})", chunk):
             buys[r["item_id"]].append((r["occurred_at"], int(r["quantity"] or 0), None))
         sales = defaultdict(list)
-        for r in repo.query(f"SELECT item_id, occurred_at, quantity, gross, cut, net FROM auction_mail WHERE kind='sale' "
+        for r in repo.query(f"SELECT item_id, occurred_at, quantity, gross, cut, net, deposit FROM auction_mail WHERE kind='sale' "
                             f"AND item_id IN ({marks}) ORDER BY occurred_at", chunk):
             sales[r["item_id"]].append(r)
         for iid in chunk:

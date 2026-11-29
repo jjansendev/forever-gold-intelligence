@@ -64,6 +64,7 @@ class ItemAnalysis:
     snapshots_24h: int = 0
     median_observed_at: int | None = None
     confidence_parts: dict = field(default_factory=dict)
+    current_min_kept: int | None = None   # cheapest listing after outlier removal (GB-060)
 
     def to_dict(self) -> dict:
         d = self.__dict__.copy()
@@ -219,6 +220,7 @@ def _analyse_item(repo: SQLiteRepository, history: HistoryService, market_id: st
         round(dev, 4) if dev is not None else None, s["avg_units_listed_30d"], demand,
         pv.confidence.score if pv.confidence else 0.0)
     a.history_sources = s.get("history_sources", {})
+    a.current_min_kept = (st.min_kept_unit or st.min_unit) if st else None
     a.raw_live_value = pv.value if pv.is_live else None
     a.lone_high = bool(lone_high)
     a.last_value = pv.last_value
