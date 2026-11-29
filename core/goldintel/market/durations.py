@@ -165,6 +165,56 @@ def for_addon(repo) -> dict:
     return {"h": {c: t["hours"][c] for c in CODES}, "src": t["source"]}
 
 
+MAX_SAMPLES = 10                       # owned-auction readings kept per code (newest)
+
+
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _resolve_owned(rec: dict, prev_owned, prev_t, new_h: int | None, t: int | None) -> None:
+    """The owned-auction readings of one code, by the addon's time `t` (GB-034). Each distinct t is one
+    sample ([t, hours, weight, superseded]); the same save imported twice is not a new sample. The
+    newest reading is the code's `owned`; `owned_n` counts the agreeing samples not superseded. A stored
+    reading that contradicts at least 2 newer readings which agree with each other is marked superseded
+    (kept, never counted again): an old wrong reading in the app's DB no longer outvotes the client, and
+    an older save (another account, a restored WTF) imported later no longer replaces a newer reading."""
+    raw = rec.get("samples")
+    samples = [list(x) for x in raw if isinstance(x, list) and len(x) >= 2 and _num(x[0]) and _num(x[1])] \
+        if isinstance(raw, list) else []
+    if not samples and isinstance(prev_owned, (int, float)):        # a record from before samples were kept
+        samples = [[int(prev_t) if _num(prev_t) else 0, int(prev_owned), max(1, int(rec.get("owned_n") or 1)), 0]]
+    for x in samples:
+        x[:] = [int(x[0]), int(x[1]), int(x[2]) if len(x) > 2 and _num(x[2]) else 1, 1 if len(x) > 3 and x[3] else 0]
+    if new_h is not None:
+        st = t if t is not None else 0
+        same = next((x for x in samples if x[0] == st), None)
+        if same is None:
+            samples.append([st, new_h, 1, 0])
+        elif same[1] != new_h:
+            same[1], same[2], same[3] = new_h, 1, 0
+    samples.sort(key=lambda x: x[0])
+    live = [x for x in samples if not x[3]]
+    if live:
+        newest = live[-1][1]
+        lead = 0
+        for x in reversed(live):
+            if x[1] != newest:
+                break
+            lead += 1
+        if lead >= 2:                     # two or more newest readings agree: older contradicting ones go
+            for x in live[:-lead]:
+                if x[1] != newest:
+                    x[3] = 1
+        rec["owned"] = newest
+        rec["owned_n"] = sum(x[2] for x in samples if not x[3] and x[1] == newest) if lead >= 2 else \
+            (live[-1][2] if lead == 1 else 1)
+        sup = [x for x in samples if x[3]]
+        if sup:
+            rec["superseded"] = sorted({x[1] for x in sup})
+    rec["samples"] = samples[-MAX_SAMPLES:]
+
+
 def import_saved(repo, raw, now_ms: int | None = None) -> int:
     """GoldIntelDB.durations (addon) -> setting CLIENT_SETTING. Shape:
         { [code] = { owned = hours, label = hours, t = seconds } }
@@ -193,14 +243,9 @@ def import_saved(repo, raw, now_ms: int | None = None) -> int:
                 rec[s] = h
         if rec:
             if "owned" in rec:
-                # agreeing owned-auction samples (GB-034): a new sample (a newer t) with the same hours counts
-                # again; a different reading starts over; the same save imported twice is not a new sample
-                if rec["owned"] != prev_owned:
-                    rec["owned_n"] = 1
-                elif t is not None and t != prev_t:
-                    rec["owned_n"] = int(rec.get("owned_n") or 1) + 1
+                _resolve_owned(rec, prev_owned, prev_t, rec["owned"] if _num(e.get("owned")) else None, t)
             if t is not None:
-                rec["t"] = t
+                rec["t"] = max(t, prev_t) if isinstance(prev_t, int) else t
             codes[str(c)] = rec
             n += 1
     if n:
