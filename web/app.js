@@ -723,18 +723,170 @@ function paintUpdatePill(kind) {
   el.textContent = kind === "game" ? "● Your new game data — refresh" : "● New prices — refresh";
   el.title = "Click to update this page with the latest data";
 }
+// ── App update progress: the wheel in the header (every page) and the steps on Settings ─────────
+// What the updater is doing comes with every /api/version poll (app_update_state, core/goldintel/update/
+// progress.py), for a click and for the automatic checks and installs. While an update is active the poll
+// runs every UPD_FAST_MS instead of POLL_SLOW_MS. During an install the app restarts: while it doesn't
+// answer the header keeps saying "Restarting…" (never "failed"), and the page reloads once the new app
+// answers (its `boot` changed). That poll is the page's only way to notice the app is back, so unlike the
+// cards' polls (GB-115) it never stops: failures back off (x2) to 8 s during a restart, 60 s otherwise.
+const POLL_SLOW_MS = 5000, UPD_FAST_MS = 1500, UPD_DONE_SHOW_MS = 60_000, UPD_LONG_RESTART_MS = 180_000;
+const UPD_ACTIVE = ["checking", "backing_up", "downloading", "installing", "restarting"];
+const UPD_STEP_LABEL = { checking: "Preparing", backing_up: "Backing up your database", downloading: "Downloading",
+  installing: "Installing", restarting: "Restarting", done: "Done" };
+let updState = null;            // the last state the server reported
+let updUnreachable = 0;         // since when the app hasn't answered during an install (ms); 0 = it answers
+let versionTimer = null, versionFails = 0;
+const updActive = (st) => !!st && UPD_ACTIVE.includes(st.phase);
+const updInstalling = (st) => !!st && st.kind === "install" && UPD_ACTIVE.includes(st.phase);
+const shortText = (s, n = 70) => { s = String(s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+function reducedMotion() {
+  try { return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch { return false; }
+}
+// what the header says: { cls: busy|ok|bad|warn, text, click? } or null (nothing to show)
+function updHeader(st) {
+  if (updUnreachable) {
+    const long = Date.now() - updUnreachable > UPD_LONG_RESTART_MS;
+    return { cls: "busy", text: long ? "Restarting… (still waiting for Gold Intel to come back)" : "Restarting…",
+      title: "Gold Intel is restarting with the new version; this page reloads by itself when it's back." };
+  }
+  if (!st) return null;
+  const pct = typeof st.percent === "number" ? ` ${st.percent}%` : "";
+  switch (st.phase) {
+    case "checking": return { cls: "busy", text: st.kind === "install" ? "Preparing update…" : "Checking for updates…" };
+    case "backing_up": return { cls: "busy", text: "Backing up before updating…" };
+    case "downloading": return { cls: "busy", text: `Downloading update${pct}…` };
+    case "installing": return { cls: "busy", text: "Installing…", title: st.step || "" };
+    case "restarting": return { cls: "busy", text: "Restarting…" };
+    case "done":
+      if (st.kind !== "install" || !(st.server_now - st.updated_at < UPD_DONE_SHOW_MS)) return null;
+      return { cls: "ok", text: `Updated to ${st.version || st.to || "the new version"}` };
+    case "failed":
+      // a background check that couldn't reach GitHub only shows on Settings (it retries by itself)
+      if (st.seen || (st.kind !== "install" && st.trigger !== "manual")) return null;
+      return { cls: "bad", text: `Update failed: ${shortText(st.error, 48)}`, click: () => updDetails(st), title: "Details and retry" };
+    case "stalled":
+      return { cls: "warn", text: `Update stalled: no progress for ${Math.max(1, Math.round((st.stalled_for_s || 0) / 60))} min`, click: () => updDetails(st), title: "Details" };
+    default: return null;
+  }
+}
+function paintUpdateHeader(st) {
+  const v = updHeader(st);
+  let el = $("#upd-status");
+  if (!el) {
+    if (!v) return;
+    // a live region that stays in place: screen readers announce each new step (politely)
+    el = h("span", { id: "upd-status", class: "upd-status", role: "status", "aria-live": "polite" });
+    const anchor = $("#freshness");
+    if (anchor) anchor.before(el); else document.body.append(el);
+  }
+  const still = reducedMotion();
+  const key = v ? `${v.cls}|${v.text}|${still}` : "";
+  if (el.dataset.key === key) return;            // unchanged: don't re-announce it
+  el.dataset.key = key;
+  if (!v) { el.replaceChildren(); el.hidden = true; el.className = "upd-status"; return; }
+  el.hidden = false;
+  el.className = `upd-status pill ${v.cls}`;
+  el.title = v.title || "";
+  const icon = v.cls === "busy" ? h("span", { class: "upd-wheel" + (still ? " static" : ""), "aria-hidden": "true" })
+    : h("span", { class: "upd-icon", "aria-hidden": "true" }, v.cls === "ok" ? "✓" : "!");
+  const label = h("span", { class: "upd-text" }, v.text);
+  el.replaceChildren(v.click ? h("button", { type: "button", class: "upd-button", onclick: v.click }, icon, label) : [icon, label]);
+}
+// failed or stalled: what happened, and Retry / Dismiss
+async function updDetails(st) {
+  const failed = st.phase === "failed";
+  const where = UPD_STEP_LABEL[failed ? st.failed_phase : st.stalled_phase] || "";
+  const text = failed
+    ? `The update stopped${where ? ` while ${where.toLowerCase()}` : ""}: ${st.error || "see the server log"}.` + (st.kind === "install" && !/current version|version you had/.test(st.error || "") ? " Gold Intel is still on the version you had." : "")
+    : `The update has made no progress for ${Math.round((st.stalled_for_s || 0) / 60)} minutes (step: ${where.toLowerCase() || st.stalled_phase}). It may be stuck: if this doesn't change, restart Gold Intel; your data is safe either way.`;
+  const v = await modal(failed ? "Update failed" : "Update stalled", [h("p", { class: "modal-text" }, text),
+    h("p", { class: "sub" }, `${st.trigger === "automatic" ? "Started automatically" : "Started by you"} ${age(st.started_at)} · last progress ${age(st.updated_at)}`)],
+  failed ? [{ label: "Close", value: null }, { label: "Dismiss", value: "dismiss" }, { label: "Retry", value: "retry", primary: true }]
+    : [{ label: "Close", value: null, primary: true }]);
+  if (v === "dismiss") {
+    try { await post("/api/app-update/seen", { state: true }); } catch { /* the next poll shows it again */ }
+    paintUpdateState({ ...st, seen: true });
+  } else if (v === "retry") await retryUpdate(st);
+}
+async function retryUpdate(st) {
+  if (st.kind === "install") {
+    let u;
+    try { u = await apiFetch("/api/app-update"); } catch (e) { toast(e.message); return; }
+    if (u.newer) { await installAppUpdate(u.latest, u); return; }
+  }
+  kickUpdatePoll();
+  try { await post("/api/app-update/check", {}); } catch (e) { toast("Couldn't check for updates: " + e.message); }
+  kickUpdatePoll();
+}
+// the Settings card's step list (every .upd-phases on the page follows the header's poll)
+function updPhaseItems(st) {
+  if (!st || st.phase === "idle") return [h("div", { class: "sub" }, "No update running.")];
+  const who = `${st.trigger === "automatic" ? "Automatic" : "Started by you"} · ${age(st.started_at)} · last progress ${age(st.updated_at)}`;
+  if (st.kind !== "install") {
+    const res = st.phase === "checking" ? "Checking for updates…" : st.phase === "up_to_date" ? "Up to date."
+      : st.phase === "available" ? `Update available${st.version ? ": " + st.version : ""}.` : st.phase === "stalled" ? "The check is taking very long (stalled)."
+      : st.phase === "failed" ? `The check failed: ${st.error || "?"}` : "";
+    return [h("div", { class: "sub" }, `Last check: ${res} (${who})`)];
+  }
+  const steps = st.mode === "windows" ? ["downloading", "installing", "restarting", "done"] : ["checking", "backing_up", "downloading", "installing", "restarting", "done"];
+  const at = st.phase === "failed" ? st.failed_phase : st.phase === "stalled" ? st.stalled_phase : st.phase;
+  const cur = steps.indexOf(at);
+  const items = steps.map((p, i) => {
+    const cls = st.phase === "done" || (cur >= 0 && i < cur) ? "done"
+      : i !== cur ? "todo" : st.phase === "failed" ? "failed" : st.phase === "stalled" ? "stalled" : "current";
+    const mark = { done: "✓", current: "●", todo: "○", failed: "✗", stalled: "!" }[cls];
+    let extra = "";
+    if (cls === "current" && p === "downloading" && typeof st.percent === "number") extra = ` ${st.percent}%`;
+    if ((cls === "current" || cls === "stalled") && st.step) extra += ` (${st.step})`;
+    if (cls === "failed") extra = `: ${st.error || "stopped"}`;
+    if (cls === "stalled") extra += ` — no progress for ${Math.round((st.stalled_for_s || 0) / 60)} min`;
+    if (p === "done" && st.phase === "done") extra = ` — updated to ${st.version || st.to || "the new version"}`;
+    return h("li", { class: "upd-step " + cls, "aria-current": cls === "current" ? "step" : null }, h("span", { class: "upd-mark", "aria-hidden": "true" }, mark), " ", UPD_STEP_LABEL[p], extra);
+  });
+  return [h("div", { class: "sub" }, (st.version ? `Update to ${st.version} · ` : "") + who), h("ol", { class: "upd-steps", "aria-label": "Update steps" }, items)];
+}
+function paintUpdatePhases() {
+  for (const el of document.querySelectorAll(".upd-phases")) el.replaceChildren(...updPhaseItems(updState));
+}
+function paintUpdateState(st) {
+  const prev = updState;
+  updState = st || null;
+  paintUpdateHeader(updState);
+  paintUpdatePhases();
+  if (updActive(prev) && !updActive(updState)) paintAppUpdate(false);     // the "Update available" button follows
+}
+function nextVersionDelay() {
+  if (versionFails) return Math.min((updUnreachable ? UPD_FAST_MS : POLL_SLOW_MS) * 2 ** versionFails, updUnreachable ? 8000 : 60000);
+  return updActive(updState) ? UPD_FAST_MS : POLL_SLOW_MS;
+}
+function scheduleVersionPoll(ms = nextVersionDelay()) {
+  clearTimeout(versionTimer);
+  versionTimer = setTimeout(async () => { try { await pollVersion(); } finally { scheduleVersionPoll(); } }, ms * POLL_SCALE);
+}
+function kickUpdatePoll() { scheduleVersionPoll(50); }
+function versionFailed() {
+  versionFails++;
+  // an install restarts the app (or the Windows installer replaces it): expected, so say "Restarting…"
+  if (updInstalling(updState) && !updUnreachable) updUnreachable = Date.now();
+  if (updUnreachable) paintUpdateHeader(updState);
+}
+
 let pendingVersion = null;
 let pollCount = 0;
 let bootSeen = null;
 async function pollVersion() {
   if (document.visibilityState !== "visible") return;
   let v;
-  try { v = await api("/api/version"); } catch { return; /* server restarting */ }
+  try { v = await api("/api/version"); } catch { versionFailed(); return; /* server restarting */ }
+  versionFails = 0;
   paintBackfill(v.backfill);
   paintWorkerBanner(v.workers_down);
   // the app restarted (an update installed itself): load the new page code
   if (v.boot && bootSeen && v.boot !== bootSeen) { location.reload(); return; }
   bootSeen = v.boot || bootSeen;
+  updUnreachable = 0;
+  paintUpdateState(v.app_update_state);
   if (seen === null) { seen = { game: v.game, market: v.market }; paintDealBadge(); paintAppUpdate(); return; }
   if (++pollCount % 12 === 0) paintDealBadge();          // about once a minute
   if (pollCount % 120 === 1) paintAppUpdate();           // about every 10 minutes (server checks GitHub hourly, and again when the app opens)
@@ -745,8 +897,7 @@ async function pollVersion() {
   if (gameChanged || !cur) paintUpdatePill(gameChanged ? "game" : "market");
 }
 function startLiveUpdates() {
-  pollVersion();
-  setInterval(pollVersion, 5000);
+  scheduleVersionPoll(0);                 // then every 5 s, or every 1.5 s while an update runs
   document.addEventListener("visibilitychange", pollVersion);
 }
 
@@ -3523,30 +3674,16 @@ async function installAppUpdate(latest, u = {}) {
   const notes = mac && u.notes ? "\n\nWhat's new:\n" + u.notes.split("\n").slice(0, 12).join("\n") : "";
   if (!await confirmBox(mac ? `Install ${what} now?${notes}\n\nGold Intel first backs up your database, tests the new version, then restarts by itself and updates the in-game addon too; if the new version doesn't start, it goes back to this one. Your data and keys are kept.`
     : `Install ${what} now?\n\nIt takes about a minute. Gold Intel closes, updates and reopens by itself; your data and keys are kept.`, "Install", { title: "App update" })) return;
+  // the header's wheel follows the steps from here (and the page reloads once the new version answers)
   if (!mac) {
     try { await post("/api/app-update/install", {}); toast("Downloading the update… Gold Intel will close and reopen in about a minute."); }
     catch (e) { toast(e.message); }
+    kickUpdatePoll();
     return;
   }
-  toast("Updating… backing up your database and testing the new version first (a minute or so).");
-  let boot0 = null;
-  try { boot0 = (await apiFetch("/api/version")).boot; } catch { /* ignore */ }
   try { await post("/api/app-update/install", {}); } catch (e) { toast(e.message); return; }
-  // follow the steps (backup, download, self-test), then wait for the restarted app and reload
-  const STEP = { checking: "Checking…", backing_up: "Backing up your database…", downloading: "Downloading…", testing: "Testing the new version…", restarting: "Restarting…" };
-  let last = "";
-  for (let i = 0; i < 600; i++) {
-    await new Promise((r) => setTimeout(r, 2000));
-    let v = null;
-    try { v = await apiFetch("/api/version"); } catch { continue; /* restarting */ }
-    if (v && boot0 && v.boot && v.boot !== boot0) { location.reload(); return; }
-    let u = null;
-    try { u = await apiFetch("/api/app-update"); } catch { continue; }
-    const st = u && u.install;
-    if (st && st.state === "failed") { toast("Update stopped: " + (st.error || "see the server log") + " Gold Intel is still on the current version."); paintAppUpdate(false); return; }
-    if (st && STEP[st.state] && st.state !== last) { last = st.state; toast(STEP[st.state]); }
-  }
-  toast("Gold Intel is taking a while to restart. Reopen it if this page doesn't come back.");
+  toast("Updating… the steps show at the top of the page. Gold Intel restarts by itself and this page reloads.");
+  kickUpdatePoll();
 }
 // after an update: say what the game needs (once)
 function showUpdateResult(u) {
@@ -4516,8 +4653,8 @@ function appUpdateCard() {
     if (!u.enabled) { box.remove(); return; }
     const mac = u.mode === "git";
     const msg = h("span", { class: "note" });
-    const res = u.last_result, inst = u.install;
-    const STEP = { checking: "checking", backing_up: "backing up the database", downloading: "downloading", testing: "testing the new version", restarting: "restarting" };
+    const res = u.last_result;
+    if (u.state && !updState) updState = u.state;
     body.replaceChildren(
       h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
         h("span", {}, mac ? `Version ${u.current || "?"}${u.addon_version ? ` · addon ${u.addon_version}` : ""}` : `Installed: ${u.current}`),
@@ -4526,8 +4663,7 @@ function appUpdateCard() {
         h("button", { onclick: async () => { msg.textContent = "Checking…"; try { load(await post("/api/app-update/check", {})); paintAppUpdate(); } catch (e) { msg.textContent = e.message; } } }, "Check now"),
         msg),
       u.checked_at ? h("div", { class: "sub" }, "Last checked ", age(u.checked_at), u.error ? ` · couldn't reach GitHub (${u.error})` : "") : null,
-      inst && STEP[inst.state] ? h("div", { class: "sub" }, `Installing: ${STEP[inst.state]}…`) : null,
-      inst && inst.state === "failed" ? h("div", { class: "flag sev-warn" }, `The last update stopped: ${inst.error || "see the server log"}. You're still on the version you had.`) : null,
+      h("div", { class: "upd-phases", "aria-live": "polite" }, updPhaseItems(updState || u.state)),
       res && res.state === "rolled_back" ? h("div", { class: "flag sev-warn" }, `The last update was undone ${age(res.at)}: ${res.reason}. Gold Intel went back to the version you had (${res.to.slice(0, 7)}).`) : null,
       res && res.state === "rollback_failed" ? h("div", { class: "flag sev-danger" }, `The last update failed and couldn't be undone automatically (${res.error}). Ask for help.`) : null,
       mac && u.auto_notice ? h("div", { class: "flag sev-warn" }, "Automatic updates are now OFF by default, for safety: updates install only when you click Update now. Tick the box below if you want them to install by themselves again (only while Gold Intel is idle).") : null,

@@ -42,7 +42,7 @@ class FakeWorker:
     def trigger(self):
         self.calls.append("trigger")
 
-    def run_once(self, force=False):
+    def run_once(self, force=False, trigger=None):     # trigger: the update checker's (manual / automatic)
         self.calls.append(("run_once", force))
         return self.result if self.result is not None else {"state": "written"}
 
@@ -190,7 +190,7 @@ CASES = [
     ("GET", "/api/own-sync", {}, None, 200, None),
     ("GET", "/api/sales", {}, None, 200, None),
     ("GET", "/api/addon-data", {}, None, 200, lambda r, e: r == {"state": "not_written"} or "state" in r),
-    ("GET", "/api/app-update", {}, None, 200, lambda r, e: "enabled" in r and "last_install" in r),
+    ("GET", "/api/app-update", {}, None, 200, lambda r, e: "enabled" in r and "last_install" in r and "phase" in r["state"]),
     ("GET", "/api/backups", {}, None, 200, None),
     ("GET", "/api/perf", {}, None, 200, None),
     ("GET", "/api/profile", {"path": "/api/markets"}, None, 200, None),

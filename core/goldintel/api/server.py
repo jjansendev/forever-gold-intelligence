@@ -48,6 +48,18 @@ from ..workers import sync as _sync
 from ..update import runner as _runner
 
 log = logging.getLogger("goldintel.api")
+
+
+_VERSION_STATE_KEYS = ("phase", "kind", "trigger", "mode", "started_at", "updated_at", "phase_started_at", "server_now",
+                       "step", "percent", "bytes", "total", "version", "to", "behind", "error", "failed_phase",
+                       "stalled_phase", "stalled_for_s", "seen", "active")
+
+
+def _update_state() -> dict:
+    """What the updater does now (update/progress.py), trimmed for the 5-second /api/version poll."""
+    from ..update.progress import STATE
+    snap = STATE.snapshot()
+    return {k: snap[k] for k in _VERSION_STATE_KEYS if k in snap}
 MAX_BODY = 128 * 1024 * 1024
 HANDLER_TIMEOUT_S = 30
 MAX_CONNECTIONS = 64
@@ -650,6 +662,7 @@ class App:
                 "workers_down": supervisor.problems(),
                 "writer_paused": WRITER.paused(),
                 "boot": App.BOOT,          # changes when the app restarts (e.g. after an update): the page reloads
+                "app_update_state": _update_state(),   # the header's update wheel (update/progress.py)
                 "app_version": app_version(), "addon_version": addon_version()}   # one source: the TOC (GI-083)          # changes when the app restarts (e.g. after an update): the page reloads
 
     def flips(self, s, q, b):
@@ -1502,6 +1515,8 @@ class App:
             if git and last.get("channel") and last.get("channel") != au.channel_setting(s.repo):
                 out.update({"newer": False, "behind": 0, "notes": ""})    # checked on the other channel: wait for the re-check
         out["last_install"] = s.repo.get_setting("app_update_result")
+        from ..update.progress import STATE as _upd_state
+        out["state"] = _upd_state.snapshot()     # the phase now, for the header wheel and this card
         if git:
             a = au.auto_setting(s.repo)
             out.update({"auto": a["on"], "auto_notice": a["notice"], "auto_idle_min": au.IDLE_S // 60,
@@ -1520,7 +1535,7 @@ class App:
             raise ApiError(409, "Updates are turned off on this computer (GOLDINTEL_GIT_UPDATES=0).")
         if App.update_checker is None:
             raise ApiError(409, "Updates aren't available for this copy (not a git checkout or the Windows app).")
-        App.update_checker.run_once()            # one at a time: a second click waits for the running check
+        App.update_checker.run_once(trigger="manual")   # one at a time: a second click waits for the running check
         return self.app_update(s, q, b)
 
     def app_update_install(self, s, q, b):
@@ -1544,8 +1559,12 @@ class App:
         if not info.get("newer"):
             raise ApiError(409, "You already have the latest version.")
         # The launcher downloads and verifies the installer, then runs it; the installer stops this
-        # service, replaces the program and reopens Gold Intel.
-        subprocess.Popen([sys.executable, "--update"], creationflags=0x00000008 | 0x08000000,
+        # service, replaces the program and reopens Gold Intel. It reports its progress in the update
+        # state file (update/progress.py), which the header's wheel shows.
+        from ..update.progress import ENV_FILE, STATE as _upd_state
+        _upd_state.install_started("manual", "windows", info.get("latest"), phase="downloading", external=True)
+        env = {**os.environ, **({ENV_FILE: str(_upd_state.file)} if _upd_state.file else {})}
+        subprocess.Popen([sys.executable, "--update"], creationflags=0x00000008 | 0x08000000, env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
         return {"ok": True, "installing": info.get("latest")}
 
@@ -1670,6 +1689,9 @@ class App:
         return self.app_update(s, q, b)
 
     def app_update_seen(self, s, q, b):
+        if (_json(b) or {}).get("state"):            # the header's failed/updated note was dismissed
+            from ..update.progress import STATE as _upd_state
+            _upd_state.mark_seen()
         r = s.repo.get_setting("app_update_result")
         if r:
             s.repo.set_setting("app_update_result", {**r, "seen": True})

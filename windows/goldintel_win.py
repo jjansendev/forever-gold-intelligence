@@ -342,16 +342,62 @@ def verify_signature(path: Path, expected: set[str] | None = None, check=None) -
     return "signed"
 
 
-def download_verified(info: dict, dest_dir: Path, fetch=None, check_signature=None) -> Path:
+def report_state(**kv) -> None:
+    """Started by the service's Update now: tell its header wheel what we do (the update state file it
+    passes in GOLDINTEL_UPDATE_STATE_FILE; see core/goldintel/update/progress.py). Display only: never fails."""
+    f = os.environ.get("GOLDINTEL_UPDATE_STATE_FILE")
+    if not f:
+        return
+    try:
+        p = Path(f)
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            d = {}
+        now = int(time.time() * 1000)
+        if kv.get("phase") and kv["phase"] != d.get("phase"):
+            for k in ("percent", "bytes", "total"):
+                d.pop(k, None)
+            d["phase_started_at"] = now
+        d.update({k: v for k, v in kv.items() if v is not None})
+        d.update({"external": True, "updated_at": now})
+        tmp = p.with_name(p.name + ".launcher")
+        tmp.write_text(json.dumps(d), encoding="utf-8")
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def fetch_with_progress(url: str, progress=None, chunk: int = 256 * 1024) -> bytes:
+    """Download `url`, calling progress(bytes so far, total or None) about every megabyte."""
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "GoldIntel-Updater"}), timeout=120) as r:
+        total = int(r.headers.get("Content-Length") or 0) or None
+        buf, last = bytearray(), 0
+        while True:
+            part = r.read(chunk)
+            if not part:
+                break
+            buf += part
+            if progress and len(buf) - last >= 1 << 20:
+                last = len(buf)
+                progress(len(buf), total)
+        if progress:
+            progress(len(buf), total)
+        return bytes(buf)
+
+
+def download_verified(info: dict, dest_dir: Path, fetch=None, check_signature=None, progress=None) -> Path:
     """Download the installer and check it against the published sha256, then (when a signing certificate
-    is configured) its Authenticode signature. Raises on any mismatch; nothing is kept then."""
+    is configured) its Authenticode signature. Raises on any mismatch; nothing is kept then.
+    progress(bytes, total): the installer's download (only with the built-in fetch)."""
     import hashlib
+    fetch_big = fetch or (lambda url: fetch_with_progress(url, progress))
     fetch = fetch or (lambda url: urllib.request.urlopen(urllib.request.Request(
         url, headers={"User-Agent": "GoldIntel-Updater"}), timeout=120).read())
     if not info.get("installer_url") or not info.get("sha256_url"):
         raise RuntimeError("the release has no installer or checksum")
     want = fetch(info["sha256_url"]).decode("ascii", "replace").split()[0].strip().lower()
-    data = fetch(info["installer_url"])
+    data = fetch_big(info["installer_url"])
     got = hashlib.sha256(data).hexdigest()
     if len(want) != 64 or got != want:
         raise RuntimeError(f"checksum mismatch (expected {want[:12]}…, got {got[:12]}…); not installing")
@@ -370,14 +416,20 @@ def run_update(info: dict | None = None, *, quiet: bool = False, fetch=None, lau
     """Download + verify + start the silent installer. Returns True when the installer was started."""
     _core()
     from goldintel.update.appupdate import check
+    def progress(done: int, total: int | None) -> None:
+        report_state(phase="downloading", bytes=done, total=total,
+                     percent=int(done * 100 / total) if total else None)
     try:
+        report_state(phase="downloading", step="downloading the installer")
         info = info or check(VERSION)
         if not info.get("newer"):
+            report_state(phase="up_to_date", step=None)
             if not quiet:
                 message(f"You have the latest version ({VERSION}).")
             return False
-        exe = download_verified(info, STATE / "updates", fetch)
+        exe = download_verified(info, STATE / "updates", fetch, progress=progress)
     except Exception as e:  # noqa: BLE001
+        report_state(phase="failed", error=" ".join(str(e).split())[:240], failed_phase="downloading", seen=False)
         if not quiet:
             message(f"Couldn't update Gold Intel:\n{e}\n\nYou can download the installer from:\n"
                     f"{(info or {}).get('page') or 'github.com/jjansendev/Gold-Intel-Database/releases'}", warn=True)
@@ -385,6 +437,7 @@ def run_update(info: dict | None = None, *, quiet: bool = False, fetch=None, lau
     launch = launch or (lambda cmd: subprocess.Popen(cmd, creationflags=DETACHED if sys.platform == "win32" else 0,
                                                      close_fds=True, cwd=str(STATE)))
     # Silent: no wizard; the installer stops the service, keeps the user's choices, then reopens the app.
+    report_state(phase="installing", step="running the installer (Gold Intel closes and reopens)")
     launch([str(exe), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"])
     return True
 

@@ -155,6 +155,15 @@ def _restore_app_state():
 
 
 @pytest.fixture(autouse=True)
+def _reset_update_state():
+    """The app-update state (update/progress.py) is process-wide: each test starts from idle, unbound."""
+    yield
+    mod = sys.modules.get("goldintel.update.progress")
+    if mod is not None:
+        mod.STATE.reset()
+
+
+@pytest.fixture(autouse=True)
 def _no_network():
     """Fails the test that opened a non-local socket or looked up a remote name: in its body, its fixtures'
     setup (module-scoped ones included), a thread or a child process (GB-199). Attempts are no longer
