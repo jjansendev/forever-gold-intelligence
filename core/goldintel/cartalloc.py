@@ -21,6 +21,8 @@ core/tests/fixtures/cart_alloc_cases.json.
 """
 from __future__ import annotations
 
+from typing import Any
+
 MODES = ("best", "prop")
 
 
@@ -36,7 +38,7 @@ def allocate(lines: list[dict], capital: int, mode: str = "best") -> dict:
     state: all | part | none (doesn't fit) | no price | done (nothing left to buy)."""
     mode = mode if mode in MODES else "best"
     capital = max(0, _int(capital))
-    out = []
+    out: list[dict[str, Any]] = []
     for i, ln in enumerate(lines):
         q, mx = max(0, _int(ln.get("q"))), _int(ln.get("max"))
         p = ln.get("p")
@@ -89,7 +91,7 @@ def plan_cart(items: list[dict], capital: int, mode: str = "best", house: str = 
     for ln, it in zip(res["lines"], rows):
         ln.update({"id": it.get("id"), "name": it.get("name") or "", "from": it.get("from"), "group": it.get("group") or "cross",
                    "quantity": _int(it.get("q")), "bought": _int(it.get("bought"))})
-    houses = []
+    houses: list[dict[str, Any]] = []
     for hk in HOUSE_ORDER + tuple(sorted({str(ln["from"]) for ln in res["lines"]} - set(HOUSE_ORDER))):
         mine = [ln for ln in res["lines"] if ln["from"] == hk]
         if mine:
