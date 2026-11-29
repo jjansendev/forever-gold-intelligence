@@ -358,7 +358,7 @@ local function refreshListPage(p, nav)
   if p.subtabs then p.subtabs:Select(S().sub[nav.key] or 1, true) end
   if p.search:GetText() ~= (searchText[name] or "") then p.search:SetText(searchText[name] or "") end
   layoutChips(p, name)
-  local all = A.ahRowsCached and A.ahRowsCached(name) or ns.ahRows(name)
+  local all = ns.ahRows(name)
   local rows = decorate(Sh.filterRows(name, all))
   local shown, total = 0, 0
   for _, r in ipairs(rows) do if not r.header then shown = shown + 1 end end

@@ -742,9 +742,7 @@ function A.emptyText(name)
   return A.EMPTY[name] or "Nothing here right now."
 end
 
--- kept for older code paths: the lists now live in the Gold Intel window
-function A.refresh() ns.emit("AHPANEL") end
-function A.build() return ns.shell.build() end
+-- /gi panel: the Gold Intel window at its AH page
 function A.toggle() ns.shell.toggleAH() end
 
 ns.on("AUCTION_HOUSE_SHOW", function()

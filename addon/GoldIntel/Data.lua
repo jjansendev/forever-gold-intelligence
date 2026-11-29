@@ -15,7 +15,7 @@ local DEFAULTS = {
   tooltip = true, tooltipDemand = true, tooltipNeutral = true, tooltipCraft = true, tooltipVendor = true,
   sellJunk = true, neutralReminder = true, neutralStaleHours = 6, undercutWarning = true,
   tooltipVerdict = true, tooltipDisenchant = true, tooltipDrops = true, undercut1c = false, buyConfirmPct = 10,
-  autoRescan = false, sniperPct = 40, sniperRoi = 20, sniperMinProfit = 2000, sniperSound = true,
+  sniperPct = 40, sniperRoi = 20, sniperMinProfit = 2000, sniperSound = true,
   ahPanel = true, profPanel = true, minimap = { hide = false, angle = 205 },
 }
 
@@ -267,12 +267,6 @@ function D.resale(e, kind)
   return nil
 end
 
--- the value of one unit to sell here (resale value, else nil): for valuations that aren't buy decisions
-function D.value(e, kind)
-  local r = D.resale(e, kind)
-  return r and r.value or nil
-end
-
 -- "N-day median" (honest N from the app; older files: "median")
 function D.medianLabel(e)
   if e and e.days and e.days > 0 then return e.days .. "-day median" end
@@ -516,8 +510,6 @@ function D.seen(itemID, unit, kind)
     ns.live.min[itemID], ns.live.t[itemID], ns.live.kind[itemID] = unit, ns.now(), kind
   end
 end
-
-function D.resetSeen(itemID) ns.live.min[itemID], ns.live.t[itemID], ns.live.kind[itemID] = nil, nil, nil end
 
 -- ── money text ─────────────────────────────────────────────────────────────
 -- "1g 20s 5c", "20s", "1500" -> copper (nil if it doesn't read as money)

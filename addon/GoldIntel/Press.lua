@@ -28,7 +28,6 @@ function ns.pressed(fn)
   end
 end
 
-function ns.inPress() return P.depth > 0 end
 -- true when this press may still send its one AH request
 function ns.canRequest() return P.depth > 0 and P.token end
 

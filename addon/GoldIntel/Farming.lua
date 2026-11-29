@@ -97,16 +97,6 @@ ns.listen("MONEY", function(delta, ctx)
   ns.emit("SESSION")
 end)
 
--- Rough in-game estimate only: vendor value of looted items (AH values live in the companion).
-function ns.sessionVendorValue(s)
-  local total = 0
-  for id, n in pairs(s.items) do
-    local e = GoldIntelDB.items[id]
-    if e and e.sell then total = total + e.sell * n end
-  end
-  return total
-end
-
 ns.on("PLAYER_LOGIN", function()
   local s = GoldIntelCharDB and GoldIntelCharDB.activeSession
   if s and ns.features.bags then

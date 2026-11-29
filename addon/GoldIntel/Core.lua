@@ -142,10 +142,12 @@ ns.on("ADDON_LOADED", function(_, name)
   db.scans = db.scans or {}          -- AH scans (compact entry strings)
   db.sessions = db.sessions or {}    -- farming sessions
   db.diagnostics = db.diagnostics or {}
-  db.settings = db.settings or { scanBatch = 500, sessionAutoStop = false }
+  db.settings = db.settings or { scanBatch = 500 }
   -- scans are no longer dropped by count (keepScans, from older versions, is not used): a scan stays
   -- until the app imported it, within a size limit (Scanner.lua ns.storeScan)
   db.settings.keepScans = nil
+  -- never read by any version (GB-164): dropped from older saves
+  db.settings.sessionAutoStop, db.settings.autoRescan = nil, nil
   if db.settings.promptSave == nil then db.settings.promptSave = true end
   -- autoScan now only reminds you that a full scan is available (you press to scan): off by default,
   -- and switched off once for saves from before the one-press rule

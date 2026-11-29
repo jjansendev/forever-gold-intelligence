@@ -175,4 +175,21 @@ function T.gb155_update_note_checks_pcall(ns)
   C_AddOns.GetAddOnMetadata = real
 end
 
+-- GB-164: settings no version reads are no longer defaulted, and old saves drop them
+function T.gb164_unread_setting_defaults_are_gone(ns)
+  expectEq(GoldIntelDB.settings.autoRescan, nil)
+  expectEq(GoldIntelDB.settings.sessionAutoStop, nil)
+  GoldIntelDB.settings.autoRescan, GoldIntelDB.settings.sessionAutoStop = false, true
+  fire("ADDON_LOADED", "GoldIntel")                    -- the next load of that save
+  expect(GoldIntelDB.settings.autoRescan == nil and GoldIntelDB.settings.sessionAutoStop == nil, "dropped from an older save")
+end
+
+-- GB-165: dead functions removed; the list refresh has no never-defined cache branch
+function T.gb165_dead_code_is_gone(ns)
+  expect(ns.data.value == nil and ns.data.resetSeen == nil and ns.sessionVendorValue == nil and ns.inPress == nil, "removed")
+  expect(ns.ah.refresh == nil and ns.ah.build == nil and type(ns.ah.toggle) == "function", "only /gi panel's shim stays")
+  local h = io.open(ADDON_DIR .. "/Shell.lua"); local src = h:read("*a"); h:close()
+  expect(not src:find("ahRowsCached"), "no call to an undefined cache")
+end
+
 return T
