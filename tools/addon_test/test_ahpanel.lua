@@ -37,7 +37,7 @@ function T.click_searches_and_counts_listings_under_target(ns)
   press(ns.ah.search, 2589, 100)
   expect(contains(MOCK.calls, "SendSearchQuery 2589"), "searched")
   MOCK.commodity[2589] = { { unitPrice = 95, quantity = 10 }, { unitPrice = 100, quantity = 5 },
-                           { unitPrice = 105, quantity = 50 }, { unitPrice = 90, quantity = 3, numOwnerItems = 1 } }
+                           { unitPrice = 105, quantity = 50 }, { unitPrice = 90, quantity = 3, numOwnerItems = 3 } }   -- all 3 yours (GB-015)
   fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
   local r = ns.ah.results[2589]
   expectEq(r.under, 15, "units at or under 100c, not counting your own")

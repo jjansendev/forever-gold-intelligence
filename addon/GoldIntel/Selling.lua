@@ -225,7 +225,9 @@ end
 local function isCommodity(loc, itemID)
   if C_AuctionHouse.GetItemCommodityStatus and loc then
     local ok, st = ns.safe(C_AuctionHouse.GetItemCommodityStatus, loc)
-    if ok and num(st) then return st == ((Enum.ItemCommodityStatus and Enum.ItemCommodityStatus.Commodity) or 2) end
+    -- Unknown (0: the item isn't loaded yet) says nothing: fall through to the catalogue (GB-054)
+    local unknown = (Enum.ItemCommodityStatus and Enum.ItemCommodityStatus.Unknown) or 0
+    if ok and num(st) and st ~= unknown then return st == ((Enum.ItemCommodityStatus and Enum.ItemCommodityStatus.Commodity) or 2) end
   end
   local cat = GoldIntelDB.items[itemID]
   return cat and (cat.stack or 1) > 1

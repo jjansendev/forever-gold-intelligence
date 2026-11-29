@@ -96,6 +96,8 @@ end
 
 function T.taking_a_hit_searches_then_buys_within_its_max(ns)
   setup()
+  -- a search a minute ago showed 30 Linen Cloth at 600c: the hit's lot is confirmed (GB-055), so it ranks first
+  ns.ah.results[2589] = { id = 2589, t = ns.now() - 60, others = { { unit = 600, qty = 30 } } }
   press(ns.sniperStart)
   readAllPages(ns)
   ns.shell.go("Snipe")

@@ -87,7 +87,8 @@ local function isCommodity(loc)
   local A = C_AuctionHouse
   if A and A.GetItemCommodityStatus and loc then
     local ok, st = pcall(A.GetItemCommodityStatus, loc)
-    if ok and num(st) then return st == ((Enum.ItemCommodityStatus and Enum.ItemCommodityStatus.Commodity) or 2) end
+    local unknown = (Enum.ItemCommodityStatus and Enum.ItemCommodityStatus.Unknown) or 0     -- not loaded: unknown (GB-054)
+    if ok and num(st) and st ~= unknown then return st == ((Enum.ItemCommodityStatus and Enum.ItemCommodityStatus.Commodity) or 2) end
   end
   return nil
 end
@@ -111,6 +112,10 @@ function ns.quoteBagDeposits()
     if not t or not (ns.scan and ns.scan.ahOpen) then return end
     local loc = ItemLocation:CreateFromBagAndSlot(t.bag, t.slot)
     local c = isCommodity(loc)
+    if c == nil then                  -- status unknown (not loaded yet): the catalogue's stack size decides (GB-054)
+      local cat = GoldIntelDB.items[t.id]
+      if cat and (cat.stack or 1) > 1 then c = true end
+    end
     for dur = 1, 3 do
       local d = ns.quoteDeposit(loc, t.id, dur, c and t.count or 1, c)
       if d then store(t.id, c and t.count or 1, dur, d, "quote"); dep.quoted = dep.quoted + 1 end

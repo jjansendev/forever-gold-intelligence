@@ -89,7 +89,9 @@ local function summarise(itemID, listings)
   for _, l in ipairs(listings) do        -- auctions about to expire that are cheaper than the rest
     if l.short and not l.mine and (not otherLong or l.unit < otherLong) then shortN = shortN + 1 end
   end
-  local r = { id = itemID, lowest = lowest, target = target, under = under, cost = cost, count = #listings, t = ns.now() }
+  local others = {}                       -- other sellers' units by price (the sniper's confirmed lot, GB-055)
+  for _, l in ipairs(listings) do if not l.mine then others[#others + 1] = { unit = l.unit, qty = l.qty } end end
+  local r = { id = itemID, lowest = lowest, target = target, under = under, cost = cost, count = #listings, t = ns.now(), others = others }
   A.results[itemID] = r
   local kind = D.currentKind()
   if otherMin then D.seen(itemID, otherMin, kind) end
@@ -121,9 +123,17 @@ ns.on("COMMODITY_SEARCH_RESULTS_UPDATED", function(_, itemID)
   for i = 1, math.min(n, 500) do
     local ok, info = ns.safe(C_AuctionHouse.GetCommoditySearchResultInfo, itemID, i)
     if ok and type(info) == "table" and num(info.unitPrice) and num(info.quantity) then
-      local mine = (num(info.numOwnerItems) or 0) > 0 or info.containsOwnerItem == true
       local secs = num(info.timeLeftSeconds)
-      list[#list + 1] = { unit = info.unitPrice, qty = info.quantity, mine = mine, short = secs ~= nil and secs < SHORT_SECS }
+      local short = secs ~= nil and secs < SHORT_SECS
+      -- GB-015 (C-24): a row may group several sellers at one price (quantity = all units, numOwnerItems =
+      -- yours) or be one seller's. Either way your units are numOwnerItems and the rest are other sellers'
+      -- (a tie at your price, or units you can buy). containsOwnerItem without a count: all taken as yours.
+      local q, own = info.quantity, num(info.numOwnerItems) or 0
+      if own <= 0 and info.containsOwnerItem == true then own = q end
+      if own > q then own = q end
+      if own > 0 then list[#list + 1] = { unit = info.unitPrice, qty = own, mine = true, short = short } end
+      if q - own > 0 then list[#list + 1] = { unit = info.unitPrice, qty = q - own, mine = false, short = short } end
+      if own > 0 and q - own > 0 then A.mixedRows = (A.mixedRows or 0) + 1 end    -- seen: the grouping kind (/gi diag)
     end
   end
   summarise(itemID, list)
