@@ -755,6 +755,10 @@ function ns.receiptText()
     s = s .. string.format(", |cffff8040%d scan(s) not imported (kept here)|r", r.skipped)
   end
   if r.ok == 0 then s = s .. " |cffff8040- incomplete, nothing was cleaned up|r" end
+  local cart = tonumber(r.cart) or 0
+  if cart > 0 then          -- GB-026: the game said "Added ... to your cart"; the app's cart was full
+    s = s .. string.format(", |cffff8040%d cart line(s) not added: the app's cart is full|r", cart)
+  end
   if type(r.msg) == "string" and r.msg ~= "" then s = s .. "\n  " .. r.msg end
   return s
 end
@@ -770,7 +774,8 @@ ns.on("PLAYER_LOGIN", function()
     local p = D.formatProblem()
     if p then ns.print(p) end
     local r = ns.importReceipt()
-    if r and ((tonumber(r.skipped) or 0) > 0 or r.ok == 0) then
+    -- also when the app refused cart lines added in game (GB-026): else they vanish without a word
+    if r and ((tonumber(r.skipped) or 0) > 0 or r.ok == 0 or (tonumber(r.cart) or 0) > 0) then
       ns.print(ns.receiptText())
     end
   end)
