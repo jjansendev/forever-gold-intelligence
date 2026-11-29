@@ -175,6 +175,8 @@ A.flushSearches = flushSearches
 -- Blizzard's AH window (SetDisplayMode / StartSearch: a second query and a taint risk, GI-071); with
 -- the "fill Blizzard's search box" option it only types the item's name there for you.
 -- Returns true when the search went; false and a reason ("busy", "no press", "one per press") if not.
+-- Only a search that went sets the buy target (GB-003): a refused one leaves the previous target, its
+-- quantity and the refusal message as they were. want = how many to buy (nil: every unit under max).
 local SORTS = { { sortOrder = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0, reverseSort = false } }
 
 local function sendSearch(itemID)
@@ -194,7 +196,7 @@ local function fillSearchBox(name)
   end
 end
 
-function A.search(itemID, maxPrice)
+function A.search(itemID, maxPrice, want)
   local ok, why = sendSearch(itemID)
   if not ok then
     if why == "not available on this client" then ns.print("Search the AH for: " .. ns.itemName(itemID)) end
@@ -202,7 +204,7 @@ function A.search(itemID, maxPrice)
     ns.emit("AHPANEL")
     return false, why
   end
-  A.target = { id = itemID, max = maxPrice }
+  A.target = { id = itemID, max = maxPrice, want = want }
   fillSearchBox(ns.itemName(itemID))
   ns.emit("AHPANEL")
   return true
@@ -282,8 +284,16 @@ ns.on("PLAYER_LOGIN", function()
     for i = #GoldIntelDB.cartAdd, 1, -1 do if inApp[GoldIntelDB.cartAdd[i].k] then table.remove(GoldIntelDB.cartAdd, i) end end
   end
   if not GoldIntelDB.cartBought then return end
+  -- GB-006: without a usable data file (missing, the placeholder, a newer format) the app's cart lines
+  -- are unknown, not gone: keep every counter (they are the game's only record of what it bought)
+  if not D.ok() then return end
   local live = {}
-  for _, c in ipairs(cartList()) do live[c.k] = true end
+  for _, c in ipairs(cartList()) do
+    live[c.k] = true
+    -- reconcile with the app's own count when the file carries one: the larger is what was bought
+    local b = type(c.bought) == "number" and not ns.isSecret(c.bought) and c.bought or nil
+    if b and b > boughtOf(c.k) then GoldIntelDB.cartBought[c.k] = math.floor(b) end
+  end
   for k in pairs(GoldIntelDB.cartBought) do if not live[k] then GoldIntelDB.cartBought[k] = nil end end
 end)
 

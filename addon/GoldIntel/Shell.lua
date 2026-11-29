@@ -258,7 +258,9 @@ function Sh.rowMenu(name, r)
   local e = D.item(r.id)
   local price = r.max or (e and (e.min or e.mv))
   return ui.menu(nil, {
-    { text = "Search the Auction House", disabled = not ns.scan.ahOpen, onClick = function() A.search(r.id, r.max); if A.target then A.target.want = r.want end end },
+    { text = "Search the Auction House", disabled = not ns.scan.ahOpen, onClick = function()
+        if A.search(r.id, r.max, r.want) and ns.sell then ns.sell.message = nil end     -- refused: the old target stays (GB-003)
+      end },
     { text = "Add to cart (buy here)", disabled = not price, onClick = function() ns.cartAddLocal(r.id, r.want or 1, price) end },
     { text = "Hide on this list", onClick = function()
         local ig = S().ignore
@@ -304,9 +306,8 @@ local function buildListPage(p, nav)
     onClick = function(d, mouse)
       if d.hit then return ns.sniperTake(d.hit) end
       if not d.id then return end
-      A.search(d.id, d.max)
-      if A.target then A.target.want = d.want end
-      if ns.sell then ns.sell.message = nil end
+      -- a refused search changes nothing and its message stays on the bar (GB-003)
+      if A.search(d.id, d.max, d.want) and ns.sell then ns.sell.message = nil end
     end,
     onRightClick = function(d) if d.id then Sh.rowMenu(Sh.listName(), d) end end })
   p.list:SetPoint("TOPLEFT", 0, y - 44)
@@ -400,7 +401,7 @@ local function listAction(name)
     for _, c in ipairs(ns.cartHere()) do want = want + (c.q or 0); got = got + (c.q or 0) - ns.cartLeft(c) end
     if want > 0 then prog = got / want end
   end
-  return label, ah, ns.nextAction, l2, e2, r2, status, prog
+  return label, ah, ns.listNextAction, l2, e2, r2, status, prog
 end
 
 local ACTIONS = {
@@ -595,6 +596,8 @@ local function refresh()
     local ok, a, b, c, d, e, f, g, h = pcall(nav.action or ACTIONS.More)
     if ok then l1, e1, r1, l2, e2, r2, status, prog = a, b, c, d, e, f, g, h
     else ns.logError("action:" .. cur, a); l1, e1, r1 = "Save now", true, ns.askSave end
+    -- an AH answer or refusal from this page's own press (Search, Buy...) shows here too (GB-071)
+    if ns.scan.ahOpen and ns.sell and ns.sell.message then status = ns.sell.message end
   end
   local bar = win.bar
   bar.main:SetText(l1 or "")
@@ -618,6 +621,17 @@ Sh.refresh = ns.timed("Gold Intel window refresh", function(...)
 end)
 Sh.refreshSoon = ns.coalesce(function() Sh.refresh() end, 0.15)
 ns.refreshUI = Sh.refresh
+
+-- The action bar's main button as it is on screen (GB-002): run, enabled, label; nil when the window
+-- is hidden. The "Next action" key runs exactly this, so it never does a hidden page's action.
+function Sh.barAction()
+  if not win or not win:IsShown() then return nil end
+  local m = win.bar.main
+  if m.run == nil then refresh() end
+  local on = m.enabled
+  if on == nil then on = m:IsEnabled() end
+  return m.run, on and true or false, m:GetText()
+end
 
 -- The 1-second tick: only the badges (gold, session, data age), which are cheap. Lists, the action
 -- bar and the pages are rebuilt on events (bags, AH, mail, money, the addon's own messages; see

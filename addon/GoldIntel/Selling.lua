@@ -827,13 +827,24 @@ function ns.searchNext()
 end
 
 -- ── one key for everything: what "Next" does on the current tab ────────────
-function ns.nextAction()
+-- the AH list logic (the action bar's main button on a list page, and the key while the window is hidden)
+function ns.listNextAction()
   local tab = A.currentTab and A.currentTab() or "Deals"
   if tab == "Sell" then return ns.postNext() end
   if tab == "Mine" then return ns.cancelNext() end
   if tab == "Snipe" then return ns.sniperNext() end
   if S.buy or ns.buyPlan() then return ns.buyNext() end
   return ns.searchNext()
+end
+
+-- The key (GB-002): while the window is shown it runs exactly what its action bar's main button would
+-- (nothing while that button is disabled); only while the window is hidden does it fall back to the AH list logic.
+function ns.nextAction()
+  local run, enabled
+  if ns.shell and ns.shell.barAction then run, enabled = ns.shell.barAction() end
+  if run == nil and enabled == nil then return ns.listNextAction() end
+  if not enabled or type(run) ~= "function" then return end
+  return run()
 end
 
 -- Key bindings (Bindings.xml): each key press is a real hardware event, and one AH request.

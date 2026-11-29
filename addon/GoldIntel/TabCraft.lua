@@ -394,7 +394,7 @@ T.register({
       actions = {
         { label = "Cart", kind = "cart", run = function(r) ns.cartAddLocal(r.item, toBuy(r), r.mx or r.u) end,
           enabled = function(r) return r.src == "a" and toBuy(r) > 0 end },
-        { label = "Search", kind = "ah", width = 56, run = function(r) ns.ah.search(r.item, r.mx or r.u) end,
+        { label = "Search", kind = "ah", width = 56, run = function(r) ns.ah.search(r.item, r.mx or r.u, toBuy(r)) end,
           enabled = function(r) return ns.scan.ahOpen and r.src == "a" end },
       },
     })
@@ -439,8 +439,8 @@ T.register({
     local s, i = nextSearch(p)
     if ns.scan.ahOpen and s then
       return "Search: " .. ns.itemName(s.item), true, function()
-        ns.ah.search(s.item, s.mx or s.u)
-        st.next = i + 1
+        -- the list moves on only when the search went (GB-071); its quantity is what's left to buy
+        if ns.ah.search(s.item, s.mx or s.u, toBuy(s)) then st.next = i + 1 end
       end, "All to cart", true, allToCart, status
     end
     return "All to cart", true, allToCart, "Save now", true, ns.askSave, status .. (s and ". At the AH, the bar searches each material." or "")

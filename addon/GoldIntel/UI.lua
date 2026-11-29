@@ -128,8 +128,8 @@ P[1] = {
       rows[#rows + 1] = { id = d.id, left = ((d.pv or (t and t.vd ~= "ok")) and "~ " or "") .. (d.n ~= "" and d.n or ns.itemName(d.id)),
                           right = "buy <= " .. ns.money(d.b) .. "   " .. ui.hex(C.good) .. "+" .. ns.money(d.p) .. "|r"
                             .. (badge ~= "" and ("  " .. badge) or ""),
-                          onClick = function()
-                            if ns.scan.ahOpen then ns.ah.search(d.id, d.b) else ns.print("Open the Auction House, then click the deal again.") end
+                          onClick = function()        -- with the app's quantity (GB-005)
+                            if ns.scan.ahOpen then ns.ah.search(d.id, d.b, d.u) else ns.print("Open the Auction House, then click the deal again.") end
                           end }
     end
     p.deals:SetRows(rows, true)
