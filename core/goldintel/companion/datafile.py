@@ -538,7 +538,7 @@ def user_state(svc, now: int) -> dict:
         for row in out["cart"]:
             b = _safe_int(bought.get(row["k"]))
             if b and b > 0:
-                row["b"] = min(b, row["q"])
+                row["bought"] = min(b, row["q"])      # AHPanel.lua reads c.bought (the larger count wins)
         try:                     # per-row confidence and age where it's bought (TRU-016)
             from .trustexport import cart_trust, market_ids
             for i, f in cart_trust(svc, cart, market_ids(repo, epoch_day(now)), now).items():

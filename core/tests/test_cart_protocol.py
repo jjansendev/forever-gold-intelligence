@@ -170,7 +170,7 @@ def test_bought_count_goes_back_to_the_game_with_each_cart_line(app):
     I.import_export(repo, b'GoldIntelDB = { ["schema"] = 2, ["accountKey"] = "acc", ["savedAt"] = 1795600000, '
                           b'["cartBought"] = { ["cA"] = 15 } }')
     row = user_state(Services(repo), 1795600100000)["cart"][0]
-    assert row["k"] == "cA" and row["b"] == 15
+    assert row["k"] == "cA" and row["bought"] == 15
 
 
 def test_rev_is_returned_and_bumped_by_changes(app):
@@ -194,7 +194,7 @@ def test_shopping_list_page_reads_the_saved_list(app):
 
 
 def test_cart_refusal_and_bought_reach_the_real_addon(app, tmp_path):
-    """Round trip: Python data file (cart row with b, receipt with the cart-full note) -> real Lua addon."""
+    """Round trip: Python data file (cart row with bought, receipt with the cart-full note) -> real Lua addon."""
     import luarun
     from goldintel.companion.datafile import build, render
     repo = app.services().repo
@@ -209,15 +209,15 @@ def test_cart_refusal_and_bought_reach_the_real_addon(app, tmp_path):
     src = (f"ADDON_DIR = {str(root / 'addon' / 'GoldIntel')!r}; TEST_DIR = {str(root / 'tools' / 'addon_test')!r}\n"
            + ("LUA51_EMULATE = true\n" if L.emulates51 else "")
            + 'dofile(TEST_DIR .. "/mock_wow.lua")\nif LUA51_EMULATE then dofile(TEST_DIR .. "/compat51.lua") end\n'
-           + 'GoldIntelDB = { accountKey = "acc" }\n' + render(data)
+           + 'GoldIntelDB = { accountKey = "acc", cartBought = {} }\n' + render(data)      # counters wiped (t_cartbought.lua)
            + 'local ns = {}\nfor line in io.lines(ADDON_DIR .. "/GoldIntel.toc") do line = line:gsub("\\r", "")\n'
            + '  if line ~= "" and not line:match("^#") and line ~= "GoldIntelData.lua" then assert(loadfile(ADDON_DIR .. "/" .. line))("GoldIntel", ns) end end\n'
-           + 'fire("ADDON_LOADED", "GoldIntel")\n'
-           + f'local f = assert(io.open({str(out)!r}, "w")); f:write(tostring(ns.receiptText()) .. "|" .. tostring(GoldIntelData.cart[1].b)); f:close()\n')
+           + 'fire("ADDON_LOADED", "GoldIntel"); fire("PLAYER_LOGIN")\n'      # this session lost its own counter
+           + f'local f = assert(io.open({str(out)!r}, "w")); f:write(tostring(ns.receiptText()) .. "|" .. tostring(ns.cartLeft(GoldIntelData.cart[1]))); f:close()\n')
     try:
         err = L.run(src.encode(), "cartrt.lua")
     finally:
         L.close()
     assert err is None, err
-    text, b = out.read_text().rsplit("|", 1)
-    assert "cart full" in text and b == "3"
+    text, left = out.read_text().rsplit("|", 1)
+    assert "cart full" in text and left == "2"            # 5 planned, 3 bought (from the app's count): 2 left
