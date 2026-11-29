@@ -33,10 +33,12 @@ local function appURL(path)
   return base .. "/#/" .. path
 end
 
--- my index in sec.chars (by name; realms are often not recorded), or nil
+-- my index in sec.chars, or nil: by GUID when the app sent one, else the bare name ("Name Surname" /
+-- "Name-Realm" -> name; realms are often not recorded) (GB-031)
 local function myIndex(sec)
-  local me = UnitName and UnitName("player")
-  for i, c in ipairs(sec and sec.chars or {}) do if c.n == me then return i end end
+  for i, c in ipairs(sec and type(sec.chars) == "table" and sec.chars or {}) do
+    if type(c) == "table" and ns.isMyCharacter(c.n, c.g) then return i end
+  end
   return nil
 end
 
@@ -201,6 +203,19 @@ local function allToCart()
   if n == 0 then ns.print("Nothing to buy on the AH for this plan.") end
 end
 
+-- the summary over the tables grows to its text (2 to 5 lines) and the tables move down with it (GB-139)
+local function setSummary(pg, text)
+  pg.summary:SetText(text)
+  local h = pg.summary.GetStringHeight and pg.summary:GetStringHeight()
+  if type(h) ~= "number" or h <= 0 then h = 24 end
+  h = math.max(24, math.min(60, math.ceil(h)))
+  pg.summary:SetHeight(h)
+  if h ~= pg.sumH then
+    pg.sumH = h
+    if pg.place then for _, tb in ipairs(pg.views or {}) do pg.place(tb) end end
+  end
+end
+
 -- the next AH material still to buy, from st.next on (wraps)
 local function nextSearch(p)
   local rows = p and p.shop and p.shop.rows or {}
@@ -249,7 +264,7 @@ local function planMenu(pg)
 end
 
 T.register({
-  key = "TabCraft", label = "Crafting & planner", icon = "Interface\\Icons\\Trade_BlackSmithing", order = 20,
+  key = "TabCraft", label = "Crafting & planner", nav = "Crafting", icon = "Interface\\Icons\\Trade_BlackSmithing", order = 20,
   ext = "crafting", versions = { 1 },
   build = function(pg)
     st.view = settings().view or 1
@@ -281,7 +296,9 @@ T.register({
     pg.summary:SetPoint("RIGHT")
     pg.summary:SetHeight(24)
     pg.summary:SetWordWrap(true)
-    local function place(tb) tb:SetPoint("TOPLEFT", 0, -54); tb:SetPoint("BOTTOMRIGHT") end
+    -- the tables start under the summary, however many lines it has (GB-139)
+    local function place(tb) tb:ClearAllPoints(); tb:SetPoint("TOPLEFT", 0, -30 - (pg.sumH or 24)); tb:SetPoint("BOTTOMRIGHT") end
+    pg.place = place
 
     pg.crafts = T.table(pg.body, {
       sortId = "tab:TabCraft:crafts", sort = { key = "p", desc = true }, placeholder = "Filter recipes",
@@ -394,7 +411,7 @@ T.register({
       actions = {
         { label = "Cart", kind = "cart", run = function(r) ns.cartAddLocal(r.item, toBuy(r), r.mx or r.u) end,
           enabled = function(r) return r.src == "a" and toBuy(r) > 0 end },
-        { label = "Search", kind = "ah", width = 56, run = function(r) ns.ah.search(r.item, r.mx or r.u) end,
+        { label = "Search", kind = "ah", width = 56, run = function(r) ns.ah.search(r.item, r.mx or r.u, toBuy(r)) end,
           enabled = function(r) return ns.scan.ahOpen and r.src == "a" end },
       },
     })
@@ -413,12 +430,12 @@ T.register({
       local list, rows, total, mine, me = craftRows(pg, sec)
       pg.crafts.opts.empty = craftEmpty(sec, mine)
       pg.crafts:SetRows(list, sec)
-      pg.summary:SetText(craftSummary(sec, mine, me, list))
+      setSummary(pg, craftSummary(sec, mine, me, list))
       return #rows, total
     end
     local p = currentPlan(sec)
     pg.planChip:SetText(planLabel(sec, p))
-    pg.summary:SetText(planSummary(sec, p))
+    setSummary(pg, planSummary(sec, p))
     if st.view == 2 then
       pg.legs.opts.empty = p and (p.note or "No steps.") or "No plan."
       local legs = p and p.legs or {}
@@ -439,8 +456,8 @@ T.register({
     local s, i = nextSearch(p)
     if ns.scan.ahOpen and s then
       return "Search: " .. ns.itemName(s.item), true, function()
-        ns.ah.search(s.item, s.mx or s.u)
-        st.next = i + 1
+        -- the list moves on only when the search went (GB-071); its quantity is what's left to buy
+        if ns.ah.search(s.item, s.mx or s.u, toBuy(s)) then st.next = i + 1 end
       end, "All to cart", true, allToCart, status
     end
     return "All to cart", true, allToCart, "Save now", true, ns.askSave, status .. (s and ". At the AH, the bar searches each material." or "")

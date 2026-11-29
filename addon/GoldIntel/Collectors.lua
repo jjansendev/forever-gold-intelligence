@@ -136,13 +136,14 @@ end
 ns.on("PLAYER_LOGIN", function()
   lastMoney = readMoney()
   local c = ns.char()
-  if lastMoney then c.money = { copper = lastMoney, t = ns.now() } end
+  if lastMoney and c then c.money = { copper = lastMoney, t = ns.now() } end
 end)
 
 ns.on("PLAYER_MONEY", function()
   local m = readMoney()
   if not m then return end
   local c = ns.char()
+  if not c then return end            -- before PLAYER_LOGIN (GB-086): the login reads the money
   if lastMoney and m ~= lastMoney then
     c.moneyLog = c.moneyLog or {}
     c.seq = (c.seq or 0) + 1
@@ -157,6 +158,7 @@ end)
 -- ── professions ────────────────────────────────────────────────────────────
 local function collectProfessions()
   local c = ns.char()
+  if not c then return end            -- SKILL_LINES_CHANGED during loading (GB-086): read again at login
   local profs, t = {}, ns.now()
   if ns.features.professions then
     local ok, p1, p2, arch, fish, cook = ns.safe(GetProfessions)
@@ -258,11 +260,28 @@ function ns.debugRecipe(text)
   if shown == 0 then ns.print("No saved recipe matches '" .. text .. "'.") end
 end
 
+-- Is the open profession window someone else's (a recipe link from chat, a guild member's, an NPC's
+-- crafting)? Then its "learned" recipes are not this character's (GB-035). Each check is used only
+-- where the client has it (Forever's set UNVERIFIED); an error counts as "not".
+local function foreignWindow()
+  local T = C_TradeSkillUI
+  for _, fn in ipairs({ T.IsTradeSkillLinked, T.IsTradeSkillGuild, T.IsTradeSkillGuildMember, T.IsNPCCrafting }) do
+    if type(fn) == "function" then
+      local ok, v = ns.safe(fn)
+      if ok and v == true then return true end
+    end
+  end
+  return false
+end
+ns.foreignTradeSkillWindow = foreignWindow
+
 local function collectRecipes()
   if not ns.features.recipes then return end
+  if foreignWindow() then return end
   local okIds, ids = ns.safe(C_TradeSkillUI.GetAllRecipeIDs)
   if not okIds or type(ids) ~= "table" then return end
   local c, t = ns.char(), ns.now()
+  if not c then return end            -- GB-086
   local profName
   -- last-resort label: the open window's own profession (GetChildProfessionInfo), not its "base"
   for _, fn in ipairs({ C_TradeSkillUI.GetChildProfessionInfo, C_TradeSkillUI.GetBaseProfessionInfo }) do
@@ -272,8 +291,11 @@ local function collectRecipes()
     end
   end
   local n, changed = 0, 0
+  local listed, learnedProfs, unlearned = {}, {}, {}
   for _, id in ipairs(ids) do
+    listed[id] = true
     local okI, info = ns.safe(C_TradeSkillUI.GetRecipeInfo, id)
+    if okI and type(info) == "table" and info.learned == false then unlearned[#unlearned + 1] = id end
     if okI and type(info) == "table" and info.learned then
       local prof, parent, via = ns.recipeProfession(id, profName)
       local rec = { name = info.name, prof = prof, profParent = parent, profVia = via, profFix = 2,
@@ -293,9 +315,31 @@ local function collectRecipes()
       end
       if not c.recipes[id] then changed = changed + 1 end
       c.recipes[id] = rec
+      if prof then learnedProfs[prof] = (learnedProfs[prof] or 0) + 1 end
       n = n + 1
     end
   end
+  -- Rebuild this window's professions instead of only adding (GB-035): a recipe the window lists as
+  -- not learned goes, and so does a saved recipe of a profession this window shows that the window
+  -- no longer lists. The second rule only when the window lists at least as many recipes (learned or
+  -- not) as were saved for that profession (a half-loaded list never empties the saved set).
+  local removed = 0
+  for _, id in ipairs(unlearned) do
+    if c.recipes[id] then c.recipes[id] = nil; removed = removed + 1 end
+  end
+  local saved = {}
+  for id, rec in pairs(c.recipes) do
+    if type(rec) == "table" and rec.profFix == 2 and rec.prof and learnedProfs[rec.prof] and not listed[id] then
+      saved[rec.prof] = saved[rec.prof] or {}
+      table.insert(saved[rec.prof], id)
+    end
+  end
+  for prof, gone in pairs(saved) do
+    if #ids >= #gone + learnedProfs[prof] then
+      for _, id in ipairs(gone) do c.recipes[id] = nil; removed = removed + 1 end
+    end
+  end
+  changed = changed + removed
   if changed > 0 and ns.markDirty then ns.markDirty("recipes", changed) end
   ns.emit("RECIPES", n)
 end
@@ -364,8 +408,13 @@ local function bankIndexes()
     for i = 0, 5 do table.insert(idx, first + i) end
   else
     table.insert(idx, BANK_CONTAINER or -1)
-    local nb, nbank = NUM_BAG_SLOTS or 4, NUM_BANKBAGSLOTS or 6
-    for b = nb + 1, nb + nbank do table.insert(idx, b) end
+    -- the bank bags follow the last equipped bag (the reagent bag, when the client has one), so a bag
+    -- is never counted as both a bag and a bank bag and the last bank bag isn't missed (GB-085, C-12).
+    -- Enum.BagIndex.BankBag_1 names the first one where the client has it.
+    local nbank = NUM_BANKBAGSLOTS or 6
+    local first = type(Enum) == "table" and type(Enum.BagIndex) == "table" and tonumber(Enum.BagIndex.BankBag_1)
+    first = first or (ns.lastBag() + 1)
+    for b = first, first + nbank - 1 do table.insert(idx, b) end
   end
   return idx
 end
@@ -374,6 +423,7 @@ local function snapshotBags()
   local counts = ns.bagCounts()
   if not counts then return end
   local c = ns.char()
+  if not (c and c.inventory) then return end   -- GB-086
   c.inventory.bags = { t = ns.now(), items = counts }
   for id in pairs(counts) do ns.catalogItem(id) end
 end

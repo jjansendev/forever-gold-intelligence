@@ -206,7 +206,7 @@ function T.mine_lists_every_auction_and_checks_one_per_press(ns)
   press(ns.cancelNext)                                   -- nothing to cancel yet: checks one listing instead
   expectEq(#calls("SendSearchQuery"), 1, "one search per press")
   local first = MOCK.lastSearch
-  MOCK.commodity[first] = { { unitPrice = first == 2589 and 150 or 520, quantity = 5, numOwnerItems = 1 },
+  MOCK.commodity[first] = { { unitPrice = first == 2589 and 150 or 520, quantity = 5, numOwnerItems = 5 },   -- all yours (GB-015)
                             { unitPrice = 9999, quantity = 10 } }         -- you're the cheapest
   fire("COMMODITY_SEARCH_RESULTS_UPDATED", first)
   press(ns.cancelNext)
@@ -223,7 +223,7 @@ function T.mine_lists_every_auction_and_checks_one_per_press(ns)
   for _, g in ipairs(ns.mineRows()) do by[g.id] = g end
   expect(by[other].state == "lowest" and by[other].browse, "cheapest, from a browse")
   -- a search that shows nobody else any more clears an old undercut
-  MOCK.commodity[first] = { { unitPrice = first == 2589 and 150 or 520, quantity = 5, numOwnerItems = 1 } }
+  MOCK.commodity[first] = { { unitPrice = first == 2589 and 150 or 520, quantity = 5, numOwnerItems = 5 } }
   fire("COMMODITY_SEARCH_RESULTS_UPDATED", first)
   for _, g in ipairs(ns.mineRows()) do by[g.id] = g end
   expect(by[first].state == "lowest" and not by[first].lowest, "only seller now")

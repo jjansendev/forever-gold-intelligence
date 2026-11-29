@@ -113,8 +113,11 @@ P[1] = {
       if ns.now() - (s.t or 0) < 7 * 86400 then sold, net = sold + 1, net + (s.net or 0) end
     end
     p.stats[4]:Set(sold > 0 and ns.money(net) or "none yet", sold > 0 and (sold .. " sale" .. (sold == 1 and "" or "s")) or "read when you open your mail")
-    local u = #(ns.ah and ns.ah.undercuts or {})
-    p.stats[5]:Set(u > 0 and (u .. " item" .. (u == 1 and "" or "s")) or "none", u > 0 and "see My auctions" or "after your last scan",
+    local uc, mt = 0, 0                    -- the badge's count (GB-134): undercut + matched, here
+    if ns.undercutCount then uc, mt = ns.undercutCount() end
+    local u = uc + mt
+    p.stats[5]:Set(u > 0 and (u .. " item" .. (u == 1 and "" or "s")) or "none",
+      u > 0 and (mt > 0 and (uc .. " undercut, " .. mt .. " matched here") or "here: see My auctions") or "at this house",
       u > 0 and C.warn or C.text)
     local s = ns.session
     p.stats[6]:Set(s and fmtTime(ns.now() - s.startT) or "idle", s and (s.zone or "") or "start a session on the Farming tab",
@@ -128,8 +131,8 @@ P[1] = {
       rows[#rows + 1] = { id = d.id, left = ((d.pv or (t and t.vd ~= "ok")) and "~ " or "") .. (d.n ~= "" and d.n or ns.itemName(d.id)),
                           right = "buy <= " .. ns.money(d.b) .. "   " .. ui.hex(C.good) .. "+" .. ns.money(d.p) .. "|r"
                             .. (badge ~= "" and ("  " .. badge) or ""),
-                          onClick = function()
-                            if ns.scan.ahOpen then ns.ah.search(d.id, d.b) else ns.print("Open the Auction House, then click the deal again.") end
+                          onClick = function()        -- with the app's quantity (GB-005)
+                            if ns.scan.ahOpen then ns.ah.search(d.id, d.b, d.u) else ns.print("Open the Auction House, then click the deal again.") end
                           end }
     end
     p.deals:SetRows(rows, true)
@@ -287,9 +290,10 @@ P[5] = {
     local ev = GoldIntelDB.account.evicted
     local errs = GoldIntelDB.errors or {}
     local pr = GoldIntelDB.account.pruned
+    -- the file's age on the realm's clock, with a note when the computer's clock is off (GB-149)
     p.info:SetText(table.concat({
       "Gold Intel " .. ns.VERSION .. "  ·  client " .. tostring(GoldIntelDB.clientBuild),
-      "Price data: " .. (D.ok() and ("written by the app " .. ns.ago(ns.now() - (GoldIntelData.t or 0))) or (ui.hex(C.warn) .. "not loaded|r (let the app run, then Save now)")),
+      "Price data: " .. (D.ok() and ("written by the app " .. ns.ago(D.fileAge()) .. D.clockNote()) or (ui.hex(C.warn) .. "not loaded|r (let the app run, then Save now)")),
       "Waiting to be saved: " .. #GoldIntelDB.scans .. " scans (" .. rows .. " rows, " .. string.format("%.1f MB", (ns.storedScanBytes and ns.storedScanBytes() or 0) / 1048576) .. "), " .. count(GoldIntelDB.characters) .. " character(s)" .. (notImported > 0 and (ui.hex(C.warn) .. "  ·  " .. notImported .. " the app could not import|r") or ""),
       pr and ("Cleaned up at login: " .. pr.n .. " records the app already had (" .. ns.ago(ns.now() - pr.t) .. ")") or "",
       ns.receiptText and ns.receiptText() or "",

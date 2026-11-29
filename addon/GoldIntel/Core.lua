@@ -3,6 +3,7 @@
 -- scan, sniper round, post, cancel, buy) and every vendor sale or mail it sends happens on your own
 -- press, one per press (Press.lua); nothing runs on a timer.
 local ADDON, ns = ...
+ns.ADDON = ADDON          -- the addon's folder name as WoW loaded it (GB-087: never assume "GoldIntel")
 ns.VERSION = "0.12.0"
 -- SavedVariables export schema (the app's importer reads 1 and 2):
 --   2: mail records carry k (occurrence in one mailbox pass), owned-auction lines a unit price, and
@@ -124,6 +125,29 @@ function ns.char()
   return GoldIntelDB.characters[ns.charKey()]
 end
 
+-- Character identity in what the app sends (GB-031): the app may name a character "Name Surname"
+-- (the game's name plus its suffix) or "Name-Realm"; character names hold neither a space nor a
+-- hyphen. Same rule as TabAuctions' TA.isMine: the GUID when the app sent one, else the bare name.
+function ns.bareCharName(n)
+  if type(n) ~= "string" or n == "" or ns.isSecret(n) then return nil end
+  return string.lower(n:match("^[^%-%s]+") or n)
+end
+
+-- the name to type into the mail recipient box: without the surname, keeping a "-Realm"
+function ns.mailName(n)
+  if type(n) ~= "string" then return n end
+  return n:match("^(%S+)") or n
+end
+
+-- is (name, guid) this character? guid wins when both sides have one
+function ns.isMyCharacter(name, guid)
+  local key = ns.charKey and ns.charKey()
+  if type(guid) == "string" and guid ~= "" and type(key) == "string" and key:find("^Player%-") then return guid == key end
+  local okN, un = pcall(UnitName, "player")
+  local me = ns.bareCharName(okN and un or nil)
+  return me ~= nil and ns.bareCharName(name) == me
+end
+
 ns.on("ADDON_LOADED", function(_, name)
   if name ~= ADDON then return end
   GoldIntelDB = GoldIntelDB or {}
@@ -141,10 +165,12 @@ ns.on("ADDON_LOADED", function(_, name)
   db.scans = db.scans or {}          -- AH scans (compact entry strings)
   db.sessions = db.sessions or {}    -- farming sessions
   db.diagnostics = db.diagnostics or {}
-  db.settings = db.settings or { scanBatch = 500, sessionAutoStop = false }
+  db.settings = db.settings or { scanBatch = 500 }
   -- scans are no longer dropped by count (keepScans, from older versions, is not used): a scan stays
   -- until the app imported it, within a size limit (Scanner.lua ns.storeScan)
   db.settings.keepScans = nil
+  -- never read by any version (GB-164): dropped from older saves
+  db.settings.sessionAutoStop, db.settings.autoRescan = nil, nil
   if db.settings.promptSave == nil then db.settings.promptSave = true end
   -- autoScan now only reminds you that a full scan is available (you press to scan): off by default,
   -- and switched off once for saves from before the one-press rule
@@ -179,7 +205,19 @@ end)
 
 -- WoW writes SavedVariables right after PLAYER_LOGOUT (logout, exit or reload): stamp the save so the
 -- app can say "imported everything up to here" and the addon can drop what the app already has.
-ns.on("PLAYER_LOGOUT", function() GoldIntelDB.savedAt = ns.now() end)
+-- First keep what is only in memory (GB-033): searches made at the AH (stored on AH close, which a
+-- /reload or logout at the AH may never fire) and the rows read so far of a running full scan.
+ns.on("PLAYER_LOGOUT", function()
+  if ns.ah and ns.ah.flushSearches then
+    local ok, err = pcall(ns.ah.flushSearches)
+    if not ok then ns.logError("logout searches", err) end
+  end
+  if ns.scanSavePartial then
+    local ok, err = pcall(ns.scanSavePartial, "Logout or reload while reading")
+    if not ok then ns.logError("logout scan", err) end
+  end
+  GoldIntelDB.savedAt = ns.now()
+end)
 
 -- ── slash command ──────────────────────────────────────────────────────────
 SLASH_GOLDINTEL1 = "/gi"
@@ -293,7 +331,12 @@ function ns.addonUpdateNote()
   local a = GoldIntelData and type(GoldIntelData.addon) == "table" and GoldIntelData.addon
   if not a or not a.v then return nil end
   local meta = (C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata)
-  local launched = meta and select(2, pcall(meta, "GoldIntel", "Version")) or nil
+  -- pcall's first value says whether the second is the version or an error message (GB-155)
+  local launched
+  if meta then
+    local okM, v = pcall(meta, ADDON, "Version")
+    if okM then launched = v end
+  end
   if ns.VERSION ~= a.v then
     if a.restart then return { short = "Restart WoW for " .. a.v, long = "Gold Intel " .. a.v .. " is installed and adds new files: quit and restart WoW to load it." } end
     return { short = "/reload for " .. a.v, long = "Gold Intel " .. a.v .. " is installed: type /reload (or press Save now) to load it." }

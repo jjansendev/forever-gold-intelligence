@@ -102,6 +102,7 @@ def test_drop_data_for_tooltips():
     assert "[1036]=" in to_lua(d)
 
 
+@pytest.mark.perf  # wall-clock bound (GB-185)
 def test_cart_send_patches_the_last_build_quickly(tmp_path, market_db):
     """Sending the cart reuses the last full build (prices) and only rewrites your own state."""
     import time as _t

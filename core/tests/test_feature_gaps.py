@@ -210,6 +210,7 @@ def test_farming_page_shows_realised_next_to_the_estimate(db):
 
 
 # ── planner: bundled recipe snapshot for an offline first run (GI-053) ─────────
+@pytest.mark.perf  # wall-clock bound (GB-185)
 def test_planner_works_offline_from_the_bundled_snapshot(tmp_path, monkeypatch):
     from goldintel.services import Services
     from goldintel.sources import catalog_fetch, hub

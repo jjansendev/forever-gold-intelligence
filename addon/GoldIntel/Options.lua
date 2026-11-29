@@ -195,6 +195,8 @@ function ns.resetUI()
       end
     end
   end
+  -- the docking's own state too (GB-136): compact-for-this-visit and the docked scale, before the re-layout
+  if ns.shell then ns.shell.autoCompact, ns.shell.dockScale, ns.shell.dockMoved = false, nil, nil end
   -- every window's size and scale too (Windows.lua)
   if ns.windows then ns.windows.resetAll() end
   if GoldIntelDB.settings.minimap then GoldIntelDB.settings.minimap.angle = 205 end

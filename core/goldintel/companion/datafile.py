@@ -443,10 +443,12 @@ def build(svc, now: int | None = None) -> dict:
                                             + (f",{tf['cf']},{tf['fl']},{tf.get('ag', '')}" if tf else ""))
         mk["recipes"] = rec
         out["markets"][kind] = mk
-    # "Vendor sells for": unlimited stock at a gold price only (GI-044: not limited-stock items, not 0c tokens)
-    for r in repo.query("SELECT item_id, MIN(price) p FROM vendor_price WHERE limited=0 AND price>0 GROUP BY item_id"):
-        if r["p"]:
-            out["vendor"][int(r["item_id"])] = int(r["p"])
+    # "Vendor sells for": unlimited stock at a gold price only (GI-044: not limited-stock items, not 0c tokens).
+    # Per unit and from each vendor's latest price, as the app shows it (GB-030: a 200-arrow purchase price
+    # was sent as the unit price, and the MIN over every observation ever)
+    for iid, (per, _src, _at) in repo.vendor_buy_prices().items():
+        if per:
+            out["vendor"][int(iid)] = int(per)
     _extras(svc, now, out)
     return out
 

@@ -86,9 +86,8 @@ end
 -- One AH search for the row's item, with the row's price limit and quantity as the target (the action
 -- bar's Buy then buys under it, one press per purchase). Runs only as its own button's press (kind "ah").
 local function search(r, max, want)
-  local ok = ns.ah.search(r.item, max)
-  if ok and ns.ah.target then ns.ah.target.want = want end
-  if ns.sell then ns.sell.message = nil end
+  local ok = ns.ah.search(r.item, max, want)
+  if ok and ns.sell then ns.sell.message = nil end      -- refused: keep the refusal on the bar (GB-071)
   return ok
 end
 
