@@ -288,7 +288,7 @@ function Wn.settingsRow(p, y)
 end
 
 ns.on("ADDON_LOADED", function(_, name)
-  if name ~= "GoldIntel" then return end
+  if name ~= ns.ADDON then return end
   if GoldIntelDB and GoldIntelDB.settings then Wn.db() end
 end)
 

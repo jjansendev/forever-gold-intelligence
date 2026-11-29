@@ -7,6 +7,7 @@
 --   drops      over 5,000 sources: new sources are not added (counted and shown, never silent): the
 --              app replaces each source's totals on import, so an evicted source coming back would
 --              overwrite its older, bigger counts
+--   positions  over 6,000 (World.lua): new positions are not added (counted, one chat note per visit)
 --   sessions   over 500 unimported sessions: the oldest go, with a chat warning and a count
 --   deposits   capped at 3,000 rows in Deposits.lua (counted at load)
 -- Scans, mail records and the ack itself are handled elsewhere (Scanner.lua, Data.lua).
@@ -18,8 +19,8 @@ ns.bounds = B
 -- the app's "imported up to here" for this account (same trust rule as ns.pruneImported), or nil
 local function ackTime()
   local db = GoldIntelDB
-  local D = ns.data
-  local ack = D and D.ok() and type(GoldIntelData.ack) == "table" and GoldIntelData.ack[db.accountKey]
+  -- ns.ackFor reads both forms the app writes: a number (format 1) or { t =, skip = } (format 2, GB-032)
+  local ack = ns.ackFor and ns.ackFor(db)
   if type(ack) ~= "number" or ack <= 0 then return nil end
   if db.savedAt and ack > db.savedAt then return nil end
   return ack
@@ -30,6 +31,7 @@ local function capped(what, n)
   acc.capped = acc.capped or {}
   acc.capped[what] = (acc.capped[what] or 0) + n
 end
+ns.noteCapped = capped        -- other files count what a cap made them drop (World.lua positions, GB-084)
 
 -- drop acked entries of `tbl` (key -> { t }) oldest first until at most `cap` remain; plus, when ttl
 -- is given, every acked entry older than ttl. Returns how many went.
@@ -82,7 +84,7 @@ function ns.applyBounds()
 end
 
 ns.on("ADDON_LOADED", function(_, name)
-  if name ~= "GoldIntel" then return end
+  if name ~= ns.ADDON then return end
   local ok, err = pcall(ns.applyBounds)
   if not ok then ns.logError("bounds", err) end
 end)

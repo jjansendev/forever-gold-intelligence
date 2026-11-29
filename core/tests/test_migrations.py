@@ -53,7 +53,20 @@ def _git_schema_versions():
     return out
 
 
+def _is_shallow_clone() -> bool:
+    """A shallow checkout (actions/checkout's default fetch-depth 1) holds one schema.sql, not the history
+    this replay needs (GB-172): skip with a reason instead of failing on `assert 1 >= 30`."""
+    try:
+        out = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--is-shallow-repository"], capture_output=True,
+                             text=True, timeout=60, check=True).stdout.strip()
+    except Exception:  # noqa: BLE001 - no git / not a clone (the other skip covers it)
+        return False
+    return out == "true"
+
+
 @pytest.mark.skipif(not _git_schema_versions(), reason="needs the git history")
+@pytest.mark.skipif(_is_shallow_clone(), reason="shallow git clone: the historical schema.sql versions are not "
+                                                 "fetched (use a full clone, e.g. actions/checkout fetch-depth: 0)")
 def test_every_historical_schema_migrates_to_the_current_shape(tmp_path):
     """The audit's replay (32 historical schema.sql versions): each one, created empty with a little data
     in the tables these migrations rebuild, opens with the current code and ends in the exact shape

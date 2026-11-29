@@ -5,6 +5,8 @@
 --   OUT_PATH (JSON out), NOW (unix s, optional), FACTION (optional), AH_OPEN (bool), SCRIPT (Lua source
 --   run after the first render as function(ns, snap) returning a table merged into the output as "script")
 dofile(TEST_DIR .. "/mock_wow.lua")
+-- on Lua 5.2+ ingame_harness.py sets LUA51_EMULATE, so this harness meets WoW's 5.1 library as run.lua does (GB-173)
+if LUA51_EMULATE then dofile(TEST_DIR .. "/compat51.lua") end
 GoldIntelDB, GoldIntelCharDB, GoldIntelData = nil, nil, nil
 if NOW then MOCK.time = NOW end
 if FACTION then MOCK.faction = FACTION end
@@ -38,7 +40,7 @@ snap.nav = ns.shell.navKeys()
 snap.errors = {}
 for _, e in ipairs(GoldIntelDB.errors or {}) do snap.errors[#snap.errors + 1] = tostring(e.where or "") .. ": " .. tostring(e.err or e.msg or "") end
 if SCRIPT then
-  local fn = assert(load(SCRIPT, "script"))()
+  local fn = assert((loadstring or load)(SCRIPT, "script"))()   -- 5.1: loadstring (GB-173)
   snap.script = fn(ns, snap)
 end
 

@@ -86,6 +86,8 @@ def render_tab(data_path, tab: str, extra=(), *, now: int | None = NOW_MS // 100
         if script:
             head += "SCRIPT = [==[" + script + "]==]\n"
         L = luarun.Lua()
+        if L.emulates51:
+            head += "LUA51_EMULATE = true\n"           # same 5.1 library as run.lua and CI's real 5.1 (GB-173)
         try:
             err = L.run(head.encode() + (TEST_DIR / "tabharness.lua").read_bytes(), "tabharness.lua")
         finally:

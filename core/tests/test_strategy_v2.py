@@ -167,6 +167,7 @@ def test_recorded_signals_scored_after_fees_and_against_a_random_pick(tmp_path):
     assert r["deposit_known"] == 1 and r["demoted"] == {}
 
 
+@pytest.mark.perf  # wall-clock bound (GB-185)
 def test_replay_demotes_a_losing_rule_and_flips_rank_it_last(tmp_path):
     repo = _repo(tmp_path)
     today = (T0 + 200 * D) // D

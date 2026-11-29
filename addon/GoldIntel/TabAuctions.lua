@@ -228,7 +228,12 @@ local function statusText(r)
   end
   if r.state == "matched" then return "|cfff5a842matched|r" end
   if r.state == "unchecked" then return "not checked" end
-  if r.src == "app" then return r.cn and "cheapest" or "listed" end
+  if r.src == "app" then
+    -- cn is the market's cheapest price, yours included: at your own price it can be another seller's tie,
+    -- which the live logic calls "matched" (the newest listing sells first): never say "cheapest" then (GB-138)
+    if r.cn and r.u and r.cn >= r.u then return r.cn > r.u and "cheapest" or "lowest/tie" end
+    return "listed"
+  end
   return "cheapest"
 end
 local function sourceText(r, sec)
@@ -479,17 +484,19 @@ function TA.summary(i, sec)
   if i == 1 then
     local s = sec.sum or {}
     local t = { (s.active or 0) .. " active, " .. (s.undercut or 0) .. " undercut (app)" }
-    if s.lv then t[#t + 1] = "would pay " .. ns.money(s.lv) end
-    if s.sw and s.sw > 0 then t[#t + 1] = "sold, in the mailbox " .. ns.money(s.sw) end
-    if s.ep and s.ep ~= 0 then t[#t + 1] = "expected profit " .. ns.money(s.ep) .. " (est.)" end
+    -- the live part right after the app's counts: a narrow window drops parts from the end (GB-133)
     local S = liveOwned()
     if S then
-      local n, u = 0, 0
-      for _, g in ipairs(ns.mineRows()) do n = n + g.auctions; if g.state == "undercut" then u = u + 1 end end
-      t[#t + 1] = "live here: " .. plural(n, "auction") .. ", " .. u .. " undercut"
+      local n = 0
+      for _, g in ipairs(ns.mineRows()) do n = n + g.auctions end
+      local u, m = ns.undercutCount()
+      t[#t + 1] = "live here: " .. plural(n, "auction") .. ", " .. u .. " undercut" .. (m > 0 and (", " .. m .. " matched") or "")
     elseif ns.scan.ahOpen then
       t[#t + 1] = "live: press Read my auctions"
     end
+    if s.ep and s.ep ~= 0 then t[#t + 1] = "expected profit (est.) " .. ns.money(s.ep) end
+    if s.lv then t[#t + 1] = "would pay " .. ns.money(s.lv) end
+    if s.sw and s.sw > 0 then t[#t + 1] = "sold, in the mailbox " .. ns.money(s.sw) end
     return table.concat(t, " · ")
   elseif i == 2 then
     local s = sec.stot or {}
@@ -519,7 +526,7 @@ function TA.select(i)
 end
 
 T.register({
-  key = "TabAuctions", label = "My auctions & trackers", icon = "Interface\\Icons\\INV_Misc_Coin_02", order = 30,
+  key = "TabAuctions", label = "My auctions & trackers", nav = "Trackers", icon = "Interface\\Icons\\INV_Misc_Coin_02", order = 30,
   ext = "auctions", versions = { 1 },
   build = function(pg, tab)
     TA.page = pg

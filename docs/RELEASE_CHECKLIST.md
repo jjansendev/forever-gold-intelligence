@@ -46,10 +46,33 @@ One-press rule and server confirmations (addon; audit §6.3). The addon gates ev
 | C-16 | Settings shows "Saved data: about N MB"; compare with the SavedVariables file size | SV bounds |
 | C-22 | How many realms share a region and ruleset on Forever, and whether each realm has its own auction houses. If they do, turn on per-realm markets (`POST /api/settings {"markets.per_realm": true}`; off by default): the addon's scans, deposits, own auctions, mail and home markets are then filed under `forever.<region>.<ruleset>.r-<realm>.<house>` and the in-game file carries the current realm's houses | Markets |
 | C-14 | Whether a random-suffix item's suffix is item-string field 7 or a bonus id (variant keys) | Variants |
-| C-01 | Post with duration code 2 and read the AH's own time left (and codes 1 and 3): 2/8/24 h or 12/24/48 h. Until then the share-of-sales calibration dates posts against both tables (GB-061), and one owned-auction reading that contradicts the post frame's label is ignored until a second sample agrees (GB-034, app side) | Calibration, expiry and deposit models |
-| C-23 | A sale mail's money is gross − cut + the deposit (the deposit is refunded on a sale on Forever). The app counts a refunded deposit as neither cost nor income, and only the expected unrefunded deposit (deposit × P(expire)) in the posting cost floor (decision 6; GB-029, GB-057) | Realised income, cost floor |
-| C-24 | Cost floor in game equals the app's preview for an item with a fractional cost basis (`cb` now carries decimals, e.g. `1000.4,2.5,c`: GB-058); Selling.lua holds only below ceil(cost/(1−cut) + expected deposit loss) | Posting |
-| C-25 | Intel tab "Best hours" in a :30 zone (e.g. India) shows hh:30 times; after a DST change the in-game best hour matches the dashboard's (GB-100, GB-198) | Hour of day |
+| C-01 | Post with code 2: the AH's own time left matches what `GoldIntelDB.durations[2].owned` records; `AUCTION_HOUSE_AUCTION_CREATED` passes the new auction's id (GB-034: else only an auction absent before the post is measured). App side: 2/8/24 h or 12/24/48 h? Until confirmed the share-of-sales calibration dates posts against both tables (GB-061), and one owned reading contradicting the post frame's label is ignored until a second sample agrees | Durations, calibration |
+| C-25 | Open a profession link from chat (and a guild member's window, if Forever has one): `/gi recipe <name>` shows none of its recipes saved as yours; `C_TradeSkillUI.IsTradeSkillLinked` / `IsTradeSkillGuild` / `IsNPCCrafting` present (GB-035) | My recipes |
+| C-26 | `/dump C_Item.GetItemInfoInstant(5240)` works and the bare `GetItemInfoInstant` is absent: a wand shows no disenchant value (GB-088) | Disenchant |
+| C-27 | A ReplicateItems answer later than 90 s (big house): the scan is read as "late", and the cooldown shows (GB-083, with C-04) | Scan |
+| C-28 | `/reload` (Save now) at the AH after a search: the search is in the save (`/gi size`, or the app's next import shows a search batch) (GB-033) | Searches |
+| C-29 | A sale mail's money is gross − cut + the deposit (the deposit is refunded on a sale on Forever). The app counts a refunded deposit as neither cost nor income, and only the expected unrefunded deposit (deposit × P(expire)) in the posting cost floor (decision 6; GB-029, GB-057) | Realised income, cost floor |
+| C-30 | Cost floor in game equals the app's preview for an item with a fractional cost basis (`cb` now carries decimals, e.g. `1000.4,2.5,c`: GB-058); Selling.lua holds only below ceil(cost/(1−cut) + expected deposit loss) | Posting |
+| C-31 | Intel tab "Best hours" in a :30 zone (e.g. India) shows hh:30 times; after a DST change the in-game best hour matches the dashboard's (GB-100, GB-198) | Hour of day |
+| V-02 | `/dump C_Item.GetItemStats(link)` on an item with "Improves your chance to hit by 1%" and one with "+N Defense": record the keys and values; values above 10 stay unscored (GB-169) | Upgrades |
+| IC-4 | Set the computer's clock an hour ahead, let the app write the file, `/reload`: the import line in Settings ends "your computer's clock is about 60 min ahead" and price ages grow from the load (GB-149) | Ages |
+
+Addon trading and window (bug-hunt remediation, addontrade). Each is implemented defensively (both possible client behaviours handled, or feature-detected); confirm in the client:
+
+| # | Check | Why it matters |
+|---|---|---|
+| T-01 (GB-002) | At the AH: Sell page, then My auctions & trackers (sidebar "Trackers"): the Next-action key does exactly what the gold button shows (never posts); with the window hidden it still runs the last AH list's action | Key binding |
+| T-02 (GB-003) | Click two rows quickly at a busy AH: the bar says "busy" and Buy keeps the first item's quantity | Buy quantity |
+| C-24 (GB-015) | List 1 unit at a price another seller already uses, search it and `/dump C_AuctionHouse.GetCommoditySearchResultInfo(id, 1)`: one row with `quantity` = all units and `numOwnerItems` = yours, or one row per seller. Either way My auctions must say "matched" and Buy must count only the other seller's units (`ns.ah.mixedRows` counts grouped rows seen) | Posting / buying next to your own listing |
+| T-03 (GB-054) | Right after login, Post next a stack whose item isn't cached: it posts the whole stack as a commodity (`GetItemCommodityStatus` = Unknown falls back to the stack size) | Post quantity |
+| V-01 (GB-055) | Browse a commodity listed at several prices: is `BrowseResultInfo.totalQuantity` all units or only those at `minPrice`? The sniper now assumes one unit until a search confirms more | Sniper hits |
+| T-04 (GB-089) | `AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED` exists (`ns.throttleDropEvent` true); pressing fast shows "busy" instead of a 15 s timeout | AH throttle |
+| T-05 (GB-090) | A quote cancelled because the price rose (or the AH closed) leaves no stuck purchase; `ns.press.released` counts it | Quote release |
+| T-06 (GB-128) | `PLAYER_ENTERING_WORLD` passes isInitialLogin / isReloadingUi: the Session badge survives Save now and restarts on a real login | Session badge |
+| T-07 (GB-137) | Start a route, place your own map pin, Stop: your pin stays; start a route, /reload: the route's leftover waypoint is cleared (`C_Map.GetUserWaypoint` present) | Waypoints |
+| T-08 (GB-158) | On a day with sales but no "A buyer has been found" message, the Sold badge counts the sales read from mail | Sold badge |
+| IC-3 (GB-073) | Collect all on a busy realm: each mail's gold is taken once and the status figure equals the gold received | Mail collect |
+| T-09 (GB-132/139/159) | Sidebar labels stay inside the sidebar; the crafting plan summary pushes the table down; the Background slider stops at 85% | Layout |
 
 ## Open — requires credentials or network
 | # | Check |

@@ -96,3 +96,32 @@ def test_active_route_round_trip(app):
     a = app.dispatch("POST", "/api/farming/route/active", {}, body)["active"]
     assert a["map_id"] == 1411 and a["stops"] >= 2
     assert app.dispatch("POST", "/api/farming/route/active", {}, json.dumps({"clear": True}).encode())["active"] is None
+
+
+def test_second_snapshot_is_one_the_real_auction_house_can_produce():
+    """GB-200: the second snapshot used to reuse every auction id with a new price (91/108) and larger
+    quantities (36/108). Now each auction either vanished, was partly bought (same price, fewer units) or
+    is unchanged, and new listings have new ids."""
+    first = F.blizzard_snapshot(seed=(2 * 3_600_000) % 97)
+    a = {x["id"]: x for x in json.loads(first)["auctions"]}
+    b = {x["id"]: x for x in json.loads(F.next_snapshot(first))["auctions"]}
+    kept, new = set(a) & set(b), set(b) - set(a)
+    assert all(b[i]["unit_price"] == a[i]["unit_price"] and b[i]["item"] == a[i]["item"] for i in kept)
+    assert all(b[i]["quantity"] <= a[i]["quantity"] for i in kept)
+    assert min(new) > max(a)
+    gone = set(a) - set(b)
+    partial = {i for i in kept if b[i]["quantity"] < a[i]["quantity"]}
+    assert gone and partial and new and kept - partial
+
+
+def test_load_honours_the_market_argument(tmp_path):
+    from goldintel.db.repository import SQLiteRepository as Repo
+    repo = Repo(str(tmp_path / "a.db"))
+    ally = "forever.us.pvp.alliance"
+    assert repo.get_market(ally) is None
+    F.load(repo, NOW, market=ally)
+    assert repo.get_market(ally) is not None
+    rows = repo.query("SELECT market_id, COUNT(DISTINCT batch_id) n FROM auction_observation "
+                      "WHERE source='blizzard_api' GROUP BY market_id")
+    assert [(r["market_id"], r["n"]) for r in rows] == [(ally, 2)]
+    repo.close()

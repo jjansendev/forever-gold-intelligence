@@ -88,6 +88,18 @@ local function alert(hit)
   ns.print(string.format("Snipe: %s at %s (+%s, %s).", ns.itemName(hit.id), ns.money(hit.price), ns.money(hit.profit), hit.kind))
 end
 
+-- GB-055 (V-01): a browse row's totalQuantity may count units at every price, so only one unit is known to
+-- be at minPrice. The lot is 1 unless a search in the last 5 minutes showed more units at or under it.
+local LOT_FRESH = 300
+local function confirmedLot(id, price)
+  local r = A.results[id]
+  if not (r and r.t and r.others and ns.now() - r.t <= LOT_FRESH) then return 1 end
+  local n = 0
+  for _, l in ipairs(r.others) do if l.unit <= price then n = n + l.qty end end
+  return math.max(1, n)
+end
+ns.sniperLot = confirmedLot
+
 -- Evaluate browse results (list[from..]).
 local readList
 readList = function(list, from)
@@ -101,16 +113,20 @@ readList = function(list, from)
     if id and price and price > 0 then
       SN.seen[id] = true
       st.read = st.read + 1
-      D.seen(id, price)
+      -- your own listing is not the market's lowest (GB-056): a row holding yours whose cheapest is (or may
+      -- be) yours is not recorded as the item's live lowest
+      local ownMin = (ns.sell and ns.sell.ownedMin and ns.sell.ownedMin[id]) or A.mine[id]
+      if not (r.containsOwnerItem and (not ownMin or ownMin <= price)) then D.seen(id, price) end
       if ns.noteBrowse then ns.noteBrowse(id, price, r.containsOwnerItem) end
       if D.item(id) then st.priced = st.priced + 1 end
       local mine = r.containsOwnerItem and A.mine[id] and A.mine[id] <= price
       local ignored = GoldIntelDB.settings.sniperIgnore and GoldIntelDB.settings.sniperIgnore[id]
       local qty = num(r.totalQuantity) or 1
-      local v = not mine and not ignored and ns.snipeValue(id, price, qty)
+      local lot = confirmedLot(id, price)
+      local v = not mine and not ignored and ns.snipeValue(id, price, lot)
       if v then
         local prev = SN.byId[id]
-        local hit = { id = id, price = price, qty = qty, kind = v.kind, profit = v.profit,
+        local hit = { id = id, price = price, qty = qty, lot = lot, kind = v.kind, profit = v.profit,
                       max = v.max, where = v.where, sellAt = v.sellAt, t = ns.now(), key = key,
                       caution = v.caution, why = v.why, conf = v.conf, age = v.age, basis = v.basis }
         if not prev or prev.price ~= price then
@@ -139,7 +155,7 @@ local function rebuild()
   local hits = {}
   for _, h in pairs(SN.byId) do hits[#hits + 1] = h end
   table.sort(hits, function(a, b)
-    local pa, pb = a.profit * math.min(a.qty, 20), b.profit * math.min(b.qty, 20)
+    local pa, pb = a.profit * math.min(a.lot or 1, 20), b.profit * math.min(b.lot or 1, 20)
     if pa ~= pb then return pa > pb end
     return a.id < b.id
   end)
@@ -222,7 +238,15 @@ end
 local onResults
 -- Results arrive: read them; the next page waits for your next press (state "more").
 onResults = function(first, added)
-  if not SN.running or SN.state == "idle" then return end
+  -- only the answer to the sniper's own query or page (GB-091): Blizzard's browse window shows its own
+  -- searches through the same events, and those aren't the sniper's round
+  if not SN.running then return end
+  if first and SN.state ~= "waiting" then
+    -- someone else's search replaced the client's browse list mid-round: the round ends with what it read
+    if SN.state == "more" or SN.state == "paging" then roundDone(); ns.emit("AHPANEL") end
+    return
+  end
+  if not first and SN.state ~= "paging" and SN.state ~= "more" then return end
   if not first and type(added) == "table" then
     -- the event carries just the new page: no need to copy the whole (growing) list each time
     readList(added, 1)
@@ -264,10 +288,11 @@ function ns.sniperRows()
       or ("resale " .. ns.money(h.sellAt))
     local badge = h.kind ~= "vendor" and h.conf
       and ns.trustBadge({ conf = h.conf, age = h.age, basis = h.basis, vd = h.caution and "caution" or "ok" }) or ""
-    out[#out + 1] = { id = h.id, left = (h.caution and "~ " or "") .. (h.qty > 1 and (h.qty .. "x ") or "") .. ns.itemName(h.id),
+    out[#out + 1] = { id = h.id, left = (h.caution and "~ " or "") .. ((h.lot or 1) > 1 and (h.lot .. "x ") or "") .. ns.itemName(h.id),
                       right = ns.money(h.price) .. " +" .. ns.money(h.profit) .. (badge ~= "" and ("  " .. badge) or ""),
                       hit = h, profit = h.profit, price = h.price,
                       note = string.format("%s: %s. Buys at or under %s each. Seen %s.", h.kind, label, ns.money(h.max), ns.ago(ns.now() - h.t))
+                        .. ((h.qty or 1) > (h.lot or 1) and string.format(" %d listed in all (not all at this price).", h.qty) or "")
                         .. (h.caution and (" Caution: " .. ((h.why and h.why ~= "") and h.why or "check the price") .. ".") or ""),
                       hint = "Click: buy it (search first)   Right-click: never snipe this item",
                       color = h.kind == "vendor" and ns.ui.C.good or nil }
@@ -373,7 +398,7 @@ ns.listen("ACTION_BLOCKED", function(fn)
   ns.emit("AHPANEL")
 end)
 ns.on("ADDON_LOADED", function(_, name)
-  if name ~= "GoldIntel" then return end
+  if name ~= ns.ADDON then return end
   local S = GoldIntelDB.settings
   SN.manual = true                           -- always one request per press (kept for older code)
   -- settings saved in the app (Posting Rules > Sniper) apply once each time they change there;
