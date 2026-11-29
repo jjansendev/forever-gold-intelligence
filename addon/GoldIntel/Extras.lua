@@ -37,10 +37,27 @@ local function soldBook()
   end
   return b
 end
+-- Sales today: the game's "A buyer has been found" messages; when none were seen (the message may differ on
+-- Forever, or the sales happened offline) the sales read from this character's mail today instead (GB-158).
+-- Returns count, gold, source ("chat": listed price before the cut | "mail": what the mail paid).
+local function dayStart()
+  local now = ns.now()
+  if type(date) == "function" then
+    local ok, d = pcall(date, "*t", now)
+    if ok and type(d) == "table" and d.hour then return now - (d.hour * 3600 + d.min * 60 + d.sec) end
+  end
+  return math.floor(now / 86400) * 86400
+end
 function ns.soldToday()
   local b = GoldIntelDB.sold
-  if not b or b.day ~= today() then return 0, 0 end
-  return b.n, b.gold
+  if b and b.day == today() and b.n > 0 then return b.n, b.gold, "chat" end
+  local c = ns.char()
+  local from, n, gold = dayStart(), 0, 0
+  for _, s in ipairs(c and c.sales or {}) do
+    if (s.t or 0) >= from then n, gold = n + 1, gold + (s.net or 0) end
+  end
+  if n > 0 then return n, gold, "mail" end
+  return 0, 0, "chat"
 end
 
 -- what you had it listed at: your cheapest listing of the item (it sells first)

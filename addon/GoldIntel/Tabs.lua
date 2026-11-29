@@ -348,7 +348,10 @@ function T.table(parent, opts)
   tb.cols, tb.opts, tb.rows, tb.view, tb.offset, tb.filterText = cols, opts, {}, {}, 0, ""
   local y = 0
   if opts.filter ~= false then
-    tb.filter = ui.search(tb, 150, opts.placeholder or "Filter", function(t) tb.filterText = t or ""; tb.dirty = true; tb:Refresh() end)
+    tb.filter = ui.search(tb, 150, opts.placeholder or "Filter", function(t)
+      if (t or "") ~= tb.filterText then tb.offset = 0 end        -- a new filter starts at the top
+      tb.filterText = t or ""; tb.dirty = true; tb:Refresh()
+    end)
     tb.filter:SetPoint("TOPLEFT", 0, 0)
     tb.count = ui.text(tb, "tiny", C.muted)
     tb.count:SetPoint("LEFT", tb.filter, "RIGHT", 8, 0)
@@ -366,7 +369,14 @@ function T.table(parent, opts)
     local s = { key = key, desc = desc }
     if desc == nil then
       local cur = sortState()
-      if cur.key == key then s.desc = not cur.desc else s.desc = true end
+      if cur.key == key then s.desc = not cur.desc
+      else
+        -- a new column: text A->Z first, numbers high first (GB-156)
+        local col, v
+        for _, c in ipairs(cols) do if c.key == key then col = c end end
+        for _, d in ipairs(col and self.rows or {}) do v = sortVal(col, d); if v ~= nil then break end end
+        s.desc = v ~= nil and type(v) ~= "string"
+      end
     end
     if opts.sortId then ns.shell.settings().sort[opts.sortId] = s else opts.sort = s end
     self.dirty = true
@@ -687,12 +697,17 @@ function T.table(parent, opts)
   tb.refreshSoon = ns.coalesce(function() tb:Refresh() end, T.THROTTLE)
 
   -- rows: the section's rows (not copied); sec: the section (ages, trust)
-  function tb:SetRows(rows, sec)
+  -- New rows keep the scroll position (GB-045/GB-130: a live update, a minute's tick or a refresh rebuilds the
+  -- rows table; the list mustn't jump back to the top under the cursor). Refresh clamps it to the new length;
+  -- tb:ResetScroll() (or SetRows(rows, sec, true)) goes back to the top when the content is a different list.
+  function tb:SetRows(rows, sec, reset)
     local same = rows == self.rows and sec == self.sec
     self.rows, self.sec = rows or {}, sec
-    if not same then self.offset = 0; self.dirty = true end
+    if not same then self.dirty = true end
+    if reset then self.offset = 0 end
     self:Refresh()
   end
+  function tb:ResetScroll() self.offset = 0; self:Refresh() end
   function tb:Scroll(delta)
     self.offset = math.max(0, self.offset - delta * 3)
     self:Refresh()
@@ -774,7 +789,7 @@ function T.register(spec)
     return "Save now", true, ns.askSave, nil, nil, nil,
       spec.label .. ": " .. (state == "ok" and (text .. ". Save now (/reload) loads newer numbers from the app.") or (select(3, T.section(spec.ext, tab.versions)) or ""))
   end
-  ns.addNav({ key = spec.key, label = spec.label, icon = spec.icon, order = spec.order, action = action, tab = tab })
+  ns.addNav({ key = spec.key, label = spec.label, nav = spec.nav, icon = spec.icon, order = spec.order, action = action, tab = tab })
   ns.homePages[spec.key] = {
     build = function(pg)
       tab.page = pg

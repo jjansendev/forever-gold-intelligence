@@ -113,8 +113,11 @@ P[1] = {
       if ns.now() - (s.t or 0) < 7 * 86400 then sold, net = sold + 1, net + (s.net or 0) end
     end
     p.stats[4]:Set(sold > 0 and ns.money(net) or "none yet", sold > 0 and (sold .. " sale" .. (sold == 1 and "" or "s")) or "read when you open your mail")
-    local u = #(ns.ah and ns.ah.undercuts or {})
-    p.stats[5]:Set(u > 0 and (u .. " item" .. (u == 1 and "" or "s")) or "none", u > 0 and "see My auctions" or "after your last scan",
+    local uc, mt = 0, 0                    -- the badge's count (GB-134): undercut + matched, here
+    if ns.undercutCount then uc, mt = ns.undercutCount() end
+    local u = uc + mt
+    p.stats[5]:Set(u > 0 and (u .. " item" .. (u == 1 and "" or "s")) or "none",
+      u > 0 and (mt > 0 and (uc .. " undercut, " .. mt .. " matched here") or "here: see My auctions") or "at this house",
       u > 0 and C.warn or C.text)
     local s = ns.session
     p.stats[6]:Set(s and fmtTime(ns.now() - s.startT) or "idle", s and (s.zone or "") or "start a session on the Farming tab",

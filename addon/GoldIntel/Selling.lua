@@ -502,6 +502,21 @@ function ns.checkNext()
   if A.search(g.id) then S.message = string.format("Checking %s (%d left to check).", ns.itemName(g.id), #todo - 1) end
   ns.emit("AHPANEL")
 end
+-- One undercut count for the badge, Home and My auctions (GB-134): your items at this house that another
+-- seller is under (undercut) or at (matched). From your auction list once the AH sent it, else from the last
+-- scan / searches. Returns undercut, matched, source ("live" | "scan").
+function ns.undercutCount()
+  local u, m = 0, 0
+  if S.ownedAt or #S.owned > 0 then
+    for _, g in ipairs(ns.mineRows()) do
+      if g.state == "undercut" then u = u + 1 elseif g.state == "matched" then m = m + 1 end
+    end
+    return u, m, "live"
+  end
+  for _, x in ipairs(A.undercuts) do if x.tie then m = m + 1 else u = u + 1 end end
+  return u, m, "scan"
+end
+
 function ns.uncheckedCount()
   local n = 0
   for _, g in ipairs(ns.mineRows()) do if g.state == "unchecked" then n = n + 1 end end
