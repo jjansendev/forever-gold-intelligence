@@ -139,11 +139,11 @@ function T.table_sorts_filters_and_shows_empty_states(ns)
   tb:SortBy("p")                                                -- the same column again: ascending
   expectEq(names(), "Linen Cloth,Iron Ore,Silk Cloth", "ascending, blanks still last")
   expectEq(GoldIntelDB.settings.ui.sort["tab:Probe"].key, "p", "sort remembered")
-  tb.headCells[1]:Click()                                       -- click the Item header
-  expectEq(names(), "Silk Cloth,Linen Cloth,Iron Ore", "by name, descending first")
-  tb.headCells[1]:Click()
-  expectEq(names(), "Iron Ore,Linen Cloth,Silk Cloth", "by name ascending")
+  tb.headCells[1]:Click()                                       -- click the Item header: text sorts A->Z first (GB-156)
+  expectEq(names(), "Iron Ore,Linen Cloth,Silk Cloth", "by name, ascending first")
   expect(tb.headCells[1].label:GetText():find("%^"), "the sorted column shows its direction")
+  tb.headCells[1]:Click()
+  expectEq(names(), "Silk Cloth,Linen Cloth,Iron Ore", "by name descending on the second click")
   tb.headCells[4]:Click()                                       -- trust: by confidence
   expectEq(names(), "Linen Cloth,Iron Ore,Silk Cloth")
   -- filter box

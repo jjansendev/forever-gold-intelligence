@@ -162,11 +162,17 @@ function Sh.filterRows(name, rows)
   end
   local mode = not NOSORT[name] and S().sort[name] or "default"
   if mode ~= "default" then
+    -- by the item's name, not the row text ("10x ", "~ " prefixes: GB-127)
+    local key = {}
+    for _, r in ipairs(clean) do key[r] = plain(r.id and ns.itemName(r.id) or r.left) end
     table.sort(clean, function(a, b)
-      if mode == "name" then return plain(a.left) < plain(b.left) end
+      if mode == "name" then
+        if key[a] ~= key[b] then return key[a] < key[b] end
+        return plain(a.left) < plain(b.left)
+      end
       local x, y = a[mode] or -1, b[mode] or -1
       if x ~= y then if mode == "price" then return x < y end return x > y end
-      return plain(a.left) < plain(b.left)
+      return key[a] < key[b]
     end)
   end
   return clean
@@ -192,6 +198,9 @@ function Sh.sellGroupLabel()
 end
 
 local function decorate(rows)
+  -- the row's hover shows the item's own tooltip, where Gold Intel's item lines already are when the
+  -- tooltip option is on: then the card adds only what's this row's (GB-129: no number twice)
+  local itemLines = GoldIntelDB.settings.tooltip and D.ok() and GameTooltip and GameTooltip.SetItemByID and true or false
   local top = 0
   for _, r in ipairs(rows) do if r.profit and r.profit > top then top = r.profit end end
   for _, r in ipairs(rows) do
@@ -203,7 +212,7 @@ local function decorate(rows)
       local e = D.item(r.id)
       local card = {}
       if r.profit and r.profit > 0 then card[#card + 1] = { "Expected profit", ns.money(r.profit) } end
-      if e then
+      if e and not itemLines then
         if e.mv then card[#card + 1] = { "Market value", ns.money(e.mv) } end
         if e.med then card[#card + 1] = { D.medianLabel(e), ns.money(e.med) } end
         local rv = D.resale(e)
@@ -212,10 +221,10 @@ local function decorate(rows)
         if rv and rv.trust and rv.vd ~= "ok" and rv.why ~= "" then card[#card + 1] = { "Caution", rv.why } end
         if e.min then card[#card + 1] = { "Lowest listed" .. (e.minLive and " (just now)" or ""), ns.money(e.min) } end
         if e.dpd then card[#card + 1] = { "Sells per day (est.)", tostring(e.dpd) } end
-        if e.sig then card[#card + 1] = { "App signal", e.sig } end
+        if e.sig then card[#card + 1] = { "App signal", D.SIGNALS[e.sig] or e.sig } end
       end
       local cat = GoldIntelDB.items[r.id]
-      if cat and cat.sell and cat.sell > 0 then card[#card + 1] = { "Vendor pays", ns.money(cat.sell) } end
+      if not itemLines and cat and cat.sell and cat.sell > 0 then card[#card + 1] = { "Vendor pays", ns.money(cat.sell) } end
       if #card > 0 then r.card = card end
     end
   end
@@ -258,7 +267,9 @@ function Sh.rowMenu(name, r)
   local e = D.item(r.id)
   local price = r.max or (e and (e.min or e.mv))
   return ui.menu(nil, {
-    { text = "Search the Auction House", disabled = not ns.scan.ahOpen, onClick = function() A.search(r.id, r.max); if A.target then A.target.want = r.want end end },
+    { text = "Search the Auction House", disabled = not ns.scan.ahOpen, onClick = function()
+        if A.search(r.id, r.max, r.want) and ns.sell then ns.sell.message = nil end     -- refused: the old target stays (GB-003)
+      end },
     { text = "Add to cart (buy here)", disabled = not price, onClick = function() ns.cartAddLocal(r.id, r.want or 1, price) end },
     { text = "Hide on this list", onClick = function()
         local ig = S().ignore
@@ -304,9 +315,8 @@ local function buildListPage(p, nav)
     onClick = function(d, mouse)
       if d.hit then return ns.sniperTake(d.hit) end
       if not d.id then return end
-      A.search(d.id, d.max)
-      if A.target then A.target.want = d.want end
-      if ns.sell then ns.sell.message = nil end
+      -- a refused search changes nothing and its message stays on the bar (GB-003)
+      if A.search(d.id, d.max, d.want) and ns.sell then ns.sell.message = nil end
     end,
     onRightClick = function(d) if d.id then Sh.rowMenu(Sh.listName(), d) end end })
   p.list:SetPoint("TOPLEFT", 0, y - 44)
@@ -348,7 +358,7 @@ local function refreshListPage(p, nav)
   if p.subtabs then p.subtabs:Select(S().sub[nav.key] or 1, true) end
   if p.search:GetText() ~= (searchText[name] or "") then p.search:SetText(searchText[name] or "") end
   layoutChips(p, name)
-  local all = A.ahRowsCached and A.ahRowsCached(name) or ns.ahRows(name)
+  local all = ns.ahRows(name)
   local rows = decorate(Sh.filterRows(name, all))
   local shown, total = 0, 0
   for _, r in ipairs(rows) do if not r.header then shown = shown + 1 end end
@@ -369,6 +379,7 @@ end
 -- Quick scan: one search per press (the button shows how far it got)
 local function quickAlt()
   local q = #A.quickList()
+  if not A.quick and GoldIntelDB.settings.quickScanBlocked then return "Quick scan (blocked)", false, A.quickNext end   -- GB-125
   local label = A.quick and string.format("Quick scan %d/%d", math.min(A.quick.i + 1, #A.quick.items), #A.quick.items)
     or ("Quick scan (" .. q .. ")")
   return label, ns.scan.ahOpen and (A.quick ~= nil or q > 0), A.quickNext
@@ -400,7 +411,7 @@ local function listAction(name)
     for _, c in ipairs(ns.cartHere()) do want = want + (c.q or 0); got = got + (c.q or 0) - ns.cartLeft(c) end
     if want > 0 then prog = got / want end
   end
-  return label, ah, ns.nextAction, l2, e2, r2, status, prog
+  return label, ah, ns.listNextAction, l2, e2, r2, status, prog
 end
 
 local ACTIONS = {
@@ -458,16 +469,19 @@ local function refreshBadges()
   local delta = Sh.loginMoney and (money - Sh.loginMoney) or 0
   b.session:Set("Session " .. (delta >= 0 and "+" or "-") .. ns.money(math.abs(delta)), delta > 0 and C.good or delta < 0 and C.bad or C.muted,
     "Gold gained or spent since you logged in (sales, purchases, loot, repairs: everything).")
-  local n, gold = 0, 0
-  if ns.soldToday then n, gold = ns.soldToday() end
+  local n, gold, src = 0, 0, "chat"
+  if ns.soldToday then n, gold, src = ns.soldToday() end
   b.sold:Set("Sold " .. n .. (gold > 0 and (" ~" .. ns.money(gold)) or ""), n > 0 and C.good or C.muted,
-    "Auctions sold today (from the game's 'A buyer has been found' messages; the amount is what you listed at, before the cut).")
+    src == "mail" and "Auctions sold today, read from this character's mail (the amount is what the mail paid, after the cut)."
+      or "Auctions sold today (from the game's 'A buyer has been found' messages; the amount is what you listed at, before the cut). None seen: the sales read from your mail today.")
   local listed = auctionsListed()
   b.listed:Set("Listed " .. listed, C.text, "Your auctions at this house (as of your last AH visit).")
-  local under = 0
-  if ns.mineRows then for _, g in ipairs(ns.mineRows()) do if g.state == "undercut" or g.state == "matched" then under = under + 1 end end end
-  if under == 0 then under = #A.undercuts end
-  b.under:Set(under > 0 and ("Undercut " .. under) or "", C.warn, "Click: My auctions")
+  local uc, mt, src = 0, 0, "scan"
+  if ns.undercutCount then uc, mt, src = ns.undercutCount() end
+  local under = uc + mt
+  b.under:Set(under > 0 and ("Undercut " .. under) or "", C.warn,
+    string.format("Your items at this house: %d undercut, %d matched (%s). Click: My auctions", uc, mt,
+      src == "live" and "from your auction list" or "from the last scan or searches"))
   local left, here = 0, 0
   for _, c in ipairs(ns.cartList and ns.cartList() or {}) do
     local l = ns.cartLeft(c)
@@ -537,6 +551,14 @@ local function fitBadges()
 end
 Sh.fitBadges = function() if win then fitBadges() end end
 
+-- the window background's opacity: yours, never under ALPHA_MIN so nothing behind (the quest tracker)
+-- reads through the text (GB-159; a value saved by an older version is clamped too)
+Sh.ALPHA_MIN = 0.85
+function Sh.alpha()
+  local a = tonumber(S().alpha) or C.bg[4]
+  return math.max(Sh.ALPHA_MIN, math.min(1, a))
+end
+
 local function layout()
   local u = S()
   local navW = u.navMini and NAV_MINI or NAV_W
@@ -559,7 +581,7 @@ local function layout()
   win.compactBtn.label:SetText(compact and "+" or "-")
   win:SetScale(Sh.dockScale or Sh.userScale())
   local bg = C.bg
-  ui.paint(win.bgTex, { bg[1], bg[2], bg[3], u.alpha or bg[4] })
+  ui.paint(win.bgTex, { bg[1], bg[2], bg[3], Sh.alpha() })
 end
 Sh.layout = function() if win then layout(); Sh.refresh() end end
 
@@ -577,6 +599,7 @@ end
 local function refresh()
   if not win or not win:IsShown() then return end
   local nav = BY[cur]
+  if not nav then return end            -- the first Show of a session, before Sh.go picks a page (GB-046)
   local pg = pages[cur]
   if pg then
     local ok, err
@@ -595,6 +618,8 @@ local function refresh()
     local ok, a, b, c, d, e, f, g, h = pcall(nav.action or ACTIONS.More)
     if ok then l1, e1, r1, l2, e2, r2, status, prog = a, b, c, d, e, f, g, h
     else ns.logError("action:" .. cur, a); l1, e1, r1 = "Save now", true, ns.askSave end
+    -- an AH answer or refusal from this page's own press (Search, Buy...) shows here too (GB-071)
+    if ns.scan.ahOpen and ns.sell and ns.sell.message then status = ns.sell.message end
   end
   local bar = win.bar
   bar.main:SetText(l1 or "")
@@ -618,6 +643,17 @@ Sh.refresh = ns.timed("Gold Intel window refresh", function(...)
 end)
 Sh.refreshSoon = ns.coalesce(function() Sh.refresh() end, 0.15)
 ns.refreshUI = Sh.refresh
+
+-- The action bar's main button as it is on screen (GB-002): run, enabled, label; nil when the window
+-- is hidden. The "Next action" key runs exactly this, so it never does a hidden page's action.
+function Sh.barAction()
+  if not win or not win:IsShown() then return nil end
+  local m = win.bar.main
+  if m.run == nil then refresh() end
+  local on = m.enabled
+  if on == nil then on = m:IsEnabled() end
+  return m.run, on and true or false, m:GetText()
+end
 
 -- The 1-second tick: only the badges (gold, session, data age), which are cheap. Lists, the action
 -- bar and the pages are rebuilt on events (bags, AH, mail, money, the addon's own messages; see
@@ -732,7 +768,12 @@ function Sh.build()
   win.badges = {}
   for _, k in ipairs({ "update", "gold", "session", "sold", "listed", "under", "cart", "data" }) do
     local x = ui.badge(bs)
-    x:SetScript("OnClick", function() if jump[k] then if S().compact then S().compact = false; layout() end; Sh.go(jump[k]) end end)
+    x:SetScript("OnClick", function()
+      if not jump[k] then return end
+      -- expand first: compact by choice or by docking (GB-131), else the page would change unseen
+      if S().compact or Sh.autoCompact then S().compact, Sh.autoCompact = false, false; layout() end
+      Sh.go(jump[k])
+    end)
     win.badges[k] = x
   end
   win.badgeStrip = bs
@@ -769,13 +810,16 @@ function Sh.build()
     b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
     b.label = ui.text(b, "small", C.text)
     b.label:SetPoint("LEFT", b.icon, "RIGHT", 8, 0)
-    b.label:SetText(n.label)
+    b.label:SetPoint("RIGHT", -4, 0)             -- never past the sidebar's edge (GB-132); the full name is in the tooltip
+    b.label:SetWordWrap(false)
+    b.label:SetText(n.nav or n.label)
     b.key = n.key
     b:SetScript("OnClick", function() Sh.go(n.key) end)
     b:SetScript("OnEnter", function(self)
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
       GameTooltip:AddLine(n.label)
       if n.ah then GameTooltip:AddLine("Works at the Auction House", 0.6, 0.62, 0.68) end
+      if n.ext then GameTooltip:AddLine("The app's data (Save now loads newer)", 0.6, 0.62, 0.68) end
       GameTooltip:Show()
     end)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -904,7 +948,9 @@ function Sh.toggleAH()
 end
 
 ns.on("AUCTION_HOUSE_SHOW", function()
+  Sh.atAH = nil
   if not GoldIntelDB.settings.ahPanel then return end
+  Sh.atAH = true                         -- this visit opened / docked the window: closing the AH undoes it
   Sh.build()
   Sh.wasShown = win:IsShown()
   Sh.prevPage = cur
@@ -915,6 +961,9 @@ ns.on("AUCTION_HOUSE_SHOW", function()
 end)
 ns.on("AUCTION_HOUSE_CLOSED", function()
   if not win then return end
+  -- 'Open beside the AH' off: the AH never touched the window, so closing it doesn't either (GB-126)
+  if not Sh.atAH then if win:IsShown() then Sh.refresh() end; return end
+  Sh.atAH = nil
   local was = Sh.wasShown
   undock()
   if was then
@@ -925,7 +974,28 @@ ns.on("AUCTION_HOUSE_CLOSED", function()
   Sh.wasShown = nil
 end)
 
-ns.on("PLAYER_LOGIN", function() Sh.loginMoney = GetMoney and GetMoney() or 0 end)
+-- The Session badge counts from the login, not from the last /reload (GB-128): the login's gold is kept
+-- per character. PLAYER_ENTERING_WORLD's isInitialLogin / isReloadingUi decide when the client sends them
+-- (in-client check); without them, the same client run (GetTime() not gone back) counts as a reload.
+local function noteLogin(initial)
+  local money = GetMoney and GetMoney() or 0
+  local now = GetTime and GetTime() or 0
+  local c = GoldIntelCharDB
+  local saved = c and type(c.loginMoney) == "table" and c.loginMoney or nil
+  local keep = saved and type(saved.m) == "number" and
+    (initial == false or (initial == nil and type(saved.at) == "number" and saved.at <= now))
+  if keep then
+    Sh.loginMoney = saved.m
+  else
+    Sh.loginMoney = money
+    if c then c.loginMoney = { m = money, at = now } end
+  end
+end
+ns.on("PLAYER_LOGIN", function() noteLogin(nil) end)
+ns.on("PLAYER_ENTERING_WORLD", function(_, isInitialLogin, isReloadingUi)
+  if isInitialLogin == true then noteLogin(true) elseif isReloadingUi == true then noteLogin(false) end
+  Sh.refreshSoon()
+end)
 
 for _, m in ipairs({ "SCAN", "SESSION", "PROFESSIONS", "RECIPES", "DIAGNOSTICS", "LOGIN", "NAMES", "DIRTY", "AHPANEL", "ROUTE", "SOLD" }) do
   ns.listen(m, Sh.refreshSoon)
@@ -1020,10 +1090,10 @@ function ns.buildDisplaySettings(p, y)
   local u = S()
   -- every window's scale and size (Windows.lua): pick the window, slide; Reset window / Reset all below
   local wrow = Wn.settingsRow(p, y)
-  local alpha = ui.slider(p, "Background", 150, 0.5, 1, 0.05, "%.0f%%", function(v) S().alpha = v; Sh.layout() end)
+  local alpha = ui.slider(p, "Background", 150, Sh.ALPHA_MIN, 1, 0.05, "%.0f%%", function(v) S().alpha = v; Sh.layout() end)
   alpha:SetPoint("TOPLEFT", 300, y)
-  alpha:SetValue(u.alpha or C.bg[4])
-  alpha.value:SetText(string.format("%d%%", math.floor((u.alpha or C.bg[4]) * 100 + 0.5)))
+  alpha:SetValue(Sh.alpha())
+  alpha.value:SetText(string.format("%d%%", math.floor(Sh.alpha() * 100 + 0.5)))
   alpha.slider:HookScript("OnValueChanged", function(_, v) alpha.value:SetText(string.format("%d%%", math.floor(v * 100 + 0.5))) end)
   local checks = {
     { "locked", "Lock the window in place" },

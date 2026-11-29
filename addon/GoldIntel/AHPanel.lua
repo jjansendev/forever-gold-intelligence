@@ -89,7 +89,9 @@ local function summarise(itemID, listings)
   for _, l in ipairs(listings) do        -- auctions about to expire that are cheaper than the rest
     if l.short and not l.mine and (not otherLong or l.unit < otherLong) then shortN = shortN + 1 end
   end
-  local r = { id = itemID, lowest = lowest, target = target, under = under, cost = cost, count = #listings, t = ns.now() }
+  local others = {}                       -- other sellers' units by price (the sniper's confirmed lot, GB-055)
+  for _, l in ipairs(listings) do if not l.mine then others[#others + 1] = { unit = l.unit, qty = l.qty } end end
+  local r = { id = itemID, lowest = lowest, target = target, under = under, cost = cost, count = #listings, t = ns.now(), others = others }
   A.results[itemID] = r
   local kind = D.currentKind()
   if otherMin then D.seen(itemID, otherMin, kind) end
@@ -121,9 +123,17 @@ ns.on("COMMODITY_SEARCH_RESULTS_UPDATED", function(_, itemID)
   for i = 1, math.min(n, 500) do
     local ok, info = ns.safe(C_AuctionHouse.GetCommoditySearchResultInfo, itemID, i)
     if ok and type(info) == "table" and num(info.unitPrice) and num(info.quantity) then
-      local mine = (num(info.numOwnerItems) or 0) > 0 or info.containsOwnerItem == true
       local secs = num(info.timeLeftSeconds)
-      list[#list + 1] = { unit = info.unitPrice, qty = info.quantity, mine = mine, short = secs ~= nil and secs < SHORT_SECS }
+      local short = secs ~= nil and secs < SHORT_SECS
+      -- GB-015 (C-24): a row may group several sellers at one price (quantity = all units, numOwnerItems =
+      -- yours) or be one seller's. Either way your units are numOwnerItems and the rest are other sellers'
+      -- (a tie at your price, or units you can buy). containsOwnerItem without a count: all taken as yours.
+      local q, own = info.quantity, num(info.numOwnerItems) or 0
+      if own <= 0 and info.containsOwnerItem == true then own = q end
+      if own > q then own = q end
+      if own > 0 then list[#list + 1] = { unit = info.unitPrice, qty = own, mine = true, short = short } end
+      if q - own > 0 then list[#list + 1] = { unit = info.unitPrice, qty = q - own, mine = false, short = short } end
+      if own > 0 and q - own > 0 then A.mixedRows = (A.mixedRows or 0) + 1 end    -- seen: the grouping kind (/gi diag)
     end
   end
   summarise(itemID, list)
@@ -175,6 +185,8 @@ A.flushSearches = flushSearches
 -- Blizzard's AH window (SetDisplayMode / StartSearch: a second query and a taint risk, GI-071); with
 -- the "fill Blizzard's search box" option it only types the item's name there for you.
 -- Returns true when the search went; false and a reason ("busy", "no press", "one per press") if not.
+-- Only a search that went sets the buy target (GB-003): a refused one leaves the previous target, its
+-- quantity and the refusal message as they were. want = how many to buy (nil: every unit under max).
 local SORTS = { { sortOrder = (Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price) or 0, reverseSort = false } }
 
 local function sendSearch(itemID)
@@ -183,7 +195,10 @@ local function sendSearch(itemID)
   if not ns.ahReady() then return false, "busy" end
   local okK, key = ns.safe(C_AuctionHouse.MakeItemKey, itemID)
   if not okK or type(key) ~= "table" then return false, "no item key" end
-  return ns.ahRequest("SendSearchQuery", C_AuctionHouse.SendSearchQuery, key, SORTS, true)
+  local ok, a, b = ns.ahRequest("SendSearchQuery", C_AuctionHouse.SendSearchQuery, key, SORTS, true)
+  -- a search went through: the client lets addons search after all, so Quick scan is offered again (GB-125)
+  if ok and GoldIntelDB.settings.quickScanBlocked then GoldIntelDB.settings.quickScanBlocked = nil end
+  return ok, a, b
 end
 
 local function fillSearchBox(name)
@@ -194,7 +209,7 @@ local function fillSearchBox(name)
   end
 end
 
-function A.search(itemID, maxPrice)
+function A.search(itemID, maxPrice, want)
   local ok, why = sendSearch(itemID)
   if not ok then
     if why == "not available on this client" then ns.print("Search the AH for: " .. ns.itemName(itemID)) end
@@ -202,7 +217,7 @@ function A.search(itemID, maxPrice)
     ns.emit("AHPANEL")
     return false, why
   end
-  A.target = { id = itemID, max = maxPrice }
+  A.target = { id = itemID, max = maxPrice, want = want }
   fillSearchBox(ns.itemName(itemID))
   ns.emit("AHPANEL")
   return true
@@ -282,8 +297,16 @@ ns.on("PLAYER_LOGIN", function()
     for i = #GoldIntelDB.cartAdd, 1, -1 do if inApp[GoldIntelDB.cartAdd[i].k] then table.remove(GoldIntelDB.cartAdd, i) end end
   end
   if not GoldIntelDB.cartBought then return end
+  -- GB-006: without a usable data file (missing, the placeholder, a newer format) the app's cart lines
+  -- are unknown, not gone: keep every counter (they are the game's only record of what it bought)
+  if not D.ok() then return end
   local live = {}
-  for _, c in ipairs(cartList()) do live[c.k] = true end
+  for _, c in ipairs(cartList()) do
+    live[c.k] = true
+    -- reconcile with the app's own count when the file carries one: the larger is what was bought
+    local b = type(c.bought) == "number" and not ns.isSecret(c.bought) and c.bought or nil
+    if b and b > boughtOf(c.k) then GoldIntelDB.cartBought[c.k] = math.floor(b) end
+  end
   for k in pairs(GoldIntelDB.cartBought) do if not live[k] then GoldIntelDB.cartBought[k] = nil end end
 end)
 
@@ -356,6 +379,15 @@ end
 
 function A.quickStart()
   if A.quick then return A.quickNext() end
+  -- the client refused the addon's searches before (remembered): don't offer the same failure again (GB-125).
+  -- A row's own search that goes through clears it.
+  if GoldIntelDB.settings.quickScanBlocked then
+    local msg = "Quick scan is off: this client blocked Gold Intel's searches last time. Click a row to try one search."
+    if ns.sell then ns.sell.message = msg end
+    ns.print(msg)
+    ns.emit("AHPANEL")
+    return
+  end
   local items = A.quickList()
   if #items == 0 then ns.print("Nothing to quick-scan yet: add items to your watchlist or shopping list in the app."); return end
   A.quick = { items = items, i = 0, missed = 0 }
@@ -710,9 +742,7 @@ function A.emptyText(name)
   return A.EMPTY[name] or "Nothing here right now."
 end
 
--- kept for older code paths: the lists now live in the Gold Intel window
-function A.refresh() ns.emit("AHPANEL") end
-function A.build() return ns.shell.build() end
+-- /gi panel: the Gold Intel window at its AH page
 function A.toggle() ns.shell.toggleAH() end
 
 ns.on("AUCTION_HOUSE_SHOW", function()

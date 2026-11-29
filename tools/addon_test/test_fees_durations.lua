@@ -92,4 +92,33 @@ function T.money_right_after_a_post_is_filed_as_the_deposit(ns)
   expectEq(c.moneyLog[#c.moneyLog].ctx, "auction")
 end
 
+-- GB-034 (t09_duration_owned): an older auction of the item is never measured as the new post
+function T.duration_ignores_an_older_auction_of_the_same_item(ns)
+  MOCK.owned = { { auctionID = 900, itemKey = { itemID = 2589 }, quantity = 20, timeLeftSeconds = 3.5 * 3600, status = 0 } }
+  C_AuctionHouse.PostItem({ bag = 0, slot = 1, itemID = 2589 }, 2, 1, nil, 100)
+  fire("OWNED_AUCTIONS_UPDATED")                         -- refreshed before the new auction is listed
+  expect(not (GoldIntelDB.durations and GoldIntelDB.durations[2] and GoldIntelDB.durations[2].owned), "the old auction measured nothing")
+  table.insert(MOCK.owned, { auctionID = 950, itemKey = { itemID = 2589 }, timeLeftSeconds = 8 * 3600 - 5, status = 0 })
+  fire("OWNED_AUCTIONS_UPDATED")
+  expectEq(GoldIntelDB.durations[2].owned, 8, "the new one (absent before the post) is measured")
+end
+
+function T.duration_uses_the_created_auction_id_and_needs_two_samples_against_a_label(ns)
+  _G.AUCTION_DURATION_ONE, _G.AUCTION_DURATION_TWO, _G.AUCTION_DURATION_THREE = "2 Hours", "8 Hours", "24 Hours"
+  ns.readDurationLabels()
+  local function post(aid, secs)
+    C_AuctionHouse.PostItem({ bag = 0, slot = 1, itemID = 2589 }, 2, 1, nil, 100)
+    fire("AUCTION_HOUSE_AUCTION_CREATED", aid)
+    table.insert(MOCK.owned, { auctionID = aid, itemKey = { itemID = 2589 }, timeLeftSeconds = secs, status = 0 })
+    fire("OWNED_AUCTIONS_UPDATED")
+  end
+  post(1001, 12 * 3600 - 10)
+  expect(GoldIntelDB.durations[2].owned == nil, "one reading against the 8 h label: not yet")
+  expectEq(GoldIntelDB.durations[2].cand, 12)
+  post(1002, 12 * 3600 - 20)
+  expectEq(GoldIntelDB.durations[2].owned, 12, "second agreeing sample accepted")
+  post(1003, 12 * 3600 - 5)
+  expectEq(GoldIntelDB.durations[2].owned, 12, "agrees: kept")
+end
+
 return T

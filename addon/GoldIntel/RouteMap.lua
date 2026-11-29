@@ -100,18 +100,48 @@ local function nearestStop(r, x, y)
 end
 
 -- ── Blizzard waypoint (the on-screen arrow + distance) ───────────────────────
+-- The waypoint the route set is remembered (per character, so a /reload knows it too): Stop and login
+-- clear the game's user waypoint only while it is still that one, never a pin you placed since (GB-137).
+local function ours() return GoldIntelCharDB and GoldIntelCharDB.routeWaypoint end
 local function setGameWaypoint(r, s)
   if not (C_Map and C_Map.SetUserWaypoint and UiMapPoint and UiMapPoint.CreateFromCoordinates) then return false end
   local ok = pcall(function()
     C_Map.SetUserWaypoint(UiMapPoint.CreateFromCoordinates(r.map, s[1] / 100, s[2] / 100))
     if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then C_SuperTrack.SetSuperTrackedUserWaypoint(true) end
   end)
+  if ok and GoldIntelCharDB then GoldIntelCharDB.routeWaypoint = { map = r.map, x = s[1] / 100, y = s[2] / 100 } end
   return ok
 end
 
-local function clearGameWaypoint()
-  if C_Map and C_Map.ClearUserWaypoint then pcall(C_Map.ClearUserWaypoint) end
+-- is the game's user waypoint still the one the route set? nil when the client can't say
+local function stillOurs(w)
+  if not (C_Map and C_Map.GetUserWaypoint) then return nil end
+  local ok, p = pcall(C_Map.GetUserWaypoint)
+  if not ok then return nil end
+  if type(p) ~= "table" then return false end                    -- no waypoint at all
+  local x, y
+  local pos = p.position
+  if type(pos) == "table" then
+    if pos.GetXY then local okXY, a, b = pcall(pos.GetXY, pos); if okXY then x, y = a, b end end
+    x, y = x or pos.x, y or pos.y
+  end
+  if p.uiMapID ~= w.map or type(x) ~= "number" or type(y) ~= "number" then return false end
+  return math.abs(x - w.x) < 0.001 and math.abs(y - w.y) < 0.001
 end
+
+local function clearGameWaypoint()
+  local w = ours()
+  if GoldIntelCharDB then GoldIntelCharDB.routeWaypoint = nil end
+  if not (w and C_Map and C_Map.ClearUserWaypoint) then return end
+  local mine = stillOurs(w)
+  if mine == false then return end                               -- yours now (or none): leave it
+  if mine == nil and not R.usingGame then return end             -- the client can't tell: only right after setting it
+  pcall(C_Map.ClearUserWaypoint)
+end
+R.clearGameWaypoint = clearGameWaypoint
+
+-- a /reload or login with a route that isn't running any more: its leftover waypoint goes
+ns.on("PLAYER_LOGIN", function() if not R.active and ours() then clearGameWaypoint() end end)
 
 -- ── navigation ─────────────────────────────────────────────────────────────
 local ticker

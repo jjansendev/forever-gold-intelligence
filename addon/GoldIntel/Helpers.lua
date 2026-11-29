@@ -17,7 +17,7 @@ function ns.neutralAge()
     if sc.neutral then newest = math.max(newest, sc.tEnd or sc.t or 0) end
   end
   local m = D.market("neutral")
-  if m and m.t then newest = math.max(newest, m.t) end
+  if m and m.t then newest = math.max(newest, D.fileTime(m.t)) end   -- the file's clock on the realm's (GB-149)
   if newest == 0 then return nil end
   return ns.now() - newest
 end

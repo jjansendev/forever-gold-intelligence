@@ -93,4 +93,42 @@ function T.size_is_reported_in_settings_and_slash(ns)
   expect(contains(MOCK.printed, "Saved data: about"), "/gi size")
 end
 
+-- GB-032 (GI-039 regression): the app writes the format-2 ack { t =, skip = { ids } }, not a number
+function T.format2_ack_table_trims_items_and_npc_levels(ns)
+  local now = MOCK.time
+  ns.bounds.NPCS = 10
+  GoldIntelDB.items = { [1] = { name = "Old, imported", t = now - 40 * 86400 }, [2] = { name = "Recent", t = now - 86400 } }
+  GoldIntelDB.npcLevels = {}
+  for i = 1, 15 do GoldIntelDB.npcLevels[i] = { lo = 1, hi = 2, t = now - 1000 + i } end
+  ack(ns, { t = now - 100, skip = { 77 } })
+  local out = ns.applyBounds()
+  expect(GoldIntelDB.items[1] == nil and GoldIntelDB.items[2], "acked item older than 30 days went")
+  expectEq(out.items, 1)
+  expectEq(count(GoldIntelDB.npcLevels), 10, "npc levels trimmed to the cap")
+  -- the savedAt guard still holds for the table form
+  GoldIntelDB.items[3] = { name = "Old", t = now - 50 * 86400 }
+  ack(ns, { t = now + 500 })
+  GoldIntelDB.savedAt = now
+  ns.applyBounds()
+  expect(GoldIntelDB.items[3], "an ack newer than our last save is not trusted")
+end
+
+-- GB-084: positions over the 6,000 cap are counted and said, not dropped silently
+function T.positions_cap_is_counted_and_warned(ns)
+  GoldIntelDB.positions = {}
+  for i = 1, 6000 do GoldIntelDB.positions["npc:" .. i .. ":1:1:1"] = { k = "npc", id = i, map = 1, x = 1, y = 1, t = MOCK.time } end
+  ns.positionCount = nil
+  MOCK.pos = { map = 1438, x = 40, y = 50 }
+  MOCK.loot = { { itemID = 2589, sources = { "Creature-0-1-1-1-9001-0000000001", 1 } } }
+  fire("LOOT_OPENED")
+  MOCK.loot = { { itemID = 2589, sources = { "Creature-0-1-1-1-9002-0000000002", 1 } } }
+  fire("LOOT_OPENED")
+  expectEq(count(GoldIntelDB.positions), 6000, "no new position over the cap")
+  expectEq(GoldIntelDB.account.capped.positions, 2, "both counted")
+  local warned = 0
+  for _, l in ipairs(MOCK.printed) do if tostring(l):find("Map positions are full") then warned = warned + 1 end end
+  expectEq(warned, 1, "one chat note per visit")
+  expect(ns.svSizeText():find("not kept because a cap was reached"), ns.svSizeText())
+end
+
 return T

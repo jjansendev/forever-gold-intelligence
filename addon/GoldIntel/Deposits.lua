@@ -55,7 +55,7 @@ function ns.pruneDeposits(cap)
   dep.n = #rows - removed
   return removed
 end
-ns.on("ADDON_LOADED", function(_, name) if name == "GoldIntel" then pcall(ns.pruneDeposits) end end)
+ns.on("ADDON_LOADED", function(_, name) if name == ns.ADDON then pcall(ns.pruneDeposits) end end)
 
 -- What the game says posting `qty` of the item at `loc` for `dur` (1/2/3) costs; nil if it can't say.
 function ns.quoteDeposit(loc, itemID, dur, qty, commodity)
@@ -87,7 +87,8 @@ local function isCommodity(loc)
   local A = C_AuctionHouse
   if A and A.GetItemCommodityStatus and loc then
     local ok, st = pcall(A.GetItemCommodityStatus, loc)
-    if ok and num(st) then return st == ((Enum.ItemCommodityStatus and Enum.ItemCommodityStatus.Commodity) or 2) end
+    local unknown = (Enum.ItemCommodityStatus and Enum.ItemCommodityStatus.Unknown) or 0     -- not loaded: unknown (GB-054)
+    if ok and num(st) and st ~= unknown then return st == ((Enum.ItemCommodityStatus and Enum.ItemCommodityStatus.Commodity) or 2) end
   end
   return nil
 end
@@ -111,6 +112,10 @@ function ns.quoteBagDeposits()
     if not t or not (ns.scan and ns.scan.ahOpen) then return end
     local loc = ItemLocation:CreateFromBagAndSlot(t.bag, t.slot)
     local c = isCommodity(loc)
+    if c == nil then                  -- status unknown (not loaded yet): the catalogue's stack size decides (GB-054)
+      local cat = GoldIntelDB.items[t.id]
+      if cat and (cat.stack or 1) > 1 then c = true end
+    end
     for dur = 1, 3 do
       local d = ns.quoteDeposit(loc, t.id, dur, c and t.count or 1, c)
       if d then store(t.id, c and t.count or 1, dur, d, "quote"); dep.quoted = dep.quoted + 1 end
@@ -129,7 +134,10 @@ local function onPost(loc, dur, qty, commodity)
   qty = num(qty) or 1
   local d = ns.quoteDeposit(loc, id, dur, qty, commodity)
   if d then store(id, qty, dur, d, "post") end
-  if dur == 1 or dur == 2 or dur == 3 then dep.lastPost = { id = id, dur = dur, at = GetTime() } end
+  if dur == 1 or dur == 2 or dur == 3 then
+    -- the owned auction ids before this post: only an id absent here can be this post (GB-034)
+    dep.lastPost = { id = id, dur = dur, at = GetTime(), before = ns.ownedAuctionIds and ns.ownedAuctionIds() }
+  end
   local okM, money = pcall(GetMoney)
   if dep.pending and GetTime() - dep.pending.at < PAID_WINDOW then
     dep.pending.multiple = true                   -- two posts in a row: can't tell whose money is whose
@@ -160,9 +168,10 @@ end)
 -- ── Auction durations (GI-015, in-client check C-01) ───────────────────────
 -- What the client's duration codes 1/2/3 mean in hours, so the app can stop assuming. Read-only:
 --   label  the numbers in the client's own duration labels (AUCTION_DURATION_ONE/TWO/THREE), if any
---   owned  the seconds left on your newest auction just after you posted it with a code (rounded up
---          to whole hours): what the server actually gave the listing. Wins over the label in the app.
--- Saved: GoldIntelDB.durations[code] = { label = hours, owned = hours, t = time }.
+--   owned  the seconds left on the auction you just posted with a code (rounded up to whole hours):
+--          what the server actually gave the listing. Wins over the label in the app.
+--   cand   a reading that contradicted label/owned, waiting for a second agreeing sample
+-- Saved: GoldIntelDB.durations[code] = { label = hours, owned = hours, t = time, cand = hours }.
 local DUR_GLOBALS = { "AUCTION_DURATION_ONE", "AUCTION_DURATION_TWO", "AUCTION_DURATION_THREE" }
 local OWNED_WINDOW = 120                     -- seconds after a post in which the newest auction is that post
 
@@ -193,31 +202,72 @@ function ns.readDurationLabels()
   return n
 end
 
--- After a post: the newest of your auctions (highest id) is that post; its seconds left give the hours.
-function ns.learnDurationFromOwned()
-  local p = dep.lastPost
+-- your owned auctions as the client lists them now: { [auctionID] = true, n = count }, or nil
+local function ownedList()
   local A = C_AuctionHouse
-  if not p or GetTime() - p.at > OWNED_WINDOW then return nil end
   if not (A and A.GetNumOwnedAuctions and A.GetOwnedAuctionInfo) then return nil end
   local okN, n = pcall(A.GetNumOwnedAuctions)
   if not okN or not num(n) then return nil end
-  local newest
+  local list = {}
   for i = 1, n do
     local ok, a = pcall(A.GetOwnedAuctionInfo, i)
-    if ok and type(a) == "table" and num(a.auctionID) and (not newest or a.auctionID > newest.auctionID) then newest = a end
+    if ok and type(a) == "table" and num(a.auctionID) then list[#list + 1] = a end
   end
-  local secs = newest and num(newest.timeLeftSeconds)
-  local item = newest and newest.itemKey and num(newest.itemKey.itemID)
-  if not secs or secs <= 0 or item ~= p.id or newest.status == 1 then return nil end
+  return list
+end
+function ns.ownedAuctionIds()
+  local list = ownedList()
+  if not list then return nil end
+  local ids = { n = #list }
+  for _, a in ipairs(list) do ids[a.auctionID] = true end
+  return ids
+end
+
+-- After a post: the auction that is that post gives the hours (its seconds left, rounded up). That is
+-- the id AUCTION_HOUSE_AUCTION_CREATED named, else the one auction of the item that was not in the
+-- owned list before the post (GB-034). An older auction, a rejected post or two new candidates measure
+-- nothing. A reading that contradicts the label (or an earlier reading) needs a second agreeing sample.
+function ns.learnDurationFromOwned()
+  local p = dep.lastPost
+  if not p or GetTime() - p.at > OWNED_WINDOW then return nil end
+  local list = ownedList()
+  if not list then return nil end
+  local hit
+  if p.created then
+    for _, a in ipairs(list) do if a.auctionID == p.created then hit = a end end
+  elseif p.before then
+    for _, a in ipairs(list) do
+      local item = a.itemKey and num(a.itemKey.itemID)
+      if item == p.id and not p.before[a.auctionID] then
+        if hit then return nil end                       -- two new auctions of the item: can't tell which
+        hit = a
+      end
+    end
+  end
+  local secs = hit and num(hit.timeLeftSeconds)
+  local item = hit and hit.itemKey and num(hit.itemKey.itemID)
+  if not secs or secs <= 0 or item ~= p.id or hit.status == 1 then return nil end
   local h = math.ceil(secs / 3600)
   if h < 1 or h > 168 then return nil end
   local r = durRec(p.dur)
-  r.owned, r.t = h, ns.now()
   dep.lastPost = nil
+  local known = r.owned or r.label
+  if known and known ~= h then
+    if r.cand == h then r.cand = nil                     -- the second agreeing sample: accept it
+    else r.cand = h; return nil end
+  else
+    r.cand = nil
+  end
+  r.owned, r.t = h, ns.now()
   return h
 end
 ns.on("OWNED_AUCTIONS_UPDATED", function() pcall(ns.learnDurationFromOwned) end)
-ns.on("ADDON_LOADED", function(_, name) if name == "GoldIntel" then pcall(ns.readDurationLabels) end end)
+-- the client names the new auction (retail passes its id; Forever's payload UNVERIFIED, C-01)
+ns.on("AUCTION_HOUSE_AUCTION_CREATED", function(_, auctionID)
+  local p = dep.lastPost
+  if p and num(auctionID) and not p.created then p.created = auctionID end
+end)
+ns.on("ADDON_LOADED", function(_, name) if name == ns.ADDON then pcall(ns.readDurationLabels) end end)
 
 -- the app's duration table (GoldIntelData.durations: { h = {..}, src }), else what was seen here
 function ns.durationHours(code)

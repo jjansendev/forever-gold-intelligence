@@ -162,9 +162,32 @@ INGAME_STAT = {"ITEM_MOD_STRENGTH_SHORT": "str", "ITEM_MOD_AGILITY_SHORT": "agi"
                "ITEM_MOD_RANGED_ATTACK_POWER_SHORT": "rap", "ITEM_MOD_SPELL_POWER_SHORT": "sp",
                "ITEM_MOD_SPELL_DAMAGE_DONE_SHORT": "sp", "ITEM_MOD_SPELL_HEALING_DONE_SHORT": "heal",
                "ITEM_MOD_MANA_REGENERATION_SHORT": "mp5", "ITEM_MOD_POWER_REGEN0_SHORT": "mp5",
-               "ITEM_MOD_HIT_RATING_SHORT": "hit_rating", "ITEM_MOD_CRIT_RATING_SHORT": "crit_rating",
-               "ITEM_MOD_DEFENSE_SKILL_RATING_SHORT": "def_rating", "ITEM_MOD_BLOCK_VALUE_SHORT": "blockval",
+               "ITEM_MOD_DEFENSE_SKILL_RATING_SHORT": "def", "ITEM_MOD_BLOCK_VALUE_SHORT": "blockval",
                "ITEM_MOD_MANA_SHORT": "mana", "ITEM_MOD_HEALTH_SHORT": "health"}
+# GB-169: the game's hit/crit/dodge/parry/block "ratings" -> the percentage keys the weights (and the
+# client-file path, equip auras) use. Classic-era items carry these as whole percentages (+1 = 1 %); every
+# key spelling seen in Classic-family clients is accepted (Forever's exact keys: in-client check V-02).
+# Defense is skill points on both paths ("def"). A value above INGAME_PCT_MAX can't be a Classic
+# percentage (the client would be reporting real ratings): it stays under its *_rating key, shown but not
+# scored, rather than scored 10x too high.
+INGAME_PCT = {"ITEM_MOD_HIT_RATING_SHORT": "hit", "ITEM_MOD_HIT_MELEE_RATING_SHORT": "hit",
+              "ITEM_MOD_HIT_RANGED_RATING_SHORT": "hit", "ITEM_MOD_CRIT_RATING_SHORT": "crit",
+              "ITEM_MOD_CRIT_MELEE_RATING_SHORT": "crit", "ITEM_MOD_CRIT_RANGED_RATING_SHORT": "crit",
+              "ITEM_MOD_HIT_SPELL_RATING_SHORT": "spellhit", "ITEM_MOD_SPELL_HIT_RATING_SHORT": "spellhit",
+              "ITEM_MOD_CRIT_SPELL_RATING_SHORT": "spellcrit", "ITEM_MOD_SPELL_CRIT_RATING_SHORT": "spellcrit",
+              "ITEM_MOD_DODGE_RATING_SHORT": "dodge", "ITEM_MOD_PARRY_RATING_SHORT": "parry",
+              "ITEM_MOD_BLOCK_RATING_SHORT": "block", "ITEM_MOD_BLOCK_CHANCE_SHORT": "block"}
+INGAME_PCT_MAX = 10
+
+
+def ingame_key(key: str, value) -> str:
+    """The stat key for one GetItemStats entry (unknown keys are kept as they are: shown, not scored)."""
+    pct = INGAME_PCT.get(key)
+    if pct:
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value <= INGAME_PCT_MAX:
+            return pct
+        return pct + "_rating"
+    return INGAME_STAT.get(key, key)
 
 
 def _w(**kw) -> dict:

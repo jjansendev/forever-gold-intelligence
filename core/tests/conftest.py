@@ -7,81 +7,120 @@ start a local HTTP server on 127.0.0.1 are unaffected.
 """
 from __future__ import annotations
 
-import ipaddress
+import atexit
 import os
-import socket
+import shutil
+import site
+import subprocess
 import sys
+import tempfile
+import threading
+from pathlib import Path
 
 import pytest
 
+import netguard
+
+# Unchecked attempts, each tagged with where it happened (test node id and phase, thread). A test's
+# _no_network check takes what is here, so attempts made while a module/session fixture is set up are
+# charged to the test that set it up; what is left at the end (fixture teardown, stray threads after the
+# last test, child processes) fails the session (GB-199).
 _attempts: list[str] = []
-_real_connect = socket.socket.connect
-_real_connect_ex = socket.socket.connect_ex
-_real_getaddrinfo = socket.getaddrinfo
-_LOCAL_NAMES = {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback", ""}
+_where = ["(collection)"]
 
 
-def _is_local_host(host) -> bool:
-    if host is None:
-        return True
-    if isinstance(host, bytes):
-        host = host.decode("ascii", "replace")
-    host = str(host).strip("[]").lower()
-    if host in _LOCAL_NAMES:
-        return True
-    try:
-        ip = ipaddress.ip_address(host.split("%")[0])
-    except ValueError:
-        return False
-    return ip.is_loopback or ip.is_unspecified
+def _record(msg: str) -> None:
+    t = threading.current_thread()
+    _attempts.append(f"{msg} [in {_where[0]}" + ("" if t is threading.main_thread() else f", thread {t.name}") + "]")
 
 
-_TEST_NET = ipaddress.ip_network("192.0.2.0/24")     # RFC 5737: documentation only, never routed
-
-
-def _check_address(sock, address) -> None:
-    if sock.family == getattr(socket, "AF_UNIX", object()):
-        return
-    host = address[0] if isinstance(address, tuple) and address else address
-    if sock.type == socket.SOCK_DGRAM:
-        # api/remote.py finds the LAN address with a UDP connect to TEST-NET-1: no packet is sent
-        try:
-            if ipaddress.ip_address(str(host)) in _TEST_NET:
-                return
-        except ValueError:
-            pass
-    if not _is_local_host(host):
-        msg = f"test tried to reach the network: {address!r}"
-        _attempts.append(msg)
-        raise OSError(msg)
-
-
-def _guard_connect(self, address):
-    _check_address(self, address)
-    return _real_connect(self, address)
-
-
-def _guard_connect_ex(self, address):
-    _check_address(self, address)
-    return _real_connect_ex(self, address)
-
-
-def _guard_getaddrinfo(host, *a, **k):
-    if not _is_local_host(host):
-        msg = f"test tried to resolve {host!r}"
-        _attempts.append(msg)
-        raise socket.gaierror(socket.EAI_NONAME, msg)
-    return _real_getaddrinfo(host, *a, **k)
-
+netguard.install(_record)
 
 # A proxy on loopback (developer machines, sandboxes) would hide a remote request behind a local
 # connect: drop the proxy settings so every request goes direct and meets the guard.
 for _k in [k for k in os.environ if k.lower() in ("http_proxy", "https_proxy", "all_proxy", "ftp_proxy")]:
     os.environ.pop(_k, None)
 
-socket.socket.connect = _guard_connect
-socket.socket.connect_ex = _guard_connect_ex
-socket.getaddrinfo = _guard_getaddrinfo
+# Child processes (GB-199): Python children load the same guard through usercustomize (PYTHONUSERBASE)
+# and log refused attempts to a file the parent reads; git may only use local transports; the workers
+# that talk to the network are off unless the test's own env says otherwise.
+_CHILD_DIR = tempfile.mkdtemp(prefix="gi-test-netguard-")
+atexit.register(shutil.rmtree, _CHILD_DIR, True)
+_NETLOG = os.path.join(_CHILD_DIR, "netlog.txt")
+_netlog_seen = [0]
+try:
+    _user_site = site._get_path(_CHILD_DIR)  # type: ignore[attr-defined]
+except Exception:  # noqa: BLE001 - private helper; the layout of CPython's user site as fallback
+    _user_site = os.path.join(_CHILD_DIR, "lib", f"python{sys.version_info[0]}.{sys.version_info[1]}", "site-packages")
+os.makedirs(_user_site, exist_ok=True)
+Path(_user_site, "usercustomize.py").write_text(netguard.CHILD_HOOK.format(tests_dir=str(Path(__file__).parent)))
+CHILD_ENV = {"PYTHONUSERBASE": _CHILD_DIR, "GOLDINTEL_TEST_NETLOG": _NETLOG, "GIT_ALLOW_PROTOCOL": "file",
+             **{k: "0" for k in ("GOLDINTEL_SYNC", "GOLDINTEL_EVERLOOT", "GOLDINTEL_AHFYI_BACKFILL",
+                                 "GOLDINTEL_GUIDES_FEED", "GOLDINTEL_HUB_WORKER", "GOLDINTEL_QUESTDB",
+                                 "GOLDINTEL_UPDATE_CHECK", "GOLDINTEL_GIT_UPDATES", "GOLDINTEL_ALERTS")}}
+_real_popen_init = subprocess.Popen.__init__
+
+
+def _offline_popen_init(self, *a, **k):
+    env = k.get("env")
+    k["env"] = {**CHILD_ENV, **(os.environ if env is None else env)}
+    for key in ("PYTHONUSERBASE", "GOLDINTEL_TEST_NETLOG"):     # the guard itself is never switched off
+        k["env"][key] = CHILD_ENV[key]
+    return _real_popen_init(self, *a, **k)
+
+
+subprocess.Popen.__init__ = _offline_popen_init  # type: ignore[method-assign]
+
+
+def _child_attempts() -> list[str]:
+    try:
+        with open(_NETLOG, encoding="utf-8") as f:
+            f.seek(_netlog_seen[0])
+            new = f.read()
+            _netlog_seen[0] = f.tell()
+    except FileNotFoundError:
+        return []
+    return [f"{line} [seen in {_where[0]}]" for line in new.splitlines() if line]
+
+
+def _take_attempts() -> list[str]:
+    _attempts.extend(_child_attempts())
+    found = list(_attempts)
+    del _attempts[:]
+    return found
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_setup(item):
+    _where[0] = f"{item.nodeid} (setup)"
+    yield
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    _where[0] = f"{item.nodeid} (call)"
+    yield
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item):
+    _where[0] = f"{item.nodeid} (teardown)"
+    yield
+    _where[0] = f"(after {item.nodeid})"
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Attempts no test's check saw (module/session fixture teardown, a stray thread after the last test,
+    a child process still running) fail the run."""
+    left = _take_attempts()
+    if left:
+        tr = session.config.pluginmanager.get_plugin("terminalreporter")
+        msg = "network access outside any test's check (mock it): " + "; ".join(left)
+        if tr:
+            tr.write_line(msg, red=True)
+        else:
+            print(msg, file=sys.stderr)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 
 @pytest.fixture(autouse=True)
@@ -117,10 +156,11 @@ def _restore_app_state():
 
 @pytest.fixture(autouse=True)
 def _no_network():
-    """Fails the test that opened a non-local socket or looked up a remote name."""
-    del _attempts[:]
+    """Fails the test that opened a non-local socket or looked up a remote name: in its body, its fixtures'
+    setup (module-scoped ones included), a thread or a child process (GB-199). Attempts are no longer
+    erased at the start of a test, so one made before it (e.g. in a module fixture) is reported, with where
+    it happened."""
     yield
-    if _attempts:
-        found = list(_attempts)
-        del _attempts[:]
+    found = _take_attempts()
+    if found:
         pytest.fail("network access in a test (mock it): " + "; ".join(found), pytrace=False)
