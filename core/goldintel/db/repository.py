@@ -14,6 +14,7 @@ from typing import Iterable, Protocol
 from ..markets import Market
 from ..market.prefetch import NOT_COVERED as _NOT_COVERED
 from ..models import SOURCE_RELIABILITY, BatchResult, ObservationIn, Rejection
+from . import seeds
 from .app_repo import AppRepoMixin
 
 SCHEMA_VERSION = 6          # baseline; numbered steps (MIGRATIONS, below) continue from here
@@ -386,13 +387,7 @@ class SQLiteRepository(AppRepoMixin):
         self._recover_rebuilds(sql)                     # a rebuild interrupted by an older version (GI-089)
         self._convert_legacy_deposits()                 # before schema.sql (it creates the new layout)
         c.executescript(sql)
-        from ..world_maps import seed as seed_maps
-        seed_maps(c)
-        # Retail's static item data has Retail vendor prices (Thornstone Sledgehammer 27g vs 1.94g on
-        # Forever): never trusted. Forever's client data / the addon fill the real ones.
-        c.execute("UPDATE item SET vendor_sell=NULL WHERE source='blizzard_static_retail' "
-                  "AND verification!='confirmed' AND vendor_sell IS NOT NULL "
-                  "AND item_id NOT IN (SELECT item_id FROM catalog_item WHERE sell IS NOT NULL)")
+        seeds.after_schema(c)                           # map names, no Retail vendor prices (db/seeds.py)
         c.commit()
         inv_sql = (c.execute("SELECT sql FROM sqlite_master WHERE name='inventory_snapshot'").fetchone() or [""])[0]
         if inv_sql and "'auctions'" not in inv_sql:    # v5: your own auctions are an inventory location
@@ -427,9 +422,7 @@ class SQLiteRepository(AppRepoMixin):
             c.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?, ?)", (SCHEMA_VERSION, now_ms()))
         c.commit()
         self._apply_numbered(sql)
-        self.seed_professions()
-        from ..events import seed as seed_events
-        seed_events(self, now_ms())
+        seeds.after_migrations(self, now_ms())          # professions, built-in events (db/seeds.py)
         self.stamp_schema(sql)
         if bk is not None and bk.get("state") != "ok" and self.path != ":memory:":
             try:
@@ -518,28 +511,8 @@ class SQLiteRepository(AppRepoMixin):
             return False
 
     def _seed_if_missing(self) -> None:
-        """The seeds of migrate(), read first: they write only when a built-in row is missing (e.g. you
-        deleted a built-in event: it comes back on the next start, as it always did)."""
-        c = self.conn
-        from ..world_maps import CLASSIC_MAPS, seed as seed_maps
-        have = {r[0] for r in c.execute("SELECT map_id FROM map_name")}
-        if any(m not in have for m in CLASSIC_MAPS):
-            seed_maps(c)
-        from .app_repo import PROFESSIONS
-        have = {r[0] for r in c.execute("SELECT profession_id FROM profession")}
-        if any(i not in have for i, _n, _k in PROFESSIONS):
-            self.seed_professions()
-        from ..events import BUILT_IN, seed as seed_events
-        have = {r[0] for r in c.execute("SELECT key FROM content_event WHERE key IS NOT NULL")}
-        if any(e["key"] not in have for e in BUILT_IN):
-            seed_events(self, now_ms())
-        if c.execute("SELECT 1 FROM item WHERE source='blizzard_static_retail' AND verification!='confirmed' "
-                     "AND vendor_sell IS NOT NULL AND item_id NOT IN (SELECT item_id FROM catalog_item "
-                     "WHERE sell IS NOT NULL) LIMIT 1").fetchone():
-            c.execute("UPDATE item SET vendor_sell=NULL WHERE source='blizzard_static_retail' "
-                      "AND verification!='confirmed' AND vendor_sell IS NOT NULL "
-                      "AND item_id NOT IN (SELECT item_id FROM catalog_item WHERE sell IS NOT NULL)")
-            c.commit()
+        """The seeds of migrate(), read first: they write only when a built-in row is missing (db/seeds.py)."""
+        seeds.seed_if_missing(self, now_ms())
 
     # ── (batch_id, auction_ref) lookups on old layouts (GI-019 / DB-001) ─────────
     def has_batch_ref_index(self) -> bool:

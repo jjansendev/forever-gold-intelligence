@@ -16,6 +16,9 @@ import math
 import re
 from statistics import median
 
+# The built-in events and their seed moved to db/seeds.py (GI-057, P4-07); the old names stay here.
+from .db.seeds import BUILT_IN_EVENTS as BUILT_IN, seed_events as seed  # noqa: F401
+
 DAY_MS = 86_400_000
 
 # Item class/subclass ids of the client (class 0 = consumables, 7 = trade goods).
@@ -45,30 +48,6 @@ CATEGORIES: dict[str, dict] = {
                  "Barbaric Harness", "Turtle Scale Leggings"},
     },
 }
-
-BUILT_IN = [
-    {"key": "stv-fishing-weekly", "name": "Stranglethorn Fishing Extravaganza (Sundays 2-4 pm realm time)",
-     "day": 20765, "recurs": "weekly:6", "categories": "fishing_gear",
-     "note": "Weekly fishing tournament in Booty Bay; needs fishing skill 225 in Forever.",
-     "source": "method.gg / lfcarry.com WoW Forever fishing tournament guides; Blizzard support article 44811"},
-    {"key": "darkmoon-faire-monthly", "name": "Darkmoon Faire (a week from the Monday after the month's first Saturday)",
-     "day": 20766, "recurs": "dmf", "categories": "darkmoon_turnins",
-     "note": "Alternates Elwynn Forest and Mulgore. First faire Nov 9 2026 (Elwynn); next Dec 7 (Mulgore).",
-     "source": "kami-labs.fr, lfcarry.com, warcrafttavern.com WoW Forever Darkmoon Faire guides"},
-    {"key": "forever-raids-2026-12-09", "name": "Raids unlock: Barrow Deeps, Hyjal Summit, Onyxia's Lair",
-     "day": 20796, "categories": "raid_consumables,consumable_mats",
-     "note": "Three level-60 raids (10, 20 and 40 players) open at once, weekly resets.",
-     "source": "Blizzard: news.blizzard.com/en-us/article/24303862 (BlizzCon 2026 Forever panel recap)"},
-]
-
-
-def seed(repo, now: int) -> None:
-    for e in BUILT_IN:
-        repo.conn.execute("INSERT OR IGNORE INTO content_event (key, name, day, categories, note, source, created_at, recurs) "
-                          "VALUES (?,?,?,?,?,?,?,?)", (e["key"], e["name"], e["day"], e["categories"], e["note"],
-                                                       e["source"], now, e.get("recurs")))
-    repo.commit()
-
 
 def is_raid_consumable(i: dict) -> bool:
     rc = CATEGORIES["raid_consumables"]
