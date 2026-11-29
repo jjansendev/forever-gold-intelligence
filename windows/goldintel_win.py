@@ -188,7 +188,7 @@ def sync_addon(wow: Path, ask=message) -> str:
         # Atomic (GI-063): copied beside it, then swapped in by rename; the prices file the app wrote
         # (GoldIntelData.lua) is carried over. A failure leaves the old addon as it was.
         _core()
-        from goldintel.appupdate import swap_addon_dir
+        from goldintel.update.appupdate import swap_addon_dir
         dst.parent.mkdir(parents=True, exist_ok=True)
         swap_addon_dir(src, dst)
     except OSError as e:
@@ -369,7 +369,7 @@ def download_verified(info: dict, dest_dir: Path, fetch=None, check_signature=No
 def run_update(info: dict | None = None, *, quiet: bool = False, fetch=None, launch=None) -> bool:
     """Download + verify + start the silent installer. Returns True when the installer was started."""
     _core()
-    from goldintel.appupdate import check
+    from goldintel.update.appupdate import check
     try:
         info = info or check(VERSION)
         if not info.get("newer"):
@@ -398,7 +398,7 @@ def maybe_offer_update(ask=None, checker=None, now=time.time) -> str:
     if now() - cfg.get("update_checked", 0) < UPDATE_EVERY_S:
         return "recent"
     _core()
-    from goldintel.appupdate import check
+    from goldintel.update.appupdate import check
     try:
         info = (checker or check)(VERSION)
     except Exception:  # noqa: BLE001 - offline etc.: try again next start

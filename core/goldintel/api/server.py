@@ -45,6 +45,7 @@ from ..version import addon_version, app_version, server_header
 from ..writer import WRITER, UserLock
 from .. import workers as _workers
 from ..workers import sync as _sync
+from ..update import runner as _runner
 
 log = logging.getLogger("goldintel.api")
 MAX_BODY = 128 * 1024 * 1024
@@ -1544,7 +1545,7 @@ class App:
             raise ApiError(404, "no such event") from None
 
     def app_update(self, s, q, b):
-        from .. import appupdate as au
+        from ..update import appupdate as au
         cur = au.current_version()
         git = not cur and au.git_mode()
         off = bool(git and au.git_disabled())
@@ -1575,7 +1576,7 @@ class App:
         return out
 
     def app_update_check(self, s, q, b):
-        from .. import appupdate as au
+        from ..update import appupdate as au
         if au.git_mode() and not au.current_version() and au.git_disabled():
             raise ApiError(409, "Updates are turned off on this computer (GOLDINTEL_GIT_UPDATES=0).")
         if App.update_checker is None:
@@ -1586,7 +1587,7 @@ class App:
     def app_update_install(self, s, q, b):
         import subprocess
         import sys
-        from .. import appupdate as au
+        from ..update import appupdate as au
         info = self.app_update(s, q, b)
         if info.get("mode") == "git" and au.git_mode():
             if info.get("disabled_reason"):
@@ -1596,7 +1597,7 @@ class App:
             if au.INSTALL_LOCK.locked():
                 raise ApiError(409, "An update is already being installed.")
             db = App.db_path or s.repo.path
-            threading.Thread(target=_git_update_thread, args=(db, info.get("target")), name="goldintel-update",
+            threading.Thread(target=_runner._git_update_thread, args=(db, info.get("target")), name="goldintel-update",
                              daemon=True).start()
             return {"ok": True, "installing": True, "steps": ["backing_up", "downloading", "testing", "restarting"]}
         if not info.get("enabled") or not getattr(sys, "frozen", False):
@@ -1610,7 +1611,7 @@ class App:
         return {"ok": True, "installing": info.get("latest")}
 
     def app_update_channel(self, s, q, b):
-        from .. import appupdate as au
+        from ..update import appupdate as au
         ch = (_json(b) or {}).get("channel")
         if ch not in au.CHANNELS:
             raise ApiError(400, "channel must be release or branch")
@@ -1647,7 +1648,8 @@ class App:
     def backups_restore(self, s, q, b):
         """Restore needs every connection closed: note the request and restart; the next start
         restores before opening the database (the current file is kept, renamed)."""
-        from .. import appupdate, backup
+        from .. import backup
+        from ..update import appupdate
         db = App.db_path or s.repo.path
         try:
             r = backup.request_restore(db, str((_json(b) or {}).get("name") or ""))
@@ -1722,7 +1724,7 @@ class App:
                 "threads": sorted(t.name for t in threading.enumerate() if t.name.startswith("goldintel"))}
 
     def app_update_auto(self, s, q, b):
-        from ..appupdate import set_auto
+        from ..update.appupdate import set_auto
         on = bool((_json(b) or {}).get("on"))
         set_auto(s.repo, on)                         # an explicit choice (GI-007: off unless chosen)
         s.repo.commit()
@@ -2003,35 +2005,6 @@ def cartsync_limit() -> int:
 def cart_extra(w: dict) -> dict:
     from ..cartcheck import clean_extra
     return clean_extra(w)
-
-
-def git_update_now(repo, db_path: str | None = None, target: str | None = None, *, auto: bool = False) -> dict:
-    """Backup, fast-forward to the release (or branch), self-test the new code, update the addon,
-    note the result and restart with the new code (appupdate.safe_update; GI-007). Raises
-    RuntimeError with a message for the user when it stops; the running version is then unchanged."""
-    from ..appupdate import restart_in_place, safe_update
-    try:
-        r = safe_update(db_path or App.db_path or repo.path, target, auto=auto)
-    except RuntimeError as e:
-        raise RuntimeError("Couldn't update: " + str(e)) from None
-    repo.set_setting("app_update_result", {**r, "at": now_ms(), "seen": False})
-    repo.set_setting("app_update", {**(repo.get_setting("app_update") or {}), "newer": False, "behind": 0, "current": r["to"]})
-    repo.commit()
-    log.info("updated %s -> %s; restarting", r["from"], r["to"])
-    restart_in_place()
-    return r
-
-
-def _git_update_thread(db_path: str, target: str | None) -> None:
-    repo = SQLiteRepository(db_path)
-    try:
-        git_update_now(repo, db_path, target)
-    except RuntimeError as e:
-        log.warning("update: %s", e)
-    except Exception:  # noqa: BLE001 - shown in Settings via appupdate.PROGRESS
-        log.error("update failed\n%s", traceback.format_exc(limit=5))
-    finally:
-        repo.close()
 
 
 def _json(b: bytes) -> dict:

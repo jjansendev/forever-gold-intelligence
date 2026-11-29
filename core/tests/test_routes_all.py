@@ -100,10 +100,10 @@ def env(sample, tmp_path_factory):
         mp.delenv(k)
     # side effects that must never happen in a test: a restart (os.execv of pytest), a git update
     from goldintel import appupdate
-    from goldintel.api import server as srv
+    from goldintel.update import runner
     restarts, updates = [], []
     mp.setattr(appupdate, "restart_in_place", lambda *a, **k: restarts.append(a))
-    mp.setattr(srv, "_git_update_thread", lambda *a, **k: updates.append(a))
+    mp.setattr(runner, "_git_update_thread", lambda *a, **k: updates.append(a))
     import goldintel.guides.service as gsvc
     mp.setattr(gsvc, "follow_channel", lambda repo, http, url, lock=None: {"source_key": "yt:fake", "url": url})
     app = App(db)

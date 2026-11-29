@@ -51,7 +51,8 @@ def start_workers(app: "App", db_path: str, watch: bool = False) -> None:
         App.maintenance_worker.start()
     if worker_enabled("GOLDINTEL_BACKFILLS"):
         threading.Thread(target=oneoff._demand_backfill, args=(db_path,), name="goldintel-demand", daemon=True).start()
-    _start_update_checker(App, db_path)
+    from ..update.runner import start_update_checker
+    start_update_checker(App, db_path)
     if worker_enabled("GOLDINTEL_WARM"):
         from ..api import warmproc
         from .warmer import CacheWarmer
@@ -96,48 +97,3 @@ def start_workers(app: "App", db_path: str, watch: bool = False) -> None:
             dw = App.datafile_worker
             App.autowatcher.on_import = lambda _rep: (dw.write_soon(), dw.trigger())
 
-
-def _start_update_checker(App, db_path: str) -> None:  # noqa: N803 - the App class
-    """The update checker (Windows build, or a git checkout on the Mac)."""
-    from ..api.server import git_update_now
-    from ..db.repository import SQLiteRepository, now_ms
-    from .. import supervisor
-    from .. import appupdate as _au
-    from ..appupdate import CHECK_EVERY_S
-    if worker_enabled("GOLDINTEL_UPDATE_CHECK") and (
-            _au.current_version() or (_au.git_mode() and not _au.git_disabled())):   # Windows build, or a git checkout (Mac)
-        upd = supervisor.register("appupdate")
-
-        def save(r, _db=db_path):
-            # Called on the update checker's thread: an exception here would end that thread for good
-            # (GI-012), so failures are recorded and the next scheduled check tries again.
-            upd.run(_save, r, _db)
-            upd.wait_s(CHECK_EVERY_S)
-
-        def _save(r, _db):
-            repo = SQLiteRepository(_db)
-            try:
-                repo.set_setting("app_update", {**r, "checked_at": now_ms()})
-                repo.commit()
-                # Mac: install by itself only if you turned that on, only while the dashboard is idle,
-                # and never over files edited by hand (GI-007)
-                if (r.get("mode") == "git" and r.get("newer") and not r.get("dirty")
-                        and _au.auto_setting(repo)["on"]):
-                    if not _au.idle(App.last_request_at) or repo.get_setting("db.compact_requested"):
-                        log.info("automatic update waits: the app is in use")
-                    else:
-                        try:
-                            git_update_now(repo, _db, r.get("target"), auto=True)
-                        except RuntimeError as e:
-                            log.warning("automatic update: %s", e)
-            finally:
-                repo.close()
-
-        def channel(_db=db_path):
-            repo = SQLiteRepository(_db)
-            try:
-                return _au.channel_setting(repo)
-            finally:
-                repo.close()
-        App.update_checker = _au.UpdateChecker(save, channel_fn=channel)
-        App.update_checker.start()

@@ -187,7 +187,8 @@ def serve_safely(db: str, host: str, port: int, watch: bool = False) -> int:
 
 
 def _serve_locked(db: str, host: str, port: int, watch: bool) -> int:
-    from . import appupdate, backup
+    from . import backup
+    from .update import appupdate
     log = logging.getLogger("goldintel")
     if appupdate.git_mode():
         appupdate.guard_on_start(db)                  # rolls back and restarts after repeated failed starts

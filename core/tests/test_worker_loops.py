@@ -24,8 +24,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 from make_sample_db import build  # noqa: E402
 
 from goldintel import alerts, supervisor  # noqa: E402
-from goldintel.api import server as srv  # noqa: E402
 from goldintel.workers import sync as wsync  # noqa: E402
+from goldintel.update import runner  # noqa: E402
 from goldintel.companion import datafile  # noqa: E402
 from goldintel.db.repository import SQLiteRepository  # noqa: E402
 from goldintel.sources import hub  # noqa: E402
@@ -290,7 +290,7 @@ def test_git_update_now_records_the_result_and_restarts(db, monkeypatch):
     monkeypatch.setattr(appupdate, "restart_in_place", lambda *a: restarts.append(a))
     r = SQLiteRepository(db)
     r.set_setting("app_update", {"newer": True, "behind": 3})
-    out = srv.git_update_now(r, db, "v2")
+    out = runner.git_update_now(r, db, "v2")
     assert out["to"] == "v2" and restarts == [()]
     assert r.get_setting("app_update") == {"newer": False, "behind": 0, "current": "v2"}
     res = r.get_setting("app_update_result")
@@ -307,7 +307,7 @@ def test_git_update_thread_reports_a_stopped_update_without_changing_anything(db
     monkeypatch.setattr(appupdate, "safe_update", stop)
     monkeypatch.setattr(appupdate, "restart_in_place", lambda *a: restarts.append(a))
     with caplog.at_level("WARNING"):
-        srv._git_update_thread(db, "v2")
+        runner._git_update_thread(db, "v2")
     assert "Couldn't update: the self-test failed" in caplog.text and restarts == []
     assert SQLiteRepository(db).get_setting("app_update_result") is None
 
@@ -315,7 +315,7 @@ def test_git_update_thread_reports_a_stopped_update_without_changing_anything(db
         raise KeyError("bug")
     monkeypatch.setattr(appupdate, "safe_update", crash)
     with caplog.at_level("ERROR"):
-        srv._git_update_thread(db, "v2")                      # never raises out of the thread
+        runner._git_update_thread(db, "v2")                      # never raises out of the thread
     assert "update failed" in caplog.text
 
 
@@ -326,7 +326,7 @@ def test_install_route_starts_the_update_thread_when_a_newer_version_is_known(db
     monkeypatch.setattr(appupdate, "git_mode", lambda: True)
     monkeypatch.setattr(appupdate, "current_version", lambda: None)
     monkeypatch.setattr(appupdate, "git_disabled", lambda: False)
-    monkeypatch.setattr(srv, "_git_update_thread", lambda d, t: started.append((d, t)))
+    monkeypatch.setattr(runner, "_git_update_thread", lambda d, t: started.append((d, t)))
     monkeypatch.setattr(App, "update_checker", None)
     monkeypatch.setattr(App, "db_path", None)
     app = App(db)

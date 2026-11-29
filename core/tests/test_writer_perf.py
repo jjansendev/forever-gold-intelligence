@@ -688,9 +688,10 @@ def test_waiting_for_a_build_does_not_count_as_busy(tmp_path):
 
 
 def test_worker_switches_cover_every_background_worker():
-    from goldintel import workers
-    # the workers are started by workers/start.py (moved out of api/server.py, GI-057)
-    src = "".join(p.read_text() for p in sorted(Path(workers.__file__).parent.glob("*.py")))
+    from goldintel import update, workers
+    # the workers are started by workers/start.py, the update checker by update/runner.py (moved out of
+    # api/server.py, GI-057)
+    src = "".join(p.read_text() for d in (workers, update) for p in sorted(Path(d.__file__).parent.glob("*.py")))
     for name in ("GOLDINTEL_MAINTENANCE", "GOLDINTEL_BACKFILLS", "GOLDINTEL_LOCK_WATCHDOG", "GOLDINTEL_POSTCOMMIT",
                  "GOLDINTEL_INDEX_BUILD", "GOLDINTEL_WARM", "GOLDINTEL_SYNC", "GOLDINTEL_UPDATE_CHECK"):
         assert name in workers.WORKER_SWITCHES and f'worker_enabled("{name}")' in src, name

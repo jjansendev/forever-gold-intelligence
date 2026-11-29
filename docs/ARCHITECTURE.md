@@ -56,7 +56,7 @@ core/goldintel (Python 3.11+, stdlib only)
   services     facade used by the API and the advisor
   api/server   stdlib HTTP JSON API (about 130 routes, docs/API.md) + static dashboard (localhost only; token required
                otherwise) · remote (read-only LAN view) · warmproc (page pre-builder process)
-  workers      writer queue · post-commit jobs · hub/deal/data-file workers · supervisor · backup · appupdate
+  workers      writer queue · post-commit jobs · hub/deal/data-file workers · supervisor · backup
   cli          import-sv · watch · import-obs · sync-blizzard/items/ahfyi/everloot/hub · rollup · rekey-variants ·
                serve · selftest · backup
                  │
