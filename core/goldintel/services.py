@@ -919,33 +919,35 @@ class Services:
         risk = DepositRisk(self.repo, self.clock(), FEES)
         risk_in: dict = {}                               # item_key -> (demand, units listed cheaper than the resale)
         model = TrustModel(self.repo, self.h, market_id, self.clock())
-        for k in keys:
-            a = analyse_item(self.repo, self.h, market_id, k, self.clock(), names.get(k))
-            model._a[k] = a
-            o, why = evaluate_flip(self.repo, a, st, house_type=ht, fee_model=FEES, short_history=short_history,
-                                   impact=impact)
-            if o:
-                od = o.to_dict()
-                # trust fields (market/quote.py): the buy leg is the live listings; conf is the row's own
-                bq = model.buy_price(k)
-                od.update(bq.fields())
-                od["conf"] = od["confidence"]
-                if od.get("provisional") and "provisional" not in od["flags"]:
-                    od["flags"].append("provisional")
-                od["sell_quote"] = model.sell_price(k).to_dict()
-                opps.append(od)
-                from .market.expiry import cheaper_units
-                risk_in[k] = (a.demand, cheaper_units(current_listings(self.repo, market_id, k, a.observed_at),
-                                                      o.expected_resale_unit, o.units_available))
-            else:
-                for w in why[:1]:
-                    reasons[re.sub(r"\s*\((have|cheapest)[^)]*\)", "", w)] += 1
-            s = signal_for(a, flip=o)
-            if s.signal != "WATCH" or a.live:
-                sq = model.sell_price(k)
-                signals.append({"item_key": k, "name": names.get(k), **s.__dict__, "market_value": a.market_value,
-                                "median_30d": a.hist_median_30d, "observed_at": a.observed_at,
-                                **sq.fields(), "conf": s.confidence})
+        from .market.prefetch import scope as _prefetch
+        with _prefetch(self.repo, market_id, keys, self.clock()):         # per-house bulk reads (GB-048)
+            for k in keys:
+                a = analyse_item(self.repo, self.h, market_id, k, self.clock(), names.get(k))
+                model._a[k] = a
+                o, why = evaluate_flip(self.repo, a, st, house_type=ht, fee_model=FEES, short_history=short_history,
+                                       impact=impact)
+                if o:
+                    od = o.to_dict()
+                    # trust fields (market/quote.py): the buy leg is the live listings; conf is the row's own
+                    bq = model.buy_price(k)
+                    od.update(bq.fields())
+                    od["conf"] = od["confidence"]
+                    if od.get("provisional") and "provisional" not in od["flags"]:
+                        od["flags"].append("provisional")
+                    od["sell_quote"] = model.sell_price(k).to_dict()
+                    opps.append(od)
+                    from .market.expiry import cheaper_units
+                    risk_in[k] = (a.demand, cheaper_units(current_listings(self.repo, market_id, k, a.observed_at),
+                                                          o.expected_resale_unit, o.units_available))
+                else:
+                    for w in why[:1]:
+                        reasons[re.sub(r"\s*\((have|cheapest)[^)]*\)", "", w)] += 1
+                s = signal_for(a, flip=o)
+                if s.signal != "WATCH" or a.live:
+                    sq = model.sell_price(k)
+                    signals.append({"item_key": k, "name": names.get(k), **s.__dict__, "market_value": a.market_value,
+                                    "median_30d": a.hist_median_30d, "observed_at": a.observed_at,
+                                    **sq.fields(), "conf": s.confidence})
         opps.sort(key=lambda o: -o["expected_net_profit"])
         from .market.deposits import apply_to_opportunities
         from .money import format_copper
@@ -1833,29 +1835,31 @@ class Services:
             if len(both) > len(keys):
                 reasons["no price gap between the houses worth checking"] += len(both) - len(keys)
             names = self.names(keys)
-            for k in keys:
-                evaluated += 1
-                af = analyse_item(self.repo, self.h, fac, k, now, names.get(k))
-                an = analyse_item(self.repo, self.h, neu, k, now, names.get(k))
-                for buy, sell, bf, sf in ((an, af, "neutral", info["faction"]), (af, an, info["faction"], "neutral")):
-                    o, why = evaluate_cross(self.repo, buy, sell, buy_faction=bf, sell_faction=sf,
-                                            sell_house_type=self.house_type(sell.market_id), fee_model=FEES,
-                                            now=now, min_roi=roi, capital=capital, impact=impact_at(sell.market_id))
-                    if o:
-                        od = o.to_dict()
-                        # trust fields (market/quote.py): weakest of the buy leg and the sell leg
-                        bm = tms.setdefault(buy.market_id, TrustModel(self.repo, self.h, buy.market_id, now))
-                        sm = tms.setdefault(sell.market_id, TrustModel(self.repo, self.h, sell.market_id, now))
-                        bm._a.setdefault(k, buy)
-                        sm._a.setdefault(k, sell)
-                        t = combine_quotes([bm.buy_price(k), sm.sell_price(k)])
-                        t.pop("observed_at", None)
-                        od.update(t)
-                        od["conf"] = min(od["conf"], od["confidence"])
-                        opps.append(od)
-                    else:
-                        for w in why[:1]:
-                            reasons[re.sub(r"\s*\((cheapest)[^)]*\)", "", w)] += 1
+            from .market.prefetch import scope as _prefetch
+            with _prefetch(self.repo, fac, keys, now), _prefetch(self.repo, neu, keys, now):     # GB-048
+                for k in keys:
+                    evaluated += 1
+                    af = analyse_item(self.repo, self.h, fac, k, now, names.get(k))
+                    an = analyse_item(self.repo, self.h, neu, k, now, names.get(k))
+                    for buy, sell, bf, sf in ((an, af, "neutral", info["faction"]), (af, an, info["faction"], "neutral")):
+                        o, why = evaluate_cross(self.repo, buy, sell, buy_faction=bf, sell_faction=sf,
+                                                sell_house_type=self.house_type(sell.market_id), fee_model=FEES,
+                                                now=now, min_roi=roi, capital=capital, impact=impact_at(sell.market_id))
+                        if o:
+                            od = o.to_dict()
+                            # trust fields (market/quote.py): weakest of the buy leg and the sell leg
+                            bm = tms.setdefault(buy.market_id, TrustModel(self.repo, self.h, buy.market_id, now))
+                            sm = tms.setdefault(sell.market_id, TrustModel(self.repo, self.h, sell.market_id, now))
+                            bm._a.setdefault(k, buy)
+                            sm._a.setdefault(k, sell)
+                            t = combine_quotes([bm.buy_price(k), sm.sell_price(k)])
+                            t.pop("observed_at", None)
+                            od.update(t)
+                            od["conf"] = min(od["conf"], od["confidence"])
+                            opps.append(od)
+                        else:
+                            for w in why[:1]:
+                                reasons[re.sub(r"\s*\((cheapest)[^)]*\)", "", w)] += 1
         return pairs_out, opps, reasons, evaluated
 
     def _cross_candidates(self, fac: str, neu: str, both: set, qids: set, roi: float, today: int, limit: int) -> list:

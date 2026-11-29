@@ -8,6 +8,7 @@ from statistics import median
 
 from ..db.repository import SQLiteRepository, now_ms
 from ..models import SOURCE_RELIABILITY
+from .prefetch import NOT_COVERED, get as _prefetch_get
 from .stats import Listing, SnapshotStats, median_value, snapshot_stats, trend, volatility, Trend
 
 DAY_MS = 86_400_000
@@ -105,7 +106,8 @@ class HistoryService:
         now = now if now is not None else now_ms()
         latest = self.repo.latest_snapshot_time(market_id, item_key, now)
         if latest is None:
-            batch = self.repo.latest_batch_time(market_id, now)
+            pf = _prefetch_get(self.repo, market_id, item_key)
+            batch = pf.has_complete_batch(now) if pf is not None else self.repo.latest_batch_time(market_id, now)
             notes = ["no observations of this item in this market"]
             if batch:
                 notes.append("the most recent complete scan of this market had no listings for it")
@@ -144,6 +146,11 @@ class HistoryService:
 
     def snapshots_24h(self, market_id: str, item_key: str, until: int) -> int:
         """How many distinct snapshots of this item were taken in the 24 h up to `until` (at least 1)."""
+        pf = _prefetch_get(self.repo, market_id, item_key)
+        if pf is not None:
+            n = pf.snapshots_24h(item_key, until)
+            if n is not NOT_COVERED:
+                return n
         r = self.repo.one("SELECT COUNT(DISTINCT observed_at) n FROM auction_observation WHERE market_id=? "
                           "AND item_key=? AND observed_at>? AND observed_at<=?",
                           (market_id, item_key, until - DAY_MS, until))
@@ -220,14 +227,21 @@ class HistoryService:
     # ── history views ───────────────────────────────────────────────────────
     def summary(self, market_id: str, item_key: str, today: int) -> dict:
         """Historical stats used by crafting/flipping engines. Every field may be None."""
-        hist = self.repo.price_daily(market_id, item_key, today - 60, today)
+        pf = _prefetch_get(self.repo, market_id, item_key)     # a loop over many items (market/prefetch.py)
+        hist_t = pf.price_daily(item_key, today - 60, today) if pf is not None else NOT_COVERED
+        if hist_t is NOT_COVERED:
+            hist_t = [(r["day"], r["market_value"], r["units_listed"])
+                      for r in self.repo.price_daily(market_id, item_key, today - 60, today)]
+        hist = [{"day": d, "market_value": mv, "units_listed": u} for d, mv, u in hist_t]
         own = {r["day"]: r["market_value"] for r in hist if r["market_value"]}
         # Third-party daily history fills only days we have no own data for. auctionhouse.fyi's
         # `last` field is used (their docs don't define low/last; stated as an assumption).
-        ext = {r["day"]: r["last"] for r in self.repo.query(
-            "SELECT day, last FROM external_daily WHERE source='ahfyi' AND market_id=? AND item_key=? "
-            "AND day BETWEEN ? AND ? AND last IS NOT NULL", (market_id, item_key, today - 60, today))
-            if r["day"] not in own}
+        ext_t = pf.external_daily(item_key, today - 60, today) if pf is not None else NOT_COVERED
+        if ext_t is NOT_COVERED:
+            ext_t = [(r["day"], r["last"]) for r in self.repo.query(
+                "SELECT day, last FROM external_daily WHERE source='ahfyi' AND market_id=? AND item_key=? "
+                "AND day BETWEEN ? AND ? AND last IS NOT NULL", (market_id, item_key, today - 60, today))]
+        ext = {d: last for d, last in ext_t if d not in own}
         merged = {**ext, **own}
         series = sorted(merged.items())
 

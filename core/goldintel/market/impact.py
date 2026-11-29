@@ -80,7 +80,8 @@ def _calibrate(repo, market_id: str, now: int, demand: dict | None) -> dict:
     from .analysis import current_listings
     from . import demand as dm
     if demand is None:                   # only the rate ranks and sizes here: no 80% ranges needed (perf)
-        demand = {k: {"units_per_day": v} for k, v in dm.rates_market(repo, market_id, now, days=7).items()}
+        # only items selling >= 1 a day are candidates: the rest need no rate (min_rate, GB-048)
+        demand = {k: {"units_per_day": v} for k, v in dm.rates_market(repo, market_id, now, days=7, min_rate=0.95).items()}
     cands = sorted(((k, e) for k, e in demand.items() if (e.get("units_per_day") or 0) >= 1),
                    key=lambda kv: -kv[1]["units_per_day"])[:SAMPLE]
     batch = repo.one("SELECT MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND complete=1 AND observed_at<=?",

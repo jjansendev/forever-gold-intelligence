@@ -20,6 +20,7 @@ Sizing (how many to buy/craft) uses the low end of the range; displays show the 
 """
 from __future__ import annotations
 
+import functools
 import math
 
 from ..db.repository import SQLiteRepository
@@ -152,6 +153,11 @@ def pending(repo: SQLiteRepository, market_id: str, since: int) -> bool:
 
 def daily(repo: SQLiteRepository, market_id: str, item_key: str, day_from: int, day_to: int) -> list[dict]:
     """Per day, this computer's pairs or the shared data's, whichever covers more of the day."""
+    from .prefetch import NOT_COVERED, get
+    pf = get(repo, market_id, item_key)
+    rows = pf.demand_daily(item_key, day_from, day_to, ", ".join(FIELDS)) if pf is not None else NOT_COVERED
+    if rows is not NOT_COVERED:
+        return _best_per_day(rows)
     rows = repo.query(f"""SELECT day, source, {', '.join(FIELDS)} FROM demand2_daily
                           WHERE market_id=? AND item_key=? AND day BETWEEN ? AND ?""",
                       (market_id, item_key, day_from, day_to))
@@ -215,6 +221,7 @@ def _gamma_p(a: float, x: float) -> float:
     return max(0.0, 1.0 - math.exp(lg) * h)
 
 
+@functools.lru_cache(maxsize=1 << 16)
 def gamma_quantile(a: float, p: float) -> float:
     """Exact quantile of Gamma(a, 1): P(a, x) = p (ENG-015: Wilson-Hilferty is off at small a).
     Safeguarded Newton (the density is P's derivative) inside a shrinking bisection bracket: the same
@@ -349,9 +356,12 @@ def _posterior(rows: list[dict], today: int):
     return rows, s, a, b
 
 
-def rates_market(repo: SQLiteRepository, market_id: str, now: int, days: int = 14) -> dict[str, float]:
+def rates_market(repo: SQLiteRepository, market_id: str, now: int, days: int = 14,
+                 min_rate: float | None = None) -> dict[str, float]:
     """{item_key: units_per_day} for every item of a house: estimate_market's mean only, without the
-    80% range (two Gamma quantiles per item), for callers that only rank items by it (market/impact.py)."""
+    80% range (two Gamma quantiles per item), for callers that only rank items by it (market/impact.py).
+    min_rate: leave out the items whose rate is surely below it (the middle estimate never exceeds the
+    posterior mean s*a/b, so those need no quantile: GB-048, most of a house's items)."""
     today = epoch_day(now)
     by: dict[str, list] = {}
     for r in repo.query(f"""SELECT item_key, day, source, {', '.join(FIELDS)} FROM demand2_daily
@@ -362,6 +372,8 @@ def rates_market(repo: SQLiteRepository, market_id: str, now: int, days: int = 1
         post = _posterior(_best_per_day(rows), today)
         if post is not None:
             _r, s, a, b = post
+            if min_rate is not None and s * a / b < min_rate:
+                continue
             out[k] = round(_middle(s, a, b), 1)
     return out
 

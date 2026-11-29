@@ -120,10 +120,13 @@ def _scan_churn(repo: SQLiteRepository, market_id: str, item_key: str, now: int,
     house): listings present in one scan and gone from the next, matched by (stack size, unit price).
     Gone = sold, cancelled or expired, so this is an upper bound; relisting at a new price also counts.
     Only pairs of complete scans of the whole house taken within 48 hours are used."""
-    batches = repo.query(
-        """SELECT batch_id, observed_at FROM ingest_batch WHERE market_id=? AND complete=1 AND scope='all'
-           AND status='ok' AND source NOT IN ('ahfyi','blizzard_api') AND observed_at BETWEEN ? AND ?
-           ORDER BY observed_at""", (market_id, now - days * DAY_MS, now))
+    sql = """SELECT batch_id, observed_at FROM ingest_batch WHERE market_id=? AND complete=1 AND scope='all'
+             AND status='ok' AND source NOT IN ('ahfyi','blizzard_api') AND observed_at BETWEEN ? AND ?
+             ORDER BY observed_at"""
+    from .prefetch import get
+    pf = get(repo, market_id, item_key)                 # the same list for every item of the house
+    batches = (pf.churn_batches(now, days, sql, (market_id, now - days * DAY_MS, now)) if pf is not None
+               else repo.query(sql, (market_id, now - days * DAY_MS, now)))
     if len(batches) < 2:
         return None
     rows = repo.query(

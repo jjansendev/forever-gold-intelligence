@@ -1,0 +1,290 @@
+"""Per-house bulk reads for the loops that analyse many items (GB-048, GB-050).
+
+Crafting, Flipping, Neutral ⇄ Faction, Overview, Briefing and the signal pages analyse hundreds to
+thousands of items of a house one by one (market/analysis.analyse_item and the crafting checks), each with
+about ten small queries: the newest snapshot time, its listings, the 24 h snapshot count, the batch that
+held it and a newer scan without it, 60 days of daily prices and of auctionhouse.fyi days, 14 days of demand
+rows, the measured share, item rows... (98k statements for one in-game data file build).
+
+`with scope(repo, market_id, keys, now):` reads all of that for `keys` in a few set queries the first time a
+kind is asked for, and the per-item functions answer from it: the same rows, in the same order, as their own
+queries would give. Anything else (another house, another key, another time window) goes to the database
+as before. Inside a scope the read is one snapshot of the data at its start, as if the loop had run in an
+instant; a scope never writes and never outlives the loop that opened it.
+"""
+from __future__ import annotations
+
+import contextlib
+from bisect import bisect_right
+
+DAY_MS = 86_400_000
+ENABLED = [True]                  # tests compare every result with and without it
+CHUNK = 500                       # keys per statement (999 bound variables on older SQLite builds)
+PAIR_CHUNK = 400                  # (key, time) pairs per statement
+HISTORY_DAYS = 60                 # HistoryService.summary's window
+DEMAND_DAYS = 14                  # demand.estimate's default window
+
+
+def get(repo, market_id: str, item_key: str | None = None):
+    """The open scope of this house that covers `item_key` (any key when None), or None."""
+    scopes = getattr(repo, "__dict__", {}).get("_prefetch")
+    if not scopes:
+        return None
+    pf = scopes.get(market_id)
+    if pf is None or (item_key is not None and item_key not in pf.want):
+        return None
+    return pf
+
+
+@contextlib.contextmanager
+def scope(repo, market_id: str, keys, now: int):
+    """Prefetch for `keys` of `market_id` while the block runs (nested scopes of the same house keep the
+    outer one; other houses get their own)."""
+    if not ENABLED[0] or not hasattr(repo, "conn") or not market_id:
+        yield None
+        return
+    scopes = repo.__dict__.setdefault("_prefetch", {})
+    if market_id in scopes:
+        scopes[market_id].add(keys)
+        repo.__dict__.setdefault("_items_want", set()).update(_item_ids(scopes[market_id].keys))
+        yield scopes[market_id]
+        return
+    pf = HousePrefetch(repo, market_id, keys, now)
+    scopes[market_id] = pf
+    items_outer = repo.__dict__.get("_items_memo")
+    if items_outer is None:
+        repo.__dict__["_items_memo"] = {}
+        repo.__dict__["_items_want"] = set()
+    repo.__dict__["_items_want"].update(_item_ids(pf.keys))
+    try:
+        yield pf
+    finally:
+        scopes.pop(market_id, None)
+        if items_outer is None and not scopes:
+            repo.__dict__.pop("_items_memo", None)
+            repo.__dict__.pop("_items_want", None)
+
+
+def _item_ids(keys) -> set[int]:
+    out = set()
+    for k in keys:
+        head = str(k).split("|")[0].split(":")[0]
+        if head.isdigit():
+            out.add(int(head))
+    return out
+
+
+class HousePrefetch:
+    def __init__(self, repo, market_id: str, keys, now: int) -> None:
+        self.repo, self.market_id, self.now = repo, market_id, int(now)
+        self.today = self.now // DAY_MS
+        self.keys: list[str] = []
+        self.want: set[str] = set()
+        self._loaded: dict[str, set] = {}          # kind -> keys already read
+        self._latest: dict[str, int | None] = {}   # newest observation <= now
+        self._newest: dict[str, int | None] = {}   # newest observation, however far ahead
+        self._rows: dict[str, list[dict]] = {}     # the listings of the newest observation
+        self._n24: dict[str, int] = {}
+        self._daily: dict[str, list[tuple]] = {}
+        self._ext: dict[str, list[tuple]] = {}
+        self._demand: dict[str, list[dict]] = {}
+        self._share: dict | None = None
+        self._batches: list | None = None
+        self._batch_by_id: dict | None = None
+        self._churn_batches: dict = {}
+        self.add(keys)
+
+    def add(self, keys) -> None:
+        for k in keys:
+            k = str(k)
+            if k not in self.want:
+                self.want.add(k)
+                self.keys.append(k)
+
+    # ── loading ──────────────────────────────────────────────────────────────────────────────────
+    def _todo(self, kind: str, key: str) -> list[str]:
+        """The keys `kind` still has to read, when `key` is one of them (all of them at once)."""
+        done = self._loaded.setdefault(kind, set())
+        if key in done:
+            return []
+        todo = [k for k in self.keys if k not in done]
+        done.update(todo)
+        return todo
+
+    def _chunks(self, keys: list[str]):
+        for i in range(0, len(keys), CHUNK):
+            yield keys[i:i + CHUNK]
+
+    def _load_latest(self, todo: list[str]) -> None:
+        c, m = self.repo.conn, self.market_id
+        for ch in self._chunks(todo):
+            # one index probe per key, as latest_snapshot_time does (a GROUP BY would read every row)
+            for k, t, newest in c.execute(
+                    f"SELECT v.column1, (SELECT MAX(o.observed_at) FROM auction_observation o WHERE o.market_id=? "
+                    f"AND o.item_key=v.column1 AND o.observed_at<=?), (SELECT MAX(o.observed_at) FROM "
+                    f"auction_observation o WHERE o.market_id=? AND o.item_key=v.column1) "
+                    f"FROM (VALUES {','.join('(?)' for _ in ch)}) v", (m, self.now, m, *ch)):
+                self._latest[k], self._newest[k] = t, newest
+
+    def _ensure_latest(self, key: str) -> None:
+        todo = self._todo("latest", key)
+        if todo:
+            self._load_latest(todo)
+
+    def _load_rows(self, todo: list[str]) -> None:
+        pairs = [(k, self._latest[k]) for k in todo if self._latest.get(k) is not None]
+        c, m = self.repo.conn, self.market_id
+        for i in range(0, len(pairs), PAIR_CHUNK):
+            ch = pairs[i:i + PAIR_CHUNK]
+            vals = ",".join("(?,?)" for _ in ch)
+            flat = [x for p in ch for x in p]
+            # the newest observation's rows in the index's order (latest_snapshot_time's row, then obs_id);
+            # CROSS JOIN keeps the pairs as the outer loop (else SQLite may scan the whole house: 14 s)
+            for r in c.execute(
+                    f"""SELECT o.item_key, o.source, o.observed_at, o.quantity, o.unit_buyout, o.listing_count,
+                               o.confidence, o.batch_id FROM (VALUES {vals}) v
+                        CROSS JOIN auction_observation o ON o.market_id=? AND o.item_key=v.column1 AND o.observed_at=v.column2
+                        ORDER BY o.item_key, o.obs_id""", (*flat, m)):
+                d = dict(r)
+                self._rows.setdefault(d.pop("item_key"), []).append(d)
+            for k, n in c.execute(
+                    f"""SELECT v.column1, (SELECT COUNT(DISTINCT o.observed_at) FROM auction_observation o
+                        WHERE o.market_id=? AND o.item_key=v.column1 AND o.observed_at>v.column2-? AND o.observed_at<=v.column2)
+                        FROM (VALUES {vals}) v""", (m, DAY_MS, *flat)):
+                self._n24[k] = max(1, n or 0)
+
+    def _ensure_rows(self, key: str) -> None:
+        self._ensure_latest(key)
+        todo = self._todo("rows", key)
+        if todo:
+            self._load_rows(todo)
+
+    # ── answers (None: not covered, ask the database) ────────────────────────────────────────────
+    def latest_snapshot_time(self, key: str, until: int):
+        """MAX(observed_at) <= until, or the sentinel NotCovered."""
+        self._ensure_latest(key)
+        t, newest = self._latest.get(key), self._newest.get(key)
+        if until == self.now or (until > self.now and t == newest):
+            return t                       # nothing of this item after `now`: the same for any later `until`
+        if until < self.now and (t is None or t <= until):
+            return t                       # the newest <= now is already <= until (or there is none at all)
+        return NOT_COVERED
+
+    def observations_at(self, key: str, since: int, until: int):
+        """The rows of the newest observation (observations(since=t, until=t+1)), or NOT_COVERED."""
+        self._ensure_rows(key)
+        t = self._latest.get(key)
+        if t is None or since != t or until != t + 1:
+            return NOT_COVERED
+        return [dict(r) for r in self._rows.get(key, [])]
+
+    def snapshots_24h(self, key: str, until: int):
+        self._ensure_rows(key)
+        t = self._latest.get(key)
+        if t is None or until != t:
+            return NOT_COVERED
+        return self._n24.get(key, 1)
+
+    def _load_batches(self) -> None:
+        if self._batches is None:
+            self._batches = [tuple(r) for r in self.repo.conn.execute(
+                "SELECT batch_id, source, scope, complete, observed_at FROM ingest_batch WHERE market_id=?",
+                (self.market_id,))]
+            self._batch_by_id = {b[0]: b for b in self._batches}
+
+    def has_complete_batch(self, until: int) -> bool:
+        """Whether the house has a complete batch at or before `until` (live_price's note)."""
+        self._load_batches()
+        assert self._batches is not None
+        return any(complete == 1 and at <= until for _b, _s, _sc, complete, at in self._batches)
+
+    def newer_complete_scan_without_item(self, key: str, last_seen: int, until: int):
+        self._ensure_rows(key)
+        t = self._latest.get(key)
+        if t is None or last_seen != t:
+            return NOT_COVERED
+        self._load_batches()
+        assert self._batch_by_id is not None and self._batches is not None
+        first = None
+        for r in self._rows.get(key, []):            # the first of its rows whose batch is on record
+            b = self._batch_by_id.get(r["batch_id"])
+            if b is None:
+                return NOT_COVERED                   # a batch of another house: let the database answer
+            first = b
+            break
+        if first is None or first[2] == "item-list":
+            return None
+        best = None
+        for _bid, src, sc, complete, at in self._batches:
+            if src == first[1] and sc == first[2] and complete == 1 and last_seen < at <= until:
+                if best is None or at > best:
+                    best = at
+        return best
+
+    def price_daily(self, key: str, day_from: int, day_to: int):
+        """[(day, market_value, units_listed)] for summary()'s window, or NOT_COVERED."""
+        if (day_from, day_to) != (self.today - HISTORY_DAYS, self.today):
+            return NOT_COVERED
+        todo = self._todo("daily", key)
+        for ch in self._chunks(todo):
+            for r in self.repo.conn.execute(
+                    f"SELECT item_key, day, market_value, units_listed FROM price_daily WHERE market_id=? AND item_key IN "
+                    f"({','.join('?' * len(ch))}) AND day BETWEEN ? AND ? ORDER BY item_key, day",
+                    (self.market_id, *ch, day_from, day_to)):
+                self._daily.setdefault(r[0], []).append((r[1], r[2], r[3]))
+        return self._daily.get(key, [])
+
+    def external_daily(self, key: str, day_from: int, day_to: int):
+        """[(day, last)] of auctionhouse.fyi for summary()'s window, or NOT_COVERED."""
+        if (day_from, day_to) != (self.today - HISTORY_DAYS, self.today):
+            return NOT_COVERED
+        todo = self._todo("ext", key)
+        for ch in self._chunks(todo):
+            for r in self.repo.conn.execute(
+                    f"SELECT item_key, day, last FROM external_daily WHERE source='ahfyi' AND market_id=? AND item_key IN "
+                    f"({','.join('?' * len(ch))}) AND day BETWEEN ? AND ? AND last IS NOT NULL",
+                    (self.market_id, *ch, day_from, day_to)):
+                self._ext.setdefault(r[0], []).append((r[1], r[2]))
+        return self._ext.get(key, [])
+
+    def demand_daily(self, key: str, day_from: int, day_to: int, fields: str):
+        """demand2_daily rows of demand.daily (dicts, the same order), or NOT_COVERED."""
+        if (day_from, day_to) != (self.today - DEMAND_DAYS, self.today):
+            return NOT_COVERED
+        todo = self._todo("demand", key)
+        for ch in self._chunks(todo):
+            for r in self.repo.conn.execute(
+                    f"SELECT item_key, day, source, {fields} FROM demand2_daily WHERE market_id=? AND item_key IN "
+                    f"({','.join('?' * len(ch))}) AND day BETWEEN ? AND ? ORDER BY item_key, day, source",
+                    (self.market_id, *ch, day_from, day_to)):
+                d = dict(r)
+                self._demand.setdefault(d.pop("item_key"), []).append(d)
+        return [dict(r) for r in self._demand.get(key, [])]
+
+    def share_row(self, key: str):
+        """{key: demand_share row} or {} (calibration.share_rows for one key)."""
+        if self._share is None:
+            self._share = {r["item_key"]: dict(r) for r in self.repo.conn.execute(
+                "SELECT * FROM demand_share WHERE market_id=?", (self.market_id,))}
+        r = self._share.get(key)
+        return {key: dict(r)} if r else {}
+
+    def churn_batches(self, now: int, days: int, sql: str, params: tuple):
+        """analysis._scan_churn's list of full scans (the same for every item of the house)."""
+        k = (now, days)
+        if k not in self._churn_batches:
+            self._churn_batches[k] = self.repo.query(sql, params)
+        return [dict(b) for b in self._churn_batches[k]]
+
+
+class _NotCovered:
+    def __repr__(self) -> str:
+        return "NOT_COVERED"
+
+
+NOT_COVERED = _NotCovered()
+
+
+def items_memo(repo):
+    """The item-row memo of an open scope (repo.items), or None."""
+    return getattr(repo, "__dict__", {}).get("_items_memo")

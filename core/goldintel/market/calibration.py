@@ -416,6 +416,10 @@ def compute_shares(repo: SQLiteRepository, now: int) -> int:
 
 def share_rows(repo: SQLiteRepository, market_id: str, keys=None) -> dict[str, dict]:
     if keys is not None and len(keys) == 1:
+        from .prefetch import get
+        pf = get(repo, market_id, next(iter(keys)))
+        if pf is not None:                              # a loop over many items (market/prefetch.py)
+            return pf.share_row(next(iter(keys)))
         rows = repo.query("SELECT * FROM demand_share WHERE market_id=? AND item_key=?", (market_id, next(iter(keys))))
     else:
         rows = repo.query("SELECT * FROM demand_share WHERE market_id=?", (market_id,))

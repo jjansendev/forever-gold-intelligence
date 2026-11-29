@@ -107,12 +107,21 @@ class AppRepoMixin:
 
     def items(self, ids: Iterable[int]) -> dict[int, dict]:
         ids = list({int(i) for i in ids})
+        memo = self.__dict__.get("_items_memo")         # a loop over many items (market/prefetch.py)
         out: dict[int, dict] = {}
-        for i in range(0, len(ids), 500):
-            chunk = ids[i:i + 500]
+        ask = ids if memo is None else [i for i in ids if i not in memo]
+        if memo is not None and ask:                    # the scope's other items too, in the same queries
+            ask = list(dict.fromkeys(ask + [i for i in self.__dict__.get("_items_want", ()) if i not in memo]))
+        for i in range(0, len(ask), 500):
+            chunk = ask[i:i + 500]
             for r in self.query(f"SELECT * FROM item WHERE item_id IN ({','.join('?' * len(chunk))})", chunk):
                 out[r["item_id"]] = r
-        return out
+        if memo is None:
+            return out
+        for i in ask:
+            memo[i] = out.get(i)
+        # each caller gets its own rows, in the order the query gives them (by id)
+        return {i: dict(memo[i]) for i in sorted(ids) if memo[i] is not None}
 
     # ── characters ──────────────────────────────────────────────────────────
     def upsert_character(self, name: str, region: str, *, faction: str | None = None, cls: str | None = None,

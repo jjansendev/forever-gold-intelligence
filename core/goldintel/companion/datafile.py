@@ -265,26 +265,28 @@ def bulk_items(repo, svc, market_id: str, keys: list[str], sig: dict, now: int,
     rows_t: dict[int, tuple[list, dict]] = {}
     latest = 0
     from statistics import median as _median
-    for k in keys:
-        st = snapshot_stats(listings[k][1], svc.h.floor_fraction) if k in listings else None
-        hv = hist.get(k) or []
-        if (st is None or st.market_value is None) and len(hv) < 3:
-            continue
-        us = units.get(k)
-        t = TX.item_trust(model, k, st=st if st and st.market_value is not None else None,
-                          observed_at=listings[k][0] if k in listings else None, source=src.get(k), hv_days=hv,
-                          units_usual=_median(us) if us else None, snapshots=snaps.get(k, 1), demand=dem.get(k), now=now,
-                          seen_at=lambda k=k: repo.latest_snapshot_time(market_id, k, now))
-        mv, med = t["mv"], t["med"]
-        if mv is None and med is None:
-            continue
-        s = sig.get(k)
-        if not s and mv and med and len(hv) >= 14 and mv <= 0.8 * med:
-            s = "STOCKPILE"
-        rows_t[int(k)] = ([_n(mv), _n(st.min_unit if st else None), _n((dem.get(k) or {}).get("units_per_day")),
-                           _n(med), SIG.get(s, "")], t)
-        if k in listings:
-            latest = max(latest, listings[k][0])
+    from ..market.prefetch import scope
+    with scope(repo, market_id, keys, now):        # the per-item reads below, per house in bulk (GB-048)
+        for k in keys:
+            st = snapshot_stats(listings[k][1], svc.h.floor_fraction) if k in listings else None
+            hv = hist.get(k) or []
+            if (st is None or st.market_value is None) and len(hv) < 3:
+                continue
+            us = units.get(k)
+            t = TX.item_trust(model, k, st=st if st and st.market_value is not None else None,
+                              observed_at=listings[k][0] if k in listings else None, source=src.get(k), hv_days=hv,
+                              units_usual=_median(us) if us else None, snapshots=snaps.get(k, 1), demand=dem.get(k), now=now,
+                              seen_at=lambda k=k: repo.latest_snapshot_time(market_id, k, now))
+            mv, med = t["mv"], t["med"]
+            if mv is None and med is None:
+                continue
+            s = sig.get(k)
+            if not s and mv and med and len(hv) >= 14 and mv <= 0.8 * med:
+                s = "STOCKPILE"
+            rows_t[int(k)] = ([_n(mv), _n(st.min_unit if st else None), _n((dem.get(k) or {}).get("units_per_day")),
+                               _n(med), SIG.get(s, "")], t)
+            if k in listings:
+                latest = max(latest, listings[k][0])
     tr = TX.house_defaults(t for _, t in rows_t.values())
     items = {iid: TX.item_row(legacy, t, latest, now, _n, tr) for iid, (legacy, t) in rows_t.items()}
     if trust_out is not None:

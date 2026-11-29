@@ -12,6 +12,7 @@ from collections import Counter
 from typing import Iterable, Protocol
 
 from ..markets import Market
+from ..market.prefetch import NOT_COVERED as _NOT_COVERED
 from ..models import SOURCE_RELIABILITY, BatchResult, ObservationIn, Rejection
 from .app_repo import AppRepoMixin
 
@@ -100,6 +101,14 @@ _MEM_IDS = __import__("itertools").count(1)
 _MIGRATED: set = set()
 _MIGRATE_LOCK = __import__("threading").Lock()
 
+
+
+def _prefetch(repo, market_id: str, item_key: str):
+    """The bulk reads of a loop over many items of this house, if one is open (market/prefetch.py)."""
+    if "_prefetch" not in repo.__dict__:
+        return None
+    from ..market.prefetch import get
+    return get(repo, market_id, item_key)
 
 def now_ms() -> int:
     return int(time.time() * 1000)
@@ -804,6 +813,11 @@ class SQLiteRepository(AppRepoMixin):
         )
 
     def observations(self, market_id: str, item_key: str, since: int, until: int) -> list[dict]:
+        pf = _prefetch(self, market_id, item_key)            # a loop over many items (market/prefetch.py)
+        if pf is not None:
+            rows = pf.observations_at(item_key, since, until)
+            if rows is not _NOT_COVERED:
+                return rows
         cur = self.conn.execute(
             """SELECT source, observed_at, quantity, unit_buyout, listing_count, confidence, batch_id
                FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at>=? AND observed_at<?
@@ -811,6 +825,11 @@ class SQLiteRepository(AppRepoMixin):
         return [dict(r) for r in cur.fetchall()]
 
     def latest_snapshot_time(self, market_id: str, item_key: str, until: int) -> int | None:
+        pf = _prefetch(self, market_id, item_key)
+        if pf is not None:
+            t = pf.latest_snapshot_time(item_key, until)
+            if t is not _NOT_COVERED:
+                return t
         r = self.conn.execute(
             "SELECT MAX(observed_at) FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at<=?",
             (market_id, item_key, until)).fetchone()
@@ -826,6 +845,11 @@ class SQLiteRepository(AppRepoMixin):
     def newer_complete_scan_without_item(self, market_id: str, item_key: str, last_seen: int, until: int) -> int | None:
         """A complete scan newer than `last_seen`, of the same source and scope as the batch that last
         contained the item, which did NOT contain it. Returns its timestamp (=> item likely sold out)."""
+        pf = _prefetch(self, market_id, item_key)
+        if pf is not None:
+            t = pf.newer_complete_scan_without_item(item_key, last_seen, until)
+            if t is not _NOT_COVERED:
+                return t
         r = self.conn.execute(
             """SELECT b.source, b.scope FROM auction_observation o JOIN ingest_batch b USING (batch_id)
                WHERE o.market_id=? AND o.item_key=? AND o.observed_at=? LIMIT 1""",
