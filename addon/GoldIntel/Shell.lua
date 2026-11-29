@@ -72,8 +72,13 @@ local pages = {}
 
 local function S()
   local s = GoldIntelDB.settings
-  s.ui = s.ui or {}
+  if type(s.ui) ~= "table" then s.ui = {} end      -- a damaged saved value (GB-148 S5)
   local u = s.ui
+  -- a damaged saved field (wrong type) is reset instead of breaking every page (GB-148 S5)
+  if type(u.sub) ~= "table" then u.sub = nil end
+  if type(u.filters) ~= "table" then u.filters = nil end
+  if type(u.sort) ~= "table" then u.sort = nil end
+  if type(u.ignore) ~= "table" then u.ignore = nil end
   u.sub, u.filters, u.sort, u.ignore = u.sub or {}, u.filters or {}, u.sort or {}, u.ignore or {}
   if u.bagColors == nil then u.bagColors = true end
   if u.toasts == nil then u.toasts = true end
@@ -89,7 +94,7 @@ end
 -- the AH list on screen (Deals | Flips | Vendor | Shopping | Snipe | Sell | Mine)
 function Sh.listName()
   local n = cur and BY[cur]
-  if n and n.lists then return n.lists[math.min(#n.lists, S().sub[cur] or 1)] end
+  if n and n.lists then return n.lists[math.max(1, math.min(#n.lists, tonumber(S().sub[cur]) or 1))] end
   local ah = BY[S().ahPage or "Buy"]
   return ah and ah.lists and ah.lists[1] or "Deals"
 end
@@ -291,7 +296,7 @@ local function buildListPage(p, nav)
     p.subtabs = ui.tabs(p, labels, function(i) S().sub[nav.key] = i; if ns.sell then ns.sell.message = nil end; Sh.refresh() end)
     p.subtabs:SetPoint("TOPLEFT")
     p.subtabs:SetPoint("TOPRIGHT")
-    p.subtabs:Select(S().sub[nav.key] or 1, true)
+    p.subtabs:Select(tonumber(S().sub[nav.key]) or 1, true)
     y = -30
   end
   p.search = ui.search(p, 130, "Search", function(t) searchText[Sh.listName()] = t; Sh.refreshSoon() end)
@@ -355,7 +360,7 @@ end
 
 local function refreshListPage(p, nav)
   local name = Sh.listName()
-  if p.subtabs then p.subtabs:Select(S().sub[nav.key] or 1, true) end
+  if p.subtabs then p.subtabs:Select(tonumber(S().sub[nav.key]) or 1, true) end
   if p.search:GetText() ~= (searchText[name] or "") then p.search:SetText(searchText[name] or "") end
   layoutChips(p, name)
   local all = ns.ahRows(name)
@@ -677,7 +682,13 @@ function Sh.go(key, sub)
   if not BY[key] then key = "Home" end
   if not win then Sh.build() end
   cur = key
-  if sub then S().sub[key] = sub end
+  if sub then
+    local n = BY[key]
+    if type(sub) == "string" and n and n.lists then         -- a list name ("Deals"): its index
+      for i, l in ipairs(n.lists) do if l == sub then sub = i end end
+    end
+    if type(sub) == "number" then S().sub[key] = sub end
+  end
   for k, pg in pairs(pages) do pg:SetShown(k == key) end
   if not pages[key] then
     local pg = CreateFrame("Frame", nil, win.content)

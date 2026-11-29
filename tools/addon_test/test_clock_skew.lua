@@ -27,4 +27,31 @@ function T.no_skew_no_note(ns)
   expectEq(ns.data.clockNote(), "")
 end
 
+-- GB-149 remainder: a computer clock BEHIND the realm's. The receipt's import time and the file's t
+-- (computer clock) can't be earlier than the savedAt they report (realm clock): when they are, it shows.
+function T.computer_behind_is_detected_from_the_receipt_and_ack(ns)
+  GoldIntelDB.accountKey = "acct-skew"
+  local now = MOCK.time
+  GoldIntelData = { v = 2, vm = 1, t = now - 3600 - 30, markets = {},
+                    ack = { ["acct-skew"] = { t = now - 40, skip = {} } },
+                    receipt = { ["acct-skew"] = { t = now - 3600 - 35, saved = now - 40, scans = 1, rows = 2, mail = 0 } } }
+  ns.data.measureClock()
+  local b = ns.data.clockBehind()
+  expect(b and b >= 3500 and b <= 3600, "about an hour behind: " .. tostring(b))
+  expect(ns.data.clockAhead() == nil, "not ahead")
+  local age = ns.data.fileAge()
+  expect(age < 120, "the file was written a few seconds ago, not an hour: " .. age)
+  expect(ns.data.clockNote():find("behind the realm", 1, true), ns.data.clockNote())
+  -- only the ack (no receipt) is enough too
+  GoldIntelData.receipt = nil
+  ns.data.measureClock()
+  expect(ns.data.clockBehind(), "from the ack")
+  -- a truly old file with a consistent ack: nothing
+  GoldIntelData = { v = 2, vm = 1, t = now - 7200, markets = {}, ack = { ["acct-skew"] = { t = now - 7300 } },
+                    receipt = { ["acct-skew"] = { t = now - 7210, saved = now - 7300 } } }
+  ns.data.measureClock()
+  expect(ns.data.clockBehind() == nil and ns.data.clockAhead() == nil, "an old file is just old")
+  expect(ns.data.fileAge() >= 7200, "and its age is real")
+end
+
 return T

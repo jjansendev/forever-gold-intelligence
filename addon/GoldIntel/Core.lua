@@ -69,8 +69,8 @@ end)
 
 function ns.logError(where, err)
   local db = GoldIntelDB
-  if not db then return end
-  db.errors = db.errors or {}
+  if type(db) ~= "table" then return end
+  if type(db.errors) ~= "table" then db.errors = {} end
   table.insert(db.errors, { t = ns.now(), where = tostring(where), err = tostring(err) })
   while #db.errors > 50 do table.remove(db.errors, 1) end
 end
@@ -148,10 +148,34 @@ function ns.isMyCharacter(name, guid)
   return me ~= nil and ns.bareCharName(name) == me
 end
 
+-- A field of the saved data with the wrong type (a damaged file, a hand edit: GB-148 S5) never breaks
+-- the load: it is replaced with an empty table and its old value kept under GoldIntelDB.damaged
+-- (short scalars as they are), so nothing is silently lost and the app's importer can still see it.
+local function keepDamaged(db, path, v)
+  if type(db.damaged) ~= "table" then db.damaged = {} end
+  if type(v) == "string" and #v > 200 then v = v:sub(1, 200) end
+  if type(v) ~= "function" and type(v) ~= "userdata" and type(v) ~= "thread" then db.damaged[path] = v end
+  ns.svRepaired = (ns.svRepaired or 0) + 1
+end
+function ns.tableField(db, owner, key, path, default)
+  local v = owner[key]
+  if type(v) == "table" then return v end
+  if v ~= nil then keepDamaged(db, path or key, v) end
+  owner[key] = default or {}
+  return owner[key]
+end
+
 ns.on("ADDON_LOADED", function(_, name)
   if name ~= ADDON then return end
-  GoldIntelDB = GoldIntelDB or {}
+  if type(GoldIntelDB) ~= "table" then
+    local old = GoldIntelDB
+    GoldIntelDB = {}
+    if old ~= nil then keepDamaged(GoldIntelDB, "root", old) end
+  end
   local db = GoldIntelDB
+  local T = function(key, default) return ns.tableField(db, db, key, key, default) end
+  if db.damaged ~= nil and type(db.damaged) ~= "table" then db.damaged = nil end
+  if db.errors ~= nil and type(db.errors) ~= "table" then keepDamaged(db, "errors", db.errors); db.errors = nil end
   if type(db.schema) == "number" and db.schema > ns.EXPORT_SCHEMA then
     -- written by a newer Gold Intel: this older version re-labels it as its own format (the app reads
     -- both); say so, since fields only the newer version knows are not kept up to date
@@ -159,13 +183,18 @@ ns.on("ADDON_LOADED", function(_, name)
   end
   db.schema = ns.EXPORT_SCHEMA
   db.addonVersion = ns.VERSION
-  db.characters = db.characters or {}
-  db.items = db.items or {}          -- item catalogue (name/quality/sellPrice) seen by this account
-  db.vendors = db.vendors or {}      -- npcID -> { name, zone, t, items = { [itemID] = {price, qty, limited} } }
-  db.scans = db.scans or {}          -- AH scans (compact entry strings)
-  db.sessions = db.sessions or {}    -- farming sessions
-  db.diagnostics = db.diagnostics or {}
-  db.settings = db.settings or { scanBatch = 500 }
+  T("characters")
+  T("items")                         -- item catalogue (name/quality/sellPrice) seen by this account
+  T("vendors")                       -- npcID -> { name, zone, t, items = { [itemID] = {price, qty, limited} } }
+  T("scans")                         -- AH scans (compact entry strings)
+  T("sessions")                      -- farming sessions
+  T("diagnostics")
+  T("settings", { scanBatch = 500 })
+  -- other account-wide tables the modules read with `or {}` / `if db.x then`: a scalar there is damage
+  for _, k in ipairs({ "durations", "cartBought", "cartAdd", "positions", "deposits", "errors", "tabReq" }) do
+    if db[k] ~= nil then T(k) end
+  end
+  if db.savedAt ~= nil and type(db.savedAt) ~= "number" then keepDamaged(db, "savedAt", db.savedAt); db.savedAt = nil end
   -- scans are no longer dropped by count (keepScans, from older versions, is not used): a scan stays
   -- until the app imported it, within a size limit (Scanner.lua ns.storeScan)
   db.settings.keepScans = nil
@@ -175,12 +204,19 @@ ns.on("ADDON_LOADED", function(_, name)
   -- autoScan now only reminds you that a full scan is available (you press to scan): off by default,
   -- and switched off once for saves from before the one-press rule
   if db.settings.pressRule ~= 1 then db.settings.autoScan, db.settings.pressRule = false, 1 end
-  db.account = db.account or {}      -- account-wide state, e.g. lastReplicateT
+  T("account")                       -- account-wide state, e.g. lastReplicateT
   -- identifies this WoW account's saved data, so the app's "imported" note never prunes another account's
   -- The random part was always 0 on this client (math.random unseeded there, GI-067/C-15): mix in the
   -- character's GUID and the high-resolution timer, so two accounts made in the same second differ.
+  if type(db.accountKey) == "number" then db.accountKey = tostring(db.accountKey) end
+  if db.accountKey ~= nil and (type(db.accountKey) ~= "string" or db.accountKey == "") then
+    keepDamaged(db, "accountKey", db.accountKey); db.accountKey = nil
+  end
   if not db.accountKey then db.accountKey = string.format("%x-%x", ns.now(), ns.keyEntropy()) end
-  GoldIntelCharDB = GoldIntelCharDB or {}
+  if type(GoldIntelCharDB) ~= "table" then
+    if GoldIntelCharDB ~= nil then keepDamaged(db, "charDB", GoldIntelCharDB) end
+    GoldIntelCharDB = {}
+  end
   local version, build = GetBuildInfo()
   db.clientBuild = tostring(version) .. "." .. tostring(build)
 end)
@@ -188,8 +224,10 @@ end)
 ns.on("PLAYER_LOGIN", function()
   local db = GoldIntelDB
   local key = ns.charKey()
-  db.characters[key] = db.characters[key] or { moneyLog = {}, professions = {}, recipes = {}, inventory = {} }
-  local c = db.characters[key]
+  local c = ns.tableField(db, db.characters, key, "characters." .. tostring(key))
+  for _, k in ipairs({ "moneyLog", "professions", "recipes", "inventory" }) do
+    ns.tableField(db, c, k, "characters." .. tostring(key) .. "." .. k)
+  end
   local name, surname = UnitName("player")
   local _, classFile = UnitClass("player")
   local _, raceFile = UnitRace("player")
@@ -200,6 +238,11 @@ ns.on("PLAYER_LOGIN", function()
     level = UnitLevel("player"), faction = faction and string.lower(faction) or nil,
     region = REGIONS[regionId or 0], realm = GetRealmName and GetRealmName() or nil, t = ns.now(),
   }
+  if ns.svRepaired and not ns.svRepairedSaid then
+    ns.svRepairedSaid = true
+    ns.print(ns.svRepaired .. " damaged field(s) in Gold Intel's saved data were reset (the old values are kept "
+      .. "in GoldIntelDB.damaged).")
+  end
   ns.emit("LOGIN")
 end)
 

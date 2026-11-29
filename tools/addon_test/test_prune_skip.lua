@@ -166,4 +166,20 @@ function T.export_schema_is_2(ns)
   expectEq(GoldIntelDB.schema, 2, "SavedVariables schema")
 end
 
+-- GB-026: the app refused cart lines added in game (its cart was full): said at login, not only in Settings
+function T.gb026_login_print_tells_of_refused_cart_lines(ns)
+  appData({ t = 0 }, { t = MOCK.time - 60, ok = 1, scans = 1, skipped = 0, rows = 3, mail = 0, cart = 2,
+                       msg = "cart full (100 lines): 2 item(s) added in game were not added" })
+  MOCK.printed = {}
+  fire("PLAYER_LOGIN")
+  advance(7)
+  local all = table.concat(MOCK.printed, "\n")
+  expect(all:find("2 cart line%(s%) not added"), "printed at login: " .. all)
+  appData({ t = 0 }, { t = MOCK.time - 60, ok = 1, scans = 1, skipped = 0, rows = 3, mail = 0 })
+  MOCK.printed = {}
+  fire("PLAYER_LOGIN")
+  advance(7)
+  expect(not table.concat(MOCK.printed, "\n"):find("Last import"), "a clean import prints nothing")
+end
+
 return T
