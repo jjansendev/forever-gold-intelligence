@@ -542,9 +542,15 @@ async function boot() {
   setupFinder();
   setupNavToggle();
   applyStreamer();
+  // GB-121: the shell is up at once; the page says what it waits for instead of staying blank
+  view().replaceChildren(h("p", { class: "muted" }, "Loading Gold Intel…"));
+  const slow = setTimeout(() => view().replaceChildren(h("p", { class: "muted" },
+    "Still loading: the database is busy (an import, a backup or Compact). The page appears as soon as it answers.")), 4000);
   try {
     state.status = await api("/api/status?full=0");
+    clearTimeout(slow);
   } catch (e) {
+    clearTimeout(slow);
     if (e.code === "login") { view().replaceChildren(localSignIn()); return; }
     if (/unauthori[sz]ed/i.test(e.message)) { view().replaceChildren(tokenPrompt()); return; }
     view().replaceChildren(errorBox(e)); return;

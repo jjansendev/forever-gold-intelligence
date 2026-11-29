@@ -525,6 +525,11 @@ def restart_in_place(delay_s: float = 1.0) -> None:
     """Start this same command again with the new code (the browser reconnects by itself)."""
     def go() -> None:
         time.sleep(delay_s)
+        try:                                    # GB-009: never exec over a backup half-written
+            from . import backup
+            backup.wait_or_abort(20.0)
+        except Exception as e:  # noqa: BLE001
+            log.warning("restart: backup check: %s", e)
         os.execv(sys.executable, [sys.executable, *restart_argv()])
     threading.Thread(target=go, name="goldintel-restart", daemon=True).start()
 

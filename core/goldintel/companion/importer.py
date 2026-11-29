@@ -88,6 +88,24 @@ def _t_ms(v) -> int | None:
     return t * 1000 if t and t > 0 else None
 
 
+STATE_SKEW_MS = 5 * 60_000          # a state record may be this much newer than its file's savedAt
+STORED_FUTURE_MS = 86_400_000       # a stored state time this far past now is a bad stamp: ignored (GB-074)
+
+
+def _state_cap(ctx) -> int:
+    """The newest time a state record (inventory, own auctions, gear) of this file can honestly have:
+    the file's savedAt (+ skew), else now + 1 day (GB-074: one future-dated record froze that state
+    for good, every later correct save being "older")."""
+    saved = _t_ms(getattr(ctx, "saved", None)) if ctx is not None else None
+    return saved + STATE_SKEW_MS if saved else now_ms() + STORED_FUTURE_MS
+
+
+def _stored_t(v) -> int:
+    """A stored state time, or 0 when it lies in the future (left by an old bad stamp)."""
+    v = v or 0
+    return 0 if v > now_ms() + STORED_FUTURE_MS else v
+
+
 def parse_scan_row(row: str):
     """'itemID,count,buyoutTotal,minBid,quality,level,itemString[,n]' -> dict (raises ValueError).
     n (addon 0.10.8+, scans marked merged=1): how many identical listings this row stands for;
@@ -518,7 +536,7 @@ def _import_one_character(ctx: _Ctx, key: str, c: dict) -> None:
     ctx.char_ids[key] = cid
     rep.characters += 1
     _import_character(repo, cid, c, rep, region, ctx.ruleset, faction, ctx)
-    _import_gear(repo, cid, c, rep)
+    _import_gear(repo, cid, c, rep, ctx)
     _import_mail(repo, cid, c, region, ctx.ruleset, rep, realm=ctx.realm(realm))
 
 
@@ -906,14 +924,15 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
         if t is None:
             missing("inventory")
             continue
+        t = min(t, _state_cap(ctx))           # GB-074
         if inv_seen is None:
             inv_seen = repo.get_setting("inventory.seen") or {}
         items = {int(i): int(q) for i, q in items_in.items() if _int(i) and _int(q, 0) > 0}
         sk = f"{cid}:{loc}"
         newest = repo.one("SELECT MAX(observed_at) t FROM inventory_snapshot WHERE character_id=? AND location=?",
                           (cid, loc))
-        newest_t = (newest or {}).get("t") or 0
-        seen_t = _int(inv_seen.get(sk), 0) or 0
+        newest_t = _stored_t((newest or {}).get("t"))
+        seen_t = _stored_t(_int(inv_seen.get(sk), 0))
         if max(newest_t, seen_t) > t:
             older("inventory")              # an older file: not the current state (GI-032)
             if items and newest_t >= seen_t:
@@ -937,9 +956,10 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
             if t is None:
                 missing("own auctions")
                 continue
+            t = min(t, _state_cap(ctx))       # GB-074
             sk = f"{cid}:{house}"
-            last = max(_int(seen.get(sk), 0) or 0, (repo.one(
-                "SELECT IFNULL(MAX(seen_at),0) t FROM own_auction WHERE character_id=? AND house=?", (cid, house)) or {}).get("t") or 0)
+            last = max(_stored_t(_int(seen.get(sk), 0)), _stored_t((repo.one(
+                "SELECT IFNULL(MAX(seen_at),0) t FROM own_auction WHERE character_id=? AND house=?", (cid, house)) or {}).get("t")))
             if last > t:
                 older("own auctions")       # an older file must not bring back auctions that are gone (GI-032)
                 continue
@@ -1022,14 +1042,14 @@ def parse_item_link(link: str) -> dict:
     return out
 
 
-def _import_gear(repo: SQLiteRepository, cid: int, c: dict, rep: ImportReport) -> None:
+def _import_gear(repo: SQLiteRepository, cid: int, c: dict, rep: ImportReport, ctx=None) -> None:
     """Equipped items per slot and talent points per tree (addon Gear.lua), for Upgrades for you.
-    Each is replaced only by a newer snapshot."""
+    Each is replaced only by a newer snapshot (times capped at the file's savedAt: GB-074)."""
     g = c.get("gear")
     if isinstance(g, dict) and _int(g.get("t")):
-        t = _ms(g["t"])
+        t = min(_ms(g["t"]), _state_cap(ctx))
         have = repo.one("SELECT MAX(observed_at) t FROM character_gear WHERE character_id=?", (cid,))
-        if not have or have["t"] is None or t > have["t"]:
+        if not have or have["t"] is None or t > _stored_t(have["t"]):
             repo.conn.execute("DELETE FROM character_gear WHERE character_id=?", (cid,))
             for it in as_list(g.get("items")):
                 if not isinstance(it, dict):
@@ -1051,9 +1071,9 @@ def _import_gear(repo: SQLiteRepository, cid: int, c: dict, rep: ImportReport) -
                                   (lvl, cid, lvl))
     tl = c.get("talents")
     if isinstance(tl, dict) and _int(tl.get("t")):
-        t = _ms(tl["t"])
+        t = min(_ms(tl["t"]), _state_cap(ctx))
         have = repo.one("SELECT MAX(observed_at) t FROM character_talents WHERE character_id=?", (cid,))
-        if not have or have["t"] is None or t > have["t"]:
+        if not have or have["t"] is None or t > _stored_t(have["t"]):
             repo.conn.execute("DELETE FROM character_talents WHERE character_id=?", (cid,))
             for tab in as_list(tl.get("tabs")):
                 if isinstance(tab, dict) and _int(tab.get("i")):

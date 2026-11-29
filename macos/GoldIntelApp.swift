@@ -68,8 +68,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSApp.activate(ignoringOtherApps: true)
 
         showStatus("Starting Gold Intel…")
-        runPrelaunch()
-        waitForServer()
+        // GB-119: the prelaunch script may restart the service (kickstart -k); wait for it (up to
+        // 30 s) before polling /healthz, so the page never loads from the old service it then stops
+        runPrelaunch { [weak self] in self?.waitForServer() }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -77,12 +78,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     // MARK: service startup
 
     /// Runs the bundled prelaunch script (starts/restarts the service, offers addon updates).
-    func runPrelaunch() {
-        guard let script = Bundle.main.path(forResource: "prelaunch", ofType: "sh") else { return }
+    func runPrelaunch(then done: @escaping () -> Void) {
+        var finished = false
+        let finish = {                       // called on the main queue only: runs `done` once
+            if finished { return }
+            finished = true
+            done()
+        }
+        guard let script = Bundle.main.path(forResource: "prelaunch", ofType: "sh") else { finish(); return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
         p.arguments = [script, "--prepare"]
-        try? p.run()
+        p.terminationHandler = { _ in DispatchQueue.main.async { finish() } }
+        do { try p.run() } catch { finish(); return }
+        // the script can wait for an answer (addon update dialog): don't hold the window for it
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { finish() }
     }
 
     func waitForServer() {

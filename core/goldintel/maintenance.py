@@ -5,8 +5,14 @@
 - Raw listings older than RETENTION_DAYS (default 21) are deleted; Blizzard snapshots after 4 days
   (GOLDINTEL_BLIZZARD_RETENTION_DAYS): they're paired for demand when imported. Daily aggregates (price_daily) are
   kept forever, so charts, 30-day medians and trends are unaffected; demand estimates use 7 days.
-Deletes run in small chunks so the dashboard keeps answering while they run.
+Deletes run in small chunks (at most DELETE_SLICE_ROWS rows per transaction, GB-051) so the dashboard
+keeps answering while they run. A database with auto_vacuum=INCREMENTAL (every new one, decision 12;
+an existing one after Settings -> Compact) gets the freed pages back after each prune.
 A database backup is written before Compact and once a day (goldintel/backup.py).
+
+Clock sanity (GB-011): retention is measured from min(now, newest data + CLOCK_SLACK_MS), so a clock
+that runs ahead never deletes the newest listings; a recorded run in the future (the clock was
+corrected backwards) counts as "due now", so maintenance, statistics and the daily backup resume.
 """
 from __future__ import annotations
 
@@ -21,6 +27,10 @@ log = logging.getLogger("goldintel.maintenance")
 DAY_MS = 86_400_000
 PROVISIONAL_KEEP_MS = 6 * 3_600_000
 EVERY_MS = 3_600_000
+DELETE_SLICE_ROWS = 20_000                 # rows per delete transaction (one short write turn each)
+FULL_PASS_MS = 7 * DAY_MS                  # an unbounded retention pass this often (GB-092)
+CLOCK_SLACK_MS = DAY_MS                    # retention never reaches past the newest data by more than this
+INCREMENTAL_VACUUM_PAGES = 2_000           # pages returned to the disk per write turn (~8 MB at 4 KB pages)
 
 
 def retention_days() -> int:
@@ -37,49 +47,89 @@ def blizzard_retention_days() -> int:
         return 4
 
 
-def _delete_batches(repo: SQLiteRepository, where: str, params: tuple) -> int:
-    """Delete the raw rows of whole import batches (uses the batch index, never a table scan)."""
+def _delete_batches(repo: SQLiteRepository, where: str, params: tuple, *, slice_rows: int | None = None) -> int:
+    """Delete the raw rows of whole import batches (uses the batch index, never a table scan), in
+    transactions of at most `slice_rows` rows (GB-051: one chunk of 50 Blizzard snapshots used to be
+    4.4 M rows in a single 16 s write that no save could get past)."""
+    slice_rows = slice_rows or DELETE_SLICE_ROWS
     ids = [r["batch_id"] for r in repo.query(f"SELECT batch_id FROM ingest_batch WHERE {where}", params)]
     total = 0
-    for i in range(0, len(ids), 50):
-        chunk = ids[i:i + 50]
-        with background("maintenance: prune", conn=repo.conn):   # one short turn per chunk: your saves go first
-            cur = repo.conn.execute(f"DELETE FROM auction_observation WHERE batch_id IN ({','.join('?' * len(chunk))})",
-                                    chunk)
-            repo.commit()                               # short transactions: the dashboard keeps answering
-        total += cur.rowcount
+    for bid in ids:
+        while True:
+            with background("maintenance: prune", conn=repo.conn):   # one short turn per slice: your saves go first
+                cur = repo.conn.execute(
+                    "DELETE FROM auction_observation WHERE rowid IN (SELECT rowid FROM auction_observation "
+                    "WHERE batch_id=? LIMIT ?)", (bid, slice_rows))
+                repo.commit()                           # short transactions: the dashboard keeps answering
+            total += max(0, cur.rowcount)
+            if cur.rowcount < slice_rows:
+                break
     return total
+
+
+def _newest_data(repo: SQLiteRepository, now: int) -> int | None:
+    r = repo.conn.execute("SELECT MAX(observed_at) FROM ingest_batch").fetchone()
+    return r[0] if r and r[0] else None
+
+
+def effective_now(repo: SQLiteRepository, now: int) -> int:
+    """The time retention is measured from: never more than CLOCK_SLACK_MS past the newest data
+    (GB-011: a clock a year ahead used to delete every raw listing in one run)."""
+    newest = _newest_data(repo, now)
+    if newest is None:
+        return now
+    return min(now, max(newest, 0) + CLOCK_SLACK_MS)
 
 
 def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False) -> dict:
     now = now or now_ms()
     last = repo.get_setting("maintenance") or {}
-    if not force and now - (last.get("at") or 0) < EVERY_MS and not repo.get_setting("db.compact_requested"):
+    last_at = last.get("at") or 0
+    clock_back = last_at > now + 5 * 60_000            # recorded in the future: the clock was corrected
+    if clock_back:
+        log.warning("maintenance: the last run is recorded %.1f h in the future (the clock was wrong); "
+                    "running now", (last_at - now) / 3_600_000)
+    if not force and not clock_back and now - last_at < EVERY_MS and not repo.get_setting("db.compact_requested"):
         return last
-    since = last.get("pruned_until", 0) - DAY_MS       # look back a day in case batches arrived late
+    ref = effective_now(repo, now)
+    if ref < now - CLOCK_SLACK_MS:
+        log.info("maintenance: the newest data is %.1f days old: raw listings kept relative to it",
+                 (now - ref) / DAY_MS)
+    pruned_until = min(last.get("pruned_until", 0), ref) if clock_back else last.get("pruned_until", 0)
+    full_at = last.get("full_at") or 0
+    full = force or full_at > now or now - full_at >= FULL_PASS_MS or clock_back
+    since = 0 if full else pruned_until - DAY_MS       # look back a day in case batches arrived late
     keep_days = retention_days()
-    cutoff = now - keep_days * DAY_MS
+    cutoff = ref - keep_days * DAY_MS
     removed_prov = _delete_batches(
         repo, "market_id IN (SELECT market_id FROM market WHERE provisional=1) AND observed_at < ? "
-              "AND observed_at >= ?", (now - PROVISIONAL_KEEP_MS, since if last.get("prov_done") else 0))
-    removed_old = _delete_batches(repo, "observed_at < ? AND observed_at >= ?", (cutoff, max(0, since - keep_days * DAY_MS)))
+              "AND observed_at >= ?", (ref - PROVISIONAL_KEEP_MS, since if last.get("prov_done") and not full else 0))
+    # the full pass (GB-092) skips batches whose rows are gone already (an index probe each)
+    has_rows = " AND EXISTS (SELECT 1 FROM auction_observation o WHERE o.batch_id=ingest_batch.batch_id)" if full else ""
+    removed_old = _delete_batches(repo, "observed_at < ? AND observed_at >= ?" + has_rows,
+                                  (cutoff, 0 if full else max(0, since - keep_days * DAY_MS)))
     # Blizzard snapshots are only needed raw to pair them for demand (done at import) and for a
     # few days of re-rollups: an hour of a big house is ~250k rows
-    bz_cut = now - blizzard_retention_days() * DAY_MS
-    removed_old += _delete_batches(repo, "source='blizzard_api' AND observed_at < ? AND observed_at >= ?",
-                                   (bz_cut, max(0, since - keep_days * DAY_MS)))
-    today = int(now // DAY_MS)
+    bz_cut = ref - blizzard_retention_days() * DAY_MS
+    removed_old += _delete_batches(repo, "source='blizzard_api' AND observed_at < ? AND observed_at >= ?" + has_rows,
+                                   (bz_cut, 0 if full else max(0, since - keep_days * DAY_MS)))
+    today = int(ref // DAY_MS)
     _tail_prune(repo, today)
     out = {"at": now, "removed_provisional": removed_prov, "removed_old": removed_old, "retention_days": keep_days,
-           "pruned_until": now, "prov_done": True}
+           "pruned_until": ref, "prov_done": True, "full_at": now if full else full_at}
+    if ref != now:
+        out["clock_clamped_to"] = ref
     if removed_prov or removed_old:
         log.info("maintenance: %s", out)
+        freed = incremental_vacuum(repo)
+        if freed:
+            out["freed_pages"] = freed
     # Query statistics: without them SQLite guesses which index to use and some pages read far more
     # than they need. Full stats weekly (a few seconds, sampled), PRAGMA optimize in between.
     last_an = repo.get_setting("db.analyzed_at") or 0
     try:
         with background("maintenance: statistics", conn=repo.conn):
-            if now - last_an > 7 * DAY_MS or not _has_stats(repo):
+            if now - last_an > 7 * DAY_MS or last_an > now + 5 * 60_000 or not _has_stats(repo):
                 analyze(repo)
                 repo.set_setting("db.analyzed_at", now)
             elif removed_prov or removed_old:
@@ -98,6 +148,30 @@ def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False
         repo.commit()
     _set_if_changed(repo, "maintenance", out)
     return out
+
+
+def incremental_vacuum(repo: SQLiteRepository, *, max_turns: int = 200) -> int:
+    """Return free pages to the disk on a database with auto_vacuum=INCREMENTAL (decision 12), a
+    bounded number of pages per write turn. Nothing on other databases. Returns pages freed."""
+    try:
+        if repo.conn.execute("PRAGMA auto_vacuum").fetchone()[0] != 2:
+            return 0
+    except Exception:  # noqa: BLE001
+        return 0
+    freed = 0
+    for _ in range(max_turns):
+        before = repo.conn.execute("PRAGMA freelist_count").fetchone()[0]
+        if not before:
+            break
+        with background("maintenance: return free space", conn=repo.conn):
+            repo.conn.execute(f"PRAGMA incremental_vacuum({INCREMENTAL_VACUUM_PAGES})").fetchall()
+            if repo.conn.in_transaction:
+                repo.conn.commit()
+        after = repo.conn.execute("PRAGMA freelist_count").fetchone()[0]
+        freed += max(0, before - after)
+        if after >= before:
+            break
+    return freed
 
 
 def _set_if_changed(repo, key: str, value) -> None:
@@ -135,13 +209,18 @@ def _has_stats(repo: SQLiteRepository) -> bool:
 
 
 def analyze(repo: SQLiteRepository) -> float:
-    """Collect query statistics (sampled: seconds even on a big database)."""
+    """Collect query statistics (sampled: seconds even on a big database). The first ANALYZE creates
+    sqlite_stat1, which changes the schema cookie: the "already migrated" stamp is renewed (GB-094),
+    so the next process doesn't migrate (and back up) again."""
     import time as _t
     t = _t.monotonic()
     repo.commit()
+    was_current = repo.path != ":memory:" and repo.schema_is_current()
     repo.conn.execute("PRAGMA analysis_limit = 1000")
     repo.conn.execute("ANALYZE")
     repo.conn.commit()
+    if was_current and not repo.schema_is_current():
+        repo.stamp_schema()
     return round(_t.monotonic() - t, 1)
 
 
@@ -181,10 +260,30 @@ def compact_database(repo: SQLiteRepository, now: int) -> dict:
         if disk < before["size_mb"] * 1.2:
             out["vacuum"] = f"skipped: needs about {round(before['size_mb'] * 1.2)} MB free disk, {round(disk)} MB free"
         else:
+            # GB-023: every write of this process stops first (background turns are paused; worker
+            # cycles in flight finish), the VACUUM runs in the write turn, and it waits for a writer
+            # of another process rather than failing after 60 s. Writes that arrive meanwhile queue
+            # (user saves) or retry while the pause lasts (settings: AppRepoMixin.set_setting).
+            q = WRITER.quiesce()
+            if q["busy"]:
+                out["vacuum_waited_for"] = q["busy"]
             t = _t.monotonic()
-            with background("compact: vacuum", conn=repo.conn):
-                repo.conn.execute("VACUUM")
-                repo.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            from .db.repository import exclusive_activity
+            was_current = repo.schema_is_current()
+            with background("compact: vacuum", conn=repo.conn), exclusive_activity("VACUUM (Compact)"):
+                repo.conn.execute("PRAGMA busy_timeout = 600000")
+                try:
+                    if repo.conn.execute("PRAGMA auto_vacuum").fetchone()[0] != 2:
+                        # decision 12: an existing database switches to incremental only here, in a
+                        # Compact you started (the VACUUM below rewrites the file anyway)
+                        repo.conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
+                        out["auto_vacuum"] = "incremental"
+                    repo.conn.execute("VACUUM")
+                    repo.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                finally:
+                    repo.conn.execute("PRAGMA busy_timeout = 60000")
+            if was_current and not repo.schema_is_current():
+                repo.stamp_schema()
             out["vacuum_s"] = round(_t.monotonic() - t, 1)
             out["steps"].append("vacuum")
         repo.set_setting("db.analyzed_at", now)

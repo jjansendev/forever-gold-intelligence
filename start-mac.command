@@ -1,6 +1,6 @@
 #!/bin/bash
 # Gold Intel — double-click to start on macOS.
-# Starts the dashboard and the SavedVariables watcher, opens your browser, and stops both
+# Starts the dashboard with its SavedVariables watcher, opens your browser, and stops it
 # when you close this window or press Ctrl-C. Written for macOS's bash 3.2 (no bash 4 features).
 #
 # Optional overrides (export before running, or edit here):
@@ -153,17 +153,18 @@ if [ "$(port_busy "$PORT")" = "busy" ]; then
   fail "Port $PORT is used by another program. Set GOLDINTEL_PORT to another number and try again."
 fi
 
-"$PY" -m goldintel.cli serve --host 127.0.0.1 --port "$PORT" &
-PIDS="$PIDS $!"
-
+# The server's own watcher (serve --watch: companion/autowatch.py) imports every WoW account's
+# GoldIntel.lua, waits for WoW to finish writing a file and retries a half-written one (GB-040; the
+# separate `cli watch` process stopped for good at the first half-written save).
+[ -n "$WOW" ] && [ -d "$WOW" ] && export GOLDINTEL_WOW_DIR="$WOW"
 if [ -n "$SV" ]; then
-  say "Watching: $SV"
+  say "Watching: $SV (and the other accounts' files in the same WoW folder)"
   [ -f "$SV" ] || say "(It doesn't exist yet: log in with the addon enabled, then log out or /reload.)"
-  "$PY" -m goldintel.cli watch "$SV" &
-  PIDS="$PIDS $!"
 else
-  say "No SavedVariables to watch; dashboard only. You can still import files under Settings."
+  say "No SavedVariables found yet; the dashboard watches for it. You can still import files under Settings."
 fi
+"$PY" -m goldintel.cli serve --host 127.0.0.1 --port "$PORT" --watch &
+PIDS="$PIDS $!"
 
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
   if healthy "$PORT"; then break; fi

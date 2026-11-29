@@ -3,6 +3,7 @@ accepted, rejected or ignored as duplicate. Nothing is dropped silently."""
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 from typing import Callable
 
 from ..db.repository import Repository, now_ms
@@ -98,9 +99,20 @@ class IngestService:
         from ..writer import background
         conn = getattr(self.repo, "conn", None)
         with background(f"{source} snapshot", conn=conn):     # one write turn: your saves queue ahead (P4-01)
-            res = self.repo.write_batch(source=source, content_sha256=sha, market_id=market_id,
-                                        observed_at=ts, complete=is_complete, observations=good,
-                                        rejections=rejections, note=note, scope=scope)
+            # GB-097: the duplicate check again inside the turn (another importer may have stored the same
+            # payload since the check above), and a UNIQUE(content_sha256) race is a duplicate, not an error
+            existing = self.repo.batch_exists(sha)
+            if existing is not None:
+                return BatchResult(existing, 0, 0, 0, True, "duplicate")
+            try:
+                res = self.repo.write_batch(source=source, content_sha256=sha, market_id=market_id,
+                                            observed_at=ts, complete=is_complete, observations=good,
+                                            rejections=rejections, note=note, scope=scope)
+            except sqlite3.IntegrityError as e:
+                existing = self.repo.batch_exists(sha) if "content_sha256" in str(e) or "UNIQUE" in str(e) else None
+                if existing is None:
+                    raise
+                return BatchResult(existing, 0, 0, 0, True, "duplicate")
         if res.batch_id and not res.duplicate_batch and hasattr(self.repo, "conn"):
             from ..writer import defer_snapshot_pairing
             if defer_snapshot_pairing(self.repo, res.batch_id):     # after the commit, on the job thread (P4-01)

@@ -165,25 +165,44 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def serve_safely(db: str, host: str, port: int, watch: bool = False) -> int:
-    """`serve` with the safety steps around it (GI-020, GI-007): the post-update guard, a restore
-    asked for in Settings, a check that the database opens (else the recovery page, not a crash
-    and a restart loop), one server per database, then the app."""
+    """`serve` with the safety steps around it (GI-020, GI-007): one server per database (an atomic
+    lock on the pidfile, taken FIRST and held for the life of the process: GB-020/GB-022), the
+    post-update guard, a restore asked for in Settings, leftovers of an interrupted backup, a check
+    that the database opens and migrates (else the recovery page, not a crash and a restart loop),
+    then the app. Every entry point (`cli serve`, `python -m goldintel.api.server`) comes here."""
+    from . import instance
+    before = instance.read_pid(db)                    # read before the lock rewrites the file
+    other = instance.acquire(db)
+    if other is None and before is not None and _alive_goldintel(before):
+        other = before                                # an older version's server (its pidfile has no lock)
+    if other is not None:
+        instance.release(db)
+        print(f"Gold Intel is already running for this database (process {other or '?'}); "
+              f"not starting a second copy.")
+        return 0
+    try:
+        return _serve_locked(db, host, port, watch)
+    finally:
+        instance.release(db)
+
+
+def _serve_locked(db: str, host: str, port: int, watch: bool) -> int:
     from . import appupdate, backup
+    log = logging.getLogger("goldintel")
     if appupdate.git_mode():
         appupdate.guard_on_start(db)                  # rolls back and restarts after repeated failed starts
     res = backup.apply_pending_restore(db)
     if res:
-        logging.getLogger("goldintel").warning("restore: %s", res)
-    other = other_server(db)
-    if other:
-        print(f"Gold Intel is already running for this database (process {other}); not starting a second copy.")
-        return 0
-    problem = backup.startup_check(db)
-    if problem:
+        log.warning("restore: %s", res)
+    if backup.clean_partials(db):                     # an interrupted backup's copy (GB-009)
+        log.info("removed the leftovers of an interrupted backup")
+    while True:
+        problem = backup.startup_check(db) or open_check(db)
+        if not problem:
+            break
         from . import recovery
         if not recovery.run(db, host, port, problem, os.environ.get("GOLDINTEL_API_TOKEN")):
             return 0
-    claim_pidfile(db)
     if appupdate.git_mode():
         appupdate.watch_health(db, port)              # the update is confirmed once /healthz answers
     from .api.server import serve
@@ -194,7 +213,7 @@ def serve_safely(db: str, host: str, port: int, watch: bool = False) -> int:
     print(f"Gold Intel dashboard: http://{host}:{port}/  (open it with: python -m goldintel.cli open-dashboard)")
     srv.serve_forever()
     res = shutdown.drain(srv)
-    logging.getLogger("goldintel").info("stopped: %s", res)
+    log.info("stopped: %s", res)
     srv.server_close()
     return 0
 
@@ -234,10 +253,29 @@ def _installed_db() -> str | None:
     return str(p) if p is not None and p.exists() else None
 
 
+def open_check(db: str) -> dict | None:
+    """Open (and so migrate) the database once before the app starts. A migration that can't run
+    (no backup possible: GB-093; a table rebuild that fails: GB-024) is a recovery-page problem,
+    not a crash on every start."""
+    if db == ":memory:":
+        return None
+    import sqlite3
+    from .db.repository import MigrationBlocked
+    try:
+        SQLiteRepository(db).close()
+    except MigrationBlocked as e:
+        return {"error": str(e), "kind": "migration_blocked", "can_continue": True}
+    except (sqlite3.DatabaseError, RuntimeError) as e:
+        if "locked" in str(e).lower() or "busy" in str(e).lower():
+            return None                                # another process is writing: not a damaged database
+        return {"error": f"the database could not be updated to this version: {e}", "kind": "migration_failed"}
+    return None
+
+
 # ── one server per database (P6-06) ───────────────────────────────────────
 def _pidfile(db: str) -> Path:
-    p = Path(db).resolve()
-    return p.with_name(p.name + ".pid")
+    from .instance import pidfile
+    return pidfile(db)
 
 
 def _alive_goldintel(pid: int) -> bool:
@@ -263,20 +301,19 @@ def _alive_goldintel(pid: int) -> bool:
 def other_server(db: str) -> int | None:
     if db == ":memory:":
         return None
-    try:
-        pid = int(_pidfile(db).read_text().split()[0])
-    except (OSError, ValueError, IndexError):
+    from . import instance
+    if instance.locked_by_other(db):
+        return instance.read_pid(db) or 0
+    pid = instance.read_pid(db)
+    if pid is None:
         return None
     return pid if _alive_goldintel(pid) else None
 
 
 def claim_pidfile(db: str) -> None:
-    if db == ":memory:":
-        return
-    try:
-        _pidfile(db).write_text(f"{os.getpid()}\n")
-    except OSError:
-        pass
+    """Kept for callers of the old API: takes the instance lock (instance.acquire)."""
+    from . import instance
+    instance.acquire(db)
 
 
 # ── selftest (run by an update on the new code, in a child process) ───────
@@ -309,7 +346,9 @@ def selftest(db: str) -> int:
             out["checks"]["database"] = f"{e}"
             ok = False
     for k in ("GOLDINTEL_EVERLOOT", "GOLDINTEL_AHFYI_BACKFILL", "GOLDINTEL_GUIDES_FEED", "GOLDINTEL_HUB_WORKER",
-              "GOLDINTEL_ALERTS", "GOLDINTEL_QUESTDB", "GOLDINTEL_WARM", "GOLDINTEL_GIT_UPDATES"):
+              "GOLDINTEL_ALERTS", "GOLDINTEL_QUESTDB", "GOLDINTEL_WARM", "GOLDINTEL_GIT_UPDATES",
+              "GOLDINTEL_ADDON_DATA", "GOLDINTEL_MAINTENANCE", "GOLDINTEL_REKEY_VARIANTS",
+              "GOLDINTEL_UPDATE_CHECK", "GOLDINTEL_AUTOWATCH"):   # nothing may touch the real WoW folder (GB-140)
         os.environ[k] = "0"
     for k in ("BLIZZARD_CLIENT_ID", "BLIZZARD_CLIENT_SECRET", "GOLDINTEL_APP_VERSION"):
         os.environ.pop(k, None)

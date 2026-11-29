@@ -107,7 +107,7 @@ class App:
         self._recent: "collections.OrderedDict" = collections.OrderedDict()
         self._inflight: dict = {}
         self._refreshing: set = set()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()                 # re-entrant: _store calls _touch under it (GB-110)
         self.warmer = None
         self.routes: list[tuple[str, re.Pattern, callable]] = []
         r = self.route
@@ -456,7 +456,8 @@ class App:
     warm_process = None                 # api/warmproc.WarmProcess when pages are pre-built in a child
 
     def _invalidate(self) -> None:
-        self._cache.clear()
+        with self._lock:                                 # GB-110: never mutate the LRU outside its lock
+            self._cache.clear()
         from ..services import bump_settings_epoch
         bump_settings_epoch()
         if self.warmer:
@@ -560,17 +561,19 @@ class App:
             ev.set()
 
     def _touch(self, key) -> None:
-        try:
-            self._cache.move_to_end(key)
-        except (KeyError, AttributeError):
-            pass
+        with self._lock:                                 # GB-110: _store iterates the LRU under this lock
+            try:
+                self._cache.move_to_end(key)
+            except (KeyError, AttributeError):
+                pass
 
     def _store(self, key, fp, compute):
         started = time.time()
         out = compute()
         size = _approx_size(out)
         if size > self.CACHE_ITEM_MAX_BYTES:              # too big to keep: computed, served, not cached
-            self._cache.pop(key, None)
+            with self._lock:
+                self._cache.pop(key, None)
             return out
         with self._lock:
             self._cache[key] = (fp, time.monotonic(), out, started)
@@ -623,6 +626,9 @@ class App:
         st["workers"] = supervisor.status()          # heartbeat, last error, state per background worker
         st["workers_down"] = supervisor.problems()
         st["writer"] = WRITER.status()               # who writes now, who waits, paused for Compact
+        if App.db_path and App.db_path != ":memory:":
+            from .. import backup as _bk
+            st["pre_migrate_skipped"] = _bk.pre_migrate_skipped(App.db_path)   # GB-093: sticky until a good backup
         st["warm_process"] = self.warm_process.status() if self.warm_process else None
         return st
 
@@ -881,13 +887,14 @@ class App:
         vals = [int(d[k]) for k in ("orange", "yellow", "green", "grey")]
         if not vals[0] <= vals[1] <= vals[2] <= vals[3]:
             raise ApiError(400, "bands must satisfy orange <= yellow <= green <= grey")
-        with self.write_lock:
+        def write() -> None:                   # GB-098: the override and the recipe in ONE transaction
             ov = s.repo.get_setting("recipe_band_overrides") or {}
             ov[str(int(rid))] = vals
-            s.repo.set_setting("recipe_band_overrides", ov)
+            s.repo.conn.execute("INSERT INTO user_setting (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE "
+                                "SET value=excluded.value", ("recipe_band_overrides", json.dumps(ov)))
             s.repo.conn.execute("UPDATE recipe SET skill_orange=?, skill_yellow=?, skill_green=?, skill_grey=? "
                                 "WHERE recipe_id=?", (*vals, int(rid)))
-            s.repo.commit()
+        self._user_write(s, write, "skill colours")
         return {"ok": True}
 
     def world(self, s, q, b):
@@ -1327,9 +1334,10 @@ class App:
 
     def test_notify(self, s, q, b):
         from ..alerts import notify
-        s.repo.conn.execute("INSERT OR REPLACE INTO deal_alert (alert_key, kind, title, detail, created_at) "
-                            "VALUES ('test','test','Test alert','Notifications from Gold Intel are working.',?)",
-                            (self.clock(),))
+        self._user_write(s, lambda: s.repo.conn.execute(          # GB-098: under the write lock, retried
+            "INSERT OR REPLACE INTO deal_alert (alert_key, kind, title, detail, created_at) "
+            "VALUES ('test','test','Test alert','Notifications from Gold Intel are working.',?)",
+            (self.clock(),)), "test alert")
         sent = notify(s.repo, [{"alert_key": "test", "title": "Test alert",
                                 "detail": "Notifications from Gold Intel are working."}])
         return {"sent": sent}
@@ -1757,8 +1765,7 @@ class App:
         mk = b.get("market") if isinstance(b.get("market"), str) and s.repo.get_market(b["market"]) else None
         items = s.repo.get_setting("cart") or []
         res = recheck(s, items, market_hint=mk, now=s.clock(), threshold=th, stale_h=stale_h)
-        s.repo.set_setting("cart.check", res)
-        s.repo.commit()
+        self._user_write(s, lambda: set_settings_atomic(s.repo, {"cart.check": res}), "cart re-check")   # GB-098/GAP-010
         view = cart_view(s.repo)
         view["recheck"] = {"at": s.clock(), "threshold": th, "stale_h": stale_h, "lines": len(res),
                            "flagged": sum(1 for r in res.values() if set(r["flags"]) - {"vendor"})}
@@ -1809,13 +1816,12 @@ class App:
                 if spec not in (cur, DEFAULT_REPO) and b.get("confirm") is not True:
                     raise ApiError(409, f"Confirm the change: Gold Intel would import prices, item names and recipes from {spec}. "
                                         "Use only a data repo you trust.")
-                s.repo.set_setting("hub.repo", spec)
-                s.repo.set_setting("hub.imported", [])
-                s.repo.set_setting("hub.items_sha", None)
+                self._user_write(s, lambda: set_settings_atomic(       # GB-098: the three together or none
+                    s.repo, {"hub.repo": spec, "hub.imported": [], "hub.items_sha": None}), "data repo")
             s.repo.commit()
         if "all_houses" in b:              # import houses you don't trade on too (sources/hub.py HouseFilter)
-            s.repo.set_setting("hub.all_houses", bool(b["all_houses"]))
-            s.repo.commit()
+            self._user_write(s, lambda: set_settings_atomic(s.repo, {"hub.all_houses": bool(b["all_houses"])}),
+                             "data repo houses")
         result = None
         if b.get("sync_now") and App.hub_worker is not None:
             result = App.hub_worker.run_now()
@@ -1832,9 +1838,9 @@ class App:
             s.repo.commit()
         started = False
         if d.get("run_now") and App.db_path:
-            threading.Thread(target=sync_once, args=(App.db_path,), name="goldintel-own-sync", daemon=True).start()
-            started = True
-        return {**self.own_sync_status(s, q, None), "started": started}
+            started = _start_own_sync_now(App.db_path)      # GB-120: one at a time, however often you click
+        return {**self.own_sync_status(s, q, None), "started": started,
+                **({"already_running": True} if d.get("run_now") and not started else {})}
 
     def trigger_everloot(self, s, q, b):
         if App.everloot_worker is None:
@@ -2605,6 +2611,25 @@ def own_sync_once(repo, client, now) -> dict:
 
 
 _sync_thread: threading.Thread | None = None
+_OWN_SYNC_NOW = threading.Lock()                # "Run own sync now": held while that run lasts (GB-120)
+
+
+def _start_own_sync_now(db_path: str) -> bool:
+    """Start one "run now" sync unless one is still running. True if started."""
+    if not _OWN_SYNC_NOW.acquire(blocking=False):
+        return False
+
+    def run() -> None:
+        try:
+            sync_once(db_path)
+        finally:
+            _OWN_SYNC_NOW.release()
+    try:
+        threading.Thread(target=run, name="goldintel-own-sync", daemon=True).start()
+    except Exception:
+        _OWN_SYNC_NOW.release()
+        raise
+    return True
 
 
 def start_background_sync(db_path: str) -> threading.Thread | None:
@@ -2653,11 +2678,10 @@ def main() -> None:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     a = ap.parse_args()
-    from ..logsetup import configure as configure_logging
-    configure_logging(logging.INFO)
-    srv = serve(a.db, a.host, a.port)
-    print(f"Gold Intel dashboard: http://{a.host}:{a.port}/")
-    srv.serve_forever()
+    # GB-118: the same start/stop safety steps as `cli serve` (settings.env and Keychain, the instance
+    # lock, a pending restore, the start-up check and recovery page, the update guard, the SIGTERM drain)
+    from .. import cli
+    raise SystemExit(cli.main(["--db", a.db, "serve", "--host", a.host, "--port", str(a.port)]))
 
 
 if __name__ == "__main__":

@@ -95,9 +95,10 @@ python3 -m goldintel.cli sync-everloot                      # drops, vendors, po
 python3 -m goldintel.cli serve                              # http://127.0.0.1:8765/
 python3 -m goldintel.cli open-dashboard                     # opens it, signed in (one-time link; docs/SECURITY.md)
 ```
-Keep imports flowing while you play:
+Keep imports flowing while you play (the server watches every account's GoldIntel.lua and retries a
+half-written save; set `GOLDINTEL_WOW_DIR` or `GOLDINTEL_SV` if it isn't found by itself):
 ```bash
-python3 -m goldintel.cli watch ".../SavedVariables/GoldIntel.lua"
+python3 -m goldintel.cli serve --watch
 ```
 Schedule `sync-blizzard` hourly with cron or Task Scheduler. Blizzard's update cadence for Forever is not yet verified, so `status` shows the actual timestamps.
 

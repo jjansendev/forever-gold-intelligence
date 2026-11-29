@@ -7,11 +7,15 @@ consistent and compact. They are written beside the database, in `<name>-backups
     goldintel-20261128-153012-pre-update.db
 
 Made before an app update, before a schema migration, before Settings -> Compact, once a day by the
-maintenance worker, and on request (Settings -> Backups). The newest N are kept (default 5:
-setting `backup.keep` or GOLDINTEL_BACKUP_KEEP). Before writing, free disk is checked (the copy
-needs about the database's used size plus a reserve); when it is short the backup is skipped
-with a warning (logged and shown in Settings), never half-written: a copy is written as
-`*.partial` and renamed only when complete.
+maintenance worker, and on request (Settings -> Backups). The newest N are kept (default 5 for a
+database under 2 GB, 3 above: setting `backup.keep` or GOLDINTEL_BACKUP_KEEP). Before writing, free
+disk is checked (at least twice the database's used size plus 1 GB); when it is short the backup is
+skipped with a warning (logged and shown in Settings), never half-written: a copy is written as
+`*.partial` and renamed only when complete. Old backups are removed only after the new copy is in
+place and reads back (a failed copy never costs a restore point). Leftover `*.partial` files (an
+interrupted copy) are removed before the next backup and at start-up; they are never counted as backups.
+Backups whose name carries a time in the future (the clock was wrong) never count as "recent" and are
+rotated out first.
 
 At start-up `startup_check()` looks for a database that cannot be opened (random bytes, truncated
 file, failed `PRAGMA quick_check`). The CLI then serves a recovery page (goldintel.recovery)
@@ -36,7 +40,10 @@ from . import filemodes
 log = logging.getLogger("goldintel.backup")
 
 KEEP_DEFAULT = 5
-RESERVE_BYTES = 500 * 1024 * 1024          # leave this much free disk after a backup
+KEEP_BIG = 3                                # decision 3: databases of BIG_DB_BYTES or more keep 3
+BIG_DB_BYTES = 2 * 1024 ** 3
+RESERVE_BYTES = 1024 ** 3                   # free disk needed: 2 x the database's used size + 1 GB
+FUTURE_SLACK_MS = 3_600_000                 # a backup named more than this ahead of the clock is "future"
 PRE_MIGRATE_SKIP_S = 600                    # a backup this recent (e.g. the pre-update one) covers a migration
 DAILY_S = 86_400
 QUICK_CHECK_BUDGET_S = 10.0                 # longer than this at start-up: finish the check in the background
@@ -65,21 +72,41 @@ def _is_file_db(db_path) -> bool:
     return bool(db_path) and str(db_path) != ":memory:" and not str(db_path).startswith("file::memory")
 
 
-def keep_count(repo=None) -> int:
+def default_keep(db_bytes: int | None) -> int:
+    """Decision 3: 5 backups while the database is under 2 GB, 3 above (each is a full copy)."""
+    return KEEP_BIG if (db_bytes or 0) >= BIG_DB_BYTES else KEEP_DEFAULT
+
+
+def _db_bytes(db_path) -> int | None:
+    try:
+        return Path(db_path).stat().st_size if _is_file_db(db_path) else None
+    except OSError:
+        return None
+
+
+def keep_count(repo=None, db_path=None) -> int:
+    """How many backups to keep: GOLDINTEL_BACKUP_KEEP, else the setting `backup.keep`, else the
+    size-based default (default_keep)."""
     v = os.environ.get("GOLDINTEL_BACKUP_KEEP")
     if v is None and repo is not None:
         try:
             v = repo.get_setting("backup.keep")
         except Exception:  # noqa: BLE001 - no settings table yet
             v = None
+    if db_path is None and repo is not None:
+        db_path = getattr(repo, "path", None)
+    dflt = default_keep(_db_bytes(db_path) if db_path else None)
     try:
-        return max(1, min(50, int(v))) if v not in (None, "") else KEEP_DEFAULT
+        return max(1, min(50, int(v))) if v not in (None, "") else dflt
     except (TypeError, ValueError):
-        return KEEP_DEFAULT
+        return dflt
 
 
-def list_backups(db_path) -> list[dict]:
-    """Complete backups of this database, newest first."""
+def list_backups(db_path, now: float | None = None) -> list[dict]:
+    """Complete backups of this database, newest first. A backup whose name is dated in the future
+    (made while the clock was wrong) is flagged `future` and listed last, so it never counts as the
+    newest one and is the first to be rotated out (GB-011)."""
+    now_ms = (now if now is not None else time.time()) * 1000
     d = backup_dir(db_path)
     out = []
     try:
@@ -94,11 +121,92 @@ def list_backups(db_path) -> list[dict]:
             st = f.stat()
         except OSError:
             continue
-        created = int(time.mktime(time.strptime(m["ts"], "%Y%m%d-%H%M%S")) * 1000)
+        try:
+            created = int(time.mktime(time.strptime(m["ts"], "%Y%m%d-%H%M%S")) * 1000)
+        except (ValueError, OverflowError):
+            continue
+        future = created > now_ms + FUTURE_SLACK_MS
         out.append({"name": f.name, "reason": m["reason"], "bytes": st.st_size, "created_at": created,
-                    "mb": round(st.st_size / 1e6)})
-    out.sort(key=lambda b: (b["created_at"], b["name"]), reverse=True)
+                    "mb": round(st.st_size / 1e6), **({"future": True} if future else {})})
+    out.sort(key=lambda b: (not b.get("future"), b["created_at"], b["name"]), reverse=True)
     return out
+
+
+def list_partials(db_path) -> list[dict]:
+    """Leftovers of interrupted copies (`*.partial`, `*.partial-journal`, ...): never backups."""
+    out = []
+    try:
+        entries = list(backup_dir(db_path).iterdir())
+    except OSError:
+        return []
+    for f in entries:
+        if ".partial" in f.name and f.is_file():
+            try:
+                out.append({"name": f.name, "bytes": f.stat().st_size})
+            except OSError:
+                continue
+    return sorted(out, key=lambda b: b["name"])
+
+
+def clean_partials(db_path, *, skip: Path | None = None) -> list[str]:
+    """Delete the leftovers of interrupted copies (GB-009). Called before a backup (under the backup
+    lock) and at start-up. Returns the names removed."""
+    removed = []
+    for b in list_partials(db_path):
+        f = backup_dir(db_path) / b["name"]
+        if skip is not None and f.name.startswith(skip.name):
+            continue
+        try:
+            f.unlink()
+            removed.append(b["name"])
+        except OSError as e:
+            log.warning("backup: couldn't remove the leftover %s: %s", b["name"], e)
+    if removed:
+        log.warning("backup: removed %d leftover file(s) of an interrupted backup: %s", len(removed),
+                    ", ".join(removed)[:300])
+    return removed
+
+
+def recent_backup(db_path, max_age_s: float, now: float | None = None) -> dict | None:
+    """The newest complete backup made within the last `max_age_s` seconds (never one dated in the
+    future), whose file still looks like a whole SQLite database (GB-011: a stale or broken file is
+    never reported as a fresh restore point)."""
+    now = now if now is not None else time.time()
+    for b in list_backups(db_path, now=now)[:1]:
+        age = now * 1000 - b["created_at"]
+        if b.get("future") or age < -FUTURE_SLACK_MS or age > max_age_s * 1000:
+            return None
+        f = backup_dir(db_path) / b["name"]
+        try:
+            mtime_age = now - f.stat().st_mtime
+        except OSError:
+            return None
+        if mtime_age > max_age_s + 60 or mtime_age < -FUTURE_SLACK_MS / 1000:
+            return None                          # the name's time and the file disagree: not trusted
+        return b if _looks_complete(f) else None
+    return None
+
+
+def _looks_complete(f: Path) -> bool:
+    """Header, size against the header's page count, and a readable schema (cheap: no full check)."""
+    try:
+        with f.open("rb") as fh:
+            head = fh.read(100)
+        if len(head) < 100 or not head.startswith(HEADER):
+            return False
+        page_size = int.from_bytes(head[16:18], "big")
+        page_size = 65536 if page_size == 1 else page_size
+        pages = int.from_bytes(head[28:32], "big")
+        if head[24:28] == head[92:96] and pages and f.stat().st_size < pages * page_size:
+            return False
+        c = sqlite3.connect(f"file:{f}?mode=ro", uri=True)
+        try:
+            c.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+        finally:
+            c.close()
+        return True
+    except (OSError, sqlite3.Error):
+        return False
 
 
 def _write_status(db_path, **kv) -> None:
@@ -134,10 +242,45 @@ def busy() -> bool:
     return _LOCK.locked()
 
 
+# the copy in progress in this process: {"conn", "tmp", "reason", "since"} (shutdown can abort it)
+_RUNNING: dict = {}
+
+
+def wait_or_abort(timeout_s: float = 20.0, *, abort: bool = True, sleep=time.sleep) -> dict:
+    """Shutdown / update restart (GB-009): wait up to `timeout_s` for a running backup to finish;
+    if it is still running then (and `abort`), interrupt it: its partial file is removed by
+    create_backup's error path. {"state": "idle"|"finished"|"aborted"|"running", "waited_s"}."""
+    t0 = time.monotonic()
+    if not busy():
+        return {"state": "idle", "waited_s": 0.0}
+    while busy() and time.monotonic() - t0 < timeout_s:
+        sleep(0.1)
+    if not busy():
+        return {"state": "finished", "waited_s": round(time.monotonic() - t0, 1)}
+    if not abort:
+        return {"state": "running", "waited_s": round(time.monotonic() - t0, 1)}
+    conn = _RUNNING.get("conn")
+    log.warning("backup (%s) still running at shutdown: stopping it (its partial copy is removed)",
+                _RUNNING.get("reason"))
+    _RUNNING["aborted"] = True
+    if conn is not None:
+        try:
+            conn.interrupt()
+        except Exception as e:  # noqa: BLE001
+            log.warning("backup: couldn't interrupt the copy: %s", e)
+    t1 = time.monotonic()
+    while busy() and time.monotonic() - t1 < 10.0:
+        sleep(0.05)
+    return {"state": "aborted" if not busy() else "running", "waited_s": round(time.monotonic() - t0, 1)}
+
+
 # ── making one ───────────────────────────────────────────────────────────
 def create_backup(db_path, reason: str = "manual", *, keep: int | None = None, repo=None,
                   free_bytes=None, now: float | None = None) -> dict:
     """Write a rotating snapshot. Never raises: returns {"state": "ok"|"skipped"|"busy"|"error", ...}.
+    Order (GB-008): free-disk check (2 x used size + 1 GB, without counting backups that rotation
+    would remove), copy to `*.partial`, read it back, rename, and only then remove the oldest
+    backups beyond `keep`. A failure at any step leaves the existing backups as they were.
     `free_bytes` (a callable) and `now` are for tests."""
     reason = re.sub(r"[^a-z0-9-]", "-", reason.lower())[:24] or "manual"
     if not _is_file_db(db_path) or not Path(db_path).is_file() or Path(db_path).stat().st_size == 0:
@@ -145,33 +288,27 @@ def create_backup(db_path, reason: str = "manual", *, keep: int | None = None, r
     if not _LOCK.acquire(blocking=False):
         return {"state": "busy", "reason": "another backup is running"}
     t0 = time.monotonic()
+    tmp: Path | None = None
     try:
-        keep = keep or keep_count(repo)
+        keep = keep or keep_count(repo, db_path)
         d = backup_dir(db_path)
         d.mkdir(parents=True, exist_ok=True)
         filemodes.private_dir(d)                         # copies of the 0600 database: owner-only (GB-104)
+        clean_partials(db_path)                      # an interrupted copy's leftovers (GB-009)
         conn = sqlite3.connect(str(db_path), timeout=60)
         try:
             conn.execute("PRAGMA busy_timeout = 60000")
-            need = int(_used_bytes(conn) * 1.05) + RESERVE_BYTES
+            used = _used_bytes(conn)
+            need = 2 * used + RESERVE_BYTES
             free = (free_bytes or (lambda p: shutil.disk_usage(p).free))(d)
-            existing = list_backups(db_path)
-            drop = existing[keep - 1:] if len(existing) >= keep else []      # make room for the new one
-            reclaim = sum(b["bytes"] for b in drop)
-            if free + reclaim < need:
-                msg = (f"not enough free disk for a backup: needs about {need // 1_000_000} MB, "
-                       f"{free // 1_000_000} MB free")
+            if free < need:
+                msg = (f"not enough free disk for a backup: needs about {need // 1_000_000} MB "
+                       f"(twice the database plus 1 GB), {free // 1_000_000} MB free")
                 log.warning("backup (%s) skipped: %s", reason, msg)
                 res = {"state": "skipped", "reason": "low_disk", "detail": msg, "at": int(time.time() * 1000),
                        "for": reason, "need_mb": need // 1_000_000, "free_mb": free // 1_000_000}
                 _write_status(db_path, last=res)
                 return res
-            for b in drop:
-                try:
-                    (d / b["name"]).unlink()
-                    log.info("backup: removed old backup %s (keeping %d)", b["name"], keep)
-                except OSError as e:
-                    log.warning("backup: couldn't remove %s: %s", b["name"], e)
             stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now if now is not None else time.time()))
             name = f"{Path(db_path).resolve().stem}-{stamp}-{reason}.db"
             final = d / name
@@ -183,34 +320,55 @@ def create_backup(db_path, reason: str = "manual", *, keep: int | None = None, r
             tmp.unlink(missing_ok=True)
             filemodes.create_private_empty(tmp)
             log.info("backup (%s): writing %s", reason, final.name)
+            _RUNNING.clear()
+            _RUNNING.update({"conn": conn, "tmp": tmp, "reason": reason, "since": time.time()})
             conn.execute("VACUUM INTO ?", (str(tmp),))
         finally:
+            _RUNNING.pop("conn", None)
             conn.close()
-        chk = sqlite3.connect(str(tmp))
-        try:
-            ok = chk.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()[0] >= 0
-        finally:
-            chk.close()
-        if not ok:
+        if _RUNNING.get("aborted"):
+            raise RuntimeError("stopped at shutdown")
+        if not _looks_complete(tmp):
             raise RuntimeError("the backup copy could not be read back")
         os.replace(tmp, final)
+        tmp = None
+        removed = _rotate(db_path, keep, final.name, now)
         secs = round(time.monotonic() - t0, 1)
         res = {"state": "ok", "name": final.name, "bytes": final.stat().st_size, "seconds": secs,
-               "at": int(time.time() * 1000), "for": reason}
+               "at": int(time.time() * 1000), "for": reason, "keep": keep, "removed": removed}
         log.info("backup (%s): %s, %d MB in %.1fs", reason, final.name, res["bytes"] // 1_000_000, secs)
         _write_status(db_path, last=res, last_ok=res)
         return res
     except Exception as e:  # noqa: BLE001 - a failed backup must never take the app down
-        try:
-            tmp.unlink(missing_ok=True)          # type: ignore[possibly-undefined]
-        except (NameError, OSError):
-            pass
+        for f in ([tmp, Path(str(tmp) + "-journal")] if tmp is not None else []):
+            try:
+                f.unlink(missing_ok=True)
+            except OSError:
+                pass
         log.warning("backup (%s) failed: %s", reason, e)
         res = {"state": "error", "detail": str(e)[:300], "at": int(time.time() * 1000), "for": reason}
         _write_status(db_path, last=res)
         return res
     finally:
+        _RUNNING.clear()
         _LOCK.release()
+
+
+def _rotate(db_path, keep: int, new_name: str, now: float | None = None) -> list[str]:
+    """After a new backup is in place: keep the newest `keep` (the new one always among them; ones
+    dated in the future go first). Never removes the only backup."""
+    keep = max(1, keep)
+    others = [b for b in list_backups(db_path, now=now) if b["name"] != new_name]
+    drop = others[keep - 1:]
+    removed = []
+    for b in drop:
+        try:
+            (backup_dir(db_path) / b["name"]).unlink()
+            removed.append(b["name"])
+            log.info("backup: removed old backup %s (keeping %d)", b["name"], keep)
+        except OSError as e:
+            log.warning("backup: couldn't remove %s: %s", b["name"], e)
+    return removed
 
 
 def create_in_background(db_path, reason: str = "manual", repo_keep: int | None = None) -> bool:
@@ -225,39 +383,81 @@ def create_in_background(db_path, reason: str = "manual", repo_keep: int | None 
 def maybe_daily(db_path, repo=None, now: float | None = None) -> dict | None:
     """Called by the hourly maintenance: one backup a day (any backup in the last 24 h counts)."""
     now = now if now is not None else time.time()
-    newest = list_backups(db_path)[:1]
-    if newest and now * 1000 - newest[0]["created_at"] < DAILY_S * 1000:
-        return None
+    newest = [b for b in list_backups(db_path, now=now) if not b.get("future")][:1]
+    if newest and 0 <= now * 1000 - newest[0]["created_at"] < DAILY_S * 1000:
+        return None                                   # (a backup dated in the future never counts: GB-011)
     last = read_status(db_path).get("last") or {}
-    if last.get("reason") == "low_disk" and now * 1000 - (last.get("at") or 0) < 6 * 3600_000:
+    if last.get("reason") == "low_disk" and 0 <= now * 1000 - (last.get("at") or 0) < 6 * 3600_000:
         return None                                   # don't re-check the disk every hour
     return create_backup(db_path, "daily", repo=repo)
 
 
 # ── before a migration (one line in SQLiteRepository.migrate) ────────────
 def _schema_fingerprint(repo) -> str:
+    """What this code would do to a database's schema: schema.sql, the baseline version, the added
+    columns, each numbered step's version, name and source, MIGRATE_REV and migrate()'s source.
+    Only text and numbers, never repr() of objects (a function's repr holds its memory address, which
+    made the fingerprint different in every process: GB-007)."""
     import hashlib
     import inspect
     from importlib import resources
     from .db import repository as r
     h = hashlib.sha256()
+
+    def part(x) -> None:
+        h.update(str(x).encode("utf-8") + b"\0")
     try:
         h.update(resources.files("goldintel.db").joinpath("schema.sql").read_bytes())
     except OSError:
         pass
-    for attr in ("SCHEMA_VERSION", "ADDED_COLUMNS", "MIGRATIONS"):
-        h.update(repr(getattr(r, attr, None)).encode())
+    part(getattr(r, "SCHEMA_VERSION", None))
+    part(repr([tuple(c) for c in getattr(r, "ADDED_COLUMNS", [])]))
+    part(getattr(r, "MIGRATE_REV", None))
+    for m in getattr(r, "MIGRATIONS", []):
+        version, name, step = m[0], m[1], m[2]
+        part(f"{version}|{name}")
+        try:
+            part(inspect.getsource(step))
+        except (OSError, TypeError):
+            part(getattr(step, "__qualname__", ""))
     try:
-        h.update(inspect.getsource(type(repo).migrate).encode())
+        part(inspect.getsource(type(repo).migrate))
     except (OSError, TypeError):
         pass
     return h.hexdigest()[:20]
 
 
+ALLOW_ENV = "GOLDINTEL_MIGRATE_WITHOUT_BACKUP"
+
+
+def allow_unprotected_migrate(db_path, on: bool = True) -> None:
+    """Recovery page -> "Update the database without a backup" (GB-093): the next start migrates
+    even though no backup could be made. Cleared once a migration ran."""
+    _write_status(db_path, allow_unprotected_migrate=bool(on) or None)
+
+
+def unprotected_migrate_allowed(db_path) -> bool:
+    return os.environ.get(ALLOW_ENV) == "1" or bool(read_status(db_path).get("allow_unprotected_migrate"))
+
+
+def pre_migrate_skipped(db_path) -> dict | None:
+    """The sticky "a schema change ran (or is waiting) without a backup" flag (GB-093), cleared by
+    the next successful backup. None when there is nothing to warn about."""
+    st = read_status(db_path)
+    flag = st.get("pre_migrate_skipped")
+    if not flag:
+        return None
+    ok = st.get("last_ok") or {}
+    if (ok.get("at") or 0) > (flag.get("at") or 0):
+        return None
+    return flag
+
+
 def before_migrate(repo) -> dict | None:
     """Back up an existing database before this code changes its schema for the first time.
     Cheap when nothing changed (a hash of the schema and migration code, kept in the backup
-    folder). Never raises."""
+    folder). Never raises. A backup that couldn't be made is recorded as a sticky flag
+    (`pre_migrate_skipped`, shown in /api/status and Settings until the next good backup)."""
     try:
         path = getattr(repo, "path", ":memory:")
         if not _is_file_db(path):
@@ -277,17 +477,29 @@ def before_migrate(repo) -> dict | None:
             log.warning("backup: schema_migrations unreadable; the fingerprint decides: %s", exc)
         if st.get("schema_fingerprint") == fp and not pending:
             return None
-        newest = list_backups(path)[:1]
-        if newest and time.time() * 1000 - newest[0]["created_at"] < PRE_MIGRATE_SKIP_S * 1000:
-            res = {"state": "ok", "name": newest[0]["name"], "reused": True}
+        recent = recent_backup(path, PRE_MIGRATE_SKIP_S)    # e.g. the pre-update one (fresh, valid, not future)
+        if recent:
+            res = {"state": "ok", "name": recent["name"], "reused": True}
         else:
             repo.conn.commit()
-            res = create_backup(path, "pre-migrate")
+            res = create_backup(path, "pre-migrate", repo=repo)
         if res.get("state") == "ok":
             _write_status(path, schema_fingerprint=fp)
+        else:
+            _write_status(path, pre_migrate_skipped={
+                "at": int(time.time() * 1000), "state": res.get("state"), "reason": res.get("reason"),
+                "detail": res.get("detail"), "fingerprint": fp})
+            log.warning("pre-migration backup not made (%s): %s", res.get("reason") or res.get("state"),
+                        res.get("detail") or "")
         return res
     except Exception as e:  # noqa: BLE001
         log.warning("pre-migration backup: %s", e)
+        try:
+            if _is_file_db(getattr(repo, "path", ":memory:")):
+                _write_status(repo.path, pre_migrate_skipped={
+                    "at": int(time.time() * 1000), "state": "error", "detail": str(e)[:200]})
+        except Exception as exc:  # noqa: BLE001
+            log.warning("pre-migration backup: couldn't record the flag: %s", exc)
         return {"state": "error", "detail": str(e)[:200]}
 
 
@@ -453,9 +665,18 @@ def request_restore(db_path, name: str) -> dict:
 
 
 def apply_pending_restore(db_path) -> dict | None:
+    """At start-up, by the process that holds the database's instance lock (cli.serve_safely):
+    never under a running server (GB-020)."""
     f = _restore_request(db_path)
     if not f.exists():
         return None
+    try:
+        from . import instance
+        if instance.locked_by_other(str(db_path)):
+            log.warning("restore not applied: another Gold Intel process has this database open")
+            return {"state": "deferred", "reason": "the database is in use by another Gold Intel process"}
+    except Exception as e:  # noqa: BLE001
+        log.warning("restore: couldn't check for another process: %s", e)
     try:
         req = json.loads(f.read_text(encoding="utf-8"))
         res = restore_backup(db_path, str(req.get("name")))
@@ -478,8 +699,10 @@ def status(db_path, repo=None) -> dict:
     except OSError:
         free = None
     st = read_status(db_path)
-    return {"enabled": _is_file_db(db_path), "dir": str(d), "keep": keep_count(repo),
+    return {"enabled": _is_file_db(db_path), "dir": str(d), "keep": keep_count(repo, db_path),
+            "keep_default": default_keep(_db_bytes(db_path)),
             "backups": list_backups(db_path), "busy": busy(), "last": st.get("last"),
+            "partials": list_partials(db_path), "pre_migrate_skipped": pre_migrate_skipped(db_path),
             "last_ok": st.get("last_ok"), "last_restore": st.get("last_restore"),
             "restore_pending": (_restore_request(db_path).exists()),
             "disk_free_mb": None if free is None else free // 1_000_000, "health": dict(HEALTH)}
