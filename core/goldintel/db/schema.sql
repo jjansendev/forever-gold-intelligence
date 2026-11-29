@@ -911,3 +911,32 @@ CREATE TABLE IF NOT EXISTS character_talents (
     observed_at  INTEGER NOT NULL,
     PRIMARY KEY (character_id, tab)
 );
+-- Tables created on first use by their module before (GB-094: DDL outside this file changed the schema
+-- cookie from read/import paths, so the next process migrated again and took a full backup).
+-- flipping/scorecard.py: the rule and tags of each BUY signal announced.
+CREATE TABLE IF NOT EXISTS signal_tag (
+    alert_key TEXT NOT NULL, created_at INTEGER NOT NULL, rule TEXT NOT NULL, strategy TEXT,
+    risk TEXT, liquidity TEXT, provisional INTEGER, confidence REAL,
+    PRIMARY KEY (alert_key, created_at)
+);
+-- market/deposits.py (the hours-keyed layout of before GI-015 is converted by deposits.ensure).
+CREATE TABLE IF NOT EXISTS auction_deposit (
+    market_id     TEXT NOT NULL,
+    item_id       INTEGER NOT NULL,
+    quantity      INTEGER NOT NULL,
+    duration_code INTEGER NOT NULL,        -- the client's duration code (1/2/3)
+    duration_h    INTEGER NOT NULL,        -- hours that code was believed to mean when stored
+    deposit       INTEGER NOT NULL,        -- copper for the whole posting
+    source        TEXT NOT NULL,           -- paid | post | quote
+    observed_at   INTEGER NOT NULL,        -- ms
+    PRIMARY KEY (market_id, item_id, quantity, duration_code, source)
+);
+-- ingest/variants.py: daily prices still to rebuild after listings moved to their canonical variant key
+-- (GB-012). Written in the same transaction as the move, removed once rebuilt: an interrupted re-key
+-- resumes where it stopped.
+CREATE TABLE IF NOT EXISTS rekey_pending (
+    market_id TEXT NOT NULL,
+    item_key  TEXT NOT NULL,
+    day       INTEGER NOT NULL,
+    PRIMARY KEY (market_id, item_key, day)
+) WITHOUT ROWID;

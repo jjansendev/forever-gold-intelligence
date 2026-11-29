@@ -8,6 +8,7 @@ import sqlite3
 import time
 from importlib import resources
 from pathlib import Path
+from collections import Counter
 from typing import Iterable, Protocol
 
 from ..markets import Market
@@ -104,6 +105,12 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
+class MigrationBlocked(RuntimeError):
+    """A schema change that rewrites or deletes rows is due, but no backup could be made first
+    (GB-093). Nothing was changed. The start-up shows the recovery page (free disk, or update
+    without a backup: backup.allow_unprotected_migrate / GOLDINTEL_MIGRATE_WITHOUT_BACKUP=1)."""
+
+
 class Repository(Protocol):
     def upsert_market(self, m: Market) -> None: ...
     def add_market_alias(self, source: str, external_id: str, market_id: str, verified: bool) -> None: ...
@@ -139,11 +146,32 @@ def _make_private(path: str) -> None:
     except OSError:
         pass
 _WRITE_WORDS = ("INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "DROP", "ALTER", "BEGIN")
+_EXCLUSIVE_WORDS = ("VACUUM", "ANALYZE", "REINDEX")       # whole-database statements (GB-044)
 LOCK_WARN_S = 45
+# whole-database statements running now (VACUUM, ANALYZE, a checkpoint): {id: (start, thread, what)}
+_EXCLUSIVE: dict = {}
+_EXCL_IDS = __import__("itertools").count(1)
+
+
+class exclusive_activity:
+    """`with exclusive_activity("VACUUM"):` tells the lock watchdog that this thread runs a statement
+    that holds the database for long (VACUUM, ANALYZE), also on a plain sqlite3 connection."""
+
+    def __init__(self, what: str) -> None:
+        self.what = what
+        self.id = next(_EXCL_IDS)
+
+    def __enter__(self):
+        _EXCLUSIVE[self.id] = (time.monotonic(), _threading.current_thread().name, self.what)
+        return self
+
+    def __exit__(self, *exc) -> None:
+        _EXCLUSIVE.pop(self.id, None)
 
 
 def _watch(repo) -> None:
-    repo._wstart = None                        # (monotonic start, thread name, statement)
+    # (monotonic start, thread name, statement, total_changes when it started, kind)
+    repo._wstart = None
     ref = _weakref.ref(repo)
 
     def trace(sql: str) -> None:
@@ -151,13 +179,31 @@ def _watch(repo) -> None:
         if r is None:
             return
         head = sql.lstrip()[:8].upper()
+        try:
+            changes = r.conn.total_changes
+        except Exception:  # noqa: BLE001
+            changes = 0
+        w = r._wstart
         if head.startswith(_WRITE_WORDS):
-            if r._wstart is None:
-                r._wstart = (time.monotonic(), _threading.current_thread().name, " ".join(sql.split())[:160])
-            elif r._wstart[2].upper().startswith("BEGIN") and not head.startswith("BEGIN"):
-                r._wstart = (r._wstart[0], r._wstart[1], " ".join(sql.split())[:160])   # name the real write
+            if w is None or w[4] == "exclusive":
+                r._wstart = (time.monotonic(), _threading.current_thread().name, " ".join(sql.split())[:160],
+                             changes, "write")
+            elif w[2].upper().startswith("BEGIN") and not head.startswith("BEGIN"):
+                # BEGIN IMMEDIATE/EXCLUSIVE returned: the lock is held from here on (-1: always "holding")
+                held = "IMMEDIATE" in w[2].upper() or "EXCLUSIVE" in w[2].upper()
+                r._wstart = (w[0], w[1], " ".join(sql.split())[:160], -1 if held else w[3], "write")
+            elif w[3] != -1:
+                r._wstart = (w[0], w[1], w[2], -1, "write")      # an earlier write returned: it holds the lock
+        elif w is not None and w[4] == "write" and w[3] != -1 and not head.startswith(("COMMIT", "ROLLBACK")) \
+                and not w[2].upper().startswith("BEGIN"):
+            r._wstart = (w[0], w[1], w[2], -1, "write")
+        elif head.startswith(_EXCLUSIVE_WORDS):
+            r._wstart = (time.monotonic(), _threading.current_thread().name, " ".join(sql.split())[:160],
+                         changes, "exclusive")
         elif head.startswith(("COMMIT", "ROLLBACK")):
             r._wstart = None
+        elif r._wstart is not None and r._wstart[4] == "exclusive":
+            r._wstart = None                               # the next statement: the VACUUM/ANALYZE has ended
     try:
         repo.conn.set_trace_callback(trace)
     except Exception:  # noqa: BLE001
@@ -165,19 +211,34 @@ def _watch(repo) -> None:
     _OPEN.add(repo)
 
 
-def lock_holders(min_s: float = LOCK_WARN_S) -> list[dict]:
+def lock_holders(min_s: float = LOCK_WARN_S, *, waiting: bool = False) -> list[dict]:
+    """Connections that hold the write lock for `min_s` or longer (GB-044): a transaction counts as
+    holding it only once one of its writes went through (total_changes moved); one whose first write
+    is still waiting for the lock is a waiter (listed with waiting=True, "state": "waiting"). Whole-
+    database statements (VACUUM, ANALYZE: trace or exclusive_activity) are holders while they run."""
     out = []
+    now = time.monotonic()
+    for t0, thread, what in list(_EXCLUSIVE.values()):
+        if now - t0 >= min_s:
+            out.append({"seconds": round(now - t0), "thread": thread, "statement": what, "state": "holding"})
     for r in list(_OPEN):
         w = getattr(r, "_wstart", None)
+        if not w:
+            continue
         try:
             open_tx = r.conn.in_transaction
+            changes = r.conn.total_changes
         except Exception:  # noqa: BLE001 - closed
             continue
-        if not open_tx:
+        if w[4] == "exclusive":
+            state = "holding"
+        elif not open_tx:
             r._wstart = None
             continue
-        if w and time.monotonic() - w[0] >= min_s:
-            out.append({"seconds": round(time.monotonic() - w[0]), "thread": w[1], "statement": w[2]})
+        else:
+            state = "holding" if changes != w[3] else "waiting"
+        if now - w[0] >= min_s and (state == "holding" or waiting):
+            out.append({"seconds": round(now - w[0]), "thread": w[1], "statement": w[2], "state": state})
     return out
 
 
@@ -187,13 +248,26 @@ def start_lock_watchdog(log, every_s: float = 15) -> None:
     def loop() -> None:
         while True:
             time.sleep(every_s)
-            for h in lock_holders():
-                key = (h["thread"], h["statement"])
+            hs = lock_holders(waiting=True)
+            if not hs:
+                continue
+            try:
+                from ..writer import WRITER
+                turn = WRITER.status()
+                turn_s = f"{turn.get('holder')} ({turn.get('held_s')} s)" if turn.get("holder") else "nobody"
+            except Exception:  # noqa: BLE001
+                turn_s = "?"
+            for h in hs:
+                key = (h["thread"], h["statement"], h["state"])
                 if key in seen and h["seconds"] % 300 > every_s:
                     continue
                 seen.add(key)
-                log.warning("database write held open %ss by thread %s, started by: %s",
-                            h["seconds"], h["thread"], h["statement"])
+                if h["state"] == "holding":
+                    log.warning("database write held open %ss by thread %s, started by: %s (write turn: %s)",
+                                h["seconds"], h["thread"], h["statement"], turn_s)
+                else:
+                    log.warning("thread %s has waited %ss for the database write lock (for: %s); write turn: %s",
+                                h["thread"], h["seconds"], h["statement"], turn_s)
     _threading.Thread(target=loop, name="goldintel-lockwatch", daemon=True).start()
 
 
@@ -206,6 +280,9 @@ class SQLiteRepository(AppRepoMixin):
         self.conn = sqlite3.connect(str(path), timeout=60)
         if new_file:
             _make_private(self.path)            # your sales, gold and characters: owner-only (GI-086)
+            # decision 12: new databases return the space pruning frees (maintenance runs
+            # PRAGMA incremental_vacuum); must be set before the first table exists
+            self.conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
         self.conn.row_factory = sqlite3.Row
         if self.path != ":memory:":
             _watch(self)
@@ -226,6 +303,8 @@ class SQLiteRepository(AppRepoMixin):
         else:
             st = Path(self.path).stat()
             key = f"{Path(self.path).resolve()}:{st.st_ino}:{st.st_dev}"      # a re-created file is a new database
+            if key in _MIGRATED and not self._looks_migrated():
+                _MIGRATED.discard(key)          # GB-102: deleted and re-created at the same path (inode reused)
             if key not in _MIGRATED:
                 with _MIGRATE_LOCK:
                     if key not in _MIGRATED:
@@ -235,19 +314,40 @@ class SQLiteRepository(AppRepoMixin):
                             self.migrate()
                         _MIGRATED.add(key)
 
+    def _looks_migrated(self) -> bool:
+        """One header read: a migrated database carries a stamp in user_version; a new empty file has 0."""
+        try:
+            return bool(self.conn.execute("PRAGMA user_version").fetchone()[0])
+        except sqlite3.DatabaseError:
+            return False
+
     # ── schema ──────────────────────────────────────────────────────────────
     def migrate(self) -> None:
+        sql = resources.files("goldintel.db").joinpath("schema.sql").read_text(encoding="utf-8")
+        bk = None
         try:                                             # GI-020/GI-022: a copy before the schema changes
             from .. import backup as _bk
-            _bk.before_migrate(self)
+            bk = _bk.before_migrate(self)
         except (ImportError, AttributeError) as e:
             import logging
             logging.getLogger("goldintel.db").warning("no backup before migrating %s: %s", self.path, e)
-        sql = resources.files("goldintel.db").joinpath("schema.sql").read_text(encoding="utf-8")
+        if bk is not None and bk.get("state") != "ok":
+            # GB-093: additive changes (new tables, columns, indexes) go ahead; steps that rewrite or
+            # delete rows wait until a backup is possible or you chose to go on without one
+            steps = self.destructive_pending(sql)
+            from .. import backup as _bk
+            if steps and not _bk.unprotected_migrate_allowed(self.path):
+                raise MigrationBlocked(
+                    f"this version must change the database ({'; '.join(steps)[:200]}), but no backup could be "
+                    f"made first: {bk.get('detail') or bk.get('reason') or bk.get('state')}")
+            if steps:
+                import logging
+                logging.getLogger("goldintel.db").warning("migrating WITHOUT a backup (you chose it): %s", steps)
         c = self.conn
         if c.in_transaction:
             c.commit()
         self._recover_rebuilds(sql)                     # a rebuild interrupted by an older version (GI-089)
+        self._convert_legacy_deposits()                 # before schema.sql (it creates the new layout)
         c.executescript(sql)
         from ..world_maps import seed as seed_maps
         seed_maps(c)
@@ -294,6 +394,51 @@ class SQLiteRepository(AppRepoMixin):
         from ..events import seed as seed_events
         seed_events(self, now_ms())
         self.stamp_schema(sql)
+        if bk is not None and bk.get("state") != "ok" and self.path != ":memory:":
+            try:
+                from .. import backup as _bk
+                if _bk.read_status(self.path).get("allow_unprotected_migrate"):
+                    _bk.allow_unprotected_migrate(self.path, False)   # a one-time choice
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _convert_legacy_deposits(self) -> None:
+        """market/deposits.py's hours-keyed layout (before GI-015) is converted here, during the
+        migration (backed up), rather than on the first import that touches it (GB-094)."""
+        try:
+            cols = {r[1] for r in self.conn.execute("PRAGMA table_info(auction_deposit)")}
+            if cols and "duration_code" not in cols:
+                from ..market import deposits
+                deposits.ensure(self)
+                self.conn.commit()
+        except Exception as e:  # noqa: BLE001 - deposits.ensure tries again on first use
+            import logging
+            logging.getLogger("goldintel.db").warning("auction_deposit layout: %s", e)
+
+    def destructive_pending(self, sql: str | None = None) -> list[str]:
+        """The steps of migrate() still due here that rewrite or delete rows (GB-093)."""
+        c = self.conn
+        names = {r[0] for r in c.execute("SELECT name FROM sqlite_master")}
+        out = []
+        if "schema_migrations" in names:
+            done = {r[0] for r in c.execute("SELECT version FROM schema_migrations")}
+        else:
+            done = set()
+        out += [f"{v}: {n}" for v, n, _ in MIGRATIONS if v not in done]
+        for table, marker in (("inventory_snapshot", "'auctions'"), ("price_alert", "pct_under_median")):
+            ddl = (c.execute("SELECT sql FROM sqlite_master WHERE name=?", (table,)).fetchone() or [""])[0]
+            if ddl and marker not in ddl:
+                out.append(f"rebuild {table}")
+        if "data_quality_issue" in names and "ux_quality_issue_day" not in names:
+            out.append("data_quality_issue: remove repeated issues")
+        cols = {r[1] for r in c.execute("PRAGMA table_info(auction_deposit)")}
+        if cols and "duration_code" not in cols:
+            out.append("auction_deposit: convert the old layout")
+        if "auction_observation" in names and self.observation_index_is_old():
+            lo, hi = c.execute("SELECT MIN(obs_id), MAX(obs_id) FROM auction_observation").fetchone()
+            if hi is not None and hi - lo < INLINE_REBUILD_ROWS:
+                out.append("rebuild auction_observation (narrow index)")
+        return out
 
     # ── "already migrated" across processes (GI-021 / DB-002) ──────────────────
     # A new process (the in-game data file's build, the CLI) used to run the whole migration, which needs
@@ -425,6 +570,12 @@ class SQLiteRepository(AppRepoMixin):
         fk = c.execute("PRAGMA foreign_keys").fetchone()[0]
         c.execute("PRAGMA foreign_keys = OFF")
         tmp = f"{table}_rebuild"
+        before = self._fk_problems(table)               # orphans that already exist are not the rebuild's doing
+        if before:
+            import logging
+            logging.getLogger("goldintel.db").warning(
+                "rebuild of %s: %d reference(s) to or from it were already broken before (kept as they are)",
+                table, sum(before.values()))
         try:
             c.execute("BEGIN IMMEDIATE")
             old_cols = [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
@@ -442,7 +593,8 @@ class SQLiteRepository(AppRepoMixin):
                 c.execute("UPDATE sqlite_sequence SET seq=MAX(seq, ?) WHERE name=?", (seq[0], table))
             for s in after:
                 c.execute(s)
-            bad = c.execute("PRAGMA foreign_key_check").fetchall()
+            after_fk = self._fk_problems(table)
+            bad = [k for k, n in after_fk.items() if n > before.get(k, 0)]
             if bad and fk:
                 raise sqlite3.IntegrityError(f"rebuild of {table} would break {len(bad)} reference(s)")
             c.commit()
@@ -452,6 +604,28 @@ class SQLiteRepository(AppRepoMixin):
         finally:
             c.execute(f"PRAGMA foreign_keys = {'ON' if fk else 'OFF'}")
         return n
+
+    def _fk_problems(self, table: str) -> "Counter":
+        """Broken references from `table` and to it (GB-024: only this table's, never the whole
+        database's: an orphan row in an unrelated table must not stop a migration)."""
+        c = self.conn
+        tables = [r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                                          "AND name NOT LIKE 'sqlite_%'")]
+        referrers = {table}
+        for t in tables:
+            try:
+                if any(r[2] == table for r in c.execute(f'PRAGMA foreign_key_list("{t}")')):
+                    referrers.add(t)
+            except sqlite3.DatabaseError:
+                continue
+        out: Counter = Counter()
+        for t in sorted(referrers):
+            if t not in tables:
+                continue
+            for r in c.execute(f'PRAGMA foreign_key_check("{t}")'):
+                if r[0] == table or r[2] == table:
+                    out[(r[0], r[2])] += 1          # (child table, parent table): counted, rowids may change
+        return out
 
     def _recover_rebuilds(self, sql: str) -> None:
         """Older versions rebuilt tables in autocommit (RENAME to *_old, CREATE, copy, DROP): a crash in

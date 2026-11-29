@@ -17,6 +17,29 @@ PROFESSIONS: tuple[tuple[int, str, str], ...] = (
 PROFESSION_MAX_SKILL = 300   # verified cap (several guides); some recipes list skill > 300
 
 
+def retry_while_paused(conn, fn, *, max_s: float = 1800.0, sleep=None):
+    """Run `fn()` (one statement, no transaction of the caller's open); on "database is locked"
+    while this process's Compact pauses background work, roll back and try again until the pause
+    ends (up to `max_s`). Other lock errors are raised as before."""
+    import sqlite3
+    import time
+    from ..writer import WRITER
+    sleep = sleep or time.sleep
+    t0 = time.monotonic()
+    while True:
+        try:
+            return fn()
+        except sqlite3.OperationalError as e:
+            m = str(e).lower()
+            if (not ("locked" in m or "busy" in m) or WRITER.paused() is None or WRITER.is_pauser()
+                    or time.monotonic() - t0 > max_s):
+                raise
+            if conn.in_transaction:
+                conn.rollback()
+            WRITER.wait_unpaused(timeout=60.0)
+            sleep(0.2)
+
+
 class AppRepoMixin:
     conn: Any
 
@@ -44,8 +67,17 @@ class AppRepoMixin:
         return json.loads(r["value"]) if r else default
 
     def set_setting(self, key: str, value: Any) -> None:
-        self.conn.execute("INSERT INTO user_setting (key, value) VALUES (?,?) "
-                          "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
+        """One setting, committed. Outside a transaction of the caller's, a "database is locked" while
+        Compact runs (writer.pause_background) is retried until it ends (GB-023: worker status writes
+        used to fail behind a 2-minute VACUUM)."""
+        sql = ("INSERT INTO user_setting (key, value) VALUES (?,?) "
+               "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+        args = (key, json.dumps(value))
+        if self.conn.in_transaction:
+            self.conn.execute(sql, args)
+            self.conn.commit()
+            return
+        retry_while_paused(self.conn, lambda: self.conn.execute(sql, args))
         self.conn.commit()
 
     # ── items ───────────────────────────────────────────────────────────────

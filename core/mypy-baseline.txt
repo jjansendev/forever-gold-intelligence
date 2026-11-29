@@ -147,7 +147,6 @@
 1 goldintel/guides/service.py: [arg-type] Argument 1 to "dict" has incompatible type "dict[Any, Any] | None"; expected "SupportsKeysAndGetItem[Any, Any]"
 1 goldintel/ingest/service.py: [arg-type] Argument 1 to "record_pair" has incompatible type "Repository"; expected "SQLiteRepository"
 3 goldintel/ledger/ledger.py: [index] Value of type "dict[Any, Any] | None" is not indexable
-1 goldintel/maintenance.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", target has type "int")
 1 goldintel/market/analysis.py: [assignment] Incompatible types in assignment (expression has type "int", target has type "dict[str, Any] | None")
 1 goldintel/market/analysis.py: [union-attr] Item "None" of "SnapshotStats | None" has no attribute "listings"
 1 goldintel/market/calibration.py: [assignment] Incompatible types in assignment (expression has type "dict[str, float]", target has type "float")

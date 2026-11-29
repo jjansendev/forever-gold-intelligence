@@ -99,6 +99,16 @@ class AutoWatcher:
                 self.sigs[p] = self.last_sig
 
     def _check(self, p: str | None) -> dict | None:
+        # GB-113: nothing changed -> no database connection at all (it was opened every 3 s)
+        try:
+            if p and os.path.isfile(p):
+                st0 = os.stat(p)
+                if (p, st0.st_mtime_ns, st0.st_size) == self.last_sig:
+                    return None
+            elif getattr(self, "_waiting_noted", None) == (p, int(time.monotonic() // 600)):
+                return None                                   # "waiting" is refreshed every 10 minutes
+        except OSError:
+            pass
         repo = None
         try:
             # Opening runs migrations/PRAGMAs and can fail while another job holds the database:
@@ -107,6 +117,7 @@ class AutoWatcher:
             if not p or not os.path.isfile(p):
                 from ..writer import set_status
                 set_status(repo, "autowatch", {"path": p, "state": "waiting", "checked_at": now_ms()})   # only on change
+                self._waiting_noted = (p, int(time.monotonic() // 600))
                 return None
             st = os.stat(p)
             sig = (p, st.st_mtime_ns, st.st_size)

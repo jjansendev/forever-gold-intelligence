@@ -64,12 +64,19 @@ def test_low_disk_skips_with_a_warning_and_writes_nothing(tmp_path, caplog):
     assert backup.list_backups(db) == [] and not list(backup.backup_dir(db).glob("*.partial"))
     assert "not enough free disk" in caplog.text
     assert backup.status(db)["last"]["reason"] == "low_disk"            # shown in Settings
-    # an old backup that rotation would remove counts as room
+    # GB-008: a backup that rotation would remove no longer counts as room (rotation runs only after
+    # the new copy exists): short of 2 x the database + 1 GB the backup is refused and nothing is removed
     ok = backup.create_backup(db, "manual")
     assert ok["state"] == "ok"
-    need = ok["bytes"] + backup.RESERVE_BYTES
-    res2 = backup.create_backup(db, "manual", keep=1, free_bytes=lambda p: need - ok["bytes"] // 2)
-    assert res2["state"] == "ok" and [b["name"] for b in backup.list_backups(db)] == [res2["name"]]
+    c = sqlite3.connect(db)
+    used = c.execute("PRAGMA page_size").fetchone()[0] * (c.execute("PRAGMA page_count").fetchone()[0]
+                                                          - c.execute("PRAGMA freelist_count").fetchone()[0])
+    c.close()
+    need = 2 * used + backup.RESERVE_BYTES
+    res2 = backup.create_backup(db, "manual", keep=1, free_bytes=lambda p: need - 1)
+    assert res2["state"] == "skipped" and [b["name"] for b in backup.list_backups(db)] == [ok["name"]]
+    res3 = backup.create_backup(db, "manual", keep=1, free_bytes=lambda p: need)
+    assert res3["state"] == "ok" and [b["name"] for b in backup.list_backups(db)] == [res3["name"]]
 
 
 def test_random_bytes_and_truncated_databases_are_detected(tmp_path):

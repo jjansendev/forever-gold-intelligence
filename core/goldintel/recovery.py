@@ -24,9 +24,9 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Gold Intel: re
 h1{{font-size:22px}} .err{{background:#fde8e8;border:1px solid #f5b5b5;padding:10px;border-radius:6px}}
 table{{border-collapse:collapse;width:100%;margin:12px 0}} td,th{{padding:6px;border-bottom:1px solid #ddd;text-align:left}}
 button{{padding:6px 12px;cursor:pointer}} .note{{color:#666;font-size:13px}}</style></head><body>
-<h1>Gold Intel can't open its database</h1>
+<h1>{title}</h1>
 <p class="err">{error}</p>
-<p>Nothing has been changed or deleted. Choose what to do:</p>
+<p>Nothing has been changed or deleted. Choose what to do:</p>{extra}
 <h2>Restore a backup</h2>{table}
 <h2>Start fresh</h2>
 <p>Starts with an empty database. The damaged file is kept beside it (renamed <code>…damaged-&lt;time&gt;</code>), so nothing is lost.</p>
@@ -46,6 +46,10 @@ async function act(body, label) {{
     try {{ const h = await fetch("/healthz", {{cache: "no-store"}}).then((x) => x.json()); if (!h.recovery) {{ location.href = "/"; return; }} }} catch (e) {{}}
   }}
 }}
+const retry = document.getElementById("retry");
+if (retry) retry.onclick = () => act({{action: "retry"}}, "Try the update again (with a backup)?");
+const cont = document.getElementById("continue");
+if (cont) cont.onclick = () => act({{action: "continue"}}, "Update the database WITHOUT a backup? If the update goes wrong there is no copy to go back to.");
 document.getElementById("fresh").onclick = () => act({{action: "fresh"}}, "Start with an empty database? The damaged file is kept, renamed.");
 document.querySelectorAll("button[data-name]").forEach((b) => b.onclick = () =>
   act({{action: "restore", name: b.dataset.name}}, "Restore " + b.dataset.name + "? Changes since that backup are lost (the current file is kept, renamed)."));
@@ -60,7 +64,16 @@ def page(db_path: str, problem: dict) -> bytes:
             f"<td><button data-name=\"{html.escape(b['name'], quote=True)}\">Restore</button></td></tr>" for b in rows) + "</table>"
     else:
         table = "<p>No backups found.</p>"
-    return PAGE.format(error=html.escape(problem.get("error") or "unknown problem"), table=table,
+    extra, title = "", "Gold Intel can't open its database"
+    if problem.get("kind") == "migration_blocked":
+        title = "Gold Intel needs to update its database, but can't make a backup first"
+        extra = ("<h2>Free disk space</h2><p>Free some disk space (old backups are in the folder below and can be "
+                 "deleted), then press Try again.</p><button id=\"retry\">Try again</button><h2>Update without a backup</h2><p>Not recommended: if the "
+                 "update goes wrong there is no copy to go back to.</p><button id=\"continue\">Update without a "
+                 "backup</button>")
+    elif problem.get("kind") == "migration_failed":
+        title = "Gold Intel couldn't update its database"
+    return PAGE.format(error=html.escape(problem.get("error") or "unknown problem"), table=table, extra=extra, title=title,
                        db=html.escape(str(db_path)), dir=html.escape(str(backup.backup_dir(db_path)))).encode()
 
 
@@ -120,6 +133,11 @@ def make_server(db_path: str, host: str, port: int, problem: dict, token: str | 
                     res = backup.restore_backup(db_path, str(req.get("name") or ""))
                 elif req.get("action") == "fresh":
                     res = backup.start_fresh(db_path)
+                elif req.get("action") == "continue" and problem.get("can_continue"):
+                    backup.allow_unprotected_migrate(db_path)       # GB-093: the user chose it, explicitly
+                    res = {"state": "ok", "continue": True}
+                elif req.get("action") == "retry" and problem.get("can_continue"):
+                    res = {"state": "ok", "retry": True}
                 else:
                     return self._send(400, b'{"error":"action must be restore or fresh"}')
             except (ValueError, OSError) as e:

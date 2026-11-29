@@ -132,23 +132,35 @@ class WriterQueue:
         with self._cv:
             return any(w[0] == USER for w in self._waiting)
 
+    FAIR_SLICE_S = 1.0          # a job holding its turn this long also yields to waiters of its own priority
+
     def handoff(self, conn=None) -> bool:
         """Called by a job between slices (after a commit). If someone with a higher priority is
-        waiting, give the turn to them and wait for it back. True if the turn was handed over.
+        waiting, give the turn to them and wait for it back. After FAIR_SLICE_S of holding it, also to a
+        writer of the SAME priority (round robin, GB-043: one rollup run used to block every other
+        background writer, Blizzard snapshots included, for minutes). True if the turn was handed over.
         A connection with a transaction still open is committed first (never hand over a held lock)."""
         me = threading.get_ident()
         with self._cv:
             if self._owner != me:
                 return False
             first = self._first()
-            if first is None or first[0] >= self._prio:
+            if first is None:
                 return False
+            if first[0] > self._prio or (first[0] == self._prio
+                                         and time.monotonic() - self._since < self.FAIR_SLICE_S):
+                return False
+            if self._paused and first[0] >= BACKGROUND and first[2] != self._pauser \
+                    and not any(w[0] < BACKGROUND for w in self._waiting):
+                return False            # paused: the waiters couldn't take it anyway
             if conn is not None and conn.in_transaction:
                 conn.commit()
             depth, what, prio = self._depth, self._what, self._prio
             self._owner, self._depth, self._what = None, 0, None
             self._cv.notify_all()
             self.stats["handoffs"] += 1
+            if first[0] == prio:
+                self.stats["handoffs_fair"] += 1
         self.acquire(what or "write", prio)
         with self._cv:
             self._depth = depth
@@ -173,6 +185,37 @@ class WriterQueue:
 
     def paused(self) -> str | None:
         return next(iter(self._paused), None)
+
+    def is_pauser(self) -> bool:
+        return self._pauser is not None and self._pauser == threading.get_ident()
+
+    def waiting_threads(self) -> set[int]:
+        with self._cv:
+            return {w[2] for w in self._waiting}
+
+    def quiesce(self, timeout_s: float = 120.0, *, sleep=time.sleep) -> dict:
+        """While paused (Compact): wait until no other background worker is in the middle of a cycle
+        (one could be writing outside the writer queue: a status setting, a merge), so a VACUUM
+        starts with every write of this process stopped (GB-023). Workers waiting for a turn don't
+        count (they can't write meanwhile). {"waited_s", "busy": [names still busy at the end]}."""
+        from . import supervisor
+        me = threading.get_ident()
+        t0 = time.monotonic()
+        while True:
+            waiting = self.waiting_threads()
+            busy = []
+            for name, w in list(supervisor._REGISTRY.items()):     # noqa: SLF001
+                t = w.thread
+                if not w.pausable or w.started_at is None or t is None or not t.is_alive():
+                    continue
+                if t.ident == me or t.ident in waiting or w.paused_since is not None:
+                    continue
+                if name == "postcommit" and not JOBS._busy:      # noqa: SLF001 - idle, waiting for a job
+                    continue
+                busy.append(name)
+            if not busy or time.monotonic() - t0 >= timeout_s:
+                return {"waited_s": round(time.monotonic() - t0, 1), "busy": busy}
+            sleep(0.2)
 
     def wait_unpaused(self, timeout: float | None = None) -> bool:
         """Block while background work is paused (not for the thread that paused it). True if not paused."""
