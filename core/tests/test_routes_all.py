@@ -210,6 +210,8 @@ CASES = [
     ("GET", "/api/shopping-list", {**M, "items": "9100002:3,bogus,9100003:0"}, None, 200, None),
     ("GET", "/api/shopping-list", {**M, "items": "x"}, None, 400, None),
     ("GET", "/api/cart", {}, None, 200, lambda r, e: "items" in r),
+    ("GET", "/api/cart/allocation", {"mode": "prop", "house": "all", "capital": "50g"}, None, 200,
+     lambda r, e: r["capital"] == 500000 and r["source"] == "override" and r["spent"] <= r["capital"] and "houses" in r),
     ("GET", "/api/guides", {"category": "", "q": "x" * 300}, None, 200, None),
     ("GET", "/api/guides/check", {"id": "no-such-guide"}, None, 404, None),
     ("GET", "/api/secrets", {}, None, 200, None),

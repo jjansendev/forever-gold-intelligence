@@ -509,7 +509,7 @@ def shopping_for(svc, market_id: str) -> list | None:
 
 # Top-level keys that come from what you set in the app (cart, rules, plans), not from prices.
 # Sending the cart rewrites only these into the last full build: seconds, not minutes.
-USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "cartDone", "post", "cb", "xs", "snipe", "route", "fees", "durations")
+USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "cartDone", "cap", "post", "cb", "xs", "snipe", "route", "fees", "durations")
 
 
 def _safe_int(v) -> int | None:
@@ -542,6 +542,13 @@ def user_state(svc, now: int) -> dict:
                         **({"w": c["why"]} if c.get("why") else {})} for c in cart]
         # GB-006: what the game reported bought of each line goes back with it, so a session that had
         # no usable data file (and so lost its own counter) doesn't ask to buy the whole line again
+        # p: expected profit per unit (cartcheck.profit_of, the Cart page's figure), for "Fit to my gold" in
+        # game (CartFit.lua: the same split as cartalloc.py); left out when there is no estimate
+        from ..cartcheck import profit_of
+        for row, c in zip(out["cart"], cart):
+            pu = profit_of(c)[0]
+            if pu is not None:
+                row["p"] = int(pu)
         bought = repo.get_setting("cart.bought") or {}
         for row in out["cart"]:
             b = _safe_int(bought.get(row["k"]))
@@ -553,6 +560,9 @@ def user_state(svc, now: int) -> dict:
                 out["cart"][i].update(f)
         except Exception as e:  # noqa: BLE001 - the cart still goes to the game without them
             log.warning("datafile cart trust: %s", e)
+    reserve = _safe_int(repo.get_setting("reserve"))
+    if reserve and reserve > 0:            # the capital planner's reserve: Fit to my gold keeps it (CartFit.lua)
+        out["cap"] = {"reserve": reserve}
     from .. import posting
     from ..fees import for_addon as fees_for_addon
     out["fees"] = fees_for_addon()               # the AH cut table (fees.py is the one source, GI-061)
@@ -808,7 +818,7 @@ def to_lua(v, indent: int = 0) -> str:
 # out (logged), never written.
 SHAPE = {"v": int, "t": int, "markets": dict, "vendor": dict, "recipes": dict, "drops": dict, "de": dict,
          "addon": dict, "app": str, "ext": dict, "ack": dict, "receipt": dict, "mailPlan": dict, "cart": list,
-         "cartDone": list, "fees": dict, "durations": dict, "post": dict, "snipe": dict, "route": dict}
+         "cartDone": list, "cap": dict, "fees": dict, "durations": dict, "post": dict, "snipe": dict, "route": dict}
 
 
 def check_shape(data: dict) -> list[str]:

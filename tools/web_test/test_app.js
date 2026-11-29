@@ -180,6 +180,45 @@ test("GB-117 cart Max cost sorts on what it shows (units still to buy) and onlyG
   assert.ok(/A flip/.test(txt) && !/None bought/.test(txt), "cartCard('flip') shows only the flip group");
 });
 
+// ── Fit to my capital (cart): a view of the saved cart divided by the capital, never a change to it ─────
+test("cart Fit to my capital: asks the app, shows buy N of M and the total vs capital; off hides it", async () => {
+  const c = fresh();
+  c.run(`Cart.items = [
+    { k: "a", group: "flip", id: 1, name: "Linen", q: 10, bought: 2, max: 100, from: "horde", to: "horde", profit_unit: 50 },
+    { k: "b", group: "flip", id: 2, name: "Ore", q: 5, bought: 0, max: 1000, from: "horde", to: "horde" }];
+    Cart.dirty = () => false;`);
+  const answer = (mode) => ({ json: { mode, house: "all", capital: 2000, spent: 1800, total: 5800, left: 200, source: "saved", saved_capital: 3000, reserve: 1000,
+    houses: [{ house: "horde", lines: 2, spent: 1800, total: 5800 }],
+    lines: [{ k: "a", q: 8, max: 100, p: 50, n: 8, cost: 800, state: "all" }, { k: "b", q: 5, max: 1000, p: null, n: 1, cost: 1000, state: "part" }] } });
+  c.on("GET", "/api/cart/allocation", (r) => answer(new URL("http://x" + r.url).searchParams.get("mode")));
+  const el = mount(c, c.cartCard());
+  await flush(c);
+  assert.ok(!c.requests.some((r) => r.url.startsWith("/api/cart/allocation")), "off by default: no request");
+  const box = el.querySelectorAll("input").find((i) => i.getAttribute("type") === "checkbox");
+  box.checked = true; change(c, box);
+  await flush(c, 60);
+  const q = c.requests.filter((r) => r.url.startsWith("/api/cart/allocation"));
+  assert.strictEqual(q.length, 1, "one request");
+  assert.match(q[0].url, /mode=best/); assert.match(q[0].url, /house=all/); assert.doesNotMatch(q[0].url, /capital=/);
+  const txt = c.text(el);
+  assert.match(txt, /buy 8 of 8/); assert.match(txt, /buy 1 of 5/); assert.match(txt, /doesn't fit|part/);
+  assert.match(txt, /Spend .* of .*saved capital .* reserve/, txt.slice(0, 400));
+  // the mode and an amount: a new request with them
+  const sel = el.querySelectorAll("select")[0];
+  sel.value = "prop"; change(c, sel);
+  await flush(c, 60);
+  const amount = el.querySelectorAll("input").find((i) => i.getAttribute("placeholder") === "saved capital");
+  amount.value = "500g"; change(c, amount);
+  await flush(c, 60);
+  const last = c.requests.filter((r) => r.url.startsWith("/api/cart/allocation")).pop();
+  assert.match(last.url, /mode=prop/); assert.match(last.url, /capital=500g/);
+  assert.strictEqual(c.run("Cart.items[0].q"), 10, "the cart itself is unchanged");
+  const box2 = el.querySelectorAll("input").find((i) => i.getAttribute("type") === "checkbox");
+  box2.checked = false; change(c, box2);
+  await flush(c);
+  assert.doesNotMatch(c.text(el), /buy 8 of 8/, "off: the Fit column is gone");
+});
+
 // ── GB-122: the Flipping page's strategy is saved in the app ───────────────────────────────────────
 test("GB-122 choosing a strategy saves flip_strategy; a failed save puts the saved one back", async () => {
   const c = fresh();

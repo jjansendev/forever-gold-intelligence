@@ -2189,8 +2189,57 @@ const CHECK_FLAG = { moved_up: ["warn", "price up"], moved_down: ["ok", "price d
 const cartTrust = (c) => c.from === "vendor" ? { conf: 0.95, basis: "vendor", age: null }
   : c.check && c.check.conf !== undefined ? c.check
   : { conf: c.conf ?? null, basis: c.basis || null, observed_at: c.seen || null };
+// "Fit to my capital" (a view: the cart doesn't change): the cart divided by the capital planner's saved
+// capital minus its reserve, or the amount typed here. GET /api/cart/allocation (cartalloc.py; in game the
+// same split is CartFit.lua). Modes: best return per gold first, or every line scaled alike.
+const FIT_MODES = { best: "Best return first", prop: "Proportional" };
+const FIT_STATE = { all: ["good", "all fits"], part: ["warn", "part"], none: ["bad", "doesn't fit"], "no price": ["bad", "no price"], done: ["", "bought"] };
+function fitQuery(f) {
+  const q = new URLSearchParams({ mode: f.mode || "best", house: f.house || "all" });
+  if ((f.override || "").trim()) q.set("capital", f.override.trim());
+  return "/api/cart/allocation?" + q.toString();
+}
 function cartCard(onlyGroup) {
   const el = h("div", {});
+  const fit = { opts: store.get("cart.fit", { on: false, mode: "best", house: "all", override: "" }), res: null, sig: "", error: null };
+  const fitSig = () => JSON.stringify([fitQuery(fit.opts), Cart.items.map((c) => [c.k, c.q, c.bought || 0, c.max, c.from])]);
+  async function loadFit() {
+    const sig = fitSig();
+    if (!fit.opts.on || onlyGroup || sig === fit.sig) return;
+    fit.sig = sig;
+    if (Cart.dirty() || Cart._saving) await Cart.save(false);       // the view is of the saved cart
+    try { fit.res = await api(fitQuery(fit.opts)); fit.error = null; }
+    catch (e) { fit.res = null; fit.error = e.message; }
+    if (fit.sig === sig) paint();
+  }
+  const setFit = (patch) => { fit.opts = { ...fit.opts, ...patch }; store.set("cart.fit", fit.opts); fit.sig = ""; paint(); loadFit(); };
+  function fitPanel() {
+    const o = fit.opts, r = fit.res;
+    const on = h("input", { type: "checkbox", checked: !!o.on, onchange: (e) => setFit({ on: e.target.checked }) });
+    const mode = h("select", { onchange: (e) => setFit({ mode: e.target.value }) },
+      Object.entries(FIT_MODES).map(([v, l]) => h("option", { value: v, selected: v === (o.mode || "best") }, l)));
+    const house = h("select", { onchange: (e) => setFit({ house: e.target.value }) },
+      [["all", "All houses"], ["neutral", "Neutral"], ["alliance", "Alliance"], ["horde", "Horde"], ["vendor", "Vendors"]]
+        .map(([v, l]) => h("option", { value: v, selected: v === (o.house || "all") }, l)));
+    const amount = h("input", { type: "text", placeholder: "saved capital", value: o.override || "", style: { width: "110px" },
+      title: "Divide this amount instead of the capital planner's saved capital minus reserve (e.g. 500g). Empty: the saved one.",
+      onchange: (e) => { const v = e.target.value.trim(); if (v && !parseMoney(v)) { toast("Couldn't read that amount. Use e.g. 500g or 12g 30s."); return; } setFit({ override: v }); } });
+    let summary = null;
+    if (o.on && fit.error) summary = h("span", { class: "sub", style: { color: "var(--warn)" } }, "Couldn't divide the cart: " + fit.error);
+    else if (o.on && r) {
+      const src = r.source === "override" ? "the amount typed" : r.source === "saved"
+        ? h("span", {}, "saved capital ", money(r.saved_capital), r.reserve ? h("span", {}, " − reserve ", money(r.reserve)) : null)
+        : h("span", { style: { color: "var(--warn)" } }, "no capital saved: set it on Flipping → capital planner, or type an amount");
+      summary = h("span", { class: "sub" }, "Spend ", money(r.spent), " of ", money(r.capital), " (", src, ")",
+        r.spent < r.total ? h("span", {}, " · full cart ", money(r.total), ": lines marked part / doesn't fit get less") : " · everything fits",
+        r.house === "all" && r.houses.length > 1 ? h("span", {}, " · ", r.houses.map((x) => `${HOUSE_NAME[x.house] ?? x.house} ${moneyText(x.spent)}`).join(", ")) : null);
+    }
+    return h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px", margin: "4px 0" } },
+      h("label", { title: "A view only: the cart keeps its quantities. In game, the Cart page's 'Fit to my gold' does the same with your gold." }, on, " Fit to my capital"),
+      o.on ? h("label", { class: "sub" }, mode) : null, o.on ? h("label", { class: "sub" }, house) : null,
+      o.on ? h("label", { class: "sub" }, "amount ", amount) : null, summary);
+  }
+  const fitOf = (c) => fit.opts.on && fit.res ? (fit.res.lines || []).find((x) => x.k === c.k) : null;
   const threshold = h("input", { type: "number", min: 1, max: 500, step: 1, value: store.get("cart.threshold", 10), style: { width: "64px" }, title: "Flag lines whose price moved more than this" });
   let checking = false;
   async function recheck() {
@@ -2265,6 +2314,11 @@ function cartCard(onlyGroup) {
                 now !== null && now !== p ? h("span", { class: "sub" }, " → ", money(now)) : null); } },
           { key: "check", label: "Re-check", sortVal: (c) => (c.check ? c.check.flags.filter((f) => f !== "vendor").length : -1), render: checkCell },
           { key: "bought", label: "Bought", num: true, render: (c) => c.bought ? h("span", { class: c.bought >= c.q ? "pill good" : "" }, `${c.bought} / ${c.q}`) : h("span", { class: "sub" }, "–") },
+          ...(fit.opts.on && fit.res && !onlyGroup ? [{ key: "fit", label: "Fit", num: true, sortVal: (c) => (fitOf(c) || {}).n ?? -1,
+            tip: "With Fit to my capital: how many of the units still to buy your capital covers",
+            render: (c) => { const a = fitOf(c); if (!a) return h("span", { class: "sub", title: "Not bought at the house chosen above" }, "–");
+              const [cls, label] = FIT_STATE[a.state] || ["", a.state];
+              return h("span", { title: `${moneyText(a.cost)} for ${a.n}` }, `buy ${a.n} of ${a.q} `, h("span", { class: "pill " + cls }, label)); } }] : []),
           { key: "x", label: "", render: (c) => h("button", { title: "Remove", onclick: (e) => { e.stopPropagation(); Cart.remove(c); } }, "✕") }],
           rows, { id: "cart." + g, rowClass: (c) => flagged(c) ? "flagged" : "", trust: { row: cartTrust } }));
     });
@@ -2276,6 +2330,7 @@ function cartCard(onlyGroup) {
         h("button", { disabled: checking, title: "Look up every line's price in the latest data: flags lines whose price moved more than the threshold, went over your price limit, or whose data is stale", onclick: recheck }, checking ? "Checking…" : "Re-check prices"),
         h("label", { class: "sub" }, "flag moves over ", threshold, " %"),
         checkedAt ? h("span", { class: "sub" }, `last checked ${age(checkedAt)}` + (nFlag ? ` · ${nFlag} line${nFlag === 1 ? "" : "s"} flagged` : " · nothing flagged")) : h("span", { class: "sub" }, "not re-checked yet: prices are as of when each line was added")),
+      onlyGroup ? null : fitPanel(),
       ...sections,
       h("div", { class: "row", style: { justifyContent: "space-between", marginTop: "10px", flexWrap: "wrap", gap: "8px" } },
         h("span", {}, "Up to ", money(cost), " to spend at auction houses",
@@ -2287,7 +2342,8 @@ function cartCard(onlyGroup) {
       Cart.unsaved ? h("p", { class: "note", role: "status", style: { color: "var(--warn)" } }, "Not saved in the app yet: your changes are kept in this browser and saved again by themselves. ",
         h("button", { onclick: () => Cart.save(false) }, "Save now")) : null));
   }
-  paint.el = el; Cart.subscribe(paint); paint();
+  const repaint = () => { paint(); loadFit(); };
+  repaint.el = el; Cart.subscribe(repaint); repaint();
   return el;
 }
 route("cart", "Cart", async () => h("div", { class: "grid" },

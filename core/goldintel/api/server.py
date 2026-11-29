@@ -214,6 +214,7 @@ class App:
         r("GET", r"/api/cart", lambda s, q, b: cart_view(s.repo))
         r("POST", r"/api/cart", self.save_cart)
         r("POST", r"/api/cart/recheck", self.recheck_cart)
+        r("GET", r"/api/cart/allocation", self.cart_allocation)
         r("GET", r"/api/guides", lambda s, q, b: s.guides(
             self.market(s, q, False) if q.get("market") else s.default_market(), category=q.get("category") or None,
             state=q.get("state") or None, level=_int(q, "level"), q=q.get("q", "")[:100],
@@ -1774,6 +1775,30 @@ class App:
         m = q.get("market")
         mk = m if m and s.repo.get_market(m) else s.default_market()
         return {"characters": chars, "account": add_worth(s, chars, mk)}
+
+    def cart_allocation(self, s, q, b):
+        """The cart divided by your available capital (a view: the cart doesn't change). capital = the
+        capital planner's saved bankroll minus its reserve (GB-160 settings), or ?capital= (an amount) instead.
+        mode = best (best return per gold first) | prop (every line scaled alike); house = all | neutral |
+        alliance | horde | vendor. Units still to buy (quantity minus bought) only. cartalloc.py; the game's
+        twin is CartFit.lua."""
+        from ..cartalloc import MODES, plan_cart
+        mode = choice(q.get("mode") or "best", "mode", MODES)
+        house = choice(q.get("house") or "all", "house", ("all",) + CART_HOUSES + ("vendor",))
+        override = as_money(q.get("capital"), "capital")
+        saved = s.repo.get_setting("capital")
+        reserve = s.repo.get_setting("reserve")
+        saved = saved if isinstance(saved, int) and not isinstance(saved, bool) else None
+        reserve = reserve if isinstance(reserve, int) and not isinstance(reserve, bool) and reserve > 0 else 0
+        if override is not None:
+            capital, source = override, "override"
+        elif saved is not None:
+            capital, source = max(0, saved - reserve), "saved"
+        else:
+            capital, source = 0, "none"
+        res = plan_cart(cart_view(s.repo)["items"], capital, mode, house)
+        res.update(source=source, saved_capital=saved, reserve=reserve)
+        return res
 
     def recheck_cart(self, s, q, b):
         """Re-price the cart from the latest data; flags lines that moved, went over the limit or are stale."""

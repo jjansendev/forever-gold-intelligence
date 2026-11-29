@@ -112,7 +112,13 @@ local profitChips = {
 }
 local CHIPS = {
   Deals = profitChips, Flips = profitChips, Vendor = profitChips,
-  Shopping = { { k = "here", t = "To buy here", f = function(r) return (r.want or 0) > 0 and (r.max ~= nil or r.cart == true) end } },
+  Shopping = { { k = "here", t = "To buy here", f = function(r) return (r.want or 0) > 0 and (r.max ~= nil or r.cart == true) end },
+               -- not filters: the "Fit to my gold" option (CartFit.lua), its mode, and the gold box after them
+               { k = "fit", action = function() ns.cartFitToggle() end, isOn = function() return ns.cartFitOn() end,
+                 t = "Fit to my gold", tip = "Divide this house's cart lines by your gold (minus the app's reserve) or the amount you type: each line shows buy N of M and Buy stops at N. Off: full quantities. The cart itself doesn't change." },
+               { k = "fitmode", action = function() ns.cartFitCycleMode() end, isOn = function() return false end, shown = function() return ns.cartFitOn() end,
+                 t = function() return ns.CART_FIT_MODES[ns.cartFitMode()] end,
+                 tip = "Best return first: the lines that return the most per gold get your gold first. Proportional: every line gets the same share. Click to switch." } },
   Sell = {
     { k = "post", t = "To post", f = function(r) return r.postable end },
     { k = "c7", t = "Trade goods", group = "cls", f = function(r) return cls(r) == 7 end },
@@ -135,7 +141,7 @@ local function plain(s) return string.lower((tostring(s or ""):gsub("|c%x%x%x%x%
 
 -- does a row pass the list's search text and chips? (chips in one group: any; across groups: all)
 local function passes(name, r, search)
-  if r.header then return true end
+  if r.header or r.pin then return true end
   if search and search ~= "" then
     local hay = plain(r.left) .. " " .. plain(r.id and ns.itemName(r.id) or "")
     if not string.find(hay, search, 1, true) then return false end
@@ -143,7 +149,7 @@ local function passes(name, r, search)
   local on = S().filters[name] or {}
   local groups = {}
   for _, c in ipairs(CHIPS[name] or {}) do
-    if on[c.k] then
+    if on[c.k] and c.f then
       local g = c.group or c.k
       groups[g] = groups[g] or false
       if c.f(r) then groups[g] = true end
@@ -362,18 +368,44 @@ local function layoutChips(p, name)
       c = ui.chip(p, def.t)
       p.chips[i] = c
     end
-    c:SetText(def.t)
-    c:SetOn(on[def.k])
-    c:SetScript("OnClick", function()
-      local f = S().filters
-      f[name] = f[name] or {}
-      f[name][def.k] = not f[name][def.k] or nil
-      Sh.refresh()
-    end)
+    c:SetText(type(def.t) == "function" and def.t() or def.t)
+    c.tip = def.tip
+    if def.action then                     -- an option, not a filter
+      c:SetOn(def.isOn())
+      c:SetScript("OnClick", function() def.action(); Sh.refresh() end)
+    else
+      c:SetOn(on[def.k])
+      c:SetScript("OnClick", function()
+        local f = S().filters
+        f[name] = f[name] or {}
+        f[name][def.k] = not f[name][def.k] or nil
+        Sh.refresh()
+      end)
+    end
     c:ClearAllPoints()
-    if prev then c:SetPoint("LEFT", prev, "RIGHT", 4, 0) else c:SetPoint("LEFT", p.search, "RIGHT", 8, 0) end
-    c:Show()
-    prev = c
+    if def.shown and not def.shown() then
+      c:Hide()
+    else
+      if prev then c:SetPoint("LEFT", prev, "RIGHT", 4, 0) else c:SetPoint("LEFT", p.search, "RIGHT", 8, 0) end
+      c:Show()
+      prev = c
+    end
+  end
+  -- the Cart page's gold box (Fit to my gold): an amount to divide instead of your gold
+  if name == "Shopping" and ns.cartFitOn() then
+    if not p.goldBox then
+      p.goldBox = ui.search(p, 96, "Gold: mine", function(t) ns.cartFitSetOverride(t); Sh.refreshSoon() end)
+    end
+    local ov = ns.cartFitSettings().override
+    local want = ov and (ov % 10000 == 0 and tostring(ov / 10000) or (ns.money(ov):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))) or ""
+    if not (p.goldBox.edit.HasFocus and p.goldBox.edit:HasFocus()) and p.goldBox:GetText() ~= want and ns.parseMoney(p.goldBox:GetText()) ~= ov then
+      p.goldBox:SetText(want)
+    end
+    p.goldBox:ClearAllPoints()
+    if prev then p.goldBox:SetPoint("LEFT", prev, "RIGHT", 6, 0) else p.goldBox:SetPoint("LEFT", p.search, "RIGHT", 8, 0) end
+    p.goldBox:Show()
+  elseif p.goldBox then
+    p.goldBox:Hide()
   end
   p.sort:SetShown(not NOSORT[name])
   local mode = S().sort[name] or "default"

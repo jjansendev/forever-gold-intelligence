@@ -608,6 +608,19 @@ local function rowsFor(which)
   elseif which == "Shopping" then
     local C = ns.ui.C
     local byGroup = {}
+    -- "Fit to my gold" (CartFit.lua): the lines bought here get the units your gold covers; Buy stops there
+    local fit = ns.cartFit and ns.cartFit(here)
+    if fit then
+      local over = fit.spent < fit.total
+      out[#out + 1] = { pin = true, color = C.gold,
+        left = "Fit to your gold: " .. ns.CART_FIT_MODES[fit.mode],
+        right = ns.money(fit.spent) .. " of " .. ns.money(fit.capital) .. (over and (" · full cart " .. ns.money(fit.total)) or " · all fits"),
+        note = (fit.source == "typed" and "Gold typed in the box, less what you spent since. "
+                 or ("Your gold" .. (fit.reserve > 0 and (" minus the app's reserve (" .. ns.money(fit.reserve) .. ")") or "") .. ". "))
+          .. (fit.mode == "best" and "The lines that return the most per gold first; lines without a profit estimate last."
+              or "Every line scaled by the same share.")
+          .. " Buy stops at each line's N. Only lines bought at this house; turn it off for the full quantities." }
+    end
     for _, c in ipairs(cartList()) do
       local g = CART_GROUPS[c.g] and c.g or "cross"
       byGroup[g] = byGroup[g] or { now = {}, rest = {} }
@@ -632,12 +645,21 @@ local function rowsFor(which)
         elseif g == "vendor" then right = right .. ", vendor " .. ns.money(c.s or 0)
         elseif (c.s or 0) > 0 and g ~= "craft" and g ~= "shuffle" then right = right .. ", sell ~" .. ns.money(c.s) end
         local tn = ns.rowTrustNote(t)
-        table.insert(byGroup[g].now, { id = c.id, max = c.max, want = left, cart = true,
-          left = ((t and t.vd ~= "ok") and "~ " or "") .. left .. "x " .. name .. (left < c.q and (" (" .. (c.q - left) .. " bought)") or ""),
-          right = right .. (badge ~= "" and ("  " .. badge) or ""),
-          note = label .. why .. ": buy up to " .. left .. " at " .. ns.money(c.max) .. " or less"
+        local a = fit and fit.byKey[c.k]
+        local want = a and a.n or left
+        local qtyText = a and ("buy " .. a.n .. " of " .. left .. "  ") or (left .. "x ")
+        local fitNote = ""
+        if a then
+          fitNote = a.state == "all" and " Fits your gold." or a.state == "part" and (" Your gold covers " .. a.n .. " of " .. left .. ".")
+            or " Doesn't fit your gold now (nothing to buy while Fit to my gold is on)."
+        end
+        table.insert(byGroup[g].now, { id = c.id, max = c.max, want = want, cart = true, fit = a and a.state or nil,
+          color = (a and a.n == 0) and C.muted or nil,
+          left = ((t and t.vd ~= "ok") and "~ " or "") .. qtyText .. name .. (left < c.q and (" (" .. (c.q - left) .. " bought)") or ""),
+          right = (a and a.n == 0) and "doesn't fit" or (right .. (badge ~= "" and ("  " .. badge) or "")),
+          note = label .. why .. ": buy up to " .. want .. " at " .. ns.money(c.max) .. " or less"
             .. (g == "cross" and (", then sell at " .. (HOUSE[c.to] or c.to) .. ((c.s or 0) > 0 and (" " .. ns.money(c.s)) or "")) or "")
-            .. ". Click, then Buy." .. (tn and (" " .. tn) or "") })
+            .. "." .. fitNote .. " Click, then Buy." .. (tn and (" " .. tn) or "") })
       end
     end
     for _, g in ipairs(CART_ORDER) do

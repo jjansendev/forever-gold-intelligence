@@ -20,6 +20,7 @@ Gear.lua
 Scanner.lua
 AHButton.lua
 AHPanel.lua
+CartFit.lua
 Selling.lua
 Deposits.lua
 Sniper.lua
