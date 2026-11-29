@@ -180,6 +180,71 @@ test("GB-117 cart Max cost sorts on what it shows (units still to buy) and onlyG
   assert.ok(/A flip/.test(txt) && !/None bought/.test(txt), "cartCard('flip') shows only the flip group");
 });
 
+// ── GB-122: the Flipping page's strategy is saved in the app ───────────────────────────────────────
+test("GB-122 choosing a strategy saves flip_strategy; a failed save puts the saved one back", async () => {
+  const c = fresh();
+  let fail = false;
+  c.on("POST", "/api/settings", (r) => (fail ? { status: 503, json: { error: "busy" } } : { json: { flip_strategy: r.body.flip_strategy } }));
+  c.on("GET", "/api/settings", () => ({ json: { flip_strategy: "aggressive" } }));
+  const sel = c.h("select", {}, ["conservative", "balanced", "aggressive"].map((v) => c.h("option", { value: v, selected: v === "balanced" }, v)));
+  sel.dataset.saved = "balanced";
+  sel.value = "aggressive";
+  await c.saveFlipStrategy(sel);
+  assert.deepStrictEqual(c.requests.filter((r) => r.method === "POST").map((r) => r.body), [{ flip_strategy: "aggressive" }]);
+  assert.strictEqual(sel.dataset.saved, "aggressive");
+  fail = true; sel.value = "conservative";
+  await c.saveFlipStrategy(sel);
+  assert.strictEqual(sel.value, "aggressive", "back to what the app has");
+});
+
+// ── GB-123: user costs editor (decision 14) ────────────────────────────────────────────────────────
+test("GB-123 the costs editor saves user_costs, edits and removes; a failed save shows the server's list", async () => {
+  const c = fresh();
+  let server = { 2589: 1500 }, fail = false;
+  c.on("GET", "/api/settings", () => ({ json: { user_costs: { ...server } } }));
+  c.on("POST", "/api/settings", (r) => {
+    if (fail) return { status: 503, json: { error: "busy" } };
+    server = Object.fromEntries(Object.entries(r.body.user_costs).map(([k, v]) => [k, typeof v === "number" ? v : c.parseMoney(v)]));
+    return { json: { user_costs: { ...server } } };
+  });
+  const el = mount(c, c.userCostsCard({ user_costs: { ...server } }));
+  const inp = el.querySelector("input[data-cost]");
+  assert.strictEqual(inp.value, c.fmtGold(1500));
+  inp.value = "2s"; change(c, inp);
+  await flush(c);
+  assert.deepStrictEqual(server, { 2589: 200 });
+  fail = true;
+  el.querySelector("input[data-cost]").value = "9g"; change(c, el.querySelector("input[data-cost]"));
+  await flush(c);
+  assert.strictEqual(el.querySelector("input[data-cost]").value, c.fmtGold(200), "back to the saved cost");
+  fail = false;
+  el.querySelectorAll("button").find((b) => b.getAttribute("title") === "Remove").click();
+  await flush(c);
+  assert.deepStrictEqual(server, {});
+  assert.match(c.text(el), /No costs yet/);
+});
+
+test("GB-123 'My acquisition costs' is offered only when costs exist", async () => {
+  const c = fresh();
+  let costs = {};
+  c.on("GET", "/api/settings", () => ({ json: { user_costs: costs } }));
+  assert.strictEqual(await c.userCostCount(), 0);
+  costs = { 1: 5, 2: 6 };
+  c.clientCacheClear();
+  assert.strictEqual(await c.userCostCount(), 2);
+});
+
+// ── GB-124: the scheduled sync's result on Settings ───────────────────────────────────────────────
+test("GB-124 Data sources shows the scheduled Blizzard sync's error or result", () => {
+  const c = fresh();
+  const bad = c.dataSourcesCard({ sources: [], last_scheduled_sync: { error: "401 invalid client", at: Date.now() - 120000 } });
+  assert.match(c.text(bad), /Scheduled Blizzard sync failed 2 min ago: 401 invalid client/);
+  assert.ok(bad.querySelector("[role=alert]"));
+  const ok = c.dataSourcesCard({ sources: [], last_scheduled_sync: { batches: 3, accepted: 1200, alerts_fired: 1, at: Date.now() } });
+  assert.match(c.text(ok), /Scheduled Blizzard sync just now: 3 snapshot\(s\), 1,200 listings, 1 alert/);
+  assert.ok(!/Scheduled/.test(c.text(c.dataSourcesCard({ sources: [] }))));
+});
+
 // ── GB-039 / APP-004: ages on kept copies ─────────────────────────────────────────────────────────
 test("GB-039 shiftAges moves every age on, nested, without touching other numbers", () => {
   const c = fresh();

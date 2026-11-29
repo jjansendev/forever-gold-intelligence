@@ -1678,8 +1678,11 @@ function itemSignals(key) {
 // ── 4. Flipping ──────────────────────────────────────────────────────────────
 route("flips", "Flipping Opportunities", async () => {
   if (!state.market) return noMarket();
-  const meta = await api("/api/meta");
+  const [meta, saved] = await Promise.all([api("/api/meta"), api("/api/settings").catch(() => ({}))]);
   const fs = store.get("flip.filters", { strategy: "balanced", minProfit: "", minRoi: "", maxRisk: "high", minConf: "", short: false });
+  // the app's copy wins (deal alerts and the Overview briefing use it, GB-122); this browser's is the fallback
+  if (saved.flip_strategy && meta.strategies[saved.flip_strategy]) fs.strategy = saved.flip_strategy;
+  if (typeof saved["flip.short_history"] === "boolean") fs.short = saved["flip.short_history"];
   const short = h("input", { type: "checkbox", checked: !!fs.short });
   // the addon's Deals tab follows this choice: save it when you change it (never just by viewing)
   // a failed save says so and the box goes back to what the addon follows (GB-037)
@@ -1687,6 +1690,9 @@ route("flips", "Flipping Opportunities", async () => {
     what: "Short history", set: (v) => { short.checked = !!v; load(); }, prev: !short.checked,
     reload: async () => (await api("/api/settings"))["flip.short_history"] }));
   const strat = h("select", {}, Object.keys(meta.strategies).map((s) => h("option", { value: s, selected: s === fs.strategy }, s)));
+  // your strategy is saved in the app: deal alerts and the briefing follow it (GB-122)
+  strat.dataset.saved = saved.flip_strategy || "balanced";
+  strat.addEventListener("change", () => saveFlipStrategy(strat));
   const minProfit = h("input", { type: "text", placeholder: "e.g. 5g", value: fs.minProfit });
   const minRoi = h("input", { type: "number", step: "1", placeholder: "%", value: fs.minRoi });
   const maxRisk = h("select", {}, ["low", "medium", "high"].map((r) => h("option", { value: r, selected: r === fs.maxRisk }, r)));
@@ -1773,6 +1779,12 @@ route("flips", "Flipping Opportunities", async () => {
     h("p", { class: "note" }, "* Days to sell assumes you capture 25% of estimated demand (or your measured share: item page, Your sales at this house). Resale is anchored to the 30-day median, never to a current spike."));
 });
 
+function saveFlipStrategy(sel) {
+  const prev = sel.dataset.saved || null;
+  return saveControl(() => post("/api/settings", { flip_strategy: sel.value }), { what: "strategy for alerts",
+    ok: (x) => { sel.dataset.saved = x.flip_strategy || sel.value; },
+    set: (v) => { if (v) sel.value = v; }, prev, reload: async () => (await api("/api/settings")).flip_strategy });
+}
 // sales/day for display: whole numbers once it's 100+, one decimal below
 const perDay = (v) => v == null ? "n/a" : v >= 100 ? Math.round(v).toLocaleString() : String(Math.round(v * 10) / 10);
 // Demand marker: level pill + units/day; tooltip says how it was measured and days to sell.
@@ -2353,10 +2365,51 @@ function craftProfitCell(r) {
 // a saved plan's line: its data was this old when saved, and the plan has aged since
 const savedAge = (x, p) => ({ age: x.age == null || !p.saved_at ? (p.saved_at ? (Date.now() - p.saved_at) / 1000 : null) : x.age + (Date.now() - p.saved_at) / 1000,
   why: "Prices from when you saved the plan." });
+// Your own reagent costs (setting user_costs, {item id: copper per unit}), used by Crafting's "My acquisition
+// costs" before the AH price (GB-123 / decision 14). Names come from the item finder, kept in this browser.
+async function userCostCount() {
+  try { return Object.keys((await api("/api/settings")).user_costs || {}).length; } catch { return 0; }
+}
+function userCostsCard(settings) {
+  let costs = { ...(settings.user_costs || {}) };
+  const names = store.get("costs.names", {});
+  const body = h("div"), msg = h("span", { class: "note" });
+  const save = (next, what) => saveControl(() => post("/api/settings", { user_costs: next }), { what,
+    ok: (x) => { costs = { ...(x.user_costs || {}) }; paint(); msg.textContent = "Saved."; },
+    set: (v) => { costs = { ...(v || {}) }; paint(); }, prev: { ...costs }, reload: async () => (await api("/api/settings")).user_costs });
+  function paint() {
+    const ids = Object.keys(costs).sort((a, b) => (names[a] || a).localeCompare(names[b] || b));
+    body.replaceChildren(ids.length ? table([
+      { key: "id", label: "Item", render: (r) => h("span", {}, qname(names[r.id] || null, null, r.id), h("span", { class: "sub" }, " #" + r.id)) },
+      { key: "cost", label: "Your cost each", num: true, render: (r) => h("input", { type: "text", value: fmtGold(r.cost), style: { width: "90px" }, "data-cost": r.id,
+        onchange: (e) => save({ ...costs, [r.id]: e.target.value.trim() }, "cost of " + (names[r.id] || "item " + r.id)) }) },
+      { key: "x", label: "", render: (r) => h("button", { title: "Remove", onclick: () => { const next = { ...costs }; delete next[r.id]; save(next, "remove cost"); } }, "✕") }],
+      ids.map((id) => ({ id, cost: costs[id] })), { id: "usercosts", limit: 500 })
+      : h("p", { class: "note" }, "No costs yet. Add the reagents you farm or buy cheaper than the AH; Crafting Profits then offers “My acquisition costs”."));
+  }
+  const price = h("input", { type: "text", placeholder: "e.g. 1g 50s", style: { width: "90px" } });
+  let picked = null;
+  const pickedEl = h("span", { class: "sub" });
+  const picker = itemPicker((it) => { picked = it; pickedEl.textContent = (it.name || "item") + " #" + it.item_id; });
+  const add = h("button", { onclick: () => {
+    if (!picked) { msg.textContent = "Pick an item first."; return; }
+    if (!price.value.trim()) { msg.textContent = "Enter what one costs you."; return; }
+    if (picked.name) { names[picked.item_id] = picked.name; store.set("costs.names", names); }
+    save({ ...costs, [picked.item_id]: price.value.trim() }, "add cost").then((x) => { if (x) { price.value = ""; picked = null; pickedEl.textContent = ""; } });
+  } }, "Add");
+  paint();
+  return card(["My acquisition costs", info("What a reagent really costs you (farmed, bought cheaper, made yourself). Crafting Profits uses it with “My acquisition costs”; items without one are priced from the AH as usual.")],
+    body, h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap", marginTop: "6px" } }, picker, pickedEl, price, add, msg));
+}
 route("crafting", "Crafting Profits", async () => {
   if (!state.market) return noMarket();
   const ch = await charSelect("craft.char");
-  const method = h("select", {}, [["current", "Current AH cost"], ["historical", "30-day median cost"], ["user", "My acquisition costs"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("craft.method", "current") }, l)));
+  // "My acquisition costs" only once you have entered some (Settings -> My acquisition costs): with none it
+  // priced exactly like "Current AH cost" under another label (GB-123, decision 14)
+  const myCosts = await userCostCount();
+  const methods = [["current", "Current AH cost"], ["historical", "30-day median cost"], ...(myCosts ? [["user", `My acquisition costs (${myCosts})`]] : [])];
+  const wantMethod = store.get("craft.method", "current");
+  const method = h("select", {}, methods.map(([v, l]) => h("option", { value: v, selected: v === (methods.some((m) => m[0] === wantMethod) ? wantMethod : "current") }, l)));
   const capital = h("input", { type: "text", placeholder: "e.g. 500g", value: store.get("craft.capital", ""), style: { width: "90px" } });
   const sellDays = h("select", {}, [[1, "1 day"], [3, "3 days"], [7, "a week"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("craft.selldays", 3) }, l)));
   const maxShare = h("input", { type: "number", min: 5, max: 100, step: 5, value: store.get("craft.share", 50), style: { width: "60px" } });
@@ -4622,6 +4675,14 @@ function keysCard() {
 
 // Data sources: your own houses first; every other Blizzard house folded into one line you can open
 const CANONICAL_MARKET = /^forever\.[a-z]+\.[a-z]+\.(alliance|horde|neutral)$/;
+// The scheduled Blizzard sync's last result (GB-124): a failing hourly sync was visible only in the server log.
+function scheduledSyncLine(r) {
+  if (!r) return null;
+  if (r.error) return h("div", { class: "flag sev-warn", role: "alert" }, `Scheduled Blizzard sync failed ${r.at ? age(r.at) : ""}: ${r.error}. The data shown may be older than you expect; details in the server log.`);
+  const what = r.batches !== undefined ? `${r.batches} snapshot(s)` + (r.accepted !== undefined ? `, ${r.accepted.toLocaleString()} listings, ${r.alerts_fired || 0} alert(s)` : " of your own houses")
+    : r.reason || r.state || (r.fetched !== undefined ? `${r.fetched} house(s) fetched` : "done");
+  return h("div", { class: "sub" }, `Scheduled Blizzard sync ${r.at ? age(r.at) : "ran"}: ${what}.`);
+}
 function dataSourcesCard(st) {
   const homes = new Set((state.chars || []).map((c) => c.home_market_id).filter(Boolean));
   const mine = (m) => CANONICAL_MARKET.test(m) || m === state.market || homes.has(m);
@@ -4633,6 +4694,7 @@ function dataSourcesCard(st) {
   const newest = Math.max(0, ...other.map((r) => r.at || 0));
   return card(["Data sources", info("Your houses (your own markets and the one selected at the top). Other Blizzard houses are shared data you don't trade on: kept for a while for history and house matching, folded into one line.")],
     used.length || !other.length ? table(cols, used, { id: "src", empty: "Nothing imported yet." }) : h("div", { class: "sub" }, "None of your own houses has data yet."),
+    scheduledSyncLine(st.last_scheduled_sync),
     other.length ? h("details", { class: "unused" }, h("summary", {}, `${houses.size} other house${houses.size === 1 ? "" : "s"} you don't trade on (${other.length} source${other.length === 1 ? "" : "s"}, newest `, age(newest), ")"),
       table(cols, other, { id: "src-other" })) : null);
 }
@@ -4714,6 +4776,7 @@ route("settings", "Settings & Data", async () => {
     remoteCard(),
     streamerCard(),
     aiCard(settings),
+    userCostsCard(settings),
     backfillCard(st),
     houseCard(st),
     card("Attribution", h("p", { class: "note" }, "Market data: your own scans, Blizzard Game Data API, auctionhouse.fyi (player-contributed scans; price history uses their daily 'last' value). Game facts (drops, vendors, positions): Everloot, CC BY-SA 4.0. World of Warcraft and game data © Blizzard Entertainment. Not affiliated with Blizzard.")));

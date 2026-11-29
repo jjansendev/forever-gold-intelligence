@@ -637,6 +637,8 @@ class App:
             from .. import backup as _bk
             st["pre_migrate_skipped"] = _bk.pre_migrate_skipped(App.db_path)   # GB-093: sticky until a good backup
         st["warm_process"] = self.warm_process.status() if self.warm_process else None
+        # the scheduled Blizzard sync (GOLDINTEL_SYNC_MINUTES): its last result or error, shown on Settings (GB-124)
+        st["last_scheduled_sync"] = s.repo.get_setting("last_scheduled_sync")
         return st
 
     def version(self, s, q, b):
@@ -1138,6 +1140,7 @@ class App:
 
     SETTINGS = {"ruleset": ("pvp", "normal", "rp", "rppvp"), "default_market": None, "user_costs": None,
                 "capital": None, "reserve": None, "llm": None, "flip.short_history": (True, False),
+                "flip_strategy": tuple(STRATEGIES),     # the Flipping page's choice: deal alerts and the briefing follow it (GB-122)
                 "privacy.cloud_llm": (True, False, None),
                 "markets.per_realm": (True, False)}      # per-realm markets (markets.py): off until C-22
 
@@ -2629,7 +2632,7 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
         if hub_is_fresh(repo, now()) and (client is None or own_sync_enabled(repo)):
             # the shared repo is delivering: fetch only your own houses, and only those it left behind
             out = own_sync_once(repo, client, now)
-            repo.set_setting("last_scheduled_sync", out)
+            repo.set_setting("last_scheduled_sync", {**out, "at": out.get("at") or now()} if isinstance(out, dict) else out)
             return out
         svc = Services(repo, now)
         client = client or BlizzardClient(os.environ.get("GOLDINTEL_REGION", "us"))

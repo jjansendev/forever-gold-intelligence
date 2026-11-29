@@ -107,3 +107,42 @@ def test_deals_seen_without_keys_marks_only_the_newest_window(app):
     with pytest.raises(ApiError) as e:
         post(app, "/api/deals/seen", {"keys": "k1"})
     assert e.value.status == 400
+
+
+# ── GB-122 / APP-902: flip_strategy can be set and alerts / briefing follow it ──────────
+def test_flip_strategy_is_settable_and_alerts_follow_it(app, monkeypatch):
+    from goldintel import alerts
+    from goldintel.services import Services
+    r = post(app, "/api/settings", {"flip_strategy": "conservative"})
+    assert r["flip_strategy"] == "conservative"
+    with pytest.raises(ApiError) as e:
+        post(app, "/api/settings", {"flip_strategy": "yolo"})
+    assert e.value.status == 400
+    seen = []
+    real = Services.flips
+    monkeypatch.setattr(Services, "flips", lambda self, m, st="balanced", **k: seen.append(st) or real(self, m, st, **k))
+    s = app.services()
+    s.repo.set_setting("alerts", {**alerts.settings(s.repo), "market": HORDE, "buy_signals": True})
+    alerts.find_deals(s)
+    assert seen and seen[0] == "conservative"
+    seen.clear()
+    app.dispatch("GET", "/api/briefing", {"market": HORDE}, b"")
+    assert "conservative" in seen
+
+
+# ── GB-124 / APP-904: the scheduled sync's result reaches /api/status ──────────────────
+def test_status_carries_the_last_scheduled_sync(app, tmp_path, monkeypatch):
+    from goldintel.api import server as srv
+    from goldintel.db.repository import SQLiteRepository
+
+    def boom(*a, **k):
+        raise RuntimeError("401 invalid client")
+    import goldintel.sources.blizzard as bz
+    monkeypatch.setattr(bz, "sync_auctions", boom)
+    monkeypatch.setattr("goldintel.sources.hub.hub_is_fresh", lambda *a: False)
+    out = srv.sync_once(app.db_path, client=object())
+    assert out == {"error": "401 invalid client"}
+    app.release_thread()
+    st = app.dispatch("GET", "/api/status", {"full": "0"}, b"")
+    assert st["last_scheduled_sync"]["error"] == "401 invalid client" and st["last_scheduled_sync"]["at"]
+    SQLiteRepository(app.db_path).close()
