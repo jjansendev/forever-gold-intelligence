@@ -1,0 +1,217 @@
+// Dashboard regression tests without a browser: web/app.js runs in node on the tiny DOM (dom.js), with
+// fetch answered by per-test stubs. Usage: node tools/web_test/test_app.js  (exit code 1 on a failure).
+// core/tests/test_dashboard_js.py runs it as part of the pytest suite.
+"use strict";
+const assert = require("assert");
+const { loadApp } = require("./load_app");
+
+const tests = [];
+const test = (name, fn) => tests.push([name, fn]);
+const fresh = () => {
+  const c = loadApp();
+  c.run("if (typeof POLL_SCALE !== \"undefined\") POLL_SCALE = 0.001");
+  return c;
+};
+const toastText = (c) => c.text(c.document.querySelector("#toast"));
+const mount = (c, el) => { c.document.body.append(el); return el; };
+const change = (c, el) => el.dispatchEvent(new c.Event("change"));
+const flush = (c, ms = 30) => c.flush(ms);
+
+// ── GB-037 / APP-010: controls show the error and go back to the server's state ──────────────────
+test("GB-037 privacy cloud-AI switch: failed save -> toast, switch back to the server's state", async () => {
+  const c = fresh();
+  c.on("GET", "/api/privacy", () => ({ json: { cloud_llm_allowed: false, cloud_llm_forced_off: false, disclosure: "d", stored_player_names: 0 } }));
+  c.on("GET", "/api/advisor/status", () => ({ json: { ready: false, provider: "none" } }));
+  c.on("POST", "/api/settings", () => ({ status: 503, json: { error: "database busy: NOT saved" } }));
+  const el = mount(c, c.aiCard({ llm: null }));
+  await flush(c);
+  let box = el.querySelector("input[type=checkbox]");
+  assert.strictEqual(box.checked, false);
+  box.checked = true; change(c, box);
+  await flush(c);
+  assert.match(toastText(c), /Not saved.*NOT saved/);
+  box = el.querySelector("input[type=checkbox]");
+  assert.strictEqual(box.checked, false, "the switch shows what the server has (off)");
+  assert.ok(c.requests.some((r) => r.method === "POST" && r.url === "/api/settings" && r.body["privacy.cloud_llm"] === true));
+});
+
+test("GB-037 notification checkbox and min profit: failed save reverts to the server's values", async () => {
+  const c = fresh();
+  const server = { enabled: true, mac: false, discord: false, buy_signals: true, price_alerts: true, vendor_flips: true, undercuts: true, min_profit: 20000 };
+  c.on("GET", "/api/alert-settings", () => ({ json: { ...server } }));
+  c.on("POST", "/api/alert-settings", (r) => (r.body.min_profit === "zz" ? { status: 400, json: { error: "min_profit: enter an amount like 5g or 50s", field: "min_profit" } }
+    : { status: 503, json: { error: "busy" } }));
+  const el = mount(c, c.notifyCard());
+  await flush(c);
+  const box = el.querySelector("input[data-setting=enabled]");
+  box.checked = false; change(c, box);
+  await flush(c);
+  assert.strictEqual(box.checked, true, "back to the server's 'on'");
+  assert.match(toastText(c), /Not saved/);
+  const minp = el.querySelector("input[data-setting=min_profit]");
+  minp.value = "zz"; change(c, minp);
+  await flush(c);
+  assert.match(toastText(c), /min_profit: enter an amount/);
+  assert.strictEqual(minp.value, c.fmtGold(20000), "the field shows the saved amount again");
+});
+
+test("GB-037 notification checkbox: success shows the server's answer", async () => {
+  const c = fresh();
+  c.on("GET", "/api/alert-settings", () => ({ json: { enabled: false, min_profit: 0 } }));
+  c.on("POST", "/api/alert-settings", () => ({ json: { enabled: true, min_profit: 0 } }));
+  const el = mount(c, c.notifyCard());
+  await flush(c);
+  const box = el.querySelector("input[data-setting=enabled]");
+  box.checked = true; change(c, box);
+  await flush(c);
+  assert.strictEqual(box.checked, true);
+  assert.strictEqual(toastText(c), "Saved.");
+});
+
+test("GB-037 remote view toggle: failed turn-on says so and repaints the server's state", async () => {
+  const c = fresh();
+  c.on("GET", "/api/remote", () => ({ json: { enabled: false } }));
+  c.on("POST", "/api/remote", () => ({ status: 503, json: { error: "busy" } }));
+  const el = mount(c, c.remoteCard());
+  await flush(c);
+  const btn = el.querySelectorAll("button").find((b) => c.text(b) === "Turn on");
+  btn.click();
+  await flush(c);
+  assert.match(toastText(c), /Not saved \(turn on\): busy/);
+  assert.ok(el.querySelectorAll("button").some((b) => c.text(b) === "Turn on"), "still shows Off / Turn on");
+});
+
+test("GB-037 Compact: a refused start says so and re-reads the card", async () => {
+  const c = fresh();
+  let gets = 0;
+  c.on("GET", "/api/db-compact", () => { gets++; return { json: { requested: false, size_mb: 10, free_mb: 1 } }; });
+  c.on("POST", "/api/db-compact", () => ({ status: 409, json: { error: "a backup is running" } }));
+  const el = mount(c, c.dbCompactCard());
+  await flush(c);
+  el.querySelectorAll("button").find((b) => /Compact/.test(c.text(b))).click();
+  await flush(c);
+  assert.match(toastText(c), /Not saved \(Compact\): a backup is running/);
+  assert.strictEqual(gets, 2, "the card was loaded again from the server");
+});
+
+test("GB-037 saveControl: server unreachable for the re-read -> previous value", async () => {
+  const c = fresh();
+  let v = "new";
+  const r = await c.saveControl(async () => { throw new Error("can't reach Gold Intel"); },
+    { set: (x) => { v = x; }, prev: "old", reload: async () => { throw new Error("down"); } });
+  assert.strictEqual(r, undefined);
+  assert.strictEqual(v, "old");
+  assert.match(toastText(c), /Not saved: can't reach/);
+});
+
+// ── GB-115 / APP-015: polls stop ──────────────────────────────────────────────────────────────────
+test("GB-115 poll gives up after POLL_MAX_FAILS failures in a row and says so", async () => {
+  const c = fresh();
+  const el = mount(c, c.h("div"));
+  let n = 0;
+  c.pollWhile(el, async () => { n++; throw new Error("down"); }, () => {}, () => true, 10);
+  await flush(c, 1500);
+  assert.strictEqual(n, c.run("POLL_MAX_FAILS"));
+  assert.ok(el.querySelector(".poll-stopped"));
+  const before = n; await flush(c, 300);
+  assert.strictEqual(n, before, "no further requests");
+});
+
+test("GB-115 poll stops when the card has left the page", async () => {
+  const c = fresh();
+  const el = mount(c, c.h("div"));
+  let n = 0;
+  c.pollWhile(el, async () => { n++; return { busy: true }; }, () => {}, (d) => d.busy, 10);
+  await flush(c, 100);
+  assert.ok(n >= 1);
+  el.remove();
+  const before = n; await flush(c, 300);
+  assert.ok(n <= before + 1, "at most the request in flight");
+});
+
+test("GB-115 backups card polls while busy and stops when done", async () => {
+  const c = fresh();
+  let n = 0, started = false;
+  c.on("GET", "/api/backups", () => { if (started) n++; return { json: { enabled: true, keep: 5, dir: "/x", busy: started && n < 3, backups: [] } }; });
+  c.on("POST", "/api/backups/create", () => (started = true) && ({ json: { enabled: true, keep: 5, dir: "/x", busy: true, backups: [] } }));
+  const el = mount(c, c.backupsCard());
+  await flush(c);
+  el.querySelectorAll("button").find((b) => c.text(b) === "Back up now").click();
+  await flush(c, 500);
+  const at = n; await flush(c, 300);
+  assert.strictEqual(n, at, "stopped once the backup was no longer busy");
+  assert.ok(n >= 3);
+});
+
+// ── GB-116 / APP-016: only the deals shown are marked seen ───────────────────────────────────────
+test("GB-116 the Alerts page marks seen only the unseen deals it shows", async () => {
+  const c = fresh();
+  const deals = [{ alert_key: "a", kind: "flip", title: "A", created_at: 3, seen_at: null },
+    { alert_key: "b", kind: "flip", title: "B", created_at: 2, seen_at: 5 }, { alert_key: "c", kind: "flip", title: "C", created_at: 1, seen_at: null }];
+  assert.deepStrictEqual(c.run("dealsToMarkSeen")(deals), ["a", "c"]);
+  c.on("GET", "/api/deals", () => ({ json: { deals, unseen: 7 } }));
+  c.on("POST", "/api/deals/seen", () => ({ json: { ok: true } }));
+  const page = await c.run("routes").alerts.fn();
+  await flush(c);
+  const seen = c.requests.find((r) => r.method === "POST" && r.url === "/api/deals/seen");
+  assert.deepStrictEqual(seen.body, { keys: ["a", "c"] });
+  assert.match(c.text(page), /5 older unseen deal\(s\) aren't shown/);
+});
+
+// ── GB-117 / APP-017: cart card ───────────────────────────────────────────────────────────────────
+test("GB-117 cart Max cost sorts on what it shows (units still to buy) and onlyGroup filters", async () => {
+  const c = fresh();
+  c.run(`Cart.items = [
+    { k: "x", group: "item", id: 1, name: "Bought most", q: 100, bought: 99, max: 100, from: "horde", to: "" },
+    { k: "y", group: "item", id: 2, name: "None bought", q: 10, bought: 0, max: 100, from: "horde", to: "" },
+    { k: "z", group: "flip", id: 3, name: "A flip", q: 1, max: 5, from: "horde", to: "horde" }];
+    Cart.changed = Cart.changed || (() => {});`);
+  c.localStorage.setItem("gi.sort.cart.item", JSON.stringify({ key: "cost", asc: false }));
+  const el = mount(c, c.cartCard());
+  c.run("Cart.changed && Cart.changed()");
+  await flush(c);
+  const names = el.querySelectorAll("tbody tr").map((tr) => c.text(tr)).filter((t) => /Bought most|None bought/.test(t));
+  assert.ok(names.length === 2, "two item rows: " + names.length);
+  assert.match(names[0], /None bought/, "10 left x 100 > 1 left x 100 (sorting on q put 'Bought most' first)");
+  const only = mount(c, c.cartCard("flip"));
+  c.run("Cart.changed && Cart.changed()");
+  await flush(c);
+  const txt = c.text(only);
+  assert.ok(/A flip/.test(txt) && !/None bought/.test(txt), "cartCard('flip') shows only the flip group");
+});
+
+// ── GB-039 / APP-004: ages on kept copies ─────────────────────────────────────────────────────────
+test("GB-039 shiftAges moves every age on, nested, without touching other numbers", () => {
+  const c = fresh();
+  const d = { rows: [{ age: 60, conf: 0.8, quote: { age_s: 60, value: 5 } }, { age: null }], n: 3 };
+  c.shiftAges(d, 120.7);
+  assert.deepStrictEqual(d, { rows: [{ age: 180, conf: 0.8, quote: { age_s: 180, value: 5 } }, { age: null }], n: 3 });
+});
+
+test("GB-039 a page from the browser's cache shows its age plus the time it was kept", async () => {
+  const c = fresh();
+  c.on("GET", "/api/vendor-flips", () => ({ json: { rows: [{ item_id: 1, age: 1105 }] }, headers: { "X-GI-Built-At": "1700000000000" } }));
+  const a = await c.api("/api/vendor-flips?market=m");
+  assert.strictEqual(a.rows[0].age, 1105);
+  const hit = c.run("clientCache").get("/api/vendor-flips?market=m");
+  assert.strictEqual(hit.built, 1700000000000, "the server's build time is kept with the copy");
+  hit.at -= 75_000;                                  // the repro: the same page 75 s later
+  const b = await c.api("/api/vendor-flips?market=m");
+  assert.strictEqual(b.rows[0].age, 1180);
+  assert.strictEqual(c.requests.filter((r) => r.url.startsWith("/api/vendor-flips")).length, 1, "served from the kept copy");
+  assert.strictEqual(c.trustOf(b.rows[0]).age, 1180);
+});
+
+// an unhandled rejection is itself a defect (GB-037: a control's failed save vanished into one)
+let unhandled = [];
+process.on("unhandledRejection", (e) => unhandled.push(e));
+
+(async () => {
+  let failed = 0;
+  for (const [name, fn] of tests) {
+    unhandled = [];
+    try { await fn(); await new Promise((r) => setTimeout(r, 5)); if (unhandled.length) throw new Error("unhandled rejection: " + unhandled[0]); console.log("PASS " + name); } catch (e) { failed++; console.log("FAIL " + name + "\n  " + (e && e.stack || e)); }
+  }
+  console.log(`${tests.length - failed}/${tests.length} passed`);
+  process.exit(failed ? 1 : 0);
+})();

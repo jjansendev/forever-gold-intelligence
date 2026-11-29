@@ -509,16 +509,17 @@ class App:
                     self._recent.popitem(last=False)
         fp = self._fingerprint(s)
         give_up = time.monotonic() + self.WAIT_MAX_S
+        self.local.built_at = time.time()
         while True:
             hit = self._cache.get(key)
             now = time.monotonic()
             if hit and hit[0] == fp and now - hit[1] < self.CACHE_TTL_S:
                 self._touch(key)
-                return hit[2]
+                return self._served(hit, warming)
             if hit and not warming and now - hit[1] < self.STALE_MAX_S and (
                     hit[0] == fp or (seen_at is not None and hit[3] >= seen_at)):
                 self._refresh_later(key, path, query)
-                return hit[2]
+                return self._served(hit, warming)
             with self._lock:
                 ev = self._inflight.get(key)
                 mine = ev is None
@@ -556,6 +557,15 @@ class App:
                 if self._inflight.get(key) is ev:         # only the builder removes its own marker
                     del self._inflight[key]
             ev.set()
+
+    def _served(self, hit, warming: bool):
+        """A cached page as of now (GB-039): ages moved on by the time since it was built, `stale`
+        re-evaluated; the build time goes out in the X-GI-Built-At header."""
+        self.local.built_at = hit[3]
+        if warming:
+            return hit[2]
+        from .ages import shift_ages
+        return shift_ages(hit[2], int(time.time() - hit[3]))
 
     def _touch(self, key) -> None:
         with self._lock:                                 # GB-110: _store iterates the LRU under this lock
@@ -1320,12 +1330,30 @@ class App:
             return {**out, "ai_note": f"AI model unavailable ({e}); showing the rule-based briefing."}
 
     def deals(self, s, q, b):
-        rows = s.repo.query("SELECT * FROM deal_alert ORDER BY created_at DESC LIMIT 200")
-        return {"deals": rows, "unseen": sum(1 for r in rows if not r["seen_at"])}
+        rows = s.repo.query(f"SELECT * FROM deal_alert ORDER BY created_at DESC LIMIT {self.DEALS_SHOWN}")
+        # every unseen deal, not just those in the newest 200 (the badge was capped by the window, GB-116)
+        n = s.repo.one("SELECT COUNT(*) n FROM deal_alert WHERE seen_at IS NULL")["n"]
+        return {"deals": rows, "unseen": n}
+
+    DEALS_SHOWN = 200
 
     def deals_seen(self, s, q, b):
+        """Mark seen the deals the Alerts page showed (`keys`), never older ones it didn't (GB-116 /
+        APP-016). Without `keys` (an older page): the newest DEALS_SHOWN, which is what it showed."""
+        d = _json(b) or {}
+        keys = d.get("keys")
+        if keys is not None and (not isinstance(keys, list) or not all(isinstance(k, str) for k in keys)):
+            raise bad("keys", "keys must be a list of deal keys")
         with self.write_lock:
-            s.repo.conn.execute("UPDATE deal_alert SET seen_at=? WHERE seen_at IS NULL", (self.clock(),))
+            if keys is None:
+                s.repo.conn.execute(
+                    "UPDATE deal_alert SET seen_at=? WHERE seen_at IS NULL AND alert_key IN "
+                    f"(SELECT alert_key FROM deal_alert ORDER BY created_at DESC LIMIT {self.DEALS_SHOWN})", (self.clock(),))
+            else:
+                for i in range(0, min(len(keys), 1000), 400):
+                    part = keys[i:i + 400]
+                    s.repo.conn.execute(f"UPDATE deal_alert SET seen_at=? WHERE seen_at IS NULL AND alert_key IN "
+                                        f"({','.join('?' * len(part))})", (self.clock(), *part))
             s.repo.commit()
         return {"ok": True}
 
@@ -2172,9 +2200,11 @@ def make_handler(app: App, token: str | None, local_only: bool = True, auth="aut
                     seen_at = float(self.headers.get("X-GI-Seen") or "") / 1000
                 except ValueError:
                     seen_at = None
+                app.local.built_at = None
                 out = app.dispatch(method, path, q, body, seen_at=seen_at)
                 data = json.dumps(out, default=str).encode()
-                self._send(200, data)
+                built = getattr(app.local, "built_at", None)     # a cached page: when it was built (GB-039)
+                self._send(200, data, headers={"X-GI-Built-At": str(int(built * 1000))} if built else None)
                 App.note_timing(method, path, time.monotonic() - t0, len(data))
             except ApiError as e:
                 self._send(e.status, json.dumps({"error": str(e), **({"field": e.field} if e.field else {})}).encode())
