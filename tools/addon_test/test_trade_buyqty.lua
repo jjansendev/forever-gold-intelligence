@@ -182,4 +182,14 @@ function T.gb006_cartbought_survives_an_unusable_data_file(ns)
   expectEq(GoldIntelDB.cartBought.cA, nil, "pruned only against a usable file")
 end
 
+-- GB-006 remainder: a fully reset saved-data (no cartBought) still takes 'bought' from the app's cart rows
+function T.gb006_reset_db_takes_bought_from_the_cart_rows(ns)
+  GoldIntelDB.cartBought = nil
+  GoldIntelData.cart[1].bought = 12
+  fire("PLAYER_LOGIN")
+  expectEq(GoldIntelDB.cartBought and GoldIntelDB.cartBought.cA, 12, "reconciled from the row")
+  expectEq(ns.cartLeft(GoldIntelData.cart[1]), 8, "8 left of 20, not 20")
+  GoldIntelData.cart[1].bought = nil
+end
+
 return T
