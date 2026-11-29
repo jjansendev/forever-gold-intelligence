@@ -184,10 +184,13 @@ def test_a_damaged_database_starts_into_the_recovery_page_and_restores(tmp_path)
         assert r.status == 200 and "can't open its database" in page and name in page
     with urllib.request.urlopen(base + "/healthz", timeout=10) as r:
         assert json.loads(r.read()) == {"ok": True, "recovery": True}
-    assert _post(base + "/api/recovery", {"action": "fresh"}, {"Origin": "null"})[0] == 403        # CSRF
-    assert _post(base + "/api/recovery", {"action": "fresh"}, {"Origin": "http://evil.example"})[0] == 403
-    assert _post(base + "/api/recovery", {"action": "restore", "name": "nope.db"})[0] == 409
-    st, res = _post(base + "/api/recovery", {"action": "restore", "name": name})
+    from goldintel.api import localauth
+    signed_in = localauth.bearer_header(localauth.read_secret(db))      # the local sign-in (GB-042)
+    assert _post(base + "/api/recovery", {"action": "fresh"})[0] == 403                           # not signed in
+    assert _post(base + "/api/recovery", {"action": "fresh"}, {**signed_in, "Origin": "null"})[0] == 403   # CSRF
+    assert _post(base + "/api/recovery", {"action": "fresh"}, {**signed_in, "Origin": "http://evil.example"})[0] == 403
+    assert _post(base + "/api/recovery", {"action": "restore", "name": "nope.db"}, signed_in)[0] == 409
+    st, res = _post(base + "/api/recovery", {"action": "restore", "name": name}, signed_in)
     assert st == 200 and res["restored"] == name
     t.join(10)
     assert not t.is_alive() and srv.recovery_state["resolved"]       # the normal app starts next

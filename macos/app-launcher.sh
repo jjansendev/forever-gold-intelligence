@@ -4,6 +4,7 @@
 # __REPO__ is filled in by macos/install.command.
 # With --prepare (used by the native app) it only starts/updates things and exits; the app shows the window.
 REPO="__REPO__"
+PY="__PY__"          # the Python the service runs with (filled in by install.command)
 LABEL="com.goldintel.server"
 PORT="8765"
 URL="http://127.0.0.1:$PORT/"
@@ -56,10 +57,18 @@ fi
 for _ in $(seq 1 40); do healthy && break; sleep 0.25; done
 healthy || { dialog "Gold Intel didn't start. Details are in $LOG"; /usr/bin/open -a Console "$LOG" 2>/dev/null; exit 1; }
 
+# The dashboard needs a one-time sign-in link (GB-042). It goes through a private (0600) page in $STATE that
+# forwards to it, so the link never appears on a command line other users could read with ps.
+OPEN="$URL"
+if [ -x "$PY" ] || command -v "$PY" >/dev/null 2>&1; then
+  PAGE="$(cd "$REPO/core" && "$PY" -m goldintel.api.localauth --db "$STATE/goldintel.db" --port "$PORT" --page 2>/dev/null)"
+  case "$PAGE" in file://*) OPEN="$PAGE" ;; esac
+fi
+
 # Open the dashboard in a standalone window when a Chromium browser is installed, else the default browser.
 for b in "Google Chrome" "Microsoft Edge" "Brave Browser"; do
   if [ -d "/Applications/$b.app" ]; then
-    /usr/bin/open -na "$b" --args --app="$URL" --window-size=1440,960 && exit 0
+    /usr/bin/open -na "$b" --args --app="$OPEN" --window-size=1440,960 && exit 0
   fi
 done
-/usr/bin/open "$URL"
+/usr/bin/open "$OPEN"

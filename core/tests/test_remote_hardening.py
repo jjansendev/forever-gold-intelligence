@@ -108,3 +108,85 @@ def test_public_clients_are_refused(remote, monkeypatch):
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(base + "/api/status")
     assert e.value.code == 403
+
+
+def _paired_cookie(rc, repo, base):
+    pin = rc.enable(repo, True)["pin"]
+    code, _, cookie = _pair(base, pin)
+    assert code == 303
+    return cookie.split(";")[0]
+
+
+def _get(base, path, cookie):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(base + path, headers={"Cookie": cookie}), timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def test_percent_encoded_paths_do_not_bypass_the_blocked_list(remote):
+    """GB-041, remote_bypass.py: a paired device got /api/%73ecrets etc. (blocked list checked on the raw
+    path). Every spelling of a blocked route is refused now; ordinary pages still load."""
+    rc, repo, base = remote
+    cookie = _paired_cookie(rc, repo, base)
+    for path in ("/api/secrets", "/api/%73ecrets", "/api/%61dvisor/status", "/api/advisor/%73tatus",
+                 "/api/%61dvisor/history?conversation_id=x", "/api/%61lert-settings", "/api/%63srf",
+                 "/api/%70rofile?path=/api/status", "/api/%61pp-update"):
+        assert _get(base, path, cookie) == 403, path
+    assert _get(base, "/api/status", cookie) == 200
+    assert _get(base, "/api/%73tatus", cookie) == 200                  # decoded, allowed: same as /api/status
+    assert _get(base, "/api/sta%00tus", cookie) == 400
+
+
+def test_remote_requests_leave_no_database_connections_open(remote):
+    """GB-105, remote_fdleak.py: 1000 unauthenticated GETs left ~90 SQLite fds open. Now unpaired requests
+    are answered from the cached config and every request thread closes its connection."""
+    import os
+    if not os.path.isdir("/proc/self/fd"):
+        pytest.skip("needs /proc")
+    rc, repo, base = remote
+    cookie = _paired_cookie(rc, repo, base)
+    db = repo.path
+
+    def db_fds():
+        n = 0
+        for fd in os.listdir("/proc/self/fd"):
+            try:
+                n += os.readlink(f"/proc/self/fd/{fd}").startswith(db)
+            except OSError:
+                pass
+        return n
+    before = db_fds()
+    for i in range(150):
+        _get(base, "/api/status", "gi_remote=nope")                     # not paired: the pairing page
+        if i % 3 == 0:
+            _get(base, "/api/version", cookie)                          # paired: a real page
+    time.sleep(0.3)
+    assert db_fds() - before < 6
+
+
+def test_a_few_guessing_devices_cannot_lock_the_owner_out(monkeypatch):
+    """GB-106: 6 LAN devices x 5 tries filled the shared 30/min budget, so the owner's phone was refused."""
+    monkeypatch.setattr(rm.RemoteControl, "_by_client", {})
+    monkeypatch.setattr(rm.RemoteControl, "_attempts", [])
+    t = 5000.0
+    assert rm.RemoteControl.pair_allowed("192.168.1.150", t)             # one wrong PIN from this device
+    for dev in range(6):
+        for _ in range(5):
+            rm.RemoteControl.pair_allowed(f"192.168.1.{100 + dev}", t)
+    assert len(rm.RemoteControl._attempts) >= rm.ALL_PER_MIN
+    assert not rm.RemoteControl.pair_allowed("192.168.1.150", t)        # a device that already failed: refused
+    assert rm.RemoteControl.pair_allowed("192.168.1.7", t)              # the owner's phone (no failures): allowed
+    rm.RemoteControl.reset_limits()                                     # Settings -> New PIN
+    assert rm.RemoteControl.pair_allowed("192.168.1.100", t)
+
+
+def test_new_pin_clears_the_pairing_limits(remote):
+    rc, repo, base = remote
+    rc.enable(repo, True)
+    for _ in range(rm.PER_CLIENT_PER_MIN):
+        _pair(base, "00000000")
+    assert _pair(base, "00000000")[0] == 429                             # this device is over its limit
+    pin = rc.new_pin(repo)["pin"]
+    assert _pair(base, pin)[0] == 303

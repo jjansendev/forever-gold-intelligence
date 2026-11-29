@@ -47,20 +47,22 @@ def keychain_get(name: str) -> str | None:
 def keychain_set(name: str, value: str, run=None, get=None) -> None:
     """Save one key in the login Keychain without putting the value on a command line, where any local
     user could read it with `ps` (GI-085): `security -i` reads the command from stdin, and the value goes
-    as hex (-X), so no quoting can break it. The value is read back to confirm; if this macOS's `security`
-    does not take that form, the save falls back to the argument form (-w) used before, with a warning."""
+    as hex (-X), so no quoting can break it. The value is read back to confirm. `security -w` prints a value
+    with non-ASCII bytes as hex, so that form counts as a match too (GB-151). There is no fallback to the
+    argument form any more: a save that can't be confirmed fails with a message instead."""
     run, get = run or _run, get or keychain_get
     label = f"Gold Intel: {KEYS[name][0]}".replace('"', "'")
-    cmd = f'add-generic-password -U -s {SERVICE} -a {name} -l "{label}" -X {value.encode("utf-8").hex()}\n'
+    hexv = value.encode("utf-8").hex()
+    cmd = f'add-generic-password -U -s {SERVICE} -a {name} -l "{label}" -X {hexv}\n'
     r = run("-i", input_=cmd)
-    if r.returncode == 0 and get(name) == value:
+    got = get(name) if r.returncode == 0 else None
+    if got is not None and (got == value or got.strip().lower() == hexv):
         return
     import logging
-    logging.getLogger("goldintel.secrets").warning(
-        "Keychain: the stdin form of `security` did not save %s; using the argument form", name)
-    r = run("add-generic-password", "-U", "-s", SERVICE, "-a", name, "-l", label, "-w", value)
-    if r.returncode != 0:
-        raise RuntimeError(f"Keychain refused the save: {(r.stderr or '').strip()[:200]}")
+    logging.getLogger("goldintel.secrets").warning("Keychain: %s could not be saved and confirmed", name)
+    raise RuntimeError("the Keychain did not confirm the save"
+                       + (f": {(r.stderr or '').strip()[:200]}" if r.returncode != 0 else
+                          " (it may have asked for permission: try again, or put the key in settings.env)"))
 
 
 def _env_file() -> Path | None:

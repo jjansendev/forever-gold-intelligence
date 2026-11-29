@@ -29,6 +29,7 @@ cd core
 python3 -m pytest -q                                          # verify
 python3 -m goldintel.cli import-sv ".../SavedVariables/GoldIntel.lua"
 python3 -m goldintel.cli serve                                # http://127.0.0.1:8765/
+python3 -m goldintel.cli open-dashboard                       # (other window) signs your browser in: docs/SECURITY.md
 ```
 Then see `docs/INSTALLATION.md` for Blizzard, Everloot and AI-provider setup, `docs/ADDON_SETUP.md` for the addon, and `docs/DEPLOYMENT.md` to host it on Railway or Render (token-protected, persistent disk).
 

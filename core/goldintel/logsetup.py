@@ -121,8 +121,60 @@ def _redirect_std(console: Path) -> None:
     os.close(fd)
 
 
+def scrub_old_logs(folder: Path) -> int:
+    """At start (GB-103): rewrite log lines written before redaction existed (server.log and its rotations,
+    console.log) with the same redaction, so old lines stop naming the WoW account folder or the home
+    folder. Files already clean are left alone. Returns the files rewritten."""
+    n = 0
+    try:
+        files = [f for f in folder.iterdir() if f.is_file() and f.name.startswith(("server.log", "console.log"))]
+    except OSError:
+        return 0
+    for f in files:
+        try:
+            old = f.read_text(encoding="utf-8", errors="replace")
+            new = "".join(redact(line) for line in old.splitlines(keepends=True))
+            if new != old:
+                # in place, not by rename: launchd and our own stdout/stderr keep console.log open
+                with open(f, "r+", encoding="utf-8", errors="replace") as out:
+                    out.write(new)
+                    out.truncate()
+                n += 1
+        except OSError:
+            continue
+    return n
+
+
+def _redacting_hooks() -> None:
+    """Uncaught exceptions (main thread or any thread) print to stderr, which the Mac service sends to
+    console.log: print them redacted (GB-103)."""
+    import threading
+    import traceback
+
+    def _print(et, ev, tb) -> None:
+        try:
+            sys.stderr.write(redact("".join(traceback.format_exception(et, ev, tb))))
+        except (OSError, ValueError, AttributeError):    # stderr closed or gone: nothing to report to
+            pass
+
+    sys.excepthook = _print
+
+    def _thread_hook(args) -> None:
+        if args.exc_type is SystemExit:
+            return
+        name = getattr(args.thread, "name", "?")
+        try:
+            sys.stderr.write(f"Exception in thread {name}:\n")
+        except (OSError, ValueError, AttributeError):
+            pass
+        _print(args.exc_type, args.exc_value, args.exc_traceback)
+
+    threading.excepthook = _thread_hook
+
+
 def configure(level: int = logging.INFO, log_file: str | None = None) -> logging.Handler | None:
     """Set up logging once. Returns the handler it added, None when one was already there."""
+    _redacting_hooks()
     root = logging.getLogger()
     ours = [h for h in root.handlers if not type(h).__module__.startswith("_pytest")]   # not pytest's capture
     if ours:                                            # set up by the Windows launcher
@@ -148,6 +200,7 @@ def configure(level: int = logging.INFO, log_file: str | None = None) -> logging
             pass
         if std_is_log:
             _redirect_std(p.with_name("console.log"))
+        scrub_old_logs(p.parent)
         handler = PrivateRotatingFileHandler(p, maxBytes=_max_bytes(), backupCount=_keep(), encoding="utf-8")
     else:
         handler = logging.StreamHandler()

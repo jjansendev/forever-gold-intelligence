@@ -38,7 +38,7 @@
 | Listings from any AH search (0.7.0+), saved as a partial scan | when search results arrive (yours, Blizzard's, quick scan) | `COMMODITY_SEARCH_RESULTS_UPDATED`, `ITEM_SEARCH_RESULTS_UPDATED` |
 | Farming loot | during a session, as bag-count increases (not while a vendor/mail/AH/trade/bank window is open) | `BAG_UPDATE_DELAYED` |
 
-**It never:** sends addon messages or makes network calls, and never buys, posts, cancels, searches, scans or sends mail on its own: each is one press of yours (below). It reads auction owner names only to recognise your own listings in a scan, and it saves the buyer or seller named in your auction mail; the app stores only a salted hash of that name, never the name (`docs/PRIVACY.md`).
+**It never:** sends addon messages or makes network calls, and never buys, posts, cancels, searches, scans or sends mail on its own: each is one press of yours (below). It reads auction owner names only to recognise your own listings in a scan, and it saves the buyer or seller named in your auction mail; the app stores only a keyed hash of that name, never the name (`docs/PRIVACY.md`).
 
 ## The Gold Intel window (0.10.0)
 One window for everything: `/gi`, the minimap button, or open the Auction House (it docks beside the AH and goes back where it was when you close it). First open shows a 3-step guide (Settings → Show the guide).

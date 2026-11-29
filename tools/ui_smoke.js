@@ -2,9 +2,22 @@
 // trust badge (P3-03, GI-041): on every recommendation page each row of each recommendation table
 // (table[data-rec]) carries a badge (.trust: confidence, data age, basis, flags), and the page shows at
 // least one badge unless it says it has nothing to show (.empty).
-// Usage: BASE=http://127.0.0.1:8765 PLAYWRIGHT_PATH=playwright [CHROME=/usr/bin/google-chrome] [ITEM=2589] node tools/ui_smoke.js
+// Usage: BASE=http://127.0.0.1:8765 AUTH_FILE=<folder of the database>/local-auth.key PLAYWRIGHT_PATH=playwright
+//        [CHROME=/usr/bin/google-chrome] [ITEM=2589] node tools/ui_smoke.js
+// The dashboard needs the local sign-in (GB-042): the script signs in with a one-time link made from AUTH_FILE
+// (or LOGIN_URL, e.g. from `python -m goldintel.cli --db <db> open-dashboard --print`).
 const { chromium } = require(process.env.PLAYWRIGHT_PATH || 'playwright');
 const BASE = process.env.BASE || 'http://127.0.0.1:8765';
+
+function loginUrl() {   // same ticket as core/goldintel/api/localauth.py: <exp>.<nonce>.<hmac-sha256 hex>
+  if (process.env.LOGIN_URL) return process.env.LOGIN_URL;
+  if (!process.env.AUTH_FILE) return null;
+  const crypto = require('crypto');
+  const secret = require('fs').readFileSync(process.env.AUTH_FILE, 'ascii').trim();
+  const exp = Math.floor(Date.now() / 1000) + 120, nonce = crypto.randomBytes(12).toString('hex');
+  const sig = crypto.createHmac('sha256', secret).update(`login:${exp}.${nonce}`).digest('hex');
+  return `${BASE}/auth/login?t=${exp}.${nonce}.${sig}`;
+}
 const OUT = process.env.OUT || '/tmp';
 const ITEM = 'item/' + (process.env.ITEM || '9000001');     // an item that exists in the database under test
 
@@ -39,6 +52,9 @@ async function settle(page, ms = 90000) {   // a big database: the first Overvie
     errors.push(m.text());
   });
   page.on('pageerror', (e) => errors.push('PAGEERROR ' + e.message));
+  const login = loginUrl();
+  if (login) await page.goto(login);           // sets the session cookie, then redirects to the dashboard
+  else console.log('warning: no AUTH_FILE or LOGIN_URL: the API will answer 401 (sign-in page)');
   await page.goto(BASE + '/#/overview');
   await settle(page);
   // something to price on the Shopping list and in the Cart (both are empty on a fresh database)

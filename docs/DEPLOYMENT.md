@@ -44,4 +44,14 @@ The addon writes `GoldIntel.lua` on your PC. Send it to the hosted app in either
 - Keep the token secret. Anyone with it can read your character, ledger and market data.
 - Back up `/data/goldintel.db` occasionally; volume snapshots are host-specific.
 - In hosted mode error responses carry no file names or line numbers; details go to the service log (stdout, timestamped, secrets masked).
-- The container runs as root so a freshly mounted volume is writable without extra setup (GI-110, accepted for now: the image holds only this app). TLS is the host's (Render and Railway serve HTTPS).
+- TLS is the host's (Render and Railway serve HTTPS). `watch --remote` sends the token only over `https://` (plain
+  `http://` only to `127.0.0.1`/`localhost`, or to a private LAN address with `--allow-http-lan`), and never follows a redirect.
+
+## Container user
+The server runs as the unprivileged user 10001, not root (GI-110). The image's `/data` belongs to that user.
+- **Docker / docker compose** with a named volume: nothing to do (the volume takes `/data`'s owner).
+- **Railway** mounts volumes owned by root and asks images that run as another user to set `RAILWAY_RUN_UID=0`.
+  Set it: the container then starts as root only long enough to hand `/data` to user 10001
+  (`goldintel/container.py`), and the server itself still runs as 10001.
+- **Render** (or any host) where the log says the database can't be written: give the disk to uid 10001
+  (`chown -R 10001:10001 /data` from a shell), or start the container as root the same way (the entry point drops to 10001).

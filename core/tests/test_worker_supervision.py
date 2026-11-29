@@ -401,8 +401,10 @@ def test_request_connections_are_closed(db):
         return n
     try:
         base = db_fds()
+        from goldintel.api import localauth
+        signed_in = localauth.bearer_header(localauth.read_secret(db))      # the local sign-in (GB-042)
         for _ in range(60):
-            with urllib.request.urlopen(url, timeout=10) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=signed_in), timeout=10) as r:
                 assert r.status == 200
         time.sleep(0.2)
         assert db_fds() - base < 10                      # was one connection (3 fds: db, wal, shm) per request

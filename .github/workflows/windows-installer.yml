@@ -36,6 +36,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          persist-credentials: false   # least privilege (decision 10): no token left in .git/config
 
       - id: d
         name: Decide
@@ -53,6 +54,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0              # full history: the Tests step replays every historical schema.sql (GB-172)
+          persist-credentials: false   # the signing secrets share this job: no repo token on disk
 
       - uses: actions/setup-python@v6
         with:

@@ -4,7 +4,7 @@
 1. Play with the addon enabled. At the AH, click **Start scan** at most once per 15 minutes. Open your profession windows after learning recipes.
 2. Keep `goldintel watch` running, or import `GoldIntel.lua` from **Settings → Import data** after logging out.
 3. Optionally run `sync-blizzard` hourly to get every house without visiting the AH.
-4. Open the dashboard at `http://127.0.0.1:8765/`.
+4. Open the dashboard from the Gold Intel app (Mac, Windows), or with `python3 -m goldintel.cli open-dashboard` (it signs this browser in with a one-time link; afterwards `http://127.0.0.1:8765/` works in that browser for 30 days, see `docs/SECURITY.md`).
 
 ## Where the history comes from
 Flipping, signals and trends compare today's prices with each item's own daily history. Strategies need 3–30 days of it, depending on the strategy. History comes from:

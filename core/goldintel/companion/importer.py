@@ -1178,19 +1178,74 @@ def _import_scan(repo, ing: IngestService, sc: dict, ruleset: str, default_regio
     rep.scan_rows_rejected += res.rejected + rejected
 
 
-def push_export(url: str, token: str, data: bytes, http=None) -> dict:
-    """Send a SavedVariables export to a hosted Gold Intel server (HTTPS + bearer token)."""
+def loopback_url(url: str) -> bool:
+    """http(s)://localhost, 127.0.0.1 or [::1] exactly: never `localhost.example.net` or `127.0.0.1.nip.io`."""
+    import urllib.parse
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("localhost", "127.0.0.1", "::1")
+
+
+def check_push_url(url: str, allow_http_lan: bool = False) -> None:
+    """Where `watch --remote` may send its bearer token (GB-108): https anywhere; plain http only to this
+    computer (exact loopback host), or to a private LAN address literal when explicitly allowed."""
+    import ipaddress
+    import urllib.parse
+    try:
+        u = urllib.parse.urlsplit(url)
+        host = (u.hostname or "").lower()
+    except ValueError:
+        raise ValueError("remote URL is not a valid URL") from None
+    if u.scheme == "https" and host:
+        return
+    if u.scheme == "http" and loopback_url(url):
+        return
+    if u.scheme == "http" and allow_http_lan:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            ip = None
+        if ip is not None and (ip.is_private or ip.is_link_local) and not ip.is_loopback:
+            return
+        raise ValueError("--allow-http-lan takes only a private LAN IP address (e.g. http://192.168.1.20:8765)")
+    raise ValueError("remote URL must use https:// (plain http only to 127.0.0.1/localhost, or to a LAN "
+                     "address with --allow-http-lan)")
+
+
+def _no_redirect_transport(method, url, headers, body, timeout):
+    """urllib transport that never follows a redirect: urllib would resend the Authorization header to
+    wherever the server points (GB-108)."""
+    import urllib.error
+    import urllib.request
+    from ..sources.http import MAX_RESPONSE_BYTES, Response
+
+    class _Refuse(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+    opener = urllib.request.build_opener(_Refuse)
+    req = urllib.request.Request(url, data=body, method=method, headers=headers)
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            return Response(r.status, r.read(MAX_RESPONSE_BYTES + 1), {k.lower(): v for k, v in r.headers.items()})
+    except urllib.error.HTTPError as e:
+        return Response(e.code, e.read(1_000_000) if e.fp else b"", {k.lower(): v for k, v in (e.headers or {}).items()})
+
+
+def push_export(url: str, token: str, data: bytes, http=None, allow_http_lan: bool = False) -> dict:
+    """Send a SavedVariables export to a hosted Gold Intel server (HTTPS + bearer token), or to the app on
+    this computer (http://127.0.0.1, its sign-in secret). Redirects are never followed."""
     from ..sources.http import HttpClient
-    if not url.startswith("https://") and not url.startswith("http://127.0.0.1") and not url.startswith("http://localhost"):
-        raise ValueError("remote URL must use https://")
-    http = http or HttpClient(timeout=300, retries=2)
+    check_push_url(url, allow_http_lan)
+    http = http or HttpClient(_no_redirect_transport, timeout=300, retries=2)
     return http.request("POST", url.rstrip("/") + "/api/import/savedvariables", body=data,
                         headers={"Authorization": f"Bearer {token}",
                                  "Content-Type": "application/octet-stream"}).json()
 
 
 def watch(repo_path: str, sv_path: str, interval_s: float = 5.0, once: bool = False,
-          remote: str | None = None, token: str | None = None) -> None:
+          remote: str | None = None, token: str | None = None, allow_http_lan: bool = False) -> None:
     """Poll the SavedVariables file and import whenever WoW rewrites it (logout or /reload).
     With `remote`, the file is pushed to a hosted server instead of a local database."""
     last = None
@@ -1203,7 +1258,8 @@ def watch(repo_path: str, sv_path: str, interval_s: float = 5.0, once: bool = Fa
                 time.sleep(1.0)                      # let WoW finish writing
                 data = Path(sv_path).read_bytes()
                 if remote:
-                    log.info("pushed to %s: %s", remote, push_export(remote, token or "", data))
+                    log.info("pushed to %s: %s", remote, push_export(remote, token or "", data,
+                                                                     allow_http_lan=allow_http_lan))
                 else:
                     repo = SQLiteRepository(repo_path)
                     try:

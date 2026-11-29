@@ -2,6 +2,7 @@
 
   import-sv   <GoldIntel.lua>          import an addon SavedVariables export
   watch       <GoldIntel.lua> [--remote https://host]   re-import (or push) whenever WoW rewrites the file
+  open-dashboard [--print]  open the local dashboard with a fresh one-time sign-in link
   import-obs  <file> --format csv|json|blizzard_api|ahfyi --market M [--observed-at MS]
   sync-blizzard [--region us] [--ruleset pvp]       needs BLIZZARD_CLIENT_ID/SECRET
   sync-hub [--repo owner/name]                       hourly Blizzard snapshots from the shared data repo, no keys
@@ -54,7 +55,10 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("import-sv"); p.add_argument("file")
     p = sub.add_parser("watch"); p.add_argument("file"); p.add_argument("--interval", type=float, default=5)
-    p.add_argument("--remote", help="hosted server URL (https://...); token from GOLDINTEL_API_TOKEN")
+    p.add_argument("--remote", help="hosted server URL (https://...); token from GOLDINTEL_API_TOKEN, or this "
+                                    "computer's sign-in secret for http://127.0.0.1")
+    p.add_argument("--allow-http-lan", action="store_true",
+                   help="allow plain http:// to a private LAN address (the token is then sent unencrypted)")
     p = sub.add_parser("import-obs"); p.add_argument("file"); p.add_argument("--format", required=True,
                                                                               choices=["csv", "json", "blizzard_api", "ahfyi"])
     p.add_argument("--market", required=True); p.add_argument("--observed-at", type=int)
@@ -72,6 +76,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--watch", action="store_true", default=os.environ.get("GOLDINTEL_AUTOWATCH") == "1",
                    help="also watch GoldIntel.lua and import it automatically (auto-detects the WoW folder)")
     sub.add_parser("selftest")
+    p = sub.add_parser("open-dashboard", help="open the dashboard with a fresh one-time sign-in link")
+    p.add_argument("--port", type=int, default=int(os.environ.get("GOLDINTEL_PORT", "8765")))
+    p.add_argument("--print", dest="print_only", action="store_true", help="print the link instead of opening it")
     p = sub.add_parser("backup"); p.add_argument("--reason", default="manual")
     a = ap.parse_args(argv)
     from .logsetup import configure as configure_logging
@@ -81,6 +88,8 @@ def main(argv: list[str] | None = None) -> int:
         return serve_safely(a.db, a.host, a.port, a.watch)
     if a.cmd == "selftest":
         return selftest(a.db)
+    if a.cmd == "open-dashboard":
+        return open_dashboard(a.db, a.port, a.print_only)
     if a.cmd == "backup":
         from .backup import create_backup
         r = create_backup(a.db, a.reason)
@@ -88,7 +97,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if r.get("state") == "ok" else 1
     if a.cmd == "watch":
         from .companion.importer import watch
-        watch(a.db, a.file, a.interval, remote=a.remote, token=os.environ.get("GOLDINTEL_API_TOKEN"))
+        token = os.environ.get("GOLDINTEL_API_TOKEN")
+        if a.remote and not token:
+            from .api import localauth
+            from .companion.importer import loopback_url
+            if loopback_url(a.remote):                # pushing to the app on this computer (GB-042)
+                token = localauth.read_secret(a.db)
+        watch(a.db, a.file, a.interval, remote=a.remote, token=token, allow_http_lan=a.allow_http_lan)
         return 0
 
     repo = SQLiteRepository(a.db)
@@ -176,12 +191,47 @@ def serve_safely(db: str, host: str, port: int, watch: bool = False) -> int:
     srv = serve(db, host, port, watch=watch)
     shutdown.install(srv)                             # SIGTERM: finish work in progress, then stop (GI-106)
     backup.background_quick_check(db)
-    print(f"Gold Intel dashboard: http://{host}:{port}/")
+    print(f"Gold Intel dashboard: http://{host}:{port}/  (open it with: python -m goldintel.cli open-dashboard)")
     srv.serve_forever()
     res = shutdown.drain(srv)
     logging.getLogger("goldintel").info("stopped: %s", res)
     srv.server_close()
     return 0
+
+
+def open_dashboard(db: str, port: int, print_only: bool = False) -> int:
+    """Open (or print) a fresh one-time sign-in link to the local dashboard (GB-042, decision 8): the link
+    sets the browser's session cookie, so a bookmark of http://127.0.0.1:<port>/ works afterwards."""
+    from .api import localauth
+    if db == "goldintel.db" and not os.path.exists(db) and "GOLDINTEL_DB" not in os.environ:
+        db = _installed_db() or db                    # the Mac/Windows app's database
+    secret = localauth.read_secret(db)
+    if not secret:
+        print(f"No sign-in secret yet ({localauth.secret_path(db)}). Start Gold Intel first "
+              "(python -m goldintel.cli serve), with the same --db.")
+        return 1
+    if print_only:
+        print(localauth.login_url(secret, port))
+        return 0
+    import webbrowser
+    # Not the link itself on a command line (other users of a Mac/Linux box can read those with ps):
+    # a private page that forwards to it. Windows doesn't show other users' command lines.
+    page = None if sys.platform == "win32" else localauth.write_launch_page(db, port)
+    target = page.as_uri() if page else localauth.login_url(secret, port)
+    if not webbrowser.open(target):
+        print(localauth.login_url(secret, port))
+    else:
+        print(f"Opened the dashboard (one-time link, valid {localauth.TICKET_TTL_S} s).")
+    return 0
+
+
+def _installed_db() -> str | None:
+    """The database of the Mac or Windows app install, when there is one."""
+    plat: str = sys.platform
+    homes = {"darwin": Path.home() / "Library" / "Application Support" / "GoldIntel",
+             "win32": Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "GoldIntel"}
+    p = homes[plat] / "goldintel.db" if plat in homes else None
+    return str(p) if p is not None and p.exists() else None
 
 
 # ── one server per database (P6-06) ───────────────────────────────────────
@@ -265,13 +315,16 @@ def selftest(db: str) -> int:
         os.environ.pop(k, None)
     tmp = tempfile.mkdtemp(prefix="goldintel-selftest-")
     try:
+        from .api import localauth
         from .api.server import serve
         srv = serve(os.path.join(tmp, "t.db"), "127.0.0.1", 0)
         port = srv.server_address[1]
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        signed_in = localauth.bearer_header(localauth.read_secret(os.path.join(tmp, "t.db")) or "")
         for path, must in (("/healthz", b'"ok"'), ("/", b"<"), ("/api/status", b"{")):
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=30) as r:
+                req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=signed_in)
+                with urllib.request.urlopen(req, timeout=30) as r:
                     good = r.status == 200 and must in r.read()
             except OSError as e:
                 good = f"{e}"

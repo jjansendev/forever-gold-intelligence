@@ -4,10 +4,39 @@
 // this app starts/restarts it when needed and shows the dashboard in its own window.
 
 import Cocoa
+import CryptoKit
 import WebKit
 
 let dashboardURL = URL(string: "http://127.0.0.1:8765/")!
 let healthURL = URL(string: "http://127.0.0.1:8765/healthz")!
+// The service answers /api/* only to a browser signed in with a one-time link made from this install's
+// secret (core/goldintel/api/localauth.py, GB-042). The file is 0600: only this user can read it.
+let authKeyURL = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Application Support/GoldIntel/local-auth.key")
+
+/// A fresh one-time sign-in link: /auth/login?t=<expiry>.<nonce>.<HMAC-SHA256(secret, "login:<expiry>.<nonce>")>.
+/// `next` ("/#/flips") is where the dashboard opens. Falls back to the plain URL when there's no secret yet.
+func loginURL(next: String? = nil) -> URL {
+    guard let raw = try? String(contentsOf: authKeyURL, encoding: .ascii) else { return dashboardURL }
+    let secret = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard secret.count >= 32 else { return dashboardURL }
+    let exp = Int(Date().timeIntervalSince1970) + 120
+    var rng = SystemRandomNumberGenerator()           // cryptographically secure on macOS
+    let nonce = (0..<12).map { _ in String(format: "%02x", UInt8.random(in: 0...255, using: &rng)) }.joined()
+    let mac = HMAC<SHA256>.authenticationCode(for: Data("login:\(exp).\(nonce)".utf8),
+                                              using: SymmetricKey(data: Data(secret.utf8)))
+    let sig = mac.map { String(format: "%02x", $0) }.joined()
+    var c = URLComponents(string: "http://127.0.0.1:8765/auth/login")!
+    c.queryItems = [URLQueryItem(name: "t", value: "\(exp).\(nonce).\(sig)")]
+    if let n = next { c.queryItems?.append(URLQueryItem(name: "next", value: n)) }
+    return c.url ?? dashboardURL
+}
+
+/// Where the dashboard is inside the window ("/#/flips"), for links that must keep the page.
+func dashboardPath(_ url: URL?) -> String? {
+    guard let u = url, u.host == "127.0.0.1" || u.host == "localhost" else { return nil }
+    return u.fragment.map { "/#" + $0 }
+}
 
 final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
     var window: NSWindow!
@@ -65,7 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 guard let self = self else { return }
                 if let d = data, String(decoding: d, as: UTF8.self).contains("\"ok\"") {
                     self.loadedDashboard = true
-                    self.webView.load(URLRequest(url: dashboardURL))
+                    self.webView.load(URLRequest(url: loginURL(next: dashboardPath(self.webView.url))))
                 } else if self.attempts < 60 {
                     if self.attempts == 12 { self.showStatus("Still starting… (first launch after an update can take a few seconds)") }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.waitForServer() }
@@ -88,10 +117,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     // MARK: navigation — keep the app on the dashboard; open other links in the default browser
 
+    // Only web links (GB-152): the dashboard itself and about:blank (status pages) load here, other
+    // http(s) links go to the default browser, and any other scheme (file:, data:, custom apps) is refused.
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if let url = action.request.url, let host = url.host,
-           host != "127.0.0.1", host != "localhost", url.scheme == "http" || url.scheme == "https" {
+        guard let url = action.request.url, let scheme = url.scheme?.lowercased() else {
+            decisionHandler(.cancel); return
+        }
+        if scheme == "about" { decisionHandler(.allow); return }
+        guard scheme == "http" || scheme == "https" else { decisionHandler(.cancel); return }
+        if let host = url.host, host != "127.0.0.1", host != "localhost" {
             NSWorkspace.shared.open(url)
             decisionHandler(.cancel)
             return
@@ -113,7 +148,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     // links with target=_blank
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = action.request.url { NSWorkspace.shared.open(url) }
+        if let url = action.request.url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            NSWorkspace.shared.open(url)           // never file:, data: or other apps' URL schemes (GB-152)
+        }
         return nil
     }
 
@@ -158,10 +195,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     @objc func reload(_ sender: Any?) {
         if loadedDashboard { webView.reload() } else { attempts = 0; waitForServer() }
     }
-    @objc func goHome(_ sender: Any?) { webView.load(URLRequest(url: dashboardURL)) }
+    @objc func goHome(_ sender: Any?) { webView.load(URLRequest(url: loginURL())) }
     @objc func goBack(_ sender: Any?) { webView.goBack() }
     @objc func goForward(_ sender: Any?) { webView.goForward() }
-    @objc func openInBrowser(_ sender: Any?) { NSWorkspace.shared.open(webView.url ?? dashboardURL) }
+    // the default browser has no session yet: give it its own one-time sign-in link to the same page
+    @objc func openInBrowser(_ sender: Any?) { NSWorkspace.shared.open(loginURL(next: dashboardPath(webView.url))) }
     @objc func openLogs(_ sender: Any?) {
         let log = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/GoldIntel/server.log")
         NSWorkspace.shared.open(log)

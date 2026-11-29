@@ -219,6 +219,23 @@ $app = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell
 """
 
 
+_MAC_NOTIFY = ('on run argv\n'
+               'display notification (item 1 of argv) with title "Gold Intel" subtitle (item 2 of argv)\n'
+               'end run')
+
+
+def _ok(result) -> bool:
+    """A notification counts as sent only when its program exited 0 (stand-ins in tests return None)."""
+    rc = getattr(result, "returncode", 0)
+    return rc == 0 or rc is None
+
+
+def _err(result) -> str:
+    from .logsetup import redact
+    e = getattr(result, "stderr", "") or ""
+    return redact(e.decode("utf-8", "replace") if isinstance(e, bytes) else str(e)).strip()[:200]
+
+
 def notify(repo, deals: list[dict], *, runner=subprocess.run, poster=None) -> list[str]:
     cfg = settings(repo)
     if not deals or not cfg["enabled"]:
@@ -227,19 +244,26 @@ def notify(repo, deals: list[dict], *, runner=subprocess.run, poster=None) -> li
     head = deals[0]["title"] if len(deals) == 1 else f"{len(deals)} new deals"
     body = deals[0]["detail"] if len(deals) == 1 else "; ".join(d["title"] for d in deals[:4])
     if cfg["mac"] and sys.platform == "darwin":
-        esc = lambda t: (t or "").replace("\\", "\\\\").replace('"', '\\"')[:200]  # noqa: E731
+        # The text goes in as script arguments (argv), never into the script source: nothing to escape, so a
+        # cut can't leave a dangling backslash that stops the script compiling (GB-107).
         try:
-            runner(["/usr/bin/osascript", "-e", f'display notification "{esc(body)}" with title "Gold Intel" '
-                                              f'subtitle "{esc(head)}"'], timeout=10, capture_output=True)
-            sent.append("mac")
+            r = runner(["/usr/bin/osascript", "-e", _MAC_NOTIFY, (body or "")[:200], (head or "")[:200]],
+                       timeout=10, capture_output=True)
+            if _ok(r):
+                sent.append("mac")
+            else:
+                log.warning("mac notification failed: osascript exit %s: %s", r.returncode, _err(r))
         except (OSError, subprocess.SubprocessError) as e:
             log.warning("mac notification failed: %s", e)
     if cfg["mac"] and sys.platform == "win32":
         try:
-            runner(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
-                    _WIN_TOAST], timeout=15, capture_output=True, creationflags=0x08000000,
-                   env={**os.environ, "GI_TITLE": head[:120], "GI_BODY": body[:240]})
-            sent.append("windows")
+            r = runner(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+                        _WIN_TOAST], timeout=15, capture_output=True, creationflags=0x08000000,
+                       env={**os.environ, "GI_TITLE": head[:120], "GI_BODY": body[:240]})
+            if _ok(r):                                  # a failed toast is not recorded as sent (GB-101)
+                sent.append("windows")
+            else:
+                log.warning("windows notification failed: PowerShell exit %s: %s", r.returncode, _err(r))
         except (OSError, subprocess.SubprocessError) as e:
             log.warning("windows notification failed: %s", e)
     hook = os.environ.get("DISCORD_WEBHOOK_URL")
@@ -250,8 +274,9 @@ def notify(repo, deals: list[dict], *, runner=subprocess.run, poster=None) -> li
                 poster(hook, text)
             else:
                 from .sources.http import HttpClient
+                # allowed_mentions: an item name with @everyone/@here must not ping the channel (GB-153)
                 HttpClient(timeout=10, retries=0).request("POST", hook, body=json.dumps(
-                    {"content": text[:1900], "username": "Gold Intel"}).encode(),
+                    {"content": text[:1900], "username": "Gold Intel", "allowed_mentions": {"parse": []}}).encode(),
                     headers={"content-type": "application/json"})
             sent.append("discord")
         except Exception as e:  # noqa: BLE001

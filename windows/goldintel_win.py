@@ -427,18 +427,28 @@ def browsers() -> list[str]:
     return [str(Path(b) / r) for r in rel for b in pf if b and (Path(b) / r).is_file()]
 
 
+def login_url() -> str:
+    """A fresh one-time sign-in link (GB-042): the service answers /api/* only to a browser that opened one
+    (it sets a session cookie) or to clients holding the install's secret (local-auth.key in STATE)."""
+    _core()
+    from goldintel.api import localauth
+    secret = localauth.read_secret(os.environ.get("GOLDINTEL_DB") or str(STATE / "goldintel.db"))
+    return localauth.login_url(secret, PORT) if secret else URL
+
+
 def open_window() -> None:
+    url = login_url()
     for exe in browsers():
         try:
             # Own profile folder = own app window with its own taskbar entry, size and zoom remembered.
-            subprocess.Popen([exe, f"--app={URL}", f"--user-data-dir={STATE / 'window'}", "--window-size=1440,960",
+            subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={STATE / 'window'}", "--window-size=1440,960",
                               "--no-first-run", "--no-default-browser-check"],
                              creationflags=NO_WINDOW if sys.platform == "win32" else 0)
             return
         except OSError:
             continue
     import webbrowser
-    webbrowser.open(URL)
+    webbrowser.open(url)
 
 
 def open_app() -> int:
@@ -479,13 +489,16 @@ def selftest(out_file: str) -> int:
     try:
         sys.path.insert(0, str(resource("core")))
         from goldintel.api.server import serve
+        from goldintel.api import localauth
         srv = serve(os.environ["GOLDINTEL_DB"], "127.0.0.1", 0)       # any free port
         port = srv.server_address[1]
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        signed_in = localauth.bearer_header(localauth.read_secret(os.environ["GOLDINTEL_DB"]) or "")
         for path, must in (("/healthz", b'"ok"'), ("/", b"<html"), ("/app.js", b"route("),
                            ("/api/status", b"{"), ("/api/markets", b"[")):
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=10) as r:
+                req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=signed_in)
+                with urllib.request.urlopen(req, timeout=10) as r:
                     body = r.read()
                 good = r.status == 200 and must in body
             except OSError as e:

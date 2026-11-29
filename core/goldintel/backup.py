@@ -31,6 +31,8 @@ import threading
 import time
 from pathlib import Path
 
+from . import filemodes
+
 log = logging.getLogger("goldintel.backup")
 
 KEEP_DEFAULT = 5
@@ -103,10 +105,12 @@ def _write_status(db_path, **kv) -> None:
     try:
         f = _status_file(db_path)
         f.parent.mkdir(parents=True, exist_ok=True)
+        filemodes.private_dir(f.parent)
         cur = read_status(db_path)
         cur.update(kv)
         tmp = f.with_suffix(".tmp")
         tmp.write_text(json.dumps(cur), encoding="utf-8")
+        filemodes.private_file(tmp)
         os.replace(tmp, f)
     except OSError as e:
         log.warning("backup: couldn't write the status file: %s", e)
@@ -145,6 +149,7 @@ def create_backup(db_path, reason: str = "manual", *, keep: int | None = None, r
         keep = keep or keep_count(repo)
         d = backup_dir(db_path)
         d.mkdir(parents=True, exist_ok=True)
+        filemodes.private_dir(d)                         # copies of the 0600 database: owner-only (GB-104)
         conn = sqlite3.connect(str(db_path), timeout=60)
         try:
             conn.execute("PRAGMA busy_timeout = 60000")
@@ -176,6 +181,7 @@ def create_backup(db_path, reason: str = "manual", *, keep: int | None = None, r
                 final = d / f"{Path(db_path).resolve().stem}-{stamp}-{reason}-{n}.db"
             tmp = final.with_name(final.name + ".partial")
             tmp.unlink(missing_ok=True)
+            filemodes.create_private_empty(tmp)
             log.info("backup (%s): writing %s", reason, final.name)
             conn.execute("VACUUM INTO ?", (str(tmp),))
         finally:
@@ -409,6 +415,7 @@ def restore_backup(db_path, name: str, *, check: bool = True) -> dict:
         raise ValueError(f"not enough free disk to restore: needs {src.stat().st_size // 1_000_000} MB, "
                          f"{free // 1_000_000} MB free")
     tmp = p.with_name(p.name + ".restoring")
+    filemodes.create_private_empty(tmp)                # the restored database stays 0600 (GB-104)
     shutil.copyfile(src, tmp)
     aside = _move_aside(db_path, "before-restore")
     os.replace(tmp, p)

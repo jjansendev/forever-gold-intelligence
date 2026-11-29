@@ -11,15 +11,21 @@ Outbound connections, all made by the app (the addon has no network access):
 
 Switches: Settings -> AI model -> "Allow cloud AI providers" (setting ``privacy.cloud_llm``) or the
 environment variable GOLDINTEL_NO_CLOUD_LLM=1 turn cloud providers off; the advisor then answers with its
-rule-based mode (or Ollama). Other players' names from auction mail are never stored: only a salted hash.
+rule-based mode (or Ollama). Other players' names from auction mail are never stored: only a keyed hash
+(HMAC with the install's secret, which is kept outside the database).
 """
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import logging
 import os
 import secrets
+import sqlite3
 import urllib.parse
+
+log = logging.getLogger("goldintel.privacy")
 
 CLOUD_LLM_DISCLOSURE = (
     "With a cloud AI provider, each question you ask the advisor is sent to that company together with the "
@@ -52,34 +58,99 @@ def cloud_llm_allowed(repo=None) -> bool:
     return v is not False
 
 
-def _salt(repo) -> str:
-    """This database's random salt. Written without a commit of its own, so an import that needs it stays
-    one transaction (set_setting would commit half an import)."""
-    s = repo.get_setting("privacy_salt")
+def _db_id(repo) -> str:
+    """A random id of this database (not a secret): the same player gets different tokens in different
+    databases. Written without a commit of its own, so an import that needs it stays one transaction."""
+    s = repo.get_setting("privacy.id")
     if not s:
-        repo.conn.execute("INSERT OR IGNORE INTO user_setting (key, value) VALUES ('privacy_salt', ?)",
+        repo.conn.execute("INSERT OR IGNORE INTO user_setting (key, value) VALUES ('privacy.id', ?)",
                           (json.dumps(secrets.token_hex(16)),))
-        s = repo.get_setting("privacy_salt")
+        # the salt older versions hashed names with is no longer used: without it, their "h:" tokens can't
+        # be matched against candidate names any more
+        repo.conn.execute("DELETE FROM user_setting WHERE key='privacy_salt'")
+        s = repo.get_setting("privacy.id")
     return s
 
 
+def _key(repo) -> bytes:
+    """The keyed-hash key (GB-109, decision 9): derived from the per-install secret, which lives OUTSIDE the
+    database (local-auth.key, 0600, api/localauth.py). Without it, a copy of the database or of a backup
+    can't be turned back into names by hashing every character name of the realm."""
+    from .api.localauth import load_or_create
+    secret = load_or_create(getattr(repo, "path", None))
+    return hmac.new(secret.encode("utf-8"), b"gi-counterparty-v1", hashlib.sha256).digest()
+
+
+TOKEN_PREFIXES = ("h:", "k:")      # h: salted hash of older versions, k: keyed hash (this version)
+
+
 def counterparty_token(repo, name) -> str | None:
-    """A buyer's or seller's name from auction mail -> a salted hash ("h:" + 16 hex). The same player gives
-    the same token in this database (so repeat buyers stay countable) but the name itself is not kept."""
+    """A buyer's or seller's name from auction mail -> a keyed hash ("k:" + 16 hex). The same player gives
+    the same token on this install (so repeat buyers stay countable) but the name itself is not kept, and
+    the token can't be reversed without the install's secret file."""
     if not name:
         return None
     name = str(name).strip()
-    if not name or name.startswith("h:"):
+    if not name or name.startswith(TOKEN_PREFIXES):
         return name or None
-    return "h:" + hashlib.sha256(f"{_salt(repo)}:{name.lower()}".encode("utf-8")).hexdigest()[:16]
+    msg = f"{_db_id(repo)}:{name.lower()}".encode("utf-8")
+    return "k:" + hmac.new(_key(repo), msg, hashlib.sha256).hexdigest()[:16]
 
 
-def purge_counterparty_names(repo) -> int:
-    """Replace names stored by versions before this one with their tokens. Returns the rows changed."""
+def stored_names_count(repo) -> int:
+    return repo.one("SELECT COUNT(*) n FROM auction_mail WHERE counterparty IS NOT NULL "
+                    "AND counterparty NOT LIKE 'h:%' AND counterparty NOT LIKE 'k:%'")["n"]
+
+
+def backups_with_names(repo) -> int:
+    """Backups made before the last purge of names: they still contain the names (decision 9)."""
+    at = repo.get_setting("privacy.names_purged_at")
+    if not at or str(getattr(repo, "path", ":memory:")) == ":memory:":
+        return 0
+    return len(backups_before(repo.path, int(at)))
+
+
+def backups_before(db_path, before_ms: int) -> list[dict]:
+    from . import backup
+    return [b for b in backup.list_backups(db_path) if b["created_at"] < before_ms]
+
+
+def purge_counterparty_names(repo, *, purge_backups: bool = False, now_ms: int | None = None) -> int:
+    """Replace names stored by older versions with keyed tokens. Returns the rows changed.
+
+    The old rows are overwritten with SQLite's secure_delete on, so the freed space holds zeros instead of
+    the names. The salt older versions hashed with is deleted too: their "h:" tokens can then no longer be
+    matched against candidate names. Backups made before now still contain the names; with
+    `purge_backups` (the user confirmed it) they are deleted."""
+    import time
+    started = now_ms if now_ms is not None else int(time.time() * 1000)
     rows = repo.query("SELECT mail_id, counterparty FROM auction_mail WHERE counterparty IS NOT NULL "
-                      "AND counterparty NOT LIKE 'h:%'")
-    for r in rows:
-        repo.conn.execute("UPDATE auction_mail SET counterparty=? WHERE mail_id=?",
-                          (counterparty_token(repo, r["counterparty"]), r["mail_id"]))
-    repo.commit()
+                      "AND counterparty NOT LIKE 'h:%' AND counterparty NOT LIKE 'k:%'")
+    try:
+        repo.conn.execute("PRAGMA secure_delete = ON")
+    except sqlite3.Error as e:              # an older SQLite without it: the rows are still replaced
+        log.warning("forget player names: secure_delete unavailable: %s", e)
+    try:
+        for r in rows:
+            repo.conn.execute("UPDATE auction_mail SET counterparty=? WHERE mail_id=?",
+                              (counterparty_token(repo, r["counterparty"]), r["mail_id"]))
+        repo.conn.execute("DELETE FROM user_setting WHERE key='privacy_salt'")
+        if rows:
+            repo.conn.execute("INSERT OR REPLACE INTO user_setting (key, value) VALUES ('privacy.names_purged_at', ?)",
+                              (json.dumps(started),))
+        repo.commit()
+    finally:
+        try:
+            repo.conn.execute("PRAGMA secure_delete = OFF")
+        except sqlite3.Error as e:
+            log.warning("forget player names: secure_delete not reset: %s", e)
+    if purge_backups and str(getattr(repo, "path", ":memory:")) != ":memory:":
+        import os
+        from . import backup
+        d = backup.backup_dir(repo.path)
+        for b in backups_before(repo.path, started):
+            try:
+                os.remove(d / b["name"])
+            except OSError:
+                pass
     return len(rows)

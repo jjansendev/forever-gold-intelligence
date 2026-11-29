@@ -2,6 +2,9 @@
 
 Base URL `http://127.0.0.1:8765`. JSON in and out, money in **integer copper**. Inputs labelled "money" also accept `"12g 5s 3c"`.
 If the server is bound to a non-local address, every request needs `Authorization: Bearer $GOLDINTEL_API_TOKEN`.
+Locally, every API request needs the install's secret (`Authorization: Bearer <contents of local-auth.key>`, beside
+the database) or the session cookie a one-time sign-in link sets (`/auth/login?t=…`, made by the apps and by
+`python -m goldintel.cli open-dashboard`); see `docs/SECURITY.md`. `/healthz` and the dashboard's static files stay open.
 Writes from a browser must come from the dashboard itself (Origin / `Sec-Fetch-Site` checks; `api/httpguard.py`).
 Errors look like `{"error": "..."}` with status 400 (bad input), 401 (no or wrong token), 403 (cross-site write, or
 read-only remote view), 404, 409 (no market data yet, or a state conflict), 413 (body too large), 500 (generic outside
@@ -46,7 +49,7 @@ table by `tools/gen_api_docs.py` (CI checks it is current), so it is the complet
 | GET | `/api/meta` | — | strategies and advisor profiles |
 | GET/POST | `/api/remote` | POST `{enabled, new_pin?}` | remote view status: `running`, `url`, `paired_devices`, `pin` (only right after it was made), `pin_expires_at`, `pin_active`, `warning`, `bind_note` |
 | GET | `/api/privacy` | — | `cloud_llm_allowed`, `cloud_llm_forced_off`, `disclosure` (what a cloud AI provider receives), `stored_player_names` |
-| POST | `/api/privacy/purge-names` | — | replaces player names older versions stored in auction mail by salted hashes; returns `purged` |
+| POST | `/api/privacy/purge-names` | `{purge_backups?, confirm?}` | replaces player names older versions stored in auction mail by keyed hashes; with `purge_backups` and `confirm: true` also deletes the backups made before now; returns `purged` |
 
 ## All routes
 
@@ -138,7 +141,7 @@ table by `tools/gen_api_docs.py` (CI checks it is current), so it is the complet
 | GET | `/api/remote` | lambda | `App.remote.status(s.repo) if App.remote else {"enabled": False}` |
 | POST | `/api/remote` | remote_toggle |  |
 | GET | `/api/privacy` | privacy_status | What leaves this computer and the switches for it (GI-086; docs/PRIVACY.md). |
-| POST | `/api/privacy/purge-names` | privacy_purge_names | Replace other players' names kept by older versions (auction mail) with salted hashes. |
+| POST | `/api/privacy/purge-names` | privacy_purge_names | Replace other players' names kept by older versions (auction mail) with keyed hashes (GB-109). |
 | GET | `/api/inventory-health` | inventory_health |  |
 | GET | `/api/my-items` | lambda | `s.my_items(self.market(s, q, False) if q.get("market") else s.default_market())` |
 | GET | `/api/scorecard` | lambda | `s.scorecard(self.market(s, q, True), _int(q, "days", 7) or 7)` |

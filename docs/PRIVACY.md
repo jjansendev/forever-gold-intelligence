@@ -22,9 +22,14 @@ Ollama (Settings → AI model → Ollama) runs the model on your computer: nothi
 ## What is not sent, ever
 - API keys, except each one to its own service.
 - File paths, your user name or WoW account folder name.
-- Other players' names: the addon saves the buyer or seller named in your auction mail, and the app stores only a salted hash
-  of it (`h:` + 16 hex digits, unique to your database), so repeat buyers can be counted without keeping names. Names that
-  older versions stored can be replaced from Settings → AI model → Privacy → **Forget them**.
+- Other players' names: the addon saves the buyer or seller named in your auction mail, and the app stores only a keyed hash
+  of it (`k:` + 16 hex digits: an HMAC with this install's secret, `local-auth.key`, which is kept outside the database),
+  so repeat buyers can be counted without keeping names, and a copy of the database alone can't be turned back into names
+  by hashing every character name of the realm. Older versions stored a salted hash (`h:`) with the salt inside the
+  database; that salt is deleted now, so those tokens can't be matched against names either. Names that older versions
+  stored can be replaced from Settings → AI model → Privacy → **Forget them**. **Backups made before that still contain
+  the names**: the same card then offers **Also delete backups older than now** (asks for confirmation; the deleted
+  backups can't be restored).
 
 ## On your computer
 - The database, `settings.env` and the logs are readable by your user only (permissions 600 for new files).
