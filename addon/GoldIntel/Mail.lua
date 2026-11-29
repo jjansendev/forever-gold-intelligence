@@ -1,15 +1,27 @@
 -- Auction mail: sales ("Auction successful"), purchases (won/bought), expired and cancelled auctions.
 -- Read from the mailbox's invoice info when you open it; reading takes nothing (Collect all / Collect
--- cart items in Extras.lua take mail only when you press them). Each mail is
--- recorded once (fingerprint: kind, item, quantity, amount and when it arrived to the nearest 10 min,
--- plus #k: identical mails in one pass through the mailbox are the 1st, 2nd, ... of their kind, so three
--- identical sales are three records, and opening the mailbox again adds none).
+-- cart items in Extras.lua take mail only when you press them).
+-- Each mail is recorded once. Its identity (GB-013, GB-021) is what it is (kind, item, quantity,
+-- amount) plus its own arrival time, estimated from daysLeft: a mail seen before is one whose arrival
+-- is within MATCH_S of an arrival already recorded for the same kind/item/quantity/amount, each such
+-- arrival matching one mail per pass. So an identical sale that arrives after you took an earlier
+-- one's gold is a new record (it used to get the occurrence number #k the first one had in its pass,
+-- already "seen"), and one mail whose estimate moves across a 10-minute boundary between visits is
+-- still the same mail (it used to be recorded twice). Records carry `u` (that arrival, for the app's
+-- fingerprint) and still `k` (the old per-pass number, for older apps).
+-- Migration (decision 4): the old keys (kind|item|qty|amount|10-min bucket#k) stay honoured until they
+-- expire (31 days): a mail recorded under one is not recorded again, its arrival is noted the new way.
 -- The app turns sales into real sale prices and your auction profit.
 local _, ns = ...
 
 local MAX = 2000
 local DAY = 86400
 local MAIL_DAYS = 30              -- auction mail lasts 30 days, so arrival ~= now - (30 - daysLeft) days
+-- how far apart two estimates of one mail's arrival can be (the client's daysLeft precision: in-client
+-- check). Two identical mails that really arrived closer together than this, with the first one taken
+-- before the second came, are one record.
+local MATCH_S = 60
+ns.MAIL_MATCH_S = MATCH_S
 
 -- "Auction expired: %s" -> "^Auction expired: (.+)$" (client's own localized strings when present)
 local function subjectPattern(global, english)
@@ -21,14 +33,19 @@ end
 local EXPIRED = subjectPattern(AUCTION_EXPIRED_MAIL_SUBJECT, "Auction expired: %s")
 local CANCELLED = subjectPattern(AUCTION_REMOVED_MAIL_SUBJECT, "Auction cancelled: %s")
 
-local nameIndex
+local nameIndex, indexFresh
+local function buildIndex()
+  nameIndex = {}
+  for id, e in pairs(GoldIntelDB.items) do if type(e) == "table" and e.name then nameIndex[e.name] = id end end
+end
+-- An item catalogued since the index was built (a scan, your bags) isn't in it: on a miss the index
+-- is built again, at most once per mailbox pass (GB-082: sales were saved without an item id).
 local function idForName(name)
   if not name then return nil end
-  if not nameIndex then
-    nameIndex = {}
-    for id, e in pairs(GoldIntelDB.items) do if e.name then nameIndex[e.name] = id end end
-  end
-  return nameIndex[name]
+  if not nameIndex then buildIndex(); indexFresh = true end
+  local id = nameIndex[name]
+  if id == nil and not indexFresh then buildIndex(); indexFresh = true; id = nameIndex[name] end
+  return id
 end
 ns.listen("NAMES", function() nameIndex = nil end)
 ns.idForName = idForName
@@ -47,10 +64,7 @@ function ns.migrateMailSeen(c)
   c.mailSeenK = 1
 end
 
-local function store(c, key, rec)
-  c.mailSeen = c.mailSeen or {}
-  if c.mailSeen[key] then return false end
-  c.mailSeen[key] = rec.t
+local function store(c, _, rec)
   local list = c[rec.list]
   rec.list = nil
   rec.rt = ns.now()                     -- when recorded (for clean-up after the app imported it)
@@ -106,24 +120,63 @@ function ns.scanMailbox()
   local added, gold = { sales = 0, purchases = 0, returns = 0 }, 0
   local occurrences = {}
   ns.migrateMailSeen(c)
+  indexFresh = nil
+  c.mailSeen = c.mailSeen or {}
+  c.mailArr = c.mailArr or {}            -- [what .. "@" .. arrival] = when recorded (the stable identity)
+  -- arrivals already recorded, per what (kind|item|qty|amount); each matches one mail in this pass
+  local known = {}
+  for key in pairs(c.mailArr) do
+    local what, at = string.match(key, "^(.*)@(%-?%d+)$")
+    if what then
+      known[what] = known[what] or {}
+      table.insert(known[what], { t = tonumber(at), used = false })
+    end
+  end
+  local function claim(what, t)
+    local best
+    for _, e in ipairs(known[what] or {}) do
+      if not e.used and math.abs(e.t - t) <= MATCH_S and (not best or math.abs(e.t - t) < math.abs(best.t - t)) then best = e end
+    end
+    if best then best.used = true end
+    return best
+  end
+  local function note(what, t)
+    local at = t
+    while c.mailArr[what .. "@" .. at] do at = at + 1 end    -- two identical mails estimated at the same second
+    c.mailArr[what .. "@" .. at] = ns.now()
+    known[what] = known[what] or {}
+    table.insert(known[what], { t = at, used = true })
+    return at
+  end
   for i = 1, n do
     local rec = ns.readMail(i)
     if rec then
-      local base = table.concat({ rec.list, tostring(rec.name), tostring(rec.qty), tostring(rec.gross or rec.paid or 0),
-                                  tostring(math.floor(rec.t / 600)) }, "|")
+      local what = table.concat({ rec.list, tostring(rec.name), tostring(rec.qty), tostring(rec.gross or rec.paid or 0) }, "|")
+      local base = what .. "|" .. tostring(math.floor(rec.t / 600))
       local k = (occurrences[base] or 0) + 1
       occurrences[base] = k
-      rec.k = k                                   -- the app's fingerprint tells identical mails apart by k
-      local key = base .. "#" .. k
-      local list = rec.list
-      if store(c, key, rec) then
-        added[list] = added[list] + 1
-        if list == "sales" then gold = gold + (rec.net or 0) end
+      rec.k = k                                   -- older apps tell identical mails apart by k
+      local oldKey = base .. "#" .. k
+      if claim(what, rec.t) then
+        -- seen before (this mail on an earlier visit): nothing new
+      elseif c.mailSeen[oldKey] then
+        -- recorded by the old identity (before this version): noted the new way, not recorded again;
+        -- the old key is used up, so it can't hide a later identical mail of the same 10 minutes
+        note(what, rec.t)
+        c.mailSeen[oldKey] = nil
+      else
+        rec.u = note(what, rec.t)                 -- a new mail: its arrival is its identity in the app
+        local list = rec.list
+        if store(c, oldKey, rec) then
+          added[list] = added[list] + 1
+          if list == "sales" then gold = gold + (rec.net or 0) end
+        end
       end
     end
   end
   -- forget fingerprints of mail that can no longer be in the box (older than 31 days)
-  for k, t in pairs(c.mailSeen or {}) do if ns.now() - t > 31 * DAY then c.mailSeen[k] = nil end end
+  for k, t in pairs(c.mailSeen) do if ns.now() - t > 31 * DAY then c.mailSeen[k] = nil end end
+  for k, t in pairs(c.mailArr) do if ns.now() - t > 31 * DAY then c.mailArr[k] = nil end end
   local total = added.sales + added.purchases + added.returns
   if total > 0 and ns.markDirty then ns.markDirty("sales", total) end
   if total > 0 then

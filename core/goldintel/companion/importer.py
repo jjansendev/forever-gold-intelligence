@@ -1244,9 +1244,18 @@ def _mail_market(house: str | None, region: str, ruleset: str, realm: str | None
 
 
 def mail_fingerprint(cid: int, kind: str, r: dict, qty: int, amount: int | None) -> str:
-    """One auction mail. Identical mails (same item, quantity, price, within the same 10 minutes) are
-    told apart by k, their occurrence number in one mailbox pass (addon schema 2, GI-009); k = 1 keeps
-    the fingerprint older imports stored, so nothing is counted twice."""
+    """One auction mail. A record from an addon with the stable mail identity (GB-013, GB-021) carries
+    u, the mail's own arrival as the addon first recorded it, unique per kind/item/quantity/amount:
+    that is the identity. Older records: identical mails (same item, quantity, price, within the same
+    10 minutes) are told apart by k, their occurrence number in one mailbox pass (addon schema 2,
+    GI-009); k = 1 keeps the fingerprint older imports stored, so nothing is counted twice."""
+    u = _int(r.get("u"))
+    if u is not None and u > 0:
+        return f"{cid}|{kind}|{_s(r.get('name'), 120)}|{qty}|{amount or 0}|u{u}"
+    return legacy_mail_fingerprint(cid, kind, r, qty, amount)
+
+
+def legacy_mail_fingerprint(cid: int, kind: str, r: dict, qty: int, amount: int | None) -> str:
     t = _int(r.get("t")) or _int(r.get("rt")) or 0
     fp = f"{cid}|{kind}|{r.get('name')}|{qty}|{amount or 0}|{t // 600}"
     k = _int(r.get("k"), 1) or 1
@@ -1276,6 +1285,13 @@ def _import_mail(repo: SQLiteRepository, cid: int, c: dict, region: str, ruleset
                     item_id = by_name.get(str(r["name"]))
                 amount = _int(r.get("gross")) if kind == "sale" else _int(r.get("paid")) if kind == "purchase" else None
                 fp = mail_fingerprint(cid, kind, r, qty, amount)
+                if _int(r.get("u")):
+                    # migration (decision 4): this very record imported earlier by an app without u is
+                    # stored under the old fingerprint with the same arrival; not counted twice
+                    old = repo.one("SELECT 1 FROM auction_mail WHERE fingerprint=? AND occurred_at=?",
+                                   (legacy_mail_fingerprint(cid, kind, r, qty, amount), t * 1000))
+                    if old:
+                        continue
                 cur = repo.conn.execute(
                     "INSERT OR IGNORE INTO auction_mail (character_id, kind, occurred_at, market_id, item_id, item_name, quantity,"
                     " gross, cut, deposit, net, counterparty, fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
