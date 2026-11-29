@@ -25,9 +25,12 @@
 | 14 | Gap files and test-suite quality |
 | 15 | Completeness verification (independent re-run of reproductions, verdict) |
 | 16 | Last gap: hours, shrinkage, watch, recipes.py and 4 test helpers read in full (GB-193 … GB-201) |
+| 17 | Remediation verification (independent final verifier, main 5d24ff8): status, commit, test and reproduction result per GB |
 | AUDIT_PROGRESS | Per-file register |
 
-> **Not fixed — awaiting approval.** This audit found and documented defects. It did not change any source, config, schema, dependency or test. Nothing in 12_REMEDIATION_ROADMAP.md will be done until you explicitly approve it. The only exception is the work already merged to main by the in-flight branches (see "Already fixed on main").
+> **Update 2026-11-29 (remediation):** the user approved all fixes and recommendations (decisions in `REMEDIATION_DECISIONS.md`). They are merged to main and verified independently in **17_REMEDIATION_VERIFICATION.md**; see §11 below. The rest of this summary is the audit as written, kept as history.
+
+> **Not fixed — awaiting approval** (historical: the audit's own notice, before the remediation). This audit found and documented defects. It did not change any source, config, schema, dependency or test. Nothing in 12_REMEDIATION_ROADMAP.md will be done until you explicitly approve it. The only exception is the work already merged to main by the in-flight branches (see "Already fixed on main").
 
 ---
 
@@ -296,3 +299,37 @@ Moved out of the top 20 (now 21–25): GB-009 (EDGE-002), GB-010 (DB-002), GB-01
 ---
 
 **Not fixed — awaiting approval.** No defect in this report has been fixed by this audit. Tell me which phase or GB items of 12_REMEDIATION_ROADMAP.md to start, and I'll work on them only after your go-ahead.
+
+---
+
+## 11. Remediation (added 2026-11-29 by the independent final verifier; sections 1–10 above are the audit's history)
+
+**What was verified:**
+- Main at `5d24ff8`, after every remediation merge and the P4-07 restructuring (`services/`, `workers/`, `update/`).
+- Per GB: commit, regression test (run), reproduction (re-run against main), and in-client dependency.
+- Full detail is in `17_REMEDIATION_VERIFICATION.md`. The master register (10) gained a "Status after remediation" column.
+
+| Status | Critical | High | Medium | Low | Info | Total |
+|---|---|---|---|---|---|---|
+| FIXED | 1 | 6 | 45 | 86 | 30 | **168** |
+| NEEDS IN-CLIENT CHECK | 0 | 2 | 8 | 15 | 5 | **30** |
+| PARTIAL | 0 | 0 | 0 | 1 | 0 | **1** |
+| NOT FIXED | 0 | 0 | 0 | 0 | 1 | **1** |
+| **Total** | 1 | 8 | 53 | 102 | 36 | **200** (GB-130 retired) |
+
+- **PARTIAL: GB-099 (Low).** `supply_flow_batch`, `deal_alert`, `signal_tag` and `advisor_message` are still append-only. The rest of its scope is done.
+- **NOT FIXED: GB-146 (Info).** `Core.lua` still re-labels a newer saved-data schema as its own. The installed addon predates main; **user action:** install it from main.
+- **Critical and High:**
+  - GB-001, GB-004, GB-007, GB-011, GB-019, GB-172 and GB-173 are fixed at the root cause, following the decisions.
+  - GB-002 and GB-003 are fixed in the mock and await in-client checks T-01 and T-02.
+- **Gates:**
+  - pytest 1426 passed / 2 opt-in skips; luarun 335/335; dashboard JS 20/20;
+  - ruff clean; mypy 334 = baseline; API docs and version checks ok.
+  - GitHub CI is green on HEAD (run 46230535501: lint, docker, tests 3.11/3.12, parity).
+- **Reproductions:** 49 of the 62 Critical/High/Medium defects were re-run, and none reproduces as a defect (GB-021's legacy-format script is the exception, by design). The other 13 have no script or can't run here, and their regression tests pass.
+- **Still to do by the user:**
+  - 55 game-client checks and 3 platform checks, grouped and ordered by risk in 17 §6;
+  - the code-signing certificate (GI-026), the hash lock (GI-101), the signed-update decision (GI-007), the licence (GI-114).
+- **Prior audit:** GI-001…GI-115 were re-verified in `docs/audits/ISSUE_STATUS.md`. Still open in code: GI-065 and GI-112.
+
+**Verdict:** the remediation holds. The defects that cost gold or lose data are closed in code and covered by tests. Before relying on the AH automation, run the in-client checks, starting with 17 §6 group 1 (money-moving AH actions).

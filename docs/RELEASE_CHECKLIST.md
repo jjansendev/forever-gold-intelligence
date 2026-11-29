@@ -3,10 +3,10 @@
 **Verdict: beta for personal use; a broader release still needs the open checks below** (and the audit's release gates:
 `AUDIT_MASTER_REPORT.md` §8). The version being released is the addon TOC's (`python3 tools/check_version.py`).
 
-## Automated (every push: `.github/workflows/ci.yml`; counts as of 2026-11-28)
+## Automated (every push: `.github/workflows/ci.yml`; counts as of 2026-11-29, bug-hunt final verification)
 | # | Check | Result |
 |---|---|---|
-| T1 | `python3 -m pytest -q core/tests` (about 780 tests: prices, fees, deposits, demand, crafting, farming, flips, ledger, imports and migrations, workers, API routes, advisor, security, privacy, logging, version, docs) and `python3 tools/luarun.py` (about 180 addon tests in Lua 5.4 with a WoW API mock) | run in CI; a red run blocks the Windows build |
+| T1 | `python3 -m pytest -q core/tests` (1,428 tests, 2 of them opt-in parity tests that the CI parity job runs: prices, fees, deposits, demand, crafting, farming, flips, ledger, imports and migrations, workers, API routes, advisor, security, privacy, logging, version, docs) and `python3 tools/luarun.py` (335 addon tests with a WoW API mock; real Lua 5.1 in CI); the dashboard's JS tests (`tools/web_test/test_app.js`, 20) run inside pytest | run in CI; a red run blocks the Windows build |
 | T1b | `ruff check .` (rule set F) clean; `tools/mypy_ratchet.py` no new type errors; `tools/check_version.py`; `tools/gen_api_docs.py --check` | run in CI |
 | T2 | End to end: addon SavedVariables → companion → DB → engines → API (`test_e2e_perf.py`) | ✅ pass |
 | T3 | Dashboard: all 32 views load with no console errors (`tools/ui_smoke.js`, sample DB; manual, needs Playwright) | run before a release |
@@ -17,6 +17,8 @@
 | T8 | Production screens contain no fabricated data. Sample data only through `make_sample_db.py`, which sets `sample_data` and shows a banner | ✅ by design + test |
 
 ## Open — requires the game client (do these first)
+
+The bug-hunt final verification (`docs/audits/full-system-bug-hunt/17_REMEDIATION_VERIFICATION.md` §4) lists every check below once, grouped and ordered by risk.
 | # | Check | Why it matters |
 |---|---|---|
 | A1 | Addon loads on 1.60.1 with no Lua errors; `/gi diag` all green, or the failures understood | **Partly done 2026-11-24:** loads in the client; diag showed only `GetItemInfo`, `GetSkillLineInfo` and `GetMerchantItemInfo` absent, all fallbacks (now marked optional in v0.1.1) |
@@ -41,11 +43,13 @@ One-press rule and server confirmations (addon; audit §6.3). The addon gates ev
 | C-08 | `/console taintLog 1`: search with Gold Intel, then buy with Blizzard's buttons; no Gold Intel taint | AH taint |
 | C-09 | At UI scale 1 on 16:9 (1365 px) and 16:10: the window docks right, left, or not at all, never over the AH; the post helper sits under the docked window | Layout |
 | C-11 | Re-open a partly looted corpse: `/gi diag` "last loot source" says "seen before" | Drop rates |
+| C-13 | Visit a token or currency vendor (e.g. Darkmoon Faire): `C_MerchantFrame.GetItemInfo` reports an extended cost for those items, so they are not stored as gold prices (GI-044; the Everloot field names in `sources/community.py` EXTENDED_COST_KEYS are unverified as well) | Vendor prices |
+| C-15 | Two accounts (or a reset of the saved data) get different `GoldIntelDB.accountKey` values whose random part is not 0 (`math.random` was unseeded on this client; the key now mixes the GUID and the timer, GI-067) | Account identity |
 | C-12 | Bag 5 is the reagent bag (NUM_TOTAL_EQUIPPED_BAG_SLOTS); the bank count updates after a deposit with the bank open | Inventory |
 | C-21 | Send crafting materials: press 1 attaches (split stacks show in the slots), press 2 sends; credited counts match the mail | Crafting plan |
 | C-16 | Settings shows "Saved data: about N MB"; compare with the SavedVariables file size | SV bounds |
 | C-22 | How many realms share a region and ruleset on Forever, and whether each realm has its own auction houses. If they do, turn on per-realm markets (`POST /api/settings {"markets.per_realm": true}`; off by default): the addon's scans, deposits, own auctions, mail and home markets are then filed under `forever.<region>.<ruleset>.r-<realm>.<house>` and the in-game file carries the current realm's houses | Markets |
-| C-14 | Whether a random-suffix item's suffix is item-string field 7 or a bonus id (variant keys) | Variants |
+| C-14 | Whether a random-suffix item's suffix is item-string field 7 or a bonus id (variant keys); and whether the tooltip data carries `data.hyperlink` on Forever (the 'This variant' line falls back to `tt:GetItem()`, Tooltip.lua) | Variants |
 | C-01 | Post with code 2: the AH's own time left matches what `GoldIntelDB.durations[2].owned` records; `AUCTION_HOUSE_AUCTION_CREATED` passes the new auction's id (GB-034: else only an auction absent before the post is measured). App side: 2/8/24 h or 12/24/48 h? Until confirmed the share-of-sales calibration dates posts against both tables (GB-061), and one owned reading contradicting the post frame's label is ignored until a second sample agrees | Durations, calibration |
 | C-25 | Open a profession link from chat (and a guild member's window, if Forever has one): `/gi recipe <name>` shows none of its recipes saved as yours; `C_TradeSkillUI.IsTradeSkillLinked` / `IsTradeSkillGuild` / `IsNPCCrafting` present (GB-035) | My recipes |
 | C-25b | Unlearn a profession at its trainer, wait a minute, then gain a skill point elsewhere or `/reload`: `/gi recipe <a recipe of it>` shows nothing saved, and after the app imports, its recipes are gone for this character only. `C_TradeSkillUI.GetAllProfessionTradeSkillLines` / `GetProfessions` no longer list it after the unlearn (GB-035) | My recipes |
@@ -92,7 +96,9 @@ Addon trading and window (bug-hunt remediation, addontrade). Each is implemented
 | R1 | Windows code signing (GI-026): certificate bought and configured (`docs/WINDOWS.md` → Signing); one signed release published; an installed copy updates to it |
 | R2 | `windows/requirements-build.txt` generated with hashes (`python tools/lock_build_deps.py`) and committed |
 | R3 | GitHub Actions pinned by commit SHA (now by tag) |
-| R4 | macOS: Keychain save through `security -i` confirmed on a Mac (Settings → API keys: save a key, then `security find-generic-password -s GoldIntel -a <KEY> -w` shows it; `ps` never shows it) |
+| R4 | macOS: Keychain save through `security -i` confirmed on a Mac (Settings → API keys: save a key, then `security find-generic-password -s GoldIntel -a <KEY> -w` shows it; `ps` never shows it). A save that can't be read back now fails instead of using the argv form (GB-151) |
+| R5 | macOS app (Swift, not buildable in CI): open the app while the LaunchAgent restarts the service (prelaunch `kickstart -k`): the window waits for the new service and never loads from the old one (GB-119); a `target=_blank` link with a non-http(s) scheme (e.g. `file:`) is not opened, http(s) links open in the browser (GB-152) |
+| L1 | Local sign-in (decision 8, GB-042) on every start path: the Mac app, the Windows launcher, the Chrome `--app` start and `python -m goldintel.cli open-dashboard` each open the dashboard signed in (no "unauthorised" page); a `watch --remote` client still pushes with its bearer token; a second browser without the one-time link gets the sign-in page |
 
 ## Open — hosted deployment
 | # | Check |
