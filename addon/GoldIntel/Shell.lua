@@ -110,14 +110,19 @@ local profitChips = {
   { k = "1g", t = "1g+ profit", f = function(r) return (r.profit or 0) >= 10000 end, group = "p" },
   { k = "10g", t = "10g+", f = function(r) return (r.profit or 0) >= 100000 end, group = "p" },
 }
+-- CartFit.lua is newer than some running clients' file list: WoW reads the TOC only at launch, so after an
+-- update and a /reload (not a restart) it isn't loaded. Everything here works without it.
+local function fitOn() return ns.cartFitOn ~= nil and ns.cartFitOn() or false end
+local function fitLoaded() return ns.cartFitOn ~= nil end
+
 local CHIPS = {
   Deals = profitChips, Flips = profitChips, Vendor = profitChips,
   Shopping = { { k = "here", t = "To buy here", f = function(r) return (r.want or 0) > 0 and (r.max ~= nil or r.cart == true) end },
                -- not filters: the "Fit to my gold" option (CartFit.lua), its mode, and the gold box after them
-               { k = "fit", action = function() ns.cartFitToggle() end, isOn = function() return ns.cartFitOn() end,
+               { k = "fit", action = function() if ns.cartFitToggle then ns.cartFitToggle() end end, isOn = fitOn, shown = fitLoaded,
                  t = "Fit to my gold", tip = "Divide this house's cart lines by your gold (minus the app's reserve) or the amount you type: each line shows buy N of M and Buy stops at N. Off: full quantities. The cart itself doesn't change." },
-               { k = "fitmode", action = function() ns.cartFitCycleMode() end, isOn = function() return false end, shown = function() return ns.cartFitOn() end,
-                 t = function() return ns.CART_FIT_MODES[ns.cartFitMode()] end,
+               { k = "fitmode", action = function() if ns.cartFitCycleMode then ns.cartFitCycleMode() end end, isOn = function() return false end, shown = fitOn,
+                 t = function() return ns.CART_FIT_MODES and ns.cartFitMode and ns.CART_FIT_MODES[ns.cartFitMode()] or "" end,
                  tip = "Best return first: the lines that return the most per gold get your gold first. Proportional: every line gets the same share. Click to switch." } },
   Sell = {
     { k = "post", t = "To post", f = function(r) return r.postable end },
@@ -403,7 +408,7 @@ local function layoutChips(p, name)
     end
   end
   -- the Cart page's gold box (Fit to my gold): an amount to divide instead of your gold
-  if name == "Shopping" and ns.cartFitOn() then
+  if name == "Shopping" and fitOn() then
     if not p.goldBox then
       p.goldBox = ui.search(p, 96, "Gold: mine", function(t) ns.cartFitSetOverride(t); Sh.refreshSoon() end)
     end

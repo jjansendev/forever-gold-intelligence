@@ -4,7 +4,7 @@
 -- press, one per press (Press.lua); nothing runs on a timer.
 local ADDON, ns = ...
 ns.ADDON = ADDON          -- the addon's folder name as WoW loaded it (GB-087: never assume "GoldIntel")
-ns.VERSION = "0.13.1"
+ns.VERSION = "0.13.2"
 -- SavedVariables export schema (the app's importer reads 1 and 2):
 --   2: mail records carry k (occurrence in one mailbox pass), owned-auction lines a unit price, and
 --      scans stay until the app acknowledged them.
@@ -396,8 +396,7 @@ ns.on("PLAYER_REGEN_DISABLED", function() if prompt and prompt:IsShown() then pr
 -- A newer addon the app has installed: does it need a /reload or a full restart of WoW?
 -- WoW reads the list of addon files only at launch (the TOC), but the files themselves on every /reload.
 function ns.addonUpdateNote()
-  local a = GoldIntelData and type(GoldIntelData.addon) == "table" and GoldIntelData.addon
-  if not a or not a.v then return nil end
+  local a = GoldIntelData and type(GoldIntelData.addon) == "table" and GoldIntelData.addon or {}
   local meta = (C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata)
   -- pcall's first value says whether the second is the version or an error message (GB-155)
   local launched
@@ -405,9 +404,15 @@ function ns.addonUpdateNote()
     local okM, v = pcall(meta, ADDON, "Version")
     if okM then launched = v end
   end
-  if ns.VERSION ~= a.v then
+  if a.v and ns.VERSION ~= a.v then
     if a.restart then return { short = "Restart WoW for " .. a.v, long = "Gold Intel " .. a.v .. " is installed and adds new files: quit and restart WoW to load it." } end
     return { short = "/reload for " .. a.v, long = "Gold Intel " .. a.v .. " is installed: type /reload (or press Save now) to load it." }
+  end
+  -- the files running are newer than the file list WoW read at launch (an update, then only /reload):
+  -- files the update added are missing until a restart, whatever the app says (2026-11-29: CartFit.lua)
+  if type(launched) == "string" and launched ~= ns.VERSION then
+    return { short = "Restart WoW", long = "Gold Intel " .. ns.VERSION .. " was installed after WoW started (" .. launched
+      .. " then): quit and restart WoW so its new files load. Until then some features (the cart's Fit to my gold) are missing." }
   end
   if a.restart and type(launched) == "string" and launched ~= a.v then
     return { short = "Restart WoW", long = "Gold Intel " .. a.v .. " adds new files that load only when WoW starts: quit and restart WoW." }
