@@ -397,7 +397,8 @@ def test_services_memo_is_bounded_by_bytes(tmp_path, monkeypatch):
     total = sum(S._MEMO_SIZES.values())
     assert total <= 50_000 and 3 <= len(S._MEMO) <= 5
     f.page(99, 1000)                                           # ~100 kB: returned, not kept
-    assert not any(k[2] == (99, 1000) for k in S._MEMO)
+    assert not any(k[2] == (("n", 99), ("size", 1000)) for k in S._MEMO)      # key: the bound arguments (GB-184)
+    assert any(k[2] == (("n", 9), ("size", 100)) for k in S._MEMO)
     assert f.page(9, 100)["n"] == 9                            # the newest is still there
     S.bump_settings_epoch()
     assert not S._MEMO and not S._MEMO_SIZES

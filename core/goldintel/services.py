@@ -64,14 +64,27 @@ _CROSS_MEMO: dict = {}          # the last Neutral/Faction evaluation (see Servi
 # ── shared results of the heavy page builders ──────────────────────────────────────────────────────
 # Overview and Briefing are built from Crafting, Neutral ⇄ Faction, Flipping, movers and Farming; the
 # warmer and the pages build the same things. Each result is kept until new price data lands
-# (analysis.data_token) or you change something (SETTINGS_EPOCH, bumped by the server on every save),
-# so one build serves all of them instead of each rebuilding (Overview: ~22 s -> a few seconds).
-import copy as _copy
+# (a new non-auctionhouse.fyi batch or rollup, as the page cache and analysis.data_token count it: GB-111) or
+# you change something (SETTINGS_EPOCH, bumped by the server on every save), so one build serves all of
+# them instead of each rebuilding (Overview: ~22 s -> a few seconds).
+#
+# The key is the call's bound signature with defaults applied and dicts/sets/lists frozen (GB-184), so
+# flips(m), flips(m, "balanced") and flips(m, "balanced", short_history=None) are one entry, and the
+# Crafting page's call (user_costs dict, exclude/prefer sets) is memoised too.
+#
+# A result is kept and handed out AS IS, never copied (GI-107: two deep copies per computed result and one
+# per hit cost more than some builds): every caller treats it as read-only and copies what it changes
+# (test_memo_shared.py checks every route with memo_audit()). A caller that must change a result takes
+# its own copy (copy.deepcopy, or a shallow {**d} of the level it changes).
 import functools as _functools
+import hashlib as _hashlib
+import inspect as _inspect
+import pickle as _pickle
 from collections import OrderedDict as _OrderedDict
 
 SETTINGS_EPOCH = [0]
 MEMO_ENABLED = [False]                 # switched on by the running app (api.server.serve), off in tests
+MEMO_AUDIT = [False]                   # tests: remember a digest of every kept result (memo_audit)
 _MEMO: "_OrderedDict" = _OrderedDict()
 _MEMO_LOCK = threading.Lock()
 _MEMO_TTL_S = 15 * 60
@@ -79,6 +92,7 @@ _MEMO_MAX = 48
 _MEMO_MAX_BYTES = 64 * 1024 * 1024          # estimated size of everything memoised (GI-051)
 _MEMO_ITEM_MAX_BYTES = 16 * 1024 * 1024     # a bigger result is returned, not kept
 _MEMO_SIZES: dict = {}
+_MEMO_DIGESTS: dict = {}
 
 
 def bump_settings_epoch() -> None:
@@ -86,40 +100,82 @@ def bump_settings_epoch() -> None:
     with _MEMO_LOCK:
         _MEMO.clear()
         _MEMO_SIZES.clear()
+        _MEMO_DIGESTS.clear()
+        _CROSS_MEMO.clear()                  # GB-192: the Neutral/Faction evaluation follows your settings too
+
+
+def _digest(o) -> str:
+    return _hashlib.sha256(_pickle.dumps(o, _pickle.HIGHEST_PROTOCOL)).hexdigest()
+
+
+def memo_audit() -> list:
+    """Memo keys whose kept result changed since it was stored (a caller mutated a shared result).
+    Only with MEMO_AUDIT on (tests)."""
+    with _MEMO_LOCK:
+        items = [(k, v[1]) for k, v in _MEMO.items() if k in _MEMO_DIGESTS]
+    return [k for k, v in items if _digest(v) != _MEMO_DIGESTS.get(k)]
+
+
+def _freeze(v):
+    """A hashable stand-in for an argument value (GB-184): equal values give equal keys."""
+    if isinstance(v, dict):
+        return ("d", tuple(sorted(((_freeze(k), _freeze(x)) for k, x in v.items()), key=repr)))
+    if isinstance(v, (set, frozenset)):
+        return ("s", tuple(sorted((_freeze(x) for x in v), key=repr)))
+    if isinstance(v, list):
+        return ("l", tuple(_freeze(x) for x in v))
+    if isinstance(v, tuple):
+        return ("t", tuple(_freeze(x) for x in v))
+    hash(v)                                   # anything else must be hashable as it is (TypeError: not memoised)
+    return v
+
+
+def _memo_key(fn, sig, self, args, kwargs):
+    b = sig.bind(self, *args, **kwargs)
+    b.apply_defaults()
+    bound = tuple((k, _freeze(v)) for k, v in list(b.arguments.items())[1:])
+    r = self.repo.one("SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b, "
+                      "(SELECT value FROM user_setting WHERE key='rollup_version') v")
+    key = (fn.__name__, getattr(self.repo, "cache_id", id(self.repo)), bound,
+           (r["b"], r["v"]) if r else None, SETTINGS_EPOCH[0])
+    hash(key)
+    return key
 
 
 def _shared(fn):
+    sig = _inspect.signature(fn)
+
     @_functools.wraps(fn)
     def wrap(self, *args, **kwargs):
         if not MEMO_ENABLED[0]:
             return fn(self, *args, **kwargs)
         try:
-            r = self.repo.one("SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch) b, "
-                              "(SELECT value FROM user_setting WHERE key='rollup_version') v")
-            key = (fn.__name__, getattr(self.repo, "cache_id", id(self.repo)), args, tuple(sorted(kwargs.items())),
-                   (r["b"], r["v"]) if r else None, SETTINGS_EPOCH[0])
-            hash(key)
-        except TypeError:                       # unhashable argument: just compute
+            key = _memo_key(fn, sig, self, args, kwargs)
+        except TypeError:                       # unhashable argument or a call that doesn't bind: just compute
             return fn(self, *args, **kwargs)
         now = time.monotonic()
         with _MEMO_LOCK:
             hit = _MEMO.get(key)
             if hit and now - hit[0] < _MEMO_TTL_S:
                 _MEMO.move_to_end(key)
-                return _copy.deepcopy(hit[1])
+                return hit[1]
         out = fn(self, *args, **kwargs)
         from .memsize import approx_size
         size = approx_size(out)
         if size > _MEMO_ITEM_MAX_BYTES:
             return out
+        digest = _digest(out) if MEMO_AUDIT[0] else None
         with _MEMO_LOCK:
-            _MEMO[key] = (now, _copy.deepcopy(out))
+            _MEMO[key] = (now, out)
             _MEMO.move_to_end(key)
             _MEMO_SIZES[key] = size
+            if digest is not None:
+                _MEMO_DIGESTS[key] = digest
             total = sum(_MEMO_SIZES.get(k, 0) for k in _MEMO)
             while len(_MEMO) > 1 and (len(_MEMO) > _MEMO_MAX or total > _MEMO_MAX_BYTES):
                 old, _ = _MEMO.popitem(last=False)          # least recently used first
                 total -= _MEMO_SIZES.pop(old, 0)
+                _MEMO_DIGESTS.pop(old, None)
         return out
     return wrap
 
@@ -1701,13 +1757,17 @@ class Services:
         import copy
         from .market.analysis import data_token
         memo_key = (self.repo.path, market_id, roi, capital, limit_items, data_token(self.repo), now // 300_000)
-        hit = _CROSS_MEMO.get(memo_key)
-        if hit is not None:
+        memo_key += (SETTINGS_EPOCH[0],)          # GB-192: and your settings (bump_settings_epoch clears it too)
+        with _MEMO_LOCK:
+            hit = _CROSS_MEMO.get(memo_key)
+        if hit is not None:                       # _cross_finish changes the rows: it gets its own copy
             pairs_out, opps, reasons, evaluated = copy.deepcopy(hit)
         else:
             pairs_out, opps, reasons, evaluated = self._cross_evaluate(market_id, roi, capital, limit_items, today, now)
-            _CROSS_MEMO.clear()
-            _CROSS_MEMO[memo_key] = copy.deepcopy((pairs_out, opps, reasons, evaluated))
+            kept = copy.deepcopy((pairs_out, opps, reasons, evaluated))
+            with _MEMO_LOCK:
+                _CROSS_MEMO.clear()
+                _CROSS_MEMO[memo_key] = kept
         out = self._cross_finish(pairs_out, opps, reasons, evaluated, roi, capital, max_share, plan_filter)
         if not out.get("pairs"):
             out["no_pair_reason"] = self.no_pair_reason(market_id)

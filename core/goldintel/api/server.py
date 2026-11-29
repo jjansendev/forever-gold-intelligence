@@ -730,14 +730,15 @@ class App:
                           exclude={int(x) for x in (q.get("exclude") or "").split(",") if x.strip().isdigit()},
                           prefer={int(x) for x in (q.get("prefer") or "").split(",") if x.strip().isdigit()},
                           max_crafts=(_int(q, "max_crafts") or None))
+        # the result is shared (services memo, GI-107): this page changes only its own shallow copies
+        out = {**out}
         if q.get("rank") == "capital" and out.get("budget_plan"):
             # profit per gold per day and quarter-Kelly sizes for the planned crafts (flipping/capital.py)
             from ..flipping import capital
-            out["budget_plan"]["capital_time"] = capital.rank(
+            out["budget_plan"] = {**out["budget_plan"], "capital_time": capital.rank(
                 s, capital.rows_from_crafts(out["budget_plan"]["crafts"]), "crafts",
-                bankroll_override=_money_or_none(q.get("bankroll")))
+                bankroll_override=_money_or_none(q.get("bankroll")))}
         # the page shows the lists, not every recipe in full (that was ~8 MB): "all" stays server-side
-        out = {**out}
         out.pop("all", None)
         if isinstance(out.get("unprofitable"), list):
             out["unprofitable"] = out["unprofitable"][:150]

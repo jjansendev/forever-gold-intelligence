@@ -121,6 +121,16 @@ def rank(repo: SQLiteRepository, history: HistoryService, recipes: list[Recipe],
     maxp = max((r.result.profit for r in profitable), default=1) or 1
     maxd = max((r.liquidity_units_per_day or 0 for r in profitable), default=1) or 1
 
+    # One dict per recipe, built once (GB-047): the lists below share it. A row in a best_* list differs from
+    # its "all" row only by that list's score, so it is a shallow copy (its nested lists and dicts are the
+    # same objects); "unprofitable" and "incomplete" rows are never scored and are the "all" rows themselves.
+    # The JSON is what it was; the result is about half the size, so it fits the services memo.
+    # Callers treat the rows as read-only (services.memo_audit).
+    base = {id(r): r.to_dict() for r in rows}
+
+    def row(r: RankedCraft) -> dict:
+        return {**base[id(r)], "score": round(r.score, 4)}
+
     def scored(preset: str, pool: list[RankedCraft]) -> list[dict]:
         wp, wr, wl, wv = PRESETS[preset]
         out = []
@@ -134,21 +144,24 @@ def rank(repo: SQLiteRepository, history: HistoryService, recipes: list[Recipe],
         res = []
         for s, r in out[:50]:
             r.score = s
-            res.append(r.to_dict())
+            res.append(row(r))
         return res
 
     low_cap = [r for r in profitable if capital is None or (r.result.material_cost or 0) <= 0.1 * capital]
     high_cap = [r for r in profitable if capital is None or (r.result.material_cost or 0) <= capital]
+    best = {"best_immediate": scored("immediate", [r for r in profitable if r.liquidity_units_per_day != 0]),
+            "best_bulk": scored("bulk", [r for r in profitable if (r.liquidity_units_per_day or 0) > 0]),
+            "best_low_capital": scored("low_capital", low_cap),
+            "best_high_capital": scored("high_capital", high_cap)}
+    for r in rows:                                    # "all" carries each row's last score, as to_dict() did
+        base[id(r)]["score"] = round(r.score, 4)
     return {
-        "best_immediate": scored("immediate", [r for r in profitable if r.liquidity_units_per_day != 0]),
-        "best_bulk": scored("bulk", [r for r in profitable if (r.liquidity_units_per_day or 0) > 0]),
-        "best_low_capital": scored("low_capital", low_cap),
-        "best_high_capital": scored("high_capital", high_cap),
-        "unprofitable": [r.to_dict() for r in sorted(complete, key=lambda r: r.result.profit or 0)
+        **best,
+        "unprofitable": [base[id(r)] for r in sorted(complete, key=lambda r: r.result.profit or 0)
                          if (r.result.profit or 0) <= 0],
-        "incomplete": [r.to_dict() for r in rows if not r.result.complete],
+        "incomplete": [base[id(r)] for r in rows if not r.result.complete],
         "undervalued_materials": undervalued_materials(repo, history, recipes, market_id, now),
-        "all": [r.to_dict() for r in rows],
+        "all": [base[id(r)] for r in rows],
     }
 
 
