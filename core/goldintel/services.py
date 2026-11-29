@@ -558,9 +558,12 @@ class Services:
         return {int(r["character_id"]): (f"{r['name']} ({str(r['realm']).split('#')[0]})"
                                          if count[r["name"]] > 1 and r["realm"] else r["name"]) for r in rows}
 
-    def has_enchanter(self) -> bool:
-        return self.repo.one("SELECT 1 FROM character_profession cp JOIN profession p USING (profession_id) "
-                             "WHERE p.name='Enchanting' LIMIT 1") is not None
+    def has_enchanter(self, market_id: str | None = None) -> bool:
+        """Someone with Enchanting; with a market, only a character who can trade there (GB-176)."""
+        here = self.characters_at(market_id) if market_id else None
+        return any(here is None or int(r["character_id"]) in here for r in self.repo.query(
+            "SELECT cp.character_id FROM character_profession cp JOIN profession p USING (profession_id) "
+            "WHERE p.name='Enchanting'"))
 
     def unit_price(self, market_id: str, item_id: int, _cache: dict | None = None) -> int | None:
         """What a material you GET (disenchanting) is worth: the trust model's sell price (market/quote.py):
@@ -775,7 +778,7 @@ class Services:
         return {"rows": out[:limit], "scan_at": newest["t"], "cut_rate": cut, "min_roi": min_roi,
                 "table": "Classic disenchant table (built in; Forever may differ)" if isinstance(table, ClassicDisenchantTable)
                          else "Everloot's player-reported disenchant results (Classic table where they have none)",
-                "has_enchanter": self.has_enchanter(),
+                "has_enchanter": self.has_enchanter(market_id),
                 "deposit_note": "deposits not included: the materials' AH deposits (lost when a listing expires) "
                                 "are not taken off the profit",
                 "notes": ["value = the average outcome of one disenchant; a single one can give less (or a shard)",
@@ -800,10 +803,11 @@ class Services:
                FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at>=?
                GROUP BY observed_at, source ORDER BY observed_at DESC LIMIT 100""",
             (market_id, item_key, now - days * DAY_MS))
+        here = self.characters_at(market_id)          # what you hold where you can sell it (GB-176)
         held = sum(r["quantity"] for r in self.repo.query(
-            "SELECT quantity FROM inventory_snapshot WHERE item_id=? AND observed_at=(SELECT MAX(observed_at) "
+            "SELECT character_id, quantity FROM inventory_snapshot WHERE item_id=? AND observed_at=(SELECT MAX(observed_at) "
             "FROM inventory_snapshot s2 WHERE s2.character_id=inventory_snapshot.character_id "
-            "AND s2.location=inventory_snapshot.location)", (iid,)))
+            "AND s2.location=inventory_snapshot.location)", (iid,)) if int(r["character_id"]) in here)
         sig = signal_for(a, held_units=held)
         depth = depth_costs(current_listings(self.repo, market_id, item_key, a.observed_at)) if a.observed_at else None
         your_sales = self.sales(30, item_id=iid)["items"]
@@ -920,7 +924,8 @@ class Services:
         now = self.clock()
         cut = cut_rate(self.house_type(market_id))
         chars = {c["character_id"]: c["name"] for c in self.repo.characters()}
-        scope = [character_id] if character_id else list(chars)
+        here = self.characters_at(market_id)          # recipes and enchanters only of characters at this market (GB-176)
+        scope = [character_id] if character_id else [c for c in chars if int(c) in here]
         owner: dict[int, str] = {}
         for cid in scope:
             for rid in self.repo.known_recipe_ids(cid):
@@ -1356,8 +1361,9 @@ class Services:
         cut = cut_rate(self.house_type(market_id))
         all_recipes = {r.recipe_id: r for r in self.repo.recipes()}
         chars = {c["character_id"]: c["name"] for c in self.repo.characters()}
+        here = self.characters_at(market_id)          # a recipe known only on another realm/faction can't be used here (GB-176)
         owner: dict[int, str] = {}
-        for cid in ([character_id] if character_id else list(chars)):
+        for cid in ([character_id] if character_id else [c for c in chars if int(c) in here]):
             for rid in self.repo.known_recipe_ids(cid):
                 owner.setdefault(rid, chars.get(cid, str(cid)))
         cache: dict[int, Price | None] = {}
@@ -2546,9 +2552,11 @@ class Services:
         # leveling Enchanting now, or the character has it: they may keep the materials
         keep = profession.lower() == "enchanting" or ench is not None
         # GI-049: disenchant credit only when someone on the account can disenchant it (best Enchanting skill)
-        acct = self.repo.one("SELECT MAX(cp.skill) s FROM character_profession cp JOIN profession p USING (profession_id) "
-                             "WHERE p.name='Enchanting'")
-        acct_ench = acct["s"] if acct and acct["s"] is not None else None
+        here = self.characters_at(market_id)          # ... at this market (GB-176)
+        acct_sk = [r["skill"] for r in self.repo.query(
+            "SELECT cp.character_id, cp.skill FROM character_profession cp JOIN profession p USING (profession_id) "
+            "WHERE p.name='Enchanting'") if int(r["character_id"]) in here and r["skill"] is not None]
+        acct_ench = max(acct_sk) if acct_sk else None
         if profession.lower() == "enchanting" and ench is None:
             acct_ench = acct_ench if acct_ench is not None else 0      # leveling it now: from scratch
         best_ench = max(x for x in (ench, acct_ench) if x is not None) if (ench is not None or acct_ench is not None) else None
@@ -2796,11 +2804,14 @@ class Services:
     def my_items(self, market_id: str | None) -> dict:
         """Everything you hold (bags, bank, your auctions, all characters) valued at today's prices."""
         rows = self.repo.query(
-            """SELECT c.name character, s.location, s.item_id, s.quantity, s.observed_at, i.name, i.quality, i.vendor_sell
+            """SELECT c.name character, s.character_id, s.location, s.item_id, s.quantity, s.observed_at, i.name, i.quality, i.vendor_sell
                FROM inventory_snapshot s JOIN character c USING (character_id) LEFT JOIN item i USING (item_id)
                JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
                      GROUP BY character_id, location) m
                  ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at""")
+        if market_id:              # valued at this house: only what characters who can sell here hold (GB-176)
+            here = self.characters_at(market_id)
+            rows = [r for r in rows if int(r["character_id"]) in here]
         by_item: dict[int, dict] = {}
         for r in rows:
             e = by_item.setdefault(r["item_id"], {"item_id": r["item_id"], "name": r["name"], "quality": r["quality"],
@@ -2816,7 +2827,7 @@ class Services:
         # table as fallback (GB-178; DisenchantTable alone gave no verdict without Everloot bands)
         from .market.disenchant import table_for
         de_table = table_for(self.repo) if market_id else None
-        enchanter = bool(de_table) and self.has_enchanter()
+        enchanter = bool(de_table) and self.has_enchanter(market_id)
         mat_prices: dict[int, int | None] = {}
         tm = TrustModel(self.repo, self.h, market_id, now) if market_id else None
         for e in by_item.values():
