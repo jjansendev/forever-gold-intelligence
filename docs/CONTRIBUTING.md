@@ -25,7 +25,7 @@ Also useful:
 ```bash
 python3 tools/lua_lint.py addon/GoldIntel/*.lua  # structural Lua check
 python3 tools/make_sample_db.py /tmp/s.db && (cd core && python3 -m goldintel.cli --db /tmp/s.db serve &)
-BASE=http://127.0.0.1:8765 node tools/ui_smoke.js   # needs Playwright
+BASE=http://127.0.0.1:8765 AUTH_FILE=/tmp/local-auth.key node tools/ui_smoke.js   # needs Playwright; AUTH_FILE = local-auth.key beside the database
 ```
 
 ## Adding a data source

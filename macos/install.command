@@ -123,7 +123,8 @@ mkdir -p "$APPDIR"
 APP="$APPDIR/Gold Intel.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-sed -e "s#__REPO__#$(printf '%s' "$REPO" | sed 's/[#&]/\\&/g')#" "$HERE/app-launcher.sh" > "$APP/Contents/Resources/prelaunch.sh"
+sed -e "s#__REPO__#$(printf '%s' "$REPO" | sed 's/[#&]/\\&/g')#" \
+    -e "s#__PY__#$(printf '%s' "$PY" | sed 's/[#&]/\\&/g')#" "$HERE/app-launcher.sh" > "$APP/Contents/Resources/prelaunch.sh"
 chmod +x "$APP/Contents/Resources/prelaunch.sh"
 # Native window app (WebKit, ~200 KB). Needs Apple's Command Line Tools (the same ones git uses).
 NATIVE=0

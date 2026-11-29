@@ -28,7 +28,7 @@ import time
 import urllib.parse
 from http.server import ThreadingHTTPServer
 
-from .httpguard import SECURITY_HEADERS
+from .httpguard import SECURITY_HEADERS, request_path
 
 log = logging.getLogger("goldintel.remote")
 PORT = int(os.environ.get("GOLDINTEL_REMOTE_PORT", "8766"))
@@ -42,6 +42,11 @@ BLOCKED_GET = ("/api/secrets", "/api/alert-settings", "/api/advisor", "/api/csrf
 # guesser on the network can neither brute-force the PIN quickly nor lock the owner out; plus a
 # ceiling for everyone together
 PER_CLIENT_PER_MIN, PER_CLIENT_FAILS_PER_H, ALL_PER_MIN = 5, 20, 30
+# GB-106: a device with no failed attempt in the last hour may still try when the shared budget is used up
+# (a few LAN devices guessing can't lock the owner's phone out), up to this many extra a minute; and
+# "New PIN" in Settings clears every limit.
+NEW_DEVICE_RESERVE_PER_MIN = 10
+CFG_TTL_S = 5.0                 # the remote config is cached: a request is checked before any database work
 PLAIN_HTTP_WARNING = ("Plain HTTP: anyone on the same network can see what the remote view shows. "
                       "Use it only on a home network you trust, and turn it off when you're done.")
 PAIR_PAGE = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -109,7 +114,9 @@ class RemoteControl:
             if len(cls._by_client) > 1000:            # forget the oldest devices first
                 for k in sorted(cls._by_client, key=lambda k: max((t for t, _ in cls._by_client[k]), default=0))[:500]:
                     cls._by_client.pop(k, None)
-            if (len(cls._attempts) >= ALL_PER_MIN or sum(1 for t, _ in mine if now - t < 60) >= PER_CLIENT_PER_MIN
+            fresh = not any(f for _, f in mine)              # no failed attempt from this device lately
+            budget = ALL_PER_MIN + (NEW_DEVICE_RESERVE_PER_MIN if fresh else 0)
+            if (len(cls._attempts) >= budget or sum(1 for t, _ in mine if now - t < 60) >= PER_CLIENT_PER_MIN
                     or sum(1 for _, f in mine if f) >= PER_CLIENT_FAILS_PER_H):
                 return False
             cls._attempts.append(now)
@@ -121,11 +128,33 @@ class RemoteControl:
         with cls._lock:
             cls._by_client.pop(ip, None)
 
+    @classmethod
+    def reset_limits(cls) -> None:
+        """The owner made a new PIN (or turned the view on): start every device's count afresh (GB-106)."""
+        with cls._lock:
+            cls._attempts.clear()
+            cls._by_client.clear()
+
     def __init__(self, app, make_handler) -> None:
         self.app, self.make_handler = app, make_handler
+        self._cfg_cache: tuple[float, dict] | None = None
 
     def cfg(self, repo) -> dict:
-        return repo.get_setting("remote") or {"enabled": False}
+        c = repo.get_setting("remote") or {"enabled": False}
+        self._cfg_cache = (time.monotonic(), c)
+        return c
+
+    def cached_cfg(self) -> dict:
+        """The remote config without a database read when it was read in the last CFG_TTL_S (GB-105):
+        unauthenticated LAN requests are answered before any connection is opened."""
+        hit = self._cfg_cache
+        if hit is not None and time.monotonic() - hit[0] < CFG_TTL_S:
+            return hit[1]
+        return self.cfg(self.app.services().repo)
+
+    def _save(self, repo, c: dict) -> None:
+        repo.set_setting("remote", c)
+        self._cfg_cache = (time.monotonic(), c)
 
     def status(self, repo) -> dict:
         c = self.cfg(repo)
@@ -156,7 +185,9 @@ class RemoteControl:
             pin = self._fresh_pin(c)
         elif not on:
             c = {"enabled": False}
-        repo.set_setting("remote", c)
+        if pin:
+            RemoteControl.reset_limits()
+        self._save(repo, c)
         self.apply(repo)
         return {**self.status(repo), "pin": pin}
 
@@ -166,7 +197,8 @@ class RemoteControl:
             raise ValueError("turn the remote view on first")
         pin = self._fresh_pin(c)
         c["tokens"] = []
-        repo.set_setting("remote", c)
+        self._save(repo, c)
+        RemoteControl.reset_limits()
         return {**self.status(repo), "pin": pin}
 
     def apply(self, repo) -> None:
@@ -192,8 +224,18 @@ class RemoteControl:
         rc = self
 
         class Remote(base):
+            def handle(self):
+                # This listener is not an AppServer: close this request thread's database connection here,
+                # or every LAN request leaves one open (GB-105).
+                try:
+                    super().handle()
+                finally:
+                    release = getattr(rc.app, "release_thread", None)
+                    if release is not None:
+                        release()
+
             def _cookie_ok(self) -> bool:
-                c = rc.cfg(rc.app.services().repo)
+                c = rc.cached_cfg()
                 raw = self.headers.get("Cookie") or ""
                 for part in raw.split(";"):
                     k, _, v = part.strip().partition("=")
@@ -219,9 +261,11 @@ class RemoteControl:
             def do_GET(self):  # noqa: N802
                 if self._public_client():
                     return self._send(403, b"the remote view answers only on your home network", "text/plain")
-                if not rc.cfg(rc.app.services().repo).get("enabled"):
+                if not rc.cached_cfg().get("enabled"):
                     return self._send(404, b"not found", "text/plain")
-                path = urllib.parse.urlsplit(self.path).path
+                path = request_path(urllib.parse.urlsplit(self.path).path)   # as routing sees it (GB-041)
+                if path is None:
+                    return self._send(400, b'{"error":"bad path"}')
                 if not self._cookie_ok():
                     return self._page(200, PAIR_PAGE % "")
                 if path.startswith(BLOCKED_GET):
@@ -229,15 +273,16 @@ class RemoteControl:
                 self._handle("GET")
 
             def do_POST(self):  # noqa: N802
-                repo = rc.app.services().repo
-                c = rc.cfg(repo)
-                if urllib.parse.urlsplit(self.path).path != "/remote/pair" or not c.get("enabled"):
+                if urllib.parse.urlsplit(self.path).path != "/remote/pair" or not rc.cached_cfg().get("enabled"):
                     return self._send(403, b'{"error":"the remote view is read-only"}')
                 if self._public_client():
                     return self._send(403, b"the remote view answers only on your home network", "text/plain")
                 ip = self.client_address[0] if self.client_address else "?"
                 if not RemoteControl.pair_allowed(ip, time.monotonic()):
-                    return self._page(429, PAIR_PAGE % "<p>Too many attempts from this device. Wait a while.</p>")
+                    return self._page(429, PAIR_PAGE % "<p>Too many attempts. Wait a while, or make a new PIN in "
+                                                        "Settings → Remote view on your computer.</p>")
+                repo = rc.app.services().repo
+                c = rc.cfg(repo)
                 try:
                     n = min(int(self.headers.get("Content-Length") or 0), 200)
                 except ValueError:
@@ -254,7 +299,7 @@ class RemoteControl:
                 token = secrets.token_urlsafe(32)
                 c.setdefault("tokens", []).append(hashlib.sha256(token.encode()).hexdigest())
                 c["tokens"] = c["tokens"][-10:]
-                repo.set_setting("remote", c)
+                rc._save(repo, c)
                 self._page(303, "", {"Location": "/", "Set-Cookie":
                                      f"gi_remote={token}; Max-Age=31536000; Path=/; HttpOnly; SameSite=Strict"})
 

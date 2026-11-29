@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
 from make_sample_db import build  # noqa: E402
 
-from goldintel.api import httpguard  # noqa: E402
+from goldintel.api import httpguard, localauth  # noqa: E402
 from goldintel.api.server import App, make_handler  # noqa: E402
 
 TOKEN = httpguard.CSRF_TOKEN
@@ -54,8 +54,15 @@ class Recorder:
         return {"ok": True}
 
 
+# Local servers need the install's sign-in (GB-042): `send` acts as the signed-in dashboard (session cookie,
+# so the CSRF rules still apply) unless a test passes its own Cookie/Authorization or anon=True.
+SIGNED_IN: dict[int, str] = {}
+
+
 def serve(app, token=None, local_only=True):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app, token, local_only=local_only))
+    if local_only and not token:
+        SIGNED_IN[srv.server_address[1]] = localauth.read_secret(getattr(app, "db_path", None))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
 
@@ -68,10 +75,12 @@ def rec():
     srv.shutdown()
 
 
-def send(port, method, path, headers=None, body=b"", raw_headers=None):
+def send(port, method, path, headers=None, body=b"", raw_headers=None, anon=False):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
     hdrs = {"Host": f"127.0.0.1:{port}", **(headers or {})}
+    if not anon and SIGNED_IN.get(port) and not any(k in hdrs for k in ("Cookie", "Authorization")):
+        hdrs.update(localauth.cookie_header(SIGNED_IN[port], port))
     if body and "Content-Length" not in hdrs and not raw_headers:
         hdrs["Content-Length"] = str(len(body))
     for k, v in hdrs.items():
@@ -309,3 +318,38 @@ def test_remote_pairing_limit_is_per_device():
     assert RC.pair_allowed("10.0.0.9", t + 3700)
     RC._attempts.clear()
     RC._by_client.clear()
+
+
+# ── GB-041: one decoded path for the checks and for routing ─────────────────
+ENCODED_COSTLY = [("/api/%70rofile?path=/api/status", "/api/profile"), ("/api/%61pp-update", "/api/app-update"),
+                  ("/api/%62riefing?ai=1", "/api/briefing"), ("/api/prof%69le?path=/api/status", "/api/profile")]
+
+
+def test_percent_encoded_costly_gets_still_need_the_token(rec):
+    """main_encoded_get.sh: /api/%70rofile used to skip the GI-084 token rule (checked on the raw path,
+    routed on the decoded one). Now both see /api/profile."""
+    app, port = rec
+    for raw, routed in ENCODED_COSTLY:
+        n = len(app.calls)
+        assert send(port, "GET", raw, {"Sec-Fetch-Site": "same-site"})[0] == 403, raw
+        assert len(app.calls) == n                                      # refused before dispatch
+        st, _, _ = send(port, "GET", raw, {httpguard.CSRF_HEADER: TOKEN})
+        assert st == 200 and app.calls[-1][1] == routed, raw          # the dashboard (with its token) still works
+
+
+def test_percent_encoded_post_content_type_rule_uses_the_routed_path(rec):
+    app, port = rec
+    raw = "/api/import/%73avedvariables"                                # a raw-body route, encoded
+    h = {**good(port, "/api/import/savedvariables"), "Content-Type": "text/plain"}
+    assert send(port, "POST", raw, h, b"x")[0] == 403
+    h["Content-Type"] = "application/octet-stream"
+    assert send(port, "POST", raw, h, b"x")[0] == 200 and app.calls[-1][1] == "/api/import/savedvariables"
+
+
+def test_paths_that_decode_to_control_characters_or_bad_utf8_are_refused(rec):
+    app, port = rec
+    for raw in ("/api/sta%00tus", "/api/status%0a", "/api/%ff%fe", "/%00"):
+        assert send(port, "GET", raw)[0] == 400, raw
+    assert app.calls == []
+    assert httpguard.request_path("/api/%70rofile") == "/api/profile"
+    assert httpguard.request_path("/api/%2570rofile") == "/api/%70rofile"   # decoded once: routes nowhere

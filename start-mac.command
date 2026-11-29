@@ -136,11 +136,18 @@ finally:
 EOF
 }
 healthy() { curl -s -m 2 "http://127.0.0.1:$1/healthz" 2>/dev/null | grep -q '"ok"'; }
+# The dashboard needs a one-time sign-in link (GB-042): open a private page that forwards to it (the link
+# itself never goes on a command line, where other users could read it with ps).
+open_dashboard() {
+  local page
+  page="$(cd "$HERE/core" && "$PY" -m goldintel.api.localauth --db "$GOLDINTEL_DB" --port "$PORT" --page 2>/dev/null)"
+  case "$page" in file://*) open "$page" ;; *) open "http://127.0.0.1:$PORT/" ;; esac
+}
 
 if [ "$(port_busy "$PORT")" = "busy" ]; then
   if healthy "$PORT"; then
     say "Gold Intel is already running on port $PORT; opening it."
-    command -v open >/dev/null && open "http://127.0.0.1:$PORT/"
+    command -v open >/dev/null && open_dashboard
     trap - INT TERM EXIT; exit 0
   fi
   fail "Port $PORT is used by another program. Set GOLDINTEL_PORT to another number and try again."
@@ -164,5 +171,5 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
 done
 healthy "$PORT" || fail "The dashboard did not start. Scroll up for the error."
 say "Dashboard: http://127.0.0.1:$PORT/   (close this window or press Ctrl-C to stop)"
-command -v open >/dev/null && open "http://127.0.0.1:$PORT/"
+command -v open >/dev/null && open_dashboard
 wait

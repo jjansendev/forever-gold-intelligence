@@ -93,6 +93,7 @@ python3 -m goldintel.cli import-sv "/path/to/World of Warcraft/_forever_/WTF/Acc
 python3 -m goldintel.cli sync-blizzard --ruleset pvp        # needs Blizzard credentials
 python3 -m goldintel.cli sync-everloot                      # drops, vendors, positions
 python3 -m goldintel.cli serve                              # http://127.0.0.1:8765/
+python3 -m goldintel.cli open-dashboard                     # opens it, signed in (one-time link; docs/SECURITY.md)
 ```
 Keep imports flowing while you play:
 ```bash

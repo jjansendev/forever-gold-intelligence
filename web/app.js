@@ -287,7 +287,7 @@ async function apiFetch(path, opts = {}, retried = false) {
   let data;
   try { data = await res.json(); } catch { data = { error: "invalid response" }; }
   if (res.status === 403 && data.code === "csrf" && !retried) { await pageToken(true); return apiFetch(path, opts, true); }
-  if (!res.ok) { const err = new Error(data.error || ("HTTP " + res.status)); err.status = res.status; err.field = data.field; throw err; }
+  if (!res.ok) { const err = new Error(data.error || ("HTTP " + res.status)); err.status = res.status; err.field = data.field; err.code = data.code; throw err; }
   return data;
 }
 const post = (path, obj) => api(path, { method: "POST", body: JSON.stringify(obj) });
@@ -545,6 +545,7 @@ async function boot() {
   try {
     state.status = await api("/api/status?full=0");
   } catch (e) {
+    if (e.code === "login") { view().replaceChildren(localSignIn()); return; }
     if (/unauthori[sz]ed/i.test(e.message)) { view().replaceChildren(tokenPrompt()); return; }
     view().replaceChildren(errorBox(e)); return;
   }
@@ -690,6 +691,18 @@ function startLiveUpdates() {
   pollVersion();
   setInterval(pollVersion, 5000);
   document.addEventListener("visibilitychange", pollVersion);
+}
+
+// Local sign-in (GB-042): this browser has no session yet. The apps open a one-time sign-in link for you.
+function localSignIn() {
+  $("#page-title").textContent = "Sign in";
+  return h("div", { class: "card", style: { maxWidth: "620px" } }, h("h3", {}, "Open Gold Intel from its app to sign in"),
+    h("p", {}, "The dashboard only answers browsers that were signed in by Gold Intel itself, so other programs and other users of this computer can't control it."),
+    h("ul", {},
+      h("li", {}, "Mac: open the Gold Intel app (after updating, run macos/install.command once more)."),
+      h("li", {}, "Windows: open Gold Intel from the Start menu."),
+      h("li", {}, "Anywhere: run ", h("code", {}, "python -m goldintel.cli open-dashboard"), " (add ", h("code", {}, "--print"), " to get the link).")),
+    h("p", { class: "note" }, "The link works once, for 2 minutes; after that this browser stays signed in for 30 days."));
 }
 
 function tokenPrompt() {
@@ -4165,7 +4178,15 @@ function aiCard(settings) {
       h("label", { style: { display: "flex", gap: "6px", alignItems: "center" } }, allow,
         p.cloud_llm_forced_off ? "Cloud AI providers are turned off on this computer (GOLDINTEL_NO_CLOUD_LLM=1)" : "Allow cloud AI providers (Claude, OpenAI-compatible services)"),
       p.stored_player_names ? h("p", {}, `${p.stored_player_names} auction mail(s) from older versions still hold other players' names. `,
-        h("button", { type: "button", onclick: async () => paintPrivacy(await post("/api/privacy/purge-names", {})) }, "Forget them")) : null);
+        h("button", { type: "button", onclick: async () => paintPrivacy(await post("/api/privacy/purge-names", {})) }, "Forget them"),
+        " They are replaced by a keyed code that can't be turned back into a name without this computer's secret file."
+        + " Backups made before that still contain the names: you can delete them afterwards.") : null,
+      // GB-109: backups made before the purge still hold the names; deleting them is a separate, confirmed choice
+      p.backups_with_names ? h("p", {}, `${p.backups_with_names} backup(s) made before you forgot the names still contain them. `,
+        h("button", { type: "button", onclick: async () => {
+          if (!confirm(`Delete every backup made before now (${p.backups_with_names} or more)? You can't restore them afterwards. A new backup is made by the next daily run or Settings -> Back up now.`)) return;
+          paintPrivacy(await post("/api/privacy/purge-names", { purge_backups: true, confirm: true }));
+        } }, "Also delete backups older than now")) : null);
   }
   paintPrivacy();
   return card(["AI model", info("Used by the AI Advisor. With Ollama everything stays on this computer. API keys for Claude/OpenAI go in settings.env, never in the database.")],

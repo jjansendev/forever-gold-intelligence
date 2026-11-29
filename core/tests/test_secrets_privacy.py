@@ -58,14 +58,30 @@ def test_keychain_value_goes_on_stdin_not_the_command_line():
     assert 'sk-"we ird' not in calls[0][1] and store["OPENAI_API_KEY"] == 'sk-"we ird\\ value'
 
 
-def test_keychain_falls_back_when_stdin_form_does_not_save():
+def test_keychain_save_that_cannot_be_confirmed_fails_never_falls_back_to_argv():
+    """GB-151: this test used to assert the fallback to `add-generic-password ... -w <value>` (the value on
+    the command line, visible to every local user in `ps`). That fallback was the defect: now it fails."""
     calls = []
 
     def run(*args, input_=None):
         calls.append(args)
         return subprocess.CompletedProcess(args, 0, "", "")
-    secrets_store.keychain_set("OPENAI_API_KEY", "sk-x", run=run, get=lambda n: None)
-    assert calls[0] == ("-i",) and calls[1][0] == "add-generic-password" and calls[1][-1] == "sk-x"
+    with pytest.raises(RuntimeError):
+        secrets_store.keychain_set("OPENAI_API_KEY", "sk-x", run=run, get=lambda n: None)
+    assert calls == [("-i",)]                                          # no second, argv-form call
+    assert not any("sk-x" in a for c in calls for a in c)
+
+
+def test_keychain_non_ascii_value_read_back_as_hex_counts_as_saved():
+    """GB-151: `security -w` prints a value with non-ASCII bytes as hex; that is a successful save."""
+    calls = []
+    value = "pässwörd-ключ"
+
+    def run(*args, input_=None):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+    secrets_store.keychain_set("OPENAI_API_KEY", value, run=run, get=lambda n: value.encode("utf-8").hex())
+    assert calls == [("-i",)]
 
 
 @posix
@@ -87,7 +103,7 @@ def test_mail_counterparty_is_a_salted_hash_never_the_name():
     repo = SQLiteRepository()
     assert import_export(repo, with_save(txt).encode()).mail == 1
     cp = repo.one("SELECT counterparty FROM auction_mail")["counterparty"]
-    assert cp.startswith("h:") and len(cp) == 18 and "Somebuyer" not in cp
+    assert cp.startswith("k:") and len(cp) == 18 and "Somebuyer" not in cp    # keyed hash since GB-109 (was h:)
     from goldintel.privacy import counterparty_token, purge_counterparty_names
     assert counterparty_token(repo, "somebuyer") == cp                 # the same player, the same token
     other = SQLiteRepository()

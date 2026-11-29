@@ -8,8 +8,9 @@ on:
     - cron: "23 */3 * * *"
   workflow_dispatch: {}          # "Run workflow" button for a manual run
 
-permissions:
-  contents: write                # push the data branch, nothing else
+# Least privilege (decision 10): nothing at the workflow level; the one job gets contents: write, which it
+# needs to push the data branch, and no other scope (no actions, packages, pull-requests, id-token...).
+permissions: {}
 
 concurrency:
   group: snapshot
@@ -19,8 +20,12 @@ jobs:
   snapshot:
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    permissions:
+      contents: write            # push the data branch, nothing else
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false   # the push step passes its own token; don't leave one in .git/config
 
       - name: Get the current data branch
         env:

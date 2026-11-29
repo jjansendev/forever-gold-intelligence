@@ -34,6 +34,22 @@ SIMPLE_TYPES = ("", "text/plain", "application/x-www-form-urlencoded", "multipar
 MAX_JSON_BODY = 16 * 1024 * 1024
 # GETs with a cost or a side effect: a paid LLM call, a profiler run, a git fetch. They need the
 # token too (the dashboard sends it on every request).
+def request_path(raw_path: str) -> str | None:
+    """The request path decoded once, as routing sees it (GB-041). Every check (page token on costly GETs,
+    the remote view's blocked routes, content types) must use this same string: checking the raw path
+    while routing the decoded one let `/api/%70rofile` skip them. None (-> 400) for a path that decodes to
+    control characters or a NUL."""
+    path = raw_path or ""
+    if "%" in path:
+        try:
+            path = urllib.parse.unquote(path, errors="strict")
+        except UnicodeDecodeError:
+            return None
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in path):
+        return None
+    return path
+
+
 def sensitive_get(path: str, query: dict) -> bool:
     return (path == "/api/profile" or path == "/api/app-update"
             or (path == "/api/briefing" and query.get("ai") not in (None, "", "0")))

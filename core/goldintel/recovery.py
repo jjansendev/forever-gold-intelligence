@@ -67,6 +67,9 @@ def page(db_path: str, problem: dict) -> bytes:
 def make_server(db_path: str, host: str, port: int, problem: dict, token: str | None = None) -> ThreadingHTTPServer:
     state = {"resolved": False, "problem": problem}
     local = host in LOCAL
+    from .api import localauth
+    # the same local sign-in as the app (GB-042): restoring or replacing the database needs it
+    auth = localauth.LocalAuth.for_db(db_path) if local and not token else None
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "GoldIntel-recovery"
@@ -94,6 +97,17 @@ def make_server(db_path: str, host: str, port: int, problem: dict, token: str | 
                 return self._send(200, b'{"ok":true,"recovery":true}')
             if not self._host_ok():
                 return self._send(403, b'{"error":"refused"}')
+            if path == localauth.LOGIN_PATH and auth is not None:
+                q = urllib.parse.urlsplit(self.path).query
+                port = self.server.server_address[1]
+                if auth.redeem(localauth.ticket_from_query(q)) or auth.cookie_ok(self.headers, port):
+                    self.send_response(303)
+                    self.send_header("Location", "/")
+                    self.send_header("Set-Cookie", auth.set_cookie(port))
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return None
+                return self._send(403, localauth.LOGIN_FAILED_PAGE.encode(), "text/html; charset=utf-8")
             if path.startswith("/api/"):
                 return self._send(503, json.dumps({"error": "recovery mode: " + (problem.get("error") or ""),
                                                    "recovery": True}).encode())
@@ -106,8 +120,9 @@ def make_server(db_path: str, host: str, port: int, problem: dict, token: str | 
             if (not self._host_ok() or path != "/api/recovery" or origin == "null"
                     or (origin and urllib.parse.urlsplit(origin).netloc.lower() != host)
                     or (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json"
-                    or (token and self.headers.get("Authorization") != f"Bearer {token}")):
-                return self._send(403, b'{"error":"refused"}')
+                    or (token and self.headers.get("Authorization") != f"Bearer {token}")
+                    or (auth is not None and not auth.authorised(self.headers, self.server.server_address[1]))):
+                return self._send(403, b'{"error":"refused (open Gold Intel from its app to sign in)"}')
             n = min(int(self.headers.get("Content-Length") or 0), 4096)
             try:
                 req = json.loads(self.rfile.read(n) or b"{}")

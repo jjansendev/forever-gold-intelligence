@@ -3,6 +3,9 @@
 Security
 - Binds to 127.0.0.1 by default. Binding elsewhere REQUIRES GOLDINTEL_API_TOKEN; requests must
   then send 'Authorization: Bearer <token>'.
+- Locally, /api/* needs the per-install secret (local-auth.key beside the database) as a Bearer header,
+  or the session cookie a one-time sign-in link sets (api/localauth.py, GB-042). /healthz and the
+  static files stay open.
 - Request bodies are size-capped; JSON is validated; SQL is parameterised in the services.
 - Static files are served only from the web directory (no path traversal).
 - Errors are logged without request bodies or headers (no credential leakage).
@@ -23,6 +26,7 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 from .. import supervisor
 from ..advisor.advisor import PROFILES, Advisor
@@ -1242,18 +1246,24 @@ class App:
 
     def privacy_status(self, s, q, b):
         """What leaves this computer and the switches for it (GI-086; docs/PRIVACY.md)."""
-        from ..privacy import CLOUD_LLM_DISCLOSURE, cloud_llm_allowed
-        n = s.repo.one("SELECT COUNT(*) n FROM auction_mail WHERE counterparty IS NOT NULL "
-                       "AND counterparty NOT LIKE 'h:%'")["n"]
+        from ..privacy import CLOUD_LLM_DISCLOSURE, backups_with_names, cloud_llm_allowed, stored_names_count
         return {"cloud_llm_allowed": cloud_llm_allowed(s.repo),
                 "cloud_llm_forced_off": os.environ.get("GOLDINTEL_NO_CLOUD_LLM") == "1",
-                "disclosure": CLOUD_LLM_DISCLOSURE, "stored_player_names": n}
+                "disclosure": CLOUD_LLM_DISCLOSURE, "stored_player_names": stored_names_count(s.repo),
+                "backups_with_names": backups_with_names(s.repo)}
 
     def privacy_purge_names(self, s, q, b):
-        """Replace other players' names kept by older versions (auction mail) with salted hashes."""
+        """Replace other players' names kept by older versions (auction mail) with keyed hashes (GB-109).
+        {"purge_backups": true, "confirm": true} also deletes the backups made before now, which still hold
+        the names."""
         from ..privacy import purge_counterparty_names
-        n = self._user_write(s, lambda: purge_counterparty_names(s.repo), "forget player names")
-        return {**self.privacy_status(s, q, b), "purged": n}
+        d = _json(b) if b else {}
+        purge_backups = bool(d.get("purge_backups"))
+        if purge_backups and d.get("confirm") is not True:
+            raise ApiError(400, "deleting backups needs confirm: true")
+        n = self._user_write(s, lambda: purge_counterparty_names(s.repo, purge_backups=purge_backups),
+                             "forget player names")
+        return {**self.privacy_status(s, q, b), "purged": n, "backups_deleted": purge_backups}
 
     def remote_toggle(self, s, q, b):
         if App.remote is None:
@@ -1946,9 +1956,28 @@ class AppServer(ThreadingHTTPServer):
             if self.app is not None:
                 self.app.release_thread()
 
+    def handle_error(self, request, client_address):  # noqa: D401
+        """socketserver prints raw tracebacks (home folder, user name) to stderr = console.log (GB-103).
+        A client that went away is not an error; anything else goes through the redacting log."""
+        handle_request_error(client_address)
 
-def make_handler(app: App, token: str | None, local_only: bool = True):
+
+def handle_request_error(client_address) -> None:
+    e = sys.exc_info()[1]
+    if isinstance(e, (ConnectionError, TimeoutError)):
+        log.info("client gone: %s", type(e).__name__)
+        return
+    log.error("request failed\n%s", traceback.format_exc(limit=8))     # redacted by logsetup's formatter
+
+
+def make_handler(app: App, token: str | None, local_only: bool = True, auth="auto"):
+    """The HTTP handler class. `auth`: the local sign-in check (api/localauth.py, GB-042). "auto" turns it
+    on for a local server without an API token (the per-install secret beside app.db_path); None turns it
+    off (the remote LAN view has its own pairing cookie)."""
     slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+    from . import localauth
+    if auth == "auto":
+        auth = localauth.LocalAuth.for_db(getattr(app, "db_path", None)) if (local_only and not token) else None
 
     class Handler(BaseHTTPRequestHandler):
         server_version = server_header()          # from the addon TOC (GI-083)
@@ -1968,10 +1997,38 @@ def make_handler(app: App, token: str | None, local_only: bool = True):
             self.end_headers()
             self.wfile.write(body)
 
+        def _port(self) -> int | None:
+            try:
+                addr: Any = getattr(self.server, "server_address", ())
+                return int(addr[1])
+            except (AttributeError, IndexError, TypeError, ValueError):
+                return None
+
         def _authorised(self) -> bool:
-            if not token:
-                return True
-            return httpguard.same_bytes(self.headers.get("Authorization") or "", f"Bearer {token}")
+            if token:
+                return httpguard.same_bytes(self.headers.get("Authorization") or "", f"Bearer {token}")
+            if auth is not None:                       # local sign-in: cookie or the install's secret
+                return auth.authorised(self.headers, self._port())
+            return True
+
+        def _bearer_client(self) -> bool:
+            """Clients that authenticate with a header a browser never adds by itself (hosted token, or the
+            local secret: CLI, watch --remote, scripts): no page token needed."""
+            return bool(token) or (auth is not None and auth.bearer_ok(self.headers))
+
+        def _login(self, query: str) -> None:
+            """GET /auth/login?t=<one-time ticket>: sets the session cookie and goes to the dashboard."""
+            if not httpguard.host_ok(self.headers, local_only):
+                return self._send(403, b"refused", "text/plain")
+            ok = auth.redeem(localauth.ticket_from_query(query))
+            if ok or auth.cookie_ok(self.headers, self._port()):      # an old link in a restored tab
+                hdr = {"Location": localauth.next_location(query), "Cache-Control": "no-store",
+                       "Referrer-Policy": "no-referrer"}
+                if ok:
+                    hdr["Set-Cookie"] = auth.set_cookie(self._port())
+                return self._send(303, b"", "text/plain", headers=hdr)
+            return self._send(403, localauth.LOGIN_FAILED_PAGE.encode(), "text/html; charset=utf-8",
+                              headers={"Cache-Control": "no-store"})
 
         def _same_site(self, method: str = "GET") -> bool:
             """Refuse requests a web page on another site makes to this local server (CSRF), and
@@ -1987,31 +2044,46 @@ def make_handler(app: App, token: str | None, local_only: bool = True):
                 return
             try:
                 super().handle()
+            except (TimeoutError, ConnectionError):      # the client went away mid-answer: not an error
+                pass
+            except Exception:  # noqa: BLE001 - logged redacted, never printed raw to console.log (GB-103)
+                handle_request_error(self.client_address)
             finally:
                 slots.release()
 
         def _handle(self, method: str) -> None:
             u = urllib.parse.urlsplit(self.path)
-            if u.path == "/healthz":                      # for the host's health check; reveals nothing
-                return self._send(200, b'{"ok":true}')
-            if not u.path.startswith("/api/"):
-                return self._static(u.path)
+            # One decoded path for every check below AND for routing (GB-041): checking the raw path
+            # while routing the unquoted one let /api/%70rofile skip the page-token rule.
+            path = httpguard.request_path(u.path)
+            if path is None:
+                return self._send(400, b'{"error":"bad path"}')
+            if path == "/healthz":                      # for the host's health check; reveals nothing
+                try:
+                    return self._send(200, b'{"ok":true}')
+                except (TimeoutError, ConnectionError):  # the prober gave up already (APP-008)
+                    return None
+            if path == localauth.LOGIN_PATH and method == "GET" and auth is not None:
+                return self._login(u.query)
+            if not path.startswith("/api/"):
+                return self._static(path)
             t0 = time.monotonic()
             try:
                 if not self._authorised():
-                    return self._send(401, b'{"error":"unauthorised"}')
+                    return self._send(401, json.dumps(localauth.UNAUTHORISED if auth is not None and not token
+                                                      else {"error": "unauthorised"}).encode())
                 if not self._same_site(method):
                     return self._send(403, b'{"error":"cross-site request refused"}')
-                if u.path == "/api/csrf" and method == "GET":      # the dashboard's per-boot write token
+                if path == "/api/csrf" and method == "GET":      # the dashboard's per-boot write token
                     return self._send(200, json.dumps({"token": httpguard.CSRF_TOKEN, "header": httpguard.CSRF_HEADER}).encode(),
                                       headers={"Cache-Control": "no-store"})
                 q = {k: v[-1] for k, v in urllib.parse.parse_qs(u.query).items()}
-                # Bearer-token clients (hosted mode, `watch --remote`) are exempt: browsers never send
-                # that header cross-site on their own.
-                if not token and (method != "GET" or httpguard.sensitive_get(u.path, q)):
-                    if method != "GET" and not httpguard.content_type_ok(u.path, self.headers):
+                # Bearer clients (hosted token, or the local secret: CLI, `watch --remote`) are exempt:
+                # browsers never send that header cross-site on their own.
+                if not self._bearer_client() and (method != "GET" or httpguard.sensitive_get(path, q)):
+                    if method != "GET" and not httpguard.content_type_ok(path, self.headers):
                         return self._send(403, json.dumps({"error": "refused: send Content-Type: application/json"
-                                                           + (" or application/octet-stream" if u.path in httpguard.RAW_BODY_ROUTES else ""),
+                                                           + (" or application/octet-stream" if path in httpguard.RAW_BODY_ROUTES else ""),
                                                            "code": "content_type"}).encode())
                     if not httpguard.csrf_ok(self.headers):
                         return self._send(403, json.dumps({"error": "refused: missing or expired page token; reload the page",
@@ -2019,7 +2091,7 @@ def make_handler(app: App, token: str | None, local_only: bool = True):
                 if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
                     return self._send(411, b'{"error":"send a Content-Length"}')
                 try:
-                    n = httpguard.body_length(self.headers, u.path, MAX_BODY)
+                    n = httpguard.body_length(self.headers, path, MAX_BODY)
                 except OverflowError:
                     return self._send(413, b'{"error":"body too large"}')
                 except ValueError:
@@ -2031,16 +2103,16 @@ def make_handler(app: App, token: str | None, local_only: bool = True):
                     seen_at = float(self.headers.get("X-GI-Seen") or "") / 1000
                 except ValueError:
                     seen_at = None
-                out = app.dispatch(method, urllib.parse.unquote(u.path), q, body, seen_at=seen_at)
+                out = app.dispatch(method, path, q, body, seen_at=seen_at)
                 data = json.dumps(out, default=str).encode()
                 self._send(200, data)
-                App.note_timing(method, u.path, time.monotonic() - t0, len(data))
+                App.note_timing(method, path, time.monotonic() - t0, len(data))
             except ApiError as e:
                 self._send(e.status, json.dumps({"error": str(e)}).encode())
             except (TimeoutError, ConnectionError):        # slow or vanished client (handler timeout)
-                log.info("client gone on %s %s", method, u.path)
+                log.info("client gone on %s %s", method, path)
             except Exception:  # noqa: BLE001
-                log.error("unhandled error on %s %s\n%s", method, u.path, traceback.format_exc(limit=5))
+                log.error("unhandled error on %s %s\n%s", method, path, traceback.format_exc(limit=5))
                 if not local_only:                     # hosted / remote view: no internals to strangers
                     return self._send(500, b'{"error":"internal error (details in the server log)"}')
                 e = sys.exc_info()[1]          # local app: say what broke, so a screenshot is enough to fix it
@@ -2079,6 +2151,8 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
     app = App(db_path)
     srv = AppServer((host, port), make_handler(app, token, local_only=host in ("127.0.0.1", "localhost", "::1")))
     srv.app = app
+    from ..filemodes import fix_backup_modes
+    fix_backup_modes(db_path)                      # backups made by older versions were 0644 (GB-104)
     from ..sources import catalog_fetch
 
     def _recipes_arrived() -> None:
