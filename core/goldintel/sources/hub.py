@@ -218,7 +218,7 @@ class HouseFilter:
 
 def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http: HttpClient, now: int,
                    use: HouseFilter | None = None) -> dict:
-    """Fill price_daily / demand_repo_daily from the repo's finished days. A day this computer already
+    """Fill price_daily (and demand2_daily) from the repo's finished days. A day this computer already
     has from its own scans (addon or more Blizzard snapshots) is left alone. Houses `use` rejects are
     skipped and not marked done, so they come in if you start using one."""
     from ..market.history import confidence

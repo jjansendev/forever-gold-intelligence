@@ -186,8 +186,6 @@ def _tail_prune(repo: SQLiteRepository, today: int) -> None:
 
 
 def _tail_prune_rows(repo: SQLiteRepository, today: int) -> None:
-    repo.conn.execute("DELETE FROM demand_daily")             # demand v1 tables: no longer used
-    repo.conn.execute("DELETE FROM demand_repo_daily")
     # houses you don't trade on: the shared data re-supplies 30 days whenever one gets matched
     repo.conn.execute("DELETE FROM price_daily WHERE day < ? AND market_id IN (SELECT market_id FROM market WHERE provisional=1)",
                       (today - 35,))

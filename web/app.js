@@ -193,7 +193,7 @@ const actTag = (text = "actual") => h("span", { class: "tag-act", title: "Record
 // memory until you click "New prices — refresh" (the version you're looking at changes) or you save
 // something that changes them. After 3 minutes the kept copy is still shown at once while a fresh
 // one loads in the background for next time. Pages never change content by themselves.
-const CLIENT_CACHEABLE = /^\/api\/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|shopping-list|best-days|hours|my-items|scorecard|briefing|meta|guides|sales|signals)(\/|\?|$)/;
+const CLIENT_CACHEABLE = /^\/api\/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|shopping-list|hours|my-items|scorecard|briefing|meta|guides|sales|signals)(\/|\?|$)/;
 // Saving these changes no page (same list as the server's NO_INVALIDATE), so they keep the cache.
 const KEEPS_CACHE = /^\/api\/(shopping-list\/save|cart(\/recheck)?|deals\/seen|addon-data|app-update\/(check|seen|install|auto|channel)|backups\/(create|keep)|craft-plan(\/clear)?)(\?|$)/;
 const clientCache = new Map();
@@ -1749,7 +1749,11 @@ route("flips", "Flipping Opportunities", async () => {
   }
   [strat, maxRisk, short].forEach((x) => x.addEventListener("change", load));
   // capital planner
+  // bankroll and reserve are kept in the app too (settings capital / reserve, GB-160): another browser or the
+  // Mac app starts from what you entered last; this browser's copy is the fallback
   const cp = store.get("capital", { bankroll: "", reserve: "", risk: "medium" });
+  if (!cp.bankroll && saved.capital) cp.bankroll = fmtGold(saved.capital);
+  if (!cp.reserve && saved.reserve) cp.reserve = fmtGold(saved.reserve);
   const bank = h("input", { type: "text", placeholder: "e.g. 50g", value: cp.bankroll });
   const reserve = h("input", { type: "text", placeholder: "e.g. 10g", value: cp.reserve });
   const risk = h("select", {}, ["low", "medium", "high"].map((r) => h("option", { value: r, selected: r === cp.risk }, r)));
@@ -1757,6 +1761,7 @@ route("flips", "Flipping Opportunities", async () => {
   async function runPlan(e) {
     e.preventDefault();
     store.set("capital", { bankroll: bank.value, reserve: reserve.value, risk: risk.value });
+    saveCapital(bank.value, reserve.value);
     plan.replaceChildren(loading());
     try {
       const p = await post("/api/capital-plan?" + mq(), { bankroll: bank.value || "0", reserve: reserve.value || "0", risk_tolerance: risk.value, strategy: strat.value });
@@ -1779,6 +1784,14 @@ route("flips", "Flipping Opportunities", async () => {
     h("p", { class: "note" }, "* Days to sell assumes you capture 25% of estimated demand (or your measured share: item page, Your sales at this house). Resale is anchored to the 30-day median, never to a current spike."));
 });
 
+// the capital planner's amounts, kept in the app (settings capital / reserve); a failed save only says so
+function saveCapital(bankroll, reserve) {
+  const body = {};
+  if (bankroll.trim()) body.capital = bankroll.trim();
+  if (reserve.trim()) body.reserve = reserve.trim();
+  if (!Object.keys(body).length) return Promise.resolve(undefined);
+  return saveControl(() => post("/api/settings", body), { what: "bankroll and reserve" });
+}
 function saveFlipStrategy(sel) {
   const prev = sel.dataset.saved || null;
   return saveControl(() => post("/api/settings", { flip_strategy: sel.value }), { what: "strategy for alerts",
@@ -4764,7 +4777,10 @@ route("settings", "Settings & Data", async () => {
         : (String(r.detail || "").startsWith("optional") ? h("span", { class: "pill", title: "Older API used only as a fallback; not needed on this client" }, "fallback not needed") : h("span", { class: "pill bad" }, "unavailable")) }, { key: "detail", label: "Missing" }, { key: "client_build", label: "Client" }], st.diagnostics, { id: "diag", empty: "Import an addon export to see which game APIs your client supports." }))),
     h("div", { class: "grid g2" },
       dbCompactCard(), backupsCard(),
-      card("Data quality", table([{ key: "kind", label: "Issue" }, { key: "n", label: "Count", num: true }], st.quality_issues, { id: "dq", empty: "No data-quality issues recorded." })),
+      card("Data quality", table([{ key: "kind", label: "Issue" }, { key: "n", label: "Count", num: true }], st.quality_issues, { id: "dq", empty: "No data-quality issues recorded." }),
+        (st.recent_rejections || []).length ? h("div", {}, h("h4", {}, "Rows imports refused (last 7 days)"),
+          table([{ key: "reason", label: "Why" }, { key: "n", label: "Rows", num: true }, { key: "last_at", label: "Latest", render: (r) => age(r.last_at) }],
+            st.recent_rejections, { id: "dq-rej" })) : null),
       card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); msg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save")),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),
     appUpdateCard(), speedCard(),

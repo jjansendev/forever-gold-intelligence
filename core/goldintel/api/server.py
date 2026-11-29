@@ -146,9 +146,6 @@ class App:
         r("GET", r"/api/recipe-names", self.recipe_names)
         r("GET", r"/api/crafting", self.crafting)
         r("GET", r"/api/leveling", self.leveling)
-        r("GET", r"/api/deposits", lambda s, q, b: {"market_id": self.market(s, q, True), "deposits": {
-            str(k): v for k, v in __import__("goldintel.market.deposits", fromlist=["learned"]).learned(
-                s.repo, self.market(s, q, True)).items()}})
         r("POST", r"/api/recipes/(?P<rid>\d+)/bands", self.set_bands)
         r("GET", r"/api/farming", lambda s, q, b: s.farming(self.market(s, q, True)))
         r("GET", r"/api/farming/route", self.route_plan)
@@ -212,7 +209,6 @@ class App:
         r("GET", r"/api/cart", lambda s, q, b: cart_view(s.repo))
         r("POST", r"/api/cart", self.save_cart)
         r("POST", r"/api/cart/recheck", self.recheck_cart)
-        r("GET", r"/api/best-days", lambda s, q, b: s.weekday_profile(self.market(s, q, True), q.get("item") or None))
         r("GET", r"/api/guides", lambda s, q, b: s.guides(
             self.market(s, q, False) if q.get("market") else s.default_market(), category=q.get("category") or None,
             state=q.get("state") or None, level=_int(q, "level"), q=q.get("q", "")[:100],
@@ -351,7 +347,7 @@ class App:
     # Heavy read-only pages are cached until the data changes (new batch, rollup or game data) or for
     # CACHE_TTL_S at most, so switching between sections is instant. Any POST clears the cache.
     CACHEABLE = re.compile(r"^/api/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|"
-                           r"characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|events/\d+/plan|shopping-list|best-days|hours|my-items|scorecard|briefing|sales|signals)(/|$)")
+                           r"characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|events/\d+/plan|shopping-list|hours|my-items|scorecard|briefing|sales|signals)(/|$)")
     CACHE_TTL_S = 300
     _cache_epoch = 0
     NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/cart", "/api/deals/seen", "/api/addon-data",
@@ -1143,6 +1139,9 @@ class App:
                 "flip_strategy": tuple(STRATEGIES),     # the Flipping page's choice: deal alerts and the briefing follow it (GB-122)
                 "privacy.cloud_llm": (True, False, None),
                 "markets.per_realm": (True, False)}      # per-realm markets (markets.py): off until C-22
+    # GB-160: default_market (read by every page without ?market=) and markets.per_realm (read by the
+    # importer and the data file) have no dashboard control on purpose: the market picker remembers your
+    # choice per browser, and per-realm filing waits for in-client check C-22. Both are API-only.
 
     def get_settings(self, s, q, b):
         return {k: s.repo.get_setting(k) for k in self.SETTINGS}
@@ -1170,7 +1169,7 @@ class App:
                 if any(c is not None and (not isinstance(c, int) or c < 0) for c in v.values()):
                     raise ApiError(400, "user_costs: prices must be zero or more")
             if k in ("capital", "reserve") and v is not None:
-                # not read by any page yet (GI-077: kept for compatibility); at least a sane amount
+                # the Flipping page's capital planner reads and saves these (GB-160); at least a sane amount
                 if not isinstance(v, (int, str)) or isinstance(v, bool):
                     raise ApiError(400, f"{k} must be an amount")
                 try:

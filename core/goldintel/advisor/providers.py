@@ -280,13 +280,3 @@ def provider_status(repo, status_http: HttpClient | None = None) -> dict:
         out["note"] = "" if out["ready"] else "Add OPENAI_API_KEY to settings.env"
     return out
 
-
-def provider_from_env():
-    p = os.environ.get("GOLDINTEL_LLM_PROVIDER", "none").lower()
-    if p in ("anthropic", "openai") and os.environ.get("GOLDINTEL_NO_CLOUD_LLM") == "1":
-        return None
-    if p == "anthropic":
-        return AnthropicProvider()
-    if p == "openai":
-        return OpenAICompatibleProvider()
-    return None

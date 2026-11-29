@@ -33,12 +33,6 @@ def discount(k: float, q: float, v_per_day: float | None, days: float = 1.0) -> 
     return min(MAX_DISCOUNT, k * math.sqrt(q / (v_per_day * max(days, 0.1))))
 
 
-def net_after_impact(net_per_unit: float, q: float, k: float, v_per_day: float | None, days: float = 1.0) -> float:
-    """Total net for q units after the impact discount (no discount when demand is unknown)."""
-    d = discount(k, q, v_per_day, days) or 0.0
-    return net_per_unit * q * (1 - d)
-
-
 def average_premium(listings, q: float) -> float | None:
     """How far above the cheapest price the AVERAGE of the q cheapest units sits (GI-047: the model's
     discount is an average over all q units, so it is calibrated on the average, not on the q-th unit's

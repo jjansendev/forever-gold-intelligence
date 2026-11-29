@@ -154,11 +154,6 @@ def code_for_item(rules, item_id: int | None = None) -> int:
         return DEFAULT_CODE
 
 
-def posting_code(repo, item_id: int | None = None) -> int:
-    """The duration code your posting rules post the item with (default DEFAULT_CODE)."""
-    return code_for_item(load_rules(repo), item_id)
-
-
 def for_addon(repo) -> dict:
     """GoldIntelData.durations: {h = {[1]=..,[2]=..,[3]=..}, src = configured|client|assumed}."""
     t = table(repo)

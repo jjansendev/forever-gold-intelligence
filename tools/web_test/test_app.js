@@ -245,6 +245,15 @@ test("GB-124 Data sources shows the scheduled Blizzard sync's error or result", 
   assert.ok(!/Scheduled/.test(c.text(c.dataSourcesCard({ sources: [] }))));
 });
 
+test("GB-160 the capital planner's bankroll and reserve are saved in the app", async () => {
+  const c = fresh();
+  c.on("POST", "/api/settings", (r) => ({ json: r.body }));
+  await c.saveCapital("50g", "10g");
+  assert.deepStrictEqual(c.requests.find((r) => r.method === "POST").body, { capital: "50g", reserve: "10g" });
+  assert.strictEqual(await c.saveCapital(" ", ""), undefined);
+  assert.strictEqual(c.requests.filter((r) => r.method === "POST").length, 1, "nothing to save: no request");
+});
+
 // ── GB-039 / APP-004: ages on kept copies ─────────────────────────────────────────────────────────
 test("GB-039 shiftAges moves every age on, nested, without touching other numbers", () => {
   const c = fresh();

@@ -237,9 +237,6 @@ class AppRepoMixin:
                                  tuple(outs[r["recipe_id"]]), r["required_skill"], r["source"], r["verification"]))
         return result
 
-    def recipe_rows(self) -> dict[int, dict]:
-        return {r["recipe_id"]: r for r in self.query("SELECT * FROM recipe")}
-
     # ── vendors ─────────────────────────────────────────────────────────────
     def add_vendor_price(self, npc_id: int, vendor_name: str, item_id: int, price: int, unit_qty: int,
                          limited: bool, observed_at: int, source: str, zone: str | None = None) -> None:

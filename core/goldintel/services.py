@@ -243,6 +243,11 @@ class Services:
             "sources": last_batches,
             "diagnostics": self.repo.query("SELECT * FROM addon_diagnostic ORDER BY check_name"),
             "quality_issues": self.repo.query("SELECT kind, COUNT(*) n FROM data_quality_issue GROUP BY kind"),
+            # rows imports refused in the last 7 days, by reason (ingest_rejection was write-only, GB-099)
+            "recent_rejections": self.repo.query(
+                """SELECT r.reason, COUNT(*) n, MAX(b.observed_at) last_at FROM ingest_rejection r
+                   JOIN ingest_batch b ON b.batch_id = r.batch_id WHERE b.observed_at >= ?
+                   GROUP BY r.reason ORDER BY n DESC LIMIT 10""", (self.clock() - 7 * 86_400_000,)),
             "attribution": {"everloot": self.repo.get_setting("attribution.everloot")},
             "last_addon_import": self.repo.get_setting("last_addon_import"),
             "ahfyi_backfill": self.repo.get_setting("ahfyi_backfill"),
@@ -575,10 +580,6 @@ class Services:
         if _cache is not None:
             _cache[item_id] = v
         return v
-
-    def buy_quote(self, market_id: str, item_id, now: int | None = None):
-        """The shared buy-side PriceQuote of one item (market/quote.py)."""
-        return TrustModel(self.repo, self.h, market_id, now if now is not None else self.clock()).buy_price(item_id)
 
     def sell_quote(self, market_id: str, item_id, now: int | None = None):
         """The shared sell-side PriceQuote of one item (market/quote.py)."""

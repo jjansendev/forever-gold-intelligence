@@ -52,6 +52,20 @@ def test_build_has_items_lists_and_loads_in_lua(market_db):
         assert L.run((datafile.render(d) + "assert(type(GoldIntelData.markets.horde.items) == 'table')").encode(), "d") is None
 
 
+def test_no_empty_top_level_recipes(market_db):
+    """GB-163 / INT-901: the top-level `recipes` was always {} (recipes are per market, m.recipes, which is
+    all the addon reads). It is no longer written; the addon's own tests run on data files without it
+    (e.g. tools/addon_test/test_usual_price.lua), and Data.lua's sanitizer treats it as optional."""
+    d = datafile.build(market_db)
+    assert "recipes" not in d
+    assert all("recipes" in m for m in d["markets"].values())
+    data_lua = (ROOT / "addon" / "GoldIntel" / "Data.lua").read_text(encoding="utf-8")
+    assert "GoldIntelData.recipes" not in data_lua and "data.recipes" not in data_lua
+    if luarun.find_lib():
+        L = luarun.Lua()
+        assert L.run((datafile.render(d) + "assert(GoldIntelData.recipes == nil)").encode(), "d") is None
+
+
 def test_worker_writes_file_and_skips_when_unchanged(tmp_path, market_db):
     import shutil
     db = tmp_path / "w.db"

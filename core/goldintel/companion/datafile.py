@@ -355,7 +355,7 @@ def build(svc, now: int | None = None) -> dict:
     today = epoch_day(now)
     from .importer import ack_for_addon
     from .trustexport import FORMAT_MINOR, observed, row_fields
-    out: dict = {"v": FORMAT, "vm": FORMAT_MINOR, "t": now // 1000, "markets": {}, "vendor": {}, "recipes": {},
+    out: dict = {"v": FORMAT, "vm": FORMAT_MINOR, "t": now // 1000, "markets": {}, "vendor": {},
                  "ext": {"v": EXT_VERSION}, "ack": ack_for_addon(repo)}
     from ..market.disenchant import DisenchantTable
     de_table = DisenchantTable(repo)

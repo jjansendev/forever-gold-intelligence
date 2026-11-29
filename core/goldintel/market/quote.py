@@ -135,14 +135,6 @@ def none_quote(side: str, note: str = "no price") -> PriceQuote:
     return PriceQuote(None, "none", side, None, None, 0.0, NO_QUOTE_FLAGS, None, note)
 
 
-def fixed_quote(value: int, basis: str, side: str, now: int, *, observed_at: int | None = None,
-                confidence: float = 0.95, source: str | None = None, note: str = "") -> PriceQuote:
-    """Vendor / user-entered / crafted prices: they don't age like a market price."""
-    age = None if observed_at is None else max(0, (now - observed_at) // 1000)
-    return PriceQuote(int(value), basis, side, observed_at, age, round(confidence, 3), (), source,
-                      note or BASIS_WORDS.get(basis, basis))
-
-
 def combine(quotes, *, basis: str | None = None) -> dict:
     """Row-level fields from several legs (a craft's reagents and outputs, a shuffle's buy and sell):
     confidence = the lowest leg, age = the oldest market leg, basis = the weakest market basis,

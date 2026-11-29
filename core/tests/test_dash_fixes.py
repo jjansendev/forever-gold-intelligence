@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import shutil
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -209,3 +208,42 @@ def test_blizzard_non_divisible_stack_is_floored():
     raw = json.dumps({"auctions": [{"id": 1, "item": {"id": 5}, "quantity": 3, "buyout": 100, "time_left": "SHORT"}]}).encode()
     out = parse_blizzard_house(raw)
     assert out.observations[0].unit_buyout == 33 and not out.rejections
+
+
+# ── GB-099 (orphan / write-only tables part) ──────────────────────────────────────────
+def test_migration_10_drops_unused_tables_and_keeps_a_non_empty_orphan(tmp_path, caplog):
+    import sqlite3
+
+    from goldintel.db import repository as R
+    p = tmp_path / "old.db"
+    R._MIGRATED.clear()
+    R.SQLiteRepository(str(p)).close()
+    c = sqlite3.connect(p)
+    c.execute("DELETE FROM schema_migrations WHERE version=10")
+    for t in ("demand_daily", "demand_repo_daily", "crafting_session", "market_recommendation"):
+        c.execute(f"CREATE TABLE {t} (x INTEGER)")
+    c.execute("INSERT INTO demand_daily VALUES (1)")                # v1 data: dropped anyway (maintenance emptied it)
+    c.execute("CREATE TABLE loot_event (x INTEGER)")
+    c.execute("INSERT INTO loot_event VALUES (1)")                  # something we don't know wrote it: kept
+    c.execute("PRAGMA user_version = 0")
+    c.commit()
+    c.close()
+    R._MIGRATED.clear()
+    repo = R.SQLiteRepository(str(p))
+    names = {r["name"] for r in repo.query("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert not names & {"demand_daily", "demand_repo_daily", "crafting_session", "market_recommendation"}
+    assert "loot_event" in names and "farm_location" in names
+    assert 10 in {r["version"] for r in repo.query("SELECT version FROM schema_migrations")}
+    assert "10: drop unused tables (demand v1, never-written orphans)" not in repo.destructive_pending()
+    repo.close()
+
+
+def test_status_summarises_recent_rejections(app):
+    s = app.services()
+    s.repo.conn.execute("INSERT INTO ingest_batch (batch_id, source, content_sha256, market_id, observed_at, ingested_at, status) "
+                        "VALUES (99001, 'csv', 'test-rej', ?, ?, ?, 'ok')", (HORDE, t := s.clock(), t))
+    s.repo.conn.executemany("INSERT INTO ingest_rejection (batch_id, row_ref, reason) VALUES (99001, ?, 'quantity must be positive')",
+                            [("r1",), ("r2",)])
+    s.repo.commit()
+    st = app.dispatch("GET", "/api/status", {}, b"")
+    assert {"reason": "quantity must be positive", "n": 2, "last_at": t} in st["recent_rejections"]

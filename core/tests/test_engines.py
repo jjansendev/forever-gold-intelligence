@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from goldintel.crafting.leveling import SkillBands, plan
+from goldintel.crafting.leveling import SkillBands
 from goldintel.crafting.profit import Output, Reagent, Recipe
 from goldintel.crafting.ranking import rank
 from goldintel.crafting.valuation import CurrentMarketProvider, UserCostProvider
@@ -158,21 +158,14 @@ def test_crafting_rank_lists(mk):
     assert res["best_high_capital"][0]["explain"].startswith("Synthetic Smelt")
 
 
-def test_leveling_plan_cheapest_route_and_exclusions():
-    a = Recipe(1, "Cheap Yellow", "X", (Reagent(ORE, 1),), (Output(BAR, 1, 1),))
-    b = Recipe(2, "Pricey Orange", "X", (Reagent(ORE, 3),), (Output(BAR, 1, 1),))
-    c = Recipe(3, "No Bands", "X", (Reagent(ORE, 1),), (Output(BAR, 1, 1),))
-    bands = {1: SkillBands(1, 1, 20, 40), 2: SkillBands(1, 30, 45, 60)}
-    p = plan([a, b, c], bands, {1: 100, 2: 300, 3: 50}, current=1, target=45)
-    assert p.reachable and 3 in p.excluded
-    # at skill 1..: A chance (40-s)/39 -> cost 100/p; B is orange (300) until 30
-    first = p.steps[0]
-    assert first.recipe_id == 1
-    assert any(s.recipe_id == 2 for s in p.steps)
-    assert p.total_expected_cost == round(sum(min(100 / ((40 - s) / 39) if s < 40 else 1e18,
-                                                  300 if s < 30 else 300 / ((60 - s) / 30)) for s in range(1, 45)))
-    blocked = plan([a], bands, {1: 100}, current=1, target=45)
-    assert not blocked.reachable and blocked.blocked_at == 40
+def test_skill_up_chance_model():
+    """GB-143: leveling.plan (never called; it picked the worst recipe on a zero-cost tie) was removed; the
+    route planner is crafting/levelguide.py. The chance model it shared stays and is pinned here."""
+    import goldintel.crafting.leveling as lv
+    assert not hasattr(lv, "plan")
+    b = SkillBands(1, 30, 45, 60)
+    assert b.chance(0) == 0.0 and b.chance(1) == 1.0 and b.chance(29) == 1.0
+    assert b.chance(30) == 1.0 and abs(b.chance(45) - 0.5) < 1e-9 and b.chance(60) == 0.0
 
 
 def test_session_gph_and_rankings(mk):

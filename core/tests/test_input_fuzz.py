@@ -21,7 +21,7 @@ import pytest
 from test_routes_all import CASES, Dyn, env, sample  # noqa: F401 - fixtures used by name
 
 from goldintel.api.inputs import as_int, as_money, choice  # noqa: E402
-from goldintel.api.server import ApiError, App  # noqa: E402
+from goldintel.api.server import ApiError  # noqa: E402
 
 # writes whose effect a fuzz must not have even on a copy (they restart, install or wipe something);
 # each has its own validation tests in test_routes_all / test_backup / test_privacy
