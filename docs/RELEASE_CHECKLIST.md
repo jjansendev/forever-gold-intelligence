@@ -56,6 +56,7 @@ One-press rule and server confirmations (addon; audit §6.3). The addon gates ev
 | C-31 | Intel tab "Best hours" in a :30 zone (e.g. India) shows hh:30 times; after a DST change the in-game best hour matches the dashboard's (GB-100, GB-198) | Hour of day |
 | V-02 | `/dump C_Item.GetItemStats(link)` on an item with "Improves your chance to hit by 1%" and one with "+N Defense": record the keys and values; values above 10 stay unscored (GB-169) | Upgrades |
 | IC-4 | Set the computer's clock an hour ahead, let the app write the file, `/reload`: the import line in Settings ends "your computer's clock is about 60 min ahead" and price ages grow from the load (GB-149) | Ages |
+| IC-4b | Set the computer's clock an hour BEHIND, `/reload` (the app imports the save and writes the file), `/reload` again: Settings says "your computer's clock is at least 60 min behind the realm's" and the file's age is minutes, not an hour (GB-149: detected from the receipt's import time / the file's t vs the savedAt they report; before the first import nothing can show it) | Ages |
 
 Addon trading and window (bug-hunt remediation, addontrade). Each is implemented defensively (both possible client behaviours handled, or feature-detected); confirm in the client:
 
