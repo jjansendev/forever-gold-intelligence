@@ -72,7 +72,7 @@ local pages = {}
 
 local function S()
   local s = GoldIntelDB.settings
-  s.ui = s.ui or {}
+  if type(s.ui) ~= "table" then s.ui = {} end      -- a damaged saved value (GB-148 S5)
   local u = s.ui
   -- a damaged saved field (wrong type) is reset instead of breaking every page (GB-148 S5)
   if type(u.sub) ~= "table" then u.sub = nil end

@@ -191,7 +191,7 @@ ns.on("ADDON_LOADED", function(_, name)
   T("diagnostics")
   T("settings", { scanBatch = 500 })
   -- other account-wide tables the modules read with `or {}` / `if db.x then`: a scalar there is damage
-  for _, k in ipairs({ "durations", "cartBought", "cartAdd", "positions", "deposits", "errors" }) do
+  for _, k in ipairs({ "durations", "cartBought", "cartAdd", "positions", "deposits", "errors", "tabReq" }) do
     if db[k] ~= nil then T(k) end
   end
   if db.savedAt ~= nil and type(db.savedAt) ~= "number" then keepDamaged(db, "savedAt", db.savedAt); db.savedAt = nil end

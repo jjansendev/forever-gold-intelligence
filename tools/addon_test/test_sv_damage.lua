@@ -6,7 +6,7 @@ local T = {}
 function T._data()
   GoldIntelDB = { schema = "2", accountKey = { 1 }, characters = "x", items = 5, vendors = true, scans = "s",
                   sessions = 7, diagnostics = "d", settings = 3, account = false, errors = "e", savedAt = "x",
-                  durations = 5, cartBought = "x", cartAdd = 4 }
+                  durations = 5, cartBought = "x", cartAdd = 4, tabReq = 2 }
   GoldIntelCharDB = "broken"
   return nil
 end
@@ -21,6 +21,7 @@ function T.damaged_fields_do_not_throw_at_login(ns)
     expectEq(type(db[k]), "table", k)
   end
   expectEq(type(db.accountKey), "string", "a usable account key")
+  expectEq(type(db.tabReq), "table", "tabReq")
   expectEq(type(GoldIntelCharDB), "table", "per-character data")
   expect(type(ns.char()) == "table" and type(ns.char().recipes) == "table", "this character's record")
   expectEq(db.damaged.characters, "x", "the damaged value is kept, not silently dropped")
@@ -56,6 +57,11 @@ end
 
 -- a damaged window setting (the sub-list saved as a name, a filters table as a number) never breaks a page
 function T.damaged_window_settings_do_not_break_pages(ns)
+  GoldIntelDB.settings.ui = 5                                -- repro e01 S5: the whole window setting a number
+  GoldIntelDB.errors = {}
+  local ok0, err0 = pcall(ns.toggleUI)
+  expect(ok0, tostring(err0))
+  ns.toggleUI()
   GoldIntelDB.settings.ui = { guideDone = true, sub = { Buy = "Deals" }, filters = 5 }
   GoldIntelDB.errors = {}
   ns.toggleUI()
