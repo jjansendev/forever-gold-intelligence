@@ -521,16 +521,25 @@ test("update polling: fast only while an update runs, slow otherwise, backs off 
   c.run("versionFails = 9");
   assert.strictEqual(c.nextVersionDelay(), 60000, "capped at 60 s (GB-115)");
   c.run("versionFails = 0");
-  // the real poll: count requests with an active update vs idle
-  let active = true, n = 0;
-  c.on("GET", "/api/version", () => { n++; return { json: { boot: "A", game: "g", market: "m", app_update_state: active ? upd("installing") : upd("idle") } }; });
+  // the real poll: the delay it schedules after each answer (recorded, not timed: timer resolution on
+  // Windows is ~15 ms, so counting requests in a wall-clock window made this test flaky there)
+  let active = true;
+  const delays = [];
+  const realSet = c.setTimeout;
+  c.setTimeout = (fn, ms, ...a) => { delays.push(ms); return realSet(fn, ms, ...a); };
+  c.on("GET", "/api/version", () => ({ json: { boot: "A", game: "g", market: "m", app_update_state: active ? upd("installing") : upd("idle") } }));
+  const scale = c.run("typeof POLL_SCALE !== 'undefined' ? POLL_SCALE : 1");
   c.scheduleVersionPoll(0);
-  await flush(c, 250);
-  const fast = n;
-  active = false; await flush(c, 30); n = 0;
-  await flush(c, 250);
+  await flush(c, 60);
+  const fastDelays = delays.slice(1);                 // [0] is the immediate first poll
+  active = false;
+  await flush(c, 60);
+  const slowDelays = delays.slice(1 + fastDelays.length + 1);
   stopPolls(c);
-  assert.ok(fast > n * 2, `fast ${fast} vs slow ${n}`);
+  c.setTimeout = realSet;
+  assert.ok(fastDelays.length >= 1, "polled at least once while an update ran");
+  assert.ok(fastDelays.some((d) => Math.abs(d - c.run("UPD_FAST_MS") * scale) < 1e-6), `fast delays ${fastDelays}`);
+  assert.ok(slowDelays.length === 0 || slowDelays.every((d) => d >= c.run("POLL_SLOW_MS") * scale - 1e-6), `slow delays ${slowDelays}`);
 });
 
 test("update restart: 'Restarting…' while the app doesn't answer, then the page reloads (never 'failed')", async () => {
