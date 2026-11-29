@@ -4,7 +4,11 @@ Starts from the sample DB (characters, recipes, ledger) and adds what a real ins
 from the shared data repo: two faction houses snapshotted hourly (~8k listings each, persistent
 auction ids with churn) and Neutral addon scans every 4 hours, over DAYS days, then rolls up.
 
-Usage: python3 tools/make_perf_db.py perf.db [--days 7] [--items 2500] [--listings 8000] [--old-layout]
+Usage: python3 tools/make_perf_db.py perf.db [--days 7] [--items 2500] [--listings 8000] [--old-layout] [--keep-raw]
+
+At the end the app's own maintenance prune runs (force=True), so the raw tables hold what a running install
+keeps (Blizzard snapshots: the last GOLDINTEL_BLIZZARD_RETENTION_DAYS days, default 4) and the prune is
+exercised (GB-201). --keep-raw skips it and keeps every raw snapshot (the worst case before a prune).
 
 --old-layout leaves auction_observation in the layout of databases created before the narrow dedup index
 (GI-019): UNIQUE(source, market_id, auction_ref, observed_at) and ix_obs_batch, no (batch_id, auction_ref)
@@ -25,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "core"))
 sys.path.insert(0, str(ROOT / "tools"))
 
+from goldintel import maintenance  # noqa: E402
 from goldintel.db.repository import SQLiteRepository  # noqa: E402
 from goldintel.ingest.service import IngestService  # noqa: E402
 from goldintel.markets import canonical_market  # noqa: E402
@@ -62,14 +67,15 @@ def to_old_layout(path: str) -> int:
         c.close()
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
     ap.add_argument("--days", type=int, default=7)
     ap.add_argument("--items", type=int, default=2500)
     ap.add_argument("--listings", type=int, default=8000)
     ap.add_argument("--old-layout", action="store_true", help="auction_observation as in databases from before GI-019")
-    a = ap.parse_args()
+    ap.add_argument("--keep-raw", action="store_true", help="skip the maintenance prune: keep every raw snapshot")
+    a = ap.parse_args(argv)
     import make_sample_db
     tmp = a.out + ".base"
     make_sample_db.build(tmp)
@@ -111,7 +117,7 @@ def main() -> None:
     for h in range(hours, 0, -4):
         ts = now - h * HOUR + 1800_000
         obs = [{"item_id": i, "quantity": r.choice([1, 5, 20]), "unit_buyout": max(1, int(base[i] * r.uniform(0.6, 1.6))),
-                "auction_ref": f"n{h}:{i}:{k}"} for i in r.sample(items, 900) for k in range(2)]
+                "auction_ref": f"n{h}:{i}:{k}"} for i in r.sample(items, min(900, len(items))) for k in range(2)]
         ing.import_bytes("addon", json.dumps({"observed_at": ts, "complete": True, "observations": obs}).encode(),
                          parser="json", market_id="forever.us.pvp.neutral", scope="all")
     print(f"neutral done, {time.time() - t0:.0f}s", flush=True)
@@ -120,6 +126,11 @@ def main() -> None:
     svc.refresh_rollups(now - (a.days + 1) * 86_400_000)
     print(f"rollups {time.time() - t1:.0f}s; rows:",
           repo.one("SELECT COUNT(*) n FROM auction_observation")["n"], flush=True)
+    if not a.keep_raw:
+        t2 = time.time()
+        res = maintenance.prune(repo, now, force=True)
+        print(f"prune {time.time() - t2:.0f}s: removed {res.get('removed_old', 0)} raw rows; rows:",
+              repo.one("SELECT COUNT(*) n FROM auction_observation")["n"], flush=True)
     repo.close()
     if a.old_layout:
         print("old layout:", to_old_layout(a.out), "rows", flush=True)

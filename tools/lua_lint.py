@@ -3,12 +3,18 @@ brackets correctly, then checks block keywords (function/if/for/while/do/repeat 
 and bracket balance, plus a few WoW-addon footguns. Not a full parser; it catches the
 structural errors that stop a file from loading.
 
-Usage: python3 tools/lua_lint.py addon/GoldIntel/*.lua
+Usage: python3 tools/lua_lint.py [files...]
+Without files it lints the addon and its tests (DEFAULT_GLOBS). Exit 1 on a problem, an unreadable file,
+or when there is nothing to lint (a silent "0 file(s)" pass is a failure).
 """
 from __future__ import annotations
 
 import re
 import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_GLOBS = ("addon/GoldIntel/*.lua", "tools/addon_test/*.lua", "tools/addon_test/tabs/*.lua")
 
 KEYWORDS = {"and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in",
             "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while"}
@@ -135,11 +141,22 @@ def lint(src: str) -> list[str]:
     return errs
 
 
+def default_paths() -> list[str]:
+    return [str(p) for g in DEFAULT_GLOBS for p in sorted(ROOT.glob(g))]
+
+
 def main(paths: list[str]) -> int:
+    paths = paths or default_paths()
+    if not paths:
+        print("no Lua files to lint")
+        return 1
     bad = 0
     for p in paths:
-        with open(p, encoding="utf-8") as f:
-            errs = lint(f.read())
+        try:
+            with open(p, encoding="utf-8") as f:
+                errs = lint(f.read())
+        except (OSError, UnicodeDecodeError) as e:
+            errs = [f"cannot read: {e}"]
         for e in errs:
             print(f"{p}: {e}")
         bad += bool(errs)
