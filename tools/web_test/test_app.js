@@ -342,6 +342,180 @@ test("GB-039 a page from the browser's cache shows its age plus the time it was 
   assert.strictEqual(c.trustOf(b.rows[0]).age, 1180);
 });
 
+// ── App update progress: the header's wheel, its polling, the restart and the Settings steps ─────
+const UPD_NOW = 1_000_000_000_000;
+const upd = (phase, more = {}) => ({ phase, kind: "install", trigger: "manual", mode: "git", started_at: UPD_NOW - 30_000,
+  updated_at: UPD_NOW - 1000, server_now: UPD_NOW, active: ["checking", "backing_up", "downloading", "installing", "restarting"].includes(phase), ...more });
+const header = (c) => c.document.querySelector("#upd-status");
+const stopPolls = (c) => c.run("clearTimeout(versionTimer)");
+
+test("update header: a spinning wheel and the step while active, polite live region", () => {
+  const c = fresh();
+  c.paintUpdateState(upd("checking", { kind: "check" }));
+  const el = header(c);
+  assert.strictEqual(c.text(el), "Checking for updates…");
+  assert.strictEqual(el.getAttribute("role"), "status");
+  assert.strictEqual(el.getAttribute("aria-live"), "polite");
+  assert.ok(el.querySelector(".upd-wheel") && !el.querySelector(".upd-wheel").classList.contains("static"));
+  assert.strictEqual(el.querySelector(".upd-wheel").getAttribute("aria-hidden"), "true");
+  c.paintUpdateState(upd("downloading", { percent: 45 }));
+  assert.strictEqual(c.text(header(c)), "Downloading update 45%…");
+  c.paintUpdateState(upd("downloading"));
+  assert.strictEqual(c.text(header(c)), "Downloading update…");
+  c.paintUpdateState(upd("backing_up"));
+  assert.strictEqual(c.text(header(c)), "Backing up before updating…");
+  c.paintUpdateState(upd("installing", { step: "testing the new version" }));
+  assert.strictEqual(c.text(header(c)), "Installing…");
+  c.paintUpdateState(upd("restarting"));
+  assert.strictEqual(c.text(header(c)), "Restarting…");
+  assert.ok(header(c).classList.contains("busy"));
+  c.paintUpdateState(upd("idle", { kind: undefined }));
+  assert.strictEqual(header(c).hidden, true);
+  assert.strictEqual(c.text(header(c)), "");
+  assert.strictEqual(c.document.querySelectorAll("#upd-status").length, 1, "one live region, kept in place");
+});
+
+test("update header: green 'Updated to X' for a minute, then nothing", () => {
+  const c = fresh();
+  c.paintUpdateState(upd("done", { version: "v1.1.0", updated_at: UPD_NOW - 20_000 }));
+  assert.strictEqual(c.text(header(c)), "✓Updated to v1.1.0");
+  assert.ok(header(c).classList.contains("ok"));
+  c.paintUpdateState(upd("done", { version: "v1.1.0", updated_at: UPD_NOW - 61_000 }));
+  assert.strictEqual(header(c).hidden, true);
+  c.paintUpdateState(upd("up_to_date", { kind: "check" }));
+  assert.strictEqual(header(c).hidden, true, "a check that found nothing shows nothing");
+});
+
+test("update header: red 'Update failed' opens details; Dismiss and Retry", async () => {
+  const c = fresh();
+  let seenBody = null, checks = 0;
+  c.on("POST", "/api/app-update/seen", (r) => { seenBody = r.body; return { json: { ok: true } }; });
+  c.on("GET", "/api/app-update", () => ({ json: { enabled: true, mode: "git", newer: false } }));
+  c.on("POST", "/api/app-update/check", () => { checks++; return { json: { enabled: true } }; });
+  c.on("GET", "/api/version", () => ({ json: { boot: "A", game: "g", market: "m", app_update_state: upd("idle") } }));
+  const st = upd("failed", { error: "the new version failed its self-test", failed_phase: "installing", seen: false });
+  c.paintUpdateState(st);
+  const el = header(c);
+  assert.ok(el.classList.contains("bad"));
+  assert.match(c.text(el), /^!Update failed: the new version failed its self-test$/);
+  el.querySelector("button").click();
+  await flush(c);
+  let dlg = c.document.querySelector(".modal");
+  assert.match(c.text(dlg), /stopped while installing: the new version failed its self-test/);
+  assert.match(c.text(dlg), /still on the version you had/);
+  dlg.querySelectorAll("button").find((b) => c.text(b) === "Dismiss").click();
+  await flush(c);
+  assert.deepStrictEqual(seenBody, { state: true });
+  assert.strictEqual(header(c).hidden, true, "dismissed");
+  c.paintUpdateState(st);
+  header(c).querySelector("button").click();
+  await flush(c);
+  dlg = c.document.querySelector(".modal");
+  dlg.dispatchEvent(new c.Event("submit"));                    // Retry (the primary button)
+  await flush(c, 60);
+  assert.strictEqual(checks, 1, "no update offered any more: Retry checks again");
+  stopPolls(c);
+  // a background check that couldn't reach GitHub: Settings only, not red in every page's header
+  c.paintUpdateState(upd("failed", { kind: "check", trigger: "automatic", error: "offline" }));
+  assert.strictEqual(header(c).hidden, true);
+  c.paintUpdateState(upd("failed", { kind: "check", trigger: "manual", error: "offline" }));
+  assert.match(c.text(header(c)), /Update failed: offline/);
+});
+
+test("update header: stalled says so instead of spinning forever", () => {
+  const c = fresh();
+  c.paintUpdateState(upd("stalled", { stalled_phase: "downloading", stalled_for_s: 720 }));
+  assert.match(c.text(header(c)), /Update stalled: no progress for 12 min/);
+  assert.ok(!header(c).querySelector(".upd-wheel"));
+});
+
+test("update header: prefers-reduced-motion shows a still indicator", () => {
+  const c = fresh();
+  c.matchMedia = (q) => ({ matches: q === "(prefers-reduced-motion: reduce)" });
+  c.paintUpdateState(upd("installing"));
+  assert.ok(header(c).querySelector(".upd-wheel").classList.contains("static"));
+  c.matchMedia = () => ({ matches: false });
+  c.paintUpdateState(upd("restarting"));
+  assert.ok(!header(c).querySelector(".upd-wheel").classList.contains("static"));
+});
+
+test("update polling: fast only while an update runs, slow otherwise, backs off on failures", async () => {
+  const c = fresh();
+  assert.strictEqual(c.nextVersionDelay(), c.run("POLL_SLOW_MS"));
+  c.paintUpdateState(upd("downloading"));
+  assert.strictEqual(c.nextVersionDelay(), c.run("UPD_FAST_MS"));
+  assert.ok(c.run("UPD_FAST_MS") <= 2000 && c.run("POLL_SLOW_MS") >= 5000);
+  c.paintUpdateState(upd("up_to_date", { kind: "check" }));
+  assert.strictEqual(c.nextVersionDelay(), c.run("POLL_SLOW_MS"));
+  c.run("versionFails = 3");
+  assert.strictEqual(c.nextVersionDelay(), 40000);
+  c.run("versionFails = 9");
+  assert.strictEqual(c.nextVersionDelay(), 60000, "capped at 60 s (GB-115)");
+  c.run("versionFails = 0");
+  // the real poll: count requests with an active update vs idle
+  let active = true, n = 0;
+  c.on("GET", "/api/version", () => { n++; return { json: { boot: "A", game: "g", market: "m", app_update_state: active ? upd("installing") : upd("idle") } }; });
+  c.scheduleVersionPoll(0);
+  await flush(c, 250);
+  const fast = n;
+  active = false; await flush(c, 30); n = 0;
+  await flush(c, 250);
+  stopPolls(c);
+  assert.ok(fast > n * 2, `fast ${fast} vs slow ${n}`);
+});
+
+test("update restart: 'Restarting…' while the app doesn't answer, then the page reloads (never 'failed')", async () => {
+  const c = fresh();
+  let phase = "up", boot = "A";
+  c.on("GET", "/api/version", () => {
+    if (phase === "down") return { throws: "Failed to fetch" };
+    return { json: { boot, game: "g", market: "m", app_update_state: upd(boot === "A" ? "restarting" : "done", { version: "v1.1.0" }) } };
+  });
+  await c.pollVersion();
+  assert.strictEqual(c.text(header(c)), "Restarting…");
+  phase = "down";
+  for (let i = 0; i < 6; i++) await c.pollVersion();
+  assert.strictEqual(c.text(header(c)), "Restarting…");
+  assert.ok(!/failed/i.test(c.text(header(c))));
+  assert.ok(c.nextVersionDelay() <= 8000, "keeps looking for the app every few seconds");
+  assert.strictEqual(c.reloaded, undefined);
+  phase = "up"; boot = "B";
+  await c.pollVersion();
+  assert.strictEqual(c.reloaded, 1, "the new version answers: the page reloads");
+  // a fresh page after the reload: green for a minute
+  const d = fresh();
+  d.on("GET", "/api/version", () => ({ json: { boot: "B", game: "g", market: "m", app_update_state: upd("done", { version: "v1.1.0" }) } }));
+  await d.pollVersion();
+  assert.strictEqual(d.text(header(d)), "✓Updated to v1.1.0");
+});
+
+test("update restart: an unreachable app with no update running is not shown as restarting", async () => {
+  const c = fresh();
+  c.on("GET", "/api/version", () => ({ throws: "Failed to fetch" }));
+  await c.pollVersion();
+  assert.ok(!header(c) || header(c).hidden !== false);
+});
+
+test("Settings app-update card lists every step with the current one", async () => {
+  const c = fresh();
+  c.on("GET", "/api/app-update", () => ({ json: { enabled: true, mode: "git", current: "abc1234", channel: "release",
+    state: upd("downloading", { percent: 45, version: "v1.1.0" }) } }));
+  const el = mount(c, c.appUpdateCard());
+  await flush(c);
+  const steps = el.querySelectorAll(".upd-step");
+  assert.deepStrictEqual(steps.map((li) => li.className.replace("upd-step ", "")), ["done", "done", "current", "todo", "todo", "todo"]);
+  assert.match(c.text(steps[2]), /Downloading 45%/);
+  assert.strictEqual(steps[2].getAttribute("aria-current"), "step");
+  // the header's poll repaints it
+  c.paintUpdateState(upd("failed", { failed_phase: "installing", error: "self-test failed" }));
+  const after = el.querySelectorAll(".upd-step");
+  assert.strictEqual(after[3].className, "upd-step failed");
+  assert.match(c.text(after[3]), /Installing: self-test failed/);
+  c.paintUpdateState(upd("done", { version: "v1.1.0" }));
+  assert.ok(el.querySelectorAll(".upd-step").every((li) => li.className === "upd-step done"));
+  assert.match(c.text(el.querySelector(".upd-steps")), /updated to v1.1.0/);
+});
+
 // an unhandled rejection is itself a defect (GB-037: a control's failed save vanished into one)
 let unhandled = [];
 process.on("unhandledRejection", (e) => unhandled.push(e));

@@ -190,6 +190,10 @@ def _serve_locked(db: str, host: str, port: int, watch: bool) -> int:
     from . import backup
     from .update import appupdate
     log = logging.getLogger("goldintel")
+    try:                                              # the header's update wheel: "done" / "failed" after a restart
+        appupdate.bind_progress(db)
+    except Exception as e:  # noqa: BLE001 - display only: never stop the start for it
+        log.warning("update state: %s", e)
     if appupdate.git_mode():
         appupdate.guard_on_start(db)                  # rolls back and restarts after repeated failed starts
     res = backup.apply_pending_restore(db)

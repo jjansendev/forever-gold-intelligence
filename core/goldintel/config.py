@@ -85,6 +85,7 @@ ENV: dict[str, tuple[str | None, str]] = {
     "GOLDINTEL_APP_VERSION": (None, "set by the Windows build: its version (turns on release checks)"),
     "GOLDINTEL_UPDATE_CHANNEL": (None, "release | branch (default: the Settings choice, else release)"),
     "GOLDINTEL_UPDATE_REQUIRE_SIGNED": (None, "1: install only signed release tags"),
+    "GOLDINTEL_UPDATE_STATE_FILE": (None, "set by the app for the Windows launcher's --update: where it reports its progress"),
     # advisor and privacy
     "GOLDINTEL_LLM_PROVIDER": ("none", "ollama | anthropic | openai | none (rule-based)"),
     "GOLDINTEL_ANTHROPIC_MODEL": ("claude-sonnet-5-5", "Anthropic model"),

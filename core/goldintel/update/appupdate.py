@@ -69,18 +69,24 @@ class UpdateChecker:
     def channel(self) -> str:
         return self.channel_fn() if self.channel_fn else "release"
 
-    def run_once(self) -> dict:
+    def run_once(self, trigger: str = "automatic") -> dict:
+        """One check. `trigger`: "manual" (Check now) or "automatic" (hourly, opening the app); the
+        header's wheel shows it either way (update/progress.py)."""
+        from .progress import STATE
         if not self._busy.acquire(blocking=False):
             with self._busy:                          # a check is running: wait for it, share its answer
                 pass
             return self.last or {}
         try:
+            shown = STATE.check_started(trigger, "windows" if current_version() else "git")
             try:
                 r = self._check()
             except Exception as e:  # noqa: BLE001 - offline, rate limited, no releases yet
                 r = {"current": current_version(), "newer": False, "error": str(e)[:200],
                      **({} if current_version() else {"mode": "git"})}
             self.last = r
+            if shown:
+                STATE.check_finished(r, trigger)
             self.save(r)
             return r
         finally:
@@ -162,6 +168,59 @@ def _git(*args: str, timeout: int = 60) -> str:
         raise RuntimeError((r.stderr or r.stdout or "git failed").strip().splitlines()[-1][:200]
                            if (r.stderr or r.stdout).strip() else "git failed")
     return r.stdout.strip()
+
+
+def _git_fetch(*args: str, on_progress=None, timeout: int = 120) -> None:
+    """`git fetch --progress ...`, reporting "Receiving objects: 45% (…), 1.20 MiB" as it comes
+    (on_progress(percent, bytes)). Raises RuntimeError like _git."""
+    if on_progress is None:
+        _git("fetch", "--quiet", *args, timeout=timeout)
+        return
+    p = subprocess.Popen(["git", "-C", str(REPO_ROOT), "fetch", "--progress", *args], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.PIPE, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    timer = threading.Timer(timeout, p.kill)
+    timer.start()
+    lines: list[str] = []
+    try:
+        for line in read_progress_lines(p.stderr):
+            lines.append(line)
+            got = parse_git_progress(line)
+            if got:
+                on_progress(*got)
+        rc = p.wait()
+    finally:
+        timer.cancel()
+    if rc != 0:
+        tail = [ln for ln in lines if ln.strip() and not parse_git_progress(ln)]
+        raise RuntimeError((tail[-1] if tail else f"git fetch failed ({'timed out' if rc < 0 else rc})")[:200])
+
+
+def read_progress_lines(stream):
+    """git rewrites its progress line with carriage returns: split on those and on newlines."""
+    buf = b""
+    while True:
+        chunk = stream.read1(4096) if hasattr(stream, "read1") else stream.read(4096)
+        if not chunk:
+            break
+        buf += chunk
+        *done, buf = re.split(rb"[\r\n]", buf)
+        for d in done:
+            if d.strip():
+                yield d.decode("utf-8", "replace")
+    if buf.strip():
+        yield buf.decode("utf-8", "replace")
+
+
+_UNITS = {"bytes": 1, "byte": 1, "KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3}
+
+
+def parse_git_progress(line: str) -> tuple[int, int | None] | None:
+    """(percent, bytes so far or None) from git's "Receiving objects:  45% (9/20), 1.20 MiB | 3 MiB/s"."""
+    m = re.search(r"Receiving objects:\s+(\d{1,3})%(?:[^,]*,\s*([\d.]+)\s*(bytes?|KiB|MiB|GiB))?", line)
+    if not m:
+        return None
+    b = int(float(m.group(2)) * _UNITS[m.group(3)]) if m.group(2) else None
+    return int(m.group(1)), b
 
 
 def _git_ok(*args: str, timeout: int = 60) -> bool:
@@ -311,16 +370,24 @@ def _note_running_commit() -> None:
         pass
 
 
-def git_install(target: str | None = None) -> dict:
+def git_install(target: str | None = None, on_phase=None) -> dict:
     """Fast-forward to `target` (a tag or commit; None = pull the tracked branch) and copy the addon.
-    Low-level: safe_update() adds the backup, self-test and rollback around it."""
+    Low-level: safe_update() adds the backup, self-test and rollback around it. on_phase(phase, **kv):
+    download progress, then "installing" for the addon copy (update/progress.py)."""
+    def progress(pct, nbytes):
+        if on_phase:
+            on_phase("progress", percent=pct, bytes_done=nbytes)
     before = _git("rev-parse", "--short", "HEAD")
     if target:
-        _git("fetch", "--quiet", "--tags", timeout=120)
+        _git_fetch("--tags", on_progress=progress if on_phase else None, timeout=120)
         _git("merge", "--ff-only", "--quiet", target + "^{commit}", timeout=120)
     else:
+        if on_phase:
+            _git_fetch(on_progress=progress, timeout=120)
         _git("pull", "--ff-only", "--quiet", timeout=120)
     after = _git("rev-parse", "--short", "HEAD")
+    if on_phase:
+        on_phase("installing", step="copying the addon into WoW")
     try:
         addon = install_addon()
     except OSError as e:
@@ -396,9 +463,28 @@ def rollback(old: str, reason: str, db_path=None) -> dict:
     return res
 
 
+_PHASE_OF_STEP = {"checking": ("checking", "preparing"), "backing_up": ("backing_up", "backing up your database"),
+                  "downloading": ("downloading", None), "testing": ("installing", "testing the new version"),
+                  "restarting": ("restarting", None), "failed": ("failed", None)}
+
+
 def _step(state: str, **kv) -> None:
     PROGRESS.clear()
     PROGRESS.update({"state": state, "at": int(time.time() * 1000), **kv})
+    from .progress import STATE
+    phase, step = _PHASE_OF_STEP.get(state, (state, None))
+    if phase == "failed":
+        STATE.phase("failed", error=kv.get("error") or "the update stopped")
+    else:
+        STATE.phase(phase, step=step)
+
+
+def _on_install_phase(phase: str, **kv) -> None:
+    from .progress import STATE
+    if phase == "progress":
+        STATE.progress(kv.get("percent"), kv.get("bytes_done"))
+    else:
+        STATE.phase(phase, **kv)
 
 
 def safe_update(db_path: str, target: str | None, *, auto: bool = False, selftest=run_selftest,
@@ -408,6 +494,8 @@ def safe_update(db_path: str, target: str | None, *, auto: bool = False, selftes
     if not INSTALL_LOCK.acquire(blocking=False):
         raise RuntimeError("an update is already being installed")
     try:
+        from .progress import STATE
+        STATE.install_started("automatic" if auto else "manual", "git", target)
         _step("checking")
         old = _git("rev-parse", "HEAD")
         if _git("status", "--porcelain", "--untracked-files=no"):
@@ -422,7 +510,7 @@ def safe_update(db_path: str, target: str | None, *, auto: bool = False, selftes
             log.warning("update without a fresh backup: %s", why)
         _step("downloading")
         try:
-            r = git_install(target)
+            r = git_install(target, on_phase=_on_install_phase)
         except RuntimeError as e:
             msg = str(e)
             if "local changes" in msg or "would be overwritten" in msg or "Not possible to fast-forward" in msg:
@@ -440,6 +528,7 @@ def safe_update(db_path: str, target: str | None, *, auto: bool = False, selftes
         _write_json(_pending_file(db_path), {"old": old, "new": new, "at": time.time(), "boots": 0})
         _result_file(db_path).unlink(missing_ok=True)
         _step("restarting")
+        STATE.phase("restarting", **{"from": r.get("from"), "to": r.get("to")})
         return {**r, "backup": {k: b.get(k) for k in ("state", "name", "reason", "detail")}}
     except RuntimeError as e:
         if PROGRESS.get("state") != "failed":
@@ -465,11 +554,30 @@ def guard_on_start(db_path: str, restart=None) -> dict | None:
     p["boots"] = int(p.get("boots") or 0) + 1
     if p["boots"] > MAX_BOOTS:
         res = rollback(p["old"], f"the new version didn't start ({p['boots'] - 1} tries)", db_path)
+        _progress_rolled_back(res)
         if res["state"] == "rolled_back":
             (restart or _reexec)()
         return res
     _write_json(_pending_file(db_path), p)
     return {"state": "watching", **p}
+
+
+def _progress_rolled_back(res: dict) -> None:
+    from .progress import STATE
+    if res.get("state") == "rolled_back":
+        STATE.phase("failed", error="the new version didn't start, so Gold Intel went back to the version you had",
+                    stage="restarting")
+    else:
+        STATE.phase("failed", error="the new version didn't start and going back failed: "
+                    + str(res.get("error") or "see the server log"), stage="restarting")
+
+
+def bind_progress(db_path: str) -> dict:
+    """Start-up (cli): keep the update state beside the database and settle what the last run left."""
+    from .progress import STATE
+    return STATE.bind(db_path, current_version=current_version,
+                      pending=lambda: _pending_file(db_path).exists(), last_result=lambda: last_result(db_path),
+                      is_newer=is_newer)
 
 
 def _reexec() -> None:
@@ -508,11 +616,14 @@ def watch_health(db_path: str, port: int, *, deadline_s: float = HEALTH_DEADLINE
                 _write_json(_result_file(db_path), {"state": "ok", "from": p["old"][:12], "to": p["new"][:12],
                                                     "at": int(time.time() * 1000)})
                 log.info("update confirmed: %s -> %s answers /healthz", p["old"][:7], p["new"][:7])
+                from .progress import STATE
+                STATE.phase("done", to=p["new"][:7])
                 return
             if not (busy or default_busy)():
                 used += 1.0
             if used >= deadline_s or time.monotonic() - t0 > HEALTH_DEADLINE_MAX_S:
                 res = rollback(p["old"], f"the new version didn't answer within {int(deadline_s)} s", db_path)
+                _progress_rolled_back(res)
                 if res["state"] == "rolled_back":
                     (restart or _reexec)()
                 return
