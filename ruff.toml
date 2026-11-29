@@ -2,7 +2,7 @@
 # imports and variables, undefined names, redefinitions) must stay clean; add rule sets one at a time.
 target-version = "py311"
 line-length = 120
-extend-exclude = ["addon", "web", "tools/addon_test"]
+extend-exclude = ["addon", "web", "tools/addon_test", "docs/audits"]
 
 [lint]
 select = ["F"]

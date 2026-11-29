@@ -290,9 +290,10 @@ P[5] = {
     local ev = GoldIntelDB.account.evicted
     local errs = GoldIntelDB.errors or {}
     local pr = GoldIntelDB.account.pruned
+    -- the file's age on the realm's clock, with a note when the computer's clock is off (GB-149)
     p.info:SetText(table.concat({
       "Gold Intel " .. ns.VERSION .. "  ·  client " .. tostring(GoldIntelDB.clientBuild),
-      "Price data: " .. (D.ok() and ("written by the app " .. ns.ago(ns.now() - (GoldIntelData.t or 0))) or (ui.hex(C.warn) .. "not loaded|r (let the app run, then Save now)")),
+      "Price data: " .. (D.ok() and ("written by the app " .. ns.ago(D.fileAge()) .. D.clockNote()) or (ui.hex(C.warn) .. "not loaded|r (let the app run, then Save now)")),
       "Waiting to be saved: " .. #GoldIntelDB.scans .. " scans (" .. rows .. " rows, " .. string.format("%.1f MB", (ns.storedScanBytes and ns.storedScanBytes() or 0) / 1048576) .. "), " .. count(GoldIntelDB.characters) .. " character(s)" .. (notImported > 0 and (ui.hex(C.warn) .. "  ·  " .. notImported .. " the app could not import|r") or ""),
       pr and ("Cleaned up at login: " .. pr.n .. " records the app already had (" .. ns.ago(ns.now() - pr.t) .. ")") or "",
       ns.receiptText and ns.receiptText() or "",

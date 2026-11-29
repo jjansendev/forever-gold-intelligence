@@ -143,4 +143,17 @@ function T.neutral_house_when_standing_there(ns)
   expect(lines[1][2]:find("Neutral AH"), "neutral header")
 end
 
+-- GB-088: the wand exclusion uses C_Item.GetItemInfoInstant (Forever has no bare global)
+function T.wand_is_not_disenchanted_with_only_c_item(ns)
+  GetItemInfoInstant = nil
+  GoldIntelData.de = { ench = true, bands = { { 2, 2, 5, 15, "10940:1" } } }
+  GoldIntelData.markets.horde.items[10940] = "100,,,,"
+  MOCK.items[5240] = { name = "Torchlight Wand", classID = 2, subclassID = 19 }
+  MOCK.items[2488] = { name = "Gladius", classID = 2, subclassID = 7 }
+  GoldIntelDB.items[5240] = { name = "Torchlight Wand", q = 2, ilvl = 12, cls = 2 }
+  GoldIntelDB.items[2488] = { name = "Gladius", q = 2, ilvl = 12, cls = 2 }
+  expect(ns.data.disenchant(5240, "horde") == nil, "a wand has no disenchant value")
+  expect(ns.data.disenchant(2488, "horde"), "a sword still does")
+end
+
 return T

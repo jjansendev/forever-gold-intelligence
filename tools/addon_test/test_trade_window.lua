@@ -306,4 +306,15 @@ function T.gb159_background_alpha_floor(ns)
   expectEq(ns.shell.alpha(), 0.9)
 end
 
+-- GB-149 remainder: Settings shows the data file's age on the realm's clock, with the clock note
+function T.gb149_settings_file_age_uses_the_realm_clock(ns)
+  items(ns)
+  GoldIntelData.t = ns.now() + 3600                  -- written by a computer whose clock is an hour ahead
+  ns.data.skew = 3600
+  ns.toggleUI("More")
+  local t = strip(ns.shell.page("More").info:GetText())
+  expect(t:find("written by the app 0s ago") or t:find("written by the app just now") or t:find("written by the app 0"), t)
+  expect(t:find("clock is about"), t)
+end
+
 return T

@@ -46,6 +46,13 @@ One-press rule and server confirmations (addon; audit §6.3). The addon gates ev
 | C-16 | Settings shows "Saved data: about N MB"; compare with the SavedVariables file size | SV bounds |
 | C-22 | How many realms share a region and ruleset on Forever, and whether each realm has its own auction houses. If they do, turn on per-realm markets (`POST /api/settings {"markets.per_realm": true}`; off by default): the addon's scans, deposits, own auctions, mail and home markets are then filed under `forever.<region>.<ruleset>.r-<realm>.<house>` and the in-game file carries the current realm's houses | Markets |
 | C-14 | Whether a random-suffix item's suffix is item-string field 7 or a bonus id (variant keys) | Variants |
+| C-01 | Post with code 2: the AH's own time left matches what `GoldIntelDB.durations[2].owned` records; `AUCTION_HOUSE_AUCTION_CREATED` passes the new auction's id (GB-034: else only an auction absent before the post is measured) | Durations |
+| C-25 | Open a profession link from chat (and a guild member's window, if Forever has one): `/gi recipe <name>` shows none of its recipes saved as yours; `C_TradeSkillUI.IsTradeSkillLinked` / `IsTradeSkillGuild` / `IsNPCCrafting` present (GB-035) | My recipes |
+| C-26 | `/dump C_Item.GetItemInfoInstant(5240)` works and the bare `GetItemInfoInstant` is absent: a wand shows no disenchant value (GB-088) | Disenchant |
+| C-27 | A ReplicateItems answer later than 90 s (big house): the scan is read as "late", and the cooldown shows (GB-083, with C-04) | Scan |
+| C-28 | `/reload` (Save now) at the AH after a search: the search is in the save (`/gi size`, or the app's next import shows a search batch) (GB-033) | Searches |
+| V-02 | `/dump C_Item.GetItemStats(link)` on an item with "Improves your chance to hit by 1%" and one with "+N Defense": record the keys and values; values above 10 stay unscored (GB-169) | Upgrades |
+| IC-4 | Set the computer's clock an hour ahead, let the app write the file, `/reload`: the import line in Settings ends "your computer's clock is about 60 min ahead" and price ages grow from the load (GB-149) | Ages |
 
 Addon trading and window (bug-hunt remediation, addontrade). Each is implemented defensively (both possible client behaviours handled, or feature-detected); confirm in the client:
 
