@@ -96,7 +96,7 @@ def test_my_auctions_units_totals_and_profit():
     assert (by[9005]["unit"], by[9005]["buyout"], by[9005]["unit_basis"]) == (4_500, 9_000, "item")
     assert by[9006]["unit"] is None and by[9006]["net"] is None and by[9006]["unit_basis"] == "unknown"
     assert by[9007]["status"] == "sold" and by[9007]["net"] == round(4_540 * (1 - cut))
-    assert fish["character"] == "Jarragar Forever" and fish["character_guid"] == GUID and fish["house"] == "neutral"
+    assert fish["character"] == "Jarragar" and fish["character_guid"] == GUID and fish["house"] == "neutral"   # GB-031: the plain name (the surname is display only)
     active = [a for a in d["auctions"] if a["status"] == "active"]
     assert d["listed_value"] == sum(a["net"] or 0 for a in active) == \
         round(148_004 * (1 - cut)) + round(7_900 * (1 - cut)) + round(2_070 * (1 - cut)) + round(9_000 * (1 - cut))
@@ -118,7 +118,7 @@ def test_api_and_ingame_section_show_the_same_units(tmp_path):
         r = rows[a["auction_id"]]
         assert (r.get("u"), r.get("b"), r.get("net")) == (a["unit"], a["buyout"], a["net"])
     assert rows[9001]["u"] == 454 and rows[9001]["b"] == 148_004
-    assert rows[9001]["g"] == GUID and rows[9001]["h"] == "neutral" and rows[9001]["ch"] == "Jarragar Forever"
+    assert rows[9001]["g"] == GUID and rows[9001]["h"] == "neutral" and rows[9001]["ch"] == "Jarragar"
     assert sec["sum"]["lv"] == api["listed_value"]
 
 

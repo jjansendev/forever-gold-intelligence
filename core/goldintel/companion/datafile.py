@@ -841,29 +841,55 @@ def write(path: Path, data: dict) -> int:
 
 def mail_plan(repo: SQLiteRepository) -> dict | None:
     """From your saved crafting plan: which materials each crafter still needs mailed to them
-    ({id = plan, items = [{to, id, q}]}). Needed = what that crafter's crafts use minus what they
+    ({id = plan, items = [{to, g, id, q}]}). Needed = what that crafter's crafts use minus what they
     hold now (bags and bank at your last save: the addon records no mailbox contents, GI-070); the addon
-    sends from whoever is at the mailbox."""
+    sends from whoever is at the mailbox. `to` is the crafter's plain in-game name (what the recipient box
+    takes) and `g` its GUID (GB-031); holdings are per character, not per name (GB-096: two characters of
+    one name on two realms were merged)."""
     p = repo.get_setting("craft_plan")
     if not p or not p.get("crafts"):
         return None
+    from .importer import display_names
+    chars = repo.query("SELECT character_id, name, guid, realm FROM character")
+    disp = display_names(repo)
+    count: dict[str, int] = {}
+    for ch in chars:
+        count[ch["name"]] = count.get(ch["name"], 0) + 1
+    by_name: dict[str, list] = {}
+    for ch in chars:
+        names = {ch["name"], disp.get(int(ch["character_id"]), ch["name"])}
+        if count[ch["name"]] > 1 and ch["realm"]:          # "Grukk (Realm)": how plans name a shared name
+            names.add(f"{ch['name']} ({str(ch['realm']).split('#')[0]})")
+        for nm in names:
+            by_name.setdefault(nm, []).append(ch)
+
+    def who(crafter):
+        """The crafter of a plan line: the one character of that (plain or shown) name, else None (an
+        ambiguous name: the mail is planned to the name only, nothing is subtracted)."""
+        m = by_name.get(crafter) or []
+        return m[0] if len(m) == 1 else None
     crafter = {c["name"]: c.get("crafter") for c in p["crafts"]}
-    holds: dict[tuple[str, int], int] = {}
+    holds: dict[tuple[int, int], int] = {}
     for r in repo.query(
-            """SELECT c.name, s.item_id, SUM(s.quantity) q FROM inventory_snapshot s
+            """SELECT s.character_id cid, s.item_id, SUM(s.quantity) q FROM inventory_snapshot s
                JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
                      WHERE location IN ('bags','bank') GROUP BY character_id, location) m
                  ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
-               JOIN character c ON c.character_id=s.character_id GROUP BY c.name, s.item_id"""):
-        holds[(r["name"], r["item_id"])] = r["q"]
+               GROUP BY s.character_id, s.item_id"""):
+        holds[(r["cid"], r["item_id"])] = r["q"]
     need: dict[tuple[str, int], int] = {}
     for m in p.get("shopping", []):
         for f in m.get("for", []):
             to = crafter.get(f["recipe"])
             if to and f.get("qty"):
                 need[(to, m["item_id"])] = need.get((to, m["item_id"]), 0) + int(f["qty"])
-    items = [{"to": to, "id": iid, "q": q - holds.get((to, iid), 0)} for (to, iid), q in sorted(need.items())
-             if q - holds.get((to, iid), 0) > 0]
+    items = []
+    for (to, iid), q in sorted(need.items()):
+        ch = who(to)
+        left = q - (holds.get((ch["character_id"], iid), 0) if ch else 0)
+        if left > 0:
+            items.append({"to": ch["name"] if ch else to, **({"g": ch["guid"]} if ch and ch["guid"] else {}),
+                          "id": iid, "q": left})
     return {"id": int(p["saved_at"]), "items": items} if items else None
 
 

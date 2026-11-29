@@ -619,6 +619,30 @@ def _import_items(ctx: _Ctx, db: dict) -> None:
             ctx.rep.items += 1
 
 
+DISPLAY_SETTING = "character.display"     # {character_id: "Name Surname"}: how a character is shown (GB-031)
+FACTS_SETTING = "character.facts_t"       # {guid (or name|region|realm): save time the facts came from} (GB-076)
+
+
+def _claim_surnamed_row(repo, display: str, name: str, region: str, guid: str | None) -> None:
+    """A row an older version stored as "Name Surname": give it the GUID (so it is matched by that) or,
+    without a GUID, its plain name, unless another row already has that name."""
+    if guid and repo.one("SELECT 1 FROM character WHERE guid=?", (guid,)):
+        return
+    row = repo.one("SELECT character_id, guid FROM character WHERE name=? AND region=? AND (guid IS NULL OR guid=?)",
+                   (display, region, guid or ""))
+    if row is None:
+        return
+    if guid and not row["guid"]:
+        repo.conn.execute("UPDATE character SET guid=? WHERE character_id=?", (guid, row["character_id"]))
+    elif not guid:
+        repo.conn.execute("UPDATE OR IGNORE character SET name=? WHERE character_id=?", (name, row["character_id"]))
+
+
+def display_names(repo) -> dict[int, str]:
+    """{character_id: "Name Surname"} for characters that have a surname shown in game."""
+    return {int(k): v for k, v in (repo.get_setting(DISPLAY_SETTING) or {}).items() if str(k).isdigit()}
+
+
 def _import_one_character(ctx: _Ctx, key: str, c: dict) -> None:
     repo, rep = ctx.repo, ctx.rep
     info = c["info"]
@@ -628,14 +652,38 @@ def _import_one_character(ctx: _Ctx, key: str, c: dict) -> None:
     home = canonical_market(region, ctx.ruleset, faction, ctx.realm(realm)) if faction in ("alliance", "horde") else None
     if home and repo.get_market(home.market_id) is None:
         repo.upsert_market(home)
+    # GB-031: the character's name is its plain in-game name (what UnitName and a mail recipient box
+    # take); "Name Surname" is only how it is shown (character.display). A row stored under the
+    # surnamed name by an older version is claimed by its GUID (or renamed once by name).
     name = _s(info.get("name"), 80) or str(key)
-    if _s(info.get("nameSuffix"), 80):
-        name = f"{name} {_s(info['nameSuffix'], 80)}"
+    suffix = _s(info.get("nameSuffix"), 80)
+    display = f"{name} {suffix}" if suffix else name
     guid = info.get("guid") if isinstance(info.get("guid"), str) else (key if key.startswith("Player-") else None)
-    cid = repo.upsert_character(name, region, faction=faction, cls=_s(info.get("class"), 40), race=_s(info.get("race"), 40),
-                                level=_int(info.get("level")), home_market_id=home.market_id if home else None,
+    if suffix:
+        _claim_surnamed_row(repo, display, name, region, guid)
+    # GB-076: level, class, race, faction and home market only from a save at least as new as the one
+    # they were last taken from (info.t, else the save's own time): a restored or copied older WTF, or a
+    # re-imported .bak, no longer overwrites them
+    facts_t = _int(info.get("t")) or ctx.saved or 0
+    fkey = guid or f"{name}|{region}|{realm or ''}"
+    seen_t = repo.get_setting(FACTS_SETTING) or {}
+    newer = not facts_t or facts_t >= int(seen_t.get(fkey) or 0)
+    if not newer:
+        ctx.older("character facts")
+    cid = repo.upsert_character(name, region, faction=faction if newer else None,
+                                cls=_s(info.get("class"), 40) if newer else None,
+                                race=_s(info.get("race"), 40) if newer else None,
+                                level=_int(info.get("level")) if newer else None,
+                                home_market_id=home.market_id if home and newer else None,
                                 guid=guid, realm=realm)
+    if newer and facts_t and int(seen_t.get(fkey) or 0) != facts_t:
+        seen_t[fkey] = facts_t
+        repo.set_setting(FACTS_SETTING, seen_t)
     ctx.char_ids[key] = cid
+    disp = repo.get_setting(DISPLAY_SETTING) or {}
+    if disp.get(str(cid)) != display:
+        disp[str(cid)] = display
+        repo.set_setting(DISPLAY_SETTING, disp)
     rep.characters += 1
     _import_character(repo, cid, c, rep, region, ctx.ruleset, faction, ctx)
     _import_gear(repo, cid, c, rep)
