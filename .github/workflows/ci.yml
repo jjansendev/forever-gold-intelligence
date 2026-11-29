@@ -134,6 +134,98 @@ jobs:
           GOLDINTEL_TEST_DATAREPO: ${{ github.workspace }}/gidata
         run: python -m pytest -q -rfEs core/tests/test_hub_validation.py::test_real_data_repo_passes_validation
 
+  # The Mac path (GI-028): the Python and Lua suites on macOS (Homebrew's Lua 5.4 with the 5.1 emulation layer,
+  # what a Mac developer runs; real Lua 5.1 is the tests job's) and a type check of the native window app, the same swiftc macos/install.command builds it with (R5). The
+  # Keychain itself is left out (GOLDINTEL_NO_KEYCHAIN: a CI runner has no login keychain to unlock).
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      GOLDINTEL_REQUIRE_LUA: "1"
+      GOLDINTEL_REQUIRE_LUA51: "0"
+      GOLDINTEL_NO_KEYCHAIN: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0              # test_migrations replays every historical schema.sql (GB-172)
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install Lua 5.4 and pytest
+        run: |
+          brew install lua
+          python -m pip install --quiet "pytest>=8,<9"
+
+      - name: Python tests
+        run: python -m pytest -q core/tests -rfE -m "not perf"
+
+      - name: Addon (Lua) tests (Lua 5.4 with the 5.1 emulation layer)
+        run: python tools/luarun.py
+
+      - name: The Mac app compiles (type check)
+        run: xcrun swiftc -typecheck macos/GoldIntelApp.swift
+
+  # Browser smoke test of the dashboard (GI-100): every view of web/app.js on the sample database, signed in,
+  # no load or console errors, a trust badge on every recommendation row (tools/ui_smoke.js). Playwright and
+  # its Chromium are installed here only (no dependency of the app; nothing is added to the repository).
+  ui-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GOLDINTEL_NO_KEYCHAIN: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      # no background worker that reaches the network
+      GOLDINTEL_SYNC: "0"
+      GOLDINTEL_HUB_WORKER: "0"
+      GOLDINTEL_EVERLOOT: "0"
+      GOLDINTEL_QUESTDB: "0"
+      GOLDINTEL_GUIDES_FEED: "0"
+      GOLDINTEL_AHFYI_BACKFILL: "0"
+      GOLDINTEL_GIT_UPDATES: "0"
+      GOLDINTEL_UPDATE_CHECK: "0"
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: Install Playwright and Chromium (CI only)
+        run: |
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" playwright@1.63.0
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+
+      - name: Sample database and the server on it
+        run: |
+          python tools/make_sample_db.py "$RUNNER_TEMP/s.db"
+          (cd core && nohup python -m goldintel.cli --db "$RUNNER_TEMP/s.db" serve --port 8896 > "$RUNNER_TEMP/server.log" 2>&1 &)
+          for i in $(seq 1 60); do curl -fs http://127.0.0.1:8896/healthz && break; sleep 1; done
+          test -f "$RUNNER_TEMP/local-auth.key"
+
+      - name: Every dashboard view (tools/ui_smoke.js)
+        env:
+          BASE: http://127.0.0.1:8896
+          OUT: ${{ runner.temp }}/shots
+        run: |
+          mkdir -p "$OUT"
+          AUTH_FILE="$RUNNER_TEMP/local-auth.key" PLAYWRIGHT_PATH="$RUNNER_TEMP/pw/node_modules/playwright" node tools/ui_smoke.js
+
+      - name: Screenshots and server log of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-smoke
+          path: |
+            ${{ runner.temp }}/shots
+            ${{ runner.temp }}/server.log
+
   # Hosted (Docker) mode stays supported (decision 15): build the image on every push (GB-053), never push it.
   docker:
     runs-on: ubuntu-latest

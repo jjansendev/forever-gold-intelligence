@@ -9,6 +9,8 @@ Deletes run in small chunks (at most DELETE_SLICE_ROWS rows per transaction, GB-
 keeps answering while they run. A database with auto_vacuum=INCREMENTAL (every new one, decision 12;
 an existing one after Settings -> Compact) gets the freed pages back after each prune.
 A database backup is written before Compact and once a day (goldintel/backup.py).
+History tables are bounded too (GB-099): inventory snapshots (decision 11), the import log, supply-flow pairing
+marks, deal alerts with their signal tags, `alerts.active.*` marks, and Advisor conversations.
 
 Clock sanity (GB-011): retention is measured from min(now, newest data + CLOCK_SLACK_MS), so a clock
 that runs ahead never deletes the newest listings; a recorded run in the future (the clock was
@@ -41,6 +43,32 @@ INVENTORY_DAILY_DAYS = 30
 # The import log (GB-099): rejected-row details for REJECTION_KEEP_DAYS; batches whose raw rows are gone, after
 # ingest_log_days(). The newest batch of each house, source and scope always stays (status: "last seen").
 REJECTION_KEEP_DAYS = 30
+# The small append-only tables (GB-099 remainder): supply-flow pairing marks once their batch's raw rows are gone
+# and older than every supply_flow_daily window; deal alerts (and the signal tags that describe them) after
+# alert_history_days(); Advisor conversations beyond the newest advisor_keep_conversations() that are also older
+# than advisor_keep_days(); `alerts.active.<key>` marks older than a day (they mean nothing after that, GB-101).
+FLOW_MARK_KEEP_DAYS = 35
+
+
+def _env_int(name: str, default: int, minimum: int) -> int:
+    try:
+        return max(minimum, int(os.environ.get(name, str(default))))
+    except ValueError:
+        return default
+
+
+def alert_history_days() -> int:
+    """Days deal alerts and their signal tags are kept (GOLDINTEL_ALERT_HISTORY_DAYS, at least 30: the
+    Scorecard's horizons and the 'announced once' check need far less)."""
+    return _env_int("GOLDINTEL_ALERT_HISTORY_DAYS", 365, 30)
+
+
+def advisor_keep_conversations() -> int:
+    return _env_int("GOLDINTEL_ADVISOR_KEEP_CONVERSATIONS", 50, 1)
+
+
+def advisor_keep_days() -> int:
+    return _env_int("GOLDINTEL_ADVISOR_KEEP_DAYS", 90, 7)
 
 
 def ingest_log_days() -> int:
@@ -136,7 +164,9 @@ def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False
     today = int(ref // DAY_MS)
     _tail_prune(repo, today)
     history = {}
-    for name, fn in (("inventory_snapshots", prune_inventory), ("ingest_log", prune_ingest_log)):
+    for name, fn in (("inventory_snapshots", prune_inventory), ("ingest_log", prune_ingest_log),
+                     ("supply_flow_marks", prune_flow_marks), ("deal_alerts", prune_alert_history),
+                     ("advisor_messages", prune_advisor_history)):
         try:
             n = fn(repo, ref)
         except Exception as e:  # noqa: BLE001 - one table's retention must not stop the rest of maintenance
@@ -294,6 +324,91 @@ def prune_ingest_log(repo: SQLiteRepository, ref: int) -> int:
             repo.commit()
         deleted += max(0, cur.rowcount)
     return deleted
+
+
+def _table_exists(repo: SQLiteRepository, name: str) -> bool:
+    return repo.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def prune_flow_marks(repo: SQLiteRepository, ref: int) -> int:
+    """supply_flow_batch rows (one per Blizzard batch paired for supply flow) whose batch no longer has raw
+    rows (so it can never be paired again) and is older than FLOW_MARK_KEEP_DAYS, or whose batch record is
+    gone. A batch whose raw rows are still kept keeps its mark, so it is never paired twice."""
+    if not _table_exists(repo, "supply_flow_batch"):
+        return 0
+    with background("maintenance: supply-flow marks", conn=repo.conn):
+        cur = repo.conn.execute(
+            """DELETE FROM supply_flow_batch WHERE NOT EXISTS
+                 (SELECT 1 FROM auction_observation o WHERE o.batch_id=supply_flow_batch.batch_id)
+               AND (NOT EXISTS (SELECT 1 FROM ingest_batch b WHERE b.batch_id=supply_flow_batch.batch_id)
+                    OR (SELECT observed_at FROM ingest_batch b WHERE b.batch_id=supply_flow_batch.batch_id) < ?)""",
+            (ref - FLOW_MARK_KEEP_DAYS * DAY_MS,))
+        repo.commit()
+    return max(0, cur.rowcount)
+
+
+def prune_alert_history(repo: SQLiteRepository, ref: int) -> int:
+    """Deal alerts announced more than alert_history_days() before `ref`, unless the deal is still active (its
+    `alerts.active.<key>` mark is less than a day old: it is what stops a second announcement), then the signal
+    tags no kept alert announcement refers to; then `alerts.active.<key>` marks older than a day (alerts.py
+    treats those as absent). Returns deal alerts + tags + marks deleted."""
+    cutoff = ref - alert_history_days() * DAY_MS
+    active_since = ref - DAY_MS
+    total = 0
+    marks = {r["key"]: r["value"] for r in repo.query(
+        "SELECT key, value FROM user_setting WHERE key LIKE 'alerts.active.%'")}
+
+    def mark_t(v) -> float | None:
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+    live = {k[len("alerts.active."):] for k, v in marks.items() if (mark_t(v) or 0) >= active_since}
+    stale = [k for k, v in marks.items() if mark_t(v) is None or (mark_t(v) or 0) < active_since]
+    if _table_exists(repo, "deal_alert"):
+        old = [r["alert_key"] for r in repo.query("SELECT alert_key FROM deal_alert WHERE created_at < ?", (cutoff,))
+               if r["alert_key"] not in live]
+        for i in range(0, len(old), 500):
+            chunk = old[i:i + 500]
+            with background("maintenance: alert history", conn=repo.conn):
+                cur = repo.conn.execute(f"DELETE FROM deal_alert WHERE alert_key IN ({','.join('?' * len(chunk))})", chunk)
+                repo.commit()
+            total += max(0, cur.rowcount)
+    if _table_exists(repo, "signal_tag"):
+        with background("maintenance: alert history", conn=repo.conn):
+            # a tag describes one announcement (alert_key, created_at): kept while that announcement is
+            cur = repo.conn.execute(
+                "DELETE FROM signal_tag WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM deal_alert d WHERE "
+                "d.alert_key=signal_tag.alert_key AND d.created_at=signal_tag.created_at)", (cutoff,))
+            repo.commit()
+        total += max(0, cur.rowcount)
+    for i in range(0, len(stale), 500):
+        chunk = stale[i:i + 500]
+        with background("maintenance: alert marks", conn=repo.conn):
+            cur = repo.conn.execute(f"DELETE FROM user_setting WHERE key IN ({','.join('?' * len(chunk))})", chunk)
+            repo.commit()
+        total += max(0, cur.rowcount)
+    return total
+
+
+def prune_advisor_history(repo: SQLiteRepository, ref: int) -> int:
+    """Whole Advisor conversations (never part of one) that are neither among the newest
+    advisor_keep_conversations() nor had a message in the last advisor_keep_days(). Returns messages deleted."""
+    if not _table_exists(repo, "advisor_message"):
+        return 0
+    keep_n, since = advisor_keep_conversations(), ref - advisor_keep_days() * DAY_MS
+    convs = repo.query("SELECT conversation_id c, MAX(created_at) t FROM advisor_message GROUP BY conversation_id "
+                       "ORDER BY t DESC, MAX(msg_id) DESC")
+    drop = [r["c"] for r in convs[keep_n:] if (r["t"] or 0) < since]
+    total = 0
+    for i in range(0, len(drop), 200):
+        chunk = drop[i:i + 200]
+        with background("maintenance: advisor history", conn=repo.conn):
+            cur = repo.conn.execute(
+                f"DELETE FROM advisor_message WHERE conversation_id IN ({','.join('?' * len(chunk))})", chunk)
+            repo.commit()
+        total += max(0, cur.rowcount)
+    return total
 
 
 def _has_stats(repo: SQLiteRepository) -> bool:

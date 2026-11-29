@@ -25,6 +25,7 @@ from pathlib import Path
 
 from ..db.repository import SQLiteRepository, now_ms
 from ..market.history import epoch_day
+from ..models import clean_name, exact_unit
 
 log = logging.getLogger("goldintel.datafile")
 FILE = "GoldIntelData.lua"
@@ -49,7 +50,11 @@ def addon_dir(sv_path: str | None) -> Path | None:
 
 
 def _n(v) -> str:
-    return "" if v is None else str(int(round(v)))
+    """Whole copper for the addon. A positive price under 1c per unit (GI-065: 200 units for 37c) is sent as 1c,
+    the least the game shows, never 0 (which would read as free)."""
+    if v is None:
+        return ""
+    return "1" if 0 < v < 0.5 else str(int(round(v)))
 
 
 def _kind(market_id: str) -> str | None:
@@ -236,7 +241,7 @@ def bulk_items(repo, svc, market_id: str, keys: list[str], sig: dict, now: int,
         if not ids:
             continue
         bsrc = rows[0]["source"]
-        for r in repo.query(f"SELECT item_key, unit_buyout, quantity, listing_count FROM auction_observation "
+        for r in repo.query(f"SELECT item_key, unit_buyout, stack_buyout, quantity, listing_count FROM auction_observation "
                             f"WHERE batch_id IN ({','.join('?' * len(ids))}) AND unit_buyout IS NOT NULL", ids):
             k = r["item_key"]
             if k not in want:
@@ -247,7 +252,8 @@ def bulk_items(repo, svc, market_id: str, keys: list[str], sig: dict, now: int,
                 src[k] = bsrc
                 cur = listings[k]
             if cur[0] == b["t"]:
-                cur[1].append(Listing(r["unit_buyout"], r["quantity"], r["listing_count"]))
+                cur[1].append(Listing(exact_unit(r["unit_buyout"], r["stack_buyout"], r["quantity"]),  # GI-065
+                                      r["quantity"], r["listing_count"]))
     today = now // 86_400_000
     hist: dict[str, list[tuple[int, int]]] = {}
     units: dict[str, list[int]] = {}
@@ -831,7 +837,30 @@ def check_shape(data: dict) -> list[str]:
     return bad
 
 
+NAME_KEYS = ("n", "name", "zone")
+
+
+def plain_names(obj):
+    """Every display name in the data file as plain text (GI-112, defence in depth for names stored before
+    names were cleaned at import): WoW markup in an "n" / "name" / "zone" string is removed in place, so a
+    name from the data repo, Blizzard or Everloot can never colour, link or texture the game's text."""
+    stack = [obj]
+    while stack:
+        o = stack.pop()
+        if isinstance(o, dict):
+            for k, v in o.items():
+                if isinstance(v, str):
+                    if k in NAME_KEYS and ("|" in v or any(ord(c) < 32 for c in v)):
+                        o[k] = clean_name(v)
+                elif isinstance(v, (dict, list)):
+                    stack.append(v)
+        elif isinstance(o, list):
+            stack.extend(x for x in o if isinstance(x, (dict, list)))
+    return obj
+
+
 def render(data: dict) -> str:
+    plain_names(data)
     return ("-- Written by the Gold Intel app. Regenerated whenever prices change; edits are overwritten.\n"
             f"GoldIntelData = {to_lua(data)}\n")
 

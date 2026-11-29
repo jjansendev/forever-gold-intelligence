@@ -9,12 +9,13 @@ from dataclasses import dataclass, field
 from typing import Protocol, Sequence
 
 from ..market.history import HistoryService
+from ..market.stats import copper
 from ..models import make_item_key
 
 
 @dataclass(frozen=True)
 class PricePoint:
-    value: int                      # copper per unit
+    value: int                      # copper per unit (fractional under 1c a unit: GI-065)
     method: str                     # current_market | historical_median_30d | last_seen | user | vendor | crafted_cost
     source: str                     # data source (blizzard_api, user, vendor-db, ...)
     observed_at: int | None         # ms of the newest raw observation behind it; None for user-entered values
@@ -42,7 +43,7 @@ def _point(q, notes: tuple[str, ...] = ()) -> PricePoint | None:
         return None
     method = METHOD_OF_BASIS.get(q.basis, q.basis)
     source = "price_daily" if q.basis == "median" else (q.source or "?")
-    return PricePoint(int(q.value), method, source, q.observed_at, q.confidence, tuple(q.notes) + notes, q)
+    return PricePoint(copper(q.value), method, source, q.observed_at, q.confidence, tuple(q.notes) + notes, q)
 
 
 class CurrentMarketProvider:
@@ -110,7 +111,7 @@ class HistoricalProvider:
         q = self.model.median_price(make_item_key(item_id, variant), min_days=self.min_days)
         if q.value is None:
             return None
-        return PricePoint(int(q.value), "historical_median_30d", "price_daily", q.observed_at, q.confidence,
+        return PricePoint(copper(q.value), "historical_median_30d", "price_daily", q.observed_at, q.confidence,
                           (f"{q.days} day(s) of history",) + tuple(q.notes), q)
 
 

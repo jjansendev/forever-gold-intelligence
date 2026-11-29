@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 
 from ..models import SOURCE_RELIABILITY
 from .history import DAY_MS, MIN_MEDIAN_DAYS, NEWEST_SCAN_MAX_MS, STALE_AFTER_MS
+from .stats import copper, price_round
 
 STALE_DIVERGENCE = 1.25       # last seen / median above this: the median doesn't describe today's market
 FALLING_RATIO = 0.8           # current (or last seen) below 0.8 x median: a falling market
@@ -208,7 +209,7 @@ class TrustModel:
     def _last_seen(self, a) -> tuple[int | None, int | None]:
         last, at = getattr(a, "last_value", None), a.observed_at
         if last and at and self.now - at <= LAST_SEEN_MAX_MS:
-            return int(last), at
+            return copper(last), at
         return None, None
 
     def _median(self, a, min_days: int) -> int | None:
@@ -259,8 +260,8 @@ class TrustModel:
             conf, parts = self._score(a, "live", a.observed_at, pen)
             label = (f"only {a.listings} listed at {raw}c ({_age_words(age)})" if "lone_high" in flags
                      else f"live scan {_age_words(age)}")
-            return PriceQuote(int(raw), "live", "buy", a.observed_at, age, conf, tuple(flags), a.source, label,
-                              a.days_of_history, a.hist_median_30d, None, None, int(raw), a.listings, a.units,
+            return PriceQuote(copper(raw), "live", "buy", a.observed_at, age, conf, tuple(flags), a.source, label,
+                              a.days_of_history, a.hist_median_30d, None, None, copper(raw), a.listings, a.units,
                               tuple(notes), parts)
         if not allow_stale:
             return none_quote("buy", "not listed now")
@@ -289,7 +290,7 @@ class TrustModel:
                  else f"{a.days_of_history}-day median (newest data {_age_words(age)})")
         if "diverging" in flags:
             label += f"; median {med}c, last seen {last}c"
-        return PriceQuote(int(value), basis, "buy", obs, age, conf, tuple(flags), a.source, label,
+        return PriceQuote(copper(value), basis, "buy", obs, age, conf, tuple(flags), a.source, label,
                           a.days_of_history, a.hist_median_30d, last, last_at, None, a.listings, a.units,
                           tuple(notes), parts)
 
@@ -303,17 +304,17 @@ class TrustModel:
                 # a few listings far above the usual price don't say what a stack sells for
                 flags.append("lone_high")
                 conf, parts = self._score(a, "median", a.observed_at, flags)
-                return PriceQuote(int(med), "median", "sell", min(self.now, a.observed_at), age, conf, tuple(flags),
+                return PriceQuote(copper(med), "median", "sell", min(self.now, a.observed_at), age, conf, tuple(flags),
                                   a.source, f"{a.days_of_history}-day median (live {raw}c is {raw / med:.0f}x it)",
-                                  a.days_of_history, med, None, None, int(raw), a.listings, a.units,
+                                  a.days_of_history, med, None, None, copper(raw), a.listings, a.units,
                                   (f"current price {raw}c is {raw / med:.0f}x the 30-day median ({med}c); "
                                    "using the median, since a few high listings don't say what it sells for",), parts)
             if med and raw < FALLING_RATIO * med:
                 flags.append("falling")
             conf, parts = self._score(a, "live", a.observed_at, flags)
-            return PriceQuote(int(raw), "live", "sell", a.observed_at, age, conf, tuple(flags), a.source,
+            return PriceQuote(copper(raw), "live", "sell", a.observed_at, age, conf, tuple(flags), a.source,
                               f"live scan {_age_words(age)}", a.days_of_history, a.hist_median_30d, None, None,
-                              int(raw), a.listings, a.units, (), parts)
+                              copper(raw), a.listings, a.units, (), parts)
         if not allow_stale:
             return none_quote("sell", "not listed now")
         last, last_at = self._last_seen(a)
@@ -339,7 +340,7 @@ class TrustModel:
         conf, parts = self._score(a, basis, obs, flags)
         label = (f"last seen {_age_words(age)}" if basis == "last_seen"
                  else f"{a.days_of_history}-day median (newest data {_age_words(age)})")
-        return PriceQuote(int(value), basis, "sell", obs, age, conf, tuple(flags), a.source, label,
+        return PriceQuote(copper(value), basis, "sell", obs, age, conf, tuple(flags), a.source, label,
                           a.days_of_history, a.hist_median_30d, last, last_at, None, a.listings, a.units,
                           tuple(notes), parts)
 
@@ -366,7 +367,7 @@ class TrustModel:
         obs = None if obs is None else min(obs, self.now)
         age = None if obs is None else max(0, self.now - obs) // 1000
         conf, parts = self._score(a, "median", obs, flags)
-        return PriceQuote(int(med), "median", side, obs, age, conf, tuple(flags), "price_daily",
+        return PriceQuote(copper(med), "median", side, obs, age, conf, tuple(flags), "price_daily",
                           f"{a.days_of_history}-day median (newest data {_age_words(age)})", a.days_of_history,
                           med, a.last_value, a.observed_at, getattr(a, "raw_live_value", None), a.listings, a.units,
                           tuple(notes), parts)
@@ -391,7 +392,7 @@ class TrustModel:
             top = l.unit
             left -= t
         if need and left == 0:
-            out.update(total=cost, avg=round(cost / need), max_unit=top, depth_ok=True)
+            out.update(total=cost, avg=price_round(cost / need), max_unit=top, depth_ok=True)
         else:
             out.update(total=None, avg=None, max_unit=top, depth_ok=need == 0,
                        note=(f"only {available} available now" if ls else "not listed now"))

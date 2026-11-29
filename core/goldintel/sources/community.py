@@ -21,6 +21,7 @@ from typing import Iterator
 from ..db.repository import SQLiteRepository, now_ms
 from ..ingest.service import IngestService
 from ..markets import parse_ahfyi_market
+from ..models import clean_name
 from .http import HttpClient, HttpError
 
 AHFYI_BASE = "https://auctionhouse.fyi/api/v1"
@@ -123,7 +124,7 @@ def save_drop_rates(repo: SQLiteRepository, rates: list[dict]) -> int:
              "everloot:rate=drops/loot_windows", r.get("tier") or "reported"))
         if r.get("sourceName") and (npc is not None or obj is not None):
             repo.conn.execute("UPDATE world_position SET name=? WHERE name IS NULL AND kind=? AND ref_id=?",
-                              (str(r["sourceName"])[:120], "npc" if npc is not None else "object",
+                              (clean_name(str(r["sourceName"]))[:120], "npc" if npc is not None else "object",
                                npc if npc is not None else obj))
         n += 1
     return n
@@ -210,7 +211,7 @@ def save_world_records(repo: SQLiteRepository, recs: list[dict], counts: dict[st
                     continue                    # farming routes are about mobs and nodes
                 repo.conn.execute(
                     "INSERT OR IGNORE INTO world_position VALUES (?,?,?,?,?,?,?,?,?)",
-                    ("npc" if k == "npc_sighting" else "object", int(ref), r.get("name"), int(r["mapId"]),
+                    ("npc" if k == "npc_sighting" else "object", int(ref), clean_name(r.get("name")), int(r["mapId"]),
                      round(float(r["x"]), 2), round(float(r["y"]), 2), r.get("level"), "everloot", ts))
                 counts[k] += 1
             elif k == "map_bounds" and r.get("mapId") is not None:

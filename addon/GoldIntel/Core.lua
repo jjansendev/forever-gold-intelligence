@@ -65,6 +65,11 @@ frame:SetScript("OnEvent", function(_, event, ...)
     local ok, err = pcall(list[i], event, ...)
     if not ok then ns.logError(event, err) end
   end
+  -- read-only mode (GB-146): WoW writes the SavedVariables right after PLAYER_LOGOUT, so put the newer
+  -- version's data back, untouched, after every handler ran on this session's working copy
+  if event == "PLAYER_LOGOUT" and ns.readOnly then
+    GoldIntelDB, GoldIntelCharDB = ns.frozenDB, ns.frozenCharDB
+  end
 end)
 
 function ns.logError(where, err)
@@ -113,6 +118,17 @@ function ns.coalesce(fn, delay)
 end
 
 -- ── saved data ─────────────────────────────────────────────────────────────
+-- A plain copy of saved data (tables, strings, numbers, booleans; SavedVariables hold no cycles)
+function ns.deepCopy(v, seen)
+  if type(v) ~= "table" then return v end
+  seen = seen or {}
+  if seen[v] then return seen[v] end
+  local out = {}
+  seen[v] = out
+  for k, x in pairs(v) do out[ns.deepCopy(k, seen)] = ns.deepCopy(x, seen) end
+  return out
+end
+
 local REGIONS = { [1] = "us", [2] = "kr", [3] = "eu", [4] = "tw", [5] = "cn" }
 
 function ns.charKey()
@@ -177,11 +193,20 @@ ns.on("ADDON_LOADED", function(_, name)
   if db.damaged ~= nil and type(db.damaged) ~= "table" then db.damaged = nil end
   if db.errors ~= nil and type(db.errors) ~= "table" then keepDamaged(db, "errors", db.errors); db.errors = nil end
   if type(db.schema) == "number" and db.schema > ns.EXPORT_SCHEMA then
-    -- written by a newer Gold Intel: this older version re-labels it as its own format (the app reads
-    -- both); say so, since fields only the newer version knows are not kept up to date
-    ns.schemaNote = "Your saved data was written by a newer Gold Intel (format " .. db.schema .. "). Update the addon."
+    -- written by a newer Gold Intel (GB-146): this older version does not understand that format, so it
+    -- never re-labels it as its own nor rewrites its structures. Read-only mode: the addon works on a
+    -- copy for this session, and the newer data (schema stamp included) is what WoW saves at logout.
+    ns.readOnly = db.schema
+    ns.frozenDB, ns.frozenCharDB = db, GoldIntelCharDB
+    db = ns.deepCopy(db)
+    GoldIntelDB = db
+    if type(GoldIntelCharDB) == "table" then GoldIntelCharDB = ns.deepCopy(GoldIntelCharDB) end
+    ns.schemaNote = "Your saved data was written by a newer Gold Intel (format " .. db.schema .. "). " ..
+      "This older version only reads it: nothing from this session is saved, so the newer data stays intact. Update the addon."
+  else
+    -- never downgrade the stamp: max(own, stored)
+    db.schema = ns.EXPORT_SCHEMA
   end
-  db.schema = ns.EXPORT_SCHEMA
   db.addonVersion = ns.VERSION
   T("characters")
   T("items")                         -- item catalogue (name/quality/sellPrice) seen by this account

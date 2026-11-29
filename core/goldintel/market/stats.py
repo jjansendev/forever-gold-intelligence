@@ -17,7 +17,8 @@ ZERO_MAD_RATIO = 10.0       # with MAD≈0, flag listings >10x away from the med
 
 @dataclass(frozen=True)
 class Listing:
-    unit: int        # copper per unit (buyout); bid-only listings are excluded upstream
+    unit: int        # copper per unit (buyout); bid-only listings are excluded upstream. Whole copper, except
+                     # a stack whose total doesn't divide (GI-065: 200 units for 37c is 0.185c each, a float)
     quantity: int    # units in this row (aggregated rows carry total units)
     listings: int = 1
 
@@ -60,8 +61,36 @@ def weighted_median(values: Sequence[float], weights: Sequence[float]) -> float:
 
 
 def round_half_up(x: float) -> int:
-    """Copper rounding for medians and means: half up (101.5 -> 102, 102.5 -> 103), not Python's half-to-even."""
+    """Copper rounding for medians and means: half up (101.5 -> 102, 102.5 -> 103), not Python's half-to-even.
+    A positive price under 1c per unit is kept as it is (sub_copper): rounding would make it 0 or 1c."""
+    if 0 < x < 1:
+        return sub_copper(x)  # type: ignore[return-value]
     return math.floor(x + 0.5)
+
+
+SUB_COPPER_DIGITS = 4
+
+
+def sub_copper(x: float) -> float:
+    """A price under 1c per unit (GI-065), to SUB_COPPER_DIGITS decimals (never rounded to 0)."""
+    return max(round(x, SUB_COPPER_DIGITS), 10 ** -SUB_COPPER_DIGITS)
+
+
+def price_round(x: float, rounder=round) -> int:
+    """Whole copper as before for prices of 1c per unit and more (`rounder`: round or round_half_up); a positive
+    price under 1c stays fractional (sub_copper). Rounding to whole copper happens only for display and the
+    addon's data file."""
+    if 0 < x < 1:
+        return sub_copper(x)  # type: ignore[return-value]
+    return rounder(x)
+
+
+def copper(x: float) -> int:
+    """A price as copper for quotes and costs: whole copper (truncated, as before) from 1c per unit up; a
+    positive price under 1c per unit stays fractional (GI-065: int() made 0.185c a unit free)."""
+    if 0 < x < 1:
+        return sub_copper(x)  # type: ignore[return-value]
+    return int(x)
 
 
 def median_value(values) -> int:
@@ -143,20 +172,26 @@ def snapshot_stats(listings: Sequence[Listing], floor_fraction: float = 0.15,
         acc_val += t * l.unit
         if acc_units >= take:
             break
-    mv = round(acc_val / acc_units) if acc_units else None
+    mv = price_round(acc_val / acc_units) if acc_units else None
     if rep.low:
         reasons.append(f"{len(rep.low)} abnormally low listing(s) excluded")
     if rep.high:
         reasons.append(f"{len(rep.high)} abnormally high listing(s) excluded")
     return SnapshotStats(
-        units=units, listings=n_list, min_unit=min(vals),
-        p10_unit=round(weighted_quantile(vals, w, 0.10)),
+        units=units, listings=n_list, min_unit=_whole(min(vals)),
+        p10_unit=price_round(weighted_quantile(vals, w, 0.10)),
         median_unit=round_half_up(weighted_median(vals, w)),
-        mean_unit=round(sum(v * q for v, q in zip(vals, w)) / units),
-        max_unit=max(vals), market_value=mv,
+        mean_unit=price_round(sum(v * q for v, q in zip(vals, w)) / units),
+        max_unit=_whole(max(vals)), market_value=mv,
         outliers_low=len(rep.low), outliers_high=len(rep.high), thin=thin, reasons=tuple(reasons),
-        min_kept_unit=min(l.unit for l in kept),
+        min_kept_unit=_whole(min(l.unit for l in kept)),
     )
+
+
+def _whole(v: float) -> int:
+    """A listing's own unit price as a statistic: unchanged when it is whole copper (every row stored before
+    GI-065), else half-up whole copper, or sub_copper under 1c."""
+    return v if isinstance(v, int) else round_half_up(v)
 
 
 def log_returns(series: Sequence[float]) -> list[float]:

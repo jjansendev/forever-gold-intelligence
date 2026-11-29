@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import contextlib
 
+from ..models import exact_row
+
 DAY_MS = 86_400_000
 ENABLED = [True]                  # tests compare every result with and without it
 CHUNK = 500                       # keys per statement (999 bound variables on older SQLite builds)
@@ -140,11 +142,11 @@ class HousePrefetch:
             # the newest observation's rows in the index's order (latest_snapshot_time's row, then obs_id);
             # CROSS JOIN keeps the pairs as the outer loop (else SQLite may scan the whole house: 14 s)
             for r in c.execute(
-                    f"""SELECT o.item_key, o.source, o.observed_at, o.quantity, o.unit_buyout, o.listing_count,
-                               o.confidence, o.batch_id FROM (VALUES {vals}) v
+                    f"""SELECT o.item_key, o.source, o.observed_at, o.quantity, o.unit_buyout, o.stack_buyout,
+                               o.listing_count, o.confidence, o.batch_id FROM (VALUES {vals}) v
                         CROSS JOIN auction_observation o ON o.market_id=? AND o.item_key=v.column1 AND o.observed_at=v.column2
                         ORDER BY o.item_key, o.obs_id""", (*flat, m)):
-                d = dict(r)
+                d = exact_row(dict(r))                 # the exact unit of a stack total (GI-065)
                 self._rows.setdefault(d.pop("item_key"), []).append(d)
             for k, n in c.execute(
                     f"""SELECT v.column1, (SELECT COUNT(DISTINCT o.observed_at) FROM auction_observation o

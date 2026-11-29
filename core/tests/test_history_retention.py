@@ -186,3 +186,114 @@ def test_import_log_retention(tmp_path):
     assert out["removed_old"] == 1 and out["removed_history"]["ingest_log"] == 1
     assert repo.one("SELECT 1 FROM ingest_batch WHERE batch_id=?", (with_rows,)) is None
     assert svc.status(full=False)["counts"]["observations"] == total
+
+
+# ── GB-099 remainder + GB-101 side note: the small append-only tables ────────────────────────────
+def _obs(repo, bid, at):
+    repo.conn.execute("INSERT INTO auction_observation (batch_id, source, market_id, item_key, item_id, auction_ref, "
+                      "quantity, unit_buyout, listing_count, observed_at, confidence) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                      (bid, "blizzard_api", HORDE, "1", 1, f"a{bid}", 1, 100, 1, at, 0.9))
+
+
+def test_gb099_supply_flow_marks_go_once_their_batch_cannot_be_paired_again(tmp_path):
+    repo = _repo(tmp_path)
+    old_gone = _batch(repo, "blizzard_api", NOW - 60 * DAY)                 # raw rows gone, old: mark goes
+    old_rows = _batch(repo, "blizzard_api", NOW - 60 * DAY + HOUR)          # raw rows still kept: mark stays
+    _obs(repo, old_rows, NOW - 60 * DAY + HOUR)
+    recent = _batch(repo, "blizzard_api", NOW - 10 * DAY)                   # inside the 35 days: stays
+    repo.conn.executemany("INSERT INTO supply_flow_batch VALUES (?,?)",
+                          [(old_gone, -1), (old_rows, old_gone), (recent, -1), (999_999, -1)])   # 999999: batch gone
+    repo.commit()
+    assert maintenance.prune_flow_marks(repo, NOW) == 2
+    assert {r["batch_id"] for r in repo.query("SELECT batch_id FROM supply_flow_batch")} == {old_rows, recent}
+    assert maintenance.prune_flow_marks(repo, NOW) == 0
+
+
+def _alert(repo, key, at, *, tag=True, kind="buy_signal"):
+    repo.conn.execute("INSERT OR REPLACE INTO deal_alert (alert_key, kind, market_id, item_key, title, value, "
+                      "created_at) VALUES (?,?,?,?,?,?,?)", (key, kind, HORDE, "1", key, 100, at))
+    if tag:
+        repo.conn.execute("INSERT INTO signal_tag VALUES (?,?,?,?,?,?,?,?)", (key, at, "r", "s", "low", "high", 0, 0.5))
+
+
+def test_gb099_deal_alerts_tags_and_active_marks_are_bounded(tmp_path, monkeypatch):
+    monkeypatch.delenv("GOLDINTEL_ALERT_HISTORY_DAYS", raising=False)
+    repo = _repo(tmp_path)
+    _alert(repo, "old", NOW - 400 * DAY)                          # past 365 days: alert and tag go
+    _alert(repo, "old-still-active", NOW - 400 * DAY)             # still the same deal (fresh mark): kept
+    _alert(repo, "recent", NOW - 30 * DAY)
+    # an earlier announcement of "recent" (re-announced since): its tag no longer matches, but it's recent
+    repo.conn.execute("INSERT INTO signal_tag VALUES ('recent', ?, 'r', 's', 'low', 'high', 0, 0.5)", (NOW - 90 * DAY,))
+    repo.conn.execute("INSERT INTO signal_tag VALUES ('recent', ?, 'r', 's', 'low', 'high', 0, 0.5)", (NOW - 500 * DAY,))
+    repo.commit()
+    repo.set_setting("alerts.active.old", NOW - 399 * DAY)
+    repo.set_setting("alerts.active.old-still-active", NOW - HOUR)
+    for k in range(10):                                           # e09: one mark per daily evaluation
+        repo.set_setting(f"alerts.active.gone{k}", NOW - (k + 2) * DAY)
+    repo.set_setting("alerts.active.recent", NOW - 2 * HOUR)
+    repo.set_setting("alerts", {"enabled": True})                 # not an active mark: never touched
+    n = maintenance.prune_alert_history(repo, NOW)
+    keys = {r["alert_key"] for r in repo.query("SELECT alert_key FROM deal_alert")}
+    assert keys == {"old-still-active", "recent"}
+    tags = {(r["alert_key"], r["created_at"]) for r in repo.query("SELECT alert_key, created_at FROM signal_tag")}
+    assert tags == {("old-still-active", NOW - 400 * DAY), ("recent", NOW - 30 * DAY), ("recent", NOW - 90 * DAY)}
+    marks = {r["key"] for r in repo.query("SELECT key FROM user_setting WHERE key LIKE 'alerts.active.%'")}
+    assert marks == {"alerts.active.old-still-active", "alerts.active.recent"}
+    assert repo.get_setting("alerts") == {"enabled": True}
+    assert n == 1 + 2 + 11                                        # 1 alert, 2 tags, 11 marks
+    assert maintenance.prune_alert_history(repo, NOW) == 0
+    monkeypatch.setenv("GOLDINTEL_ALERT_HISTORY_DAYS", "10")      # configurable (at least 30)
+    assert maintenance.alert_history_days() == 30
+
+
+def test_gb101_a_pruned_mark_does_not_change_what_is_announced(tmp_path):
+    """alerts._add treats a mark older than a day as absent: deleting it announces exactly what keeping it would."""
+    from goldintel import alerts
+    repo = _repo(tmp_path)
+    _alert(repo, "k", NOW - 3 * DAY, tag=False)
+    repo.set_setting("alerts.active.k", NOW - 2 * DAY)
+    kept: list = []
+    alerts._add(repo, NOW, kept, "k", "buy_signal", HORDE, "1", "t", "d", 1)
+    repo.set_setting("alerts.active.k", NOW - 2 * DAY)
+    maintenance.prune_alert_history(repo, NOW)
+    assert repo.get_setting("alerts.active.k") is None
+    pruned: list = []
+    alerts._add(repo, NOW, pruned, "k", "buy_signal", HORDE, "1", "t", "d", 1)
+    assert len(kept) == len(pruned) == 1
+
+
+def test_gb099_advisor_keeps_the_newest_conversations_and_recent_ones(tmp_path, monkeypatch):
+    monkeypatch.setenv("GOLDINTEL_ADVISOR_KEEP_CONVERSATIONS", "3")
+    monkeypatch.setenv("GOLDINTEL_ADVISOR_KEEP_DAYS", "30")
+    repo = _repo(tmp_path)
+    rows = []
+    for c in range(8):                                            # c0 newest ... c7 oldest; 2 messages each
+        at = NOW - (c * 20) * DAY
+        rows += [(f"c{c}", "user", "q", None, at - 60_000), (f"c{c}", "assistant", "a", None, at)]
+    # c6 is old but its last message is recent: kept whole
+    rows.append(("c6", "user", "again", None, NOW - DAY))
+    repo.conn.executemany("INSERT INTO advisor_message (conversation_id, role, content, tool_json, created_at) "
+                          "VALUES (?,?,?,?,?)", rows)
+    repo.commit()
+    n = maintenance.prune_advisor_history(repo, NOW)
+    left = {r["conversation_id"]: r["n"] for r in repo.query(
+        "SELECT conversation_id, COUNT(*) n FROM advisor_message GROUP BY conversation_id")}
+    # newest 3 by last message: c0, c6 (yesterday), c1; c2 (40 days) is past 30 days and not in the newest 3
+    assert left == {"c0": 2, "c1": 2, "c6": 3}
+    assert n == 5 * 2
+    assert maintenance.prune_advisor_history(repo, NOW) == 0
+
+
+def test_gb099_prune_runs_the_small_table_retention(tmp_path):
+    repo = _repo(tmp_path)
+    _alert(repo, "old", NOW - 400 * DAY)
+    repo.set_setting("alerts.active.stale", NOW - 5 * DAY)
+    repo.conn.execute("INSERT INTO advisor_message (conversation_id, role, content, created_at) "
+                      "VALUES ('x','user','q',?)", (NOW - 400 * DAY,))
+    repo.conn.execute("INSERT INTO supply_flow_batch VALUES (424242, -1)")
+    _batch(repo, "addon", NOW - HOUR)                             # data now: retention measured from NOW
+    repo.commit()
+    out = maintenance.prune(repo, NOW, force=True)
+    h = out["removed_history"]
+    assert h["deal_alerts"] == 3 and h["supply_flow_marks"] == 1
+    assert "advisor_messages" not in h                            # the only conversation is among the newest 50

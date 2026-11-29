@@ -37,6 +37,7 @@ from ..db.repository import SQLiteRepository, now_ms
 from ..ingest.service import IngestService
 from ..ledger import ledger
 from ..markets import canonical_market
+from ..models import clean_name, unit_from_total
 from ..privacy import counterparty_token
 from .svparser import as_list, parse_saved_variables
 
@@ -101,6 +102,11 @@ def _s(v, n: int = 200) -> str | None:
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         return str(v)[:n]
     return None
+
+
+def _name(v, n: int = 200) -> str | None:
+    """A display name (vendor, NPC, node, recipe, mailed item) as plain text, WoW markup removed (GI-112)."""
+    return clean_name(_s(v, n))
 
 
 def _region(v) -> str | None:
@@ -786,7 +792,7 @@ def _import_vendors(ctx: _Ctx, db: dict) -> None:
             row = _lst(row)
             if len(row) >= 2 and _int(iid) and _int(row[0]) is not None:
                 with _rec("vendor price"):
-                    repo.add_vendor_price(int(npc), _s(v.get("name"), 120) or f"npc {npc}", int(iid), _int(row[0]),
+                    repo.add_vendor_price(int(npc), _name(v.get("name"), 120) or f"npc {npc}", int(iid), _int(row[0]),
                                           max(1, _int(row[1], 1)), bool(_int(row[2], 0)) if len(row) > 2 else False,
                                           ts, "addon", zone=_s(v.get("zone"), 120))
         ctx.rep.vendors += 1
@@ -816,7 +822,7 @@ def _import_positions(ctx: _Ctx, db: dict) -> None:
                 continue
             with _rec("position"):
                 repo.conn.execute("INSERT OR IGNORE INTO world_position VALUES (?,?,?,?,?,?,?,?,?)",
-                                  (p["k"], pid, _s(p.get("name"), 120), pmap, x, y, _int(p.get("lv")), "addon", t))
+                                  (p["k"], pid, _name(p.get("name"), 120), pmap, x, y, _int(p.get("lv")), "addon", t))
                 ctx.rep.positions += 1
         except (KeyError, TypeError, ValueError):
             continue
@@ -950,7 +956,7 @@ def _import_npc_levels(ctx: _Ctx, db: dict) -> None:
                 """INSERT INTO npc_level VALUES (?,?,?,?,?,'addon') ON CONFLICT(npc_id) DO UPDATE SET
                    name=COALESCE(excluded.name, npc_level.name), level_min=MIN(npc_level.level_min, excluded.level_min),
                    level_max=MAX(npc_level.level_max, excluded.level_max), observed_at=MAX(npc_level.observed_at, excluded.observed_at)""",
-                (int(nid), _s(e.get("n"), 120), lo, hi, t))
+                (int(nid), _name(e.get("n"), 120), lo, hi, t))
 
 
 def _import_trainers(ctx: _Ctx, db: dict) -> None:
@@ -1148,7 +1154,7 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
             outputs = [(out, max(1, _int(r.get("qmin"), 1)), max(1, _int(r.get("qmax"), 1)))] if out else []
             if outputs and outputs[0][2] < outputs[0][1]:
                 outputs = [(out, outputs[0][1], outputs[0][1])]
-            repo.upsert_recipe(recipe_id=rid, name=_s(r.get("name"), 120) or f"recipe {rid}", profession_id=pid,
+            repo.upsert_recipe(recipe_id=rid, name=_name(r.get("name"), 120) or f"recipe {rid}", profession_id=pid,
                                reagents=reagents, outputs=outputs, source="addon:GetRecipeSchematic",
                                verification="confirmed")
             if prof_skill and (r.get("prof") or "") not in prof_skill and _int(r.get("profFix")) != 2:
@@ -1416,7 +1422,7 @@ def _import_mail(repo: SQLiteRepository, cid: int, c: dict, region: str, ruleset
                 cur = repo.conn.execute(
                     "INSERT OR IGNORE INTO auction_mail (character_id, kind, occurred_at, market_id, item_id, item_name, quantity,"
                     " gross, cut, deposit, net, counterparty, fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (cid, kind, t * 1000, _mail_market(r.get("house"), region, ruleset, realm), item_id, _s(r.get("name"), 120), qty,
+                    (cid, kind, t * 1000, _mail_market(r.get("house"), region, ruleset, realm), item_id, _name(r.get("name"), 120), qty,
                      amount, _int(r.get("cut")), _int(r.get("deposit")), _int(r.get("net")),
                      counterparty_token(repo, r.get("buyer") or r.get("seller")), fp))   # never the name (GI-086)
                 rep.mail += cur.rowcount
@@ -1467,12 +1473,15 @@ def _import_scan(repo, ing: IngestService, sc: dict, ruleset: str, default_regio
         if r["count"] <= 0:
             rejected += 1
             continue
-        unit = r["buyout"] // r["count"] if r["buyout"] > 0 else None
+        # whole-copper unit (at least 1c) plus the exact stack total (GI-065: 200 for 37c used to give unit 0,
+        # rejected; 4.5c units were floored to 4c)
+        unit = unit_from_total(r["buyout"], r["count"])
         # a merged row stands for `times` identical listings: expand it back to one observation each,
         # so the database holds exactly what an unmerged scan gave (refs stay unique per listing)
         for k in range(r["times"]):
             observations.append({"item_id": r["item_id"], "variant": r["variant"], "quantity": r["count"],
                                  "unit_buyout": unit, "bid": r["min_bid"] or None, "item_level": r["level"],
+                                 **({"stack_buyout": r["buyout"]} if unit is not None else {}),
                                  "auction_ref": f"gi:{sc.get('id')}:{idx}" + (f":{k}" if k else "")})
     payload = json.dumps({"observed_at": t, "complete": status == "complete",
                           "observations": observations}, sort_keys=True).encode()

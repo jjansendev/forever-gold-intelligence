@@ -9,7 +9,7 @@
 | T1 | `python3 -m pytest -q core/tests` (1,428 tests, 2 of them opt-in parity tests that the CI parity job runs: prices, fees, deposits, demand, crafting, farming, flips, ledger, imports and migrations, workers, API routes, advisor, security, privacy, logging, version, docs) and `python3 tools/luarun.py` (335 addon tests with a WoW API mock; real Lua 5.1 in CI); the dashboard's JS tests (`tools/web_test/test_app.js`, 20) run inside pytest | run in CI; a red run blocks the Windows build |
 | T1b | `ruff check .` (rule set F) clean; `tools/mypy_ratchet.py` no new type errors; `tools/check_version.py`; `tools/gen_api_docs.py --check` | run in CI |
 | T2 | End to end: addon SavedVariables → companion → DB → engines → API (`test_e2e_perf.py`) | ✅ pass |
-| T3 | Dashboard: all 32 views load with no console errors (`tools/ui_smoke.js`, sample DB; manual, needs Playwright) | run before a release |
+| T3 | Dashboard: all 32 views load with no console errors and a trust badge on every recommendation row (`tools/ui_smoke.js`, sample DB, signed in) | CI job `ui-smoke` (GI-100: Playwright + Chromium installed in the job only). `tools/cart_ui_check.js` stays manual: it has no sign-in yet |
 | T4 | Calculations checked against hand-worked examples (smelt profit/ROI/break-even, multi-output break-even, flip 20@15c → 80c, allocation caps, leveling expected cost) | ✅ pass |
 | T5 | Performance: 70,000-auction house (6.8 MB) imports in ~0.9 s (budget 10 s); 1,500-item daily rollup ~1 s; overview 0.05 s on the sample DB | ✅ pass |
 | T6 | Security: hostile SavedVariables rejected (code, deep nesting, bad escapes, 3,000-case fuzz); path traversal blocked; token auth with constant-time compare; refuses a public bind without a token; secrets kept out of URLs and logs | ✅ pass |
@@ -97,7 +97,7 @@ Addon trading and window (bug-hunt remediation, addontrade). Each is implemented
 | R2 | `windows/requirements-build.txt` generated with hashes (`python tools/lock_build_deps.py`) and committed |
 | R3 | GitHub Actions pinned by commit SHA (now by tag) |
 | R4 | macOS: Keychain save through `security -i` confirmed on a Mac (Settings → API keys: save a key, then `security find-generic-password -s GoldIntel -a <KEY> -w` shows it; `ps` never shows it). A save that can't be read back now fails instead of using the argv form (GB-151) |
-| R5 | macOS app (Swift, not buildable in CI): open the app while the LaunchAgent restarts the service (prelaunch `kickstart -k`): the window waits for the new service and never loads from the old one (GB-119); a `target=_blank` link with a non-http(s) scheme (e.g. `file:`) is not opened, http(s) links open in the browser (GB-152) |
+| R5 | macOS app (the CI job `macos` type-checks `GoldIntelApp.swift` with `swiftc -typecheck` and runs the Python and Lua suites on macOS, GI-028; the behaviour below still needs a Mac): open the app while the LaunchAgent restarts the service (prelaunch `kickstart -k`): the window waits for the new service and never loads from the old one (GB-119); a `target=_blank` link with a non-http(s) scheme (e.g. `file:`) is not opened, http(s) links open in the browser (GB-152) |
 | L1 | Local sign-in (decision 8, GB-042) on every start path: the Mac app, the Windows launcher, the Chrome `--app` start and `python -m goldintel.cli open-dashboard` each open the dashboard signed in (no "unauthorised" page); a `watch --remote` client still pushes with its bearer token; a second browser without the one-time link gets the sign-in page |
 
 ## Open — hosted deployment
@@ -117,6 +117,8 @@ Addon trading and window (bug-hunt remediation, addontrade). Each is implemented
 | S5 | GB-016 / C-23: how Forever writes `math.huge` / NaN into SavedVariables (`inf`, `-nan(ind)`, `1.#INF`): all are read and left out (Settings → import warnings say "bad values"), the rest imports |
 | S6 | GB-014: log in to a mailbox with expiries of an item, open it, Post next on that item: it stops at the configured number of expiries |
 | S7 | GB-031: Crafting tab "my recipes" selects the logged-in character (surnamed characters), and the materials mail plan types the plain name |
+| S8 | GB-146 read-only mode: with saved data stamped by a newer Gold Intel (`GoldIntelDB.schema` above this addon's `EXPORT_SCHEMA`), log in: the chat says "This older version only reads it"; scan or open the mailbox, then /reload: `GoldIntel.lua` in SavedVariables is unchanged (same schema stamp, no new scans). Relies on WoW saving the global `GoldIntelDB` as it stands after PLAYER_LOGOUT |
+| S9 | GI-112 / C-24: an item whose name came from the data repo or Blizzard with `|c...|r` markup shows as plain text in tooltips and every tab |
 
 ## Known limitations (documented, not bugs)
 - Demand is an upper-bound estimate (cancellations look like sales).

@@ -25,6 +25,7 @@ import threading
 import time
 
 from ..db.repository import SQLiteRepository, now_ms
+from ..models import clean_name
 from ..market.demand import add_rows as add_demand_rows
 from ..market.lifecycle import FIELDS as DEMAND_FIELDS
 from ..ingest.service import IngestService
@@ -343,11 +344,12 @@ def import_recipe_catalog(repo: SQLiteRepository, payload: dict) -> int:
     hv.check_recipes(payload)                    # every field typed and in range, or nothing changes
     build = payload.get("build")
     # build every row before touching the tables (GI-024: a bad file used to empty the catalog)
-    rows = [(r["id"], r["name"], r["profession"], r["skill"], json.dumps(r["reagents"]),
+    # names as plain text (GI-112): the data repo's names reach the game's tooltips and the data file
+    rows = [(r["id"], clean_name(r["name"]), r["profession"], r["skill"], json.dumps(r["reagents"]),
              (r.get("makes") or [None, None])[0], (r.get("makes") or [None, None])[1], r.get("orange"),
              r.get("orange_source"), r["yellow"], r["green"], r["grey"], r.get("learn") or "trainer",
              r.get("teach_item"), r.get("teach_skill"), build, r.get("cooldown_ms")) for r in payload["recipes"]]
-    item_rows = [(int(k), v.get("name"), v.get("buy"), v.get("sell"), v.get("q"), v.get("ilvl"), v.get("cls"), v.get("sub"))
+    item_rows = [(int(k), clean_name(v.get("name")), v.get("buy"), v.get("sell"), v.get("q"), v.get("ilvl"), v.get("cls"), v.get("sub"))
                  + _gear_columns(v) for k, v in (payload.get("items") or {}).items()]
     if not rows and repo.one("SELECT 1 FROM recipe_catalog LIMIT 1"):
         raise ValueError("the recipe database has no recipes; keeping the current one")

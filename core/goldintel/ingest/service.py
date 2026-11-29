@@ -34,6 +34,8 @@ def validate(o: ObservationIn, max_unit: int = DEFAULT_MAX_UNIT_COPPER) -> str |
             return f"{name} out of range"
     if o.stack_buyout is not None and o.stack_buyout > SQLITE_MAX:
         return "stack buyout out of range"
+    if o.buyout_total is not None and o.buyout_total <= 0:
+        return "stack buyout must be positive"
     if o.quantity <= 0:
         return "quantity must be positive"
     if o.listing_count <= 0:

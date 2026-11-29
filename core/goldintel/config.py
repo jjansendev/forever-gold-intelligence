@@ -76,6 +76,9 @@ ENV: dict[str, tuple[str | None, str]] = {
     "GOLDINTEL_RAW_RETENTION_DAYS": ("21", "days raw listings are kept (minimum 8)"),
     "GOLDINTEL_BLIZZARD_RETENTION_DAYS": ("4", "days raw Blizzard snapshots are kept (minimum 2)"),
     "GOLDINTEL_INGEST_LOG_DAYS": ("90", "days an import batch's record is kept after its rows (minimum 35)"),
+    "GOLDINTEL_ALERT_HISTORY_DAYS": ("365", "days deal alerts and their signal tags are kept (minimum 30)"),
+    "GOLDINTEL_ADVISOR_KEEP_CONVERSATIONS": ("50", "Advisor conversations always kept (the newest)"),
+    "GOLDINTEL_ADVISOR_KEEP_DAYS": ("90", "Advisor conversations with a message this recent are kept too (minimum 7)"),
     "GOLDINTEL_BACKUP_KEEP": (None, "backups kept (default: setting backup.keep, else by database size)"),
     "GOLDINTEL_MIGRATE_WITHOUT_BACKUP": (None, "1: a schema change may go ahead when no backup can be made"),
     # updates

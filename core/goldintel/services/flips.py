@@ -8,7 +8,7 @@ from ..flipping.engine import STRATEGIES, CapitalRules, allocate, evaluate_flip,
 from ..market.analysis import analyse_item, current_listings
 from ..market.history import DAY_MS, epoch_day
 from ..market.quote import TrustModel, combine as combine_quotes
-from ..models import split_item_key
+from ..models import exact_unit, split_item_key
 
 from ._common import (AH_TO_VENDOR_MIN_C, AH_TO_VENDOR_MIN_ROI, DEPOSIT_NOTE, ServicesPart, _ah_deposit, _copy_trust, _trust_rows, shared)
 
@@ -559,11 +559,21 @@ class FlipsMixin(ServicesPart):
         scan_age_h = round((now - last["observed_at"]) / 3_600_000, 1) if last else None
         stale = bool(last) and now - last["observed_at"] > NEWEST_SCAN_MAX_MS     # GI-045: listings that old are gone
         if last and not stale:
-            rows = self.repo.query(
-                """SELECT o.item_id, i.name, i.quality, i.vendor_sell, o.unit_buyout, SUM(o.quantity) qty, COUNT(*) n
-                   FROM auction_observation o JOIN item i ON i.item_id=o.item_id
-                   WHERE o.batch_id=? AND o.unit_buyout IS NOT NULL AND i.vendor_sell > o.unit_buyout
-                   GROUP BY o.item_id, o.unit_buyout ORDER BY o.item_id, o.unit_buyout""", (last["batch_id"],))
+            # each listing at its exact unit price (GI-065: a stack of 200 for 37c is 0.185c a unit, not the 1c
+            # stored as its whole-copper unit), grouped by item and unit as before
+            groups: dict[tuple, dict] = {}
+            for r in self.repo.query(
+                    """SELECT o.item_id, i.name, i.quality, i.vendor_sell, o.unit_buyout, o.stack_buyout, o.quantity
+                       FROM auction_observation o JOIN item i ON i.item_id=o.item_id
+                       WHERE o.batch_id=? AND o.unit_buyout IS NOT NULL AND i.vendor_sell > 0
+                       AND i.vendor_sell * o.quantity > COALESCE(o.stack_buyout, o.unit_buyout * o.quantity)""",
+                    (last["batch_id"],)):
+                u = exact_unit(r["unit_buyout"], r["stack_buyout"], r["quantity"])
+                g = groups.setdefault((r["item_id"], u), {**{k: r[k] for k in ("item_id", "name", "quality", "vendor_sell")},
+                                                          "unit_buyout": u, "qty": 0, "n": 0})
+                g["qty"] += r["quantity"]
+                g["n"] += 1
+            rows = [groups[k] for k in sorted(groups)]
             agg: dict[int, dict] = {}
             for r in rows:
                 # GI-045: a minimum return per unit: 5% or 50c (a 0.09% "flip" isn't worth the trip)

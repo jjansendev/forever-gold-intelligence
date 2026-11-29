@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from typing import Any, Iterable
 
+from ..models import clean_name
+
 # Classic skill-line ids (stable since 1.x). Forever values are confirmed at runtime by the
 # addon, which records the skillLine it actually sees; mismatches raise a data-quality issue.
 PROFESSIONS: tuple[tuple[int, str, str], ...] = (
@@ -88,7 +90,9 @@ class AppRepoMixin:
                     class_id: int | None = None, subclass_id: int | None = None) -> None:
         """Merge: a non-null incoming field overwrites; nulls never erase known values. From the same
         source, an older observation (updated_at) only fills gaps: an older SavedVariables file imported
-        after a newer one can't roll the row back (GI-032)."""
+        after a newer one can't roll the row back (GI-032). The name is stored as plain text, WoW markup
+        removed (GI-112: every source's names arrive here)."""
+        name = clean_name(name)
         newer = "(excluded.updated_at >= item.updated_at OR excluded.source <> item.source)"
         sets = ",\n                 ".join(
             f"{c}=CASE WHEN {newer} THEN COALESCE(excluded.{c}, item.{c}) ELSE COALESCE(item.{c}, excluded.{c}) END"

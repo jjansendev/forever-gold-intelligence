@@ -5,7 +5,8 @@ The schema lives in `core/goldintel/db/schema.sql`; `SCHEMA_VERSION = 6` in `db/
 ## Versions and migrations
 `schema_migrations` records every numbered step (`db/repository.py` `MIGRATIONS`): 6 is the baseline every older layout is
 brought to; 7 `addon_diagnostic` one row per check; 8 `character.guid` + `realm` (unique by name, region, realm and by GUID; ids kept);
-9 `own_auction.unit_price`. A database older than the newest step gets a backup first (`goldintel/backup.py`, when present). Table
+9 `own_auction.unit_price`; 10 drops unused tables; 11 cleans WoW markup out of stored display names (GI-112: `item`,
+`catalog_item`, `recipe`, `recipe_catalog`, `vendor`, `npc_level`, `world_position`; names are cleaned at every import since). A database older than the newest step gets a backup first (`goldintel/backup.py`, when present). Table
 rebuilds run in one transaction and copy columns by name; a `*_old` table left by an older version's interrupted rebuild is
 recovered at start-up.
 
@@ -45,6 +46,18 @@ trainers, bags) is only replaced by a newer observation; drop totals are kept pe
 | User | `character*`, `farming_session*` (`external_ref` makes re-import idempotent), `gold_transaction`, `gold_snapshot`, `inventory_snapshot`, `auction_mail`, `own_auction`, `watchlist`, `price_alert`, `portfolio_position` | `gold_transaction.duplicate_of` links cross-source duplicates; category `transfer` marks gold moved between your own characters. `auction_mail.counterparty` holds a keyed hash of the buyer/seller (`k:` + 16 hex, HMAC with the install's secret; `h:` from older versions; `privacy.py`), never the name; names stored by older versions can be replaced from Settings → AI model → Privacy |
 | Addon/app | `addon_diagnostic`, `recipe_difficulty_obs`, `world_position`, `user_setting`, `advisor_message` | Diagnostics record which client APIs exist; positions are only stored with real coordinates (0–100) |
 
+`auction_observation.stack_buyout` is the stack's buyout total. Rows imported since GI-065 store the exact total a source gave
+(200 units for 37c: `unit_buyout` 1, the floored whole-copper unit, at least 1c; `stack_buyout` 37); every older row has
+`stack_buyout = unit_buyout × quantity`. Prices are read as `stack_buyout / quantity` where that differs from `unit_buyout`
+(`models.exact_unit`), so a price under 1c a unit stays fractional in `price_daily`, quotes, flips and crafting costs; it is
+rounded to whole copper only for display and the in-game data file (at least 1c).
+
+History retention (GB-099, `maintenance.prune`): `supply_flow_batch` marks go once their batch has no raw rows and is older
+than 35 days; `deal_alert` and its `signal_tag` rows after `GOLDINTEL_ALERT_HISTORY_DAYS` (365) unless the deal is still
+active; `alerts.active.<key>` settings older than a day (they mean nothing after that); whole Advisor conversations that are
+neither among the newest `GOLDINTEL_ADVISOR_KEEP_CONVERSATIONS` (50) nor have a message in the last
+`GOLDINTEL_ADVISOR_KEEP_DAYS` (90).
+
 Tables written but not read by any page, on purpose (GB-099): `vendor` (the parent row `vendor_price`'s foreign key needs; prices come from `vendor_price`), `ingest_rejection` (one row per rejected import row with its reason: the record that nothing was dropped silently; the last 7 days are summarised on Settings → Data quality) and `recipe_difficulty_obs` (the skill colour the game showed for a recipe at a skill: evidence for checking recipe bands). Migration 10 dropped demand v1 (`demand_daily`, `demand_repo_daily`, emptied on every maintenance pass) and the never-written `crafting_session`, `market_recommendation` and `loot_event` (each only when empty). `farm_location` is kept: `loot_table_entry` and `farming_session` reference it.
 
 `ingest_batch.scope` (`all`/`items`/`commodities`/`item-list`) records what a scan claims to cover. An item missing from a newer **complete** batch **of the same source and scope** is treated as possibly sold out. Targeted searches (`item-list`) never imply that.
@@ -57,7 +70,7 @@ Confidence = reliability × sample factor × depth (thin market 0.5) × age fact
 blizzard_api 2h · addon/ahfyi 6h · csv/json/manual 24h. A stale price is returned as `value=None` with `last_value` filled in and a note. It is never presented as live.
 
 ## Import formats
-**CSV** (UTF-8, header row). Required: `item_id, quantity, unit_buyout`. Optional: `variant, item_level, bid, time_left, auction_ref, listing_count`. Money accepts copper or `1g 2s 3c`.
+**CSV** (UTF-8, header row). Required: `item_id, quantity, unit_buyout`. Optional: `variant, item_level, bid, time_left, auction_ref, listing_count`; JSON also `stack_buyout` (the exact stack total, GI-065). Money accepts copper or `1g 2s 3c`.
 
 **JSON**
 ```json

@@ -13,7 +13,7 @@ from typing import Iterable, Protocol
 
 from ..markets import Market
 from ..market.prefetch import NOT_COVERED as _NOT_COVERED
-from ..models import SOURCE_RELIABILITY, BatchResult, ObservationIn, Rejection
+from ..models import SOURCE_RELIABILITY, BatchResult, ObservationIn, Rejection, exact_row
 from . import seeds
 from .app_repo import AppRepoMixin
 
@@ -104,11 +104,32 @@ def _m10_drop_unused_tables(repo, sql: str) -> None:
     c.commit()
 
 
+# GI-112: display names from outside the app are stored as plain text since this version (models.clean_name at
+# every import). Names stored before keep their WoW markup until this step cleans them, once, in place; only
+# rows whose name has a '|' or a control character change (a backup is taken first, as for every step).
+PLAIN_NAME_TABLES = ("item", "catalog_item", "recipe", "recipe_catalog", "vendor", "npc_level", "world_position")
+
+
+def _m11_plain_names(repo, sql: str) -> None:
+    from ..models import clean_name
+    c = repo.conn
+    names = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    c.execute("BEGIN IMMEDIATE")
+    for t in PLAIN_NAME_TABLES:
+        if t not in names or "name" not in {r[1] for r in c.execute(f"PRAGMA table_info({t})")}:
+            continue
+        rows = c.execute(f"SELECT rowid, name FROM {t} WHERE instr(name, '|') > 0 OR name GLOB ?",
+                         ("*[" + "".join(chr(i) for i in range(1, 32)) + "]*",)).fetchall()
+        c.executemany(f"UPDATE {t} SET name=? WHERE rowid=?", [(clean_name(n), rid) for rid, n in rows])
+    c.commit()
+
+
 MIGRATIONS = [
     (7, "addon_diagnostic: one row per check", _m7_addon_diagnostic_unique),
     (8, "character: guid + realm identity", _m8_character_identity),
     (9, "own_auction: explicit unit price", _m9_own_auction_unit),
     (10, "drop unused tables (demand v1, never-written orphans)", _m10_drop_unused_tables),
+    (11, "plain-text display names (WoW markup removed, GI-112)", _m11_plain_names),
 ]
 LATEST_VERSION = max(v for v, *_ in MIGRATIONS)
 
@@ -815,10 +836,10 @@ class SQLiteRepository(AppRepoMixin):
             if rows is not _NOT_COVERED:
                 return rows
         cur = self.conn.execute(
-            """SELECT source, observed_at, quantity, unit_buyout, listing_count, confidence, batch_id
+            """SELECT source, observed_at, quantity, unit_buyout, stack_buyout, listing_count, confidence, batch_id
                FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at>=? AND observed_at<?
                ORDER BY observed_at""", (market_id, item_key, since, until))
-        return [dict(r) for r in cur.fetchall()]
+        return [exact_row(dict(r)) for r in cur.fetchall()]
 
     def latest_snapshot_time(self, market_id: str, item_key: str, until: int) -> int | None:
         pf = _prefetch(self, market_id, item_key)

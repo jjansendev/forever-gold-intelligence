@@ -17,7 +17,7 @@ import io
 import json
 from typing import Any
 
-from ..models import ObservationIn, ParsedBatch, Rejection, TIME_LEFT_VALUES
+from ..models import ObservationIn, ParsedBatch, Rejection, TIME_LEFT_VALUES, unit_from_total
 
 MAX_JSON_BYTES = 64 * 1024 * 1024     # busiest Blizzard houses are ~9 MB; leave headroom
 MAX_CSV_ROWS = 2_000_000
@@ -81,14 +81,18 @@ def parse_blizzard_house(raw: bytes) -> ParsedBatch:
             ref = f"a{aid}"
             unit = num(a.get("unit_price"))
             buyout = num(a.get("buyout"))
-            if unit is None and buyout is not None:
+            total = None
+            if unit is None and buyout is not None and buyout <= 0:
+                unit = 0 if qty > 0 else None             # rejected as before (no positive price)
+            elif unit is None and buyout is not None:
                 # per-unit price from the stack buyout: a stack that doesn't divide evenly is floored to whole
-                # copper, silently (no flag or note; data-repo/fetch.py does the same, so both stay in parity).
-                # A non-positive quantity gives no unit price (GB-191: the old comment said it was flagged).
-                unit = buyout // qty if qty > 0 else None
+                # copper (at least 1c; data-repo/fetch.py floors too, so both stay in parity) and the exact
+                # total is kept in stack_buyout (GI-065). A non-positive quantity gives no unit price (GB-191).
+                unit = unit_from_total(buyout, qty) if qty > 0 else None
+                total = buyout if unit is not None else None
             tl = str(a.get("time_left") or "UNKNOWN").upper()
             append(ObservationIn(
-                item_id=item_id, quantity=qty, unit_buyout=unit, auction_ref=f"bz:{aid}",
+                item_id=item_id, quantity=qty, unit_buyout=unit, auction_ref=f"bz:{aid}", buyout_total=total,
                 variant=_blizzard_variant(item) if ("bonus_lists" in item or "modifiers" in item) else None,
                 bid=num(a.get("bid")),
                 time_left=tl if tl in TIME_LEFT_VALUES else "UNKNOWN",
@@ -190,8 +194,11 @@ def parse_json_observations(raw: bytes) -> ParsedBatch:
             if item_id is None or qty is None:
                 raise ValueError("item_id and quantity required")
             unit = _as_int(r.get("unit_buyout"))
+            total = _as_int(r.get("stack_buyout"))         # the exact stack total, when the source has one (GI-065)
+            if unit is None and total is not None:
+                unit = unit_from_total(total, qty)
             out.observations.append(ObservationIn(
-                item_id=item_id, quantity=qty, unit_buyout=unit,
+                item_id=item_id, quantity=qty, unit_buyout=unit, buyout_total=total if unit is not None else None,
                 auction_ref=str(r.get("auction_ref") or _entry_hash("json", item_id, r.get("variant"), unit, qty, i)),
                 variant=r.get("variant") or None, item_level=_as_int(r.get("item_level")),
                 bid=_as_int(r.get("bid")), time_left=str(r.get("time_left") or "UNKNOWN").upper(),
