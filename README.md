@@ -6,6 +6,8 @@ A personal gold-making intelligence platform for **World of Warcraft: Forever** 
 > Every push runs the Python tests (`core/tests`), the addon's Lua tests (`tools/luarun.py`), ruff and a mypy ratchet (`.github/workflows/ci.yml`).
 > All profit figures are *estimates* with stated assumptions. Nothing here guarantees profit.
 
+If Gold Intel helps you, you can [sponsor its development on GitHub](https://github.com/sponsors/jjansendev).
+
 ## What's in the box
 | Path | What |
 |---|---|

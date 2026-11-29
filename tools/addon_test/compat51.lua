@@ -8,7 +8,7 @@
 -- wrap at 2^63, 5.1 doubles round above 2^53). The in-client checklist covers those.
 if not _COMPAT51 then
   _COMPAT51 = { tostring = tostring, format = string.format, rep = string.rep, log = math.log,
-                xpcall = xpcall, load = load, select = select, unpack = table.unpack or unpack }
+                xpcall = xpcall, load = load, select = select, unpack = table.unpack or unpack, ipairs = ipairs }
 end
 local o = _COMPAT51
 
@@ -19,6 +19,15 @@ math.type, math.tointeger, math.ult = nil, nil, nil
 string.pack, string.unpack, string.packsize = nil, nil, nil
 coroutine.isyieldable, coroutine.close = nil, nil
 utf8, bit32, rawlen = nil, nil, nil
+
+-- ipairs needs a table in 5.1 ("bad argument #1 to 'ipairs' (table expected, got string)"); 5.4 walks
+-- anything indexable, so ipairs("text") quietly does nothing there (found by CI on real 5.1)
+ipairs = function(t)
+  if type(t) ~= "table" then
+    error("bad argument #1 to 'ipairs' (table expected, got " .. (t == nil and "no value" or type(t)) .. ") [Lua 5.1]", 2)
+  end
+  return o.ipairs(t)
+end
 
 -- load() takes a function in 5.1 (loadstring takes the string)
 load = function(chunk, name, ...)

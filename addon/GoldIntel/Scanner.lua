@@ -339,11 +339,13 @@ end)
 ns.on("PLAYER_LOGIN", function()
   C_Timer.After(5, function()
     local items = GoldIntelDB.items
-    local scans = GoldIntelDB.scans or {}
+    local scans = type(GoldIntelDB.scans) == "table" and GoldIntelDB.scans or {}
     for i = math.max(1, #scans - 1), #scans do                      -- newest two scans only: cheap at login
       local sc = scans[i]
-      for _, row in ipairs(sc and sc.entries or {}) do
-        local id = tonumber(string.match(row, "^(%d+),"))
+      -- saved data can be from a newer addon (read-only mode, GB-146) or damaged: only tables of strings
+      local entries = type(sc) == "table" and type(sc.entries) == "table" and sc.entries or {}
+      for _, row in ipairs(entries) do
+        local id = type(row) == "string" and tonumber(string.match(row, "^(%d+),"))
         if id and not (items[id] and items[id].name) then ns.queueName(id) end
       end
     end
