@@ -75,3 +75,33 @@ def test_older_save_does_not_overwrite_newer_character_facts(tmp_path):
     import_export(repo, sv([(G1, info % (61, "WARRIOR"))], saved=1795700000))
     assert repo.one("SELECT level FROM character WHERE guid=?", (G1,))["level"] == 61
     repo.close()
+
+
+def test_auctions_place_is_dated_by_the_older_house(tmp_path):
+    """GB-078 (INT-015): the auctions place was stamped now while including the other house's old snapshot."""
+    repo = SQLiteRepository(str(tmp_path / "e.db"))
+    info = '["name"] = "Jarragar", ["faction"] = "Horde", ["region"] = "us"'
+    extra = ('["owned"] = { ["n"] = { ["t"] = 1795000000, ["list"] = {}, ["items"] = { [2589] = 5 } }, '
+             '["f"] = { ["t"] = 1795600000, ["list"] = {}, ["items"] = { [2592] = 2 } } }, '
+             '["inventory"] = { ["auctions"] = { ["t"] = 1795600000, ["items"] = { [2589] = 5, [2592] = 2 } } }')
+    data = (f'GoldIntelDB = {{ ["schema"] = 2, ["accountKey"] = "a", ["savedAt"] = 1795600100, ["characters"] = {{ '
+            f'["{G1}"] = {{ ["info"] = {{ {info} }}, {extra} }} }} }}').encode()
+    import_export(repo, data)
+    t = repo.one("SELECT MAX(observed_at) t FROM inventory_snapshot WHERE location='auctions'")["t"]
+    assert t == 1795000000 * 1000
+    repo.close()
+
+
+def test_a_reset_of_the_addons_saved_data_is_detected(tmp_path):
+    """GB-145 (INT-018): two account keys for one WTF account; the app said nothing."""
+    from goldintel.companion.importer import ACCOUNT_RESET_SETTING
+    repo = SQLiteRepository(str(tmp_path / "f.db"))
+    info = '["name"] = "Jarragar", ["faction"] = "Horde", ["region"] = "us"'
+    one = sv([(G1, info)]).replace(b'"a"', b'"6b072ea0-0"')
+    two = sv([(G1, info)], saved=1795700000).replace(b'"a"', b'"6b0735b2-0"')
+    assert not any("reset" in w for w in import_export(repo, one).warnings)
+    rep = import_export(repo, two)
+    assert any("was reset" in w for w in rep.warnings)
+    assert repo.get_setting(ACCOUNT_RESET_SETTING)["old"] == ["6b072ea0-0"]
+    assert not any("reset" in w for w in import_export(repo, two).warnings)       # said once
+    repo.close()

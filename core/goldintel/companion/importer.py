@@ -444,6 +444,7 @@ def _import_all(tx: _Atomic, ctx: _Ctx, db: dict) -> None:
                                        "faction": (_s(info.get("faction"), 20) or "").lower() or None,
                                        "realm": info.get("realm") if isinstance(info.get("realm"), str) else None,
                                        "name": info.get("name")}
+    _note_account_reset(ctx, chars)
     for key, c in (chars.items() if isinstance(chars, dict) else []):
         if not isinstance(c, dict) or not isinstance(c.get("info"), dict):
             continue
@@ -488,6 +489,37 @@ def _import_all(tx: _Atomic, ctx: _Ctx, db: dict) -> None:
     if rep.dropped_values:
         rep.warnings.append("bad values: " + ", ".join(f"{n} {k}" for k, n in rep.dropped_values.items())
                             + " could not be read (not a finite number, too large, or an invalid key) and were left out")
+
+
+ACCOUNT_OF_SETTING = "account.of_character"    # {character GUID: accountKey it was last saved under}
+ACCOUNT_RESET_SETTING = "account.reset"         # the last detected reset: {"at", "new", "old", "characters"}
+
+
+def _note_account_reset(ctx: _Ctx, chars) -> None:
+    """GB-145: a character that was saved under another account key now comes with a new one: the addon's
+    GoldIntelDB was reset (or replaced), so what only the game kept (mail already recorded, cart
+    counters, queued requests) is gone. Said in the warnings and kept for the dashboard."""
+    if not ctx.account or not isinstance(chars, dict):
+        return
+    seen = dict(ctx.repo.get_setting(ACCOUNT_OF_SETTING) or {})
+    moved, old_keys = [], set()
+    for key in chars:
+        g = str(key)
+        if not g.startswith("Player-"):
+            continue
+        prev = seen.get(g)
+        if prev and prev != ctx.account:
+            moved.append(g)
+            old_keys.add(prev)
+        seen[g] = ctx.account
+    if moved:
+        ctx.rep.warnings.append(f"the addon's saved data was reset: {len(moved)} character(s) last saved under account "
+                                f"key {', '.join(sorted(old_keys))[:60]} now come with {ctx.account}; mail it had "
+                                "recorded, cart counts and queued requests in game may be lost")
+        ctx.repo.set_setting(ACCOUNT_RESET_SETTING, {"at": now_ms(), "new": ctx.account, "old": sorted(old_keys),
+                                                     "characters": len(moved)})
+    if seen != (ctx.repo.get_setting(ACCOUNT_OF_SETTING) or {}):
+        ctx.repo.set_setting(ACCOUNT_OF_SETTING, dict(list(seen.items())[-500:]))
 
 
 def _skip(ctx: _Ctx, sc: dict) -> None:
@@ -1120,6 +1152,14 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
             if t is None:
                 missing("inventory")
                 continue
+            if loc == "auctions":
+                # GB-078: "auctions" is both houses' auctions together, stamped when one house was read;
+                # the other house's part may be days old. Its time is the older of the houses that hold
+                # some (c.owned[n|f].t), so the stale part isn't counted as held now
+                for h in (_as_dict(c.get("owned")) or {}).values():
+                    ht = _t_ms(h.get("t")) if isinstance(h, dict) else None
+                    if ht and _as_dict(h.get("items")):
+                        t = min(t, ht)
             if inv_seen is None:
                 inv_seen = repo.get_setting("inventory.seen") or {}
             items = {int(i): int(q) for i, q in items_in.items() if _int(i) and _int(q, 0) > 0}
