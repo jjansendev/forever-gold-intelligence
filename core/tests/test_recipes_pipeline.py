@@ -233,3 +233,38 @@ def test_gold_intel_imports_the_built_catalog(rec, tmp_path):
     linen = repo.one("SELECT * FROM catalog_item WHERE item_id=2589")
     assert (linen["name"], linen["sell"], linen["class_id"], linen["buy"]) == ("Linen Cloth", 13, 7, None)
     repo.close()
+
+
+def test_equip_aura_amounts_from_effectbasepointsf(rec, capsys):
+    """GB-197 (LAST-005): this build's SpellEffect names the amount EffectBasePointsF (as the CREATE_ITEM
+    quantity read does); equip auras (ItemEffect TriggerType=1) were read from EffectBasePoints and
+    came out empty. The legacy column (+1 with die sides) stays the fallback; the log names the columns."""
+    def sparse(i):
+        r = {"ID": str(i), "Display_lang": "x", "OverallQualityID": "2", "ItemLevel": "30", "InventoryType": "5",
+             "Resistances_0": "0"}
+        for k in range(10):
+            r[f"StatModifier_bonusStat_{k}"], r[f"StatModifier_bonusAmount_{k}"] = "-1", "0"
+        return r
+    rows = [sparse(1), sparse(2)]
+    effects = [{"ID": "10", "SpellID": "500", "TriggerType": "1"}, {"ID": "11", "SpellID": "501", "TriggerType": "1"},
+               {"ID": "12", "SpellID": "502", "TriggerType": "0"}]                    # a use spell: not a stat
+    links = [{"ItemID": "1", "ItemEffectID": "10"}, {"ItemID": "1", "ItemEffectID": "11"}, {"ItemID": "2", "ItemEffectID": "12"}]
+    aura = {"DifficultyID": "0", "Effect": str(AURA), "EffectMiscValue_0": "0"}
+    t = {"ItemSparse": rows, "ItemEffect": effects, "ItemXItemEffect": links,
+         "SpellEffect": [{**aura, "SpellID": "500", "EffectAura": "54", "EffectBasePointsF": "1.0"},     # +1 % hit
+                         {**aura, "SpellID": "501", "EffectAura": "99", "EffectBasePointsF": "24"},      # +24 AP
+                         {**aura, "SpellID": "502", "EffectAura": "99", "EffectBasePointsF": "50"}]}
+    # CSV round trip, as wago.tools exports them (every value a string, header = union of keys)
+    t = {k: list(csv.DictReader(io.StringIO(as_csv(v)))) for k, v in t.items()}
+    cls = {1: (4, 3), 2: (4, 3)}
+    g, _ = rec.build_gear(t, {int(r["ID"]): r for r in t["ItemSparse"]}, cls)
+    assert g[1]["fx"] == {"hit": 1, "ap": 24}
+    assert "fx" not in g[2]
+    out = capsys.readouterr().out
+    assert "SpellEffect columns:" in out and "EffectBasePointsF" in out and "amount from: EffectBasePointsF" in out
+    # an older export: EffectBasePoints, +1 when there are die sides
+    legacy = {"ItemSparse": t["ItemSparse"], "ItemEffect": t["ItemEffect"], "ItemXItemEffect": t["ItemXItemEffect"],
+              "SpellEffect": [{**aura, "SpellID": "500", "EffectAura": "54", "EffectBasePoints": "0", "EffectDieSides": "1"},
+                              {**aura, "SpellID": "501", "EffectAura": "99", "EffectBasePoints": "24", "EffectDieSides": "0"}]}
+    g2, _ = rec.build_gear(legacy, {int(r["ID"]): r for r in t["ItemSparse"]}, cls)
+    assert g2[1]["fx"] == {"hit": 1, "ap": 24}
