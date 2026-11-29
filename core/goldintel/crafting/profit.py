@@ -10,41 +10,10 @@ from dataclasses import dataclass
 from ..fees import FeeModel, quote
 from ..fees import cut_rate as _cut_rate
 from ..money import format_copper
+# Reagent, Output and Recipe are plain data the DB layer builds too (db/app_repo.recipes): they live in
+# models.py since GI-057 (P4-07) and keep their names here.
+from ..models import Output, Reagent, Recipe  # noqa: F401
 from .valuation import PricePoint, PriceProvider
-
-
-@dataclass(frozen=True)
-class Reagent:
-    item_id: int
-    quantity: int
-
-
-@dataclass(frozen=True)
-class Output:
-    item_id: int
-    qty_min: int
-    qty_max: int
-    qty_expected: float | None = None    # verified expected yield; None -> midpoint (flagged)
-
-    def expected(self) -> tuple[float, str | None]:
-        if self.qty_expected is not None:
-            return self.qty_expected, None
-        if self.qty_min == self.qty_max:
-            return float(self.qty_min), None
-        return (self.qty_min + self.qty_max) / 2, (
-            f"item {self.item_id}: expected yield unverified; using midpoint of {self.qty_min}-{self.qty_max}")
-
-
-@dataclass(frozen=True)
-class Recipe:
-    recipe_id: int
-    name: str
-    profession: str
-    reagents: tuple[Reagent, ...]
-    outputs: tuple[Output, ...]
-    required_skill: int | None = None
-    source: str = "unknown"
-    verification: str = "unverified"
 
 
 @dataclass

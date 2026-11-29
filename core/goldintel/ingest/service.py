@@ -122,7 +122,7 @@ class IngestService:
                     raise
                 return BatchResult(existing, 0, 0, 0, True, "duplicate")
         if res.batch_id and not res.duplicate_batch and hasattr(self.repo, "conn"):
-            from ..writer import defer_snapshot_pairing
+            from ..market.pairing import defer_snapshot_pairing
             if defer_snapshot_pairing(self.repo, res.batch_id):     # after the commit, on the job thread (P4-01)
                 return res
             try:

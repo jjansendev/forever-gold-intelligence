@@ -128,18 +128,18 @@ def rebuild_pending(repo, *, chunk: int = 200, turn=None) -> int:
     import contextlib
     turn = turn or (lambda what: contextlib.nullcontext())
     done = 0
-    svc = None
+    h = None
     while True:
         todo = [(r["market_id"], r["item_key"], int(r["day"])) for r in repo.query(
             "SELECT market_id, item_key, day FROM rekey_pending ORDER BY market_id, item_key, day LIMIT ?", (chunk,))]
         if not todo:
             return done
-        if svc is None:
-            from ..services import Services
-            svc = Services(repo)
+        if h is None:
+            from ..market.history import HistoryService      # the rollups only (was Services(repo).h; GI-057)
+            h = HistoryService(repo)
         with turn("rekey variants: daily prices"):
             for m, k, d in todo:
-                svc.h.rollup_day(m, k, d)
+                h.rollup_day(m, k, d)
             repo.conn.executemany("DELETE FROM rekey_pending WHERE market_id=? AND item_key=? AND day=?", todo)
             repo.commit()
         done += len(todo)

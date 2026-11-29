@@ -75,3 +75,38 @@ class BatchResult:
     duplicate_batch: bool
     status: str
     rejections: list[Rejection] = field(default_factory=list)
+
+
+# ── recipes (crafting/profit.py re-exports these; db/app_repo.recipes builds them) ─────────────
+@dataclass(frozen=True)
+class Reagent:
+    item_id: int
+    quantity: int
+
+
+@dataclass(frozen=True)
+class Output:
+    item_id: int
+    qty_min: int
+    qty_max: int
+    qty_expected: float | None = None    # verified expected yield; None -> midpoint (flagged)
+
+    def expected(self) -> tuple[float, str | None]:
+        if self.qty_expected is not None:
+            return self.qty_expected, None
+        if self.qty_min == self.qty_max:
+            return float(self.qty_min), None
+        return (self.qty_min + self.qty_max) / 2, (
+            f"item {self.item_id}: expected yield unverified; using midpoint of {self.qty_min}-{self.qty_max}")
+
+
+@dataclass(frozen=True)
+class Recipe:
+    recipe_id: int
+    name: str
+    profession: str
+    reagents: tuple[Reagent, ...]
+    outputs: tuple[Output, ...]
+    required_skill: int | None = None
+    source: str = "unknown"
+    verification: str = "unverified"

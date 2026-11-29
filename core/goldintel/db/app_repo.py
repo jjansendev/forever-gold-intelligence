@@ -228,7 +228,7 @@ class AppRepoMixin:
                               [(recipe_id, i, a, b) for i, a, b in outputs])
 
     def recipes(self, profession_id: int | None = None) -> list:
-        from ..crafting.profit import Output, Reagent, Recipe
+        from ..models import Output, Reagent, Recipe
         rows = self.query("SELECT r.*, p.name AS profession FROM recipe r JOIN profession p USING (profession_id)"
                           + (" WHERE r.profession_id=?" if profession_id else "") + " ORDER BY r.recipe_id",
                           (profession_id,) if profession_id else ())
