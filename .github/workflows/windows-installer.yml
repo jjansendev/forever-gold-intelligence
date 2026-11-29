@@ -96,7 +96,7 @@ jobs:
         run: |
           pyinstaller --noconfirm --clean --windowed --name GoldIntel --icon windows/icon.ico `
             --paths core --paths windows `
-            --collect-submodules goldintel --collect-data goldintel --hidden-import _version `
+            --collect-submodules goldintel --collect-data goldintel --collect-data tzdata --hidden-import _version `
             --add-data "web;web" --add-data "addon/GoldIntel;addon/GoldIntel" `
             windows/goldintel_win.py
 

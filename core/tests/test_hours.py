@@ -19,7 +19,13 @@ from goldintel.markets import canonical_market
 H = 3_600_000
 DAY = 86_400_000
 M = "forever.us.pvp.horde"
-TORONTO = ZoneInfo("America/Toronto")
+try:
+    TORONTO = ZoneInfo("America/Toronto")
+except Exception:  # noqa: BLE001 - Windows without the tzdata package: no IANA zone database
+    TORONTO = None
+# These tests bucket by a real DST zone. Without zone data (Windows without `tzdata`) they skip rather than
+# breaking collection; the Windows build installs and bundles tzdata (windows/requirements-build.in).
+pytestmark = pytest.mark.skipif(TORONTO is None, reason="no IANA time-zone data (pip install tzdata)")
 # 2026-11-28 18:00 UTC (after Toronto's 1 Nov switch back to standard time, UTC-5)
 NOW = int(dt.datetime(2026, 11, 28, 18, tzinfo=dt.timezone.utc).timestamp() * 1000)
 
