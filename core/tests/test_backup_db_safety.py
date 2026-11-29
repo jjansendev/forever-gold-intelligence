@@ -606,6 +606,7 @@ def test_gb023_a_setting_written_during_compact_waits_instead_of_failing(tmp_pat
         r.close()
 
 
+@pytest.mark.perf
 def test_gb023_vacuum_waits_for_worker_cycles_in_flight(monkeypatch):
     from goldintel import supervisor
     from goldintel.writer import WriterQueue
@@ -655,6 +656,7 @@ def test_gb098_user_writes_go_through_the_retried_write_path(tmp_path, monkeypat
 
 
 # ── 5.2 writer fairness and diagnostics ─────────────────────────────────────
+@pytest.mark.perf
 def test_gb043_a_long_job_yields_to_a_writer_of_its_own_priority():
     """repro_writer_starve.py: a BACKGROUND writer waited 9.7 s behind a 10 s job."""
     from goldintel.writer import BACKGROUND, WriterQueue

@@ -492,8 +492,8 @@ def before_migrate(repo) -> dict | None:
             if _is_file_db(getattr(repo, "path", ":memory:")):
                 _write_status(repo.path, pre_migrate_skipped={
                     "at": int(time.time() * 1000), "state": "error", "detail": str(e)[:200]})
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            log.warning("pre-migration backup: couldn't record the flag: %s", exc)
         return {"state": "error", "detail": str(e)[:200]}
 
 

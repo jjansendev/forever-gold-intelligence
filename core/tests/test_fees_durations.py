@@ -167,6 +167,7 @@ def test_deposits_keyed_by_code_with_the_hours_believed():
 
 def test_old_hours_keyed_deposits_migrate_to_codes_and_are_kept():
     repo = SQLiteRepository()
+    repo.conn.execute("DROP TABLE auction_deposit")      # schema.sql creates the new layout now (GB-094): an old DB had this
     repo.conn.execute("""CREATE TABLE auction_deposit (market_id TEXT NOT NULL, item_id INTEGER NOT NULL,
         quantity INTEGER NOT NULL, duration_h INTEGER NOT NULL, deposit INTEGER NOT NULL, source TEXT NOT NULL,
         observed_at INTEGER NOT NULL, PRIMARY KEY (market_id, item_id, quantity, duration_h, source))""")

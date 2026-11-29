@@ -399,8 +399,9 @@ class SQLiteRepository(AppRepoMixin):
                 from .. import backup as _bk
                 if _bk.read_status(self.path).get("allow_unprotected_migrate"):
                     _bk.allow_unprotected_migrate(self.path, False)   # a one-time choice
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                import logging
+                logging.getLogger("goldintel.db").warning("couldn't clear the migrate-without-backup choice: %s", e)
 
     def _convert_legacy_deposits(self) -> None:
         """market/deposits.py's hours-keyed layout (before GI-015) is converted here, during the
