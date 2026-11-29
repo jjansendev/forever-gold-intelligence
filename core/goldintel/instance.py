@@ -1,9 +1,9 @@
 """One server per database, atomically (GB-020, GB-022).
 
-`<db>.pid` is opened and locked (`fcntl.flock` on macOS/Linux, `msvcrt.locking` on Windows) before
-any start-up step touches the database: the post-update guard, a pending restore, the start-up
-check, the migration. The lock is held for the life of the process (the OS releases it when the
-process ends, however it ends), so exactly one of two simultaneous starts gets it; the other
+`<db>.pid` is opened and locked (`fcntl.flock` on macOS/Linux, `msvcrt.locking` on Windows, on a byte
+past the pid so it stays readable) before any start-up step touches the database: the post-update
+guard, a pending restore, the start-up check, the migration. The lock is held for the life of the
+process (the OS releases it when the process ends, however it ends), so exactly one of two simultaneous starts gets it; the other
 reads the pid written there and says "already running" without touching the pidfile or the
 database. A stale pidfile (the process is gone) is simply locked again by the next start.
 
@@ -24,12 +24,32 @@ def pidfile(db: str) -> Path:
     return p.with_name(p.name + ".pid")
 
 
+# Windows byte-range locks are mandatory: a lock on the pid itself (byte 0) made the pid unreadable to
+# every other process (the "already running" check, the launcher's restart). The lock sits on one byte
+# far past the end of the file instead (allowed by LockFile), so the pid stays readable.
+_WIN_LOCK_AT = 1 << 30
+
+
+def _win_lock(fd: int, at: int, mode: int) -> None:
+    import msvcrt
+    os.lseek(fd, at, os.SEEK_SET)
+    try:
+        msvcrt.locking(fd, mode, 1)                      # type: ignore[attr-defined]
+    finally:
+        os.lseek(fd, 0, os.SEEK_SET)
+
+
 def _lock_fd(fd: int) -> bool:
     try:
         if sys.platform == "win32":
             import msvcrt
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)       # type: ignore[attr-defined]
+            _win_lock(fd, _WIN_LOCK_AT, msvcrt.LK_NBLCK)  # type: ignore[attr-defined]
+            try:                                         # a server from before this change locks byte 0
+                _win_lock(fd, 0, msvcrt.LK_NBLCK)        # type: ignore[attr-defined]
+                _win_lock(fd, 0, msvcrt.LK_UNLCK)        # type: ignore[attr-defined]
+            except OSError:
+                _win_lock(fd, _WIN_LOCK_AT, msvcrt.LK_UNLCK)  # type: ignore[attr-defined]
+                return False
         else:
             import fcntl
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -88,8 +108,7 @@ def locked_by_other(db: str) -> bool:
             return True
         if sys.platform == "win32":
             import msvcrt
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)       # type: ignore[attr-defined]
+            _win_lock(fd, _WIN_LOCK_AT, msvcrt.LK_UNLCK)  # type: ignore[attr-defined]
         return False
     finally:
         os.close(fd)

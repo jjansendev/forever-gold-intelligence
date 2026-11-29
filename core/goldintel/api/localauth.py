@@ -34,6 +34,8 @@ import time
 import urllib.parse
 from pathlib import Path
 
+from .. import atomicfile
+
 FILE_NAME = "local-auth.key"
 LOGIN_PATH = "/auth/login"
 COOKIE_PREFIX = "gi_session_"           # + port: two copies on one computer don't overwrite each other
@@ -96,7 +98,7 @@ def load_or_create(db_path) -> str:
     if read_secret(db_path):                      # another process won the race: use its secret
         tmp.unlink(missing_ok=True)
         return read_secret(db_path) or new
-    os.replace(tmp, p)
+    atomicfile.replace(tmp, p)
     return read_secret(db_path) or new
 
 
@@ -219,7 +221,7 @@ def write_launch_page(db_path, port: int = 8765) -> Path | None:
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(page)
     _private(tmp)
-    os.replace(tmp, out)
+    atomicfile.replace(tmp, out)
     return out
 
 
