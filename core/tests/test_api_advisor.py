@@ -142,8 +142,7 @@ def test_secrets_saved_outside_repo_and_never_returned(app, tmp_path, monkeypatc
         # saves leaked into every later test (and a later serve() started a real Blizzard sync)
         monkeypatch.setenv(k, "")
         monkeypatch.delenv(k)
-    import goldintel.api.server as srvmod
-    monkeypatch.setattr(srvmod, "start_background_sync", lambda db: None)
+    monkeypatch.setattr("goldintel.workers.sync.start_background_sync", lambda db: None)
     r = call(app, "POST", "/api/secrets", body={"name": "BLIZZARD_CLIENT_ID", "value": "0123456789abcdef0123456789abb421"})
     assert r["saved"]["set"] and r["saved"]["hint"] == "b421"
     call(app, "POST", "/api/secrets", body={"name": "BLIZZARD_CLIENT_SECRET", "value": "topsecretvalue123"})
@@ -272,7 +271,7 @@ def test_public_bind_requires_long_token(monkeypatch, db):
 
 
 def test_scheduled_sync_cycle(tmp_path):
-    from goldintel.api.server import sync_once
+    from goldintel.workers.sync import sync_once
     from goldintel.sources.blizzard import BlizzardClient
     from test_sources import FakeTransport, J  # noqa: E402
     routes = [("https://oauth.battle.net/token", J({"access_token": "t", "expires_in": 3600})),

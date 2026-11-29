@@ -163,8 +163,9 @@ def test_datafile_and_syncs_report_instead_of_raising_when_the_db_cannot_open(tm
     assert w.run_once()["state"] == "error" and w.quick_once()["state"] == "error"
     monkeypatch.setattr(hub, "SQLiteRepository", boom)
     assert hub.hub_sync_once(str(tmp_path / "x.db"))["state"] == "error"
-    monkeypatch.setattr(srv, "SQLiteRepository", boom)
-    assert "locked" in srv.sync_once(str(tmp_path / "x.db"))["error"]
+    from goldintel.workers import sync as wsync
+    monkeypatch.setattr(wsync, "SQLiteRepository", boom)
+    assert "locked" in wsync.sync_once(str(tmp_path / "x.db"))["error"]
 
 
 def test_status_and_version_publish_worker_heartbeats(db):

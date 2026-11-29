@@ -215,7 +215,7 @@ def test_own_sync_unmatched_house_is_skipped():
 
 
 def test_scheduled_sync_fetches_only_stale_own_houses(tmp_path):
-    from goldintel.api.server import sync_once
+    from goldintel.workers.sync import sync_once
     db = str(tmp_path / "own.db")
     repo = SQLiteRepository(db)
     _houses(repo, T, 30 * MIN, 2 * H)

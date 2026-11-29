@@ -79,7 +79,7 @@ def test_server_start_fixes_backup_modes(monkeypatch, tmp_path):
               "GOLDINTEL_MAINTENANCE", "GOLDINTEL_POSTCOMMIT", "GOLDINTEL_INDEX_BUILD", "GOLDINTEL_REKEY_VARIANTS",
               "GOLDINTEL_BACKFILLS", "GOLDINTEL_LOCK_WATCHDOG"):
         monkeypatch.setenv(k, "0")
-    monkeypatch.setattr(srvmod, "start_background_sync", lambda db: None)
+    monkeypatch.setattr("goldintel.workers.sync.start_background_sync", lambda db: None)
     db = str(tmp_path / "gi.db")
     srv = srvmod.serve(db, "127.0.0.1", 0)
     srv.server_close()

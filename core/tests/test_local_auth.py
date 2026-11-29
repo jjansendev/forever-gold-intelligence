@@ -36,7 +36,7 @@ def live(tmp_path, monkeypatch):
     monkeypatch.delenv("GOLDINTEL_API_TOKEN", raising=False)
     monkeypatch.setenv("GOLDINTEL_ENV_FILE", str(tmp_path / "settings.env"))
     monkeypatch.setenv("GOLDINTEL_NO_KEYCHAIN", "1")
-    monkeypatch.setattr(srvmod, "start_background_sync", lambda db: None)
+    monkeypatch.setattr("goldintel.workers.sync.start_background_sync", lambda db: None)
     db = str(tmp_path / "gi.db")
     srv = srvmod.serve(db, "127.0.0.1", 0)
     threading.Thread(target=srv.serve_forever, daemon=True).start()

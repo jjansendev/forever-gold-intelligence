@@ -131,15 +131,15 @@ def test_flip_strategy_is_settable_and_alerts_follow_it(app, monkeypatch):
 
 # ── GB-124 / APP-904: the scheduled sync's result reaches /api/status ──────────────────
 def test_status_carries_the_last_scheduled_sync(app, tmp_path, monkeypatch):
-    from goldintel.api import server as srv
     from goldintel.db.repository import SQLiteRepository
+    from goldintel.workers import sync as wsync
 
     def boom(*a, **k):
         raise RuntimeError("401 invalid client")
     import goldintel.sources.blizzard as bz
     monkeypatch.setattr(bz, "sync_auctions", boom)
     monkeypatch.setattr("goldintel.sources.hub.hub_is_fresh", lambda *a: False)
-    out = srv.sync_once(app.db_path, client=object())
+    out = wsync.sync_once(app.db_path, client=object())
     assert out == {"error": "401 invalid client"}
     app.release_thread()
     st = app.dispatch("GET", "/api/status", {"full": "0"}, b"")

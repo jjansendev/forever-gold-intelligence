@@ -135,7 +135,7 @@ Measured with `tools/make_perf_db.py` (2,500 items, two faction houses hourly wi
 - **Bounded memory**: request connections are closed after each request (16 MB page cache each); the response cache and the
   services memo are bounded by estimated bytes (96 MB / 64 MB).
 - **Switches**: every background worker can be turned off with its `GOLDINTEL_*` variable set to 0 (list in
-  `api/server.py` `WORKER_SWITCHES`); `GOLDINTEL_WARM_PROCESS=0` keeps the warmer in-process.
+  `workers/__init__.py` `WORKER_SWITCHES`); `GOLDINTEL_WARM_PROCESS=0` keeps the warmer in-process.
 
 ## 5. Security
 - The server binds to localhost. Any other bind requires `GOLDINTEL_API_TOKEN`, checked with a constant-time comparison. Requests are checked for the Host header and, for writes, the Origin/`Sec-Fetch-Site` (CSRF tests in `test_csrf.py`).

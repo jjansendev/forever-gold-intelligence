@@ -625,7 +625,8 @@ def test_compact_pauses_background_workers(tmp_path, monkeypatch):
 # ── warmer ──────────────────────────────────────────────────────────────────────
 @pytest.mark.perf  # wall-clock bound (GB-185)
 def test_warmer_debounces_pokes(tmp_path, monkeypatch):
-    from goldintel.api.server import App, CacheWarmer
+    from goldintel.api.server import App
+    from goldintel.workers.warmer import CacheWarmer
     w = CacheWarmer(App(str(tmp_path / "w.db")))
     w.DEBOUNCE_S, w.MAX_DELAY_S = 0.3, 2.0
     w.poke()
@@ -645,7 +646,8 @@ def test_warmer_debounces_pokes(tmp_path, monkeypatch):
 
 @pytest.mark.perf  # wall-clock bound (GB-185)
 def test_warmer_waits_for_the_dashboard_to_be_quiet(tmp_path):
-    from goldintel.api.server import App, CacheWarmer
+    from goldintel.api.server import App
+    from goldintel.workers.warmer import CacheWarmer
     w = CacheWarmer(App(str(tmp_path / "q.db")))
     w.QUIET_S = 0.1
     with App._active_lock:
@@ -686,11 +688,12 @@ def test_waiting_for_a_build_does_not_count_as_busy(tmp_path):
 
 
 def test_worker_switches_cover_every_background_worker():
-    from goldintel.api import server as srv
-    src = Path(srv.__file__).read_text()
+    from goldintel import workers
+    # the workers are started by workers/start.py (moved out of api/server.py, GI-057)
+    src = "".join(p.read_text() for p in sorted(Path(workers.__file__).parent.glob("*.py")))
     for name in ("GOLDINTEL_MAINTENANCE", "GOLDINTEL_BACKFILLS", "GOLDINTEL_LOCK_WATCHDOG", "GOLDINTEL_POSTCOMMIT",
                  "GOLDINTEL_INDEX_BUILD", "GOLDINTEL_WARM", "GOLDINTEL_SYNC", "GOLDINTEL_UPDATE_CHECK"):
-        assert name in srv.WORKER_SWITCHES and f'worker_enabled("{name}")' in src, name
+        assert name in workers.WORKER_SWITCHES and f'worker_enabled("{name}")' in src, name
 
 
 _CLOCK_KEYS = {"age", "age_s"}

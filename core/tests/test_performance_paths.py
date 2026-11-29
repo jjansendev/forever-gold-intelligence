@@ -76,7 +76,7 @@ def test_response_cache_invalidates_on_new_data_and_posts(tmp_path):
 
 
 def test_warmer_rebuilds_recent_pages_after_new_data(tmp_path):
-    from goldintel.api.server import CacheWarmer
+    from goldintel.workers.warmer import CacheWarmer
     db, repo, ing = setup(tmp_path)
     b = scan(ing, "forever.us.pvp.horde", NOW - H, range(1, 21), "a")
     Services(repo, clock=lambda: NOW).refresh_rollups(batch_ids=[b.batch_id])
@@ -117,7 +117,7 @@ def test_simultaneous_requests_compute_once(tmp_path):
 
 
 def test_warmer_seeds_default_pages_on_a_fresh_start(tmp_path):
-    from goldintel.api.server import CacheWarmer
+    from goldintel.workers.warmer import CacheWarmer
     db, repo, ing = setup(tmp_path)
     b = scan(ing, "forever.us.pvp.horde", NOW - H, range(1, 21), "a")
     Services(repo, clock=lambda: NOW).refresh_rollups(batch_ids=[b.batch_id])
@@ -322,7 +322,7 @@ def test_shared_page_results_refresh_on_new_data_settings_and_imports(tmp_path):
 def test_a_page_the_warmer_cannot_build_shows_in_its_status(tmp_path, monkeypatch):
     """GI-099: warm failures were logged at DEBUG only; now a warning and the warmer's last error."""
     from goldintel import supervisor
-    from goldintel.api.server import CacheWarmer
+    from goldintel.workers.warmer import CacheWarmer
     db, repo, ing = setup(tmp_path)
     b = scan(ing, "forever.us.pvp.horde", NOW - H, range(1, 21), "a")
     Services(repo, clock=lambda: NOW).refresh_rollups(batch_ids=[b.batch_id])

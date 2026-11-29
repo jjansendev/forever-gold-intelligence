@@ -820,7 +820,8 @@ def test_gb120_run_own_sync_now_runs_one_at_a_time(tmp_path, monkeypatch):
     db = make_db(tmp_path / "gi.db")
     gate = threading.Event()
     runs = []
-    monkeypatch.setattr(server, "sync_once", lambda path: runs.append(path) or gate.wait(5))
+    from goldintel.workers import sync as wsync
+    monkeypatch.setattr(wsync, "sync_once", lambda path: runs.append(path) or gate.wait(5))
     app = server.App(db)
     server.App.db_path = db
     try:

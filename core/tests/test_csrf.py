@@ -267,8 +267,7 @@ def test_500_detail_only_on_the_local_app():
 # ── the real App: the SEC-001 PoCs ──────────────────────────────────────────
 @pytest.fixture
 def real(db, monkeypatch):
-    import goldintel.api.server as srvmod
-    monkeypatch.setattr(srvmod, "start_background_sync", lambda db: None)
+    monkeypatch.setattr("goldintel.workers.sync.start_background_sync", lambda db: None)
     monkeypatch.setenv("GOLDINTEL_ENV_FILE", str(Path(db).parent / "settings.env"))
     monkeypatch.setenv("GOLDINTEL_NO_KEYCHAIN", "1")
     monkeypatch.delenv("GOLDINTEL_HUB", raising=False)

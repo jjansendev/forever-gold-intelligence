@@ -182,7 +182,7 @@ def test_missing_repo_reports_plainly(tmp_path, monkeypatch):
 
 
 def test_local_blizzard_sync_skipped_while_repo_is_fresh(tmp_path, monkeypatch):
-    from goldintel.api.server import sync_once
+    from goldintel.workers.sync import sync_once
     db = str(tmp_path / "gi.db")
     r = SQLiteRepository(db)
     r.set_setting("hub.last", {"state": "ok", "manifest_at": T0})

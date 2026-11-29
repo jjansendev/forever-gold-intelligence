@@ -25,6 +25,7 @@ from make_sample_db import build  # noqa: E402
 
 from goldintel import alerts, supervisor  # noqa: E402
 from goldintel.api import server as srv  # noqa: E402
+from goldintel.workers import sync as wsync  # noqa: E402
 from goldintel.companion import datafile  # noqa: E402
 from goldintel.db.repository import SQLiteRepository  # noqa: E402
 from goldintel.sources import hub  # noqa: E402
@@ -258,21 +259,21 @@ def test_datafile_loop_runs_and_survives_a_failed_cycle(db, tmp_path, monkeypatc
 
 # ── scheduled Blizzard sync ──────────────────────────────────────────────────────────────────────
 def test_background_sync_starts_only_with_keys_and_backs_off_on_errors(tmp_path, monkeypatch):
-    monkeypatch.setattr(srv, "_sync_thread", None)
+    monkeypatch.setattr(wsync, "_sync_thread", None)
     monkeypatch.delenv("BLIZZARD_CLIENT_ID", raising=False)
     monkeypatch.delenv("BLIZZARD_CLIENT_SECRET", raising=False)
-    assert srv.start_background_sync(str(tmp_path / "x.db")) is None          # no keys: nothing starts
+    assert wsync.start_background_sync(str(tmp_path / "x.db")) is None          # no keys: nothing starts
     monkeypatch.setenv("BLIZZARD_CLIENT_ID", "id")
     monkeypatch.setenv("BLIZZARD_CLIENT_SECRET", "secret")
     monkeypatch.setenv("GOLDINTEL_SYNC", "0")
-    assert srv.start_background_sync(str(tmp_path / "x.db")) is None          # switched off
+    assert wsync.start_background_sync(str(tmp_path / "x.db")) is None          # switched off
     monkeypatch.delenv("GOLDINTEL_SYNC")
     monkeypatch.setenv("GOLDINTEL_SYNC_MINUTES", "1")                         # clamped to 15
     cycles = []
-    monkeypatch.setattr(srv, "sync_once", lambda p: cycles.append(p) or {"error": "offline"})
+    monkeypatch.setattr(wsync, "sync_once", lambda p: cycles.append(p) or {"error": "offline"})
     got = capture_loop(monkeypatch, supervisor)
-    assert srv.start_background_sync(str(tmp_path / "x.db")) is not None
-    assert srv.start_background_sync(str(tmp_path / "x.db")) is srv._sync_thread  # at most once
+    assert wsync.start_background_sync(str(tmp_path / "x.db")) is not None
+    assert wsync.start_background_sync(str(tmp_path / "x.db")) is wsync._sync_thread  # at most once
     no_sleep_here(monkeypatch)
     waits = []
     worker = run_cycles(got[0][1], "sync-test", cycles=2, waits=waits)

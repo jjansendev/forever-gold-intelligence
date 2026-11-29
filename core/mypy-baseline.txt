@@ -17,23 +17,11 @@
 2 goldintel/api/server.py: [arg-type] Argument 2 to "_hours_trust" of "App" has incompatible type "str | None"; expected "str"
 1 goldintel/api/server.py: [arg-type] Argument 2 to "house_profile" has incompatible type "str | None"; expected "str"
 1 goldintel/api/server.py: [arg-type] Argument 2 to "item_profile" has incompatible type "str | None"; expected "str"
-1 goldintel/api/server.py: [assignment] Incompatible types in assignment (expression has type "AutoWatcher", variable has type "None")
-1 goldintel/api/server.py: [assignment] Incompatible types in assignment (expression has type "BackfillWorker", variable has type "None")
-1 goldintel/api/server.py: [assignment] Incompatible types in assignment (expression has type "CacheWarmer", variable has type "None")
-1 goldintel/api/server.py: [assignment] Incompatible types in assignment (expression has type "DataFileWorker", variable has type "None")
-1 goldintel/api/server.py: [assignment] Incompatible types in assignment (expression has type "EverlootWorker", variable has type "None")
-1 goldintel/api/server.py: [assignment] Incompatible types in assignment (expression has type "GuideFeedWorker", variable has type "None")
-1 goldintel/api/server.py: [assignment] Incompatible types in assignment (expression has type "HubWorker", variable has type "None")
-1 goldintel/api/server.py: [assignment] Incompatible types in assignment (expression has type "MaintenanceWorker", variable has type "None")
 1 goldintel/api/server.py: [assignment] Incompatible types in assignment (expression has type "RemoteControl", variable has type "None")
-1 goldintel/api/server.py: [assignment] Incompatible types in assignment (expression has type "UpdateChecker", variable has type "None")
-1 goldintel/api/server.py: [assignment] Incompatible types in assignment (expression has type "WarmProcess", variable has type "None")
 2 goldintel/api/server.py: [assignment] Incompatible types in assignment (expression has type "str", variable has type "None")
 1 goldintel/api/server.py: [attr-defined] "Event" has no attribute "error"
 1 goldintel/api/server.py: [attr-defined] "Event" has no attribute "result"
 1 goldintel/api/server.py: [attr-defined] "None" has no attribute "apply"
-8 goldintel/api/server.py: [attr-defined] "None" has no attribute "start"
-2 goldintel/api/server.py: [attr-defined] "type[App]" has no attribute "quest_worker"
 1 goldintel/api/server.py: [misc] Assignment to variable "e" outside except: block
 2 goldintel/api/server.py: [misc] Trying to read deleted variable "e"
 3 goldintel/api/server.py: [misc] callable? not callable
@@ -239,6 +227,17 @@
 2 goldintel/sources/house_match.py: [index] Value of type "dict[Any, Any] | None" is not indexable
 1 goldintel/sources/hub.py: [index] Value of type "Any | list[Any | None] | None" is not indexable
 1 goldintel/sources/questdb.py: [arg-type] Argument 1 to "group" of "Match" has incompatible type "str | None"; expected "str | int"
+1 goldintel/workers/start.py: [assignment] Incompatible types in assignment (expression has type "AutoWatcher", variable has type "None")
+1 goldintel/workers/start.py: [assignment] Incompatible types in assignment (expression has type "BackfillWorker", variable has type "None")
+1 goldintel/workers/start.py: [assignment] Incompatible types in assignment (expression has type "CacheWarmer", variable has type "None")
+1 goldintel/workers/start.py: [assignment] Incompatible types in assignment (expression has type "DataFileWorker", variable has type "None")
+1 goldintel/workers/start.py: [assignment] Incompatible types in assignment (expression has type "EverlootWorker", variable has type "None")
+1 goldintel/workers/start.py: [assignment] Incompatible types in assignment (expression has type "GuideFeedWorker", variable has type "None")
+1 goldintel/workers/start.py: [assignment] Incompatible types in assignment (expression has type "HubWorker", variable has type "None")
+1 goldintel/workers/start.py: [assignment] Incompatible types in assignment (expression has type "MaintenanceWorker", variable has type "None")
+1 goldintel/workers/start.py: [assignment] Incompatible types in assignment (expression has type "WarmProcess", variable has type "None")
+7 goldintel/workers/start.py: [attr-defined] "None" has no attribute "start"
+2 goldintel/workers/start.py: [attr-defined] "type[App]" has no attribute "quest_worker"
 1 goldintel/worth.py: [attr-defined] "object" has no attribute "get"
 1 goldintel/worth.py: [index] Unsupported target for indexed assignment ("object")
 1 goldintel/worth.py: [operator] Unsupported left operand type for + ("object")

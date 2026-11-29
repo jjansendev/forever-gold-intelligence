@@ -5,7 +5,8 @@ from __future__ import annotations
 
 from test_performance_paths import NOW, scan, setup
 
-from goldintel.api.server import App, CacheWarmer
+from goldintel.api.server import App
+from goldintel.workers.warmer import CacheWarmer
 from goldintel.services import Services
 
 H = 3_600_000
