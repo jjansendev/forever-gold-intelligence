@@ -58,7 +58,7 @@ def profile(cat: dict | None, *, variant: bool = False, ingame: dict | None = No
         if ingame:
             st = {}
             for k, v in ingame.items():
-                key = rules.INGAME_STAT.get(k, k)
+                key = rules.ingame_key(k, v)
                 st[key] = st.get(key, 0) + v
             ig_dps = st.pop("weapon_dps", None)
             if "armor" not in st and armor:

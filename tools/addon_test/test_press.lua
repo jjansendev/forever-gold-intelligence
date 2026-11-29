@@ -160,6 +160,10 @@ function T.forbidden_search_stops_quick_scan_and_is_recorded(ns)
   MOCK.forbid.SendSearchQuery = true
   press(ns.ah.quickStart)
   expect(ns.ah.quick == nil and GoldIntelDB.settings.quickScanBlocked, "quick scan stopped")
+  -- GB-125: and not offered again: the next Quick scan press sends nothing
+  local before = #MOCK.calls
+  press(ns.ah.quickStart)
+  expectEq(#MOCK.calls, before, "blocked: no new search")
   local b = GoldIntelDB.diagnostics.blocked
   expect(b and b[1].event == "ADDON_ACTION_FORBIDDEN" and b[1].fn:find("SendSearchQuery") and b[1].press, "recorded, during a press")
   expect(contains(MOCK.printed, "doesn't let addons search"), "explained")

@@ -593,6 +593,7 @@ function ui.menu(anchor, items, title)
     fill(menu, C.header)
     border(menu, C.border)
     menu:EnableMouse(true)
+    menu:SetClampedToScreen(true)          -- opened at the cursor near an edge: it stays on screen (GB-135)
     menu.rows = {}
     menu:SetScript("OnHide", function() if catcher then catcher:Hide() end end)
     ns.closeOnEscape(menu)

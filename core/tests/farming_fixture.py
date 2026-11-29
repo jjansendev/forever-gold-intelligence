@@ -169,21 +169,56 @@ def blizzard_snapshot(seed: int = 3) -> bytes:
     return json.dumps({"auctions": auctions}).encode()
 
 
+def next_snapshot(first: bytes, seed: int = 55) -> bytes:
+    """The same house a while later, as the real AH can produce it (GB-200): some auctions are gone (sold
+    out, cancelled or expired), some were partly bought (same id and unit price, smaller quantity), the
+    rest are unchanged, and new listings have new, higher ids. An auction never changes price or grows."""
+    r = random.Random(seed)
+    before = json.loads(first)["auctions"]
+    aid = max(a["id"] for a in before)
+    out = []
+    for a in before:
+        x = r.random()
+        if x < 0.2:
+            continue                                                  # gone
+        a = dict(a)
+        if x < 0.45 and a["quantity"] > 1:
+            a["quantity"] -= r.randint(1, a["quantity"] - 1)          # partly bought
+        out.append(a)
+    for iid, p in PRICES.items():
+        for _ in range(r.randint(1, 3)):                              # fresh listings
+            aid += 1
+            out.append({"id": aid, "item": {"id": iid}, "quantity": r.choice([5, 10, 20]),
+                        "unit_price": int(p * r.uniform(0.95, 1.25)), "time_left": "VERY_LONG"})
+    return json.dumps({"auctions": out}).encode()
+
+
+def _market(market_id: str):
+    """canonical_market() for a market id such as forever.us.pvp.horde (or forever.us.pvp.r-<realm>.alliance)."""
+    from goldintel.markets import canonical_market
+    parts = market_id.split(".")
+    realm = parts[3][2:] if len(parts) == 5 and parts[3].startswith("r-") else None
+    m = canonical_market(parts[1], parts[2], parts[-1], realm)
+    if m.market_id != market_id:
+        raise ValueError(f"not a canonical market id: {market_id!r}")
+    return m
+
+
 def load(repo, now_ms: int, market: str = HORDE) -> dict:
-    """Everything above into `repo` (addon import, Everloot feeds, one Blizzard snapshot of `market`)."""
+    """Everything above into `repo` (addon import, Everloot feeds, two Blizzard snapshots of `market`: the
+    second one 1 h 50 min after the first, derived from it as the real AH would change it)."""
     from goldintel.companion.importer import import_export
     from goldintel.ingest.service import IngestService
-    from goldintel.markets import canonical_market
     from goldintel.sources.community import save_drop_rates, save_world_records
     if repo.get_market(market) is None:
-        repo.upsert_market(canonical_market("us", "pvp", "horde"))
+        repo.upsert_market(_market(market))              # the market asked for (it used to be horde always)
     rep = import_export(repo, addon_export(now_ms // 1000), default_ruleset="pvp")
     counts = {"vendor": 0, "npc_sighting": 0, "object_sighting": 0, "map_bounds": 0, "skipped": 0}
     save_world_records(repo, everloot_world(now_ms), counts)
     rates = save_drop_rates(repo, everloot_drops())
     repo.commit()
     ing = IngestService(repo, clock=lambda: now_ms)
-    for back in (2 * 3_600_000, 600_000):
-        ing.import_bytes("blizzard_api", blizzard_snapshot(seed=back % 97), market_id=market,
-                         observed_at=now_ms - back, scope="commodities")
+    first = blizzard_snapshot(seed=(2 * 3_600_000) % 97)
+    for back, doc in ((2 * 3_600_000, first), (600_000, next_snapshot(first))):   # paired for demand
+        ing.import_bytes("blizzard_api", doc, market_id=market, observed_at=now_ms - back, scope="commodities")
     return {"import": rep, "everloot": counts, "rates": rates}

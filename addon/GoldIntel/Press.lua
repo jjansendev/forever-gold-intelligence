@@ -28,7 +28,6 @@ function ns.pressed(fn)
   end
 end
 
-function ns.inPress() return P.depth > 0 end
 -- true when this press may still send its one AH request
 function ns.canRequest() return P.depth > 0 and P.token end
 
@@ -40,6 +39,13 @@ function ns.ahRequest(what, fn, ...)
     return false, P.lastRefusal.why, true
   end
   if type(fn) ~= "function" then return false, "not available on this client", false end
+  -- the AH's outgoing-message throttle (GB-089): a request it isn't ready for would be dropped (and the
+  -- action would wait 15 s for nothing). Refused as "busy", the press's request isn't spent: press again.
+  if not ns.ahReady() then
+    P.refused = P.refused + 1
+    P.lastRefusal = { what = what, why = "busy", t = GetTime() }
+    return false, "busy", true
+  end
   P.token = false
   P.sent = P.sent + 1
   P.perPress[P.id] = (P.perPress[P.id] or 0) + 1
@@ -53,6 +59,18 @@ function ns.ahRequest(what, fn, ...)
   -- the client raised FORBIDDEN / BLOCKED while we called it: the request didn't go
   if P.blockedCall == seq then return false, "blocked by the client", false end
   return true, unpack(r, 2)
+end
+
+-- Abandon a commodity quote the addon itself asked for (GB-090): C_AuctionHouse.CancelCommoditiesPurchase
+-- sends no search, post, cancel or buy; it only releases the quote a press started. It may run outside a press
+-- for that alone (the price went up past your max, no answer in time, the AH closed), once per quote, and is
+-- counted for /gi diag apart from the requests. Nothing else may use this path.
+function ns.releaseQuote(why)
+  local A = C_AuctionHouse
+  if not (A and A.CancelCommoditiesPurchase) then return false end
+  P.released = (P.released or 0) + 1
+  P.lastRelease = { why = why, t = GetTime(), press = P.depth > 0 or nil }
+  return (pcall(A.CancelCommoditiesPurchase))
 end
 
 -- The AH's own outgoing-message throttle (feature-detected).

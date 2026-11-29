@@ -7,12 +7,14 @@ local _, ns = ...
 
 local THROTTLE = 15 * 60
 local TIMEOUT = 90
+local LATE_WINDOW = 5 * 60    -- an answer this soon after a timeout is still read as that scan (GB-083)
 -- Neutral (Blackwater) houses: Gadgetzan, Booty Bay, Everlook. 15% cut instead of 5%.
 local NEUTRAL_TOWNS = { ["Gadgetzan"] = true, ["Booty Bay"] = true, ["Everlook"] = true }
 
 ns.scan = { state = "idle", progress = 0, total = 0, message = "" }
 local S = ns.scan
 local current, timeoutHandle
+local timedOut                -- { scan = the record stored as failed, at = time } after a timeout
 
 local function setState(state, message)
   S.state, S.message = state, message or ""
@@ -138,6 +140,7 @@ function ns.startScan(auto)
     entries = {}, status = "requesting", rowErrors = 0, skipped = 0, me = UnitName("player"),
     seen = {}, mult = {}, listings = 0,      -- merging identical rows (not saved: cleared in finish)
   }
+  timedOut = nil
   local house = ns.detectHouse()
   current.neutral = house.neutral
   current.houseBy = house.by
@@ -149,8 +152,19 @@ function ns.startScan(auto)
   end
   setState("requesting", "Waiting for the server…")
   timeoutHandle = C_Timer.NewTimer(TIMEOUT, function()
-    if S.state == "requesting" then finish("failed", "No response from the server (timeout)") end
+    if S.state == "requesting" then
+      timedOut = { scan = current, at = ns.now() }
+      finish("failed", "No response from the server (timeout)")
+    end
   end)
+end
+
+-- Logout or /reload while a full scan is being read: keep the rows read so far as a partial scan
+-- (Core.lua calls this at PLAYER_LOGOUT, GB-033). Nothing to keep while still waiting for the server.
+function ns.scanSavePartial(why)
+  if not current or S.state ~= "receiving" then return false end
+  finish("partial", string.format("%s at row %d of %d", why or "Stopped", S.progress or 0, S.total or 0))
+  return true
 end
 
 -- A plain, non-secret number (secret values can't be compared or formatted by addons).
@@ -252,8 +266,31 @@ local function processBatch(i, total)
   end
 end
 
+-- A late answer (after the timeout): the server did answer, so its throttle is running; within
+-- LATE_WINDOW at the same open AH it is read as the scan that timed out, whose empty "failed" record
+-- it replaces (GB-083). Returns true when a scan now waits for this answer.
+local function acceptLate()
+  local db = GoldIntelDB
+  if ns.now() - (db.account.lastReplicateT or 0) > THROTTLE then db.account.lastReplicateT = ns.now() end
+  local L = timedOut
+  if current or not L or ns.now() - L.at > LATE_WINDOW or not S.ahOpen then return false end
+  timedOut = nil
+  local old = L.scan
+  for i = #(db.scans or {}), 1, -1 do
+    if db.scans[i] == old and #(old.entries or {}) == 0 then table.remove(db.scans, i) end
+  end
+  current = { id = tostring(old.id) .. "-late", t = old.t, mode = old.mode, faction = old.faction, zone = old.zone,
+              subzone = old.subzone, me = old.me, neutral = old.neutral, houseBy = old.houseBy, late = true,
+              entries = {}, status = "requesting", rowErrors = 0, skipped = 0, seen = {}, mult = {}, listings = 0 }
+  setState("requesting", "A late answer from the server: reading it…")
+  return true
+end
+
 ns.on("REPLICATE_ITEM_LIST_UPDATE", function()
-  if not current or S.state ~= "requesting" then return end
+  if not current or S.state ~= "requesting" then
+    if S.state == "receiving" then return end           -- more updates while reading: nothing new
+    if not acceptLate() then return end
+  end
   GoldIntelDB.account.lastReplicateT = ns.now()
   local ok, total = ns.safe(C_AuctionHouse.GetNumReplicateItems)
   if not ok or not num(total) then return finish("failed", "Could not read result count") end

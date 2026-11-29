@@ -7,5 +7,7 @@
 **/.pytest_cache
 core/tests
 addon
+# ...except the addon TOC: the server reads its one version source from it (GI-083, GB-053)
+!addon/GoldIntel/GoldIntel.toc
 docs
 tools

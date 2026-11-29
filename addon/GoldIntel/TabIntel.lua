@@ -167,7 +167,10 @@ local function showDetail(pg, sec)
   pg.cur, pg.missing = r, missing and true or false
   local lines = missing or (r and I.lines(r, sec, D.currentKind())) or {}
   pg.lines = lines
-  pg.detail:SetRows(lines, sec)
+  -- the same item again (a refresh) keeps the scroll position; another item starts at its top (GB-130)
+  local shown = (r and r.item) or pg.want or false
+  pg.detail:SetRows(lines, sec, shown ~= pg.detailItem)
+  pg.detailItem = shown
 end
 
 -- show an item (shift-click, /gi item): opens the tab

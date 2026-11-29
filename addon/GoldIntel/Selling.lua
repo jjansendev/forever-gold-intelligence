@@ -225,7 +225,9 @@ end
 local function isCommodity(loc, itemID)
   if C_AuctionHouse.GetItemCommodityStatus and loc then
     local ok, st = ns.safe(C_AuctionHouse.GetItemCommodityStatus, loc)
-    if ok and num(st) then return st == ((Enum.ItemCommodityStatus and Enum.ItemCommodityStatus.Commodity) or 2) end
+    -- Unknown (0: the item isn't loaded yet) says nothing: fall through to the catalogue (GB-054)
+    local unknown = (Enum.ItemCommodityStatus and Enum.ItemCommodityStatus.Unknown) or 0
+    if ok and num(st) and st ~= unknown then return st == ((Enum.ItemCommodityStatus and Enum.ItemCommodityStatus.Commodity) or 2) end
   end
   local cat = GoldIntelDB.items[itemID]
   return cat and (cat.stack or 1) > 1
@@ -500,6 +502,21 @@ function ns.checkNext()
   if A.search(g.id) then S.message = string.format("Checking %s (%d left to check).", ns.itemName(g.id), #todo - 1) end
   ns.emit("AHPANEL")
 end
+-- One undercut count for the badge, Home and My auctions (GB-134): your items at this house that another
+-- seller is under (undercut) or at (matched). From your auction list once the AH sent it, else from the last
+-- scan / searches. Returns undercut, matched, source ("live" | "scan").
+function ns.undercutCount()
+  local u, m = 0, 0
+  if S.ownedAt or #S.owned > 0 then
+    for _, g in ipairs(ns.mineRows()) do
+      if g.state == "undercut" then u = u + 1 elseif g.state == "matched" then m = m + 1 end
+    end
+    return u, m, "live"
+  end
+  for _, x in ipairs(A.undercuts) do if x.tie then m = m + 1 else u = u + 1 end end
+  return u, m, "scan"
+end
+
 function ns.uncheckedCount()
   local n = 0
   for _, g in ipairs(ns.mineRows()) do if g.state == "unchecked" then n = n + 1 end end
@@ -671,7 +688,7 @@ ns.on("COMMODITY_PRICE_UPDATED", function(_, unitPrice, totalPrice)
   unitPrice, totalPrice = num(unitPrice), num(totalPrice)
   if not unitPrice or not totalPrice then return end
   if unitPrice > b.max * 1.0001 and totalPrice > b.max * b.qty then
-    ns.safe(C_AuctionHouse.CancelCommoditiesPurchase)
+    ns.releaseQuote("price above your max")
     S.buy = nil
     S.message = string.format("Cancelled: the price went up to %s each (your target %s). Someone bought the cheap ones.",
       ns.money(unitPrice), ns.money(b.max))
@@ -711,7 +728,7 @@ function ns.buyTimeout()
   if b.timer then b.timer:Cancel() end
   b.timer = C_Timer.NewTimer(ACT_WAIT, function()
     if S.buy == b and (b.state == "quoting" or b.state == "buying") then
-      if b.state == "quoting" then ns.safe(C_AuctionHouse.CancelCommoditiesPurchase) end
+      if b.state == "quoting" then ns.releaseQuote("no answer") end
       S.buy = nil
       S.message = "No answer from the AH for " .. ns.itemName(b.id) .. ": nothing counted. Check your bags and mail."
       ns.emit("AHPANEL")
@@ -806,6 +823,40 @@ end)
 
 function ns.postNeedsConfirm() return findAct(function(a) return a.what == "post" and a.state == "confirm" end) ~= nil end
 
+-- The AH dropped a message from its throttle queue (GB-089; AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED,
+-- feature-detected: registered only where the client has it, in-client check): the request sent last
+-- never reaches the server, so its action fails now instead of after 15 s.
+local DROP_WINDOW = 3
+local function onDropped()
+  local last = ns.press and ns.press.last
+  if not last or GetTime() - (last.t or 0) > DROP_WINDOW then return end
+  local b = S.buy
+  if b and (b.state == "quoting" or b.state == "buying") and (last.what == "StartCommoditiesPurchase" or last.what == "ConfirmCommoditiesPurchase") then
+    if b.timer then b.timer:Cancel() end
+    S.buy = b.state == "buying" and { state = "quoted", id = b.id, qty = b.qty, total = b.total, max = b.max } or nil
+    S.message = "The AH dropped that request (too many at once): nothing bought. Press again."
+    return ns.emit("AHPANEL")
+  end
+  local what = (last.what:find("^Post") or last.what:find("^ConfirmPost")) and "post" or (last.what == "CancelAuction" and "cancel")
+    or (last.what == "PlaceBid" and "bid") or nil
+  local newest
+  for _, a in ipairs(S.acts) do if a.what == what and a.state ~= "confirm" then newest = a end end
+  if newest then
+    resolveAct(newest, false, "dropped by the AH's throttle: press again")
+  elseif last.what == "QueryOwnedAuctions" or last.what == "SendSearchQuery" then
+    S.message = "The AH dropped that request (too many at once). Press again."
+    ns.emit("AHPANEL")
+  end
+end
+ns.onThrottleDropped = onDropped
+do
+  local f = CreateFrame("Frame")
+  if pcall(f.RegisterEvent, f, "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") then
+    ns.throttleDropEvent = true
+    f:SetScript("OnEvent", function() local ok, err = pcall(onDropped); if not ok then ns.logError("throttle dropped", err) end end)
+  end
+end
+
 -- an AH error (not enough gold, item gone, database error...): the oldest waiting action failed
 ns.on("AUCTION_HOUSE_SHOW_ERROR", function(_, code)
   local a = S.acts[1]
@@ -827,13 +878,24 @@ function ns.searchNext()
 end
 
 -- ── one key for everything: what "Next" does on the current tab ────────────
-function ns.nextAction()
+-- the AH list logic (the action bar's main button on a list page, and the key while the window is hidden)
+function ns.listNextAction()
   local tab = A.currentTab and A.currentTab() or "Deals"
   if tab == "Sell" then return ns.postNext() end
   if tab == "Mine" then return ns.cancelNext() end
   if tab == "Snipe" then return ns.sniperNext() end
   if S.buy or ns.buyPlan() then return ns.buyNext() end
   return ns.searchNext()
+end
+
+-- The key (GB-002): while the window is shown it runs exactly what its action bar's main button would
+-- (nothing while that button is disabled); only while the window is hidden does it fall back to the AH list logic.
+function ns.nextAction()
+  local run, enabled
+  if ns.shell and ns.shell.barAction then run, enabled = ns.shell.barAction() end
+  if run == nil and enabled == nil then return ns.listNextAction() end
+  if not enabled or type(run) ~= "function" then return end
+  return run()
 end
 
 -- Key bindings (Bindings.xml): each key press is a real hardware event, and one AH request.
@@ -856,7 +918,7 @@ ns.on("AUCTION_HOUSE_SHOW", function()
 end)
 ns.on("BAG_UPDATE_DELAYED", function() S.used = {} end)
 ns.on("AUCTION_HOUSE_CLOSED", function()
-  if S.buy and S.buy.state == "quoted" then ns.safe(C_AuctionHouse.CancelCommoditiesPurchase) end
+  if S.buy and S.buy.state == "quoted" then ns.releaseQuote("Auction House closed") end
   S.buy = nil
 end)
 

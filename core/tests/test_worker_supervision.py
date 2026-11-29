@@ -180,6 +180,7 @@ def test_status_and_version_publish_worker_heartbeats(db):
 
 
 # ── GI-018: no write lock across a model call or a network lookup ──────────
+@pytest.mark.perf  # wall-clock bound (GB-185)
 def test_slow_model_does_not_block_a_settings_save(db, monkeypatch):
     """Acceptance (P1-08): with a slow fake model, a concurrent POST finishes in under 1 s
     (was: 18 s behind a 20 s model). 3 s here to keep the suite quick; same mechanism."""
@@ -411,6 +412,7 @@ def test_request_connections_are_closed(db):
 
 
 # ── GI-053: the planner never downloads inside the request ─────────────────
+@pytest.mark.perf  # wall-clock bound (GB-185)
 def test_planner_starts_the_recipe_download_in_the_background(tmp_path, monkeypatch):
     from goldintel.services import Services
     from goldintel.sources import catalog_fetch, hub
