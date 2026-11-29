@@ -126,3 +126,26 @@ def test_failing_downloads_never_hold_the_database(tmp_path):
 
     st = run_backfill(db, http=HttpClient(transport, sleep=lambda s: None, retries=0), sleep=pause, clock=lambda: NOW)
     assert st["errors"] == 2 and len(probes) == 2
+
+
+def test_candidates_come_from_the_daily_rollups_busiest_first(tmp_path):
+    """GB-154: one pass over price_daily (no raw listing is read), the same items busiest first, variants,
+    auctionhouse.fyi-only days and recently fetched items left out."""
+    db = str(tmp_path / "c.db")
+    seed(db, items=(2589, 2592, 2594))
+    repo = SQLiteRepository(db)
+    repo.conn.execute("UPDATE price_daily SET units_listed=units_listed*3 WHERE item_key='2592'")
+    repo.conn.execute("INSERT INTO price_daily (market_id, item_key, day, market_value, units_listed, listings, snapshots, "
+                      "outliers_removed, sources, confidence, computed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                      (MKT, "2600|bonus", TODAY, 100, 999, 1, 1, 0, "blizzard_api", 1, NOW))
+    repo.conn.execute("INSERT INTO price_daily (market_id, item_key, day, market_value, units_listed, listings, snapshots, "
+                      "outliers_removed, sources, confidence, computed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                      (MKT, "2601", TODAY, 100, 999, 1, 1, 0, "ahfyi", 1, NOW))
+    repo.conn.execute("INSERT INTO external_fetch VALUES ('ahfyi', ?, '2594', ?, 'ok')", (MKT, NOW - 60_000))
+    repo.commit()
+    seen = []
+    repo.conn.set_trace_callback(seen.append)
+    assert candidates(repo, MKT, NOW, 10) == [2592, 2589]
+    assert not any("auction_observation" in q for q in seen)
+    assert candidates(repo, MKT, NOW + 7 * 3_600_000, 10) == [2592, 2589, 2594]       # fetched > 6 h ago: due
+    assert candidates(repo, MKT, NOW, 1) == [2592]

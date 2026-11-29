@@ -35,14 +35,17 @@ def ahfyi_market(m: Market) -> str | None:
 
 def candidates(repo: SQLiteRepository, market_id: str, now: int, limit: int) -> list[int]:
     """Plain (non-variant) items seen in this market in the last 3 days, busiest first, that
-    haven't been fetched recently."""
+    haven't been fetched recently. From the daily rollups (units listed x snapshots a day, days with a scan
+    of yours or the shared data), not the raw listings: GB-154, reading every raw row of the house took 1.7 s
+    per market and run."""
     rows = repo.query(
-        """SELECT o.item_id, SUM(o.quantity) units FROM auction_observation o
-           LEFT JOIN external_fetch f ON f.source='ahfyi' AND f.market_id=o.market_id AND f.item_key=o.item_key
-           WHERE o.market_id=? AND o.observed_at>=? AND instr(o.item_key, '|')=0 AND o.source<>'ahfyi'
+        """SELECT CAST(p.item_key AS INTEGER) item_id, SUM(p.units_listed * p.snapshots) units FROM price_daily p
+           LEFT JOIN external_fetch f ON f.source='ahfyi' AND f.market_id=p.market_id AND f.item_key=p.item_key
+           WHERE p.market_id=? AND p.day>=? AND instr(p.item_key, '|')=0 AND p.item_key GLOB '[0-9]*'
+             AND p.sources<>'ahfyi'
              AND (f.fetched_at IS NULL OR f.fetched_at < CASE WHEN f.status='ok' THEN ? ELSE ? END)
-           GROUP BY o.item_id ORDER BY units DESC LIMIT ?""",
-        (market_id, now - 3 * 86_400_000, now - REFETCH_AFTER_MS, now - EMPTY_REFETCH_MS, limit))
+           GROUP BY p.item_key ORDER BY units DESC, item_id LIMIT ?""",
+        (market_id, (now - 3 * 86_400_000) // 86_400_000, now - REFETCH_AFTER_MS, now - EMPTY_REFETCH_MS, limit))
     return [r["item_id"] for r in rows]
 
 
