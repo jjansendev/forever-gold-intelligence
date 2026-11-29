@@ -35,7 +35,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import filemodes
+from . import atomicfile, filemodes
 
 log = logging.getLogger("goldintel.backup")
 
@@ -219,7 +219,7 @@ def _write_status(db_path, **kv) -> None:
         tmp = f.with_suffix(".tmp")
         tmp.write_text(json.dumps(cur), encoding="utf-8")
         filemodes.private_file(tmp)
-        os.replace(tmp, f)
+        atomicfile.replace(tmp, f)
     except OSError as e:
         log.warning("backup: couldn't write the status file: %s", e)
 

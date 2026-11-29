@@ -1,5 +1,4 @@
 """GI-106: SIGTERM stops accepting, lets requests and the current write finish (bounded), then exits."""
-import os
 import signal
 import threading
 import time
@@ -59,7 +58,9 @@ def test_sigterm_shuts_the_server_down_after_the_request_in_progress():
                 break
             time.sleep(0.02)
         assert srv.active == 1
-        os.kill(os.getpid(), signal.SIGTERM)
+        # raise_signal, not os.kill: on Windows os.kill(pid, SIGTERM) is TerminateProcess (it would end the
+        # whole test run); raise() runs the installed handler in-process on every platform.
+        signal.raise_signal(signal.SIGTERM)
         th.join(5)
         assert not th.is_alive() and srv.stop_requested.is_set()                # stopped accepting
         threading.Timer(0.3, release.set).start()

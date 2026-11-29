@@ -287,6 +287,7 @@ def test_container_runs_as_an_unprivileged_user():
     assert '"goldintel.container"' in df
 
 
+@posix                                       # the Docker entry point: os.geteuid/setuid exist only on POSIX
 def test_container_entry_drops_root(monkeypatch, tmp_path):
     from goldintel import container
     calls = []
@@ -302,6 +303,13 @@ def test_container_entry_drops_root(monkeypatch, tmp_path):
     monkeypatch.setattr(container.os, "geteuid", lambda: 10001)
     assert not container.drop_root(tmp_path, 10001)
 
+
+
+def test_container_entry_is_a_no_op_without_posix_ids(monkeypatch, tmp_path):
+    """Windows (no os.geteuid): the container entry never tries to change users."""
+    from goldintel import container
+    monkeypatch.delattr(container.os, "geteuid", raising=False)
+    assert container.drop_root(tmp_path, 10001) is False
 
 def test_workflows_hold_least_privilege():
     snap = (ROOT / "data-repo" / ".github" / "workflows" / "snapshot.yml").read_text(encoding="utf-8")

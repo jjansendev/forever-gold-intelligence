@@ -14,6 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import atomicfile
+
 SERVICE = "GoldIntel"
 SECURITY = "/usr/bin/security"
 
@@ -114,7 +116,7 @@ def write_private(path: Path, text: str) -> None:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, path)
+        atomicfile.replace(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)

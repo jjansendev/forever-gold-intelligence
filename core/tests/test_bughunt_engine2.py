@@ -591,7 +591,7 @@ def test_gb067_editable_money_defaults_round_trip():
     import re
     import shutil
     import subprocess
-    js = (ROOT / "web" / "app.js").read_text()
+    js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
     assert "value: moneyText(" not in js                 # every editable default writes the exact amount
     node = shutil.which("node")
     if not node:

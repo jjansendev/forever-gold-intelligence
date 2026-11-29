@@ -174,7 +174,7 @@ def test_open_dashboard_command_and_launch_page(live, capsys, monkeypatch):
     if sys.platform != "win32":                                         # never the link itself on a command line
         assert opened[0].startswith("file://") and opened[0].endswith(localauth.LAUNCH_PAGE)
         page = localauth.secret_path(db).with_name(localauth.LAUNCH_PAGE)
-        assert stat.S_IMODE(page.stat().st_mode) == 0o600 and "/auth/login?t=" in page.read_text()
+        assert stat.S_IMODE(page.stat().st_mode) == 0o600 and "/auth/login?t=" in page.read_text(encoding="utf-8")
     out = subprocess.run([sys.executable, "-m", "goldintel.api.localauth", "--db", db, "--port", str(port), "--page"],
                          capture_output=True, text=True, timeout=60, cwd=str(ROOT / "core")).stdout.strip()
     assert out.startswith("file://")

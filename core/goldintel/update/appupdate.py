@@ -13,6 +13,7 @@ import os
 import re
 import threading
 
+from .. import atomicfile
 from ..sources.hub import DEFAULT_REPO
 from ..sources.http import HttpClient
 
@@ -177,7 +178,7 @@ def toc_version(root: Path) -> str | None:
 
 def toc_files(path: Path) -> list[str]:
     try:
-        return [ln.strip() for ln in path.read_text().splitlines() if ln.strip() and not ln.startswith("#")]
+        return [ln.strip() for ln in path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip() and not ln.startswith("#")]
     except OSError:
         return []
 
@@ -347,7 +348,7 @@ def _write_json(f: Path, d: dict) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
     tmp.write_text(json.dumps(d), encoding="utf-8")
-    os.replace(tmp, f)
+    atomicfile.replace(tmp, f)
 
 
 def _read_json(f: Path) -> dict | None:

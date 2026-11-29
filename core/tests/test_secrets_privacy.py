@@ -22,7 +22,8 @@ def test_settings_env_is_written_atomically_and_private(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     ino = f.stat().st_ino
     secrets_store.save("ANTHROPIC_API_KEY", "sk-new-value")
-    assert stat.S_IMODE(f.stat().st_mode) == 0o600
+    if os.name == "posix":           # Windows has no Unix modes; %LOCALAPPDATA% is private to the user by ACL
+        assert stat.S_IMODE(f.stat().st_mode) == 0o600
     assert f.stat().st_ino != ino                                   # replaced by rename, not rewritten in place
     assert f.read_text() == "# my notes\nGOLDINTEL_SYNC_MINUTES=60\nANTHROPIC_API_KEY=sk-new-value\n"
     assert [p.name for p in tmp_path.iterdir()] == ["settings.env"]   # no temp file left behind

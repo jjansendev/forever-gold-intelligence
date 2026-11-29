@@ -193,6 +193,12 @@ def test_shopping_list_page_reads_the_saved_list(app):
     assert call(app, "POST", "/api/shopping-list/save", {"items": "garbage"})["saved"] == 0
 
 
+def _no_lua() -> bool:
+    import luarun
+    return luarun.find_lib() is None
+
+
+@pytest.mark.skipif(_no_lua(), reason="no liblua (the Windows runner; ci.yml runs the addon on Linux)")
 def test_cart_refusal_and_bought_reach_the_real_addon(app, tmp_path):
     """Round trip: Python data file (cart row with bought, receipt with the cart-full note) -> real Lua addon."""
     import luarun
