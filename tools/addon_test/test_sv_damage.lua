@@ -54,4 +54,15 @@ function T.not_a_table_at_all(ns)
   expectEq(type(GoldIntelDB.characters[ns.charKey()]), "table")
 end
 
+-- a damaged window setting (the sub-list saved as a name, a filters table as a number) never breaks a page
+function T.damaged_window_settings_do_not_break_pages(ns)
+  GoldIntelDB.settings.ui = { guideDone = true, sub = { Buy = "Deals" }, filters = 5 }
+  GoldIntelDB.errors = {}
+  ns.toggleUI()
+  local ok, err = pcall(ns.shell.go, "Buy", "Deals")
+  expect(ok, tostring(err))
+  expectEq(ns.shell.listName(), "Deals")
+  for _, e in ipairs(GoldIntelDB.errors) do error("an error: " .. tostring(e.where) .. ": " .. tostring(e.err)) end
+end
+
 return T
