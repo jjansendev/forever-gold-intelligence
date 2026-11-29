@@ -1792,8 +1792,9 @@ class Services:
         # settings: reuse it (same prices, same 5 minutes) so a cart change only re-runs the plan.
         import copy
         from .market.analysis import data_token
-        memo_key = (self.repo.path, market_id, roi, capital, limit_items, data_token(self.repo), now // 300_000)
-        memo_key += (SETTINGS_EPOCH[0],)          # GB-192: and your settings (bump_settings_epoch clears it too)
+        # GB-192: and your settings (bump_settings_epoch clears it too)
+        memo_key = (self.repo.path, market_id, roi, capital, limit_items, data_token(self.repo), now // 300_000,
+                    SETTINGS_EPOCH[0])
         with _MEMO_LOCK:
             hit = _CROSS_MEMO.get(memo_key)
         if hit is not None:                       # _cross_finish changes the rows: it gets its own copy

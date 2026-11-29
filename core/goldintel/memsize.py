@@ -13,35 +13,54 @@ LONG = 64            # longer than this: sampled
 
 
 def approx_size(o, _depth: int = 0) -> int:
-    """Approximate size of `o` as kept in memory, on the JSON scale (bytes): a list or dict that appears
-    several times is counted once."""
-    return _size(o, set())
+    """Approximate size of `o` as kept in memory, on the JSON scale (bytes): a list or dict that appears in
+    several containers is counted once (an element repeated inside one list counts each time, as in JSON)."""
+    return _size(o, {}, {})
 
 
 def _spread(n: int) -> list[int]:
     return [i * (n - 1) // (SAMPLE - 1) for i in range(SAMPLE)]
 
 
-def _size(o, seen: set) -> int:
-    if isinstance(o, (dict, list, tuple)):
-        if id(o) in seen:
+def _elem(v, owner: int, seen: dict, sizes: dict) -> int:
+    """Size of an element of the container `owner`: 0 when another container already holds it."""
+    if isinstance(v, (dict, list, tuple)):
+        o = seen.get(id(v))
+        if o is not None and o != owner:
             return 0
-        seen.add(id(o))
+        if id(v) in sizes:
+            return sizes[id(v)]
+        seen[id(v)] = owner
+    return _size(v, seen, sizes)
+
+
+def _size(o, seen: dict, sizes: dict) -> int:
+    if isinstance(o, (dict, list, tuple)):
+        if id(o) in sizes:
+            return sizes[id(o)]
+        me = id(o)
         if isinstance(o, dict):
             n = len(o)
             keys = sum(len(str(k)) + 4 for k in o)
             if n <= LONG:
-                return 2 + keys + sum(_size(v, seen) for v in o.values())
-            vals = list(o.values())
-            part = sum(_size(vals[i], seen) for i in _spread(n))
-            seen.update(map(id, vals))
-            return 2 + keys + int(part * n / SAMPLE)
-        n = len(o)
-        if n <= LONG:
-            return 2 + sum(_size(v, seen) + 1 for v in o)
-        part = sum(_size(o[i], seen) + 1 for i in _spread(n))
-        seen.update(map(id, o))
-        return 2 + int(part * n / SAMPLE)
+                out = 2 + keys + sum(_elem(v, me, seen, sizes) for v in o.values())
+            else:
+                vals = list(o.values())
+                part = sum(_elem(vals[i], me, seen, sizes) for i in _spread(n))
+                for v in vals:                   # the rest is accounted for by the estimate
+                    seen.setdefault(id(v), me)
+                out = 2 + keys + int(part * n / SAMPLE)
+        else:
+            n = len(o)
+            if n <= LONG:
+                out = 2 + sum(_elem(v, me, seen, sizes) + 1 for v in o)
+            else:
+                part = sum(_elem(o[i], me, seen, sizes) + 1 for i in _spread(n))
+                for v in o:
+                    seen.setdefault(id(v), me)
+                out = 2 + int(part * n / SAMPLE)
+        sizes[me] = out
+        return out
     if isinstance(o, str):
         return len(o) + 2
     return 8

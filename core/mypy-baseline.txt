@@ -162,7 +162,6 @@
 1 goldintel/market/expiry.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", variable has type "None")
 1 goldintel/market/forecast.py: [arg-type] Argument 1 to "_start" has incompatible type "float | None"; expected "float"
 1 goldintel/market/forecast.py: [operator] Unsupported operand types for - ("None" and "float")
-1 goldintel/market/history.py: [no-redef] Name "notes" already defined on line 109
 1 goldintel/market/history.py: [operator] Unsupported operand types for > ("int" and "object")
 1 goldintel/market/history.py: [type-var] Value of type variable "SupportsRichComparisonT" of "max" cannot be "int | None"
 1 goldintel/market/history.py: [type-var] Value of type variable "SupportsRichComparisonT" of "min" cannot be "int | None"
@@ -207,7 +206,7 @@
 1 goldintel/services.py: [assignment] Incompatible types in assignment (expression has type "tuple[Any, str, None]", target has type "tuple[int, str, int]")
 2 goldintel/services.py: [attr-defined] "SQLiteRepository" has no attribute "pd_batch"
 6 goldintel/services.py: [index] Value of type "FlipOpportunity | None" is not indexable
-12 goldintel/services.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+11 goldintel/services.py: [index] Value of type "dict[Any, Any] | None" is not indexable
 1 goldintel/services.py: [index] Value of type "object" is not indexable
 1 goldintel/services.py: [list-item] List item 0 has incompatible type "int"; expected "str"
 1 goldintel/services.py: [list-item] List item 1 has incompatible type "int"; expected "str"

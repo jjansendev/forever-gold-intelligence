@@ -153,7 +153,7 @@ def test_gb062_ranking_stability_term():
     import inspect
 
     from goldintel.crafting import ranking
-    src = inspect.getsource(ranking.rank)
+    src = inspect.getsource(ranking._rank)          # rank() opens the bulk-read scope and calls _rank (GB-048)
     assert "0.5 if r.volatility is None else r.volatility" in src
 
 

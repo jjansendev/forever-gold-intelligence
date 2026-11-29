@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import time
 
+import pytest
+
 from goldintel import maintenance
 from goldintel.companion.ingame.intel import _held
 from goldintel.db.repository import SQLiteRepository
@@ -48,6 +50,7 @@ def _old_held(repo):
 
 
 # ── GB-019 ────────────────────────────────────────────────────────────────────────────────────────
+@pytest.mark.perf
 def test_held_now_is_linear_and_the_same(tmp_path):
     repo = _repo(tmp_path)
     # 30 snapshots per character and place (bench_inventory.py's 30 row: 12.9 s for intel's query)

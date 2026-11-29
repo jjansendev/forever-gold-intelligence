@@ -93,7 +93,8 @@ def rank(repo: SQLiteRepository, history: HistoryService, recipes: list[Recipe],
     # every recipe's outputs and reagents are priced and checked item by item: read them per house in bulk
     # (market/prefetch.py, GB-048)
     from ..market.prefetch import scope
-    keys = dict.fromkeys(make_item_key(x.item_id) for rc in recipes for x in (*rc.outputs, *rc.reagents))
+    keys = dict.fromkeys([make_item_key(o.item_id) for rc in recipes for o in rc.outputs]
+                         + [make_item_key(g.item_id) for rc in recipes for g in rc.reagents])
     with scope(repo, market_id, keys, now):
         return _rank(repo, history, recipes, market_id=market_id, now=now, reagent_prices=reagent_prices,
                      output_prices=output_prices, fee_model=fee_model, house_type=house_type, capital=capital,

@@ -217,6 +217,9 @@ def test_approx_size_samples_the_whole_list_and_big_dicts():
     d = {str(i): ({"t": "y" * 5_000} if i % 10 == 9 else {"v": i}) for i in range(2_000)}
     real = len(json.dumps(d, separators=(",", ":")))
     assert 0.5 * real < approx_size(d) < 2 * real
+    same = [{"a": 1}] * 70 + [{"t": "x" * 100_000}] * 10          # the repro's shape: one object repeated
+    real = len(json.dumps(same, separators=(",", ":")))
+    assert 0.5 * real < approx_size(same) < 2 * real
     shared = {"r": 1, "x": "z" * 1_000}
     one = approx_size([shared])
     assert approx_size([shared, [shared], {"k": shared}]) < one + 50        # kept once in memory

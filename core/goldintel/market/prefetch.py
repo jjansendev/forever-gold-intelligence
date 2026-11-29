@@ -15,7 +15,6 @@ instant; a scope never writes and never outlives the loop that opened it.
 from __future__ import annotations
 
 import contextlib
-from bisect import bisect_right
 
 DAY_MS = 86_400_000
 ENABLED = [True]                  # tests compare every result with and without it
