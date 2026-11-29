@@ -8,7 +8,6 @@ on:
   pull_request:
   workflow_call:
   workflow_dispatch:             # Actions tab -> Tests -> Run workflow: also runs the macOS job
-  workflow_dispatch:
 
 permissions:
   contents: read
