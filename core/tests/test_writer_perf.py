@@ -83,6 +83,7 @@ def test_turns_are_reentrant_and_release_checks_the_owner():
         q.release()
 
 
+@pytest.mark.perf  # wall-clock bound (GB-185)
 def test_background_job_hands_its_turn_to_a_waiting_user_between_slices():
     q = WriterQueue()
     log, stop = [], threading.Event()
@@ -158,6 +159,7 @@ def test_pause_blocks_background_turns_and_worker_cycles_but_not_users(monkeypat
     assert ran == [1] and w.state() == "ok" and q.paused() is None
 
 
+@pytest.mark.perf  # wall-clock bound (GB-185)
 def test_background_slice_with_an_open_transaction_does_not_wait(tmp_path, monkeypatch):
     """A thread already holding SQLite's lock must not wait for a turn (that would deadlock)."""
     q = WriterQueue()
@@ -174,6 +176,7 @@ def test_background_slice_with_an_open_transaction_does_not_wait(tmp_path, monke
     repo.conn.commit()
 
 
+@pytest.mark.perf  # wall-clock bound (GB-185)
 def test_user_write_is_queued_ahead_of_a_running_rollup(tmp_path):
     """The cart save during a long background rollup: saved after one slice, not after the rollup."""
     from goldintel.services import Services
@@ -311,6 +314,7 @@ def test_job_runner_queues_coalesces_and_notifies(tmp_path, monkeypatch):
     assert writer.after_commit("x", lambda r: None, other) == "inline"
 
 
+@pytest.mark.perf  # wall-clock bound (GB-185)
 def test_api_import_returns_before_its_rollups(tmp_path, monkeypatch):
     from goldintel.api.server import App
     db = str(tmp_path / "imp.db")
@@ -400,6 +404,7 @@ def test_services_memo_is_bounded_by_bytes(tmp_path, monkeypatch):
 
 
 # ── migrate without a write when the schema is current (GI-021) ─────────────────
+@pytest.mark.perf  # wall-clock bound (GB-185)
 def test_current_database_opens_without_writing(tmp_path):
     db = str(tmp_path / "cur.db")
     SQLiteRepository(db).close()
@@ -414,6 +419,7 @@ def test_current_database_opens_without_writing(tmp_path):
     hold.execute("ROLLBACK")
 
 
+@pytest.mark.perf  # wall-clock bound (GB-185)
 def test_a_fresh_process_opens_during_a_held_write(tmp_path):
     """DB-002: the in-game data file's child process failed after 60 s in migrate() behind a writer."""
     db = str(tmp_path / "proc.db")
@@ -616,6 +622,7 @@ def test_compact_pauses_background_workers(tmp_path, monkeypatch):
 
 
 # ── warmer ──────────────────────────────────────────────────────────────────────
+@pytest.mark.perf  # wall-clock bound (GB-185)
 def test_warmer_debounces_pokes(tmp_path, monkeypatch):
     from goldintel.api.server import App, CacheWarmer
     w = CacheWarmer(App(str(tmp_path / "w.db")))
@@ -635,6 +642,7 @@ def test_warmer_debounces_pokes(tmp_path, monkeypatch):
     assert 0.65 <= took < 1.5                              # 0.4 s of pokes + 0.3 s quiet
 
 
+@pytest.mark.perf  # wall-clock bound (GB-185)
 def test_warmer_waits_for_the_dashboard_to_be_quiet(tmp_path):
     from goldintel.api.server import App, CacheWarmer
     w = CacheWarmer(App(str(tmp_path / "q.db")))
@@ -727,15 +735,45 @@ def test_warm_process_returns_exactly_what_the_api_computes(tmp_path):
             wp.build("/api/flips", {"market": m, "strategy": "nope"})
         assert e.value.status == 400
         assert wp.status()["builds"] == 2 and wp.status()["running"]
-        # served through the response cache: a request after warming computes nothing
+        # served through the response cache: a request after warming computes nothing and gets exactly the
+        # page the child built. GB-052: this used to compare the served page with the parent's `want`,
+        # computed earlier on another clock, so a confidence decaying across a rounding boundary in between
+        # failed it at random. The cached page is the child's own build: compare with that, exactly.
         s = app.services()
-        app._cached(s, "/api/items", {"market": m, "q": ""}, lambda: wp.build("/api/items", {"market": m, "q": ""}), True)
+        warmed = app._cached(s, "/api/items", {"market": m, "q": ""}, lambda: wp.build("/api/items", {"market": m, "q": ""}), True)
+        assert _clockless(warmed) == _clockless(want)
         calls = []
         app.routes = [(mm, p, (lambda f: (lambda *a, **k: calls.append(1) or f(*a, **k)))(fn)) for mm, p, fn in app.routes]
-        assert app.dispatch("GET", "/api/items", {"market": m, "q": ""}, b"") == want and calls == []
+        assert app.dispatch("GET", "/api/items", {"market": m, "q": ""}, b"") == warmed and calls == []
     finally:
         wp.close()
     assert not wp.status()["running"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the warm process is POSIX-only")
+def test_warmed_page_is_served_as_built_when_the_clocks_differ(tmp_path, monkeypatch):
+    """GB-052, made deterministic: the parent computes `want` 90 s "later" than the child builds (what a
+    loaded runner does by accident), so the decaying confidence differs. The served page is still the
+    child's build exactly, and equal to `want` once wall-clock fields are neutralised."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    from make_sample_db import build
+    from goldintel.api.server import App
+    from goldintel.api.warmproc import WarmProcess
+    db = build(str(tmp_path / "sample.db"))
+    app = App(db)
+    m = app.services().default_market()
+    q = {"market": m, "q": ""}
+    wp = WarmProcess(db)
+    try:
+        real = time.time
+        monkeypatch.setattr(time, "time", lambda: real() + 90)
+        want = json.loads(json.dumps(app.compute_get("/api/items", q), default=str))
+        monkeypatch.setattr(time, "time", real)
+        warmed = app._cached(app.services(), "/api/items", q, lambda: wp.build("/api/items", q), True)
+        assert _clockless(warmed) == _clockless(want)
+        assert app.dispatch("GET", "/api/items", q, b"") == warmed
+    finally:
+        wp.close()
 
 
 def test_snapshot_pairing_after_commit_matches_inline_pairing(tmp_path, monkeypatch):
