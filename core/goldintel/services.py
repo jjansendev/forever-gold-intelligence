@@ -529,6 +529,35 @@ class Services:
                 "rules": {"min_prob": min_prob, "min_roi": min_roi, "capture": 0.25}}
 
     # ── disenchanting ───────────────────────────────────────────────────────
+    def characters_at(self, market_id: str | None) -> set[int]:
+        """The characters that can buy and sell at this market: same region, the market's realm (per-realm
+        markets) and, at a faction house, that faction (a Neutral house: either). A character whose
+        faction or realm isn't known yet counts (as before). GB-176."""
+        mk = self.repo.get_market(market_id) if market_id else None
+        rows = self.repo.query("SELECT character_id, region, faction, realm FROM character")
+        if mk is None:
+            return {int(r["character_id"]) for r in rows}
+        from .markets import realm_slug
+        out = set()
+        for r in rows:
+            if r["region"] and mk.region and r["region"] != mk.region:
+                continue
+            if mk.realm and r["realm"] and realm_slug(str(r["realm"]).split("#")[0]) != mk.realm:
+                continue
+            if mk.faction in ("alliance", "horde") and r["faction"] in ("alliance", "horde") and r["faction"] != mk.faction:
+                continue
+            out.add(int(r["character_id"]))
+        return out
+
+    def _char_labels(self) -> dict[int, str]:
+        """How each character is named in plans: its name, plus its realm where two share a name (GB-096)."""
+        rows = self.repo.query("SELECT character_id, name, realm FROM character")
+        count: dict[str, int] = {}
+        for r in rows:
+            count[r["name"]] = count.get(r["name"], 0) + 1
+        return {int(r["character_id"]): (f"{r['name']} ({str(r['realm']).split('#')[0]})"
+                                         if count[r["name"]] > 1 and r["realm"] else r["name"]) for r in rows}
+
     def has_enchanter(self) -> bool:
         return self.repo.one("SELECT 1 FROM character_profession cp JOIN profession p USING (profession_id) "
                              "WHERE p.name='Enchanting' LIMIT 1") is not None
@@ -1967,16 +1996,22 @@ class Services:
             from .crafting.budget import plan as budget_plan
             held: dict[int, int] = {}
             held_by: dict[int, dict[str, int]] = {}
+            # only characters who can trade at this market count (GB-176: another realm's or faction's bags
+            # and recipes made the plan under-buy and propose crafts that can't be done here); per
+            # character, not per name (GB-096: two "Grukk"s on two realms were added together)
+            here_chars = self.characters_at(market_id)
+            label = self._char_labels()
             if use_held:
                 for r in self.repo.query(
-                        """SELECT s.item_id, c.name, SUM(s.quantity) q FROM inventory_snapshot s
+                        """SELECT s.item_id, s.character_id cid, SUM(s.quantity) q FROM inventory_snapshot s
                            JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
                                  WHERE location IN ('bags','bank') GROUP BY character_id, location) m
                              ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
-                           JOIN character c ON c.character_id=s.character_id
-                           WHERE (? IS NULL OR s.character_id=?) GROUP BY s.item_id, c.name""", (character_id, character_id)):
+                           WHERE (? IS NULL OR s.character_id=?) GROUP BY s.item_id, s.character_id""", (character_id, character_id)):
+                    if character_id is None and r["cid"] not in here_chars:
+                        continue
                     held[r["item_id"]] = held.get(r["item_id"], 0) + r["q"]
-                    held_by.setdefault(r["item_id"], {})[r["name"]] = r["q"]
+                    held_by.setdefault(r["item_id"], {})[label.get(r["cid"], str(r["cid"]))] = r["q"]
             pool = [r for r in res["all"] if (not plan_profession or r["profession"] == plan_profession)
                     and r.get("known", True)]          # never plan a craft none of your characters can make
             impact = self._shrink_and_impact(market_id, pool)
@@ -1989,11 +2024,14 @@ class Services:
             knows: dict[int, list[str]] = {}
             for r in self.repo.query("SELECT cr.recipe_id, c.name, c.character_id FROM character_recipe cr "
                                      "JOIN character c USING (character_id) ORDER BY c.name"):
+                if r["character_id"] != character_id and r["character_id"] not in here_chars:
+                    continue
                 lst = knows.setdefault(r["recipe_id"], [])
+                nm = label.get(r["character_id"], r["name"])
                 if r["character_id"] == character_id:
-                    lst.insert(0, r["name"])
+                    lst.insert(0, nm)
                 else:
-                    lst.append(r["name"])
+                    lst.append(nm)
             crafter = {}
             for c in bp["crafts"]:
                 c["crafters"] = knows.get(c["recipe_id"], [])

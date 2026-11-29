@@ -298,3 +298,31 @@ def test_full_data_file_with_the_section(tmp_path):
     assert "auctions" in text and "a:1:101" in text
     snap = H.render_tab(p, "TabAuctions", now=NOW // 1000 + 600)
     assert snap["state"] == "ok" and not snap["errors"] and len(snap["tables"][0]["rows"]) == 4
+
+
+def test_request_answers_are_kept_and_exported_per_wow_account(tmp_path):
+    """GB-075 (EDGE-010, e14): one 'done' list for every account, newest 100 exported: account A's
+    answers were pushed out by B's, stayed queued in A's game and were applied again later."""
+    from goldintel.companion.ingame.auctions import DONE_KEY, apply_requests, done_for_file
+    from goldintel.db.repository import SQLiteRepository
+    from goldintel.markets import canonical_market
+    repo = SQLiteRepository(str(tmp_path / "e14.db"))
+    m = canonical_market("us", "pvp", "horde")
+    repo.upsert_market(m)
+    repo.commit()
+    now = 1_795_600_000_000
+    A = [{"k": f"tA{i}", "op": "watch", "id": 1000 + i, "m": m.market_id, "t": now // 1000} for i in range(60)]
+    B = [{"k": f"tB{i}", "op": "watch", "id": 2000 + i, "m": m.market_id, "t": now // 1000} for i in range(60)]
+    apply_requests(repo, A, now, account="accA")
+    apply_requests(repo, B, now + 1000, account="accB")
+    exported = done_for_file(repo.get_setting(DONE_KEY))
+    assert sum(k.startswith("tA") for k in exported) == 60 and sum(k.startswith("tB") for k in exported) == 60
+    # 300 more of B's: A's answers are still kept, so A's stale queue is not applied again
+    apply_requests(repo, [{"k": f"tC{i}", "op": "unwatch", "id": 1, "m": m.market_id} for i in range(300)], now + 2000,
+                   account="accB")
+    repo.conn.execute("DELETE FROM watchlist WHERE item_key='1000'")
+    repo.commit()
+    assert apply_requests(repo, A, now + 3000, account="accA") == {"applied": 0, "skipped": 0}
+    assert not repo.one("SELECT 1 FROM watchlist WHERE item_key='1000'")
+    assert sum(k.startswith("tA") for k in done_for_file(repo.get_setting(DONE_KEY))) == 60
+    repo.close()

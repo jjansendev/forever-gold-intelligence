@@ -36,9 +36,10 @@ LIMIT_WATCH = 40
 SALES_DAYS = 30           # the dashboard's /api/sales default (Ledger page)
 TRACK_DAYS = 60           # the Flip / Craft Tracker pages' default
 
-DONE_KEY = "ingame.auctions.done"     # request keys already applied: [[key, applied_at ms], ...]
-DONE_KEEP = 300
-DONE_EXPORT = 100
+DONE_KEY = "ingame.auctions.done"     # request keys already applied: [[key, applied_at ms, account], ...]
+DONE_KEEP = 300                       # per WoW account (GB-075: one account's requests never evict another's)
+DONE_EXPORT = 100                     # per WoW account in the data file
+DONE_EXPORT_MAX = 400                 # all accounts together
 MAX_REQUESTS = 200                    # per import
 
 log = logging.getLogger("goldintel.ingame.auctions")
@@ -229,7 +230,7 @@ def build(ctx):
     mine, summary = _mine(ctx)
     sales, tot, hist = _sales(ctx)
     track, tsum = _track(ctx)
-    done = [k for k, _ in (ctx.svc.repo.get_setting(DONE_KEY) or [])][-DONE_EXPORT:]
+    done = done_for_file(ctx.svc.repo.get_setting(DONE_KEY) or [])
     last = ctx.svc.repo.get_setting(DONE_KEY + ".last") or None
     out = {"mine": mine, "sum": summary, "sales": sales, "stot": tot, "hist": hist, "track": track, "tsum": tsum,
            "watch": _watch(ctx), "done": done}
@@ -238,11 +239,41 @@ def build(ctx):
     return out
 
 
+def _acct(e) -> str:
+    return str(e[2]) if isinstance(e, (list, tuple)) and len(e) > 2 and e[2] else ""
+
+
+def done_for_file(done: list) -> list:
+    """The applied request keys the game is told about: each WoW account's newest DONE_EXPORT (GB-075:
+    one list for all accounts exported only the newest 100, so another account's stayed queued and
+    were applied again once they fell out of the list)."""
+    by: dict[str, list] = {}
+    for e in done:
+        if isinstance(e, (list, tuple)) and e:
+            by.setdefault(_acct(e), []).append(str(e[0]))
+    out: list = []
+    for keys in by.values():
+        out.extend(keys[-DONE_EXPORT:])
+    return out[-DONE_EXPORT_MAX:]
+
+
+def _trim_done(done: list) -> list:
+    """The newest DONE_KEEP per account, in the order they were applied."""
+    count: dict[str, int] = {}
+    keep = []
+    for e in reversed(done):
+        a = _acct(e)
+        count[a] = count.get(a, 0) + 1
+        if count[a] <= DONE_KEEP:
+            keep.append(e)
+    return keep[::-1]
+
+
 # ── requests from the game (GoldIntelDB.tabReq), applied by the importer ───
 OPS = ("watch", "unwatch", "remove")
 
 
-def apply_requests(repo, reqs, now: int, warnings: list | None = None) -> dict:
+def apply_requests(repo, reqs, now: int, warnings: list | None = None, account: str = "") -> dict:
     """Apply the tab's queued requests once each. reqs: the SavedVariables list of
     {k, op = "watch"|"unwatch"|"remove", m = market id, id = item, tr = "flip"|"craft", q, why, t}.
     A request that doesn't validate is skipped and named in `warnings` (never raises: the import goes on).
@@ -256,7 +287,7 @@ def apply_requests(repo, reqs, now: int, warnings: list | None = None) -> dict:
             warnings.append("in-game requests: not a list (ignored)")
         return {"applied": 0, "skipped": 0}
     done = repo.get_setting(DONE_KEY) or []
-    seen = {k for k, _ in done}
+    seen = {e[0] for e in done if isinstance(e, (list, tuple)) and e}
     applied = skipped = 0
     for r in reqs[:MAX_REQUESTS]:
         k = str(r.get("k") or "")[:40] if isinstance(r, dict) else ""
@@ -292,9 +323,9 @@ def apply_requests(repo, reqs, now: int, warnings: list | None = None) -> dict:
             # a bad request is answered too, so the game stops sending it (the warning names it)
         else:
             applied += 1
-        done.append([k, now])
+        done.append([k, now, str(account or "")[:40]])
         seen.add(k)
     if applied or skipped:
-        repo.set_setting(DONE_KEY, done[-DONE_KEEP:])
+        repo.set_setting(DONE_KEY, _trim_done(done))
         repo.set_setting(DONE_KEY + ".last", {"t": now // 1000, "ok": applied, "bad": skipped})
     return {"applied": applied, "skipped": skipped}

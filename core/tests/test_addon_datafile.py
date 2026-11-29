@@ -193,3 +193,40 @@ def test_variant_prices_reach_the_game(tmp_path):
     assert d["markets"]["horde"]["vars"][9000004][1203] == v[9000004][1203]
     lua = datafile.render(d)
     assert "vars=" in lua and "[1203]=" in lua
+
+
+def test_data_file_writer_never_writes_an_unloadable_file():
+    """GB-080 (INT-014 + SEC-011, nonfinite.py / lua_roundtrip.py): inf/-inf/nan, a bool key and a lone
+    surrogate went into GoldIntelData.lua as `inf`, `-inf` (the whole file failed to load), `[True]`, or
+    raised on write. The real Lua must load the file and read the other values."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+    import luarun
+    from goldintel.companion.datafile import render
+    data = {"v": 2, "t": 1, "markets": {}, "ext": {"v": 1, "deals": {"v": 1, "a": float("-inf"), "b": float("inf"),
+            "c": float("nan"), "ok": 7, "flags": {True: 1, False: 2}, "name": "Bad\ud800Name"}}}
+    text = render(data)
+    text.encode("utf-8")
+    if luarun.find_lib() is None:
+        return
+    lua = luarun.Lua()
+    try:
+        err = lua.run((text + "\nassert(GoldIntelData.ext.deals.ok == 7)\nassert(GoldIntelData.ext.deals.a == nil)\n"
+                       "assert(GoldIntelData.ext.deals.flags[true] == 1 and GoldIntelData.ext.deals.flags[false] == 2)\n").encode(),
+                      "GoldIntelData.lua")
+    finally:
+        lua.close()
+    assert err is None, err
+
+
+def test_wrong_typed_top_level_fields_are_left_out_before_writing(tmp_path):
+    """GB-148 app side: the addon validates only v and markets, so the writer guarantees the rest."""
+    from goldintel.companion.datafile import check_shape, write
+    data = {"v": 2, "t": 1, "markets": {"horde": {"id": "x"}, "alliance": "oops"}, "cart": [
+        {"k": "a", "id": 1, "q": 2, "max": 3}, {"k": "b", "id": "1", "q": 2, "max": 3}], "fees": [1], "app": "http://x"}
+    bad = check_shape(dict(data))
+    assert "fees" in bad and "markets.alliance" in bad and any(b.startswith("cart") for b in bad)
+    write(tmp_path / "GoldIntelData.lua", data)
+    text = (tmp_path / "GoldIntelData.lua").read_text()
+    assert "fees" not in text and "oops" not in text and '"a"' in text and '"b"' not in text

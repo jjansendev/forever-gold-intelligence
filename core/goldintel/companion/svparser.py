@@ -16,7 +16,9 @@ MAX_NODES = 20_000_000
 
 _ESC = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v",
         "\\": "\\", '"': '"', "'": "'", "\n": "\n"}
-_NUM = re.compile(r"-?(?:0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|inf|nan)")
+# non-finite numbers as C runtimes print them (inf, nan, -nan(ind), 1.#INF, 1.#QNAN): read, then left out
+_NUM = re.compile(r"-?(?:0[xX][0-9a-fA-F]+|1\.#(?:INF|QNAN|SNAN|IND)0*|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
+                  r"|inf(?:inity)?|nan(?:\([A-Za-z0-9_]*\))?)")
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -24,9 +26,16 @@ class SVParseError(ValueError):
     pass
 
 
+INT_MIN, INT_MAX = -(2 ** 63), 2 ** 63 - 1     # what SQLite (and so every table here) can store
+
+
 class _P:
     def __init__(self, src: str) -> None:
         self.s, self.i, self.n, self.nodes = src, 0, len(src), 0
+        # values that can't be stored as read (GB-016): a number that isn't finite or doesn't fit in 64 bits
+        # becomes nil (the field is skipped, the record kept); a table entry whose key can't be a key is
+        # left out. Counted, never an error that costs the whole file.
+        self.dropped = {"numbers": 0, "keys": 0}
 
     def err(self, msg: str) -> SVParseError:
         line = self.s.count("\n", 0, self.i) + 1
@@ -76,13 +85,21 @@ class _P:
         if m:
             self.i = m.end()
             t = m.group(0)
-            if t.lstrip("-").lower() in ("inf", "nan"):
-                return -math.inf if t.startswith("-") and "inf" in t else (math.inf if "inf" in t else math.nan)
-            if re.fullmatch(r"-?0[xX][0-9a-fA-F]+", t):
-                return int(t, 16)
-            if re.fullmatch(r"-?\d+", t):
-                return int(t)
-            return float(t)
+            if "#" in t or t.lstrip("-").lower().startswith(("inf", "nan")):
+                v = -math.inf if t.startswith("-") and "inf" in t else (math.inf if "inf" in t else math.nan)
+            elif re.fullmatch(r"-?0[xX][0-9a-fA-F]+", t):
+                v = int(t, 16)
+            elif re.fullmatch(r"-?\d+", t):
+                v = int(t) if len(t) <= 40 else INT_MAX + 1     # (a 4,000-digit literal is not parsed at all)
+            else:
+                try:
+                    v = float(t)
+                except (OverflowError, ValueError):
+                    v = math.inf
+            if isinstance(v, float) and not math.isfinite(v) or isinstance(v, int) and not INT_MIN <= v <= INT_MAX:
+                self.dropped["numbers"] += 1
+                return None
+            return v
         raise self.err(f"unexpected {self.s[self.i:self.i + 20]!r} (only data is allowed)")
 
     def string(self, q: str) -> str:
@@ -148,7 +165,13 @@ class _P:
                     raise self.err("expected ]")
                 self.i += 1
                 self.expect("=")
-                hsh[key] = self.value(depth)
+                val = self.value(depth)
+                try:
+                    if key is None or isinstance(key, float) and key != key:
+                        raise TypeError("nil key")
+                    hsh[key] = val
+                except TypeError:                    # a table as a key (unhashable), nil: left out
+                    self.dropped["keys"] += 1
             else:
                 m = _NAME.match(self.s, self.i)
                 save = self.i
@@ -158,6 +181,9 @@ class _P:
                     if self.s[self.i:self.i + 1] == "=" and self.s[self.i:self.i + 2] != "==":
                         self.i += 1
                         hsh[m.group(0)] = self.value(depth)
+                    elif m.group(0).lower() in ("inf", "infinity", "nan"):
+                        self.i = save                    # a non-finite number in a list (left out by value())
+                        arr.append(self.value(depth))
                     else:
                         self.i = save
                         raise self.err(f"bare identifier {m.group(0)!r} is not data")
@@ -179,8 +205,9 @@ class _P:
         self.i += 1
 
 
-def parse_saved_variables(data: bytes | str) -> dict:
-    """Return {global_name: value} for every top-level assignment."""
+def parse_saved_variables(data: bytes | str, report: dict | None = None) -> dict:
+    """Return {global_name: value} for every top-level assignment. report (optional) gets the counts of
+    values left out because they can't be stored ({"numbers": n, "keys": n})."""
     if isinstance(data, bytes):
         if len(data) > MAX_BYTES:
             raise SVParseError("file too large")
@@ -195,6 +222,8 @@ def parse_saved_variables(data: bytes | str) -> dict:
     while True:
         p.ws()
         if p.i >= p.n:
+            if report is not None:
+                report.update(p.dropped)
             return out
         m = _NAME.match(p.s, p.i)
         if not m:

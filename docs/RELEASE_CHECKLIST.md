@@ -99,6 +99,17 @@ Addon trading and window (bug-hunt remediation, addontrade). Each is implemented
 | D2 | Volume mounted at `/data`; the database survives a redeploy |
 | D3 | Scheduled sync (`GOLDINTEL_SYNC_MINUTES`) runs and `last_scheduled_sync` shows no error |
 
+## Open — addon ↔ app sync (bug hunt fixes, fix/appsync)
+| # | Check |
+|---|---|
+| S1 | GB-013/021 mail identity: keep one sale mail in the box and open the mailbox ~20 times over a day: `#sales` grows by 1 only. Then take the gold of one sale and let an identical one (same item, stack, price) sell a few minutes later: both are recorded. The match window (`Mail.lua` MATCH_S = 60 s) assumes `daysLeft` is precise to seconds; if the client rounds it, widen MATCH_S |
+| S2 | GB-013 migration (decision 4): after updating the addon with mail already in the box, the first mailbox visit records nothing new for mail recorded before the update |
+| S3 | GB-004/025 cart: add a line in game, keep a dashboard Cart page open, /reload in game, then edit another line on that page: the in-game line survives in both places. Raise an in-game line's quantity and /reload: the app shows the new quantity |
+| S4 | GB-026 cart full: with 100 lines in the app's cart, add one in game and /reload twice: the Gold Intel status shows "cart full (100 lines) ... not added" (login print needs the addon side: Data.lua prints the receipt only on skipped scans / failures) |
+| S5 | GB-016 / C-23: how Forever writes `math.huge` / NaN into SavedVariables (`inf`, `-nan(ind)`, `1.#INF`): all are read and left out (Settings → import warnings say "bad values"), the rest imports |
+| S6 | GB-014: log in to a mailbox with expiries of an item, open it, Post next on that item: it stops at the configured number of expiries |
+| S7 | GB-031: Crafting tab "my recipes" selects the logged-in character (surnamed characters), and the materials mail plan types the plain name |
+
 ## Known limitations (documented, not bugs)
 - Demand is an upper-bound estimate (cancellations look like sales).
 - The skill-up model is the classic community formula and is unverified for Forever. Recipes need user-entered thresholds.

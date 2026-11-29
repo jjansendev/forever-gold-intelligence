@@ -126,7 +126,10 @@ function T.old_mail_fingerprints_migrate_to_the_first_occurrence(ns)
   local base = table.concat({ "sales", "Linen Cloth", "20", "1000", tostring(math.floor(rec.t / 600)) }, "|")
   c.mailSeen = { [base] = rec.t }
   expectEq(ns.scanMailbox(), 1, "only the second identical mail is new")
-  expect(c.mailSeen[base .. "#1"] and not c.mailSeen[base], "migrated")
+  -- migrated to #1 and honoured; since decision 4 (GB-013) the old key is then used up and the mail is
+  -- known by its arrival instead, so it is still never recorded twice
+  expect(not c.mailSeen[base], "migrated")
+  expectEq(ns.scanMailbox(), 0, "the old-key mail is not recorded on a later visit either")
 end
 
 function T.owned_auction_exports_an_explicit_unit(ns)

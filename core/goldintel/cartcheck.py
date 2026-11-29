@@ -171,7 +171,17 @@ def recheck(svc, items: list[dict], *, market_hint: str | None, now: int,
         r["age_h"] = round(age_h, 1)
         if not p["live"] or age_h > stale_h:
             r["flags"].append("stale")
-        cur = p["value"] or p["last"]
+        # compare like with like (GB-167): a line fill_prices priced from the trust model's buy price
+        # (not live: max(median, last seen); it then carries `basis`) is compared with that same buy price,
+        # not with the raw last price; a line the page priced itself with the raw prices, as before
+        quote_buy = q.value if q is not None else None
+        if p["value"]:
+            cur = p["value"]
+        elif it.get("basis") and quote_buy:
+            cur = quote_buy
+        else:
+            cur = p["last"] or quote_buy
+        r["cmp"] = cur
         was = it.get("price")
         if cur and was:
             ch = (cur - was) / was

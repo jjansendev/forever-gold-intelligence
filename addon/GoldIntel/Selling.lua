@@ -110,12 +110,16 @@ local function buildStreaks()
     if not l then l = {}; ev[id] = l end
     l[#l + 1] = { t = t, x = x }
   end
+  -- which side counts a mail is decided by when it was READ (rt, the time the save and so the ack are
+  -- on), not by its estimated arrival t: an expiry that arrived before the save but was read after it
+  -- was counted by neither side (GB-014). Ordered by arrival. Older records without rt: t.
+  local function after(r) return (tonumber(r.rt) or tonumber(r.t) or 0) > since end
   for _, c in pairs(GoldIntelDB.characters or {}) do
     for _, r in ipairs(type(c.returns) == "table" and c.returns or {}) do
-      if r.id and r.why == "expired" and (r.t or 0) > since then add(r.id, r.t, true) end
+      if r.id and r.why == "expired" and after(r) then add(r.id, r.t or r.rt, true) end
     end
     for _, r in ipairs(type(c.sales) == "table" and c.sales or {}) do
-      if r.id and (r.t or 0) > since then add(r.id, r.t, false) end
+      if r.id and after(r) then add(r.id, r.t or r.rt, false) end
     end
   end
   local by = {}

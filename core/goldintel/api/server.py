@@ -180,6 +180,7 @@ class App:
         r("GET", r"/api/addon-data", lambda s, q, b: s.repo.get_setting("addon_data") or {"state": "not_written"})
         r("POST", r"/api/addon-data", self.addon_data_now)
         r("POST", r"/api/shopping-list/save", self.save_shopping_list)
+        r("GET", r"/api/shopping-saved", self.saved_shopping_list)
         r("GET", r"/api/app-update", self.app_update)
         r("POST", r"/api/app-update/check", self.app_update_check)
         r("POST", r"/api/app-update/install", self.app_update_install)
@@ -1695,49 +1696,82 @@ class App:
         return App.datafile_worker.run_once(force=True)
 
     def save_cart(self, s, q, b):
-        """The Neutral/Faction buying cart. send=true also writes the in-game data file now."""
+        """The Neutral/Faction buying cart. send=true also writes the in-game data file now.
+        Deletes only lines the page saw (seen) and left out, or named in remove (GB-004, decision 2:
+        companion/cartsync.py); lines it can't store are reported in `dropped`, never dropped silently."""
+        from ..companion import cartsync
         b = _json(b) or {}
-        items = []
-        for w in (b.get("items") or [])[:CART_MAX]:
+        items, dropped = [], []
+        raw = b.get("items") if isinstance(b.get("items"), list) else []
+        for w in raw[:cartsync_limit()]:
+            k = str(w.get("k") or "")[:24] if isinstance(w, dict) else ""
+            name = str(w.get("name") or "")[:80] if isinstance(w, dict) else ""
             try:
                 it = {"id": int(w["id"]), "q": max(1, min(10_000, int(w["q"]))), "max": max(1, int(w["max"])),
                       "from": str(w["from"]), "to": str(w.get("to") or ""), "sell": max(0, int(w.get("sell") or 0)),
-                      "name": str(w.get("name") or "")[:80], "k": str(w.get("k") or "")[:24],
+                      "name": name, "k": k,
                       "group": str(w.get("group") or "cross"), "why": str(w.get("why") or "")[:60]}
                 it.update(cart_extra(w))
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, OverflowError):
+                dropped.append({"k": k, "name": name, "why": "the item id, quantity or price isn't a number"})
+                continue
+            if it["id"] <= 0:
+                dropped.append({"k": k, "name": name, "why": "no item id"})
                 continue
             if (it["group"] not in CART_GROUPS or not it["k"] or it["from"] not in CART_HOUSES + ("vendor",)
                     or it["to"] not in CART_HOUSES + ("vendor", "")
                     or (it["group"] == "cross" and (it["from"] == it["to"] or it["to"] not in CART_HOUSES))):
+                dropped.append({"k": k, "name": name, "why": "the group or the houses to buy and sell at aren't valid"})
                 continue
             items.append(it)
+        proto = cartsync.parse_protocol(b)
         from ..cartcheck import fill_prices
-        prev = {c.get("k"): c for c in s.repo.get_setting("cart") or []}
+        prev0 = {c.get("k"): c for c in s.repo.get_setting("cart") or []}
         mk = b.get("market") if isinstance(b.get("market"), str) and s.repo.get_market(b["market"]) else None
-        fill_prices(s, items, prev, mk, s.clock())
+        fill_prices(s, items, prev0, mk, s.clock())
+        res: dict = {}
 
         def write() -> None:
-            vals = {"cart": items}
+            # read the cart inside the write turn: an import may have changed it since (INT-001)
+            prev_list = s.repo.get_setting("cart") or []
+            prev = {c.get("k"): c for c in prev_list}
+            rev = cartsync.current_rev(s.repo)
+            m = cartsync.merge(prev_list, items, proto, rev, CART_MAX)
+            res.clear()
+            res.update(m, stale=proto["base_rev"] is not None and proto["base_rev"] != rev)
+            if not m["changed"]:
+                return
+            vals = {"cart": m["cart"], cartsync.REV_SETTING: m["rev"]}
             from ..companion.importer import CART_DONE_SETTING, trim_cart_done
-            gone = set(prev) - {it["k"] for it in items} - {None, ""}
+            gone = set(m["deleted"]) - {None, ""}
             if gone:               # deleted here: an in-game copy not heard back about can't re-add it (GI-068)
                 done = dict(s.repo.get_setting(CART_DONE_SETTING) or {})
                 done.update({k: s.clock() for k in gone})
                 vals[CART_DONE_SETTING] = trim_cart_done(done)
             checks = s.repo.get_setting("cart.check") or {}
             if checks:     # a line that changed price or left the cart loses its old check
-                keep = {it["k"] for it in items if (prev.get(it["k"]) or {}).get("price") == it.get("price")}
+                keep = {it["k"] for it in m["cart"] if (prev.get(it["k"]) or {}).get("price") == it.get("price")}
                 vals["cart.check"] = {k: v for k, v in checks.items() if k in keep}
             set_settings_atomic(s.repo, vals)
         self._user_write(s, write, "cart")       # retried while the database is busy, never silently lost
-        out = {"saved": len(items), "sending": False}
+        for k in res.get("full", []):
+            it = next((x for x in items if x["k"] == k), {})
+            dropped.append({"k": k, "name": it.get("name", ""), "why": f"the cart is full ({CART_MAX} lines)"})
+        for k in res.get("gone_elsewhere", []):
+            it = next((x for x in items if x["k"] == k), {})
+            dropped.append({"k": k, "name": it.get("name", ""), "why": "removed meanwhile (another page or the game)"})
+        if dropped:
+            log.info("cart save: %d line(s) not stored: %s", len(dropped),
+                     "; ".join(f"{d['k'] or '?'} ({d['why']})" for d in dropped[:5]))
+        stored = {c.get("k") for c in (s.repo.get_setting("cart") or [])}
+        out = {"saved": sum(1 for it in items if it["k"] in stored), "sending": False, "dropped": dropped,
+               "stale": bool(res.get("stale")), "deleted": res.get("deleted", [])}
         view = cart_view(s.repo)
         if App.datafile_worker:
             if b.get("send"):
                 App.datafile_worker.write_soon()          # the page polls /api/addon-data for the result
                 out["sending"] = True
-            else:
+            elif res.get("changed"):
                 App.datafile_worker.trigger()
         else:
             view["addon_data"] = {"state": "disabled"}
@@ -1771,11 +1805,20 @@ class App:
                            "flagged": sum(1 for r in res.values() if set(r["flags"]) - {"vendor"})}
         return view
 
+    def saved_shopping_list(self, s, q, b):
+        """The Shopping List page's saved recipes (what the in-game AH panel shows): the page loads these
+        instead of overwriting them with one browser's localStorage (GB-018). Not page-cached."""
+        items = [{"rid": int(w["rid"]), "n": int(w["n"])} for w in (s.repo.get_setting("shopping.list") or [])
+                 if isinstance(w, dict) and _int(w, "rid") and _int(w, "n")]
+        craft = s.repo.get_setting("shopping.craft")
+        return {"items": items, "craft": True if craft is None else bool(craft)}
+
     def save_shopping_list(self, s, q, b):
         """The Shopping List page's recipes, kept here too so the in-game AH panel can show them."""
         b = _json(b) or {}
-        items = [{"rid": int(w["rid"]), "n": max(1, min(10_000, int(w["n"])))} for w in b.get("items", [])
-                 if str(w.get("rid", "")).isdigit() and str(w.get("n", "")).isdigit()][:200]
+        raw = b.get("items") if isinstance(b.get("items"), list) else []
+        items = [{"rid": int(w["rid"]), "n": max(1, min(10_000, int(w["n"])))} for w in raw
+                 if isinstance(w, dict) and str(w.get("rid", "")).isdigit() and str(w.get("n", "")).isdigit()][:200]
         self._user_write(s, lambda: set_settings_atomic(
             s.repo, {"shopping.list": items, "shopping.craft": bool(b.get("craft", True))}), "shopping list")
         if App.datafile_worker:
@@ -1890,7 +1933,13 @@ def cart_view(repo) -> dict:
         it["profit_unit"], it["profit_basis"] = profit_of(it)
         if it["k"] in checks:
             it["check"] = checks[it["k"]]
-    return {"items": items, "addon_data": repo.get_setting("addon_data")}
+    from ..companion.cartsync import current_rev
+    return {"items": items, "addon_data": repo.get_setting("addon_data"), "rev": current_rev(repo)}
+
+
+def cartsync_limit() -> int:
+    """How many posted lines are read: the cap plus room for lines the page sends that the app drops."""
+    return CART_MAX * 2
 
 
 def cart_extra(w: dict) -> dict:
@@ -2272,6 +2321,11 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
         sv = lambda: os.environ.get("GOLDINTEL_SV") or find_saved_variables(os.environ.get("GOLDINTEL_WOW_DIR") or None)  # noqa: E731
         App.datafile_worker = DataFileWorker(db_path, sv)
         App.datafile_worker.start()
+        if App.autowatcher is not None:
+            # GB-147: after an import the game gets the ack, receipt and request answers at once (a quick
+            # write of the user state); the prices follow with the next full build (triggered here)
+            dw = App.datafile_worker
+            App.autowatcher.on_import = lambda _rep: (dw.write_soon(), dw.trigger())
     return srv
 
 

@@ -53,16 +53,27 @@ def own_markets(repo: SQLiteRepository, ruleset: str | None = None) -> list[str]
     return out
 
 
-def house_ids(repo: SQLiteRepository, market_id: str) -> list[int]:
-    """Blizzard house numbers matched (verified) to this market."""
+def house_refs(repo: SQLiteRepository, market_id: str) -> list[tuple[str, int]]:
+    """(region, Blizzard house number) of every verified alias of this market ('eu:house:N')."""
     out = []
     for r in repo.query("SELECT external_id FROM market_alias WHERE source='blizzard' AND market_id=? AND verified=1",
                         (market_id,)):
+        ext = str(r["external_id"])
         try:
-            out.append(int(str(r["external_id"]).rsplit(":", 1)[-1]))
+            out.append((ext.split(":", 1)[0].lower() if ":" in ext else "", int(ext.rsplit(":", 1)[-1])))
         except ValueError:
             continue
-    return sorted(out)
+    return sorted(set(out))
+
+
+def house_ids(repo: SQLiteRepository, market_id: str) -> list[int]:
+    """Blizzard house numbers matched (verified) to this market."""
+    return sorted({hid for _, hid in house_refs(repo, market_id)})
+
+
+def sync_region() -> str:
+    """The region the scheduled Blizzard client fetches (api/server.py)."""
+    return os.environ.get("GOLDINTEL_REGION", "us").lower()
 
 
 def latest_snapshot(repo: SQLiteRepository, market_id: str) -> int | None:
@@ -71,16 +82,24 @@ def latest_snapshot(repo: SQLiteRepository, market_id: str) -> int | None:
     return r["t"] if r else None
 
 
-def decide(repo: SQLiteRepository, now: int, keys: bool | None = None) -> dict:
-    """What the next hourly run would do, per house (no network)."""
+def decide(repo: SQLiteRepository, now: int, keys: bool | None = None, region: str | None = None) -> dict:
+    """What the next hourly run would do, per house (no network). A house matched in another region than
+    the one the client fetches is skipped with the reason (GB-179: its number was fetched from this
+    region's API, into a new provisional market, and again every hour)."""
     keys = has_keys() if keys is None else keys
+    region = (region or sync_region()).lower()
     on = enabled(repo)
     houses = []
     for mk in own_markets(repo):
-        ids = house_ids(repo, mk)
+        refs = house_refs(repo, mk)
+        ids = sorted({hid for r, hid in refs if not r or r == region})
+        other = sorted({r for r, _ in refs if r and r != region})
         t = latest_snapshot(repo, mk)
         age = (now - t) if t else None
-        if not ids:
+        if not ids and other:
+            action, why = "skip", (f"matched to a Blizzard house in region {', '.join(other)}; the sync fetches "
+                                   f"{region} (set GOLDINTEL_REGION)")
+        elif not ids:
             action, why = "skip", "not matched to a Blizzard house yet (scan that auction house in game once)"
         elif age is not None and age <= STALE_MS:
             action, why = "fresh", f"newest snapshot {age // 60_000} min old"
@@ -109,7 +128,7 @@ def sync_own_houses(repo: SQLiteRepository, client, now: int, ruleset: str | Non
     Returns {"fetched": [...], "batch_ids": [...], "errors": [...]}."""
     from ..ingest.service import IngestService
     from .blizzard import RULESETS, house_market
-    plan = decide(repo, now, keys=True)
+    plan = decide(repo, now, keys=True, region=getattr(client, "region", None))
     rid = RULESETS.get(ruleset or repo.get_setting("ruleset", "pvp"), 1)
     ing = IngestService(repo)
     fetched, batch_ids, errors, accepted = [], [], [], 0

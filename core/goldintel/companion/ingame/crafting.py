@@ -58,7 +58,7 @@ def _trust(ctx, row: dict) -> dict:
 
 # ── characters ───────────────────────────────────────────────────────────────
 def _characters(repo) -> list[dict]:
-    return repo.query("SELECT character_id, name, realm, faction, home_market_id FROM character ORDER BY name, character_id")
+    return repo.query("SELECT character_id, name, realm, faction, home_market_id, guid FROM character ORDER BY name, character_id")
 
 
 def _house_of(ch: dict, houses: dict) -> str | None:
@@ -280,7 +280,9 @@ def build(ctx):
             knows.setdefault(int(r["recipe_id"]), []).append(index[r["character_id"]])
     plans = _plans(ctx, chars, MAX_LEGS[0], MAX_SHOP[0])
     houses = {kind: _crafts(ctx, mid, knows, PER_PROFESSION[0]) for kind, mid in ctx.houses.items() if mid}
-    out = {"chars": [{"n": c["name"], **({"r": c["realm"]} if c.get("realm") else {})} for c in chars],
+    # g: the GUID, so the game tells its own character apart from a "Name Surname" (GB-031)
+    out = {"chars": [{"n": c["name"], **({"r": c["realm"]} if c.get("realm") else {}),
+                      **({"g": c["guid"]} if c.get("guid") else {})} for c in chars],
            "houses": houses, "plans": plans, "cr": CREDIT}
     # over the size budget: fewer crafts per profession, then shorter plans (the tab shows "top N of M")
     for per in PER_PROFESSION[1:]:

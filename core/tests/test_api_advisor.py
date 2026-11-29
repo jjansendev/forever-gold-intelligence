@@ -483,7 +483,8 @@ def test_cart_line_deleted_in_the_app_is_not_brought_back_by_the_game(app):
           b'["at"] = "horde", ["to"] = "", ["g"] = "item" } } }')
     I.import_export(repo, sv)
     assert [c["k"] for c in repo.get_setting("cart")] == ["g1795"]
-    r = call(app, "POST", "/api/cart", None, _j.dumps({"items": []}).encode())       # deleted in the app
+    # deleted in the app: the page saw the line and left it out (decision 2: only seen lines can be deleted)
+    r = call(app, "POST", "/api/cart", None, _j.dumps({"items": [], "seen": ["g1795"]}).encode())
     assert r["saved"] == 0 and "g1795" in repo.get_setting(I.CART_DONE_SETTING)
     I.import_export(repo, sv)                                                         # the game still has it
     assert repo.get_setting("cart") == []

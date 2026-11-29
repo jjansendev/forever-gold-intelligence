@@ -16,6 +16,7 @@ caveats as on the dashboard; the file is regenerated, never edited by hand.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import threading
@@ -459,8 +460,26 @@ def _extras(svc, now: int, out: dict) -> None:
     from . import ingame
     houses = {k: mk.get("id") for k, mk in (out.get("markets") or {}).items()}
     out["ext"], report = ingame.build_sections(svc, now, houses, out, ext_version=EXT_VERSION)
+    global LAST_SECTIONS
+    LAST_SECTIONS = dict(report.sections)      # the child build returns it to the app's log (GB-081)
     for name, r in report.sections.items():
         log.info("datafile section %s: %s", name, r)
+
+
+LAST_SECTIONS: dict = {}
+
+
+def log_sections(sections: dict, where: str = "") -> None:
+    """The in-game sections' build report in the server log: failures and over-budget as warnings."""
+    for name, r in (sections or {}).items():
+        if not isinstance(r, dict):
+            continue
+        if not r.get("ok"):
+            log.warning("datafile section %s failed%s: %s", name, where, r.get("err"))
+        elif r.get("warn"):
+            log.warning("datafile section %s over budget%s: %s", name, where, r.get("warn"))
+        else:
+            log.info("datafile section %s%s: %s bytes", name, where, r.get("bytes"))
 
 
 def shopping_for(svc, market_id: str) -> list | None:
@@ -485,6 +504,13 @@ def shopping_for(svc, market_id: str) -> list | None:
 USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "cartDone", "post", "cb", "xs", "snipe", "route", "fees", "durations")
 
 
+def _safe_int(v) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def user_state(svc, now: int) -> dict:
     repo = svc.repo
     from .importer import ack_for_addon, receipts_for_addon
@@ -506,6 +532,13 @@ def user_state(svc, now: int) -> dict:
         out["cart"] = [{"k": c["k"], "id": int(c["id"]), "q": int(c["q"]), "max": int(c["max"]), "at": c["from"],
                         "to": c.get("to") or "", "s": int(c.get("sell") or 0), "g": c.get("group") or "cross",
                         **({"w": c["why"]} if c.get("why") else {})} for c in cart]
+        # GB-006: what the game reported bought of each line goes back with it, so a session that had
+        # no usable data file (and so lost its own counter) doesn't ask to buy the whole line again
+        bought = repo.get_setting("cart.bought") or {}
+        for row in out["cart"]:
+            b = _safe_int(bought.get(row["k"]))
+            if b and b > 0:
+                row["bought"] = min(b, row["q"])      # AHPanel.lua reads c.bought (the larger count wins)
         try:                     # per-row confidence and age where it's bought (TRU-016)
             from .trustexport import cart_trust, market_ids
             for i, f in cart_trust(svc, cart, market_ids(repo, epoch_day(now)), now).items():
@@ -548,12 +581,15 @@ def cache_path(db_path: str) -> Path:
 
 def _replace_atomically(path: Path, data: bytes) -> None:
     """Write beside `path` under a name of its own, then swap it in (GI-064: the writers in this process
-    and the child build used to share one `.tmp`, so two at once could swap in a torn file)."""
+    and the child build used to share one `.tmp`, so two at once could swap in a torn file). Flushed to
+    disk before the swap, so a crash can't leave an empty file under the real name (GB-150)."""
     import tempfile
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -687,6 +723,14 @@ def quick_write(db_path: str, out_path: Path, now: int | None = None) -> dict | 
             rebase_ages(data, data["t"] - built)
         data["v"] = FORMAT                        # a cache from an older build: only ack's shape changed
         data.setdefault("ext", {"v": EXT_VERSION})
+        ext = data.get("ext")
+        if isinstance(ext, dict) and isinstance(ext.get("auctions"), dict):
+            # the in-game requests the app has answered since the full build (GB-147): the game drops them
+            from .ingame.auctions import DONE_KEY, done_for_file
+            ext["auctions"]["done"] = done_for_file(repo.get_setting(DONE_KEY) or [])
+            last = repo.get_setting(DONE_KEY + ".last")
+            if last:
+                ext["auctions"]["last"] = last
         for kind, mk in (data.get("markets") or {}).items():
             shop = shopping_for(svc, mk.get("id") or "")
             if shop is None:
@@ -707,6 +751,9 @@ def _lua_str(s: str) -> str:
     out = []
     for ch in s:
         o = ord(ch)
+        if 0xD800 <= o <= 0xDFFF:
+            out.append("\ufffd")              # a lone surrogate can't be written as UTF-8 (GB-080)
+            continue
         if ch in '"\\':
             out.append("\\" + ch)
         elif o < 32 or o == 127:
@@ -724,7 +771,9 @@ def to_lua(v, indent: int = 0) -> str:
     if isinstance(v, int):
         return str(v)
     if isinstance(v, float):
-        return repr(round(v, 4))
+        # inf / nan have no Lua literal: written as they read (`inf` is an undefined global, and `-inf`
+        # made the whole file fail to load). Not a number the game can use: nil (GB-080)
+        return repr(round(v, 4)) if math.isfinite(v) else "nil"
     if isinstance(v, str):
         return _lua_str(v)
     if isinstance(v, (list, tuple)):
@@ -732,7 +781,9 @@ def to_lua(v, indent: int = 0) -> str:
     if isinstance(v, dict):
         parts = []
         for k, x in v.items():
-            if isinstance(k, int):
+            if isinstance(k, bool):
+                key = "[true]" if k else "[false]"      # was [True]: not Lua (GB-080)
+            elif isinstance(k, int):
                 key = f"[{k}]"
             elif _IDENT.match(str(k)):
                 key = str(k)
@@ -744,12 +795,47 @@ def to_lua(v, indent: int = 0) -> str:
     raise TypeError(f"can't write {type(v).__name__} to Lua")
 
 
+# The shape the addon reads the top level in (GB-148: Data.lua checks only `v` and `markets`; one
+# wrong-typed field broke pages and tooltips). Checked before every write: a wrong-typed key is left
+# out (logged), never written.
+SHAPE = {"v": int, "t": int, "markets": dict, "vendor": dict, "recipes": dict, "drops": dict, "de": dict,
+         "addon": dict, "app": str, "ext": dict, "ack": dict, "receipt": dict, "mailPlan": dict, "cart": list,
+         "cartDone": list, "fees": dict, "durations": dict, "post": dict, "snipe": dict, "route": dict}
+
+
+def check_shape(data: dict) -> list[str]:
+    """Drop the top-level keys (and cart rows, markets) whose type isn't what the addon reads. Returns
+    what was dropped."""
+    bad = []
+    for k, want in SHAPE.items():
+        v = data.get(k)
+        if v is None:
+            continue
+        if not isinstance(v, want) or (want is int and isinstance(v, bool)):
+            bad.append(k)
+            data.pop(k)
+    for kind, mk in list((data.get("markets") or {}).items()):
+        if not isinstance(mk, dict):
+            bad.append(f"markets.{kind}")
+            data["markets"].pop(kind)
+    if isinstance(data.get("cart"), list):
+        rows = [r for r in data["cart"] if isinstance(r, dict) and isinstance(r.get("k"), str)
+                and all(isinstance(r.get(f), int) and not isinstance(r.get(f), bool) for f in ("id", "q", "max"))]
+        if len(rows) != len(data["cart"]):
+            bad.append(f"cart ({len(data['cart']) - len(rows)} rows)")
+            data["cart"] = rows
+    if bad:
+        log.warning("in-game data file: left out wrong-typed %s", ", ".join(bad))
+    return bad
+
+
 def render(data: dict) -> str:
     return ("-- Written by the Gold Intel app. Regenerated whenever prices change; edits are overwritten.\n"
             f"GoldIntelData = {to_lua(data)}\n")
 
 
 def write(path: Path, data: dict) -> int:
+    check_shape(data)
     text = render(data).encode("utf-8")
     _replace_atomically(Path(path), text)
     return len(text)
@@ -757,48 +843,96 @@ def write(path: Path, data: dict) -> int:
 
 def mail_plan(repo: SQLiteRepository) -> dict | None:
     """From your saved crafting plan: which materials each crafter still needs mailed to them
-    ({id = plan, items = [{to, id, q}]}). Needed = what that crafter's crafts use minus what they
+    ({id = plan, items = [{to, g, id, q}]}). Needed = what that crafter's crafts use minus what they
     hold now (bags and bank at your last save: the addon records no mailbox contents, GI-070); the addon
-    sends from whoever is at the mailbox."""
+    sends from whoever is at the mailbox. `to` is the crafter's plain in-game name (what the recipient box
+    takes) and `g` its GUID (GB-031); holdings are per character, not per name (GB-096: two characters of
+    one name on two realms were merged)."""
     p = repo.get_setting("craft_plan")
     if not p or not p.get("crafts"):
         return None
+    from .importer import display_names
+    chars = repo.query("SELECT character_id, name, guid, realm FROM character")
+    disp = display_names(repo)
+    count: dict[str, int] = {}
+    for ch in chars:
+        count[ch["name"]] = count.get(ch["name"], 0) + 1
+    by_name: dict[str, list] = {}
+    for ch in chars:
+        names = {ch["name"], disp.get(int(ch["character_id"]), ch["name"])}
+        if count[ch["name"]] > 1 and ch["realm"]:          # "Grukk (Realm)": how plans name a shared name
+            names.add(f"{ch['name']} ({str(ch['realm']).split('#')[0]})")
+        for nm in names:
+            by_name.setdefault(nm, []).append(ch)
+
+    def who(crafter):
+        """The crafter of a plan line: the one character of that (plain or shown) name, else None (an
+        ambiguous name: the mail is planned to the name only, nothing is subtracted)."""
+        m = by_name.get(crafter) or []
+        return m[0] if len(m) == 1 else None
     crafter = {c["name"]: c.get("crafter") for c in p["crafts"]}
-    holds: dict[tuple[str, int], int] = {}
+    holds: dict[tuple[int, int], int] = {}
     for r in repo.query(
-            """SELECT c.name, s.item_id, SUM(s.quantity) q FROM inventory_snapshot s
+            """SELECT s.character_id cid, s.item_id, SUM(s.quantity) q FROM inventory_snapshot s
                JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
                      WHERE location IN ('bags','bank') GROUP BY character_id, location) m
                  ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
-               JOIN character c ON c.character_id=s.character_id GROUP BY c.name, s.item_id"""):
-        holds[(r["name"], r["item_id"])] = r["q"]
+               GROUP BY s.character_id, s.item_id"""):
+        holds[(r["cid"], r["item_id"])] = r["q"]
     need: dict[tuple[str, int], int] = {}
     for m in p.get("shopping", []):
         for f in m.get("for", []):
             to = crafter.get(f["recipe"])
             if to and f.get("qty"):
                 need[(to, m["item_id"])] = need.get((to, m["item_id"]), 0) + int(f["qty"])
-    items = [{"to": to, "id": iid, "q": q - holds.get((to, iid), 0)} for (to, iid), q in sorted(need.items())
-             if q - holds.get((to, iid), 0) > 0]
+    items = []
+    for (to, iid), q in sorted(need.items()):
+        ch = who(to)
+        left = q - (holds.get((ch["character_id"], iid), 0) if ch else 0)
+        if left > 0:
+            items.append({"to": ch["name"] if ch else to, **({"g": ch["guid"]} if ch and ch["guid"] else {}),
+                          "id": iid, "q": left})
     return {"id": int(p["saved_at"]), "items": items} if items else None
 
 
 # ── background writer ──────────────────────────────────────────────────────
 def _child_main(db_path: str, out_path: str) -> None:
-    """Entry point of the separate build process: build, write, print a JSON summary."""
+    """Entry point of the separate build process: build, write to out_path (a temp file the parent swaps
+    in under its lock, GB-079), save the cache, print a JSON summary with the sections' report (GB-081)
+    and whether the cache was saved."""
     import json as _json
+    import logging as _logging
     from ..services import Services
+    _logging.basicConfig(level=_logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     repo = SQLiteRepository(db_path)
     try:
         data = build(Services(repo))
         size = write(Path(out_path), data)
+        cache_ok = True
         try:
             save_cache(db_path, data)
         except OSError as e:
             log.warning("addon data cache: %s", e)
-        print(_json.dumps({"bytes": size, "markets": {k: len(v["items"]) for k, v in data["markets"].items()}}))
+            cache_ok = False
+        print(_json.dumps({"bytes": size, "markets": {k: len(v["items"]) for k, v in data["markets"].items()},
+                           "sections": LAST_SECTIONS, "cache": cache_ok}))
     finally:
         repo.close()
+
+
+def clean_orphans(target_dir: Path, older_s: float = 3600) -> int:
+    """Temp files a killed writer left beside the data file (GB-150): removed at start."""
+    n = 0
+    for f in list(Path(target_dir).glob(FILE + ".*.tmp")) + list(Path(target_dir).glob(FILE + ".*.build")):
+        try:
+            if time.time() - f.stat().st_mtime > older_s:
+                f.unlink()
+                n += 1
+        except OSError:
+            continue
+    if n:
+        log.info("addon data: removed %d leftover temp file(s) in %s", n, target_dir)
+    return n
 
 
 def _build_elsewhere(db_path: str, out_path: Path, timeout_s: int = 600) -> dict | None:
@@ -818,7 +952,12 @@ def _build_elsewhere(db_path: str, out_path: Path, timeout_s: int = 600) -> dict
         if r.returncode != 0:
             log.warning("addon data build process failed: %s", (r.stderr or "").strip()[-400:])
             return None
-        return _json.loads(r.stdout.strip().splitlines()[-1])
+        for line in (r.stderr or "").strip().splitlines()[-20:]:     # its warnings reach the server log (GB-081)
+            if line.strip():
+                log.warning("addon data build: %s", line.strip()[:300])
+        res = _json.loads(r.stdout.strip().splitlines()[-1])
+        log_sections(res.get("sections") or {}, " (separate process)")
+        return res
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         log.warning("addon data build process: %s", e)
         return None
@@ -831,7 +970,7 @@ class DataFileWorker:
         self.db_path, self.sv_path_fn, self.every_s, self.min_gap_s = db_path, sv_path_fn, every_s, min_gap_s
         self._wake = threading.Event()
         self._lock = threading.Lock()          # one writer of the file at a time
-        self._last_token = None
+        self._last_token: tuple | None = None
         self._last_at = 0.0
 
     def trigger(self) -> None:
@@ -908,17 +1047,55 @@ class DataFileWorker:
             if not force and time.monotonic() - self._last_at < gap:
                 return {"state": "waiting"}
             t0 = time.monotonic()
-            res = _build_elsewhere(self.db_path, target / FILE)
+            if not getattr(self, "_cleaned", False):
+                clean_orphans(target)
+                self._cleaned = True
+            # the child writes a file of its own; it is swapped in here, under the lock, so a quick write
+            # ("Cart sent to the game") meanwhile is never overwritten by the cart as it was at the build's
+            # start (GB-079)
+            tmp = target / f"{FILE}.{os.getpid()}.build"
+            res = _build_elsewhere(self.db_path, tmp)
             where = "separate process"
+            if res is not None:
+                with self._lock:
+                    try:
+                        os.replace(tmp, target / FILE)
+                    except OSError as e:
+                        log.warning("addon data: couldn't swap in the new file: %s", e)
+                        res = None
+            else:
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+            if res is not None and res.get("cache") is False:
+                # the cache wasn't saved: the quick write below would put the previous build's prices
+                # back (GB-079); the new file stays as built
+                self._last_token, self._last_at = token, time.monotonic()
+                self._last_secs = time.monotonic() - t0
+                st = {"state": "ok", "path": str(target / FILE), "written_at": now_ms(), "bytes": res["bytes"],
+                      "markets": res["markets"], "seconds": round(time.monotonic() - t0, 1), "where": where,
+                      "prices_at": now_ms(), "warning": "cache not saved: your latest cart reaches the game with the next build"}
+                repo.set_setting("addon_data", st)
+                return st
             if res is None:                 # Windows app (frozen) or the child failed: build here
                 data = build(Services(repo))
-                with self._lock:
-                    res = {"bytes": write(target / FILE, data), "markets": {k: len(v["items"]) for k, v in data["markets"].items()}}
+                cache_ok = True
                 try:
                     save_cache(self.db_path, data)
                 except OSError as e:
                     log.warning("addon data cache: %s", e)
+                    cache_ok = False
+                with self._lock:
+                    res = {"bytes": write(target / FILE, data), "markets": {k: len(v["items"]) for k, v in data["markets"].items()}}
                 where = "app"
+                if not cache_ok:            # see above: no quick write from an older cache
+                    self._last_token, self._last_at = token, time.monotonic()
+                    st = {"state": "ok", "path": str(target / FILE), "written_at": now_ms(), "bytes": res["bytes"],
+                          "markets": res["markets"], "seconds": round(time.monotonic() - t0, 1), "where": where,
+                          "prices_at": now_ms(), "warning": "cache not saved"}
+                    repo.set_setting("addon_data", st)
+                    return st
             with self._lock:                # the build read your cart when it started: put in the latest one
                 res = quick_write(self.db_path, target / FILE) or res
             self._last_token, self._last_at = token, time.monotonic()
