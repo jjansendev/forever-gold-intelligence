@@ -38,6 +38,111 @@ function D.ok()
   return type(GoldIntelData) == "table" and D.FORMATS[GoldIntelData.v] == true and type(GoldIntelData.markets) == "table"
 end
 
+-- ── field types of the app's file (GB-148 / EDGE-015) ───────────────────────
+-- The app is the only writer, but a wrong-typed field (a future format, a hand edit, a bad value) must
+-- not break pages and tooltips in other files. At load, every field this addon reads gets the type
+-- its readers expect: a wrong one is dropped (or a number<->string converted where that is lossless),
+-- counted in D.badFields and logged once. Unknown fields are left as they are. The ack is never
+-- converted (it decides what the addon deletes): a wrong-typed ack entry is dropped.
+local ROW_NUM = { id = true, b = true, u = true, s = true, p = true, c = true, q = true, max = true,
+                  cf = true, ag = true, ob = true, pv = true, th = true, rs = true }
+local ROW_STR = { n = true, v = true, src = true, from = true, to = true, fl = true, vd = true, k = true, at = true, w = true }
+local MARKET_ROWS = { "deals", "cross", "vendorFlips", "toVendor", "shopping" }
+local TOP_TABLES = { "recipes", "receipt", "cartDone", "fees", "post", "cb", "xs", "snipe", "route", "de", "drops", "addon" }
+
+function D.sanitize(data)
+  local bad, first = 0, nil
+  local function note(what) bad = bad + 1; first = first or what end
+  local function toNum(v) if type(v) == "number" then return v end; if type(v) == "string" then return tonumber(v) end end
+  local function numField(t, k, path)
+    local v = t[k]
+    if v == nil or type(v) == "number" then return end
+    t[k] = toNum(v); note(path .. "." .. tostring(k))
+  end
+  local function tableField(t, k, path)
+    if t[k] ~= nil and type(t[k]) ~= "table" then t[k] = nil; note(path .. "." .. tostring(k)) end
+    return t[k]
+  end
+  -- a list of row tables: rows that aren't tables or have no numeric id go; typed fields are fixed
+  local function rows(t, k, path, need)
+    local list = tableField(t, k, path)
+    if not list then return end
+    for i = #list, 1, -1 do
+      local r = list[i]
+      if type(r) ~= "table" then table.remove(list, i); note(path .. "." .. k .. "[" .. i .. "]")
+      else
+        for f, v in pairs(r) do
+          if ROW_NUM[f] and type(v) ~= "number" then r[f] = toNum(v); note(path .. "." .. k .. "." .. f)
+          elseif ROW_STR[f] and type(v) ~= "string" then r[f] = type(v) == "number" and tostring(v) or nil; note(path .. "." .. k .. "." .. f) end
+        end
+        local ok = type(r.id) == "number"
+        for _, f in ipairs(need or {}) do if r[f] == nil then ok = false end end
+        if not ok then table.remove(list, i); note(path .. "." .. k .. "[" .. i .. "]") end
+      end
+    end
+  end
+  local function strMap(t, k, path)
+    local m = tableField(t, k, path)
+    if not m then return end
+    for key, v in pairs(m) do
+      if type(v) == "number" then m[key] = tostring(v); note(path .. "." .. k)
+      elseif type(v) ~= "string" then m[key] = nil; note(path .. "." .. k) end
+    end
+  end
+  if type(data) ~= "table" then return 0 end
+  numField(data, "t", "file"); numField(data, "vm", "file")
+  if type(data.markets) == "table" then
+    for kind, m in pairs(data.markets) do
+      if type(m) ~= "table" then data.markets[kind] = nil; note("markets." .. tostring(kind))
+      else
+        local path = "markets." .. tostring(kind)
+        numField(m, "t", path); numField(m, "cur", path); numField(m, "uv", path)
+        strMap(m, "items", path); strMap(m, "recipes", path)
+        tableField(m, "tr", path); tableField(m, "vars", path)
+        for _, k in ipairs(MARKET_ROWS) do rows(m, k, path) end
+        local w = tableField(m, "watch", path)
+        for i = #(w or {}), 1, -1 do
+          local id = toNum(w[i])
+          if id ~= w[i] then note(path .. ".watch") end
+          if id then w[i] = id else table.remove(w, i) end
+        end
+      end
+    end
+  end
+  local v = tableField(data, "vendor", "file")
+  for id, p in pairs(v or {}) do if type(p) ~= "number" then v[id] = toNum(p); note("vendor") end end
+  local ack = tableField(data, "ack", "file")
+  for key, a in pairs(ack or {}) do
+    if not (type(a) == "number" or (type(a) == "table" and type(a.t) == "number")) then ack[key] = nil; note("ack") end
+  end
+  for _, k in ipairs(TOP_TABLES) do tableField(data, k, "file") end
+  local du = data.durations
+  if type(du) == "table" then tableField(du, "h", "durations") end
+  rows(data, "cart", "file", { "q" })
+  local mp = tableField(data, "mailPlan", "file")
+  if mp then rows(mp, "items", "mailPlan", { "q", "to" }) end
+  local ext = tableField(data, "ext", "file")
+  for k, sec in pairs(ext or {}) do
+    if k ~= "v" and type(sec) ~= "table" then ext[k] = nil; note("ext." .. tostring(k))
+    elseif type(sec) == "table" then
+      for _, f in ipairs({ "chars", "rows", "mine", "houses", "plans" }) do tableField(sec, f, "ext." .. tostring(k)) end
+    end
+  end
+  D.badFields = (D.badFields or 0) + bad
+  if bad > 0 then D.badFirst = D.badFirst or first end
+  if bad > 0 and GoldIntelDB and ns.logError then D.logBadFields() end
+  return bad
+end
+function D.logBadFields()
+  if (D.badFields or 0) == 0 or D.badLogged == D.badFields then return end
+  D.badLogged = D.badFields
+  ns.logError("data file", string.format("%d field(s) of GoldIntelData.lua had the wrong type and were left out (first: %s)",
+    D.badFields, tostring(D.badFirst)))
+end
+-- at load (before any reader); the SavedVariables (the error log) exist only from ADDON_LOADED on
+pcall(D.sanitize, GoldIntelData)
+ns.on("ADDON_LOADED", function(_, name) if name == "GoldIntel" then pcall(D.logBadFields) end end)
+
 -- nil, or why the app's file can't be used (shown in Settings and once in chat)
 function D.formatProblem()
   if type(GoldIntelData) ~= "table" then return nil end
