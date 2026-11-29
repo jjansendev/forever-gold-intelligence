@@ -193,6 +193,35 @@ def test_cap_per_profession_and_the_size_budget(svc, monkeypatch):
     assert all(len(p["legs"]["rows"]) <= crafting.MAX_LEGS[1] for p in sec["plans"])
 
 
+def test_over_budget_builds_crafting_and_plans_once_per_house(svc, monkeypatch):
+    """GB-183: the smaller caps of an over-budget section reuse the house's crafting result and the planner's
+    answers (were up to 3 crafting builds per house and the planner twice); the section is unchanged."""
+    from collections import Counter
+    calls: Counter = Counter()
+    for name in ("crafting", "leveling"):
+        f = getattr(Services, name)
+
+        def w(self, *a, _f=f, _n=name, **k):
+            calls[_n] += 1
+            return _f(self, *a, **k)
+        monkeypatch.setattr(Services, name, w)
+    monkeypatch.setattr(crafting, "PER_PROFESSION", (10, 6, 1))
+    within = crafting.build(ingame.Context(svc=svc, now=NOW, houses=dict(HOUSES), data={}))
+    plans = calls["leveling"]
+    assert calls["crafting"] == len(HOUSES) and plans >= 1
+    calls.clear()
+    monkeypatch.setattr(crafting, "BUDGET", 1)                  # every smaller cap, then the shorter plans
+    over = crafting.build(ingame.Context(svc=svc, now=NOW, houses=dict(HOUSES), data={}))
+    assert calls["crafting"] == len(HOUSES) and calls["leveling"] == plans
+    assert len(over["houses"]["horde"]["rows"]) < len(within["houses"]["horde"]["rows"])
+    # the same answer as building each cap from scratch
+    monkeypatch.setattr(crafting, "PER_PROFESSION", (1,))
+    monkeypatch.setattr(crafting, "MAX_LEGS", (crafting.MAX_LEGS[1],))
+    monkeypatch.setattr(crafting, "MAX_SHOP", (crafting.MAX_SHOP[1],))
+    monkeypatch.setattr(crafting, "BUDGET", 10 ** 9)
+    assert crafting.build(ingame.Context(svc=svc, now=NOW, houses=dict(HOUSES), data={})) == over
+
+
 def test_next_rank_cap():
     assert [crafting.next_cap(s) for s in (1, 74, 75, 133, 299, 300)] == [75, 75, 150, 150, 300, None]
 

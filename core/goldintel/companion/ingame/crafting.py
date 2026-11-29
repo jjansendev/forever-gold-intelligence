@@ -109,8 +109,9 @@ def craft_row(ctx, r: dict, who: list[int], names: dict) -> dict:
     return row
 
 
-def _crafts(ctx, market_id: str, knows: dict, per: int) -> dict:
-    res = ctx.svc.crafting(market_id, catalog=True)    # with the shared recipe database (rows say nk)
+def _crafts(ctx, market_id: str, knows: dict, per: int, res: dict | None = None) -> dict:
+    if res is None:
+        res = ctx.svc.crafting(market_id, catalog=True)    # with the shared recipe database (rows say nk)
     names = res.get("item_names") or {}
     done = sorted((r for r in res.get("all") or [] if r.get("complete") and r.get("profit") is not None),
                   key=lambda r: (-(r["profit"] or 0), r["recipe_id"]))
@@ -217,13 +218,19 @@ def shop_row(ctx, cid: int, prof: str, s: dict) -> dict:
     return row
 
 
-def plan(ctx, ch: dict, idx: int, prof: dict, kind: str, legs_cap: int, shop_cap: int) -> dict | None:
+def plan(ctx, ch: dict, idx: int, prof: dict, kind: str, legs_cap: int, shop_cap: int,
+         memo: dict | None = None) -> dict | None:
     skill = int(prof.get("skill") or 1)
     target = next_cap(skill)
     if target is None:
         return None
     cid, pname = int(ch["character_id"]), prof["name"]
-    d = ctx.svc.leveling(ctx.houses[kind], cid, pname, target, credit=CREDIT, objective=OBJECTIVE)
+    key = (ctx.houses[kind], cid, pname, target)
+    d = memo.get(key) if memo is not None else None
+    if d is None:              # the shorter plans of an over-budget file reuse the planner's answer (GB-183)
+        d = ctx.svc.leveling(ctx.houses[kind], cid, pname, target, credit=CREDIT, objective=OBJECTIVE)
+        if memo is not None:
+            memo[key] = d
     out = {"id": f"lv:{cid}:{pname}", "ch": idx, "pr": pname, "h": kind, "s0": int(d.get("current") or skill),
            "s1": target, "cr": CREDIT, "ob": OBJECTIVE}
     p = d.get("plan")
@@ -247,7 +254,7 @@ def plan(ctx, ch: dict, idx: int, prof: dict, kind: str, legs_cap: int, shop_cap
     return out
 
 
-def _plans(ctx, chars: list[dict], legs_cap: int, shop_cap: int) -> list[dict]:
+def _plans(ctx, chars: list[dict], legs_cap: int, shop_cap: int, memo: dict | None = None) -> list[dict]:
     allowed = {p.lower() for p in getattr(ctx.svc, "LEVEL_PROFESSIONS", [])}
     out: list = []
     for idx, ch in enumerate(chars, 1):
@@ -257,7 +264,7 @@ def _plans(ctx, chars: list[dict], legs_cap: int, shop_cap: int) -> list[dict]:
         for prof in sorted(ctx.svc.repo.character_professions(ch["character_id"]), key=lambda p: p["name"]):
             if prof["name"].lower() not in allowed or len(out) >= MAX_PLANS:
                 continue
-            p = plan(ctx, ch, idx, prof, kind, legs_cap, shop_cap)
+            p = plan(ctx, ch, idx, prof, kind, legs_cap, shop_cap, memo)
             if p:
                 out.append(p)
     return out
@@ -278,8 +285,12 @@ def build(ctx):
     for r in repo.query("SELECT recipe_id, character_id FROM character_recipe ORDER BY character_id"):
         if r["character_id"] in index:
             knows.setdefault(int(r["recipe_id"]), []).append(index[r["character_id"]])
-    plans = _plans(ctx, chars, MAX_LEGS[0], MAX_SHOP[0])
-    houses = {kind: _crafts(ctx, mid, knows, PER_PROFESSION[0]) for kind, mid in ctx.houses.items() if mid}
+    lv: dict = {}
+    plans = _plans(ctx, chars, MAX_LEGS[0], MAX_SHOP[0], lv)
+    # one crafting result per house, whatever the size budget asks for below (GB-183: it was rebuilt up to
+    # 3x per house)
+    res = {kind: ctx.svc.crafting(mid, catalog=True) for kind, mid in ctx.houses.items() if mid}
+    houses = {kind: _crafts(ctx, mid, knows, PER_PROFESSION[0], res[kind]) for kind, mid in ctx.houses.items() if mid}
     # g: the GUID, so the game tells its own character apart from a "Name Surname" (GB-031)
     out = {"chars": [{"n": c["name"], **({"r": c["realm"]} if c.get("realm") else {}),
                       **({"g": c["guid"]} if c.get("guid") else {})} for c in chars],
@@ -288,7 +299,7 @@ def build(ctx):
     for per in PER_PROFESSION[1:]:
         if _size(out) <= BUDGET:
             break
-        out["houses"] = {kind: _crafts(ctx, mid, knows, per) for kind, mid in ctx.houses.items() if mid}
+        out["houses"] = {kind: _crafts(ctx, mid, knows, per, res[kind]) for kind, mid in ctx.houses.items() if mid}
     if _size(out) > BUDGET:
-        out["plans"] = _plans(ctx, chars, MAX_LEGS[1], MAX_SHOP[1])
+        out["plans"] = _plans(ctx, chars, MAX_LEGS[1], MAX_SHOP[1], lv)
     return out
