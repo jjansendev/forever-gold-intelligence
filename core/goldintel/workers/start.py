@@ -60,7 +60,7 @@ def start_workers(app: "App", db_path: str, watch: bool = False) -> None:
             app.warm_process = warmproc.WarmProcess(db_path)
         app.warmer = CacheWarmer(app)
         app.warmer.start()
-    if os.environ.get("GOLDINTEL_ALERTS", "1") != "0":
+    if worker_enabled("GOLDINTEL_ALERTS"):
         from ..alerts import DealWatcher
         DealWatcher(db_path).start()
     from ..guides.service import GuideFeedWorker, enabled as guides_enabled
@@ -71,11 +71,11 @@ def start_workers(app: "App", db_path: str, watch: bool = False) -> None:
     if everloot_enabled():
         App.everloot_worker = EverlootWorker(db_path)
         App.everloot_worker.start()
-    if os.environ.get("GOLDINTEL_QUESTDB", "1") != "0":
+    if worker_enabled("GOLDINTEL_QUESTDB"):
         from ..sources.questdb import QuestDataWorker
         App.quest_worker = QuestDataWorker(db_path)
         App.quest_worker.start()
-    if os.environ.get("GOLDINTEL_HUB_WORKER", "1") != "0":
+    if worker_enabled("GOLDINTEL_HUB_WORKER"):
         from ..sources.hub import HubWorker
         App.hub_worker = HubWorker(db_path)
         App.hub_worker.start()
@@ -85,7 +85,7 @@ def start_workers(app: "App", db_path: str, watch: bool = False) -> None:
         w.start()
         App.autowatcher = w
         log.info("watching %s", w.path() or "(no WoW folder found yet)")
-    if os.environ.get("GOLDINTEL_ADDON_DATA", "1") != "0":
+    if worker_enabled("GOLDINTEL_ADDON_DATA"):
         from ..companion.autowatch import find_saved_variables
         from ..companion.datafile import DataFileWorker
         sv = lambda: os.environ.get("GOLDINTEL_SV") or find_saved_variables(os.environ.get("GOLDINTEL_WOW_DIR") or None)  # noqa: E731

@@ -15,7 +15,8 @@ from .crafting.valuation import (BuyQuoteProvider, Cheapest, CraftedCost, Curren
                                  HistoricalProvider, SellQuoteProvider, UserCostProvider, VendorProvider)
 from .db.repository import SQLiteRepository, now_ms
 from .farming.engine import rankings as farm_rankings, session_gph
-from .fees import FeeModel, cut_rate
+from .config import FEES   # the one fee model (config.py); services.FEES stays importable
+from .fees import cut_rate
 from .flipping.engine import STRATEGIES, CapitalRules, allocate, check_alerts, evaluate_flip, signal_for
 from .ledger import ledger
 from .market.analysis import depth_costs, analyse_item, current_listings
@@ -24,7 +25,6 @@ from .market.quote import TrustModel, combine as combine_quotes
 from .trust_rows import farm_trust
 from .models import split_item_key
 
-FEES = FeeModel()
 AH_TO_VENDOR_MIN_C = 50          # AH -> vendor: at least this many copper a unit ...
 AH_TO_VENDOR_MIN_ROI = 0.05      # ... or this return on the price (GI-045)
 # Standard trade-supply vendor items (thread, vials, flux, rods, dyes, spices...): when the addon hasn't

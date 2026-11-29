@@ -15,34 +15,10 @@ companion/autowatch.AutoWatcher) stay there; workers/start.py starts them.
 """
 from __future__ import annotations
 
-import os
 from typing import Callable
 
-# Every background worker has a switch (GI-052): set it to 0 in settings.env to turn the worker off.
-WORKER_SWITCHES = {
-    "GOLDINTEL_WARM": "cache warmer (pre-builds the pages you opened recently)",
-    "GOLDINTEL_ALERTS": "deal and undercut alerts",
-    "GOLDINTEL_GUIDES_FEED": "guide feed",
-    "GOLDINTEL_EVERLOOT": "Everloot drop/vendor sync",
-    "GOLDINTEL_QUESTDB": "QuestieDB quest data",
-    "GOLDINTEL_HUB_WORKER": "shared data repo",
-    "GOLDINTEL_ADDON_DATA": "in-game data file",
-    "GOLDINTEL_AHFYI_BACKFILL": "auctionhouse.fyi history backfill",
-    "GOLDINTEL_GIT_UPDATES": "app updates (Mac git checkout)",
-    "GOLDINTEL_MAINTENANCE": "hourly maintenance (pruning, statistics, daily backup, Compact)",
-    "GOLDINTEL_BACKFILLS": "one-off demand / supply-flow / hour-of-day backfills at start",
-    "GOLDINTEL_POSTCOMMIT": "post-commit jobs (rollups and calibration after imports; off = inline)",
-    "GOLDINTEL_INDEX_BUILD": "one-off (batch_id, auction_ref) index on old databases at start",
-    "GOLDINTEL_REKEY_VARIANTS": "one-off move of listings to the canonical variant keys after an update (backup first)",
-    "GOLDINTEL_LOCK_WATCHDOG": "log of write transactions held open for long",
-    "GOLDINTEL_SYNC": "scheduled Blizzard sync (needs Blizzard keys)",
-    "GOLDINTEL_UPDATE_CHECK": "update checks",
-}
-
-
-def worker_enabled(name: str) -> bool:
-    return os.environ.get(name, "1") != "0"
-
+# The switches live in config.py (one place for configuration); re-exported here for the workers.
+from ..config import WORKER_SWITCHES, worker_enabled  # noqa: E402,F401
 
 # "Results changed": the API registers a function here that drops its page cache (api/server.py bumps
 # App._cache_epoch). The workers call cache_changed() after a backfill or sync that changes pages.

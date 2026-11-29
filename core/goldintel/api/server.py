@@ -1047,7 +1047,7 @@ class App:
                 raise ApiError(400, "sold_via must be ah (AH price, cut taken off) or net (what you received)")
             if via == "ah" and unit:
                 from ..fees import ah_cut
-                from ..services import FEES
+                from ..config import FEES
                 unit -= ah_cut(unit, s.house_type(pos["market_id"]), FEES)[0]
         closed_at = _int(d, "closed_at") or self.clock()
         if closed_at < pos["acquired_at"]:
