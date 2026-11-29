@@ -1,0 +1,4 @@
+Lua runtime: Lua 5.2+ (/usr/lib/x86_64-linux-gnu/liblua5.4.so.0) with the Lua 5.1 emulation layer
+  perf: Mine refresh median 2.55 ms (100 auctions, 3 x 4,000 mail records)
+addon tests: 232 passed, 0 failed
+rc=0

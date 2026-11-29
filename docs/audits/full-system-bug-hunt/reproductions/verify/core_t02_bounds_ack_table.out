@@ -1,0 +1,1 @@
+LUA ERROR: t02_bounds_ack_table.lua:35: attempt to perform arithmetic on a nil value (local 'fileT')

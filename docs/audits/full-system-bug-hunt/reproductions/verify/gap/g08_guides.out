@@ -1,0 +1,5 @@
+'Make 300 gold per hour in WoW Forever'       -> claimed_gph copper = 3000000
+'1,200 gold/hr Forever farm'                  -> claimed_gph copper = 2000000
+'10000g/h WoW Forever?!'                      -> claimed_gph copper = 0
+'1.5k gold an hour forever'                   -> claimed_gph copper = None
+library.json: 9 sources, 10 guides; keys ok: True ids unique: True

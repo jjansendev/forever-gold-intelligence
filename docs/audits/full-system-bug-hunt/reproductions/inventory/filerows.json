@@ -1,0 +1,2746 @@
+[
+ {
+  "path": ".dockerignore",
+  "lines": 11,
+  "lang": "config",
+  "component": "Hosted mode",
+  "role": "Docker build-context exclusions (hosted mode)",
+  "owner": "security"
+ },
+ {
+  "path": ".env.example",
+  "lines": 12,
+  "lang": "config",
+  "component": "Repo config",
+  "role": "Template of environment variables (secrets, provider, DB path)",
+  "owner": "security"
+ },
+ {
+  "path": ".github/workflows/ci.yml",
+  "lines": 82,
+  "lang": "YAML",
+  "component": "CI",
+  "role": "CI: pytest (3.11/3.12), luarun on Lua 5.1 + 5.4-emulation, ruff, mypy ratchet, version, API docs",
+  "owner": "inventory"
+ },
+ {
+  "path": ".github/workflows/windows-installer.yml",
+  "lines": 181,
+  "lang": "YAML",
+  "component": "CI",
+  "role": "Windows release: CI gate, release_decide, PyInstaller, self-test, Inno Setup, signing, checksum",
+  "owner": "security"
+ },
+ {
+  "path": ".gitignore",
+  "lines": 13,
+  "lang": "config",
+  "component": "Repo config",
+  "role": "Git ignore list",
+  "owner": "inventory"
+ },
+ {
+  "path": "Dockerfile",
+  "lines": 22,
+  "lang": "Dockerfile",
+  "component": "Hosted mode",
+  "role": "Hosted-mode container image (Railway/Render)",
+  "owner": "security"
+ },
+ {
+  "path": "README.md",
+  "lines": 41,
+  "lang": "Markdown",
+  "component": "Repo config",
+  "role": "Project overview",
+  "owner": "inventory"
+ },
+ {
+  "path": "addon/GoldIntel/AHButton.lua",
+  "lines": 147,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "A \"Gold Intel\" scan button on the Auction House window, and a record of your own auctions.",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/AHPanel.lua",
+  "lines": 718,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "The Gold Intel panel at the Auction House:",
+  "owner": "addonui"
+ },
+ {
+  "path": "addon/GoldIntel/Bindings.xml",
+  "lines": 9,
+  "lang": "XML",
+  "component": "Addon",
+  "role": "Key bindings: Next/Post/Cancel/Buy/Search/Sniper (one press = one request)",
+  "owner": "addonui"
+ },
+ {
+  "path": "addon/GoldIntel/Bounds.lua",
+  "lines": 130,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Keeps SavedVariables bounded (GI-039), so /reload and logout stay fast even when the app hasn't",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/Collectors.lua",
+  "lines": 514,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Collectors: money, professions, recipes (with exact reagent quantities), inventory, vendors.",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/Core.lua",
+  "lines": 312,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Gold Intel: core namespace, saved data, events, safe-call helpers.",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/Data.lua",
+  "lines": 681,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Price data from the Gold Intel app (GoldIntelData.lua, rewritten by the app and read by WoW at",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/Deposits.lua",
+  "lines": 234,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Learn the AH deposit in game. Read-only: asks the client what a posting would cost, and notes what",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/Diagnostics.lua",
+  "lines": 101,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Diagnostics: checks which APIs exist on this client and disables unsupported features.",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/Extras.lua",
+  "lines": 451,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Small helpers around the edges:",
+  "owner": "addonui"
+ },
+ {
+  "path": "addon/GoldIntel/Farming.lua",
+  "lines": 118,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Farming sessions. Item gains are measured as bag-count increases (not by parsing loot chat,",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/Gear.lua",
+  "lines": 337,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Gear: what each character wears and how its talent points are spent, for the app's \"Upgrades for",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/GoldIntel.toc",
+  "lines": 40,
+  "lang": "WoW TOC",
+  "component": "Addon",
+  "role": "Addon manifest: Interface 16001, SavedVariables, load order of 31 Lua files",
+  "owner": "addonui"
+ },
+ {
+  "path": "addon/GoldIntel/GoldIntelData.lua",
+  "lines": 2,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Replaced by the Gold Intel app with current prices (Settings -> In-game data). Until then the",
+  "owner": "integration"
+ },
+ {
+  "path": "addon/GoldIntel/Helpers.lua",
+  "lines": 117,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Small helpers around town:",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/Mail.lua",
+  "lines": 141,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Auction mail: sales (\"Auction successful\"), purchases (won/bought), expired and cancelled auctions.",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/Options.lua",
+  "lines": 251,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Minimap button (drag it around the minimap) and the options panel (Game Menu > Options > AddOns >",
+  "owner": "addonui"
+ },
+ {
+  "path": "addon/GoldIntel/Press.lua",
+  "lines": 101,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "One key or mouse press, one Auction House request.",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/Professions.lua",
+  "lines": 132,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Profit in the profession window: a panel beside it listing your recipes by profit (cost and",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/README.md",
+  "lines": 76,
+  "lang": "Markdown",
+  "component": "Addon",
+  "role": "Addon readme",
+  "owner": "addonui"
+ },
+ {
+  "path": "addon/GoldIntel/RouteMap.lua",
+  "lines": 496,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Farming route on the game's own world map, with turn-by-turn stops.",
+  "owner": "addonui"
+ },
+ {
+  "path": "addon/GoldIntel/Scanner.lua",
+  "lines": 314,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Auction House scanner. Starts only on your press (the Gold Intel scan button or the Scan page's",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/Selling.lua",
+  "lines": 873,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Working the Auction House: Post next, Cancel next, Buy, Search next.",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/Shell.lua",
+  "lines": 989,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "The Gold Intel window: one place for everything.",
+  "owner": "addonui"
+ },
+ {
+  "path": "addon/GoldIntel/Sniper.lua",
+  "lines": 402,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Sniper: reads the Auction House's browse list (the cheapest listing of every item) while you",
+  "owner": "addoncore"
+ },
+ {
+  "path": "addon/GoldIntel/Style.lua",
+  "lines": 636,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Gold Intel's look: one small widget kit so every window feels the same.",
+  "owner": "addonui"
+ },
+ {
+  "path": "addon/GoldIntel/TabAuctions.lua",
+  "lines": 535,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "My auctions & trackers (P5-05; contract: docs/INGAME_TABS.md; app side: companion/ingame/auctions.py).",
+  "owner": "addonui"
+ },
+ {
+  "path": "addon/GoldIntel/TabCraft.lua",
+  "lines": 447,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Crafting & planner (P5-04; contract: docs/INGAME_TABS.md). The app writes GoldIntelData.ext.crafting",
+  "owner": "addonui"
+ },
+ {
+  "path": "addon/GoldIntel/TabDeals.lua",
+  "lines": 276,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Deals & flips (audit P5-03; contract: docs/INGAME_TABS.md). The dashboard's Flip & trade lists, per",
+  "owner": "addonui"
+ },
+ {
+  "path": "addon/GoldIntel/TabIntel.lua",
+  "lines": 297,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Item intel (P5-02; contract docs/INGAME_TABS.md): the app's item page, in game, for the items that",
+  "owner": "addonui"
+ },
+ {
+  "path": "addon/GoldIntel/Tabs.lua",
+  "lines": 572,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "In-game tabs fed by the app's data file (P5-01; contract: docs/INGAME_TABS.md).",
+  "owner": "addonui"
+ },
+ {
+  "path": "addon/GoldIntel/Tooltip.lua",
+  "lines": 227,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Item tooltips: market value, cheapest listing, demand, signal, the Neutral house, crafting and",
+  "owner": "addoncore (data) + addonui (render)"
+ },
+ {
+  "path": "addon/GoldIntel/UI.lua",
+  "lines": 299,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "Pages of the Gold Intel window (Shell.lua): Home, Scan, Farm, Route and Settings.",
+  "owner": "addonui"
+ },
+ {
+  "path": "addon/GoldIntel/World.lua",
+  "lines": 248,
+  "lang": "Lua",
+  "component": "Addon",
+  "role": "World positions for farming routes, recorded from your own play.",
+  "owner": "addoncore"
+ },
+ {
+  "path": "core/goldintel/__init__.py",
+  "lines": 0,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "package marker (empty)",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/advisor/__init__.py",
+  "lines": 0,
+  "lang": "Python",
+  "component": "Advisor (LLM)",
+  "role": "package marker (empty)",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/advisor/advisor.py",
+  "lines": 643,
+  "lang": "Python",
+  "component": "Advisor (LLM)",
+  "role": "AI gold-making advisor.",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/advisor/providers.py",
+  "lines": 292,
+  "lang": "Python",
+  "component": "Advisor (LLM)",
+  "role": "Model providers.",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/alerts.py",
+  "lines": 297,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Deal alerts: after new data arrives, find deals worth telling you about, announce each one once (dashboard badge, a macOS notification, and optionally a Discord\u2026",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/api/__init__.py",
+  "lines": 0,
+  "lang": "Python",
+  "component": "Companion API",
+  "role": "package marker (empty)",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/api/httpguard.py",
+  "lines": 109,
+  "lang": "Python",
+  "component": "Companion API",
+  "role": "Request checks for the local HTTP API (CSRF, framing, header robustness).",
+  "owner": "security"
+ },
+ {
+  "path": "core/goldintel/api/remote.py",
+  "lines": 261,
+  "lang": "Python",
+  "component": "Companion API",
+  "role": "Read-only remote view: open the dashboard on a phone or tablet on your home network.",
+  "owner": "security"
+ },
+ {
+  "path": "core/goldintel/api/server.py",
+  "lines": 2590,
+  "lang": "Python",
+  "component": "Companion API",
+  "role": "Local HTTP API + static dashboard, standard library only.",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/api/warmproc.py",
+  "lines": 171,
+  "lang": "Python",
+  "component": "Companion API",
+  "role": "Pre-building pages in a separate, low-priority Python process (GI-052, roadmap P4-04).",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/appupdate.py",
+  "lines": 563,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Windows app updates: new installers are published as releases of the public data repo (tag app-vX.Y.Z, asset GoldIntel-Setup-X.Y.Z.exe plus its .sha256) by the \u2026",
+  "owner": "security"
+ },
+ {
+  "path": "core/goldintel/backup.py",
+  "lines": 478,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Database backups, restore and a safe start (GI-020).",
+  "owner": "dbperf"
+ },
+ {
+  "path": "core/goldintel/cartcheck.py",
+  "lines": 187,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Cart lines: the price each line was planned on, how old that price is, the expected profit, and a re-check against the latest data.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/cli.py",
+  "lines": 290,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Command line: python -m goldintel.cli <command> [options]",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/companion/__init__.py",
+  "lines": 0,
+  "lang": "Python",
+  "component": "Companion integration",
+  "role": "package marker (empty)",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/companion/autowatch.py",
+  "lines": 203,
+  "lang": "Python",
+  "component": "Companion integration",
+  "role": "In-process SavedVariables watcher used by the server (no separate terminal/process).",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/companion/datafile.py",
+  "lines": 952,
+  "lang": "Python",
+  "component": "Companion integration",
+  "role": "GoldIntelData.lua: what the in-game addon knows about prices.",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/companion/importer.py",
+  "lines": 1219,
+  "lang": "Python",
+  "component": "Companion integration",
+  "role": "Import a GoldIntel SavedVariables export (schema v1/v2) into the platform database.",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/companion/ingame/__init__.py",
+  "lines": 213,
+  "lang": "Python",
+  "component": "Companion integration",
+  "role": "In-game sections of GoldIntelData.lua: one module per in-game tab, written under GoldIntelData.ext.",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/companion/ingame/auctions.py",
+  "lines": 296,
+  "lang": "Python",
+  "component": "Companion integration",
+  "role": "In-game \"My auctions & trackers\" tab (P5-05;",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/companion/ingame/crafting.py",
+  "lines": 292,
+  "lang": "Python",
+  "component": "Companion integration",
+  "role": "In-game Crafting & planner tab (P5-04;",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/companion/ingame/deals.py",
+  "lines": 169,
+  "lang": "Python",
+  "component": "Companion integration",
+  "role": "In-game \"Deals & flips\" tab (audit P5-03;",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/companion/ingame/intel.py",
+  "lines": 246,
+  "lang": "Python",
+  "component": "Companion integration",
+  "role": "Item intel in game (P5-02): the dashboard's item page, compact, for the items that matter.",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/companion/svparser.py",
+  "lines": 220,
+  "lang": "Python",
+  "component": "Companion integration",
+  "role": "Safe parser for WoW SavedVariables files.",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/companion/trustexport.py",
+  "lines": 234,
+  "lang": "Python",
+  "component": "Companion integration",
+  "role": "In-game trust fields for GoldIntelData.lua (GI-004, GI-040;",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/crafting/__init__.py",
+  "lines": 0,
+  "lang": "Python",
+  "component": "Engine: crafting",
+  "role": "package marker (empty)",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/crafting/budget.py",
+  "lines": 343,
+  "lang": "Python",
+  "component": "Engine: crafting",
+  "role": "Spend a materials budget on crafting: how many of which crafts, and what to buy.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/crafting/levelguide.py",
+  "lines": 246,
+  "lang": "Python",
+  "component": "Engine: crafting",
+  "role": "Profession levelling guide: the cheapest expected route from one skill to another, over every recipe of the profession (not only the ones a character knows), so\u2026",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/crafting/leveling.py",
+  "lines": 117,
+  "lang": "Python",
+  "component": "Engine: crafting",
+  "role": "Profession leveling planner: cheapest expected route from current to target skill.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/crafting/madecredit.py",
+  "lines": 117,
+  "lang": "Python",
+  "component": "Engine: crafting",
+  "role": "What the items you make while levelling are worth to you, per craft: kept (nothing), sold to a vendor, sold on the AH (after the cut) or disenchanted (the expec\u2026",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/crafting/plancredit.py",
+  "lines": 89,
+  "lang": "Python",
+  "component": "Engine: crafting",
+  "role": "Profession Planner: the AH credit for what you make, capped by what the AH will actually buy (ENG-011).",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/crafting/profit.py",
+  "lines": 204,
+  "lang": "Python",
+  "component": "Engine: crafting",
+  "role": "Crafting profitability calculator: transparent, line-by-line, with assumptions.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/crafting/ranking.py",
+  "lines": 246,
+  "lang": "Python",
+  "component": "Engine: crafting",
+  "role": "Crafting opportunity ranking (Prompt 3): scores computed CraftResults with market context and produces the named lists.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/crafting/safeguards.py",
+  "lines": 159,
+  "lang": "Python",
+  "component": "Engine: crafting",
+  "role": "Price safeguards for crafting: each recipe gets checks saying when its numbers can't be trusted.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/crafting/shuffle.py",
+  "lines": 363,
+  "lang": "Python",
+  "component": "Engine: crafting",
+  "role": "Profession shuffles: multi-step conversions that turn something you can buy into something worth more.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/crafting/tracker.py",
+  "lines": 243,
+  "lang": "Python",
+  "component": "Engine: crafting",
+  "role": "Craft tracker: what your crafts cost and what they made.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/crafting/valuation.py",
+  "lines": 263,
+  "lang": "Python",
+  "component": "Engine: crafting",
+  "role": "Price providers used to value reagents and crafted outputs.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/data/recipes.json.gz",
+  "lines": 1750,
+  "lang": "gzip (JSON)",
+  "component": "Bundled data",
+  "role": "Bundled recipe/item catalogue snapshot (offline first run)",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/data/recipes.meta.json",
+  "lines": 11,
+  "lang": "JSON",
+  "component": "Bundled data",
+  "role": "Provenance of the bundled catalogue",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/db/__init__.py",
+  "lines": 0,
+  "lang": "Python",
+  "component": "Database",
+  "role": "package marker (empty)",
+  "owner": "dbperf"
+ },
+ {
+  "path": "core/goldintel/db/app_repo.py",
+  "lines": 237,
+  "lang": "Python",
+  "component": "Database",
+  "role": "Repository methods for reference and user data (mixed into SQLiteRepository).",
+  "owner": "dbperf"
+ },
+ {
+  "path": "core/goldintel/db/repository.py",
+  "lines": 702,
+  "lang": "Python",
+  "component": "Database",
+  "role": "Repository: SQLiteRepository and the `Repository` protocol.",
+  "owner": "dbperf"
+ },
+ {
+  "path": "core/goldintel/db/schema.sql",
+  "lines": 913,
+  "lang": "SQL",
+  "component": "Database",
+  "role": "SQLite schema: 71 tables, 17 extra indexes (baseline v6)",
+  "owner": "dbperf"
+ },
+ {
+  "path": "core/goldintel/events.py",
+  "lines": 331,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Content events: stockpile ahead of raid unlocks and patches, then measure what really happened;",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/farming/__init__.py",
+  "lines": 0,
+  "lang": "Python",
+  "component": "Engine: farming",
+  "role": "package marker (empty)",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/farming/engine.py",
+  "lines": 259,
+  "lang": "Python",
+  "component": "Engine: farming",
+  "role": "Farming engine: gold per hour from recorded sessions (observed coin + loot at market value), rankings, and a route planner.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/farming/realized.py",
+  "lines": 133,
+  "lang": "Python",
+  "component": "Engine: farming",
+  "role": "Realised farming income: what your recorded farming sessions actually brought in (GI-096).",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/farming/route_value.py",
+  "lines": 216,
+  "lang": "Python",
+  "component": "Engine: farming",
+  "role": "What a farming route is worth: the materials each mob/node drops, their value, and an estimate of gold per loop and per hour.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/fees.py",
+  "lines": 128,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Auction House fee model for WoW: Forever.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/flipping/__init__.py",
+  "lines": 0,
+  "lang": "Python",
+  "component": "Engine: flipping",
+  "role": "package marker (empty)",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/flipping/capital.py",
+  "lines": 265,
+  "lang": "Python",
+  "component": "Engine: flipping",
+  "role": "Capital-time ranking and position sizing for a limited bankroll.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/flipping/crossah.py",
+  "lines": 350,
+  "lang": "Python",
+  "component": "Engine: flipping",
+  "role": "Flips between the neutral auction house and a faction auction house.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/flipping/engine.py",
+  "lines": 364,
+  "lang": "Python",
+  "component": "Engine: flipping",
+  "role": "Flipping, investment signals, capital allocation, watchlists and price alerts.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/flipping/scorecard.py",
+  "lines": 502,
+  "lang": "Python",
+  "component": "Engine: flipping",
+  "role": "Scorecard v2: which recommendation rules make gold after fees, compared with a random pick.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/flipping/tracker.py",
+  "lines": 182,
+  "lang": "Python",
+  "component": "Engine: flipping",
+  "role": "Flip tracker: your flips between houses, from the auction mail the addon reads.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/gear/__init__.py",
+  "lines": 1,
+  "lang": "Python",
+  "component": "Engine: gear",
+  "role": "Gear for your characters: \"Upgrades for you\" (AH items that beat what a character wears).",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/gear/itemstats.py",
+  "lines": 279,
+  "lang": "Python",
+  "component": "Engine: gear",
+  "role": "Item stats the game reported (addon Gear.lua -> GoldIntelDB.itemStats -> item_link_stats).",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/gear/rules.py",
+  "lines": 239,
+  "lang": "Python",
+  "component": "Engine: gear",
+  "role": "Classic-era gear rules for \"Upgrades for you\": who can use what, which slot an item goes in, which talent tree makes the build, and the default stat weights per\u2026",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/gear/upgrades.py",
+  "lines": 494,
+  "lang": "Python",
+  "component": "Engine: gear",
+  "role": "Upgrades for you: items on the AH right now that beat what a character wears, for its class and build, ranked by upgrade per gold, with the discount against the\u2026",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/guides/__init__.py",
+  "lines": 0,
+  "lang": "Python",
+  "component": "Guides",
+  "role": "package marker (empty)",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/guides/library.json",
+  "lines": 110,
+  "lang": "JSON",
+  "component": "Guides",
+  "role": "Gold-guide library content",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/guides/service.py",
+  "lines": 276,
+  "lang": "Python",
+  "component": "Guides",
+  "role": "Gold guides: a curated library, a feed of new videos from followed YouTube channels, and a 'check it against your market' view for each guide.",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/ingest/__init__.py",
+  "lines": 0,
+  "lang": "Python",
+  "component": "Ingest",
+  "role": "package marker (empty)",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/ingest/parsers.py",
+  "lines": 207,
+  "lang": "Python",
+  "component": "Ingest",
+  "role": "Source parsers. Each turns raw bytes into a ParsedBatch and never touches the database.",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/ingest/service.py",
+  "lines": 118,
+  "lang": "Python",
+  "component": "Ingest",
+  "role": "Ingestion service: parse -> validate -> dedup -> persist, with full accounting of what was accepted, rejected or ignored as duplicate.",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/ingest/variants.py",
+  "lines": 148,
+  "lang": "Python",
+  "component": "Ingest",
+  "role": "One item-variant key for every source (GI-033).",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/inventory_health.py",
+  "lines": 164,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Inventory health: where your gold is stuck.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/ledger/__init__.py",
+  "lines": 0,
+  "lang": "Python",
+  "component": "Engine: ledger",
+  "role": "package marker (empty)",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/ledger/ledger.py",
+  "lines": 213,
+  "lang": "Python",
+  "component": "Engine: ledger",
+  "role": "Gold ledger: transactions with provenance, cross-source de-duplication and analytics.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/logsetup.py",
+  "lines": 157,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Logging for every entry point (GI-079): timestamps, rotation, and redaction of secrets and personal paths.",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/maintenance.py",
+  "lines": 252,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Keeps the database small so every page stays fast.",
+  "owner": "dbperf"
+ },
+ {
+  "path": "core/goldintel/market/__init__.py",
+  "lines": 0,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "package marker (empty)",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/analysis.py",
+  "lines": 278,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "Per-item market intelligence: current vs historical prices, trends, volatility, supply and *estimated* demand, deviation, and manipulation / data-quality flags.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/calibration.py",
+  "lines": 506,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "Demand calibration: what really happened to your own auctions, used to measure the demand classifier and your share of sales.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/demand.py",
+  "lines": 413,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "Demand: how many of an item really sell per day on a house, with how sure we are.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/deposits.py",
+  "lines": 180,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "AH deposits learned in game (addon 0.10.8+).",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/disenchant.py",
+  "lines": 145,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "Disenchant value: what disenchanting one item yields, priced at your auction house.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/durations.py",
+  "lines": 194,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "Auction durations: the ONE table of duration codes <-> listing hours (GI-015).",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/expiry.py",
+  "lines": 410,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "Expected deposit cost: what the AH deposit really costs you, given that unsold auctions expire.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/flow.py",
+  "lines": 225,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "Supply flow: what is being posted vs what is leaving, per item and house (an estimate).",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/forecast.py",
+  "lines": 229,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "Kalman-filter price forecasts, days ahead, for swing trades.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/history.py",
+  "lines": 249,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "Historical market data service: daily rollups (rebuildable from raw observations), live prices with explicit freshness, trends, volatility and source reconcilia\u2026",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/history_match.py",
+  "lines": 226,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "Calibration samples from past play: your sale / expiry / cancellation mail from before your auctions carried ids (addon < 0.10.7, or auctions the addon never li\u2026",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/hours.py",
+  "lines": 509,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "Hour of day: when in the day an item is cheapest to buy and dearest to sell, in your local time.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/impact.py",
+  "lines": 123,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "Market impact: what selling a lot of something does to the price you get (an estimate).",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/lifecycle.py",
+  "lines": 203,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "What happened to each auction between two snapshots of a house: the demand classifier.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/quote.py",
+  "lines": 404,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "One trust model for every price a recommendation rests on (GI-014, GI-002, GI-003, GI-042, GI-043).",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/shrinkage.py",
+  "lines": 396,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "Borrowing strength: honest price and demand estimates for thin items (empirical-Bayes shrinkage).",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/stats.py",
+  "lines": 161,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "Pure statistics over auction observations.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/market/watch.py",
+  "lines": 285,
+  "lang": "Python",
+  "component": "Engine: market",
+  "role": "Two house-wide watches, both estimates with their basis shown.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/markets.py",
+  "lines": 90,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Market identity.",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/memsize.py",
+  "lines": 18,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Rough in-memory / JSON size of a result, for byte-bounded caches (GI-051).",
+  "owner": "dbperf"
+ },
+ {
+  "path": "core/goldintel/models.py",
+  "lines": 77,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Plain data classes shared across modules (no ORM, no third-party deps).",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/money.py",
+  "lines": 47,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Money helpers. All money in the platform is integer copper (1g = 100s = 10,000c).",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/posting.py",
+  "lines": 265,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Posting rules: how the addon prices what you sell (Sell tab, Post next, Cancel next).",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/privacy.py",
+  "lines": 85,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "What leaves this computer, and the switches for it (GI-086).",
+  "owner": "security"
+ },
+ {
+  "path": "core/goldintel/recovery.py",
+  "lines": 148,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Recovery mode (GI-020): the database can't be opened, so instead of crashing (and being restarted every 10 s by launchd) the app serves one page on its usual ad\u2026",
+  "owner": "dbperf"
+ },
+ {
+  "path": "core/goldintel/secrets_store.py",
+  "lines": 174,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "API keys and credentials, entered once in the dashboard and kept out of the repo and the database.",
+  "owner": "security"
+ },
+ {
+  "path": "core/goldintel/services.py",
+  "lines": 2931,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Service facade used by the HTTP API and the AI advisor.",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/shutdown.py",
+  "lines": 50,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Graceful stop on SIGTERM (GI-106): launchd's `kickstart -k`, `kill`, a service manager.",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/sources/__init__.py",
+  "lines": 0,
+  "lang": "Python",
+  "component": "External sources",
+  "role": "package marker (empty)",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/sources/backfill.py",
+  "lines": 144,
+  "lang": "Python",
+  "component": "External sources",
+  "role": "Background history backfill from auctionhouse.fyi.",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/sources/blizzard.py",
+  "lines": 168,
+  "lang": "Python",
+  "component": "External sources",
+  "role": "Blizzard Battle.net Game Data API client for WoW: Forever.",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/sources/catalog_fetch.py",
+  "lines": 137,
+  "lang": "Python",
+  "component": "External sources",
+  "role": "Recipe-database download off the request path (GI-053 / APP-006).",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/sources/community.py",
+  "lines": 240,
+  "lang": "Python",
+  "component": "External sources",
+  "role": "Community data sources.",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/sources/everloot_sync.py",
+  "lines": 160,
+  "lang": "Python",
+  "component": "External sources",
+  "role": "Background sync of Everloot's public world data: mob and node positions, vendor prices, map extents.",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/sources/house_match.py",
+  "lines": 133,
+  "lang": "Python",
+  "component": "External sources",
+  "role": "Match Blizzard's numbered auction houses to your markets using your own scans.",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/sources/http.py",
+  "lines": 149,
+  "lang": "Python",
+  "component": "External sources",
+  "role": "Minimal HTTP layer (stdlib urllib) with timeouts, size caps, gzip, retry/backoff and Retry-After handling.",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/sources/hub.py",
+  "lines": 542,
+  "lang": "Python",
+  "component": "External sources",
+  "role": "Shared data repo: hourly Blizzard auction snapshots published by a GitHub Action (see data-repo/ in this repo).",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/sources/hub_validate.py",
+  "lines": 259,
+  "lang": "Python",
+  "component": "External sources",
+  "role": "Value checks for everything imported from the shared data repo (GI-006).",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/sources/own_sync.py",
+  "lines": 134,
+  "lang": "Python",
+  "component": "External sources",
+  "role": "Your own houses, fetched straight from Blizzard when the shared data repo falls behind.",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/sources/questdb.py",
+  "lines": 258,
+  "lang": "Python",
+  "component": "External sources",
+  "role": "Items that quests ask for, from QuestieDB's Forever quest data.",
+  "owner": "integration"
+ },
+ {
+  "path": "core/goldintel/supervisor.py",
+  "lines": 238,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Background worker supervision: heartbeats, a loop guard with exponential backoff, and a thread wrapper that restarts a worker loop that crashed (GI-012).",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/trust_rows.py",
+  "lines": 47,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Trust fields for recommendation rows that aren't priced by one `PriceQuote` (P3-03, GI-041).",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/userwrite.py",
+  "lines": 127,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "User writes (cart, settings, plans) that survive a busy database (part of GI-017).",
+  "owner": "dbperf"
+ },
+ {
+  "path": "core/goldintel/version.py",
+  "lines": 70,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "The one version number (GI-083).",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/world_maps.py",
+  "lines": 27,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "Names of the Classic/Era world maps (uiMapID -> zone), so maps read as zones, not numbers.",
+  "owner": "companion"
+ },
+ {
+  "path": "core/goldintel/worth.py",
+  "lines": 112,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "What your characters hold is worth: item names, a value per stack and a net worth per character and account-wide (gold + stock).",
+  "owner": "engine"
+ },
+ {
+  "path": "core/goldintel/writer.py",
+  "lines": 431,
+  "lang": "Python",
+  "component": "Companion core",
+  "role": "One writer at a time, your own actions first (GI-017, roadmap P4-01).",
+  "owner": "dbperf"
+ },
+ {
+  "path": "core/mypy-baseline.txt",
+  "lines": 260,
+  "lang": "text",
+  "component": "Repo config",
+  "role": "mypy ratchet baseline (358 errors)",
+  "owner": "inventory"
+ },
+ {
+  "path": "core/pyproject.toml",
+  "lines": 28,
+  "lang": "TOML",
+  "component": "Repo config",
+  "role": "Package metadata (stdlib-only), pytest + mypy config",
+  "owner": "inventory"
+ },
+ {
+  "path": "core/tests/conftest.py",
+  "lines": 126,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Shared test guards.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/farming_fixture.py",
+  "lines": 189,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Realistic farming data, shaped exactly like what the addon writes to SavedVariables (World.lua positions/drops, Farming.lua sessions) and what Everloot's public\u2026",
+  "owner": "integration (tests)"
+ },
+ {
+  "path": "core/tests/fixtures/GoldIntel_sample.lua",
+  "lines": 217,
+  "lang": "Lua",
+  "component": "Python tests",
+  "role": "Sample SavedVariables fixture for importer tests",
+  "owner": "inventory (tests)"
+ },
+ {
+  "path": "core/tests/ingame_demo_section.py",
+  "lines": 17,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "The example in-game section of docs/INGAME_TABS.md (test-only;",
+  "owner": "inventory (tests)"
+ },
+ {
+  "path": "core/tests/ingame_harness.py",
+  "lines": 95,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Extension test harness for in-game tabs (docs/INGAME_TABS.md): test one section + one tab in isolation.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_ack_protocol.py",
+  "lines": 124,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Honest ack (GI-001, P2-01): the app acknowledges only what it stored, and the addon deletes only that.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_addon_datafile.py",
+  "lines": 194,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "GoldIntelData.lua: built from the database, valid Lua, written next to the addon, kept on updates.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_addon_lua.py",
+  "lines": 125,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "The in-game addon, checked offline: every file parses, uses only Lua 5.1 syntax (WoW's version), and the behaviour tests in tools/addon_test pass against a mock\u2026",
+  "owner": "integration (tests)"
+ },
+ {
+  "path": "core/tests/test_addon_scan_merge.py",
+  "lines": 48,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Addon scans with identical listings merged into one row with a count (addon 0.10.8+), and the older one-row-per-listing format: both import to the same observat\u2026",
+  "owner": "integration (tests)"
+ },
+ {
+  "path": "core/tests/test_api_advisor.py",
+  "lines": 498,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "M11/M13 tests: HTTP API (routing, validation, auth, static safety) and the AI advisor (tools, grounding check, provider adapters, history).",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_app_update.py",
+  "lines": 425,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Windows app updates: release check, checksum-verified download, start-up offer, API.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_auction_mail.py",
+  "lines": 55,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Auction mail from the addon (0.7.0+): imported once, mapped to the right house, summarised.",
+  "owner": "integration (tests)"
+ },
+ {
+  "path": "core/tests/test_auctions_section.py",
+  "lines": 299,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "In-game \"My auctions & trackers\" tab (P5-05): the section (companion/ingame/auctions.py), its parity with the dashboard's API, the in-game requests, and the tab\u2026",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_backfill.py",
+  "lines": 128,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "auctionhouse.fyi history backfill: pacing, merge rules, rate limits, and its effect on tools.",
+  "owner": "dbperf (tests)"
+ },
+ {
+  "path": "core/tests/test_backup.py",
+  "lines": 273,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Backups, restore and the safe start (GI-020, roadmap P1-04).",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_bootstrap.py",
+  "lines": 109,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Making the data-hungry features useful sooner, honestly: the whole published history window is imported (and its depth recorded), dips give a labelled rough loo\u2026",
+  "owner": "dbperf (tests)"
+ },
+ {
+  "path": "core/tests/test_calibration.py",
+  "lines": 264,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Demand calibration (market/calibration.py): own auctions -> mail outcomes + snapshot evidence -> measured weights and share, with the defaults kept until there \u2026",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_cart_check.py",
+  "lines": 104,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Cart: price age, expected profit and Re-check prices.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_companion_ledger.py",
+  "lines": 171,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "M7/M8 tests: SavedVariables parsing (incl.",
+  "owner": "integration (tests)"
+ },
+ {
+  "path": "core/tests/test_craft_budget.py",
+  "lines": 248,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Crafting budget plan: which crafts and how much of each material a budget buys, from the real listings (cheapest first), within demand, share and profit limits.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_craft_tracker.py",
+  "lines": 78,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Craft tracker: material cost per craft (what you paid first, then vendor/market), crafted units matched to sales, unsold stock, per-recipe totals;",
+  "owner": "integration (tests)"
+ },
+ {
+  "path": "core/tests/test_crafting_and_fees.py",
+  "lines": 208,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "M2 tests: fee model and crafting profitability.",
+  "owner": "engine (tests)"
+ },
+ {
+  "path": "core/tests/test_crafting_catalog.py",
+  "lines": 104,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Crafting from the shared recipe database (follow-up item 5).",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_crafting_section.py",
+  "lines": 262,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "In-game Crafting & planner tab (P5-04): the `crafting` section (companion/ingame/crafting.py) and TabCraft.lua.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_cross_ah.py",
+  "lines": 305,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Flips between the neutral and a faction auction house.",
+  "owner": "dbperf (tests)"
+ },
+ {
+  "path": "core/tests/test_csrf.py",
+  "lines": 311,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "GI-005 / GI-084 / GI-027: CSRF, framing and HTTP robustness of the local API (api/httpguard.py).",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_data_repo_parity.py",
+  "lines": 121,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Code duplicated between the data repo's fetcher (data-repo/, run by a GitHub Action with only the standard library and no Gold Intel import) and the app (P6-03,\u2026",
+  "owner": "dbperf (tests)"
+ },
+ {
+  "path": "core/tests/test_datafile_ages.py",
+  "lines": 105,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Item-level ages in GoldIntelData.lua after a quick write (follow-up to the `ob` fix of the core lists).",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_datafile_shared_lists.py",
+  "lines": 78,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "One data-file build computes each heavy per-house list once (datafile.BuildMemo).",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_deals_section.py",
+  "lines": 421,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "In-game \"Deals & flips\" tab (audit P5-03): companion/ingame/deals.py + addon/GoldIntel/TabDeals.lua.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_demand_v2.py",
+  "lines": 158,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Demand v2 (market/lifecycle.py + market/demand.py) against a simulated market whose true sales are known: auctions last 2/8/24 h, buyers take the cheapest units\u2026",
+  "owner": "dbperf (tests)"
+ },
+ {
+  "path": "core/tests/test_deposits.py",
+  "lines": 46,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "AH deposits learned by the addon: import, best observation, scaling, and the caveat they replace in flips.",
+  "owner": "integration (tests)"
+ },
+ {
+  "path": "core/tests/test_docs_current.py",
+  "lines": 53,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Docs match the software (GI-058): docs/API.md lists every route;",
+  "owner": "inventory (tests)"
+ },
+ {
+  "path": "core/tests/test_e2e_perf.py",
+  "lines": 82,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "M14: end-to-end pipeline and performance budgets.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_engine_logic.py",
+  "lines": 313,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Business-logic corrections (audit Prompt 14): mathematical verification of every changed formula, with the engine reproductions (scratch/engine t01/t02/t03/t05)\u2026",
+  "owner": "engine (tests)"
+ },
+ {
+  "path": "core/tests/test_engines.py",
+  "lines": 362,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "M5/M8/M9/M10 tests: market analysis, flipping, signals, allocation, alerts, crafting ranking, leveling planner, farming GPH, rankings and routes.",
+  "owner": "engine (tests)"
+ },
+ {
+  "path": "core/tests/test_events.py",
+  "lines": 141,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Content events: the Dec 9 raid unlock is built in;",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_feature_gaps.py",
+  "lines": 260,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "P3-08 feature gaps (GI-096, GI-053 remainder, GI-091) and P5-06 pieces with a server side (GI-082): watchlist remove, portfolio close/sell/delete with the reali\u2026",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_fees_durations.py",
+  "lines": 228,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "GI-061: one AH-cut table (fees.py) on each side;",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_flip_tracker.py",
+  "lines": 107,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Flip tracker: purchases matched to sales across houses (FIFO, other house first), open positions.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_forecast.py",
+  "lines": 106,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Kalman-filter forecasts (market/forecast.py) and swing trades built on them.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_guides.py",
+  "lines": 151,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Gold guides: curated library, YouTube feeds (RSS + optional API search), checks against your data.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_history_match.py",
+  "lines": 155,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Calibration samples from past play (market/history_match.py): mail from before auctions carried ids matched to Blizzard snapshot listings, unambiguous matches o\u2026",
+  "owner": "dbperf (tests)"
+ },
+ {
+  "path": "core/tests/test_hours.py",
+  "lines": 261,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Hour-of-day profile (market/hours.py): import-time hourly rollup, local-time bucketing (with daylight saving), noise giving \"no reliable hour pattern\", real pat\u2026",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_house_match.py",
+  "lines": 73,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Matching Blizzard's numbered houses to your markets from your own scans.",
+  "owner": "dbperf (tests)"
+ },
+ {
+  "path": "core/tests/test_hub.py",
+  "lines": 220,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Shared data repo: the GitHub Action fetcher (data-repo/fetch.py) and Gold Intel's importer.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_hub_history.py",
+  "lines": 176,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Daily history in the shared data repo: the fetcher folds hourly snapshots into one row per item per day by the same rules as Gold Intel's own rollups, and the a\u2026",
+  "owner": "dbperf (tests)"
+ },
+ {
+  "path": "core/tests/test_hub_validation.py",
+  "lines": 270,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "GI-006 / GI-024 / GI-025: the shared data repo is restricted to GitHub, every imported value is validated (a bad file is rejected whole), gzip output is capped,\u2026",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_import_atomicity.py",
+  "lines": 181,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Atomic SavedVariables import (GI-011, GI-023, GI-010;",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_import_identity.py",
+  "lines": 203,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Import correctness and identity (GI-009, GI-029, GI-030, GI-031, GI-032, GI-055, GI-066;",
+  "owner": "integration (tests)"
+ },
+ {
+  "path": "core/tests/test_ingame_sections.py",
+  "lines": 252,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "In-game sections (companion/ingame;",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_ingame_trust_export.py",
+  "lines": 189,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "In-game trust export (GI-004, GI-040;",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_intel_section.py",
+  "lines": 354,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Item intel in game (P5-02;",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_item_link_stats.py",
+  "lines": 151,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "In-game item stats per variant (addon GoldIntelDB.itemStats -> item_link_stats) and how Upgrades for you uses them: variant matching, source preference, items t\u2026",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_level_guide.py",
+  "lines": 155,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Profession planner over the recipe database: any profession, learn costs, trainer data, made-item credit.",
+  "owner": "engine (tests)"
+ },
+ {
+  "path": "core/tests/test_live.py",
+  "lines": 97,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Live updates: in-process watcher, auto-detection of GoldIntel.lua, and /api/version.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_logging_setup.py",
+  "lines": 101,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Logging (GI-079, GI-085, GI-086): timestamps, rotation, keep N, private files, secrets and paths masked.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_market_data.py",
+  "lines": 244,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "M1 tests: ingestion, dedup, validation, outliers, freshness, rollups, reconciliation.",
+  "owner": "dbperf (tests)"
+ },
+ {
+  "path": "core/tests/test_migrations.py",
+  "lines": 212,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Numbered migrations, backup hook, atomic rebuilds with *_old recovery (GI-022, GI-089, GI-055, GI-030;",
+  "owner": "dbperf (tests)"
+ },
+ {
+  "path": "core/tests/test_network_guard.py",
+  "lines": 80,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "The network guard of conftest.py (P6-04): no test reaches the network.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_ollama.py",
+  "lines": 134,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Free local AI via Ollama: tool calling, fallback for models without tools, status, settings.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_parity_features.py",
+  "lines": 245,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Features added for parity with Windows AH tools: depth costs, best days, vendor flips both ways, shopping list, deal alerts (once, Mac/Discord), scorecard, my i\u2026",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_performance_paths.py",
+  "lines": 338,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Keeping it fast: scoped rollups, provisional houses skipped, raw-data retention, response cache.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_pipeline_alerts.py",
+  "lines": 101,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Undercut alerts for your own auctions (once per auction per undercut event) and alerts evaluated as soon as data lands.",
+  "owner": "dbperf (tests)"
+ },
+ {
+  "path": "core/tests/test_pipeline_farming.py",
+  "lines": 98,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Farming Rankings and Farming Routes end to end on realistic data (farming_fixture.py): the addon's positions, drop records and sessions through the SavedVariabl\u2026",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_pipeline_inventory_health.py",
+  "lines": 90,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Inventory health: days of cover, aged stock and return per strategy, from real-shaped records (inventory snapshots, auction mail, tracker removals, demand rows)\u2026",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_pipeline_sync_index.py",
+  "lines": 194,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Hub sync skips houses you don't trade on;",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_planner_made_items.py",
+  "lines": 332,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Profession Planner: what to do with what you make (keep / vendor / AH / disenchant / best), the disenchant credit math and eligibility, and the route using net \u2026",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_posting.py",
+  "lines": 79,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Posting rules: validation, layering, the price decision (mirrors the addon) and the data file.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_recipes_pipeline.py",
+  "lines": 235,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "The recipe database pipeline (P6-03, GI-060, TST-003): data-repo/recipes.py builds recipes.json.gz from the client's DB2 tables (CSV exports), and Gold Intel im\u2026",
+  "owner": "dbperf (tests)"
+ },
+ {
+  "path": "core/tests/test_remote_hardening.py",
+  "lines": 110,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Remote (LAN) view hardening (GI-027): LAN-only bind, expiring 8-digit PIN, public clients refused.",
+  "owner": "security (tests)"
+ },
+ {
+  "path": "core/tests/test_retention_integrity.py",
+  "lines": 148,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Retention vs integrity (GI-056, GI-090;",
+  "owner": "dbperf (tests)"
+ },
+ {
+  "path": "core/tests/test_route_map.py",
+  "lines": 76,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Farming route -> stops for the in-game map, the active route, and its place in GoldIntelData.lua.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_routes_all.py",
+  "lines": 464,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Every API route, table-driven, on the sample database (P6-02, GI-059, TST-002).",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_secrets_privacy.py",
+  "lines": 145,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Secrets handling (GI-085) and file privacy (GI-086).",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_shuffles.py",
+  "lines": 129,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Profession shuffles: multi-step craft / disenchant chains.",
+  "owner": "engine (tests)"
+ },
+ {
+  "path": "core/tests/test_shutdown.py",
+  "lines": 72,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "GI-106: SIGTERM stops accepting, lets requests and the current write finish (bounded), then exits.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_signals.py",
+  "lines": 323,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Market signals: borrowed-strength (shrinkage) estimates, market impact, supply flow, shortage watch and dips with a structural-decline filter.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_silent_excepts.py",
+  "lines": 33,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "GI-099: no broad `except Exception: pass` left in the app code: each one logs a warning (or the handler is narrowed).",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_sources.py",
+  "lines": 205,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "M3 tests: source clients against recorded/fake responses (no network).",
+  "owner": "dbperf (tests)"
+ },
+ {
+  "path": "core/tests/test_strategies_can_fire.py",
+  "lines": 122,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "GI-014 / ENG-001: every flip strategy offered in the UI can produce an opportunity on a realistic, good market, and the confidence behaves (market/quote.py).",
+  "owner": "dbperf (tests)"
+ },
+ {
+  "path": "core/tests/test_strategy_v2.py",
+  "lines": 248,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Roadmap 10-12: Scorecard v2 (after fees, vs random, per rule, demotion), Posting v2 (expiries in a row, competitors about to expire, cost-basis floor) and capit\u2026",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_trust_properties.py",
+  "lines": 80,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Property tests of the shared trust model's confidence (market/quote.py), on a seeded random sweep (stdlib only): bounded, monotone non-increasing in age, a medi\u2026",
+  "owner": "engine (tests)"
+ },
+ {
+  "path": "core/tests/test_trust_scenarios.py",
+  "lines": 284,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "The user's trust scenarios (audit trust.md \u00a73) as permanent regression tests across every surface:",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_trust_ui.py",
+  "lines": 161,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Confidence and freshness on every recommendation (P3-03;",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_unverified_houses.py",
+  "lines": 92,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "A database whose markets are only Blizzard houses (forever.us.house-NNN: data repo / Blizzard API, no addon scan matched yet, like the realistic dv2 database) w\u2026",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_upgrades.py",
+  "lines": 358,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Upgrades for you: proficiency rules, slot comparisons, scoring, discount, gear/talent import and the data repo's gear export.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_version.py",
+  "lines": 55,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "One version source (GI-083): the addon TOC;",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_windows_launcher.py",
+  "lines": 97,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Windows launcher (windows/goldintel_win.py): addon install/update and WoW folder logic.",
+  "owner": "inventory (tests)"
+ },
+ {
+  "path": "core/tests/test_windows_update_signing.py",
+  "lines": 78,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Windows update verification (GI-026): checksum always;",
+  "owner": "inventory (tests)"
+ },
+ {
+  "path": "core/tests/test_wire_gaps.py",
+  "lines": 306,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Roadmap gaps closed: market impact in Neutral/Faction flips (#7), expected deposit cost in profit (#4), shrunk prices on the Crafting page (#6).",
+  "owner": "integration (tests)"
+ },
+ {
+  "path": "core/tests/test_worker_loops.py",
+  "lines": 339,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "The background workers' own loops, run for real cycles while another connection holds the database's write lock (P6-02, GI-059, TST-002): the data repo (HubWork\u2026",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_worker_supervision.py",
+  "lines": 452,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Worker supervision and lock hygiene (audit Prompt 6: GI-012, GI-018, GI-077 settings part, GI-054;",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_worth.py",
+  "lines": 61,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Characters: named inventory, stack values and net worth.",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "core/tests/test_writer_perf.py",
+  "lines": 798,
+  "lang": "Python",
+  "component": "Python tests",
+  "role": "Writer model and performance (audit Prompt 15: GI-017, GI-019, GI-021, GI-051, GI-052;",
+  "owner": "companion (tests)"
+ },
+ {
+  "path": "data-repo/.github/workflows/snapshot.yml",
+  "lines": 67,
+  "lang": "YAML",
+  "component": "Data-repo pipeline",
+  "role": "Data repo Action: hourly Blizzard snapshots + recipes, force-pushed to `data` branch",
+  "owner": "security"
+ },
+ {
+  "path": "data-repo/.gitignore",
+  "lines": 3,
+  "lang": "config",
+  "component": "Data-repo pipeline",
+  "role": "Data repo ignore list",
+  "owner": "integration"
+ },
+ {
+  "path": "data-repo/README.md",
+  "lines": 26,
+  "lang": "Markdown",
+  "component": "Data-repo pipeline",
+  "role": "Data repo readme",
+  "owner": "integration"
+ },
+ {
+  "path": "data-repo/fetch.py",
+  "lines": 476,
+  "lang": "Python",
+  "component": "Data-repo pipeline",
+  "role": "Hourly snapshot of the WoW: Forever auction houses from the Blizzard Game Data API.",
+  "owner": "integration"
+ },
+ {
+  "path": "data-repo/lifecycle.py",
+  "lines": 203,
+  "lang": "Python",
+  "component": "Data-repo pipeline",
+  "role": "What happened to each auction between two snapshots of a house: the demand classifier.",
+  "owner": "integration"
+ },
+ {
+  "path": "data-repo/recipes.py",
+  "lines": 468,
+  "lang": "Python",
+  "component": "Data-repo pipeline",
+  "role": "Build recipes.json.gz: every WoW: Forever profession recipe with its skill-up thresholds.",
+  "owner": "integration"
+ },
+ {
+  "path": "docs/ADDON_SETUP.md",
+  "lines": 116,
+  "lang": "Markdown",
+  "component": "Docs",
+  "role": "Doc: Gold Intel addon \u2014 setup and reference",
+  "owner": "inventory"
+ },
+ {
+  "path": "docs/API.md",
+  "lines": 188,
+  "lang": "Markdown",
+  "component": "Docs",
+  "role": "Doc: HTTP API",
+  "owner": "inventory"
+ },
+ {
+  "path": "docs/ARCHITECTURE.md",
+  "lines": 154,
+  "lang": "Markdown",
+  "component": "Docs",
+  "role": "Doc: Forever Gold Intelligence \u2014 Architecture",
+  "owner": "inventory"
+ },
+ {
+  "path": "docs/CONTRIBUTING.md",
+  "lines": 38,
+  "lang": "Markdown",
+  "component": "Docs",
+  "role": "Doc: Contributing",
+  "owner": "inventory"
+ },
+ {
+  "path": "docs/DATABASE.md",
+  "lines": 69,
+  "lang": "Markdown",
+  "component": "Docs",
+  "role": "Doc: Database",
+  "owner": "inventory"
+ },
+ {
+  "path": "docs/DEPLOYMENT.md",
+  "lines": 47,
+  "lang": "Markdown",
+  "component": "Docs",
+  "role": "Doc: Deploying (Railway or Render)",
+  "owner": "inventory"
+ },
+ {
+  "path": "docs/INGAME_TABS.md",
+  "lines": 248,
+  "lang": "Markdown",
+  "component": "Docs",
+  "role": "Doc: In-game tabs: the contract",
+  "owner": "inventory"
+ },
+ {
+  "path": "docs/INSTALLATION.md",
+  "lines": 108,
+  "lang": "Markdown",
+  "component": "Docs",
+  "role": "Doc: Installation",
+  "owner": "inventory"
+ },
+ {
+  "path": "docs/PRIVACY.md",
+  "lines": 38,
+  "lang": "Markdown",
+  "component": "Docs",
+  "role": "Doc: Privacy: what leaves your computer",
+  "owner": "inventory"
+ },
+ {
+  "path": "docs/RELEASE_CHECKLIST.md",
+  "lines": 82,
+  "lang": "Markdown",
+  "component": "Docs",
+  "role": "Doc: Release checklist",
+  "owner": "inventory"
+ },
+ {
+  "path": "docs/RISKS.md",
+  "lines": 26,
+  "lang": "Markdown",
+  "component": "Docs",
+  "role": "Doc: Risks and open questions (updated 2026-11-28)",
+  "owner": "inventory"
+ },
+ {
+  "path": "docs/ROADMAP.md",
+  "lines": 31,
+  "lang": "Markdown",
+  "component": "Docs",
+  "role": "Doc: Roadmap",
+  "owner": "inventory"
+ },
+ {
+  "path": "docs/USER_GUIDE.md",
+  "lines": 67,
+  "lang": "Markdown",
+  "component": "Docs",
+  "role": "Doc: User guide",
+  "owner": "inventory"
+ },
+ {
+  "path": "docs/WINDOWS.md",
+  "lines": 82,
+  "lang": "Markdown",
+  "component": "Docs",
+  "role": "Doc: Gold Intel on Windows",
+  "owner": "inventory"
+ },
+ {
+  "path": "macos/GoldIntelApp.swift",
+  "lines": 227,
+  "lang": "Swift",
+  "component": "Mac packaging",
+  "role": "Native macOS window (AppKit+WebKit) around the dashboard",
+  "owner": "security"
+ },
+ {
+  "path": "macos/app-launcher.sh",
+  "lines": 65,
+  "lang": "Bash",
+  "component": "Mac packaging",
+  "role": "Mac .app launcher script",
+  "owner": "security"
+ },
+ {
+  "path": "macos/icon.png",
+  "lines": 885,
+  "lang": "PNG",
+  "component": "Mac packaging",
+  "role": "Mac app icon",
+  "owner": "security"
+ },
+ {
+  "path": "macos/install.command",
+  "lines": 173,
+  "lang": "Bash",
+  "component": "Mac packaging",
+  "role": "Mac installer (app bundle, LaunchAgent, addon copy)",
+  "owner": "security"
+ },
+ {
+  "path": "macos/uninstall.command",
+  "lines": 10,
+  "lang": "Bash",
+  "component": "Mac packaging",
+  "role": "Mac uninstaller",
+  "owner": "security"
+ },
+ {
+  "path": "render.yaml",
+  "lines": 31,
+  "lang": "YAML",
+  "component": "Hosted mode",
+  "role": "Render Blueprint for hosted mode",
+  "owner": "security"
+ },
+ {
+  "path": "ruff.toml",
+  "lines": 8,
+  "lang": "TOML",
+  "component": "Repo config",
+  "role": "ruff lint config (rule set F)",
+  "owner": "inventory"
+ },
+ {
+  "path": "start-mac.command",
+  "lines": 168,
+  "lang": "Bash",
+  "component": "Mac packaging",
+  "role": "Mac source-checkout launcher (venv-free, starts server)",
+  "owner": "security"
+ },
+ {
+  "path": "tools/addon_test/compat51.lua",
+  "lines": 69,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Lua 5.1 emulation on 5.4",
+  "owner": "inventory (test tooling)"
+ },
+ {
+  "path": "tools/addon_test/mock_wow.lua",
+  "lines": 487,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "WoW API mock (frames, events, C_AuctionHouse, mail, tooltips, map)",
+  "owner": "inventory (test tooling)"
+ },
+ {
+  "path": "tools/addon_test/run.lua",
+  "lines": 68,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Lua test driver: mock + TOC-order boot per test",
+  "owner": "inventory (test tooling)"
+ },
+ {
+  "path": "tools/addon_test/tabharness.lua",
+  "lines": 75,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Harness that runs the in-game tabs against app-built sections (pytest)",
+  "owner": "inventory (test tooling)"
+ },
+ {
+  "path": "tools/addon_test/tabs/TabDemo.lua",
+  "lines": 30,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Demo in-game tab (test-only)",
+  "owner": "inventory (test tooling)"
+ },
+ {
+  "path": "tools/addon_test/test_account_key.lua",
+  "lines": 25,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "GI-067 / C-15: the account key's random part is never 0 (math.random returned 0 on the client).",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_ahpanel.lua",
+  "lines": 166,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Lua tests: ahpanel",
+  "owner": "addonui (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_bounds.lua",
+  "lines": 96,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "SavedVariables bounds (GI-039; P2-12) and the size report.",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_cart_sync.lua",
+  "lines": 21,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "GI-068: in-game cart additions the app deleted or refused (cart full) are dropped in game, not",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_confirm.lua",
+  "lines": 210,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Server-confirmed outcomes (GI-035, GI-036, GI-076; P2-11) and the owned-auction unit price with",
+  "owner": "addonui (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_core.lua",
+  "lines": 26,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Existing behaviour the new features build on.",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_events_merge.lua",
+  "lines": 94,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Merged scan rows, event-driven window refresh, learned AH deposits.",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_features.lua",
+  "lines": 185,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Lua tests: features",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_fees_durations.lua",
+  "lines": 95,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "The AH cut table from the app's file (one source, GI-061) and auction-duration detection (GI-015).",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_gear.lua",
+  "lines": 55,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Gear.lua: equipped items per slot (full link, random suffix kept) and talent points per tree.",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_ingame_trust.lua",
+  "lines": 175,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "In-game trust (GI-004, GI-040; audit trust.md TRU-006..009, 014, 016): the addon uses the app's",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_ingame_trust_legacy.lua",
+  "lines": 65,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "An older GoldIntelData.lua (no trust fields, market t = 0 when no scan was current): the addon stays",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_intel.lua",
+  "lines": 172,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Item intel tab (TabIntel.lua, P5-02): the detail lines from a section the app wrote, the states, the",
+  "owner": "addonui (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_itemstats.lua",
+  "lines": 151,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Gear.lua item stats cache: weapon/armour links from AH scans, bags and gear -> GetItemStats, a few per",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_loadtime.lua",
+  "lines": 81,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Clean-up of data the app already imported, and the new windows.",
+  "owner": "addonui (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_perf.lua",
+  "lines": 103,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "AH page performance (GI-037; P4-06) and its correctness: the memoised expire streak must give",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_posting_v2.lua",
+  "lines": 133,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Posting v2: ignore competitors about to expire, stop after N expiries in a row, floor at cost basis.",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_press.lua",
+  "lines": 175,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "One hardware press, one Auction House request (GI-016, GI-034, GI-071, GI-072; P1-06).",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_prune_skip.lua",
+  "lines": 164,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Honest ack, scans kept until imported, identical mails, own-auction unit price, format versions",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_route.lua",
+  "lines": 176,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Lua tests: route",
+  "owner": "addonui (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_selling.lua",
+  "lines": 276,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Working the AH: Post next, Cancel next, Buy, Search next. One call per press, never on a timer.",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_shell.lua",
+  "lines": 241,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "The Gold Intel window: pages, docking, filters, action bar, badges, guide, menus, extras.",
+  "owner": "addonui (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_smallfix.lua",
+  "lines": 180,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Small addon fixes: GI-070 (bags/bank), GI-073 (farming loot), GI-074 (event cost), GI-075 (names",
+  "owner": "addonui (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_sniper.lua",
+  "lines": 214,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Sniper: browse rounds, the three ways to profit, buying a hit with the normal one-press flow.",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_tab_auctions.lua",
+  "lines": 238,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "My auctions & trackers tab (TabAuctions.lua, P5-05): the app's rows merged with the live AH state,",
+  "owner": "addonui (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_tabcraft.lua",
+  "lines": 209,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Crafting & planner tab (TabCraft.lua, P5-04) on a hand-written ext.crafting section: my recipes vs",
+  "owner": "addonui (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_tabdeals.lua",
+  "lines": 190,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Deals & flips tab (TabDeals.lua, P5-03) and the core-list row ages after a quick write.",
+  "owner": "addonui (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_tabs.lua",
+  "lines": 251,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "In-game tab framework (Tabs.lua, P5-01) and the hardened ns.addNav (GI-098, P4-08).",
+  "owner": "addonui (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_tooltip.lua",
+  "lines": 146,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Lua tests: tooltip",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_unverified_house.lua",
+  "lines": 37,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "A house kind the app has no verified market for gets a provisional Blizzard house, labelled",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_usual_price.lua",
+  "lines": 49,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Posting rules: \"usual price\" is the median (default) or, behind the rule's `usual = \"resale\"`, the",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_variant_tooltip.lua",
+  "lines": 33,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "GI-033: a random-suffix item's own price in its tooltip (the suffix from the item link, field 7).",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/addon_test/test_zz_export.lua",
+  "lines": 58,
+  "lang": "Lua",
+  "component": "Lua tests",
+  "role": "Plays through every feature, then writes GoldIntelDB the way WoW does (EXPORT_PATH) so the",
+  "owner": "addoncore (tests)"
+ },
+ {
+  "path": "tools/bench_api.py",
+  "lines": 79,
+  "lang": "Python",
+  "component": "Dev tooling",
+  "role": "Time every dashboard GET request against a database, cold (no response cache).",
+  "owner": "dbperf"
+ },
+ {
+  "path": "tools/check_version.py",
+  "lines": 60,
+  "lang": "Python",
+  "component": "Dev tooling",
+  "role": "Checks one version (TOC) everywhere",
+  "owner": "inventory (tooling)"
+ },
+ {
+  "path": "tools/gen_api_docs.py",
+  "lines": 132,
+  "lang": "Python",
+  "component": "Dev tooling",
+  "role": "Generates/checks docs/API.md route table",
+  "owner": "inventory (tooling)"
+ },
+ {
+  "path": "tools/lock_build_deps.py",
+  "lines": 48,
+  "lang": "Python",
+  "component": "Dev tooling",
+  "role": "Generates hash-locked Windows build deps",
+  "owner": "inventory (tooling)"
+ },
+ {
+  "path": "tools/lua_lint.py",
+  "lines": 151,
+  "lang": "Python",
+  "component": "Dev tooling",
+  "role": "Structural Lua 5.1 lint (no interpreter available in CI): tokenizes strings/comments/long brackets correctly, then checks block keywords (function/if/for/while/\u2026",
+  "owner": "inventory (tooling)"
+ },
+ {
+  "path": "tools/luarun.py",
+  "lines": 203,
+  "lang": "Python",
+  "component": "Dev tooling",
+  "role": "ctypes Lua runner: syntax + 5.1 lint + offline addon tests",
+  "owner": "inventory (tooling)"
+ },
+ {
+  "path": "tools/make_perf_db.py",
+  "lines": 129,
+  "lang": "Python",
+  "component": "Dev tooling",
+  "role": "Realistic-SCALE synthetic database for performance work (never for real use).",
+  "owner": "dbperf"
+ },
+ {
+  "path": "tools/make_sample_db.py",
+  "lines": 126,
+  "lang": "Python",
+  "component": "Dev tooling",
+  "role": "Create a SAMPLE database for dashboard development and tests.",
+  "owner": "dbperf"
+ },
+ {
+  "path": "tools/mypy_ratchet.py",
+  "lines": 85,
+  "lang": "Python",
+  "component": "Dev tooling",
+  "role": "mypy ratchet against baseline",
+  "owner": "inventory (tooling)"
+ },
+ {
+  "path": "tools/stdcov.py",
+  "lines": 90,
+  "lang": "Python",
+  "component": "Dev tooling",
+  "role": "Line coverage of core/goldintel with the standard library only (no coverage/pytest-cov install).",
+  "owner": "inventory (tooling)"
+ },
+ {
+  "path": "tools/ui_smoke.js",
+  "lines": 100,
+  "lang": "JavaScript",
+  "component": "Dev tooling",
+  "role": "UI smoke test: loads every dashboard section, fails on load errors or console errors, and checks the",
+  "owner": "inventory (tooling)"
+ },
+ {
+  "path": "web/app.css",
+  "lines": 205,
+  "lang": "CSS",
+  "component": "Web dashboard",
+  "role": "Dashboard styles",
+  "owner": "companion"
+ },
+ {
+  "path": "web/app.js",
+  "lines": 4540,
+  "lang": "JavaScript",
+  "component": "Web dashboard",
+  "role": "Dashboard SPA: 32 views, 148 /api/ call sites",
+  "owner": "companion"
+ },
+ {
+  "path": "web/index.html",
+  "lines": 67,
+  "lang": "HTML",
+  "component": "Web dashboard",
+  "role": "Dashboard shell: nav (31 links), top bar, view section",
+  "owner": "companion"
+ },
+ {
+  "path": "windows/goldintel_win.py",
+  "lines": 527,
+  "lang": "Python",
+  "component": "Windows packaging",
+  "role": "Windows launcher: tray/app window, addon install/update, service, self-test, updater",
+  "owner": "security"
+ },
+ {
+  "path": "windows/icon.ico",
+  "lines": 272,
+  "lang": "ICO",
+  "component": "Windows packaging",
+  "role": "Windows icon",
+  "owner": "security"
+ },
+ {
+  "path": "windows/installer.iss",
+  "lines": 76,
+  "lang": "Inno Setup",
+  "component": "Windows packaging",
+  "role": "Inno Setup installer script",
+  "owner": "security"
+ },
+ {
+  "path": "windows/release_decide.sh",
+  "lines": 69,
+  "lang": "Bash",
+  "component": "Windows packaging",
+  "role": "Decides Windows release number/tag (TOC + patch)",
+  "owner": "security"
+ },
+ {
+  "path": "windows/requirements-build.in",
+  "lines": 6,
+  "lang": "text",
+  "component": "Windows packaging",
+  "role": "Pinned build tools: pyinstaller 6.16.0, pytest 8.4.2",
+  "owner": "security"
+ },
+ {
+  "path": "windows/requirements-build.txt",
+  "lines": 3,
+  "lang": "text",
+  "component": "Windows packaging",
+  "role": "Hash-lock placeholder: NOT GENERATED (no hashes)",
+  "owner": "security"
+ }
+]

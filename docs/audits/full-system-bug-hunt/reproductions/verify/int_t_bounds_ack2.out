@@ -1,0 +1,6 @@
+  format 1 (number) ack: items removed =	5
+PASS format1_number_ack_trims
+  format 2 (table) ack, as the app writes it: items removed =	0	 left =	5
+  ns.ackFor (Data.lua) for the same file returns	1795600010.0	table: 0xc370380
+PASS format2_table_ack_trims_nothing
+OK 

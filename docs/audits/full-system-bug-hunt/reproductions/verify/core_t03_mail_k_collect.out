@@ -1,0 +1,5 @@
+visit 1: recorded	2
+visit 2: recorded	0	(expected 1)
+sales on record	2	(expected 3 distinct sales)
+seen key	sales|Linen Cloth|20|1000|2992666#2
+seen key	sales|Linen Cloth|20|1000|2992666#1

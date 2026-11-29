@@ -1,0 +1,6 @@
+PASS identical_second_sale_after_first_collected_is_lost
+  sales records after two visits to ONE mail:	2
+    	1	t=1795600199	bucket=2992666	k=1
+    	2	t=1795600201	bucket=2992667	k=1
+PASS same_mail_two_visits_two_records
+OK 

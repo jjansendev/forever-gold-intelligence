@@ -1,0 +1,187 @@
+2026-11-27 06:41:25,249 INFO goldintel.backup: backup (pre-migrate): writing dv2-20261127-064125-pre-migrate.db
+2026-11-27 06:41:37,771 INFO goldintel.backup: backup (pre-migrate): dv2-20261127-064125-pre-migrate.db, 1548 MB in 12.5s
+2026-11-27 06:41:45,666 INFO goldintel.api: pre-built 4 page(s) in 4.4s (0.0s of it waiting for the dashboard)
+2026-11-27 06:43:49,477 INFO goldintel.api: GET /api/csrf
+2026-11-27 06:43:49,506 INFO goldintel.api: POST /api/app-update/seen
+2026-11-27 06:43:49,529 INFO goldintel.api: POST /api/craft-plan/clear
+2026-11-27 06:43:49,557 INFO goldintel.api: POST /api/deals/test
+2026-11-27 06:43:49,587 ERROR goldintel.api: unhandled error on POST /api/recipes/1/bands
+Traceback (most recent call last):
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 2034, in _handle
+    out = app.dispatch(method, urllib.parse.unquote(u.path), q, body, seen_at=seen_at)
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 397, in dispatch
+    return self._dispatch_tx(method, path, query, body, warming=warming, seen_at=seen_at)
+           ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 408, in _dispatch_tx
+    return self._dispatch(s, method, path, query, body, warming=warming, seen_at=seen_at)
+           ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 467, in _dispatch
+    return self._route(s, method, path, query, body, warming=warming, seen_at=seen_at)
+           ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 481, in _route
+    return fn(s, query, body, **mt.groupdict())
+KeyError: 'orange'
+
+2026-11-27 06:43:49,587 INFO goldintel.api: POST /api/recipes/1/bands
+2026-11-27 06:43:49,602 ERROR goldintel.api: unhandled error on POST /api/recipes/1/bands
+Traceback (most recent call last):
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 2034, in _handle
+    out = app.dispatch(method, urllib.parse.unquote(u.path), q, body, seen_at=seen_at)
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 397, in dispatch
+    return self._dispatch_tx(method, path, query, body, warming=warming, seen_at=seen_at)
+           ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 408, in _dispatch_tx
+    return self._dispatch(s, method, path, query, body, warming=warming, seen_at=seen_at)
+           ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 467, in _dispatch
+    return self._route(s, method, path, query, body, warming=warming, seen_at=seen_at)
+           ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 481, in _route
+    return fn(s, query, body, **mt.groupdict())
+ValueError: invalid literal for int() with base 10: 'x'
+
+2026-11-27 06:43:49,602 INFO goldintel.api: POST /api/recipes/1/bands
+2026-11-27 06:43:49,630 ERROR goldintel.api: unhandled error on POST /api/tracker/remove
+Traceback (most recent call last):
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 2034, in _handle
+    out = app.dispatch(method, urllib.parse.unquote(u.path), q, body, seen_at=seen_at)
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 397, in dispatch
+    return self._dispatch_tx(method, path, query, body, warming=warming, seen_at=seen_at)
+           ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 408, in _dispatch_tx
+    return self._dispatch(s, method, path, query, body, warming=warming, seen_at=seen_at)
+           ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 467, in _dispatch
+    return self._route(s, method, path, query, body, warming=warming, seen_at=seen_at)
+           ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 481, in _route
+    return fn(s, query, body, **mt.groupdict())
+ValueError: unrecognised money value: 'abc'
+
+2026-11-27 06:43:49,631 INFO goldintel.api: POST /api/tracker/remove
+2026-11-27 06:43:49,658 ERROR goldintel.api: unhandled error on POST /api/guides/state
+Traceback (most recent call last):
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 2034, in _handle
+    out = app.dispatch(method, urllib.parse.unquote(u.path), q, body, seen_at=seen_at)
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 397, in dispatch
+    return self._dispatch_tx(method, path, query, body, warming=warming, seen_at=seen_at)
+           ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 408, in _dispatch_tx
+    return self._dispatch(s, method, path, query, body, warming=warming, seen_at=seen_at)
+           ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 467, in _dispatch
+    return self._route(s, method, path, query, body, warming=warming, seen_at=seen_at)
+           ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 481, in _route
+    return fn(s, query, body, **mt.groupdict())
+ValueError: unrecognised money value: 'zz'
+
+2026-11-27 06:43:49,659 INFO goldintel.api: POST /api/guides/state
+2026-11-27 06:43:49,682 ERROR goldintel.api: unhandled error on POST /api/alert-settings
+Traceback (most recent call last):
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 2034, in _handle
+    out = app.dispatch(method, urllib.parse.unquote(u.path), q, body, seen_at=seen_at)
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 397, in dispatch
+    return self._dispatch_tx(method, path, query, body, warming=warming, seen_at=seen_at)
+           ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 408, in _dispatch_tx
+    return self._dispatch(s, method, path, query, body, warming=warming, seen_at=seen_at)
+           ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 467, in _dispatch
+    return self._route(s, method, path, query, body, warming=warming, seen_at=seen_at)
+           ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 481, in _route
+    return fn(s, query, body, **mt.groupdict())
+ValueError: unrecognised money value: 'zz'
+
+2026-11-27 06:43:49,682 INFO goldintel.api: POST /api/alert-settings
+2026-11-27 06:43:49,701 INFO goldintel.api: POST /api/alert-settings
+2026-11-27 06:43:49,722 INFO goldintel.api: POST /api/ledger/manual
+2026-11-27 06:43:49,733 INFO goldintel.api: POST /api/ledger/manual
+2026-11-27 06:43:49,750 INFO goldintel.api: POST /api/portfolio
+2026-11-27 06:43:49,765 INFO goldintel.api: POST /api/events
+2026-11-27 06:43:49,789 INFO goldintel.api: POST /api/events/999999/delete
+2026-11-27 06:43:49,809 INFO goldintel.api: POST /api/alerts/999999/delete
+2026-11-27 06:43:49,825 INFO goldintel.api: POST /api/alerts
+2026-11-27 06:43:49,845 INFO goldintel.api: POST /api/alerts
+2026-11-27 06:43:49,858 INFO goldintel.api: POST /api/watchlist
+2026-11-27 06:43:49,868 INFO goldintel.api: POST /api/settings
+2026-11-27 06:43:49,877 INFO goldintel.api: POST /api/settings
+2026-11-27 06:43:49,888 INFO goldintel.api: POST /api/shopping-list/save
+2026-11-27 06:43:49,903 INFO goldintel.api: POST /api/capital-plan
+2026-11-27 06:43:49,920 INFO goldintel.api: POST /api/farming/route/active
+2026-11-27 06:43:49,938 INFO goldintel.api: POST /api/upgrades/weights
+2026-11-27 06:43:49,966 INFO goldintel.api: POST /api/sniper-settings
+2026-11-27 06:43:49,985 INFO goldintel.api: POST /api/posting-rules
+2026-11-27 06:43:50,009 INFO goldintel.api: POST /api/backups/keep
+2026-11-27 06:43:50,038 INFO goldintel.api: POST /api/remote
+2026-11-27 06:43:50,058 INFO goldintel.api: POST /api/own-sync
+2026-11-27 06:43:50,073 INFO goldintel.api: POST /api/hub
+2026-11-27 06:43:50,094 INFO goldintel.api: POST /api/cart/recheck
+2026-11-27 06:43:50,110 INFO goldintel.api: POST /api/capital-rank/crafts
+2026-11-27 06:43:55,815 INFO goldintel.api: pre-built 4 page(s) in 2.7s (0.0s of it waiting for the dashboard)
+2026-11-27 06:44:10,152 INFO goldintel.api: GET /
+2026-11-27 06:44:10,222 INFO goldintel.api: GET /app.css
+2026-11-27 06:44:10,225 INFO goldintel.api: GET /app.js
+2026-11-27 06:44:10,309 INFO goldintel.api: GET /api/csrf
+2026-11-27 06:44:10,442 INFO goldintel.api: GET /api/cart
+2026-11-27 06:44:10,459 INFO goldintel.api: GET /api/status
+2026-11-27 06:44:10,572 INFO goldintel.api: GET /api/version
+2026-11-27 06:44:10,573 INFO goldintel.api: GET /api/settings
+2026-11-27 06:44:10,584 INFO goldintel.api: GET /api/status
+2026-11-27 06:44:10,609 INFO goldintel.api: GET /api/db-compact
+2026-11-27 06:44:10,626 INFO goldintel.api: GET /api/backups
+2026-11-27 06:44:10,627 INFO goldintel.api: GET /api/hub
+2026-11-27 06:44:10,630 INFO goldintel.api: GET /api/perf
+2026-11-27 06:44:10,640 INFO goldintel.api: GET /api/addon-data
+2026-11-27 06:44:10,652 INFO goldintel.api: GET /api/own-sync
+2026-11-27 06:44:10,662 INFO goldintel.api: GET /api/calibration
+2026-11-27 06:44:10,666 INFO goldintel.api: GET /api/app-update
+2026-11-27 06:44:10,670 INFO goldintel.api: GET /api/alert-settings
+2026-11-27 06:44:10,689 INFO goldintel.api: GET /api/secrets
+2026-11-27 06:44:10,723 INFO goldintel.api: GET /api/advisor/status
+2026-11-27 06:44:10,725 INFO goldintel.api: GET /api/remote
+2026-11-27 06:44:10,731 INFO goldintel.api: GET /api/privacy
+2026-11-27 06:44:10,733 INFO goldintel.api: GET /api/app-update
+2026-11-27 06:44:10,738 INFO goldintel.api: GET /api/deals
+2026-11-27 06:44:11,978 INFO goldintel.api: POST /api/cart
+2026-11-27 06:44:12,017 INFO goldintel.api: GET /api/cart
+2026-11-27 06:44:12,072 INFO goldintel.api: GET /
+2026-11-27 06:44:12,094 INFO goldintel.api: GET /api/overview
+2026-11-27 06:44:12,094 INFO goldintel.api: client gone on GET /api/overview
+2026-11-27 06:44:12,098 INFO goldintel.api: GET /app.css
+2026-11-27 06:44:12,103 INFO goldintel.api: GET /app.js
+2026-11-27 06:44:12,129 INFO goldintel.api: GET /api/csrf
+2026-11-27 06:44:12,141 INFO goldintel.api: GET /api/status
+2026-11-27 06:44:12,159 INFO goldintel.api: GET /api/overview
+2026-11-27 06:44:12,166 INFO goldintel.api: GET /api/version
+2026-11-27 06:44:12,180 INFO goldintel.api: GET /api/briefing
+2026-11-27 06:44:12,221 INFO goldintel.api: GET /api/deals
+2026-11-27 06:44:12,226 INFO goldintel.api: GET /api/app-update
+2026-11-27 06:44:14,674 INFO goldintel.api: POST /api/cart
+2026-11-27 06:44:16,170 INFO goldintel.api: GET /api/cart
+2026-11-27 06:44:32,326 INFO goldintel.api: GET /api/status
+2026-11-27 06:44:32,343 INFO goldintel.api: GET /api/status
+2026-11-27 06:44:32,377 INFO goldintel.api: GET /api/version
+2026-11-27 06:44:32,400 INFO goldintel.api: GET /api/cart
+2026-11-27 06:44:32,420 INFO goldintel.api: GET /api/app-update
+2026-11-27 06:44:32,439 INFO goldintel.api: GET /api/deals
+2026-11-27 06:44:32,461 INFO goldintel.api: GET /api/secrets
+2026-11-27 06:44:32,481 INFO goldintel.api: GET /api/db-compact
+2026-11-27 06:44:32,504 INFO goldintel.api: GET /api/backups
+2026-11-27 06:44:32,533 INFO goldintel.api: GET /api/perf
+2026-11-27 06:44:32,551 INFO goldintel.api: GET /api/hub
+2026-11-27 06:44:50,725 INFO goldintel.api: GET /api/flips
+2026-11-27 06:44:50,858 INFO goldintel.api: GET /api/vendor-flips
+2026-11-27 06:44:50,866 INFO goldintel.api: GET /api/cross-ah
+2026-11-27 06:44:50,871 INFO goldintel.api: GET /api/overview
+2026-11-27 06:44:58,057 INFO goldintel.api: GET /api/vendor-flips
+2026-11-27 06:46:13,138 INFO goldintel.api: GET /api/vendor-flips
+2026-11-27 06:46:13,169 INFO goldintel.api: GET /api/flips
+2026-11-27 06:46:21,693 INFO goldintel.api: GET /api/items/2589
+2026-11-27 06:46:28,739 INFO goldintel.api: GET /api/flips
+2026-11-27 06:46:28,740 WARNING goldintel.api: slow request: GET /api/flips took 2.6s (328 KB)
+2026-11-27 06:47:15,628 INFO goldintel.api: GET /api/csrf
+2026-11-27 06:47:15,667 INFO goldintel.api: POST /api/portfolio
+2026-11-27 06:47:15,686 INFO goldintel.api: GET /api/portfolio
+2026-11-27 06:47:20,928 INFO goldintel.api: pre-built 7 page(s) in 2.3s (0.0s of it waiting for the dashboard)

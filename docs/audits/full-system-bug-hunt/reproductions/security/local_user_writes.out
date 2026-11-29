@@ -1,0 +1,5 @@
+token: 43 chars
+{"repo": "someone/else", "enabled": true, "from_env": false, "last": null, "default_repo":
+
+{"saved": {"label": "Discord webhook URL (deal alerts to your phone)", "set": true, "source": "settings.env", "hint": nu
+

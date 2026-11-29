@@ -1,0 +1,77 @@
+baseline                           OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+items: name is a table             FAIL whole import rolled back, no ack: ImportSectionError: items: ProgrammingError: Error binding parameter 2: type 'dict' is not supported
+items: q is 'x'                    OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+items: key 'abc'                   OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+items: key 2^70                    FAIL whole import rolled back, no ack: ImportSectionError: items: OverflowError: Python int too large to convert to SQLite INTEGER
+char info.name is a number         OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+char info.region is a number       FAIL whole import rolled back, no ack: AttributeError: 'int' object has no attribute 'lower'
+char info.faction is true          FAIL whole import rolled back, no ack: AttributeError: 'bool' object has no attribute 'lower'
+char info.class is a table         FAIL whole import rolled back, no ack: ImportSectionError: character Testchar: ProgrammingError: Error binding parameter 4: type 'dict' is not supported
+char info.level 'sixty'            OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+char nameSuffix is a table         OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+money.copper true                  OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+money.copper 2^70                  FAIL whole import rolled back, no ack: ImportSectionError: character Testchar: OverflowError: Python int too large to convert to SQLite INTEGER
+moneyLog delta 'abc'               OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+moneyLog delta 2^70                FAIL whole import rolled back, no ack: ImportSectionError: character Testchar: OverflowError: Python int too large to convert to SQLite INTEGER
+moneyLog t 0                       OK   ack=yes scans=1/1skip rows=4/1rej warn=1 ['1 money record(s) without a time were not imported']
+moneyLog t in ms                   OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+moneyLog bal 'x'                   OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+professions is a string            OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+profession skill 'x'               OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+recipe name is a table             FAIL whole import rolled back, no ack: ImportSectionError: character Testchar: ProgrammingError: Error binding parameter 2: type 'dict' is not supported
+recipe reagents 'x'                FAIL whole import rolled back, no ack: ImportSectionError: character Testchar: TypeError: not a list
+recipe reagent id 2^70             FAIL whole import rolled back, no ack: ImportSectionError: character Testchar: OverflowError: Python int too large to convert to SQLite INTEGER
+recipe prof is a number            OK   ack=yes scans=1/1skip rows=4/1rej warn=1
+inventory bags items qty 'x'       OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+inventory bags item id 2^70        FAIL whole import rolled back, no ack: ImportSectionError: character Testchar: OverflowError: Python int too large to convert to SQLite INTEGER
+crafts entry t 'x'                 OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+crafts r 2^70                      FAIL whole import rolled back, no ack: ImportSectionError: character Testchar: OverflowError: Python int too large to convert to SQLite INTEGER
+sales gross 'abc'                  OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+sales name is a table              FAIL whole import rolled back, no ack: ImportSectionError: character Testchar: ProgrammingError: Error binding parameter 6: type 'dict' is not supported
+sales buyer is a number            OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+sales house is a number            FAIL whole import rolled back, no ack: ImportSectionError: character Testchar: AttributeError: 'int' object has no attribute 'lower'
+owned list line garbage            OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+owned item id 2^70                 FAIL whole import rolled back, no ack: ImportSectionError: character Testchar: OverflowError: Python int too large to convert to SQLite INTEGER
+gear item stats nested             OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+talents name table                 OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+vendors price 'x'                  OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+vendors name is a table            FAIL whole import rolled back, no ack: ImportSectionError: vendors: ProgrammingError: Error binding parameter 2: type 'dict' is not supported
+vendors price 2^70                 FAIL whole import rolled back, no ack: ImportSectionError: vendors: OverflowError: Python int too large to convert to SQLite INTEGER
+positions x 'a'                    OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+positions name is a table          FAIL whole import rolled back, no ack: ImportSectionError: positions: ProgrammingError: Error binding parameter 3: type 'dict' is not supported
+positions id 2^70                  FAIL whole import rolled back, no ack: ImportSectionError: positions: OverflowError: Python int too large to convert to SQLite INTEGER
+maps name ok key 'x'               OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+cartAdd id 'abc'                   OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+cartAdd max 2^70                   OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+cartAdd k is a table               OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+cartBought 'x'                     OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+tabReq garbage                     OK   ack=yes scans=1/1skip rows=4/1rej warn=1
+tabReq watch id 2^70               OK   ack=yes scans=1/1skip rows=4/1rej warn=1
+npcLevels lo 'x'                   OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+npcLevels name table               FAIL whole import rolled back, no ack: ImportSectionError: npcLevels: ProgrammingError: Error binding parameter 2: type 'dict' is not supported
+trainers cost 'x'                  OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+trainers c 2^70                    FAIL whole import rolled back, no ack: ImportSectionError: trainers: OverflowError: Python int too large to convert to SQLite INTEGER
+drops items d 'x'                  OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+drops w 2^70                       FAIL whole import rolled back, no ack: ImportSectionError: drops: OverflowError: Python int too large to convert to SQLite INTEGER
+sessions startT 'x'                OK   ack=yes scans=1/1skip rows=4/1rej warn=1 ['1 session record(s) without a time were not imported']
+sessions item qty 2^70             FAIL whole import rolled back, no ack: ImportSectionError: sessions: OverflowError: Python int too large to convert to SQLite INTEGER
+sessions zone table                FAIL whole import rolled back, no ack: ImportSectionError: sessions: ProgrammingError: Error binding parameter 7: type 'dict' is not supported
+diagnostics results odd            FAIL whole import rolled back, no ack: ImportSectionError: diagnostics: ProgrammingError: Error binding parameter 4: type 'dict' is not supported
+deposits garbage                   OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+durations garbage                  OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+itemStats garbage                  OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+import of scan Player-0-0A1B2C3D-1795001000 failed: OverflowError: Python int too large to convert to SQLite INTEGER
+scans: row item 0 / -5 / 2^70      OK   ack=yes scans=0/2skip rows=0/0rej warn=1 skipped=['Player-0-0A1B2C3D-1795001000'] ['scan Player-0-0A1B2C3D-1795001000: not imported (OverflowError: Python int too large to convert to SQLite INTEGER)']
+scans: row buyout 2^70             OK   ack=yes scans=1/1skip rows=4/2rej warn=0
+import of scan Player-0-0A1B2C3D-1795001000 failed: ParseError: payload too large (162889590 bytes > 67108864)
+scans: n=0 / n=10^9                OK   ack=yes scans=0/2skip rows=0/0rej warn=1 skipped=['Player-0-0A1B2C3D-1795001000'] ['scan Player-0-0A1B2C3D-1795001000: not imported (ParseError: payload too large (162889590 bytes > 67108864))']
+import of scan Player-0-0A1B2C3D-1795001000 failed: ValueError: observed_at is in the future
+scans: t in ms                     OK   ack=yes scans=0/2skip rows=0/0rej warn=1 skipped=['Player-0-0A1B2C3D-1795001000'] ['scan Player-0-0A1B2C3D-1795001000: not imported (ValueError: observed_at is in the future)']
+scans: id is a table               OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+import of scan Player-0-0A1B2C3D-1795001000 failed: TypeError: not a list
+scans: entries is a string         OK   ack=yes scans=0/2skip rows=0/0rej warn=1 skipped=['Player-0-0A1B2C3D-1795001000'] ['scan Player-0-0A1B2C3D-1795001000: not imported (TypeError: not a list)']
+savedAt in ms                      OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+savedAt 'x'                        OK   ack=NO  scans=1/1skip rows=4/1rej warn=0
+accountKey is a number             OK   ack=NO  scans=1/1skip rows=4/1rej warn=0
+schema '2' (string)                OK   ack=yes scans=1/1skip rows=4/1rej warn=0
+errors is a string                 FAIL whole import rolled back, no ack: TypeError: not a list

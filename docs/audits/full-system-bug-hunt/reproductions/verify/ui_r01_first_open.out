@@ -1,0 +1,4 @@
+after /gi (first open): current page = Home  shown = true
+OnShow script errors: 1
+   /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:541: attempt to index a nil value (local 'nav')
+LUA: Lua 5.2+ (/usr/lib/x86_64-linux-gnu/liblua5.4.so.0) with the Lua 5.1 emulation layer

@@ -1,0 +1,100 @@
+test_ack_protocol.py                     tests=  7 noassert=0 skip=1 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_addon_datafile.py                   tests=  9 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_addon_lua.py                        tests=  8 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=True perf=False
+test_addon_scan_merge.py                 tests=  3 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_api_advisor.py                      tests= 26 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_app_update.py                       tests= 20 noassert=0 skip=0 wall=1 sleep=1 mock=6 weak=0 modskip=False perf=False
+test_auction_mail.py                     tests=  3 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_auctions_section.py                 tests=  8 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_backfill.py                         tests=  6 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_backup.py                           tests= 13 noassert=0 skip=0 wall=2 sleep=1 mock=5 weak=0 modskip=False perf=False
+test_bootstrap.py                        tests=  5 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_calibration.py                      tests= 11 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_cart_check.py                       tests=  4 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_companion_ledger.py                 tests= 16 noassert=1 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_craft_budget.py                     tests= 11 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_craft_tracker.py                    tests=  3 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_crafting_and_fees.py                tests= 13 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_crafting_catalog.py                 tests=  5 noassert=0 skip=0 wall=0 sleep=0 mock=2 weak=0 modskip=False perf=False
+test_crafting_section.py                 tests=  6 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_cross_ah.py                         tests= 16 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_csrf.py                             tests= 15 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_data_repo_parity.py                 tests=  4 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_datafile_ages.py                    tests=  3 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_datafile_shared_lists.py            tests=  2 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_deals_section.py                    tests= 14 noassert=0 skip=1 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_demand_v2.py                        tests=  7 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_deposits.py                         tests=  3 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_docs_current.py                     tests=  4 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_e2e_perf.py                         tests=  4 noassert=0 skip=0 wall=1 sleep=0 mock=1 weak=0 modskip=False perf=True
+test_engine_logic.py                     tests= 19 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_engines.py                          tests= 17 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_events.py                           tests=  7 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_feature_gaps.py                     tests= 13 noassert=0 skip=0 wall=1 sleep=0 mock=2 weak=0 modskip=False perf=False
+test_fees_durations.py                   tests= 14 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_flip_tracker.py                     tests=  6 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_forecast.py                         tests=  8 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_guides.py                           tests=  5 noassert=0 skip=0 wall=1 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_history_match.py                    tests=  5 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_hours.py                            tests= 16 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_house_match.py                      tests=  3 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_hub.py                              tests= 12 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_hub_history.py                      tests=  5 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_hub_validation.py                   tests= 15 noassert=1 skip=1 wall=0 sleep=0 mock=3 weak=0 modskip=False perf=False
+test_import_atomicity.py                 tests= 10 noassert=0 skip=0 wall=1 sleep=0 mock=5 weak=0 modskip=False perf=False
+test_import_identity.py                  tests= 12 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_ingame_sections.py                  tests= 14 noassert=0 skip=0 wall=0 sleep=0 mock=3 weak=0 modskip=False perf=False
+test_ingame_trust_export.py              tests= 11 noassert=0 skip=1 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_intel_section.py                    tests=  8 noassert=0 skip=1 wall=0 sleep=0 mock=3 weak=0 modskip=False perf=False
+test_item_link_stats.py                  tests=  4 noassert=0 skip=0 wall=0 sleep=0 mock=2 weak=0 modskip=False perf=False
+test_level_guide.py                      tests=  9 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_live.py                             tests=  5 noassert=0 skip=0 wall=3 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_logging_setup.py                    tests=  5 noassert=0 skip=1 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_market_data.py                      tests= 24 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_migrations.py                       tests=  8 noassert=0 skip=1 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_network_guard.py                    tests=  5 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_ollama.py                           tests=  8 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_parity_features.py                  tests= 12 noassert=0 skip=0 wall=3 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_performance_paths.py                tests= 16 noassert=0 skip=0 wall=0 sleep=0 mock=6 weak=0 modskip=False perf=True
+test_pipeline_alerts.py                  tests=  5 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_pipeline_farming.py                 tests=  5 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_pipeline_inventory_health.py        tests=  2 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_pipeline_sync_index.py              tests=  8 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_planner_made_items.py               tests= 18 noassert=0 skip=0 wall=0 sleep=0 mock=2 weak=0 modskip=False perf=False
+test_posting.py                          tests=  6 noassert=0 skip=0 wall=0 sleep=0 mock=2 weak=0 modskip=False perf=False
+test_recipes_pipeline.py                 tests=  6 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_remote_hardening.py                 tests=  6 noassert=0 skip=0 wall=0 sleep=0 mock=4 weak=0 modskip=False perf=False
+test_retention_integrity.py              tests=  7 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_route_map.py                        tests=  4 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_routes_all.py                       tests=  6 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_secrets_privacy.py                  tests=  8 noassert=0 skip=0 wall=0 sleep=0 mock=2 weak=0 modskip=False perf=False
+test_shuffles.py                         tests=  7 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_shutdown.py                         tests=  2 noassert=0 skip=0 wall=0 sleep=1 mock=0 weak=0 modskip=False perf=False
+test_signals.py                          tests= 15 noassert=0 skip=1 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_silent_excepts.py                   tests=  2 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_sources.py                          tests= 13 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_strategies_can_fire.py              tests=  4 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_strategy_v2.py                      tests= 13 noassert=0 skip=0 wall=1 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_trust_properties.py                 tests=  6 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_trust_scenarios.py                  tests= 14 noassert=0 skip=0 wall=0 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_trust_ui.py                         tests=  8 noassert=0 skip=0 wall=1 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_unverified_houses.py                tests=  3 noassert=0 skip=0 wall=2 sleep=0 mock=0 weak=0 modskip=False perf=False
+test_upgrades.py                         tests= 14 noassert=0 skip=1 wall=0 sleep=0 mock=3 weak=0 modskip=False perf=False
+test_version.py                          tests=  4 noassert=0 skip=0 wall=0 sleep=0 mock=2 weak=0 modskip=False perf=False
+test_windows_launcher.py                 tests=  6 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_windows_update_signing.py           tests=  4 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_wire_gaps.py                        tests= 12 noassert=0 skip=0 wall=0 sleep=0 mock=2 weak=0 modskip=False perf=False
+test_worker_loops.py                     tests= 13 noassert=0 skip=0 wall=2 sleep=0 mock=10 weak=0 modskip=False perf=False
+test_worker_supervision.py               tests= 21 noassert=0 skip=1 wall=4 sleep=5 mock=9 weak=0 modskip=False perf=False
+test_worth.py                            tests=  2 noassert=0 skip=0 wall=0 sleep=0 mock=1 weak=0 modskip=False perf=False
+test_writer_perf.py                      tests= 34 noassert=0 skip=1 wall=7 sleep=7 mock=9 weak=0 modskip=False perf=False
+
+NO-ASSERT: [('test_companion_ledger.py', ['test_parser_fuzz_never_crashes_unexpectedly']), ('test_hub_validation.py', ['test_real_data_repo_passes_validation'])]
+
+SKIP: [('test_ack_protocol.py', ['test_round_trip_addon_keeps_the_skipped_scan']), ('test_deals_section.py', ['test_parity_on_a_realistic_database']), ('test_hub_validation.py', ['test_real_data_repo_passes_validation']), ('test_ingame_trust_export.py', ['test_addon_acts_on_the_exported_file']), ('test_intel_section.py', ['test_real_database_parity']), ('test_logging_setup.py', ['test_old_launchagent_stderr_is_moved_off_the_log']), ('test_migrations.py', ['test_every_historical_schema_migrates_to_the_current_shape']), ('test_signals.py', ['test_flip_sizing_accounts_for_impact']), ('test_upgrades.py', ['test_addon_export_round_trip_gear']), ('test_worker_supervision.py', ['test_request_connections_are_closed']), ('test_writer_perf.py', ['test_warm_process_returns_exactly_what_the_api_computes'])]
+
+WEAK: []
+
+SLEEP: [('test_app_update.py', ['test_one_check_at_a_time']), ('test_backup.py', ['test_settings_backups_api']), ('test_shutdown.py', ['test_sigterm_shuts_the_server_down_after_the_request_in_progress']), ('test_worker_supervision.py', ['test_slow_model_does_not_block_a_settings_save', 'test_waiters_never_start_a_second_build_and_share_a_failure', 'test_long_build_is_waited_for_not_duplicated', 'test_request_connections_are_closed', 'test_planner_starts_the_recipe_download_in_the_background']), ('test_writer_perf.py', ['test_background_job_hands_its_turn_to_a_waiting_user_between_slices', 'test_pause_blocks_background_turns_and_worker_cycles_but_not_users', 'test_user_write_is_queued_ahead_of_a_running_rollup', 'test_job_runner_queues_coalesces_and_notifies', 'test_api_import_returns_before_its_rollups', 'test_warmer_debounces_pokes', 'test_waiting_for_a_build_does_not_count_as_busy'])]
+
+TOTAL tests 823

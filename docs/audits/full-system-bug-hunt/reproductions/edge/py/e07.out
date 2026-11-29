@@ -1,0 +1,10 @@
+db MB: 246
+after kill -9: [('bk-20261128-222451-daily.db.partial', 55), ('bk-20261128-222451-daily.db.partial-journal', 0)]
+next backup: ok | files now: ['bk-20261128-222451-daily.db.partial', 'bk-20261128-222451-daily.db.partial-journal', 'bk-20261128-222452-daily.db', 'status.json']
+listed backups: ['bk-20261128-222452-daily.db'] | status() shows partials? False
+ENOSPC test: first backup: ok gi-20261128-222452-daily.db
+  df: 1142 kB free; db kB 3088
+  another program fills the disk; free kB: 598
+backup (daily) failed: database or disk is full
+  second backup: error None database or disk is full
+  backups left: []

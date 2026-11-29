@@ -1,0 +1,6 @@
+old-style keys before: 40
+interrupted: app stopped (update restart / signal 15)
+keys after phase 1: ['2589']
+next start auto_rekey -> {'state': 'nothing', 'at': 1795917579345, 'rows': 0}
+price_daily rows for canonical key '2589': 0
+stamp: {'state': 'nothing', 'at': 1795917579345, 'rows': 0}

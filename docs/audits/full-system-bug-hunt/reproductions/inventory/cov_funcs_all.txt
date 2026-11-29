@@ -1,0 +1,70 @@
+advisor/advisor.py: 6 functions never executed
+   78:get_item_market, 120:list_cross_ah_flips, 125:list_gold_guides, 132:get_character, 142:ledger_summary, 146:capital_plan
+advisor/providers.py: 1 functions never executed
+   284:provider_from_env
+alerts.py: 2 functions never executed
+   190:run, 270:start
+api/server.py: 8 functions never executed
+   2536:start_background_sync, 2576:main, 443:release_open_write, 2105:_results_changed, 2125:save, 2131:_save, 2150:channel, 2250:handler
+api/warmproc.py: 1 functions never executed
+   45:main
+appupdate.py: 8 functions never executed
+   474:_reexec, 524:restart_in_place, 532:restart_argv, 68:channel, 91:trigger, 485:default_busy, 490:default_probe, 526:go
+backup.py: 3 functions never executed
+   345:background_quick_check, 422:start_fresh, 350:run
+cli.py: 3 functions never executed
+   193:_alive_goldintel, 223:claim_pidfile, 233:selftest
+companion/autowatch.py: 1 functions never executed
+   181:retry
+companion/importer.py: 3 functions never executed
+   127:rollback, 130:executescript, 142:__setattr__
+crafting/safeguards.py: 1 functions never executed
+   21:other_houses_price
+crafting/shuffle.py: 1 functions never executed
+   77:consider
+crafting/valuation.py: 2 functions never executed
+   105:__init__, 110:price
+db/app_repo.py: 1 functions never executed
+   208:recipe_rows
+db/repository.py: 1 functions never executed
+   565:resolve_market_alias
+flipping/capital.py: 1 functions never executed
+   227:rows_from_cross
+gear/rules.py: 1 functions never executed
+   170:_w
+guides/service.py: 5 functions never executed
+   244:__init__, 249:trigger, 253:start, 256:once, 264:loop
+logsetup.py: 3 functions never executed
+   98:_mac_launchd_log, 107:_trim, 115:_redirect_std
+maintenance.py: 2 functions never executed
+   227:trigger, 233:once
+market/demand.py: 1 functions never executed
+   139:pending
+market/disenchant.py: 1 functions never executed
+   126:export
+market/durations.py: 1 functions never executed
+   152:posting_code
+market/history.py: 1 functions never executed
+   41:explain
+market/impact.py: 1 functions never executed
+   36:net_after_impact
+market/lifecycle.py: 2 functions never executed
+   44:_exposure_before_expiry, 196:add
+market/quote.py: 1 functions never executed
+   138:fixed_quote
+recovery.py: 1 functions never executed
+   139:run
+secrets_store.py: 1 functions never executed
+   36:_run
+services.py: 1 functions never executed
+   540:buy_quote
+sources/backfill.py: 5 functions never executed
+   105:__init__, 111:trigger, 114:start, 117:once, 123:loop
+sources/everloot_sync.py: 7 functions never executed
+   96:run_disenchant, 120:run_everloot, 132:__init__, 138:trigger, 142:start, 145:once, 152:loop
+sources/hub.py: 1 functions never executed
+   519:trigger
+sources/questdb.py: 1 functions never executed
+   243:trigger
+supervisor.py: 1 functions never executed
+   119:beat

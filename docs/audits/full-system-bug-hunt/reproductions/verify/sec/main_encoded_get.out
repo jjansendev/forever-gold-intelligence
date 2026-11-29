@@ -1,0 +1,6 @@
+/api/profile?path=/api/status            {"error": "refused: missing or expired page token; reload the page", "code": "csrf"} -> HTTP 403 
+/api/%70rofile?path=/api/status          {"path": "/api/status", "query": {}, "wall_s": 0.0, "error": null, "busy_timeout_ms": 60000, "sql_s": 0.0, "by 
+/api/app-update                          {"error": "refused: missing or expired page token; reload the page", "code": "csrf"} -> HTTP 403 
+/api/%61pp-update                        {"enabled": false, "mode": "git", "current": "f739b56", "disabled_reason": "setting", "disabled": "Updates are 
+/api/briefing?ai=1                       {"error": "refused: missing or expired page token; reload the page", "code": "csrf"} -> HTTP 403 
+/api/%62riefing?ai=1                     {"lines": ["Latest full scan 3.7 h ago: 4 listings; 9 items have live prices.", "Cheaper than usual: Test Ore  

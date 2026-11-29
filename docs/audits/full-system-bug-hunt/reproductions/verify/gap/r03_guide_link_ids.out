@@ -1,0 +1,4 @@
+ids: web:rum-example-com-t-gold-guide-page-1 | web:rum-example-com-t-gold-guide-page-2
+long ids equal: True returned title for part 2: Part 1 part-1
+x_y vs x-y: web:com-x-y web:com-x-y -> x_y
+rows: 4

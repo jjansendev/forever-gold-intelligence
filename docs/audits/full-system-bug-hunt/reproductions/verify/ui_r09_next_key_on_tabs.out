@@ -1,0 +1,4 @@
+page on screen: TabAuctions | action bar main button: Read my auctions
+Next action key ran: postNext
+the button itself ran: queryOwned
+LUA: Lua 5.2+ (/usr/lib/x86_64-linux-gnu/liblua5.4.so.0) with the Lua 5.1 emulation layer

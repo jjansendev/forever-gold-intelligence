@@ -1,0 +1,5 @@
+A1 Blizzard only   : latest scopes ['commodities'] flagged [('9400001', 15, 50.0)]
+A2 + addon full scan: latest scopes ['all', 'commodities'] flagged [] candidates 0
+B  stale commodities: latest scopes ['items'] flagged []
+B2 stale commodities, daily mode: daily latest scopes ['items'] flagged [('9400001', 0, 50, True)]
+   (ITEM really has 50 units listed in its newest commodities snapshot, 13 h old)

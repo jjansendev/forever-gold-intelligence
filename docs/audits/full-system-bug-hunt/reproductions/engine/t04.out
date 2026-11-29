@@ -1,0 +1,37 @@
+== profit.calculate vs reference
+app material 32907 ref 32907
+app profit -2557 ref -2557 margin -0.07161060856414708 roi -0.07770383201142614 ref roi -0.07770383201142614
+app break-even unit price for output 20: 2715  check: profit at be -> 1  at be-1 -> -11
+assumptions: ["recipe data is 'unverified' (source: unknown)", 'item 20: expected yield unverified; using midpoint of 1-3', 'cut rounding unverified; rounded up (conservative)', 'deposit formula unknown for Forever; deposit excluded from expected cost', 'sell-through probability unknown; assumed 100% (optimistic)']
+
+== expected_sold_fraction vs direct E[min(q,X)]/q
+max abs error 4.96269692007445e-14
+
+== expected_expiries vs simulation of 'stop after R expiries in a row'
+p 0.3 R 3: app 1.5330 sim 1.5325
+p 0.05 R 3: app 2.7099 sim 2.7120
+p 0.8 R 1: app 0.2000 sim 0.1992
+p 0.5 R 100: app 1.0000 sim 1.0038
+
+== max_units_within vs brute force
+mismatches 0
+
+== expected_value: units vs sold share
+{'sold_share': 0.6, 'unsold_units': 4.0, 'salvage': 200, 'expected_revenue': 6200, 'revenue_if_all_sell': 10000, 'lost': 3800}
+
+== gamma_quantile vs bisection and vs Gamma CDF definition
+max |P(a, q(p)) - p| = 0.8725413930919212
+a 3 z -1.2816: WH 1.1027 exact 1.1020 rel err +0.058%
+a 3 z +1.2816: WH 5.3095 exact 5.3224 rel err -0.243%
+a 3.5 z -1.2816: WH 1.4177 exact 1.4165 rel err +0.087%
+a 3.5 z +1.2816: WH 5.9968 exact 6.0086 rel err -0.198%
+a 5 z -1.2816: WH 2.4347 exact 2.4325 rel err +0.089%
+a 5 z +1.2816: WH 7.9840 exact 7.9937 rel err -0.122%
+a 10 z -1.2816: WH 6.2239 exact 6.2212 rel err +0.044%
+a 10 z +1.2816: WH 14.1996 exact 14.2062 rel err -0.046%
+
+== Kelly vs numeric argmax of E[log wealth]
+p 0.5 b 0.4 a 0.35: app 0.1786 numeric 0.1786
+p 0.6 b 0.2 a 0.35: app 0.0000 numeric 0.0000
+p 0.3 b 1.0 a 0.5: app 0.0000 numeric 0.0000
+wilson_lower(14, 20) = 0.5577

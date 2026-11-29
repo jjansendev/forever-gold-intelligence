@@ -1,0 +1,1876 @@
+{
+ "py": {
+  "conftest.py": {
+   "lines": 126,
+   "tests": 0,
+   "mods": [
+    "api.server"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "farming_fixture.py": {
+   "lines": 189,
+   "tests": 0,
+   "mods": [
+    "companion.importer",
+    "ingest.service",
+    "markets",
+    "sources.community"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "ingame_demo_section.py": {
+   "lines": 17,
+   "tests": 0,
+   "mods": [],
+   "routes": [],
+   "lua": false
+  },
+  "ingame_harness.py": {
+   "lines": 95,
+   "tests": 0,
+   "mods": [
+    "companion",
+    "companion.datafile",
+    "companion.trustexport"
+   ],
+   "routes": [],
+   "lua": true
+  },
+  "test_ack_protocol.py": {
+   "lines": 124,
+   "tests": 7,
+   "mods": [
+    "companion",
+    "companion.datafile",
+    "companion.importer",
+    "db.repository",
+    "services"
+   ],
+   "routes": [],
+   "lua": true
+  },
+  "test_addon_datafile.py": {
+   "lines": 194,
+   "tests": 9,
+   "mods": [
+    "companion",
+    "companion.datafile",
+    "db.repository",
+    "ingest.service",
+    "market.history",
+    "markets",
+    "services"
+   ],
+   "routes": [],
+   "lua": true
+  },
+  "test_addon_lua.py": {
+   "lines": 125,
+   "tests": 8,
+   "mods": [
+    "companion.importer",
+    "db.repository"
+   ],
+   "routes": [],
+   "lua": true
+  },
+  "test_addon_scan_merge.py": {
+   "lines": 48,
+   "tests": 3,
+   "mods": [
+    "companion.importer",
+    "db.repository"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_api_advisor.py": {
+   "lines": 498,
+   "tests": 26,
+   "mods": [
+    "advisor.advisor",
+    "advisor.providers",
+    "api.server",
+    "cartcheck",
+    "companion",
+    "companion.datafile",
+    "companion.importer",
+    "db.repository",
+    "services",
+    "sources.blizzard",
+    "sources.http"
+   ],
+   "routes": [
+    "/api/advisor/chat",
+    "/api/alerts",
+    "/api/capital-plan",
+    "/api/cart",
+    "/api/characters",
+    "/api/crafting",
+    "/api/farming",
+    "/api/farming/route",
+    "/api/flips",
+    "/api/import/observations",
+    "/api/import/savedvariables",
+    "/api/items",
+    "/api/items/{items",
+    "/api/ledger",
+    "/api/nope",
+    "/api/overview",
+    "/api/portfolio",
+    "/api/recipes/9100002/bands",
+    "/api/secrets",
+    "/api/settings",
+    "/api/status",
+    "/api/world"
+   ],
+   "lua": false
+  },
+  "test_app_update.py": {
+   "lines": 425,
+   "tests": 20,
+   "mods": [
+    "api.server",
+    "appupdate",
+    "db.repository",
+    "goldintel",
+    "goldintel.appupdate",
+    "goldintel.backup",
+    "sources.http"
+   ],
+   "routes": [
+    "/api/app-update",
+    "/api/app-update/auto",
+    "/api/app-update/channel",
+    "/api/app-update/check"
+   ],
+   "lua": false
+  },
+  "test_auction_mail.py": {
+   "lines": 55,
+   "tests": 3,
+   "mods": [
+    "companion.datafile",
+    "companion.importer",
+    "db.repository",
+    "services"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_auctions_section.py": {
+   "lines": 299,
+   "tests": 8,
+   "mods": [
+    "api.server",
+    "companion",
+    "companion.importer",
+    "companion.ingame",
+    "companion.ingame.auctions",
+    "db.repository",
+    "ingest.service",
+    "market.history",
+    "markets",
+    "services"
+   ],
+   "routes": [
+    "/api/craft-tracker",
+    "/api/flip-tracker",
+    "/api/my-auctions",
+    "/api/sales",
+    "/api/watchlist"
+   ],
+   "lua": true
+  },
+  "test_backfill.py": {
+   "lines": 128,
+   "tests": 6,
+   "mods": [
+    "db.repository",
+    "fees",
+    "flipping.engine",
+    "ingest.service",
+    "market.analysis",
+    "market.history",
+    "markets",
+    "services",
+    "sources.backfill",
+    "sources.http"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_backup.py": {
+   "lines": 273,
+   "tests": 13,
+   "mods": [
+    "api.server",
+    "appupdate.git_mode",
+    "db",
+    "db.repository",
+    "goldintel",
+    "goldintel.appupdate",
+    "goldintel.backup",
+    "goldintel.cli",
+    "goldintel.recovery",
+    "maintenance"
+   ],
+   "routes": [
+    "/api/backups",
+    "/api/backups/create",
+    "/api/backups/keep",
+    "/api/recovery"
+   ],
+   "lua": false
+  },
+  "test_bootstrap.py": {
+   "lines": 109,
+   "tests": 5,
+   "mods": [
+    "db.repository",
+    "flipping",
+    "flipping.scorecard",
+    "market.history",
+    "market.watch",
+    "markets",
+    "services",
+    "sources",
+    "sources.hub"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_calibration.py": {
+   "lines": 264,
+   "tests": 11,
+   "mods": [
+    "api.server",
+    "companion.datafile",
+    "companion.importer",
+    "db.repository",
+    "ingest.service",
+    "market",
+    "market.calibration",
+    "market.demand",
+    "market.history",
+    "market.lifecycle",
+    "markets",
+    "sources",
+    "sources.own_sync"
+   ],
+   "routes": [
+    "/api/calibration",
+    "/api/calibration/refresh",
+    "/api/item-sales",
+    "/api/own-sync"
+   ],
+   "lua": false
+  },
+  "test_cart_check.py": {
+   "lines": 104,
+   "tests": 4,
+   "mods": [
+    "api.server",
+    "db.repository",
+    "ingest.service",
+    "markets"
+   ],
+   "routes": [
+    "/api/cart",
+    "/api/cart/recheck"
+   ],
+   "lua": false
+  },
+  "test_companion_ledger.py": {
+   "lines": 171,
+   "tests": 16,
+   "mods": [
+    "companion.importer",
+    "companion.svparser",
+    "db.repository",
+    "ledger",
+    "ledger.ledger"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_craft_budget.py": {
+   "lines": 248,
+   "tests": 11,
+   "mods": [
+    "api.server",
+    "companion.datafile",
+    "crafting.budget",
+    "crafting.valuation",
+    "db.repository",
+    "ingest.service",
+    "market.analysis",
+    "market.history",
+    "markets",
+    "services"
+   ],
+   "routes": [
+    "/api/craft-plan",
+    "/api/craft-plan/clear"
+   ],
+   "lua": false
+  },
+  "test_craft_tracker.py": {
+   "lines": 78,
+   "tests": 3,
+   "mods": [
+    "companion.importer",
+    "crafting.tracker",
+    "db.repository",
+    "markets",
+    "services"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_crafting_and_fees.py": {
+   "lines": 208,
+   "tests": 13,
+   "mods": [
+    "crafting.profit",
+    "crafting.valuation",
+    "db.repository",
+    "fees",
+    "ingest.service",
+    "market.history",
+    "markets"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_crafting_catalog.py": {
+   "lines": 104,
+   "tests": 5,
+   "mods": [
+    "api.server",
+    "companion",
+    "companion.datafile",
+    "companion.ingame",
+    "companion.ingame.crafting",
+    "db.repository",
+    "services"
+   ],
+   "routes": [
+    "/api/crafting"
+   ],
+   "lua": false
+  },
+  "test_crafting_section.py": {
+   "lines": 262,
+   "tests": 6,
+   "mods": [
+    "api.server",
+    "companion",
+    "companion.ingame",
+    "companion.ingame.crafting",
+    "db.repository",
+    "ingest.service",
+    "market.history",
+    "markets",
+    "services",
+    "sources.hub"
+   ],
+   "routes": [
+    "/api/crafting",
+    "/api/leveling"
+   ],
+   "lua": true
+  },
+  "test_cross_ah.py": {
+   "lines": 305,
+   "tests": 16,
+   "mods": [
+    "db.repository",
+    "ingest.service",
+    "market.analysis",
+    "market.history",
+    "markets",
+    "services",
+    "sources",
+    "sources.http",
+    "sources.questdb"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_csrf.py": {
+   "lines": 311,
+   "tests": 15,
+   "mods": [
+    "api",
+    "api.httpguard",
+    "api.remote",
+    "api.server"
+   ],
+   "routes": [
+    "/api/app-update",
+    "/api/briefing",
+    "/api/csrf",
+    "/api/db-compact",
+    "/api/hub",
+    "/api/import/savedvariables",
+    "/api/nope-404-from-recorder",
+    "/api/profile",
+    "/api/remote",
+    "/api/secrets",
+    "/api/settings",
+    "/api/status"
+   ],
+   "lua": false
+  },
+  "test_data_repo_parity.py": {
+   "lines": 121,
+   "tests": 4,
+   "mods": [
+    "db.repository",
+    "ingest",
+    "ingest.parsers",
+    "ingest.service",
+    "ingest.variants",
+    "market.history",
+    "markets"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_datafile_ages.py": {
+   "lines": 105,
+   "tests": 3,
+   "mods": [
+    "companion",
+    "companion.datafile",
+    "companion.svparser",
+    "db.repository",
+    "services"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_datafile_shared_lists.py": {
+   "lines": 78,
+   "tests": 2,
+   "mods": [
+    "companion",
+    "companion.datafile",
+    "db.repository",
+    "services",
+    "sources",
+    "sources.catalog_fetch"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_deals_section.py": {
+   "lines": 421,
+   "tests": 14,
+   "mods": [
+    "api.server",
+    "companion",
+    "companion.datafile",
+    "companion.ingame",
+    "companion.ingame.deals",
+    "companion.trustexport",
+    "db.repository",
+    "services"
+   ],
+   "routes": [
+    "/api/cross-ah",
+    "/api/flips",
+    "/api/vendor-flips"
+   ],
+   "lua": true
+  },
+  "test_demand_v2.py": {
+   "lines": 158,
+   "tests": 7,
+   "mods": [
+    "db.repository",
+    "ingest.service",
+    "market.analysis",
+    "market.demand",
+    "market.lifecycle",
+    "markets",
+    "sources.house_match"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_deposits.py": {
+   "lines": 46,
+   "tests": 3,
+   "mods": [
+    "companion.importer",
+    "db.repository",
+    "market.deposits"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_docs_current.py": {
+   "lines": 53,
+   "tests": 4,
+   "mods": [],
+   "routes": [
+    "/api/events/",
+    "/api/events/{eid}/delete",
+    "/api/items/",
+    "/api/items/{key}/signals",
+    "/api/x/",
+    "/api/x/{id}"
+   ],
+   "lua": false
+  },
+  "test_e2e_perf.py": {
+   "lines": 82,
+   "tests": 4,
+   "mods": [
+    "api.server",
+    "cli",
+    "companion.importer",
+    "db.repository",
+    "ingest.service",
+    "markets"
+   ],
+   "routes": [
+    "/api/characters",
+    "/api/crafting",
+    "/api/items/9000001",
+    "/api/ledger",
+    "/api/status"
+   ],
+   "lua": false
+  },
+  "test_engine_logic.py": {
+   "lines": 313,
+   "tests": 19,
+   "mods": [
+    "crafting.levelguide",
+    "crafting.leveling",
+    "crafting.madecredit",
+    "db.repository",
+    "flipping.engine",
+    "flipping.scorecard",
+    "ingest.service",
+    "ledger",
+    "ledger.ledger",
+    "market",
+    "market.analysis",
+    "market.demand",
+    "market.expiry",
+    "market.impact",
+    "market.lifecycle",
+    "markets",
+    "services",
+    "sources.community"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_engines.py": {
+   "lines": 362,
+   "tests": 17,
+   "mods": [
+    "crafting.leveling",
+    "crafting.profit",
+    "crafting.ranking",
+    "crafting.valuation",
+    "db",
+    "db.repository",
+    "farming.engine",
+    "farming.route_value",
+    "fees",
+    "flipping.engine",
+    "ingest.service",
+    "market.analysis",
+    "market.history",
+    "market.lifecycle",
+    "markets",
+    "services"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_events.py": {
+   "lines": 141,
+   "tests": 7,
+   "mods": [
+    "api.server",
+    "db.repository",
+    "events",
+    "market.history",
+    "services"
+   ],
+   "routes": [
+    "/api/events",
+    "/api/events/{evs",
+    "/api/events/{mine"
+   ],
+   "lua": false
+  },
+  "test_feature_gaps.py": {
+   "lines": 260,
+   "tests": 13,
+   "mods": [
+    "api.server",
+    "db.repository",
+    "farming.realized",
+    "goldintel",
+    "goldintel.supervisor",
+    "services",
+    "sources",
+    "sources.catalog_fetch",
+    "sources.hub"
+   ],
+   "routes": [
+    "/api/cross-ah",
+    "/api/farming",
+    "/api/portfolio",
+    "/api/portfolio/99999/close",
+    "/api/portfolio/{a}/close",
+    "/api/portfolio/{b}/close",
+    "/api/portfolio/{pid}/close",
+    "/api/portfolio/{pid}/delete",
+    "/api/watchlist",
+    "/api/watchlist/delete"
+   ],
+   "lua": false
+  },
+  "test_fees_durations.py": {
+   "lines": 228,
+   "tests": 14,
+   "mods": [
+    "companion",
+    "companion.datafile",
+    "companion.importer",
+    "db.repository",
+    "goldintel",
+    "goldintel.cartcheck",
+    "goldintel.fees",
+    "goldintel.posting",
+    "market",
+    "market.demand",
+    "market.deposits",
+    "market.durations",
+    "market.expiry",
+    "services"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_flip_tracker.py": {
+   "lines": 107,
+   "tests": 6,
+   "mods": [
+    "api.server",
+    "companion.importer",
+    "db.repository",
+    "flipping.tracker",
+    "markets",
+    "services"
+   ],
+   "routes": [
+    "/api/tracker/remove",
+    "/api/tracker/remove/{r"
+   ],
+   "lua": false
+  },
+  "test_forecast.py": {
+   "lines": 106,
+   "tests": 8,
+   "mods": [
+    "market",
+    "market.forecast",
+    "market.history",
+    "services"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_guides.py": {
+   "lines": 151,
+   "tests": 5,
+   "mods": [
+    "api.server",
+    "db.repository",
+    "guides.service",
+    "services",
+    "sources.http"
+   ],
+   "routes": [
+    "/api/guides",
+    "/api/guides/check",
+    "/api/guides/link",
+    "/api/guides/state"
+   ],
+   "lua": false
+  },
+  "test_history_match.py": {
+   "lines": 155,
+   "tests": 5,
+   "mods": [
+    "db.repository",
+    "ingest.service",
+    "market",
+    "market.calibration",
+    "market.history_match",
+    "market.lifecycle",
+    "markets"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_hours.py": {
+   "lines": 261,
+   "tests": 16,
+   "mods": [
+    "api.server",
+    "db.repository",
+    "ingest.service",
+    "market",
+    "market.hours",
+    "market.stats",
+    "markets"
+   ],
+   "routes": [
+    "/api/hours",
+    "/api/items/2589/hours"
+   ],
+   "lua": false
+  },
+  "test_house_match.py": {
+   "lines": 73,
+   "tests": 3,
+   "mods": [
+    "db.repository",
+    "ingest.service",
+    "markets",
+    "sources.blizzard",
+    "sources.house_match",
+    "sources.http"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_hub.py": {
+   "lines": 220,
+   "tests": 12,
+   "mods": [
+    "api.server",
+    "db.repository",
+    "sources",
+    "sources.backfill",
+    "sources.http",
+    "sources.hub"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_hub_history.py": {
+   "lines": 176,
+   "tests": 5,
+   "mods": [
+    "db.repository",
+    "market",
+    "market.demand",
+    "market.stats",
+    "services",
+    "sources",
+    "sources.hub"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_hub_validation.py": {
+   "lines": 270,
+   "tests": 15,
+   "mods": [
+    "api.server",
+    "db.repository",
+    "sources",
+    "sources.http",
+    "sources.hub",
+    "sources.hub_validate"
+   ],
+   "routes": [
+    "/api/hub"
+   ],
+   "lua": false
+  },
+  "test_import_atomicity.py": {
+   "lines": 181,
+   "tests": 10,
+   "mods": [
+    "api.server",
+    "companion",
+    "companion.importer",
+    "db.repository"
+   ],
+   "routes": [
+    "/api/x"
+   ],
+   "lua": false
+  },
+  "test_import_identity.py": {
+   "lines": 203,
+   "tests": 12,
+   "mods": [
+    "companion.datafile",
+    "companion.importer",
+    "db.repository",
+    "markets",
+    "services"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_ingame_sections.py": {
+   "lines": 252,
+   "tests": 14,
+   "mods": [
+    "companion",
+    "companion.datafile",
+    "companion.ingame",
+    "companion.ingame.intel"
+   ],
+   "routes": [],
+   "lua": true
+  },
+  "test_ingame_trust_export.py": {
+   "lines": 189,
+   "tests": 11,
+   "mods": [
+    "companion",
+    "companion.datafile",
+    "companion.trustexport",
+    "market.quote"
+   ],
+   "routes": [],
+   "lua": true
+  },
+  "test_intel_section.py": {
+   "lines": 354,
+   "tests": 8,
+   "mods": [
+    "api.server",
+    "companion",
+    "companion.datafile",
+    "companion.ingame",
+    "companion.ingame.intel",
+    "companion.trustexport",
+    "db.repository",
+    "ingest.service",
+    "market",
+    "market.analysis",
+    "market.history",
+    "market.hours",
+    "markets",
+    "services"
+   ],
+   "routes": [
+    "/api/items/{key}",
+    "/api/items/{key}/hours"
+   ],
+   "lua": true
+  },
+  "test_item_link_stats.py": {
+   "lines": 151,
+   "tests": 4,
+   "mods": [
+    "api.server",
+    "companion.importer",
+    "db.repository",
+    "gear",
+    "gear.itemstats",
+    "gear.rules"
+   ],
+   "routes": [
+    "/api/upgrades"
+   ],
+   "lua": false
+  },
+  "test_level_guide.py": {
+   "lines": 155,
+   "tests": 9,
+   "mods": [
+    "crafting.levelguide",
+    "crafting.leveling",
+    "db.repository",
+    "ingest.service",
+    "market.history",
+    "markets",
+    "services",
+    "sources.hub"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_live.py": {
+   "lines": 97,
+   "tests": 5,
+   "mods": [
+    "api.server",
+    "cli",
+    "companion.autowatch",
+    "companion.importer",
+    "db.repository"
+   ],
+   "routes": [
+    "/api/import/savedvariables",
+    "/api/version"
+   ],
+   "lua": false
+  },
+  "test_logging_setup.py": {
+   "lines": 101,
+   "tests": 5,
+   "mods": [
+    "goldintel",
+    "goldintel.logsetup",
+    "sources.http",
+    "test"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_market_data.py": {
+   "lines": 244,
+   "tests": 24,
+   "mods": [
+    "db.repository",
+    "ingest.parsers",
+    "ingest.service",
+    "market.history",
+    "market.stats",
+    "markets",
+    "models",
+    "money"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_migrations.py": {
+   "lines": 212,
+   "tests": 8,
+   "mods": [
+    "backup",
+    "db",
+    "db.repository",
+    "goldintel",
+    "goldintel.backup"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_network_guard.py": {
+   "lines": 80,
+   "tests": 5,
+   "mods": [
+    "api",
+    "api.remote"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_ollama.py": {
+   "lines": 134,
+   "tests": 8,
+   "mods": [
+    "advisor.advisor",
+    "advisor.providers",
+    "api.server",
+    "db.repository",
+    "services",
+    "sources.http"
+   ],
+   "routes": [
+    "/api/settings"
+   ],
+   "lua": false
+  },
+  "test_parity_features.py": {
+   "lines": 245,
+   "tests": 12,
+   "mods": [
+    "alerts",
+    "api.remote",
+    "api.server",
+    "companion.importer",
+    "db.repository",
+    "market.analysis",
+    "market.disenchant",
+    "services"
+   ],
+   "routes": [
+    "/api/secrets",
+    "/api/settings",
+    "/api/status"
+   ],
+   "lua": false
+  },
+  "test_performance_paths.py": {
+   "lines": 338,
+   "tests": 16,
+   "mods": [
+    "api.server",
+    "companion",
+    "companion.autowatch",
+    "companion.importer",
+    "companion.importer.import_export",
+    "db.repository",
+    "goldintel",
+    "goldintel.services",
+    "goldintel.supervisor",
+    "ingest.service",
+    "maintenance",
+    "market.analysis",
+    "markets",
+    "services",
+    "world_maps"
+   ],
+   "routes": [
+    "/api/flips",
+    "/api/items",
+    "/api/overview",
+    "/api/perf",
+    "/api/settings",
+    "/api/status",
+    "/api/x"
+   ],
+   "lua": false
+  },
+  "test_pipeline_alerts.py": {
+   "lines": 101,
+   "tests": 5,
+   "mods": [
+    "db.repository",
+    "goldintel",
+    "goldintel.alerts",
+    "ingest.service",
+    "markets",
+    "services",
+    "services.Services.refresh_rollups",
+    "sources",
+    "sources.house_match.match_houses",
+    "sources.hub"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_pipeline_farming.py": {
+   "lines": 98,
+   "tests": 5,
+   "mods": [
+    "api.server",
+    "db.repository",
+    "services"
+   ],
+   "routes": [
+    "/api/farming",
+    "/api/farming/route",
+    "/api/farming/route/active",
+    "/api/world"
+   ],
+   "lua": false
+  },
+  "test_pipeline_inventory_health.py": {
+   "lines": 90,
+   "tests": 2,
+   "mods": [
+    "api.server",
+    "db.repository",
+    "inventory_health",
+    "market.demand",
+    "markets",
+    "services"
+   ],
+   "routes": [
+    "/api/inventory-health"
+   ],
+   "lua": false
+  },
+  "test_pipeline_sync_index.py": {
+   "lines": 194,
+   "tests": 8,
+   "mods": [
+    "db",
+    "db.repository",
+    "ingest.service",
+    "markets",
+    "sources",
+    "sources.house_match",
+    "sources.hub"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_planner_made_items.py": {
+   "lines": 332,
+   "tests": 18,
+   "mods": [
+    "crafting",
+    "crafting.levelguide",
+    "crafting.leveling",
+    "crafting.madecredit",
+    "crafting.plancredit",
+    "db.repository",
+    "ingest.service",
+    "market",
+    "market.disenchant",
+    "market.expiry",
+    "market.history",
+    "markets",
+    "services",
+    "sources.hub"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_posting.py": {
+   "lines": 79,
+   "tests": 6,
+   "mods": [
+    "api.server",
+    "companion.datafile",
+    "db.repository",
+    "goldintel",
+    "goldintel.posting"
+   ],
+   "routes": [
+    "/api/posting-rules",
+    "/api/sniper-settings"
+   ],
+   "lua": false
+  },
+  "test_recipes_pipeline.py": {
+   "lines": 235,
+   "tests": 6,
+   "mods": [
+    "db.repository",
+    "sources.hub"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_remote_hardening.py": {
+   "lines": 110,
+   "tests": 6,
+   "mods": [
+    "api.remote",
+    "api.server",
+    "db.repository"
+   ],
+   "routes": [
+    "/api/status"
+   ],
+   "lua": false
+  },
+  "test_retention_integrity.py": {
+   "lines": 148,
+   "tests": 7,
+   "mods": [
+    "db.repository",
+    "ingest",
+    "ingest.parsers",
+    "ingest.service",
+    "ingest.variants",
+    "market.history",
+    "markets",
+    "sources.house_match"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_route_map.py": {
+   "lines": 76,
+   "tests": 4,
+   "mods": [
+    "api.server",
+    "companion",
+    "companion.datafile",
+    "db.repository",
+    "farming.engine",
+    "services"
+   ],
+   "routes": [
+    "/api/farming/route/active"
+   ],
+   "lua": false
+  },
+  "test_routes_all.py": {
+   "lines": 464,
+   "tests": 6,
+   "mods": [
+    "api",
+    "api.server",
+    "db",
+    "db.repository",
+    "goldintel",
+    "goldintel.appupdate",
+    "guides.service"
+   ],
+   "routes": [
+    "/api/addon-data",
+    "/api/advisor/chat",
+    "/api/advisor/history",
+    "/api/advisor/status",
+    "/api/alert-settings",
+    "/api/alerts",
+    "/api/alerts/1/delete",
+    "/api/alerts/{_one",
+    "/api/app-update",
+    "/api/app-update/auto",
+    "/api/app-update/channel",
+    "/api/app-update/check",
+    "/api/app-update/install",
+    "/api/app-update/seen",
+    "/api/autowatch/retry",
+    "/api/backfill/ahfyi",
+    "/api/backups",
+    "/api/backups/create",
+    "/api/backups/keep",
+    "/api/backups/restore",
+    "/api/best-days",
+    "/api/briefing",
+    "/api/calibration",
+    "/api/calibration/refresh",
+    "/api/capital-plan",
+    "/api/capital-rank",
+    "/api/capital-rank/crafts",
+    "/api/cart",
+    "/api/cart/recheck",
+    "/api/characters",
+    "/api/characters/worth",
+    "/api/craft-plan",
+    "/api/craft-plan/clear",
+    "/api/craft-tracker",
+    "/api/crafting",
+    "/api/cross-ah",
+    "/api/csrf",
+    "/api/db-compact",
+    "/api/deals",
+    "/api/deals/seen",
+    "/api/deals/test",
+    "/api/deposits",
+    "/api/disenchant",
+    "/api/events",
+    "/api/events/1/delete",
+    "/api/events/1/plan",
+    "/api/events/999999/plan",
+    "/api/events/{_one",
+    "/api/everloot",
+    "/api/everloot/sync",
+    "/api/farming",
+    "/api/farming/route",
+    "/api/farming/route/active",
+    "/api/flip-tracker",
+    "/api/flips",
+    "/api/guides",
+    "/api/guides/check",
+    "/api/guides/follow",
+    "/api/guides/link",
+    "/api/guides/refresh",
+    "/api/guides/state",
+    "/api/hours",
+    "/api/hub",
+    "/api/import/observations",
+    "/api/import/savedvariables",
+    "/api/inventory-health",
+    "/api/item-names",
+    "/api/item-sales",
+    "/api/items",
+    "/api/items/",
+    "/api/items/9000001",
+    "/api/items/9000001/hours",
+    "/api/items/9000001/signals",
+    "/api/ledger",
+    "/api/ledger/manual",
+    "/api/leveling",
+    "/api/markets",
+    "/api/meta",
+    "/api/my-auctions",
+    "/api/my-items",
+    "/api/nope",
+    "/api/overview",
+    "/api/own-sync",
+    "/api/perf",
+    "/api/portfolio",
+    "/api/portfolio/1/close",
+    "/api/portfolio/1/delete",
+    "/api/portfolio/{_one",
+    "/api/posting-rules",
+    "/api/privacy",
+    "/api/privacy/purge-names",
+    "/api/profile",
+    "/api/recipe-names",
+    "/api/recipes/9100002/bands",
+    "/api/remote",
+    "/api/sales",
+    "/api/scorecard",
+    "/api/scorecard/rules",
+    "/api/secrets",
+    "/api/settings",
+    "/api/shopping-list",
+    "/api/shopping-list/save",
+    "/api/shuffles",
+    "/api/signals/dips",
+    "/api/signals/flow",
+    "/api/signals/shortage",
+    "/api/sniper-settings",
+    "/api/status",
+    "/api/swing",
+    "/api/tracker/remove",
+    "/api/tracker/remove/1/undo",
+    "/api/tracker/remove/999999/undo",
+    "/api/tracker/remove/{_one",
+    "/api/upgrades",
+    "/api/upgrades/weights",
+    "/api/vendor-flips",
+    "/api/version",
+    "/api/watchlist",
+    "/api/watchlist/delete",
+    "/api/world"
+   ],
+   "lua": false
+  },
+  "test_secrets_privacy.py": {
+   "lines": 145,
+   "tests": 8,
+   "mods": [
+    "advisor.providers",
+    "api.server",
+    "companion",
+    "companion.datafile",
+    "companion.importer",
+    "db.repository",
+    "goldintel",
+    "goldintel.secrets_store",
+    "privacy"
+   ],
+   "routes": [
+    "/api/privacy",
+    "/api/settings"
+   ],
+   "lua": false
+  },
+  "test_shuffles.py": {
+   "lines": 129,
+   "tests": 7,
+   "mods": [
+    "crafting.profit",
+    "crafting.shuffle",
+    "db.repository",
+    "ingest.service",
+    "markets",
+    "services",
+    "sources.community"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_shutdown.py": {
+   "lines": 72,
+   "tests": 2,
+   "mods": [
+    "api.server",
+    "goldintel",
+    "goldintel.shutdown"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_signals.py": {
+   "lines": 323,
+   "tests": 15,
+   "mods": [
+    "api.server",
+    "crafting.budget",
+    "db.repository",
+    "flipping.engine",
+    "ingest.service",
+    "market",
+    "market.analysis",
+    "market.demand",
+    "market.flow",
+    "market.history",
+    "market.impact",
+    "market.lifecycle",
+    "market.shrinkage",
+    "market.watch",
+    "markets",
+    "services"
+   ],
+   "routes": [
+    "/api/items/{ITEM}/signals",
+    "/api/signals/dips",
+    "/api/signals/flow",
+    "/api/signals/shortage"
+   ],
+   "lua": false
+  },
+  "test_silent_excepts.py": {
+   "lines": 33,
+   "tests": 2,
+   "mods": [
+    "market",
+    "market.hours"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_sources.py": {
+   "lines": 205,
+   "tests": 13,
+   "mods": [
+    "db.repository",
+    "sources.blizzard",
+    "sources.community",
+    "sources.everloot_sync",
+    "sources.http"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_strategies_can_fire.py": {
+   "lines": 122,
+   "tests": 4,
+   "mods": [
+    "db.repository",
+    "flipping",
+    "flipping.engine",
+    "flipping.scorecard",
+    "ingest.service",
+    "market",
+    "market.analysis",
+    "market.history",
+    "market.quote",
+    "market.stats",
+    "markets",
+    "services"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_strategy_v2.py": {
+   "lines": 248,
+   "tests": 13,
+   "mods": [
+    "alerts",
+    "api.server",
+    "db.repository",
+    "flipping",
+    "flipping.capital",
+    "flipping.scorecard",
+    "goldintel",
+    "goldintel.posting",
+    "markets",
+    "services"
+   ],
+   "routes": [
+    "/api/capital-rank",
+    "/api/crafting"
+   ],
+   "lua": false
+  },
+  "test_trust_properties.py": {
+   "lines": 80,
+   "tests": 6,
+   "mods": [
+    "market.quote"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_trust_scenarios.py": {
+   "lines": 284,
+   "tests": 14,
+   "mods": [
+    "advisor.advisor",
+    "db.repository",
+    "goldintel",
+    "goldintel.cartcheck",
+    "ingest.service",
+    "market",
+    "market.analysis",
+    "market.history",
+    "market.quote",
+    "markets",
+    "services"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_trust_ui.py": {
+   "lines": 161,
+   "tests": 8,
+   "mods": [
+    "advisor.advisor",
+    "api.server",
+    "trust_rows"
+   ],
+   "routes": [
+    "/api/advisor/chat",
+    "/api/briefing",
+    "/api/capital-rank",
+    "/api/characters/worth",
+    "/api/crafting",
+    "/api/cross-ah",
+    "/api/farming",
+    "/api/flips",
+    "/api/hours",
+    "/api/items/9000001",
+    "/api/my-items",
+    "/api/overview",
+    "/api/portfolio",
+    "/api/shuffles",
+    "/api/signals/dips",
+    "/api/signals/flow"
+   ],
+   "lua": false
+  },
+  "test_unverified_houses.py": {
+   "lines": 92,
+   "tests": 3,
+   "mods": [
+    "companion",
+    "companion.datafile",
+    "companion.trustexport",
+    "db.repository",
+    "market.history",
+    "markets",
+    "services"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_upgrades.py": {
+   "lines": 358,
+   "tests": 14,
+   "mods": [
+    "api.server",
+    "companion.importer",
+    "db.repository",
+    "gear",
+    "gear.rules",
+    "gear.upgrades",
+    "ingest.service",
+    "markets",
+    "services",
+    "sources.hub"
+   ],
+   "routes": [
+    "/api/upgrades",
+    "/api/upgrades/weights"
+   ],
+   "lua": true
+  },
+  "test_version.py": {
+   "lines": 55,
+   "tests": 4,
+   "mods": [
+    "api.server",
+    "appupdate",
+    "goldintel",
+    "goldintel.version",
+    "sources.http"
+   ],
+   "routes": [
+    "/api/version"
+   ],
+   "lua": false
+  },
+  "test_windows_launcher.py": {
+   "lines": 97,
+   "tests": 6,
+   "mods": [],
+   "routes": [],
+   "lua": false
+  },
+  "test_windows_update_signing.py": {
+   "lines": 78,
+   "tests": 4,
+   "mods": [],
+   "routes": [],
+   "lua": false
+  },
+  "test_wire_gaps.py": {
+   "lines": 306,
+   "tests": 12,
+   "mods": [
+    "companion.importer",
+    "crafting.safeguards",
+    "db.repository",
+    "fees",
+    "flipping",
+    "flipping.crossah",
+    "flipping.engine",
+    "goldintel",
+    "goldintel.services",
+    "ingest.service",
+    "market",
+    "market.analysis",
+    "market.expiry",
+    "market.history",
+    "market.impact",
+    "market.shrinkage",
+    "markets",
+    "services"
+   ],
+   "routes": [],
+   "lua": false
+  },
+  "test_worker_loops.py": {
+   "lines": 339,
+   "tests": 13,
+   "mods": [
+    "api",
+    "api.server",
+    "companion",
+    "companion.datafile",
+    "db.repository",
+    "goldintel",
+    "goldintel.alerts",
+    "goldintel.appupdate",
+    "goldintel.supervisor",
+    "services",
+    "sources",
+    "sources.hub"
+   ],
+   "routes": [
+    "/api/app-update/install"
+   ],
+   "lua": false
+  },
+  "test_worker_supervision.py": {
+   "lines": 452,
+   "tests": 21,
+   "mods": [
+    "advisor.advisor",
+    "api",
+    "api.server",
+    "companion",
+    "companion.autowatch",
+    "companion.datafile",
+    "db.repository",
+    "goldintel",
+    "goldintel.supervisor",
+    "goldintel.userwrite",
+    "guides",
+    "guides.service",
+    "services",
+    "sources",
+    "sources.catalog_fetch",
+    "sources.hub"
+   ],
+   "routes": [
+    "/api/advisor/chat",
+    "/api/advisor/history",
+    "/api/big",
+    "/api/cart",
+    "/api/guides/follow",
+    "/api/items",
+    "/api/p0",
+    "/api/p9",
+    "/api/p{i}",
+    "/api/settings",
+    "/api/status",
+    "/api/test-write",
+    "/api/upgrades",
+    "/api/version",
+    "/api/y",
+    "/api/z"
+   ],
+   "lua": false
+  },
+  "test_worth.py": {
+   "lines": 61,
+   "tests": 2,
+   "mods": [
+    "api.server",
+    "db.repository",
+    "ingest.service",
+    "markets",
+    "services"
+   ],
+   "routes": [
+    "/api/characters/worth"
+   ],
+   "lua": false
+  },
+  "test_writer_perf.py": {
+   "lines": 798,
+   "tests": 34,
+   "mods": [
+    "api",
+    "api.server",
+    "api.warmproc",
+    "companion.autowatch",
+    "companion.importer",
+    "db",
+    "db.repository",
+    "goldintel",
+    "goldintel.services",
+    "goldintel.supervisor",
+    "goldintel.writer",
+    "ingest.service",
+    "maintenance",
+    "market",
+    "market.calibration",
+    "market.demand",
+    "markets",
+    "services",
+    "userwrite",
+    "writer"
+   ],
+   "routes": [
+    "/api/flips",
+    "/api/import/observations",
+    "/api/items",
+    "/api/version",
+    "/api/x"
+   ],
+   "lua": false
+  }
+ },
+ "lua": {
+  "test_account_key.lua": {
+   "lines": 25,
+   "tests": 2
+  },
+  "test_ahpanel.lua": {
+   "lines": 166,
+   "tests": 12
+  },
+  "test_bounds.lua": {
+   "lines": 96,
+   "tests": 6
+  },
+  "test_cart_sync.lua": {
+   "lines": 21,
+   "tests": 2
+  },
+  "test_confirm.lua": {
+   "lines": 210,
+   "tests": 11
+  },
+  "test_core.lua": {
+   "lines": 26,
+   "tests": 2
+  },
+  "test_events_merge.lua": {
+   "lines": 94,
+   "tests": 5
+  },
+  "test_features.lua": {
+   "lines": 185,
+   "tests": 13
+  },
+  "test_fees_durations.lua": {
+   "lines": 95,
+   "tests": 7
+  },
+  "test_gear.lua": {
+   "lines": 55,
+   "tests": 3
+  },
+  "test_ingame_trust.lua": {
+   "lines": 175,
+   "tests": 13
+  },
+  "test_ingame_trust_legacy.lua": {
+   "lines": 65,
+   "tests": 6
+  },
+  "test_intel.lua": {
+   "lines": 172,
+   "tests": 7
+  },
+  "test_itemstats.lua": {
+   "lines": 151,
+   "tests": 6
+  },
+  "test_loadtime.lua": {
+   "lines": 81,
+   "tests": 7
+  },
+  "test_perf.lua": {
+   "lines": 103,
+   "tests": 4
+  },
+  "test_posting_v2.lua": {
+   "lines": 133,
+   "tests": 8
+  },
+  "test_press.lua": {
+   "lines": 175,
+   "tests": 8
+  },
+  "test_prune_skip.lua": {
+   "lines": 164,
+   "tests": 11
+  },
+  "test_route.lua": {
+   "lines": 176,
+   "tests": 14
+  },
+  "test_selling.lua": {
+   "lines": 276,
+   "tests": 12
+  },
+  "test_shell.lua": {
+   "lines": 241,
+   "tests": 12
+  },
+  "test_smallfix.lua": {
+   "lines": 180,
+   "tests": 13
+  },
+  "test_sniper.lua": {
+   "lines": 214,
+   "tests": 12
+  },
+  "test_tab_auctions.lua": {
+   "lines": 238,
+   "tests": 9
+  },
+  "test_tabcraft.lua": {
+   "lines": 209,
+   "tests": 8
+  },
+  "test_tabdeals.lua": {
+   "lines": 190,
+   "tests": 10
+  },
+  "test_tabs.lua": {
+   "lines": 251,
+   "tests": 11
+  },
+  "test_tooltip.lua": {
+   "lines": 146,
+   "tests": 11
+  },
+  "test_unverified_house.lua": {
+   "lines": 37,
+   "tests": 3
+  },
+  "test_usual_price.lua": {
+   "lines": 49,
+   "tests": 4
+  },
+  "test_variant_tooltip.lua": {
+   "lines": 33,
+   "tests": 3
+  },
+  "test_zz_export.lua": {
+   "lines": 58,
+   "tests": 2
+  }
+ }
+}

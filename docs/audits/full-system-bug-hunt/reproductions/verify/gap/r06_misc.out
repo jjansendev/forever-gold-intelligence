@@ -1,0 +1,4 @@
+disenchant_band rows: 0
+my_items table truthy: False | table_for (finder/item page): ClassicDisenchantTable
+Classic value for a green ilvl25 armour: True | my_items table value: None
+capital_plan('yolo') -> KeyError 'yolo'

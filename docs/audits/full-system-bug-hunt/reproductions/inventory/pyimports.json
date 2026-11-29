@@ -1,0 +1,712 @@
+{
+ "goldintel.cli": [
+  "goldintel.appupdate",
+  "windows/goldintel_win.py"
+ ],
+ "goldintel.fees": [
+  "goldintel.api.server",
+  "goldintel.cartcheck",
+  "goldintel.companion.datafile",
+  "goldintel.crafting.profit",
+  "goldintel.crafting.ranking",
+  "goldintel.crafting.tracker",
+  "goldintel.events",
+  "goldintel.farming.engine",
+  "goldintel.farming.route_value",
+  "goldintel.flipping.crossah",
+  "goldintel.flipping.engine",
+  "goldintel.flipping.scorecard",
+  "goldintel.flipping.tracker",
+  "goldintel.market.expiry",
+  "goldintel.market.watch",
+  "goldintel.posting",
+  "goldintel.services"
+ ],
+ "goldintel.worth": [
+  "goldintel.api.server"
+ ],
+ "goldintel.maintenance": [
+  "goldintel.api.server",
+  "goldintel.sources.hub"
+ ],
+ "goldintel.secrets_store": [
+  "goldintel.api.server",
+  "goldintel.cli"
+ ],
+ "goldintel.backup": [
+  "goldintel.api.server",
+  "goldintel.appupdate",
+  "goldintel.cli",
+  "goldintel.db.repository",
+  "goldintel.ingest.variants",
+  "goldintel.maintenance",
+  "goldintel.recovery"
+ ],
+ "goldintel.privacy": [
+  "goldintel.advisor.providers",
+  "goldintel.api.server",
+  "goldintel.companion.importer"
+ ],
+ "goldintel": [
+  "goldintel.alerts",
+  "goldintel.api.server",
+  "goldintel.api.warmproc",
+  "goldintel.appupdate",
+  "goldintel.cli",
+  "goldintel.companion.autowatch",
+  "goldintel.companion.datafile",
+  "goldintel.db.repository",
+  "goldintel.guides.service",
+  "goldintel.maintenance",
+  "goldintel.market.durations",
+  "goldintel.market.expiry",
+  "goldintel.recovery",
+  "goldintel.sources.backfill",
+  "goldintel.sources.everloot_sync",
+  "goldintel.sources.hub",
+  "goldintel.sources.questdb",
+  "goldintel.writer"
+ ],
+ "goldintel.cartcheck": [
+  "goldintel.api.server"
+ ],
+ "goldintel.services": [
+  "goldintel.advisor.advisor",
+  "goldintel.alerts",
+  "goldintel.api.server",
+  "goldintel.api.warmproc",
+  "goldintel.cli",
+  "goldintel.companion.datafile",
+  "goldintel.companion.importer",
+  "goldintel.ingest.variants",
+  "goldintel.sources.backfill",
+  "goldintel.sources.house_match",
+  "goldintel.sources.hub",
+  "tools/make_perf_db.py",
+  "tools/make_sample_db.py"
+ ],
+ "goldintel.recovery": [
+  "goldintel.cli"
+ ],
+ "goldintel.money": [
+  "goldintel.advisor.advisor",
+  "goldintel.alerts",
+  "goldintel.api.server",
+  "goldintel.crafting.profit",
+  "goldintel.fees",
+  "goldintel.flipping.crossah",
+  "goldintel.ingest.parsers",
+  "goldintel.market.expiry",
+  "goldintel.services"
+ ],
+ "goldintel.supervisor": [
+  "goldintel.alerts",
+  "goldintel.api.server",
+  "goldintel.companion.autowatch",
+  "goldintel.companion.datafile",
+  "goldintel.guides.service",
+  "goldintel.maintenance",
+  "goldintel.sources.backfill",
+  "goldintel.sources.everloot_sync",
+  "goldintel.sources.hub",
+  "goldintel.sources.questdb",
+  "goldintel.writer"
+ ],
+ "goldintel.trust_rows": [
+  "goldintel.api.server",
+  "goldintel.services"
+ ],
+ "goldintel.memsize": [
+  "goldintel.api.server",
+  "goldintel.services"
+ ],
+ "goldintel.posting": [
+  "goldintel.api.server",
+  "goldintel.companion.datafile",
+  "goldintel.market.durations",
+  "goldintel.market.expiry"
+ ],
+ "goldintel.logsetup": [
+  "goldintel.alerts",
+  "goldintel.api.server",
+  "goldintel.cli"
+ ],
+ "goldintel.writer": [
+  "goldintel.api.server",
+  "goldintel.companion.autowatch",
+  "goldintel.companion.datafile",
+  "goldintel.companion.importer",
+  "goldintel.ingest.service",
+  "goldintel.maintenance",
+  "goldintel.market.calibration",
+  "goldintel.services",
+  "goldintel.shutdown",
+  "goldintel.supervisor",
+  "goldintel.userwrite"
+ ],
+ "goldintel.userwrite": [
+  "goldintel.advisor.advisor",
+  "goldintel.api.server"
+ ],
+ "goldintel.shutdown": [
+  "goldintel.cli"
+ ],
+ "goldintel.appupdate": [
+  "goldintel.api.server",
+  "goldintel.cli",
+  "goldintel.companion.datafile",
+  "windows/goldintel_win.py"
+ ],
+ "goldintel.models": [
+  "goldintel.crafting.budget",
+  "goldintel.crafting.ranking",
+  "goldintel.crafting.valuation",
+  "goldintel.db.repository",
+  "goldintel.ingest.parsers",
+  "goldintel.ingest.service",
+  "goldintel.market.deposits",
+  "goldintel.market.history",
+  "goldintel.market.quote",
+  "goldintel.services",
+  "goldintel.sources.blizzard"
+ ],
+ "goldintel.markets": [
+  "goldintel.companion.datafile",
+  "goldintel.companion.importer",
+  "goldintel.db.repository",
+  "goldintel.sources.backfill",
+  "goldintel.sources.blizzard",
+  "goldintel.sources.community",
+  "goldintel.sources.own_sync",
+  "tools/make_perf_db.py",
+  "tools/make_sample_db.py"
+ ],
+ "goldintel.world_maps": [
+  "goldintel.db.repository"
+ ],
+ "goldintel.events": [
+  "goldintel.api.server",
+  "goldintel.db.repository",
+  "goldintel.services"
+ ],
+ "goldintel.version": [
+  "goldintel.api.server",
+  "goldintel.appupdate",
+  "goldintel.sources.http"
+ ],
+ "goldintel.inventory_health": [
+  "goldintel.api.server"
+ ],
+ "goldintel.alerts": [
+  "goldintel.api.server",
+  "goldintel.companion.autowatch",
+  "goldintel.sources.hub"
+ ],
+ "goldintel.api": [
+  "goldintel.api.server"
+ ],
+ "goldintel.api.warmproc": [
+  "goldintel.api.server"
+ ],
+ "goldintel.api.remote": [
+  "goldintel.api.server"
+ ],
+ "goldintel.api.httpguard": [
+  "goldintel.api.remote",
+  "goldintel.api.server"
+ ],
+ "goldintel.api.server": [
+  "goldintel.api.warmproc",
+  "goldintel.cli",
+  "goldintel.companion.ingame.intel",
+  "tools/bench_api.py",
+  "tools/gen_api_docs.py",
+  "windows/goldintel_win.py"
+ ],
+ "goldintel.flipping": [
+  "goldintel.api.server",
+  "goldintel.services"
+ ],
+ "goldintel.flipping.engine": [
+  "goldintel.advisor.advisor",
+  "goldintel.alerts",
+  "goldintel.api.server",
+  "goldintel.flipping.crossah",
+  "goldintel.flipping.scorecard",
+  "goldintel.services",
+  "goldintel.sources.hub"
+ ],
+ "goldintel.flipping.capital": [
+  "goldintel.api.server",
+  "goldintel.services"
+ ],
+ "goldintel.flipping.tracker": [
+  "goldintel.api.server",
+  "goldintel.companion.ingame.auctions",
+  "goldintel.crafting.tracker",
+  "goldintel.flipping.capital",
+  "goldintel.inventory_health",
+  "goldintel.posting",
+  "goldintel.services"
+ ],
+ "goldintel.flipping.crossah": [
+  "goldintel.services"
+ ],
+ "goldintel.flipping.scorecard": [
+  "goldintel.alerts",
+  "goldintel.posting",
+  "goldintel.services"
+ ],
+ "goldintel.gear": [
+  "goldintel.companion.importer",
+  "goldintel.gear.itemstats",
+  "goldintel.gear.upgrades"
+ ],
+ "goldintel.gear.rules": [
+  "goldintel.api.server",
+  "goldintel.gear.itemstats",
+  "goldintel.gear.upgrades"
+ ],
+ "goldintel.gear.upgrades": [
+  "goldintel.api.server",
+  "goldintel.companion.ingame.intel"
+ ],
+ "goldintel.gear.itemstats": [
+  "goldintel.companion.importer",
+  "goldintel.gear.upgrades"
+ ],
+ "goldintel.ledger.ledger": [
+  "goldintel.api.server",
+  "goldintel.companion.importer",
+  "goldintel.flipping.capital",
+  "goldintel.services"
+ ],
+ "goldintel.ledger": [
+  "goldintel.api.server",
+  "goldintel.companion.importer",
+  "goldintel.services"
+ ],
+ "goldintel.ingest.parsers": [
+  "goldintel.ingest.service"
+ ],
+ "goldintel.ingest.service": [
+  "goldintel.api.server",
+  "goldintel.cli",
+  "goldintel.companion.importer",
+  "goldintel.sources.blizzard",
+  "goldintel.sources.community",
+  "goldintel.sources.hub",
+  "goldintel.sources.own_sync",
+  "tools/make_perf_db.py",
+  "tools/make_sample_db.py"
+ ],
+ "goldintel.ingest": [
+  "goldintel.ingest.service"
+ ],
+ "goldintel.ingest.variants": [
+  "goldintel.api.server",
+  "goldintel.cli",
+  "goldintel.companion.importer",
+  "goldintel.ingest.parsers"
+ ],
+ "goldintel.sources.hub_validate": [
+  "goldintel.sources.hub"
+ ],
+ "goldintel.sources.http": [
+  "goldintel.advisor.advisor",
+  "goldintel.advisor.providers",
+  "goldintel.alerts",
+  "goldintel.api.server",
+  "goldintel.appupdate",
+  "goldintel.cli",
+  "goldintel.companion.importer",
+  "goldintel.guides.service",
+  "goldintel.sources.backfill",
+  "goldintel.sources.blizzard",
+  "goldintel.sources.community",
+  "goldintel.sources.everloot_sync",
+  "goldintel.sources.hub",
+  "goldintel.sources.questdb"
+ ],
+ "goldintel.sources": [
+  "goldintel.api.server",
+  "goldintel.services",
+  "goldintel.sources.hub"
+ ],
+ "goldintel.sources.own_sync": [
+  "goldintel.api.server",
+  "goldintel.services"
+ ],
+ "goldintel.sources.community": [
+  "goldintel.cli",
+  "goldintel.sources.backfill",
+  "goldintel.sources.everloot_sync"
+ ],
+ "goldintel.sources.questdb": [
+  "goldintel.api.server",
+  "goldintel.services"
+ ],
+ "goldintel.sources.everloot_sync": [
+  "goldintel.api.server"
+ ],
+ "goldintel.sources.hub": [
+  "goldintel.api.server",
+  "goldintel.appupdate",
+  "goldintel.cli",
+  "goldintel.sources.catalog_fetch"
+ ],
+ "goldintel.sources.blizzard": [
+  "goldintel.api.server",
+  "goldintel.cli",
+  "goldintel.sources.hub",
+  "goldintel.sources.own_sync"
+ ],
+ "goldintel.sources.backfill": [
+  "goldintel.api.server"
+ ],
+ "goldintel.sources.catalog_fetch": [
+  "goldintel.api.server",
+  "goldintel.services"
+ ],
+ "goldintel.sources.house_match": [
+  "goldintel.api.server",
+  "goldintel.companion.autowatch",
+  "goldintel.sources.hub"
+ ],
+ "goldintel.guides.service": [
+  "goldintel.api.server",
+  "goldintel.services"
+ ],
+ "goldintel.guides": [
+  "goldintel.guides.service"
+ ],
+ "goldintel.farming": [],
+ "goldintel.farming.realized": [
+  "goldintel.services"
+ ],
+ "goldintel.farming.engine": [
+  "goldintel.services"
+ ],
+ "goldintel.farming.route_value": [
+  "goldintel.companion.datafile",
+  "goldintel.services"
+ ],
+ "goldintel.advisor": [
+  "goldintel.advisor.providers"
+ ],
+ "goldintel.advisor.providers": [
+  "goldintel.advisor.advisor",
+  "goldintel.api.server"
+ ],
+ "goldintel.advisor.advisor": [
+  "goldintel.advisor.providers",
+  "goldintel.api.server"
+ ],
+ "goldintel.db.repository": [
+  "goldintel.advisor.advisor",
+  "goldintel.alerts",
+  "goldintel.api.server",
+  "goldintel.appupdate",
+  "goldintel.backup",
+  "goldintel.cli",
+  "goldintel.companion.autowatch",
+  "goldintel.companion.datafile",
+  "goldintel.companion.importer",
+  "goldintel.crafting.ranking",
+  "goldintel.farming.engine",
+  "goldintel.farming.realized",
+  "goldintel.farming.route_value",
+  "goldintel.flipping.crossah",
+  "goldintel.flipping.engine",
+  "goldintel.guides.service",
+  "goldintel.ingest.service",
+  "goldintel.ledger.ledger",
+  "goldintel.maintenance",
+  "goldintel.market.analysis",
+  "goldintel.market.calibration",
+  "goldintel.market.demand",
+  "goldintel.market.history",
+  "goldintel.market.history_match",
+  "goldintel.services",
+  "goldintel.sources.backfill",
+  "goldintel.sources.blizzard",
+  "goldintel.sources.catalog_fetch",
+  "goldintel.sources.community",
+  "goldintel.sources.everloot_sync",
+  "goldintel.sources.house_match",
+  "goldintel.sources.hub",
+  "goldintel.sources.own_sync",
+  "goldintel.sources.questdb",
+  "goldintel.writer",
+  "tools/make_perf_db.py",
+  "tools/make_sample_db.py"
+ ],
+ "goldintel.db": [
+  "goldintel.api.server",
+  "goldintel.appupdate",
+  "goldintel.backup",
+  "goldintel.cli",
+  "goldintel.db.repository",
+  "windows/goldintel_win.py"
+ ],
+ "goldintel.db.app_repo": [
+  "goldintel.db.repository"
+ ],
+ "goldintel.crafting.leveling": [
+  "goldintel.crafting.levelguide",
+  "goldintel.services"
+ ],
+ "goldintel.crafting": [
+  "goldintel.services"
+ ],
+ "goldintel.crafting.levelguide": [
+  "goldintel.services"
+ ],
+ "goldintel.crafting.madecredit": [
+  "goldintel.services"
+ ],
+ "goldintel.crafting.shuffle": [
+  "goldintel.services"
+ ],
+ "goldintel.crafting.budget": [
+  "goldintel.services"
+ ],
+ "goldintel.crafting.tracker": [
+  "goldintel.api.server",
+  "goldintel.companion.ingame.auctions",
+  "goldintel.flipping.capital",
+  "goldintel.inventory_health",
+  "goldintel.posting"
+ ],
+ "goldintel.crafting.valuation": [
+  "goldintel.crafting.profit",
+  "goldintel.crafting.ranking",
+  "goldintel.crafting.tracker",
+  "goldintel.farming.engine",
+  "goldintel.farming.route_value",
+  "goldintel.services"
+ ],
+ "goldintel.crafting.ranking": [
+  "goldintel.services"
+ ],
+ "goldintel.crafting.plancredit": [
+  "goldintel.services"
+ ],
+ "goldintel.crafting.profit": [
+  "goldintel.crafting.leveling",
+  "goldintel.crafting.ranking",
+  "goldintel.db.app_repo",
+  "goldintel.services"
+ ],
+ "goldintel.crafting.safeguards": [
+  "goldintel.crafting.ranking"
+ ],
+ "goldintel.companion.trustexport": [
+  "goldintel.companion.datafile",
+  "goldintel.companion.ingame"
+ ],
+ "goldintel.companion.autowatch": [
+  "goldintel.api.server"
+ ],
+ "goldintel.companion": [
+  "goldintel.companion.datafile",
+  "goldintel.companion.importer"
+ ],
+ "goldintel.companion.importer": [
+  "goldintel.api.server",
+  "goldintel.cli",
+  "goldintel.companion.autowatch",
+  "goldintel.companion.datafile",
+  "tools/make_sample_db.py"
+ ],
+ "goldintel.companion.datafile": [
+  "goldintel.api.server",
+  "goldintel.companion.ingame",
+  "goldintel.companion.ingame.crafting",
+  "goldintel.companion.trustexport"
+ ],
+ "goldintel.companion.svparser": [
+  "goldintel.companion.importer",
+  "goldintel.companion.ingame.auctions",
+  "goldintel.gear.itemstats"
+ ],
+ "goldintel.market.quote": [
+  "goldintel.api.server",
+  "goldintel.cartcheck",
+  "goldintel.companion.datafile",
+  "goldintel.companion.ingame.crafting",
+  "goldintel.companion.ingame.intel",
+  "goldintel.companion.trustexport",
+  "goldintel.crafting.ranking",
+  "goldintel.crafting.valuation",
+  "goldintel.flipping.scorecard",
+  "goldintel.market.analysis",
+  "goldintel.services",
+  "goldintel.worth"
+ ],
+ "goldintel.market.history": [
+  "goldintel.companion.datafile",
+  "goldintel.companion.ingame.intel",
+  "goldintel.companion.trustexport",
+  "goldintel.crafting.ranking",
+  "goldintel.crafting.safeguards",
+  "goldintel.crafting.valuation",
+  "goldintel.flipping.engine",
+  "goldintel.flipping.scorecard",
+  "goldintel.gear.upgrades",
+  "goldintel.inventory_health",
+  "goldintel.market.analysis",
+  "goldintel.market.demand",
+  "goldintel.market.flow",
+  "goldintel.market.quote",
+  "goldintel.market.shrinkage",
+  "goldintel.market.watch",
+  "goldintel.services",
+  "goldintel.sources.hub",
+  "goldintel.worth"
+ ],
+ "goldintel.market.stats": [
+  "goldintel.companion.datafile",
+  "goldintel.companion.trustexport",
+  "goldintel.flipping.scorecard",
+  "goldintel.market.analysis",
+  "goldintel.market.history",
+  "goldintel.market.hours"
+ ],
+ "goldintel.market.calibration": [
+  "goldintel.api.server",
+  "goldintel.companion.importer",
+  "goldintel.market.demand",
+  "goldintel.market.history_match",
+  "goldintel.services",
+  "goldintel.sources.hub"
+ ],
+ "goldintel.market": [
+  "goldintel.api.server",
+  "goldintel.companion.datafile",
+  "goldintel.market.calibration",
+  "goldintel.market.deposits",
+  "goldintel.market.expiry",
+  "goldintel.market.impact",
+  "goldintel.market.shrinkage",
+  "goldintel.market.watch",
+  "goldintel.services"
+ ],
+ "goldintel.market.impact": [
+  "goldintel.crafting.budget",
+  "goldintel.flipping.crossah",
+  "goldintel.flipping.engine",
+  "goldintel.services"
+ ],
+ "goldintel.market.flow": [
+  "goldintel.api.server",
+  "goldintel.ingest.service",
+  "goldintel.services",
+  "goldintel.writer"
+ ],
+ "goldintel.market.watch": [
+  "goldintel.services"
+ ],
+ "goldintel.market.lifecycle": [
+  "goldintel.market.calibration",
+  "goldintel.market.demand",
+  "goldintel.market.flow",
+  "goldintel.market.history_match",
+  "goldintel.market.hours",
+  "goldintel.services",
+  "goldintel.sources.hub"
+ ],
+ "goldintel.market.expiry": [
+  "goldintel.crafting.budget",
+  "goldintel.crafting.ranking",
+  "goldintel.flipping.crossah",
+  "goldintel.flipping.engine",
+  "goldintel.services"
+ ],
+ "goldintel.market.durations": [
+  "goldintel.api.server",
+  "goldintel.companion.datafile",
+  "goldintel.companion.importer",
+  "goldintel.fees",
+  "goldintel.market.deposits",
+  "goldintel.market.expiry"
+ ],
+ "goldintel.market.demand": [
+  "goldintel.api.server",
+  "goldintel.companion.datafile",
+  "goldintel.crafting.budget",
+  "goldintel.crafting.ranking",
+  "goldintel.events",
+  "goldintel.flipping.crossah",
+  "goldintel.flipping.engine",
+  "goldintel.ingest.service",
+  "goldintel.inventory_health",
+  "goldintel.market.analysis",
+  "goldintel.market.calibration",
+  "goldintel.market.expiry",
+  "goldintel.market.hours",
+  "goldintel.market.impact",
+  "goldintel.market.shrinkage",
+  "goldintel.market.watch",
+  "goldintel.services",
+  "goldintel.sources.hub",
+  "goldintel.writer"
+ ],
+ "goldintel.market.hours": [
+  "goldintel.api.server",
+  "goldintel.companion.ingame.intel",
+  "goldintel.ingest.service",
+  "goldintel.maintenance",
+  "goldintel.market.demand",
+  "goldintel.writer"
+ ],
+ "goldintel.market.deposits": [
+  "goldintel.api.server",
+  "goldintel.companion.importer",
+  "goldintel.crafting.ranking",
+  "goldintel.market.expiry",
+  "goldintel.services"
+ ],
+ "goldintel.market.disenchant": [
+  "goldintel.companion.datafile",
+  "goldintel.companion.ingame.intel",
+  "goldintel.crafting.madecredit",
+  "goldintel.services"
+ ],
+ "goldintel.market.history_match": [
+  "goldintel.market.calibration"
+ ],
+ "goldintel.market.shrinkage": [
+  "goldintel.crafting.safeguards",
+  "goldintel.services"
+ ],
+ "goldintel.market.analysis": [
+  "goldintel.companion.datafile",
+  "goldintel.companion.trustexport",
+  "goldintel.crafting.budget",
+  "goldintel.crafting.ranking",
+  "goldintel.crafting.tracker",
+  "goldintel.events",
+  "goldintel.flipping.crossah",
+  "goldintel.flipping.engine",
+  "goldintel.flipping.scorecard",
+  "goldintel.flipping.tracker",
+  "goldintel.market.impact",
+  "goldintel.market.quote",
+  "goldintel.market.shrinkage",
+  "goldintel.market.watch",
+  "goldintel.services"
+ ],
+ "goldintel.market.forecast": [
+  "goldintel.services"
+ ],
+ "goldintel.companion.ingame": [
+  "goldintel.companion.datafile"
+ ],
+ "goldintel.companion.ingame.deals": [],
+ "goldintel.companion.ingame.intel": [],
+ "goldintel.companion.ingame.auctions": [
+  "goldintel.companion.importer"
+ ],
+ "goldintel.companion.ingame.crafting": []
+}

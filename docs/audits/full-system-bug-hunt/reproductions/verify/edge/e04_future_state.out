@@ -1,0 +1,5 @@
+save 1 (future-stamped state): ok, ack {'t': 1795010000, 'skip': []}
+save 2 (correct, newer): older_ignored= {'inventory': 1, 'own auctions': 1} warnings= ['1 inventory record(s) older than what is stored were ignored (older file)', '1 own auctions record(s) older than what is stored were ignored (older file)']
+bags now: [{'item_id': 9000001, 'quantity': 5, 'observed_at': 14409410000000}, {'item_id': 9000001, 'quantity': 40, 'observed_at': 1795019000000}, {'item_id': 9000002, 'quantity': 7, 'observed_at': 1795019000000}]
+own auctions now: [{'item_id': 9000001, 'quantity': 5, 'seen_at': 14409410000000}]
+gear slot 1 now: [{'item_id': 9000009, 'observed_at': 14409410000000}]

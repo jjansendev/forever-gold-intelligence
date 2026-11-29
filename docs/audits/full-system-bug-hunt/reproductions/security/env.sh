@@ -1,0 +1,7 @@
+export HOME=/home/claude/bughunt/work/security/home
+mkdir -p $HOME
+export GOLDINTEL_DB=/home/claude/bughunt/work/security/t.db
+export GOLDINTEL_ENV_FILE=/home/claude/bughunt/work/security/settings.env
+export GOLDINTEL_NO_KEYCHAIN=1 GOLDINTEL_HUB_WORKER=0 GOLDINTEL_QUESTDB=0 GOLDINTEL_ALERTS=0 GOLDINTEL_EVERLOOT=0
+export GOLDINTEL_AHFYI_BACKFILL=0 GOLDINTEL_GUIDES_FEED=0 GOLDINTEL_UPDATE_CHECK=0 GOLDINTEL_ADDON_DATA=0 GOLDINTEL_GIT_UPDATES=0
+export GOLDINTEL_WARM=0 GOLDINTEL_LOG_FILE=/home/claude/bughunt/work/security/server.log PYTHONDONTWRITEBYTECODE=1

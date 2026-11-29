@@ -1,0 +1,26 @@
+== A realized_by_session
+app ah_sales 10100 realized_gph 10100 | expected gross-cut = 9500 (the 600c deposit was paid from your gold at posting and only came back)
+flip/craft trackers' _proceeds on the same mail: 9500
+
+== B calibration._post_time with a 48 h (or 12 h) listing
+seen with 40 h left (listing really 48 h): app posted_at offset +16.0 h, true -8.0 h
+seen with 23.5 h left (listing really 24 h): app posted_at offset -0.5 h, true -0.5 h
+seen with 11 h left (listing really 12 h): app posted_at offset -13.0 h, true -1.0 h
+seen with 7.5 h left (listing really 8 h): app posted_at offset -0.5 h, true -0.5 h
+
+== C posting.cost_floor
+app floor 1116 | break-even on a SALE (deposit refunded): 1053 | if the deposit were a real cost: ceil(cost/(1-cut)) + dep = 1113
+
+== D lifecycle.classify_pair: sales_est vs sales_hi
+{'sales_est': 11.7, 'sales_lo': 0, 'sales_hi': 10, 'early': 10, 'partial': 0} -> sales_est > sales_hi
+
+== E leveling.plan zero-cost tie
+[('near grey', 51.0)] shopping {5: 204.0}
+
+== F HistoricalProvider (Farming Routes fallback) on a falling, non-live item
+HistoricalProvider value 1000 historical_median_30d | SellQuoteProvider value 400 last_seen
+
+== G demand.from_rows: an item watched 1 hour with no sales, the row 13 days old
+ 0 days: units_per_day 0.7 lo80 0.0 hi80 1.9 level low
+ 7 days: units_per_day 0.7 lo80 0.0 hi80 0.5 level low
+13 days: units_per_day 0.7 lo80 0.0 hi80 0.0 level low

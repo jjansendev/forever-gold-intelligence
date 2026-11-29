@@ -1,0 +1,3 @@
+stored: price 10 for 200 units
+GoldIntelData.vendor[2512] (per unit in Tooltip.lua 'Vendor sells for'): 10
+app vendor_buy_prices()[2512] (per unit): 1

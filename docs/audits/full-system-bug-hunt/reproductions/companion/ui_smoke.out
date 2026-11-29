@@ -1,0 +1,33 @@
+overview       ok (952 chars)  trust: 0 badges, 0 rec rows (0 without a badge), levels {} (empty state)
+auction        ok (20349 chars) 
+item/2589      ok (6264 chars)  trust: 16 badges, 12 rec rows (0 without a badge), levels {"low":16}
+swing          ok (851 chars)  trust: 0 badges, 0 rec rows (0 without a badge), levels {} (empty state)
+tracker        ok (1017 chars) 
+crafttracker   ok (334 chars) 
+events         ok (1501 chars) 
+posting        ok (3609 chars) 
+intel          ok (49299 chars)  trust: 400 badges, 400 rec rows (0 without a badge), levels {"low":400}
+flips          ok (1350 chars)  trust: 0 badges, 0 rec rows (0 without a badge), levels {} (empty state)
+cross          ok (1292 chars)  trust: 0 badges, 0 rec rows (0 without a badge), levels {} (empty state)
+cart           ok (508 chars)  trust: 1 badges, 1 rec rows (0 without a badge), levels {"none":1}
+crafting       ok (1488 chars)  trust: 0 badges, 0 rec rows (0 without a badge), levels {} (empty state)
+planner        ok (19725 chars)  trust: 12 badges, 12 rec rows (0 without a badge), levels {"low":11,"high":1}
+farming        ok (278 chars)  trust: 0 badges, 0 rec rows (0 without a badge), levels {} (empty state)
+routes         ok (238 chars) 
+ledger         ok (805 chars) 
+portfolio      ok (422 chars)  trust: 0 badges, 0 rec rows (0 without a badge), levels {} (empty state)
+characters     ok (703 chars)  trust: 0 badges, 0 rec rows (0 without a badge), levels {} (empty state)
+advisor        ok (434 chars) 
+shuffles       ok (978 chars)  trust: 0 badges, 0 rec rows (0 without a badge), levels {} (empty state)
+alerts         ok (417 chars) 
+vendorflips    ok (751 chars)  trust: 0 badges, 0 rec rows (0 without a badge), levels {} (empty state)
+myauctions     ok (179 chars)  trust: 0 badges, 0 rec rows (0 without a badge), levels {} (empty state)
+disenchant     ok (174 chars)  trust: 0 badges, 0 rec rows (0 without a badge), levels {} (empty state)
+upgrades       ok (831 chars)  trust: 0 badges, 0 rec rows (0 without a badge), levels {} (empty state)
+shopping       ok (123 chars)  trust: 0 badges, 0 rec rows (0 without a badge), levels {} (empty state)
+myitems        ok (552 chars)  trust: 0 badges, 0 rec rows (0 without a badge), levels {} (empty state)
+stockhealth    ok (1278 chars) 
+scorecard      ok (3180 chars) 
+guides         ok (7724 chars) 
+settings       ok (8465 chars) 
+console errors: none

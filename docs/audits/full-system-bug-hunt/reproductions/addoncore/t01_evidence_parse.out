@@ -1,0 +1,18 @@
+D.ok	true	formatProblem	nil	hasTrust	true	fileAge	610
+alliance	items	6439	errors	0	noResale	0	badSig	0	vdNil	0	unknownCodeLetters		dpd>10000	56	maxDpd	358704	tr	p?/41/5/r
+alliance	recipes	147	unparsed/partial	0
+alliance	age	1694	noCurrentScan	false	cur	1	t	1795901184
+neutral	items	4644	errors	0	noResale	0	badSig	0	vdNil	0	unknownCodeLetters		dpd>10000	10	maxDpd	82690	tr	p?/20/5/r
+neutral	recipes	147	unparsed/partial	0
+neutral	age	1007	noCurrentScan	false	cur	1	t	1795901871
+horde	no market in file
+drops sources	377	bad	0
+de.ench	true	bands	0
+cb	54	unparsed	0
+ackFor	6b0735b2-0	1795901931	type of raw	table
+ackFor	6b072ea0-0	1795634608	type of raw	table
+receiptText	nil
+durationHours	2	4	24	true
+cutRate	0.05	0.15	0.05	0.15
+addonUpdateNote	nil
+rule	match	70	2	median

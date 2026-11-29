@@ -1,0 +1,7 @@
+seed    : schema_version=109 current_after=True calls_during_open=['migrate()']
+open    : schema_version=109 current_after=True calls_during_open=[]
+analyze : schema_version=110 current_after=False calls_during_open=[]
+open    : schema_version=110 current_after=True calls_during_open=['migrate()', 'create_backup:pre-migrate']
+open    : schema_version=110 current_after=True calls_during_open=[]
+index   : schema_version=112 current_after=False calls_during_open=[]
+open    : schema_version=112 current_after=True calls_during_open=['migrate()']

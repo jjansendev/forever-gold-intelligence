@@ -1,0 +1,3 @@
+  app's xs (not imported yet) = 0; mail read after the save: 3 expiries; ns.expireStreak =	0
+PASS mail_read_after_save_but_arrived_before_is_lost
+OK 

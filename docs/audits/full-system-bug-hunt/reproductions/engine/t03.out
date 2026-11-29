@@ -1,0 +1,18 @@
+== (a) history: 10 days at ~100c 31-60 days ago + 1 day at 900c inside 30 days -> summary says days_of_history=11, median_30d=900, volatility None (1 point)
+balanced: BUY 3 @<= 712c cost 330 resale 900 profit 2235 ROI 677% conf 0.5
+aggressive: BUY 73 @<= 777c cost 8145 resale 900 profit 54270 ROI 666% conf 0.5
+rare: BUY 200 @<= 570c cost 23250 resale 900 profit 147750 ROI 635% conf 0.5
+
+== (b) provisional: 3 days of history, short-history mode on, analysis confidence 0.45
+balanced min_confidence 0.4 -> ACCEPTED with row confidence 0.193 (scaled 0.45*3/7); the gate used 0.45
+conservative min_confidence 0.6 -> ['no listings at or below 109c (cheapest 110c)']
+
+== (c) volatility exactly 0.0
+signal_for vol=0.0  -> WATCH
+signal_for vol=0.01 -> STOCKPILE
+ranking low-volatility term for volatility=0.0: 0.5
+ranking low-volatility term for volatility=0.01: 0.99
+ranking low-volatility term for volatility=None: 0.5
+
+== allocate(): partial buys priced at the lot's average unit cost
+budget 2500: allocated 25 units for 2500c (actual cheapest-first cost of 25 units = 1250c, so 50 units would fit), profit 2500

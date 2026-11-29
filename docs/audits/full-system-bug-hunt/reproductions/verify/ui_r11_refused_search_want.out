@@ -1,0 +1,7 @@
+searched: SendSearchQuery 2589 | target: 2589 want 20
+Buy would buy: 20x 2589
+Iron Ore click: target is still 2589 want now 10 | bar status: nil
+Buy would buy: 10x 2589
+menu Search on a row without a quantity: target 2589 want nil
+Buy would buy: 50x 2589 for 4500c (every unit under the max)
+LUA: Lua 5.2+ (/usr/lib/x86_64-linux-gnu/liblua5.4.so.0) with the Lua 5.1 emulation layer

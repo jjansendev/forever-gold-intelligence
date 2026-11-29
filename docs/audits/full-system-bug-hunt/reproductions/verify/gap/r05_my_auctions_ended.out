@@ -1,0 +1,3 @@
+row status: active time_left_h: 2.0 seen h ago: 120 undercut: True
+summary active: 1 undercut: 1 listed_value: 1539
+alerts.py treats it as ended: True

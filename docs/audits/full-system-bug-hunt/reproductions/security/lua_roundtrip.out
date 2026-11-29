@@ -1,0 +1,3 @@
+Lua 5.2+ (/usr/lib/x86_64-linux-gnu/liblua5.4.so.0) with the Lua 5.1 emulation layer
+escapes + inf/nan: all asserts passed
+bool key: t2:3: table index is nil

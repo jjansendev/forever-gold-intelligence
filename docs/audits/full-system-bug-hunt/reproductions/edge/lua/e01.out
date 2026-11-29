@@ -1,0 +1,77 @@
+S0 placeholder, no SV              D.ok=false problem=nil  pcall-failures=0  logged-errors=1
+    ERR script: /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:541: attempt to index a nil value (local 'nav')
+S1 data v=3 (newer)                D.ok=false problem=The app's data file is a newer format (3) than this addon reads: update the addon (the app installs it; restart WoW).  pcall-failures=0  logged-errors=1
+    ERR script: /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:541: attempt to index a nil value (local 'nav')
+S2 data v=2 empty                  D.ok=true problem=nil  pcall-failures=0  logged-errors=1
+    ERR script: /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:541: attempt to index a nil value (local 'nav')
+S3 data v=2 empty house tables     D.ok=true problem=nil  pcall-failures=0  logged-errors=1
+    ERR script: /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:541: attempt to index a nil value (local 'nav')
+S4 data v=2 odd types              D.ok=true problem=nil  pcall-failures=14  logged-errors=51
+    FAIL toggleUI -> /home/claude/bughunt/src/addon/GoldIntel/Data.lua:74: attempt to sub a 'number' with a 'string'
+    FAIL go Home -> /home/claude/bughunt/src/addon/GoldIntel/Data.lua:74: attempt to sub a 'number' with a 'string'
+    FAIL go Buy -> /home/claude/bughunt/src/addon/GoldIntel/AHPanel.lua:297: attempt to index a number value (local 's')
+    FAIL go Cart -> /home/claude/bughunt/src/addon/GoldIntel/AHPanel.lua:297: attempt to index a number value (local 's')
+    FAIL go Scan -> /home/claude/bughunt/src/addon/GoldIntel/AHPanel.lua:297: attempt to index a number value (local 's')
+    FAIL go Buy/1 -> /home/claude/bughunt/src/addon/GoldIntel/AHPanel.lua:297: attempt to index a number value (local 's')
+    FAIL go Buy/2 -> /home/claude/bughunt/src/addon/GoldIntel/AHPanel.lua:297: attempt to index a number value (local 's')
+    FAIL go Buy/3 -> /home/claude/bughunt/src/addon/GoldIntel/AHPanel.lua:297: attempt to index a number value (local 's')
+    FAIL AUCTION_HOUSE_SHOW -> /home/claude/bughunt/src/addon/GoldIntel/AHPanel.lua:297: attempt to index a number value (local 's')
+    FAIL go(ah) Home -> /home/claude/bughunt/src/addon/GoldIntel/Data.lua:74: attempt to sub a 'number' with a 'string'
+    FAIL go(ah) Buy -> /home/claude/bughunt/src/addon/GoldIntel/AHPanel.lua:297: attempt to index a number value (local 's')
+    FAIL go(ah) Cart -> /home/claude/bughunt/src/addon/GoldIntel/AHPanel.lua:297: attempt to index a number value (local 's')
+    FAIL go(ah) Scan -> /home/claude/bughunt/src/addon/GoldIntel/AHPanel.lua:297: attempt to index a number value (local 's')
+    FAIL tooltip 2589 -> /home/claude/bughunt/src/addon/GoldIntel/Data.lua:74: attempt to sub a 'number' with a 'string'
+    ERR script: /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:541: attempt to index a nil value (local 'nav')
+    ERR page:Buy: /home/claude/bughunt/src/addon/GoldIntel/AHPanel.lua:511: attempt to concatenate a nil value (field 'n')
+    ERR badges: /home/claude/bughunt/src/addon/GoldIntel/AHPanel.lua:257: attempt to sub a 'string' with a 'number'
+    ERR page:Cart: /home/claude/bughunt/src/addon/GoldIntel/AHPanel.lua:257: attempt to sub a 'string' with a 'number'
+    ERR page:More: /home/claude/bughunt/src/addon/GoldIntel/UI.lua:278: attempt to sub a 'number' with a 'string'
+    ERR AUCTION_HOUSE_SHOW: /home/claude/bughunt/src/addon/GoldIntel/AHPanel.lua:297: attempt to index a number value (local 's')
+    ERR page:Home: /home/claude/bughunt/src/addon/GoldIntel/Data.lua:74: attempt to sub a 'number' with a 'string'
+S5 SV odd types BOOT ERROR (timer/handler outside pcall): /home/claude/bughunt/src/addon/GoldIntel/Collectors.lua:318: bad argument #1 to 'for iterator' (table expected, got string)
+S5 SV odd types                    D.ok=false problem=nil  pcall-failures=32  logged-errors=10
+    FAIL toggleUI -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go Home -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go Buy -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go Cart -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go Sell -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go Auctions -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go Snipe -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go Scan -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go Farm -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go Route -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go TabDeals -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go TabCraft -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go TabAuctions -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go TabIntel -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go More -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go Buy/1 -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go Buy/2 -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go Buy/3 -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go(ah) Home -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go(ah) Buy -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go(ah) Cart -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go(ah) Sell -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go(ah) Auctions -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go(ah) Snipe -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go(ah) Scan -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go(ah) Farm -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go(ah) Route -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go(ah) TabDeals -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go(ah) TabCraft -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go(ah) TabAuctions -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go(ah) TabIntel -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    FAIL go(ah) More -> /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    ERR PLAYER_LOGIN: /home/claude/bughunt/src/addon/GoldIntel/Collectors.lua:377: attempt to index a number value (field 'inventory')
+    ERR PLAYER_LOGIN: /home/claude/bughunt/src/addon/GoldIntel/AHPanel.lua:287: bad argument #1 to 'for iterator' (table expected, got number)
+    ERR page:Buy: /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    ERR page:TabCraft: /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    ERR page:TabAuctions: /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    ERR page:More: /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    ERR AUCTION_HOUSE_SHOW: /home/claude/bughunt/src/addon/GoldIntel/Scanner.lua:23: attempt to index a number value (field 'account')
+    ERR AUCTION_HOUSE_SHOW: /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:76: attempt to index a number value (local 'u')
+    ERR SCAN: /home/claude/bughunt/src/addon/GoldIntel/Scanner.lua:23: attempt to index a number value (field 'account')
+    ERR PLAYER_LOGOUT: /home/claude/bughunt/src/addon/GoldIntel/Collectors.lua:377: attempt to index a number value (field 'inventory')
+S6 SV huge-ish (5000 scans)        D.ok=false problem=nil  pcall-failures=0  logged-errors=1
+    ERR script: /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:541: attempt to index a nil value (local 'nav')
+LUA: Lua 5.2+ (/usr/lib/x86_64-linux-gnu/liblua5.4.so.0) with the Lua 5.1 emulation layer

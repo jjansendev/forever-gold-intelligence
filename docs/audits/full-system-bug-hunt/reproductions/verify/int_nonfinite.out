@@ -1,0 +1,5 @@
+  GoldIntelData is	table	nil
+  GoldIntelData is	table	nil
+  nan: written as 'nan'; Lua load error: None
+  inf: written as 'inf'; Lua load error: None
+ -inf: written as '-inf'; Lua load error: GoldIntelData.lua:6: attempt to perform arithmetic on a nil value (global 'inf')

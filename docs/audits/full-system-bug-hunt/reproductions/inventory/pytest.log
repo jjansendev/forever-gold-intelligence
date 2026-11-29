@@ -1,0 +1,100 @@
+........................................................................ [  6%]
+........................................................................ [ 13%]
+........................................................................ [ 20%]
+...........................................s............................ [ 27%]
+........................................................................ [ 33%]
+........................................................................ [ 40%]
+........................................................................ [ 47%]
+......s................................................................. [ 54%]
+........................................................................ [ 60%]
+........................................................................ [ 67%]
+........................................................................ [ 74%]
+.....................--- Logging error ---
+Traceback (most recent call last):
+  File "/usr/local/lib/python3.13/logging/__init__.py", line 1154, in emit
+    stream.write(msg + self.terminator)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+ValueError: I/O operation on closed file.
+Call stack:
+  File "/usr/local/lib/python3.13/threading.py", line 1015, in _bootstrap
+    self._bootstrap_inner()
+  File "/usr/local/lib/python3.13/threading.py", line 1044, in _bootstrap_inner
+    self.run()
+  File "/usr/local/lib/python3.13/threading.py", line 995, in run
+    self._target(*self._args, **self._kwargs)
+  File "/home/claude/bughunt/src/core/goldintel/backup.py", line 194, in create_backup
+    log.info("backup (%s): %s, %d MB in %.1fs", reason, final.name, res["bytes"] // 1_000_000, secs)
+Message: 'backup (%s): %s, %d MB in %.1fs'
+Arguments: ('manual', 'gi-20261128-215644-manual.db', 4, 0.0)
+................................................... [ 81%]
+........................................................................ [ 87%]
+........................................................................ [ 94%]
+......................................................F...               [100%]
+=================================== FAILURES ===================================
+___________ test_warm_process_returns_exactly_what_the_api_computes ____________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-797/test_warm_process_returns_exac0')
+
+    @pytest.mark.skipif(os.name != "posix", reason="the warm process is POSIX-only")
+    def test_warm_process_returns_exactly_what_the_api_computes(tmp_path):
+        sys.path.insert(0, str(ROOT / "tools"))
+        from make_sample_db import build
+        from goldintel.api.server import App
+        from goldintel.api.warmproc import WarmProcess
+        db = build(str(tmp_path / "sample.db"))
+        app = App(db)
+        m = app.services().default_market()
+        wp = WarmProcess(db)
+        try:
+            for path, q in (("/api/flips", {"market": m, "strategy": "balanced"}), ("/api/items", {"market": m, "q": ""})):
+                want = json.loads(json.dumps(app.compute_get(path, q), default=str))
+                # the child computes a moment later on the real clock: ages (seconds) and the confidence
+                # that decays with them may move on a loaded machine (TST-004); everything else is exact
+                assert _clockless(wp.build(path, q)) == _clockless(want)
+            from goldintel.api.server import ApiError
+            with pytest.raises(ApiError) as e:
+                wp.build("/api/flips", {"market": m, "strategy": "nope"})
+            assert e.value.status == 400
+            assert wp.status()["builds"] == 2 and wp.status()["running"]
+            # served through the response cache: a request after warming computes nothing
+            s = app.services()
+            app._cached(s, "/api/items", {"market": m, "q": ""}, lambda: wp.build("/api/items", {"market": m, "q": ""}), True)
+            calls = []
+            app.routes = [(mm, p, (lambda f: (lambda *a, **k: calls.append(1) or f(*a, **k)))(fn)) for mm, p, fn in app.routes]
+>           assert app.dispatch("GET", "/api/items", {"market": m, "q": ""}, b"") == want and calls == []
+E           AssertionError: assert ([{'item_key':...49, ...}, ...] == [{'item_key':...49, ...}, ...]
+E             
+E             At index 6 diff: {'item_key': '9000003', 'name': 'Sample Vial', 'quality': 1, 'buy20_avg': 15, 'current': 15, 'live': True, 'observed_at': 1795903070555, 'avg_30d': 19, 'trend_7d': -0.1457, 'units': 110, 'days_of_history': 46, 'demand_per_day': 31.5, 'deviation': -0.2105, 'confidence': 0.777, 'flags': [], 'profit_potential': 'buy-side', 'last_rollup_day': 20785, 'today': 20785} != {'item_key': '9000003', 'name': 'Sample Vial', 'quality': 1, 'buy20_avg': 15, 'current': 15, 'live': True, 'observed_at': 1795903070555, 'avg_30d': 19, 'trend_7d': -0.1457, 'units': 110, 'days...
+E             
+E             ...Full output truncated (2 lines hidden), use '-vv' to show)
+
+tests/test_writer_perf.py:735: AssertionError
+============================= slowest 25 durations =============================
+12.91s call     tests/test_migrations.py::test_every_historical_schema_migrates_to_the_current_shape
+12.04s call     tests/test_upgrades.py::test_addon_export_round_trip_gear
+8.81s call     tests/test_hub_validation.py::test_real_data_repo_passes_validation
+6.50s call     tests/test_addon_lua.py::test_addon_save_file_imports_cleanly
+5.39s call     tests/test_datafile_shared_lists.py::test_each_list_is_computed_once_per_house_and_the_file_is_unchanged
+5.39s call     tests/test_addon_lua.py::test_addon_behaviour
+3.59s call     tests/test_strategy_v2.py::test_replay_demotes_a_losing_rule_and_flips_rank_it_last
+3.53s call     tests/test_worker_loops.py::test_datafile_child_process_builds_the_file_while_a_writer_holds_the_lock
+3.05s call     tests/test_worker_supervision.py::test_slow_model_does_not_block_a_settings_save
+3.05s call     tests/test_hours.py::test_noise_false_alarm_rate_is_low
+2.84s call     tests/test_writer_perf.py::test_warm_process_returns_exactly_what_the_api_computes
+2.40s call     tests/test_worker_supervision.py::test_cart_save_waits_out_a_long_writer_instead_of_failing
+2.38s call     tests/test_api_advisor.py::test_cart_saved_sent_and_counted
+2.37s call     tests/test_worker_loops.py::test_datafile_child_main_in_process_matches_the_in_app_build
+2.19s call     tests/test_live.py::test_autowatcher_imports_every_accounts_file
+2.10s call     tests/test_performance_paths.py::test_rollups_let_other_writers_in
+2.08s call     tests/test_unverified_houses.py::test_a_kind_with_only_blizzard_houses_gets_the_busiest_labelled_unverified
+2.01s call     tests/test_worker_supervision.py::test_user_write_gives_a_clear_not_saved_error_past_its_deadline
+2.00s call     tests/test_worker_supervision.py::test_long_build_is_waited_for_not_duplicated
+1.92s call     tests/test_strategy_v2.py::test_api_capital_rank_and_crafting_option
+1.84s call     tests/test_hub_history.py::test_seven_days_offline_still_gives_seven_days_of_history
+1.69s call     tests/test_worker_loops.py::test_hub_worker_loop_imports_while_a_writer_holds_the_lock
+1.63s setup    tests/test_parity_features.py::test_my_items_says_auction_or_vendor
+1.60s call     tests/test_e2e_perf.py::test_watch_once_imports_and_rolls_up
+1.60s call     tests/test_hub_history.py::test_history_expires_and_partials_stay_small
+=========================== short test summary info ============================
+FAILED tests/test_writer_perf.py::test_warm_process_returns_exactly_what_the_api_computes
+1 failed, 1063 passed, 2 skipped in 216.57s (0:03:36)

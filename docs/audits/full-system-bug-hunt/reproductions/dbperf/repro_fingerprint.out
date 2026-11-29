@@ -1,0 +1,6 @@
+repr(MIGRATIONS)[0]: (7, 'addon_diagnostic: one row per check', <function _m7_addon_diagnostic_unique at 0x7f82
+fingerprint: 107af77aa0fc144f83e2
+repr(MIGRATIONS)[0]: (7, 'addon_diagnostic: one row per check', <function _m7_addon_diagnostic_unique at 0x7fc3
+fingerprint: 1191b7c6ce29120d260d
+repr(MIGRATIONS)[0]: (7, 'addon_diagnostic: one row per check', <function _m7_addon_diagnostic_unique at 0x7fd8
+fingerprint: 6b9c511d98357ee0c56f

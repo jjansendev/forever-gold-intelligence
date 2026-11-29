@@ -1,0 +1,32 @@
+/api/app-update/seen                             {}                                           200 {"ok": true}
+/api/craft-plan/clear                            {}                                           200 {"plan": null}
+/api/deals/test                                  {}                                           200 {"sent": []}
+/api/recipes/1/bands                             {}                                           500 {"error": "internal error: KeyError: 'orange' (server.py:877) (full details in the server log)"}
+/api/recipes/1/bands                             {"orange":"x","yellow":1,"green":2,"grey":3} 500 {"error": "internal error: ValueError: invalid literal for int() with base 10: 'x' (server.py:877) (full details in the server log)"}
+/api/tracker/remove                              {"tracker":"flip","reason":"used","item_id": 500 {"error": "internal error: ValueError: unrecognised money value: 'abc' (money.py:40) (full details in the server log)"}
+/api/guides/state                                {"guide_id":"x","user_gph":"zz"}             500 {"error": "internal error: ValueError: unrecognised money value: 'zz' (money.py:40) (full details in the server log)"}
+/api/alert-settings                              {"min_profit":"zz"}                          500 {"error": "internal error: ValueError: unrecognised money value: 'zz' (money.py:40) (full details in the server log)"}
+/api/alert-settings                              {"min_profit":-5}                            200 {"enabled": true, "mac": true, "discord": false, "min_profit": 0, "buy_signals": true, "vendor_flips": true, "price_alerts": true, "undercuts": true, "market": 
+/api/ledger/manual                               {"amount":"1g","category":"adjustment"}      200 {"result": "inserted"}
+/api/ledger/manual                               {"amount":null}                              400 {"error": "unrecognised money value: 'None'"}
+/api/portfolio                                   {"market_id":"forever.us.house-114","item_ke 400 {"error": "invalid position: invalid literal for int() with base 10: 'x'"}
+/api/events                                      {"name":"T","date":"2026-13-01"}             400 {"error": "bad event: month must be in 1..12"}
+/api/events/999999/delete                        {}                                           200 {"ok": true}
+/api/alerts/999999/delete                        {}                                           200 {"ok": true}
+/api/alerts                                      {"market_id":"forever.us.house-114","item_ke 200 {"ok": true}
+/api/alerts                                      {"market_id":"forever.us.house-114","item_ke 200 {"ok": true}
+/api/watchlist                                   {"market_id":"forever.us.house-114","item_ke 200 {"ok": true}
+/api/settings                                    {"default_market":""}                        200 {"ruleset": null, "default_market": "", "user_costs": null, "capital": null, "reserve": null, "llm": null, "flip.short_history": null, "privacy.cloud_llm": null
+/api/settings                                    {"capital":"abc"}                            400 {"error": "capital: unrecognised money value: 'abc'"}
+/api/shopping-list/save                          {"items":[{"rid":1,"n":2}]}                  200 {"saved": 1}
+/api/capital-plan                                {"bankroll":"zz"}                            400 {"error": "invalid capital rules: unrecognised money value: 'zz'"}
+/api/farming/route/active                        {"map_id":"x","refs":["npc:1"]}              400 {"error": "map_id must be an integer"}
+/api/upgrades/weights                            {"class":"WARRIOR","spec":"x","weights":{"st 400 {"error": "unknown class or spec"}
+/api/sniper-settings                             {"pct":"a"}                                  400 {"error": "could not convert string to float: 'a'"}
+/api/posting-rules                               []                                           400 {"error": "expected a JSON object"}
+/api/backups/keep                                {"keep":5}                                   200 {"enabled": true, "dir": "/home/claude/bughunt/work/companion/dv2-backups", "keep": 5, "backups": [{"name": "dv2-20261127-064125-pre-migrate.db", "reason": "pre
+/api/remote                                      {"enabled":false}                            200 {"enabled": false, "running": false, "url": "http://192.0.2.2:8766/", "paired_devices": 0, "port": 8766, "warning": "Plain HTTP: anyone on the same network can 
+/api/own-sync                                    {"enabled":"no"}                             200 {"enabled": true, "has_keys": false, "state": "no_keys", "houses": [{"market_id": "forever.us.pvp.alliance", "house_ids": [], "latest_at": null, "age_min": null
+/api/hub                                         {"all_houses":true}                          200 {"repo": "jjansendev/Gold-Intel-Database", "enabled": true, "from_env": false, "last": null, "default_repo": "jjansendev/Gold-Intel-Database", "all_houses": tru
+/api/cart/recheck                                {}                                           200 {"items": [{"group": "item", "why": "", "id": 9000001, "q": 5, "max": 2000, "from": "horde", "to": "", "sell": 1500, "name": "Sample Ore", "k": "cmx0ybs4lq31", 
+/api/capital-rank/crafts                         {"crafts":[{"recipe_id":1,"crafts":1,"cost": 200 {"rows": [{"key": "1", "item_id": null, "name": "", "units": 1, "unit_cost": 1.0, "profit": 1, "days": null, "recipe_id": 1, "group": "other", "group_label": "u

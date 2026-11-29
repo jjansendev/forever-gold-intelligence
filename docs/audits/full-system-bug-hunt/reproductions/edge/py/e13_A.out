@@ -1,0 +1,6 @@
+Gold Intel dashboard: http://127.0.0.1:8879/
+2026-11-28 22:30:15,880 INFO goldintel.api: GET /api/csrf
+2026-11-28 22:30:16,106 INFO goldintel.api: POST /api/cart
+2026-11-28 22:30:16,114 INFO goldintel.api: GET /api/cart
+2026-11-28 22:30:16,143 INFO goldintel.shutdown: signal 15: finishing work in progress (up to 20 s), then stopping
+2026-11-28 22:30:16,614 INFO goldintel: stopped: {'waited_s': 0.0, 'requests': 0, 'writer': None}

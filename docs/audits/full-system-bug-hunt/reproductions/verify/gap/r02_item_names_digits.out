@@ -1,0 +1,6 @@
+'²' -> EXC ValueError invalid literal for int() with base 10: '²'
+'12' -> []
+'١٢' -> []
+'999999999999999999999999999999' -> EXC OverflowError Python int too large to convert to SQLite INTEGER
+HTTP '²' unhandled -> ValueError invalid literal for int() with base 10: '²'
+HTTP '999999999999999999999999999999' unhandled -> OverflowError Python int too large to convert to SQLite INTEGER

@@ -1,0 +1,1599 @@
+{
+ "tables": [
+  {
+   "table": "schema_migrations",
+   "line": 7,
+   "users": [
+    "core/goldintel/backup.py",
+    "core/goldintel/db/repository.py"
+   ],
+   "writers": [
+    "core/goldintel/db/repository.py"
+   ],
+   "readers": [
+    "core/goldintel/backup.py",
+    "core/goldintel/db/repository.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "market",
+   "line": 13,
+   "users": [
+    "core/goldintel/alerts.py",
+    "core/goldintel/api/server.py",
+    "core/goldintel/cartcheck.py",
+    "core/goldintel/companion/autowatch.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/crafting/safeguards.py",
+    "core/goldintel/crafting/tracker.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/flipping/tracker.py",
+    "core/goldintel/inventory_health.py",
+    "core/goldintel/maintenance.py",
+    "core/goldintel/market/hours.py",
+    "core/goldintel/market/shrinkage.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/backfill.py",
+    "core/goldintel/sources/house_match.py",
+    "core/goldintel/sources/hub.py",
+    "tools/bench_api.py"
+   ],
+   "writers": [
+    "core/goldintel/db/repository.py"
+   ],
+   "readers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/autowatch.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/crafting/safeguards.py",
+    "core/goldintel/crafting/tracker.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/flipping/tracker.py",
+    "core/goldintel/maintenance.py",
+    "core/goldintel/market/hours.py",
+    "core/goldintel/market/shrinkage.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/backfill.py",
+    "core/goldintel/sources/house_match.py",
+    "core/goldintel/sources/hub.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "market_alias",
+   "line": 24,
+   "users": [
+    "core/goldintel/db/repository.py",
+    "core/goldintel/sources/blizzard.py",
+    "core/goldintel/sources/house_match.py",
+    "core/goldintel/sources/hub.py",
+    "core/goldintel/sources/own_sync.py"
+   ],
+   "writers": [
+    "core/goldintel/db/repository.py",
+    "core/goldintel/sources/house_match.py"
+   ],
+   "readers": [
+    "core/goldintel/db/repository.py",
+    "core/goldintel/sources/blizzard.py",
+    "core/goldintel/sources/hub.py",
+    "core/goldintel/sources/own_sync.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "item",
+   "line": 33,
+   "users": [
+    "core/goldintel/advisor/advisor.py",
+    "core/goldintel/api/server.py",
+    "core/goldintel/cartcheck.py",
+    "core/goldintel/cli.py",
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/companion/ingame/auctions.py",
+    "core/goldintel/companion/ingame/crafting.py",
+    "core/goldintel/companion/ingame/deals.py",
+    "core/goldintel/companion/ingame/intel.py",
+    "core/goldintel/crafting/shuffle.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/flipping/capital.py",
+    "core/goldintel/gear/itemstats.py",
+    "core/goldintel/gear/upgrades.py",
+    "core/goldintel/ingest/parsers.py",
+    "core/goldintel/market/shrinkage.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/hub.py",
+    "data-repo/fetch.py",
+    "data-repo/recipes.py",
+    "tools/bench_api.py",
+    "tools/make_perf_db.py",
+    "tools/make_sample_db.py"
+   ],
+   "writers": [
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/sources/hub.py"
+   ],
+   "readers": [
+    "core/goldintel/cli.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/flipping/capital.py",
+    "core/goldintel/gear/itemstats.py",
+    "core/goldintel/gear/upgrades.py",
+    "core/goldintel/market/shrinkage.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/hub.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "ingest_batch",
+   "line": 50,
+   "users": [
+    "core/goldintel/alerts.py",
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/gear/upgrades.py",
+    "core/goldintel/maintenance.py",
+    "core/goldintel/market/analysis.py",
+    "core/goldintel/market/calibration.py",
+    "core/goldintel/market/demand.py",
+    "core/goldintel/market/flow.py",
+    "core/goldintel/market/history.py",
+    "core/goldintel/market/history_match.py",
+    "core/goldintel/market/hours.py",
+    "core/goldintel/market/impact.py",
+    "core/goldintel/market/watch.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/house_match.py",
+    "core/goldintel/sources/hub.py",
+    "core/goldintel/sources/own_sync.py",
+    "core/goldintel/writer.py"
+   ],
+   "writers": [
+    "core/goldintel/db/repository.py",
+    "core/goldintel/market/demand.py",
+    "core/goldintel/sources/house_match.py"
+   ],
+   "readers": [
+    "core/goldintel/alerts.py",
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/gear/upgrades.py",
+    "core/goldintel/maintenance.py",
+    "core/goldintel/market/analysis.py",
+    "core/goldintel/market/calibration.py",
+    "core/goldintel/market/demand.py",
+    "core/goldintel/market/flow.py",
+    "core/goldintel/market/history.py",
+    "core/goldintel/market/history_match.py",
+    "core/goldintel/market/hours.py",
+    "core/goldintel/market/impact.py",
+    "core/goldintel/market/watch.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/house_match.py",
+    "core/goldintel/sources/hub.py",
+    "core/goldintel/sources/own_sync.py",
+    "core/goldintel/writer.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "ingest_rejection",
+   "line": 66,
+   "users": [
+    "core/goldintel/db/repository.py"
+   ],
+   "writers": [
+    "core/goldintel/db/repository.py"
+   ],
+   "readers": [],
+   "tests": false
+  },
+  {
+   "table": "auction_observation",
+   "line": 72,
+   "users": [
+    "core/goldintel/cli.py",
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/gear/upgrades.py",
+    "core/goldintel/ingest/variants.py",
+    "core/goldintel/maintenance.py",
+    "core/goldintel/market/analysis.py",
+    "core/goldintel/market/calibration.py",
+    "core/goldintel/market/demand.py",
+    "core/goldintel/market/flow.py",
+    "core/goldintel/market/history.py",
+    "core/goldintel/market/history_match.py",
+    "core/goldintel/market/hours.py",
+    "core/goldintel/market/watch.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/backfill.py",
+    "core/goldintel/sources/house_match.py",
+    "tools/make_perf_db.py"
+   ],
+   "writers": [
+    "core/goldintel/db/repository.py",
+    "core/goldintel/ingest/variants.py",
+    "tools/make_perf_db.py"
+   ],
+   "readers": [
+    "core/goldintel/cli.py",
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/gear/upgrades.py",
+    "core/goldintel/ingest/variants.py",
+    "core/goldintel/maintenance.py",
+    "core/goldintel/market/analysis.py",
+    "core/goldintel/market/calibration.py",
+    "core/goldintel/market/demand.py",
+    "core/goldintel/market/flow.py",
+    "core/goldintel/market/history.py",
+    "core/goldintel/market/history_match.py",
+    "core/goldintel/market/hours.py",
+    "core/goldintel/market/watch.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/backfill.py",
+    "core/goldintel/sources/house_match.py",
+    "tools/make_perf_db.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "price_daily",
+   "line": 98,
+   "users": [
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/crafting/safeguards.py",
+    "core/goldintel/crafting/valuation.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/events.py",
+    "core/goldintel/flipping/scorecard.py",
+    "core/goldintel/gear/upgrades.py",
+    "core/goldintel/inventory_health.py",
+    "core/goldintel/maintenance.py",
+    "core/goldintel/market/flow.py",
+    "core/goldintel/market/history.py",
+    "core/goldintel/market/quote.py",
+    "core/goldintel/market/shrinkage.py",
+    "core/goldintel/market/watch.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/community.py",
+    "core/goldintel/sources/house_match.py",
+    "core/goldintel/sources/hub.py"
+   ],
+   "writers": [
+    "core/goldintel/db/repository.py",
+    "core/goldintel/sources/house_match.py",
+    "core/goldintel/sources/hub.py"
+   ],
+   "readers": [
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/crafting/safeguards.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/events.py",
+    "core/goldintel/flipping/scorecard.py",
+    "core/goldintel/gear/upgrades.py",
+    "core/goldintel/inventory_health.py",
+    "core/goldintel/maintenance.py",
+    "core/goldintel/market/flow.py",
+    "core/goldintel/market/history.py",
+    "core/goldintel/market/shrinkage.py",
+    "core/goldintel/market/watch.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/community.py",
+    "core/goldintel/sources/house_match.py",
+    "core/goldintel/sources/hub.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "data_quality_issue",
+   "line": 114,
+   "users": [
+    "core/goldintel/db/repository.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/community.py",
+    "core/goldintel/sources/house_match.py"
+   ],
+   "writers": [
+    "core/goldintel/db/repository.py"
+   ],
+   "readers": [
+    "core/goldintel/db/repository.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/community.py"
+   ],
+   "tests": false
+  },
+  {
+   "table": "profession",
+   "line": 123,
+   "users": [
+    "core/goldintel/advisor/advisor.py",
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/ingame/crafting.py",
+    "core/goldintel/crafting/budget.py",
+    "core/goldintel/crafting/ranking.py",
+    "core/goldintel/crafting/shuffle.py",
+    "core/goldintel/crafting/tracker.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/hub.py",
+    "core/goldintel/sources/hub_validate.py",
+    "data-repo/recipes.py"
+   ],
+   "writers": [
+    "core/goldintel/db/app_repo.py"
+   ],
+   "readers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "recipe",
+   "line": 130,
+   "users": [
+    "core/goldintel/advisor/advisor.py",
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/ingame/auctions.py",
+    "core/goldintel/crafting/budget.py",
+    "core/goldintel/crafting/shuffle.py",
+    "core/goldintel/crafting/tracker.py",
+    "core/goldintel/crafting/valuation.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/hub.py",
+    "tools/make_sample_db.py"
+   ],
+   "writers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/sources/hub.py",
+    "tools/make_sample_db.py"
+   ],
+   "readers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "recipe_reagent",
+   "line": 145,
+   "users": [
+    "core/goldintel/db/app_repo.py"
+   ],
+   "writers": [
+    "core/goldintel/db/app_repo.py"
+   ],
+   "readers": [
+    "core/goldintel/db/app_repo.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "recipe_output",
+   "line": 152,
+   "users": [
+    "core/goldintel/db/app_repo.py"
+   ],
+   "writers": [
+    "core/goldintel/db/app_repo.py"
+   ],
+   "readers": [
+    "core/goldintel/db/app_repo.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "vendor",
+   "line": 162,
+   "users": [
+    "core/goldintel/advisor/advisor.py",
+    "core/goldintel/api/server.py",
+    "core/goldintel/cartcheck.py",
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/companion/ingame/crafting.py",
+    "core/goldintel/companion/trustexport.py",
+    "core/goldintel/crafting/budget.py",
+    "core/goldintel/crafting/madecredit.py",
+    "core/goldintel/crafting/profit.py",
+    "core/goldintel/crafting/shuffle.py",
+    "core/goldintel/crafting/tracker.py",
+    "core/goldintel/crafting/valuation.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/farming/route_value.py",
+    "core/goldintel/inventory_health.py",
+    "core/goldintel/ledger/ledger.py",
+    "core/goldintel/market/quote.py",
+    "core/goldintel/posting.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/community.py",
+    "core/goldintel/sources/everloot_sync.py",
+    "core/goldintel/worth.py"
+   ],
+   "writers": [
+    "core/goldintel/db/app_repo.py"
+   ],
+   "readers": [],
+   "tests": true
+  },
+  {
+   "table": "vendor_price",
+   "line": 171,
+   "users": [
+    "core/goldintel/alerts.py",
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/ingame/deals.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/services.py"
+   ],
+   "writers": [
+    "core/goldintel/db/app_repo.py"
+   ],
+   "readers": [
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/db/app_repo.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "farm_location",
+   "line": 182,
+   "users": [],
+   "writers": [],
+   "readers": [],
+   "tests": false
+  },
+  {
+   "table": "loot_table_entry",
+   "line": 195,
+   "users": [
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/farming/engine.py",
+    "core/goldintel/farming/route_value.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/community.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/sources/community.py"
+   ],
+   "readers": [
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/farming/engine.py",
+    "core/goldintel/farming/route_value.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/community.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "character",
+   "line": 208,
+   "users": [
+    "core/goldintel/alerts.py",
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/companion/ingame/auctions.py",
+    "core/goldintel/companion/ingame/crafting.py",
+    "core/goldintel/companion/ingame/intel.py",
+    "core/goldintel/crafting/tracker.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/farming/engine.py",
+    "core/goldintel/gear/upgrades.py",
+    "core/goldintel/ledger/ledger.py",
+    "core/goldintel/privacy.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/house_match.py",
+    "core/goldintel/sources/own_sync.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/sources/house_match.py"
+   ],
+   "readers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/ingame/crafting.py",
+    "core/goldintel/companion/ingame/intel.py",
+    "core/goldintel/crafting/tracker.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/farming/engine.py",
+    "core/goldintel/gear/upgrades.py",
+    "core/goldintel/ledger/ledger.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/own_sync.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "character_profession",
+   "line": 219,
+   "users": [
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/services.py"
+   ],
+   "writers": [
+    "core/goldintel/db/app_repo.py"
+   ],
+   "readers": [
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "character_recipe",
+   "line": 227,
+   "users": [
+    "core/goldintel/companion/ingame/crafting.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/services.py"
+   ],
+   "writers": [
+    "core/goldintel/db/app_repo.py"
+   ],
+   "readers": [
+    "core/goldintel/companion/ingame/crafting.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": false
+  },
+  {
+   "table": "farming_session",
+   "line": 234,
+   "users": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/farming/engine.py",
+    "core/goldintel/farming/realized.py",
+    "core/goldintel/services.py",
+    "tools/make_sample_db.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py",
+    "tools/make_sample_db.py"
+   ],
+   "readers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/farming/engine.py",
+    "core/goldintel/farming/realized.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "farming_session_item",
+   "line": 247,
+   "users": [
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/farming/engine.py",
+    "core/goldintel/farming/realized.py",
+    "tools/make_sample_db.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py",
+    "tools/make_sample_db.py"
+   ],
+   "readers": [
+    "core/goldintel/farming/engine.py",
+    "core/goldintel/farming/realized.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "crafting_session",
+   "line": 254,
+   "users": [],
+   "writers": [],
+   "readers": [],
+   "tests": false
+  },
+  {
+   "table": "gold_transaction",
+   "line": 264,
+   "users": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/ledger/ledger.py",
+    "core/goldintel/services.py"
+   ],
+   "writers": [
+    "core/goldintel/ledger/ledger.py"
+   ],
+   "readers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/ledger/ledger.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "market_recommendation",
+   "line": 280,
+   "users": [],
+   "writers": [],
+   "readers": [],
+   "tests": false
+  },
+  {
+   "table": "watchlist",
+   "line": 291,
+   "users": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/ingame/auctions.py",
+    "core/goldintel/companion/ingame/intel.py",
+    "core/goldintel/sources/house_match.py",
+    "tools/make_sample_db.py"
+   ],
+   "writers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/ingame/auctions.py",
+    "tools/make_sample_db.py"
+   ],
+   "readers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/ingame/auctions.py",
+    "core/goldintel/companion/ingame/intel.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "inventory_snapshot",
+   "line": 299,
+   "users": [
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/companion/ingame/intel.py",
+    "core/goldintel/crafting/tracker.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/flipping/tracker.py",
+    "core/goldintel/inventory_health.py",
+    "core/goldintel/services.py"
+   ],
+   "writers": [
+    "core/goldintel/db/app_repo.py"
+   ],
+   "readers": [
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/companion/ingame/intel.py",
+    "core/goldintel/crafting/tracker.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/flipping/tracker.py",
+    "core/goldintel/inventory_health.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "loot_event",
+   "line": 308,
+   "users": [],
+   "writers": [],
+   "readers": [],
+   "tests": false
+  },
+  {
+   "table": "addon_diagnostic",
+   "line": 320,
+   "users": [
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/services.py"
+   ],
+   "writers": [
+    "core/goldintel/db/app_repo.py"
+   ],
+   "readers": [
+    "core/goldintel/db/repository.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "price_alert",
+   "line": 330,
+   "users": [
+    "core/goldintel/alerts.py",
+    "core/goldintel/api/server.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/flipping/engine.py",
+    "core/goldintel/sources/house_match.py",
+    "tools/make_sample_db.py"
+   ],
+   "writers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/flipping/engine.py",
+    "tools/make_sample_db.py"
+   ],
+   "readers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/flipping/engine.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "portfolio_position",
+   "line": 343,
+   "users": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/house_match.py",
+    "tools/make_sample_db.py"
+   ],
+   "writers": [
+    "core/goldintel/api/server.py",
+    "tools/make_sample_db.py"
+   ],
+   "readers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "user_setting",
+   "line": 357,
+   "users": [
+    "core/goldintel/alerts.py",
+    "core/goldintel/api/server.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/market/analysis.py",
+    "core/goldintel/privacy.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/hub.py",
+    "core/goldintel/userwrite.py"
+   ],
+   "writers": [
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/privacy.py",
+    "core/goldintel/sources/hub.py",
+    "core/goldintel/userwrite.py"
+   ],
+   "readers": [
+    "core/goldintel/alerts.py",
+    "core/goldintel/api/server.py",
+    "core/goldintel/db/app_repo.py",
+    "core/goldintel/market/analysis.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "advisor_message",
+   "line": 362,
+   "users": [
+    "core/goldintel/advisor/advisor.py"
+   ],
+   "writers": [
+    "core/goldintel/advisor/advisor.py"
+   ],
+   "readers": [
+    "core/goldintel/advisor/advisor.py"
+   ],
+   "tests": false
+  },
+  {
+   "table": "world_position",
+   "line": 372,
+   "users": [
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/farming/engine.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/community.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/sources/community.py"
+   ],
+   "readers": [
+    "core/goldintel/farming/engine.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "gold_snapshot",
+   "line": 386,
+   "users": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/flipping/capital.py",
+    "core/goldintel/ledger/ledger.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py"
+   ],
+   "readers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/ledger/ledger.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "recipe_difficulty_obs",
+   "line": 394,
+   "users": [
+    "core/goldintel/companion/importer.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py"
+   ],
+   "readers": [],
+   "tests": false
+  },
+  {
+   "table": "external_daily",
+   "line": 404,
+   "users": [
+    "core/goldintel/market/history.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/community.py",
+    "core/goldintel/sources/house_match.py"
+   ],
+   "writers": [
+    "core/goldintel/sources/community.py"
+   ],
+   "readers": [
+    "core/goldintel/market/history.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "external_fetch",
+   "line": 416,
+   "users": [
+    "core/goldintel/sources/backfill.py",
+    "core/goldintel/sources/community.py",
+    "core/goldintel/sources/house_match.py"
+   ],
+   "writers": [
+    "core/goldintel/sources/backfill.py",
+    "core/goldintel/sources/community.py"
+   ],
+   "readers": [
+    "core/goldintel/sources/backfill.py"
+   ],
+   "tests": false
+  },
+  {
+   "table": "map_bounds",
+   "line": 427,
+   "users": [
+    "core/goldintel/services.py",
+    "core/goldintel/sources/community.py",
+    "core/goldintel/sources/everloot_sync.py"
+   ],
+   "writers": [
+    "core/goldintel/sources/community.py"
+   ],
+   "readers": [
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "map_name",
+   "line": 436,
+   "users": [
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/services.py",
+    "core/goldintel/world_maps.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/world_maps.py"
+   ],
+   "readers": [
+    "core/goldintel/db/repository.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "guide_source",
+   "line": 444,
+   "users": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/guides/service.py",
+    "core/goldintel/services.py"
+   ],
+   "writers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/guides/service.py"
+   ],
+   "readers": [
+    "core/goldintel/guides/service.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "guide",
+   "line": 457,
+   "users": [
+    "core/goldintel/guides/service.py",
+    "core/goldintel/services.py"
+   ],
+   "writers": [
+    "core/goldintel/guides/service.py",
+    "core/goldintel/services.py"
+   ],
+   "readers": [
+    "core/goldintel/guides/service.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "disenchant_band",
+   "line": 483,
+   "users": [
+    "core/goldintel/market/disenchant.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/community.py"
+   ],
+   "writers": [
+    "core/goldintel/sources/community.py"
+   ],
+   "readers": [
+    "core/goldintel/market/disenchant.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "disenchant_material",
+   "line": 491,
+   "users": [
+    "core/goldintel/market/disenchant.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/community.py"
+   ],
+   "writers": [
+    "core/goldintel/sources/community.py"
+   ],
+   "readers": [
+    "core/goldintel/market/disenchant.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/community.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "deal_alert",
+   "line": 500,
+   "users": [
+    "core/goldintel/alerts.py",
+    "core/goldintel/api/server.py",
+    "core/goldintel/flipping/scorecard.py",
+    "core/goldintel/services.py"
+   ],
+   "writers": [
+    "core/goldintel/alerts.py",
+    "core/goldintel/api/server.py"
+   ],
+   "readers": [
+    "core/goldintel/alerts.py",
+    "core/goldintel/api/server.py",
+    "core/goldintel/flipping/scorecard.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "demand_daily",
+   "line": 515,
+   "users": [
+    "core/goldintel/maintenance.py"
+   ],
+   "writers": [],
+   "readers": [
+    "core/goldintel/maintenance.py"
+   ],
+   "tests": false
+  },
+  {
+   "table": "demand_repo_daily",
+   "line": 526,
+   "users": [
+    "core/goldintel/maintenance.py"
+   ],
+   "writers": [],
+   "readers": [
+    "core/goldintel/maintenance.py"
+   ],
+   "tests": false
+  },
+  {
+   "table": "auction_mail",
+   "line": 538,
+   "users": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/crafting/tracker.py",
+    "core/goldintel/farming/realized.py",
+    "core/goldintel/flipping/capital.py",
+    "core/goldintel/flipping/scorecard.py",
+    "core/goldintel/flipping/tracker.py",
+    "core/goldintel/ledger/ledger.py",
+    "core/goldintel/market/calibration.py",
+    "core/goldintel/market/expiry.py",
+    "core/goldintel/market/history_match.py",
+    "core/goldintel/posting.py",
+    "core/goldintel/privacy.py",
+    "core/goldintel/services.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/privacy.py"
+   ],
+   "readers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/crafting/tracker.py",
+    "core/goldintel/farming/realized.py",
+    "core/goldintel/flipping/capital.py",
+    "core/goldintel/flipping/scorecard.py",
+    "core/goldintel/flipping/tracker.py",
+    "core/goldintel/ledger/ledger.py",
+    "core/goldintel/market/calibration.py",
+    "core/goldintel/market/expiry.py",
+    "core/goldintel/market/history_match.py",
+    "core/goldintel/posting.py",
+    "core/goldintel/privacy.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "content_event",
+   "line": 557,
+   "users": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/events.py",
+    "core/goldintel/services.py"
+   ],
+   "writers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/events.py"
+   ],
+   "readers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/events.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "craft_log",
+   "line": 569,
+   "users": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/crafting/tracker.py",
+    "core/goldintel/posting.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py"
+   ],
+   "readers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/crafting/tracker.py",
+    "core/goldintel/posting.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "quest_item",
+   "line": 579,
+   "users": [
+    "core/goldintel/services.py",
+    "core/goldintel/sources/questdb.py"
+   ],
+   "writers": [
+    "core/goldintel/sources/questdb.py"
+   ],
+   "readers": [
+    "core/goldintel/services.py",
+    "core/goldintel/sources/questdb.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "npc_coin",
+   "line": 593,
+   "users": [
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/farming/route_value.py",
+    "core/goldintel/services.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py"
+   ],
+   "readers": [
+    "core/goldintel/companion/datafile.py",
+    "core/goldintel/farming/route_value.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": false
+  },
+  {
+   "table": "addon_drop_total",
+   "line": 604,
+   "users": [
+    "core/goldintel/companion/importer.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py"
+   ],
+   "readers": [
+    "core/goldintel/companion/importer.py"
+   ],
+   "tests": false
+  },
+  {
+   "table": "npc_level",
+   "line": 617,
+   "users": [
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/services.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py"
+   ],
+   "readers": [
+    "core/goldintel/services.py"
+   ],
+   "tests": false
+  },
+  {
+   "table": "recipe_catalog",
+   "line": 628,
+   "users": [
+    "core/goldintel/crafting/budget.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/catalog_fetch.py",
+    "core/goldintel/sources/hub.py"
+   ],
+   "writers": [
+    "core/goldintel/sources/hub.py"
+   ],
+   "readers": [
+    "core/goldintel/crafting/budget.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/catalog_fetch.py",
+    "core/goldintel/sources/hub.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "catalog_item",
+   "line": 647,
+   "users": [
+    "core/goldintel/db/repository.py",
+    "core/goldintel/gear/itemstats.py",
+    "core/goldintel/gear/upgrades.py",
+    "core/goldintel/market/shrinkage.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/hub.py",
+    "core/goldintel/worth.py"
+   ],
+   "writers": [
+    "core/goldintel/sources/hub.py"
+   ],
+   "readers": [
+    "core/goldintel/db/repository.py",
+    "core/goldintel/gear/itemstats.py",
+    "core/goldintel/gear/upgrades.py",
+    "core/goldintel/market/shrinkage.py",
+    "core/goldintel/services.py",
+    "core/goldintel/sources/hub.py",
+    "core/goldintel/worth.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "trainer_service",
+   "line": 655,
+   "users": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/services.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py"
+   ],
+   "readers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "demand2_daily",
+   "line": 668,
+   "users": [
+    "core/goldintel/flipping/scorecard.py",
+    "core/goldintel/maintenance.py",
+    "core/goldintel/market/demand.py",
+    "core/goldintel/market/flow.py",
+    "core/goldintel/market/shrinkage.py",
+    "core/goldintel/sources/house_match.py"
+   ],
+   "writers": [
+    "core/goldintel/market/demand.py"
+   ],
+   "readers": [
+    "core/goldintel/flipping/scorecard.py",
+    "core/goldintel/maintenance.py",
+    "core/goldintel/market/demand.py",
+    "core/goldintel/market/flow.py",
+    "core/goldintel/market/shrinkage.py",
+    "core/goldintel/sources/house_match.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "tracker_removal",
+   "line": 700,
+   "users": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/ingame/auctions.py",
+    "core/goldintel/crafting/tracker.py",
+    "core/goldintel/flipping/tracker.py",
+    "core/goldintel/posting.py"
+   ],
+   "writers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/companion/ingame/auctions.py"
+   ],
+   "readers": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/crafting/tracker.py",
+    "core/goldintel/flipping/tracker.py",
+    "core/goldintel/posting.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "own_auction",
+   "line": 713,
+   "users": [
+    "core/goldintel/alerts.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/companion/ingame/intel.py",
+    "core/goldintel/db/repository.py",
+    "core/goldintel/market/calibration.py",
+    "core/goldintel/services.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py"
+   ],
+   "readers": [
+    "core/goldintel/alerts.py",
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/companion/ingame/intel.py",
+    "core/goldintel/market/calibration.py",
+    "core/goldintel/services.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "own_auction_track",
+   "line": 731,
+   "users": [
+    "core/goldintel/market/calibration.py",
+    "core/goldintel/market/expiry.py",
+    "core/goldintel/market/history_match.py"
+   ],
+   "writers": [
+    "core/goldintel/market/calibration.py"
+   ],
+   "readers": [
+    "core/goldintel/market/calibration.py",
+    "core/goldintel/market/expiry.py",
+    "core/goldintel/market/history_match.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "demand_calibration",
+   "line": 765,
+   "users": [
+    "core/goldintel/market/calibration.py"
+   ],
+   "writers": [
+    "core/goldintel/market/calibration.py"
+   ],
+   "readers": [
+    "core/goldintel/market/calibration.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "demand_share",
+   "line": 782,
+   "users": [
+    "core/goldintel/crafting/budget.py",
+    "core/goldintel/crafting/ranking.py",
+    "core/goldintel/market/calibration.py"
+   ],
+   "writers": [
+    "core/goldintel/market/calibration.py"
+   ],
+   "readers": [
+    "core/goldintel/market/calibration.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "supply_flow_daily",
+   "line": 799,
+   "users": [
+    "core/goldintel/maintenance.py",
+    "core/goldintel/market/flow.py"
+   ],
+   "writers": [
+    "core/goldintel/market/flow.py"
+   ],
+   "readers": [
+    "core/goldintel/maintenance.py",
+    "core/goldintel/market/flow.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "supply_flow_batch",
+   "line": 816,
+   "users": [
+    "core/goldintel/market/flow.py"
+   ],
+   "writers": [
+    "core/goldintel/market/flow.py"
+   ],
+   "readers": [
+    "core/goldintel/market/flow.py"
+   ],
+   "tests": false
+  },
+  {
+   "table": "own_auction_hist_match",
+   "line": 824,
+   "users": [
+    "core/goldintel/market/history_match.py"
+   ],
+   "writers": [
+    "core/goldintel/market/history_match.py"
+   ],
+   "readers": [
+    "core/goldintel/market/history_match.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "price_hourly",
+   "line": 851,
+   "users": [
+    "core/goldintel/api/server.py",
+    "core/goldintel/market/hours.py",
+    "core/goldintel/sources/house_match.py"
+   ],
+   "writers": [
+    "core/goldintel/market/hours.py"
+   ],
+   "readers": [
+    "core/goldintel/market/hours.py",
+    "core/goldintel/sources/house_match.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "price_hourly_batch",
+   "line": 862,
+   "users": [
+    "core/goldintel/market/hours.py"
+   ],
+   "writers": [
+    "core/goldintel/market/hours.py"
+   ],
+   "readers": [
+    "core/goldintel/market/hours.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "character_gear",
+   "line": 869,
+   "users": [
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/gear/upgrades.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py"
+   ],
+   "readers": [
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/gear/upgrades.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "item_link_stats",
+   "line": 885,
+   "users": [
+    "core/goldintel/gear/itemstats.py",
+    "core/goldintel/gear/upgrades.py"
+   ],
+   "writers": [
+    "core/goldintel/gear/itemstats.py"
+   ],
+   "readers": [
+    "core/goldintel/gear/itemstats.py",
+    "core/goldintel/gear/upgrades.py"
+   ],
+   "tests": true
+  },
+  {
+   "table": "character_talents",
+   "line": 905,
+   "users": [
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/gear/upgrades.py"
+   ],
+   "writers": [
+    "core/goldintel/companion/importer.py"
+   ],
+   "readers": [
+    "core/goldintel/companion/importer.py",
+    "core/goldintel/gear/upgrades.py"
+   ],
+   "tests": true
+  }
+ ],
+ "indexes": [
+  [
+   "INDEX",
+   "ix_obs_item_time",
+   "auction_observation",
+   95
+  ],
+  [
+   "INDEX",
+   "ix_tx_fp",
+   "gold_transaction",
+   278
+  ],
+  [
+   "INDEX",
+   "ix_advisor_conv",
+   "advisor_message",
+   370
+  ],
+  [
+   "INDEX",
+   "ix_world_map",
+   "world_position",
+   384
+  ],
+  [
+   "INDEX",
+   "ix_guide_pub",
+   "guide",
+   478
+  ],
+  [
+   "INDEX",
+   "ix_deal_alert_time",
+   "deal_alert",
+   512
+  ],
+  [
+   "INDEX",
+   "ix_batch_market_src_time",
+   "ingest_batch",
+   535
+  ],
+  [
+   "INDEX",
+   "ix_mail_item",
+   "auction_mail",
+   554
+  ],
+  [
+   "INDEX",
+   "ix_craft_log_time",
+   "craft_log",
+   576
+  ],
+  [
+   "INDEX",
+   "ix_recipe_catalog_prof",
+   "recipe_catalog",
+   646
+  ],
+  [
+   "INDEX",
+   "ix_price_daily_market_day",
+   "price_daily",
+   691
+  ],
+  [
+   "INDEX",
+   "ix_tx_amount_time",
+   "gold_transaction",
+   694
+  ],
+  [
+   "INDEX",
+   "ix_tx_time",
+   "gold_transaction",
+   695
+  ],
+  [
+   "INDEX",
+   "ix_gold_snapshot_time",
+   "gold_snapshot",
+   696
+  ],
+  [
+   "INDEX",
+   "ix_own_auction_char",
+   "own_auction",
+   726
+  ],
+  [
+   "INDEX",
+   "ix_own_track_item",
+   "own_auction_track",
+   761
+  ],
+  [
+   "INDEX",
+   "idx_item_link_stats_item",
+   "item_link_stats",
+   903
+  ]
+ ]
+}

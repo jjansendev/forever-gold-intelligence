@@ -1,0 +1,30 @@
+a 0.001  p 0.1: newton 4.54747e-13 P=0.9725 | bisect 4.54747e-13 P=0.9725
+a 0.001  p 0.5: newton 5.24421e-302 P=0.5000 | bisect 4.54747e-13 P=0.9725
+a 0.001  p 0.9: newton 9.82166e-47 P=0.9000 | bisect 4.54747e-13 P=0.9725
+a 0.003  p 0.1: newton 4.54747e-13 P=0.9199 | bisect 4.54747e-13 P=0.9199
+a 0.003  p 0.5: newton 2.55303e-101 P=0.5000 | bisect 4.54747e-13 P=0.9199
+a 0.003  p 0.9: newton 3.14696e-16 P=0.9000 | bisect 4.54747e-13 P=0.9199
+a 0.01   p 0.1: newton 5.66074e-101 P=0.1000 | bisect 4.54747e-13 P=0.7569
+a 0.01   p 0.5: newton 4.46554e-31 P=0.5000 | bisect 4.54747e-13 P=0.7569
+a 0.01   p 0.9: newton 1.50359e-05 P=0.9000 | bisect 1.50359e-05 P=0.9000
+a 0.03   p 0.1: newton 2.67022e-34 P=0.1000 | bisect 4.54747e-13 P=0.4334
+a 0.03   p 0.5: newton 5.31554e-11 P=0.5000 | bisect 5.32054e-11 P=0.5000
+a 0.03   p 0.9: newton 0.0174567 P=0.9000 | bisect 0.0174567 P=0.9000
+a 0.1    p 0.1: newton 6.07305e-11 P=0.1000 | bisect 6.04814e-11 P=0.1000
+a 0.1    p 0.5: newton 0.000593391 P=0.5000 | bisect 0.000593391 P=0.5000
+a 0.1    p 0.9: newton 0.266155 P=0.9000 | bisect 0.266155 P=0.9000
+a 0.5    p 0.1: newton 0.00789539 P=0.1000 | bisect 0.00789539 P=0.1000
+a 0.5    p 0.5: newton 0.227468 P=0.5000 | bisect 0.227468 P=0.5000
+a 0.5    p 0.9: newton 1.35277 P=0.9000 | bisect 1.35277 P=0.9000
+a 1      p 0.1: newton 0.105361 P=0.1000 | bisect 0.105361 P=0.1000
+a 1      p 0.5: newton 0.693147 P=0.5000 | bisect 0.693147 P=0.5000
+a 1      p 0.9: newton 2.30259 P=0.9000 | bisect 2.30259 P=0.9000
+a 2      p 0.1: newton 0.531812 P=0.1000 | bisect 0.531812 P=0.1000
+a 2      p 0.5: newton 1.67835 P=0.5000 | bisect 1.67835 P=0.5000
+a 2      p 0.9: newton 3.88972 P=0.9000 | bisect 3.88972 P=0.9000
+a 2.9    p 0.1: newton 1.04112 P=0.1000 | bisect 1.04112 P=0.1000
+a 2.9    p 0.5: newton 2.57434 P=0.5000 | bisect 2.57434 P=0.5000
+a 2.9    p 0.9: newton 5.18309 P=0.9000 | bisect 5.18309 P=0.9000
+no sales seen, last row 0 days ago -> {'units_per_day': 0.7, 'lo80': 0.0, 'hi80': 1.9, 'label': 'poor'}
+no sales seen, last row 20 days ago -> {'units_per_day': 0.7, 'lo80': 0.0, 'hi80': 0.0, 'label': 'poor'}
+no sales seen, last row 40 days ago -> {'units_per_day': 4.7, 'lo80': 0.0, 'hi80': 0.0, 'label': 'poor'}

@@ -1,0 +1,11 @@
+== one mail read twice with a 2 s arrival-estimate jitter across a 10-minute bucket ==
+  auction_mail sale rows: 2 gross total: 4000 (one real sale of 2000)
+  fingerprints: ['1|sale|Iron Ore|20|2000|2992666', '1|sale|Iron Ore|20|2000|2992667']
+== in-game cart line quantity edited after its first import ==
+  after save 1 (q=5): [('g1795600000123', 5)]
+  after save 2 (game now says q=40): [('g1795600000123', 5)]
+== older save imported after a newer one: character level ==
+  newer save (level 60): 60
+  then an OLDER save (level 52, savedAt earlier): 52  older_ignored: {}  ack: None
+== account key regenerated ==
+  ack for the addon: {'6b072ea0-0': {'t': 1795600200, 'skip': []}, '6b0735b2-0': {'t': 1795600300, 'skip': []}}

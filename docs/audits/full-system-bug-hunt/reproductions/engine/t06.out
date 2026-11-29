@@ -1,0 +1,9 @@
+latest full scans of 15 houses: 227674 items
+items with exactly 2 listing rows: 34106; of them one >=10x below the other (no screening): 394
+examples (market, item, [(unit, qty)], market_value):
+   ('forever.us.house-110', '10106|bz:12726;', [(19590, 1), (224200, 1)], 19590)
+   ('forever.us.house-110', '10156|bz:12734;', [(600000, 1), (19998, 1)], 19998)
+   ('forever.us.house-110', '10234|bz:12735;28=5251', [(79999, 1), (800000, 1)], 79999)
+   ('forever.us.house-110', '10236|bz:12735;', [(500000, 1), (40000, 1)], 40000)
+   ('forever.us.house-110', '11983|bz:12726;', [(10500, 1), (750500, 1)], 10500)
+items whose raw minimum (current_min) is an excluded low outlier at <=1/10 of market value: 135

@@ -1,0 +1,5 @@
+(a) live min after browse of my own listing:	77	minLive	true	(77c is my own auction)
+(b) state after press:	requesting
+(b) after 95 s:	failed	No response from the server (timeout)
+(b) late answer -> state	failed	| stored scans	1	| last stored status	failed	| entries	0	| cooldown recorded:	0
+(c) call:	PostItem 0,1 2 1 30	(a stack-of-20 commodity posted as PostItem x1)

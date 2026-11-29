@@ -1,0 +1,2 @@
+lock_holders(min_s=2) while the victim only WAITS: [{'seconds': 2, 'thread': 'victim-thread', 'statement': "INSERT INTO user_setting (key, value) VALUES ('victim','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value"}]
+victim failed: database is locked

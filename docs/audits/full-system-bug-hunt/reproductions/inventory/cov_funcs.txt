@@ -1,0 +1,41 @@
+TOTAL 21494/23871 = 90.0%
+api/server.py: 8 functions never executed
+   2536:start_background_sync, 2576:main, 443:release_open_write, 2105:_results_changed, 2125:save, 2131:_save, 2150:channel, 2250:handler
+services.py: 1 functions never executed
+   540:buy_quote
+cli.py: 3 functions never executed
+   193:_alive_goldintel, 223:claim_pidfile, 233:selftest
+companion/importer.py: 3 functions never executed
+   127:rollback, 130:executescript, 142:__setattr__
+companion/datafile.py: 0 functions never executed
+   
+sources/everloot_sync.py: 7 functions never executed
+   96:run_disenchant, 120:run_everloot, 132:__init__, 138:trigger, 142:start, 145:once, 152:loop
+api/warmproc.py: 1 functions never executed
+   45:main
+maintenance.py: 2 functions never executed
+   227:trigger, 233:once
+backup.py: 3 functions never executed
+   345:background_quick_check, 422:start_fresh, 350:run
+appupdate.py: 8 functions never executed
+   474:_reexec, 524:restart_in_place, 532:restart_argv, 68:channel, 91:trigger, 485:default_busy, 490:default_probe, 526:go
+alerts.py: 2 functions never executed
+   190:run, 270:start
+advisor/providers.py: 1 functions never executed
+   284:provider_from_env
+logsetup.py: 3 functions never executed
+   98:_mac_launchd_log, 107:_trim, 115:_redirect_std
+recovery.py: 1 functions never executed
+   139:run
+userwrite.py: 0 functions never executed
+   
+guides/service.py: 5 functions never executed
+   244:__init__, 249:trigger, 253:start, 256:once, 264:loop
+crafting/safeguards.py: 1 functions never executed
+   21:other_houses_price
+sources/backfill.py: 5 functions never executed
+   105:__init__, 111:trigger, 114:start, 117:once, 123:loop
+db/repository.py: 1 functions never executed
+   565:resolve_market_alias
+writer.py: 0 functions never executed
+   

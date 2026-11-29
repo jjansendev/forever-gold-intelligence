@@ -1,0 +1,12 @@
+user_setting rows: {'n': 6, 'bytes': 9171}
+alerts.active.* rows: {'n': 0}
+deal_alert rows: {'n': 0, 'nul': None, 'empty': None}
+biggest settings: [{'key': 'hub.imported', 'l': 6936}, {'key': 'hub.history_done', 'l': 2040}, {'key': 'hub.items_sha', 'l': 66}, {'key': 'hub.recipes_sha', 'l': 66}, {'key': 'addon_data', 'l': 50}, {'key': 'rollup_version', 'l': 13}]
+Traceback (most recent call last):
+  File "/home/claude/bughunt/work/edge/tmp/../py/e08_dv2_probe.py", line 10, in <module>
+    print("characters:", q("SELECT character_id, name, realm, guid IS NOT NULL g, level FROM character"))
+                         ~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/claude/bughunt/work/edge/tmp/../py/e08_dv2_probe.py", line 4, in <lambda>
+    q = lambda s, *a: [dict(r) for r in c.execute(s, a)]
+                                        ~~~~~~~~~^^^^^^
+sqlite3.OperationalError: no such column: realm

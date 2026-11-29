@@ -1,0 +1,2 @@
+within budget: crafting() calls = 2
+over budget:  crafting() calls = 6 [164.1, 171.5, 150.6, 150.6, 169.6, 154.4] ms each

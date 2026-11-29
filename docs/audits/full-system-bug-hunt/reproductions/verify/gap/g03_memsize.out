@@ -1,0 +1,4 @@
+70 small rows then 10 huge rows            approx=     1,282 json= 1,000,651 ratio= 0.00 cost=    0.0 ms
+dict of 20k item rows (not sampled)        approx= 1,537,782 json= 1,006,671 ratio= 1.53 cost=   32.8 ms
+floats                                     approx=     9,002 json=    18,134 ratio= 0.50 cost=    0.0 ms
+long strings with quotes/unicode           approx=    30,032 json=   100,031 ratio= 0.30 cost=    0.0 ms

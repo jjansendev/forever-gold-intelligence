@@ -1,0 +1,22 @@
+Traceback (most recent call last):
+  File "<frozen runpy>", line 203, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/home/claude/bughunt/src/core/goldintel/cli.py", line 290, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "/home/claude/bughunt/src/core/goldintel/cli.py", line 81, in main
+    return serve_safely(a.db, a.host, a.port, a.watch)
+  File "/home/claude/bughunt/src/core/goldintel/cli.py", line 176, in serve_safely
+    srv = serve(db, host, port, watch=watch)
+  File "/home/claude/bughunt/src/core/goldintel/api/server.py", line 2080, in serve
+    srv = AppServer((host, port), make_handler(app, token, local_only=host in ("127.0.0.1", "localhost", "::1")))
+  File "/usr/local/lib/python3.13/socketserver.py", line 457, in __init__
+    self.server_bind()
+    ~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.13/http/server.py", line 140, in server_bind
+    socketserver.TCPServer.server_bind(self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.13/socketserver.py", line 478, in server_bind
+    self.socket.bind(self.server_address)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+OSError: [Errno 98] Address already in use

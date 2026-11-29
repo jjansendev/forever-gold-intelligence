@@ -1,0 +1,20 @@
+old pairs: 177776 found in 1.0s
+rekey variants 100 turns 3.4 s so far
+rekey variants 200 turns 5.8 s so far
+rekey variants 300 turns 10.7 s so far
+rekey variants 400 turns 13.9 s so far
+rekey variants 500 turns 17.1 s so far
+rekey variants 600 turns 19.7 s so far
+rekey variants 700 turns 23.4 s so far
+rekey variants 800 turns 25.4 s so far
+rekey variants: daily prices 100 turns 6.9 s so far
+rekey variants: daily prices 200 turns 10.4 s so far
+rekey variants: daily prices 300 turns 14.1 s so far
+rekey variants: daily prices 400 turns 20.0 s so far
+rekey variants: daily prices 500 turns 26.5 s so far
+rekey variants: daily prices 600 turns 32.7 s so far
+rekey variants: daily prices 700 turns 39.1 s so far
+rekey variants: daily prices 800 turns 44.4 s so far
+result {'keys': 88691, 'rows': 604250, 'rollups': 173845} total 76.9s
+  rekey variants: 889 turns, 27.8s total, longest 1.47s
+  rekey variants: daily prices: 870 turns, 47.5s total, longest 1.73s

@@ -1,0 +1,2 @@
+schema_version after ANALYZE: 3 after prune + PRAGMA optimize: 3 (sqlite 3.53.1)
+schema_version: before, after 1st ANALYZE (creates sqlite_stat1), after 2nd ANALYZE: [2, 3, 3]

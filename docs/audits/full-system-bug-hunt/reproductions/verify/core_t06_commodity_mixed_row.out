@@ -1,0 +1,5 @@
+others' lowest (A.others):	105	(expected 90: another seller lists 20 at 90c)
+units buyable at/under 100c (r.under):	0	(expected 20: the other seller's 20 at 90c)
+my lowest (A.mine):	90
+undercut/matched rows:	0	(expected 1 tie at 90c)
+Post next would post at:	105	matches the cheapest listing	(a competitor already sits at 90c)

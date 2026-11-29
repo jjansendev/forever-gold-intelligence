@@ -1,0 +1,3 @@
+files : {'score': 26.5, 'parts': {'str': (10, 1.0, 10.0), 'hit': (1, 15, 15), 'armor': (300, 0.005, 1.5)}, 'unscored': []}
+ingame: {'score': 11.5, 'parts': {'str': (10, 1.0, 10.0), 'armor': (300, 0.005, 1.5)}, 'unscored': ['hit_rating']}
+tank ingame: {'score': 40.0, 'parts': {'sta': (10, 1.0, 10.0), 'armor': (500, 0.06, 30.0)}, 'unscored': ['def_rating']}

@@ -1,0 +1,6 @@
+account A save: {'applied': 60, 'skipped': 0}
+account B save: {'applied': 60, 'skipped': 0}
+done keys exported to the game: 100 | of account A's 60: 40 | A's requests that stay queued in game: 20
+A's game re-sends its stale queue after 300 other requests: {'applied': 20, 'skipped': 0} | item 1000 back on the watchlist: True
+inode before/after: 966851 966851
+re-created DB in the same process: OperationalError no such table: user_setting

@@ -1,0 +1,3 @@
+fds before: 8
+fds after 1000 requests: 141
+fds after gc: 81

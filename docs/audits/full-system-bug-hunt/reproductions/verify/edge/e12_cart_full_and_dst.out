@@ -1,0 +1,5 @@
+import ok, warnings: ['cart full (100 lines): 1 item(s) added in game were not added']
+app cart lines: 100 | in-game key in cart.done: True
+data file cartDone: ['g17950100009000002']
+receipt for the game: {'6b0735b2-1a2b': {'t': 1795917619, 'saved': 1795010000, 'ok': 1, 'scans': 1, 'skipped': 0, 'rows': 4, 'mail': 0, 'w': 1}}
+18:00 UTC on 2026-10-20 -> dashboard (IANA) local hour: 14 | in-game (fixed offset now): 13

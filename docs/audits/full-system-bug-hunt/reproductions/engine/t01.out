@@ -1,0 +1,27 @@
+== weighted_median: even counts
+values [10,20] weights [1,1] -> 10 (conventional median 15; app returns lower)
+values [100,300] weights [5,5] -> 100
+
+== ENG-016 (audit2) still open? 2 listings: 1c x1 + 100000c x20
+market_value 75000 min_unit 1 outliers_low 0 thin True
+3 listings same case: market_value 100000 min_unit 1 outliers_low 1
+
+== min_unit includes excluded low outliers
+market_value 10000 min_unit 1 outliers_low 1 p10 10000
+
+== snapshot_stats market_value vs reference (3000 random snapshots): mismatches = 0
+
+== AH cut: app net (gross - ceil(gross*r)) vs addon net floor(gross*(1-r)) for 1..2,000,000c
+rate 0.05: mismatches 0 []
+rate 0.15: mismatches 0 []
+
+== exact-cut check: app cut vs exact ceil with rational arithmetic
+rate 0.05: app ah_cut vs exact ceil mismatches over 1..300000: 0
+rate 0.15: app ah_cut vs exact ceil mismatches over 1..300000: 0
+
+== unknown house type -> highest cut (conservative)
+cut_rate(None) 0.15 cut_rate('xyz') 0.15 cut_rate('horde') 0.05
+addon CUT table matches app: {'cut': {'alliance': 0.05, 'horde': 0.05, 'neutral': 0.15}, 'default': 0.15}
+
+== quote(): sell_probability None -> deposit loss 0 even with known deposit
+cut 1500 deposit 600 expected_deposit_loss 0 net_if_sold 8500

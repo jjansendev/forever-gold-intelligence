@@ -1,0 +1,2 @@
+start 1: IntegrityError: rebuild of character would break 1 reference(s)
+start 2: IntegrityError: rebuild of character would break 1 reference(s)

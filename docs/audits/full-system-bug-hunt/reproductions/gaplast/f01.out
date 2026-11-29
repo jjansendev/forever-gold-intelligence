@@ -1,0 +1,2 @@
+seeds 78 and 55; auctions 108/108, same ids 108; same id with a new unit price: 91; quantity grew: 36; shrank (read as partial sales): 38
+demand2_daily sales_est from the fixture's 2 snapshots: {'2447': 35.0, '2449': 25.0, '2770': 25.0, '2835': 25.0, '2934': 30.0, '4865': 40.0, '765': 55.0, '769': 50.0, '774': 60.0}

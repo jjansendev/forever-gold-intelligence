@@ -1,0 +1,10 @@
+A pid 11252 alive: yes   B pid 11253 alive: no
+pidfile says: 11252
+--- B output (tail)
+Gold Intel is already running for this database (process 11252); not starting a second copy.
+--- A output (tail)
+Gold Intel dashboard: http://127.0.0.1:8879/
+--- third start while the server runs:
+Gold Intel is already running for this database (process 11252); not starting a second copy.
+exit code: 0
+after stop, pidfile: 11252

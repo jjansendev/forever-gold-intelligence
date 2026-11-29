@@ -1,0 +1,132 @@
+GetServerTime | Core:19 Diagnostics:19
+issecretvalue | Core:25 Core:26 Diagnostics:71
+UnitGUID | Collectors:428 Core:39 Core:118 World:145 World:146 World:216
+debugprofilestop | Core:40 Core:93 Scanner:211
+UnitName | Core:120 Core:167 Scanner:138 World:148 World:231 Collectors:432
+UnitClass | Core:168
+UnitRace | Core:169
+UnitFactionGroup | Core:170 Data:53 Scanner:136 Scanner:281 AHPanel:162
+GetCurrentRegion | Core:171
+GetRealmName | Core:175
+UnitLevel | Core:174 World:150 World:216 World:225 Gear:44 Gear:89
+GetBuildInfo | Core:158
+C_UI.Reload | Core:210
+ReloadUI | Core:210
+InCombatLockdown | Core:217 Core:226 Core:232 Core:261
+SetPropagateKeyboardInput | Core:224 Core:227 Core:232
+GetAddOnMetadata | Core:294
+IsThrottledMessageSystemReady | Press:61 Press:62
+GetMoney | Diagnostics:18 Diagnostics:68 Deposits:133 Deposits:154 World:171 World:182
+GetSubZoneText | Scanner:137 Scanner:276 AHPanel:163 Helpers:28 Collectors:432
+GetZoneText | Scanner:137 Scanner:276 AHPanel:163 Helpers:28 Collectors:432 Farming:48
+UIErrorsFrame:AddMessage | Helpers:38
+GetContainerNumSlots | Diagnostics:15 Helpers:53 Collectors:335 Selling:208 Extras:257
+GetContainerItemInfo | Diagnostics:15 Helpers:55 Collectors:338 Selling:211 Extras:259 Extras:395
+UseContainerItem | Helpers:88 Helpers:111
+GetItemInfoInstant | Gear:165 Data:356 Data:357
+GetItemKeyInfo | Data:661 Data:662 AHButton:134
+C_Item.GetItemInfo | Diagnostics:20 Collectors:7 Gear:165 Gear:244
+GET_ITEM_INFO | Collectors:80 Selling:419
+hooksecurefunc | Collectors:119 Collectors:120 Collectors:123 Collectors:125 Extras:448 Deposits:141
+RepairAllItems | Collectors:119 Collectors:120
+GetProfessions | Collectors:162 Diagnostics:12
+GetProfessionInfo | Diagnostics:12 Diagnostics:14 Diagnostics:32 Collectors:166 Collectors:168 Collectors:180
+GetAllProfessionTradeSkillLines | Collectors:177 Diagnostics:13
+GetProfessionInfoBySkillLineID | Diagnostics:14 Collectors:180 Collectors:184 Collectors:227 Collectors:228
+GetNumSkillLines | Diagnostics:29 Collectors:191
+GetProfessionInfoByRecipeID | Diagnostics:32 Collectors:218 Collectors:219 Collectors:247
+GetTradeSkillLineForRecipe | Diagnostics:33 Collectors:224 Collectors:225 Collectors:248
+GetAllRecipeIDs | Collectors:263 Diagnostics:10 Professions:29
+GetRecipeInfo | Diagnostics:10 Professions:18 Professions:33 Professions:44 Collectors:276
+GetRecipeSchematic | Diagnostics:11 Collectors:281
+GetChildProfessionInfo | Collectors:268
+GetBaseProfessionInfo | Collectors:268
+CharacterBankTab_1 | Diagnostics:74 Collectors:363
+BANK_CONTAINER | Collectors:366
+NUM_TOTAL_EQUIPPED_BAG_SLOTS | Collectors:351
+GetMerchantNumItems | Diagnostics:16 Collectors:430
+GetMerchantItemID | Collectors:434 Diagnostics:16
+C_MerchantFrame.GetItemInfo | Collectors:412 Diagnostics:17
+GetMerchantItemInfo | Diagnostics:30 Collectors:419
+RegisterUnitEvent | Collectors:466
+GetNumTrainerServices | Collectors:478 Collectors:487
+GetTrainerServiceInfo | Collectors:478 Collectors:491
+GetTrainerServiceSkillReq | Collectors:493
+GetTrainerServiceCost | Collectors:494
+GetTrainerServiceLevelReq | Collectors:495
+TrainerServiceTypeFilter | Collectors:480 Collectors:482 Collectors:484 Collectors:502
+ReplicateItems | Diagnostics:7 Scanner:127 Scanner:145 Scanner:148 Scanner:258
+GetNumReplicateItems | Diagnostics:7 Scanner:258
+GetReplicateItemInfo | Diagnostics:8 Scanner:170
+GetReplicateItemLink | Diagnostics:9 Scanner:190
+NewTicker | Scanner:264 Collectors:68
+NewTimer | Scanner:151 Sniper:155 AHPanel:347 Collectors:307 Selling:269 Selling:712
+GetItemCommodityStatus | Deposits:88 Deposits:89 Selling:226 Selling:227
+CreateFromBagAndSlot | Deposits:97 Deposits:112 Selling:307
+PostItem | Deposits:142 Deposits:143 Collectors:124 Selling:288 Selling:291
+PostCommodity | Collectors:124 Selling:287 Selling:290 Deposits:145 Deposits:146
+ConfirmPost | Selling:287 Selling:288 Selling:290 Selling:291
+GetNumOwnedAuctions | Selling:388 Deposits:201 Deposits:202 AHButton:97 AHButton:98
+GetOwnedAuctionInfo | Selling:392 Deposits:201 Deposits:206 AHButton:97 AHButton:102
+QueryOwnedAuctions | Selling:423
+GetCancelCost | Selling:535 Selling:536
+CancelAuction | Selling:551 Selling:795
+GetNumItemSearchResults | AHPanel:136 Selling:569
+GetItemSearchResultInfo | AHPanel:140 Selling:573
+StartCommoditiesPurchase | Selling:640
+ConfirmCommoditiesPurchase | Selling:620
+CancelCommoditiesPurchase | Selling:674 Selling:714 Selling:859
+PlaceBid | Selling:655 Selling:795
+SendBrowseQuery | Diagnostics:22 Sniper:173 Sniper:177
+GetBrowseResults | Diagnostics:22 Sniper:131
+RequestMoreBrowseResults | Diagnostics:23 Sniper:188 Sniper:190
+HasFullBrowseResults | Diagnostics:23 Sniper:208
+PlaySound | Sniper:86
+FlashClientIcon | Sniper:87
+AUCTION_EXPIRED_MAIL_SUBJECT | Mail:21
+GetInboxHeaderInfo | Mail:64 Extras:151
+GetInboxInvoiceInfo | Mail:67
+GetInboxItem | Mail:77 Mail:90 Extras:165
+GetInboxNumItems | Mail:104 Extras:147
+CalculateCommodityDeposit | Diagnostics:36 Deposits:64 Deposits:65 Deposits:77
+CalculateItemDeposit | Diagnostics:35 Deposits:68 Deposits:69 Deposits:77
+C_Item.GetItemID | Deposits:126 AHPanel:436 AHPanel:437
+AUCTION_DURATION | Deposits:166
+GetBestMapForUnit | World:14 World:15 World:244
+GetPlayerMapPosition | World:14 World:17
+GetMapInfo | World:25 World:29
+GetNumLootItems | World:100 World:101
+GetLootSourceInfo | World:100 World:107
+GetLootSlotLink | World:109 World:110
+GetLootSlotType | World:114 World:115
+GetLootSlotInfo | World:153 World:154
+UnitExists | Scanner:279 World:216 World:217
+UnitIsPlayer | World:219
+UnitCanAttack | World:220
+GetInventoryItemLink | Gear:32 Gear:35
+GetItemStats | Gear:18 Gear:243
+GetNumTalents | Gear:54 Gear:55
+GetTalentInfo | Gear:54 Gear:59 Gear:62
+GetNumTalentTabs | Gear:70 Gear:71
+GetTalentTabInfo | Gear:76 Gear:77 Gear:85
+GetHyperlink | Gear:210
+ARMOR_TEMPLATE | Gear:216 Gear:217
+OpenRecipe | Professions:78
+EventRegistry | Professions:123 Professions:125
+ProfessionsFrame | Professions:39
+TooltipDataProcessor | Tooltip:164 Tooltip:165 Tooltip:214 Tooltip:218
+OnTooltipSetItem | Tooltip:179 Tooltip:180
+IsShiftKeyDown | Tooltip:143
+MakeItemKey | AHPanel:181 AHPanel:184
+SendSearchQuery | AHPanel:181 AHPanel:182 AHPanel:186
+GetNumCommoditySearchResults | AHPanel:118
+GetCommoditySearchResultInfo | AHPanel:122
+TakeInboxMoney | Extras:158
+TakeInboxItem | Extras:171
+SendMail | Extras:294 Extras:297 Extras:321 Extras:322 Extras:326 Extras:333
+GetSendMailItem | Extras:294 Extras:297
+ClickSendMailItemButton | Extras:343
+SplitContainerItem | Extras:341
+PickupContainerItem | Extras:342
+ClearSendMail | Extras:333 Extras:387
+CursorHasItem | Extras:349

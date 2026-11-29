@@ -1,0 +1,10 @@
+db MB: 246
+after kill -9: [('bk-20261129-020012-daily.db.partial', 59), ('bk-20261129-020012-daily.db.partial-journal', 0)]
+next backup: ok | files now: ['bk-20261129-020012-daily.db.partial', 'bk-20261129-020012-daily.db.partial-journal', 'bk-20261129-020014-daily.db', 'status.json']
+listed backups: ['bk-20261129-020014-daily.db'] | status() shows partials? False
+mount: /home/claude/bughunt/work/verify/edge/tiny: mount point does not exist.
+       dmesg(1) may have more information after failed mount system call.
+Traceback (most recent call last):
+  File "/home/claude/bughunt/work/verify/edge/e07_backup_interrupt.py", line 27, in <module>
+    c = sqlite3.connect(q); c.execute("CREATE TABLE t(x BLOB)")
+sqlite3.OperationalError: unable to open database file

@@ -1,0 +1,8 @@
+raw listings before: 6
+1) normal run: {'removed_old': 0, 'pruned_until': 1795903940696} left: 6
+2) clock +1 year: {'removed_old': 6} left: 0
+3) clock corrected, 2 h later: maintenance state 'at' = 1827439940696 (future) -> SKIPPED (thinks it ran less than an hour ago)
+4) 40 days later (raw rows older than 21 days should go): SKIPPED left: 3
+5) maybe_daily after correction: None (None = no backup made)
+   before_migrate would treat it as fresh (< 600 s): True
+6) after 6 manual backups with keep=3, kept: ['20271128-221220-daily.db', '20261128-222220-manual.db', '20261128-222220-manual-2.db']

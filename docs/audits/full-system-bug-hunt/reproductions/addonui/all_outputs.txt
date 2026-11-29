@@ -1,0 +1,70 @@
+### r01_first_open.lua
+after /gi (first open): current page = Home  shown = true
+OnShow script errors: 1
+   /home/claude/bughunt/src/addon/GoldIntel/Shell.lua:541: attempt to index a nil value (local 'nav')
+### r02_ahclose_hides.lua
+window open on Farm before the AH: true Farm
+AH open (panel option off): shown = true page = Farm
+AH closed: window shown = false  (expected true: the user opened it, the AH never touched it)
+### r03_tab_scroll_reset.lua
+after scrolling: offset = 15
+plain refresh (nothing changed): offset = 15
+after an AH result (ns.ah.gen+1): offset = 0
+scrolled again: offset = 15
+a minute later, nothing changed: offset = 0
+### r04_sort_name.lua
+Sell, Sort: name -> 10x Linen Cloth | 1x Green Bracers | 2x Silk Cloth | 3x Iron Ore
+Deals, Sort: name -> Iron Ore | Silk Cloth | ~ Green Bracers | ~ Linen Cloth
+### r05_session_reload.lua
+before Save now: Session +19g 65s 23c
+after Save now (/reload): Session +0c
+### r06_mail_prep_global.lua
+after press 1: Mail it to Gearhead | status: Attached 25 items for Gearhead: press Send again to mail them.
+global prep after MAIL_CLOSED: nil (but the global was assigned)
+next visit, Send button: Mail it to Gearhead (stale: still the old prepared mail)
+press on the next visit -> Nothing is attached any more (items locked or moved?). Press Send to try again.
+### r06b_global_write.lua
+globals created by MAIL_SHOW/MAIL_CLOSED: GoldIntelMailBar, prep
+### r07_row_tooltip_dupes.lua
+   [item 2589]
+   Gold Intel = Horde AH, 10 min ago
+   Market value = 1s 20c
+   Lowest listed = 1s 10c
+   Median = 1s 30c
+   Est. sales = ~40/day (estimate)
+   Signal = Buy
+   Verdict = Auction it (+1s 1c over vendor)
+    
+   Expected profit = 4s
+   Market value = 1s 20c
+   Median = 1s 30c
+   Lowest listed = 1s 10c
+   Sells per day (est.) = 40
+   App signal = B
+   Vendor pays = 13c
+   Click: search the AH   Right-click: more
+### r08_intel_detail_scroll.lua
+detail lines: 9  visible in mock: 1
+scrolled detail: offset = 6
+after a refresh (e.g. BAG_UPDATE, 10 s fallback): offset = 0
+### r09_next_key_on_tabs.lua
+page on screen: TabAuctions | action bar main button: Read my auctions
+Next action key ran: postNext
+the button itself ran: queryOwned
+### r10_badge_autocompact.lua
+docked: false autoCompact: true content shown: false
+after clicking a badge: page = Auctions  content shown: false
+### r11_refused_search_want.lua
+searched: SendSearchQuery 2589 | target: 2589 want 20
+Buy would buy: 20x 2589
+Iron Ore click: target is still 2589 want now 10 | bar status: nil
+Buy would buy: 10x 2589
+menu Search on a row without a quantity: target 2589 want nil
+Buy would buy: 50x 2589 for 4500c (every unit under the max)
+### r12_home_deal_want.lua
+Home deal row: Linen Cloth (the app says buy 20)
+target want: nil | Buy would buy: 500x for 4g 50s
+### r13_craft_next_skips.lua
+bar: Search: Linen Cloth
+pressed while the AH is busy: searches sent = 0 | bar now: Search: Linen Cloth
+after refresh, bar: Search: Silk Cloth (Linen Cloth was never searched)

@@ -1,0 +1,10 @@
+savedAt = 1795000000                     OK deposits=1 sections={'items': 'ok', 'deposits': 'ok', 'vendors': 'ok', 'positions': 'ok', 'cart': 'ok', 'npcLevels': 'ok', 'trainers': 'ok', 'drops': 'ok', 'sessions': 'ok', 'diagnostics': 'ok', 'auction sales': 'ok', 'transfers': 'ok'}
+savedAt = inf (1e999)                    OverflowError: cannot convert float infinity to integer  (0.02s)
+savedAt = nan                            OK deposits=1 sections={'items': 'ok', 'deposits': 'ok', 'vendors': 'ok', 'positions': 'ok', 'cart': 'ok', 'npcLevels': 'ok', 'trainers': 'ok', 'drops': 'ok', 'sessions': 'ok', 'diagnostics': 'ok', 'auction sales': 'ok', 'transfers': 'ok'}
+schema = inf                             OverflowError: cannot convert float infinity to integer  (0.02s)
+unhashable table key                     TypeError: unhashable type: 'list'  (0.02s)
+huge hex int savedAt                     OK deposits=1 sections={'items': 'ok', 'deposits': 'ok', 'vendors': 'ok', 'positions': 'ok', 'cart': 'ok', 'npcLevels': 'ok', 'trainers': 'ok', 'drops': 'ok', 'sessions': 'ok', 'diagnostics': 'ok', 'auction sales': 'ok', 'transfers': 'ok'}
+huge decimal int savedAt                 ValueError: Exceeds the limit (4300 digits) for integer string conversion: value has 5000 digits; use sys.set_int_max_str_digits() t  (0.02s)
+deep nesting 70                          SVParseError: line 1: nesting too deep  (0.02s)
+items q=inf                              ImportSectionError: items: OverflowError: cannot convert float infinity to integer  (0.02s)
+characters level=inf                     OK deposits=0 sections={'items': 'ok', 'vendors': 'ok', 'positions': 'ok', 'cart': 'ok', 'npcLevels': 'ok', 'trainers': 'ok', 'drops': 'ok', 'sessions': 'ok', 'diagnostics': 'ok', 'auction sales': 'ok', 'transfers': 'ok'}

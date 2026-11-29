@@ -1,0 +1,120 @@
+2026-11-28 21:55:54,223 INFO goldintel.backup: backup (pre-migrate): writing dv2-20261128-215554-pre-migrate.db
+2026-11-28 21:56:04,856 INFO goldintel.backup: backup (pre-migrate): dv2-20261128-215554-pre-migrate.db, 1420 MB in 10.6s
+2026-11-28 21:56:06,302 INFO goldintel.api: observation index: adding (batch_id, auction_ref) to the raw listings (old layout; one-off)
+Gold Intel dashboard: http://127.0.0.1:8874/
+2026-11-28 21:56:06,356 INFO goldintel.api: GET /healthz
+2026-11-28 21:56:09,893 INFO goldintel.api: observation index: {'created': True, 'seconds': 3.6}
+2026-11-28 21:56:14,317 INFO goldintel.api: pre-built 4 page(s) in 5.0s (0.0s of it waiting for the dashboard)
+2026-11-28 21:56:45,582 INFO goldintel.api: GET /api/csrf
+2026-11-28 21:56:45,620 INFO goldintel.api: GET /api/markets
+2026-11-28 21:56:45,645 INFO goldintel.api: GET /api/settings
+2026-11-28 21:56:45,663 INFO goldintel.api: GET /api/characters
+2026-11-28 21:57:04,285 INFO goldintel.api: supply flow: paired older snapshots in 54.8s
+2026-11-28 21:57:04,638 INFO goldintel.api: pre-built 5 page(s) in 0.2s (0.0s of it waiting for the dashboard)
+2026-11-28 21:57:23,759 INFO goldintel.api: GET /api/status
+2026-11-28 21:57:33,269 INFO goldintel.api: GET /api/items
+2026-11-28 21:57:35,175 INFO goldintel.api: GET /
+2026-11-28 21:57:35,253 INFO goldintel.api: GET /app.css
+2026-11-28 21:57:35,281 INFO goldintel.api: GET /app.js
+2026-11-28 21:57:35,397 INFO goldintel.api: GET /api/csrf
+2026-11-28 21:57:35,424 INFO goldintel.api: GET /api/cart
+2026-11-28 21:57:35,430 INFO goldintel.api: GET /api/status
+2026-11-28 21:57:35,544 INFO goldintel.api: GET /api/overview
+2026-11-28 21:57:35,548 INFO goldintel.api: GET /api/version
+2026-11-28 21:57:35,558 INFO goldintel.api: GET /api/briefing
+2026-11-28 21:57:35,632 INFO goldintel.api: GET /api/deals
+2026-11-28 21:57:35,646 INFO goldintel.api: GET /api/app-update
+2026-11-28 21:57:36,239 INFO goldintel.api: GET /api/recipe-names
+2026-11-28 21:57:40,351 INFO goldintel.api: GET /api/items
+2026-11-28 21:57:40,351 WARNING goldintel.api: slow request: GET /api/items took 3.1s (78 KB)
+2026-11-28 21:57:40,546 INFO goldintel.api: GET /api/version
+2026-11-28 21:57:40,568 INFO goldintel.api: GET /api/app-update
+2026-11-28 21:57:41,502 INFO goldintel.api: GET /api/items/2589
+2026-11-28 21:57:41,620 INFO goldintel.api: GET /api/items/2589/hours
+2026-11-28 21:57:41,638 INFO goldintel.api: GET /api/item-sales
+2026-11-28 21:57:43,761 INFO goldintel.api: GET /api/items/2589/signals
+2026-11-28 21:57:43,767 WARNING goldintel.api: slow request: GET /api/items/2589/signals took 2.2s (3 KB)
+2026-11-28 21:57:44,579 INFO goldintel.api: GET /api/swing
+2026-11-28 21:57:45,437 INFO goldintel.api: GET /api/flip-tracker
+2026-11-28 21:57:45,539 INFO goldintel.api: GET /api/version
+2026-11-28 21:57:46,485 INFO goldintel.api: GET /api/craft-tracker
+2026-11-28 21:57:47,260 INFO goldintel.api: GET /api/events
+2026-11-28 21:57:47,900 INFO goldintel.api: GET /api/events/3/plan
+2026-11-28 21:57:48,019 INFO goldintel.api: hour-of-day: 96 snapshots, 0 pairs in 43.7s
+2026-11-28 21:57:48,485 INFO goldintel.api: GET /api/posting-rules
+2026-11-28 21:57:48,503 INFO goldintel.api: GET /api/sniper-settings
+2026-11-28 21:57:49,439 INFO goldintel.api: GET /api/watchlist
+2026-11-28 21:57:49,461 INFO goldintel.api: GET /api/alerts
+2026-11-28 21:57:49,581 INFO goldintel.api: GET /api/flips
+2026-11-28 21:57:49,643 INFO goldintel.api: GET /api/signals/dips
+2026-11-28 21:57:49,966 INFO goldintel.api: GET /api/hours
+2026-11-28 21:57:50,629 INFO goldintel.api: GET /api/version
+2026-11-28 21:57:55,579 INFO goldintel.api: GET /api/version
+2026-11-28 21:57:58,691 INFO goldintel.api: GET /api/csrf
+2026-11-28 21:57:58,790 INFO goldintel.api: GET /api/cart
+2026-11-28 21:57:58,807 INFO goldintel.api: GET /api/signals/flow
+2026-11-28 21:57:58,819 WARNING goldintel.api: slow request: GET /api/signals/flow took 9.2s (246 KB)
+2026-11-28 21:57:58,888 INFO goldintel.api: POST /api/cart
+2026-11-28 21:57:59,754 INFO goldintel.api: GET /api/signals/shortage
+2026-11-28 21:57:59,754 WARNING goldintel.api: slow request: GET /api/signals/shortage took 10.1s (78 KB)
+2026-11-28 21:58:00,598 INFO goldintel.api: GET /api/version
+2026-11-28 21:58:00,600 INFO goldintel.api: GET /api/meta
+2026-11-28 21:58:00,675 INFO goldintel.api: GET /api/flip-tracker
+2026-11-28 21:58:00,686 INFO goldintel.api: GET /api/craft-tracker
+2026-11-28 21:58:01,446 INFO goldintel.api: GET /api/flips
+2026-11-28 21:58:01,916 INFO goldintel.api: pre-built 8 page(s) in 7.2s (0.0s of it waiting for the dashboard)
+2026-11-28 21:58:02,110 INFO goldintel.api: GET /api/cross-ah
+2026-11-28 21:58:03,819 INFO goldintel.api: POST /api/cart
+2026-11-28 21:58:04,720 INFO goldintel.api: GET /api/characters
+2026-11-28 21:58:04,725 INFO goldintel.api: GET /api/craft-plan
+2026-11-28 21:58:05,542 INFO goldintel.api: GET /api/version
+2026-11-28 21:58:07,347 INFO goldintel.api: GET /api/crafting
+2026-11-28 21:58:07,360 WARNING goldintel.api: slow request: GET /api/crafting took 2.6s (5518 KB)
+2026-11-28 21:58:08,301 INFO goldintel.api: GET /api/leveling
+2026-11-28 21:58:09,050 INFO goldintel.api: GET /api/farming
+2026-11-28 21:58:09,946 INFO goldintel.api: GET /api/everloot
+2026-11-28 21:58:09,950 INFO goldintel.api: GET /api/world
+2026-11-28 21:58:10,541 INFO goldintel.api: GET /api/version
+2026-11-28 21:58:10,820 INFO goldintel.api: GET /api/sales
+2026-11-28 21:58:10,822 INFO goldintel.api: GET /api/ledger
+2026-11-28 21:58:11,746 INFO goldintel.api: GET /api/portfolio
+2026-11-28 21:58:12,656 INFO goldintel.api: GET /api/characters/worth
+2026-11-28 21:58:14,862 INFO goldintel.api: GET /api/flips
+2026-11-28 21:58:14,981 INFO goldintel.api: GET /api/swing
+2026-11-28 21:58:15,167 INFO goldintel.api: GET /api/shuffles
+2026-11-28 21:58:15,538 INFO goldintel.api: GET /api/version
+2026-11-28 21:58:15,753 INFO goldintel.api: GET /api/deals
+2026-11-28 21:58:16,651 INFO goldintel.api: GET /api/vendor-flips
+2026-11-28 21:58:17,547 INFO goldintel.api: GET /api/my-auctions
+2026-11-28 21:58:18,470 INFO goldintel.api: GET /api/disenchant
+2026-11-28 21:58:19,401 INFO goldintel.api: GET /api/upgrades
+2026-11-28 21:58:20,265 INFO goldintel.api: GET /api/recipe-names
+2026-11-28 21:58:20,539 INFO goldintel.api: GET /api/version
+2026-11-28 21:58:20,634 INFO goldintel.api: GET /api/flips
+2026-11-28 21:58:21,077 INFO goldintel.api: POST /api/shopping-list/save
+2026-11-28 21:58:21,201 INFO goldintel.api: GET /api/my-items
+2026-11-28 21:58:21,780 INFO goldintel.api: GET /api/items
+2026-11-28 21:58:21,783 WARNING goldintel.api: slow request: GET /api/items took 1.1s (194 KB)
+2026-11-28 21:58:21,786 INFO goldintel.api: GET /api/status
+2026-11-28 21:58:22,374 INFO goldintel.api: GET /api/inventory-health
+2026-11-28 21:58:23,262 INFO goldintel.api: GET /api/scorecard
+2026-11-28 21:58:23,267 INFO goldintel.api: GET /api/scorecard/rules
+2026-11-28 21:58:24,180 INFO goldintel.api: GET /api/guides
+2026-11-28 21:58:25,152 INFO goldintel.api: GET /api/status
+2026-11-28 21:58:25,155 INFO goldintel.api: GET /api/settings
+2026-11-28 21:58:25,180 INFO goldintel.api: GET /api/db-compact
+2026-11-28 21:58:25,181 INFO goldintel.api: GET /api/perf
+2026-11-28 21:58:25,182 INFO goldintel.api: GET /api/backups
+2026-11-28 21:58:25,185 INFO goldintel.api: GET /api/app-update
+2026-11-28 21:58:25,197 INFO goldintel.api: GET /api/calibration
+2026-11-28 21:58:25,186 INFO goldintel.api: GET /api/hub
+2026-11-28 21:58:25,188 INFO goldintel.api: GET /api/addon-data
+2026-11-28 21:58:25,199 INFO goldintel.api: GET /api/own-sync
+2026-11-28 21:58:25,197 INFO goldintel.api: GET /api/secrets
+2026-11-28 21:58:25,204 INFO goldintel.api: GET /api/alert-settings
+2026-11-28 21:58:25,208 INFO goldintel.api: GET /api/advisor/status
+2026-11-28 21:58:25,210 INFO goldintel.api: GET /api/remote
+2026-11-28 21:58:25,213 INFO goldintel.api: GET /api/privacy
+2026-11-28 21:58:25,541 INFO goldintel.api: GET /api/version
+2026-11-28 21:58:26,793 INFO goldintel.api: POST /api/advisor/chat
+2026-11-28 21:58:32,823 INFO goldintel.api: pre-built 12 page(s) in 3.0s (0.0s of it waiting for the dashboard)

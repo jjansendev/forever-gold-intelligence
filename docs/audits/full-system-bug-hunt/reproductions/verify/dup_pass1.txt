@@ -1,0 +1,253 @@
+GB-001 GB-017 sim=0.22 overlap=['engine.py:130']
+   30-day median and volatility accepted on a 60-day history count; one day in the window becomes the flip resale
+   Short-history (provisional) flip rows pass the strategy confidence gate on the unscaled confidence (0.19 row s
+GB-001 GB-141 sim=0.30 overlap=['history.py:236']
+   30-day median and volatility accepted on a 60-day history count; one day in the window becomes the flip resale
+   Even-split median conventions differ (lower weighted vs averaged daily, banker's rounding)
+GB-003 GB-005 sim=0.45 overlap=['Selling.lua:602']
+   A refused search (AH busy) overwrites the previous target's buy quantity (nil = every unit under max); refusal
+   Home page deal click sets a buy target with no quantity: Buy buys every listing under the price
+GB-004 GB-006 sim=0.21 overlap=['AHPanel.lua:277']
+   Dashboard cart save posts the whole list and tombstones every line it doesn't hold: a failed cart load wipes t
+   cartBought (the game's only per-line bought counter) is wiped whenever the data file is unusable; next session
+GB-004 GB-025 sim=0.24 overlap=['importer.py:632']
+   Dashboard cart save posts the whole list and tombstones every line it doesn't hold: a failed cart load wipes t
+   Quantity/limit edits to an in-game cart line are ignored once the app has its first copy (game later shows the
+GB-004 GB-026 sim=0.11 overlap=['AHPanel.lua:277', 'importer.py:632']
+   Dashboard cart save posts the whole list and tombstones every line it doesn't hold: a failed cart load wipes t
+   In game 'Added ... to your cart' while the app refuses the line (cart full, 100 lines); the game later drops i
+GB-004 GB-036 sim=0.30 overlap=['server.py:1679']
+   Dashboard cart save posts the whole list and tombstones every line it doesn't hold: a failed cart load wipes t
+   '+ Cart' on variant item keys sends id NaN; server silently drops the line while the page says 'Added to the c
+GB-004 GB-070 sim=0.11 overlap=['app.js:1920']
+   Dashboard cart save posts the whole list and tombstones every line it doesn't hold: a failed cart load wipes t
+   Cart 'Re-check prices' discards unsaved local cart edits
+GB-005 GB-127 sim=0.25 overlap=['AHPanel.lua:511']
+   Home page deal click sets a buy target with no quantity: Buy buys every listing under the price
+   'Sort: name' sorts by display text ('10x' < '1x' < '2x'; '~ ' rows last)
+GB-005 GB-148 sim=0.17 overlap=['AHPanel.lua:511']
+   Home page deal click sets a buy target with no quantity: Buy buys every listing under the price
+   Addon validates only v and markets of the data file; one wrong-typed field breaks pages and tooltips
+GB-006 GB-026 sim=0.26 overlap=['AHPanel.lua:284']
+   cartBought (the game's only per-line bought counter) is wiped whenever the data file is unusable; next session
+   In game 'Added ... to your cart' while the app refuses the line (cart full, 100 lines); the game later drops i
+GB-007 GB-011 sim=0.17 overlap=['backup.py:232', 'backup.py:251']
+   Pre-migration backup fingerprint hashes repr(MIGRATIONS) (function addresses), so every migrate() in a new pro
+   A computer clock that runs ahead deletes all raw listings, then stalls hourly maintenance, daily backups and r
+GB-007 GB-093 sim=0.44 overlap=['backup.py:232', 'backup.py:251']
+   Pre-migration backup fingerprint hashes repr(MIGRATIONS) (function addresses), so every migrate() in a new pro
+   Pre-migration backup skipped for low disk: migration goes ahead; only UI trace overwritten by the next backup
+GB-008 GB-009 sim=0.24 overlap=['backup.py:180']
+   Backup rotation deletes the oldest backup before the new copy exists; a failed copy leaves fewer backups (none
+   An interrupted backup leaves a DB-sized .partial file never listed or removed; shutdown drain and execv restar
+GB-008 GB-010 sim=0.25 overlap=['backup.py:154']
+   Backup rotation deletes the oldest backup before the new copy exists; a failed copy leaves fewer backups (none
+   Variant re-key takes its own full backup on every start until it finishes; never reuses one made minutes earli
+GB-008 GB-011 sim=0.24 overlap=['backup.py:154']
+   Backup rotation deletes the oldest backup before the new copy exists; a failed copy leaves fewer backups (none
+   A computer clock that runs ahead deletes all raw listings, then stalls hourly maintenance, daily backups and r
+GB-008 GB-093 sim=0.29 overlap=['backup.py:154']
+   Backup rotation deletes the oldest backup before the new copy exists; a failed copy leaves fewer backups (none
+   Pre-migration backup skipped for low disk: migration goes ahead; only UI trace overwritten by the next backup
+GB-008 GB-104 sim=0.33 overlap=['backup.py:154', 'backup.py:180']
+   Backup rotation deletes the oldest backup before the new copy exists; a failed copy leaves fewer backups (none
+   Backups and backup folder are 0644/0755 while the DB is 0600
+GB-008 GB-112 sim=0.32 overlap=['backup.py:154', 'backup.py:180', 'backup.py:196']
+   Backup rotation deletes the oldest backup before the new copy exists; a failed copy leaves fewer backups (none
+   Backup footprint: five rotating full copies of a 4.5 GB DB (~23 GB), each a 30-70 s full read
+GB-009 GB-104 sim=0.26 overlap=['backup.py:177']
+   An interrupted backup leaves a DB-sized .partial file never listed or removed; shutdown drain and execv restar
+   Backups and backup folder are 0644/0755 while the DB is 0600
+GB-009 GB-112 sim=0.23 overlap=['backup.py:177']
+   An interrupted backup leaves a DB-sized .partial file never listed or removed; shutdown drain and execv restar
+   Backup footprint: five rotating full copies of a 4.5 GB DB (~23 GB), each a 30-70 s full read
+GB-010 GB-011 sim=0.21 overlap=['backup.py:153']
+   Variant re-key takes its own full backup on every start until it finishes; never reuses one made minutes earli
+   A computer clock that runs ahead deletes all raw listings, then stalls hourly maintenance, daily backups and r
+GB-010 GB-012 sim=0.28 overlap=['variants.py:123']
+   Variant re-key takes its own full backup on every start until it finishes; never reuses one made minutes earli
+   An interrupted variant re-key never rebuilds the daily prices of keys it already moved (history of variant ite
+GB-010 GB-093 sim=0.27 overlap=['backup.py:153']
+   Variant re-key takes its own full backup on every start until it finishes; never reuses one made minutes earli
+   Pre-migration backup skipped for low disk: migration goes ahead; only UI trace overwritten by the next backup
+GB-010 GB-104 sim=0.24 overlap=['backup.py:153']
+   Variant re-key takes its own full backup on every start until it finishes; never reuses one made minutes earli
+   Backups and backup folder are 0644/0755 while the DB is 0600
+GB-010 GB-112 sim=0.33 overlap=['backup.py:153']
+   Variant re-key takes its own full backup on every start until it finishes; never reuses one made minutes earli
+   Backup footprint: five rotating full copies of a 4.5 GB DB (~23 GB), each a 30-70 s full read
+GB-011 GB-051 sim=0.26 overlap=['maintenance.py:55']
+   A computer clock that runs ahead deletes all raw listings, then stalls hourly maintenance, daily backups and r
+   Prune transactions sized by batch count, not rows (one chunk deleted 4.4 M rows in a single 16 s write); freed
+GB-011 GB-092 sim=0.28 overlap=['maintenance.py:55']
+   A computer clock that runs ahead deletes all raw listings, then stalls hourly maintenance, daily backups and r
+   Prune window's lower bound can leave old raw batches behind for good
+GB-011 GB-093 sim=0.17 overlap=['backup.py:154', 'backup.py:275']
+   A computer clock that runs ahead deletes all raw listings, then stalls hourly maintenance, daily backups and r
+   Pre-migration backup skipped for low disk: migration goes ahead; only UI trace overwritten by the next backup
+GB-011 GB-112 sim=0.18 overlap=['backup.py:154', 'backup.py:219']
+   A computer clock that runs ahead deletes all raw listings, then stalls hourly maintenance, daily backups and r
+   Backup footprint: five rotating full copies of a 4.5 GB DB (~23 GB), each a 30-70 s full read
+GB-013 GB-021 sim=0.25 overlap=['Mail.lua:109', 'importer.py:1070']
+   Mail occurrence index #k counts within one mailbox pass: an identical sale/return arriving after earlier ones 
+   One sale recorded twice when its estimated arrival time crosses a 10-minute bucket boundary between two mailbo
+GB-018 GB-037 sim=0.30 overlap=['app.js:3666']
+   Opening the Shopping List page overwrites the in-game shopping list with this browser's localStorage (often em
+   Settings and other controls with no error handling: failures silent, control keeps the unsaved new state (priv
+GB-019 GB-074 sim=0.22 overlap=['importer.py:913']
+   Inventory snapshots never pruned and the 'latest holdings' queries are quadratic in them; intel._held runs on 
+   A single future-dated state record (inventory, own auctions, gear) freezes that state permanently
+GB-019 GB-078 sim=0.13 overlap=['importer.py:913']
+   Inventory snapshots never pruned and the 'latest holdings' queries are quadratic in them; intel._held runs on 
+   The 'auctions' inventory place is re-stamped now while including the other house's possibly days-old snapshot
+GB-019 GB-085 sim=0.18 overlap=['Collectors.lua:373']
+   Inventory snapshots never pruned and the 'latest holdings' queries are quadratic in them; intel._held runs on 
+   Bank bag indexes disagree with the bag range (reagent bag counted twice, last bank bag missed)
+GB-019 GB-099 sim=0.21 overlap=['importer.py:913']
+   Inventory snapshots never pruned and the 'latest holdings' queries are quadratic in them; intel._held runs on 
+   Orphan, write-only and unbounded tables (inventory_snapshot, ingest_batch/ingest_rejection never deleted, supp
+GB-020 GB-022 sim=0.26 overlap=['cli.py:152']
+   A second `cli serve` applies a pending restore under a running server before it checks for that server (DB swa
+   One-server-per-database check is check-then-act: two starts both pass; loser overwrites the pidfile and crashe
+GB-020 GB-118 sim=0.32 overlap=['cli.py:152']
+   A second `cli serve` applies a pending restore under a running server before it checks for that server (DB swa
+   `python -m goldintel.api.server` entry point skips every start/stop safety step (no pidfile, restore never app
+GB-020 GB-150 sim=0.31 overlap=['backup.py:398']
+   A second `cli serve` applies a pending restore under a running server before it checks for that server (DB swa
+   Interrupted writers leave orphan files (.tmp, .restoring); data-file child survives execv; no fsync before os.
+GB-022 GB-042 sim=0.33 overlap=['server.py:2079']
+   One-server-per-database check is check-then-act: two starts both pass; loser overwrites the pidfile and crashe
+   No authentication for local clients: any local process/OS user fetches the write token and controls the app
+GB-022 GB-118 sim=0.36 overlap=['cli.py:162']
+   One-server-per-database check is check-then-act: two starts both pass; loser overwrites the pidfile and crashe
+   `python -m goldintel.api.server` entry point skips every start/stop safety step (no pidfile, restore never app
+GB-023 GB-051 sim=0.26 overlap=['maintenance.py:92']
+   Compact's VACUUM outlasts the 60 s busy timeout; writers outside the writer queue fail ('database is locked');
+   Prune transactions sized by batch count, not rows (one chunk deleted 4.4 M rows in a single 16 s write); freed
+GB-023 GB-099 sim=0.22 overlap=['community.py:37']
+   Compact's VACUUM outlasts the 60 s busy timeout; writers outside the writer queue fail ('database is locked');
+   Orphan, write-only and unbounded tables (inventory_snapshot, ingest_batch/ingest_rejection never deleted, supp
+GB-023 GB-111 sim=0.26 overlap=['community.py:37']
+   Compact's VACUUM outlasts the 60 s busy timeout; writers outside the writer queue fail ('database is locked');
+   Heavy-results memo invalidated by every auctionhouse.fyi item (key not filtered by source)
+GB-025 GB-026 sim=0.42 overlap=['AHPanel.lua:240', 'importer.py:648']
+   Quantity/limit edits to an in-game cart line are ignored once the app has its first copy (game later shows the
+   In game 'Added ... to your cart' while the app refuses the line (cart full, 100 lines); the game later drops i
+GB-026 GB-087 sim=0.26 overlap=['Data.lua:635']
+   In game 'Added ... to your cart' while the app refuses the line (cart full, 100 lines); the game later drops i
+   Several ADDON_LOADED handlers hard-code 'GoldIntel' (renamed folder: no defaults, prune, bounds, sniper settin
+GB-030 GB-048 sim=0.23 overlap=['datafile.py:446']
+   In-game 'Vendor sells for' is the vendor price per purchase (e.g. 200 arrows) shown as per unit; also MIN over
+   In-game data-file full build is ~99k per-item queries (30.9 s here, 15.7 s on the user's Mac), rebuilt up to e
+GB-031 GB-076 sim=0.30 overlap=['importer.py:511']
+   Character identity by name: the app's 'Name Surname' never matches UnitName('player') (Crafting 'my recipes', 
+   An older save overwrites newer character facts (level, class, race, faction, home market)
+GB-032 GB-087 sim=0.12 overlap=['Bounds.lua:74']
+   Bounds.lua ackTime() expects a number but the app writes the format-2 ack table: item catalogue (cap 20,000 / 
+   Several ADDON_LOADED handlers hard-code 'GoldIntel' (renamed folder: no defaults, prune, bounds, sniper settin
+GB-034 GB-087 sim=0.21 overlap=['Deposits.lua:197']
+   Duration learning takes the newest owned auction of the item after a post without checking it is the new one (
+   Several ADDON_LOADED handlers hard-code 'GoldIntel' (renamed folder: no defaults, prune, bounds, sniper settin
+GB-037 GB-067 sim=0.17 overlap=['app.js:3946']
+   Settings and other controls with no error handling: failures silent, control keeps the unsaved new state (priv
+   moneyText -> parseMoney round trip lowers prices (default in-game 'Pay at most' below the shown price; untouch
+GB-037 GB-109 sim=0.35 overlap=['app.js:4168']
+   Settings and other controls with no error handling: failures silent, control keeps the unsaved new state (priv
+   'Forget player names' pseudonymises with a salt stored in the same DB; names stay in backups and free pages
+GB-037 GB-115 sim=0.21 overlap=['app.js:3393']
+   Settings and other controls with no error handling: failures silent, control keeps the unsaved new state (priv
+   Settings polls (compact, backups) never stop when the server is unreachable and outlive the page
+GB-037 GB-122 sim=0.13 overlap=['app.js:1608']
+   Settings and other controls with no error handling: failures silent, control keeps the unsaved new state (priv
+   flip_strategy setting is read but can never be written: alerts and briefing always use 'balanced'
+GB-039 GB-110 sim=0.20 overlap=['server.py:513']
+   Trust badges on cached pages show the data age frozen at build time (up to ~30-60 min too young; stale flag no
+   Response cache LRU reordered outside its lock: 'OrderedDict mutated during iteration' -> 500 for every waiter 
+GB-041 GB-042 sim=0.32 overlap=['server.py:2011']
+   Percent-encoded /api/ path bypasses the costly-GET token check (GI-084) and the remote view's BLOCKED_GET list
+   No authentication for local clients: any local process/OS user fetches the write token and controls the app
+GB-041 GB-105 sim=0.14 overlap=['remote.py:225']
+   Percent-encoded /api/ path bypasses the costly-GET token check (GI-084) and the remote view's BLOCKED_GET list
+   Remote-view listener never closes request DB connections; unauthenticated LAN requests pile up fds
+GB-045 GB-130 sim=0.32 overlap=['Tabs.lua:437']
+   My auctions & trackers list jumps back to the top after every Check/AH result and every minute; clicks then la
+   Item intel detail panel scrolls back to its first line on every refresh
+GB-046 GB-126 sim=0.29 overlap=['Shell.lua:841']
+   Lua error on the first window open of every session or /reload (Shell.lua:541 indexes nil nav)
+   With 'Open beside the AH' off, closing the AH hides a window the user opened
+GB-048 GB-079 sim=0.28 overlap=['datafile.py:825']
+   In-game data-file full build is ~99k per-item queries (30.9 s here, 15.7 s on the user's Mac), rebuilt up to e
+   Child build writes GoldIntelData.lua outside the worker lock; a failed cache save lets the next quick write re
+GB-048 GB-147 sim=0.20 overlap=['datafile.py:825']
+   In-game data-file full build is ~99k per-item queries (30.9 s here, 15.7 s on the user's Mac), rebuilt up to e
+   'Save now ... You also get the app's newest prices' is not what happens (no build after an import)
+GB-048 GB-163 sim=0.26 overlap=['datafile.py:349']
+   In-game data-file full build is ~99k per-item queries (30.9 s here, 15.7 s on the user's Mac), rebuilt up to e
+   GoldIntelData top-level `recipes` is always an empty table
+GB-051 GB-092 sim=0.21 overlap=['maintenance.py:40']
+   Prune transactions sized by batch count, not rows (one chunk deleted 4.4 M rows in a single 16 s write); freed
+   Prune window's lower bound can leave old raw batches behind for good
+GB-057 GB-058 sim=0.28 overlap=['Selling.lua:150']
+   Refunded deposit (from sale mail) treated as a cost and grossed up by the cut (cost floor too high; Scorecard 
+   Cost basis sent to the game (cb) rounds per-unit deposit and cost up to whole copper: game holds items the app
+GB-068 GB-069 sim=0.26 overlap=['app.js:1908']
+   After an import from Settings state.status is null: numbered houses lose faction, new cart lines fall back to 
+   houseOf() silently defaults to 'horde' for unknown markets
+GB-074 GB-078 sim=0.28 overlap=['importer.py:912']
+   A single future-dated state record (inventory, own auctions, gear) freezes that state permanently
+   The 'auctions' inventory place is re-stamped now while including the other house's possibly days-old snapshot
+GB-074 GB-099 sim=0.30 overlap=['importer.py:912']
+   A single future-dated state record (inventory, own auctions, gear) freezes that state permanently
+   Orphan, write-only and unbounded tables (inventory_snapshot, ingest_batch/ingest_rejection never deleted, supp
+GB-077 GB-113 sim=0.23 overlap=['autowatch.py:111']
+   A save read while WoW is still writing is marked broken under the completed file's signature, so the complete 
+   Autowatcher opens a new DB connection every 3 s even when the SavedVariables file hasn't changed
+GB-077 GB-147 sim=0.29 overlap=['autowatch.py:111']
+   A save read while WoW is still writing is marked broken under the completed file's signature, so the complete 
+   'Save now ... You also get the app's newest prices' is not what happens (no build after an import)
+GB-078 GB-099 sim=0.16 overlap=['importer.py:898']
+   The 'auctions' inventory place is re-stamped now while including the other house's possibly days-old snapshot
+   Orphan, write-only and unbounded tables (inventory_snapshot, ingest_batch/ingest_rejection never deleted, supp
+GB-079 GB-147 sim=0.15 overlap=['datafile.py:909']
+   Child build writes GoldIntelData.lua outside the worker lock; a failed cache save lets the next quick write re
+   'Save now ... You also get the app's newest prices' is not what happens (no build after an import)
+GB-081 GB-150 sim=0.29 overlap=['datafile.py:813']
+   Logs from the in-game data build (section failures, over-budget, unverified houses) never reach the server log
+   Interrupted writers leave orphan files (.tmp, .restoring); data-file child survives execv; no fsync before os.
+GB-093 GB-112 sim=0.23 overlap=['backup.py:156']
+   Pre-migration backup skipped for low disk: migration goes ahead; only UI trace overwritten by the next backup
+   Backup footprint: five rotating full copies of a 4.5 GB DB (~23 GB), each a 30-70 s full read
+GB-098 GB-114 sim=0.30 overlap=['server.py:880']
+   Multi-statement user writes committed piecemeal; test_notify writes without the write lock
+   Input errors answered as 500 'internal error' with a traceback (bands, tracker value, gph, min_profit; /api/it
+GB-099 GB-111 sim=0.20 overlap=['community.py:73']
+   Orphan, write-only and unbounded tables (inventory_snapshot, ingest_batch/ingest_rejection never deleted, supp
+   Heavy-results memo invalidated by every auctionhouse.fyi item (key not filtered by source)
+GB-101 GB-107 sim=0.32 overlap=['alerts.py:235']
+   A failed Windows toast (PowerShell exit != 0) is recorded as sent
+   macOS notification: escaping before truncation can leave a trailing backslash; AppleScript never compiles; rep
+GB-101 GB-153 sim=0.17 overlap=['alerts.py:235']
+   A failed Windows toast (PowerShell exit != 0) is recorded as sent
+   Discord alerts have no allowed_mentions: names with @everyone ping the channel
+GB-104 GB-112 sim=0.30 overlap=['backup.py:147', 'backup.py:171']
+   Backups and backup folder are 0644/0755 while the DB is 0600
+   Backup footprint: five rotating full copies of a 4.5 GB DB (~23 GB), each a 30-70 s full read
+GB-123 GB-160 sim=0.31 overlap=['server.py:1129']
+   Crafting 'My acquisition costs' has no way to enter costs; silently prices like current AH cost
+   Settings accepted and stored that nothing reads or no UI sets (capital, reserve, default_market, markets.per_r
+GB-126 GB-128 sim=0.29 overlap=['Shell.lua:835']
+   With 'Open beside the AH' off, closing the AH hides a window the user opened
+   Session badge restarts at every Save now (/reload) though it says 'since you logged in'
+GB-127 GB-148 sim=0.20 overlap=['AHPanel.lua:511']
+   'Sort: name' sorts by display text ('10x' < '1x' < '2x'; '~ ' rows last)
+   Addon validates only v and markets of the data file; one wrong-typed field breaks pages and tooltips
+GB-128 GB-158 sim=0.23 overlap=['Shell.lua:456']
+   Session badge restarts at every Save now (/reload) though it says 'since you logged in'
+   'Sold 0' badge next to 'sold, in the mailbox 12g...' (count only from a chat message)
+GB-133 GB-134 sim=0.21 overlap=['TabAuctions.lua:426']
+   My auctions summary line truncated: live counts and '(est.)' cut off
+   Three different undercut counts (badge, summary, Home)
+GB-134 GB-158 sim=0.24 overlap=['Shell.lua:465']
+   Three different undercut counts (badge, summary, Home)
+   'Sold 0' badge next to 'sold, in the mailbox 12g...' (count only from a chat message)
+166 rows; 84 candidate pairs

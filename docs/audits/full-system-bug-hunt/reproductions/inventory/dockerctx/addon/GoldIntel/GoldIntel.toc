@@ -1,0 +1,40 @@
+## Interface: 16001
+## Title: Gold Intel
+## Notes: Gold Intel companion: records AH scans, prices, sales mail, professions and inventory, and shows the Gold Intel app's prices in tooltips, at the AH and in profession windows. Searches, scans, buys, posts and cancels only on your press, one per press; a Sell junk button at vendors.
+## Author: (you)
+## Version: 0.12.0
+## SavedVariables: GoldIntelDB
+## SavedVariablesPerCharacter: GoldIntelCharDB
+## IconTexture: Interface\Icons\INV_Misc_Coin_01
+
+Core.lua
+Press.lua
+Diagnostics.lua
+GoldIntelData.lua
+Data.lua
+Bounds.lua
+Style.lua
+Collectors.lua
+Gear.lua
+Scanner.lua
+AHButton.lua
+AHPanel.lua
+Selling.lua
+Deposits.lua
+Sniper.lua
+Farming.lua
+World.lua
+UI.lua
+Shell.lua
+Extras.lua
+Tooltip.lua
+Mail.lua
+Professions.lua
+Helpers.lua
+Options.lua
+RouteMap.lua
+Tabs.lua
+TabDeals.lua
+TabCraft.lua
+TabAuctions.lua
+TabIntel.lua

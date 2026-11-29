@@ -1,0 +1,4 @@
+sample DB, plain GETs: 74 500s: 0
+odd inputs: 2321 500 kinds: 1
+  [500] OverflowError: Python int too large to convert to SQLite INTEGER @ core/goldintel/db/app_repo.py:25 
+        e.g. ['/api/items/99999999999999999999 {}', '/api/items/9223372036854775808 {}'] 

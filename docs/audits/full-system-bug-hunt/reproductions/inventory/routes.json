@@ -1,0 +1,1249 @@
+{
+ "routes": [
+  [
+   "GET",
+   "^/api/status$",
+   "status"
+  ],
+  [
+   "GET",
+   "^/api/version$",
+   "version"
+  ],
+  [
+   "GET",
+   "^/api/markets$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/overview$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/items$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/items/(?P<key>[0-9]+(?:\\|[\\w:.;=,-]+)?)$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/items/(?P<key>[0-9]+(?:\\|[\\w:.;=,-]+)?)/signals$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/items/(?P<key>[0-9]+(?:\\|[\\w:.;=,-]+)?)/hours$",
+   "item_hours"
+  ],
+  [
+   "GET",
+   "^/api/hours$",
+   "house_hours"
+  ],
+  [
+   "GET",
+   "^/api/signals/shortage$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/signals/flow$",
+   "signals_flow"
+  ],
+  [
+   "GET",
+   "^/api/signals/dips$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/flips$",
+   "flips"
+  ],
+  [
+   "GET",
+   "^/api/craft-plan$",
+   "craft_plan"
+  ],
+  [
+   "POST",
+   "^/api/craft-plan$",
+   "craft_plan_save"
+  ],
+  [
+   "POST",
+   "^/api/craft-plan/clear$",
+   "craft_plan_clear"
+  ],
+  [
+   "GET",
+   "^/api/craft-tracker$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/flip-tracker$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/item-names$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/sniper-settings$",
+   "<lambda>"
+  ],
+  [
+   "POST",
+   "^/api/sniper-settings$",
+   "set_sniper"
+  ],
+  [
+   "GET",
+   "^/api/posting-rules$",
+   "get_post_rules"
+  ],
+  [
+   "POST",
+   "^/api/posting-rules$",
+   "set_post_rules"
+  ],
+  [
+   "GET",
+   "^/api/events$",
+   "<lambda>"
+  ],
+  [
+   "POST",
+   "^/api/events$",
+   "add_event"
+  ],
+  [
+   "POST",
+   "^/api/events/(?P<eid>\\d+)/delete$",
+   "del_event"
+  ],
+  [
+   "GET",
+   "^/api/events/(?P<eid>\\d+)/plan$",
+   "event_plan"
+  ],
+  [
+   "GET",
+   "^/api/swing$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/cross-ah$",
+   "<lambda>"
+  ],
+  [
+   "POST",
+   "^/api/capital-plan$",
+   "capital_plan"
+  ],
+  [
+   "POST",
+   "^/api/tracker/remove$",
+   "tracker_remove"
+  ],
+  [
+   "POST",
+   "^/api/tracker/remove/(?P<rid>\\d+)/undo$",
+   "tracker_undo"
+  ],
+  [
+   "GET",
+   "^/api/disenchant$",
+   "disenchant"
+  ],
+  [
+   "GET",
+   "^/api/upgrades$",
+   "upgrades"
+  ],
+  [
+   "POST",
+   "^/api/upgrades/weights$",
+   "upgrade_weights"
+  ],
+  [
+   "GET",
+   "^/api/my-auctions$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/recipe-names$",
+   "recipe_names"
+  ],
+  [
+   "GET",
+   "^/api/crafting$",
+   "crafting"
+  ],
+  [
+   "GET",
+   "^/api/leveling$",
+   "leveling"
+  ],
+  [
+   "GET",
+   "^/api/deposits$",
+   "<lambda>"
+  ],
+  [
+   "POST",
+   "^/api/recipes/(?P<rid>\\d+)/bands$",
+   "set_bands"
+  ],
+  [
+   "GET",
+   "^/api/farming$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/farming/route$",
+   "route_plan"
+  ],
+  [
+   "GET",
+   "^/api/farming/route/active$",
+   "<lambda>"
+  ],
+  [
+   "POST",
+   "^/api/farming/route/active$",
+   "route_active"
+  ],
+  [
+   "GET",
+   "^/api/world$",
+   "world"
+  ],
+  [
+   "GET",
+   "^/api/everloot$",
+   "<lambda>"
+  ],
+  [
+   "POST",
+   "^/api/everloot/sync$",
+   "trigger_everloot"
+  ],
+  [
+   "GET",
+   "^/api/hub$",
+   "hub_status"
+  ],
+  [
+   "GET",
+   "^/api/calibration$",
+   "<lambda>"
+  ],
+  [
+   "POST",
+   "^/api/calibration/refresh$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/item-sales$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/own-sync$",
+   "own_sync_status"
+  ],
+  [
+   "POST",
+   "^/api/own-sync$",
+   "own_sync_update"
+  ],
+  [
+   "POST",
+   "^/api/autowatch/retry$",
+   "autowatch_retry"
+  ],
+  [
+   "GET",
+   "^/api/sales$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/addon-data$",
+   "<lambda>"
+  ],
+  [
+   "POST",
+   "^/api/addon-data$",
+   "addon_data_now"
+  ],
+  [
+   "POST",
+   "^/api/shopping-list/save$",
+   "save_shopping_list"
+  ],
+  [
+   "GET",
+   "^/api/app-update$",
+   "app_update"
+  ],
+  [
+   "POST",
+   "^/api/app-update/check$",
+   "app_update_check"
+  ],
+  [
+   "POST",
+   "^/api/app-update/install$",
+   "app_update_install"
+  ],
+  [
+   "POST",
+   "^/api/app-update/seen$",
+   "app_update_seen"
+  ],
+  [
+   "POST",
+   "^/api/app-update/auto$",
+   "app_update_auto"
+  ],
+  [
+   "POST",
+   "^/api/app-update/channel$",
+   "app_update_channel"
+  ],
+  [
+   "GET",
+   "^/api/backups$",
+   "backups"
+  ],
+  [
+   "POST",
+   "^/api/backups/create$",
+   "backups_create"
+  ],
+  [
+   "POST",
+   "^/api/backups/restore$",
+   "backups_restore"
+  ],
+  [
+   "POST",
+   "^/api/backups/keep$",
+   "backups_keep"
+  ],
+  [
+   "GET",
+   "^/api/perf$",
+   "perf"
+  ],
+  [
+   "GET",
+   "^/api/profile$",
+   "profile"
+  ],
+  [
+   "POST",
+   "^/api/hub$",
+   "hub_update"
+  ],
+  [
+   "GET",
+   "^/api/shuffles$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/deals$",
+   "deals"
+  ],
+  [
+   "POST",
+   "^/api/deals/seen$",
+   "deals_seen"
+  ],
+  [
+   "GET",
+   "^/api/alert-settings$",
+   "<lambda>"
+  ],
+  [
+   "POST",
+   "^/api/alert-settings$",
+   "save_alert_settings"
+  ],
+  [
+   "POST",
+   "^/api/deals/test$",
+   "test_notify"
+  ],
+  [
+   "GET",
+   "^/api/briefing$",
+   "briefing"
+  ],
+  [
+   "GET",
+   "^/api/remote$",
+   "<lambda>"
+  ],
+  [
+   "POST",
+   "^/api/remote$",
+   "remote_toggle"
+  ],
+  [
+   "GET",
+   "^/api/privacy$",
+   "privacy_status"
+  ],
+  [
+   "POST",
+   "^/api/privacy/purge-names$",
+   "privacy_purge_names"
+  ],
+  [
+   "GET",
+   "^/api/inventory-health$",
+   "inventory_health"
+  ],
+  [
+   "GET",
+   "^/api/my-items$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/scorecard$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/scorecard/rules$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/capital-rank$",
+   "capital_rank"
+  ],
+  [
+   "POST",
+   "^/api/capital-rank/crafts$",
+   "capital_rank_crafts"
+  ],
+  [
+   "GET",
+   "^/api/vendor-flips$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/shopping-list$",
+   "shopping"
+  ],
+  [
+   "GET",
+   "^/api/cart$",
+   "<lambda>"
+  ],
+  [
+   "POST",
+   "^/api/cart$",
+   "save_cart"
+  ],
+  [
+   "POST",
+   "^/api/cart/recheck$",
+   "recheck_cart"
+  ],
+  [
+   "GET",
+   "^/api/best-days$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/guides$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/guides/check$",
+   "guide_check"
+  ],
+  [
+   "POST",
+   "^/api/guides/state$",
+   "guide_state"
+  ],
+  [
+   "POST",
+   "^/api/guides/link$",
+   "guide_link"
+  ],
+  [
+   "POST",
+   "^/api/guides/follow$",
+   "guide_follow"
+  ],
+  [
+   "POST",
+   "^/api/guides/refresh$",
+   "guide_refresh"
+  ],
+  [
+   "GET",
+   "^/api/secrets$",
+   "<lambda>"
+  ],
+  [
+   "POST",
+   "^/api/secrets$",
+   "save_secret"
+  ],
+  [
+   "GET",
+   "^/api/ledger$",
+   "<lambda>"
+  ],
+  [
+   "POST",
+   "^/api/ledger/manual$",
+   "manual_tx"
+  ],
+  [
+   "GET",
+   "^/api/characters$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/characters/worth$",
+   "characters_worth"
+  ],
+  [
+   "GET",
+   "^/api/portfolio$",
+   "<lambda>"
+  ],
+  [
+   "POST",
+   "^/api/portfolio$",
+   "add_position"
+  ],
+  [
+   "POST",
+   "^/api/portfolio/(?P<pid>\\d+)/close$",
+   "close_position"
+  ],
+  [
+   "POST",
+   "^/api/portfolio/(?P<pid>\\d+)/delete$",
+   "delete_position"
+  ],
+  [
+   "GET",
+   "^/api/watchlist$",
+   "watchlist"
+  ],
+  [
+   "POST",
+   "^/api/watchlist$",
+   "add_watch"
+  ],
+  [
+   "POST",
+   "^/api/watchlist/delete$",
+   "del_watch"
+  ],
+  [
+   "GET",
+   "^/api/alerts$",
+   "<lambda>"
+  ],
+  [
+   "POST",
+   "^/api/alerts$",
+   "add_alert"
+  ],
+  [
+   "POST",
+   "^/api/alerts/(?P<aid>\\d+)/delete$",
+   "del_alert"
+  ],
+  [
+   "GET",
+   "^/api/settings$",
+   "get_settings"
+  ],
+  [
+   "GET",
+   "^/api/db-compact$",
+   "db_compact_status"
+  ],
+  [
+   "POST",
+   "^/api/db-compact$",
+   "db_compact_start"
+  ],
+  [
+   "POST",
+   "^/api/settings$",
+   "set_settings"
+  ],
+  [
+   "POST",
+   "^/api/import/savedvariables$",
+   "import_sv"
+  ],
+  [
+   "POST",
+   "^/api/import/observations$",
+   "import_obs"
+  ],
+  [
+   "POST",
+   "^/api/advisor/chat$",
+   "chat"
+  ],
+  [
+   "POST",
+   "^/api/backfill/ahfyi$",
+   "trigger_backfill"
+  ],
+  [
+   "GET",
+   "^/api/advisor/status$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/advisor/history$",
+   "<lambda>"
+  ],
+  [
+   "GET",
+   "^/api/meta$",
+   "<lambda>"
+  ]
+ ],
+ "used": {
+  "GET ^/api/flip-tracker$": [
+   175,
+   175,
+   1042,
+   1042
+  ],
+  "GET ^/api/craft-tracker$": [
+   175,
+   175,
+   1106,
+   1106
+  ],
+  "GET ^/api/item-names$": [
+   479,
+   479,
+   517,
+   517
+  ],
+  "GET ^/api/status$": [
+   546,
+   546,
+   614,
+   614,
+   4492,
+   4492
+  ],
+  "POST ^/api/autowatch/retry$": [
+   582,
+   582
+  ],
+  "GET ^/api/version$": [
+   674,
+   674,
+   3271,
+   3271,
+   3279,
+   3279
+  ],
+  "GET ^/api/overview$": [
+   738,
+   738,
+   1742,
+   1742
+  ],
+  "GET ^/api/briefing$": [
+   750,
+   750
+  ],
+  "GET ^/api/items$": [
+   810,
+   810,
+   833,
+   833,
+   906,
+   906,
+   1566,
+   1566
+  ],
+  "POST ^/api/watchlist$": [
+   839,
+   839,
+   1448
+  ],
+  "GET ^/api/watchlist$": [
+   839,
+   1448,
+   1448
+  ],
+  "POST ^/api/alerts$": [
+   850,
+   850,
+   1448
+  ],
+  "GET ^/api/alerts$": [
+   850,
+   1448,
+   1448
+  ],
+  "GET ^/api/swing$": [
+   957,
+   957
+  ],
+  "POST ^/api/tracker/remove$": [
+   1008,
+   1008
+  ],
+  "POST ^/api/tracker/remove/(?P<rid>\\d+)/undo$": [
+   1031,
+   1031
+  ],
+  "GET ^/api/events$": [
+   1173,
+   1173,
+   1259
+  ],
+  "POST ^/api/events$": [
+   1173,
+   1259,
+   1259
+  ],
+  "GET ^/api/events/(?P<eid>\\d+)/plan$": [
+   1186,
+   1186
+  ],
+  "POST ^/api/events/(?P<eid>\\d+)/delete$": [
+   1266,
+   1266
+  ],
+  "GET ^/api/sniper-settings$": [
+   1275,
+   1275,
+   1288
+  ],
+  "POST ^/api/sniper-settings$": [
+   1275,
+   1288,
+   1288
+  ],
+  "GET ^/api/posting-rules$": [
+   1298,
+   1298,
+   1362
+  ],
+  "POST ^/api/posting-rules$": [
+   1298,
+   1362,
+   1362
+  ],
+  "GET ^/api/flips$": [
+   1448,
+   1448,
+   1622,
+   1622
+  ],
+  "POST ^/api/watchlist/delete$": [
+   1467,
+   1467
+  ],
+  "POST ^/api/alerts/(?P<aid>\\d+)/delete$": [
+   1473,
+   1473
+  ],
+  "GET ^/api/hours$": [
+   1475,
+   1475
+  ],
+  "GET ^/api/signals/flow$": [
+   1497,
+   1497
+  ],
+  "GET ^/api/signals/dips$": [
+   1519,
+   1519
+  ],
+  "GET ^/api/signals/shortage$": [
+   1543,
+   1543
+  ],
+  "GET ^/api/meta$": [
+   1604,
+   1604,
+   3080,
+   3080
+  ],
+  "POST ^/api/settings$": [
+   1608,
+   1608,
+   4152,
+   4152,
+   4162,
+   4162,
+   4492,
+   4513,
+   4513
+  ],
+  "GET ^/api/settings$": [
+   1608,
+   4152,
+   4162,
+   4492,
+   4492,
+   4513
+  ],
+  "POST ^/api/capital-plan$": [
+   1676,
+   1676
+  ],
+  "GET ^/api/cross-ah$": [
+   1763,
+   1763
+  ],
+  "GET ^/api/cart$": [
+   1922,
+   1922,
+   1933
+  ],
+  "POST ^/api/cart$": [
+   1922,
+   1933,
+   1933
+  ],
+  "GET ^/api/addon-data$": [
+   1958,
+   1958,
+   4181,
+   4181,
+   4189
+  ],
+  "POST ^/api/addon-data$": [
+   1958,
+   4181,
+   4189,
+   4189
+  ],
+  "POST ^/api/cart/recheck$": [
+   2044,
+   2044
+  ],
+  "GET ^/api/characters$": [
+   2167,
+   2167,
+   2456,
+   2456,
+   3001,
+   3001
+  ],
+  "POST ^/api/craft-plan/clear$": [
+   2322,
+   2322
+  ],
+  "GET ^/api/craft-plan$": [
+   2333,
+   2333,
+   2396
+  ],
+  "POST ^/api/craft-plan$": [
+   2333,
+   2396,
+   2396
+  ],
+  "GET ^/api/crafting$": [
+   2347,
+   2347
+  ],
+  "GET ^/api/leveling$": [
+   2482,
+   2482
+  ],
+  "POST ^/api/recipes/(?P<rid>\\d+)/bands$": [
+   2584,
+   2584
+  ],
+  "GET ^/api/farming$": [
+   2598,
+   2598
+  ],
+  "GET ^/api/world$": [
+   2687,
+   2687,
+   2755,
+   2755,
+   2760,
+   2760
+  ],
+  "GET ^/api/everloot$": [
+   2687,
+   2687
+  ],
+  "POST ^/api/everloot/sync$": [
+   2697,
+   2697
+  ],
+  "GET ^/api/farming/route$": [
+   2779,
+   2779
+  ],
+  "POST ^/api/farming/route/active$": [
+   2786,
+   2786,
+   2808,
+   2814,
+   2814
+  ],
+  "GET ^/api/farming/route/active$": [
+   2786,
+   2808,
+   2808,
+   2814
+  ],
+  "GET ^/api/ledger$": [
+   2864,
+   2864
+  ],
+  "GET ^/api/sales$": [
+   2864,
+   2864
+  ],
+  "POST ^/api/ledger/manual$": [
+   2899,
+   2899
+  ],
+  "GET ^/api/portfolio$": [
+   2932,
+   2932,
+   2976
+  ],
+  "POST ^/api/portfolio$": [
+   2932,
+   2976,
+   2976
+  ],
+  "POST ^/api/portfolio/(?P<pid>\\d+)/close$": [
+   2946,
+   2946
+  ],
+  "POST ^/api/portfolio/(?P<pid>\\d+)/delete$": [
+   2954,
+   2954
+  ],
+  "GET ^/api/characters/worth$": [
+   3000,
+   3000
+  ],
+  "GET ^/api/advisor/history$": [
+   3092,
+   3092
+  ],
+  "POST ^/api/advisor/chat$": [
+   3101,
+   3101
+  ],
+  "GET ^/api/shuffles$": [
+   3210,
+   3210
+  ],
+  "POST ^/api/app-update/install$": [
+   3265,
+   3265,
+   3272,
+   3272
+  ],
+  "GET ^/api/app-update$": [
+   3282,
+   3282,
+   3300,
+   3300,
+   4218,
+   4218
+  ],
+  "POST ^/api/app-update/seen$": [
+   3296,
+   3296
+  ],
+  "GET ^/api/deals$": [
+   3314,
+   3314,
+   3323,
+   3323
+  ],
+  "POST ^/api/deals/seen$": [
+   3324,
+   3324
+  ],
+  "GET ^/api/vendor-flips$": [
+   3339,
+   3339
+  ],
+  "GET ^/api/db-compact$": [
+   3378,
+   3378,
+   3393,
+   3396,
+   3396
+  ],
+  "POST ^/api/db-compact$": [
+   3378,
+   3393,
+   3393,
+   3396
+  ],
+  "GET ^/api/backups$": [
+   3407,
+   3407,
+   3432,
+   3432
+  ],
+  "POST ^/api/backups/restore$": [
+   3423,
+   3423
+  ],
+  "POST ^/api/backups/create$": [
+   3428,
+   3428
+  ],
+  "POST ^/api/backups/keep$": [
+   3429,
+   3429
+  ],
+  "GET ^/api/my-auctions$": [
+   3439,
+   3439
+  ],
+  "GET ^/api/disenchant$": [
+   3491,
+   3491
+  ],
+  "POST ^/api/upgrades/weights$": [
+   3559,
+   3559
+  ],
+  "GET ^/api/upgrades$": [
+   3587,
+   3587
+  ],
+  "GET ^/api/recipe-names$": [
+   3658,
+   3658
+  ],
+  "POST ^/api/shopping-list/save$": [
+   3668,
+   3668
+  ],
+  "GET ^/api/shopping-list$": [
+   3684,
+   3684
+  ],
+  "GET ^/api/my-items$": [
+   3724,
+   3724
+  ],
+  "GET ^/api/inventory-health$": [
+   3753,
+   3753
+  ],
+  "GET ^/api/scorecard$": [
+   3811,
+   3811
+  ],
+  "GET ^/api/scorecard/rules$": [
+   3836,
+   3836
+  ],
+  "GET ^/api/capital-rank$": [
+   3918,
+   3918
+  ],
+  "POST ^/api/capital-rank/crafts$": [
+   3933,
+   3933
+  ],
+  "GET ^/api/alert-settings$": [
+   3944,
+   3944,
+   3946,
+   3947
+  ],
+  "POST ^/api/alert-settings$": [
+   3944,
+   3946,
+   3946,
+   3947,
+   3947
+  ],
+  "POST ^/api/deals/test$": [
+   3953,
+   3953
+  ],
+  "POST ^/api/remote$": [
+   3969,
+   3969,
+   3970,
+   3970,
+   3972
+  ],
+  "GET ^/api/remote$": [
+   3969,
+   3970,
+   3972,
+   3972
+  ],
+  "GET ^/api/guides$": [
+   4004,
+   4004
+  ],
+  "POST ^/api/guides/state$": [
+   4010,
+   4010
+  ],
+  "GET ^/api/guides/check$": [
+   4052,
+   4052
+  ],
+  "POST ^/api/guides/follow$": [
+   4089,
+   4089,
+   4092,
+   4092
+  ],
+  "POST ^/api/guides/refresh$": [
+   4099,
+   4099
+  ],
+  "POST ^/api/guides/link$": [
+   4114,
+   4114
+  ],
+  "GET ^/api/advisor/status$": [
+   4138,
+   4138
+  ],
+  "GET ^/api/privacy$": [
+   4160,
+   4160
+  ],
+  "POST ^/api/privacy/purge-names$": [
+   4168,
+   4168
+  ],
+  "GET ^/api/perf$": [
+   4203,
+   4203
+  ],
+  "POST ^/api/app-update/check$": [
+   4230,
+   4230
+  ],
+  "POST ^/api/app-update/auto$": [
+   4239,
+   4239
+  ],
+  "POST ^/api/app-update/channel$": [
+   4242,
+   4242
+  ],
+  "GET ^/api/hub$": [
+   4258,
+   4258,
+   4272
+  ],
+  "POST ^/api/hub$": [
+   4258,
+   4272,
+   4272
+  ],
+  "GET ^/api/item-sales$": [
+   4322,
+   4322
+  ],
+  "GET ^/api/calibration$": [
+   4347,
+   4347
+  ],
+  "POST ^/api/calibration/refresh$": [
+   4368,
+   4368
+  ],
+  "GET ^/api/own-sync$": [
+   4381,
+   4381,
+   4385
+  ],
+  "POST ^/api/own-sync$": [
+   4381,
+   4385,
+   4385
+  ],
+  "GET ^/api/secrets$": [
+   4421,
+   4421,
+   4429
+  ],
+  "POST ^/api/secrets$": [
+   4421,
+   4429,
+   4429
+  ],
+  "POST ^/api/backfill/ahfyi$": [
+   4487,
+   4487
+  ],
+  "POST ^/api/import/savedvariables$": [
+   4504
+  ],
+  "POST ^/api/import/observations$": [
+   4504
+  ]
+ },
+ "unmatched": [
+  [
+   243,
+   "fetch",
+   "/api/csrf"
+  ],
+  [
+   243,
+   "literal",
+   "/api/csrf"
+  ],
+  [
+   3668,
+   "apiFetch(method mismatch)",
+   "/api/shopping-list/save"
+  ]
+ ]
+}

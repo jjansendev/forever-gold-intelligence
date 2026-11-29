@@ -1,0 +1,10 @@
+..E                                                                      [100%]
+==================================== ERRORS ====================================
+__ ERROR at teardown of test_same_attempt_in_function_body_fails_as_designed ___
+network access in a test (mock it): test tried to resolve '203.0.113.7'
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED test_guard_gap.py::test_uses_module_fixture
+PASSED test_guard_gap.py::test_same_attempt_in_function_body_fails_as_designed
+ERROR test_guard_gap.py::test_same_attempt_in_function_body_fails_as_designed
+2 passed, 1 error in 0.01s

@@ -1,0 +1,5 @@
+snapshots=    1 rows=    1800  item_detail held (services.py:726): 0 ms | latest per char/location (tracker/inventory_health): 2 ms | ingame intel (intel.py:105): 16 ms
+snapshots=    3 rows=    5400  item_detail held (services.py:726): 1 ms | latest per char/location (tracker/inventory_health): 2 ms | ingame intel (intel.py:105): 133 ms
+snapshots=   10 rows=   18000  item_detail held (services.py:726): 10 ms | latest per char/location (tracker/inventory_health): 4 ms | ingame intel (intel.py:105): 1479 ms
+snapshots=   30 rows=   54000  item_detail held (services.py:726): 86 ms | latest per char/location (tracker/inventory_health): 9 ms | ingame intel (intel.py:105): 12864 ms
+snapshots=  300 rows=  540000  item_detail held (services.py:726): 9950 ms | latest per char/location (tracker/inventory_health): 76 ms | ingame intel (intel.py:105): skipped (quadratic)

@@ -1,0 +1,5 @@
+2026-11-28 22:27:41,721 INFO goldintel.backup: backup (pre-migrate): writing two-20261128-222741-pre-migrate.db
+2026-11-28 22:27:43,236 INFO goldintel.backup: backup (pre-migrate): two-20261128-222741-pre-migrate.db, 618 MB in 1.5s
+Gold Intel dashboard: http://127.0.0.1:8879/
+2026-11-28 22:27:47,748 INFO goldintel.shutdown: signal 15: finishing work in progress (up to 20 s), then stopping
+2026-11-28 22:27:47,753 INFO goldintel: stopped: {'waited_s': 0.0, 'requests': 0, 'writer': None}

@@ -1,0 +1,458 @@
+{
+ "AHButton.lua": {
+  "exec": 99,
+  "covered": 66,
+  "funcs": 11,
+  "funcs_run": 6,
+  "never": [
+   "12:ago",
+   "21:lastScanTime",
+   "40:tooltip",
+   "80:<anon>",
+   "83:<anon>"
+  ]
+ },
+ "AHPanel.lua": {
+  "exec": 524,
+  "covered": 513,
+  "funcs": 53,
+  "funcs_run": 49,
+  "never": [
+   "481:<anon>",
+   "711:A.refresh",
+   "712:A.build",
+   "713:A.toggle"
+  ]
+ },
+ "Bounds.lua": {
+  "exec": 84,
+  "covered": 84,
+  "funcs": 13,
+  "funcs_run": 13,
+  "never": []
+ },
+ "Collectors.lua": {
+  "exec": 347,
+  "covered": 255,
+  "funcs": 57,
+  "funcs_run": 44,
+  "never": [
+   "80:<anon>",
+   "109:<anon>",
+   "111:<anon>",
+   "113:<anon>",
+   "116:<anon>",
+   "117:<anon>",
+   "118:<anon>",
+   "120:<anon>",
+   "210:plainName",
+   "240:ns.debugRecipe",
+   "247:<anon>",
+   "248:<anon>",
+   "410:merchantItem"
+  ]
+ },
+ "Core.lua": {
+  "exec": 197,
+  "covered": 174,
+  "funcs": 36,
+  "funcs_run": 32,
+  "never": [
+   "34:<anon>",
+   "220:<anon>",
+   "225:<anon>",
+   "255:<anon>"
+  ]
+ },
+ "Data.lua": {
+  "exec": 460,
+  "covered": 449,
+  "funcs": 52,
+  "funcs_run": 50,
+  "never": [
+   "271:D.value",
+   "520:D.resetSeen"
+  ]
+ },
+ "Deposits.lua": {
+  "exec": 157,
+  "covered": 156,
+  "funcs": 24,
+  "funcs_run": 24,
+  "never": []
+ },
+ "Diagnostics.lua": {
+  "exec": 72,
+  "covered": 61,
+  "funcs": 5,
+  "funcs_run": 3,
+  "never": [
+   "58:<anon>",
+   "71:<anon>"
+  ]
+ },
+ "Extras.lua": {
+  "exec": 330,
+  "covered": 303,
+  "funcs": 39,
+  "funcs_run": 31,
+  "never": [
+   "20:<anon>",
+   "200:<anon>",
+   "202:<anon>",
+   "213:<anon>",
+   "217:<anon>",
+   "221:<anon>",
+   "406:paint",
+   "448:<anon>"
+  ]
+ },
+ "Farming.lua": {
+  "exec": 83,
+  "covered": 72,
+  "funcs": 13,
+  "funcs_run": 12,
+  "never": [
+   "101:ns.sessionVendorValue"
+  ]
+ },
+ "Gear.lua": {
+  "exec": 234,
+  "covered": 231,
+  "funcs": 32,
+  "funcs_run": 23,
+  "never": [
+   "19:<anon>",
+   "32:<anon>",
+   "54:<anon>",
+   "70:<anon>",
+   "76:<anon>",
+   "166:<anon>",
+   "211:<anon>",
+   "245:<anon>",
+   "327:<anon>"
+  ]
+ },
+ "GoldIntelData.lua": {
+  "exec": 0,
+  "covered": 0,
+  "funcs": 0,
+  "funcs_run": 0,
+  "never": []
+ },
+ "Helpers.lua": {
+  "exec": 83,
+  "covered": 83,
+  "funcs": 10,
+  "funcs_run": 9,
+  "never": [
+   "104:<anon>"
+  ]
+ },
+ "Mail.lua": {
+  "exec": 103,
+  "covered": 103,
+  "funcs": 9,
+  "funcs_run": 9,
+  "never": []
+ },
+ "Options.lua": {
+  "exec": 199,
+  "covered": 177,
+  "funcs": 27,
+  "funcs_run": 13,
+  "never": [
+   "64:<anon>",
+   "105:<anon>",
+   "134:<anon>",
+   "137:<anon>",
+   "138:<anon>",
+   "145:<anon>",
+   "146:<anon>",
+   "154:<anon>",
+   "168:<anon>",
+   "171:<anon>",
+   "173:<anon>",
+   "175:<anon>",
+   "176:<anon>",
+   "177:<anon>"
+  ]
+ },
+ "Press.lua": {
+  "exec": 61,
+  "covered": 60,
+  "funcs": 10,
+  "funcs_run": 8,
+  "never": [
+   "31:ns.inPress",
+   "42:<anon>"
+  ]
+ },
+ "Professions.lua": {
+  "exec": 96,
+  "covered": 96,
+  "funcs": 14,
+  "funcs_run": 13,
+  "never": [
+   "110:<anon>"
+  ]
+ },
+ "RouteMap.lua": {
+  "exec": 371,
+  "covered": 355,
+  "funcs": 51,
+  "funcs_run": 35,
+  "never": [
+   "14:<anon>",
+   "230:<anon>",
+   "238:<anon>",
+   "239:<anon>",
+   "251:<anon>",
+   "326:<anon>",
+   "330:<anon>",
+   "331:<anon>",
+   "332:<anon>",
+   "367:<anon>",
+   "382:<anon>",
+   "385:<anon>",
+   "388:<anon>",
+   "449:<anon>",
+   "452:<anon>",
+   "480:<anon>"
+  ]
+ },
+ "Scanner.lua": {
+  "exec": 213,
+  "covered": 189,
+  "funcs": 21,
+  "funcs_run": 19,
+  "never": [
+   "151:<anon>",
+   "264:<anon>"
+  ]
+ },
+ "Selling.lua": {
+  "exec": 615,
+  "covered": 584,
+  "funcs": 90,
+  "funcs_run": 85,
+  "never": [
+   "278:ns.pendingPostQty",
+   "360:ns.skipNext",
+   "419:<anon>",
+   "697:<anon>",
+   "797:<anon>"
+  ]
+ },
+ "Shell.lua": {
+  "exec": 780,
+  "covered": 744,
+  "funcs": 112,
+  "funcs_run": 72,
+  "never": [
+   "104:<anon>",
+   "109:<anon>",
+   "111:<anon>",
+   "112:<anon>",
+   "113:<anon>",
+   "115:<anon>",
+   "117:<anon>",
+   "119:<anon>",
+   "120:<anon>",
+   "121:<anon>",
+   "251:<anon>",
+   "252:<anon>",
+   "253:<anon>",
+   "259:<anon>",
+   "278:<anon>",
+   "284:<anon>",
+   "287:<anon>",
+   "309:<anon>",
+   "327:<anon>",
+   "408:<anon>",
+   "417:<anon>",
+   "432:<anon>",
+   "433:<anon>",
+   "437:<anon>",
+   "663:<anon>",
+   "706:<anon>",
+   "707:<anon>",
+   "713:<anon>",
+   "750:<anon>",
+   "754:<anon>",
+   "830:Sh.toggleAH",
+   "927:<anon>",
+   "941:<anon>",
+   "950:<anon>",
+   "953:<anon>",
+   "957:<anon>",
+   "968:<anon>",
+   "981:<anon>",
+   "984:<anon>",
+   "985:<anon>"
+  ]
+ },
+ "Sniper.lua": {
+  "exec": 284,
+  "covered": 270,
+  "funcs": 36,
+  "funcs_run": 36,
+  "never": []
+ },
+ "Style.lua": {
+  "exec": 511,
+  "covered": 482,
+  "funcs": 74,
+  "funcs_run": 50,
+  "never": [
+   "98:<anon>",
+   "155:<anon>",
+   "164:<anon>",
+   "210:<anon>",
+   "211:<anon>",
+   "212:<anon>",
+   "296:<anon>",
+   "309:<anon>",
+   "366:<anon>",
+   "370:<anon>",
+   "452:<anon>",
+   "453:<anon>",
+   "454:<anon>",
+   "481:<anon>",
+   "484:<anon>",
+   "503:<anon>",
+   "507:<anon>",
+   "528:b:GetChecked",
+   "529:<anon>",
+   "560:<anon>",
+   "566:f:GetValue",
+   "580:<anon>",
+   "589:<anon>",
+   "616:<anon>"
+  ]
+ },
+ "TabAuctions.lua": {
+  "exec": 425,
+  "covered": 365,
+  "funcs": 74,
+  "funcs_run": 52,
+  "never": [
+   "32:pct",
+   "94:appURL",
+   "97:<anon>",
+   "99:<anon>",
+   "109:<anon>",
+   "111:<anon>",
+   "281:<anon>",
+   "283:<anon>",
+   "320:<anon>",
+   "322:<anon>",
+   "335:<anon>",
+   "347:<anon>",
+   "351:<anon>",
+   "359:<anon>",
+   "371:<anon>",
+   "379:<anon>",
+   "387:<anon>",
+   "392:<anon>",
+   "403:<anon>",
+   "406:<anon>",
+   "419:<anon>",
+   "474:<anon>"
+  ]
+ },
+ "TabCraft.lua": {
+  "exec": 332,
+  "covered": 302,
+  "funcs": 62,
+  "funcs_run": 50,
+  "never": [
+   "31:appURL",
+   "60:openRecipe",
+   "226:<anon>",
+   "232:<anon>",
+   "245:<anon>",
+   "298:<anon>",
+   "313:<anon>",
+   "317:<anon>",
+   "363:<anon>",
+   "367:<anon>",
+   "383:<anon>",
+   "392:<anon>"
+  ]
+ },
+ "TabDeals.lua": {
+  "exec": 202,
+  "covered": 166,
+  "funcs": 35,
+  "funcs_run": 28,
+  "never": [
+   "104:money",
+   "106:flipTip",
+   "117:crossTip",
+   "129:toVendorTip",
+   "133:fromVendorTip",
+   "147:<anon>",
+   "220:<anon>"
+  ]
+ },
+ "TabIntel.lua": {
+  "exec": 213,
+  "covered": 202,
+  "funcs": 32,
+  "funcs_run": 28,
+  "never": [
+   "62:<anon>",
+   "224:<anon>",
+   "270:<anon>",
+   "276:<anon>"
+  ]
+ },
+ "Tabs.lua": {
+  "exec": 426,
+  "covered": 425,
+  "funcs": 51,
+  "funcs_run": 47,
+  "never": [
+   "103:<anon>",
+   "178:<anon>",
+   "340:<anon>",
+   "463:<anon>"
+  ]
+ },
+ "Tooltip.lua": {
+  "exec": 164,
+  "covered": 142,
+  "funcs": 10,
+  "funcs_run": 7,
+  "never": [
+   "173:onSet",
+   "204:addDrops",
+   "218:<anon>"
+  ]
+ },
+ "UI.lua": {
+  "exec": 239,
+  "covered": 230,
+  "funcs": 23,
+  "funcs_run": 16,
+  "never": [
+   "57:<anon>",
+   "116:<anon>",
+   "138:<anon>",
+   "208:<anon>",
+   "230:<anon>",
+   "233:<anon>",
+   "236:<anon>"
+  ]
+ },
+ "World.lua": {
+  "exec": 178,
+  "covered": 144,
+  "funcs": 14,
+  "funcs_run": 13,
+  "never": [
+   "24:rememberMap"
+  ]
+ }
+}

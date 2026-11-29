@@ -1,0 +1,2 @@
+saved price: 10000 basis: median
+recheck (same data, same instant): now=None last=8000 change=-0.2 flags=['stale', 'moved_down'] buy_now=10000 profit_now=4750

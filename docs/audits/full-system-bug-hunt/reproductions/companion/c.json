@@ -1,0 +1,1 @@
+{"horizon_days": 3, "cut_rate": 0.05, "evaluated": 0, "opportunities": [], "skipped": [], "backtest": null, "rules": {"min_prob": 0.6, "min_roi": 0.1, "capture": 0.25}}

@@ -1,0 +1,6 @@
+backup: ok remote-20261129-020043-manual.db
+  0o644 remote-20261129-020043-manual.db
+  0o644 status.json
+backup dir 0o755
+cache 0o600 remote.db.addondata.json
+data file 0o600

@@ -1,0 +1,7 @@
+watch process alive after WoW finished writing: False exit code: 1
+last output lines:
+           ~~~~~~~~~~^^^^^^^^^^^
+  File "/home/claude/bughunt/src/core/goldintel/companion/svparser.py", line 138, in table
+    raise self.err("unterminated table")
+goldintel.companion.svparser.SVParseError: line 146: unterminated table
+imports stored: 0 characters

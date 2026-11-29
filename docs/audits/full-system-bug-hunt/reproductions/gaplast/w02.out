@@ -1,0 +1,9 @@
+5 base days, -4%/day [1000, 960, 922, 885, 849, 815]: rough=False
+    {'price_now': 815, 'average': 953, 'below_average': 0.145, 'z': -5.23, 'noise': 0.03, 'rebound_margin_after_cut': 0.111, 'trend_30d': None, 'structural_decline': False} -> listed as DIP
+    yesterday's price 849 EWMA 'average' 953
+6 base days, -3%/day [1000, 970, 941, 913, 885, 859, 833]: rough=False
+    {'price_now': 833, 'average': 950, 'below_average': 0.123, 'z': -4.39, 'noise': 0.03, 'rebound_margin_after_cut': 0.083, 'trend_30d': None, 'structural_decline': False} -> listed as DIP
+    yesterday's price 859 EWMA 'average' 950
+20 base days, -3%/day [1000, 970, 941, 913, 885, 859, 833, 808, 784, 760, 737, 715, 694, 673, 653, 633, 614, 596, 578, 561, 544]: rough=False
+    {'price_now': 544, 'average': 675, 'below_average': 0.194, 'z': -7.17, 'noise': 0.03, 'rebound_margin_after_cut': 0.179, 'trend_30d': -0.599, 'structural_decline': True} -> listed as declining
+    yesterday's price 561 EWMA 'average' 675

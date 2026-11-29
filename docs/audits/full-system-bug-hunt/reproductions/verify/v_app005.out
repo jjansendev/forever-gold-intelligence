@@ -1,0 +1,4 @@
+{"ok": true}
+pos 999999 cost 100000 current_value None unrealized None live False
+pos 9000005 cost 76000 current_value 83000 unrealized 7000 live True
+open_cost 176000 open_value_live 83000 -> page KPI Unrealized = -93000 (sub-label: stale positions excluded)

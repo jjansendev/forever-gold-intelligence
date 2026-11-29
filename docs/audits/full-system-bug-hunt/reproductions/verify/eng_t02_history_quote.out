@@ -1,0 +1,16 @@
+days_of_history 6 median_30d 900 avg_30d 900
+TrustModel._median(min_days=3) -> 900   (expected None: only 1 day inside the 30-day window)
+label would read: 6-day median but it is a 1-day 'median'
+median of [101,102] -> 102 (101.5 -> banker's round)
+median of [102,103] -> 102 (102.5 -> 102)
+
+== score(): monotone in age? (live basis)
+age   0 h -> conf 0.855
+age   1 h -> conf 0.819
+age   3 h -> conf 0.748
+age   6 h -> conf 0.641
+age   7 h -> conf 0.55
+age  12 h -> conf 0.321
+age  24 h -> conf 0.16
+age  48 h -> conf 0.08
+age 200 h -> conf 0.043

@@ -1,0 +1,32 @@
+GET routes: 74
+  [api] GET /api/items: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/items/2589: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/items/2589/signals: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/items/2589/hours: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/hours: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/signals/shortage: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/signals/flow: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/signals/dips: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/flips: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/events/1/plan: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/swing: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/cross-ah: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/disenchant: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/crafting: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/leveling: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/deposits: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/farming: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/farming/route: 400 map_id and refs are required
+  [api] GET /api/item-sales: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/profile: 400 path must be a dashboard page such as /api/overview
+  [api] GET /api/shuffles: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/briefing: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/scorecard: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/scorecard/rules: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/capital-rank: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/vendor-flips: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/shopping-list: 400 items=recipeId:count,... is required
+  [api] GET /api/best-days: 409 no market data yet: import a scan or run a sync first
+  [api] GET /api/guides/check: 404 unknown guide
+fresh: ok 45 api-errors 29 500s 0 (0.1s)
+odd inputs: 228 500s: 0

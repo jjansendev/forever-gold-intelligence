@@ -1,0 +1,4 @@
+sample items: [{'item_key': '9000001', 'market_id': 'forever.us.pvp.horde'}, {'item_key': '9000002', 'market_id': 'forever.us.pvp.horde'}]
+alerts.active.* setting rows: before 0 after 10 daily evaluations 5 (nothing ever deletes them)
+deal_alert rows: {'n': 5, 'not_sent': 5}
+windows toast exited 1 -> notify() says sent: ['windows'] | stored notified = windows

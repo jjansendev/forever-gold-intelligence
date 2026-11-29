@@ -1,0 +1,5 @@
+mypy: 358 errors (baseline 358)
+
+real	0m7.588s
+user	0m5.515s
+sys	0m0.329s

@@ -1,0 +1,4 @@
+after a, b      : {(20775, 11): (8.0, 60), (20775, 12): (8.0, 60)}
+after late c    : {(20775, 11): (8.0, 60), (20775, 12): (8.0, 60)} | demand2_prev of c: {'demand2_prev': -1, 'note': None} | price_hourly_batch.sales of c: {'sales': 0}
+backfill        : {'snapshots': 0, 'pairs': 1}
+after backfill  : {(20775, 11): (16.0, 60), (20775, 12): (8.0, 60)} (hour 0 of the pair: cover capped at 60, sales added twice)

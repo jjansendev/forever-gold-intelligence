@@ -1,0 +1,17 @@
+2026-11-28 22:30:11,778 INFO goldintel.backup: backup (manual): writing rs-20261128-223011-manual.db
+2026-11-28 22:30:11,800 INFO goldintel.backup: backup (manual): rs-20261128-223011-manual.db, 3 MB in 0.0s
+"name": "rs-20261128-223011-manual.db"
+{'state': 'requested', 'name': 'rs-20261128-223011-manual.db'}
+second start while A (11478) serves:
+2026-11-28 22:30:16,047 WARNING goldintel: restore: {'state': 'ok', 'restored': 'rs-20261128-223011-manual.db', 'kept_old_as': 'rs.db.before-restore-20261128-223016', 'at': 1795905016046}
+Gold Intel is already running for this database (process 11478); not starting a second copy.
+files now:
+rs.db
+rs.db.before-restore-20261128-223016
+rs.db.before-restore-20261128-223016-shm
+rs.db.before-restore-20261128-223016-wal
+rs.db.pid
+{"items": [{"group": "item", "why": "", "id": 9000001, "q": 3, "max": 100, "from": "horde", "to": "", "sell": 0, "name":
+{"items": [{"group": "item", "why": "", "id": 9000001, "q": 3, "max": 100, "from": "horde", "to": "", "sell": 0, "name": "", "k": "after1", "added": 17959050161
+rs.db -> cart keys: ['after1']
+rs.db.before-restore-20261128-223016 -> cart keys: None

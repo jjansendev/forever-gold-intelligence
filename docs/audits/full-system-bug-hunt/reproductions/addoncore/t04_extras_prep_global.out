@@ -1,0 +1,7 @@
+after attach:	Attached 20 items for Gearhead: press Send again to mail them.	| button:	Mail it to Gearhead
+after MAIL_CLOSED + reopen: is the stale attach state still active? see below
+after reopen, button still says:	Mail it to Gearhead
+press after reopen ->	Nothing is attached any more (items locked or moved?). Press Send to try again.
+SendMail called:	false
+call:	SendMail Gearhead 
+credited as sent (no read-back client):	20
