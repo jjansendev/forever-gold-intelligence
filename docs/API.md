@@ -61,7 +61,7 @@ table by `tools/gen_api_docs.py` (CI checks it is current), so it is the complet
 |---|---|---|---|
 | GET | `/api/status` | status |  |
 | GET | `/api/version` | version | Cheap fingerprints the dashboard polls. |
-| GET | `/api/markets` | lambda | `s.repo.query("SELECT * FROM market ORDER BY market_id")` |
+| GET | `/api/markets` | lambda | `s.markets()` |
 | GET | `/api/overview` | lambda | `s.overview(self.market(s, q))` |
 | GET | `/api/items` | lambda | `s.search_items(self.market(s, q, True), q.get("q", ""), self._limit(q))` |
 | GET | `/api/items/{key}` | lambda | `s.item_detail(self.market(s, q, True), key, _int(q, "days", 60))` |
@@ -82,7 +82,7 @@ table by `tools/gen_api_docs.py` (CI checks it is current), so it is the complet
 | POST | `/api/sniper-settings` | set_sniper |  |
 | GET | `/api/posting-rules` | get_post_rules |  |
 | POST | `/api/posting-rules` | set_post_rules |  |
-| GET | `/api/events` | lambda | `s.repo.query("SELECT * FROM content_event ORDER BY day")` |
+| GET | `/api/events` | lambda | `s.content_events()` |
 | POST | `/api/events` | add_event |  |
 | POST | `/api/events/{eid}/delete` | del_event |  |
 | GET | `/api/events/{eid}/plan` | event_plan |  |
@@ -172,7 +172,7 @@ table by `tools/gen_api_docs.py` (CI checks it is current), so it is the complet
 | GET | `/api/watchlist` | watchlist |  |
 | POST | `/api/watchlist` | add_watch |  |
 | POST | `/api/watchlist/delete` | del_watch | Stop watching an item at one market (GI-096: there was no way to remove one). |
-| GET | `/api/alerts` | lambda | `s.repo.query("SELECT * FROM price_alert ORDER BY created_at DESC")` |
+| GET | `/api/alerts` | lambda | `s.price_alerts()` |
 | POST | `/api/alerts` | add_alert |  |
 | POST | `/api/alerts/{aid}/delete` | del_alert |  |
 | GET | `/api/settings` | get_settings |  |

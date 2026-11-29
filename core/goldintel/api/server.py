@@ -110,7 +110,7 @@ class App:
         r = self.route
         r("GET", r"/api/status", self.status)
         r("GET", r"/api/version", self.version)
-        r("GET", r"/api/markets", lambda s, q, b: s.repo.query("SELECT * FROM market ORDER BY market_id"))
+        r("GET", r"/api/markets", lambda s, q, b: s.markets())
         r("GET", r"/api/overview", lambda s, q, b: s.overview(self.market(s, q)))
         r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), self._limit(q)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
@@ -131,7 +131,7 @@ class App:
         r("POST", r"/api/sniper-settings", self.set_sniper)
         r("GET", r"/api/posting-rules", self.get_post_rules)
         r("POST", r"/api/posting-rules", self.set_post_rules)
-        r("GET", r"/api/events", lambda s, q, b: s.repo.query("SELECT * FROM content_event ORDER BY day"))
+        r("GET", r"/api/events", lambda s, q, b: s.content_events())
         r("POST", r"/api/events", self.add_event)
         r("POST", r"/api/events/(?P<eid>\d+)/delete", self.del_event)
         r("GET", r"/api/events/(?P<eid>\d+)/plan", self.event_plan)
@@ -236,7 +236,7 @@ class App:
         r("GET", r"/api/watchlist", self.watchlist)
         r("POST", r"/api/watchlist", self.add_watch)
         r("POST", r"/api/watchlist/delete", self.del_watch)
-        r("GET", r"/api/alerts", lambda s, q, b: s.repo.query("SELECT * FROM price_alert ORDER BY created_at DESC"))
+        r("GET", r"/api/alerts", lambda s, q, b: s.price_alerts())
         r("POST", r"/api/alerts", self.add_alert)
         r("POST", r"/api/alerts/(?P<aid>\d+)/delete", self.del_alert)
         r("GET", r"/api/settings", self.get_settings)
@@ -335,9 +335,7 @@ class App:
             return out
         p = out.get("price") or {}
         conf = cls.HOURS_CONF.get(p.get("confidence"), 0.2 if out.get("days") else 0.0)
-        last = s.repo.one("SELECT MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND complete=1 "
-                          "AND source!='ahfyi'", (market_id,))
-        out["trust"] = snapshot_trust(conf, last["t"] if last else None, s.clock(),
+        out["trust"] = snapshot_trust(conf, s.newest_snapshot_at(market_id), s.clock(),
                                       provisional=not out.get("available"), estimate=True)
         return out
 
@@ -361,14 +359,7 @@ class App:
                                "/api/cart/recheck"})   # change no page data          # bumped by background jobs that change results without a new batch
 
     def _fingerprint(self, s) -> str:
-        r = s.repo.one("""SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b,
-                                 (SELECT value FROM user_setting WHERE key='rollup_version') p,
-                                 (SELECT IFNULL(MAX(tx_id),0) FROM gold_transaction) t,
-                                 (SELECT IFNULL(MAX(session_id),0) FROM farming_session) f,
-                                 (SELECT COUNT(*) FROM recipe) r,
-                                 (SELECT IFNULL(MAX(observed_at),0) FROM gold_snapshot) g,
-                                 (SELECT value FROM user_setting WHERE key='hub.recipes_sha') k,
-                                 (SELECT IFNULL(MAX(observed_at),0) FROM trainer_service) tr""")
+        r = s.page_fingerprint()
         return "|".join(str(r[k]) for k in ("b", "p", "t", "f", "r", "g", "k", "tr")) + f"|{App._cache_epoch}"
 
     _active = 0                         # dashboard requests in progress (the warmer yields to them, GI-052)
@@ -647,15 +638,7 @@ class App:
     def version(self, s, q, b):
         """Cheap fingerprints the dashboard polls. `game` changes when your own addon data arrives;
         `market` when prices change (scans, Blizzard sync, auctionhouse.fyi backfill)."""
-        r = s.repo.one(
-            """SELECT (SELECT IFNULL(MAX(tx_id),0) FROM gold_transaction) t,
-                      (SELECT IFNULL(MAX(session_id),0) FROM farming_session) f,
-                      (SELECT COUNT(*) FROM character) c,
-                      (SELECT COUNT(*) FROM recipe) r,
-                      (SELECT IFNULL(MAX(observed_at),0) FROM gold_snapshot) g,
-                      (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source='addon') a,
-                      (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b,
-                      (SELECT value FROM user_setting WHERE key='rollup_version') p""")
+        r = s.version_counters()
         aw = s.repo.get_setting("autowatch") or {}
         bf = s.repo.get_setting("ahfyi_backfill") or {}
         game = "-".join(str(r[k]) for k in ("t", "f", "c", "r", "g", "a"))
@@ -762,8 +745,7 @@ class App:
         p = s.repo.get_setting("craft_plan")
         if not p:
             return {"plan": None}
-        made = {r["recipe_id"]: r["n"] for r in s.repo.query(
-            "SELECT recipe_id, SUM(crafts) n FROM craft_log WHERE occurred_at>=? GROUP BY recipe_id", (p["saved_at"],))}
+        made = s.crafts_made_since(p["saved_at"])
         bought = s.repo.get_setting("cart.bought") or {}
         cart = {c["k"]: c for c in s.repo.get_setting("cart") or []}
         for c in p["crafts"]:
@@ -861,15 +843,13 @@ class App:
         value = as_money(d.get("value"), "value")       # "got back" text the parser can't read was a 500
         note = str(d.get("note") or "")[:200] or None
         with self.write_lock:
-            rid = s.repo.conn.execute(
-                "INSERT INTO tracker_removal (tracker, item_id, quantity, reason, value, note, created_at) VALUES (?,?,?,?,?,?,?)",
-                (tracker, item, qty, reason, value, note, s.clock())).lastrowid
+            rid = s.add_tracker_removal(tracker, item, qty, reason, value, note, s.clock())
             s.repo.commit()
         return {"ok": True, "removal_id": rid}
 
     def tracker_undo(self, s, q, b, rid):
         with self.write_lock:
-            n = s.repo.conn.execute("DELETE FROM tracker_removal WHERE removal_id=?", (int(rid),)).rowcount
+            n = s.undo_tracker_removal(int(rid))
             s.repo.commit()
         if not n:
             raise ApiError(404, "no such removal")
@@ -878,9 +858,7 @@ class App:
     def recipe_names(self, s, q, b):
         """Recipe picker (Shopping List): id, name, profession of your characters' recipes. The page used
         the whole crafting evaluation (8 MB, up to a minute) just for this list."""
-        return [{"recipe_id": r["recipe_id"], "name": r["name"], "profession": r["profession"]} for r in s.repo.query(
-            """SELECT r.recipe_id, r.name, p.name profession FROM recipe r LEFT JOIN profession p USING (profession_id)
-               ORDER BY r.name""")]
+        return s.recipe_names()
 
     def leveling(self, s, q, b):
         try:
@@ -904,14 +882,8 @@ class App:
         vals = [as_int(d[k], k, lo=0, hi=1000) for k in ("orange", "yellow", "green", "grey")]
         if not vals[0] <= vals[1] <= vals[2] <= vals[3]:
             raise ApiError(400, "bands must satisfy orange <= yellow <= green <= grey")
-        def write() -> None:                   # GB-098: the override and the recipe in ONE transaction
-            ov = s.repo.get_setting("recipe_band_overrides") or {}
-            ov[str(int(rid))] = vals
-            s.repo.conn.execute("INSERT INTO user_setting (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE "
-                                "SET value=excluded.value", ("recipe_band_overrides", json.dumps(ov)))
-            s.repo.conn.execute("UPDATE recipe SET skill_orange=?, skill_yellow=?, skill_green=?, skill_grey=? "
-                                "WHERE recipe_id=?", (*vals, int(rid)))
-        self._user_write(s, write, "skill colours")
+        # GB-098: the override and the recipe in ONE transaction
+        self._user_write(s, lambda: s.set_recipe_bands(int(rid), vals), "skill colours")
         return {"ok": True}
 
     def world(self, s, q, b):
@@ -979,7 +951,7 @@ class App:
                              amount, as_str(d.get("category"), "category", default="adjustment", max_len=40), "manual",
                              as_str(d.get("ref") or None, "ref", max_len=200) or f"manual:{now_ms()}", 1.0,
                              _int(d, "item_id"), _int(d, "quantity"))
-            if tx.character_id is not None and s.repo.one("SELECT 1 FROM character WHERE character_id=?", (tx.character_id,)) is None:
+            if tx.character_id is not None and not s.character_exists(tx.character_id):
                 raise bad("character_id", "unknown character")
             with self.write_lock:
                 res = ledger.record(s.repo, tx)
@@ -1003,8 +975,7 @@ class App:
         if s.repo.get_market(vals[1]) is None or vals[3] <= 0:
             raise ApiError(400, "unknown market or bad quantity")
         with self.write_lock:
-            s.repo.conn.execute("INSERT INTO portfolio_position (character_id, market_id, item_key, quantity, unit_cost, "
-                                "acquired_at, source) VALUES (?,?,?,?,?,?,?)", vals)
+            s.add_position(vals)
             s.repo.commit()
         return {"ok": True}
 
@@ -1016,7 +987,7 @@ class App:
         AH price and the house's AH cut comes off (rounded down per unit: never more than you got).
         A partial close splits the position: the closed units become their own row."""
         d = _json(b)
-        pos = s.repo.one("SELECT * FROM portfolio_position WHERE position_id=?", (int(pid),))
+        pos = s.position(int(pid))
         if pos is None:
             raise ApiError(404, "no such position")
         if pos["status"] != "open":
@@ -1053,34 +1024,20 @@ class App:
         if closed_at < pos["acquired_at"]:
             raise ApiError(400, "closed_at is before the position was acquired")
 
-        def write():
-            c = s.repo.conn
-            if qty == pos["quantity"]:
-                c.execute("UPDATE portfolio_position SET status=?, closed_at=?, unit_sale=? WHERE position_id=? AND status='open'",
-                          (status, closed_at, unit, pos["position_id"]))
-                return pos["position_id"]
-            c.execute("UPDATE portfolio_position SET quantity=quantity-? WHERE position_id=? AND status='open' AND quantity>?",
-                      (qty, pos["position_id"], qty))
-            cur = c.execute("INSERT INTO portfolio_position (character_id, market_id, item_key, quantity, unit_cost, acquired_at, "
-                            "status, closed_at, unit_sale, source) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                            (pos["character_id"], pos["market_id"], pos["item_key"], qty, pos["unit_cost"], pos["acquired_at"],
-                             status, closed_at, unit, pos["source"]))
-            return cur.lastrowid
-        closed_id = self._user_write(s, write, "position close")
+        closed_id = self._user_write(s, lambda: s.close_position(pos, qty, status, closed_at, unit), "position close")
         return {"ok": True, "position_id": closed_id, "unit_sale": unit,
                 "realized": (unit - pos["unit_cost"]) * qty}
 
     def delete_position(self, s, q, b, pid):
         """Remove a position entered by mistake (open or closed). Closing is for real sales."""
-        if s.repo.one("SELECT 1 FROM portfolio_position WHERE position_id=?", (int(pid),)) is None:
+        if s.position(int(pid)) is None:
             raise ApiError(404, "no such position")
-        self._user_write(s, lambda: s.repo.conn.execute("DELETE FROM portfolio_position WHERE position_id=?", (int(pid),)),
-                         "position removal")
+        self._user_write(s, lambda: s.delete_position(int(pid)), "position removal")
         return {"ok": True}
 
     def watchlist(self, s, q, b):
         out = []
-        for w in s.repo.query("SELECT * FROM watchlist ORDER BY created_at DESC"):
+        for w in s.watchlist_rows():
             pv = s.h.live_price(w["market_id"], w["item_key"], self.clock())
             out.append({**w, "value": pv.value, "live": pv.is_live, "observed_at": pv.observed_at,
                         "name": s.names([w["item_key"]]).get(w["item_key"])})
@@ -1094,8 +1051,7 @@ class App:
         if len(key) > 64:
             raise ApiError(400, "item_key is required", "item_key")
         with self.write_lock:
-            s.repo.conn.execute("INSERT OR REPLACE INTO watchlist (market_id, item_key, created_at) VALUES (?,?,?)",
-                                (d["market_id"], key, self.clock()))
+            s.add_watch(d["market_id"], key, self.clock())
             s.repo.commit()
         return {"ok": True}
 
@@ -1105,8 +1061,7 @@ class App:
         mk, key = str(d.get("market_id") or ""), str(d.get("item_key") or "")
         if not mk or not key:
             raise ApiError(400, "market_id and item_key are required")
-        n = self._user_write(s, lambda: s.repo.conn.execute("DELETE FROM watchlist WHERE market_id=? AND item_key=?",
-                                                            (mk, key)).rowcount, "watchlist change")
+        n = self._user_write(s, lambda: s.delete_watch(mk, key), "watchlist change")
         if not n:
             raise ApiError(404, "that item isn't on your watchlist")
         return {"ok": True}
@@ -1131,14 +1086,13 @@ class App:
         except (KeyError, ValueError, TypeError) as e:
             raise ApiError(400, str(e), getattr(e, "field", None)) from None
         with self.write_lock:
-            s.repo.conn.execute("INSERT INTO price_alert (market_id, item_key, direction, threshold, created_at) "
-                                "VALUES (?,?,?,?,?)", (d["market_id"], key, direction, thr, self.clock()))
+            s.add_price_alert(d["market_id"], key, direction, thr, self.clock())
             s.repo.commit()
         return {"ok": True}
 
     def del_alert(self, s, q, b, aid):
         with self.write_lock:
-            s.repo.conn.execute("DELETE FROM price_alert WHERE alert_id=?", (int(aid),))
+            s.delete_price_alert(int(aid))
             s.repo.commit()
         return {"ok": True}
 
@@ -1340,10 +1294,8 @@ class App:
             return {**out, "ai_note": f"AI model unavailable ({e}); showing the rule-based briefing."}
 
     def deals(self, s, q, b):
-        rows = s.repo.query(f"SELECT * FROM deal_alert ORDER BY created_at DESC LIMIT {self.DEALS_SHOWN}")
         # every unseen deal, not just those in the newest 200 (the badge was capped by the window, GB-116)
-        n = s.repo.one("SELECT COUNT(*) n FROM deal_alert WHERE seen_at IS NULL")["n"]
-        return {"deals": rows, "unseen": n}
+        return s.deal_alerts(self.DEALS_SHOWN)
 
     DEALS_SHOWN = 200
 
@@ -1355,15 +1307,7 @@ class App:
         if keys is not None and (not isinstance(keys, list) or not all(isinstance(k, str) for k in keys)):
             raise bad("keys", "keys must be a list of deal keys")
         with self.write_lock:
-            if keys is None:
-                s.repo.conn.execute(
-                    "UPDATE deal_alert SET seen_at=? WHERE seen_at IS NULL AND alert_key IN "
-                    f"(SELECT alert_key FROM deal_alert ORDER BY created_at DESC LIMIT {self.DEALS_SHOWN})", (self.clock(),))
-            else:
-                for i in range(0, min(len(keys), 1000), 400):
-                    part = keys[i:i + 400]
-                    s.repo.conn.execute(f"UPDATE deal_alert SET seen_at=? WHERE seen_at IS NULL AND alert_key IN "
-                                        f"({','.join('?' * len(part))})", (self.clock(), *part))
+            s.mark_deals_seen(keys, self.clock, self.DEALS_SHOWN)
             s.repo.commit()
         return {"ok": True}
 
@@ -1383,10 +1327,7 @@ class App:
 
     def test_notify(self, s, q, b):
         from ..alerts import notify
-        self._user_write(s, lambda: s.repo.conn.execute(          # GB-098: under the write lock, retried
-            "INSERT OR REPLACE INTO deal_alert (alert_key, kind, title, detail, created_at) "
-            "VALUES ('test','test','Test alert','Notifications from Gold Intel are working.',?)",
-            (self.clock(),)), "test alert")
+        self._user_write(s, lambda: s.add_test_deal(self.clock()), "test alert")   # GB-098: under the write lock, retried
         sent = notify(s.repo, [{"alert_key": "test", "title": "Test alert",
                                 "detail": "Notifications from Gold Intel are working."}])
         return {"sent": sent}
@@ -1435,8 +1376,7 @@ class App:
         d = _json(b)
         if "source_key" in d:                       # follow / unfollow an existing source
             with self.write_lock:
-                s.repo.conn.execute("UPDATE guide_source SET follow=? WHERE source_key=?",
-                                    (1 if d.get("follow") else 0, str(d["source_key"])))
+                s.follow_guide_source(str(d["source_key"]), bool(d.get("follow")))
                 s.repo.commit()
             if d.get("follow") and App.guide_worker:
                 App.guide_worker.trigger()
@@ -1517,15 +1457,13 @@ class App:
             raise ApiError(400, f"bad event: {e}") from None
         with self.write_lock:
             recurs = f"weekly:{datetime.date.fromisoformat(str(d['date'])).weekday()}" if d.get("weekly") else None
-            s.repo.conn.execute("INSERT INTO content_event (name, day, categories, note, source, created_at, recurs) "
-                                "VALUES (?,?,?,?,?,?,?)",
-                                (name, day, ",".join(cats), (note or "")[:300] or None, "you", self.clock(), recurs))
+            s.add_content_event(name, day, ",".join(cats), (note or "")[:300] or None, self.clock(), recurs)
             s.repo.commit()
         return {"ok": True}
 
     def del_event(self, s, q, b, eid):
         with self.write_lock:
-            s.repo.conn.execute("DELETE FROM content_event WHERE event_id=? AND key IS NULL", (int(eid),))
+            s.delete_content_event(int(eid))
             s.repo.commit()
         return {"ok": True}
 

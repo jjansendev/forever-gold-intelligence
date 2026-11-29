@@ -8,6 +8,7 @@ import re
 import threading
 import time
 from statistics import median
+from typing import cast
 
 from .crafting.leveling import SkillBands
 from .crafting.ranking import rank
@@ -3119,6 +3120,160 @@ class Services:
     def own_sync_status(self) -> dict:
         from .sources.own_sync import decide
         return {**decide(self.repo, self.clock()), "last": self.repo.get_setting("own_sync.last")}
+
+    # ── user data and change counters (SQL moved from the api/server.py handlers, GI-057) ──────────────
+    # Reads and writes only: the handler keeps the write lock / retry (App.write_lock, App._user_write) and
+    # the commit, exactly as before.
+    def markets(self) -> list[dict]:
+        return self.repo.query("SELECT * FROM market ORDER BY market_id")
+
+    def content_events(self) -> list[dict]:
+        return self.repo.query("SELECT * FROM content_event ORDER BY day")
+
+    def price_alerts(self) -> list[dict]:
+        return self.repo.query("SELECT * FROM price_alert ORDER BY created_at DESC")
+
+    def newest_snapshot_at(self, market_id: str) -> int | None:
+        """The newest complete non-auctionhouse.fyi snapshot of a house (hour-of-day trust)."""
+        last = self.repo.one("SELECT MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND complete=1 "
+                             "AND source!='ahfyi'", (market_id,))
+        return last["t"] if last else None
+
+    def page_fingerprint(self) -> dict | None:
+        """What the API's page cache keys on: new batches, rollups, gold, farming, recipes, trainers."""
+        return self.repo.one("""SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b,
+                                 (SELECT value FROM user_setting WHERE key='rollup_version') p,
+                                 (SELECT IFNULL(MAX(tx_id),0) FROM gold_transaction) t,
+                                 (SELECT IFNULL(MAX(session_id),0) FROM farming_session) f,
+                                 (SELECT COUNT(*) FROM recipe) r,
+                                 (SELECT IFNULL(MAX(observed_at),0) FROM gold_snapshot) g,
+                                 (SELECT value FROM user_setting WHERE key='hub.recipes_sha') k,
+                                 (SELECT IFNULL(MAX(observed_at),0) FROM trainer_service) tr""")
+
+    def version_counters(self) -> dict | None:
+        """The cheap counters /api/version derives the dashboard's `game` and `market` fingerprints from."""
+        return self.repo.one(
+            """SELECT (SELECT IFNULL(MAX(tx_id),0) FROM gold_transaction) t,
+                      (SELECT IFNULL(MAX(session_id),0) FROM farming_session) f,
+                      (SELECT COUNT(*) FROM character) c,
+                      (SELECT COUNT(*) FROM recipe) r,
+                      (SELECT IFNULL(MAX(observed_at),0) FROM gold_snapshot) g,
+                      (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source='addon') a,
+                      (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b,
+                      (SELECT value FROM user_setting WHERE key='rollup_version') p""")
+
+    def crafts_made_since(self, since: int) -> dict[int, int]:
+        """recipe_id -> crafts logged by the addon since `since` (the saved crafting plan's progress)."""
+        return {r["recipe_id"]: r["n"] for r in self.repo.query(
+            "SELECT recipe_id, SUM(crafts) n FROM craft_log WHERE occurred_at>=? GROUP BY recipe_id", (since,))}
+
+    def recipe_names(self) -> list[dict]:
+        return [{"recipe_id": r["recipe_id"], "name": r["name"], "profession": r["profession"]} for r in self.repo.query(
+            """SELECT r.recipe_id, r.name, p.name profession FROM recipe r LEFT JOIN profession p USING (profession_id)
+               ORDER BY r.name""")]
+
+    def add_tracker_removal(self, tracker: str, item_id: int, quantity: int, reason: str, value, note,
+                            created_at: int) -> int:
+        return self.repo.conn.execute(
+            "INSERT INTO tracker_removal (tracker, item_id, quantity, reason, value, note, created_at) VALUES (?,?,?,?,?,?,?)",
+            (tracker, item_id, quantity, reason, value, note, created_at)).lastrowid
+
+    def undo_tracker_removal(self, removal_id: int) -> int:
+        """Rows deleted (0: no such removal)."""
+        return self.repo.conn.execute("DELETE FROM tracker_removal WHERE removal_id=?", (removal_id,)).rowcount
+
+    def set_recipe_bands(self, recipe_id: int, vals: list) -> None:
+        """Your skill colours for a recipe: the override setting and the recipe row, in the caller's ONE
+        transaction (GB-098)."""
+        ov = self.repo.get_setting("recipe_band_overrides") or {}
+        ov[str(recipe_id)] = vals
+        self.repo.conn.execute("INSERT INTO user_setting (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE "
+                               "SET value=excluded.value", ("recipe_band_overrides", json.dumps(ov)))
+        self.repo.conn.execute("UPDATE recipe SET skill_orange=?, skill_yellow=?, skill_green=?, skill_grey=? "
+                               "WHERE recipe_id=?", (*vals, recipe_id))
+
+    def character_exists(self, character_id: int) -> bool:
+        return self.repo.one("SELECT 1 FROM character WHERE character_id=?", (character_id,)) is not None
+
+    def add_position(self, vals: tuple) -> None:
+        """vals: (character_id, market_id, item_key, quantity, unit_cost, acquired_at, source)."""
+        self.repo.conn.execute("INSERT INTO portfolio_position (character_id, market_id, item_key, quantity, unit_cost, "
+                               "acquired_at, source) VALUES (?,?,?,?,?,?,?)", vals)
+
+    def position(self, position_id: int) -> dict | None:
+        return self.repo.one("SELECT * FROM portfolio_position WHERE position_id=?", (position_id,))
+
+    def close_position(self, pos: dict, qty: int, status: str, closed_at: int, unit_sale: int) -> int:
+        """Close `qty` units of an open position: all of them on its row, or split off onto a new closed
+        row. -> the id of the closed row."""
+        c = self.repo.conn
+        if qty == pos["quantity"]:
+            c.execute("UPDATE portfolio_position SET status=?, closed_at=?, unit_sale=? WHERE position_id=? AND status='open'",
+                      (status, closed_at, unit_sale, pos["position_id"]))
+            return pos["position_id"]
+        c.execute("UPDATE portfolio_position SET quantity=quantity-? WHERE position_id=? AND status='open' AND quantity>?",
+                  (qty, pos["position_id"], qty))
+        cur = c.execute("INSERT INTO portfolio_position (character_id, market_id, item_key, quantity, unit_cost, acquired_at, "
+                        "status, closed_at, unit_sale, source) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        (pos["character_id"], pos["market_id"], pos["item_key"], qty, pos["unit_cost"], pos["acquired_at"],
+                         status, closed_at, unit_sale, pos["source"]))
+        return cur.lastrowid
+
+    def delete_position(self, position_id: int):
+        return self.repo.conn.execute("DELETE FROM portfolio_position WHERE position_id=?", (position_id,))
+
+    def watchlist_rows(self) -> list[dict]:
+        return self.repo.query("SELECT * FROM watchlist ORDER BY created_at DESC")
+
+    def add_watch(self, market_id: str, item_key: str, created_at: int) -> None:
+        self.repo.conn.execute("INSERT OR REPLACE INTO watchlist (market_id, item_key, created_at) VALUES (?,?,?)",
+                               (market_id, item_key, created_at))
+
+    def delete_watch(self, market_id: str, item_key: str) -> int:
+        return self.repo.conn.execute("DELETE FROM watchlist WHERE market_id=? AND item_key=?",
+                                      (market_id, item_key)).rowcount
+
+    def add_price_alert(self, market_id: str, item_key: str, direction: str, threshold: int, created_at: int) -> None:
+        self.repo.conn.execute("INSERT INTO price_alert (market_id, item_key, direction, threshold, created_at) "
+                               "VALUES (?,?,?,?,?)", (market_id, item_key, direction, threshold, created_at))
+
+    def delete_price_alert(self, alert_id: int) -> None:
+        self.repo.conn.execute("DELETE FROM price_alert WHERE alert_id=?", (alert_id,))
+
+    def deal_alerts(self, limit: int) -> dict:
+        """The newest `limit` deals and how many are unseen in all (not just in the window, GB-116)."""
+        rows = self.repo.query(f"SELECT * FROM deal_alert ORDER BY created_at DESC LIMIT {int(limit)}")
+        n = cast(dict, self.repo.one("SELECT COUNT(*) n FROM deal_alert WHERE seen_at IS NULL"))["n"]   # COUNT: always a row
+        return {"deals": rows, "unseen": n}
+
+    def mark_deals_seen(self, keys: list[str] | None, clock, shown: int) -> None:
+        """Mark seen (at clock()) the deals with these keys (at most 1000), or without keys the newest `shown`."""
+        if keys is None:
+            self.repo.conn.execute(
+                "UPDATE deal_alert SET seen_at=? WHERE seen_at IS NULL AND alert_key IN "
+                f"(SELECT alert_key FROM deal_alert ORDER BY created_at DESC LIMIT {int(shown)})", (clock(),))
+            return
+        for i in range(0, min(len(keys), 1000), 400):
+            part = keys[i:i + 400]
+            self.repo.conn.execute(f"UPDATE deal_alert SET seen_at=? WHERE seen_at IS NULL AND alert_key IN "
+                                   f"({','.join('?' * len(part))})", (clock(), *part))
+
+    def add_test_deal(self, now: int):
+        return self.repo.conn.execute(
+            "INSERT OR REPLACE INTO deal_alert (alert_key, kind, title, detail, created_at) "
+            "VALUES ('test','test','Test alert','Notifications from Gold Intel are working.',?)", (now,))
+
+    def follow_guide_source(self, source_key: str, follow: bool) -> None:
+        self.repo.conn.execute("UPDATE guide_source SET follow=? WHERE source_key=?", (1 if follow else 0, source_key))
+
+    def add_content_event(self, name: str, day: int, categories: str, note: str | None, created_at: int,
+                          recurs: str | None) -> None:
+        self.repo.conn.execute("INSERT INTO content_event (name, day, categories, note, source, created_at, recurs) "
+                               "VALUES (?,?,?,?,?,?,?)", (name, day, categories, note, "you", created_at, recurs))
+
+    def delete_content_event(self, event_id: int) -> None:
+        """Your own events only: the built-in ones (with a key) stay."""
+        self.repo.conn.execute("DELETE FROM content_event WHERE event_id=? AND key IS NULL", (event_id,))
 
 
 def _copy_trust(rows: list[dict], by_key: dict, key) -> None:
