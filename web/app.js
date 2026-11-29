@@ -4327,7 +4327,7 @@ route("guides", "Gold Guides", async () => {
   function addLinkForm() {
     const url = h("input", { type: "text", placeholder: "https://… (video or article)", style: { width: "100%" } });
     const title = h("input", { type: "text", placeholder: "Title (optional)", style: { width: "100%", marginTop: "6px" } });
-    return h("form", { onsubmit: async (e) => { e.preventDefault(); try { await post("/api/guides/link", { url: url.value, title: title.value }); url.value = title.value = ""; toast("Added to Saved."); load(); } catch (err) { toast(err.message); } } },
+    return h("form", { onsubmit: async (e) => { e.preventDefault(); try { const g = await post("/api/guides/link", { url: url.value, title: title.value }); url.value = title.value = ""; toast(g.already ? `Already in your guides: “${g.title}” (it's in Saved).` : "Added to Saved."); load(); } catch (err) { toast(err.message); } } },
       url, title, h("button", { class: "primary", style: { marginTop: "6px" } }, "Add"));
   }
 

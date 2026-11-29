@@ -356,3 +356,21 @@ def test_addon_export_round_trip_gear(tmp_path):
     from goldintel.gear.upgrades import upgrades
     cid = repo.one("SELECT character_id FROM character")["character_id"]
     assert upgrades(svc, cid, None)["character"]["spec"] == "Fire"
+
+
+def test_discount_filter_runs_before_the_per_slot_quota(tmp_path, monkeypatch):
+    """GB-181 / GAP-006: rows the 'below typical price' filter removes used up the slot's MAX_PER_SLOT
+    places, so a slot whose best rows aren't discounted showed nothing though a discounted upgrade existed."""
+    from goldintel.gear import upgrades as up
+    path, cid = _world(tmp_path)
+    app = App(path, clock=lambda: NOW)
+    rows = app.dispatch("GET", "/api/upgrades", {"character_id": str(cid)}, b"")["rows"]
+    slot16 = [x for x in rows if x["slot"] == 16]
+    assert len(slot16) >= 2
+    last = slot16[-1]["item_key"]                                     # ranked last in the slot: the only discounted one
+    monkeypatch.setattr(up, "typical_price", lambda svc, m, key, today: {
+        "value": 10 ** 9 if key == last else 1, "basis": "test", "days": 10})
+    monkeypatch.setattr(up, "MAX_PER_SLOT", 1)
+    r = app.dispatch("GET", "/api/upgrades", {"character_id": str(cid), "discount_only": "1"}, b"")
+    assert [x["item_key"] for x in r["rows"] if x["slot"] == 16] == [last]
+    assert r["excluded"]["not below its typical price"] >= len(slot16) - 1

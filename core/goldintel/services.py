@@ -1524,14 +1524,26 @@ class Services:
         if not re.match(r"^https://", url):
             raise ValueError("link must start with https://")
         vid = video_id(url)
-        gid = f"yt:{vid}" if vid else "web:" + re.sub(r"[^a-z0-9]+", "-", url.lower())[8:90]
+        # GB-180 / SVC-005: the id was a slug cut to [8:90] (2 host characters lost, the rest past 90 ignored,
+        # '_' == '-'), so page 2 of a forum thread collided with page 1 and INSERT OR IGNORE dropped it while
+        # the call returned page 1 as if saved. Now: a readable slug plus a hash of the whole URL.
+        import hashlib
+        slug = re.sub(r"[^a-z0-9]+", "-", re.sub(r"^https://(www\.)?", "", url.lower())).strip("-")[:60]
+        gid = f"yt:{vid}" if vid else f"web:{slug}-{hashlib.sha1(url.encode('utf-8')).hexdigest()[:10]}"
+        old = self.repo.one("SELECT * FROM guide WHERE guide_id=? OR (url=? AND origin='user')", (gid, url))
+        if old is not None:
+            # already in the library (yours, or a curated guide with this video): say so, and save it if it isn't
+            if old["user_state"] in (None, "new"):
+                self.repo.conn.execute("UPDATE guide SET user_state='saved' WHERE guide_id=?", (old["guide_id"],))
+                self.repo.commit()
+            return {**self.repo.one("SELECT * FROM guide WHERE guide_id=?", (old["guide_id"],)), "already": True}
         title = (title or "").strip() or url
         self.repo.conn.execute(
-            """INSERT OR IGNORE INTO guide (guide_id, kind, title, url, category, status, details_json, origin, added_at,
-                                            user_state) VALUES (?,?,?,?,?,'unreviewed','{}','user',?,'saved')""",
+            """INSERT INTO guide (guide_id, kind, title, url, category, status, details_json, origin, added_at,
+                                  user_state) VALUES (?,?,?,?,?,'unreviewed','{}','user',?,'saved')""",
             (gid, "video" if vid else "article", title[:300], url, category or guess_category(title), self.clock()))
         self.repo.commit()
-        return self.repo.one("SELECT * FROM guide WHERE guide_id=?", (gid,))
+        return {**self.repo.one("SELECT * FROM guide WHERE guide_id=?", (gid,)), "already": False}
 
     # ── farming routes ──────────────────────────────────────────────────────
     def _valuer(self, market_id):

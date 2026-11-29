@@ -146,3 +146,66 @@ def test_status_carries_the_last_scheduled_sync(app, tmp_path, monkeypatch):
     st = app.dispatch("GET", "/api/status", {"full": "0"}, b"")
     assert st["last_scheduled_sync"]["error"] == "401 invalid client" and st["last_scheduled_sync"]["at"]
     SQLiteRepository(app.db_path).close()
+
+
+# ── A.6: guides ────────────────────────────────────────────────────────────────────────
+def test_guide_links_get_unique_ids_and_a_second_save_is_not_dropped(app):
+    """GB-180 / SVC-005 (r03_guide_link_ids.py)."""
+    s = app.services()
+    a = s.add_guide_link("https://forum.example.com/t/gold-guide?page=1", "Page one", None)
+    b = s.add_guide_link("https://forum.example.com/t/gold-guide?page=2", "Page two", None)
+    assert a["guide_id"] != b["guide_id"] and b["title"] == "Page two" and not b["already"]
+    long = "https://www.wowhead.com/classic/guide/professions/making-gold-with-alchemy-and-herbalism-in-classic-era-"
+    c, d = s.add_guide_link(long + "part-1", "Part 1", None), s.add_guide_link(long + "part-2", "Part 2", None)
+    assert c["guide_id"] != d["guide_id"] and d["title"] == "Part 2"
+    e, f = s.add_guide_link("https://a.com/x_y", "x_y", None), s.add_guide_link("https://a.com/x-y", "x-y", None)
+    assert e["guide_id"] != f["guide_id"] and f["title"] == "x-y"
+    assert a["guide_id"].startswith("web:forum-example-com-t-gold-guide")        # host no longer cut
+    again = s.add_guide_link("https://forum.example.com/t/gold-guide?page=2", "dup", None)
+    assert again["already"] and again["guide_id"] == b["guide_id"] and again["title"] == "Page two"
+    n = s.repo.one("SELECT COUNT(*) n FROM guide WHERE origin='user'")["n"]
+    assert n == 6
+
+
+def test_guide_link_to_a_curated_video_saves_it(app):
+    from goldintel.guides import service
+    s = app.services()
+    service.load_library(s.repo)
+    g = s.repo.one("SELECT guide_id, url FROM guide WHERE guide_id LIKE 'yt:%' LIMIT 1")
+    s.repo.conn.execute("UPDATE guide SET user_state='new' WHERE guide_id=?", (g["guide_id"],))
+    r = s.add_guide_link(g["url"], None, None)
+    assert r["already"] and r["user_state"] == "saved" and r["guide_id"] == g["guide_id"]
+
+
+@pytest.mark.parametrize("title,copper", [
+    ("Make 300 gold per hour in WoW Forever", 3_000_000),
+    ("1,200 gold/hr Forever farm", 12_000_000),          # was 200g
+    ("10000g/h WoW Forever?!", 100_000_000),             # was nothing
+    ("1.5k gold an hour forever", 15_000_000),           # was nothing
+    ("Top 10 farms", None), ("9999999 gold per hour lol", None)])
+def test_claimed_gph_from_titles(title, copper):
+    """GB-182 / GAP-007 (g08_guides.py)."""
+    from goldintel.guides.service import claimed_gph
+    assert claimed_gph(title) == copper
+
+
+def test_curated_library_corrections_reach_an_existing_db(app):
+    """GB-190 / GAP-014: url, published_at, source_key and kind were never updated by the upsert."""
+    from goldintel.guides import service
+    s = app.services()
+    service.load_library(s.repo)
+    g = s.repo.one("SELECT guide_id, url, source_key, kind, published_at FROM guide WHERE origin='curated' LIMIT 1")
+    s.repo.conn.execute("UPDATE guide SET url='https://old.example/x', published_at=1, kind='article_old' WHERE guide_id=?",
+                        (g["guide_id"],))
+    s.repo.commit()
+    service.load_library(s.repo)
+    now = s.repo.one("SELECT url, source_key, kind, published_at FROM guide WHERE guide_id=?", (g["guide_id"],))
+    assert dict(now) == {k: g[k] for k in ("url", "source_key", "kind", "published_at")}
+
+
+def test_blizzard_non_divisible_stack_is_floored():
+    """GB-191: the comment now says what happens (floored, not flagged); pin the behaviour."""
+    from goldintel.ingest.parsers import parse_blizzard_house
+    raw = json.dumps({"auctions": [{"id": 1, "item": {"id": 5}, "quantity": 3, "buyout": 100, "time_left": "SHORT"}]}).encode()
+    out = parse_blizzard_house(raw)
+    assert out.observations[0].unit_buyout == 33 and not out.rejections
