@@ -33,10 +33,12 @@ local function appURL(path)
   return base .. "/#/" .. path
 end
 
--- my index in sec.chars (by name; realms are often not recorded), or nil
+-- my index in sec.chars, or nil: by GUID when the app sent one, else the bare name ("Name Surname" /
+-- "Name-Realm" -> name; realms are often not recorded) (GB-031)
 local function myIndex(sec)
-  local me = UnitName and UnitName("player")
-  for i, c in ipairs(sec and sec.chars or {}) do if c.n == me then return i end end
+  for i, c in ipairs(sec and type(sec.chars) == "table" and sec.chars or {}) do
+    if type(c) == "table" and ns.isMyCharacter(c.n, c.g) then return i end
+  end
   return nil
 end
 

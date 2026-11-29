@@ -272,11 +272,10 @@ end
 function ns.materialsToSend()
   local mp = D.ok() and type(GoldIntelData.mailPlan) == "table" and GoldIntelData.mailPlan
   if not mp or type(mp.items) ~= "table" then return {} end
-  local me = UnitName and UnitName("player")
   local book = sentBook(mp.id)
   local by, order = {}, {}
   for _, it in ipairs(mp.items) do
-    if it.to and it.to ~= me then
+    if it.to and not ns.isMyCharacter(it.to, it.g) then           -- "Name Surname" is still me (GB-031)
       local left = (it.q or 0) - (book.sent[it.to .. ":" .. it.id] or 0)
       local have = 0
       for _, st in ipairs(bagStacks(it.id)) do have = have + st.count end
@@ -320,10 +319,10 @@ function ns.sendNextMaterials()
     end
     if n == 0 then prep = nil; return setStatus("Nothing is attached any more (items locked or moved?). Press Send to try again.") end
     local subject = "Gold Intel: crafting materials"
-    if SendMailNameEditBox then SendMailNameEditBox:SetText(prep.to) end
+    if SendMailNameEditBox then SendMailNameEditBox:SetText(ns.mailName(prep.to)) end
     if SendMailSubjectEditBox then SendMailSubjectEditBox:SetText(subject) end
     pending = { to = prep.to, items = items, plan = prep.plan, readBack = now ~= nil }
-    local to = prep.to
+    local to = ns.mailName(prep.to)                     -- the game's name, without the app's surname (GB-031)
     prep = nil
     local ok = pcall(SendMail, to, subject, "")
     if not ok then pending = nil; return setStatus("Couldn't send the mail.") end

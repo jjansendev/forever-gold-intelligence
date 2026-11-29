@@ -124,6 +124,29 @@ function ns.char()
   return GoldIntelDB.characters[ns.charKey()]
 end
 
+-- Character identity in what the app sends (GB-031): the app may name a character "Name Surname"
+-- (the game's name plus its suffix) or "Name-Realm"; character names hold neither a space nor a
+-- hyphen. Same rule as TabAuctions' TA.isMine: the GUID when the app sent one, else the bare name.
+function ns.bareCharName(n)
+  if type(n) ~= "string" or n == "" or ns.isSecret(n) then return nil end
+  return string.lower(n:match("^[^%-%s]+") or n)
+end
+
+-- the name to type into the mail recipient box: without the surname, keeping a "-Realm"
+function ns.mailName(n)
+  if type(n) ~= "string" then return n end
+  return n:match("^(%S+)") or n
+end
+
+-- is (name, guid) this character? guid wins when both sides have one
+function ns.isMyCharacter(name, guid)
+  local key = ns.charKey and ns.charKey()
+  if type(guid) == "string" and guid ~= "" and type(key) == "string" and key:find("^Player%-") then return guid == key end
+  local okN, un = pcall(UnitName, "player")
+  local me = ns.bareCharName(okN and un or nil)
+  return me ~= nil and ns.bareCharName(name) == me
+end
+
 ns.on("ADDON_LOADED", function(_, name)
   if name ~= ADDON then return end
   GoldIntelDB = GoldIntelDB or {}
