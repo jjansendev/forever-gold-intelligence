@@ -470,9 +470,10 @@ def before_migrate(repo) -> dict | None:
         st = read_status(path)
         pending = False                               # numbered migrations still to run (GI-022)
         try:
-            from .db.repository import LATEST_VERSION
-            row = repo.conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
-            pending = row is not None and row[0] is not None and row[0] < LATEST_VERSION
+            from .db.repository import MIGRATIONS
+            done = {r[0] for r in repo.conn.execute("SELECT version FROM schema_migrations")}
+            # any step not recorded, not just "MAX(version) < latest": a gap below the newest also counts
+            pending = bool(done) and any(v not in done for v, *_ in MIGRATIONS)
         except Exception as exc:  # noqa: BLE001 - no schema_migrations table yet: the fingerprint decides
             log.warning("backup: schema_migrations unreadable; the fingerprint decides: %s", exc)
         if st.get("schema_fingerprint") == fp and not pending:

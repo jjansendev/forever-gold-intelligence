@@ -60,6 +60,6 @@ def shift_ages(o, add_s: int, _depth: int = 0):
         age = out.get("age", out.get("age_s"))
         flags = out.get(flags_k)
         if (out.get(basis_k) == "live" and _num(age) and isinstance(flags, list) and "stale" not in flags
-                and age > _stale_after_s(out)):
+                and float(age) > _stale_after_s(out)):   # type: ignore[arg-type]
             out[flags_k] = flags + ["stale"]
     return out

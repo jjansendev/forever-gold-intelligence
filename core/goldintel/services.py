@@ -1537,14 +1537,14 @@ class Services:
             if old["user_state"] in (None, "new"):
                 self.repo.conn.execute("UPDATE guide SET user_state='saved' WHERE guide_id=?", (old["guide_id"],))
                 self.repo.commit()
-            return {**self.repo.one("SELECT * FROM guide WHERE guide_id=?", (old["guide_id"],)), "already": True}
+            return {**(self.repo.one("SELECT * FROM guide WHERE guide_id=?", (old["guide_id"],)) or {}), "already": True}
         title = (title or "").strip() or url
         self.repo.conn.execute(
             """INSERT INTO guide (guide_id, kind, title, url, category, status, details_json, origin, added_at,
                                   user_state) VALUES (?,?,?,?,?,'unreviewed','{}','user',?,'saved')""",
             (gid, "video" if vid else "article", title[:300], url, category or guess_category(title), self.clock()))
         self.repo.commit()
-        return {**self.repo.one("SELECT * FROM guide WHERE guide_id=?", (gid,)), "already": False}
+        return {**(self.repo.one("SELECT * FROM guide WHERE guide_id=?", (gid,)) or {}), "already": False}
 
     # ── farming routes ──────────────────────────────────────────────────────
     def _valuer(self, market_id):

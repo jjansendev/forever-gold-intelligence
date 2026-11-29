@@ -80,7 +80,8 @@ def _float(q: dict, k: str, default=None):
 
 def _item_key(q: dict, field: str = "item") -> str:
     k = str(q.get("item") or "")
-    if not re.match(r"^[0-9]{1,19}(?:\|[\w:.;=,-]+)?$", k, re.ASCII) or int(re.match(r"\d+", k).group()) > SQLITE_MAX:
+    m = re.match(r"^([0-9]{1,19})(?:\|[\w:.;=,-]+)?$", k, re.ASCII)
+    if not m or int(m.group(1)) > SQLITE_MAX:
         raise ApiError(400, f"{field} must be an item id", field)
     return k
 
@@ -2202,10 +2203,12 @@ def make_handler(app: App, token: str | None, local_only: bool = True, auth="aut
                     seen_at = float(self.headers.get("X-GI-Seen") or "") / 1000
                 except ValueError:
                     seen_at = None
-                app.local.built_at = None
+                loc = getattr(app, "local", None)
+                if loc is not None:
+                    loc.built_at = None
                 out = app.dispatch(method, path, q, body, seen_at=seen_at)
                 data = json.dumps(out, default=str).encode()
-                built = getattr(app.local, "built_at", None)     # a cached page: when it was built (GB-039)
+                built = getattr(loc, "built_at", None)           # a cached page: when it was built (GB-039)
                 self._send(200, data, headers={"X-GI-Built-At": str(int(built * 1000))} if built else None)
                 App.note_timing(method, path, time.monotonic() - t0, len(data))
             except ApiError as e:
