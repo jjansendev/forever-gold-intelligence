@@ -105,6 +105,7 @@ class App:
         self._cache: "collections.OrderedDict" = collections.OrderedDict()   # LRU, bounded by bytes (GI-051)
         self._cache_sizes: dict = {}
         self._recent: "collections.OrderedDict" = collections.OrderedDict()
+        self._recent_at: dict = {}                       # key -> when the dashboard last asked (GB-049)
         self._inflight: dict = {}
         self._refreshing: set = set()
         self._lock = threading.RLock()                 # re-entrant: _store calls _touch under it (GB-110)
@@ -509,8 +510,10 @@ class App:
             with self._lock:                              # the warmer recomputes these after new data
                 self._recent[key] = (path, dict(query))
                 self._recent.move_to_end(key)
+                self._recent_at[key] = time.monotonic()
                 while len(self._recent) > 30:
-                    self._recent.popitem(last=False)
+                    old, _ = self._recent.popitem(last=False)
+                    self._recent_at.pop(old, None)
         fp = self._fingerprint(s)
         give_up = time.monotonic() + self.WAIT_MAX_S
         while True:
@@ -2346,7 +2349,14 @@ class CacheWarmer:
     MAX_DELAY_S = 30.0
     QUIET_S = 0.2
     MAX_YIELD_S = 60.0                  # a page waits at most this long for a busy dashboard
-    MAX_PAGES = 12
+    MAX_PAGES = 6                       # the most recent pages only (GB-049: up to 12 were rebuilt per batch)
+    RECENT_S = 30 * 60                  # ... that the dashboard asked for in the last half hour
+    # New price data must have SETTLED before pages are rebuilt for it (GB-049: every batch of a catch-up
+    # started a rebuild of every recent page, ~half a core after a restart): no new batch or rollup for
+    # SETTLE_S, or MAX_SETTLE_S after the first unsettled change at the latest. A save of yours changes no
+    # data, so it is rebuilt as soon as the dashboard is quiet.
+    SETTLE_S = 60.0
+    MAX_SETTLE_S = 600.0
 
     def __init__(self, app: "App", every_s: float = 10.0) -> None:
         self.app, self.every_s = app, every_s
@@ -2354,6 +2364,29 @@ class CacheWarmer:
         self._poked_at = 0.0
         self._first_poke = 0.0
         self.yielded_s = 0.0            # time spent waiting for the dashboard (shown in /api/perf)
+
+    def _data_key(self, s):
+        r = s.repo.one("SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b, "
+                       "(SELECT value FROM user_setting WHERE key='rollup_version') v")
+        return (r["b"], r["v"]) if r else None
+
+    def settled(self, s, now: float | None = None) -> bool:
+        """Whether the price data has been still for SETTLE_S (or has been changing for MAX_SETTLE_S)."""
+        now = time.monotonic() if now is None else now
+        key = self._data_key(s)
+        last = getattr(self, "_data_seen", None)
+        if last is None:                                 # first look (a fresh start): build at once
+            self._data_seen, self._data_changed, self._unsettled_since = key, now - self.SETTLE_S, None
+            return True
+        if key != last:
+            self._data_seen, self._data_changed = key, now
+            if self._unsettled_since is None:
+                self._unsettled_since = now
+        if now - self._data_changed >= self.SETTLE_S or (
+                self._unsettled_since is not None and now - self._unsettled_since >= self.MAX_SETTLE_S):
+            self._unsettled_since = None
+            return True
+        return False
 
     def poke(self) -> None:
         now = time.monotonic()
@@ -2405,7 +2438,9 @@ class CacheWarmer:
         fp = self.app._fingerprint(s)
         n = 0
         with self.app._lock:
-            todo = list(self.app._recent.items())
+            t_now = time.monotonic()                     # pages asked for recently (seeded ones count as now)
+            todo = [(k, v) for k, v in self.app._recent.items()
+                    if t_now - self.app._recent_at.get(k, t_now) <= self.RECENT_S]
         wp = self.app.warm_process
         state, handler = self._yield_handler()
         conn = getattr(s.repo, "conn", None)
@@ -2439,6 +2474,8 @@ class CacheWarmer:
         def once() -> None:
             t = time.monotonic()
             y0 = self.yielded_s
+            if not self.settled(self.app.services()):
+                return                                   # new data is still arriving: wait (GB-049)
             n = self.run_once()
             if n:
                 log.info("pre-built %s page(s) in %.1fs (%.1fs of it waiting for the dashboard)", n,
