@@ -862,9 +862,9 @@ route("item", "Item market analysis", async (key) => {
             check: (x) => parseMoney(x) ? null : "Couldn't read that price. Use e.g. 1g 20s or 12000 (copper)." }], "Add to cart");
         if (!v) return;
         const price = a.live && a.market_value ? a.market_value : null;
-        Cart.add({ group: "item", id: +String(key).split(":")[0], name: a.name || m.name, q: Math.round(+v.q), max: parseMoney(v.max), from: houseOf(state.market), to: "", sell: a.hist_median_30d || 0,
+        Cart.add({ group: "item", id: baseId(key), name: a.name || m.name, q: Math.round(+v.q), max: parseMoney(v.max), from: houseOf(state.market), to: "", sell: a.hist_median_30d || 0,
           ...(price ? { price, seen: a.observed_at } : {}) });
-        toast("Added to the cart");
+        if (await Cart.lastAdd) toast("Added to the cart");
       } }, "+ Cart")),
     h("p", { class: "note" }, d.signal.explanation, " ", trustBadge(d.signal, { conf: d.signal.confidence, quote: d.sell_quote || null })),
     d.buy_quote || d.sell_quote ? h("div", { class: "grid g2" },
@@ -978,7 +978,7 @@ route("swing", "Swing Trades", async () => {
           { key: "model", label: "Model", render: (r) => r.model === "reversion" ? `reverts (½ in ${r.half_life_days ?? "?"}d)` : "trend" },
           { key: "skill", label: "Beat naive by", num: true, sortVal: (r) => r.backtest.skill, render: (r) => `${Math.round((1 - r.backtest.skill) * 100)}%` },
           { key: "data_as_of", label: "Data", render: (r) => fresh(r.data_as_of) },
-          { key: "cart", label: "", render: (r) => Cart.button({ group: "swing", id: +r.item_key, name: r.name, q: r.units, max: r.buy_below, from: houseOf(state.market), to: houseOf(state.market), sell: r.expected_sell, why: `sell in ${d.horizon_days}d`,
+          { key: "cart", label: "", render: (r) => Cart.button({ group: "swing", id: baseId(r.item_key), name: r.name, q: r.units, max: r.buy_below, from: houseOf(state.market), to: houseOf(state.market), sell: r.expected_sell, why: `sell in ${d.horizon_days}d`,
             price: r.avg_cost, ...(r.units ? { profit: r.expected_profit / r.units } : {}) }) }],
           d.opportunities, { id: "swing", trust: true, sort: { key: "expected_profit", asc: false },
             detail: (r) => `Buy up to ${r.units} at or below ${moneyText(r.buy_below)} (avg ${moneyText(r.avg_cost)}), list in ${d.horizon_days} day(s) near ${moneyText(r.expected_sell)}.\n`
@@ -1655,7 +1655,7 @@ route("flips", "Flipping Opportunities", async () => {
           { key: "est_days_to_sell", label: "Days to sell*", num: true, render: (r) => r.est_days_to_sell ?? "n/a" },
           { key: "liquidity", label: "Liquidity" }, { key: "risk", label: "Risk" },
           realisedCol((r) => real.items[+String(r.item_key).split(/[|:]/)[0]], "flip"),
-          { key: "cart", label: "", render: (r) => Cart.button({ group: "flip", id: +r.item_key, name: r.name, q: r.units_available, max: r.buy_below, from: houseOf(state.market), to: houseOf(state.market), sell: r.expected_resale_unit,
+          { key: "cart", label: "", render: (r) => Cart.button({ group: "flip", id: baseId(r.item_key), name: r.name, q: r.units_available, max: r.buy_below, from: houseOf(state.market), to: houseOf(state.market), sell: r.expected_resale_unit,
             ...(r.units_available ? { price: r.acquisition_cost / r.units_available, profit: r.expected_net_profit / r.units_available, seen: r.data_as_of } : {}) }) }],
           rows, { id: "flips", trust: true, sort: { key: "expected_net_profit", asc: false }, detail: (r) => r.explanation.join("\n") + "\n\nAssumptions:\n- " + r.assumptions.join("\n- "),
             empty: "No opportunities with current data. Strategies need several days of history and fresh scans." }));
@@ -1747,7 +1747,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
     let top = 0, acc = 0;
     for (const [u, q] of (o.tiers || []).slice().sort((a, b) => a[0] - b[0])) { top = u; acc += q; if (acc >= units) break; }
     if (top) max = Math.min(max, Math.ceil(top * 1.05));
-    return Cart.button({ group: "cross", id: +o.item_key, name: o.name, q: units, max, from, to, sell: o.sell_unit, ...crossPrice(o) }); };
+    return Cart.button({ group: "cross", id: baseId(o.item_key), name: o.name, q: units, max, from, to, sell: o.sell_unit, ...crossPrice(o) }); };
   const scanLine = (label, s) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
     h("span", {}, label), s ? fresh(s.observed_at, 6) : h("span", { class: "pill bad" }, "never scanned"));
   async function load() {
@@ -1833,14 +1833,14 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
             let n = 0;
             for (const r of p.rows) {
               const [from, to] = r.direction.split(" -> ");
-              const c = Cart.items.find((x) => x.group === "cross" && String(x.id) === String(r.item_key) && x.from === from && x.to === to);
+              const c = Cart.items.find((x) => x.group === "cross" && String(x.id) === String(baseId(r.item_key)) && x.from === from && x.to === to);
               if (c) { c.q = r.units; c.max = r.max_buy; n++; }
             }
             Cart.save(false); toast(`Cart updated: ${n} item${n === 1 ? "" : "s"} set to this plan. Items the plan didn't fund keep their quantity.`);
           } }, "Set cart to this plan")
           : h("button", { class: "primary", onclick: () => {
             const adds = p.rows.map((r) => { const o = d.opportunities.find((x) => x.item_key === r.item_key && x.direction === r.direction); if (!o) return null;
-              const [from, to] = o.direction.split(" -> "); return { group: "cross", id: +o.item_key, name: o.name, q: r.units, max: r.max_buy, from, to, sell: o.sell_unit, ...crossPrice(o) }; }).filter(Boolean);
+              const [from, to] = o.direction.split(" -> "); return { group: "cross", id: baseId(o.item_key), name: o.name, q: r.units, max: r.max_buy, from, to, sell: o.sell_unit, ...crossPrice(o) }; }).filter(Boolean);
             Cart.addMany(adds); toast(`Added ${adds.length} item${adds.length === 1 ? "" : "s"} to the cart`);
           } }, "Add whole plan to cart")) : null) : null;
       out.replaceChildren(houses, questNote, planCard,
@@ -1908,31 +1908,75 @@ const HOUSE_NAME = { neutral: "Neutral", alliance: "Alliance", horde: "Horde", v
 const houseOf = (m) => { const x = String(m || "").match(/\.(alliance|horde|neutral)$/); if (x) return x[1];
   // Blizzard-numbered houses (forever.us.house-110): the market table knows their faction
   const mk = ((state.status && state.status.markets) || []).find((k) => k.market_id === m);
-  return mk && HOUSE_NAME[mk.faction] && mk.faction !== "vendor" ? mk.faction : "horde"; };
+  // unknown (status not loaded yet, provisional house): null, and the cart refuses the line with a
+  // message instead of filing it under Horde (GB-069)
+  return mk && HOUSE_NAME[mk.faction] && mk.faction !== "vendor" ? mk.faction : null; };
+// the base item id of an item key: "9974|bz:12760;" (a variant) -> 9974 (GB-036); null when there's none
+const baseId = (key) => { const n = +String(key ?? "").split(/[|:]/)[0]; return Number.isInteger(n) && n > 0 ? n : null; };
 const Cart = {
   items: [], loaded: false, sent: null, _subs: new Set(),
+  // What this page holds from the app (decision 2, GB-004): the keys it loaded (seen), the cart revision
+  // they're from (rev) and each line as the app had it (base), so a save can say which lines it changed.
+  // The app deletes only seen lines the page left out: a failed load (nothing seen) or a line the game
+  // added after the page opened is never deleted by this page's save.
+  seen: new Set(), rev: null, base: new Map(), _saving: 0,
+  EDIT_FIELDS: ["group", "id", "name", "q", "max", "from", "to", "sell", "why", "price", "seen", "profit", "added", "market"],
+  sig(c) { return JSON.stringify(this.EDIT_FIELDS.map((f) => c[f] ?? null)); },
+  adopt(r) {
+    this.items = r.items || [];
+    this.seen = new Set(this.items.map((c) => c.k));
+    this.base = new Map(this.items.map((c) => [c.k, this.sig(c)]));
+    if (r.rev !== undefined) this.rev = r.rev;
+    this.loaded = true; this.loadFailed = false;
+  },
+  edited() { return this.items.filter((c) => this.base.get(c.k) !== this.sig(c)).map((c) => c.k); },
+  dirty() { return !!this.unsaved || this.edited().length > 0 || [...this.seen].some((k) => !this.items.some((c) => c.k === k)); },
   key() { return "c" + Date.now().toString(36) + Math.floor(Math.random() * 46656).toString(36); },
   same(a, b) { return a.group === b.group && +a.id === +b.id && a.from === b.from && (a.to || "") === (b.to || "") && (a.why || "") === (b.why || ""); },
   find(e) { return this.items.find((c) => this.same(c, e)); },
   // An edit the app couldn't save (busy database, app restarting, offline) is kept in this browser
-  // (gi.cart.unsaved) and saved again by itself, also after a reload (GI-080). It wins over the
-  // app's copy because it is the newer edit.
+  // (gi.cart.unsaved, with the keys it had seen) and saved again by itself, also after a reload (GI-080).
+  // It wins over the app's copy for the lines it changed because it is the newer edit.
   async load() {
     const unsaved = store.get("cart.unsaved", null);
-    try { const r = await api("/api/cart"); this.items = r.items || []; this.loaded = true; } catch { /* ignore */ }
-    if (unsaved && Array.isArray(unsaved.items)) { this.items = unsaved.items; this.changed(); this.save(false); return; }
+    try { this.adopt(await api("/api/cart")); }
+    catch {
+      // not loaded: nothing is seen, so a save can't delete anything; try again shortly (APP-003)
+      this.loadFailed = true;
+      clearTimeout(this._reload); this._reload = setTimeout(() => { if (!this.loaded) this.load(); }, 5000);
+    }
+    if (unsaved && Array.isArray(unsaved.items)) {
+      this.items = unsaved.items;
+      if (Array.isArray(unsaved.seen)) this.seen = new Set(unsaved.seen.filter((k) => this.seen.has(k) || !this.loaded));
+      else this.seen = new Set();      // stored by an older page: merge only, delete nothing
+      if (unsaved.base) this.base = new Map(Object.entries(unsaved.base).filter(([k]) => !this.loaded || this.base.has(k)));
+      this.changed(); this.save(false); return;
+    }
     this.changed();
   },
   _retry: null, _retryN: 0,
+  // Resolves to true when every line the page sent is in the app's cart; lines the app couldn't store
+  // are named in a message, never shown as added (GB-036).
   async save(send) {
     if (send) { this.sending = true; this.sent = null; this.changed(); }
     const since = Date.now() - 2000;
     clearTimeout(this._retry);
     const mine = this.items;
+    const body = { items: mine, seen: [...this.seen], edited: this.edited(), send: !!send, market: state.market };
+    if (this.rev !== null) body.base_rev = this.rev;
+    let ok = false;
+    this._saving++;
     try {
-      const r = await post("/api/cart", { items: mine, send: !!send, market: state.market });
-      if (this.items === mine) this.items = r.items;      // an edit made meanwhile is saved by its own call
+      const r = await post("/api/cart", body);
+      if (this.items === mine) this.adopt(r);      // an edit made meanwhile is saved by its own call
+      else {                                        // keep that edit; learn which of the sent lines the app stored
+        const sentK = new Set(mine.map((c) => c.k));
+        for (const c of r.items || []) if (sentK.has(c.k)) { this.seen.add(c.k); if (this.base.get(c.k) === undefined) this.base.set(c.k, this.sig(c)); }
+      }
       store.set("cart.unsaved", null); this._retryN = 0; this.unsaved = false;
+      const dropped = r.dropped || [];
+      ok = !dropped.length;
+      if (dropped.length) toast(`Not in the cart: ${dropped.slice(0, 3).map((d) => `${d.name || "item"} (${d.why})`).join("; ")}${dropped.length > 3 ? ` and ${dropped.length - 3} more` : ""}`);
       if (send && !r.sending) { this.sending = false; this.sent = r.addon_data || { state: "disabled" }; }
       else if (send) this.waitForFile(since);
     } catch (e) {
@@ -1941,13 +1985,14 @@ const Cart = {
       const permanent = e.status >= 400 && e.status < 500 && ![401, 403, 408, 409, 429].includes(e.status);   // the app refused this cart: retrying won't help
       if (permanent) { store.set("cart.unsaved", null); toast("Couldn't save the cart: " + e.message); }
       else {
-        store.set("cart.unsaved", { at: Date.now(), items: this.items }); this.unsaved = true;
+        store.set("cart.unsaved", { at: Date.now(), items: this.items, seen: [...this.seen], base: Object.fromEntries(this.base) }); this.unsaved = true;
         const wait = Math.min(120_000, 5000 * 2 ** this._retryN++);
         this._retry = setTimeout(() => this.save(false), wait);
         toast((send ? "Couldn't send the cart: " : "Couldn't save the cart: ") + e.message + ` Your edit is kept in this browser and saved again in ${Math.round(wait / 1000)} s.`);
       }
-    }
+    } finally { this._saving--; }
     this.changed();
+    return ok;
   },
   // the app writes the file in the background; ask until it says it's done. Usually a second or two;
   // the very first send builds all the price data too (minutes on a big database)
@@ -1964,6 +2009,10 @@ const Cart = {
     this.changed();
   },
   put(e) {
+    // a line the app can't store is refused here with the reason, not shown as added (GB-036, GB-069)
+    const id = +e.id;
+    if (!Number.isInteger(id) || id <= 0) { toast(`Can't add ${e.name || "this item"} to the cart: no item id.`); return false; }
+    if (!e.from || e.to === null) { toast(`Can't add ${e.name || "this item"}: can't tell which house (Alliance, Horde or Neutral) this market is. Reload the page and try again.`); return false; }
     const have = this.find(e);
     const clean = { group: e.group, id: +e.id, name: e.name || "", q: Math.max(1, Math.round(e.q || 1)), max: Math.max(1, Math.round(e.max || 1)),
       from: e.from, to: e.to || "", sell: Math.round(e.sell || 0), why: (e.why || "").slice(0, 60), market: e.market || state.market || undefined };
@@ -1976,10 +2025,12 @@ const Cart = {
       delete have.check;
       Object.assign(have, clean);
     } else this.items.push({ k: this.key(), ...clean });
+    return true;
   },
-  add(e) { this.put(e); this.save(false); },
-  addMany(list) { list.forEach((e) => this.put(e)); this.save(false); },
-  remove(e) { this.items = this.items.filter((c) => !this.same(c, e)); this.save(false); },
+  // lastAdd: the save of the latest add (true when the app stored it), for a page that confirms it
+  add(e) { this.lastAdd = this.put(e) ? this.save(false) : Promise.resolve(false); return this.lastAdd; },
+  addMany(list) { const n = list.filter((e) => this.put(e)).length; return n ? this.save(false) : Promise.resolve(false); },
+  remove(e) { this.items = this.items.filter((c) => !this.same(c, e)); return this.save(false); },
   subscribe(fn) { this._subs.add(fn); },
   changed() {
     for (const fn of [...this._subs]) { if (fn.el && !fn.el.isConnected) { this._subs.delete(fn); continue; } fn(); }
@@ -2039,10 +2090,17 @@ function cartCard(onlyGroup) {
   let checking = false;
   async function recheck() {
     const th = Math.max(1, +threshold.value || 10); store.set("cart.threshold", th);
+    // unsaved edits are saved first; a re-check never replaces them with the app's copy (GB-070)
+    if (Cart.dirty() || Cart._saving) {
+      await Cart.save(false);
+      if (Cart.unsaved) { toast("Your cart changes aren't saved in the app yet: re-check prices after they are saved."); return; }
+    }
     checking = true; paint();
     try {
+      const before = Cart.items;
       const r = await post("/api/cart/recheck", { threshold: th / 100, market: state.market });
-      Cart.items = r.items;
+      if (Cart.items === before && !Cart.dirty()) Cart.adopt(r);
+      else for (const c of Cart.items) { const x = (r.items || []).find((y) => y.k === c.k); if (x && x.check) c.check = x.check; }
       toast(r.recheck.flagged ? `${r.recheck.flagged} line${r.recheck.flagged === 1 ? "" : "s"} need a look (marked)` : "Prices checked: nothing moved more than " + th + "%");
     } catch (e) { toast("Couldn't re-check: " + e.message); }
     checking = false; Cart.changed();
@@ -3656,28 +3714,35 @@ route("upgrades", "Upgrades for you", async () => {
 route("shopping", "Shopping List", async () => {
   if (!state.market) return noMarket();
   const recipes = await api("/api/recipe-names");
-  let list = store.get("shopping.list", []);
+  // the app's saved list is what the game shows: it is the source. This browser's copy is only a fallback
+  // when the app can't be read, and nothing is saved back until you edit the list (GB-018)
+  let list = store.get("shopping.list", []), craftOn = store.get("shopping.craft", true);
+  try {
+    const sv = await apiFetch("/api/shopping-saved");
+    if (sv && Array.isArray(sv.items)) { list = sv.items.map((w) => ({ rid: +w.rid, n: +w.n })); craftOn = sv.craft !== false; }
+  } catch { /* shown from this browser; saved to the app only after an edit */ }
   const pick = h("select", {}, h("option", { value: "" }, "Choose a recipe…"), ...recipes.map((r) => h("option", { value: r.recipe_id }, `${r.name} (${r.profession})`)));
   const qty = h("input", { type: "number", min: 1, value: 1, style: { width: "80px" } });
-  const craftChk = h("input", { type: "checkbox", checked: store.get("shopping.craft", true) });
+  const craftChk = h("input", { type: "checkbox", checked: craftOn });
   const listEl = h("div"), out = h("div");
   const rname = (id) => (recipes.find((r) => r.recipe_id === id) || {}).name || "recipe " + id;
   let saveTimer;
   const saveServer = () => {                  // the in-game AH panel shows this list too
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => apiFetch("/api/shopping-list/save", { method: "POST", body: JSON.stringify({ items: list, craft: craftChk.checked }) }).catch(() => {}), 800);
+    saveTimer = setTimeout(() => apiFetch("/api/shopping-list/save", { method: "POST", body: JSON.stringify({ items: list, craft: craftChk.checked }) })
+      .catch((e) => toast("Couldn't save the shopping list in the app (the game won't show this change yet): " + e.message)), 800);
   };
-  function paintList() {
+  // edited: the list changed by you (then saved to the app); painting it on open saves nothing
+  function paintList(edited) {
     store.set("shopping.list", list);
-    saveServer();
+    if (edited) saveServer();
     listEl.replaceChildren(...(list.length ? list.map((w, i) => h("div", { class: "row", style: { gap: "8px", margin: "4px 0", alignItems: "center" } },
-      h("input", { type: "number", min: 1, value: w.n, style: { width: "70px" }, onchange: (e) => { w.n = Math.max(1, +e.target.value || 1); paintList(); compute(); } }),
+      h("input", { type: "number", min: 1, value: w.n, style: { width: "70px" }, onchange: (e) => { w.n = Math.max(1, +e.target.value || 1); paintList(true); compute(); } }),
       h("span", {}, "× " + rname(w.rid)),
-      h("button", { onclick: () => { list.splice(i, 1); paintList(); compute(); } }, "Remove"))) : [h("div", { class: "empty" }, "Add the crafts you plan to make.")]));
+      h("button", { onclick: () => { list.splice(i, 1); paintList(true); compute(); } }, "Remove"))) : [h("div", { class: "empty" }, "Add the crafts you plan to make.")]));
   }
   async function compute() {
     store.set("shopping.craft", craftChk.checked);
-    saveServer();
     if (!list.length) { out.replaceChildren(); return; }
     out.replaceChildren(loading("Pricing materials…"));
     try {
@@ -3709,13 +3774,13 @@ route("shopping", "Shopping List", async () => {
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
   const add = () => { const rid = +pick.value; if (!rid) return; const n = Math.max(1, +qty.value || 1);
-    const ex = list.find((w) => w.rid === rid); if (ex) ex.n += n; else list.push({ rid, n }); paintList(); compute(); };
-  craftChk.addEventListener("change", compute);
-  paintList(); compute();
+    const ex = list.find((w) => w.rid === rid); if (ex) ex.n += n; else list.push({ rid, n }); paintList(true); compute(); };
+  craftChk.addEventListener("change", () => { saveServer(); compute(); });
+  paintList(false); compute();
   return h("div", { class: "grid" },
     h("div", { class: "toolbar" }, h("label", {}, "Recipe", pick), h("label", {}, "Times", qty), h("button", { class: "primary", onclick: add }, "Add"),
       h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" } }, craftChk, "Craft materials myself when cheaper"),
-      h("button", { onclick: () => { list = []; paintList(); compute(); } }, "Clear")),
+      h("button", { onclick: () => { list = []; paintList(true); compute(); } }, "Clear")),
     card("Planned crafts", listEl), out);
 });
 
@@ -4504,7 +4569,10 @@ route("settings", "Settings & Data", async () => {
       const path = fmt.value === "savedvariables" ? "/api/import/savedvariables" : `/api/import/observations?format=${fmt.value}&${mq()}${obsAt.value ? "&observed_at=" + Date.parse(obsAt.value) : ""}`;
       const r = await api(path, { method: "POST", body: buf, raw: true });
       msg.textContent = "Imported: " + JSON.stringify(r, (k, v) => (Array.isArray(v) && v.length > 5 ? v.slice(0, 5) : v));
-      state.status = null; state.chars = null;
+      // the markets the import made and each house's faction (new cart lines need it): fetched again now,
+      // not left null until a reload (GB-068); this page and its message stay on screen
+      state.chars = null; clientCacheClear();
+      api("/api/status?full=0").then((st) => { state.status = st; paintChrome(); }).catch(() => { state.status = null; });
     } catch (err) { msg.textContent = "Import failed: " + err.message; }
   }
   const tok = h("input", { type: "password", placeholder: "only if the server requires one", value: store.get("token", "") });

@@ -12,12 +12,22 @@ Atomic (GI-011, GI-023): the file is parsed completely first, then written in ON
 Helpers that commit on their own (write_batch, upsert_market, set_setting, ...) write into the
 import's transaction while it runs (_NoCommitConn).
 
+Poison records (GB-016): a value that can't be stored (a table where a name belongs, a number that
+isn't finite or doesn't fit in 64 bits, a key that can't be a key) is left out by the parser or the
+field helpers here. A record that still can't be imported is skipped alone: a section that raises a
+data error is run again record by record (each in its own savepoint, _rec), the bad records are
+counted (ImportReport.bad_records) and reported in the warnings and the in-game receipt, and the rest
+of the file imports and is acknowledged. Only database errors (locked, disk full) roll the whole import
+back; a section that fails even record by record does too (as before).
+
 Honest ack (GI-001): the addon deletes records the app acknowledged. The ack names the save it
 covers (t = savedAt) and the scans it did NOT store (skip); a failed import writes no ack, so the
 addon keeps everything for the next try.
 """
 from __future__ import annotations
 
+import contextvars
+import copy
 import json
 import logging
 import os
@@ -69,6 +79,9 @@ class ImportReport:
     older_ignored: dict = field(default_factory=dict)         # kind -> records older than what's stored
     ack: dict | None = None                                   # what the addon may now delete (None: nothing new)
     schema: int | None = None
+    cart_full: int = 0                                        # in-game cart additions refused: the app's cart was full
+    bad_records: dict = field(default_factory=dict)           # kind -> records skipped: unreadable fields (GB-016)
+    dropped_values: dict = field(default_factory=dict)        # values the parser left out (non-finite, > 64 bits, bad keys)
 
 
 def _ms(sec) -> int:
@@ -76,10 +89,74 @@ def _ms(sec) -> int:
 
 
 def _int(v, default=None):
+    """An integer that SQLite can store (64 bits), else default."""
     try:
-        return int(v)
-    except (TypeError, ValueError):
+        n = int(v)
+    except (TypeError, ValueError, OverflowError):
         return default
+    return n if -(2 ** 63) <= n < 2 ** 63 else default
+
+
+def _s(v, n: int = 200) -> str | None:
+    """A text field: a string (cut to n), a number as text, anything else (a table, true) left out."""
+    if isinstance(v, str):
+        return v[:n]
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return str(v)[:n]
+    return None
+
+
+def _region(v) -> str | None:
+    """A character's region as the addon wrote it ("us", "EU"...), or None when it isn't one."""
+    from ..markets import REGIONS
+    r = v.lower() if isinstance(v, str) else None
+    return r if r in REGIONS else None
+
+
+def _lst(v) -> list:
+    """A Lua array, or nothing: a scalar where a list belongs is skipped, not an error (GB-016)."""
+    try:
+        return as_list(v)
+    except TypeError:
+        return []
+
+
+_TX: contextvars.ContextVar = contextvars.ContextVar("goldintel_import_tx", default=None)
+
+
+class _Rec:
+    """One record of a section, in its own savepoint while the section runs record by record (after it
+    failed as a whole): a record that raises a data error is rolled back alone, counted and reported."""
+    __slots__ = ("kind", "sp")
+
+    def __init__(self, kind: str) -> None:
+        self.kind, self.sp = kind, None
+
+    def __enter__(self):
+        tx = _TX.get()
+        if tx is not None and tx.isolate:
+            tx.n += 1
+            self.sp = f"gi_r{tx.n}"
+            tx.real.execute(f"SAVEPOINT {self.sp}")
+        return self
+
+    def __exit__(self, et, e, tb) -> bool:
+        if self.sp is None:
+            return False
+        tx = _TX.get()
+        if et is None:
+            tx.real.execute(f"RELEASE {self.sp}")
+            return False
+        tx.real.execute(f"ROLLBACK TO {self.sp}")
+        tx.real.execute(f"RELEASE {self.sp}")
+        if not issubclass(et, Exception) or issubclass(et, sqlite3.OperationalError):
+            return False                          # locked / disk full / interrupted: the whole import stops
+        object.__setattr__(tx.proxy, "rolled_back", False)
+        tx.bad(self.kind, e)
+        return True
+
+
+_rec = _Rec
 
 
 def _t_ms(v) -> int | None:
@@ -158,18 +235,27 @@ class _Atomic:
         self.proxy = _NoCommitConn(self.real)
         self.n = 0
         self.failed: list[str] = []
+        self.isolate = False                      # True while a failed section is run again record by record
+
+    def bad(self, kind: str, e: BaseException) -> None:
+        n = self.rep.bad_records.get(kind, 0) + 1
+        self.rep.bad_records[kind] = n
+        if n <= 3:
+            log.warning("import: skipped a %s record: %s: %s", kind, type(e).__name__, str(e)[:200])
 
     def begin(self) -> None:
         if self.real.in_transaction:
             self.real.commit()
         self.real.execute("BEGIN IMMEDIATE")          # the write lock now, not half-way through the file
         self.repo.conn = self.proxy
+        self._tok = _TX.set(self)
 
     def section(self, name: str, fn, *args, scan: bool = False) -> bool:
         """Run fn in a savepoint. A scan that raises is rolled back alone (False: skipped and reported);
         any other section that raises aborts the whole import (ImportSectionError names it)."""
         self.n += 1
         sp = f"gi_s{self.n}"
+        snap = copy.deepcopy(self.rep.__dict__) if not scan and not self.isolate else None
         self.real.execute(f"SAVEPOINT {sp}")
         object.__setattr__(self.proxy, "rolled_back", False)
         try:
@@ -180,6 +266,18 @@ class _Atomic:
             raise                                     # locked / disk full / I-O: the whole import is retried
         except Exception as e:  # noqa: BLE001 - one bad scan must not cost the rest
             msg = f"{type(e).__name__}: {e}"[:300]
+            if not scan and not self.isolate:
+                # a data error somewhere in this section: undo it and run it again record by record, so
+                # only the bad records are skipped (GB-016); the report is put back as it was before
+                self.real.execute(f"ROLLBACK TO {sp}")
+                self.real.execute(f"RELEASE {sp}")
+                self.rep.__dict__.update(copy.deepcopy(snap))
+                log.warning("import of %s failed as a whole (%s): importing it record by record", name, msg)
+                self.isolate = True
+                try:
+                    return self.section(name, fn, *args)
+                finally:
+                    self.isolate = False
             if not scan:
                 self.rep.sections[name] = f"failed: {msg}"
                 self.failed.append(name)
@@ -194,11 +292,19 @@ class _Atomic:
             self.rep.sections.setdefault(name, "ok")
         return True
 
+    def _untrack(self) -> None:
+        tok = getattr(self, "_tok", None)
+        if tok is not None:
+            _TX.reset(tok)
+            self._tok = None
+
     def commit(self) -> None:
+        self._untrack()
         self.repo.conn = self.real
         self.real.commit()
 
     def rollback(self) -> None:
+        self._untrack()
         self.repo.conn = self.real
         try:
             if self.real.in_transaction:
@@ -263,7 +369,8 @@ class _Ctx:
 def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str | None = None,
                   default_region: str = "us") -> ImportReport:
     rep = ImportReport()
-    sv = parse_saved_variables(data)                    # everything parsed before anything is written
+    dropped: dict = {}
+    sv = parse_saved_variables(data, dropped)           # everything parsed before anything is written
     db = sv.get("GoldIntelDB")
     if not isinstance(db, dict):
         raise ValueError("file does not contain GoldIntelDB")
@@ -274,6 +381,7 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
                              f"update the app (it reads schema {', '.join(map(str, SUPPORTED_SCHEMAS))})")
         raise ValueError(f"unsupported export schema {schema!r} (supported: {SUPPORTED_SCHEMAS})")
     rep.schema = schema
+    rep.dropped_values = {k: v for k, v in dropped.items() if v}
     t_import = now_ms()
     saved = _int(db.get("savedAt"))
     saved = saved if saved and saved > 0 else None
@@ -335,8 +443,8 @@ def _import_all(tx: _Atomic, ctx: _Ctx, db: dict) -> None:
     for key, c in (chars.items() if isinstance(chars, dict) else []):
         if isinstance(c, dict) and isinstance(c.get("info"), dict):
             info = c["info"]
-            ctx.char_info[str(key)] = {"region": (info.get("region") or "").lower() or None,
-                                       "faction": (info.get("faction") or "").lower() or None,
+            ctx.char_info[str(key)] = {"region": _region(info.get("region")),
+                                       "faction": (_s(info.get("faction"), 20) or "").lower() or None,
                                        "realm": info.get("realm") if isinstance(info.get("realm"), str) else None,
                                        "name": info.get("name")}
     for key, c in (chars.items() if isinstance(chars, dict) else []):
@@ -359,7 +467,7 @@ def _import_all(tx: _Atomic, ctx: _Ctx, db: dict) -> None:
     tx.section("drops", _import_drops, ctx, db)
     # ── AH scans: one savepoint each; a scan that can't be stored is skipped, named, and kept in game ──
     ing = IngestService(repo, clock=(lambda: _ms(ctx.saved)) if ctx.saved else now_ms)   # the file's clock (GI-023)
-    for sc in as_list(db.get("scans")):
+    for sc in _lst(db.get("scans")):
         if not isinstance(sc, dict):
             continue
         before = rep.scans_skipped
@@ -371,13 +479,18 @@ def _import_all(tx: _Atomic, ctx: _Ctx, db: dict) -> None:
     tx.section("sessions", _import_sessions, ctx, db)
     tx.section("diagnostics", _import_diagnostics, ctx, db)
     if db.get("errors"):
-        rep.warnings.append(f"addon recorded {len(as_list(db['errors']))} runtime error(s); see /gi in game")
+        rep.warnings.append(f"addon recorded {len(_lst(db['errors']))} runtime error(s); see /gi in game")
     tx.section("auction sales", ledger.mark_auction_sales, repo)      # before transfers (GI-094)
     tx.section("transfers", ledger.mark_transfers, repo)
     for kind, n in rep.missing_time.items():
         rep.warnings.append(f"{n} {kind} record(s) without a time were not imported")
     for kind, n in rep.older_ignored.items():
         rep.warnings.append(f"{n} {kind} record(s) older than what is stored were ignored (older file)")
+    for kind, n in rep.bad_records.items():
+        rep.warnings.append(f"bad records: {n} {kind} record(s) with unreadable fields were skipped")
+    if rep.dropped_values:
+        rep.warnings.append("bad values: " + ", ".join(f"{n} {k}" for k, n in rep.dropped_values.items())
+                            + " could not be read (not a finite number, too large, or an invalid key) and were left out")
 
 
 def _skip(ctx: _Ctx, sc: dict) -> None:
@@ -399,6 +512,15 @@ def _write_ack(ctx: _Ctx, db: dict, tx: _Atomic) -> None:
         receipt["msg"] = f"not acknowledged: {', '.join(tx.failed)[:100]} failed"
     elif rep.skipped_scans:
         receipt["msg"] = next((w for w in rep.warnings if w.startswith("scan ")), "")[:120]
+    if rep.bad_records and not tx.failed:
+        n = sum(rep.bad_records.values())
+        note = f"{n} record(s) with unreadable fields skipped ({', '.join(sorted(rep.bad_records))[:60]})"
+        receipt["msg"] = ("; ".join(x for x in (receipt.get("msg"), note) if x))[:160]
+    if rep.cart_full and not tx.failed:
+        # GB-026: the game said "Added ... to your cart"; say there that the app refused it
+        receipt["cart"] = rep.cart_full
+        note = next((w for w in rep.warnings if w.startswith("cart full")), "")
+        receipt["msg"] = ("; ".join(x for x in (receipt.get("msg"), note) if x))[:160]
     if not ctx.account:
         return
     rc = repo.get_setting("sv_receipt", {}) or {}
@@ -412,7 +534,7 @@ def _write_ack(ctx: _Ctx, db: dict, tx: _Atomic) -> None:
         if s.startswith("t:") and _int(s[2:]):
             t = min(t, _int(s[2:]) - 1)
     if len([s for s in rep.skipped_scans if not s.startswith("t:")]) > MAX_SKIP:
-        t = min(t, min((_int(sc.get("tEnd")) or _int(sc.get("t")) or t) for sc in as_list(db.get("scans"))
+        t = min(t, min((_int(sc.get("tEnd")) or _int(sc.get("t")) or t) for sc in _lst(db.get("scans"))
                        if isinstance(sc, dict) and str(sc.get("id")) in rep.skipped_scans[MAX_SKIP:]) - 1)
     acks = repo.get_setting("sv_ack", {}) or {}
     prev = acks.get(ctx.account)
@@ -441,7 +563,7 @@ def receipts_for_addon(repo) -> dict:
     for k, v in (repo.get_setting("sv_receipt", {}) or {}).items():
         if isinstance(v, dict):
             out[str(k)] = {kk: (vv if isinstance(vv, (int, str)) else int(vv or 0)) for kk, vv in v.items()
-                           if kk in ("t", "saved", "ok", "scans", "skipped", "rows", "mail", "w", "msg")}
+                           if kk in ("t", "saved", "ok", "scans", "skipped", "rows", "mail", "w", "msg", "cart")}
     return out
 
 
@@ -491,28 +613,29 @@ def _import_items(ctx: _Ctx, db: dict) -> None:
     for iid, e in (db.get("items") or {}).items() if isinstance(db.get("items"), dict) else []:
         if not isinstance(e, dict) or _int(iid) is None:
             continue
-        t = ctx.state_t(e.get("t"))
-        repo.upsert_item(int(iid), name=e.get("name"), quality=_int(e.get("q")), item_level=_int(e.get("ilvl")),
-                         required_level=_int(e.get("req")), vendor_sell=_int(e.get("sell")),
-                         stackable=_int(e.get("stack")), source="addon", verification="confirmed",
-                         class_id=_int(e.get("cls")), subclass_id=_int(e.get("sub")), updated_at=t)
-        ctx.rep.items += 1
+        with _rec("item"):
+            t = ctx.state_t(e.get("t"))
+            repo.upsert_item(int(iid), name=_s(e.get("name")), quality=_int(e.get("q")), item_level=_int(e.get("ilvl")),
+                             required_level=_int(e.get("req")), vendor_sell=_int(e.get("sell")),
+                             stackable=_int(e.get("stack")), source="addon", verification="confirmed",
+                             class_id=_int(e.get("cls")), subclass_id=_int(e.get("sub")), updated_at=t)
+            ctx.rep.items += 1
 
 
 def _import_one_character(ctx: _Ctx, key: str, c: dict) -> None:
     repo, rep = ctx.repo, ctx.rep
     info = c["info"]
-    region = (info.get("region") or ctx.default_region).lower()
-    faction = (info.get("faction") or "").lower() or None
+    region = _region(info.get("region")) or ctx.default_region
+    faction = (_s(info.get("faction"), 20) or "").lower() or None
     realm = info.get("realm") if isinstance(info.get("realm"), str) else None
     home = canonical_market(region, ctx.ruleset, faction, ctx.realm(realm)) if faction in ("alliance", "horde") else None
     if home and repo.get_market(home.market_id) is None:
         repo.upsert_market(home)
-    name = info.get("name") or str(key)
-    if info.get("nameSuffix"):
-        name = f"{name} {info['nameSuffix']}"
+    name = _s(info.get("name"), 80) or str(key)
+    if _s(info.get("nameSuffix"), 80):
+        name = f"{name} {_s(info['nameSuffix'], 80)}"
     guid = info.get("guid") if isinstance(info.get("guid"), str) else (key if key.startswith("Player-") else None)
-    cid = repo.upsert_character(name, region, faction=faction, cls=info.get("class"), race=info.get("race"),
+    cid = repo.upsert_character(name, region, faction=faction, cls=_s(info.get("class"), 40), race=_s(info.get("race"), 40),
                                 level=_int(info.get("level")), home_market_id=home.market_id if home else None,
                                 guid=guid, realm=realm)
     ctx.char_ids[key] = cid
@@ -565,11 +688,12 @@ def _import_vendors(ctx: _Ctx, db: dict) -> None:
             ctx.missing("vendor")
             continue
         for iid, row in (v.get("items") or {}).items() if isinstance(v.get("items"), dict) else []:
-            row = as_list(row)
+            row = _lst(row)
             if len(row) >= 2 and _int(iid) and _int(row[0]) is not None:
-                repo.add_vendor_price(int(npc), v.get("name") or f"npc {npc}", int(iid), int(row[0]),
-                                      max(1, _int(row[1], 1)), bool(_int(row[2], 0)) if len(row) > 2 else False,
-                                      ts, "addon", zone=v.get("zone"))
+                with _rec("vendor price"):
+                    repo.add_vendor_price(int(npc), _s(v.get("name"), 120) or f"npc {npc}", int(iid), _int(row[0]),
+                                          max(1, _int(row[1], 1)), bool(_int(row[2], 0)) if len(row) > 2 else False,
+                                          ts, "addon", zone=_s(v.get("zone"), 120))
         ctx.rep.vendors += 1
 
 
@@ -577,9 +701,10 @@ def _import_positions(ctx: _Ctx, db: dict) -> None:
     """World positions (where you looted nodes/mobs) and map names."""
     repo = ctx.repo
     for mid, name in (db.get("maps") or {}).items() if isinstance(db.get("maps"), dict) else []:
-        if _int(mid) is not None and isinstance(name, str) and name:
-            repo.conn.execute("INSERT INTO map_name VALUES (?,?,?) ON CONFLICT(map_id) DO UPDATE SET name=excluded.name",
-                              (int(mid), name[:120], "addon"))
+        with _rec("map name"):
+            if _int(mid) is not None and isinstance(name, str) and name:
+                repo.conn.execute("INSERT INTO map_name VALUES (?,?,?) ON CONFLICT(map_id) DO UPDATE SET name=excluded.name",
+                                  (int(mid), name[:120], "addon"))
     for p in (db.get("positions") or {}).values() if isinstance(db.get("positions"), dict) else []:
         if not isinstance(p, dict) or p.get("k") not in ("npc", "object"):
             continue
@@ -591,9 +716,13 @@ def _import_positions(ctx: _Ctx, db: dict) -> None:
             x, y = float(p["x"]), float(p["y"])
             if not (0 <= x <= 100 and 0 <= y <= 100):
                 continue
-            repo.conn.execute("INSERT OR IGNORE INTO world_position VALUES (?,?,?,?,?,?,?,?,?)",
-                              (p["k"], int(p["id"]), p.get("name"), int(p["map"]), x, y, _int(p.get("lv")), "addon", t))
-            ctx.rep.positions += 1
+            pid, pmap = _int(p["id"]), _int(p["map"])
+            if pid is None or pmap is None:
+                continue
+            with _rec("position"):
+                repo.conn.execute("INSERT OR IGNORE INTO world_position VALUES (?,?,?,?,?,?,?,?,?)",
+                                  (p["k"], pid, _s(p.get("name"), 120), pmap, x, y, _int(p.get("lv")), "addon", t))
+                ctx.rep.positions += 1
         except (KeyError, TypeError, ValueError):
             continue
 
@@ -629,24 +758,45 @@ def _cart_add_route(a: dict, at: str) -> tuple[str, str, int, str]:
     return group, to, sell, why
 
 
+def _game_t(a: dict) -> int | None:
+    t = a.get("t")
+    return int(t) if isinstance(t, (int, float)) and not isinstance(t, bool) and 0 < t < 10**11 else None
+
+
 def _import_cart(ctx: _Ctx, db: dict) -> None:
     repo = ctx.repo
     # items added to the cart in game (right-click > Add to cart): into the app's cart once
     adds = db.get("cartAdd")
     if isinstance(adds, (list, dict)) and adds:
         cart = repo.get_setting("cart") or []
-        have = {c.get("k") for c in cart}
+        before = repr(cart)
+        have = {c.get("k"): c for c in cart}
         # GI-068: keys already dealt with (deleted in the app, or refused because the cart was full)
         # are never added again; the game is told (cartDone) so it stops sending them
         done = dict(repo.get_setting(CART_DONE_SETTING) or {})
         now = now_ms()
         full = 0
-        for a in as_list(adds):
+        for a in _lst(adds):
             if not isinstance(a, dict):
                 continue
             k, iid, q, mx, at = str(a.get("k") or "")[:24], _int(a.get("id")), _int(a.get("q")), _int(a.get("max")), a.get("at")
-            if not k or k in have or k in done or not iid or not q or q <= 0 or not mx or mx <= 0 \
+            if not k or k in done or not iid or not q or q <= 0 or not mx or mx <= 0 \
                     or at not in ("neutral", "alliance", "horde"):
+                continue
+            q = min(q, 10_000)
+            if k in have:
+                # GB-025: the game changed the quantity or limit of a line the app already has. The line
+                # remembers what the game said last (gq/gmax); only a change on the game's side is taken,
+                # so an edit made in the app since isn't undone by the game's older copy. A line imported
+                # before this fix has no gq: the game's copy is noted, the app's values are kept.
+                c = have[k]
+                gt = _game_t(a)
+                newer = gt is not None and gt > int(c.get("gt") or 0)
+                if "gq" in c and (newer or (c.get("gq"), c.get("gmax")) != (q, mx)):
+                    c["q"], c["max"] = q, mx
+                c["gq"], c["gmax"] = q, mx
+                if gt is not None:
+                    c["gt"] = gt
                 continue
             if len(cart) >= MAX_CART:
                 full += 1
@@ -654,12 +804,22 @@ def _import_cart(ctx: _Ctx, db: dict) -> None:
                 continue
             name = (repo.items([iid]).get(iid) or {}).get("name") or ""
             group, to, sell, why = _cart_add_route(a, at)
-            cart.append({"k": k, "id": iid, "q": min(q, 10_000), "max": mx, "from": at, "to": to, "sell": sell,
-                         "name": name[:80], "group": group, "why": why})
-            have.add(k)
+            line = {"k": k, "id": iid, "q": q, "max": mx, "from": at, "to": to, "sell": sell,
+                    "name": name[:80], "group": group, "why": why, "src": "game", "gq": q, "gmax": mx}
+            if _game_t(a) is not None:
+                line["gt"] = _game_t(a)
+            cart.append(line)
+            have[k] = line
         if full:
-            ctx.rep.warnings.append(f"cart full ({MAX_CART} lines): {full} item(s) added in game were not added")
+            # GB-026: said in the import receipt too, which the game shows (GoldIntelData.receipt.msg)
+            msg = (f"cart full ({MAX_CART} lines): {full} item(s) added in game were not added; "
+                   f"remove lines in the app's Cart and add them again")
+            ctx.rep.warnings.append(msg)
+            ctx.rep.cart_full = full
             repo.set_setting(CART_DONE_SETTING, trim_cart_done(done))
+        if repr(cart) != before:
+            from .cartsync import REV_SETTING, current_rev
+            repo.set_setting(REV_SETTING, current_rev(repo) + 1)   # an open dashboard page learns its copy is older
         repo.set_setting("cart", cart[:MAX_CART])
     # cart purchases the addon counted (per cart entry key; cumulative)
     cb = db.get("cartBought")
@@ -690,11 +850,12 @@ def _import_npc_levels(ctx: _Ctx, db: dict) -> None:
         if t is None:
             ctx.missing("mob level")
             continue
-        repo.conn.execute(
-            """INSERT INTO npc_level VALUES (?,?,?,?,?,'addon') ON CONFLICT(npc_id) DO UPDATE SET
-               name=COALESCE(excluded.name, npc_level.name), level_min=MIN(npc_level.level_min, excluded.level_min),
-               level_max=MAX(npc_level.level_max, excluded.level_max), observed_at=MAX(npc_level.observed_at, excluded.observed_at)""",
-            (int(nid), e.get("n"), lo, hi, t))
+        with _rec("mob level"):
+            repo.conn.execute(
+                """INSERT INTO npc_level VALUES (?,?,?,?,?,'addon') ON CONFLICT(npc_id) DO UPDATE SET
+                   name=COALESCE(excluded.name, npc_level.name), level_min=MIN(npc_level.level_min, excluded.level_min),
+                   level_max=MAX(npc_level.level_max, excluded.level_max), observed_at=MAX(npc_level.observed_at, excluded.observed_at)""",
+                (int(nid), _s(e.get("n"), 120), lo, hi, t))
 
 
 def _import_trainers(ctx: _Ctx, db: dict) -> None:
@@ -706,14 +867,15 @@ def _import_trainers(ctx: _Ctx, db: dict) -> None:
         for name, e in book.items():
             if not isinstance(e, dict) or not name:
                 continue
-            t = ctx.state_t(e.get("t"))
-            cur = repo.conn.execute(
-                """INSERT INTO trainer_service VALUES (?,?,?,?,?,?) ON CONFLICT(profession, name) DO UPDATE SET
-                   req_skill=excluded.req_skill, cost=excluded.cost, req_level=excluded.req_level,
-                   observed_at=excluded.observed_at WHERE excluded.observed_at >= trainer_service.observed_at""",
-                (str(prof), str(name), _int(e.get("s")), _int(e.get("c")), _int(e.get("l")), t))
-            if not cur.rowcount:
-                ctx.older("trainer")
+            with _rec("trainer"):
+                t = ctx.state_t(e.get("t"))
+                cur = repo.conn.execute(
+                    """INSERT INTO trainer_service VALUES (?,?,?,?,?,?) ON CONFLICT(profession, name) DO UPDATE SET
+                       req_skill=excluded.req_skill, cost=excluded.cost, req_level=excluded.req_level,
+                       observed_at=excluded.observed_at WHERE excluded.observed_at >= trainer_service.observed_at""",
+                    (str(prof)[:80], str(name)[:120], _int(e.get("s")), _int(e.get("c")), _int(e.get("l")), t))
+                if not cur.rowcount:
+                    ctx.older("trainer")
 
 
 def _import_drops(ctx: _Ctx, db: dict) -> None:
@@ -726,26 +888,27 @@ def _import_drops(ctx: _Ctx, db: dict) -> None:
     saved_ms = _t_ms(ctx.saved) or now_ms()
     touched = set()
     for key, e in drops.items():
-        kind, _, ref = str(key).partition(":")
-        w = _int((e or {}).get("w")) if isinstance(e, dict) else None
-        if kind not in ("npc", "object") or not ref.isdigit() or not w or w <= 0:
-            continue
-        have = repo.one("SELECT saved_at FROM addon_drop_total WHERE account_key=? AND kind=? AND ref_id=?",
-                        (ctx.account, kind, int(ref)))
-        if have and have["saved_at"] > saved_ms:
-            ctx.older("drop total")
-            continue
-        items = {}
-        for iid, it in (e.get("items") or {}).items() if isinstance(e.get("items"), dict) else []:
-            d, q = _int((it or {}).get("d")) if isinstance(it, dict) else None, _int((it or {}).get("q")) if isinstance(it, dict) else None
-            if _int(iid) is None or not d or d <= 0 or q is None:
+        with _rec("drop total"):
+            kind, _, ref = str(key).partition(":")
+            w = _int((e or {}).get("w")) if isinstance(e, dict) else None
+            if kind not in ("npc", "object") or not ref.isdigit() or not w or w <= 0:
                 continue
-            items[str(int(iid))] = [d, q]
-        cw, c = _int(e.get("cw")), _int(e.get("c"))
-        repo.conn.execute("INSERT OR REPLACE INTO addon_drop_total VALUES (?,?,?,?,?,?,?,?)",
-                          (ctx.account, kind, int(ref), w, cw if cw and cw > 0 else None,
-                           c if c is not None and c >= 0 else None, json.dumps(items, sort_keys=True), saved_ms))
-        touched.add((kind, int(ref)))
+            have = repo.one("SELECT saved_at FROM addon_drop_total WHERE account_key=? AND kind=? AND ref_id=?",
+                            (ctx.account, kind, int(ref)))
+            if have and have["saved_at"] > saved_ms:
+                ctx.older("drop total")
+                continue
+            items = {}
+            for iid, it in (e.get("items") or {}).items() if isinstance(e.get("items"), dict) else []:
+                d, q = _int((it or {}).get("d")) if isinstance(it, dict) else None, _int((it or {}).get("q")) if isinstance(it, dict) else None
+                if _int(iid) is None or not d or d <= 0 or q is None:
+                    continue
+                items[str(int(iid))] = [d, q]
+            cw, c = _int(e.get("cw")), _int(e.get("c"))
+            repo.conn.execute("INSERT OR REPLACE INTO addon_drop_total VALUES (?,?,?,?,?,?,?,?)",
+                              (ctx.account, kind, int(ref), w, cw if cw and cw > 0 else None,
+                               c if c is not None and c >= 0 else None, json.dumps(items, sort_keys=True), saved_ms))
+            touched.add((kind, int(ref)))
     for kind, ref in touched:
         rows = repo.query("SELECT looted, coin_kills, copper, items FROM addon_drop_total WHERE kind=? AND ref_id=?",
                           (kind, ref))
@@ -774,28 +937,29 @@ def _import_drops(ctx: _Ctx, db: dict) -> None:
 def _import_sessions(ctx: _Ctx, db: dict) -> None:
     """Farming sessions (finished ones; a running session is imported once it ends)."""
     repo = ctx.repo
-    for s in as_list(db.get("sessions")):
-        if not isinstance(s, dict) or not s.get("id") or not s.get("endT"):
-            continue
-        start, end = _t_ms(s.get("startT")), _t_ms(s.get("endT"))
-        if start is None or end is None:
-            ctx.missing("session")
-            continue
-        cid = ctx.char_ids.get(str(s.get("char")))
-        items = s.get("items") if isinstance(s.get("items"), dict) else {}
-        cur = repo.conn.execute(
-            """INSERT OR IGNORE INTO farming_session (character_id, started_at, ended_at, start_money, end_money,
-                 consumables_cost, zone, external_ref, source, notes) VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (cid, start, end, _int(s.get("startMoney")), _int(s.get("endMoney")), 0,
-             s.get("zone"), str(s["id"]), "addon",
-             json.dumps({"lootCopper": _int(s.get("lootCopper"), 0), "otherCopper": _int(s.get("otherCopper"), 0),
-                         "resumed": bool(s.get("resumedT"))})))
-        if cur.rowcount:
-            sid = cur.lastrowid
-            repo.conn.executemany("INSERT INTO farming_session_item VALUES (?,?,?)",
-                                  [(sid, int(i), int(q)) for i, q in items.items()
-                                   if _int(i) and _int(q, 0) > 0])
-            ctx.rep.sessions += 1
+    for s in _lst(db.get("sessions")):
+        with _rec("session"):
+            if not isinstance(s, dict) or not s.get("id") or not s.get("endT"):
+                continue
+            start, end = _t_ms(s.get("startT")), _t_ms(s.get("endT"))
+            if start is None or end is None:
+                ctx.missing("session")
+                continue
+            cid = ctx.char_ids.get(str(s.get("char")))
+            items = s.get("items") if isinstance(s.get("items"), dict) else {}
+            cur = repo.conn.execute(
+                """INSERT OR IGNORE INTO farming_session (character_id, started_at, ended_at, start_money, end_money,
+                     consumables_cost, zone, external_ref, source, notes) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (cid, start, end, _int(s.get("startMoney")), _int(s.get("endMoney")), 0,
+                 _s(s.get("zone"), 120), str(s["id"])[:80], "addon",
+                 json.dumps({"lootCopper": _int(s.get("lootCopper"), 0), "otherCopper": _int(s.get("otherCopper"), 0),
+                             "resumed": bool(s.get("resumedT"))})))
+            if cur.rowcount:
+                sid = cur.lastrowid
+                repo.conn.executemany("INSERT INTO farming_session_item VALUES (?,?,?)",
+                                      [(sid, int(i), int(q)) for i, q in items.items()
+                                       if _int(i) and _int(q, 0) > 0])
+                ctx.rep.sessions += 1
 
 
 def _import_diagnostics(ctx: _Ctx, db: dict) -> None:
@@ -803,11 +967,12 @@ def _import_diagnostics(ctx: _Ctx, db: dict) -> None:
     d = db.get("diagnostics") if isinstance(db.get("diagnostics"), dict) else {}
     t = _t_ms(d.get("t")) or 0
     for check, r in (d.get("results") or {}).items() if isinstance(d.get("results"), dict) else []:
-        if isinstance(r, dict):
-            detail = r.get("missing") or None
-            if r.get("optional"):
-                detail = "optional fallback" + (f" (absent: {detail})" if detail else "")
-            repo.set_diagnostic(None, str(check), bool(r.get("ok")), detail, d.get("clientBuild"), t)
+        with _rec("diagnostic"):
+            if isinstance(r, dict):
+                detail = _s(r.get("missing"), 300) or None
+                if r.get("optional"):
+                    detail = "optional fallback" + (f" (absent: {detail})" if detail else "")
+                repo.set_diagnostic(None, str(check)[:80], bool(r.get("ok")), detail, _s(d.get("clientBuild"), 40), t)
 
 
 def _as_dict(v) -> dict | None:
@@ -838,92 +1003,96 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
         else:
             repo.conn.execute("INSERT OR IGNORE INTO gold_snapshot VALUES (?,?,?,?)", (cid, t, int(money["copper"]), "addon"))
     for name, p in (_as_dict(c.get("professions")) or {}).items():
-        if not isinstance(p, dict):
-            continue
-        pid = repo.profession_id(str(name))
-        if pid is None and p.get("parent"):
-            pid = repo.profession_id(str(p["parent"]))       # e.g. an expansion sub-line of a profession
-        if pid is None:
-            rep.warnings.append(f"unknown profession name {name!r} (non-English client?)")
-            continue
-        sl = _int(p.get("skillLine"))
-        if sl is not None and sl != pid:
-            repo.add_quality_issue("profession_id_mismatch", f"{name}: client skillLine {sl} vs classic id {pid}")
-        # no time: kept as the oldest possible state (0), so any timed record wins over it
-        repo.set_profession(cid, pid, _int(p.get("skill"), 0), _int(p.get("max"), 0), _t_ms(p.get("t")) or 0)
+        with _rec("profession"):
+            if not isinstance(p, dict):
+                continue
+            pid = repo.profession_id(str(name))
+            if pid is None and p.get("parent"):
+                pid = repo.profession_id(str(p["parent"]))       # e.g. an expansion sub-line of a profession
+            if pid is None:
+                rep.warnings.append(f"unknown profession name {name!r} (non-English client?)")
+                continue
+            sl = _int(p.get("skillLine"))
+            if sl is not None and sl != pid:
+                repo.add_quality_issue("profession_id_mismatch", f"{name}: client skillLine {sl} vs classic id {pid}")
+            # no time: kept as the oldest possible state (0), so any timed record wins over it
+            repo.set_profession(cid, pid, _int(p.get("skill"), 0), _int(p.get("max"), 0), _t_ms(p.get("t")) or 0)
     prof_skill = {r["name"]: r["skill"] for r in repo.character_professions(cid)}
     known = []
     for rid, r in (_as_dict(c.get("recipes")) or {}).items():
-        rid = _int(rid)
-        if rid is None or not isinstance(r, dict):
-            continue
-        known.append(rid)
-        pid = repo.profession_id(r.get("prof") or "")
-        if pid is None and r.get("profParent"):
-            pid = repo.profession_id(str(r["profParent"]))     # e.g. an expansion sub-line name
-        out = _int(r.get("out"))
-        if pid is None:
-            rep.warnings.append(f"recipe {rid}: profession unknown; stored as known but not priced")
-            continue
-        reagents = [(int(a[0]), int(a[1])) for a in map(as_list, as_list(r.get("reagents")))
-                    if len(a) >= 2 and _int(a[0]) and _int(a[1], 0) > 0]
-        outputs = [(out, max(1, _int(r.get("qmin"), 1)), max(1, _int(r.get("qmax"), 1)))] if out else []
-        if outputs and outputs[0][2] < outputs[0][1]:
-            outputs = [(out, outputs[0][1], outputs[0][1])]
-        repo.upsert_recipe(recipe_id=rid, name=r.get("name") or f"recipe {rid}", profession_id=pid,
-                           reagents=reagents, outputs=outputs, source="addon:GetRecipeSchematic",
-                           verification="confirmed")
-        if prof_skill and (r.get("prof") or "") not in prof_skill and _int(r.get("profFix")) != 2:
-            # older addon versions took the profession from the open window, which could lag
-            repo.add_quality_issue("recipe_profession_suspect",
-                                   f"recipe {rid} {r.get('name')!r} labelled {r.get('prof')!r}, which this character "
-                                   "doesn't have; update the addon to 0.5.3+ and log in to fix")
-        rep.recipes += 1
-        diff = _int(r.get("diff"))
-        skill = prof_skill.get(r.get("prof") or "")
-        rt = _t_ms(r.get("t"))
-        if diff is not None and skill is not None and rt is not None:
-            repo.conn.execute("INSERT OR REPLACE INTO recipe_difficulty_obs VALUES (?,?,?,?,?)",
-                              (cid, rid, skill, diff, rt))
+        with _rec("recipe"):
+            rid = _int(rid)
+            if rid is None or not isinstance(r, dict):
+                continue
+            known.append(rid)
+            pid = repo.profession_id(_s(r.get("prof"), 80) or "")
+            if pid is None and r.get("profParent"):
+                pid = repo.profession_id(str(r["profParent"]))     # e.g. an expansion sub-line name
+            out = _int(r.get("out"))
+            if pid is None:
+                rep.warnings.append(f"recipe {rid}: profession unknown; stored as known but not priced")
+                continue
+            reagents = [(_int(a[0]), _int(a[1])) for a in map(_lst, _lst(r.get("reagents")))
+                        if len(a) >= 2 and _int(a[0]) and _int(a[1], 0) > 0]
+            outputs = [(out, max(1, _int(r.get("qmin"), 1)), max(1, _int(r.get("qmax"), 1)))] if out else []
+            if outputs and outputs[0][2] < outputs[0][1]:
+                outputs = [(out, outputs[0][1], outputs[0][1])]
+            repo.upsert_recipe(recipe_id=rid, name=_s(r.get("name"), 120) or f"recipe {rid}", profession_id=pid,
+                               reagents=reagents, outputs=outputs, source="addon:GetRecipeSchematic",
+                               verification="confirmed")
+            if prof_skill and (r.get("prof") or "") not in prof_skill and _int(r.get("profFix")) != 2:
+                # older addon versions took the profession from the open window, which could lag
+                repo.add_quality_issue("recipe_profession_suspect",
+                                       f"recipe {rid} {r.get('name')!r} labelled {r.get('prof')!r}, which this character "
+                                       "doesn't have; update the addon to 0.5.3+ and log in to fix")
+            rep.recipes += 1
+            diff = _int(r.get("diff"))
+            skill = prof_skill.get(r.get("prof") or "")
+            rt = _t_ms(r.get("t"))
+            if diff is not None and skill is not None and rt is not None:
+                repo.conn.execute("INSERT OR REPLACE INTO recipe_difficulty_obs VALUES (?,?,?,?,?)",
+                                  (cid, rid, skill, diff, rt))
     repo.set_known_recipes(cid, known, now_ms())
     # crafts (Craft Tracker): a batch keeps its first time; its count grows with Create All
-    for cr in as_list(c.get("crafts")):
-        if not isinstance(cr, dict):
-            continue
-        rid, t, n = _int(cr.get("r")), _int(cr.get("t")), _int(cr.get("n"))
-        if not rid or not t or not n or n <= 0:
-            continue
-        repo.conn.execute("INSERT INTO craft_log VALUES (?,?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET "
-                          "crafts=MAX(crafts, excluded.crafts)", (cid, rid, n, _ms(t), f"{cid}|{rid}|{t}"))
+    for cr in _lst(c.get("crafts")):
+        with _rec("craft"):
+            if not isinstance(cr, dict):
+                continue
+            rid, t, n = _int(cr.get("r")), _int(cr.get("t")), _int(cr.get("n"))
+            if not rid or not t or not n or n <= 0:
+                continue
+            repo.conn.execute("INSERT INTO craft_log VALUES (?,?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET "
+                              "crafts=MAX(crafts, excluded.crafts)", (cid, rid, n, _ms(t), f"{cid}|{rid}|{t}"))
     inv = _as_dict(c.get("inventory")) or {}
     inv_seen = None
     for loc in ("bags", "bank", "auctions"):
-        snap = inv.get(loc)
-        items_in = _as_dict(snap.get("items")) if isinstance(snap, dict) else None
-        if items_in is None:
-            continue
-        t = _t_ms(snap.get("t"))
-        if t is None:
-            missing("inventory")
-            continue
-        if inv_seen is None:
-            inv_seen = repo.get_setting("inventory.seen") or {}
-        items = {int(i): int(q) for i, q in items_in.items() if _int(i) and _int(q, 0) > 0}
-        sk = f"{cid}:{loc}"
-        newest = repo.one("SELECT MAX(observed_at) t FROM inventory_snapshot WHERE character_id=? AND location=?",
-                          (cid, loc))
-        newest_t = (newest or {}).get("t") or 0
-        seen_t = _int(inv_seen.get(sk), 0) or 0
-        if max(newest_t, seen_t) > t:
-            older("inventory")              # an older file: not the current state (GI-032)
-            if items and newest_t >= seen_t:
-                repo.replace_inventory(cid, loc, items, t)   # kept as history (the newer snapshot stays latest)
-            continue                        # (after an emptied location, an older snapshot would bring it back)
-        if not items:          # e.g. all your auctions sold: the location is empty now (GI-010)
-            repo.conn.execute("DELETE FROM inventory_snapshot WHERE character_id=? AND location=? AND observed_at<=?",
-                              (cid, loc, t))
-        repo.replace_inventory(cid, loc, items, t)
-        inv_seen[sk] = t
+        with _rec("inventory"):
+            snap = inv.get(loc)
+            items_in = _as_dict(snap.get("items")) if isinstance(snap, dict) else None
+            if items_in is None:
+                continue
+            t = _t_ms(snap.get("t"))
+            if t is None:
+                missing("inventory")
+                continue
+            if inv_seen is None:
+                inv_seen = repo.get_setting("inventory.seen") or {}
+            items = {int(i): int(q) for i, q in items_in.items() if _int(i) and _int(q, 0) > 0}
+            sk = f"{cid}:{loc}"
+            newest = repo.one("SELECT MAX(observed_at) t FROM inventory_snapshot WHERE character_id=? AND location=?",
+                              (cid, loc))
+            newest_t = (newest or {}).get("t") or 0
+            seen_t = _int(inv_seen.get(sk), 0) or 0
+            if max(newest_t, seen_t) > t:
+                older("inventory")              # an older file: not the current state (GI-032)
+                if items and newest_t >= seen_t:
+                    repo.replace_inventory(cid, loc, items, t)   # kept as history (the newer snapshot stays latest)
+                continue                        # (after an emptied location, an older snapshot would bring it back)
+            if not items:          # e.g. all your auctions sold: the location is empty now (GI-010)
+                repo.conn.execute("DELETE FROM inventory_snapshot WHERE character_id=? AND location=? AND observed_at<=?",
+                                  (cid, loc, t))
+            repo.replace_inventory(cid, loc, items, t)
+            inv_seen[sk] = t
     if inv_seen is not None:
         repo.set_setting("inventory.seen", inv_seen)
     owned = _as_dict(c.get("owned")) or {}
@@ -931,52 +1100,54 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
         faction = (faction or "").lower()
         seen = repo.get_setting("own_auction.seen") or {}
         for house, snap in owned.items():
-            if house not in ("n", "f") or not isinstance(snap, dict):
-                continue
-            t = _t_ms(snap.get("t"))
-            if t is None:
-                missing("own auctions")
-                continue
-            sk = f"{cid}:{house}"
-            last = max(_int(seen.get(sk), 0) or 0, (repo.one(
-                "SELECT IFNULL(MAX(seen_at),0) t FROM own_auction WHERE character_id=? AND house=?", (cid, house)) or {}).get("t") or 0)
-            if last > t:
-                older("own auctions")       # an older file must not bring back auctions that are gone (GI-032)
-                continue
-            mk = None
-            try:
-                realm = ctx.realm((c.get("info") or {}).get("realm")) if ctx else None
-                mk = canonical_market(region, ruleset, "neutral" if house == "n" else faction, realm).market_id \
-                    if house == "n" or faction in ("alliance", "horde") else None
-            except ValueError:
-                mk = None
-            repo.conn.execute("DELETE FROM own_auction WHERE character_id=? AND house=?", (cid, house))
-            for line in as_list(snap.get("list")):
-                a = parse_owned_line(line)
-                if a is None:
+            with _rec("own auctions"):
+                if house not in ("n", "f") or not isinstance(snap, dict):
                     continue
-                repo.conn.execute(
-                    "INSERT INTO own_auction (character_id, house, market_id, auction_id, item_id, quantity, buyout, "
-                    "status, time_left_s, seen_at, unit_price) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                    (cid, house, mk, a["auction_id"], a["item_id"], a["quantity"], a["buyout"], a["status"],
-                     a["time_left_s"], t, a["unit"]))
-            seen[sk] = t
-            from ..market.calibration import track_owned
-            track_owned(repo, cid, house, t, now_ms())   # kept for demand calibration
+                t = _t_ms(snap.get("t"))
+                if t is None:
+                    missing("own auctions")
+                    continue
+                sk = f"{cid}:{house}"
+                last = max(_int(seen.get(sk), 0) or 0, (repo.one(
+                    "SELECT IFNULL(MAX(seen_at),0) t FROM own_auction WHERE character_id=? AND house=?", (cid, house)) or {}).get("t") or 0)
+                if last > t:
+                    older("own auctions")       # an older file must not bring back auctions that are gone (GI-032)
+                    continue
+                mk = None
+                try:
+                    realm = ctx.realm((c.get("info") or {}).get("realm")) if ctx else None
+                    mk = canonical_market(region, ruleset, "neutral" if house == "n" else faction, realm).market_id \
+                        if house == "n" or faction in ("alliance", "horde") else None
+                except ValueError:
+                    mk = None
+                repo.conn.execute("DELETE FROM own_auction WHERE character_id=? AND house=?", (cid, house))
+                for line in _lst(snap.get("list")):
+                    a = parse_owned_line(line)
+                    if a is None:
+                        continue
+                    repo.conn.execute(
+                        "INSERT INTO own_auction (character_id, house, market_id, auction_id, item_id, quantity, buyout, "
+                        "status, time_left_s, seen_at, unit_price) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (cid, house, mk, a["auction_id"], a["item_id"], a["quantity"], a["buyout"], a["status"],
+                         a["time_left_s"], t, a["unit"]))
+                seen[sk] = t
+                from ..market.calibration import track_owned
+                track_owned(repo, cid, house, t, now_ms())   # kept for demand calibration
         repo.set_setting("own_auction.seen", seen)
-    for ev in as_list(c.get("moneyLog")):
-        if not isinstance(ev, dict) or not _int(ev.get("delta")):
-            continue
-        t = _t_ms(ev.get("t"))
-        if t is None:
-            missing("money")
-            continue
-        cat, conf = ledger.addon_category(str(ev.get("ctx") or "unknown"), int(ev["delta"]))
-        res = ledger.record(repo, ledger.TxIn(cid, t, int(ev["delta"]), cat, "addon",
-                                              f"{cid}:{ev.get('seq')}:{ev.get('t')}", conf))
-        rep.transactions[res] += 1
-        if _int(ev.get("bal")) is not None:
-            repo.conn.execute("INSERT OR IGNORE INTO gold_snapshot VALUES (?,?,?,?)", (cid, t, int(ev["bal"]), "addon"))
+    for ev in _lst(c.get("moneyLog")):
+        with _rec("money"):
+            if not isinstance(ev, dict) or not _int(ev.get("delta")):
+                continue
+            t = _t_ms(ev.get("t"))
+            if t is None:
+                missing("money")
+                continue
+            cat, conf = ledger.addon_category(str(ev.get("ctx") or "unknown"), int(ev["delta"]))
+            res = ledger.record(repo, ledger.TxIn(cid, t, int(ev["delta"]), cat, "addon",
+                                                  f"{cid}:{ev.get('seq')}:{ev.get('t')}", conf))
+            rep.transactions[res] += 1
+            if _int(ev.get("bal")) is not None:
+                repo.conn.execute("INSERT OR IGNORE INTO gold_snapshot VALUES (?,?,?,?)", (cid, t, int(ev["bal"]), "addon"))
 
 
 def parse_owned_line(line) -> dict | None:
@@ -1031,20 +1202,21 @@ def _import_gear(repo: SQLiteRepository, cid: int, c: dict, rep: ImportReport) -
         have = repo.one("SELECT MAX(observed_at) t FROM character_gear WHERE character_id=?", (cid,))
         if not have or have["t"] is None or t > have["t"]:
             repo.conn.execute("DELETE FROM character_gear WHERE character_id=?", (cid,))
-            for it in as_list(g.get("items")):
-                if not isinstance(it, dict):
-                    continue
-                slot, iid = _int(it.get("s")), _int(it.get("id"))
-                if not slot or not iid or not 0 <= slot <= 19:
-                    continue
-                link = it.get("link") if isinstance(it.get("link"), str) else None
-                p = parse_item_link(link or "")
-                stats = it.get("stats") if isinstance(it.get("stats"), dict) else None
-                stats = {str(k): float(v) for k, v in (stats or {}).items() if isinstance(v, (int, float))} or None
-                repo.conn.execute("INSERT OR REPLACE INTO character_gear VALUES (?,?,?,?,?,?,?,?,?)",
-                                  (cid, slot, iid, link, p["enchant_id"], p["suffix_id"],
-                                   json.dumps(p["bonus_ids"]) if p["bonus_ids"] else None,
-                                   json.dumps(stats, sort_keys=True) if stats else None, t))
+            for it in _lst(g.get("items")):
+                with _rec("gear"):
+                    if not isinstance(it, dict):
+                        continue
+                    slot, iid = _int(it.get("s")), _int(it.get("id"))
+                    if not slot or not iid or not 0 <= slot <= 19:
+                        continue
+                    link = it.get("link") if isinstance(it.get("link"), str) else None
+                    p = parse_item_link(link or "")
+                    stats = it.get("stats") if isinstance(it.get("stats"), dict) else None
+                    stats = {str(k): float(v) for k, v in (stats or {}).items() if isinstance(v, (int, float))} or None
+                    repo.conn.execute("INSERT OR REPLACE INTO character_gear VALUES (?,?,?,?,?,?,?,?,?)",
+                                      (cid, slot, iid, link, p["enchant_id"], p["suffix_id"],
+                                       json.dumps(p["bonus_ids"]) if p["bonus_ids"] else None,
+                                       json.dumps(stats, sort_keys=True) if stats else None, t))
             lvl = _int(g.get("level"))
             if lvl:
                 repo.conn.execute("UPDATE character SET level=? WHERE character_id=? AND (level IS NULL OR level<?)",
@@ -1055,15 +1227,16 @@ def _import_gear(repo: SQLiteRepository, cid: int, c: dict, rep: ImportReport) -
         have = repo.one("SELECT MAX(observed_at) t FROM character_talents WHERE character_id=?", (cid,))
         if not have or have["t"] is None or t > have["t"]:
             repo.conn.execute("DELETE FROM character_talents WHERE character_id=?", (cid,))
-            for tab in as_list(tl.get("tabs")):
-                if isinstance(tab, dict) and _int(tab.get("i")):
-                    repo.conn.execute("INSERT OR REPLACE INTO character_talents VALUES (?,?,?,?,?,?)",
-                                      (cid, _int(tab["i"]), tab.get("name") if isinstance(tab.get("name"), str) else None,
-                                       _int(tab.get("points")), str(tl.get("via") or "") or None, t))
+            for tab in _lst(tl.get("tabs")):
+                with _rec("talents"):
+                    if isinstance(tab, dict) and _int(tab.get("i")):
+                        repo.conn.execute("INSERT OR REPLACE INTO character_talents VALUES (?,?,?,?,?,?)",
+                                          (cid, _int(tab["i"]), tab.get("name") if isinstance(tab.get("name"), str) else None,
+                                           _int(tab.get("points")), str(tl.get("via") or "") or None, t))
 
 
 def _mail_market(house: str | None, region: str, ruleset: str, realm: str | None = None) -> str | None:
-    h = (house or "").lower()
+    h = (_s(house, 40) or "").lower()
     if not h:
         return None
     faction = "horde" if "horde" in h else "alliance" if "alliance" in h else "neutral"
@@ -1086,29 +1259,30 @@ def _import_mail(repo: SQLiteRepository, cid: int, c: dict, region: str, ruleset
     by_name = None
     for list_name, kind_of in (("sales", lambda r: "sale"), ("purchases", lambda r: "purchase"),
                                ("returns", lambda r: "cancelled" if r.get("why") == "cancelled" else "expired")):
-        for r in as_list(c.get(list_name)):
-            if not isinstance(r, dict):
-                continue
-            t = _int(r.get("t")) or _int(r.get("rt"))         # arrival (estimated), else when it was read
-            if not t or t <= 0:
-                rep.missing_time["mail"] = rep.missing_time.get("mail", 0) + 1
-                continue
-            kind = kind_of(r)
-            qty = max(1, _int(r.get("qty"), 1))
-            item_id = _int(r.get("id"))
-            if item_id is None and r.get("name"):
-                if by_name is None:
-                    by_name = {x["name"]: x["item_id"] for x in repo.query("SELECT item_id, name FROM item WHERE name IS NOT NULL")}
-                item_id = by_name.get(str(r["name"]))
-            amount = _int(r.get("gross")) if kind == "sale" else _int(r.get("paid")) if kind == "purchase" else None
-            fp = mail_fingerprint(cid, kind, r, qty, amount)
-            cur = repo.conn.execute(
-                "INSERT OR IGNORE INTO auction_mail (character_id, kind, occurred_at, market_id, item_id, item_name, quantity,"
-                " gross, cut, deposit, net, counterparty, fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (cid, kind, t * 1000, _mail_market(r.get("house"), region, ruleset, realm), item_id, r.get("name"), qty,
-                 amount, _int(r.get("cut")), _int(r.get("deposit")), _int(r.get("net")),
-                 counterparty_token(repo, r.get("buyer") or r.get("seller")), fp))   # never the name (GI-086)
-            rep.mail += cur.rowcount
+        for r in _lst(c.get(list_name)):
+            with _rec("mail"):
+                if not isinstance(r, dict):
+                    continue
+                t = _int(r.get("t")) or _int(r.get("rt"))         # arrival (estimated), else when it was read
+                if not t or t <= 0:
+                    rep.missing_time["mail"] = rep.missing_time.get("mail", 0) + 1
+                    continue
+                kind = kind_of(r)
+                qty = max(1, _int(r.get("qty"), 1))
+                item_id = _int(r.get("id"))
+                if item_id is None and r.get("name"):
+                    if by_name is None:
+                        by_name = {x["name"]: x["item_id"] for x in repo.query("SELECT item_id, name FROM item WHERE name IS NOT NULL")}
+                    item_id = by_name.get(str(r["name"]))
+                amount = _int(r.get("gross")) if kind == "sale" else _int(r.get("paid")) if kind == "purchase" else None
+                fp = mail_fingerprint(cid, kind, r, qty, amount)
+                cur = repo.conn.execute(
+                    "INSERT OR IGNORE INTO auction_mail (character_id, kind, occurred_at, market_id, item_id, item_name, quantity,"
+                    " gross, cut, deposit, net, counterparty, fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (cid, kind, t * 1000, _mail_market(r.get("house"), region, ruleset, realm), item_id, _s(r.get("name"), 120), qty,
+                     amount, _int(r.get("cut")), _int(r.get("deposit")), _int(r.get("net")),
+                     counterparty_token(repo, r.get("buyer") or r.get("seller")), fp))   # never the name (GI-086)
+                rep.mail += cur.rowcount
 
 
 def _import_scan(repo, ing: IngestService, sc: dict, ruleset: str, default_region: str,

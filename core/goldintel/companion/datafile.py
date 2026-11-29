@@ -483,6 +483,13 @@ def shopping_for(svc, market_id: str) -> list | None:
 USER_KEYS = ("ack", "receipt", "mailPlan", "cart", "cartDone", "post", "cb", "xs", "snipe", "route", "fees", "durations")
 
 
+def _safe_int(v) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def user_state(svc, now: int) -> dict:
     repo = svc.repo
     from .importer import ack_for_addon, receipts_for_addon
@@ -504,6 +511,13 @@ def user_state(svc, now: int) -> dict:
         out["cart"] = [{"k": c["k"], "id": int(c["id"]), "q": int(c["q"]), "max": int(c["max"]), "at": c["from"],
                         "to": c.get("to") or "", "s": int(c.get("sell") or 0), "g": c.get("group") or "cross",
                         **({"w": c["why"]} if c.get("why") else {})} for c in cart]
+        # GB-006: what the game reported bought of each line goes back with it, so a session that had
+        # no usable data file (and so lost its own counter) doesn't ask to buy the whole line again
+        bought = repo.get_setting("cart.bought") or {}
+        for row in out["cart"]:
+            b = _safe_int(bought.get(row["k"]))
+            if b and b > 0:
+                row["b"] = min(b, row["q"])
         try:                     # per-row confidence and age where it's bought (TRU-016)
             from .trustexport import cart_trust, market_ids
             for i, f in cart_trust(svc, cart, market_ids(repo, epoch_day(now)), now).items():

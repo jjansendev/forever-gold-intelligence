@@ -102,3 +102,46 @@ def test_adding_a_line_again_prices_it_again(tmp_path):
     assert same["price"] == 100                                  # an edit keeps the price it was planned on
     again = call(app, "POST", "/api/cart", {"items": [{**line, "added": 2}], "market": HORDE})["items"][0]
     assert again["price"] == 150 and again["seen"] == NOW + H - 60_000
+
+
+def test_recheck_compares_like_with_like_for_a_line_priced_from_the_quote(monkeypatch):
+    """GB-167 (GAP-001): a line saved while its item isn't live is priced at the trust model's buy price
+    (max(median, last seen)). Re-check compared that with the raw last price: with no new data the line
+    was flagged moved_down and its profit_now inflated. Same data, same instant: no move."""
+    import types
+    from goldintel import cartcheck
+    from goldintel.market import quote as quote_mod
+    obs = NOW - 20 * H
+
+    class PV:            # history.PriceView of an item that isn't live
+        value, is_live, last_value, observed_at, source = None, False, 8_000, obs, "blizzard"
+
+    class Q:             # TrustModel.buy_price: max(median 10_000, last 8_000)
+        value, basis, confidence, observed_at, age_s, flags = 10_000, "median", 0.4, obs, 72_000, ("stale",)
+
+        def to_dict(self):
+            return {"value": self.value}
+
+    class TM:
+        def __init__(self, *a, **k):
+            pass
+
+        def buy_price(self, item):
+            return Q()
+    monkeypatch.setattr(quote_mod, "TrustModel", TM)
+    mk = types.SimpleNamespace(faction="horde")
+    svc = types.SimpleNamespace(h=types.SimpleNamespace(live_price=lambda m, i, n: PV()),
+                                repo=types.SimpleNamespace(get_market=lambda m: mk), house_pairs=lambda m: [])
+    items = [{"k": "a1", "id": 2772, "from": "horde", "to": "neutral", "group": "cross", "q": 5, "max": 20_000, "sell": 15_000}]
+    cartcheck.fill_prices(svc, items, {}, "m1", NOW)
+    assert items[0]["price"] == 10_000 and items[0]["basis"] == "median"
+    r = cartcheck.recheck(svc, items, market_hint="m1", now=NOW)["a1"]
+    assert r.get("change") == 0 and "moved_down" not in r["flags"] and "moved_up" not in r["flags"]
+    prof, _ = cartcheck.profit_of(items[0])
+    assert r["profit_now"] == prof                     # nothing moved: the planned profit
+    assert r["flags"] == ["stale"]                    # still says the data isn't current
+    # a line the page priced itself (an observed listing price) is still compared with the raw prices
+    own = [{"k": "b1", "id": 2772, "from": "horde", "to": "neutral", "group": "cross", "q": 5, "max": 20_000,
+            "sell": 15_000, "price": 8_000, "seen": obs}]
+    r2 = cartcheck.recheck(svc, own, market_hint="m1", now=NOW)["b1"]
+    assert r2["change"] == 0

@@ -264,6 +264,8 @@ CASES = [
     ("POST", "/api/shopping-list/save", {}, {"items": [{"rid": 9100002, "n": 99999}, {"rid": "x", "n": 1}], "craft": False}, 200,
      lambda r, e: r == {"saved": 1} and repo_of(e).get_setting("shopping.list") == [{"rid": 9100002, "n": 10000}]
      and repo_of(e).get_setting("shopping.craft") is False and "trigger" in e["workers"]["datafile_worker"].calls),
+    ("GET", "/api/shopping-saved", {}, None, 200,
+     lambda r, e: isinstance(r["items"], list) and isinstance(r["craft"], bool)),
     ("POST", "/api/app-update/check", {}, {}, None, None),       # 200, or 409 when updates are off here
     ("POST", "/api/app-update/seen", {}, {}, 200, None),
     ("POST", "/api/app-update/auto", {}, {"on": False}, None, None),
