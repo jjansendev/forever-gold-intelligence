@@ -970,7 +970,7 @@ class DataFileWorker:
         self.db_path, self.sv_path_fn, self.every_s, self.min_gap_s = db_path, sv_path_fn, every_s, min_gap_s
         self._wake = threading.Event()
         self._lock = threading.Lock()          # one writer of the file at a time
-        self._last_token = None
+        self._last_token: tuple | None = None
         self._last_at = 0.0
 
     def trigger(self) -> None:

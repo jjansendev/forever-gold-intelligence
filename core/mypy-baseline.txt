@@ -58,9 +58,7 @@
 1 goldintel/cli.py: [assignment] Incompatible types in assignment (expression has type "list[tuple[str, str, BatchResult]]", variable has type "BatchResult")
 2 goldintel/cli.py: [attr-defined] "BatchResult" has no attribute "__iter__" (not iterable)
 1 goldintel/companion/datafile.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "str"
-1 goldintel/companion/datafile.py: [assignment] Incompatible types in assignment (expression has type "tuple[Any, ...]", variable has type "None")
 1 goldintel/companion/importer.py: [assignment] Incompatible types in assignment (expression has type "int", variable has type "str")
-2 goldintel/companion/importer.py: [assignment] Incompatible types in assignment (expression has type "str", target has type "int")
 1 goldintel/companion/importer.py: [exit-return] "bool" is invalid as return type for "__exit__" that always returns False
 1 goldintel/companion/importer.py: [union-attr] Item "None" of "Any | None" has no attribute "get"
 3 goldintel/companion/importer.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"

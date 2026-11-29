@@ -245,7 +245,7 @@ class _Atomic:
             self.real.commit()
         self.real.execute("BEGIN IMMEDIATE")          # the write lock now, not half-way through the file
         self.repo.conn = self.proxy
-        self._tok = _TX.set(self)
+        self._tok: contextvars.Token | None = _TX.set(self)
 
     def section(self, name: str, fn, *args, scan: bool = False) -> bool:
         """Run fn in a savepoint. A scan that raises is rolled back alone (False: skipped and reported);
@@ -268,7 +268,7 @@ class _Atomic:
                 # only the bad records are skipped (GB-016); the report is put back as it was before
                 self.real.execute(f"ROLLBACK TO {sp}")
                 self.real.execute(f"RELEASE {sp}")
-                self.rep.__dict__.update(copy.deepcopy(snap))
+                self.rep.__dict__.update(copy.deepcopy(snap or {}))
                 log.warning("import of %s failed as a whole (%s): importing it record by record", name, msg)
                 self.isolate = True
                 try:
@@ -534,7 +534,7 @@ def _write_ack(ctx: _Ctx, db: dict, tx: _Atomic) -> None:
     """Tell the addon (via GoldIntelData.lua) what it may delete: records up to this save, except the
     scans named in skip. Nothing new when a section failed (the addon keeps it all for the next try)."""
     repo, rep = ctx.repo, ctx.rep
-    receipt = {"t": now_ms() // 1000, "saved": ctx.saved or 0, "ok": 0 if tx.failed else 1,
+    receipt: dict = {"t": now_ms() // 1000, "saved": ctx.saved or 0, "ok": 0 if tx.failed else 1,
                "scans": rep.scans_imported, "skipped": len(rep.skipped_scans), "rows": rep.scan_rows,
                "mail": rep.mail, "w": len(rep.warnings)}
     if tx.failed:
