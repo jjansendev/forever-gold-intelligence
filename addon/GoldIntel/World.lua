@@ -57,7 +57,15 @@ local function record(kind, id, name, level)
     ns.positionCount = 0
     for _ in pairs(db.positions) do ns.positionCount = ns.positionCount + 1 end
   end
-  if ns.positionCount >= MAX_POINTS then return end
+  if ns.positionCount >= MAX_POINTS then
+    -- never silent (GB-084): counted in account.capped (svSizeText shows it) and said once per visit
+    if ns.noteCapped then ns.noteCapped("positions", 1) end
+    if not ns.positionsCapWarned then
+      ns.positionsCapWarned = true
+      ns.print(string.format("Map positions are full (%d): new ones are not kept. Save (/gi save) with the app running.", MAX_POINTS))
+    end
+    return
+  end
   ns.positionCount = ns.positionCount + 1
   db.positions[key] = { k = kind, id = id, map = mapID, x = math.floor(x * 100 + 0.5) / 100,
                         y = math.floor(y * 100 + 0.5) / 100, t = ns.now(), n = 1, name = name, lv = level }

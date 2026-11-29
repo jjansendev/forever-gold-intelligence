@@ -186,7 +186,7 @@ def ingame_profile(row: dict, cat: dict | None) -> dict:
         raw = {}
     st: dict = {}
     for k, v in raw.items():
-        key = rules.INGAME_STAT.get(k, k)
+        key = rules.ingame_key(k, v)
         st[key] = st.get(key, 0) + v
     ig_dps = st.pop("weapon_dps", None)
     if row.get("armor"):
