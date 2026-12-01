@@ -1179,5 +1179,5 @@ class DataFileWorker:
                 self._wake.clear()
                 # run_once reports its own failures as state "error": those back off too
                 w.run(self.run_once, check=lambda st: (st.get("error") or "error") if (st or {}).get("state") == "error" else None)
-                self._wake.wait(w.wait_s(self.every_s))
+                w.sleep(self.every_s, self._wake)
         return supervisor.spawn("addondata", loop)

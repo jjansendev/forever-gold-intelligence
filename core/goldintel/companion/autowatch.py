@@ -247,7 +247,7 @@ class AutoWatcher:
                 ok, _ = w.run(self.check_once, check=lambda _r: self.last_error)
                 if ok and self.last_file_error:
                     w.soft_error("import failed: " + self.last_file_error)
-                self._stop.wait(w.wait_s(self.interval_s))
+                w.sleep(self.interval_s, self._stop)
         # a busy database backs off 3 s, 6 s, 12 s… up to 5 minutes, then keeps trying
         self.thread = supervisor.spawn("autowatch", loop, stop=self._stop, max_backoff_s=300.0)
         return self.thread

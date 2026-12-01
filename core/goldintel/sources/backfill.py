@@ -128,7 +128,7 @@ class BackfillWorker:
             while True:
                 self._wake.clear()
                 ok, wait = w.run(once)                   # never kills the server; failures back off
-                self._wake.wait(w.wait_s(wait if ok else self.every_s))
+                w.sleep(wait if ok else self.every_s, self._wake)
 
         self.thread = supervisor.spawn("backfill", loop)
         return self.thread

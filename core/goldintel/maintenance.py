@@ -556,6 +556,6 @@ class MaintenanceWorker:
             while True:
                 self._wake.clear()
                 w.run(once)                               # never kills the server; failures back off
-                self._wake.wait(w.wait_s(self.every_s))
+                w.sleep(self.every_s, self._wake)
 
         return supervisor.spawn("maintenance", loop)

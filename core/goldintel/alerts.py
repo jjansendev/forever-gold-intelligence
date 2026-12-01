@@ -321,6 +321,6 @@ class DealWatcher:
             time.sleep(90)
             while True:
                 w.run(once)
-                time.sleep(w.wait_s(self.every_s))
+                w.sleep(self.every_s)
 
         return supervisor.spawn("alerts", loop)

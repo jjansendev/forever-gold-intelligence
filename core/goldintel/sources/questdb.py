@@ -253,6 +253,6 @@ class QuestDataWorker:
                 self._wake.clear()
                 force, self._force = self._force, False
                 w.run(run_sync, self.db_path, force=force)      # never kills the server; failures back off
-                self._wake.wait(w.wait_s(self.every_s))
+                w.sleep(self.every_s, self._wake)
 
         return supervisor.spawn("questdb", loop)

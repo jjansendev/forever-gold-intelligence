@@ -167,7 +167,7 @@ class CacheWarmer:
             time.sleep(3)
             while True:
                 w.run(once)
-                woke = self._wake.wait(w.wait_s(self.every_s))
+                woke = w.sleep(self.every_s, self._wake)
                 if woke:
                     self._debounce()
                 self._wake.clear()

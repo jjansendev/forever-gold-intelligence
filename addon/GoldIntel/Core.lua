@@ -4,7 +4,7 @@
 -- press, one per press (Press.lua); nothing runs on a timer.
 local ADDON, ns = ...
 ns.ADDON = ADDON          -- the addon's folder name as WoW loaded it (GB-087: never assume "GoldIntel")
-ns.VERSION = "0.13.4"
+ns.VERSION = "0.13.5"
 -- SavedVariables export schema (the app's importer reads 1 and 2):
 --   2: mail records carry k (occurrence in one mailbox pass), owned-auction lines a unit price, and
 --      scans stay until the app acknowledged them.

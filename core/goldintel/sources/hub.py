@@ -538,7 +538,7 @@ class HubWorker:
                     log.info("data repo: %s new files, %s observations", r.get("new_files"), r.get("accepted"))
                 elif r.get("state") == "error" and ok:
                     w.soft_error(r.get("error") or "error")     # offline etc.: its own 15-minute retry
-                self._wake.wait(w.wait_s(next_check_s(r, now_ms(), self.every_s)))
+                w.sleep(next_check_s(r, now_ms(), self.every_s), self._wake)
                 time.sleep(0.5)
 
         return supervisor.spawn("hub", loop)

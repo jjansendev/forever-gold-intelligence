@@ -25,6 +25,8 @@ _REG_LOCK = threading.Lock()
 
 # Grace before a worker that should have woken up counts as stalled (time.monotonic seconds).
 STALL_GRACE_S = 300.0
+# longest single wait inside Worker.sleep: how soon after the computer wakes an overdue cycle runs
+SLICE_S = 30.0
 # A single cycle running longer than this counts as stalled (an hour-long hub catch-up is normal).
 MAX_RUN_S = 3 * 3600.0
 
@@ -140,6 +142,28 @@ class Worker:
             self.next_due = _now() + w
         return w
 
+    def sleep(self, normal_s: float, event: threading.Event | None = None) -> bool:
+        """Sleep until the next cycle is due; True when `event` was set (woken early).
+
+        Waits in short slices and checks the wall clock, so a computer that slept (or hibernated) runs the
+        overdue cycle within SLICE_S of waking. A plain `event.wait(3600)` / `time.sleep` measures on a
+        clock that stops while macOS sleeps: after a night asleep the worker kept waiting its whole interval
+        and the dashboard reported it "overdue (may be stuck)" for up to a day (2026-12-01)."""
+        total = self.wait_s(normal_s)
+        end_mono = time.monotonic() + total            # the old behaviour, whatever the wall clock does
+        while True:
+            with self._lock:
+                due = self.next_due
+            left = min((due or 0) - _now(), end_mono - time.monotonic())
+            if left <= 0:
+                return False
+            step = min(left, SLICE_S)
+            if event is not None:
+                if event.wait(step):
+                    return True
+            else:
+                time.sleep(step)
+
     # ── reporting ──────────────────────────────────────────────────────────
     def state(self, now: float | None = None) -> str:
         now = _now() if now is None else now
@@ -224,12 +248,12 @@ def spawn(name: str, loop: Callable[[Worker], None], *, daemon: bool = True,
             except Exception as e:  # noqa: BLE001 - restart instead of dying
                 w.fail(e)
                 w.restarts += 1
-                delay = w.wait_s(30.0)
                 if stop is not None:
-                    if stop.wait(delay):
+                    if w.sleep(30.0, stop):
                         w.stopped = True
                         return
                 else:
+                    delay = w.wait_s(30.0)
                     time.sleep(delay)
 
     t = threading.Thread(target=target, name=f"goldintel-{name}", daemon=daemon)

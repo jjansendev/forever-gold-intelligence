@@ -107,12 +107,18 @@ class UpdateChecker:
         return True
 
     def start(self) -> threading.Thread:
+        import time as _time
+
         def loop() -> None:
             self._wake.wait(60)
             while True:
                 self._wake.clear()
                 self.run_once()
-                self._wake.wait(self.every_s)
+                # in wall-clock slices: a Mac that slept checks again soon after waking (2026-12-01)
+                due = _time.time() + self.every_s
+                while _time.time() < due:
+                    if self._wake.wait(min(30.0, max(0.0, due - _time.time()))):
+                        break
         t = threading.Thread(target=loop, name="goldintel-appupdate", daemon=True)
         t.start()
         return t

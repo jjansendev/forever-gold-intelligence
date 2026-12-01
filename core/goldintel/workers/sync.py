@@ -6,7 +6,6 @@ from __future__ import annotations
 import logging
 import os
 import threading
-import time
 
 from .. import supervisor
 from ..db.repository import SQLiteRepository, now_ms
@@ -150,7 +149,7 @@ def start_background_sync(db_path: str) -> threading.Thread | None:
             # sync_once never raises: its {"error": …} counts as a failed cycle (backs off)
             ok, r = w.run(sync_once, db_path, check=lambda r: (r or {}).get("error"))
             log.info("scheduled sync: %s", r)
-            time.sleep(w.wait_s(interval))
+            w.sleep(interval)
 
     _sync_thread = supervisor.spawn("sync", loop)
     return _sync_thread
