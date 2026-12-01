@@ -13,9 +13,9 @@ import pytest
 
 from goldintel import supervisor
 
-pytestmark = pytest.mark.perf    # waits on real (short) timers
 
 
+@pytest.mark.perf
 def test_sleep_returns_soon_after_the_wall_clock_passes_due(monkeypatch):
     clock = {"t": 1_000_000.0}
     monkeypatch.setattr(supervisor, "_now", lambda: clock["t"])
@@ -39,6 +39,7 @@ def test_sleep_returns_soon_after_the_wall_clock_passes_due(monkeypatch):
     assert w.state(clock["t"]) == "ok"
 
 
+@pytest.mark.perf
 def test_sleep_wakes_early_on_its_event(monkeypatch):
     monkeypatch.setattr(supervisor, "SLICE_S", 0.05)
     w = supervisor.Worker("sleep-event-test")
