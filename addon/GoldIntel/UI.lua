@@ -13,10 +13,10 @@ function ns.markDirty(kind, n)
   ns.emit("DIRTY")
 end
 local DIRTY_LABEL = { scans = "scan", searches = "searched item", sales = "mail record", recipes = "recipe update",
-                      sessions = "farming session" }
+                      sessions = "farming session", cart = "cart removal" }
 function ns.dirtySummary()
   local parts, total = {}, 0
-  for _, k in ipairs({ "scans", "searches", "sales", "sessions", "recipes" }) do
+  for _, k in ipairs({ "scans", "searches", "sales", "sessions", "recipes", "cart" }) do
     local n = ns.dirty[k]
     if n and n > 0 then
       total = total + n

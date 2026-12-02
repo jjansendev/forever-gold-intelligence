@@ -128,6 +128,7 @@ class App:
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/signals", lambda s, q, b, key: s.item_signals(self.market(s, q, True), key))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/hours", self.item_hours)
+        r("GET", r"/api/item-tip/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", self.item_tip)
         r("GET", r"/api/hours", self.house_hours)
         r("GET", r"/api/signals/shortage", lambda s, q, b: s.signals_shortage(self.market(s, q, True)))
         r("GET", r"/api/signals/flow", self.signals_flow)
@@ -326,6 +327,11 @@ class App:
         if not 7 <= days <= 30:
             raise ApiError(400, "days out of range (7-30)")
         return {"tz_name": tz, "tz_offset": _int(q, "tzoffset"), "days": days}
+
+    def item_tip(self, s: Services, q: dict, b, key: str) -> dict:
+        """The dashboard's hover card for one item (services/itemtip.py): light, kept for a minute or two."""
+        from ..services.itemtip import item_tip
+        return item_tip(s, self.market(s, q, True) or "", key)
 
     def item_hours(self, s: Services, q: dict, b, key: str) -> dict:
         from ..market.hours import item_profile

@@ -373,13 +373,25 @@ local function cartDone()
   for _, k in ipairs(D.ok() and type(GoldIntelData.cartDone) == "table" and GoldIntelData.cartDone or {}) do done[k] = true end
   return done
 end
+-- GoldIntelDB.cartGone = { [key] = when }: lines removed in game (Clear cart, Remove from cart). The app's
+-- data file is read-only here, so its lines are hidden by key; the save tells the app, whose importer
+-- removes exactly these keys from its cart (companion/importer.py) and lists them in cartDone, and then
+-- the key is forgotten here (PLAYER_LOGIN).
+local function cartGone()
+  local g = GoldIntelDB.cartGone
+  return type(g) == "table" and g or nil
+end
 local function cartList()
   local list = D.ok() and type(GoldIntelData.cart) == "table" and GoldIntelData.cart or {}
   local adds = GoldIntelDB.cartAdd
-  if not adds or #adds == 0 then return list end
+  local gone = cartGone()
+  if (not adds or #adds == 0) and not (gone and next(gone)) then return list end
   local seen, out = cartDone(), {}
-  for _, c in ipairs(list) do seen[c.k] = true; out[#out + 1] = c end
-  for _, c in ipairs(adds) do if not seen[c.k] then out[#out + 1] = c end end
+  for _, c in ipairs(list) do
+    seen[c.k] = true
+    if not (gone and gone[c.k]) then out[#out + 1] = c end
+  end
+  for _, c in ipairs(adds or {}) do if not seen[c.k] and not (gone and gone[c.k]) then out[#out + 1] = c end end
   return out
 end
 ns.cartList = cartList
@@ -390,7 +402,9 @@ function ns.cartAddLocal(id, qty, max)
   for _, c in ipairs(GoldIntelDB.cartAdd) do
     if c.id == id and c.at == here then c.q, c.max = qty, max; ns.emit("AHPANEL"); return c end
   end
-  local c = { k = "g" .. tostring(ns.now()) .. tostring(id), id = id, q = math.max(1, qty or 1), max = max, at = here, to = "",
+  local k = "g" .. tostring(ns.now()) .. tostring(id)
+  if cartGone() and cartGone()[k] then k = k .. "b" end     -- removed and added again within a second
+  local c = { k = k, id = id, q = math.max(1, qty or 1), max = max, at = here, to = "",
               g = "item", w = "added in game" }
   table.insert(GoldIntelDB.cartAdd, c)
   ns.print(string.format("Added %dx %s to your cart (up to %s each). It goes to the app with your next save.", c.q, ns.itemName(id), ns.money(max)))
@@ -402,6 +416,63 @@ local function boughtOf(k)
   return GoldIntelDB.cartBought[k] or 0
 end
 function ns.cartLeft(c) return math.max(0, (c.q or 0) - boughtOf(c.k)) end
+
+-- Remove cart lines in game, by key: a line added here goes from cartAdd; every key (the app's lines too)
+-- is remembered in cartGone, so it stays hidden after /reload and the app removes it on the next save.
+-- Returns how many lines went.
+function ns.cartRemove(keys)
+  local want = {}
+  for _, k in ipairs(type(keys) == "table" and keys or {}) do
+    if type(k) == "string" and k ~= "" and not ns.isSecret(k) then want[k] = true end
+  end
+  local n = 0
+  for _, c in ipairs(cartList()) do if want[c.k] then n = n + 1 end end
+  if n == 0 then return 0 end
+  if type(GoldIntelDB.cartGone) ~= "table" then GoldIntelDB.cartGone = {} end
+  local now = ns.now()
+  for k in pairs(want) do GoldIntelDB.cartGone[k] = GoldIntelDB.cartGone[k] or now end
+  local adds = GoldIntelDB.cartAdd
+  if type(adds) == "table" then
+    for i = #adds, 1, -1 do if type(adds[i]) == "table" and want[adds[i].k] then table.remove(adds, i) end end
+  end
+  if ns.markDirty then pcall(ns.markDirty, "cart") end
+  ns.emit("AHPANEL")
+  return n
+end
+
+-- what Clear cart would remove: lines, and the gold still to spend on them (each line's limit x what's left)
+function ns.cartSummary()
+  local n, gold, keys = 0, 0, {}
+  for _, c in ipairs(cartList()) do
+    n = n + 1
+    keys[#keys + 1] = c.k
+    gold = gold + (tonumber(c.max) or 0) * ns.cartLeft(c)
+  end
+  return n, gold, keys
+end
+
+function ns.cartClear()
+  local _, _, keys = ns.cartSummary()
+  local n = ns.cartRemove(keys)
+  if n > 0 then
+    ns.print(string.format("Cart cleared: %d line%s removed here. The app's cart loses them with your next save.", n, n == 1 and "" or "s"))
+  end
+  return n
+end
+
+-- Clear cart asks first (our own confirm window, Core.lua ns.confirm): how many lines, how much gold
+function ns.cartClearAsk()
+  local n, gold = ns.cartSummary()
+  if n == 0 then ns.print("Your cart is already empty."); return false end
+  local text = string.format("Clear your cart? %d line%s, up to %s still to spend.", n, n == 1 and "" or "s", ns.money(gold))
+  local note = "Removed here now; the app's cart loses the same lines with your next save. Lines added in the app since stay."
+  if ns.confirm then
+    ns.confirm(text, note, "Clear cart", function() ns.cartClear() end)
+  else
+    ns.cartClear()
+  end
+  return true
+end
 function ns.cartHere(here)
   local out = {}
   for _, c in ipairs(cartList()) do if c.at == (here or D.currentKind()) then out[#out + 1] = c end end
@@ -427,6 +498,15 @@ ns.on("PLAYER_LOGIN", function()
     local inApp = cartDone()                -- and the ones the app deleted or refused
     for _, c in ipairs(type(GoldIntelData.cart) == "table" and GoldIntelData.cart or {}) do inApp[c.k] = true end
     for i = #GoldIntelDB.cartAdd, 1, -1 do if inApp[GoldIntelDB.cartAdd[i].k] then table.remove(GoldIntelDB.cartAdd, i) end end
+  end
+  -- lines removed in game: forgotten once the app says it removed them too (cartDone), or after 60 days
+  local gone = cartGone()
+  if gone and D.ok() then
+    local done = cartDone()
+    local now = ns.now()
+    for k, t in pairs(gone) do
+      if done[k] or type(k) ~= "string" or type(t) ~= "number" or now - t > 60 * 86400 then gone[k] = nil end
+    end
   end
   -- GB-006: without a usable data file (missing, the placeholder, a newer format) the app's cart lines
   -- are unknown, not gone: keep every counter (they are the game's only record of what it bought)
@@ -749,7 +829,7 @@ local function cartRows(out, here, fit)
           local split = q0 and (" (capital split: " .. (c.q or 0) .. " of " .. q0 .. ")") or ""
           if left == 0 then
             local none = q0 and boughtOf(c.k) == 0
-            table.insert(byGroup[g].rest, { id = c.id, left = (none and ("0 of " .. q0) or c.q) .. "x " .. iname,
+            table.insert(byGroup[g].rest, { id = c.id, k = c.k, left = (none and ("0 of " .. q0) or c.q) .. "x " .. iname,
               color = none and C.muted or C.good, right = none and "not in the capital split" or "bought",
               note = label .. (none and (": the app's Fit to my capital gave this line 0 of " .. q0 .. why .. ". Send to game with it off for the full quantity.")
                 or (": all " .. c.q .. " bought" .. split .. why .. ".")) })
@@ -887,7 +967,7 @@ local function rowsFor(which)
     for _, r in ipairs(ns.sellRows()) do
       local p = r.plan
       local right = p.action == "post" and ("post " .. ns.money(p.price) .. (r.fresh and "" or " ?")) or "hold"
-      out[#out + 1] = { id = r.id, left = r.qty .. "x " .. ns.itemName(r.id), right = right, sell = true, postable = p.action == "post" and not r.skipped,
+      out[#out + 1] = { id = r.id, link = r.link, left = r.qty .. "x " .. ns.itemName(r.id), right = right, sell = true, postable = p.action == "post" and not r.skipped,
                         price = p.price, profit = p.action == "post" and (p.price or 0) * r.qty or nil,
                         color = (p.action ~= "post" or r.skipped) and ns.ui.C.muted or nil,
                         note = p.why .. (r.fresh and "" or " (price not checked in the last 2 minutes: Post next searches it first)")

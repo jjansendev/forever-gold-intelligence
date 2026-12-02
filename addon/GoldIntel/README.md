@@ -16,6 +16,7 @@
 | `/gi quick` | the next quick-scan search (one per press) |
 | `/gi selljunk` | sell up to 10 grey items at an open merchant |
 | `/gi size` | how big the saved data is |
+| `/gi cart clear` | empty the cart (asks first; the app's cart loses the same lines with your next save) |
 
 ## What it records (and when)
 | Data | Trigger | API |

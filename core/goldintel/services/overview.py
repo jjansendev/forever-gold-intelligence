@@ -45,7 +45,17 @@ class OverviewMixin(ServicesPart):
                            for x in rises],
                  "ah_to_vendor": [{"name": v["name"], "profit": v["profit"]} for v in vf["ah_to_vendor"][:3]],
                  "your_items_value": mine["total_value"], "your_items_change_7d": mine["change_7d"]}
-        lines, trust = [], []                     # trust[i]: the trust fields of lines[i] (P3-03), or None
+        lines: list[str] = []
+        trust: list[dict | None] = []             # trust[i]: the trust fields of lines[i] (P3-03), or None
+        named: dict[int, list] = {}               # line index -> [{name, key}]: the items a line names (hover cards)
+
+        def items_of(rows, key="item_key"):
+            out = []
+            for x in rows:
+                k = x.get(key) if x.get(key) is not None else x.get("item_id")
+                if x.get("name") and k is not None:
+                    out.append({"name": x["name"], "key": str(k)})
+            named[len(lines)] = out
 
         def tr(rows, basis="live", flags=()):
             """The weakest confidence and the oldest data among the rows a line rests on."""
@@ -70,11 +80,13 @@ class OverviewMixin(ServicesPart):
             trust.append(None)
         if buys:
             t = tr(buys[:5])
+            items_of(buys[:5])
             lines.append(f"{len(buys)} BUY signal(s): " + ", ".join(x.get("name") or x["item_key"] for x in buys[:5])
                          + words(t) + ".")
             trust.append(t)
         if facts["best_flip"]:
             b = facts["best_flip"]
+            items_of(fl["opportunities"][:1])
             lines.append(f"Best flip: {b['name']} (expected +{format_copper(b['expected_net_profit'])}, ROI {b['roi']:.0%}"
                          + (f", confidence {b['conf']:.2f}" if b.get("conf") is not None else "")
                          + (f", data {b['age'] / 3600:.1f} h old" if b.get("age") is not None else "") + "; an estimate).")
@@ -82,17 +94,20 @@ class OverviewMixin(ServicesPart):
                           "flags": list(b.get("flags") or []) + ["estimate"]})
         if drops:
             t = tr(drops)
+            items_of(drops)
             lines.append("Cheaper than usual: " + ", ".join(
                 f"{d['name']} {format_copper(d['price'])} ({d['vs_30d_avg']:+.0%} vs 30-day avg)" for d in facts["drops"])
                 + words(t) + ".")
             trust.append(t)
         if rises:
             t = tr(rises)
+            items_of(rises)
             lines.append("Pricier than usual (sell?): " + ", ".join(
                 f"{d['name']} {format_copper(d['price'])} ({d['vs_30d_avg']:+.0%})" for d in facts["rises"]) + words(t) + ".")
             trust.append(t)
         if facts["ah_to_vendor"]:
             t = tr(vf["ah_to_vendor"][:3])
+            items_of(vf["ah_to_vendor"][:3])
             if t["age"] is None and vf.get("scan_at"):
                 t["age"] = max(0, (now - vf["scan_at"]) // 1000)
             lines.append("Listed below vendor price: " + ", ".join(
@@ -105,7 +120,8 @@ class OverviewMixin(ServicesPart):
             t = tr([x for x in mine["items"] if x.get("conf") is not None], basis="mixed", flags=["estimate"])
             t["age"] = None                       # bags are valued at many items' prices of different ages
             trust.append(t)
-        return {"lines": lines, "line_trust": trust, "facts": facts, "generated_at": now, "method": "rules"}
+        return {"lines": lines, "line_trust": trust, "line_items": [named.get(i, []) for i in range(len(lines))],
+                "facts": facts, "generated_at": now, "method": "rules"}
 
     def overview(self, market_id: str | None) -> dict:
         led = self.ledger(30)

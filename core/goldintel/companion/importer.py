@@ -78,6 +78,7 @@ class ImportReport:
     ack: dict | None = None                                   # what the addon may now delete (None: nothing new)
     schema: int | None = None
     cart_full: int = 0                                        # in-game cart additions refused: the app's cart was full
+    cart_removed: int = 0                                     # the app's cart lines removed in game (Clear cart / Remove)
     bad_records: dict = field(default_factory=dict)           # kind -> records skipped: unreadable fields (GB-016)
     dropped_values: dict = field(default_factory=dict)        # values the parser left out (non-finite, > 64 bits, bad keys)
 
@@ -864,8 +865,51 @@ def _game_t(a: dict) -> int | None:
     return int(t) if isinstance(t, (int, float)) and not isinstance(t, bool) and 0 < t < 10**11 else None
 
 
+def _cart_gone_keys(v) -> set[str]:
+    """GoldIntelDB.cartGone: {cart key: when} of the lines removed in game (Clear cart, Remove from cart)."""
+    if isinstance(v, dict):
+        ks = list(v.keys())
+    elif isinstance(v, list):
+        ks = v
+    else:
+        return set()
+    return {str(k)[:24] for k in ks[:1000] if isinstance(k, (str, int)) and not isinstance(k, bool) and str(k)}
+
+
+def _import_cart_removals(ctx: _Ctx, db: dict) -> None:
+    """Lines removed from the cart in game: removed from the app's cart too, by key. Only the keys the game
+    names go: a line added in the app after the data file the game read has a key the game never saw, so
+    it is kept. Each key is tombstoned (cart.done), so a copy still in an older save is never added back,
+    and the next data file's cartDone tells the game it can forget the key."""
+    keys = _cart_gone_keys(db.get("cartGone"))
+    if not keys:
+        return
+    repo = ctx.repo
+    cart = repo.get_setting("cart") or []
+    keep = [c for c in cart if c.get("k") not in keys]
+    removed = len(cart) - len(keep)
+    done = dict(repo.get_setting(CART_DONE_SETTING) or {})
+    now = now_ms()
+    new_done = {k: now for k in keys if k not in done}
+    vals: dict = {}
+    if new_done:
+        done.update(new_done)
+        vals[CART_DONE_SETTING] = trim_cart_done(done)
+    if removed:
+        from .cartsync import REV_SETTING, current_rev
+        vals["cart"] = keep
+        vals[REV_SETTING] = current_rev(repo) + 1          # an open dashboard page learns its copy is older
+        checks = repo.get_setting("cart.check") or {}
+        if isinstance(checks, dict) and any(k in checks for k in keys):
+            vals["cart.check"] = {k: v for k, v in checks.items() if k not in keys}
+        ctx.rep.cart_removed += removed
+    for k, v in vals.items():
+        repo.set_setting(k, v)
+
+
 def _import_cart(ctx: _Ctx, db: dict) -> None:
     repo = ctx.repo
+    _import_cart_removals(ctx, db)
     # items added to the cart in game (right-click > Add to cart): into the app's cart once
     adds = db.get("cartAdd")
     if isinstance(adds, (list, dict)) and adds:

@@ -242,6 +242,8 @@ SlashCmdList.GOLDINTEL = function(msg)
       ns.print(string.format("%s: %d times, last %.1f ms, average %.1f ms, worst %.1f ms", name, p.n, p.last or 0, p.total / p.n, p.worst))
     end
     if not any then ns.print("No timings yet: open the AH panel or the Gold Intel window first.") end
+  elseif cmd == "cart clear" or cmd == "clearcart" then
+    ns.cartClearAsk()
   elseif cmd == "selljunk" then
     ns.sellJunk(true)
   elseif cmd == "size" then

@@ -219,3 +219,16 @@ tr.t-deemph td:hover, tr.t-deemph:focus-within td { opacity: 1; }
 
 /* Cart: Fit to my capital quantity (bold split "of" the line's quantity) */
 .fit-qty { white-space: nowrap; }
+
+/* item tooltip (app.js ItemTip): a WoW-style card for the item under the pointer or the keyboard focus */
+.item-tip { position: fixed; z-index: 60; max-width: 320px; min-width: 220px; padding: 8px 10px; background: #0b0d14f2;
+  border: 1px solid #3a4157; border-radius: 6px; box-shadow: 0 6px 24px #0009; font-size: 12px; line-height: 1.45;
+  pointer-events: none; color: var(--text); }
+.item-tip[hidden] { display: none; }
+.item-tip .tip-name { font-size: 14px; font-weight: 600; margin-bottom: 2px; }
+.item-tip .tip-ilvl { color: #ffd100; }
+.item-tip .tip-stat { color: #fff; }
+.item-tip .tip-line { display: flex; justify-content: space-between; gap: 12px; }
+.item-tip .tip-muted { color: var(--muted); }
+.item-tip .tip-head { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); color: var(--gold); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+[data-item]:focus-visible { outline: 1px dotted var(--gold); outline-offset: 2px; }

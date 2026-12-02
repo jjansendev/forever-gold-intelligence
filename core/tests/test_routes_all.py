@@ -153,6 +153,7 @@ CASES = [
     ("GET", "/api/items/9000001", M, None, 200, lambda r, e: r["listings"]),
     ("GET", "/api/items/9000001/signals", M, None, 200, None),
     ("GET", "/api/items/9000001/hours", M, None, 200, None),
+    ("GET", "/api/item-tip/9000001", M, None, 200, lambda r, e: r["item_id"] == 9000001 and "resale" in r and "held" in r),
     ("GET", "/api/hours", M, None, 200, None),
     ("GET", "/api/signals/shortage", M, None, 200, None),
     ("GET", "/api/signals/flow", M, None, 200, None),

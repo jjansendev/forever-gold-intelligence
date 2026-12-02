@@ -223,7 +223,7 @@ ns.on("ADDON_LOADED", function(_, name)
   T("diagnostics")
   T("settings", { scanBatch = 500 })
   -- other account-wide tables the modules read with `or {}` / `if db.x then`: a scalar there is damage
-  for _, k in ipairs({ "durations", "cartBought", "cartAdd", "positions", "deposits", "errors", "tabReq" }) do
+  for _, k in ipairs({ "durations", "cartBought", "cartAdd", "cartGone", "positions", "deposits", "errors", "tabReq" }) do
     if db[k] ~= nil then T(k) end
   end
   if db.savedAt ~= nil and type(db.savedAt) ~= "number" then keepDamaged(db, "savedAt", db.savedAt); db.savedAt = nil end
@@ -394,6 +394,39 @@ function ns.askSave()
   local n, what = 0, ""
   if ns.dirtySummary then n, what = ns.dirtySummary() end
   showPrompt(n > 0 and ("New since your last save: " .. what .. ".") or "Save your data for Gold Intel and load the app's newest prices?")
+end
+
+-- A yes/no question in our own window (not Blizzard's StaticPopup, for the same reason as above):
+-- ns.confirm(text, note, yesLabel, onYes). Nothing happens unless you press the yes button.
+local ask
+function ns.confirm(text, note, yesLabel, onYes)
+  local ui = ns.ui
+  if not ask then
+    ask = ui.window("GoldIntelConfirm", UIParent, 380, 128, "Gold Intel", { movable = true, strata = "DIALOG",
+      win = { label = "Confirm", minW = 300, minH = 120, maxW = 720, maxH = 320 } })
+    ask:SetPoint("TOP", 0, -160)
+    ask.text = ui.text(ask.body, "normal", ui.C.text, "CENTER")
+    ask.text:SetPoint("TOPLEFT", 0, -2)
+    ask.text:SetPoint("TOPRIGHT", 0, -2)
+    ask.note = ui.text(ask.body, "tiny", ui.C.muted, "CENTER")
+    ask.note:SetPoint("TOPLEFT", 0, -40)
+    ask.note:SetPoint("TOPRIGHT", 0, -40)
+    ask.yes = ui.button(ask.body, "Yes", 130, 26, "primary")
+    ask.yes:SetPoint("BOTTOMRIGHT", ask.body, "BOTTOM", -4, 0)
+    ask.no = ui.button(ask.body, "Cancel", 130, 26)
+    ask.no:SetPoint("BOTTOMLEFT", ask.body, "BOTTOM", 4, 0)
+    ask.no:SetScript("OnClick", function() ask:Hide() end)
+  end
+  ask.text:SetText(type(text) == "string" and text or "")
+  ask.note:SetText(type(note) == "string" and note or "")
+  if ask.yes.label then ask.yes.label:SetText(type(yesLabel) == "string" and yesLabel or "Yes") end
+  ask.yes:SetScript("OnClick", function()
+    ask:Hide()
+    local ok, err = pcall(onYes)
+    if not ok then ns.logError("confirm", err) end
+  end)
+  ask:Show()
+  return ask
 end
 
 -- A window holding a secure button can't be shown or hidden during combat: close the prompt as

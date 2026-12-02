@@ -123,7 +123,11 @@ local CHIPS = {
                  t = "Fit to my gold", tip = "Divide this house's cart lines by your gold (minus the app's reserve) or the amount you type: each line shows buy N of M and Buy stops at N. Off: full quantities. The cart itself doesn't change." },
                { k = "fitmode", action = function() if ns.cartFitCycleMode then ns.cartFitCycleMode() end end, isOn = function() return false end, shown = fitOn,
                  t = function() return ns.CART_FIT_MODES and ns.cartFitMode and ns.CART_FIT_MODES[ns.cartFitMode()] or "" end,
-                 tip = "Best return first: the lines that return the most per gold get your gold first. Proportional: every line gets the same share. Click to switch." } },
+                 tip = "Best return first: the lines that return the most per gold get your gold first. Proportional: every line gets the same share. Click to switch." },
+               -- not a filter either: empties the cart after a confirmation (AHPanel.lua ns.cartClearAsk)
+               { k = "clear", action = function() if ns.cartClearAsk then ns.cartClearAsk() end end, isOn = function() return false end,
+                 shown = function() return ns.cartSummary ~= nil and (ns.cartSummary()) > 0 end,
+                 t = "Clear cart", tip = "Empty the cart here, after you confirm. The app's cart loses the same lines with your next save; lines added in the app since stay." } },
   Sell = {
     { k = "post", t = "To post", f = function(r) return r.postable end },
     { k = "c7", t = "Trade goods", group = "cls", f = function(r) return cls(r) == 7 end },
@@ -297,20 +301,28 @@ function Sh.rowMenu(name, r)
   end
   local e = D.item(r.id)
   local price = r.max or (e and (e.min or e.mv))
-  return ui.menu(nil, {
+  local items = {
     { text = "Search the Auction House", disabled = not ns.scan.ahOpen, onClick = function()
         if A.search(r.id, r.max, r.want) and ns.sell then ns.sell.message = nil end     -- refused: the old target stays (GB-003)
       end },
     { text = "Add to cart (buy here)", disabled = not price, onClick = function() ns.cartAddLocal(r.id, r.want or 1, price) end },
-    { text = "Hide on this list", onClick = function()
-        local ig = S().ignore
-        ig[name] = ig[name] or {}
-        ig[name][r.id] = true
-        ns.print(ns.itemName(r.id) .. " hidden on this list. Settings > Show hidden items brings it back.")
+  }
+  -- a cart line: removed here, and from the app's cart with the next save (AHPanel.lua ns.cartRemove)
+  if type(r.k) == "string" and ns.cartRemove then
+    items[#items + 1] = { text = "Remove from cart", onClick = function()
+        if ns.cartRemove({ r.k }) > 0 then ns.print(ns.itemName(r.id) .. " removed from your cart. The app's cart loses it with your next save.") end
         Sh.refresh()
-      end },
-    { text = "Show in the app", onClick = function() Sh.showURL(appURL("item/" .. r.id), ns.itemName(r.id)) end },
-  }, ns.itemName(r.id))
+      end }
+  end
+  items[#items + 1] = { text = "Hide on this list", onClick = function()
+      local ig = S().ignore
+      ig[name] = ig[name] or {}
+      ig[name][r.id] = true
+      ns.print(ns.itemName(r.id) .. " hidden on this list. Settings > Show hidden items brings it back.")
+      Sh.refresh()
+    end }
+  items[#items + 1] = { text = "Show in the app", onClick = function() Sh.showURL(appURL("item/" .. r.id), ns.itemName(r.id)) end }
+  return ui.menu(nil, items, ns.itemName(r.id))
 end
 
 -- ── a list page (Buy, Cart, Sell, My auctions, Snipe) ──────────────────────

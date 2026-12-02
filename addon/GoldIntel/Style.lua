@@ -250,6 +250,21 @@ function ui.itemIcon(itemID)
   return QUESTION
 end
 
+-- What a list row's tooltip shows besides the item's own lines: the row as listed (quantity, price
+-- limit, trust badge), its details (d.card), why it's listed (d.tip) and what a click does.
+local function str(v) return (type(v) == "string" or type(v) == "number") and v or nil end
+function ui.rowTip(d, opts)
+  local lines = {}
+  local item = d.id and not d.header
+  if item and (str(d.left) or str(d.right)) then lines[#lines + 1] = { str(d.left) or "", str(d.right) or "" } end
+  for _, l in ipairs(type(d.card) == "table" and d.card or {}) do
+    if type(l) == "table" then lines[#lines + 1] = { str(l[1]) or "", str(l[2]) or "" } end
+  end
+  for _, t in ipairs(type(d.tip) == "table" and d.tip or {}) do if str(t) then lines[#lines + 1] = t end end
+  return { id = item and d.id or nil, link = item and str(d.link) or nil, title = str(d.left) or "", header = d.header,
+           lines = lines, hint = not d.header and (str(d.hint) or (opts and str(opts.hint))) or nil }
+end
+
 -- ── virtual list ───────────────────────────────────────────────────────────
 -- rows: { id = itemID (icon + item tooltip), icon = texture, left, right, sub, color = C.*, onClick = fn(row) }
 function ui.list(parent, rowH, opts)
@@ -305,20 +320,16 @@ function ui.list(parent, rowH, opts)
       if mouse == "RightButton" and opts.onRightClick then return opts.onRightClick(d, self) end
       if d.onClick then d.onClick(d, mouse, self) elseif opts.onClick then opts.onClick(d, mouse, self) end
     end))
+    -- the item's own game tooltip (with Gold Intel's price lines), then this row's details (Tooltip.lua)
     r:SetScript("OnEnter", function(self)
       local d = self.data
       if not d then return end
+      if ns.itemTip then return ns.itemTip(self, ui.rowTip(d, opts)) end
       GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-      if d.id and not d.header and GameTooltip.SetItemByID then pcall(GameTooltip.SetItemByID, GameTooltip, d.id) else GameTooltip:AddLine(d.left or "") end
-      if d.card then                                  -- the numbers behind the row
-        GameTooltip:AddLine(" ")
-        for _, l in ipairs(d.card) do GameTooltip:AddDoubleLine(l[1], l[2], 0.6, 0.62, 0.68, 0.93, 0.93, 0.94) end
-      end
-      if d.tip then for _, line in ipairs(d.tip) do GameTooltip:AddLine(line, 0.85, 0.85, 0.85, true) end end
-      if not d.header and (d.hint or opts.hint) then GameTooltip:AddLine(d.hint or opts.hint, 0.55, 0.75, 1) end
+      GameTooltip:AddLine(type(d.left) == "string" and d.left or "")
       GameTooltip:Show()
     end)
-    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    r:SetScript("OnLeave", function() if ns.itemTipHide then ns.itemTipHide() else GameTooltip:Hide() end end)
     L.rows[i] = r
     return r
   end

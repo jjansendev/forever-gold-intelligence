@@ -221,6 +221,8 @@ function ns.sellableBags()
           local e = out[info.itemID] or { have = 0, slots = {} }
           e.have = e.have + (info.stackCount or 1)
           table.insert(e.slots, { bag = bag, slot = slot, count = info.stackCount or 1 })
+          -- the bag item's own link (a random suffix shows in the row's tooltip; Tooltip.lua ns.itemTip)
+          if not e.link and type(info.hyperlink) == "string" and not ns.isSecret(info.hyperlink) then e.link = info.hyperlink end
           out[info.itemID] = e
         end
       end
@@ -253,7 +255,7 @@ function ns.sellRows()
         local lowest, age = ns.postLowest(id, rule)
         local p = ns.sellPrice(id, lowest)
         local fresh = age and age <= FRESH
-        rows[#rows + 1] = { id = id, qty = qty, have = b.have, plan = p, fresh = fresh, skipped = S.skipped[id],
+        rows[#rows + 1] = { id = id, qty = qty, have = b.have, plan = p, fresh = fresh, skipped = S.skipped[id], link = b.link,
                             value = (p.price or 0) * qty }
       end
     end

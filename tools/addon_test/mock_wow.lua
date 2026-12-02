@@ -137,9 +137,18 @@ function Obj:CreateFontString(name) local o = Obj.new("FontString", name, self);
 function Obj:CreateTexture(name) return Obj.new("Texture", name, self) end
 function Obj:CreateAnimationGroup() return Obj.new("AnimationGroup") end
 function Obj:IsOwned(o) return self._owner == o end
-function Obj:SetOwner(o) self._owner = o; self._lines = {} end
-function Obj:AddLine(t) self._lines = self._lines or {}; table.insert(self._lines, t) end
-function Obj:AddDoubleLine(l, r) self._lines = self._lines or {}; table.insert(self._lines, tostring(l) .. " = " .. tostring(r)) end
+function Obj:SetOwner(o, anchor) self._owner = o; self._anchor = anchor; self._lines = {}; self._item, self._link = nil, nil end
+-- like SetText: a tooltip line takes a string or a number (a table or a function is the client's error)
+local function tipText(v, what)
+  if v ~= nil and type(v) ~= "string" and type(v) ~= "number" then
+    error("bad argument to '" .. what .. "' [mock: got " .. type(v) .. "]", 3)
+  end
+end
+function Obj:AddLine(t) tipText(t, "AddLine"); self._lines = self._lines or {}; table.insert(self._lines, t) end
+function Obj:AddDoubleLine(l, r)
+  tipText(l, "AddDoubleLine"); tipText(r, "AddDoubleLine")
+  self._lines = self._lines or {}; table.insert(self._lines, tostring(l) .. " = " .. tostring(r))
+end
 function Obj:NumLines() return #(self._lines or {}) end
 function Obj:GetMinimapShape() return "ROUND" end
 function Obj:GetCenter() return 50, 50 end
@@ -460,6 +469,43 @@ function showItemTooltip(itemID)
   if fn then fn(GameTooltip, { type = 0, id = itemID }) end
   return GameTooltip._lines or {}
 end
+-- The client's item tooltip: SetItemByID / SetHyperlink put the item's own lines (its name, or
+-- "Retrieving item information" while the client hasn't loaded it), then the item post-calls run
+-- (Tooltip.lua adds Gold Intel's price lines there). Recorded: _item (id), _link, MOCK.tipSets.
+-- MOCK.tipFails = true: the call raises (a client without the item / a bad link).
+local function tipItem(self, id, link)
+  if MOCK.tipFails then error("mock: tooltip refused the item") end
+  self._lines = {}
+  self._item, self._link = id, link
+  MOCK.tipSets = (MOCK.tipSets or 0) + 1
+  local i = id and MOCK.items[id]
+  if i and not i.uncached then
+    local name = i.name
+    if link and link:match("item:[%-%d]+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%-?%d+)") and MOCK.suffixNames then
+      local s = link:match("item:[%-%d]+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%-?%d+)")
+      if MOCK.suffixNames[s] then name = name .. " " .. MOCK.suffixNames[s] end
+    end
+    table.insert(self._lines, name)
+  else
+    table.insert(self._lines, "Retrieving item information")
+  end
+  local fn = TooltipDataProcessor.calls[Enum.TooltipDataType.Item]
+  if fn then fn(self, { type = 0, id = id, hyperlink = link }) end
+end
+function MockObj:SetItemByID(id) tipItem(self, id, nil) end
+function MockObj:SetHyperlink(link)
+  local id = type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
+  if not id then error("mock: SetHyperlink got no item link") end
+  tipItem(self, id, link)
+end
+function MockObj:GetItem()
+  local i = self._item and MOCK.items[self._item]
+  return i and i.name, self._link or (self._item and ("item:" .. self._item))
+end
+function MockObj:ClearLines() self._lines = {} end
+-- the comparison tooltips (Shift over gear): recorded
+function GameTooltip_ShowCompareItem(tt) MOCK.compared = (MOCK.compared or 0) + 1; MOCK.comparedItem = tt and tt._item end
+function GameTooltip_HideShoppingTooltips() MOCK.shoppingHidden = (MOCK.shoppingHidden or 0) + 1 end
 
 -- settings panel API
 Settings = { categories = {} }

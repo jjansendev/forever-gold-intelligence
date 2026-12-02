@@ -225,3 +225,137 @@ if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and
     end
   end
 end
+
+-- ── item tooltips in Gold Intel's own windows ───────────────────────────────
+-- Hovering an item in any Gold Intel list or table shows the game's own item tooltip (SetHyperlink with
+-- the row's variant link when it has one, so a random-suffix item shows its suffix; else SetItemByID),
+-- where the item post-call above adds Gold Intel's price lines, then the row's own details below.
+-- One shared tooltip (GameTooltip); nothing runs per frame: three events are listened to only while a
+-- Gold Intel item tooltip is up (the item loaded, Shift pressed or released) and dropped on hide.
+--   spec = { id = itemID, link = item link (optional), title = text for a row with no item,
+--            lines = { { label, value } | "text" }, hint = "Click: ...", anchor = "ANCHOR_LEFT" }
+local TIP = {}
+local TIP_EVENTS = { "GET_ITEM_INFO_RECEIVED", "ITEM_DATA_LOAD_RESULT", "MODIFIER_STATE_CHANGED" }
+local ROW_LABEL, ROW_VALUE, ROW_TEXT, ROW_HINT = { 0.6, 0.62, 0.68 }, { 0.93, 0.93, 0.94 }, { 0.85, 0.85, 0.85 }, { 0.55, 0.75, 1 }
+local tipFrame, tipListening
+
+-- the text a tooltip line can take: a string or a number (SetText's rule; anything else shows nothing)
+local function txt(v)
+  if type(v) == "string" or type(v) == "number" then return v end
+  return ""
+end
+
+function ns.itemCached(id)
+  if type(id) ~= "number" then return true end
+  local C = C_Item
+  if C and C.IsItemDataCachedByID then
+    local ok, v = pcall(C.IsItemDataCachedByID, id)
+    if ok and not ns.isSecret(v) and v ~= nil then return v and true or false end
+  end
+  local gi = (C and C.GetItemInfo) or GetItemInfo
+  if gi then
+    local ok, name = pcall(gi, id)
+    return ok and name ~= nil and not ns.isSecret(name)
+  end
+  return true
+end
+
+local function listen(on)
+  if on == tipListening then return end
+  if not tipFrame then
+    if not CreateFrame then return end
+    tipFrame = CreateFrame("Frame")
+    tipFrame:SetScript("OnEvent", function(_, event, a)
+      if ns.itemTipEvent then ns.itemTipEvent(event, a) end
+    end)
+  end
+  tipListening = on
+  for _, e in ipairs(TIP_EVENTS) do
+    -- an event this client doesn't have (ITEM_DATA_LOAD_RESULT on older ones) raises: skipped quietly
+    if on then pcall(tipFrame.RegisterEvent, tipFrame, e) else pcall(tipFrame.UnregisterEvent, tipFrame, e) end
+  end
+end
+
+local function fillTip()
+  local tt, s = GameTooltip, TIP.spec
+  local shown = false
+  if s.id and not s.header then
+    if type(s.link) == "string" and not ns.isSecret(s.link) and tt.SetHyperlink then
+      shown = pcall(tt.SetHyperlink, tt, s.link)
+    end
+    if not shown and tt.SetItemByID then shown = pcall(tt.SetItemByID, tt, s.id) end
+  end
+  if not shown then
+    tt:AddLine(txt(s.title ~= nil and s.title or (s.id and ns.itemName(s.id))), 1, 1, 1, true)
+  end
+  TIP.wait = nil
+  if s.id and not s.header and TIP.asked ~= s.id and not ns.itemCached(s.id) then
+    -- the client loads it and says so (GET_ITEM_INFO_RECEIVED / ITEM_DATA_LOAD_RESULT): filled again
+    -- then, once (an item the client can't load is asked for once per hover, never in a loop)
+    TIP.wait, TIP.asked = s.id, s.id
+    if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, s.id) end
+    tt:AddLine("Loading the item from the game...", ROW_LABEL[1], ROW_LABEL[2], ROW_LABEL[3])
+  end
+  local lines = s.lines or {}
+  if #lines > 0 then tt:AddLine(" ") end
+  for _, l in ipairs(lines) do
+    if type(l) == "table" then
+      tt:AddDoubleLine(txt(l[1]), txt(l[2]), ROW_LABEL[1], ROW_LABEL[2], ROW_LABEL[3], ROW_VALUE[1], ROW_VALUE[2], ROW_VALUE[3])
+    elseif type(l) == "string" or type(l) == "number" then
+      tt:AddLine(l, ROW_TEXT[1], ROW_TEXT[2], ROW_TEXT[3], true)
+    end
+  end
+  if type(s.hint) == "string" and s.hint ~= "" then tt:AddLine(s.hint, ROW_HINT[1], ROW_HINT[2], ROW_HINT[3]) end
+  tt:Show()
+  -- Shift: the item you have equipped beside it, where the client offers the comparison tooltips
+  TIP.compared = false
+  if shown and IsShiftKeyDown and IsShiftKeyDown() and type(GameTooltip_ShowCompareItem) == "function" then
+    TIP.compared = pcall(GameTooltip_ShowCompareItem, tt)
+  elseif type(GameTooltip_HideShoppingTooltips) == "function" then
+    pcall(GameTooltip_HideShoppingTooltips, tt)
+  end
+end
+
+function ns.itemTip(owner, spec)
+  if not GameTooltip or not owner or type(spec) ~= "table" then return end
+  TIP.owner, TIP.spec, TIP.anchor, TIP.asked = owner, spec, spec.anchor or "ANCHOR_LEFT", nil
+  GameTooltip:SetOwner(owner, TIP.anchor)
+  local ok, err = pcall(fillTip)
+  if not ok then
+    ns.logError("item tooltip", err)
+    GameTooltip:SetOwner(owner, TIP.anchor)
+    GameTooltip:AddLine(txt(spec.title), 1, 1, 1, true)
+    GameTooltip:Show()
+  end
+  listen(true)
+end
+
+function ns.itemTipHide()
+  TIP.owner, TIP.spec, TIP.wait = nil, nil, nil
+  listen(false)
+  if GameTooltip then
+    if type(GameTooltip_HideShoppingTooltips) == "function" then pcall(GameTooltip_HideShoppingTooltips, GameTooltip) end
+    GameTooltip:Hide()
+  end
+end
+
+-- the tooltip again, for the same row (the item arrived, Shift changed)
+local function refill()
+  GameTooltip:SetOwner(TIP.owner, TIP.anchor)
+  local ok, err = pcall(fillTip)
+  if not ok then ns.logError("item tooltip", err) end
+end
+
+function ns.itemTipEvent(event, a)
+  -- another window took the tooltip meanwhile: stop listening
+  if not TIP.owner or not GameTooltip or not GameTooltip.IsOwned or not GameTooltip:IsOwned(TIP.owner) then
+    TIP.owner, TIP.spec, TIP.wait = nil, nil, nil
+    return listen(false)
+  end
+  if event == "MODIFIER_STATE_CHANGED" then
+    if type(a) == "string" and a:find("SHIFT") then refill() end
+  elseif TIP.wait and tonumber(a) == TIP.wait then
+    refill()
+  end
+end
+ns.itemTipState = TIP          -- tests

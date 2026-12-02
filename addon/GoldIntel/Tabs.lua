@@ -482,10 +482,7 @@ function T.table(parent, opts)
   local function showTip(self)
     local d = self.data
     if not d then return end
-    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
     local id = rowItem(d)
-    if id and GameTooltip.SetItemByID then pcall(GameTooltip.SetItemByID, GameTooltip, id)
-    else GameTooltip:AddLine(cellText(cols[1] or { key = "n" }, d, tb.sec)) end
     local lines = {}
     -- the values this row couldn't show whole: cut off, or in a column dropped at this width
     local L = tb.colLayout
@@ -502,13 +499,11 @@ function T.table(parent, opts)
       local ok, extra = pcall(opts.tooltip, d, tb.sec)
       if ok and type(extra) == "table" then for _, l in ipairs(extra) do lines[#lines + 1] = l end end
     end
-    if #lines > 0 then GameTooltip:AddLine(" ") end
-    for _, l in ipairs(lines) do
-      if type(l) == "table" then GameTooltip:AddDoubleLine(l[1], l[2], 0.6, 0.62, 0.68, 0.93, 0.93, 0.94)
-      else GameTooltip:AddLine(l, 0.85, 0.85, 0.85, true) end
-    end
-    if opts.hint then GameTooltip:AddLine(opts.hint, 0.55, 0.75, 1) end
-    GameTooltip:Show()
+    -- the item's own game tooltip (variant link when the row has one) with Gold Intel's price lines,
+    -- then this row's lines (Tooltip.lua ns.itemTip)
+    local link = opts.link and opts.link(d) or d.link
+    ns.itemTip(self, { id = id, link = type(link) == "string" and link or nil,
+                       title = cellText(cols[1] or { key = "n" }, d, tb.sec), lines = lines, hint = opts.hint })
     tb.tipLines = lines
   end
   tb.showTip = showTip
@@ -563,7 +558,7 @@ function T.table(parent, opts)
     -- a row click opens / selects (never an AH request: not a press)
     r:SetScript("OnClick", function(self, mouse) if self.data and opts.onClick then opts.onClick(self.data, mouse) end end)
     r:SetScript("OnEnter", showTip)
-    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    r:SetScript("OnLeave", function() ns.itemTipHide() end)
     tb.lines[i] = r
     return r
   end

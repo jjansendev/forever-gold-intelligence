@@ -594,6 +594,138 @@ test("Settings app-update card lists every step with the current one", async () 
   assert.match(c.text(el.querySelector(".upd-steps")), /updated to v1.1.0/);
 });
 
+// ── item tooltips (user request 2026-12-02): hover / focus an item -> a WoW-style card from /api/item-tip ──
+const TIP = { key: "9000009", item_id: 9000009, name: "Sample Sword", quality: 3, item_level: 40, required_level: 35, type: "Weapon",
+  subtype: "One-handed sword", slot: "One-Hand", dps: 21.5, stats: [["Strength", 7], ["Stamina", 5]], stack: 1, vendor_sell: 56250,
+  resale: 451320, resale_quote: { conf: 0.37, age: 60, basis: "live", flags: ["thin"], value: 451320 }, median: 472649,
+  trend_7d: 0.0912, trend_30d: -0.2564, sales_per_day: 0.8, sales_label: "poor", disenchant: { can: true, value: 12000 },
+  craft: { cost: 300000, recipe: "Forge Sword" }, held: { units: 3, here: 2 } };
+const tipFresh = () => {
+  const c = fresh();
+  c.run("ItemTip.DELAY_MS = 5; ItemTip.HIDE_MS = 1; ItemTip.init(); state.market = 'forever.us.pvp.horde'");
+  return c;
+};
+const tipReqs = (c) => c.requests.filter((r) => r.url.startsWith("/api/item-tip/"));
+const tipEl = (c) => c.document.querySelector("#item-tip");
+const ev = (c, el, type, extra = {}) => { const e = new c.Event(type, { bubbles: true, ...extra }); Object.assign(e, extra); el.dispatchEvent(e); };
+
+test("item tooltip: hover shows the card after a short delay, from one request; leaving hides it", async () => {
+  const c = tipFresh();
+  c.on("GET", /^\/api\/item-tip\/9000009\?/, () => ({ json: TIP }));
+  const name = mount(c, c.run("qname")("Sample Sword", 3, "9000009"));
+  assert.strictEqual(name.getAttribute("data-item"), "9000009");
+  assert.strictEqual(name.getAttribute("tabindex"), "0", "the keyboard can reach a name that isn't in a link");
+  ev(c, name, "mouseover");
+  assert.ok(!tipEl(c) || tipEl(c).hidden !== false, "not at once (a short delay)");
+  await flush(c, 40);
+  const el = tipEl(c);
+  assert.ok(el && el.hidden === false, "shown");
+  assert.strictEqual(el.getAttribute("role"), "tooltip");
+  assert.strictEqual(name.getAttribute("aria-describedby"), "item-tip");
+  assert.strictEqual(tipReqs(c).length, 1);
+  assert.match(tipReqs(c)[0].url, /market=forever\.us\.pvp\.horde/);
+  const t = c.text(el);
+  for (const want of ["Sample Sword", "Item Level 40", "One-Hand", "One-handed sword", "(21.5 damage per second)", "+7 Strength",
+    "+5 Stamina", "Requires Level 35", "Sell price", "Gold Intel", "Resale value", "Median (30 days)", "Trend 7d / 30d", "+9.1%",
+    "-25.6%", "Sales / day", "0.8", "Disenchant (avg)", "Crafted from", "Forge Sword", "You hold", "3 (2 here)"]) {
+    assert.ok(t.includes(want), "card shows " + want + ": " + t);
+  }
+  assert.ok(el.querySelector(".tip-name.q3"), "quality-coloured name");
+  assert.ok(el.querySelector(".pill") || /thin|few/i.test(t), "the resale value's trust badge");
+  ev(c, name, "mouseout");
+  await flush(c, 20);
+  assert.strictEqual(el.hidden, true, "hidden on leave");
+  assert.strictEqual(name.getAttribute("aria-describedby"), null);
+});
+
+test("item tooltip: answers are kept per market and item (no second request)", async () => {
+  const c = tipFresh();
+  c.on("GET", /^\/api\/item-tip\//, () => ({ json: TIP }));
+  const name = mount(c, c.run("qname")("Sample Sword", 3, "9000009"));
+  ev(c, name, "mouseover"); await flush(c, 30);
+  ev(c, name, "mouseout"); await flush(c, 10);
+  ev(c, name, "mouseover"); await flush(c, 30);
+  assert.strictEqual(tipReqs(c).length, 1, "kept");
+  assert.match(c.text(tipEl(c)), /Sample Sword/);
+  c.run("state.market = 'forever.us.pvp.neutral'");
+  ev(c, name, "mouseout"); await flush(c, 10);
+  ev(c, name, "mouseover"); await flush(c, 30);
+  assert.strictEqual(tipReqs(c).length, 2, "another market asks again");
+});
+
+test("item tooltip: item links work too; focus shows at once and Esc hides", async () => {
+  const c = tipFresh();
+  c.on("GET", /^\/api\/item-tip\/2589\?/, () => ({ json: { key: "2589", item_id: 2589, name: "Linen Cloth", quality: 1, type: "Trade Goods",
+    stack: 20, resale: 120, resale_quote: { conf: 0.8, age: 30, basis: "live", flags: [] }, disenchant: { can: false }, craft: null, held: { units: 0, here: 0 } } }));
+  const link = mount(c, c.h("a", { href: "#/item/2589" }, "Linen Cloth"));
+  ev(c, link, "focusin");
+  await flush(c, 15);
+  const el = tipEl(c);
+  assert.strictEqual(el.hidden, false, "focus shows it");
+  const t = c.text(el);
+  assert.ok(t.includes("Linen Cloth") && t.includes("Trade Goods") && t.includes("Stacks to 20"), t);
+  assert.ok(t.includes("can't be disenchanted"), t);
+  assert.ok(!t.includes("Crafted from") && !t.includes("You hold"), "no empty lines: " + t);
+  ev(c, c.document, "keydown", { key: "Escape" });
+  assert.strictEqual(el.hidden, true, "Esc hides it");
+  // a link that isn't an item: nothing
+  const other = mount(c, c.h("a", { href: "#/settings" }, "Settings"));
+  ev(c, other, "focusin"); await flush(c, 15);
+  assert.strictEqual(tipReqs(c).length, 1);
+});
+
+test("item tooltip: a name inside an item link is one tab stop (the link's)", () => {
+  const c = tipFresh();
+  const a = c.h("a", { href: "#/item/7" }, c.run("qname")("Thing", 2, "7"));
+  assert.strictEqual(a.firstChild.getAttribute("tabindex"), null);
+  assert.strictEqual(a.firstChild.getAttribute("data-item"), "7", "still an anchor for the mouse");
+});
+
+test("item tooltip: a failed load says so; a late answer for an item you left isn't shown", async () => {
+  const c = tipFresh();
+  let release;
+  c.on("GET", /^\/api\/item-tip\/1\?/, () => ({ status: 500, json: { error: "boom" } }));
+  c.on("GET", /^\/api\/item-tip\/2\?/, () => new Promise((r) => { release = () => r({ json: { item_id: 2, name: "Slow Item" } }); }));
+  const one = mount(c, c.run("qname")("One", 1, "1")), two = mount(c, c.run("qname")("Two", 1, "2"));
+  ev(c, one, "mouseover"); await flush(c, 30);
+  assert.match(c.text(tipEl(c)), /Couldn't load this item: boom/);
+  ev(c, one, "mouseout"); await flush(c, 10);
+  ev(c, two, "mouseover"); await flush(c, 30);
+  assert.match(c.text(tipEl(c)), /Loading/);
+  ev(c, two, "mouseout"); await flush(c, 10);
+  release(); await flush(c, 10);
+  assert.strictEqual(tipEl(c).hidden, true, "stays hidden");
+  assert.ok(!/Slow Item/.test(c.text(tipEl(c))));
+});
+
+test("item tooltip: the briefing's item names become anchors, the text stays the same", () => {
+  const c = tipFresh();
+  const parts = c.run("ItemTip").named("2 BUY signal(s): Linen Cloth, Iron Ore (confidence 0.80).",
+    [{ name: "Linen Cloth", key: "2589" }, { name: "Iron Ore", key: "2772" }, { name: "Missing", key: "1" }]);
+  const li = c.h("li", {}, parts);
+  assert.strictEqual(c.text(li), "2 BUY signal(s): Linen Cloth, Iron Ore (confidence 0.80).");
+  assert.deepStrictEqual(li.querySelectorAll("[data-item]").map((x) => x.getAttribute("data-item")), ["2589", "2772"]);
+  assert.strictEqual(c.text(c.h("li", {}, c.run("ItemTip").named("plain", undefined))), "plain");
+});
+
+test("item tooltip: built without innerHTML, placed inside the window", async () => {
+  const fs = require("fs"), path = require("path");
+  const src = fs.readFileSync(path.join(__dirname, "..", "..", "web", "app.js"), "utf8");
+  const mod = src.slice(src.indexOf("const ItemTip = {"), src.indexOf("const state = { market"));
+  assert.ok(mod.length > 1000 && !/innerHTML|insertAdjacentHTML|outerHTML/.test(mod), "DOM building only");
+  const c = tipFresh();
+  c.run("window.innerWidth = 800; window.innerHeight = 600");
+  c.on("GET", /^\/api\/item-tip\//, () => ({ json: TIP }));
+  const name = mount(c, c.run("qname")("Sample Sword", 3, "9000009"));
+  name.getBoundingClientRect = () => ({ left: 780, right: 800, top: 590, bottom: 600, width: 20, height: 10 });
+  ev(c, name, "mouseover"); await flush(c, 30);
+  const el = tipEl(c);
+  el.getBoundingClientRect = () => ({ width: 280, height: 200 });
+  c.run("ItemTip.place()");
+  assert.strictEqual(el.style.left, (800 - 280 - 8) + "px", "kept off the right edge");
+  assert.strictEqual(el.style.top, (590 - 200 - 8) + "px", "above the item when there's no room below");
+});
+
 // an unhandled rejection is itself a defect (GB-037: a control's failed save vanished into one)
 let unhandled = [];
 process.on("unhandledRejection", (e) => unhandled.push(e));

@@ -14,6 +14,8 @@ function h(tag, attrs, ...kids) {
   }
   for (const kid of kids.flat()) {
     if (kid === null || kid === undefined || kid === false) continue;
+    // an item name inside a link: the link takes the focus (one tab stop), the name keeps its tooltip
+    if (tag === "a" && kid instanceof Element && kid.dataset && kid.dataset.item !== undefined) kid.removeAttribute("tabindex");
     el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
   }
   return el;
@@ -67,8 +69,13 @@ function fresh(ms, liveHours = 2) {
 }
 const conf = (c) => h("span", { class: "pill " + (c >= 0.7 ? "ok" : c >= 0.4 ? "warn" : "bad"), title: "Confidence = source reliability × sample size × market depth × age" }, (c ?? 0).toFixed(2));
 const info = (text) => h("i", { class: "info", title: text, tabindex: 0, role: "note", "aria-label": text }, "i");
-const qname = (name, q, key) => name ? h("span", { class: "q" + (q ?? 1) }, name)
-  : h("span", { class: "muted", title: "Name not loaded yet. The addon loads names in the background after a scan; they appear after your next save." }, "Item " + String(key).split("|")[0]);
+// An item's name, quality-coloured. data-item makes it an item tooltip anchor (ItemTip below): hover or focus
+// shows the item's card; tabindex lets the keyboard reach it (h() drops it inside an item link, which is focusable).
+const qname = (name, q, key) => {
+  const it = key !== undefined && key !== null && key !== "" ? String(key) : undefined;
+  return name ? h("span", { class: "q" + (q ?? 1), "data-item": it, tabindex: it ? 0 : undefined }, name)
+    : h("span", { class: "muted", "data-item": it, tabindex: it ? 0 : undefined, title: "Name not loaded yet. The addon loads names in the background after a scan; they appear after your next save." }, "Item " + String(key).split("|")[0]);
+};
 function flags(list) {
   return (list || []).map((f) => typeof f === "string" ? h("span", { class: "flag" }, f) : h("span", { class: "flag sev-" + (f.severity || ""), title: f.detail }, f.code));
 }
@@ -508,6 +515,158 @@ function itemPicker(onPick, placeholder = "item name or id") {
 }
 
 // ── app state & routing ──────────────────────────────────────────────────────
+// ── item tooltips: hover or focus any item name / item link for a WoW-style card ────────────────────
+// One card element for the whole page; one delegated listener set on the document (no per-row handlers).
+// The card's data comes from GET /api/item-tip/<key> (light: services/itemtip.py), asked for after a short
+// hover delay and kept here per market and item. Esc hides it; it is placed inside the window. Built with
+// h() (text nodes only, never innerHTML), so it works under the page's CSP. No item icons: the app has none
+// locally and fetches no outside images.
+const ItemTip = {
+  DELAY_MS: 250, HIDE_MS: 120, TTL_MS: 120_000, MAX: 300,
+  cache: new Map(),          // market + " " + key -> { at, data } | { at, pending: Promise }
+  el: null, anchor: null, key: null, timer: null, hideTimer: null, seq: 0, ready: false,
+  keyOf(el) {
+    if (!el || !el.closest) return null;
+    const a = el.closest("[data-item], a");
+    if (!a) return null;
+    if (a.dataset && a.dataset.item) return { anchor: a, key: a.dataset.item };
+    const m = String(a.getAttribute("href") || "").match(/^#\/item\/([0-9]+(?:\|[\w:.;=,-]+)?)$/);
+    return m ? { anchor: a, key: decodeURIComponent(m[1]) } : null;
+  },
+  init() {
+    if (this.ready || typeof document === "undefined") return;
+    this.ready = true;
+    document.addEventListener("mouseover", (e) => this.enter(e.target, false));
+    document.addEventListener("mouseout", (e) => this.leave(e.target, e.relatedTarget));
+    document.addEventListener("focusin", (e) => this.enter(e.target, true));
+    document.addEventListener("focusout", (e) => this.leave(e.target, e.relatedTarget));
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && this.anchor) this.hide(); });
+    if (typeof window !== "undefined" && window.addEventListener) {
+      window.addEventListener("scroll", () => this.hide(), { passive: true, capture: true });
+      window.addEventListener("hashchange", () => this.hide());
+    }
+  },
+  enter(target, focus) {
+    const hit = this.keyOf(target);
+    if (!hit) return;
+    clearTimeout(this.hideTimer);
+    if (hit.anchor === this.anchor && hit.key === this.key) return;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.show(hit.anchor, hit.key), focus ? 0 : this.DELAY_MS);
+  },
+  leave(target, to) {
+    const hit = this.keyOf(target);
+    if (!hit) return;
+    if (to && hit.anchor.contains && hit.anchor.contains(to)) return;
+    clearTimeout(this.timer);
+    if (hit.anchor === this.anchor) this.hideTimer = setTimeout(() => this.hide(), this.HIDE_MS);
+  },
+  card() {
+    if (!this.el) {
+      this.el = h("div", { id: "item-tip", class: "item-tip", role: "tooltip", hidden: true });
+      document.body.append(this.el);
+    }
+    return this.el;
+  },
+  load(key) {
+    const market = state.market || "";
+    const id = market + " " + key;
+    const hit = this.cache.get(id);
+    if (hit && Date.now() - hit.at < this.TTL_MS) return hit.pending || Promise.resolve(hit.data);
+    const pending = apiFetch("/api/item-tip/" + encodeURIComponent(key) + "?" + mq(), { page: false, timeout: 20_000 })
+      .then((data) => { this.cache.set(id, { at: Date.now(), data }); return data; },
+        (e) => { this.cache.delete(id); throw e; });
+    this.cache.set(id, { at: Date.now(), pending });
+    while (this.cache.size > this.MAX) this.cache.delete(this.cache.keys().next().value);
+    return pending;
+  },
+  async show(anchor, key) {
+    if (!anchor || (anchor.isConnected === false)) return;
+    const seq = ++this.seq;
+    this.anchor = anchor; this.key = key;
+    const el = this.card();
+    anchor.setAttribute("aria-describedby", "item-tip");
+    const cached = this.cache.get((state.market || "") + " " + key);
+    el.replaceChildren(cached && cached.data ? this.render(cached.data) : h("div", { class: "tip-muted" }, "Loading…"));
+    el.hidden = false;
+    this.place();
+    if (cached && cached.data && Date.now() - cached.at < this.TTL_MS) return;
+    try {
+      const d = await this.load(key);
+      if (seq !== this.seq) return;               // moved on meanwhile
+      el.replaceChildren(this.render(d));
+    } catch (e) {
+      if (seq !== this.seq) return;
+      el.replaceChildren(h("div", { class: "tip-muted" }, "Couldn't load this item: " + (e && e.message || e)));
+    }
+    this.place();
+  },
+  hide() {
+    clearTimeout(this.timer); clearTimeout(this.hideTimer);
+    this.seq++;
+    if (this.anchor && this.anchor.removeAttribute) this.anchor.removeAttribute("aria-describedby");
+    this.anchor = null; this.key = null;
+    if (this.el) this.el.hidden = true;
+  },
+  // beside the item, inside the window: below it when there is room, else above; never past an edge
+  place() {
+    const el = this.el, a = this.anchor;
+    if (!el || !a || !a.getBoundingClientRect) return;
+    const r = a.getBoundingClientRect(), t = el.getBoundingClientRect();
+    const W = (typeof window !== "undefined" && window.innerWidth) || 1024, H = (typeof window !== "undefined" && window.innerHeight) || 768;
+    const w = t.width || 280, ht = t.height || 200, gap = 8;
+    let left = Math.min(Math.max(gap, r.left), Math.max(gap, W - w - gap));
+    let top = r.bottom + gap;
+    if (top + ht > H - gap) top = r.top - ht - gap >= gap ? r.top - ht - gap : Math.max(gap, H - ht - gap);
+    el.style.left = Math.round(left) + "px";
+    el.style.top = Math.round(top) + "px";
+  },
+  // a sentence that names items (the briefing): the same text, each named item's first mention an anchor
+  named(text, items) {
+    const out = [];
+    let rest = String(text ?? "");
+    for (const it of Array.isArray(items) ? items : []) {
+      const i = it && it.name ? rest.indexOf(it.name) : -1;
+      if (i < 0) continue;
+      out.push(rest.slice(0, i), qname(it.name, null, it.key));
+      rest = rest.slice(i + it.name.length);
+    }
+    out.push(rest);
+    return out.filter((x) => x !== "");
+  },
+  render(d) {
+    const line = (l, r, cls) => h("div", { class: "tip-line" + (cls ? " " + cls : "") }, h("span", {}, l), r === undefined || r === null ? null : h("span", {}, r));
+    const out = [h("div", { class: "tip-name q" + (d.quality ?? 1) }, d.name || "Item " + d.item_id)];
+    if (d.variant) out.push(h("div", { class: "tip-muted" }, "Variant " + d.variant));
+    if (d.binding) out.push(h("div", {}, d.binding));
+    if (d.item_level) out.push(h("div", { class: "tip-ilvl" }, "Item Level " + d.item_level));
+    const kind = [d.slot, d.subtype || (d.slot ? null : d.type)].filter(Boolean);
+    if (kind.length === 2) out.push(line(kind[0], kind[1]));
+    else if (kind.length) out.push(h("div", {}, kind[0]));
+    if (d.slot && d.type && !d.subtype) out.push(h("div", { class: "tip-muted" }, d.type));
+    if (d.dps) out.push(h("div", {}, `(${Number(d.dps).toFixed(1)} damage per second)`));
+    if (d.armor) out.push(h("div", {}, d.armor + " Armor"));
+    for (const [label, v] of d.stats || []) out.push(h("div", { class: "tip-stat" }, `${v > 0 ? "+" : ""}${v} ${label}`));
+    if (d.vary) out.push(h("div", { class: "tip-muted" }, "Stats vary by suffix"));
+    if (d.required_level) out.push(h("div", {}, "Requires Level " + d.required_level));
+    if (d.stack > 1) out.push(h("div", { class: "tip-muted" }, "Stacks to " + d.stack));
+    if (d.vendor_sell) out.push(line("Sell price", money(d.vendor_sell)));
+    const gi = [h("div", { class: "tip-head" }, "Gold Intel")];
+    const rq = d.resale_quote || {};
+    gi.push(line("Resale value", d.resale !== null && d.resale !== undefined ? h("span", {}, money(d.resale), " ", trustBadge(rq)) : h("span", { class: "tip-muted" }, "no current price")));
+    if (d.median !== null && d.median !== undefined) gi.push(line("Median (30 days)", money(d.median)));
+    if (d.trend_7d !== null && d.trend_7d !== undefined || d.trend_30d !== null && d.trend_30d !== undefined) gi.push(line("Trend 7d / 30d", h("span", {}, trend(d.trend_7d), " / ", trend(d.trend_30d))));
+    if (d.sales_per_day !== null && d.sales_per_day !== undefined) gi.push(line("Sales / day", perDay(d.sales_per_day) + (d.sales_label && d.sales_label !== "unknown" ? ` (${d.sales_label} estimate)` : "")));
+    const de = d.disenchant;
+    if (de && de.can === false) gi.push(line("Disenchant", h("span", { class: "tip-muted" }, "can't be disenchanted")));
+    else if (de && de.value !== null && de.value !== undefined) gi.push(line("Disenchant (avg)", money(de.value)));
+    else if (de) gi.push(line("Disenchant", h("span", { class: "tip-muted" }, "no price for its materials")));
+    if (d.craft && d.craft.cost !== null && d.craft.cost !== undefined) gi.push(line("Crafted from", h("span", {}, money(d.craft.cost), d.craft.recipe ? h("span", { class: "tip-muted" }, " " + d.craft.recipe) : null)));
+    if (d.held && d.held.units) gi.push(line("You hold", d.held.units + (d.held.here !== d.held.units ? ` (${d.held.here} here)` : "")));
+    return h("div", {}, ...out, ...gi);
+  },
+};
+
 const state = { market: store.get("market", ""), status: null, chars: null };
 const view = () => $("#view");
 const routes = {};
@@ -557,6 +716,7 @@ function setupNavToggle() {
 }
 
 async function boot() {
+  ItemTip.init();
   setupFinder();
   setupNavToggle();
   applyStreamer();
@@ -969,7 +1129,7 @@ route("overview", "Overview", async () => {
     brief.replaceChildren(loading(ai ? "Asking the AI model…" : "Writing briefing…"));
     try {
       const b = await api("/api/briefing?" + mq(ai ? "&ai=1" : ""));
-      const lines = ai && b.ai_text ? renderMarkdown(b.ai_text) : [h("ul", {}, ...b.lines.map((l, i) => h("li", {}, l, (b.line_trust || [])[i] ? [" ", trustBadge((b.line_trust || [])[i])] : null)))];
+      const lines = ai && b.ai_text ? renderMarkdown(b.ai_text) : [h("ul", {}, ...b.lines.map((l, i) => h("li", {}, ItemTip.named(l, (b.line_items || [])[i]), (b.line_trust || [])[i] ? [" ", trustBadge((b.line_trust || [])[i])] : null)))];
       brief.replaceChildren(...lines, b.ai_note ? h("p", { class: "note" }, b.ai_note) : null,
         h("div", { class: "row", style: { gap: "8px", marginTop: "6px" } },
           !ai ? h("button", { onclick: () => loadBrief(true), title: "Rewrites the same facts with your AI model; every amount is checked against your data" }, "Write with AI") : h("button", { onclick: () => loadBrief(false) }, "Rule-based version"),

@@ -215,7 +215,6 @@
 1 goldintel/services/ledger.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any] | None", target has type "dict[Any, Any]")
 3 goldintel/services/ledger.py: [assignment] Incompatible types in assignment (expression has type "list[dict[Any, Any]]", target has type "dict[Any, Any]")
 2 goldintel/services/ledger.py: [index] Value of type "dict[Any, Any] | None" is not indexable
-1 goldintel/services/overview.py: [var-annotated] Need type annotation for "trust" (hint: "trust: list[<type>] = ...")
 1 goldintel/sources/backfill.py: [arg-type] Argument 3 to "fetch_ahfyi_item" has incompatible type "str | None"; expected "str"
 1 goldintel/sources/backfill.py: [operator] Unsupported operand types for + ("object" and "int")
 1 goldintel/sources/backfill.py: [operator] Unsupported operand types for < ("int" and "object")
