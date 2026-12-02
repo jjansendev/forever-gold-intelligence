@@ -248,6 +248,13 @@ def _tail_prune(repo: SQLiteRepository, today: int) -> None:
 
 
 def _tail_prune_rows(repo: SQLiteRepository, today: int) -> None:
+    # raid events: keep what was measured around them (prices, listings, estimated sales) before the
+    # sales estimates below are pruned at 30 days; the Events page shows it at later events
+    try:
+        from .eventplaybook import record as record_events
+        record_events(repo, today * DAY_MS)
+    except Exception as e:  # noqa: BLE001 - pruning goes on without it
+        log.warning("maintenance: event measurements: %s", e)
     # houses you don't trade on: the shared data re-supplies 30 days whenever one gets matched
     repo.conn.execute("DELETE FROM price_daily WHERE day < ? AND market_id IN (SELECT market_id FROM market WHERE provisional=1)",
                       (today - 35,))

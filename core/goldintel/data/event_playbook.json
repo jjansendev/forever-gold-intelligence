@@ -1,0 +1,1545 @@
+{
+ "format": 1,
+ "version": "2026-12-02.1",
+ "what": "Event playbooks: which consumables and materials past raid releases put in demand, why, when, and how sure. Item ids and recipes are from the WoW: Forever client catalogue (build in catalogue_build). Every claim cites sources; 'magnitude' is null where no source gives a figure (spike reported, magnitude not quantified). Measured results at your own houses are added by the app (events.measured setting), never written here.",
+ "catalogue_build": "1.60.1.71139",
+ "timing": {
+  "stock_window_days": 21,
+  "sell_window_days": 14,
+  "basis": "assumption: buy materials in the last ~3 weeks (Forever's pre-raid mats were still getting cheaper week to week), sell finished consumables from launch week through ~2 weeks after; resistance potions stay in demand until the boss is on farm (Classic: Elemental Fire's premium lasted until Ragnaros was on farm), general consumables then follow the weekly raid-night rhythm (raid-day premium).",
+  "sources": [
+   "timesaver-firewater",
+   "almar-p1",
+   "almar-p3"
+  ]
+ },
+ "vendor_materials": [
+  8925,
+  18256,
+  3372,
+  3713,
+  159
+ ],
+ "not_in_forever": [
+  "Elixir of the Giants",
+  "Elixir of Greater Firepower",
+  "Elixir of Superior Defense",
+  "Major Troll's Blood Potion",
+  "Mageblood Potion"
+ ],
+ "sources": {
+  "blz-raids": {
+   "title": "World of Warcraft: Forever Raid Overview - Locations, Raid Sizes, and Attunement",
+   "publisher": "Blizzard Entertainment",
+   "kind": "official",
+   "dated": "Oct 20 (2026)",
+   "url": "https://worldofwarcraft.blizzard.com/news/24303009",
+   "accessed": "2026-12-02"
+  },
+  "blz-blizzcon": {
+   "title": "BlizzCon 2026 WoW: Forever panel recap",
+   "publisher": "Blizzard Entertainment",
+   "kind": "official",
+   "dated": "2026",
+   "url": "https://news.blizzard.com/en-us/article/24303862",
+   "note": "the source of the built-in Dec 9 event (db/seeds.py); not re-read for this file",
+   "accessed": "2026-12-02"
+  },
+  "method-raids": {
+   "title": "WoW Forever Raids: A Look At Barrow Deeps, Hyjal Summit & Onyxia's Lair",
+   "publisher": "method.gg",
+   "kind": "guide",
+   "url": "https://www.method.gg/wow-forever/wow-forever-raids-a-look-at-barrow-deeps-hyjal-summit-and-onyxias-lair",
+   "accessed": "2026-12-02"
+  },
+  "gfinity-schedule": {
+   "title": "World of Warcraft: Forever Raid Schedule & New Endgame Content",
+   "publisher": "Gfinity Esports",
+   "kind": "news",
+   "dated": "Oct 14 2026 (as of)",
+   "url": "https://www.gfinityesports.com/article/world-of-warcraft-forever-raid-schedule-new-endgame-content",
+   "accessed": "2026-12-02"
+  },
+  "esportsgg-roadmap": {
+   "title": "WoW Forever roadmap 2026 and 2027",
+   "publisher": "esports.gg",
+   "kind": "news",
+   "dated": "Oct 2026 (inferred from image paths)",
+   "url": "https://esports.gg/news/world-of-warcraft/wow-forever-roadmap-2026-and-2027/",
+   "accessed": "2026-12-02"
+  },
+  "icyveins-2027": {
+   "title": "Three new raid tiers and PvP seasons planned for 2027",
+   "publisher": "Icy Veins",
+   "kind": "news",
+   "url": "https://www.icy-veins.com/wow-forever/news/three-new-raid-tiers-and-pvp-seasons-planned-for-2027/",
+   "accessed": "2026-12-02"
+  },
+  "pcgames-mc": {
+   "title": "WoW Forever: Ein legendärer Raid kehrt zurück - doch diesmal wird alles anders",
+   "publisher": "PC Games",
+   "kind": "news",
+   "note": "headline and URL only (the page refused automated reading): the URL names Molten Core",
+   "url": "https://www.pcgames.de/World-of-Warcraft-Spiel-42971/News/WoW-Forever-Geschmolzener-Kern-Aenderungen-1557581/",
+   "accessed": "2026-12-02"
+  },
+  "moba-worldbuffs": {
+   "title": "WoW Forever news: world buffs removed from raids, major class changes",
+   "publisher": "Mobalytics",
+   "kind": "news",
+   "dated": "Nov 11 2026",
+   "url": "https://mobalytics.gg/wow-forever/news/wow-forever-news-world-buffs-removed-from-raids-major-class-changes",
+   "accessed": "2026-12-02"
+  },
+  "method-consumables": {
+   "title": "List of all consumables and enchants in WoW Forever",
+   "publisher": "method.gg",
+   "kind": "guide",
+   "note": "written during the beta",
+   "url": "https://www.method.gg/wow-forever/list-of-all-consumables-and-enchants-in-wow-forever",
+   "accessed": "2026-12-02"
+  },
+  "timesaver-stockpile": {
+   "title": "WoW Forever raid stockpile",
+   "publisher": "timesaver.gg",
+   "kind": "guide",
+   "dated": "Nov 13-14 2026 (AH asking-price medians)",
+   "url": "https://timesaver.gg/blog/wow-forever-raid-stockpile",
+   "accessed": "2026-12-02"
+  },
+  "timesaver-firewater": {
+   "title": "Winterfall Firewater & Raid Mats in WoW Forever (Nov 14 Prices)",
+   "publisher": "timesaver.gg",
+   "kind": "guide",
+   "dated": "Nov 14 2026",
+   "url": "https://timesaver.gg/blog/wow-forever-firewater-ghost-mushroom-raid-mats",
+   "accessed": "2026-12-02"
+  },
+  "almar-p1": {
+   "title": "Classic Auction House guide: Phase 1",
+   "publisher": "Almar's Guides",
+   "kind": "guide",
+   "url": "https://almarsguides.com/wow/farming/classic/auctionhouse/phases/phase1/",
+   "accessed": "2026-12-02"
+  },
+  "almar-p2": {
+   "title": "Classic Auction House guide: Phase 2",
+   "publisher": "Almar's Guides",
+   "kind": "guide",
+   "url": "https://almarsguides.com/wow/farming/classic/auctionhouse/phases/phase2/",
+   "accessed": "2026-12-02"
+  },
+  "almar-p3": {
+   "title": "Classic Auction House guide: Phase 3",
+   "publisher": "Almar's Guides",
+   "kind": "guide",
+   "url": "https://almarsguides.com/wow/farming/classic/auctionhouse/phases/phase3/",
+   "accessed": "2026-12-02"
+  },
+  "dote-naxx": {
+   "title": "World of Warcraft Classic Naxxramas raid consume checklist",
+   "publisher": "Dot Esports",
+   "kind": "guide",
+   "url": "https://dotesports.com/streaming/news/world-of-warcraft-classic-naxxramas-raid-consume-checklist",
+   "accessed": "2026-12-02"
+  },
+  "forum-naxx": {
+   "title": "Naxx cost to clear (EU Classic forum thread)",
+   "publisher": "Blizzard forums (players)",
+   "kind": "forum",
+   "dated": "Oct 18-20 2020",
+   "url": "https://eu.forums.blizzard.com/en/wow/t/naxx-cost-to-clear/195909",
+   "accessed": "2026-12-02"
+  },
+  "blz-sod-mc": {
+   "title": "Turn Up the Heat in Season of Discovery: Molten Core",
+   "publisher": "Blizzard Entertainment",
+   "kind": "official",
+   "dated": "Jul 24 2024",
+   "url": "https://worldofwarcraft.blizzard.com/news/24115319/",
+   "accessed": "2026-12-02"
+  },
+  "sportskeeda-lotus": {
+   "title": "WoW Classic's Black Lotus regulation doesn't fix the wider economy",
+   "publisher": "Sportskeeda",
+   "kind": "news",
+   "note": "about the 20th Anniversary realms; undated",
+   "url": "https://sportskeeda.com/mmo/wow-classic-s-black-lotus-regulation-fix-wider-economy",
+   "accessed": "2026-12-02"
+  }
+ },
+ "history": {
+  "classic-p1-mc-ony": {
+   "release": "Classic Phase 1: Molten Core and Onyxia's Lair (2019)",
+   "archetypes": [
+    "raid_general",
+    "fire_resistance"
+   ],
+   "summary": "Elemental Fire sold at a premium (it goes mainly into Greater Fire Protection Potions) until most guilds had Ragnaros on farm; raid consumables (Elixir of Giants, Mighty Rage Potion, Thistle Tea...) cost more on raid day; Winterfall E'ko (Juju) and Winterfall Firewater were camped; Grilled Squid and Tender Wolf Steak were the foods of the phase.",
+   "magnitude": null,
+   "sources": [
+    "almar-p1",
+    "almar-p2"
+   ]
+  },
+  "classic-p3-bwl": {
+   "release": "Classic Phase 3: Blackwing Lair (2020)",
+   "archetypes": [
+    "raid_general",
+    "fire_resistance"
+   ],
+   "summary": "Elemental Fire 'gets a renaissance when BWL is released' (fire protection again); raid-day buyers pay more for Greater Fire Protection Potion, Elixir of Giants, Mighty Rage Potion; Darkmoon Faire turn-ins rose for a short time when the Faire was added.",
+   "magnitude": null,
+   "sources": [
+    "almar-p3"
+   ]
+  },
+  "classic-p5-aq": {
+   "release": "Classic Phase 5: Ahn'Qiraj (2020)",
+   "archetypes": [
+    "nature_resistance"
+   ],
+   "summary": "Elemental Earth (Greater Nature Protection Potion, Elemental Sharpening Stone) was expected to climb in Phase 4 and 'skyrocket around Ahn'Qiraj'.",
+   "magnitude": null,
+   "sources": [
+    "almar-p1",
+    "almar-p3"
+   ]
+  },
+  "classic-p6-naxx": {
+   "release": "Classic Phase 6: Naxxramas (2020)",
+   "archetypes": [
+    "frost_resistance",
+    "shadow_resistance",
+    "raid_general"
+   ],
+   "summary": "Naxxramas needs 'a wide array of protection potions' (frost for Sapphiron: 'when you need it, you'll need a lot of it'); Flask of the Titans called the most expensive consumable. One player wrote that raid consumables cost '10x+' what they did in vanilla and that they had bought frost protection potions under 40s, shadow ones at about 50s and Black Lotus at 20g in Phases 1-2, i.e. long before Naxx.",
+   "magnitude": "one player's forum post: '10x+' vs vanilla (anecdotal, not a measured price series)",
+   "sources": [
+    "dote-naxx",
+    "forum-naxx"
+   ]
+  },
+  "sod-p4-mc": {
+   "release": "Season of Discovery: Molten Core (Jul 25 2024)",
+   "archetypes": [
+    "fire_resistance",
+    "raid_general"
+   ],
+   "summary": "Blizzard made fire resistance a requirement on the harder Heat levels (+96 or more for Blistering, +226 for Molten) and expected a 'moderate amount of consumables' on Blistering; the post names no potions.",
+   "magnitude": null,
+   "sources": [
+    "blz-sod-mc"
+   ]
+  },
+  "anniv-late-game": {
+   "release": "20th Anniversary realms, late phases",
+   "archetypes": [
+    "raid_general"
+   ],
+   "summary": "Black Lotus averaging about 80g; Greater Arcane and Greater Frost Protection Potions around 33g though cheap to make; Dreamfoil about 1g (a flask needs 30); 'prices are high pretty much everywhere in the world of late-game consumables'.",
+   "magnitude": "prices quoted by the article (no before/after comparison)",
+   "sources": [
+    "sportskeeda-lotus"
+   ]
+  },
+  "forever-pre-raid": {
+   "release": "WoW: Forever, weeks 2-3 before the Dec 9 raids (Nov 2026)",
+   "archetypes": [
+    "raid_general",
+    "fire_resistance"
+   ],
+   "summary": "Asking prices, not sales: 34 of 46 tracked raid mats were cheaper in week 2 than week 1 (supply still growing). Greater Fire Protection Potion 6.75g with only 24 listed across 2 US houses; Elemental Fire ~30s, Dreamfoil ~22s (US); Black Lotus 14.50g US / 12.33g EU and off its highs; Major Mana Potion ~98s US below its 7-day median; Elixir of the Mongoose listed (1.28g) below its mats (~1.49g). The guides call the raid spike their inference: Blizzard names no consumables.",
+   "magnitude": "point-in-time asking prices (no spike measured yet)",
+   "sources": [
+    "timesaver-stockpile",
+    "timesaver-firewater"
+   ]
+  }
+ },
+ "playbooks": {
+  "raid_general": {
+   "label": "Any new level-60 raid tier: flasks, elixirs, potions, weapon stones and oils, food",
+   "mechanic": "Every raider uses these on every attempt; new raids mean progression (wipes, many attempts) and new raiders. In Forever, world buffs no longer apply inside raids, so personal consumables carry more of the load (our inference from the world-buff change).",
+   "evidence": [
+    "classic-p1-mc-ony",
+    "classic-p3-bwl",
+    "anniv-late-game",
+    "forever-pre-raid"
+   ],
+   "items": [
+    {
+     "item_id": 13510,
+     "name": "Flask of the Titans",
+     "role": "consumable",
+     "why": "Tank/melee flask (+1200 health); called the most expensive consumable in Classic.",
+     "evidence": [
+      "classic-p6-naxx",
+      "anniv-late-game"
+     ],
+     "demand": "high",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 17635,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8846,
+        30
+       ],
+       [
+        8925,
+        1
+       ],
+       [
+        13423,
+        10
+       ],
+       [
+        13468,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 13512,
+     "name": "Flask of Supreme Power",
+     "role": "consumable",
+     "why": "Caster damage flask.",
+     "evidence": [
+      "classic-p6-naxx"
+     ],
+     "demand": "high",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 17637,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8925,
+        1
+       ],
+       [
+        13463,
+        30
+       ],
+       [
+        13465,
+        10
+       ],
+       [
+        13468,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 13511,
+     "name": "Flask of Distilled Wisdom",
+     "role": "consumable",
+     "why": "Healer/caster mana flask.",
+     "evidence": [
+      "classic-p6-naxx"
+     ],
+     "demand": "medium",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 17636,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8925,
+        1
+       ],
+       [
+        13463,
+        30
+       ],
+       [
+        13467,
+        10
+       ],
+       [
+        13468,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 274273,
+     "name": "Flask of Natural Accuracy",
+     "role": "consumable",
+     "why": "New in Forever (Death Lotus flasks); no past release to learn from.",
+     "evidence": [],
+     "demand": "medium",
+     "confidence": "low",
+     "recipe": {
+      "recipe_id": 1293559,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        13464,
+        9
+       ],
+       [
+        18256,
+        1
+       ],
+       [
+        248821,
+        12
+       ],
+       [
+        248822,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 274275,
+     "name": "Flask of Natural Precision",
+     "role": "consumable",
+     "why": "New in Forever (Death Lotus flasks); no past release to learn from.",
+     "evidence": [],
+     "demand": "medium",
+     "confidence": "low",
+     "recipe": {
+      "recipe_id": 1293561,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        13463,
+        9
+       ],
+       [
+        18256,
+        1
+       ],
+       [
+        248822,
+        1
+       ],
+       [
+        248823,
+        12
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 274274,
+     "name": "Flask of Natural Aggression",
+     "role": "consumable",
+     "why": "New in Forever (Death Lotus flasks); no past release to learn from.",
+     "evidence": [],
+     "demand": "medium",
+     "confidence": "low",
+     "recipe": {
+      "recipe_id": 1293560,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        13465,
+        6
+       ],
+       [
+        18256,
+        1
+       ],
+       [
+        248821,
+        18
+       ],
+       [
+        248822,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 274276,
+     "name": "Flask of Natural Swiftness",
+     "role": "consumable",
+     "why": "New in Forever (Death Lotus flasks); no past release to learn from.",
+     "evidence": [],
+     "demand": "medium",
+     "confidence": "low",
+     "recipe": {
+      "recipe_id": 1293562,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        13467,
+        6
+       ],
+       [
+        18256,
+        1
+       ],
+       [
+        248822,
+        1
+       ],
+       [
+        248823,
+        18
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 13444,
+     "name": "Major Mana Potion",
+     "role": "consumable",
+     "why": "Healers and casters drink them through every attempt.",
+     "evidence": [
+      "forever-pre-raid",
+      "classic-p6-naxx"
+     ],
+     "demand": "high",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 17580,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8925,
+        1
+       ],
+       [
+        13463,
+        3
+       ],
+       [
+        13467,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 13446,
+     "name": "Major Healing Potion",
+     "role": "consumable",
+     "why": "Everyone's emergency potion on progression.",
+     "evidence": [],
+     "demand": "high",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 1244436,
+      "profession": "First Aid",
+      "makes": 1.0,
+      "reagents": [
+       [
+        3713,
+        3
+       ],
+       [
+        8925,
+        1
+       ],
+       [
+        13464,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 13452,
+     "name": "Elixir of the Mongoose",
+     "role": "consumable",
+     "why": "Agility/crit for melee and hunters.",
+     "evidence": [
+      "forever-pre-raid",
+      "classic-p6-naxx"
+     ],
+     "demand": "high",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 17571,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8925,
+        1
+       ],
+       [
+        13465,
+        2
+       ],
+       [
+        13466,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 13454,
+     "name": "Greater Arcane Elixir",
+     "role": "consumable",
+     "why": "Spell damage for casters.",
+     "evidence": [],
+     "demand": "medium",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 17573,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8925,
+        1
+       ],
+       [
+        13463,
+        3
+       ],
+       [
+        13465,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 9264,
+     "name": "Elixir of Shadow Power",
+     "role": "consumable",
+     "why": "Shadow damage for warlocks and shadow priests.",
+     "evidence": [],
+     "demand": "medium",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 11476,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8845,
+        3
+       ],
+       [
+        8925,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 20007,
+     "name": "Mageblood Elixir",
+     "role": "consumable",
+     "why": "Mana regeneration for healers.",
+     "evidence": [
+      "classic-p6-naxx"
+     ],
+     "demand": "medium",
+     "confidence": "low",
+     "recipe": {
+      "recipe_id": 24365,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8925,
+        1
+       ],
+       [
+        13463,
+        1
+       ],
+       [
+        13466,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 250341,
+     "name": "Greater Mageblood Elixir",
+     "role": "consumable",
+     "why": "Forever's stronger mana elixir; no past release to learn from.",
+     "evidence": [],
+     "demand": "medium",
+     "confidence": "low",
+     "recipe": {
+      "recipe_id": 1250790,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8836,
+        2
+       ],
+       [
+        8839,
+        3
+       ],
+       [
+        8925,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 13447,
+     "name": "Elixir of the Sages",
+     "role": "consumable",
+     "why": "Intellect/spirit for casters.",
+     "evidence": [],
+     "demand": "low",
+     "confidence": "low",
+     "recipe": {
+      "recipe_id": 17555,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8925,
+        1
+       ],
+       [
+        13463,
+        1
+       ],
+       [
+        13466,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 13442,
+     "name": "Mighty Rage Potion",
+     "role": "consumable",
+     "why": "Warrior burst; sold at a raid-day premium in Classic.",
+     "evidence": [
+      "classic-p1-mc-ony",
+      "classic-p3-bwl"
+     ],
+     "demand": "medium",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 17552,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8846,
+        3
+       ],
+       [
+        8925,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 13455,
+     "name": "Greater Stoneshield Potion",
+     "role": "consumable",
+     "why": "Tank armor potion on hard bosses.",
+     "evidence": [
+      "classic-p6-naxx"
+     ],
+     "demand": "medium",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 17570,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8925,
+        1
+       ],
+       [
+        10620,
+        1
+       ],
+       [
+        13423,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 250350,
+     "name": "Elixir of Ferocity",
+     "role": "consumable",
+     "why": "New in Forever (Ghost Mushroom + Gromsblood); expected melee demand is a guide's inference.",
+     "evidence": [
+      "forever-pre-raid"
+     ],
+     "demand": "medium",
+     "confidence": "low",
+     "recipe": {
+      "recipe_id": 1250799,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8845,
+        1
+       ],
+       [
+        8846,
+        3
+       ],
+       [
+        8925,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 246948,
+     "name": "Distilled Firewater",
+     "role": "consumable",
+     "why": "Forever's craftable Winterfall Firewater (melee attack power).",
+     "evidence": [
+      "forever-pre-raid"
+     ],
+     "demand": "medium",
+     "confidence": "low",
+     "recipe": {
+      "recipe_id": 1244421,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        3372,
+        1
+       ],
+       [
+        3819,
+        4
+       ],
+       [
+        8846,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 12404,
+     "name": "Dense Sharpening Stone",
+     "role": "consumable",
+     "why": "Weapon buff for melee with edged weapons.",
+     "evidence": [],
+     "demand": "medium",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 16641,
+      "profession": "Blacksmithing",
+      "makes": 1.0,
+      "reagents": [
+       [
+        12365,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 12643,
+     "name": "Dense Weightstone",
+     "role": "consumable",
+     "why": "Weapon buff for blunt weapons.",
+     "evidence": [],
+     "demand": "medium",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 16640,
+      "profession": "Blacksmithing",
+      "makes": 1.0,
+      "reagents": [
+       [
+        12365,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 18262,
+     "name": "Elemental Sharpening Stone",
+     "role": "consumable",
+     "why": "Better melee weapon buff (needs Elemental Earth).",
+     "evidence": [
+      "classic-p6-naxx",
+      "classic-p5-aq"
+     ],
+     "demand": "medium",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 22757,
+      "profession": "Blacksmithing",
+      "makes": 1.0,
+      "reagents": [
+       [
+        7067,
+        2
+       ],
+       [
+        12365,
+        3
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 20749,
+     "name": "Brilliant Wizard Oil",
+     "role": "consumable",
+     "why": "Caster weapon oil.",
+     "evidence": [
+      "classic-p6-naxx"
+     ],
+     "demand": "medium",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 25129,
+      "profession": "Enchanting",
+      "makes": 1.0,
+      "reagents": [
+       [
+        4625,
+        3
+       ],
+       [
+        14344,
+        2
+       ],
+       [
+        18256,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 20748,
+     "name": "Brilliant Mana Oil",
+     "role": "consumable",
+     "why": "Healer weapon oil.",
+     "evidence": [
+      "classic-p6-naxx"
+     ],
+     "demand": "medium",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 25130,
+      "profession": "Enchanting",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8831,
+        3
+       ],
+       [
+        14344,
+        2
+       ],
+       [
+        18256,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 13928,
+     "name": "Grilled Squid",
+     "role": "consumable",
+     "why": "Agility food; Raw Winter Squid is only fished in winter in Classic.",
+     "evidence": [
+      "classic-p1-mc-ony"
+     ],
+     "demand": "medium",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 18240,
+      "profession": "Cooking",
+      "makes": 1.0,
+      "reagents": [
+       [
+        3713,
+        1
+       ],
+       [
+        13755,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 18045,
+     "name": "Tender Wolf Steak",
+     "role": "consumable",
+     "why": "Stamina/spirit food of Classic's early raids.",
+     "evidence": [
+      "classic-p1-mc-ony"
+     ],
+     "demand": "medium",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 22480,
+      "profession": "Cooking",
+      "makes": 1.0,
+      "reagents": [
+       [
+        3713,
+        1
+       ],
+       [
+        12208,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 13931,
+     "name": "Nightfin Soup",
+     "role": "consumable",
+     "why": "Mana regeneration food for healers.",
+     "evidence": [
+      "classic-p6-naxx"
+     ],
+     "demand": "medium",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 18243,
+      "profession": "Cooking",
+      "makes": 1.0,
+      "reagents": [
+       [
+        159,
+        1
+       ],
+       [
+        13759,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 14530,
+     "name": "Heavy Runecloth Bandage",
+     "role": "consumable",
+     "why": "Out-of-combat healing between pulls.",
+     "evidence": [
+      "classic-p6-naxx"
+     ],
+     "demand": "low",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 18630,
+      "profession": "First Aid",
+      "makes": 1.0,
+      "reagents": [
+       [
+        14047,
+        2
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 3387,
+     "name": "Limited Invulnerability Potion",
+     "role": "consumable",
+     "why": "Situational (threat/physical immunity).",
+     "evidence": [
+      "classic-p6-naxx"
+     ],
+     "demand": "low",
+     "confidence": "low",
+     "recipe": {
+      "recipe_id": 3175,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8839,
+        2
+       ],
+       [
+        8845,
+        1
+       ],
+       [
+        8925,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 5634,
+     "name": "Free Action Potion",
+     "role": "consumable",
+     "why": "Situational (stun/root immunity on some bosses).",
+     "evidence": [
+      "classic-p6-naxx"
+     ],
+     "demand": "low",
+     "confidence": "low",
+     "recipe": {
+      "recipe_id": 6624,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        3372,
+        1
+       ],
+       [
+        3820,
+        1
+       ],
+       [
+        6370,
+        2
+       ]
+      ]
+     }
+    }
+   ],
+   "materials": [
+    {
+     "item_id": 13468,
+     "name": "Black Lotus",
+     "role": "material",
+     "why": "One per classic flask; the flask price driver. In Forever it was off its highs in mid-November.",
+     "evidence": [
+      "forever-pre-raid",
+      "anniv-late-game",
+      "classic-p6-naxx"
+     ]
+    },
+    {
+     "item_id": 248822,
+     "name": "Death Lotus",
+     "role": "material",
+     "why": "One per Forever 'Natural' flask.",
+     "evidence": []
+    },
+    {
+     "item_id": 13463,
+     "name": "Dreamfoil",
+     "role": "material",
+     "why": "30 per Supreme Power/Distilled Wisdom flask, and in mana potions and protection potions.",
+     "evidence": [
+      "anniv-late-game",
+      "forever-pre-raid"
+     ]
+    },
+    {
+     "item_id": 8846,
+     "name": "Gromsblood",
+     "role": "material",
+     "why": "30 per Flask of the Titans; Mighty Rage Potion, Elixir of Ferocity, Distilled Firewater.",
+     "evidence": [
+      "forever-pre-raid"
+     ]
+    },
+    {
+     "item_id": 8845,
+     "name": "Ghost Mushroom",
+     "role": "material",
+     "why": "Elixir of Shadow Power, Elixir of Ferocity, Limited Invulnerability Potion.",
+     "evidence": [
+      "forever-pre-raid"
+     ]
+    },
+    {
+     "item_id": 7067,
+     "name": "Elemental Earth",
+     "role": "material",
+     "why": "Elemental Sharpening Stone (and Greater Nature Protection Potion).",
+     "evidence": [
+      "classic-p5-aq"
+     ]
+    }
+   ]
+  },
+  "fire_resistance": {
+   "label": "Fire raids (Onyxia's Lair, Molten Core, Blackwing Lair): fire protection",
+   "mechanic": "Bosses deal heavy fire damage; raids stack fire resistance and drink protection potions on the fire phases.",
+   "evidence": [
+    "classic-p1-mc-ony",
+    "classic-p3-bwl",
+    "sod-p4-mc",
+    "forever-pre-raid"
+   ],
+   "items": [
+    {
+     "item_id": 13457,
+     "name": "Greater Fire Protection Potion",
+     "role": "consumable",
+     "why": "Absorbs fire damage; the main fire raid potion. Blizzard tells Onyxia raiders to build fire resistance.",
+     "evidence": [
+      "classic-p1-mc-ony",
+      "classic-p3-bwl",
+      "forever-pre-raid"
+     ],
+     "demand": "high",
+     "confidence": "high",
+     "recipe": {
+      "recipe_id": 17574,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        7068,
+        1
+       ],
+       [
+        8925,
+        1
+       ],
+       [
+        13463,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 6049,
+     "name": "Fire Protection Potion",
+     "role": "consumable",
+     "why": "The lesser version (Small Flame Sac); a cheaper fallback.",
+     "evidence": [
+      "forever-pre-raid"
+     ],
+     "demand": "low",
+     "confidence": "low",
+     "recipe": {
+      "recipe_id": 7257,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        3372,
+        1
+       ],
+       [
+        4402,
+        1
+       ],
+       [
+        6371,
+        1
+       ]
+      ]
+     }
+    },
+    {
+     "item_id": 13513,
+     "name": "Flask of Chromatic Resistance",
+     "role": "consumable",
+     "why": "All resistances; costly, niche (tanks).",
+     "evidence": [],
+     "demand": "low",
+     "confidence": "low",
+     "recipe": {
+      "recipe_id": 17638,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        8925,
+        1
+       ],
+       [
+        13465,
+        10
+       ],
+       [
+        13467,
+        30
+       ],
+       [
+        13468,
+        1
+       ]
+      ]
+     }
+    }
+   ],
+   "materials": [
+    {
+     "item_id": 7068,
+     "name": "Elemental Fire",
+     "role": "material",
+     "why": "One per Greater Fire Protection Potion; sold at a premium until bosses were on farm, again at BWL.",
+     "evidence": [
+      "classic-p1-mc-ony",
+      "classic-p3-bwl",
+      "forever-pre-raid"
+     ]
+    },
+    {
+     "item_id": 7077,
+     "name": "Heart of Fire",
+     "role": "material",
+     "why": "Transmutes into 3 Elemental Fire.",
+     "evidence": []
+    }
+   ]
+  },
+  "nature_resistance": {
+   "label": "Nature raids (Temple of Ahn'Qiraj-like): nature protection",
+   "mechanic": "Poison/nature-damage bosses; raids stacked nature resistance.",
+   "evidence": [
+    "classic-p5-aq"
+   ],
+   "items": [
+    {
+     "item_id": 13458,
+     "name": "Greater Nature Protection Potion",
+     "role": "consumable",
+     "why": "Absorbs nature damage.",
+     "evidence": [
+      "classic-p5-aq",
+      "classic-p6-naxx"
+     ],
+     "demand": "high",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 17576,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        7067,
+        1
+       ],
+       [
+        8925,
+        1
+       ],
+       [
+        13463,
+        1
+       ]
+      ]
+     }
+    }
+   ],
+   "materials": [
+    {
+     "item_id": 7067,
+     "name": "Elemental Earth",
+     "role": "material",
+     "why": "One per Greater Nature Protection Potion; expected to 'skyrocket around Ahn'Qiraj'.",
+     "evidence": [
+      "classic-p5-aq"
+     ]
+    }
+   ]
+  },
+  "frost_resistance": {
+   "label": "Frost raids (Naxxramas/Sapphiron-like): frost protection",
+   "mechanic": "Frost-damage bosses; raids stacked frost resistance and drank protection potions in bulk.",
+   "evidence": [
+    "classic-p6-naxx"
+   ],
+   "items": [
+    {
+     "item_id": 13456,
+     "name": "Greater Frost Protection Potion",
+     "role": "consumable",
+     "why": "'When you need it, you'll need a lot of it.'",
+     "evidence": [
+      "classic-p6-naxx",
+      "anniv-late-game"
+     ],
+     "demand": "high",
+     "confidence": "medium",
+     "recipe": {
+      "recipe_id": 17575,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        7070,
+        1
+       ],
+       [
+        8925,
+        1
+       ],
+       [
+        13463,
+        1
+       ]
+      ]
+     }
+    }
+   ],
+   "materials": [
+    {
+     "item_id": 7070,
+     "name": "Elemental Water",
+     "role": "material",
+     "why": "One per Greater Frost Protection Potion.",
+     "evidence": []
+    }
+   ]
+  },
+  "shadow_resistance": {
+   "label": "Shadow raids: shadow protection",
+   "mechanic": "Shadow-damage bosses.",
+   "evidence": [
+    "classic-p6-naxx"
+   ],
+   "items": [
+    {
+     "item_id": 13459,
+     "name": "Greater Shadow Protection Potion",
+     "role": "consumable",
+     "why": "On the Naxxramas checklist for all players.",
+     "evidence": [
+      "classic-p6-naxx"
+     ],
+     "demand": "medium",
+     "confidence": "low",
+     "recipe": {
+      "recipe_id": 17578,
+      "profession": "Alchemy",
+      "makes": 1.0,
+      "reagents": [
+       [
+        3824,
+        1
+       ],
+       [
+        8925,
+        1
+       ],
+       [
+        13463,
+        1
+       ]
+      ]
+     }
+    }
+   ],
+   "materials": []
+  }
+ },
+ "events": {
+  "forever-raids-2026-12-09": {
+   "playbooks": [
+    "raid_general",
+    "fire_resistance"
+   ],
+   "status": "confirmed",
+   "date": "2026-12-09",
+   "sources": [
+    "blz-raids",
+    "blz-blizzcon",
+    "method-raids",
+    "gfinity-schedule"
+   ],
+   "notes": [
+    "Onyxia's Lair (40): Blizzard says to build fire resistance before entering: fire protection is the one raid need Blizzard has named.",
+    "Barrow Deeps (10) and Hyjal Summit (20): no resistance requirements published; one guide advises against stockpiling resistance mats for them.",
+    "World buffs no longer apply inside raids (Mobalytics, Nov 11 2026)."
+   ],
+   "note_sources": [
+    "blz-raids",
+    "timesaver-stockpile",
+    "moba-worldbuffs"
+   ]
+  }
+ },
+ "schedule": [
+  {
+   "name": "Raids unlock: Barrow Deeps (10), Hyjal Summit (20), Onyxia's Lair (40)",
+   "when": "2026-12-09",
+   "status": "confirmed",
+   "event_key": "forever-raids-2026-12-09",
+   "sources": [
+    "blz-raids",
+    "method-raids",
+    "gfinity-schedule"
+   ]
+  },
+  {
+   "name": "Hardcore mode",
+   "when": "Winter 2026",
+   "status": "announced window, no date",
+   "sources": [
+    "esportsgg-roadmap"
+   ]
+  },
+  {
+   "name": "Major update: two new level-60 raids (10 and 20 players), two dungeons, legendary questline",
+   "when": "Spring 2027",
+   "status": "announced window, no date",
+   "playbooks": [
+    "raid_general"
+   ],
+   "sources": [
+    "esportsgg-roadmap",
+    "gfinity-schedule",
+    "icyveins-2027"
+   ]
+  },
+  {
+   "name": "Major update: a new raid and a revamped 'iconic' raid, two dungeons, profession updates",
+   "when": "Summer 2027",
+   "status": "announced window, no date",
+   "playbooks": [
+    "raid_general"
+   ],
+   "sources": [
+    "esportsgg-roadmap",
+    "gfinity-schedule",
+    "icyveins-2027"
+   ]
+  },
+  {
+   "name": "The revamped iconic raid is Molten Core",
+   "when": "unknown",
+   "status": "reported, not confirmed",
+   "playbooks": [
+    "raid_general",
+    "fire_resistance"
+   ],
+   "sources": [
+    "pcgames-mc"
+   ]
+  }
+ ]
+}

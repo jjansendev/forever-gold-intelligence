@@ -244,6 +244,14 @@ T.register({
     pg.houseChip:SetText((HOUSE[house] or house) .. (house == D.currentKind() and " (here)" or ""))
     pg.houseChip:SetOn(S().dealsHouse ~= nil)
     local shown, total, extra = 0, 0, {}
+    -- the nearest raid event and materials at or below their usual price here (the app's Events page)
+    local ev = type(sec) == "table" and type(sec.ev) == "table" and type(sec.ev[house]) == "table" and sec.ev[house] or nil
+    local evText
+    if ev and type(ev.n) == "string" and tonumber(ev.d) then
+      local d = tonumber(ev.d)
+      evText = "Upcoming: " .. ev.n .. (d > 0 and (" in " .. d .. (d == 1 and " day" or " days")) or d == 0 and " today" or " (under way)")
+      if type(ev.s) == "table" and #ev.s > 0 then evText = evText .. " - stock: " .. table.concat(ev.s, ", ") .. " (estimate)" end
+    end
     for i, v in ipairs(VIEWS) do
       local tb = pg.lists[i]
       local L = listOf(sec, v.key, house)
@@ -260,6 +268,7 @@ T.register({
         if L and L.sh then extra[#extra + 1] = "short history" end
       end
     end
+    if evText then extra[#extra + 1] = evText end
     return shown, total, table.concat(extra, " · ")
   end,
   -- the action bar: the existing one-press Buy once a Search found listings under the row's limit
