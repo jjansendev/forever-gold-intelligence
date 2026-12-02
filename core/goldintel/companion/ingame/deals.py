@@ -9,6 +9,10 @@ make with the pages' default filters, so a row here shows the dashboard's number
   tovendor    AH -> vendor        (#/vendorflips, GET /api/vendor-flips: svc.vendor_flips_both(m)["ah_to_vendor"])
   fromvendor  Vendor -> AH        (the same call's "vendor_to_ah")
 
+The section may also carry `ev` = {<house kind>: {n, d, s}}: per house, the nearest raid event with a playbook in the next 30 days
+(eventplaybook.py; the Events page), days until it, and up to 3 of its materials at or below their usual
+price at that house. The tab's header shows it as "Upcoming: <raid> in N days - stock: ... (estimate)".
+
 Nothing is recomputed here: each field is copied from the service row (money in copper, roi as the
 API's fraction). The one exception is `cm` on Neutral <-> Faction rows, the cart's price limit, which
 follows the dashboard's own "+ Cart" button (app.js cartButton: the dearest listing the row buys, +5%,
@@ -162,8 +166,27 @@ def house_lists(ctx, market_id: str) -> dict:
     return out
 
 
+def event_line(ctx, market_id: str, up: dict | None) -> dict | None:
+    """The tab's "Upcoming: <raid> in N days, stock: ..." line (eventplaybook.py): the nearest raid event
+    with a playbook in the next 30 days and up to 3 of its materials at or below their usual price at
+    this house. {n: event name, d: days until (0 = today, < 0 = under way), s: [names]}."""
+    if not up:
+        return None
+    from ...eventplaybook import short_name, stock_now
+    stock = _safe(lambda: stock_now(ctx.svc, market_id, up), []) if up["days"] > 0 else []
+    return _drop_none({"n": short_name(up["event"]["name"]), "d": int(up["days"]), "s": stock or None})
+
+
 def build(ctx):
     if not ctx.houses:
         return None
     houses = {kind: house_lists(ctx, m) for kind, m in ctx.houses.items() if m}
-    return {"houses": houses, "st": STRATEGY}
+    from ...eventplaybook import upcoming
+    up = _safe(lambda: upcoming(ctx.svc.repo, ctx.svc.clock() // 86_400_000), None)
+    evs = {}
+    for kind, m in ctx.houses.items():
+        if m and up:
+            ev = event_line(ctx, m, up)
+            if ev:
+                evs[kind] = ev
+    return {"houses": houses, "st": STRATEGY, **({"ev": evs} if evs else {})}

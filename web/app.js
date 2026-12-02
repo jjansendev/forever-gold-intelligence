@@ -1761,6 +1761,15 @@ route("detracker", "Disenchant Tracker", async () => {
 });
 
 // ── Content events (raid unlocks, fishing tournament, Darkmoon Faire) ────────
+const ESTIMATE_WORDS = "estimate, not a guarantee";
+// small badge on Deals/Crafting rows whose item is in an upcoming raid event's playbook (GET .. event_flags)
+function eventPill(flags, id) {
+  const f = flags && id != null ? flags[String(id)] : null;
+  if (!f) return null;
+  const when = f.days > 0 ? `in ${f.days}d` : f.days === 0 ? "today" : "under way";
+  return h("a", { href: "#/events/" + f.event_id, class: "pill", style: { textDecoration: "none" },
+    title: `${f.event} ${when}: past raid releases put this ${f.role} in demand (${f.role === "consumable" && f.confidence ? f.confidence + " confidence; " : ""}${ESTIMATE_WORDS}). Click for the playbook.` }, "raid " + when);
+}
 const EVENT_CATS = { raid_consumables: "Raid consumables", consumable_mats: "Consumable materials", fishing_gear: "Fishing poles & lures", darkmoon_turnins: "Darkmoon turn-ins" };
 const dayDate = (d) => new Date(d * 86400000).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
 const offWords = (o) => o === 0 ? "on the day" : o < 0 ? `${-o} day${o === -1 ? "" : "s"} before` : `${o} day${o === 1 ? "" : "s"} after`;
@@ -1779,8 +1788,9 @@ route("events", "Content Events", async (eid) => {
     store.set("event.rise", +rise.value); store.set("event.days", +days.value);
     out.replaceChildren(loading());
     try {
-      const d = await api(`/api/events/${pick}/plan?` + mq(`&rise=${rise.value}&days=${days.value}`));
-      out.replaceChildren(d.recurring ? recurringView(d) : oneOffView(d));
+      const [d, pb] = await Promise.all([api(`/api/events/${pick}/plan?` + mq(`&rise=${rise.value}&days=${days.value}`)),
+        api(`/api/events/${pick}/playbook?` + mq()).catch((e) => ({ error: e }))]);
+      out.replaceChildren(d.recurring ? recurringView(d) : h("div", {}, playbookView(pb, d), h("h3", { style: { marginTop: "18px" } }, "Scenario: every item in the event's categories"), oneOffView(d)));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
   function head(d) {
@@ -1826,6 +1836,64 @@ route("events", "Content Events", async (eid) => {
       d.skipped.length ? h("div", { class: "sub" }, "Skipped: " + d.skipped.map((r) => `${r.reason} (${r.count})`).join(" · ")) : null,
       h("p", { class: "note" }, "Assumes: " + d.assumptions.join("; ") + "."));
   }
+  // the event's playbook: what past raid releases put in demand, with this house's numbers (estimates)
+  function playbookView(p, d) {
+    if (!p || p.error) return p && p.error ? errorBox(p.error) : null;
+    if (!p.playbooks.length) return h("p", { class: "note" }, "No playbook for this event: " + (p.why_empty || "") + ".");
+    const src = (ids) => (ids || []).filter((k) => p.sources[k]).map((k, i) => h("span", {}, i ? ", " : "", h("a", { href: p.sources[k].url, target: "_blank", rel: "noopener noreferrer", title: p.sources[k].title + (p.sources[k].dated ? " (" + p.sources[k].dated + ")" : "") }, p.sources[k].publisher)));
+    const hist = (ids) => (ids || []).filter((k) => p.history[k]).map((k) => h("div", { class: "sub" }, h("b", {}, p.history[k].release + ": "), p.history[k].summary,
+      " ", h("i", {}, p.history[k].magnitude ? "Magnitude: " + p.history[k].magnitude + "." : "Spike reported, magnitude not quantified."), " Sources: ", ...src(p.history[k].sources)));
+    const phaseWords = { early: "more than " + p.timing.stock_window_days + " days out: watch prices", stock: "stock-up window (last " + p.timing.stock_window_days + " days before launch)", launch: "launch window (first " + p.timing.sell_window_days + " days): sell into demand", after: "the launch window has passed" };
+    const info0 = p.event_info;
+    const roleP = (r) => h("span", { class: "pill " + (r.role === "material" ? "" : "good"), title: r.role === "material" ? "A material of the playbook's consumables" : "A consumable past releases put in demand" }, r.role === "material" ? "material" : "consumable");
+    const confP = (r) => r.confidence ? h("span", { class: "pill " + (r.confidence === "high" ? "good" : r.confidence === "low" ? "warn" : ""), title: "How sure the playbook is that demand rises (not a price forecast): " + r.confidence }, r.confidence) : "";
+    const held = (r) => r.held ? h("span", { title: `bags ${r.held.bags} · bank ${r.held.bank} · on your auctions ${r.held.auctions} (characters that trade at this house)` }, String(r.held.total)) : "";
+    const xs = (v) => v == null ? "n/a" : "×" + v.toFixed(2);
+    const measuredCell = (r) => r.measured ? h("span", { title: `${moneyText(r.measured.before)} → ${moneyText(r.measured.after)}; listed ${r.measured.units_before} → ${r.measured.units_after}` + (r.measured.sales_x != null ? `; sales/day ${r.measured.sales_before} → ${r.measured.sales_after}` : "") + ` (${r.measured.days_after} day(s) after)` }, xs(r.measured.price_x))
+      : (r.learned || []).length ? h("span", { class: "sub", title: r.learned.map((l) => `${l.event} (${dayDate(l.day)}${l.this_house ? "" : ", another house"}): price ${xs(l.price_x)}, listed ${xs(l.supply_x)}` + (l.sales_x != null ? `, sales ${xs(l.sales_x)}` : "") + ` · ${l.basis}`).join("\n") }, "earlier: " + xs(r.learned[0].price_x)) : "";
+    const detail = (r) => h("div", {},
+      h("div", {}, h("b", {}, "Why: "), r.why || ""),
+      r.used_in && r.used_in.length ? h("div", { class: "sub" }, "Used in: " + r.used_in.map((u) => `${u.name} (×${u.qty})`).join(", ")) : null,
+      r.craft ? h("div", { class: "sub" }, `${r.craft.profession} recipe${r.craft.known ? " (one of your characters knows it)" : " (none of your characters is known to have it)"}`
+        + (r.craft.missing.length ? ` · no price for ${r.craft.missing.length} material(s)` : "") + (r.craft.sell_basis ? ` · sell price: ${r.craft.sell_basis}` : "")) : null,
+      ...(r.learned || []).map((l) => h("div", { class: "sub" }, `Measured at ${l.event} (${dayDate(l.day)}${l.this_house ? ", this house" : ", another house"}): price ${xs(l.price_x)} (${moneyText(l.before)} → ${moneyText(l.after)}), listed ${xs(l.supply_x)}` + (l.sales_x != null ? `, est. sales ${xs(l.sales_x)}` : "") + ` · ${l.basis}`)),
+      ...hist(r.evidence),
+      !(r.evidence || []).length ? h("div", { class: "sub" }, "No past release to learn from for this item: listed for its role (see the playbook's general evidence).") : null);
+    const cols = [
+      { key: "name", label: "Item", render: (r) => h("span", {}, h("a", { href: "#/item/" + r.item_id }, r.name || String(r.item_id)), " ", roleP(r), " ", confP(r)) },
+      { key: "market_value", label: "Now", num: true, render: (r) => money(r.market_value) },
+      { key: "median_30d", label: "30-day median", num: true, render: (r) => money(r.median_30d) },
+      { key: "now_vs_usual", label: "Now vs usual", num: true, sortVal: (r) => r.now_vs_usual ?? -9, render: (r) => r.now_vs_usual == null ? "n/a" : trend(r.now_vs_usual) },
+      { key: "units_listed", label: "Listed", num: true, tip: "Units listed at this house now (and days of supply at the estimated sales pace)", render: (r) => r.units_listed == null ? "" : h("span", { title: r.supply_days != null ? `${r.supply_days} days of supply at ${r.demand_per_day}/day` : "" }, String(r.units_listed)) },
+      { key: "held", label: "You hold", num: true, sortVal: (r) => r.held?.total ?? 0, render: held },
+      { key: "craft", label: "Craft cost → sells for", num: true, tip: "Materials now (cheapest of vendor and AH) per item, and the sell price after the AH cut", sortVal: (r) => r.craft?.margin ?? -1e12,
+        render: (r) => r.craft ? h("span", { title: r.craft.margin != null ? `margin ${moneyText(r.craft.margin)} per item` : "" }, money(r.craft.cost), " → ", money(r.craft.net)) : "" },
+      { key: "actions", label: "Suggested (estimate)", tip: "Fixed rules on this house's prices (listed under the table): an estimate, not a guarantee", sortVal: (r) => (r.actions || []).map((a) => a.code).join(","), render: (r) => h("div", {}, ...(r.actions || []).map((a) => h("div", { class: a.code === "thin" || a.code === "no_price" ? "sub" : "" }, a.text))) },
+      { key: "measured", label: p.started ? "Measured" : "Earlier events", num: true, tip: p.started ? "Median price in the 7 days from the event ÷ the 7 days before, at this house (this app's history)" : "What was measured for this item at earlier events (hover)", sortVal: (r) => r.measured?.price_x ?? r.learned?.[0]?.price_x ?? 0, render: measuredCell }];
+    return h("div", {},
+      card([`Playbook: what past raid releases put in demand`, estTag(ESTIMATE_WORDS), info("From data/event_playbook.json (version " + p.playbook_version + "): Classic 2019-2020, Season of Discovery, the Anniversary realms and Forever's pre-raid weeks, with sources. The prices, holdings and craft costs are this house's; the suggestions follow fixed rules (below). None of this is a guarantee.")],
+        h("div", { class: "sub" }, `${p.started ? "Under way" : "In " + p.days_until + " day" + (p.days_until === 1 ? "" : "s")} · phase: ${phaseWords[p.phase] || p.phase}`),
+        ...p.playbooks.map((pb) => h("div", { style: { marginTop: "6px" } }, h("b", {}, pb.label), h("div", { class: "sub" }, pb.mechanic))),
+        info0 ? h("ul", { class: "sub" }, ...info0.notes.map((n) => h("li", {}, n))) : null,
+        info0 ? h("div", { class: "sub" }, `Date: ${info0.date} (${info0.status}). Sources: `, ...src(info0.sources.concat(info0.note_sources || []))) : null,
+        h("div", { class: "sub" }, `Timing (${p.timing.basis.startsWith("assumption") ? "an assumption" : "from sources"}): ${p.timing.basis} Sources: `, ...src(p.timing.sources)),
+        p.not_in_forever.length ? h("div", { class: "sub" }, "Classic raid consumables not in Forever's client data (left out): " + p.not_in_forever.join(", ") + ".") : null),
+      h("div", { class: "grid g3" },
+        card("In the playbook", h("div", { class: "kpi" }, String(p.summary.consumables + p.summary.materials)), h("div", { class: "sub" }, `${p.summary.consumables} consumables, ${p.summary.materials} materials`)),
+        card("You hold", h("div", { class: "kpi" }, String(p.summary.held_items)), h("div", { class: "sub" }, "of these items (bags, bank, your auctions)")),
+        card(p.started ? "Measured so far" : "Measured at earlier events", h("div", { class: "kpi" }, p.summary.median_price_x == null ? "n/a" : xs(p.summary.median_price_x)),
+          h("div", { class: "sub" }, p.started ? `median price change of ${p.summary.measured_items} item(s), from this app's history` : "after the event, this shows what really happened"))),
+      table(cols, p.items, { id: "evplaybook", trust: true, detail, empty: "The playbook lists no items." }),
+      h("p", { class: "note" }, "Rules (estimates, not guarantees): " + (p.rules || []).join("; ") + "."));
+  }
+  function scheduleCard(sc) {
+    const src = (ids) => (ids || []).filter((k) => sc.sources[k]).map((k, i) => h("span", {}, i ? ", " : "", h("a", { href: sc.sources[k].url, target: "_blank", rel: "noopener noreferrer", title: sc.sources[k].title }, sc.sources[k].publisher)));
+    return card(["Announced Forever schedule", info("What has been announced, with sources. Windows without a date are not added as events: add one yourself (below) once a date is announced.")],
+      table([{ key: "name", label: "What" }, { key: "when", label: "When" },
+        { key: "status", label: "Status", render: (r) => h("span", { class: "pill " + (r.status === "confirmed" ? "good" : r.status.startsWith("reported") ? "warn" : "") }, r.status) },
+        { key: "playbooks", label: "Playbook", render: (r) => (r.playbooks || []).map((k) => sc.playbooks[k]?.label.split(":")[0] || k).join(" + ") },
+        { key: "sources", label: "Sources", render: (r) => h("span", {}, ...src(r.sources)) }], sc.schedule, { id: "evschedule" }));
+  }
   function recurringView(d) {
     return h("div", {}, head(d),
       h("p", { class: "note" }, `Measured from past occurrences at this house: each item's daily price from ${d.window.before} days before ${d.window.after ? "to " + d.window.after + " days after " : "to the day of "}the event, relative to its usual level. Spread = from its cheapest day to its dearest day before the event, after the ${pct(d.cut_rate)} AH cut.`),
@@ -1849,14 +1917,21 @@ route("events", "Content Events", async (eid) => {
   const wk = h("input", { type: "checkbox" });
   const cats = Object.entries(EVENT_CATS).map(([k, l]) => [k, h("input", { type: "checkbox", checked: k.startsWith("raid") || k === "consumable_mats" }), l]);
   const msg = h("span", { class: "note" });
+  // a raid you add uses the general raid playbook; tick the resistance it needs once that's announced
+  const RES_PB = [["fire_resistance", "fire"], ["nature_resistance", "nature"], ["frost_resistance", "frost"], ["shadow_resistance", "shadow"]];
+  const res = RES_PB.map(([k, l]) => [k, h("input", { type: "checkbox" }), l]);
   const form = card("Add an event", h("form", { class: "inline", onsubmit: async (e) => {
     e.preventDefault();
     try {
-      await post("/api/events", { name: nm.value, date: dt.value, weekly: wk.checked, categories: cats.filter((c) => c[1].checked).map((c) => c[0]) });
+      const raid = cats.some((c) => c[0] === "raid_consumables" && c[1].checked);
+      await post("/api/events", { name: nm.value, date: dt.value, weekly: wk.checked, categories: cats.filter((c) => c[1].checked).map((c) => c[0]),
+        ...(raid && !wk.checked ? { playbooks: ["raid_general", ...res.filter((x) => x[1].checked).map((x) => x[0])] } : {}) });
       location.hash = "#/events"; render();
     } catch (err) { msg.textContent = err.message; }
   } }, h("label", {}, "Name ", nm), h("label", {}, "Date ", dt), h("label", {}, wk, " repeats weekly"),
-    ...cats.map((c) => h("label", {}, c[1], " " + c[2])), h("button", { class: "primary" }, "Add"), msg),
+    ...cats.map((c) => h("label", {}, c[1], " " + c[2])),
+    h("span", { class: "sub", title: "Playbooks from past releases: the general raid one, plus protection potions and their materials for the resistance you tick" }, "Resistance raid:"),
+    ...res.map((x) => h("label", {}, x[1], " " + x[2])), h("button", { class: "primary" }, "Add"), msg),
     h("div", { class: "sub" }, "Events you add can be removed; the built-in ones (raid unlock, fishing tournament, Darkmoon Faire) stay."),
     ...evs.filter((e) => !e.key).map((e) => h("div", { class: "row" }, h("span", {}, `${e.name} (${dayDate(e.day)})`),
       h("button", { onclick: async () => {
@@ -1865,7 +1940,9 @@ route("events", "Content Events", async (eid) => {
       } }, "Remove"))));
   [rise, days].forEach((x) => x.addEventListener("change", load));
   load();
-  return h("div", { class: "grid" }, list, out, form);
+  const sched = h("div", {});
+  api("/api/event-schedule").then((sc) => sched.replaceChildren(scheduleCard(sc))).catch((e) => sched.replaceChildren(errorBox(e)));
+  return h("div", { class: "grid" }, list, out, sched, form);
 });
 
 function sniperCard() {
@@ -3104,7 +3181,7 @@ route("crafting", "Crafting Profits", async () => {
       return;
     }
     out.replaceChildren(table([
-      { key: "name", label: "Recipe", render: (r) => h("span", {}, r.name, priceChecks(r.checks),
+      { key: "name", label: "Recipe", render: (r) => h("span", {}, r.name, priceChecks(r.checks), craftEventPill(r),
         r.known === false ? [" ", h("span", { class: "pill warn", title: "None of your characters knows this recipe (it comes from the shared recipe database). Learn it before crafting." }, "not known")] : "") }, { key: "profession", label: "Profession" },
       { key: "material_cost", label: "Materials", num: true, render: (r) => money(r.material_cost) },
       { key: "net_revenue", label: "Net revenue", num: true, render: (r) => money(r.net_revenue), tip: "Sale value minus AH cut (and deposit if known)" },
@@ -3118,6 +3195,14 @@ route("crafting", "Crafting Profits", async () => {
       { key: "cart", label: "", render: craftButton }], ofProf(data[tab]), { id: "craft." + tab, trust: true, detail: (r) => r.explain + (r.reasons.length ? "\n\nMarket flags: " + r.reasons.join("; ") : "")
           + ((r.checks || []).length ? "\n\nPrice checks: " + r.checks.map((c) => c.detail).join("; ") : ""),
         empty: tab === "incomplete" ? "Every recipe is fully priced." : "No recipes in this list. Recipes come from your characters' profession windows (addon)." }));
+  }
+  // the raid badge: what it makes is in an upcoming event's playbook, else one of its materials is
+  function craftEventPill(r) {
+    const fl = data && data.event_flags;
+    const o = (r.outputs || []).find((x) => fl && fl[String(x.item_id)]);
+    if (o) return [" ", eventPill(fl, o.item_id)];
+    const m = (r.reagents || []).find((x) => fl && fl[String(x.item_id)]);
+    return m ? [" ", eventPill(fl, m.item_id)] : null;
   }
   // your saved crafting plan: stays until you plan new crafts or clear it
   let saved = null, planning = false;
@@ -4148,7 +4233,7 @@ route("alerts", "Alerts", async () => {
     table([
       { key: "created_at", label: "When", sortVal: (r) => r.created_at, render: (r) => h("span", { class: r.seen_at ? "" : "unseen" }, age(r.created_at)) },
       { key: "kind", label: "Type", render: (r) => { const [c, l] = DEAL_KIND[r.kind] || ["", r.kind]; return h("span", { class: "pill " + c }, l); } },
-      { key: "title", label: "Deal", render: (r) => r.item_key ? h("a", { href: "#/item/" + r.item_key }, r.title) : r.title },
+      { key: "title", label: "Deal", render: (r) => r.item_key ? h("span", {}, h("a", { href: "#/item/" + r.item_key }, r.title), " ", eventPill(d.event_flags, String(r.item_key).split("|")[0])) : r.title },
       { key: "detail", label: "Details" },
       { key: "notified", label: "Sent to", render: (r) => r.notified || "dashboard" }],
       d.deals, { id: "deals", sort: { key: "created_at", asc: false }, empty: "No deals yet. They're checked as soon as new data arrives." }));

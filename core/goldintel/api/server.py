@@ -150,6 +150,8 @@ class App:
         r("POST", r"/api/events", self.add_event)
         r("POST", r"/api/events/(?P<eid>\d+)/delete", self.del_event)
         r("GET", r"/api/events/(?P<eid>\d+)/plan", self.event_plan)
+        r("GET", r"/api/events/(?P<eid>\d+)/playbook", self.event_playbook)
+        r("GET", r"/api/event-schedule", self.event_schedule)
         r("GET", r"/api/swing", lambda s, q, b: s.swing(self.market(s, q, True), _int(q, "horizon", 3)))
         r("GET", r"/api/cross-ah", lambda s, q, b: s.cross_ah(self.market(s, q, True), _float(q, "min_roi"),
                                                             capital=_int(q, "capital"), max_share=_float(q, "max_share"),
@@ -371,7 +373,7 @@ class App:
     # Heavy read-only pages are cached until the data changes (new batch, rollup or game data) or for
     # CACHE_TTL_S at most, so switching between sections is instant. Any POST clears the cache.
     CACHEABLE = re.compile(r"^/api/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|"
-                           r"characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|events/\d+/plan|shopping-list|hours|my-items|scorecard|briefing|sales|signals)(/|$)")
+                           r"characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|events/\d+/(plan|playbook)|event-schedule|shopping-list|hours|my-items|scorecard|briefing|sales|signals)(/|$)")
     CACHE_TTL_S = 300
     _cache_epoch = 0
     NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/cart", "/api/deals/seen", "/api/addon-data",
@@ -757,6 +759,7 @@ class App:
                 bankroll_override=_money_or_none(q.get("bankroll")))}
         # the page shows the lists, not every recipe in full (that was ~8 MB): "all" stays server-side
         out.pop("all", None)
+        out["event_flags"] = _event_flags(s)
         if isinstance(out.get("unprofitable"), list):
             out["unprofitable"] = out["unprofitable"][:150]
         return out
@@ -1327,7 +1330,8 @@ class App:
 
     def deals(self, s, q, b):
         # every unseen deal, not just those in the newest 200 (the badge was capped by the window, GB-116)
-        return s.deal_alerts(self.DEALS_SHOWN)
+        out = s.deal_alerts(self.DEALS_SHOWN)
+        return {**out, "event_flags": _event_flags(s)}
 
     DEALS_SHOWN = 200
 
@@ -1473,6 +1477,7 @@ class App:
 
     def add_event(self, s, q, b):
         import datetime
+        from ..eventplaybook import load as load_playbooks
         from ..events import CATEGORIES
         d = _json(b)
         try:
@@ -1485,13 +1490,24 @@ class App:
             if not name or not cats:
                 raise ValueError("a name and at least one category are needed")
             note = as_str(d.get("note") or None, "note", max_len=10_000)
+            # which playbooks (data/event_playbook.json) the event uses: raid_general by default for raids
+            pbs = d.get("playbooks")
+            if pbs is not None:
+                known = load_playbooks()["playbooks"]
+                if not isinstance(pbs, list) or not all(isinstance(k, str) and k in known for k in pbs):
+                    raise ValueError(f"playbooks must be a list of: {', '.join(known)}")
         except (KeyError, ValueError, OverflowError) as e:
             raise ApiError(400, f"bad event: {e}") from None
         with self.write_lock:
             recurs = f"weekly:{datetime.date.fromisoformat(str(d['date'])).weekday()}" if d.get("weekly") else None
-            s.add_content_event(name, day, ",".join(cats), (note or "")[:300] or None, self.clock(), recurs)
+            eid = s.add_content_event(name, day, ",".join(cats), (note or "")[:300] or None, self.clock(), recurs)
+            if pbs and not recurs:
+                from ..eventplaybook import PLAYBOOKS_KEY
+                mine = s.repo.get_setting(PLAYBOOKS_KEY) or {}
+                mine[str(eid)] = list(dict.fromkeys(pbs))
+                s.repo.set_setting(PLAYBOOKS_KEY, mine)
             s.repo.commit()
-        return {"ok": True}
+        return {"ok": True, "event_id": eid}
 
     def del_event(self, s, q, b, eid):
         with self.write_lock:
@@ -1513,6 +1529,28 @@ class App:
             return out
         except KeyError:
             raise ApiError(404, "no such event") from None
+
+    def event_playbook(self, s, q, b, eid):
+        """One event's raid playbook at this house, with prices, holdings and suggested actions (estimates).
+
+        Consumables and materials past raid releases put in demand, your prices, holdings and craft cost,
+        suggested actions, and after the event what was measured (eventplaybook.view)."""
+        from ..eventplaybook import view
+        try:
+            m = self.market(s, q, True)
+            out = view(s, m, int(eid))
+        except KeyError:
+            raise ApiError(404, "no such event") from None
+        _buy_trust(s, out.get("items") or [], market_id=m, estimate=True)
+        return out
+
+    def event_schedule(self, s, q, b):
+        """What is announced beyond the built-in events (windows, never invented dates), with sources."""
+        from ..eventplaybook import load
+        d = load()
+        return {"version": d["version"], "schedule": d["schedule"], "sources": d["sources"], "history": d["history"],
+                "events": d["events"], "timing": d["timing"], "not_in_forever": d.get("not_in_forever") or [],
+                "playbooks": {k: {"label": p["label"], "mechanic": p["mechanic"]} for k, p in d["playbooks"].items()}}
 
     def app_update(self, s, q, b):
         from ..update import appupdate as au
@@ -2298,6 +2336,17 @@ def serve(db_path: str, host: str = "127.0.0.1", port: int = 8765, watch: bool =
     from ..workers.start import start_workers
     start_workers(app, db_path, watch)
     return srv
+
+
+def _event_flags(s: Services) -> dict:
+    """{item id: the upcoming event whose playbook lists it} for the small event badges (eventplaybook.flags).
+    A page never fails over it."""
+    try:
+        from ..eventplaybook import flags
+        return {str(k): v for k, v in flags(s.repo, s.clock() // 86_400_000).items()}
+    except Exception:  # noqa: BLE001 - a badge, not the page
+        log.warning("event flags failed", exc_info=True)
+        return {}
 
 
 def _buy_trust(s: Services, rows: list[dict], limit: int = 300, *, market_id: str | None = None,

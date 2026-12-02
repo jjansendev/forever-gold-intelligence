@@ -29,6 +29,7 @@ end
 
 function T._data()
   return data({ v = 1, deals = { v = 1, t = NOW - 5 * 60, st = "balanced",
+                                 ev = { horde = { n = "Raids unlock", d = 7, s = { "Dreamfoil", "Elemental Fire" } } },   -- eventplaybook.py
                                  houses = { horde = rows(), neutral = { flips = { rows = {} }, cross = rows().cross } } } })
 end
 
@@ -72,6 +73,17 @@ function T.flips_sorted_by_profit_with_the_trust_badge_and_top_n_of_m(ns)
   expectEq(s.rows[1][5], "42%", "ROI")
   expect(strip(s.rows[1][6]):find("^40%% · median 35m"), strip(s.rows[1][6]))     -- ag 30 + the section's 5 min
   expectEq(s.actions[1] .. "," .. s.actions[2], "Cart,Search")
+end
+
+function T.upcoming_raid_line_in_the_header_for_its_house(ns)
+  open(ns, "flips")
+  local snap = ns.tabs.snapshot("TabDeals")
+  expect(snap.header:find("Upcoming: Raids unlock in 7 days - stock: Dreamfoil, Elemental Fire (estimate)", 1, true), snap.header)
+  ns.shell.settings().dealsHouse = "neutral"
+  ns.shell.refresh()
+  snap = ns.tabs.snapshot("TabDeals")
+  expect(not snap.header:find("Upcoming", 1, true), "no event line for a house without one: " .. snap.header)
+  ns.shell.settings().dealsHouse = nil
 end
 
 function T.cross_route_check_colour_and_house_switch(ns)

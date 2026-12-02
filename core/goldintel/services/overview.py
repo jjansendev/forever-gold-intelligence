@@ -120,8 +120,33 @@ class OverviewMixin(ServicesPart):
             t = tr([x for x in mine["items"] if x.get("conf") is not None], basis="mixed", flags=["estimate"])
             t["age"] = None                       # bags are valued at many items' prices of different ages
             trust.append(t)
+        self._briefing_event(now, facts, lines, trust, named)
         return {"lines": lines, "line_trust": trust, "line_items": [named.get(i, []) for i in range(len(lines))],
                 "facts": facts, "generated_at": now, "method": "rules"}
+
+    def _briefing_event(self, now: int, facts: dict, lines: list, trust: list, named: dict) -> None:
+        """The nearest raid event with a playbook (eventplaybook.py): one line, labelled an estimate."""
+        try:
+            from ..eventplaybook import ESTIMATE, items_for, upcoming
+            up = upcoming(self.repo, epoch_day(now))
+            if not up:
+                return
+            rows = items_for(up["playbooks"], None, set(self.repo.vendor_buy_prices()))
+            top = [r for r in rows if r["role"] == "consumable" and r.get("confidence") in ("high", "medium")
+                   and r.get("demand") == "high"][:4]
+            nm = self.names([str(r["item_id"]) for r in top])
+            d = up["days"]
+            when = f"in {d} day{'s' if d != 1 else ''}" if d > 0 else ("today" if d == 0 else f"started {-d} day{'s' if d != -1 else ''} ago")
+            facts["upcoming_event"] = {"name": up["event"]["name"], "days_until": d, "playbooks": up["playbooks"],
+                                       "watch": [nm.get(str(r["item_id"])) or r["name"] for r in top]}
+            named[len(lines)] = [{"name": nm.get(str(r["item_id"])) or r["name"], "key": str(r["item_id"])} for r in top]
+            lines.append(f"Upcoming: {up['event']['name']} {when}. Past raid releases put these in demand: "
+                         + ", ".join(facts["upcoming_event"]["watch"])
+                         + f" ({len(rows)} items with materials on the Events page; {ESTIMATE}).")
+            trust.append({"conf": None, "age": None, "basis": "playbook", "flags": ["estimate"]})
+        except Exception:  # noqa: BLE001 - the rest of the briefing stands without it
+            import logging
+            logging.getLogger("goldintel.services").warning("briefing: event line failed", exc_info=True)
 
     def overview(self, market_id: str | None) -> dict:
         led = self.ledger(30)
@@ -180,9 +205,10 @@ class OverviewMixin(ServicesPart):
         return self.repo.query("SELECT * FROM content_event ORDER BY day")
 
     def add_content_event(self, name: str, day: int, categories: str, note: str | None, created_at: int,
-                          recurs: str | None) -> None:
-        self.repo.conn.execute("INSERT INTO content_event (name, day, categories, note, source, created_at, recurs) "
-                               "VALUES (?,?,?,?,?,?,?)", (name, day, categories, note, "you", created_at, recurs))
+                          recurs: str | None) -> int:
+        cur = self.repo.conn.execute("INSERT INTO content_event (name, day, categories, note, source, created_at, recurs) "
+                                     "VALUES (?,?,?,?,?,?,?)", (name, day, categories, note, "you", created_at, recurs))
+        return int(cur.lastrowid or 0)
 
     def delete_content_event(self, event_id: int) -> None:
         """Your own events only: the built-in ones (with a key) stay."""
