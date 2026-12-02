@@ -124,13 +124,27 @@ def _m11_plain_names(repo, sql: str) -> None:
     c.commit()
 
 
+def _m12_disenchant_tracker(repo, sql: str) -> None:
+    """Disenchant Tracker: de_event (one row per disenchant the addon recorded) and de_mat (the
+    materials it gave). Additive: new tables only, nothing existing is rewritten."""
+    c = repo.conn
+    c.execute("BEGIN IMMEDIATE")
+    c.execute(_schema_ddl(sql, "de_event"))
+    c.execute("CREATE INDEX IF NOT EXISTS ix_de_event_time ON de_event (occurred_at)")
+    c.execute(_schema_ddl(sql, "de_mat"))
+    c.commit()
+
+
 MIGRATIONS = [
     (7, "addon_diagnostic: one row per check", _m7_addon_diagnostic_unique),
     (8, "character: guid + realm identity", _m8_character_identity),
     (9, "own_auction: explicit unit price", _m9_own_auction_unit),
     (10, "drop unused tables (demand v1, never-written orphans)", _m10_drop_unused_tables),
     (11, "plain-text display names (WoW markup removed, GI-112)", _m11_plain_names),
+    (12, "disenchant tracker: de_event + de_mat", _m12_disenchant_tracker),
 ]
+# Steps that only add tables / columns / indexes: they never block on a missing backup (GB-093)
+ADDITIVE_STEPS = frozenset({12})
 LATEST_VERSION = max(v for v, *_ in MIGRATIONS)
 
 # Tables up to this many raw rows get the narrow dedup index during migration (a second or two).
@@ -476,7 +490,7 @@ class SQLiteRepository(AppRepoMixin):
             done = {r[0] for r in c.execute("SELECT version FROM schema_migrations")}
         else:
             done = set()
-        out += [f"{v}: {n}" for v, n, _ in MIGRATIONS if v not in done]
+        out += [f"{v}: {n}" for v, n, _ in MIGRATIONS if v not in done and v not in ADDITIVE_STEPS]
         for table, marker in (("inventory_snapshot", "'auctions'"), ("price_alert", "pct_under_median")):
             ddl = (c.execute("SELECT sql FROM sqlite_master WHERE name=?", (table,)).fetchone() or [""])[0]
             if ddl and marker not in ddl:

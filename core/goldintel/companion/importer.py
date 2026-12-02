@@ -69,6 +69,7 @@ class ImportReport:
     deposits: int = 0                                         # learned AH deposits (addon 0.10.8+)
     durations: int = 0                                        # auction duration codes seen in game (GI-015)
     item_stats: int = 0                                       # in-game item stats per variant (GoldIntelDB.itemStats)
+    disenchants: int = 0                                      # disenchant records (Disenchant Tracker, addon 0.14+)
     batch_ids: list[int] = field(default_factory=list)       # new scan batches (for scoped rollups)
     warnings: list[str] = field(default_factory=list)
     sections: dict = field(default_factory=dict)              # section -> "ok" | "failed: ..." (GI-011)
@@ -1224,6 +1225,7 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
                 continue
             repo.conn.execute("INSERT INTO craft_log VALUES (?,?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET "
                               "crafts=MAX(crafts, excluded.crafts)", (cid, rid, n, _ms(t), f"{cid}|{rid}|{t}"))
+    _import_disenchants(repo, cid, c, rep, missing)
     inv = _as_dict(c.get("inventory")) or {}
     inv_seen = None
     for loc in ("bags", "bank", "auctions"):
@@ -1319,6 +1321,34 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
             rep.transactions[res] += 1
             if _int(ev.get("bal")) is not None:
                 repo.conn.execute("INSERT OR IGNORE INTO gold_snapshot VALUES (?,?,?,?)", (cid, t, int(ev["bal"]), "addon"))
+
+
+def _import_disenchants(repo: SQLiteRepository, cid: int, c: dict, rep: ImportReport, missing) -> None:
+    """Disenchant Tracker: the character's disenchant records (disenchanting/records.py). Each record in its
+    own savepoint (a bad one is counted and named, the rest are stored); a re-import updates in place."""
+    dropped = _int(c.get("deDropped"))
+    if dropped and dropped > 0:          # the addon's list was full for a long time: it said how many went
+        key = f"de.dropped.{cid}"
+        if dropped > int(repo.get_setting(key) or 0):
+            rep.warnings.append(f"{dropped - int(repo.get_setting(key) or 0)} disenchant record(s) were dropped in game "
+                                "before the app could import them (the addon keeps the newest 1000): import more often")
+            repo.set_setting(key, dropped)
+    des = _lst(c.get("disenchants"))
+    if not des:
+        return
+    from ..disenchanting import records as de_records
+    now = now_ms()
+    for r in des:
+        with _rec("disenchant"):
+            d = de_records.parse(r, _t_ms)
+            if d is None:
+                if isinstance(r, dict) and r.get("k") is not None and _t_ms(r.get("t")) is None:
+                    missing("disenchant")
+                else:
+                    rep.bad_records["disenchant"] = rep.bad_records.get("disenchant", 0) + 1
+                continue
+            de_records.store(repo, cid, d, now)
+            rep.disenchants += 1
 
 
 def parse_owned_line(line) -> dict | None:

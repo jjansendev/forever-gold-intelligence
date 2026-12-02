@@ -1545,6 +1545,129 @@ route("crafttracker", "Craft Tracker", async () => {
   return h("div", { class: "grid" }, h("div", { class: "toolbar" }, h("label", {}, "Look back ", days)), out);
 });
 
+// ── Disenchant Tracker: what your disenchants cost, gave and made (disenchanting/tracker.py) ─────
+const DE_BASIS = { craft: "crafted", flip: "bought (Flip Tracker)", purchase: "your last AH buy", market: "market value then", unknown: "unknown" };
+const deProfit = (v, est) => v == null ? h("span", { class: "sub" }, "n/a") : h("span", { class: v >= 0 ? "up" : "down" }, money(v), est ? estTag("est") : actTag());
+const deMats = (mats) => (mats || []).map((m) => `${m.qty}× ${m.name || "item " + m.item_id}`).join(", ");
+function deEmpty(days, filtered) {
+  if (filtered) return h("div", { class: "card empty" }, "No disenchants match these filters in the last " + days + " days.");
+  return card("How the Disenchant Tracker fills",
+    h("p", { class: "note" }, "No disenchants recorded in the last " + days + " days yet. The addon records every disenchant you do, with the item and the materials it gave:"),
+    h("ol", { class: "note" },
+      h("li", {}, "Update the addon (0.14.0+). If you updated while the game was running, restart WoW once: a /reload doesn't load new addon files."),
+      h("li", {}, "Disenchant in game as usual (from your bags; take the materials from the loot window)."),
+      h("li", {}, "Save in game (/gi save or /reload). Each disenchant appears here with what the item cost you, the materials, and once you sell them (open the sale mail), what they sold for.")),
+    h("p", { class: "sub" }, "Items you crafted or bought on the AH are taken off the Craft / Flip Tracker automatically when you disenchant them, so they're never counted twice."));
+}
+route("detracker", "Disenchant Tracker", async () => {
+  const days = h("select", {}, [30, 60, 90].map((n) => h("option", { value: n, selected: n === store.get("detracker.days", 60) }, n + " days")));
+  const who = h("select", { title: "Only this character's disenchants" }, h("option", { value: "" }, "All characters"));
+  const basisSel = h("select", { title: "Only disenchants whose item cost comes from here" }, h("option", { value: "" }, "Any cost basis"),
+    ...Object.entries(DE_BASIS).map(([k, l]) => h("option", { value: k }, l)));
+  const search = h("input", { type: "search", placeholder: "Filter by item or material", style: { width: "200px" } });
+  const out = h("div", {}, loading());
+  let last = null;
+  function render(d) {
+    const s = d.summary, q = search.value.trim().toLowerCase();
+    const filtered = !!(d.filters && (d.filters.character || d.filters.basis));
+    if (!s.count) { out.replaceChildren(deEmpty(d.days, filtered)); return; }
+    const match = (name, mats) => !q || (name || "").toLowerCase().includes(q) || (mats || []).some((m) => (m.name || "").toLowerCase().includes(q));
+    const items = d.items.filter((i) => match(i.name || "item not known", i.mats));
+    const events = d.events.filter((e) => match(e.name || "item not known", e.mats));
+    const priced = (d.bands || []).filter((b) => b.expected_per);
+    const expTot = priced.reduce((a, b) => a + b.expected_per * b.n, 0), valTot = priced.reduce((a, b) => a + b.value_per * b.n, 0);
+    const luck = expTot ? valTot / expTot : null;
+    const w = d.windows || {};
+    out.replaceChildren(
+      h("div", { class: "grid g4" },
+        card(["Disenchanted", info("Disenchants the addon recorded, and what the items cost you (from the Craft / Flip Tracker, your last AH purchase, or their market value then: estimated).")],
+          h("div", { class: "kpi" }, String(s.count)),
+          h("div", { class: "sub" }, `cost ${moneyText(s.cost)}${s.cost_estimated ? ` · ${s.cost_estimated} estimated` : ""}${s.cost_unknown ? ` · ${s.cost_unknown} unknown` : ""}${s.item_unknown ? ` · ${s.item_unknown} item not known` : ""}`)),
+        card(["Realised", actTag(), info("Materials you sold (your auction mail, after the cut), minus the cost share of what sold (by value). Actual.")],
+          h("div", { class: "kpi" }, money(s.realised)), h("div", { class: "sub" }, ["profit ", deProfit(s.realised_profit), ` · ROI ${pct(s.realised_roi)}`])),
+        card(["Projected", estTag(), info("Sold materials plus the unsold ones at the sell quote now after the AH cut, minus the whole cost. An estimate, not a guarantee: prices move and not everything sells.")],
+          h("div", { class: "kpi" }, money(s.value)), h("div", { class: "sub" }, ["profit ", deProfit(s.projected_profit, true), ` · ROI ${pct(s.projected_roi)}`])),
+        card(["Luck vs typical", info("What your disenchants gave (valued at the quote now) against the disenchant table's average for the same items. 1.00× = typical; small samples swing a lot.")],
+          h("div", { class: "kpi" }, luck == null ? "n/a" : luck.toFixed(2) + "×"), h("div", { class: "sub" }, `${priced.reduce((a, b) => a + b.n, 0)} disenchant(s) of known items · ${d.table}`))),
+      card(["30 / 60 / 90 days", info("The same totals over each period. Realised = sold (actual); projected = sold + unsold at the quote now (estimate).")],
+        table([{ key: "days", label: "Period", render: (r) => r.days + " days" },
+          { key: "count", label: "Disenchants", num: true },
+          { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
+          { key: "realised", label: "Sold (actual)", num: true, render: (r) => money(r.realised) },
+          { key: "projected", label: "Unsold (estimate)", num: true, render: (r) => money(r.projected) },
+          { key: "realised_profit", label: "Profit realised", num: true, render: (r) => deProfit(r.realised_profit) },
+          { key: "realised_roi", label: "ROI realised", num: true, render: (r) => pct(r.realised_roi) },
+          { key: "projected_profit", label: "Profit projected", num: true, render: (r) => deProfit(r.projected_profit, true) },
+          { key: "projected_roi", label: "ROI projected", num: true, render: (r) => pct(r.projected_roi) }],
+          Object.keys(w).map((k) => ({ days: +k, ...w[k] })), { id: "dewindows", sort: { key: "days", asc: true } })),
+      card(["By item", info("Every item you disenchanted in this period. Cost basis: crafted (Craft Tracker), bought (Flip Tracker), your last AH buy, or the market value then (estimated).")],
+        table([{ key: "name", label: "Item", render: (r) => r.item_id ? h("a", { href: "#/item/" + (r.item_key || r.item_id) }, r.name || String(r.item_id)) : h("span", { class: "sub", title: "The client didn't say which item the cast targeted; the materials still count" }, "item not known") },
+          { key: "count", label: "Disenchants", num: true },
+          { key: "cost", label: "Cost", num: true, render: (r) => r.cost_known ? h("span", { title: r.bases.map((b) => DE_BASIS[b] || b).join(", ") }, money(r.cost), r.cost_estimated ? estTag("est") : "") : h("span", { class: "sub" }, "unknown") },
+          { key: "mats", label: "Materials", sortVal: (r) => deMats(r.mats), render: (r) => deMats(r.mats) },
+          { key: "realised", label: "Sold (actual)", num: true, render: (r) => money(r.realised) },
+          { key: "projected", label: "Unsold (estimate)", num: true, render: (r) => money(r.projected) },
+          { key: "realised_profit", label: "Profit realised", num: true, render: (r) => deProfit(r.realised_profit) },
+          { key: "realised_roi", label: "ROI realised", num: true, render: (r) => pct(r.realised_roi) },
+          { key: "projected_profit", label: "Profit projected", num: true, render: (r) => deProfit(r.projected_profit, true) },
+          { key: "projected_roi", label: "ROI projected", num: true, render: (r) => pct(r.projected_roi) }],
+          items, { id: "deitems", sort: { key: "count", asc: false }, empty: "No item matches the filter." })),
+      card(["Materials", info("What your disenchants gave: sold (actual, from your auction mail) and unsold, valued at the sell quote now after the cut (an estimate), with the quote's trust.")],
+        table([{ key: "name", label: "Material", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || String(r.item_id)) },
+          trustCol({ label: "Quote trust" }),
+          { key: "kind", label: "Kind", render: (r) => r.kind || "" },
+          { key: "qty", label: "Received", num: true }, { key: "sold", label: "Sold", num: true },
+          { key: "realised", label: "Got (actual)", num: true, render: (r) => money(r.realised) },
+          { key: "unsold", label: "Unsold", num: true },
+          { key: "net_unit", label: "Quote each (after cut)", num: true, render: (r) => money(r.net_unit) },
+          { key: "projected", label: "Unsold value (estimate)", num: true, render: (r) => r.projected == null ? h("span", { class: "sub", title: "No price at this house" }, "no price") : h("span", {}, money(r.projected), estTag("est")) }],
+          d.materials.filter((m) => match(m.name)), { id: "demats", sort: { key: "qty", asc: false } })),
+      card(["Outcome rates vs typical", info(`Per disenchant band (item class, quality, item level): the units of each material you got per disenchant and how often it came, next to the table's average. Your rates count as "your rates" from ${d.min_band_n} complete disenchants in a band; below that they're shown for interest only.`)],
+        (d.bands || []).length ? table([
+          { key: "label", label: "Band", render: (r) => [r.label, " ", h("span", { class: "sub" }, `(${r.n}${r.enough ? ", your rates" : `, typical until ${d.min_band_n}`})`)] },
+          { key: "name", label: "Material", render: (r) => r.name || String(r.item_id) },
+          { key: "yours", label: "Yours / DE", num: true, render: (r) => r.yours.toFixed(2) },
+          { key: "typical", label: "Typical / DE", num: true, render: (r) => r.typical == null ? "—" : r.typical.toFixed(2) },
+          { key: "rate", label: "How often", num: true, render: (r) => pct(r.rate) },
+          { key: "ratio", label: "Yours vs typical", num: true, render: (r) => r.ratio == null ? "" : h("span", { class: r.ratio >= 1 ? "up" : "down" }, r.ratio.toFixed(2) + "×") }],
+          d.bands.flatMap((b) => b.mats.map((m) => ({ ...m, band: b.band, label: b.label, n: b.n, enough: b.enough }))),
+          { id: "debands", sort: { key: "label", asc: true } }) : h("div", { class: "empty" }, "No disenchant of a known item with its materials yet.")),
+      card(["Disenchant log", info("Each disenchant as the addon recorded it. 'loot window' / 'loot messages' says where the materials were read; incomplete = the game was reloaded before the loot was read.")],
+        table([{ key: "at", label: "When", sortVal: (r) => r.at, render: (r) => new Date(r.at).toLocaleString() },
+          { key: "character", label: "Character" },
+          { key: "name", label: "Item", render: (r) => r.item_id ? (r.name || String(r.item_id)) : h("span", { class: "sub" }, "not known") },
+          { key: "item_level", label: "Item level", num: true },
+          { key: "mats", label: "Materials", sortVal: (r) => deMats(r.mats), render: (r) => r.mats.length ? deMats(r.mats) : h("span", { class: "sub" }, "none recorded") },
+          { key: "cost", label: "Cost", num: true, render: (r) => r.cost == null ? h("span", { class: "sub" }, "unknown") : h("span", {}, money(r.cost), r.estimated_cost ? estTag("est") : "") },
+          { key: "basis", label: "Cost from", render: (r) => DE_BASIS[r.basis] || r.basis },
+          { key: "realised", label: "Sold (actual)", num: true, render: (r) => money(r.realised) },
+          { key: "projected", label: "Unsold (estimate)", num: true, render: (r) => money(r.projected) },
+          { key: "mats_source", label: "Read from", render: (r) => (r.mats_source === "loot" ? "loot window" : r.mats_source === "chat" ? "loot messages" : "—") + (r.complete ? "" : " (incomplete)") }],
+          events, { id: "delog", sort: { key: "at", asc: false }, empty: "No disenchant matches the filter." }),
+        d.events_total > d.events.length ? h("p", { class: "note" }, `The newest ${d.events.length} of ${d.events_total} are listed.`) : null),
+      h("p", { class: "note" }, d.notes.join(" · ") + "."));
+  }
+  async function load() {
+    store.set("detracker.days", +days.value);
+    out.replaceChildren(loading());
+    try {
+      const qs = new URLSearchParams({ days: days.value });
+      if (who.value) qs.set("character", who.value);
+      if (basisSel.value) qs.set("basis", basisSel.value);
+      const d = last = await api("/api/disenchant-tracker?" + qs.toString());
+      const keep = who.value;
+      who.replaceChildren(h("option", { value: "" }, "All characters"), ...(d.characters || []).map((n) => h("option", { value: n, selected: n === keep }, n)));
+      render(d);
+    } catch (e) { out.replaceChildren(errorBox(e)); }
+  }
+  days.addEventListener("change", load);
+  who.addEventListener("change", load);
+  basisSel.addEventListener("change", load);
+  search.addEventListener("input", () => { if (last) render(last); });
+  load();
+  return h("div", { class: "grid" }, h("div", { class: "toolbar" }, h("label", {}, "Look back ", days), who, basisSel, search), out);
+});
+
 // ── Content events (raid unlocks, fishing tournament, Darkmoon Faire) ────────
 const EVENT_CATS = { raid_consumables: "Raid consumables", consumable_mats: "Consumable materials", fishing_gear: "Fishing poles & lures", darkmoon_turnins: "Darkmoon turn-ins" };
 const dayDate = (d) => new Date(d * 86400000).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });

@@ -9,6 +9,9 @@
 --   History    the auction mail one by one (the app's), plus mail read in game since then ("game")
 --   Trackers   Flip and Craft Tracker per item: realised profit next to the open stock's expected profit
 --   Watchlist  value now with its trust; watch / stop watching from here
+--   Disenchant the Disenchant Tracker per item: disenchants, cost, materials sold (realised) next to the
+--              unsold materials at the sell quote (projected, with its trust), plus disenchants recorded
+--              in game since the app's data (Disenchant.lua)
 -- AH actions (Check, Cancel, the action bar) are one request per press (Press.lua) and reuse the core
 -- one-press functions (ns.cancelNext, ns.checkNext, ns.queryOwned, ns.ah.search). Watch, stop watching
 -- and tracker removals are queued in GoldIntelDB.tabReq and reach the app with the next save; the app
@@ -18,7 +21,7 @@ local T = ns.tabs
 local ui, C = ns.ui, ns.ui.C
 local D = ns.data
 
-local TA = { views = { "Auctions", "Sales", "History", "Trackers", "Watchlist" } }
+local TA = { views = { "Auctions", "Sales", "History", "Trackers", "Watchlist", "Disenchant" } }
 ns.tabAuctions = TA
 local HOUSE = { horde = "Horde", alliance = "Alliance", neutral = "Neutral" }
 local KIND = { sale = "sold", expired = "expired", cancelled = "cancelled", purchase = "bought" }
@@ -475,6 +478,35 @@ local function tables(pg, sec)
     },
     onClick = function(r) TA.menu(r, pg.sec) end,
   })
+  v[6] = T.table(pg.views, {
+    sortId = "tab:TabAuctions:de", sort = { key = "cnt", desc = true },
+    empty = "No disenchants yet: disenchant in game, then Save now (/reload); the app fills this view.",
+    columns = {
+      T.col.item("Item"),
+      T.col.number("cnt", "DE", 30, 80),
+      T.col.money("c", "Cost", 66, 60),
+      T.col.money("rv", "Sold", 66, 50),
+      { key = "pv", label = "Unsold", width = 70, min = 46, prio = 70, align = "RIGHT",
+        text = function(r) local v = tonumber(r.pv); return v and v > 0 and ("~" .. ns.money(v)) or "" end,
+        short = function(r) local v = tonumber(r.pv); return v and v > 0 and ("~" .. T.moneyShort(v)) or nil end,
+        value = function(r) return tonumber(r.pv) end },
+      T.col.trust("Trust", 70, 40),
+    },
+    tooltip = function(r)
+      local l = { "Sold: what the materials of these disenchants sold for after the cut (actual). Unsold: the rest at the "
+                  .. "sell quote now after the cut (an estimate, not a guarantee)." }
+      if r.c then l[#l + 1] = { "Cost" .. (r.ce and " (partly estimated)" or ""), ns.money(r.c) } end
+      if r.cu then l[#l + 1] = { "Cost unknown", r.cu .. " disenchant" .. (r.cu == 1 and "" or "s") } end
+      if r.rp then l[#l + 1] = { "Profit, realised (actual)", ns.money(r.rp) } end
+      if r.pp then l[#l + 1] = { "Profit, projected (est.)", ns.money(r.pp) } end
+      for _, m in ipairs(type(r.m) == "table" and r.m or {}) do
+        if type(m) == "table" and m[1] then l[#l + 1] = { ns.itemName(m[1]), "x" .. tostring(m[2] or "?") } end
+      end
+      return l
+    end,
+    actions = { checkAction() },
+    onClick = function(r) TA.menu(r, pg.sec) end,
+  })
   return v
 end
 
@@ -510,6 +542,18 @@ function TA.summary(i, sec)
     if s.craft then t[#t + 1] = string.format("Crafts: %s realised (%d), open %s expected", ns.money(s.craft.profit or 0), s.craft.units or 0, ns.money(s.craft.oe or 0)) end
     if #t == 0 then return "No tracker data yet." end
     return table.concat(t, " · ") .. " · " .. (s.days or 60) .. " days"
+  elseif i == 6 then
+    local s, t = sec.dsum or {}, {}
+    local new = ns.de and ns.de.since and ns.de.since(tonumber(sec.t) or 0) or 0
+    if (s.n or 0) == 0 and new == 0 then return "No disenchants yet: disenchant in game, then Save now." end
+    t[#t + 1] = string.format("%d disenchanted (%d days)", s.n or 0, s.days or 60)
+    if new > 0 then t[#t + 1] = new .. " in game since the app's data" end
+    if s.cost then t[#t + 1] = "cost " .. ns.money(s.cost) end
+    t[#t + 1] = "sold " .. ns.money(s.rv or 0)
+    if s.pv and s.pv > 0 then t[#t + 1] = "unsold ~" .. ns.money(s.pv) .. " (est.)" end
+    if s.pp then t[#t + 1] = "profit ~" .. ns.money(s.pp) .. " (est.)" end
+    if s.luck then t[#t + 1] = string.format("luck %.2fx typical", s.luck) end
+    return table.concat(t, " · ")
   end
   local q, n = GoldIntelDB.tabReq or {}, 0
   for _, r in ipairs(q) do if r.op == "watch" or r.op == "unwatch" then n = n + 1 end end
@@ -530,7 +574,7 @@ T.register({
   ext = "auctions", versions = { 1 },
   build = function(pg, tab)
     TA.page = pg
-    pg.bar = ui.tabs(pg.body, TA.views, function(i) TA.select(i) end, 84)
+    pg.bar = ui.tabs(pg.body, TA.views, function(i) TA.select(i) end, 72)
     pg.bar:SetPoint("TOPLEFT")
     pg.bar:SetPoint("TOPRIGHT")
     -- the summary drops whole " · " parts that don't fit (never half a money value); the whole line on hover
@@ -557,7 +601,7 @@ T.register({
     elseif i == 3 then rows, total = TA.histRows(sec)
     elseif i == 5 then rows, total = TA.watchRows(sec)
     else
-      local part = i == 2 and sec.sales or sec.track
+      local part = i == 2 and sec.sales or i == 6 and sec.de or sec.track
       rows = rowsOf(part)
       total = tonumber(type(part) == "table" and part.total) or #rows
     end

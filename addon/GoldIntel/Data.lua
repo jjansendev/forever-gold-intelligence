@@ -762,6 +762,7 @@ function ns.pruneImported()
     c.sales = keepNewer(c.sales, "rt")
     c.purchases = keepNewer(c.purchases, "rt")
     c.returns = keepNewer(c.returns, "rt")
+    c.disenchants = keepNewer(c.disenchants, "t")      -- Disenchant Tracker records (Disenchant.lua)
   end
   for key, p in pairs(db.positions or {}) do
     if type(p) == "table" and (p.t or 0) <= ack then db.positions[key] = nil; n = n + 1 end

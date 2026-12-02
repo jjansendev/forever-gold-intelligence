@@ -78,6 +78,7 @@ table by `tools/gen_api_docs.py` (CI checks it is current), so it is the complet
 | POST | `/api/craft-plan/clear` | craft_plan_clear |  |
 | GET | `/api/craft-tracker` | lambda | `__import__("goldintel.crafting.tracker", fromlist=["track"]).track(s, _int(q, "days", 60))` |
 | GET | `/api/flip-tracker` | lambda | `__import__("goldintel.flipping.tracker", fromlist=["track"]).track(s, _int(q, "days", 60))` |
+| GET | `/api/disenchant-tracker` | lambda | `__import__("goldintel.disenchanting.tracker", fromlist=["track"]).track( s, _int(q, "days", 60), character=(st…` |
 | GET | `/api/item-names` | lambda | `s.item_names(q.get("q", ""), q.get("market") or None)` |
 | GET | `/api/sniper-settings` | lambda | `__import__("goldintel.posting", fromlist=["x"]).sniper_load(s.repo)` |
 | POST | `/api/sniper-settings` | set_sniper |  |
