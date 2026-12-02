@@ -207,7 +207,6 @@
 1 goldintel/services/flips.py: [union-attr] Item "None" of "FlipOpportunity | None" has no attribute "get"
 1 goldintel/services/flips.py: [var-annotated] Need type annotation for "mats_seen" (hint: "mats_seen: set[<type>] = ...")
 1 goldintel/services/flips.py: [var-annotated] Need type annotation for "reasons"
-1 goldintel/services/flips.py: [var-annotated] Need type annotation for "skipped"
 1 goldintel/services/guides.py: [list-item] List item 0 has incompatible type "int"; expected "str"
 1 goldintel/services/guides.py: [list-item] List item 1 has incompatible type "int"; expected "str"
 1 goldintel/services/guides.py: [operator] Unsupported operand types for * ("None" and "float")
