@@ -143,8 +143,6 @@
 1 goldintel/market/deposits.py: [assignment] Incompatible types in assignment (expression has type "int", variable has type "str")
 1 goldintel/market/deposits.py: [operator] Unsupported operand types for < ("str" and "int")
 1 goldintel/market/deposits.py: [operator] Unsupported operand types for <= ("str" and "int")
-1 goldintel/market/disenchant.py: [index] Value of type "dict[Any, Any] | None" is not indexable
-2 goldintel/market/disenchant.py: [union-attr] Item "None" of "dict[Any, Any] | None" has no attribute "get"
 1 goldintel/market/durations.py: [arg-type] Argument 1 to "float" has incompatible type "Any | None"; expected "str | Buffer | SupportsFloat | SupportsIndex"
 1 goldintel/market/expiry.py: [assignment] Incompatible types in assignment (expression has type "bool", variable has type "None")
 1 goldintel/market/expiry.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", variable has type "None")

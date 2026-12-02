@@ -366,8 +366,10 @@ def build(svc, now: int | None = None) -> dict:
     from .trustexport import FORMAT_MINOR, observed, row_fields
     out: dict = {"v": FORMAT, "vm": FORMAT_MINOR, "t": now // 1000, "markets": {}, "vendor": {},
                  "ext": {"v": EXT_VERSION}, "ack": ack_for_addon(repo)}
-    from ..market.disenchant import DisenchantTable
-    de_table = DisenchantTable(repo)
+    # disenchant bands for the tooltip / verdict (Data.lua D.disenchant): the rates every app value uses, i.e.
+    # your own per band where you have them (disenchanting/rates.py), per band only (never per item)
+    from ..disenchanting.rates import rated_table_for
+    de_table = rated_table_for(repo, now)
     de_mats = sorted({m for mats in de_table.mats.values() for m, _ in mats})
     if de_table:
         out["de"] = {"bands": de_table.export(), "ench": svc.has_enchanter()}

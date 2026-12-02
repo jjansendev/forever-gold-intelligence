@@ -12,7 +12,7 @@ local function section()
       d = 12.34, dl = 8, dq = "r", hr = { b = 4, br = -0.095, s = 20, sr = 0.1, cf = 55, n = 20 }, vs = 100,
       ys = { n = 15, a = 720, st = 0.75, net = 10260 }, q = 40, up = { s = "Wrist", g = 4.5, c = "Crafter" } },
     { id = tostring(WIDGET), item = WIDGET, n = "Synthetic Widget", w = "c", s = 3000, cf = 40, fl = "Mt2", ag = 30, vd = "?",
-      md = 3000, dh = 3, hr = { n = 2 } },
+      md = 3000, dh = 3, hr = { n = 2 }, de = 3000, dn = 2850, dm = "10940:100:3:3:2850;10978:0.5:1:1:", dr = "y20" },
     { id = tostring(WAND), item = WAND, n = "Synthetic Wand", w = "a", s = 9000, cf = 30, fl = "", dx = 1, hr = false },
   } } } }
 end
@@ -94,6 +94,17 @@ function T.detail_lines_show_every_number_the_app_sent(ns)
   d = detail(pg)
   expectEq(d["Disenchant"], "can't be disenchanted (wand)")
   expect(d["Best hours"]:find("in the app"), "hours not computed for this row: " .. d["Best hours"])
+end
+
+function T.disenchant_breakdown_in_item_intel(ns)
+  local pg = open(ns)
+  GoldIntelDB.items[10940] = { name = "Strange Dust" }
+  GoldIntelDB.items[10978] = { name = "Small Glimmering Shard" }
+  ns.intel.show(WIDGET)
+  local d = detail(pg)
+  expect(strip(d["Disenchant"]):find("after the cut") and strip(d["Disenchant"]):find("(30s average; your rates, 20)", 1, true), strip(d["Disenchant"]))
+  expectEq(strip(d["Disenchants into"]), "3 Strange Dust 100% · Small Glimmering Shard <1%")
+  expect(d["  Strange Dust"] and strip(d["  Strange Dust"]):find("a disenchant"), "per-material value")
 end
 
 function T.not_in_export_points_to_the_app(ns)

@@ -1,4 +1,5 @@
 local T = {}
+local function strip(s) return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
 
 function T._data()
   return { v = 1, t = MOCK.time, vendor = { [2320] = 10 },
@@ -74,10 +75,56 @@ function T.disenchant_value_and_verdict(ns)
   local all = {}
   for _, l in ipairs(ns.tooltipLines(6000)) do all[#all + 1] = l[1] .. "=" .. tostring(l[2]) end
   all = table.concat(all, "\n")
-  expect(all:find("Disenchant (avg)=", 1, true), "tooltip line: " .. all)
+  -- an older file (five fields: no chance / range / rates): the materials and "typical"
+  expect(all:find("DE: Strange Dust · Lesser Magic Essence=~", 1, true) or all:find("DE: ", 1, true), "tooltip line: " .. all)
+  expect(all:find("(typical)", 1, true), "an old file's bands are typical rates: " .. all)
   expect(all:find("Verdict=Vendor it", 1, true), "not an enchanter: no disenchant verdict")
   GoldIntelData.de.ench = true
   expect(ns.data.verdict(6000, "horde").disenchant, "enchanter: disenchant beats the vendor's 30c")
+end
+
+local function deLine(ns, id)
+  for _, l in ipairs(ns.tooltipLines(id)) do
+    if tostring(l[1]):find("^DE") then return strip(l[1]), strip(l[2]) end
+  end
+end
+
+-- What it disenchants into, from the data file's per-band rates (your own when the app has enough of them)
+function T.disenchant_breakdown_with_your_rates(ns)
+  GoldIntelData.de = { ench = true, bands = {
+    { 4, 2, 5, 15, "10940:2.1;10938:0.15;10978:0.06", "10940:85:1:3;10938:15:1:1;10978:0.5:1:1", "y34" },
+    { 4, 2, 16, 20, "10940:1.875;10939:0.3", "10940:75:2:3;10939:20:1:2", "b7" },
+    { 2, 2, 5, 15, "10940:0.3;10938:1.125", "10940:20:1:2;10938:75:1:2", "t" } } }
+  GoldIntelData.markets.horde.items[10940] = "100,,,,"           -- Strange Dust 1s
+  GoldIntelData.markets.horde.items[10938] = "500,,,,"           -- Lesser Magic Essence 5s
+  GoldIntelDB.items[10940] = { name = "Strange Dust" }
+  GoldIntelDB.items[10938] = { name = "Lesser Magic Essence" }
+  GoldIntelDB.items[10978] = { name = "Small Glimmering Shard" }
+  GoldIntelDB.items[10939] = { name = "Greater Magic Essence" }
+  GoldIntelDB.items[6000] = { name = "Green Bracers", q = 2, ilvl = 12, cls = 4, sell = 30 }
+  GoldIntelDB.items[6002] = { name = "Green Boots", q = 2, ilvl = 18, cls = 4, sell = 30 }
+  GoldIntelDB.items[6003] = { name = "Green Sword", q = 2, ilvl = 12, cls = 2, sell = 30 }
+  local de = ns.data.disenchant(6000, "horde")
+  -- 2.1 x 100 + 0.15 x 500 = 285 (the shard has no price: counts 0); 285 x 0.95 = 270.75 -> 270
+  expect(de.value == 285 and de.net == 270 and de.src == "y" and de.n == 34, "value " .. tostring(de.value) .. "/" .. tostring(de.net))
+  expectEq(de.detail[1].chance, 0.85)
+  expectEq(de.detail[1].net, 200, "2.1 x 100 x 0.95 = 199.5 -> 200")
+  local l, r = deLine(ns, 6000)
+  expectEq(l, "DE: 1-3 Strange Dust 85% · Lesser Magic Essence 15% · +1 more")
+  expectEq(r, "~2s 70c (your rates, 34)")
+  l, r = deLine(ns, 6002)
+  expectEq(l, "DE: 2-3 Strange Dust 75% · 1-2 Greater Magic Essence 20%")
+  expect(r:find("(blended, 7 of yours)", 1, true), r)
+  l, r = deLine(ns, 6003)
+  expectEq(l, "DE: 1-2 Lesser Magic Essence 75% · 1-2 Strange Dust 20%")
+  expect(r:find("(typical)", 1, true), r)
+  -- the setting off: no line
+  GoldIntelDB.settings.tooltipDisenchant = false
+  expect(deLine(ns, 6000) == nil, "tooltipDisenchant off: no disenchant line")
+  GoldIntelDB.settings.tooltipDisenchant = true
+  -- a grey item: none
+  GoldIntelDB.items[6001] = { name = "Grey Bracers", q = 0, ilvl = 12, cls = 4, sell = 5 }
+  expect(deLine(ns, 6001) == nil, "grey: no line")
 end
 
 function T.other_house_and_flip_margin_both_ways(ns)
@@ -154,6 +201,9 @@ function T.wand_is_not_disenchanted_with_only_c_item(ns)
   GoldIntelDB.items[2488] = { name = "Gladius", q = 2, ilvl = 12, cls = 2 }
   expect(ns.data.disenchant(5240, "horde") == nil, "a wand has no disenchant value")
   expect(ns.data.disenchant(2488, "horde"), "a sword still does")
+  local lines = {}
+  for _, l in ipairs(ns.tooltipLines(5240)) do lines[#lines + 1] = tostring(l[1]) end
+  expect(not table.concat(lines, "\n"):find("DE"), "no disenchant line on a wand's tooltip")
 end
 
 return T

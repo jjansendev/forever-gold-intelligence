@@ -1122,7 +1122,10 @@ class App:
                 "capital": None, "reserve": None, "llm": None, "flip.short_history": (True, False),
                 "flip_strategy": tuple(STRATEGIES),     # the Flipping page's choice: deal alerts and the briefing follow it (GB-122)
                 "privacy.cloud_llm": (True, False, None),
-                "markets.per_realm": (True, False)}      # per-realm markets (markets.py): off until C-22
+                "markets.per_realm": (True, False),      # per-realm markets (markets.py): off until C-22
+                # "Use my disenchant rates" (Settings; disenchanting/rates.py): None = on; and from how many
+                # disenchants per band your rates are used alone (blended below)
+                "de.my_rates": (True, False, None), "de.min_n": None}
     # GB-160: default_market (read by every page without ?market=) and markets.per_realm (read by the
     # importer and the data file) have no dashboard control on purpose: the market picker remembers your
     # choice per browser, and per-realm filing waits for in-client check C-22. Both are API-only.
@@ -1162,6 +1165,10 @@ class App:
                     raise ApiError(400, f"{k}: {e}") from None
                 if v is None or v < 0:
                     raise ApiError(400, f"{k} must be zero or more")
+            if k == "de.min_n" and v is not None:
+                from ..disenchanting.rates import MIN_N_RANGE
+                if isinstance(v, bool) or not isinstance(v, int) or not MIN_N_RANGE[0] <= v <= MIN_N_RANGE[1]:
+                    raise ApiError(400, f"de.min_n must be a whole number {MIN_N_RANGE[0]}-{MIN_N_RANGE[1]}")
             if k == "llm":
                 if not isinstance(v, dict) or v.get("provider") not in ("none", "ollama", "anthropic", "openai"):
                     raise ApiError(400, "llm.provider must be none|ollama|anthropic|openai")
@@ -1175,6 +1182,9 @@ class App:
             clean[k] = v
         if clean:
             self._user_write(s, lambda: set_settings_atomic(s.repo, clean), "settings change")
+            if any(k.startswith("de.") for k in clean):       # disenchant rates: the cached tooltips use them
+                from ..services.itemtip import _forget_all
+                _forget_all()
         return self.get_settings(s, q, b)
 
     def _user_write(self, s, fn, what: str):

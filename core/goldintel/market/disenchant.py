@@ -20,11 +20,18 @@ def disenchantable_kind(class_id, subclass_id) -> bool:
 
 
 class DisenchantTable:
+    # band_id -> material -> (chance per disenchant or None, fewest units when it comes or None, most or None)
+    detail: dict[str, dict[int, tuple[float | None, int | None, int | None]]]
+
     def __init__(self, repo) -> None:
         self.bands = [dict(b) for b in repo.query("SELECT * FROM disenchant_band")]
         self.mats: dict[str, list[tuple[int, float]]] = {}
-        for m in repo.query("SELECT band_id, item_id, per_disenchant FROM disenchant_material"):
+        self.detail = {}
+        for m in repo.query("SELECT band_id, item_id, chance, per_disenchant FROM disenchant_material"):
             self.mats.setdefault(m["band_id"], []).append((int(m["item_id"]), float(m["per_disenchant"])))
+            ch = m["chance"]
+            self.detail.setdefault(m["band_id"], {})[int(m["item_id"])] = (
+                float(ch) if ch is not None and 0 < float(ch) <= 1 else None, None, None)
 
     def __bool__(self) -> bool:
         return bool(self.bands)
@@ -44,26 +51,23 @@ class DisenchantTable:
         b = self.band(info)
         return self.mats.get(b["band_id"]) if b else None
 
+    def typical(self, band_id: str) -> list[dict]:
+        """The band's typical outcome per disenchant: [{item_id, per (average units), chance, lo, hi}]
+        (chance / lo / hi None when the source doesn't say)."""
+        det = self.detail.get(band_id) or {}
+        out = []
+        for mid, per in self.mats.get(band_id) or []:
+            ch, lo, hi = det.get(mid) or (None, None, None)
+            out.append({"item_id": mid, "per": per, "chance": ch, "lo": lo, "hi": hi})
+        return out
+
     def value(self, info: dict, price: Callable[[int], int | None]) -> dict | None:
-        """{'value', 'materials': [{item_id, per, unit, value}], 'band', 'windows', 'priced_share'}; None if the
-        item can't be disenchanted or no material has a price."""
-        b = self.band(info)
-        mats = self.mats.get(b["band_id"]) if b else None
-        if not mats:
-            return None
-        rows, total, priced, weight = [], 0.0, 0.0, 0.0
-        for mid, per in mats:
-            unit = price(mid)
-            weight += per
-            if unit:
-                total += per * unit
-                priced += per
-            rows.append({"item_id": mid, "per": round(per, 3), "unit": unit,
-                         "value": round(per * unit) if unit else None})
-        if not priced:
-            return None
-        return {"value": round(total), "materials": rows, "band": b.get("label") or b["band_id"],
-                "windows": b.get("windows"), "priced_share": round(priced / weight, 3) if weight else 0.0}
+        """{'value', 'materials': [{item_id, per, chance, lo, hi, unit, value}], 'band', 'windows', 'priced_share',
+        'rates'} (disenchanting/outcome.de_outcome before the cut); None if the item can't be disenchanted or no
+        material has a price."""
+        from ..disenchanting.outcome import de_outcome
+        d = de_outcome(info, self, price, cut=0.0)
+        return d if d and d["value"] is not None else None
 
     def export(self) -> list[list]:
         """Compact bands for the addon: [class, quality, minLevel, maxLevel, 'mat:per;mat:per']."""
@@ -85,6 +89,8 @@ _DUST = [(5, 15, 10940, 1.5, 10938, 1.5, None), (16, 20, 10940, 2.5, 10939, 1.5,
          (41, 45, 11137, 3.5, 11174, 1.5, 11177), (46, 50, 11176, 1.5, 11175, 1.5, 11178),
          (51, 55, 11176, 3.5, 16202, 1.5, 14343), (56, 60, 16204, 1.5, 16203, 1.5, 14344),
          (61, 65, 16204, 3.5, 16203, 2.5, 14344)]
+# the quantity range behind an average: 1.5 -> 1-2, 2.5 -> 2-3, 3.5 -> 2-5, 5 -> 4-6 (Classic's ranges)
+_RANGE = {1.5: (1, 2), 2.5: (2, 3), 3.5: (2, 5), 5.0: (4, 6)}
 # Rare (blue): a shard, sometimes 2; Nexus Crystal now and then from level 56
 _RARE = [(11, 25, 10978), (26, 30, 11084), (31, 35, 11138), (36, 40, 11139), (41, 45, 11177),
          (46, 50, 11178), (51, 55, 14343), (56, 70, 14344)]
@@ -94,7 +100,7 @@ class ClassicDisenchantTable(DisenchantTable):
     """Same interface as DisenchantTable, from the built-in Classic table above."""
 
     def __init__(self) -> None:  # noqa: D107 - no database
-        self.bands, self.mats = [], {}
+        self.bands, self.mats, self.detail = [], {}, {}
         for lo, hi, dust, dn, ess, en, shard in _DUST:
             for cls, (pd, pe) in ((4, (0.75, 0.20)), (2, (0.20, 0.75))):
                 bid = f"classic-{cls}-2-{lo}"
@@ -102,12 +108,16 @@ class ClassicDisenchantTable(DisenchantTable):
                                    "label": f"Classic table, uncommon {'armour' if cls == 4 else 'weapon'} {lo}-{hi}",
                                    "windows": None})
                 self.mats[bid] = [(dust, pd * dn), (ess, pe * en)] + ([(shard, 0.05)] if shard else [])
+                self.detail[bid] = {dust: (pd, *_RANGE[dn]), ess: (pe, *_RANGE[en])}
+                if shard:
+                    self.detail[bid][shard] = (0.05, 1, 1)
         for lo, hi, shard in _RARE:
             for cls in (2, 4):
                 bid = f"classic-{cls}-3-{lo}"
                 self.bands.append({"band_id": bid, "item_class": cls, "quality": 3, "min_level": lo, "max_level": hi,
                                    "label": f"Classic table, rare {lo}-{hi}", "windows": None})
                 self.mats[bid] = [(shard, 1.0)] + ([(20725, 0.005)] if lo >= 56 else [])
+                self.detail[bid] = {shard: (1.0, 1, 1), **({20725: (0.005, 1, 1)} if lo >= 56 else {})}
 
 
 class CombinedDisenchantTable(DisenchantTable):
@@ -119,6 +129,7 @@ class CombinedDisenchantTable(DisenchantTable):
         self.first, self.fallback = first, fallback
         self.bands = first.bands + fallback.bands
         self.mats = {**fallback.mats, **first.mats}
+        self.detail = {**fallback.detail, **first.detail}
 
     def band(self, info: dict) -> dict | None:
         return self.first.band(info) or self.fallback.band(info)
@@ -132,6 +143,16 @@ def table_for(repo) -> DisenchantTable:
     else the built-in Classic table."""
     t = DisenchantTable(repo)
     return CombinedDisenchantTable(t, ClassicDisenchantTable()) if t else ClassicDisenchantTable()
+
+
+TABLE_LABEL = {"classic": "Classic disenchant table (built in; Forever may differ)",
+               "everloot": "Everloot's player-reported disenchant results (Classic table where they have none)"}
+
+
+def table_label(table) -> str:
+    """What the typical rates come from (a table wrapped with your rates says what it wraps)."""
+    base = getattr(table, "base", table)
+    return TABLE_LABEL["classic" if isinstance(base, ClassicDisenchantTable) else "everloot"]
 
 
 def skill_needed(item_level: int | None, quality: int | None) -> int | None:

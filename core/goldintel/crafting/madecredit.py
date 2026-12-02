@@ -2,8 +2,10 @@
 vendor, sold on the AH (after the cut) or disenchanted (the expected materials, priced at your house).
 
 Disenchanting: only weapons and armour of uncommon quality or better that the disenchant table
-covers (its item class / quality / item-level bands). The expected value is the sum over the
-table's materials of (average units per disenchant x units made x the material's price at the
+covers (its item class / quality / item-level bands). The materials and their average units per
+disenchant come from disenchanting/outcome.de_outcome (your own rates for the band where you have
+them, blended or typical otherwise; labelled in 'rates'). The expected value is the sum over the
+materials of (average units per disenchant x units made x the material's price at the
 selected house). Materials are valued after the AH cut (you'd sell them), or at full market value
 when you'd keep them for your own Enchanting (labelled). A material without a price adds nothing
 (labelled); if none is priced the item gets no disenchant credit. Prices are never invented.
@@ -56,20 +58,25 @@ def de_value(facts: dict, qty: int, table, price: Callable[[int], object | None]
     skill = skill_needed(facts.get("item_level"), facts.get("quality")) if ok else None
     out = {"eligible": ok, "why": why, "skill": skill, "skill_ok": None, "needs": None, "materials": [],
            "market_each": None, "each": None, "value": None, "priced_share": None, "unpriced": [],
-           "basis": None, "band": None}
+           "basis": None, "band": None, "rates": None}
     if not ok:
         return out
     if skill is not None:
         out["skill_ok"] = enchanting_skill is not None and enchanting_skill >= skill
         if not out["skill_ok"]:
             out["needs"] = f"needs Enchanting {skill}" + (f" (you have {enchanting_skill})" if enchanting_skill else "")
-    band = table.band(facts) or {}
-    out["band"] = band.get("label") or band.get("band_id")
+    # the one disenchant outcome (disenchanting/outcome.py): your rates where you have them, labelled
+    from ..disenchanting.outcome import de_outcome
+    o = de_outcome(facts, table, price, cut=cut) or {"materials": [], "band": None, "rates": None}
+    out["band"] = o["band"]
+    out["rates"] = o["rates"]
     total, priced, weight = 0.0, 0.0, 0.0
-    for mid, per in table.materials(facts):
+    for m in o["materials"]:
+        mid, per = m["item_id"], m["per"]
         p = price(mid)
         weight += per
         row = {"item_id": mid, "name": names(mid) if names else None, "per": round(per, 3),
+               "chance": m["chance"], "lo": m["lo"], "hi": m["hi"],
                "expected": round(per * qty, 3), "unit": None, "basis": None, "observed_at": None, "value": None}
         if p is not None and getattr(p, "value", None):
             row.update(unit=int(p.value), basis=METHOD_LABEL.get(p.method, p.method), observed_at=p.observed_at,

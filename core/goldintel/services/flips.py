@@ -201,26 +201,36 @@ class FlipsMixin(ServicesPart):
             "WHERE p.name='Enchanting'"))
 
     def disenchant_value(self, market_id: str, item_id: int, table=None, _cache: dict | None = None) -> dict | None:
-        from ..market.disenchant import table_for
-        table = table if table is not None else table_for(self.repo)
+        """The item's disenchant outcome (disenchanting/outcome.de_outcome): materials with chance, quantity and
+        value at the sell quote after the cut, the expected total, and the rates used (yours / blended / typical).
+        None: can't be disenchanted or no material has a price."""
+        from ..disenchanting.outcome import de_outcome
+        from ..disenchanting.rates import rated_table_for
+        table = table if table is not None else rated_table_for(self.repo)
         info = self.repo.items([item_id]).get(item_id) or {}
         cache = _cache if _cache is not None else {}
-        d = table.value(info, lambda m: self.unit_price(market_id, m, cache))
-        if d:
-            cut = cut_rate(self.house_type(market_id))
-            d["net"] = round(d["value"] * (1 - cut))
-            names = self.names([str(m["item_id"]) for m in d["materials"]])
-            for m in d["materials"]:
-                m["name"] = names.get(str(m["item_id"]))
+
+        def quote(m):                       # the shared sell quote (what a sale fetches), with its trust
+            if m not in cache:
+                cache[m] = self.sell_quote(market_id, m)
+            return cache[m]
+        d = de_outcome(info, table, quote, cut=cut_rate(self.house_type(market_id)))
+        if not d or d["value"] is None:
+            return None
+        names_cache = self.names([str(m["item_id"]) for m in d["materials"]])
+        for m in d["materials"]:
+            m["name"] = names_cache.get(str(m["item_id"]))
         return d
 
     def disenchant_finder(self, market_id: str, min_roi: float = 0.10, limit: int = 200) -> dict:
         """Weapons and armour on the AH worth buying to disenchant: the cheapest listings vs the average
         value of what disenchanting gives (materials sold at their market value, after the cut)."""
-        from ..market.disenchant import DE_CLASSES, DE_QUALITIES, skill_needed, table_for
+        from ..disenchanting.outcome import de_outcome
+        from ..disenchanting.rates import rated_table_for
+        from ..market.disenchant import DE_CLASSES, DE_QUALITIES, skill_needed, table_label
         from ..market.history import NEWEST_SCAN_MAX_MS
         now = self.clock()
-        table = table_for(self.repo)
+        table = rated_table_for(self.repo)          # your disenchant rates where you have them (disenchanting/rates.py)
         cut = cut_rate(self.house_type(market_id))
         scans = self.repo.query("""SELECT scope, MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND complete=1
                                    AND status='ok' AND source!='ahfyi' AND scope IN ('all','items')
@@ -250,8 +260,8 @@ class FlipsMixin(ServicesPart):
             info = e["info"]
             if info["class_id"] not in DE_CLASSES or info["quality"] not in DE_QUALITIES:
                 continue
-            d = table.value(info, lambda m: self.unit_price(market_id, m, cache))
-            if not d or d["priced_share"] < 0.8:
+            d = de_outcome(info, table, lambda m: self.unit_price(market_id, m, cache), cut=cut)
+            if not d or d["value"] is None or d["priced_share"] < 0.8:
                 continue
             net = d["value"] * (1 - cut)
             buy_below = int(net / (1 + min_roi))
@@ -269,7 +279,8 @@ class FlipsMixin(ServicesPart):
                         "de_value": d["value"], "de_net": round(net), "profit": round(net * len(take) - cost),
                         "profit_each": round(net - cost / len(take)), "roi": round((net * len(take) - cost) / cost, 4),
                         "vendor_sell": vend or None, "vendor_better": vend > net,
-                        "materials": d["materials"], "band": d["band"]})
+                        "materials": d["materials"], "band": d["band"], "rates": d["rates"]["label"],
+                        "rates_source": d["rates"]["source"], "rates_n": d["rates"]["n"], "rates_weight": d["rates"]["weight"]})
         names = self.names([str(m) for m in mats_seen])
         tm = TrustModel(self.repo, self.h, market_id, now)
         for o in out:
@@ -280,14 +291,15 @@ class FlipsMixin(ServicesPart):
             t.pop("observed_at", None)
             o.update(t)
         out.sort(key=lambda o: -o["profit"])
-        from ..market.disenchant import ClassicDisenchantTable
         return {"rows": out[:limit], "scan_at": newest["t"], "cut_rate": cut, "min_roi": min_roi,
-                "table": "Classic disenchant table (built in; Forever may differ)" if isinstance(table, ClassicDisenchantTable)
-                         else "Everloot's player-reported disenchant results (Classic table where they have none)",
+                "table": table_label(table), "my_rates": table.use_mine,
+                "rates_used": {k: sum(1 for o in out[:limit] if o["rates_source"] == k) for k in ("yours", "blended", "typical")},
                 "has_enchanter": self.has_enchanter(market_id),
                 "deposit_note": "deposits not included: the materials' AH deposits (lost when a listing expires) "
                                 "are not taken off the profit",
                 "notes": ["value = the average outcome of one disenchant; a single one can give less (or a shard)",
+                          "rates per item band: 'your rates (n)' from n of your own disenchants (Disenchant Tracker), "
+                          "'blended' with typical below that, else 'typical' (Settings: Use my disenchant rates)",
                           "deposits not included: the materials' AH deposits (lost when a listing expires) are not "
                           "taken off the profit (GB-174)",
                           "materials valued at their market value now (else 30-day median) after the AH cut, as if you sell them",
