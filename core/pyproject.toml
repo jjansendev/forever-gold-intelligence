@@ -1,6 +1,6 @@
 [project]
 name = "goldintel"
-version = "0.13.5"          # = the addon TOC version (tools/check_version.py, GI-083)
+version = "0.14.0"          # = the addon TOC version (tools/check_version.py, GI-083)
 description = "Forever Gold Intelligence core: market data, fees and profitability engines for WoW: Forever"
 requires-python = ">=3.11"
 dependencies = []          # core is stdlib-only by design
