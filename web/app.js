@@ -1327,6 +1327,37 @@ function forecastNote(f) {
 }
 
 // ── Swing trades (Kalman forecasts) ──────────────────────────────────────────
+// Why the list is empty, in numbers: too little history (with the day results can start), or history
+// that's long enough but no item passed every check (the funnel and near misses say which).
+function swingStatus(d) {
+  const hs = d.history;
+  if (!hs) return null;
+  if (hs.short) {
+    return h("div", { class: "card swing-status" },
+      h("b", {}, `Swing trades need at least ${hs.required_days} days of daily prices.`), " ",
+      `This house has ${hs.house_days} day${hs.house_days === 1 ? "" : "s"}` + (hs.first_day ? ` (since ${UTC_DAY(hs.first_day)})` : "")
+        + `; the most any item has is ${hs.item_days_max}. `
+        + (hs.ready_on ? `First results are expected around ${UTC_DAY(hs.ready_on)}, if prices keep arriving every day.` : ""),
+      h("div", { class: "sub" }, "The forecast is fitted on the older days and checked on the newest week before it may suggest a trade; with fewer days a random price wobble looks like a pattern."));
+  }
+  if (!d.opportunities.length) {
+    return h("div", { class: "card swing-status" },
+      h("b", {}, "Enough history; no item passed every check today."), " ",
+      `The busiest item has ${hs.item_days_max} days of prices (${hs.required_days} needed). The steps below show how many items each check kept, and the near misses which check stopped them.`);
+  }
+  return null;
+}
+
+function swingMissDetail(r) {
+  const p = [r.reason];
+  if (r.skill != null) p.push(r.skill < 1 ? `forecast ${Math.round((1 - r.skill) * 100)}% better than naive` : `forecast ${Math.round((r.skill - 1) * 100)}% worse than naive`);
+  if (r.buy_below != null) p.push(`buy ≤ ${moneyText(r.buy_below)}` + (r.cheapest != null ? `, cheapest ${moneyText(r.cheapest)}` : ""));
+  if (r.prob_profit != null) p.push(`${pct(r.prob_profit)} chance of a profit`);
+  if (r.roi != null) p.push(`${pct(r.roi)} return after deposit risk`);
+  if (r.demand_per_day != null) p.push(`~${r.demand_per_day}/day`);
+  return p.join("; ");
+}
+
 route("swing", "Swing Trades", async () => {
   if (!state.market) return noMarket();
   const hz = h("select", {}, [1, 2, 3, 4, 5, 7].map((n) => h("option", { value: n, selected: n === store.get("swing.h", 3) }, n + (n === 1 ? " day" : " days"))));
@@ -1345,8 +1376,18 @@ route("swing", "Swing Trades", async () => {
           card("Items where it helps", h("div", { class: "kpi" }, `${bt.beats_naive} of ${bt.items}`), h("div", { class: "sub" }, "only these can produce a trade below")),
           card(["Range honesty", info("Share of actual prices that landed inside the forecast's 80% range. Near 80% means the ranges are about right; much lower means they're too narrow.")],
             h("div", { class: "kpi" }, pct(bt.coverage80)), h("div", { class: "sub" }, "of prices fell inside the 80% range"))) : null,
-        h("p", { class: "note" }, `${d.evaluated} busiest items forecast. A trade needs: a forecast that beat "price stays the same" on this item's own recent days, at least ${pct(d.rules.min_prob)} chance of a profit after the ${pct(d.cut_rate)} AH cut, ${pct(d.rules.min_roi)} expected return, and enough sales to exit (you're assumed to capture ${pct(d.rules.capture)} of demand, or your measured share where known).`),
+        swingStatus(d),
+        h("p", { class: "note" }, `${d.evaluated} busiest items forecast. A trade needs: at least ${d.rules.min_days ?? 21} days of daily prices, a forecast that beat "price stays the same" on this item's own recent days, at least ${pct(d.rules.min_prob)} chance of a profit after the ${pct(d.cut_rate)} AH cut, ${pct(d.rules.min_roi)} expected return, and enough sales to exit (you're assumed to capture ${pct(d.rules.capture)} of demand, or your measured share where known).`),
+        (d.funnel || []).length ? card(["Checks, step by step", info("How many items are left after each check, in order. The page is working when these numbers are there, even if the last one is 0.")],
+          ...d.funnel.map((r) => h("div", { class: "row swing-step", style: { justifyContent: "space-between", margin: "3px 0" } }, h("span", {}, r.step), h("span", { class: "pill" }, String(r.count))))) : null,
         (d.skipped || []).length ? card("Why items were skipped", ...d.skipped.map((r) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } }, h("span", {}, r.reason), h("span", { class: "pill" }, String(r.count))))) : null,
+        !d.opportunities.length && (d.near_misses || []).length ? card(["Near misses", info("The items that got furthest through the checks, and the check each one failed. Not trades: a reason to look again later.")],
+          table([
+            { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_key }, qname(r.name, null, r.item_key)) },
+            { key: "days", label: "Days of prices", num: true, render: (r) => `${r.days ?? "?"} / ${d.rules.min_days ?? 21}` },
+            { key: "failed", label: "Failed check", render: (r) => r.failed },
+            { key: "reason", label: "Details", render: (r) => swingMissDetail(r) }],
+            d.near_misses, { id: "swing-near" })) : null,
         table([
           { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_key }, qname(r.name, null, r.item_key)) },
           { key: "buy_below", label: "Buy ≤", num: true, render: (r) => money(r.buy_below) },
@@ -1366,7 +1407,8 @@ route("swing", "Swing Trades", async () => {
               + `Chance the price then beats your cost after the AH cut: ${pct(r.prob_profit)} (model's own estimate).\n`
               + `Backtest on this item: ${r.backtest.horizon_days}-day forecasts off by ${r.backtest.mae_pct}% vs ${r.backtest.naive_mae_pct}% for "price stays the same", ${r.backtest.points} checks; ${pct(r.backtest.coverage80)} inside the 80% range.\n`
               + `Assumes you capture 25% (or your measured share) of the low end of the estimated sales (~${r.demand_per_day} units/day in the middle).`,
-            empty: "No swing trades right now. That's common: most items' prices are close to a random walk, and a trade only shows when the forecast has proven itself on that item." }),
+            empty: d.history?.short ? `No swing trades yet: no item has ${d.history.required_days} days of daily prices (see above).`
+              : "No swing trades right now. That's common: most items' prices are close to a random walk, and a trade only shows when the forecast has proven itself on that item. The checks above show where items dropped out." }),
         h("p", { class: "note" }, "Forecasts are estimates from past prices, never guarantees. A patch, a new player wave or one big seller can break any pattern."));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }

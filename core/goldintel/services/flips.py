@@ -17,48 +17,91 @@ class FlipsMixin(ServicesPart):
     def swing(self, market_id: str, horizon: int = 3, limit: int = 150, min_prob: float = 0.6,
               min_roi: float = 0.10) -> dict:
         """Buy now, sell in `horizon` days: items whose forecast (and its backtest) say the price should
-        recover enough to pay the AH cut. Estimates, never guarantees: every row carries its backtest."""
+        recover enough to pay the AH cut. Estimates, never guarantees: every row carries its backtest.
+
+        Every gate is counted: `funnel` (items left after each gate, in order), `skipped` (why items
+        dropped out), `near_misses` (the items that got furthest, with the gate they failed and its
+        numbers) and `history` (days of daily prices this house has vs the days a trade needs, and the
+        day the first results can be expected), so an empty page says why instead of looking broken."""
         import math
         from collections import Counter
         from ..market import forecast as fc
+        from ..market.demand import share as _share, sizing as _sz
+        from ..market.expiry import DepositRisk
         horizon = max(1, min(7, int(horizon)))
         now = self.clock()
         today = epoch_day(now)
         cut = cut_rate(self.house_type(market_id))
-        keys = [r["item_key"] for r in self.repo.query(
+        need = fc.MIN_HISTORY_DAYS
+        priced = self.repo.query(
             "SELECT item_key, AVG(units_listed) u, COUNT(*) n FROM price_daily WHERE market_id=? AND day>=? "
-            "AND instr(item_key,'|')=0 GROUP BY item_key HAVING n>=? ORDER BY u DESC LIMIT ?",
-            (market_id, today - 30, fc.MIN_OBS, limit))]
+            "AND instr(item_key,'|')=0 GROUP BY item_key", (market_id, today - 30))
+        enough = sorted((r for r in priced if r["n"] >= fc.MIN_OBS), key=lambda r: -(r["u"] or 0))
+        keys = [r["item_key"] for r in enough[:limit]]
         names = self.names(keys)
-        opps, skipped, skills = [], Counter(), []
-        from ..market.expiry import DepositRisk
+        n_days = {r["item_key"]: r["n"] for r in enough}
+
+        def f_days(k: str) -> int:
+            return int(n_days.get(k) or 0)
+        opps: list[dict] = []
+        skipped: Counter = Counter()
+        skills = []
+        reached: dict[str, int] = {}                 # gate index -> items that passed it
+        misses: list[tuple] = []                     # (gates passed, closeness, row)
         risk = DepositRisk(self.repo, now, FEES)       # the AH leg's expected deposit loss (GB-174, decision 6)
+        gates = [f"{need}+ days of prices", "forecast checked on 5+ days",
+                 "forecast beat 'price stays the same'", "current price", "sales estimate of 1+/day",
+                 "listed below the buy price", f"{min_prob:.0%}+ chance of a profit",
+                 f"{min_roi:.0%}+ return after deposit risk"]
+
+        def drop(k: str, passed: int, reason: str, closeness: float, **info) -> None:
+            skipped[reason] += 1
+            misses.append((passed, closeness, {"item_key": k, "name": names.get(k), "failed": gates[passed],
+                                               "reason": reason, **info}))
+
+        def ok(g: int) -> None:
+            reached[gates[g]] = reached.get(gates[g], 0) + 1
+
         for k in keys:
             f = self.price_forecast(market_id, k, horizon, horizon)
-            if not f:
-                skipped["needs 10+ days of history"] += 1
+            if not f:                               # under 10 days inside the 60-day window
+                drop(k, 0, f"fewer than {need} days of prices", 0.0, days=f_days(k))
                 continue
+            days = f["observed_days"]
+            if days < need:
+                drop(k, 0, f"fewer than {need} days of prices", days / need, days=days)
+                continue
+            ok(0)
             bt = f["backtest"]
-            if bt and bt["skill"] is not None:
-                skills.append((bt["skill"], bt["points"], bt["coverage80"]))
-            if not bt or bt["points"] < 5 or bt["skill"] is None or bt["skill"] >= 1:
-                skipped["forecast no better than 'price stays the same' for this item"] += 1
+            if not bt or bt["points"] < fc.MIN_POINTS:
+                drop(k, 1, "too few recent days to check the forecast on", 0.0, days=days)
                 continue
+            ok(1)
+            if bt["skill"] is not None:
+                skills.append((bt["skill"], bt["points"], bt["coverage80"]))
+            if bt["skill"] is None or bt["skill"] >= 1:
+                drop(k, 2, "forecast no better than 'price stays the same' for this item",
+                     1 / bt["skill"] if bt["skill"] else 0.0, days=days, skill=bt["skill"])
+                continue
+            ok(2)
             a = analyse_item(self.repo, self.h, market_id, k, now, names.get(k))
             if not a.live or a.observed_at is None:
-                skipped["no current price"] += 1
+                drop(k, 3, "no current price", 0.0, days=days, skill=bt["skill"])
                 continue
-            from ..market.demand import sizing as _sz
+            ok(3)
             dpd = _sz(a.demand)                     # the low end of the estimate
-            if not dpd or dpd < 1:
-                skipped["sells too slowly to exit in time"] += 1
+            if dpd is None:
+                drop(k, 4, "no sales estimate yet", 0.0, days=days, skill=bt["skill"])
                 continue
+            if dpd < 1:
+                drop(k, 4, "sells too slowly to exit in time", dpd, days=days, skill=bt["skill"], demand_per_day=dpd)
+                continue
+            ok(4)
             d = f["days"][horizon - 1]
             mu, sd = d["mu"], d["sd"]
             exp_sell = math.exp(mu)          # the forecast's middle (median), not the skew-inflated mean
             buy_below = math.floor(exp_sell * (1 - cut) / (1 + min_roi))
             listings = sorted(current_listings(self.repo, market_id, k, a.observed_at), key=lambda l: l.unit)
-            from ..market.demand import share as _share
             cap = max(1, int(dpd * _share(a.demand) * horizon))   # what you can sell in the window at your share (25% until measured)
             units = cost = 0
             for l in listings:
@@ -68,19 +111,32 @@ class FlipsMixin(ServicesPart):
                 units += take
                 cost += take * l.unit
             if not units:
-                skipped["nothing listed cheap enough"] += 1
+                low = listings[0].unit if listings else None
+                drop(k, 5, "nothing listed cheap enough", buy_below / low if low else 0.0, days=days,
+                     skill=bt["skill"], buy_below=buy_below, cheapest=low, expected_sell=round(exp_sell))
                 continue
+            ok(5)
             avg = cost / units
             p = fc.prob_above(mu, sd, avg / (1 - cut))
             if p < min_prob:
-                skipped[f"under {min_prob:.0%} chance of a profit"] += 1
+                drop(k, 6, f"under {min_prob:.0%} chance of a profit", p, days=days, skill=bt["skill"],
+                     prob_profit=round(p, 3), buy_below=buy_below, expected_sell=round(exp_sell))
                 continue
+            ok(6)
             profit = round(exp_sell * (1 - cut) * units - cost)
             dep = _ah_deposit(risk, market_id, k, units, a.demand)
             profit -= dep["deposit_cost"] or 0
+            roi = profit / cost if cost else None
+            # the stated rule is "min_roi expected return": buy_below meets it before deposits, so the
+            # expected deposit loss can still push a row under it (or into a loss); such a row is dropped
+            if roi is None or roi < min_roi:
+                drop(k, 7, f"under {min_roi:.0%} return after deposit risk", (roi or 0) / min_roi, days=days,
+                     skill=bt["skill"], prob_profit=round(p, 3), roi=round(roi, 4) if roi is not None else None)
+                continue
+            ok(7)
             opps.append({**dep, "item_key": k, "name": names.get(k), "buy_below": buy_below, "units": units, "cost": cost,
                          "avg_cost": round(avg), "expected_sell": round(exp_sell), "sell_lo": d["lo"], "sell_hi": d["hi"],
-                         "expected_profit": profit, "roi": round(profit / cost, 4) if cost else None,
+                         "expected_profit": profit, "roi": round(roi, 4),
                          "prob_profit": round(p, 3), "horizon_days": horizon, "model": f["model"],
                          "half_life_days": f["half_life_days"], "fair_value": f["fair_value"],
                          "market_value": a.market_value, "demand_per_day": dpd, "backtest": bt,
@@ -101,10 +157,41 @@ class FlipsMixin(ServicesPart):
             summary = {"items": len(skills), "beats_naive": sum(1 for sk, _, _ in skills if sk < 1),
                        "skill": round(sum(sk * n for sk, n, _ in skills) / tot, 3),
                        "coverage80": round(sum(c * n for _, n, c in skills) / tot, 3), "points": tot}
+        funnel = [{"step": "items with daily prices (last 30 days)", "count": len(priced)},
+                  {"step": f"{fc.MIN_OBS}+ days of prices", "count": len(enough)},
+                  {"step": f"busiest {limit} forecast", "count": len(keys)}]
+        funnel += [{"step": g, "count": reached.get(g, 0)} for g in gates]
+        if not keys:        # nothing has 10 days yet: the items closest to it, so the list isn't blank
+            for r in sorted(priced, key=lambda r: (-r["n"], -(r["u"] or 0)))[:10]:
+                misses.append((0, r["n"] / need, {"item_key": r["item_key"], "name": None, "failed": gates[0],
+                                                  "reason": f"fewer than {need} days of prices", "days": r["n"]}))
+            nm = self.names([m[2]["item_key"] for m in misses])
+            for m in misses:
+                m[2]["name"] = nm.get(m[2]["item_key"])
+        misses.sort(key=lambda m: (-m[0], -m[1]))
         return {"horizon_days": horizon, "cut_rate": cut, "evaluated": len(keys), "opportunities": opps,
                 "deposit_note": DEPOSIT_NOTE,
                 "skipped": [{"reason": r, "count": n} for r, n in skipped.most_common()], "backtest": summary,
-                "rules": {"min_prob": min_prob, "min_roi": min_roi, "capture": 0.25}}
+                "funnel": funnel, "near_misses": [m[2] for m in misses[:10]],
+                "history": self._swing_history(market_id, today, need),
+                "rules": {"min_prob": min_prob, "min_roi": min_roi, "capture": 0.25, "min_days": need}}
+
+    def _swing_history(self, market_id: str, today: int, need: int) -> dict:
+        """Days of daily prices this house has (last 60 days), the most any one item has, and, while no
+        item has `need` yet, the day the first one will if prices keep arriving every day."""
+        import datetime as _dt
+        r = self.repo.one("SELECT COUNT(DISTINCT day) n, MIN(day) first FROM price_daily WHERE market_id=? AND day>=? "
+                          "AND market_value IS NOT NULL", (market_id, today - 59)) or {}
+        b = self.repo.one("SELECT MAX(n) n FROM (SELECT COUNT(*) n FROM price_daily WHERE market_id=? AND day>=? "
+                          "AND market_value IS NOT NULL AND instr(item_key,'|')=0 GROUP BY item_key)",
+                          (market_id, today - 59)) or {}
+        best = int(b.get("n") or 0)
+
+        def iso(d: int | None) -> str | None:
+            return None if d is None else _dt.datetime.fromtimestamp(d * DAY_MS / 1000, _dt.timezone.utc).date().isoformat()
+        short = best < need
+        return {"house_days": int(r.get("n") or 0), "first_day": iso(r.get("first")), "item_days_max": best,
+                "required_days": need, "short": short, "ready_on": iso(today + need - best) if short else None}
 
     def has_enchanter(self, market_id: str | None = None) -> bool:
         """Someone with Enchanting; with a market, only a character who can trade there (GB-176)."""

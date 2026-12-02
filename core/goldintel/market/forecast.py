@@ -26,6 +26,13 @@ from dataclasses import asdict, dataclass
 
 Z80 = 1.2815516                 # two-sided 80% interval
 MIN_OBS = 10                    # observed days needed to fit
+MIN_HOLD = 7                    # newest days a backtest scores forecasts on (at least)
+MIN_POINTS = 5                  # scored forecasts needed before a backtest counts
+# Daily prices an item needs before a swing trade may use its forecast: three weeks, so the backtest
+# fits on 14+ days and scores on the newest 7. Measured on synthetic series (150 each, 3-day horizon):
+# with 17-20 days a random walk "beats naive" about as often as a real dip-and-recover pattern does
+# (0.3-0.4 vs 0.3-0.6), so the check can't tell them apart; from 21 days the real patterns pull clear.
+MIN_HISTORY_DAYS = 21
 DIFFUSE = 1.0                   # prior variance of the starting level (log scale: about a factor e)
 
 
@@ -148,7 +155,13 @@ def backtest(ys: list[float | None], ws: list[float], h: int) -> dict | None:
     """Walk-forward check: fit on all but the last `hold` days, then score the h-day forecasts whose
     targets fall in those last days against 'the price stays where it is' (last observed value)."""
     n = len(ys)
-    hold = max(7, min(14, n // 3))
+    first = next((i for i, y in enumerate(ys) if y is not None), None)
+    if first is None:
+        return None
+    # a third of the item's OWN history (from its first observed day), 7..14 days: the days before
+    # its first price (a 60-day window on a 4-week-old realm) are not history and must not eat the
+    # fitting days (with n = the window, 24+ days were needed before anything could be checked)
+    hold = max(MIN_HOLD, min(14, (n - first) // 3))
     f = fit(ys[:n - hold], ws[:n - hold])
     if not f:
         return None
