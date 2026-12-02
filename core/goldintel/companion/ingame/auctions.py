@@ -11,6 +11,9 @@ UIs:
   track  flipping.tracker.track(60), crafting.tracker.track(60)
                                       per item: realised profit (units) next to the open stock's
                                       expected profit (projected: usual price after the cut)
+  de     disenchanting.tracker.track(60)
+                                      per disenchanted item: count, cost basis, materials, realised value
+                                      (sold) next to projected (unsold at the sell quote, with its trust)
   watch  the /api/watchlist rows      value now (HistoryService.live_price), with its trust
 
 The addon adds what it sees live at the AH (your auctions this visit, fresh prices, mail read since
@@ -33,6 +36,7 @@ LIMIT_SALES = 30
 LIMIT_HIST = 30
 LIMIT_TRACK = 30
 LIMIT_WATCH = 40
+LIMIT_DE = 30
 SALES_DAYS = 30           # the dashboard's /api/sales default (Ledger page)
 TRACK_DAYS = 60           # the Flip / Craft Tracker pages' default
 
@@ -191,6 +195,46 @@ def _track(ctx) -> tuple[dict, dict]:
     return ctx.cap(rows, LIMIT_TRACK), summary
 
 
+# ── Disenchant Tracker: per item, realised next to projected ───────────────
+def de_id(item_key) -> str:
+    return f"d:{item_key or 'unknown'}"
+
+
+def _disenchant(ctx) -> tuple[dict, dict] | None:
+    from ...disenchanting.tracker import track as de_track
+    try:
+        d = de_track(ctx.svc, TRACK_DAYS)
+    except Exception as e:  # noqa: BLE001 - no disenchant data must not cost the other views
+        log.warning("in-game disenchant tracker: %r", e)
+        return None
+    quote = {m["item_id"]: m for m in d["materials"]}
+    rows = []
+    for i in d["items"]:
+        mats = i["mats"]
+        # the trust of the weakest quote among its materials (the projected value leans on all of them)
+        qs = [quote[m["item_id"]] for m in mats if m["item_id"] in quote]
+        weak = min(qs, key=lambda q: q.get("conf") or 0) if qs else None
+        row = {"id": de_id(i["item_key"]), "item": i["item_id"],
+               "n": i["name"] or (None if i["item_id"] else "(item not known)"), "cnt": i["count"],
+               "c": i["cost"] if i["cost_known"] else None, "cu": i["cost_unknown"] or None,
+               "ce": i["cost_estimated"] or None, "rv": i["realised"], "pv": i["projected"],
+               "rp": i["realised_profit"], "pp": i["projected_profit"],
+               "m": [[m["item_id"], m["qty"]] for m in mats[:4]] or None}
+        if weak is not None and i["projected"]:
+            row.update(ctx.trust(weak))
+        rows.append(_clean(row))
+    rows.sort(key=lambda r: (-(r.get("cnt") or 0), -abs(r.get("pp") or 0)))
+    s = d["summary"]
+    priced = [b for b in d["bands"] if b.get("expected_per")]
+    exp = sum(b["expected_per"] * b["n"] for b in priced)
+    summary = _clean({"n": s["count"], "cost": s["cost"], "rv": s["realised"], "pv": s["projected"],
+                      "rp": s["realised_profit"], "pp": s["projected_profit"], "rr": s["realised_roi"],
+                      "pr": s["projected_roi"], "uk": s["item_unknown"] or None, "cu": s["cost_unknown"] or None,
+                      "luck": round(sum(b["value_per"] * b["n"] for b in priced) / exp, 3) if exp else None,
+                      "days": d["days"]})
+    return ctx.cap(rows, LIMIT_DE), summary
+
+
 # ── watchlist (the /api/watchlist handler's rows) ──────────────────────────
 def watch_id(market_id: str, item_key: str) -> str:
     return f"w:{market_id}:{item_key}"
@@ -234,6 +278,9 @@ def build(ctx):
     last = ctx.svc.repo.get_setting(DONE_KEY + ".last") or None
     out = {"mine": mine, "sum": summary, "sales": sales, "stot": tot, "hist": hist, "track": track, "tsum": tsum,
            "watch": _watch(ctx), "done": done}
+    de = _disenchant(ctx)
+    if de is not None:
+        out["de"], out["dsum"] = de
     if last:
         out["last"] = last
     return out

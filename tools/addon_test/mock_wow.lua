@@ -300,6 +300,9 @@ C_Container = {
     table.insert(MOCK.calls, "UseContainerItem " .. bag .. "," .. slot)
     if MOCK.blockUse then fire("ADDON_ACTION_BLOCKED", "GoldIntel", "UseContainerItem()"); return end
     if MOCK.forbid.UseContainerItem then fire("ADDON_ACTION_FORBIDDEN", "GoldIntel", "UseContainerItem()"); return end
+    -- a spell being aimed (MOCK.spellTargeting, e.g. Disenchant): the click casts it on this item, which stays
+    -- in its slot until the cast succeeds
+    if MOCK.spellTargeting then MOCK.spellTargeting = false; return end
     local it = MOCK.bags[bag] and MOCK.bags[bag][slot]
     if it then MOCK.money = MOCK.money + (MOCK.items[it.itemID].sell or 0) * (it.stackCount or 1); MOCK.bags[bag][slot] = nil end
   end,
@@ -373,12 +376,12 @@ ERR_AUCTION_SOLD_S = "A buyer has been found for your auction of %s."
 MailFrame = Obj.new("Frame", "MailFrame")
 
 -- auction house
--- loot window: MOCK.loot = { { itemID = n or nil, money = true|nil, sources = { guid, qty, guid, qty ... } } }
+-- loot window: MOCK.loot = { { itemID = n or nil, money = true|nil, qty = n (default 1), sources = { guid, qty, guid, qty ... } } }
 function GetNumLootItems() return #(MOCK.loot or {}) end
 function GetLootSourceInfo(slot) local l = MOCK.loot[slot]; return unpack(l.sources) end
 function GetLootSlotLink(slot) local l = MOCK.loot[slot]; return l.itemID and ("|Hitem:" .. l.itemID .. "|h") or nil end
 function GetLootSlotType(slot) return MOCK.loot[slot].money and 2 or 1 end
-function GetLootSlotInfo(slot) local l = MOCK.loot[slot]; return 0, l.money and "Coins" or "Thing", 1 end
+function GetLootSlotInfo(slot) local l = MOCK.loot[slot]; return 0, l.money and "Coins" or "Thing", l.qty or 1 end
 ItemLocation = {}
 function ItemLocation:CreateFromBagAndSlot(bag, slot) return { bag = bag, slot = slot } end
 AuctionHouseFrameDisplayMode = { Buy = "Buy", ItemSell = "ItemSell", CommoditiesSell = "CommoditiesSell" }

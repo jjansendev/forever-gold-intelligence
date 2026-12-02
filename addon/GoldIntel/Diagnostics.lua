@@ -77,7 +77,7 @@ function ns.runDiagnostics(verbose)
   local prev = db.diagnostics or {}
   -- kept across runs: actions the client blocked (Press.lua) and recent loot sources (World.lua)
   db.diagnostics = { t = ns.now(), clientBuild = db.clientBuild, addonVersion = ns.VERSION, results = results,
-                     blocked = prev.blocked, lootGuids = prev.lootGuids }
+                     blocked = prev.blocked, lootGuids = prev.lootGuids, de = prev.de }
   if verbose then
     for _, b in ipairs(db.diagnostics.blocked or {}) do
       ns.print(string.format("|cffff8040blocked|r %s ago: %s (%s%s)", ns.ago(ns.now() - (b.t or 0)), tostring(b.fn), tostring(b.event),
@@ -87,6 +87,11 @@ function ns.runDiagnostics(verbose)
     if #lg > 0 then
       local last = lg[#lg]
       ns.print(string.format("last loot source: %s (%s)", tostring(last.guid), last.first and "new" or "seen before: a re-opened corpse"))
+    end
+    local de = db.diagnostics.de
+    if type(de) == "table" and de.casts then           -- Disenchant capture (Disenchant.lua): how it found the item / loot
+      local function list(t) local o = {}; for k, v in pairs(t or {}) do o[#o + 1] = k .. " " .. v end; table.sort(o); return table.concat(o, ", ") end
+      ns.print(string.format("disenchants: %d cast(s); item from %s; materials from %s", de.casts, list(de.target), list(de.mats)))
     end
     for feature, r in pairs(results) do
       local state = r.ok and "|cff00ff00ok|r" or (r.optional and "|cff888888fallback not needed|r" or "|cffff4040unavailable|r")

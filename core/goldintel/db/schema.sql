@@ -892,3 +892,29 @@ CREATE TABLE IF NOT EXISTS rekey_pending (
     day       INTEGER NOT NULL,
     PRIMARY KEY (market_id, item_key, day)
 ) WITHOUT ROWID;
+
+-- Disenchant Tracker (disenchanting/tracker.py): your disenchants as the addon recorded them (a successful
+-- Disenchant cast, the item it targeted when the client told us, and the materials the loot window or the
+-- loot messages gave). One row per cast; item_id NULL = the target wasn't known (the materials still count).
+-- Added by numbered migration 12.
+CREATE TABLE IF NOT EXISTS de_event (
+    de_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    character_id INTEGER NOT NULL REFERENCES character(character_id),
+    occurred_at  INTEGER NOT NULL,                -- ms, the cast (server time)
+    item_id      INTEGER,                         -- the disenchanted item; NULL: unknown
+    item_key     TEXT,                            -- with its variant (random suffix), as elsewhere
+    quality      INTEGER,
+    item_level   INTEGER,
+    mats_source  TEXT NOT NULL DEFAULT 'none',    -- loot (the loot window) | chat (loot messages) | none
+    complete     INTEGER NOT NULL DEFAULT 1,      -- 0: the game was reloaded before the loot was read
+    source       TEXT NOT NULL DEFAULT 'addon',   -- provenance
+    imported_at  INTEGER NOT NULL,                -- ms, first stored
+    fingerprint  TEXT NOT NULL UNIQUE             -- character | the addon's record key: re-imports update it
+);
+CREATE INDEX IF NOT EXISTS ix_de_event_time ON de_event (occurred_at);
+CREATE TABLE IF NOT EXISTS de_mat (
+    de_id    INTEGER NOT NULL REFERENCES de_event(de_id) ON DELETE CASCADE,
+    item_id  INTEGER NOT NULL,                    -- the material
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    PRIMARY KEY (de_id, item_id)
+);

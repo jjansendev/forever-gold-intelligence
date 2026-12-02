@@ -21,7 +21,9 @@ from ..flipping.tracker import REASONS, _faction, _proceeds
 DAY_MS = 86_400_000
 
 
-def track(svc, days: int = 60) -> dict:
+def track(svc, days: int = 60, value_open: bool = True) -> dict:
+    """value_open False: unsold stock is not priced (the Disenchant Tracker only needs the lots)."""
+    from ..disenchanting.removals import de_removals
     from ..crafting.valuation import Cheapest, HistoricalProvider, VendorProvider
     from ..market.analysis import analyse_item
     from ..fees import cut_rate as _cut_rate
@@ -42,7 +44,8 @@ def track(svc, days: int = 60) -> dict:
 
     events = [("p" if m["kind"] == "purchase" else "s", m["occurred_at"], m) for m in mail]
     events += [("c", c["occurred_at"], c) for c in crafts]
-    events += [("r", x["created_at"], x) for x in repo.query("SELECT * FROM tracker_removal WHERE tracker='craft'")]
+    events += [("r", x["created_at"], x) for x in repo.query("SELECT * FROM tracker_removal WHERE tracker='craft'")
+               + de_removals(repo, "craft")]     # disenchants of items you crafted (addon): taken off automatically
     order = {"p": 0, "c": 1, "s": 2, "r": 3}
     removed: list[dict] = []
     events.sort(key=lambda e: (e[1], order[e[0]]))
@@ -132,7 +135,8 @@ def track(svc, days: int = 60) -> dict:
                     cost += lot["unit"] * take
                 if lot["qty"] <= 0:
                     lots.popleft()
-            removed.append({"removal_id": e["removal_id"], "item_id": e["item_id"], "qty": e["quantity"] - left,
+            removed.append({"removal_id": e["removal_id"], "de_event_id": e.get("de_event_id"), "item_id": e["item_id"],
+                            "qty": e["quantity"] - left,
                             "asked": e["quantity"], "reason": e["reason"], "note": e["note"],
                             "cost": round(cost) if known else None, "value": e["value"] or 0,
                             "result": round((e["value"] or 0) - cost) if known else None, "at": at})
@@ -197,7 +201,7 @@ def track(svc, days: int = 60) -> dict:
         known = [l for l in ls if l["unit"] is not None]
         avg = sum(l["unit"] * l["qty"] for l in known) / sum(l["qty"] for l in known) if known else None
         best = None
-        for m in markets:
+        for m in (markets if value_open else []):
             if _faction(m) is None:
                 continue
             a = analyse_item(repo, svc.h, m, str(iid), now)
@@ -232,8 +236,9 @@ def track(svc, days: int = 60) -> dict:
                     "profit": sum(s["profit"] for s in known_sales),
                     "roi": round(sum(s["profit"] for s in known_sales) / cost, 4) if cost else None,
                     "wins": sum(1 for s in known_sales if s["profit"] > 0), "sales": len(sales)},
-        "removed": sorted(({**x, "name": svc.names([str(x["item_id"])]).get(str(x["item_id"]))} for x in removed),
-                          key=lambda x: -x["at"]),
+        "removed": sorted(({**x, "name": svc.names([str(x["item_id"])]).get(str(x["item_id"]))} for x in removed
+                           if x.get("de_event_id") is None), key=lambda x: -x["at"]),
+        "de_removed": sorted((x for x in removed if x.get("de_event_id") is not None), key=lambda x: -x["at"]),
         "reasons": REASONS,
         "recipes": recipes_out, "batches": batches[:300], "sales": sales[:500], "open": stock,
         "open_cost": sum((s["avg_cost"] or 0) * s["qty"] for s in stock),
@@ -243,5 +248,6 @@ def track(svc, days: int = 60) -> dict:
                   "their 30-day median at the time",
                   "output per craft is the recipe's expected yield (the midpoint when it varies)",
                   "sales come from your auction mail and are matched to your oldest crafted units",
-                  "open stock is valued at the best house's usual price after its cut: an estimate"],
+                  "open stock is valued at the best house's usual price after its cut: an estimate",
+                  "disenchants the addon recorded take those units off automatically (Disenchant Tracker)"],
     }

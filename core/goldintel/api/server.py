@@ -138,6 +138,8 @@ class App:
         r("POST", r"/api/craft-plan/clear", self.craft_plan_clear)
         r("GET", r"/api/craft-tracker", lambda s, q, b: __import__("goldintel.crafting.tracker", fromlist=["track"]).track(s, _int(q, "days", 60)))
         r("GET", r"/api/flip-tracker", lambda s, q, b: __import__("goldintel.flipping.tracker", fromlist=["track"]).track(s, _int(q, "days", 60)))
+        r("GET", r"/api/disenchant-tracker", lambda s, q, b: __import__("goldintel.disenchanting.tracker", fromlist=["track"]).track(
+            s, _int(q, "days", 60), character=(str(q.get("character") or "")[:64] or None), basis=(q.get("basis") or None)))
         r("GET", r"/api/item-names", lambda s, q, b: s.item_names(q.get("q", ""), q.get("market") or None))
         r("GET", r"/api/sniper-settings", lambda s, q, b: __import__("goldintel.posting", fromlist=["x"]).sniper_load(s.repo))
         r("POST", r"/api/sniper-settings", self.set_sniper)

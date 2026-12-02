@@ -53,7 +53,7 @@ def match(rows: list[dict], removed: list | None = None) -> tuple[list[dict], di
                 if left <= 0:
                     break
             if removed is not None:
-                removed.append({"removal_id": r.get("removal_id"), "item_id": iid, "name": r.get("item_name"),
+                removed.append({"removal_id": r.get("removal_id"), "de_event_id": r.get("de_event_id"), "item_id": iid, "name": r.get("item_name"),
                                 "qty": qty - left, "asked": qty, "reason": r.get("reason"), "note": r.get("note"),
                                 "cost": round(cost), "value": r.get("value") or 0,
                                 "result": round((r.get("value") or 0) - cost), "at": r["occurred_at"]})
@@ -92,7 +92,10 @@ def match(rows: list[dict], removed: list | None = None) -> tuple[list[dict], di
     return flips, open_lots
 
 
-def track(svc, days: int = 60) -> dict:
+def track(svc, days: int = 60, value_open: bool = True) -> dict:
+    """value_open False: open positions are not priced (no 'sell' / expected profit): the Disenchant
+    Tracker only needs the lots and the removals."""
+    from ..disenchanting.removals import de_removals
     from ..market.analysis import analyse_item
     from ..fees import cut_rate
     repo = svc.repo
@@ -104,11 +107,14 @@ def track(svc, days: int = 60) -> dict:
         "ORDER BY occurred_at, mail_id", (since,))
     rows += [{"kind": "removal", "occurred_at": x["created_at"], "market_id": None, "item_id": x["item_id"],
               "item_name": None, "quantity": x["quantity"], "removal_id": x["removal_id"], "reason": x["reason"],
-              "note": x["note"], "value": x["value"]}
-             for x in repo.query("SELECT * FROM tracker_removal WHERE tracker='flip'")]
+              "note": x["note"], "value": x["value"], "de_event_id": x.get("de_event_id")}
+             for x in repo.query("SELECT * FROM tracker_removal WHERE tracker='flip'") + de_removals(repo, "flip")]
     rows.sort(key=lambda r: (r["occurred_at"], r["kind"] == "removal"))
     removed: list[dict] = []
     flips, open_lots = match(rows, removed)
+    # disenchants of items you bought (addon): taken off automatically, listed apart from your own removals
+    de_removed = [x for x in removed if x.get("de_event_id") is not None]
+    removed = [x for x in removed if x.get("de_event_id") is None]
 
     # what you still hold, and when that was recorded (latest snapshot per character and place)
     held: dict[int, dict] = defaultdict(lambda: {"qty": 0, "on_ah": 0, "at": 0})
@@ -139,7 +145,7 @@ def track(svc, days: int = 60) -> dict:
         avg = cost / sum(l["qty"] for l in ls)
         houses = {l["house"] for l in ls}
         best = None
-        for m in markets:
+        for m in (markets if value_open else []):
             if _faction(m) is None or m in houses or m.rsplit(".", 1)[0] != next(iter(houses)).rsplit(".", 1)[0]:
                 continue
             a = analyse_item(repo, svc.h, m, str(iid), now)
@@ -172,11 +178,13 @@ def track(svc, days: int = 60) -> dict:
     removed.sort(key=lambda x: -x["at"])
     return {"days": days, "cross": summary(cross), "all": summary(flips), "flips": flips[:500], "open": positions,
             "removed": removed, "removed_cost": sum(x["cost"] for x in removed),
+            "de_removed": de_removed,
             "removed_result": sum(x["result"] for x in removed), "reasons": REASONS,
             "open_cost": sum(p["cost"] for p in positions),
             "open_expected": sum(p["expected_profit"] or 0 for p in positions),
             "notes": ["from your auction mail (addon 0.7.0+): only what you bought or sold through the AH and opened "
                       "the mail for", "sales are matched to your oldest purchases, from another house first",
                       "open positions shrink to what your characters still hold once the addon has recorded your bags "
-                      "after the purchase", "expected profit uses the usual (30-day median) price there after that "
+                      "after the purchase", "disenchants the addon recorded take those units off automatically (Disenchant "
+                      "Tracker)", "expected profit uses the usual (30-day median) price there after that "
                       "house's cut: an estimate"]}

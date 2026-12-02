@@ -16,6 +16,7 @@ Bounds.lua
 Style.lua
 Windows.lua
 Collectors.lua
+Disenchant.lua
 Gear.lua
 Scanner.lua
 AHButton.lua
