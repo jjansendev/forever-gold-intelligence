@@ -24,7 +24,8 @@ value) and projected (the sales plus the unsold units at the quote, minus the wh
 Outcome rates ("luck"): each disenchant of a known item is put in its disenchant band
 (market/disenchant.py: item class, quality, item level). Per band: the average units of each material
 you got per disenchant and how often each came, next to the table's expected average. With at least
-MIN_BAND_N complete disenchants in a band, "your rates" are shown beside "typical".
+min_n complete disenchants in a band (setting de.min_n, default MIN_BAND_N), "your rates" are shown beside
+"typical". my_rates(): the "My disenchant rates" panel (disenchanting/rates.py: the rates every value uses).
 """
 from __future__ import annotations
 
@@ -223,6 +224,21 @@ def _summary(rows: list[dict]) -> dict:
             "unpriced": sum(1 for r in rows if r["unpriced"]), "mats": dict(mats)}
 
 
+def my_rates(svc) -> dict:
+    """The "My disenchant rates" panel: per band your rates (last LOOKBACK_DAYS) next to typical, the counts,
+    a confidence note and which rates every disenchant value uses (disenchanting/rates.py)."""
+    from .rates import K, LOOKBACK_DAYS, rated_table_for, settings
+    st = settings(svc.repo)
+    t = rated_table_for(svc.repo, svc.clock())
+    ids = sorted({m for o in t.obs.values() for m in o["units"]} | {m for b in t.obs for m, _ in t.base.mats.get(b) or []})
+    names = svc.names([str(i) for i in ids]) if ids else {}
+    from ..market.disenchant import table_label
+    return {"use_mine": st["use_mine"], "min_n": st["min_n"], "k": K, "lookback_days": LOOKBACK_DAYS,
+            "typical": table_label(t), "bands": t.summary(names),
+            "note": f"From {st['min_n']} disenchants in a band your rates are used alone; below that they are blended "
+                    f"with typical (your weight n / (n + {K})). Rates are averages: one disenchant can give more or less."}
+
+
 def track(svc, days: int = 60, character: str | None = None, basis: str | None = None) -> dict:
     """character / basis: only the disenchants of that character / with that cost basis (the page's filters;
     cost bases are worked out on all of them first, so a filter never changes a disenchant's cost)."""
@@ -241,6 +257,8 @@ def track(svc, days: int = 60, character: str | None = None, basis: str | None =
     item_ids = sorted({e["item_id"] for e in events if e.get("item_id")})
     facts = _facts(repo, item_ids)
     table = table_for(repo)
+    from .rates import settings as rate_settings
+    min_n = rate_settings(repo)["min_n"]
     names = svc.names([str(i) for i in item_ids + mat_ids] + [e["item_key"] for e in events if e.get("item_key")])
 
     rows: list[dict] = []
@@ -365,19 +383,20 @@ def track(svc, days: int = 60, character: str | None = None, basis: str | None =
                 kinds[k] = {"yours": round(y, 3), "typical": round(t, 3),
                             "rate": round(sum(1 for r in sel if r["band"] == bk and r["complete"] and
                                               any(m["item_id"] in ids for m in r["mats"])) / n, 3)}
-        band_out.append({"band": bk, "label": b["label"], "n": n, "enough": n >= MIN_BAND_N, "mats": rows_m,
+        band_out.append({"band": bk, "label": b["label"], "n": n, "enough": n >= min_n, "mats": rows_m,
                          "kinds": kinds, "value_per": round(b["value"] / n),
                          "expected_per": round(b["expected_value"] / n) if b["priced"] else None,
                          "luck": round(b["value"] / b["expected_value"], 3) if b["priced"] and b["expected_value"] else None})
     band_out.sort(key=lambda b: -b["n"])
 
     events_out = sorted(sel, key=lambda r: -r["at"])
-    return {
+    return {"my_rates": my_rates(svc), 
+
         "days": days, "market": market, "summary": _summary(sel), "characters": characters,
         "filters": {"character": character or None, "basis": basis if basis in BASIS_LABEL else None},
         "windows": {str(w): _summary(window(w)) for w in WINDOWS},
         "items": items, "materials": mats_out, "bands": band_out, "events": events_out[:LIMIT_EVENTS],
-        "events_total": len(events_out), "min_band_n": MIN_BAND_N, "basis_labels": BASIS_LABEL,
+        "events_total": len(events_out), "min_band_n": min_n, "basis_labels": BASIS_LABEL,
         "table": ("Classic disenchant table (built in; Forever may differ)" if isinstance(table, ClassicDisenchantTable)
                   else "Everloot's player-reported disenchant results (Classic table where they have none)"),
         "selected": len(sel_ids),
@@ -388,5 +407,6 @@ def track(svc, days: int = 60, character: str | None = None, basis: str | None =
                   "median then (estimated)",
                   "realised: sales of the materials (your auction mail), matched to your disenchanted units oldest first",
                   "projected: unsold materials at the sell quote now after the AH cut: an estimate, not a guarantee",
-                  f"your rates are shown beside the table's typical rates from {MIN_BAND_N} disenchants per band"],
+                  f"your rates are shown beside the table's typical rates from {min_n} disenchants per band; "
+                  "My disenchant rates: what every disenchant value in the app and the game uses for each band"],
     }

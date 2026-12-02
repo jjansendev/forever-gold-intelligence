@@ -74,6 +74,16 @@ function I.find(sec, id, kind)
   return nil
 end
 
+-- r.dm -> { { id, chance, lo, hi, net } ... } (intel.py de_mats)
+function I.deDetail(dm)
+  local out = {}
+  for id, ch, lo, hi, net in string.gmatch(type(dm) == "string" and dm or "", "(%d+):([%d%.]*):(%d*):(%d*):(%d*)") do
+    out[#out + 1] = { id = tonumber(id), chance = tonumber(ch) and tonumber(ch) / 100 or nil, lo = tonumber(lo),
+                      hi = tonumber(hi), net = tonumber(net) }
+  end
+  return out
+end
+
 -- the detail lines of one row: { { k = label, v = text } ... } (pure; tested offline)
 function I.lines(r, sec, kind)
   local L = {}
@@ -118,7 +128,19 @@ function I.lines(r, sec, kind)
   add("Vendor pays", money(r.vs))
   add("Vendor sells for", money(D.vendorBuy(r.item)))
   if r.dx then add("Disenchant", "can't be disenchanted (wand)")
-  elseif r.de then add("Disenchant", money(r.de) .. " average  (" .. money(r.dn or r.de) .. " after the cut)") end
+  elseif r.de then
+    -- the app's outcome (disenchanting/outcome.py): dm "mat:chance%:lo:hi:net;...", dr the rates used
+    local src, n = string.match(type(r.dr) == "string" and r.dr or "", "^([ybt])(%d*)$")
+    add("Disenchant", money(r.dn or r.de) .. " after the cut (" .. money(r.de) .. " average; "
+      .. D.deRatesLabel(src, tonumber(n)) .. ")")
+    local det = I.deDetail(r.dm)
+    if #det > 0 then
+      add("Disenchants into", D.deMatsText(det, 4))
+      for _, m in ipairs(det) do
+        if m.net then add("  " .. ns.itemName(m.id), "~" .. money(m.net) .. " a disenchant") end
+      end
+    end
+  end
   local c = D.craftFor(r.item, kind)
   if c then add("Crafted from", money(c.cost) .. " in materials  (profit " .. money(c.profit) .. ")") end
   local ys = r.ys

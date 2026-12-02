@@ -463,8 +463,11 @@ function ns.trustBadge(t)
   return col .. plain .. "|r", plain, col
 end
 
--- Disenchanting: average materials per disenchant for the item's class/quality/item-level band
--- (Everloot's player-reported bands, sent by the app), valued at this house. { value, net, mats } or nil.
+-- Disenchanting: what an item of a class/quality/item-level band disenchants into, per band only (sent by
+-- the app: disenchanting/rates.py RatedTable.export): [class, quality, minLevel, maxLevel, "mat:per;...",
+-- "mat:chance%:lo:hi;..." (chance / range; '' unknown), rates] with rates "y<n>" your own rates from n
+-- disenchants, "b<n>" blended with n of yours, "t" typical. Older files have the first five fields only.
+-- Valued at this house. { value, net, mats, detail, src, n } or nil.
 local deFor, deBands = nil, nil
 local function bands()
   if deFor == GoldIntelData then return deBands end
@@ -475,7 +478,13 @@ local function bands()
     for _, b in ipairs(de.bands) do
       local mats = {}
       for id, per in string.gmatch(b[5] or "", "(%d+):([%d%.]+)") do mats[#mats + 1] = { tonumber(id), tonumber(per) } end
-      deBands[#deBands + 1] = { cls = b[1], q = b[2], lo = b[3], hi = b[4], mats = mats }
+      local det = {}
+      for id, ch, lo, hi in string.gmatch(type(b[6]) == "string" and b[6] or "", "(%d+):([%d%.]*):(%d*):(%d*)") do
+        det[tonumber(id)] = { chance = tonumber(ch) and tonumber(ch) / 100 or nil, lo = tonumber(lo), hi = tonumber(hi) }
+      end
+      local src, n = string.match(type(b[7]) == "string" and b[7] or "", "^([ybt])(%d*)$")
+      deBands[#deBands + 1] = { cls = b[1], q = b[2], lo = b[3], hi = b[4], mats = mats, det = det,
+                                src = src or "t", n = tonumber(n) or 0 }
     end
   end
   return deBands
@@ -517,20 +526,59 @@ function D.disenchant(itemID, kind)
     local ok, _, _, _, _, _, _, sub = pcall(instant, itemID)
     if ok and sub == 19 then return nil end
   end
+  local cut = D.cutRate(kind)
   for _, b in ipairs(bs) do
     if b.cls == cat.cls and b.q == cat.q and cat.ilvl >= b.lo and cat.ilvl <= b.hi then
-      local total, priced = 0, false
+      local total, priced, detail = 0, false, {}
       for _, m in ipairs(b.mats) do
+        -- each material at what a sale fetches (the app's sell quote where the file has it, else value / median)
         local e = D.item(m[1], kind)
-        local v = e and (e.mv or e.med)
+        local r = e and D.resale(e, kind)
+        local v = r and r.value
+        if e and not e.trust then v = v or e.mv or e.med end
         if v then total, priced = total + m[2] * v, true end
+        local d = b.det[m[1]] or {}
+        detail[#detail + 1] = { id = m[1], per = m[2], chance = d.chance, lo = d.lo, hi = d.hi, unit = v,
+                                net = v and math.floor(m[2] * v * (1 - cut) + 0.5) or nil }
       end
       if not priced then return nil end
       local value = math.floor(total + 0.5)
-      return { value = value, net = math.floor(value * (1 - D.cutRate(kind))), mats = b.mats }
+      return { value = value, net = math.floor(value * (1 - cut)), mats = b.mats, detail = detail, src = b.src, n = b.n }
     end
   end
   return nil
+end
+
+-- The rates' label: "your rates, 34" / "blended, 7 of yours" / "typical" (disenchanting/rates.py)
+function D.deRatesLabel(src, n)
+  if src == "y" then return "your rates, " .. tostring(n or 0) end
+  if src == "b" then return "blended" .. ((n or 0) > 0 and (", " .. n .. " of yours") or "") end
+  return "typical"
+end
+
+-- The compact breakdown, the same in the tooltip and the Item intel tab: "1-2 Strange Dust 75% · Lesser Magic
+-- Essence 20%" for the `top` most likely materials (+N more). detail = { { id, chance, lo, hi } ... }.
+function D.deMatsText(detail, top)
+  top = top or 2
+  local parts, list = {}, {}
+  for _, m in ipairs(detail or {}) do list[#list + 1] = m end
+  table.sort(list, function(a, b)
+    local ca, cb = a.chance or a.per or 0, b.chance or b.per or 0
+    if ca ~= cb then return ca > cb end
+    return (a.id or 0) < (b.id or 0)
+  end)
+  for i, m in ipairs(list) do
+    if i > top then parts[#parts + 1] = "+" .. (#list - top) .. " more"; break end
+    local q = ""
+    if m.lo and m.hi and m.hi ~= m.lo then q = m.lo .. "-" .. m.hi .. " "
+    elseif m.lo and m.lo > 1 then q = m.lo .. " " end
+    local ch = ""
+    if m.chance then
+      ch = m.chance >= 0.01 and (" " .. math.floor(m.chance * 100 + 0.5) .. "%") or " <1%"
+    end
+    parts[#parts + 1] = q .. ns.itemName(m.id) .. ch
+  end
+  return table.concat(parts, " · ")
 end
 
 -- Drops: what a mob ("n") or node ("o") drops, from your own loot and Everloot (via the app), and what

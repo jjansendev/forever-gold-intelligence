@@ -103,6 +103,88 @@ test("Disenchant Tracker: a server error shows the error box", async () => {
   assert.match(c.text(page), /boom/);
 });
 
+// ── "Disenchants into" and "My disenchant rates" (disenchanting/outcome.py, rates.py) ──────────────
+const MY_RATES = { use_mine: true, min_n: 20, k: 20, lookback_days: 365, typical: "Classic disenchant table (built in; Forever may differ)",
+  note: "From 20 disenchants in a band your rates are used alone.",
+  bands: [{ band: "classic-4-2-16", label: "Classic table, uncommon armour 16-20", n: 34, min_n: 20, used: "yours", used_label: "your rates (34)",
+    weight: 1, confidence: "fair: 34 disenchants; chances can still be off by ~9 points",
+    mats: [{ item_id: 10940, name: "Strange Dust", yours_per: 2.5, yours_chance: 0.85, yours_lo: 2, yours_hi: 3, hits: 29,
+      typical_per: 1.875, typical_chance: 0.75, typical_lo: 2, typical_hi: 3 },
+    { item_id: 10978, name: "Small Glimmering Shard", yours_per: 0, yours_chance: 0, yours_lo: null, yours_hi: null, hits: 0,
+      typical_per: 0.05, typical_chance: 0.05, typical_lo: 1, typical_hi: 1 }] },
+  { band: "classic-2-2-16", label: "Classic table, uncommon weapon 16-20", n: 7, min_n: 20, used: "blended", used_label: "blended",
+    weight: 0.2593, confidence: "low: 7 disenchants; blended with typical until 20", mats: [] }] };
+
+test("Disenchant Tracker: My disenchant rates shows yours vs typical per band, counts, confidence and what is used", async () => {
+  const c = loadApp();
+  c.on("GET", "/api/disenchant-tracker", () => ({ json: DATA({ my_rates: MY_RATES }) }));
+  const page = await c.run("routes").detracker.fn();
+  c.document.body.append(page);
+  await flush(c);
+  const card = page.querySelectorAll(".card").find((x) => /My disenchant rates/.test(c.text(x)));
+  assert.ok(card, "the panel is on the page");
+  const t = c.text(card);
+  assert.match(t, /Use my disenchant rates: on/);
+  assert.match(t, /your rates \(34\)/, "which rates are used");
+  assert.match(t, /85% · 2-3/, "your chance and range");
+  assert.match(t, /75% · 2-3/, "typical next to it");
+  assert.match(t, /never came/, "a typical material you never got");
+  assert.match(t, /fair: 34 disenchants/, "a confidence note");
+  assert.ok(card.querySelector("a[href='#/settings']"), "points to the toggle in Settings");
+});
+
+test("Disenchant Tracker: the panel shows with no disenchants in the window, and says when it is off", async () => {
+  const c = loadApp();
+  c.on("GET", "/api/disenchant-tracker", () => ({ json: DATA({ summary: SUM({ count: 0 }), items: [], events: [], materials: [], bands: [],
+    my_rates: { ...MY_RATES, use_mine: false } }) }));
+  const page = await c.run("routes").detracker.fn();
+  c.document.body.append(page);
+  await flush(c);
+  const t = c.text(page);
+  assert.match(t, /How the Disenchant Tracker fills/);
+  assert.match(t, /Use my disenchant rates: off/);
+  assert.match(t, /typical rates/);
+});
+
+test("Item tooltip card: a Disenchants into block with chance, quantity, value and the rates", async () => {
+  const c = loadApp();
+  const el = c.run("ItemTip").render({ key: "9001", item_id: 9001, name: "Cloth Cloak", quality: 2, resale: 1000,
+    resale_quote: { conf: 0.8, age: 60, basis: "live", flags: [] },
+    disenchant: { can: true, value: 3000, net: 2850, rates: { source: "yours", label: "your rates (20)", n: 20, weight: 1 },
+      materials: [{ item_id: 10940, name: "Strange Dust", chance: 1, lo: 3, hi: 3, per: 3, unit: 1000, net_value: 2850 },
+        { item_id: 20725, name: "Nexus Crystal", chance: 0.005, lo: 1, hi: 1, per: 0.005, unit: null, net_value: null }] } });
+  c.document.body.append(el);
+  const t = c.text(el);
+  assert.match(t, /Disenchants into/);
+  assert.match(t, /3 Strange Dust100%/);
+  assert.match(t, /28s 50c/, "each material's value after the cut");
+  assert.match(t, /1 Nexus Crystal<1%/, "a rare material: under 1%");
+  assert.match(t, /Expected, after the cut/);
+  assert.match(t, /your rates \(20\)/);
+  // an older answer (no materials): the one-line average
+  const old = c.run("ItemTip").render({ key: "9", item_id: 9, name: "X", disenchant: { can: true, value: 1200 } });
+  assert.match(c.text(old), /Disenchant \(avg\)/);
+  const wand = c.run("ItemTip").render({ key: "9", item_id: 9, name: "Wand", disenchant: { can: false, why: "wands can't be disenchanted" } });
+  assert.match(c.text(wand), /can't be disenchanted/);
+});
+
+test("Settings: Use my disenchant rates saves the toggle and the minimum", async () => {
+  const c = loadApp();
+  c.on("POST", "/api/settings", (r) => ({ json: { "de.my_rates": r.body["de.my_rates"] ?? null, "de.min_n": r.body["de.min_n"] ?? null } }));
+  const el = c.run("deRatesCard")({ "de.my_rates": null, "de.min_n": null });
+  c.document.body.append(el);
+  const [box, n] = el.querySelectorAll("input");
+  assert.strictEqual(box.checked, true, "on by default");
+  assert.strictEqual(String(n.value), "20");
+  box.checked = false; box.dispatchEvent(new c.Event("change"));
+  await flush(c);
+  n.value = "30"; n.dispatchEvent(new c.Event("change"));
+  await flush(c);
+  const posts = c.requests.filter((r) => r.method === "POST" && r.url === "/api/settings").map((r) => r.body);
+  assert.deepStrictEqual(posts, [{ "de.my_rates": false }, { "de.min_n": 30 }]);
+  assert.match(c.text(el), /Use my disenchant rates/);
+});
+
 let unhandled = [];
 process.on("unhandledRejection", (e) => unhandled.push(e));
 (async () => {

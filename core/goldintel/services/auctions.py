@@ -177,10 +177,10 @@ class AuctionsMixin(ServicesPart):
         best_total = 0
         # the same table as the item page and the Disenchant finder: Everloot's bands with the built-in Classic
         # table as fallback (GB-178; DisenchantTable alone gave no verdict without Everloot bands)
-        from ..market.disenchant import table_for
-        de_table = table_for(self.repo) if market_id else None
+        from ..disenchanting.rates import rated_table_for       # with your disenchant rates (disenchanting/rates.py)
+        de_table = rated_table_for(self.repo) if market_id else None
         enchanter = bool(de_table) and self.has_enchanter(market_id)
-        mat_prices: dict[int, int | None] = {}
+        mat_prices: dict = {}
         tm = TrustModel(self.repo, self.h, market_id, now) if market_id else None
         for e in by_item.values():
             a = analyse_item(self.repo, self.h, market_id, str(e["item_id"]), now) if market_id else None

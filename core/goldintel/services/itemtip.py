@@ -3,7 +3,8 @@
 What WoW's own tooltip shows (name, quality, item level, slot / type / subtype, stats when the gear
 catalogue or the game reported them, stack size, vendor price) plus Gold Intel's lines: what it sells for
 (the shared sell quote, with its trust fields), the 30-day median, the 7 / 30-day trend, sales per day,
-the disenchant value (or that it can't be disenchanted), the cheapest material cost of a recipe that makes
+what it disenchants into (each material's chance, quantity and value after the cut, the expected total and
+whether your own disenchant rates or typical ones are used; or that it can't be disenchanted), the cheapest material cost of a recipe that makes
 it, and what your characters hold.
 
 Light by design: it is fetched on hover. It reads the minute-cached item analysis (market/analysis.py), one
@@ -160,12 +161,20 @@ def item_tip(svc, market_id: str, item_key: str) -> dict:
     except Exception as e:  # noqa: BLE001 - stats are extra: never a failed tooltip
         log.warning("item tip: stats of %s: %s", item_key, e)
     # disenchanting: only weapons and armour of green quality and up can be (market/disenchant.py)
+    from ..market.disenchant import disenchantable_kind
     if cls is not None and q is not None and (cls not in DE_CLASSES or q not in DE_QUALITIES):
         out["disenchant"] = {"can": False}
+    elif cls is not None and not disenchantable_kind(cls, meta.get("subclass_id")):
+        out["disenchant"] = {"can": False, "why": "wands can't be disenchanted"}
     else:
+        # "Disenchants into": the one outcome (disenchanting/outcome.py) with the rates used, labelled
         de = svc.disenchant_value(market_id, iid)
-        out["disenchant"] = {"can": True, "value": de.get("value"), "net": de.get("net")} if de else \
-            ({"can": True, "value": None} if cls is not None else None)
+        out["disenchant"] = {"can": True, "value": de.get("value"), "net": de.get("net"), "band": de.get("band"),
+                             "rates": de.get("rates"), "priced_share": de.get("priced_share"), "trust": de.get("trust"),
+                             "materials": [{k: m.get(k) for k in ("item_id", "name", "chance", "lo", "hi", "per", "when",
+                                                                  "unit", "net_unit", "net_value", "conf", "age", "basis",
+                                                                  "flags")} for m in de.get("materials") or []]} \
+            if de else ({"can": True, "value": None} if cls is not None else None)
     try:
         out["craft"] = _craft_cost(svc, market_id, iid)
     except Exception as e:  # noqa: BLE001 - the craft line is extra too

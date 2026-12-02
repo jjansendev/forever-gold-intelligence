@@ -19,7 +19,9 @@ same `id` (the item key) shows the same numbers in both UIs:
         sr = rel, cf = %, n = days}; without a reliable pattern {n = days} only; no hourly data: absent;
         false: not computed (only the first HOURS_LIMIT rows of a house get it: ~0.1 s an item)
   vs    what a vendor pays; de, dn: disenchant value and after the cut (Services.disenchant_value);
-        dx = 1: a kind Forever won't disenchant (wands, market/disenchant.disenchantable_kind)
+        dx = 1: a kind Forever won't disenchant (wands, market/disenchant.disenchantable_kind);
+        dm: what it disenchants into, 'mat:chance%:lo:hi:net;...' (net: expected copper per disenchant after the
+        cut), dr: the rates used 'y<n>' yours / 'b<n>' blended / 't' typical (disenchanting/outcome.py)
   ys    your sales in 30 days {n = sold, a = avg each, st = sell-through, net} (Services.sales)
   q     units you hold (bags, bank, ...); up: gear upgrade {s = slot, g = gain, c = character} (gear/upgrades)
 
@@ -153,6 +155,22 @@ def _hours_row(h: dict) -> dict | None:
     return out
 
 
+def rates_code(r: dict) -> str:
+    """'y<n>' your rates (n disenchants), 'b<n>' blended with n of yours, 't' typical (as the data file's bands)."""
+    return {"yours": "y", "blended": "b"}.get(r["source"], "t") + (str(r["n"]) if r["source"] != "typical" and r["n"] else "")
+
+
+def de_mats(de: dict, top: int = 4) -> str:
+    """The disenchant breakdown, compact: 'mat:chance%:lo:hi:net;...' (net = expected copper per disenchant after
+    the cut; '' unknown), the most valuable / likely first (disenchanting/outcome.de_outcome)."""
+    parts = []
+    for m in (de.get("materials") or [])[:top]:
+        c = m.get("chance")
+        cs = "" if c is None else (f"{round(c * 100, 1):g}" if c < 0.1 else str(round(c * 100)))
+        parts.append(f"{m['item_id']}:{cs}:{m.get('lo') or ''}:{m.get('hi') or ''}:{m.get('net_value') or ''}")
+    return ";".join(parts)
+
+
 def item_row(ctx, model, market_id: str, key: str, *, de_table, de_cache, sales, held, ups,
              name: str | None = None) -> dict | None:
     """One item's row (None: nothing to show). model: market/quote.TrustModel for the house."""
@@ -180,6 +198,7 @@ def item_row(ctx, model, market_id: str, key: str, *, de_table, de_cache, sales,
            "dq": {"good": "g", "rough": "r", "poor": "p"}.get(dem.get("label") or ""),
            "vs": meta.get("vendor_sell") or None,
            "de": de["value"] if de else None, "dn": de["net"] if de else None,
+           "dm": de_mats(de) if de else None, "dr": rates_code(de["rates"]) if de else None,
            "dx": 1 if (meta.get("class_id") in DE_CLASSES and meta.get("quality") in DE_QUALITIES
                        and not disenchantable_kind(meta.get("class_id"), meta.get("subclass_id"))) else None,
            "q": held.get(iid) or None, "up": ups.get(iid)}
@@ -191,7 +210,7 @@ def item_row(ctx, model, market_id: str, key: str, *, de_table, de_cache, sales,
 
 
 def build(ctx):
-    from ...market.disenchant import table_for
+    from ...disenchanting.rates import rated_table_for
     from ...market.quote import TrustModel
     svc = ctx.svc
     if not any(ctx.houses.values()):
@@ -204,7 +223,7 @@ def build(ctx):
         log.debug("intel sales: %s", e)
         sales = {}
     held = _held(svc.repo)
-    de_table = table_for(svc.repo)
+    de_table = rated_table_for(svc.repo)          # your disenchant rates where you have them
     houses = {}
     for kind, market_id in sorted(ctx.houses.items()):
         if not market_id:

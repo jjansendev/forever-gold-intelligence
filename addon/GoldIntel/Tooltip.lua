@@ -76,10 +76,14 @@ function ns.tooltipLines(itemID, stack, link)
     if e.sig and D.SIGNALS[e.sig] then table.insert(lines, { "Signal", D.SIGNALS[e.sig] }) end
   end
   if s.tooltipDisenchant then
+    -- what it disenchants into: "DE: 1-2 Strange Dust 75% · Lesser Magic Essence 20%" and the expected value
+    -- after the cut with the rates used (your own per band where the app has enough of them): an average
     local de = D.disenchant(itemID, kind)
     if de then
       if #lines == 0 then table.insert(lines, { "Gold Intel", "", header = true }) end
-      table.insert(lines, { "Disenchant (avg)", amt(de.value) })
+      local mats = D.deMatsText(de.detail, 2)
+      table.insert(lines, { "DE" .. (mats ~= "" and (": " .. mats) or ""),
+                            "~" .. amt(de.net) .. " (" .. D.deRatesLabel(de.src, de.n) .. ")" })
     end
   end
   if s.tooltipVerdict and (e or (GoldIntelDB.items[itemID] or {}).sell) then

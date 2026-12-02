@@ -515,6 +515,30 @@ function itemPicker(onPick, placeholder = "item name or id") {
 }
 
 // ── app state & routing ──────────────────────────────────────────────────────
+// ── disenchant outcome (disenchanting/outcome.py): chance, quantity and value per material, the rates used ──
+const DE = {
+  qty(m) { return m.lo && m.hi && m.hi !== m.lo ? `${m.lo}-${m.hi}` : (m.lo ? String(m.lo) : (m.when ? "~" + (+m.when).toFixed(1) : "")); },
+  chance(m) { return m.chance === null || m.chance === undefined ? "?" : (m.chance > 0 && m.chance < 0.01 ? "<1%" : pct(m.chance)); },
+  // "your rates (34)" / "blended" / "typical", with what it means on hover
+  ratesTag(r) {
+    if (!r) return null;
+    const tip = r.source === "yours" ? `From your own ${r.n} disenchants of items in this band (Disenchant Tracker).`
+      : r.source === "blended" ? `Your ${r.n} disenchant(s) in this band blended with typical rates (your weight ${pct(r.weight)}): too few to use alone yet.`
+        : "Typical rates for this band (Everloot's player-reported results, else Classic's table): you have no disenchants of this band yet, or Use my disenchant rates is off.";
+    return h("span", { class: "pill" + (r.source === "yours" ? " ok" : ""), title: tip }, r.source === "blended" ? `blended (${r.n} yours)` : r.label);
+  },
+  // the tooltip card's "Disenchants into" block: one line per material and the expected total after the cut
+  tipBlock(de, line) {
+    const out = [h("div", { class: "tip-head" }, "Disenchants into")];
+    for (const m of de.materials) {
+      out.push(line(`${DE.qty(m) ? DE.qty(m) + " " : ""}${m.name || "item " + m.item_id}`,
+        h("span", {}, DE.chance(m), m.net_value !== null && m.net_value !== undefined ? h("span", { class: "tip-muted" }, " · ~" + moneyText(m.net_value)) : null)));
+    }
+    out.push(line("Expected, after the cut", h("span", {}, de.net !== null && de.net !== undefined ? money(de.net) : "no price", " ", DE.ratesTag(de.rates))));
+    return out;
+  },
+};
+
 // ── item tooltips: hover or focus any item name / item link for a WoW-style card ────────────────────
 // One card element for the whole page; one delegated listener set on the document (no per-row handlers).
 // The card's data comes from GET /api/item-tip/<key> (light: services/itemtip.py), asked for after a short
@@ -659,6 +683,7 @@ const ItemTip = {
     if (d.sales_per_day !== null && d.sales_per_day !== undefined) gi.push(line("Sales / day", perDay(d.sales_per_day) + (d.sales_label && d.sales_label !== "unknown" ? ` (${d.sales_label} estimate)` : "")));
     const de = d.disenchant;
     if (de && de.can === false) gi.push(line("Disenchant", h("span", { class: "tip-muted" }, "can't be disenchanted")));
+    else if (de && de.value !== null && de.value !== undefined && Array.isArray(de.materials) && de.materials.length) gi.push(...DE.tipBlock(de, line));
     else if (de && de.value !== null && de.value !== undefined) gi.push(line("Disenchant (avg)", money(de.value)));
     else if (de) gi.push(line("Disenchant", h("span", { class: "tip-muted" }, "no price for its materials")));
     if (d.craft && d.craft.cost !== null && d.craft.cost !== undefined) gi.push(line("Crafted from", h("span", {}, money(d.craft.cost), d.craft.recipe ? h("span", { class: "tip-muted" }, " " + d.craft.recipe) : null)));
@@ -1292,14 +1317,17 @@ route("item", "Item market analysis", async (key) => {
         h("div", {}, h("div", { class: "sub" }, "Sell-through"), h("div", { class: "kpi" }, d.your_sales.sell_through == null ? "n/a" : pct(d.your_sales.sell_through))),
         h("div", {}, h("div", { class: "sub" }, "Received"), h("div", { class: "kpi" }, money(d.your_sales.net))))) : null,
     mySalesCard(key),
-    d.disenchant ? card(["Disenchant value", info("Average materials per disenchant for this item's class, quality and item-level band (" + (d.disenchant.windows ? `Everloot's player-reported data, ${d.disenchant.windows} disenchants observed` : "Classic's disenchant table, built in; Forever may differ") + "), valued at this house. One disenchant can give more or less.")],
+    d.disenchant ? card(["Disenchants into", info("What one disenchant of this item likely gives: each material's chance, how many when it comes and its expected value at this house's sell quote after the AH cut. Rates per item band (class, quality, item level): your own once you have " + "enough disenchants of that band (Disenchant Tracker), blended with typical below that, else typical (" + (d.disenchant.windows ? `Everloot's player-reported data, ${d.disenchant.windows} disenchants observed` : "Classic's disenchant table, built in; Forever may differ") + "). An average: one disenchant can give more or less.")],
       h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap", alignItems: "baseline" } },
-        h("div", {}, h("div", { class: "sub" }, "Average value"), h("div", { class: "kpi" }, money(d.disenchant.value))),
-        h("div", {}, h("div", { class: "sub" }, "After the AH cut"), h("div", { class: "kpi" }, money(d.disenchant.net))),
-        h("div", { class: "sub" }, d.disenchant.band)),
+        h("div", {}, h("div", { class: "sub" }, "Expected, after the AH cut"), h("div", { class: "kpi" }, money(d.disenchant.net))),
+        h("div", {}, h("div", { class: "sub" }, "Before the cut"), h("div", { class: "kpi" }, money(d.disenchant.value))),
+        h("div", { class: "sub" }, d.disenchant.band, " ", DE.ratesTag(d.disenchant.rates))),
       table([{ key: "name", label: "Material", render: (r) => h("a", { href: "#/item/" + r.item_id }, r.name || String(r.item_id)) },
-        { key: "per", label: "Per disenchant", num: true }, { key: "unit", label: "Price each", num: true, render: (r) => money(r.unit) },
-        { key: "value", label: "Value", num: true, render: (r) => money(r.value) }], d.disenchant.materials, { id: "demats" })) : null,
+        { key: "chance", label: "Chance", num: true, render: (r) => DE.chance(r) },
+        { key: "lo", label: "Quantity", num: true, sortVal: (r) => r.lo || r.when || 0, render: (r) => DE.qty(r) || "?" },
+        { key: "per", label: "Per disenchant", num: true, tip: "Average units per disenchant (chance × quantity)" },
+        { key: "unit", label: "Price each", num: true, render: (r) => money(r.unit) },
+        { key: "net_value", label: "Value (after cut)", num: true, render: (r) => money(r.net_value) }], d.disenchant.materials, { id: "demats", trust: true })) : null,
     card("Flags", a.flags.length ? h("div", {}, ...a.flags.map((f) => h("div", {}, h("span", { class: "flag sev-" + f.severity }, f.code), " ", f.detail))) : h("div", { class: "sub" }, "No flags.")),
     card(["Demand", info("Estimated units sold per day on this house, from comparing Blizzard snapshots: units bought out of stacks, listings gone before they could have expired (weighted for cancels), and listings posted and bought between snapshots. The range is where the true rate most likely is (80%). Trust: good = hourly snapshots over 1.5+ days; rough = snapshots several hours apart; poor = very little data. Buy and craft quantities are sized on the low end.")],
       a.demand.units_per_day === null ? h("div", { class: "sub" }, "Unavailable: " + a.demand.caveat) : [
@@ -1559,6 +1587,27 @@ function deEmpty(days, filtered) {
       h("li", {}, "Save in game (/gi save or /reload). Each disenchant appears here with what the item cost you, the materials, and once you sell them (open the sale mail), what they sold for.")),
     h("p", { class: "sub" }, "Items you crafted or bought on the AH are taken off the Craft / Flip Tracker automatically when you disenchant them, so they're never counted twice."));
 }
+// "My disenchant rates": per band your rates next to typical, with the counts, a confidence note and which rates every
+// disenchant value (tooltips, Item page, finder, planner, the game) uses (disenchanting/rates.py)
+function deMyRates(mr) {
+  if (!mr) return null;
+  const onOff = mr.use_mine ? `on: your rates are used alone from ${mr.min_n} disenchants in a band, blended with typical below that`
+    : "off: every disenchant value uses typical rates";
+  const head = h("p", { class: "sub" }, "Use my disenchant rates: ", h("strong", {}, mr.use_mine ? "on" : "off"), ` (${onOff}; change it in `, h("a", { href: "#/settings" }, "Settings"), ").");
+  if (!(mr.bands || []).length) return card(["My disenchant rates", info(mr.note)], head, h("div", { class: "empty" }, `No complete disenchant of a known item in the last ${mr.lookback_days} days yet. Typical rates (${mr.typical}) are used until you have some.`));
+  const rate = (ch, lo, hi, per) => per == null ? h("span", { class: "sub" }, "—") : h("span", {}, DE.chance({ chance: ch }), " · ", DE.qty({ lo, hi }) || "?", h("span", { class: "sub" }, ` (${(+per).toFixed(2)}/DE)`));
+  return card(["My disenchant rates", info(mr.note + " Each value: how often it came · how many when it came (average units per disenchant).")], head,
+    table([
+      { key: "label", label: "Band", render: (r) => [r.label, " ", h("span", { class: "sub" }, `(${r.n})`)] },
+      { key: "used", label: "Used", render: (r) => DE.ratesTag({ source: r.used, label: r.used_label, n: r.n, weight: r.weight }) },
+      { key: "name", label: "Material", render: (r) => r.name || String(r.item_id) },
+      { key: "yours_per", label: "Yours", num: true, render: (r) => r.hits ? rate(r.yours_chance, r.yours_lo, r.yours_hi, r.yours_per) : h("span", { class: "sub" }, "never came") },
+      { key: "typical_per", label: "Typical", num: true, render: (r) => rate(r.typical_chance, r.typical_lo, r.typical_hi, r.typical_per) },
+      { key: "confidence", label: "Confidence", render: (r) => h("span", { class: "sub" }, r.confidence) }],
+      mr.bands.flatMap((b) => b.mats.map((m) => ({ ...m, band: b.band, label: b.label, n: b.n, used: b.used, used_label: b.used_label, weight: b.weight, confidence: b.confidence }))),
+      { id: "demyrates", sort: { key: "label", asc: true } }),
+    h("p", { class: "note" }, `Typical: ${mr.typical}. Your rates: your complete disenchants of known items over the last ${mr.lookback_days} days. Averages, not guarantees: one disenchant can give more or less.`));
+}
 route("detracker", "Disenchant Tracker", async () => {
   const days = h("select", {}, [30, 60, 90].map((n) => h("option", { value: n, selected: n === store.get("detracker.days", 60) }, n + " days")));
   const who = h("select", { title: "Only this character's disenchants" }, h("option", { value: "" }, "All characters"));
@@ -1570,7 +1619,7 @@ route("detracker", "Disenchant Tracker", async () => {
   function render(d) {
     const s = d.summary, q = search.value.trim().toLowerCase();
     const filtered = !!(d.filters && (d.filters.character || d.filters.basis));
-    if (!s.count) { out.replaceChildren(deEmpty(d.days, filtered)); return; }
+    if (!s.count) { out.replaceChildren(deEmpty(d.days, filtered), ...((d.my_rates && d.my_rates.bands || []).length ? [deMyRates(d.my_rates)] : [])); return; }
     const match = (name, mats) => !q || (name || "").toLowerCase().includes(q) || (mats || []).some((m) => (m.name || "").toLowerCase().includes(q));
     const items = d.items.filter((i) => match(i.name || "item not known", i.mats));
     const events = d.events.filter((e) => match(e.name || "item not known", e.mats));
@@ -1632,6 +1681,7 @@ route("detracker", "Disenchant Tracker", async () => {
           { key: "ratio", label: "Yours vs typical", num: true, render: (r) => r.ratio == null ? "" : h("span", { class: r.ratio >= 1 ? "up" : "down" }, r.ratio.toFixed(2) + "×") }],
           d.bands.flatMap((b) => b.mats.map((m) => ({ ...m, band: b.band, label: b.label, n: b.n, enough: b.enough }))),
           { id: "debands", sort: { key: "label", asc: true } }) : h("div", { class: "empty" }, "No disenchant of a known item with its materials yet.")),
+      deMyRates(d.my_rates),
       card(["Disenchant log", info("Each disenchant as the addon recorded it. 'loot window' / 'loot messages' says where the materials were read; incomplete = the game was reloaded before the loot was read.")],
         table([{ key: "at", label: "When", sortVal: (r) => r.at, render: (r) => new Date(r.at).toLocaleString() },
           { key: "character", label: "Character" },
@@ -3298,7 +3348,8 @@ route("planner", "Profession Planner", async () => {
           if (!de.eligible) return h("span", { class: "sub" }, de.why);
           return h("span", { class: "sub", title: (de.band || "") + " · " + (de.table || "") }, de.materials.map((x, i) => h("span", { title: priceTip(x.basis, x.observed_at) },
             i ? ", " : "", `${(x.expected * l.expected_crafts).toFixed(1)}× ${x.name}`, x.unit ? [" @ ", money(x.unit)] : h("span", { class: "muted" }, " (no price)"))),
-            de.needs ? h("span", { class: "pill warn", style: { marginLeft: "4px" } }, de.needs) : "");
+            de.needs ? h("span", { class: "pill warn", style: { marginLeft: "4px" } }, de.needs) : "",
+            de.rates ? [" ", DE.ratesTag(de.rates)] : "");
         } },
         { key: "de", label: "Disenchant", num: true, sortVal: (l) => l.made.de.value, render: (l) => l.made.de.eligible ? (l.made.de.value ? h("span", { title: l.made.de.basis + " · " + l.made.de.table }, money(l.made.de.value), l.made.de.unpriced.length ? h("span", { class: "sub" }, " partial") : "") : h("span", { class: "muted", title: l.made.de.basis }, "no price")) : h("span", { class: "muted" }, "—") },
         { key: "vendor", label: "Vendor", num: true, sortVal: (l) => (l.made.vendor || {}).value, render: (l) => val(l.made.vendor) },
@@ -3311,7 +3362,7 @@ route("planner", "Profession Planner", async () => {
         { key: "credit_total", label: "Credit", num: true, render: (l) => money(l.credit_total), tip: "What the made items are worth for the step (only down to zero per craft)" },
         { key: "expected_cost", label: "Net cost", num: true, render: (l) => h("strong", {}, money(l.expected_cost)) }],
         rows, { id: "lvlmade", sort: { key: "range", asc: true } }),
-      h("p", { class: "note" }, rows[0].made.de.table ? `Disenchant results: ${rows[0].made.de.table}. ` : "", "Disenchant values are averages: a single disenchant can give less (or a shard). Materials are valued after the AH cut, or at full market value when you have (or are levelling) Enchanting and may keep them."));
+      h("p", { class: "note" }, rows[0].made.de.table ? `Disenchant results: ${rows[0].made.de.table}. ` : "", "Disenchant values are averages: a single disenchant can give less (or a shard). Each made item's rates are labelled: your own (from your disenchants of that band), blended with typical, or typical. Materials are valued after the AH cut, or at full market value when you have (or are levelling) Enchanting and may keep them."));
   }
   const rid = h("input", { type: "number", placeholder: "recipe (spell) id", style: { width: "130px" } });
   const band = ["orange", "yellow", "green", "grey"].map((k) => h("input", { type: "number", placeholder: k, style: { width: "80px" } }));
@@ -4227,7 +4278,9 @@ route("disenchant", "Disenchanting", async () => {
           card("Items worth disenchanting", h("div", { class: "kpi" }, String(rows.length)), h("div", { class: "sub" }, `from the scan ${age(d.scan_at)}`)),
           card("Buy them all for", h("div", { class: "kpi" }, money(cost)), h("div", { class: "sub" }, `${rows.reduce((a, r) => a + r.units, 0)} items`)),
           card(["Expected profit", estTag(), info("Average outcome over many disenchants, materials sold at their market value after the AH cut. Few disenchants can come out lower (or higher, with a shard).")], h("div", { class: "kpi" }, money(tot)), h("div", { class: "sub" }, `ROI ${cost ? pct(tot / cost) : "n/a"}`)),
-          card("Disenchant data", h("div", { class: "sub" }, d.table), !d.has_enchanter ? h("div", { class: "sub", style: { color: "var(--warn)" } }, "None of your characters has Enchanting yet.") : null)),
+          card(["Disenchant data", info("Typical rates come from this source. Where you've disenchanted enough items of a band yourself, your own rates are used (blended below that); Settings: Use my disenchant rates.")], h("div", { class: "sub" }, d.table),
+            d.rates_used ? h("div", { class: "sub" }, `Rates on these rows: ${d.rates_used.yours || 0} your own · ${d.rates_used.blended || 0} blended · ${d.rates_used.typical || 0} typical` + (d.my_rates === false ? " (your rates are off in Settings)" : "")) : null,
+            !d.has_enchanter ? h("div", { class: "sub", style: { color: "var(--warn)" } }, "None of your characters has Enchanting yet.") : null)),
         card(["Buy to disenchant", info("Weapons and armour listed below what disenchanting them is worth. 'Buy ≤' leaves your minimum return; click a row for the materials.")],
           table([
             { key: "name", label: "Item", render: (r) => qname(r.name, r.quality, r.item_key) },
@@ -4240,11 +4293,12 @@ route("disenchant", "Disenchanting", async () => {
             { key: "buy_below", label: "Buy ≤", num: true, render: (r) => money(r.buy_below) },
             { key: "units", label: "Worth buying", num: true, render: (r) => `${r.units} / ${r.listed}` },
             { key: "de_net", label: "Disenchant value", num: true, tip: "Average materials per disenchant, after the AH cut", render: (r) => money(r.de_net) },
+            { key: "rates", label: "Rates", tip: "Which disenchant rates the value uses: your own (n disenchants of this band), blended with typical, or typical", render: (r) => r.rates_source ? DE.ratesTag({ source: r.rates_source, label: r.rates, n: r.rates_n, weight: r.rates_weight }) : "" },
             { key: "profit", label: "Profit", num: true, render: (r) => h("span", { class: "up" }, money(r.profit)) },
             { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
             { key: "vendor_better", label: "", render: (r) => r.vendor_better ? h("span", { class: "pill warn", title: `A vendor pays ${moneyText(r.vendor_sell)}: more than disenchanting` }, "vendor it") : "" }],
             rows, { id: "detable", trust: true, sort: { key: "profit", asc: false }, empty: "Nothing on the AH right now is worth more disenchanted than it costs.",
-              detail: (r) => `${r.band}. Average per disenchant:\n` + r.materials.map((m) => `  ${m.per} × ${m.name || m.item_id} @ ${m.unit ? moneyText(m.unit) : "no price"}`).join("\n") })),
+              detail: (r) => `${r.band} (${r.rates || "typical"}). Disenchants into:\n` + r.materials.map((m) => `  ${DE.qty(m) ? DE.qty(m) + " " : ""}${m.name || m.item_id} ${DE.chance(m)} · ${m.per} a disenchant @ ${m.unit ? moneyText(m.unit) : "no price"}`).join("\n") })),
         h("p", { class: "note" }, d.notes.join(" · ") + "."));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
@@ -5253,6 +5307,21 @@ function backfillCard(st) {
       catch (e) { msg.textContent = e.message; } } }, "Fetch history now")), msg);
 }
 
+// "Use my disenchant rates" (disenchanting/rates.py): on by default; your rates are used per band once you have
+// enough disenchants of it (blended with typical below that). Every disenchant value follows it, in game too.
+function deRatesCard(settings) {
+  const on = h("input", { type: "checkbox", checked: settings["de.my_rates"] !== false });
+  const minN = h("input", { type: "number", min: 5, max: 500, value: settings["de.min_n"] ?? 20, style: { width: "70px" } });
+  const m = h("span", { class: "note" });
+  const save = (body, what, set, prev, key) => saveControl(() => post("/api/settings", body), { what, ok: () => { m.textContent = "Saved. The game gets it with the next data file."; },
+    set, prev, reload: async () => (await api("/api/settings"))[key] });
+  on.addEventListener("change", () => save({ "de.my_rates": on.checked }, "Use my disenchant rates", (v) => { on.checked = v !== false; }, !on.checked, "de.my_rates"));
+  minN.addEventListener("change", () => save({ "de.min_n": Math.round(+minN.value) || 20 }, "disenchants per band", (v) => { minN.value = v ?? 20; }, settings["de.min_n"], "de.min_n"));
+  return card(["Disenchant rates", info("What an item disenchants into, everywhere (item tooltips, the Item page, the Disenchant finder, the Profession Planner, the game's tooltip and Item intel): per item band, your own rates from your recorded disenchants (Disenchant Tracker) once you have enough of that band; below that they're blended with typical (your weight n / (n + 20)); with none, or with this off, typical rates.")],
+    h("label", { class: "row", style: { gap: "6px", alignItems: "center" } }, on, "Use my disenchant rates"),
+    h("label", { class: "row", style: { gap: "6px", alignItems: "center", marginTop: "6px" } }, "Your rates alone from ", minN, " disenchants per band"), m,
+    h("p", { class: "note" }, "Rates are averages over many disenchants: one disenchant can give more or less. See them per band on the ", h("a", { href: "#/detracker" }, "Disenchant Tracker"), "."));
+}
 route("settings", "Settings & Data", async () => {
   const [st, settings] = await Promise.all([api("/api/status"), api("/api/settings")]);
   const ruleset = h("select", {}, ["pvp", "normal", "rp", "rppvp"].map((r) => h("option", { value: r, selected: r === (settings.ruleset || "pvp") }, r)));
@@ -5309,6 +5378,7 @@ route("settings", "Settings & Data", async () => {
     streamerCard(),
     aiCard(settings),
     userCostsCard(settings),
+    deRatesCard(settings),
     backfillCard(st),
     houseCard(st),
     card("Attribution", h("p", { class: "note" }, "Market data: your own scans, Blizzard Game Data API, auctionhouse.fyi (player-contributed scans; price history uses their daily 'last' value). Game facts (drops, vendors, positions): Everloot, CC BY-SA 4.0. World of Warcraft and game data © Blizzard Entertainment. Not affiliated with Blizzard.")));

@@ -695,10 +695,10 @@ class CraftingMixin(ServicesPart):
         """For the Profession Planner: made item -> vendor / AH / disenchant value (each with its basis)
         and the credit for the plan's choice (crafting/madecredit.py). Cached per item."""
         from ..crafting.madecredit import METHOD_LABEL, de_value, item_facts, pick
-        from ..market.disenchant import ClassicDisenchantTable, table_for
-        table = table_for(self.repo)
-        table_label = ("Classic disenchant table (built in; Forever may differ)" if isinstance(table, ClassicDisenchantTable)
-                       else "Everloot's player-reported disenchant results (Classic table where they have none)")
+        from ..disenchanting.rates import rated_table_for
+        from ..market.disenchant import table_label as label_of
+        table = rated_table_for(self.repo)          # your disenchant rates where you have them (labelled per item)
+        table_label = label_of(table)
         ench = None
         if character_id:
             pid = self.repo.profession_id("Enchanting")

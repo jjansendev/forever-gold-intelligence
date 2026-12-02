@@ -9,7 +9,7 @@ local OPTIONS = {
   { key = "tooltipNeutral", label = "  ...including the Neutral AH price", indent = true },
   { key = "tooltipCraft", label = "  ...including craft cost and profit", indent = true },
   { key = "tooltipVendor", label = "  ...including vendor prices", indent = true },
-  { key = "tooltipDisenchant", label = "  ...including disenchant value (average materials at market)", indent = true },
+  { key = "tooltipDisenchant", label = "  ...including what it disenchants into (likely materials, average value after the cut; your rates when the app has them)", indent = true },
   { key = "tooltipDrops", label = "  ...including what mobs and nodes drop, and what a kill is worth", indent = true },
   { key = "tooltipVerdict", label = "  ...including an auction-or-vendor verdict", indent = true },
   { key = "ahPanel", label = "Open the Gold Intel window beside the Auction House" },
