@@ -72,4 +72,18 @@ function T.post_helper_after_an_empty_search_agrees_with_the_sell_page(ns)
   expect(not after.why:find("not searched"), after.why)
 end
 
+-- TAB-GAMEA-003: "Price 1c under the cheapest" applies while no Posting Rules are saved in the app
+function T.undercut_option_applies_until_rules_are_saved(ns)
+  GoldIntelData.post = { d = { min = 70, normal = 100, max = 300, mode = "match", below = "hold" }, c = {}, i = {} }
+  GoldIntelDB.settings.undercut1c = true
+  expectEq(ns.ruleFor(2589).mode, "undercut", "no rules saved: the game's option")
+  GoldIntelData.post.i = { [2589] = { mode = "match" } }
+  expectEq(ns.ruleFor(2589).mode, "match", "an item rule still wins")
+  GoldIntelData.post = { d = { mode = "match" }, c = {}, i = {}, set = true }
+  expectEq(ns.ruleFor(2589).mode, "match", "rules saved in the app take over")
+  GoldIntelDB.settings.undercut1c = false
+  GoldIntelData.post = { d = { mode = "match" }, c = {}, i = {} }
+  expectEq(ns.ruleFor(2589).mode, "match", "option off: match")
+end
+
 return T

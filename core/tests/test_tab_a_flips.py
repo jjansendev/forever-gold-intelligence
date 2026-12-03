@@ -117,3 +117,14 @@ def test_capital_plan_skips_rows_the_scorecard_demoted(monkeypatch):
     assert p["allocations"] == [] and p["summary"]["demoted_skipped"] >= 1
     # the page's "show them" box: included, ranked last
     assert svc.capital_plan(MKT, "aggressive", rules, include_demoted=True)["allocations"]
+
+
+def test_posting_rules_flag_whether_you_saved_them():
+    """TAB-GAMEA-003: the data file says whether Posting Rules were saved, so the game's own "1c under" option
+    applies until then (the default rule was always written and always overrode it)."""
+    from goldintel import posting
+    from goldintel.db.repository import SQLiteRepository
+    repo = SQLiteRepository()
+    assert "set" not in posting.for_addon(posting.load(repo), saved=repo.get_setting(posting.SETTING) is not None)
+    repo.set_setting(posting.SETTING, posting.validate({"default": {"mode": "match"}}))
+    assert posting.for_addon(posting.load(repo), saved=repo.get_setting(posting.SETTING) is not None)["set"] is True

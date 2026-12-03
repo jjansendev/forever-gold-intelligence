@@ -33,9 +33,11 @@ function ns.ruleFor(itemID)
   for k, v in pairs(DEFAULT_RULE) do r[k] = v end
   local P = D.ok() and type(GoldIntelData.post) == "table" and GoldIntelData.post or nil
   local function merge(t) if type(t) == "table" then for k, v in pairs(t) do r[k] = v end end end
-  if GoldIntelDB.settings.undercut1c then r.mode = "undercut" end        -- until you set rules in the app
+  if P then merge(P.d) end
+  -- the game's "1c under" option until you save Posting Rules in the app (TAB-GAMEA-003: the file's default
+  -- rule, written even with no rules saved, always overrode it). Type and item rules still win.
+  if GoldIntelDB.settings.undercut1c and not (P and P.set == true) then r.mode = "undercut" end
   if P then
-    merge(P.d)
     local cat = GoldIntelDB.items[itemID]
     if cat and cat.cls and P.c then merge(P.c[cat.cls]) end
     if P.i then merge(P.i[itemID]) end

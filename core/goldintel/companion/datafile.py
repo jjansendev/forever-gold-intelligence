@@ -630,7 +630,7 @@ def user_state(svc, now: int) -> dict:
     out["fees"] = fees_for_addon()               # the AH cut table (fees.py is the one source, GI-061)
     from ..market import durations
     out["durations"] = durations.for_addon(repo)  # duration codes -> hours, and whether that's assumed (GI-015)
-    out["post"] = posting.for_addon(posting.load(repo))
+    out["post"] = posting.for_addon(posting.load(repo), saved=repo.get_setting(posting.SETTING) is not None)
     try:                         # posting v2: cost basis (floor) and expiries in a row (stop reposting)
         out.update(posting.for_addon_v2(svc, now))
     except Exception as e:  # noqa: BLE001 - must not cost the whole file

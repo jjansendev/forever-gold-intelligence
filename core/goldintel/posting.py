@@ -100,10 +100,14 @@ def load(repo) -> dict:
         return validate({})
 
 
-def for_addon(rules: dict) -> dict:
-    """Compact form for GoldIntelData.lua (numeric keys for classes and items)."""
-    return {"d": rules["default"], "c": {int(k): v for k, v in rules["classes"].items()},
-            "i": {int(k): v for k, v in rules["items"].items()}}
+def for_addon(rules: dict, saved: bool = False) -> dict:
+    """Compact form for GoldIntelData.lua (numeric keys for classes and items). `set`: you saved rules in the app;
+    until then the game's own "1c under the cheapest" option applies over the default rule (TAB-GAMEA-003)."""
+    out = {"d": rules["default"], "c": {int(k): v for k, v in rules["classes"].items()},
+           "i": {int(k): v for k, v in rules["items"].items()}}
+    if saved:
+        out["set"] = True
+    return out
 
 
 def resolve(rules: dict, item_id: int, class_id: int | None) -> dict:
