@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_tab_a_dashboard_js():
-    r = subprocess.run(["node", str(ROOT / "tools" / "web_test" / "test_tab_a.js")], capture_output=True, text=True,
+    r = subprocess.run(["node", str(ROOT / "tools" / "web_test" / "test_tab_a.js")], capture_output=True, text=True, encoding="utf-8", errors="replace",
                        timeout=120, cwd=ROOT)
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-2000:]
     assert "\nFAIL " not in "\n" + r.stdout and " passed" in r.stdout

@@ -15,6 +15,6 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_cart_variants_js_suite():
     r = subprocess.run(["node", str(ROOT / "tools" / "web_test" / "test_cart_variants.js")], capture_output=True,
-                       text=True, timeout=120, cwd=ROOT)
+                       text=True, encoding="utf-8", errors="replace", timeout=120, cwd=ROOT)
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-2000:]
     assert "\nFAIL " not in "\n" + r.stdout and " passed" in r.stdout

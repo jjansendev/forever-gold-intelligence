@@ -276,7 +276,7 @@ def test_warmer_seeds_the_shortage_watch():
 # ── TAB-APPA-020 (6): the same "doesn't change page data" list on both sides ───
 def test_no_invalidate_matches_the_dashboards_keeps_cache():
     import re
-    src = (ROOT / "web" / "app.js").read_text()
+    src = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
     m = re.search(r"const KEEPS_CACHE = /(.+)/;", src)
     rx = re.compile(m.group(1).replace("\\/", "/"))
     for p in ("/api/backups/create", "/api/backups/keep", "/api/app-update/channel"):
@@ -285,7 +285,7 @@ def test_no_invalidate_matches_the_dashboards_keeps_cache():
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_dashboard_tab_d_js():
-    r = subprocess.run(["node", str(ROOT / "tools" / "web_test" / "test_tab_d.js")], capture_output=True, text=True,
+    r = subprocess.run(["node", str(ROOT / "tools" / "web_test" / "test_tab_d.js")], capture_output=True, text=True, encoding="utf-8", errors="replace",
                        timeout=180, cwd=ROOT)
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-2000:]
     assert "\nFAIL " not in "\n" + r.stdout and " passed" in r.stdout
