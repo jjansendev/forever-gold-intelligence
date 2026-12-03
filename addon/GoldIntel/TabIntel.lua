@@ -59,6 +59,18 @@ function I.resolve(x)
   if type(x) ~= "string" or x == "" then return nil end
   local id = tonumber(x:match("item:(%d+)") or x:match("^%s*(%d+)%s*$"))
   if id then return id end
+  -- an item in the app's export resolves by its name there (the client's lookup needs it cached, TAB-GAMEB-010)
+  local want = string.lower((x:gsub("^%s+", ""):gsub("%s+$", "")))
+  local sec = T.section("intel", { 1 })
+  if type(sec) == "table" and type(sec.houses) == "table" then
+    for _, h in pairs(sec.houses) do
+      for _, r in ipairs(type(h) == "table" and type(h.rows) == "table" and h.rows or {}) do
+        if type(r) == "table" and type(r.n) == "string" and string.lower(r.n) == want and tonumber(r.item) then
+          return tonumber(r.item)
+        end
+      end
+    end
+  end
   local info = (C_Item and C_Item.GetItemInfo) or GetItemInfo
   if type(info) == "function" then
     local ok, _, link = pcall(info, (x:gsub("^%s+", ""):gsub("%s+$", "")))

@@ -226,6 +226,33 @@ ns.on("ADDON_LOADED", function(_, name)
   for _, k in ipairs({ "durations", "cartBought", "cartAdd", "cartGone", "positions", "deposits", "errors", "tabReq" }) do
     if db[k] ~= nil then T(k) end
   end
+  -- the lists' elements too (TAB-GAMEB-006): an entry that isn't a table (or a scan / session without its
+  -- time, a cart add without its key) is moved to GoldIntelDB.damaged, so Home, Farm, Trackers and the
+  -- login cart reconcile keep working; the good entries stay, in order
+  local function cleanList(key, ok)
+    local list = db[key]
+    if type(list) ~= "table" then return end
+    local idx, bad = {}, false
+    for k, v in pairs(list) do
+      if type(k) == "number" then
+        idx[#idx + 1] = k
+        if not ok(v) then bad = true end
+      end
+    end
+    if not bad then return end
+    table.sort(idx)
+    local out = {}
+    for _, k in ipairs(idx) do
+      local v = list[k]
+      if ok(v) then out[#out + 1] = v else keepDamaged(db, key .. "[" .. k .. "]", v) end
+    end
+    for _, k in ipairs(idx) do list[k] = nil end
+    for i, v in ipairs(out) do list[i] = v end
+  end
+  cleanList("scans", function(v) return type(v) == "table" and type(v.t) == "number" end)
+  cleanList("sessions", function(v) return type(v) == "table" and type(v.startT) == "number" end)
+  cleanList("cartAdd", function(v) return type(v) == "table" and type(v.k) == "string" end)
+  cleanList("tabReq", function(v) return type(v) == "table" end)
   if db.savedAt ~= nil and type(db.savedAt) ~= "number" then keepDamaged(db, "savedAt", db.savedAt); db.savedAt = nil end
   -- scans are no longer dropped by count (keepScans, from older versions, is not used): a scan stays
   -- until the app imported it, within a size limit (Scanner.lua ns.storeScan)

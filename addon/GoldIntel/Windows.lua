@@ -259,8 +259,34 @@ function Wn.settingsRow(p, y)
   local function label(name) local s = Wn.by[name]; return s and s.label or name end
   row.pick = ui.button(p, label(row.sel), 130, 22)
   row.pick:SetPoint("TOPLEFT", 0, y - 10)
-  row.slider = ui.slider(p, "Scale", 150, Wn.MIN_SCALE, Wn.MAX_SCALE, Wn.STEP, "%.2fx", function(v) Wn.setScale(row.sel, v) end)
+  -- the window that holds this slider is scaled when the drag ends, not under the cursor while it moves
+  -- (the thumb moved with the window and could feed back, TAB-GAMEB-013); other windows follow live
+  local function holdsSlider(name)
+    local sp = Wn.by[name]
+    local fr = sp and sp.frame
+    local q = p
+    while q and fr do
+      if q == fr then return true end
+      q = q.GetParent and q:GetParent() or nil
+    end
+    return false
+  end
+  row.slider = ui.slider(p, "Scale", 150, Wn.MIN_SCALE, Wn.MAX_SCALE, Wn.STEP, "%.2fx", function(v)
+    if row.dragging and holdsSlider(row.sel) then row.pending = v; return end
+    Wn.setScale(row.sel, v)
+  end)
   row.slider:SetPoint("TOPLEFT", 140, y)
+  local knob = row.slider.slider
+  if knob and knob.HookScript then
+    knob:HookScript("OnMouseDown", function() row.dragging = true end)
+    knob:HookScript("OnMouseUp", function()
+      row.dragging = false
+      local v = row.pending
+      row.pending = nil
+      if v then Wn.setScale(row.sel, v) end
+    end)
+  end
+  row.holdsSlider = holdsSlider
   local function select(name)
     row.sel = name
     row.pick:SetText(label(name))

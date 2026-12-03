@@ -202,7 +202,7 @@ def track(svc, days: int = 60, value_open: bool = True) -> dict:
         avg = sum(l["unit"] * l["qty"] for l in known) / sum(l["qty"] for l in known) if known else None
         best = None
         for m in (markets if value_open else []):
-            if _faction(m) is None:
+            if _faction(m, repo) is None:
                 continue
             a = analyse_item(repo, svc.h, m, str(iid), now)
             usual = a.hist_median_30d or (a.market_value if a.live else None)

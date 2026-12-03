@@ -1149,7 +1149,15 @@ function A.subText(name)
   local t = tonumber(GoldIntelData.t)
   local when = t and type(date) == "function" and date("%H:%M", t) or (t and ns.ago(ns.now() - D.fileTime(t))) or "?"
   local fit = type(GoldIntelData.cartFit) == "table" and " · capital split" or ""
-  return "App's cart: " .. n .. " line" .. (n == 1 and "" or "s") .. fit .. ", file of " .. when .. " · after Send to game: /reload"
+  -- lines removed here (Clear cart, Remove) are said, not counted as the app's cart (TAB-GAMEA-008)
+  local inApp = {}
+  for _, c in ipairs(type(GoldIntelData.cart) == "table" and GoldIntelData.cart or {}) do
+    if type(c) == "table" and c.k ~= nil then inApp[c.k] = true end
+  end
+  local gone = 0
+  for k in pairs(cartGone() or {}) do if inApp[k] then gone = gone + 1 end end
+  local removed = gone > 0 and (", " .. gone .. " removed here (sent with your next save)") or ""
+  return "App's cart: " .. n .. " line" .. (n == 1 and "" or "s") .. removed .. fit .. ", file of " .. when .. " · after Send to game: /reload"
 end
 
 function A.emptyText(name)

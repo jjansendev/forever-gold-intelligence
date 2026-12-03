@@ -328,6 +328,9 @@ function table(cols, rows, opts = {}) {
   const key = "sort." + (opts.id || "t");
   let sort = store.get(key, opts.sort || null);
   const wrap = h("div", { class: "table-wrap" });
+  // rows past the limit (and rows the server already left out: opts.total) are said, not silently cut
+  // (TAB-APPB-021 / TAB-APPC-012)
+  const capNote = h("span", { class: "sub table-cap", role: "status" });
   function render() {
     const sorted = rows.slice();
     if (sort) {
@@ -352,7 +355,11 @@ function table(cols, rows, opts = {}) {
       title: c.tip || "", onclick: () => resort(c), onkeydown: keyed(() => resort(c)),
     }, c.label))));
     const tbody = h("tbody");
-    for (const r of sorted.slice(0, opts.limit || 500)) {
+    const lim = opts.limit || 500, total = Math.max(+opts.total || 0, rows.length);
+    capNote.textContent = sorted.length > lim
+      ? `Showing the first ${lim} of ${total} rows in this sort. Export CSV has all ${rows.length}.`
+      : total > rows.length ? `Showing ${rows.length} of ${total} rows (the newest or best ${rows.length}).` : "";
+    for (const r of sorted.slice(0, lim)) {
       const clickable = !!(opts.onRow || opts.detail);
       const tr = h("tr", { class: (clickable ? "clickable" : "") + (opts.rowClass ? " " + (opts.rowClass(r) || "") : "") + (opts.trust ? " " + trustRowClass(typeof opts.trust === "object" && opts.trust.row ? opts.trust.row(r) : r) : ""),
         tabindex: clickable ? 0 : null, "aria-expanded": opts.detail && !opts.onRow ? "false" : null },
@@ -377,23 +384,50 @@ function table(cols, rows, opts = {}) {
   // (1g 2s 50c -> 1.025) so a spreadsheet can add them up; the header says "(gold)".
   const csv = () => {
     const data = (wrap._sorted || rows);
-    const cells = data.map((r) => cols.map((c) => {
+    // button-only columns (no label: Remove…, ✕, + Cart) aren't data (TAB-APPC-007)
+    const ccols = cols.filter((c) => typeof c.label === "string" ? c.label.trim() : c.label);
+    const cells = data.map((r) => ccols.map((c) => {
       const v = c.render ? c.render(r) : (r[c.key] ?? "");
-      if (!(v instanceof Node)) return { text: String(v ?? "") };
-      const m = v.matches && v.matches(".money") ? v : (v.querySelectorAll ? (v.querySelectorAll(".money").length === 1 ? v.querySelector(".money") : null) : null);
-      const text = v.textContent.replace(/\s+/g, " ").trim();
-      if (m && m.dataset.copper !== undefined && m.textContent.replace(/\s+/g, " ").trim() === text) return { text, gold: +m.dataset.copper / 10000 };
+      const text = csvText(v);
+      const ms = csvMoney(v);                  // the one money amount, once the "actual"/"est" tags are left out
+      const m = ms.length === 1 ? ms[0] : null;
+      if (m && m.dataset.copper !== undefined && csvText(m) === text) return { text, gold: +m.dataset.copper / 10000 };
       return { text };
     }));
-    const goldCol = cols.map((_, i) => cells.some((row) => row[i].gold !== undefined) && cells.every((row) => row[i].gold !== undefined || row[i].text === "" || row[i].text === "n/a"));
+    const goldCol = ccols.map((_, i) => cells.some((row) => row[i].gold !== undefined) && cells.every((row) => row[i].gold !== undefined || row[i].text === "" || row[i].text === "n/a"));
     const esc = (t) => /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
-    const lines = [cols.map((c, i) => esc(c.label + (goldCol[i] ? " (gold)" : ""))).join(",")].concat(cells.map((row) =>
+    const label = (c) => typeof c.label === "string" ? c.label : csvText(c.label);
+    const lines = [ccols.map((c, i) => esc(label(c) + (goldCol[i] ? " (gold)" : ""))).join(",")].concat(cells.map((row) =>
       row.map((x, i) => esc(goldCol[i] ? (x.gold === undefined ? "" : String(Math.round(x.gold * 10000) / 10000)) : x.text)).join(",")));
     const a = h("a", { href: URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })), download: `gold-intel-${opts.id || "table"}-${new Date().toISOString().slice(0, 10)}.csv` });
     document.body.append(a); a.click(); a.remove();
   };
   return h("div", { class: "table-box" }, wrap,
-    h("div", { class: "table-foot" }, h("button", { class: "csv-btn", title: "Download this table as CSV (opens in Excel/Numbers)", onclick: csv }, "Export CSV")));
+    h("div", { class: "table-foot" }, capNote, h("button", { class: "csv-btn", title: "Download this table as CSV (opens in Excel/Numbers)", onclick: csv }, "Export CSV")));
+}
+
+// A table cell as CSV text (TAB-APPA-008 / TAB-APPC-007): an array of nodes is joined with spaces (it was
+// "[object HTMLSpanElement]"), an input or select gives its value, buttons and the "actual"/"estimate" tags
+// are left out, a trust badge reads "High; 21 min ago; live scan; falling market", data-csv wins.
+function csvText(v) {
+  const walk = (n) => {
+    if (n === null || n === undefined || n === false) return "";
+    if (Array.isArray(n)) return n.map(walk).filter((x) => x.trim()).join(" ");
+    if (!(n instanceof Node)) return String(n);
+    if (!(n instanceof Element)) return n.textContent;
+    if (n.dataset && n.dataset.csv !== undefined) return n.dataset.csv;
+    const tag = n.tagName;
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return n.type === "checkbox" ? (n.checked ? "yes" : "no") : String(n.value ?? "");
+    if (tag === "BUTTON" || n.classList.contains("tag-est") || n.classList.contains("tag-act")) return "";
+    if (n.classList.contains("trust")) return Array.from(n.childNodes).map(walk).map((x) => x.replace(/\s+/g, " ").trim()).filter(Boolean).join("; ");
+    return Array.from(n.childNodes).map(walk).join("");
+  };
+  return walk(v).replace(/\s+/g, " ").trim();
+}
+function csvMoney(v) {
+  if (Array.isArray(v)) return v.flatMap(csvMoney);
+  if (!(v instanceof Element)) return [];
+  return v.matches(".money") ? [v] : Array.from(v.querySelectorAll(".money"));
 }
 
 // opts.days: x values are whole UTC days (day * 86400000, "2026-11-20"): label them as that calendar day,
@@ -685,7 +719,7 @@ const ItemTip = {
     if (de && de.can === false) gi.push(line("Disenchant", h("span", { class: "tip-muted" }, "can't be disenchanted")));
     else if (de && de.value !== null && de.value !== undefined && Array.isArray(de.materials) && de.materials.length) gi.push(...DE.tipBlock(de, line));
     else if (de && de.value !== null && de.value !== undefined) gi.push(line("Disenchant (avg)", money(de.value)));
-    else if (de) gi.push(line("Disenchant", h("span", { class: "tip-muted" }, "no price for its materials")));
+    else if (de) gi.push(line("Disenchant", h("span", { class: "tip-muted" }, de.why || "no price for its materials")));
     if (d.craft && d.craft.cost !== null && d.craft.cost !== undefined) gi.push(line("Crafted from", h("span", {}, money(d.craft.cost), d.craft.recipe ? h("span", { class: "tip-muted" }, " " + d.craft.recipe) : null)));
     if (d.held && d.held.units) gi.push(line("You hold", d.held.units + (d.held.here !== d.held.units ? ` (${d.held.here} here)` : "")));
     return h("div", {}, ...out, ...gi);
@@ -703,27 +737,44 @@ function applyStreamer() { document.body.classList.toggle("streamer", !!store.ge
 function setupFinder() {
   const input = $("#finder"), list = $("#finder-list");
   if (!input) return;
-  let items = [], on = -1, seq = 0, timer = null;
+  let items = [], on = -1, seq = 0, timer = null, itemsFor = null, noMatch = "";
   const paint = () => {
     list.replaceChildren(...items.map((it, i) => h("a", { href: "#/item/" + it.item_id, class: i === on ? "on" : "",
       onmousedown: (e) => { e.preventDefault(); go(it); } }, qname(it.name, it.quality, String(it.item_id)),
-      it.priced ? null : h("span", { class: "sub" }, " no prices at this house"))));
-    list.hidden = !items.length;
+      it.priced ? null : h("span", { class: "sub" }, " no prices at this house"))),
+      ...(noMatch && !items.length ? [h("div", { class: "sub finder-none", role: "status" }, noMatch)] : []));
+    list.hidden = !items.length && !noMatch;
   };
-  const go = (it) => { location.hash = "#/item/" + it.item_id; input.value = ""; items = []; paint(); input.blur(); };
+  const go = (it) => { location.hash = "#/item/" + it.item_id; input.value = ""; items = []; noMatch = ""; itemsFor = null; paint(); input.blur(); };
+  // the search itself: the typing debounce and Enter share it (Enter before the results arrived did nothing,
+  // and a search with no result said nothing, TAB-APPA-015)
+  const search = async (q) => {
+    const my = ++seq;
+    if (q.length < 2 && !/^\d+$/.test(q)) { items = []; noMatch = ""; itemsFor = null; paint(); return null; }
+    try {
+      const r = await apiFetch("/api/item-names?" + mq("&q=" + encodeURIComponent(q)));
+      if (my !== seq) return null;
+      items = r; on = r.length ? 0 : -1; itemsFor = q; noMatch = r.length ? "" : `No items match “${q}”.`; paint();
+      return r;
+    } catch { return null; /* offline */ }
+  };
   input.addEventListener("input", () => {
     clearTimeout(timer);
-    timer = setTimeout(async () => {
-      const q = input.value.trim(), my = ++seq;
-      if (q.length < 2 && !/^\d+$/.test(q)) { items = []; return paint(); }
-      try { const r = await apiFetch("/api/item-names?" + mq("&q=" + encodeURIComponent(q))); if (my === seq) { items = r; on = r.length ? 0 : -1; paint(); } } catch { /* offline */ }
-    }, 120);
+    noMatch = "";
+    timer = setTimeout(() => search(input.value.trim()), 120);
   });
-  input.addEventListener("keydown", (e) => {
+  input.addEventListener("keydown", async (e) => {
     if (e.key === "ArrowDown") { on = Math.min(items.length - 1, on + 1); paint(); e.preventDefault(); }
     else if (e.key === "ArrowUp") { on = Math.max(0, on - 1); paint(); e.preventDefault(); }
-    else if (e.key === "Enter" && items[on]) go(items[on]);
-    else if (e.key === "Escape") { items = []; paint(); input.blur(); }
+    else if (e.key === "Enter") {
+      const q = input.value.trim();
+      if (items[on] && itemsFor === q) { go(items[on]); return; }
+      clearTimeout(timer);
+      if (/^\d+$/.test(q)) { go({ item_id: +q }); return; }       // an item id opens directly (as the item picker)
+      const r = await search(q);
+      if (r && r.length && input.value.trim() === q) go(r[0]);
+    }
+    else if (e.key === "Escape") { items = []; noMatch = ""; paint(); input.blur(); }
   });
   input.addEventListener("blur", () => setTimeout(() => { list.hidden = true; }, 150));
   document.addEventListener("keydown", (e) => {
@@ -1249,10 +1300,11 @@ route("item", "Item market analysis", async (key) => {
         { key: "threshold", label: "Value", placeholder: "12s 50c · 25% · 5", hint: "Below: an amount (12s 50c). Under median: a percent (25%). Listed: a number of units (5).",
           check: (t, all) => !String(t).trim() ? "Enter " + hints[all.direction] + "."
             : all.direction === "below" && !parseMoney(t) ? "Couldn't read that price. Use e.g. 1g 20s or 12000 (copper)."
-            : all.direction !== "below" && !/\d/.test(t) ? "Enter " + hints[all.direction] + "." : null }], "Save alert");
+            : all.direction === "pct_under_median" && !(/^\d+(\.\d+)?\s*%?$/.test(String(t).trim()) && +String(t).trim().replace(/\s*%$/, "") >= 1 && +String(t).trim().replace(/\s*%$/, "") <= 95) ? "Enter a percent from 1 to 95, e.g. 25%."
+            : all.direction === "supply_below" && !/^\d+$/.test(String(t).trim()) ? "Enter a whole number of units, e.g. 5." : null }], "Save alert");
       if (!v) return;
       const t = v.threshold.trim();
-      const threshold = v.direction === "pct_under_median" ? (t.endsWith("%") ? t : t + "%") : v.direction === "supply_below" ? t.replace(/[^0-9]/g, "") : t;
+      const threshold = v.direction === "pct_under_median" ? (t.endsWith("%") ? t : t + "%") : t;
       await post("/api/alerts", { market_id: state.market, item_key: key, direction: v.direction, threshold });
       toast("Alert saved");
     } catch (e) { toast("Couldn't save: " + e.message); }
@@ -1317,6 +1369,7 @@ route("item", "Item market analysis", async (key) => {
         h("div", {}, h("div", { class: "sub" }, "Sell-through"), h("div", { class: "kpi" }, d.your_sales.sell_through == null ? "n/a" : pct(d.your_sales.sell_through))),
         h("div", {}, h("div", { class: "sub" }, "Received"), h("div", { class: "kpi" }, money(d.your_sales.net))))) : null,
     mySalesCard(key),
+    !d.disenchant && d.disenchant_note ? card("Disenchants into", h("p", { class: "muted" }, d.disenchant_note.charAt(0).toUpperCase() + d.disenchant_note.slice(1) + ".")) : null,
     d.disenchant ? card(["Disenchants into", info("What one disenchant of this item likely gives: each material's chance, how many when it comes and its expected value at this house's sell quote after the AH cut. Rates per item band (class, quality, item level): your own once you have " + "enough disenchants of that band (Disenchant Tracker), blended with typical below that, else typical (" + (d.disenchant.windows ? `Everloot's player-reported data, ${d.disenchant.windows} disenchants observed` : "Classic's disenchant table, built in; Forever may differ") + "). An average: one disenchant can give more or less.")],
       h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap", alignItems: "baseline" } },
         h("div", {}, h("div", { class: "sub" }, "Expected, after the AH cut"), h("div", { class: "kpi" }, money(d.disenchant.net))),
@@ -1426,7 +1479,7 @@ route("swing", "Swing Trades", async () => {
           { key: "expected_profit", label: "Exp. profit", num: true, render: (r) => money(r.expected_profit) },
           { key: "prob_profit", label: "Chance of profit", num: true, render: (r) => pct(r.prob_profit) },
           { key: "model", label: "Model", render: (r) => r.model === "reversion" ? `reverts (½ in ${r.half_life_days ?? "?"}d)` : "trend" },
-          { key: "skill", label: "Beat naive by", num: true, sortVal: (r) => r.backtest.skill, render: (r) => `${Math.round((1 - r.backtest.skill) * 100)}%` },
+          { key: "skill", label: "Beat naive by", num: true, sortVal: (r) => 1 - r.backtest.skill, render: (r) => `${Math.round((1 - r.backtest.skill) * 100)}%` },
           { key: "data_as_of", label: "Data", render: (r) => fresh(r.data_as_of) },
           { key: "cart", label: "", render: (r) => Cart.button({ group: "swing", ...cartId(r.item_key), name: r.name, q: r.units, max: r.buy_below, from: houseOf(state.market), to: houseOf(state.market), sell: r.expected_sell, why: `sell in ${d.horizon_days}d`,
             price: r.avg_cost, ...(r.units ? { profit: r.expected_profit / r.units } : {}) }) }],
@@ -1455,9 +1508,12 @@ function removalCell(tracker, r, reasons, onDone) {
     const why = h("select", {}, Object.entries(reasons || {}).map(([k, l]) => h("option", { value: k }, l)));
     const val = h("input", { placeholder: "got back (opt.)", style: { width: "110px" }, title: "What you got back, if anything (e.g. 3s 50c): disenchant materials, vendor gold" });
     const save = h("button", { class: "primary", onclick: async () => {
+      // only what is open can come off: the toast said the number typed (999) while 40 came off (TAB-APPC-010)
+      const n = Number(qty.value);
+      if (!Number.isInteger(n) || n < 1 || n > r.qty) { toast(`Enter a whole number from 1 to ${r.qty} (what's open).`); return; }
       try {
-        await post("/api/tracker/remove", { tracker, item_id: r.item_id, quantity: Math.max(1, Math.round(+qty.value || 1)), reason: why.value, value: val.value.trim() });
-        toast(`${qty.value} × ${r.name || r.item_id} taken off the tracker`); onDone();
+        await post("/api/tracker/remove", { tracker, item_id: r.item_id, quantity: n, reason: why.value, value: val.value.trim() });
+        toast(`${n} × ${r.name || r.item_id} taken off the tracker`); onDone();
       } catch (e) { toast(e.message); }
     } }, "Remove");
     wrap.replaceChildren(h("span", { class: "row", style: { gap: "4px", flexWrap: "nowrap" } }, qty, why, val, save,
@@ -1506,7 +1562,10 @@ route("tracker", "Flip Tracker", async () => {
       out.replaceChildren(
         h("div", { class: "grid g4" },
           card(["Realised (Neutral ⇄ Faction)", actTag(), info("Units you bought at one house and sold at another: what the sale paid after the cut, minus what you paid.")],
-            h("div", { class: "kpi" }, money(c.profit)), h("div", { class: "sub" }, `${c.units} units in ${c.flips} sale(s) · ROI ${c.roi == null ? "n/a" : pct(c.roi)}`)),
+            h("div", { class: "kpi" }, money(c.profit)), h("div", { class: "sub" }, `${c.units} units in ${c.flips} sale(s) · ROI ${c.roi == null ? "n/a" : pct(c.roi)}`),
+            // same-house resales are in the Realised flips table below: their total too (TAB-APPC-011)
+            d.all && d.all.flips !== c.flips ? h("div", { class: "sub tracker-all" }, "All flips incl. same-house resales: ", money(d.all.profit),
+              ` in ${d.all.flips} sale(s) · ${d.all.wins} made money`) : null),
           card("Hit rate", h("div", { class: "kpi" }, c.flips ? pct(c.wins / c.flips) : "n/a"), h("div", { class: "sub" }, `${c.wins} of ${c.flips} made money · held ${c.avg_days_held ?? "n/a"} days on average`)),
           card(["Open positions", info("Bought, not sold yet: still in your bags, bank, mail or on the AH.")],
             h("div", { class: "kpi" }, money(d.open_cost)), h("div", { class: "sub" }, `${d.open.length} item(s) at cost`)),
@@ -1536,7 +1595,7 @@ route("tracker", "Flip Tracker", async () => {
           { key: "profit", label: "Profit (actual)", num: true, render: (r) => h("span", { class: r.profit >= 0 ? "up" : "down" }, money(r.profit), actTag()) },
           { key: "roi", label: "ROI", num: true, render: (r) => r.roi == null ? "" : pct(r.roi) },
           { key: "days_held", label: "Days held", num: true }],
-          d.flips, { id: "trackflips", sort: { key: "sold", asc: false }, empty: "No sales matched to purchases yet. Open your mailbox in game after things sell." })),
+          d.flips, { id: "trackflips", total: d.all && d.all.flips, sort: { key: "sold", asc: false }, empty: "No sales matched to purchases yet. Open your mailbox in game after things sell." })),
         removedCard(d, load),
         h("p", { class: "note" }, d.notes.join(" · ") + "."));
     } catch (e) { out.replaceChildren(errorBox(e)); }
@@ -1605,7 +1664,7 @@ route("crafttracker", "Craft Tracker", async () => {
           { key: "crafts", label: "Crafts", num: true }, { key: "units", label: "Made", num: true },
           { key: "cost", label: "Materials", num: true, render: (r) => r.cost == null ? h("span", { class: "sub" }, "unknown") : money(r.cost) },
           { key: "basis", label: "Priced from", sortVal: (r) => basis(r.basis), render: (r) => basis(r.basis) }],
-          d.batches, { id: "ctlog", sort: { key: "at", asc: false } })),
+          d.batches, { id: "ctlog", total: d.summary && d.summary.batches, sort: { key: "at", asc: false } })),
         removedCard(d, load),
         h("p", { class: "note" }, d.notes.join(" · ") + "."));
     } catch (e) { out.replaceChildren(errorBox(e)); }
@@ -1677,7 +1736,10 @@ route("detracker", "Disenchant Tracker", async () => {
         card(["Realised", actTag(), info("Materials you sold (your auction mail, after the cut), minus the cost share of what sold (by value). Actual.")],
           h("div", { class: "kpi" }, money(s.realised)), h("div", { class: "sub" }, ["profit ", deProfit(s.realised_profit), ` · ROI ${pct(s.realised_roi)}`])),
         card(["Projected", estTag(), info("Sold materials plus the unsold ones at the sell quote now after the AH cut, minus the whole cost. An estimate, not a guarantee: prices move and not everything sells.")],
-          h("div", { class: "kpi" }, money(s.value)), h("div", { class: "sub" }, ["profit ", deProfit(s.projected_profit, true), ` · ROI ${pct(s.projected_roi)}`])),
+          h("div", { class: "kpi" }, money(s.value)), h("div", { class: "sub" }, ["profit ", deProfit(s.projected_profit, true), ` · ROI ${pct(s.projected_roi)}`]),
+          // unsold materials with no price count 0 in the projection: say so (TAB-APPC-009)
+          s.unpriced ? h("div", { class: "sub de-partial", style: { color: "var(--warn)" }, title: "Materials with no sell quote at this house count 0 in the projected value, profit and ROI." },
+            `partial: ${s.unpriced} disenchant(s) have unsold materials with no price (counted as 0)`) : null),
         card(["Luck vs typical", info("What your disenchants gave (valued at the quote now) against the disenchant table's average for the same items. 1.00× = typical; small samples swing a lot.")],
           h("div", { class: "kpi" }, luck == null ? "n/a" : luck.toFixed(2) + "×"), h("div", { class: "sub" }, `${priced.reduce((a, b) => a + b.n, 0)} disenchant(s) of known items · ${d.table}`))),
       card(["30 / 60 / 90 days", info("The same totals over each period. Realised = sold (actual); projected = sold + unsold at the quote now (estimate).")],
@@ -1685,7 +1747,7 @@ route("detracker", "Disenchant Tracker", async () => {
           { key: "count", label: "Disenchants", num: true },
           { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
           { key: "realised", label: "Sold (actual)", num: true, render: (r) => money(r.realised) },
-          { key: "projected", label: "Unsold (estimate)", num: true, render: (r) => money(r.projected) },
+          { key: "projected", label: "Unsold (estimate)", num: true, render: (r) => r.unpriced ? h("span", { title: `${r.unpriced} disenchant(s) with unpriced materials: counted as 0` }, money(r.projected), " (partial)") : money(r.projected) },
           { key: "realised_profit", label: "Profit realised", num: true, render: (r) => deProfit(r.realised_profit) },
           { key: "realised_roi", label: "ROI realised", num: true, render: (r) => pct(r.realised_roi) },
           { key: "projected_profit", label: "Profit projected", num: true, render: (r) => deProfit(r.projected_profit, true) },
@@ -1776,7 +1838,10 @@ const offWords = (o) => o === 0 ? "on the day" : o < 0 ? `${-o} day${o === -1 ? 
 route("events", "Content Events", async (eid) => {
   if (!state.market) return noMarket();
   const evs = await api("/api/events");
-  const pick = +(eid || store.get("event", 0)) || (evs.find((e) => !e.recurs && e.day >= Math.floor(Date.now() / 86400000)) || evs[0] || {}).event_id;
+  // the URL's or the remembered event only while it still exists (a removed one left the page on "no such
+  // event", TAB-APPA-003); otherwise the next upcoming one
+  const known = (id) => (+id && evs.some((e) => e.event_id === +id) ? +id : 0);
+  const pick = known(eid) || known(store.get("event", 0)) || (evs.find((e) => !e.recurs && e.day >= Math.floor(Date.now() / 86400000)) || evs[0] || {}).event_id;
   store.set("event", pick);
   const list = h("div", { class: "grid g3" }, ...evs.map((e) => h("a", { href: "#/events/" + e.event_id, class: "card" + (e.event_id === pick ? " selected" : ""), style: { textDecoration: "none" } },
     h("h3", {}, e.name), h("div", { class: "sub" }, e.recurs ? (e.recurs === "dmf" ? "monthly" : "weekly") : dayDate(e.day)),
@@ -1924,8 +1989,10 @@ route("events", "Content Events", async (eid) => {
     e.preventDefault();
     try {
       const raid = cats.some((c) => c[0] === "raid_consumables" && c[1].checked);
-      await post("/api/events", { name: nm.value, date: dt.value, weekly: wk.checked, categories: cats.filter((c) => c[1].checked).map((c) => c[0]),
+      if (!raid && res.some((x) => x[1].checked)) { msg.textContent = "A resistance playbook is for raids: tick Raid consumables too, or untick the resistance."; return; }
+      const r = await post("/api/events", { name: nm.value, date: dt.value, weekly: wk.checked, categories: cats.filter((c) => c[1].checked).map((c) => c[0]),
         ...(raid && !wk.checked ? { playbooks: ["raid_general", ...res.filter((x) => x[1].checked).map((x) => x[0])] } : {}) });
+      if (r && r.event_id) store.set("event", r.event_id);          // open the event just added
       location.hash = "#/events"; render();
     } catch (err) { msg.textContent = err.message; }
   } }, h("label", {}, "Name ", nm), h("label", {}, "Date ", dt), h("label", {}, wk, " repeats weekly"),
@@ -1936,7 +2003,8 @@ route("events", "Content Events", async (eid) => {
     ...evs.filter((e) => !e.key).map((e) => h("div", { class: "row" }, h("span", {}, `${e.name} (${dayDate(e.day)})`),
       h("button", { onclick: async () => {
         if (!await confirmBox(`Remove the event "${e.name}" (${dayDate(e.day)})?`, "Remove", { title: "Remove event" })) return;
-        await saveControl(() => post(`/api/events/${e.event_id}/delete`, {}), { what: "remove event", ok: () => render(), set: () => render() });
+        await saveControl(() => post(`/api/events/${e.event_id}/delete`, {}), { what: "remove event",
+          ok: () => { if (+store.get("event", 0) === e.event_id) store.set("event", 0); location.hash = "#/events"; render(); }, set: () => render() });
       } }, "Remove"))));
   [rise, days].forEach((x) => x.addEventListener("change", load));
   load();
@@ -2146,7 +2214,8 @@ route("intel", "Market Intelligence", async () => {
         { key: "remove", label: "", render: (r) => h("button", { title: "Stop watching this item", "aria-label": "Remove " + (r.name || "item " + r.item_key) + " from the watchlist",
           onclick: async (e) => { e.stopPropagation(); try { await post("/api/watchlist/delete", { market_id: r.market_id, item_key: r.item_key }); toast("Removed from your watchlist"); render({ quiet: true }); } catch (err) { toast("Couldn't remove: " + err.message); } } }, "Remove") }],
         watch, { id: "watch", onRow: (r) => { location.hash = "#/item/" + r.item_key; }, empty: "Nothing watched yet. Open an item (search box, top) and press Watch." })),
-      card("Price alerts", table([{ key: "item_key", label: "Item" },
+      card("Price alerts", table([{ key: "name", label: "Item", render: (r) => qname(r.name, r.quality, r.item_key) },
+        { key: "market_id", label: "House", render: (r) => r.market_id === state.market ? "" : marketLabel(r.market_id) },
         { key: "direction", label: "When", render: (r) => ({ below: "price below", above: "price above", pct_under_median: "under 30-day median by", supply_below: "fewer listed than" })[r.direction] || r.direction },
         { key: "threshold", label: "Threshold", num: true, render: (r) => r.direction === "pct_under_median" ? r.threshold + "%" : r.direction === "supply_below" ? String(r.threshold) : money(r.threshold) },
         { key: "last_triggered_at", label: "Last fired", render: (r) => r.last_triggered_at ? age(r.last_triggered_at) : "never" },
@@ -2307,6 +2376,7 @@ route("flips", "Flipping Opportunities", async () => {
     store.set("flip.filters", f);
     desc.textContent = meta.strategies[f.strategy].description;
     out.replaceChildren(loading("Evaluating items…"));
+    if (moneyUnreadable(f.minProfit)) { out.replaceChildren(UNREADABLE_MONEY("minimum profit")); return; }
     try {
       const [d, real] = await Promise.all([api("/api/flips?" + mq("&strategy=" + f.strategy + "&short=" + (f.short ? 1 : 0))), realisedHistory()]);
       const riskN = { low: 0, medium: 1, high: 2 };
@@ -2364,7 +2434,7 @@ route("flips", "Flipping Opportunities", async () => {
   async function runPlan(e) {
     e.preventDefault();
     store.set("capital", { bankroll: bank.value, reserve: reserve.value, risk: risk.value });
-    saveCapital(bank.value, reserve.value);
+    saveCapital(bank.value, reserve.value, saved);
     plan.replaceChildren(loading());
     try {
       const p = await post("/api/capital-plan?" + mq(), { bankroll: bank.value || "0", reserve: reserve.value || "0", risk_tolerance: risk.value, strategy: strat.value });
@@ -2388,12 +2458,17 @@ route("flips", "Flipping Opportunities", async () => {
 });
 
 // the capital planner's amounts, kept in the app (settings capital / reserve); a failed save only says so
-function saveCapital(bankroll, reserve) {
+// `saved` (the settings the page loaded): an emptied field clears the kept amount (null), otherwise the old
+// amount came back on the next visit (TAB-APPA-017)
+function saveCapital(bankroll, reserve, saved) {
   const body = {};
   if (bankroll.trim()) body.capital = bankroll.trim();
+  else if (saved && saved.capital) body.capital = null;
   if (reserve.trim()) body.reserve = reserve.trim();
+  else if (saved && saved.reserve) body.reserve = null;
   if (!Object.keys(body).length) return Promise.resolve(undefined);
-  return saveControl(() => post("/api/settings", body), { what: "bankroll and reserve" });
+  return saveControl(() => post("/api/settings", body), { what: "bankroll and reserve",
+    ok: (x) => { if (saved && x) { saved.capital = x.capital; saved.reserve = x.reserve; } } });
 }
 function saveFlipStrategy(sel) {
   const prev = sel.dataset.saved || null;
@@ -2468,6 +2543,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
       const roi = f.minRoi === "" ? "" : String(Math.max(0, +f.minRoi) / 100);
       const cap = f.capital.trim() ? parseMoney(f.capital) : 0;
       if (f.capital.trim() && !cap) { out.replaceChildren(h("div", { class: "card empty" }, "Couldn't read the capital. Use e.g. 500g, 120g 50s or 25000 (copper).")); return; }
+      if (moneyUnreadable(f.minProfit)) { out.replaceChildren(UNREADABLE_MONEY("minimum profit")); return; }
       const sh = Math.min(100, Math.max(5, +f.share || 100)) / 100;
       const realP = realisedHistory();
       const d = await api("/api/cross-ah?" + mq("&min_roi=" + roi + (cap ? `&capital=${cap}&max_share=${sh}&dir=${f.dir}&demand=${f.demand}&min_profit=${f.minProfit ? parseMoney(f.minProfit) : 0}&quest=${f.quest}&plan_from=${f.planFrom}${f.planFrom === "cart" ? "&cv=" + cartSig() : ""}` : "")));
@@ -2553,10 +2629,10 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
           : h("button", { class: "primary", onclick: () => {
             const adds = p.rows.map((r) => { const o = d.opportunities.find((x) => x.item_key === r.item_key && x.direction === r.direction); if (!o) return null;
               const [from, to] = o.direction.split(" -> "); return { group: "cross", ...cartId(o.item_key), name: o.name, q: r.units, max: r.max_buy, from, to, sell: o.sell_unit, ...crossPrice(o) }; }).filter(Boolean);
-            Cart.addMany(adds); toast(`Added ${adds.length} item${adds.length === 1 ? "" : "s"} to the cart`);
+            const n = cartAddMany(adds); if (n) toast(addedOf(n, adds.length) + " to the cart");
           } }, "Add whole plan to cart")) : null) : null;
       out.replaceChildren(houses, questNote, planCard,
-        h("p", { class: "note" }, `${d.evaluated} items seen at both houses, ${d.opportunities.length} profitable at ${pct(d.min_roi)}+ ROI, ${rows.length} pass your filters. Cut: ${pct(d.fees.cut_rate.faction)} when selling at a faction house, ${pct(d.fees.cut_rate.neutral)} at the Neutral house. Click a row for the calculation.`),
+        h("p", { class: "note" }, `${d.evaluated} items seen at both houses, ${d.opportunities.length} profitable at ${pct(d.min_roi)}+ ROI before market impact and the deposit (the ROI column is after them, so it can be lower), ${rows.length} pass your filters. Cut: ${pct(d.fees.cut_rate.faction)} when selling at a faction house, ${pct(d.fees.cut_rate.neutral)} at the Neutral house. Click a row for the calculation.`),
         why,
         table([
           { key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) },
@@ -2774,6 +2850,14 @@ const Cart = {
   },
 };
 Cart.load();
+// Add several lines; returns how many the cart took (a refused line keeps its own reason toast). The pages'
+// "Added N items" counted what they sent, also when the cart refused every line (TAB-APPB-014).
+function cartAddMany(list) {
+  const n = list.filter((e) => Cart.put(e)).length;
+  if (n) Cart.save(false);
+  return n;
+}
+const addedOf = (n, of, what = "item") => (n < of ? `Added ${n} of ${of} ${what}s` : `Added ${n} ${what}${n === 1 ? "" : "s"}`);
 
 // where a material has to go: the crafters of the recipes it's for, and who already holds some
 function sendTo(m) {
@@ -2851,7 +2935,7 @@ function cartCard(onlyGroup) {
         : h("span", { style: { color: "var(--warn)" } }, "no capital saved: set it on Flipping → capital planner, or type an amount");
       summary = h("span", { class: "sub" }, "Spend ", money(r.spent), " of ", money(r.capital), " (", src, ")",
         r.spent < r.total ? h("span", {}, " · full cart ", money(r.total), ": lines marked part / doesn't fit get less") : " · everything fits",
-        r.house === "all" && r.houses.length > 1 ? h("span", {}, " · ", r.houses.map((x) => `${HOUSE_NAME[x.house] ?? x.house} ${moneyText(x.spent)}`).join(", ")) : null);
+        r.house === "all" && r.houses.length > 1 ? h("span", {}, " · ", r.houses.map((x) => `${x.house === "vendor" ? "Vendors" : HOUSE_NAME[x.house] ?? x.house} ${moneyText(x.spent)}`).join(", ")) : null);
     }
     return h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px", margin: "4px 0" } },
       h("label", { title: "Qty shows what your capital covers, and Send to game sends those quantities to the game (off: the full quantities). Apply to cart writes them into the cart. In game, 'Fit to my gold' divides what's left of them by your gold." }, on, " Fit to my capital"),
@@ -3030,6 +3114,14 @@ function fmtGold(c) {
   return [g ? g + "g" : "", sv ? sv + "s" : "", cc || (!g && !sv) ? cc + "c" : ""].filter(Boolean).join(" ");
 }
 
+// An amount typed but not readable ("1,5g", "-5g", "5 gold"): parseMoney gives 0 for it, which a filter
+// would silently take as "no filter" (TAB-APPB-018). A typed 0 is readable.
+function moneyUnreadable(s) {
+  const t = String(s ?? "").trim();
+  return !!t && !/^0+\s*[gsc]?$/i.test(t) && !parseMoney(t);
+}
+const UNREADABLE_MONEY = (what) => h("div", { class: "card empty", role: "status" }, `Couldn't read the ${what}. Use e.g. 5g, 12g 50s or 25000 (copper).`);
+
 function parseMoney(s) {
   s = String(s).trim();
   if (/^\d+$/.test(s)) return +s;
@@ -3157,6 +3249,9 @@ route("crafting", "Crafting Profits", async () => {
     for (const x of r.reagents) {
       if (x.unit_cost == null) continue;
       if (x.method === "crafted_cost") { out.made.push(nm(x.item_id)); continue; }
+      // your own cost (you farm it or get it cheaper): not an AH buy at 105% of that cost, which the game
+      // could never fill (TAB-APPC-019)
+      if (x.method === "user") { (out.own = out.own || []).push(nm(x.item_id)); continue; }
       const vendor = x.method === "vendor";
       out.add.push({ group: "craft", id: x.item_id, name: nm(x.item_id), q: x.quantity * n, max: vendor ? x.unit_cost : Math.ceil(x.unit_cost * 1.05),
         from: vendor ? "vendor" : here, to: "", why: `${n}× ${r.name}`.slice(0, 60) });
@@ -3166,8 +3261,11 @@ route("crafting", "Crafting Profits", async () => {
   const craftButton = (r) => {
     if (!r.complete) return "";
     return h("button", { class: "primary", style: { padding: "2px 8px" }, title: "Add this recipe's materials for the number of crafts in the toolbar", onclick: (e) => {
-      e.stopPropagation(); const c = craftEntries(r); Cart.addMany(c.add);
-      toast(`Added materials for ${Math.max(1, +crafts.value || 1)}× ${r.name}` + (c.made.length ? `. Make these yourself first: ${c.made.join(", ")}` : ""));
+      e.stopPropagation(); const c = craftEntries(r);
+      if (!c.add.length) { toast(`Nothing to buy for ${r.name}` + (c.made.length ? `. Make these yourself first: ${c.made.join(", ")}` : "") + ((c.own || []).length ? `. Your own cost: ${c.own.join(", ")}` : "")); return; }
+      if (!cartAddMany(c.add)) return;
+      toast(`Added materials for ${Math.max(1, +crafts.value || 1)}× ${r.name}` + (c.made.length ? `. Make these yourself first: ${c.made.join(", ")}` : "")
+        + ((c.own || []).length ? `. Not added (your own cost): ${c.own.join(", ")}` : ""));
     } }, "+ Cart");
   };
   const tabsEl = h("div", { class: "tabs" });
@@ -3206,9 +3304,13 @@ route("crafting", "Crafting Profits", async () => {
       { key: "break_even_unit_price", label: "Break-even", num: true, render: (r) => money(r.break_even_unit_price) },
       { key: "liquidity_units_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day of what it makes", render: (r) => r.liquidity_units_per_day ?? "n/a" },
       realisedCol((r) => real.recipes[r.recipe_id], "unit sold"),
-      { key: "cart", label: "", render: craftButton }], ofProf(data[tab]), { id: "craft." + tab, trust: true, detail: (r) => r.explain + (r.reasons.length ? "\n\nMarket flags: " + r.reasons.join("; ") : "")
+      { key: "cart", label: "", render: craftButton }], ofProf(data[tab]), { id: "craft." + tab, trust: true, detail: (r) => r.explain.replace(/ x item (\d+) @/g, (_, id) => ` x ${nm(id)} @`) + (r.reasons.length ? "\n\nMarket flags: " + r.reasons.join("; ") : "")
           + ((r.checks || []).length ? "\n\nPrice checks: " + r.checks.map((c) => c.detail).join("; ") : ""),
-        empty: tab === "incomplete" ? "Every recipe is fully priced." : "No recipes in this list. Recipes come from your characters' profession windows (addon)." }));
+        // a tab that is empty because every recipe lacks a price says so, not "open your profession windows"
+        // (TAB-APPC-013)
+        empty: tab === "incomplete" ? "Every recipe is fully priced."
+          : (ofProf(data.incomplete || []).length ? `No priced recipes in this list: ${ofProf(data.incomplete).length} recipe(s) are missing prices (stale or unscanned): see the Missing prices tab.`
+            : "No recipes in this list. Recipes come from your characters' profession windows (addon).") }));
   }
   // the raid badge: what it makes is in an upcoming event's playbook, else one of its materials is
   function craftEventPill(r) {
@@ -3423,8 +3525,9 @@ route("planner", "Profession Planner", async () => {
         const adds = d.shopping.filter((m) => m.source !== "craft it" && Math.max(0, m.buy - (m.have || 0)) > 0).map((m) => ({
           group: "craft", id: m.item_id, name: m.name, q: Math.max(0, m.buy - (m.have || 0)), max: m.unit || 1,
           from: m.source === "vendor" ? "vendor" : here, to: "", why: `${prof.value} ${d.current}→${target.value}` }));
-        Cart.addMany(adds);
-        toast(adds.length ? `${adds.length} materials added to the cart (Crafting materials).` : "Nothing to buy: you have it all.");
+        const took = adds.length ? cartAddMany(adds) : 0;
+        if (!adds.length) toast("Nothing to buy: you have it all.");
+        else if (took) toast(`${took}${took < adds.length ? " of " + adds.length : ""} materials added to the cart (Crafting materials).`);
       };
       out.replaceChildren(
         h("div", { class: "grid g4" },
@@ -3464,8 +3567,9 @@ route("planner", "Profession Planner", async () => {
         d.excluded.length ? card(["Left out", info("Recipes the planner couldn't use. Recipe items that aren't on the AH (drops, quests, limited vendors) are left out because their cost can't be known; materials with no price leave their recipe out rather than counting them as free.")],
           table([{ key: "name", label: "Recipe" }, { key: "why", label: "Why" },
             { key: "x", label: "", render: (e) => e.why === "you removed it" ? h("button", { onclick: () => { removed.delete(e.recipe_id); load(); } }, "Put back") : "" }], d.excluded, { id: "lvlexcl" })) : null,
-        card(["Recipe colours", info("If the game shows different colours for a recipe than the database, enter them here with the recipe's spell id (hover a route row's recipe to see it). They replace the database's colours for planning.")],
-          h("form", { class: "inline", onsubmit: saveBands }, rid, ...band, h("button", {}, "Save"))));
+        card(["Recipe colours", info("If the game shows different colours for a recipe than the database, enter them here with the recipe's spell id (hover a route row's recipe to see it). They replace the database's colours for planning. Leave all four empty and Save to go back to the database's.")],
+          h("form", { class: "inline", onsubmit: saveBands }, rid, ...band, h("button", {}, "Save"),
+            h("button", { type: "button", title: "Remove your colours for this recipe: the database's come back", onclick: (e) => { band.forEach((b) => { b.value = ""; }); saveBands(e); } }, "Reset to database"))));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
   const USED = { vendor: "vendor", ah: "AH", de: "disenchant" };
@@ -3509,7 +3613,13 @@ route("planner", "Profession Planner", async () => {
   const band = ["orange", "yellow", "green", "grey"].map((k) => h("input", { type: "number", placeholder: k, style: { width: "80px" } }));
   async function saveBands(e) {
     e.preventDefault();
-    try { await post(`/api/recipes/${rid.value}/bands`, { orange: band[0].value, yellow: band[1].value, green: band[2].value, grey: band[3].value }); load(); }
+    if (!String(rid.value).trim()) { toast("Enter the recipe (spell) id first."); return; }
+    try {
+      const r = await post(`/api/recipes/${rid.value}/bands`, { orange: band[0].value, yellow: band[1].value, green: band[2].value, grey: band[3].value });
+      // say what happened (TAB-APPC-015): saved, or every field empty = back to the recipe database's colours
+      toast(r.reset ? `Recipe ${rid.value}: your colours removed${r.bands ? ` (back to ${r.bands.join(" / ")})` : ""}.` : `Recipe ${rid.value}: colours saved (${band.map((b) => b.value).join(" / ")}).`);
+      load();
+    }
     catch (err) { toast(err.message); }
   }
   [ch, prof, credit, knownOnly, objective].forEach((x) => x.addEventListener("change", () => { if (x === ch || x === prof) current.value = ""; load(); }));
@@ -3620,7 +3730,7 @@ route("routes", "Farming Routes", async () => {
     if (!sync) return "Downloading positions from Everloot starts about a minute after Gold Intel starts.";
     const done = sync.total ? ` ${Math.min(100, Math.round(100 * sync.offset / sync.total))}% (${sync.offset.toLocaleString()} of ${sync.total.toLocaleString()} records)` : "";
     return sync.state === "complete" ? `Everloot positions up to date (last full pass ${age(sync.finished_at)}).`
-      : `Downloading positions from Everloot:${done}. ${sync.message || "Runs hourly."}${ev.has_key ? "" : " A free Everloot API key (EVERLOOT_API_KEY in settings.env) makes this much faster."}`;
+      : `Downloading positions from Everloot${done ? ":" + done : ""}. ${/^Everloot unavailable \(/.test(sync.message || "") ? "Everloot unreachable right now; retrying next hour." : sync.message || "Runs hourly."}${ev.has_key ? "" : " A free Everloot API key (EVERLOOT_API_KEY in settings.env) makes this much faster."}`;
   };
   const syncBtn = ev && ev.enabled ? h("button", { onclick: async (e) => { e.target.disabled = true; try { await post("/api/everloot/sync", {}); toast("Everloot sync started."); } catch (err) { toast(err.message); } } }, "Sync now") : null;
   const sourcesCard = card(["Where positions come from", info("Positions are never invented. Everloot: player-reported mob and node sightings (CC BY-SA 4.0). Your addon (0.4.0+): where you stood when you looted a node or mob.")],
@@ -3950,7 +4060,7 @@ route("characters", "Characters", async () => {
         w ? h("div", { title: basisLine(w.by_basis) }, h("div", { class: "kpi", style: { fontSize: "16px" } }, inv.length ? money(w.stock_value) : money(null)), h("div", { class: "sub" }, "stock at market", w.unpriced_rows ? ` · ${w.unpriced_rows} unpriced` : "")) : null,
         w ? h("div", {}, h("div", { class: "kpi", style: { fontSize: "16px" } }, money(w.net_worth)), h("div", { class: "sub" }, w.net_worth === null ? "net worth: no gold or bags seen yet" : w.gold_known ? "net worth (gold + stock)" : "net worth (stock only: gold not seen yet)")) : null),
       h("div", { class: "sub" }, `${c.known_recipes} known recipes · ${c.sessions} farming sessions · 30-day net `, money(c.income_30d)),
-      table([{ key: "name", label: "Profession" }, { key: "skill", label: "Skill", num: true, render: (p) => `${p.skill} / ${p.max_skill}` }, { key: "observed_at", label: "Seen", render: (p) => age(p.observed_at) }], c.professions, { id: "prof" + c.character_id, empty: "No professions recorded." }),
+      table([{ key: "name", label: "Profession" }, { key: "skill", label: "Skill", num: true, render: (p) => `${p.skill} / ${p.max_skill}` }, { key: "observed_at", label: "Seen", render: (p) => p.observed_at > 1e11 ? age(p.observed_at) : "unknown" }], c.professions, { id: "prof" + c.character_id, empty: "No professions recorded." }),
       h("details", {}, h("summary", {}, `Inventory (${inv.length} item types${w && inv.length ? ", worth " + moneyText(w.stock_value) + (w.unpriced_rows ? ` + ${w.unpriced_rows} unpriced` : "") : ""})`),
         table([{ key: "location", label: "Where" },
           { key: "name", label: "Item", sortVal: (r) => r.name || "", render: (r) => h("a", { href: "#/item/" + r.item_id }, qname(r.name, r.quality, String(r.item_id))) },
@@ -4020,23 +4130,27 @@ route("advisor", "AI Gold Advisor", async () => {
   if (conv) {
     try { for (const m of await api("/api/advisor/history?conversation_id=" + conv)) if (m.role !== "tool") addMsg(m.role, m.content); } catch { /* new conversation */ }
   }
+  let asking = false;           // one question at a time: two in flight started two conversations (TAB-APPA-020)
+  const askBtn = h("button", { class: "primary" }, "Ask");
   async function send(e) {
     e && e.preventDefault();
-    const text = box.value.trim(); if (!text) return;
+    const text = box.value.trim(); if (!text || asking) return;
+    asking = true; askBtn.disabled = true;
     box.value = ""; addMsg("user", text);
     store.set("adv.char", ch.value); store.set("adv.profile", prof.value);
     const wait = h("div", { class: "loading" }, "Analysing your data…"); log.append(wait);
     try {
       const r = await post("/api/advisor/chat", { message: text, conversation_id: conv, character_id: ch.value || null, market_id: state.market || null, profile: prof.value });
       conv = r.conversation_id; store.set("adv.conv", conv); wait.remove();
-      addMsg("assistant", r.answer, `${r.mode === "llm" ? "AI model" : r.mode === "llm_context" ? "AI model (data fetched by Gold Intel)" : r.mode === "rule_based_fallback" ? "AI model unavailable — answered from data (see Settings → AI model)" : "Rule-based (no AI model configured)"} · tools: ${r.tool_calls.map((t) => t.name).join(", ") || "none"}${r.grounding.unverified.length ? ` · ${r.grounding.unverified.length} unverified amount(s)` : " · all amounts checked against your data"}${r.grounding.removed_suggestions ? ` · ${r.grounding.removed_suggestions} unsupported suggestion(s) removed` : ""}`);
+      addMsg("assistant", r.answer, `${r.mode === "llm" ? "AI model" : r.mode === "llm_context" ? "AI model (data fetched by Gold Intel)" : r.mode === "rule_based_fallback" ? `AI model unavailable${r.ai_note ? " (" + r.ai_note + ")" : ""} — answered from data (see Settings → AI model)` : "Rule-based (no AI model configured)"} · tools: ${r.tool_calls.map((t) => t.name).join(", ") || "none"}${r.grounding.unverified.length ? ` · ${r.grounding.unverified.length} unverified amount(s)` : " · all amounts checked against your data"}${r.grounding.removed_suggestions ? ` · ${r.grounding.removed_suggestions} unsupported suggestion(s) removed` : ""}`);
     } catch (err) { wait.remove(); addMsg("assistant", "Error: " + err.message); }
+    finally { asking = false; askBtn.disabled = false; }
   }
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) send(e); });
   return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Investment profile", prof),
     h("button", { onclick: () => { conv = null; store.set("adv.conv", null); log.replaceChildren(); } }, "New conversation")),
     h("p", { class: "note" }, "Choose a free local model (Ollama) or an API model in Settings → AI model. The advisor reads only your imported data through tools. Every gold amount in an answer is checked against your data. If the model invents a price, it's asked to fix it, and suggestions that still rely on invented prices are removed."),
-    log, h("form", { onsubmit: send }, box, h("div", { class: "row", style: { marginTop: "6px" } }, h("button", { class: "primary" }, "Ask"))));
+    log, h("form", { onsubmit: send }, box, h("div", { class: "row", style: { marginTop: "6px" } }, askBtn)));
 });
 
 // ── 5c. Profession Shuffles ──────────────────────────────────────────────────
@@ -4157,8 +4271,8 @@ route("shuffles", "Profession Shuffles", async () => {
           { key: "sells", label: "You end up selling", render: (r) => r.sells.map((x) => `${(Math.round(x.qty * n * 10) / 10).toLocaleString()} ${nm(x.item)}${x.demand_per_day ? ` (~${x.demand_per_day}/d)` : ""}`).join(", ") },
           { key: "cart", label: "", render: (r) => h("button", { class: "primary", style: { padding: "2px 8px" }, title: `Add what this shuffle buys for a batch of ${n}`, onclick: (e) => {
               e.stopPropagation(); const b = shuffleBuys(r, n); if (!b.length) return toast("This result has no shopping list: refresh the page (the app may be older than this page)");
-              Cart.addMany(b); const inter = (r.crafts || []).filter((c) => c.intermediate).length;
-              toast(`Added ${b.length} item${b.length === 1 ? "" : "s"} for ${n} ${nm(r.start_item)}${inter ? `, incl. materials for ${inter} intermediate craft${inter === 1 ? "" : "s"}` : ""}`); } }, "+ Cart") }],
+              const took = cartAddMany(b); const inter = (r.crafts || []).filter((c) => c.intermediate).length;
+              if (took) toast(`${addedOf(took, b.length)} for ${n} ${nm(r.start_item)}${inter ? `, incl. materials for ${inter} intermediate craft${inter === 1 ? "" : "s"}` : ""}`); } }, "+ Cart") }],
           d.shuffles.filter((r) => (!multiOnly.checked || r.steps > 1) && demandRank(r.demand) >= ({ any: -2, known: 0, low: 1, medium: 2, high: 3 }[f.demand || "any"])),
           { id: "shuffles", trust: true, sort: { key: "profit_per_run", asc: false },
             detail: (r) => [`For ${n} ${nm(r.start_item)} bought at ${moneyText(r.buy.value)} each (${KIND[r.buy.kind]}${r.buy.basis ? ", " + r.buy.basis : ""}) = ${moneyText(r.buy.value * n)}:`,
@@ -4269,7 +4383,7 @@ route("vendorflips", "Vendor Flips", async () => {
         { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
         { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
         { key: "roi", label: "ROI", num: true, render: (r) => r.roi === null ? "n/a" : pct(r.roi) },
-        { key: "cart", label: "", render: (r) => Cart.button({ group: "vendor", id: r.item_id, name: r.name, q: r.units, max: r.max_unit, from: houseOf(state.market), to: "vendor", sell: r.vendor_sell }) }],
+        { key: "cart", label: "", render: (r) => Cart.button({ group: "vendor", id: r.item_id, name: r.name, q: r.units, max: Math.ceil(r.max_unit), from: houseOf(state.market), to: "vendor", sell: r.vendor_sell }) }],
         d.ah_to_vendor, { id: "tovendor", trust: true, sort: { key: "profit", asc: false }, empty: "Nothing listed below vendor price in the latest scan." })),
     card(["Buy from a vendor, sell on the AH", info(`Unlimited-stock vendor items that actually sell on the AH for more than they cost after the ${pct(d.cut_rate)} cut. Sell price = what the item left the AH at over the last 7 days (auctions bought, or cancelled, between hourly snapshots), never above today's asking price. Vendor prices come from the addon (open merchants) or Everloot.`)],
       table([
@@ -4361,7 +4475,7 @@ route("myauctions", "My Auctions", async () => {
   if (!d.auctions.length) return h("div", { class: "card empty" }, "No auctions recorded yet. " + d.note);
   const chars = [...new Set(d.auctions.map((a) => a.character))];
   const who = h("select", {}, h("option", { value: "" }, "All characters"), chars.map((c) => h("option", { value: c }, c)));
-  const only = h("select", {}, [["", "All"], ["undercut", "Undercut only"], ["active", "Active"], ["sold", "Sold (in the mailbox)"]].map(([v, l]) => h("option", { value: v }, l)));
+  const only = h("select", {}, [["", "All"], ["undercut", "Undercut only"], ["active", "Active"], ["ended", "Ended"], ["sold", "Sold (in the mailbox)"]].map(([v, l]) => h("option", { value: v }, l)));
   const tbl = h("div");
   function paint() {
     const rows = d.auctions.filter((a) => (!who.value || a.character === who.value)
@@ -4379,7 +4493,7 @@ route("myauctions", "My Auctions", async () => {
         : h("span", { class: "pill" }, "cheapest") },
       { key: "units_ahead", label: "Units cheaper", num: true },
       { key: "time_left_h", label: "Time left", num: true, render: (r) => r.time_left_h == null ? "" : r.time_left_h + " h" },
-      { key: "net", label: "Pays (after cut)", num: true, tip: "Sold: what the sale paid (actual). Active: what it pays if it sells at your price (estimate).", render: (r) => h("span", {}, money(r.net), r.status === "sold" ? actTag("sold") : estTag("est")) },
+      { key: "net", label: "Pays (after cut)", num: true, tip: "Sold: what the sale paid (actual). Active: what it pays if it sells at your price (estimate).", render: (r) => r.net == null ? money(r.net) : h("span", {}, money(r.net), r.status === "sold" ? actTag("sold") : estTag("est")) },
       { key: "cost_each", label: "Paid each", num: true, render: (r) => money(r.cost_each) },
       { key: "expected_profit", label: "Profit (sold: actual · active: expected)", num: true, render: (r) => r.expected_profit == null ? "" : h("span", { class: r.expected_profit >= 0 ? "up" : "down" }, money(r.expected_profit), r.status === "sold" ? actTag() : estTag("est")) },
       { key: "deposit_risk", label: "Deposit*", num: true, tip: "Expected deposit cost: this listing's deposit is lost if it expires, and each relist pays another (taken off Expected profit)", sortVal: (r) => r.deposit_risk && r.deposit_risk.known ? r.deposit_risk.cost : -1, render: (r) => r.status === "sold" ? "" : depositCell(r.deposit_risk) },
@@ -4507,6 +4621,7 @@ route("upgrades", "Upgrades for you", async () => {
     store.set("up.slot", slot.value); store.set("up.max", maxPrice.value); store.set("up.disc", discOnly.checked);
     store.set("up.neutral", neutral.checked); store.set("up.ahead", +ahead.value); store.set("up.house", house.value);
     out.replaceChildren(loading("Comparing AH gear with what you wear…"));
+    if (moneyUnreadable(maxPrice.value)) { out.replaceChildren(UNREADABLE_MONEY("max price")); return; }
     const mp = maxPrice.value.trim() ? parseMoney(maxPrice.value) : null;
     const qs = new URLSearchParams({ character_id: charSel.value || store.get("up.char", ""), slot: slot.value, neutral: neutral.checked ? 1 : 0,
       discount_only: discOnly.checked ? 1 : 0, level_ahead: ahead.value, ...(mp ? { max_price: mp } : {}), ...(house.value === "top" && state.market ? { market: state.market } : {}) });
@@ -4890,7 +5005,7 @@ function notifyCard() {
       chk("buy_signals", "BUY signals"), chk("price_alerts", "My price alerts"), chk("vendor_flips", "Vendor flips"),
       chk("undercuts", "My auctions undercut (once per auction each time it happens)"),
       h("label", { style: { display: "flex", gap: "6px", alignItems: "center" } }, "Minimum vendor-flip profit", minp),
-      h("button", { onclick: async () => { try { const r = await post("/api/deals/test", {}); toast(r.sent.length ? "Sent to: " + r.sent.join(", ") : "Nothing sent — enable a channel first."); }
+      h("button", { onclick: async () => { try { const r = await post("/api/deals/test", {}); toast([r.sent.length ? "Sent to: " + r.sent.join(", ") + "." : "", (r.failed || []).join(". "), !r.sent.length && !(r.failed || []).length ? "Nothing sent — enable a channel first." : ""].filter(Boolean).join(" ")); }
         catch (e) { toast("Test not sent: " + e.message); } } }, "Send a test"));
   })().catch((e) => body.replaceChildren(errorBox(e)));
   return card(["Notifications", info("Each deal is announced once. Discord: in your server, Channel settings → Integrations → Webhooks → New webhook → Copy URL, then paste it under API keys.")], body);
@@ -5117,7 +5232,7 @@ function aiCard(settings) {
       // GB-109: backups made before the purge still hold the names; deleting them is a separate, confirmed choice
       p.backups_with_names ? h("p", {}, `${p.backups_with_names} backup(s) made before you forgot the names still contain them. `,
         h("button", { type: "button", onclick: async () => {
-          if (!confirm(`Delete every backup made before now (${p.backups_with_names} or more)? You can't restore them afterwards. A new backup is made by the next daily run or Settings -> Back up now.`)) return;
+          if (!await confirmBox(`Delete every backup made before now (${p.backups_with_names} or more)? You can't restore them afterwards. A new backup is made by the next daily run or Settings -> Back up now.`, "Delete backups", { title: "Delete old backups" })) return;
           await saveControl(() => post("/api/privacy/purge-names", { purge_backups: true, confirm: true }), { what: "delete backups",
             ok: (x) => paintPrivacy(x), set: (x) => paintPrivacy(x || p), reload: () => api("/api/privacy") });
         } }, "Also delete backups older than now")) : null);
@@ -5234,11 +5349,11 @@ function hubCard() {
     body.replaceChildren(
       stale ? h("div", { class: "note warn" }, `The shared data is ${age(last.manifest_at).replace(" ago", "")} old (over 2 h): the repo's last run is late. Prices on every page are from then; Check now looks again.`) : null,
       h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } }, pill, input,
-        h("button", { class: "primary", disabled: st.from_env, onclick: () => {
+        h("button", { class: "primary", disabled: st.from_env, onclick: async () => {
           // a different repo is trusted for every price, item name and recipe: say so and ask first
           const repo = input.value.trim(), payload = { repo, enabled: true, sync_now: true };
           if (repo && repo !== (st.repo || "") && repo !== st.default_repo) {
-            if (!confirm(`Use ${repo} as your data repo?\n\nGold Intel will import its prices, item names, vendor prices and recipes, and they reach your deals, cart and in-game buy limits. Only use a repo you trust.`)) return;
+            if (!await confirmBox(`Use ${repo} as your data repo?\n\nGold Intel will import its prices, item names, vendor prices and recipes, and they reach your deals, cart and in-game buy limits. Only use a repo you trust.`, "Use this repo", { title: "Change data repo" })) return;
             payload.confirm = true;
           }
           act(payload, "Saving and checking…");
@@ -5490,6 +5605,7 @@ route("settings", "Settings & Data", async () => {
     } catch (err) { msg.textContent = "Import failed: " + err.message; }
   }
   const tok = h("input", { type: "password", placeholder: "only if the server requires one", value: store.get("token", "") });
+  const tmsg = h("span", { class: "note" });             // the token card's own message (TAB-APPA-007)
   return h("div", { class: "grid" },
     h("div", { class: "grid g2" },
       card("Your realm type", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault();
@@ -5510,7 +5626,7 @@ route("settings", "Settings & Data", async () => {
         (st.recent_rejections || []).length ? h("div", {}, h("h4", {}, "Rows imports refused (last 7 days)"),
           table([{ key: "reason", label: "Why" }, { key: "n", label: "Rows", num: true }, { key: "last_at", label: "Latest", render: (r) => age(r.last_at) }],
             st.recent_rejections, { id: "dq-rej" })) : null),
-      card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); msg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save")),
+      card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); tmsg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save"), tmsg),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),
     appUpdateCard(), speedCard(),
     addonDataCard(),

@@ -1,6 +1,7 @@
 """Services: flipping, swing, shuffles, vendor flips, disenchanting, capital and the scorecard (split out of services.py, GI-057). Part of the Services facade."""
 from __future__ import annotations
 
+import re
 
 from ..config import FEES   # the one fee model (config.py); services.FEES stays importable
 from ..fees import cut_rate
@@ -12,6 +13,25 @@ from ..models import exact_unit, split_item_key
 
 from ._common import (AH_TO_VENDOR_MIN_C, AH_TO_VENDOR_MIN_ROI, DEPOSIT_NOTE, ServicesPart, _ah_deposit, _copy_trust, _trust_rows, shared)
 
+
+
+# One line per kind of reason in "Why items were skipped": each item's own numbers (its price, volatility,
+# confidence, demand) made every item its own reason, so the top 6 were six prices (TAB-APPB-004).
+_REASON_GROUPS = (
+    (re.compile(r"^no listings at or below .*"), "no listings at or below the buy price"),
+    (re.compile(r"^volatility \d[\d.]* > .*"), "volatility above the strategy's limit"),
+    (re.compile(r"^confidence [\d.]+ < [\d.]+(.*)$"), r"confidence below the strategy's minimum\1"),
+    (re.compile(r"^needs (\d+)\+ days of history.*"), r"needs \1+ days of history"),
+    (re.compile(r"^demand too low to sell within ([\d.]+) days.*"), r"demand too low to sell within \1 days"),
+)
+
+
+def reason_group(why: str) -> str:
+    w = re.sub(r"\s*\((have|cheapest)[^)]*\)", "", why)
+    for rx, repl in _REASON_GROUPS:
+        if rx.match(w):
+            return rx.sub(repl, w)
+    return w
 
 class FlipsMixin(ServicesPart):
     def swing(self, market_id: str, horizon: int = 3, limit: int = 150, min_prob: float = 0.6,
@@ -222,6 +242,23 @@ class FlipsMixin(ServicesPart):
             m["name"] = names_cache.get(str(m["item_id"]))
         return d
 
+    def disenchant_none_reason(self, item_id: int, table=None) -> str | None:
+        """Why disenchant_value gave nothing for an item that is a disenchantable kind (green+ weapon or
+        armour): no item level, no band for its level, or no price for its materials. None for any other
+        item (the tooltip and the Item page say the same thing, TAB-APPA-010)."""
+        from ..disenchanting.rates import rated_table_for
+        from ..market.disenchant import DE_CLASSES, DE_QUALITIES, disenchantable_kind
+        info = self.repo.items([item_id]).get(item_id) or {}
+        cls, q = info.get("class_id"), info.get("quality")
+        if cls not in DE_CLASSES or q not in DE_QUALITIES or not disenchantable_kind(cls, info.get("subclass_id")):
+            return None
+        if not info.get("item_level"):
+            return "item level unknown: can't tell what it disenchants into"
+        table = table if table is not None else rated_table_for(self.repo)
+        if not table.band(info):
+            return "no disenchant table covers its item level"
+        return "no price for its materials"
+
     def disenchant_finder(self, market_id: str, min_roi: float = 0.10, limit: int = 200) -> dict:
         """Weapons and armour on the AH worth buying to disenchant: the cheapest listings vs the average
         value of what disenchanting gives (materials sold at their market value, after the cut)."""
@@ -310,7 +347,6 @@ class FlipsMixin(ServicesPart):
     def flips(self, market_id: str, strategy: str = "balanced", limit_items: int = 400,
               short_history: bool | None = None) -> dict:
         """short_history None = the saved choice (Flipping page toggle; the addon's Deals tab follows it)."""
-        import re
         from collections import Counter
         if not isinstance(strategy, str) or strategy not in STRATEGIES:     # was a KeyError (SVC-010 / GB-114)
             raise ValueError(f"unknown strategy {strategy!r}; one of {', '.join(STRATEGIES)}")
@@ -359,7 +395,7 @@ class FlipsMixin(ServicesPart):
                                                           o.expected_resale_unit, o.units_available))
                 else:
                     for w in why[:1]:
-                        reasons[re.sub(r"\s*\((have|cheapest)[^)]*\)", "", w)] += 1
+                        reasons[reason_group(w)] += 1
                 s = signal_for(a, flip=o)
                 if s.signal != "WATCH" or a.live:
                     sq = model.sell_price(k)

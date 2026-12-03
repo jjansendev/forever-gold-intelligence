@@ -238,11 +238,15 @@ def _err(result) -> str:
     return redact(e.decode("utf-8", "replace") if isinstance(e, bytes) else str(e)).strip()[:200]
 
 
-def notify(repo, deals: list[dict], *, runner=subprocess.run, poster=None) -> list[str]:
+def notify(repo, deals: list[dict], *, runner=subprocess.run, poster=None,
+           failed: list[str] | None = None) -> list[str]:
+    """Send `deals` on every enabled channel; returns the channels that sent. `failed`, if given, gets a
+    plain reason for each enabled channel that didn't (the Settings "Send a test" says why, TAB-APPA-014)."""
     cfg = settings(repo)
     if not deals or not cfg["enabled"]:
         return []
-    sent = []
+    sent: list[str] = []
+    failed = [] if failed is None else failed
     head = deals[0]["title"] if len(deals) == 1 else f"{len(deals)} new deals"
     body = deals[0]["detail"] if len(deals) == 1 else "; ".join(d["title"] for d in deals[:4])
     if cfg["mac"] and sys.platform == "darwin":
@@ -255,8 +259,12 @@ def notify(repo, deals: list[dict], *, runner=subprocess.run, poster=None) -> li
                 sent.append("mac")
             else:
                 log.warning("mac notification failed: osascript exit %s: %s", r.returncode, _err(r))
+                failed.append("Desktop notification failed (osascript; see the log)")
         except (OSError, subprocess.SubprocessError) as e:
             log.warning("mac notification failed: %s", e)
+            failed.append("Desktop notification failed (osascript; see the log)")
+    if cfg["mac"] and sys.platform not in ("darwin", "win32"):
+        failed.append("Desktop notifications aren't supported on this system (macOS and Windows only)")
     if cfg["mac"] and sys.platform == "win32":
         try:
             r = runner(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
@@ -266,8 +274,10 @@ def notify(repo, deals: list[dict], *, runner=subprocess.run, poster=None) -> li
                 sent.append("windows")
             else:
                 log.warning("windows notification failed: PowerShell exit %s: %s", r.returncode, _err(r))
+                failed.append("Desktop notification failed (PowerShell; see the log)")
         except (OSError, subprocess.SubprocessError) as e:
             log.warning("windows notification failed: %s", e)
+            failed.append("Desktop notification failed (PowerShell; see the log)")
     hook = os.environ.get("DISCORD_WEBHOOK_URL")
     if cfg["discord"] and hook and hook.startswith("https://discord.com/api/webhooks/"):
         text = "\n".join(f"**{d['title']}** — {d['detail']}" for d in deals[:10])
@@ -284,6 +294,9 @@ def notify(repo, deals: list[dict], *, runner=subprocess.run, poster=None) -> li
         except Exception as e:  # noqa: BLE001
             from .logsetup import redact
             log.warning("discord webhook failed: %s", redact(str(e)))   # never the URL's token (GI-085)
+            failed.append("Discord webhook failed (see the log)")
+    elif cfg["discord"]:
+        failed.append("Discord is on but DISCORD_WEBHOOK_URL isn't set to a Discord webhook")
     for d in deals:
         repo.conn.execute("UPDATE deal_alert SET notified=? WHERE alert_key=?", (",".join(sent), d["alert_key"]))
     repo.commit()

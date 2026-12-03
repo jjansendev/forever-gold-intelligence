@@ -1,9 +1,10 @@
 """Inventory health: where your gold is stuck.
 
 - Days of cover: what you hold of an item (bags, bank, mail, your auctions; every character, latest
-  record per place) divided by the house's sizing demand (units sold a day, the LOW end of the 80%
-  range, market/demand.py). "At your share" divides by 25% of that, the share of sales the rest of the
-  app assumes you capture against other sellers. Over 30 days at your share = overstocked.
+  record per place; only characters that can sell at the house, as My Items) divided by the house's
+  sizing demand (units sold a day, the LOW end of the 80% range, market/demand.py). "At your share"
+  divides by your share of those sales (measured where you have sales, else 25%, market/demand.share),
+  as the rest of the app does. Over 30 days at your share = overstocked.
 - Aged stock: open positions of the Flip Tracker (bought on the AH, not sold) and the Craft Tracker
   (crafted, not sold), with how long you've held them. Over 14 days = aged.
 - Return per strategy: realised results from the trackers over the window: same-house flips
@@ -14,22 +15,25 @@ neither are counted but not valued. Nothing is estimated where the data is missi
 """
 from __future__ import annotations
 
-from .market.demand import estimate_market, sizing
+from .market.demand import estimate_market, share, sizing
 from .market.history import epoch_day
 
 DAY_MS = 86_400_000
-SHARE = 0.25            # your share of a house's sales (as in flips, cross-AH, My Items)
+SHARE = 0.25            # the default share of a house's sales (market/demand.DEFAULT_SHARE) when yours isn't measured
 OVERSTOCK_DAYS = 30
 AGED_DAYS = 14
 
 
-def _stock(repo) -> dict[int, dict]:
+def _stock(repo, here: set[int] | None = None) -> dict[int, dict]:
+    """What you hold; `here`: only these characters (the ones that can sell at the house, as My Items)."""
     out: dict[int, dict] = {}
     for r in repo.query(
-            """SELECT s.item_id, s.location, s.quantity, s.observed_at FROM inventory_snapshot s
+            """SELECT s.character_id, s.item_id, s.location, s.quantity, s.observed_at FROM inventory_snapshot s
                JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
                      GROUP BY character_id, location) m
                  ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at"""):
+        if here is not None and int(r["character_id"]) not in here:
+            continue
         e = out.setdefault(r["item_id"], {"qty": 0, "on_ah": 0, "observed_at": 0})
         e["qty"] += r["quantity"]
         e["observed_at"] = max(e["observed_at"], r["observed_at"])
@@ -79,7 +83,9 @@ def inventory_health(svc, market_id: str | None, days: int = 90) -> dict:
     from .flipping.tracker import track as flip_track
     repo, now = svc.repo, svc.clock()
     today = epoch_day(now)
-    stock = _stock(repo)
+    # only characters that can sell at this house, as My Items (GB-176); an Alliance alt's herbs aren't
+    # stock at the Horde house (TAB-APPB-015)
+    stock = _stock(repo, svc.characters_at(market_id) if market_id else None)
     ids = sorted(stock)
     info = repo.items(ids) if ids else {}
     prices = _prices(repo, market_id, ids, today)
@@ -95,7 +101,7 @@ def inventory_health(svc, market_id: str | None, days: int = 90) -> dict:
         d = demand.get(str(iid))
         dpd = sizing(d)
         cover = round(s["qty"] / dpd, 1) if dpd else None
-        cover_you = round(s["qty"] / (dpd * SHARE), 1) if dpd else None
+        cover_you = round(s["qty"] / (dpd * share(d)), 1) if dpd else None     # your measured share, as My Items
         items.append({"item_id": iid, "name": it.get("name"), "quality": it.get("quality"), "qty": s["qty"],
                       "on_ah": s["on_ah"], "held_recorded_at": s["observed_at"],
                       "unit_value": unit, "value_basis": basis, "price_day": p["day"] if p else None,
@@ -156,8 +162,10 @@ def inventory_health(svc, market_id: str | None, days: int = 90) -> dict:
                     "open_cost": sum(a["cost"] or 0 for a in aged),
                     "held_recorded_at": max((s["observed_at"] for s in stock.values()), default=None)},
         "notes": [f"days of cover = what you hold ÷ the house's sizing demand (low end of its 80% range); 'at your "
-                  f"share' assumes you get {SHARE:.0%} of those sales; over {OVERSTOCK_DAYS} days at your share = overstocked",
-                  "values: the house's latest daily market value (last 30 days), else the vendor price",
+                  f"share' uses your measured share of those sales where you have sales, else {SHARE:.0%}; over {OVERSTOCK_DAYS} days at your share = overstocked",
+                  "values: the house's latest daily market value (last 30 days; date shown), else the vendor price. "
+                  "My Items values at the current market value, so the two can differ",
+                  "what you hold: characters that can sell at this house (realm and faction), as My Items",
                   f"aged stock: Flip and Craft Tracker positions not sold yet; over {AGED_DAYS} days = aged",
                   f"returns: realised over the last {days} days from your auction mail and the removals you entered "
                   "in the trackers (vendored, disenchanted: what you got back minus what the units cost)"],

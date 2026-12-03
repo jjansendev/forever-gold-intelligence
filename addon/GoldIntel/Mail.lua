@@ -69,7 +69,17 @@ local function store(c, _, rec)
   rec.list = nil
   rec.rt = ns.now()                     -- when recorded (for clean-up after the app imported it)
   table.insert(list, rec)
-  while #list > MAX do table.remove(list, 1) end
+  -- over the cap the oldest go, counted and said once per session like every other cap (TAB-GAMEB-009)
+  local dropped = 0
+  while #list > MAX do table.remove(list, 1); dropped = dropped + 1 end
+  if dropped > 0 then
+    if ns.noteCapped then ns.noteCapped("mail", dropped) end
+    if not ns.mailCapSaid then
+      ns.mailCapSaid = true
+      ns.print(string.format("Mail: over %d unimported records on this character, so the oldest are dropped. " ..
+        "Save with the app running (/reload) to keep them.", MAX))
+    end
+  end
   return true
 end
 

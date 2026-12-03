@@ -496,7 +496,9 @@ function ns.refreshRoutePage(p)
     p.list:SetRows({})
     return
   end
-  p.name:SetText((r.name ~= "" and r.name or r.zone) .. (r.zone ~= "" and r.name ~= r.zone and (ui.hex(C.muted) .. "  ·  " .. r.zone .. "|r") or ""))
+  -- the zone after the name only when there is a name (an unnamed route read "Tanaris · Tanaris", TAB-GAMEB-008)
+  local rname, rzone = r.name or "", r.zone or ""
+  p.name:SetText((rname ~= "" and rname or rzone) .. (rname ~= "" and rzone ~= "" and rname ~= rzone and (ui.hex(C.muted) .. "  ·  " .. rzone .. "|r") or ""))
   local bits = { #r.stops .. " stops" }
   if (r.loopYards or 0) > 0 then bits[#bits + 1] = string.format("%d yd per loop", r.loopYards) end
   if (r.minutes or 0) > 0 then bits[#bits + 1] = string.format("~%s min per loop", r.minutes) end

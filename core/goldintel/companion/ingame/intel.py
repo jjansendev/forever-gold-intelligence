@@ -94,18 +94,19 @@ def _candidates(ctx, kind: str, market_id: str, upgrades: dict) -> dict[str, set
         add(d.get("id"), "d")
     for iid in list(upgrades)[:UPGRADES]:
         add(iid, "u")
-    for iid in _held(repo):
+    for iid in _held(repo, ctx.svc.characters_at(market_id)):      # your bags where you can sell (TAB-PAR-007)
         add(iid, "i")
     return why
 
 
-def _held(repo) -> dict[int, int]:
-    """Units held per item: the newest snapshot of each character and location (as Services.item_detail)."""
+def _held(repo, here: set[int] | None = None) -> dict[int, int]:
+    """Units held per item: the newest snapshot of each character and location (as Services.item_detail).
+    here: only these characters (the ones that can sell at the house, GB-176), as the Item page counts them."""
     out: dict[int, int] = {}
     try:
         # newest snapshot of each character and place, in one pass (GB-019: the correlated MAX per row was
         # quadratic in the number of snapshots: >10 s after ~30 logins)
-        rows = repo.query("""SELECT s.item_id, s.quantity FROM inventory_snapshot s
+        rows = repo.query("""SELECT s.character_id, s.item_id, s.quantity FROM inventory_snapshot s
                              JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
                                    GROUP BY character_id, location) m
                                ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at""")
@@ -113,6 +114,8 @@ def _held(repo) -> dict[int, int]:
         log.warning("intel: inventory unreadable, held counts left out: %s", exc)
         return out
     for r in rows:
+        if here is not None and int(r["character_id"]) not in here:
+            continue
         out[int(r["item_id"])] = out.get(int(r["item_id"]), 0) + int(r["quantity"] or 0)
     return out
 
@@ -222,7 +225,6 @@ def build(ctx):
     except Exception as e:  # noqa: BLE001 - no mail data yet
         log.debug("intel sales: %s", e)
         sales = {}
-    held = _held(svc.repo)
     de_table = rated_table_for(svc.repo)          # your disenchant rates where you have them
     houses = {}
     for kind, market_id in sorted(ctx.houses.items()):
@@ -233,6 +235,7 @@ def build(ctx):
         except Exception as e:  # noqa: BLE001 - upgrades are extra; no gear data, unknown class...
             log.debug("intel upgrades %s: %s", market_id, e)
             ups = {}
+        held = _held(svc.repo, svc.characters_at(market_id))      # per house, as the Item page (TAB-PAR-007)
         why = _candidates(ctx, kind, market_id, ups)
         order = sorted(why, key=lambda k: (min(WHY_ORDER.index(x) for x in why[k]), -held.get(int(k), 0), int(k)))
         model = TrustModel(svc.repo, svc.h, market_id, ctx.now)

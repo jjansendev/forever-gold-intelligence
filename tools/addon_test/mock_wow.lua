@@ -57,6 +57,8 @@ function Obj:SetText(t)
     error("bad argument #1 to 'SetText' (Usage: self:SetText([text])) [mock: got " .. type(t) .. "]", 2)
   end
   self._text = t
+  -- the client fires OnTextChanged (userInput false) when code sets an edit box's text (TAB-GAMEA-011)
+  if self._kind == "EditBox" and self._scripts.OnTextChanged then self._scripts.OnTextChanged(self, false) end
 end
 function Obj:GetText() return self._text end
 function Obj:SetFormattedText(f, ...) self._text = string.format(f, ...) end
@@ -186,6 +188,10 @@ UIErrorsFrame = { AddMessage = function(_, m) table.insert(MOCK.printed, "[err] 
 
 -- fire an event at every frame that registered it
 function fire(event, ...)
+  -- like the client: Blizzard's AH frame is shown with the AH and hidden when it closes (a mock frame that
+  -- stayed shown let "AH closed" paths pass or fail for the wrong reason, TAB-GAMEA-011)
+  if AuctionHouseFrame and event == "AUCTION_HOUSE_SHOW" then AuctionHouseFrame:Show() end
+  if AuctionHouseFrame and event == "AUCTION_HOUSE_CLOSED" then AuctionHouseFrame:Hide() end
   for f in pairs(frames) do
     local units = f._unitsFor and f._unitsFor[event]
     local unitOk = true

@@ -17,9 +17,15 @@ from collections import defaultdict, deque
 DAY_MS = 86_400_000
 
 
-def _faction(market_id: str | None) -> str | None:
+def _faction(market_id: str | None, repo=None) -> str | None:
+    """The house's side: from the id's suffix, else (Blizzard-numbered houses, forever.us.house-NNN) from
+    the market table, so those houses are considered as places to sell too (TAB-APPC-020)."""
     tail = (market_id or "").rsplit(".", 1)[-1]
-    return tail if tail in ("horde", "alliance", "neutral") else None
+    if tail in ("horde", "alliance", "neutral"):
+        return tail
+    mk = repo.get_market(market_id) if repo is not None and market_id else None
+    f = getattr(mk, "faction", None) or ("neutral" if getattr(mk, "house_type", None) == "neutral" else None)
+    return f if f in ("horde", "alliance", "neutral") else None
 
 
 def _proceeds(r: dict) -> int | None:
@@ -146,7 +152,7 @@ def track(svc, days: int = 60, value_open: bool = True) -> dict:
         houses = {l["house"] for l in ls}
         best = None
         for m in (markets if value_open else []):
-            if _faction(m) is None or m in houses or m.rsplit(".", 1)[0] != next(iter(houses)).rsplit(".", 1)[0]:
+            if _faction(m, repo) is None or m in houses or m.rsplit(".", 1)[0] != next(iter(houses)).rsplit(".", 1)[0]:
                 continue
             a = analyse_item(repo, svc.h, m, str(iid), now)
             usual = a.hist_median_30d or (a.market_value if a.live else None)

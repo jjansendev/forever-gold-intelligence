@@ -10,6 +10,7 @@
 --   positions  over 6,000 (World.lua): new positions are not added (counted, one chat note per visit)
 --   sessions   over 500 unimported sessions: the oldest go, with a chat warning and a count
 --   deposits   capped at 3,000 rows in Deposits.lua (counted at load)
+--   mail       over 2,000 unimported records per list (Mail.lua): the oldest go, counted, one chat note
 -- Scans, mail records and the ack itself are handled elsewhere (Scanner.lua, Data.lua).
 local _, ns = ...
 
