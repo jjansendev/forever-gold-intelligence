@@ -2079,7 +2079,8 @@ route("posting", "Posting & Sniper Rules", async () => {
       usual: h("select", {}, (partial ? [["", "same"]] : []).concat([["median", "the median"], ["resale", "its resale value"]]).map(([v, l]) => h("option", { value: v, selected: (r.usual ?? (partial ? "" : "median")) === v }, l))),
       keep: num(r.keep, 60), cap: num(r.cap, 60),
       dur: h("select", {}, (partial ? [["", "same"]] : []).concat([1, 2, 3].map((c) => [String(c), durLabel(c)])).map(([v, l]) => h("option", { value: v, selected: String(r.dur ?? "") === v }, l))),
-      hold: h("input", { type: "checkbox", checked: !!r.hold }),
+      // item and type rules: same / on / off, so one item can be posted under a held type (TAB-APPB-012)
+      hold: partial ? tri(r.hold, true) : h("input", { type: "checkbox", checked: !!r.hold }),
       max_expires: num(r.max_expires, 50),
       ignore_short: tri(r.ignore_short, partial), cost_floor: tri(r.cost_floor, partial),
     };
@@ -2093,7 +2094,7 @@ route("posting", "Posting & Sniper Rules", async () => {
       for (const k of ["ignore_short", "cost_floor"]) if (f[k].value !== "") o[k] = f[k].value === "1";
       for (const k of ["mode", "below", "usual"]) if (f[k].value) o[k] = f[k].value;
       if (f.dur.value) o.dur = +f.dur.value;
-      if (f.hold.checked) o.hold = true;
+      if (partial) { if (f.hold.value !== "") o.hold = f.hold.value === "1"; } else if (f.hold.checked) o.hold = true;
       if (!partial) o.craft_floor = r.craft_floor !== false;
       return o;
     };
@@ -2101,7 +2102,7 @@ route("posting", "Posting & Sniper Rules", async () => {
       h("label", { title: "What the percentages are of. The median: the 30-day median at that house (else its market value). Its resale value: what the app expects it to really sell for now (its sell quote: lower in a falling market; the median when there's no quote)." }, "Usual price ", f.usual),
       h("label", { title: "% of the usual price" }, "Min % ", f.min), h("label", {}, "Normal % ", f.normal), h("label", {}, "Max % ", f.max),
       h("label", {}, "Price ", f.mode), h("label", {}, "Under min ", f.below), h("label", { title: "leave this many in your bags" }, "Keep ", f.keep),
-      h("label", { title: "post at most this many (0 = all)" }, "Post up to ", f.cap), h("label", {}, "Duration ", f.dur), h("label", {}, f.hold, " never post"),
+      h("label", { title: "post at most this many (0 = all)" }, "Post up to ", f.cap), h("label", {}, "Duration ", f.dur), partial ? h("label", { title: "Never post: same = what the type or default says; off posts this one even when its type is held" }, "Never post ", f.hold) : h("label", {}, f.hold, " never post"),
       h("label", { title: "Stop reposting an item after this many expiries in a row (no sale in between, last 14 days, all your characters). 0 = never stop. A sale resets it." }, "Stop after expiries ", f.max_expires),
       h("label", { title: "Ignore other sellers' auctions with under 30 minutes left when picking the price to match or undercut, and don't cancel over them: they expire before anyone buys yours." }, "Ignore expiring ", f.ignore_short),
       h("label", { title: "Never post below what you paid (Flip Tracker) or the materials (Craft Tracker), plus the AH cut and the deposit you paid before. Off = your override." }, "Cost floor ", f.cost_floor));

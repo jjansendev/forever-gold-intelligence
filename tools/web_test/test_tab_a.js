@@ -36,6 +36,23 @@ test("TAB-APPB-011 Save rules keeps copper amounts and a type/item craft_floor",
   assert.strictEqual(posted.default.min, 70);
 });
 
+// ── TAB-APPB-012: an item rule can set "never post" back to off under a held type ─────────────────────
+test("TAB-APPB-012 item rule 'Never post: off' is saved as hold false; 'same' inherits", async () => {
+  const c = fresh();
+  const rules = { default: { min: 70, normal: 100, max: 300, mode: "match", below: "hold", keep: 0, cap: 0, dur: 2, craft_floor: true, max_expires: 3, ignore_short: true, cost_floor: true, usual: "median" },
+    classes: { "9": { hold: true } }, items: { "5000": { hold: false }, "5001": { keep: 1 } } };
+  c.on("GET", "/api/posting-rules", () => ({ json: { rules, classes: { "9": "Recipes" }, defaults: rules.default, item_names: {}, durations: { hours: { 1: 2, 2: 8, 3: 24 }, source: "assumed" } } }));
+  c.on("GET", "/api/sniper-settings", () => ({ json: { pct: 40, roi: 20, min_profit: 2000, sound: true, vendor: true, flip: true, resale: true } }));
+  let posted = null;
+  c.on("POST", "/api/posting-rules", (req) => { posted = req.body; return { json: { ok: true } }; });
+  const p = await c.run("routes").posting.fn();
+  c.document.body.append(p); await flush(c);
+  btn(c, p, "Save rules").click(); await flush(c);
+  assert.strictEqual(JSON.stringify(posted.items), JSON.stringify({ "5000": { hold: false }, "5001": { keep: 1 } }));
+  assert.strictEqual(JSON.stringify(posted.classes), JSON.stringify({ "9": { hold: true } }));
+  assert.ok(!("hold" in posted.default), "default unchecked: not held");
+});
+
 // ── TAB-APPC-002: Fit to my capital with no capital never zeroes the cart ─────────────────────────────
 test("TAB-APPC-002 no capital: no Apply to cart, the cart keeps its quantities, Send isn't labelled a split", async () => {
   const c = fresh();
