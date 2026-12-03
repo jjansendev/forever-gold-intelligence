@@ -11,6 +11,8 @@ from test_engines import FM, H, MKT, ORE, Market, _flip_market
 
 @pytest.fixture
 def flip():
+    from goldintel.market import analysis as AN
+    AN.invalidate()
     mk = Market()
     now = _flip_market(mk)                   # 30-day median 1000c, 60 units listed at 600c today
     a = analyse_item(mk.repo, mk.h, MKT, str(ORE), now + H)
@@ -69,6 +71,10 @@ def _service_flip(monkeypatch):
     from goldintel.market.history import epoch_day
     from goldintel.services import Services
     from test_engines import DAY_MS, T0
+    from goldintel.market import analysis as AN
+    AN.invalidate()                     # other tests' markets use the same ids and times (module-level cache)
+    from goldintel import services as SV
+    monkeypatch.setattr(SV, "MEMO_ENABLED", [False])    # an earlier test may have started the app (memo on)
     real = S.analyse_item
 
     def with_demand(*a, **k):

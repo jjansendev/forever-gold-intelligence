@@ -179,7 +179,7 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
     falling = [k for k in ("14d", "30d") if a.trends.get(k) is not None and a.trends[k] < -0.15]
     capped = bool(falling and a.market_value and a.market_value < resale)
     if capped:
-        resale = a.market_value
+        resale = int(a.market_value or resale)
     cut_rate = _cut_rate(house_type, fee_model)
     net_unit = resale * (1 - cut_rate)
     buy_below = math.floor(net_unit / (1 + strategy.min_roi))

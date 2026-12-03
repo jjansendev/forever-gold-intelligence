@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from typing import cast
 
 from ..config import FEES   # the one fee model (config.py); services.FEES stays importable
 from ..fees import cut_rate
@@ -421,7 +422,8 @@ class FlipsMixin(ServicesPart):
             if o["expected_net_profit"] <= 0:
                 reasons["no expected profit after sell-through and deposits"] += 1
                 continue
-            if o.get("roi") is not None and o["roi"] < st.min_roi:    # the strategy's own minimum (TAB-APPB-002)
+            roi = cast(dict, o).get("roi")
+            if roi is not None and roi < st.min_roi:            # the strategy's own minimum (TAB-APPB-002)
                 reasons["return under this strategy's minimum after sell-through and deposits"] += 1
                 continue
             kept.append(o)
