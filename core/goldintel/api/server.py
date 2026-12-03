@@ -16,6 +16,7 @@ import argparse
 import collections
 import json
 import logging
+import math
 import mimetypes
 import os
 import re
@@ -379,7 +380,8 @@ class App:
     NO_INVALIDATE = frozenset({"/api/shopping-list/save", "/api/cart", "/api/deals/seen", "/api/addon-data",
                                "/api/app-update/check", "/api/app-update/seen", "/api/app-update/install",
                                "/api/app-update/auto", "/api/craft-plan", "/api/craft-plan/clear",
-                               "/api/cart/recheck"})   # change no page data          # bumped by background jobs that change results without a new batch
+                               "/api/cart/recheck", "/api/app-update/channel", "/api/backups/create",
+                               "/api/backups/keep"})   # change no page data          # bumped by background jobs that change results without a new batch
 
     def _fingerprint(self, s) -> str:
         r = s.page_fingerprint()
@@ -901,6 +903,14 @@ class App:
         """Your own skill colours for a recipe (when the game shows different ones): used by the planner
         instead of the database's, and filled into your recipe if a character knows it."""
         d = _json(b)
+        rid_i = int(rid)
+        # an unknown recipe id was accepted ({"ok": true}) and stored (TAB-APPC-015)
+        if not s.recipe_exists(rid_i):
+            raise ApiError(404, f"no recipe {rid_i} in the recipe database or your characters' recipes")
+        if all(d.get(k) in (None, "") for k in ("orange", "yellow", "green", "grey")):
+            # every field empty: your override goes, the recipe database's colours come back
+            restored = self._user_write(s, lambda: s.clear_recipe_bands(rid_i), "skill colours")
+            return {"ok": True, "reset": True, "bands": restored}
         for k in ("orange", "yellow", "green", "grey"):        # a missing or text field was a 500 (GB-114)
             if d.get(k) in (None, ""):
                 raise bad(k, f"{k} is required (the skill where the recipe turns {k})")
@@ -908,8 +918,8 @@ class App:
         if not vals[0] <= vals[1] <= vals[2] <= vals[3]:
             raise ApiError(400, "bands must satisfy orange <= yellow <= green <= grey")
         # GB-098: the override and the recipe in ONE transaction
-        self._user_write(s, lambda: s.set_recipe_bands(int(rid), vals), "skill colours")
-        return {"ok": True}
+        self._user_write(s, lambda: s.set_recipe_bands(rid_i, vals), "skill colours")
+        return {"ok": True, "bands": vals}
 
     def world(self, s, q, b):
         """Maps that have positions, and what can be farmed on each with its materials."""
@@ -1098,11 +1108,17 @@ class App:
             if direction in ("below", "above"):
                 thr = parse_money(d["threshold"])
             elif direction == "pct_under_median":
-                thr = int(str(d["threshold"]).strip().rstrip("%"))
+                pv = float(str(d["threshold"]).strip().rstrip("%").strip())   # "12.5%" isn't a raw int() error
+                if not math.isfinite(pv) or not 1 <= pv <= 95:
+                    raise ValueError("percent under the median must be 1-95")
+                thr = round(pv)
                 if not 1 <= thr <= 95:
                     raise ValueError("percent under the median must be 1-95")
             elif direction == "supply_below":
-                thr = int(str(d["threshold"]).strip())
+                t = str(d["threshold"]).strip()
+                if not t.isdigit():
+                    raise ValueError("number listed: enter a whole number of units, e.g. 5")
+                thr = int(t)
             else:
                 raise ValueError("direction must be below, above, pct_under_median or supply_below")
             if thr <= 0 or thr > SQLITE_MAX or s.repo.get_market(as_str(d["market_id"], "market_id")) is None:
@@ -1230,11 +1246,14 @@ class App:
                 "result": s.repo.get_setting("db.compact_result")}
 
     def db_compact_start(self, s, q, b):
+        if App.maintenance_worker is None:
+            # only the maintenance worker compacts (and clears the request): without it the request would
+            # sit forever, "Compacting…" would never end and automatic updates would wait on it (TAB-APPA-011)
+            raise ApiError(409, "maintenance is turned off (GOLDINTEL_MAINTENANCE=0): compacting runs only with it on")
         with self.write_lock:
             s.repo.set_setting("db.compact_requested", True)
             s.repo.commit()
-        if App.maintenance_worker is not None:
-            App.maintenance_worker.trigger()
+        App.maintenance_worker.trigger()
         return self.db_compact_status(s, q, b)
 
     def import_obs(self, s, q, b):
@@ -1309,7 +1328,10 @@ class App:
             return out
         from ..advisor.advisor import SYSTEM_PROMPT, render_amounts, tool_numbers
         from ..advisor.providers import provider_from_settings
-        prov = provider_from_settings(s.repo)
+        try:
+            prov = provider_from_settings(s.repo)
+        except RuntimeError as e:          # a cloud model picked without its key: the rule-based briefing stays
+            return {**out, "ai_note": f"AI model unavailable ({e}); showing the rule-based briefing."}
         if prov is None:
             return {**out, "ai_note": "No AI model configured (Settings → AI model)."}
         key = (getattr(prov, "model", ""), json.dumps(out["facts"], sort_keys=True, default=str))
@@ -1364,9 +1386,10 @@ class App:
     def test_notify(self, s, q, b):
         from ..alerts import notify
         self._user_write(s, lambda: s.add_test_deal(self.clock()), "test alert")   # GB-098: under the write lock, retried
+        failed: list[str] = []
         sent = notify(s.repo, [{"alert_key": "test", "title": "Test alert",
-                                "detail": "Notifications from Gold Intel are working."}])
-        return {"sent": sent}
+                                "detail": "Notifications from Gold Intel are working."}], failed=failed)
+        return {"sent": sent, "failed": failed}
 
     def shopping(self, s, q, b):
         wants = []
@@ -1481,14 +1504,27 @@ class App:
         from ..events import CATEGORIES
         d = _json(b)
         try:
-            day = datetime.date.fromisoformat(str(d["date"])).toordinal() - datetime.date(1970, 1, 1).toordinal()
-            name = str(d["name"]).strip()[:120]
-            raw = d.get("categories") or ["raid_consumables", "consumable_mats"]
+            # friendly messages, never the parser's text or the name "None" (TAB-APPA-013)
+            name = d.get("name")
+            name = name.strip()[:120] if isinstance(name, str) else ""
+            if not name:
+                raise ValueError("give the event a name")
+            date_s = d.get("date")
+            if not isinstance(date_s, str) or not date_s.strip():
+                raise ValueError("pick a date")
+            try:
+                day = datetime.date.fromisoformat(date_s.strip()).toordinal() - datetime.date(1970, 1, 1).toordinal()
+            except ValueError:
+                raise ValueError("the date must look like 2026-12-20") from None
+            # no categories sent: the raid default; an empty list is the user's (unticked every box), refused
+            raw = d.get("categories")
+            if raw is None:
+                raw = ["raid_consumables", "consumable_mats"]
             if not isinstance(raw, list):
                 raise ValueError("categories must be a list")
             cats = [c for c in raw if isinstance(c, str) and c in CATEGORIES]
-            if not name or not cats:
-                raise ValueError("a name and at least one category are needed")
+            if not cats:
+                raise ValueError("pick at least one category")
             note = as_str(d.get("note") or None, "note", max_len=10_000)
             # which playbooks (data/event_playbook.json) the event uses: raid_general by default for raids
             pbs = d.get("playbooks")
@@ -1499,7 +1535,7 @@ class App:
         except (KeyError, ValueError, OverflowError) as e:
             raise ApiError(400, f"bad event: {e}") from None
         with self.write_lock:
-            recurs = f"weekly:{datetime.date.fromisoformat(str(d['date'])).weekday()}" if d.get("weekly") else None
+            recurs = f"weekly:{datetime.date.fromisoformat(date_s.strip()).weekday()}" if d.get("weekly") else None
             eid = s.add_content_event(name, day, ",".join(cats), (note or "")[:300] or None, self.clock(), recurs)
             if pbs and not recurs:
                 from ..eventplaybook import PLAYBOOKS_KEY
@@ -1512,6 +1548,11 @@ class App:
     def del_event(self, s, q, b, eid):
         with self.write_lock:
             s.delete_content_event(int(eid))
+            from ..eventplaybook import PLAYBOOKS_KEY
+            mine = s.repo.get_setting(PLAYBOOKS_KEY) or {}
+            if isinstance(mine, dict) and str(eid) in mine:     # no orphaned playbook choice (TAB-APPA-020)
+                mine.pop(str(eid))
+                s.repo.set_setting(PLAYBOOKS_KEY, mine)
             s.repo.commit()
         return {"ok": True}
 
@@ -1650,13 +1691,16 @@ class App:
     def backups_keep(self, s, q, b):
         from .. import backup
         try:
-            n = int((_json(b) or {}).get("keep"))
+            raw = (_json(b) or {}).get("keep")
+            if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
+                raise ValueError(raw)                          # 1.5 isn't silently 1
+            n = int(raw)
         except (TypeError, ValueError):
             raise ApiError(400, "keep must be a number from 1 to 50") from None
         if not 1 <= n <= 50:
             raise ApiError(400, "keep must be a number from 1 to 50")
-        s.repo.set_setting("backup.keep", n)
-        s.repo.commit()
+        # the retrying user-write path, like every other Settings save (TAB-APPA-018)
+        self._user_write(s, lambda: s.repo.set_setting("backup.keep", n), "backups to keep")
         return backup.status(App.db_path or s.repo.path, s.repo)
 
     def backups_restore(self, s, q, b):
@@ -1844,7 +1888,16 @@ class App:
                                if snap else None)
         view = cart_view(s.repo)
         if App.datafile_worker:
-            if b.get("send"):
+            if b.get("send") and not _addon_folder_known(App.datafile_worker):
+                # no WoW/addon folder: say so now; the page waited up to 10 minutes on "Writing the in-game
+                # file…" for a status refreshed at most every 600 s, then gave a wrong reason (TAB-APPC-003)
+                st = {"state": "no_addon", "checked_at": self.clock()}
+                try:
+                    self._user_write(s, lambda: s.repo.set_setting("addon_data", st), "in-game data status")
+                except ApiError:
+                    pass                                   # busy: the answer below still says why
+                view["addon_data"] = st
+            elif b.get("send"):
                 App.datafile_worker.write_soon()          # the page polls /api/addon-data for the result
                 out["sending"] = True
             elif res.get("changed"):
@@ -2013,20 +2066,33 @@ class App:
         prof = d.get("profile", "balanced")
         if not isinstance(prof, str) or prof not in PROFILES:
             raise ApiError(400, "unknown profile")
+        unset = None
         try:
             prov = provider_from_settings(s.repo)
-        except RuntimeError as e:
-            raise ApiError(400, f"AI model not configured: {e}") from None
+        except RuntimeError as e:          # a cloud model picked without its key: answer from the data, say why
+            prov, unset = None, str(e)
         # No write lock around the model call (GI-018): the advisor takes it only for its INSERTs.
         try:
-            return Advisor(s, prov, write_lock=self.write_lock).ask(
+            out = Advisor(s, prov, write_lock=self.write_lock).ask(
                 str(d.get("message", "")), conversation_id=d.get("conversation_id"),
                 character_id=_int(d, "character_id"), market_id=d.get("market_id"), profile=prof)
+            if unset:
+                out = {**out, "mode": "rule_based_fallback", "ai_note": f"AI model not configured: {unset}"}
+            return out
         except WriteBusy as e:
             raise ApiError(503, str(e)) from None
         except ValueError as e:
             raise ApiError(400, str(e)) from None
 
+
+
+def _addon_folder_known(worker) -> bool:
+    """Whether the in-game data file has somewhere to go (the addon's folder under WoW)."""
+    from ..companion.datafile import addon_dir
+    try:
+        return addon_dir(worker.sv_path_fn()) is not None
+    except Exception:  # noqa: BLE001 - can't tell: let the writer try and report
+        return True
 
 
 def _bump_cache_epoch() -> None:

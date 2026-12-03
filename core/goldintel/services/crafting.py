@@ -784,6 +784,26 @@ class CraftingMixin(ServicesPart):
         """Rows deleted (0: no such removal)."""
         return self.repo.conn.execute("DELETE FROM tracker_removal WHERE removal_id=?", (removal_id,)).rowcount
 
+    def recipe_exists(self, recipe_id: int) -> bool:
+        """In the recipe database or one of your characters' recipes (the colours editor refuses others)."""
+        return bool(self.repo.one("SELECT 1 x FROM recipe_catalog WHERE recipe_id=? UNION ALL "
+                                  "SELECT 1 FROM recipe WHERE recipe_id=? LIMIT 1", (recipe_id, recipe_id)))
+
+    def clear_recipe_bands(self, recipe_id: int) -> list | None:
+        """Drop your skill colours for a recipe: the recipe database's (recipe_catalog) come back, also into
+        your recipe row. Returns the database's colours (None: not in the recipe database)."""
+        ov = self.repo.get_setting("recipe_band_overrides") or {}
+        ov.pop(str(recipe_id), None)
+        self.repo.conn.execute("INSERT INTO user_setting (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE "
+                               "SET value=excluded.value", ("recipe_band_overrides", json.dumps(ov)))
+        k = self.repo.one("SELECT orange, yellow, green, grey FROM recipe_catalog WHERE recipe_id=?", (recipe_id,))
+        if not k:
+            return None
+        vals = [k["orange"], k["yellow"], k["green"], k["grey"]]
+        self.repo.conn.execute("UPDATE recipe SET skill_orange=?, skill_yellow=?, skill_green=?, skill_grey=? "
+                               "WHERE recipe_id=?", (*vals, recipe_id))
+        return vals
+
     def set_recipe_bands(self, recipe_id: int, vals: list) -> None:
         """Your skill colours for a recipe: the override setting and the recipe row, in the caller's ONE
         transaction (GB-098)."""

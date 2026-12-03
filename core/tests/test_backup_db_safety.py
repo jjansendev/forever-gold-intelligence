@@ -649,7 +649,7 @@ def test_gb098_user_writes_go_through_the_retried_write_path(tmp_path, monkeypat
     whats = []
     real = app._user_write
     monkeypatch.setattr(app, "_user_write", lambda s, fn, what: whats.append(what) or real(s, fn, what))
-    monkeypatch.setattr("goldintel.alerts.notify", lambda repo, alerts: 0)
+    monkeypatch.setattr("goldintel.alerts.notify", lambda repo, alerts, **k: [])
     app.dispatch("POST", "/api/deals/test", {}, b"{}")
     app.dispatch("POST", "/api/cart/recheck", {}, b"{}")
     assert "test alert" in whats and "cart re-check" in whats

@@ -82,7 +82,8 @@ def run_feed(db_path: str, feed: str, *, http: HttpClient | None = None, max_pag
     except RateLimited as e:
         st.update(state="waiting", message=f"Everloot rate limit reached; retrying in about {int(e.retry_after_s // 60) + 1} min")
     except (HttpError, OSError, ValueError) as e:
-        st.update(state="waiting", message=f"Everloot unavailable ({e}); retrying next hour")
+        # a plain message for the Routes page; the raw error (proxy text, URL errors) kept apart (TAB-APPC-018)
+        st.update(state="waiting", message="Everloot unreachable right now; retrying next hour", error=str(e)[:300])
     finally:
         repo.set_setting(setting, st)
         repo.close()
@@ -110,7 +111,7 @@ def run_disenchant(db_path: str, *, http: HttpClient | None = None, clock: Calla
     except RateLimited as e:
         st.update(state="waiting", message=f"rate limited; retrying in about {int(e.retry_after_s // 60) + 1} min")
     except (HttpError, OSError, ValueError) as e:
-        st.update(state="waiting", message=f"Everloot unavailable ({e})")
+        st.update(state="waiting", message="Everloot unreachable right now; retrying later", error=str(e)[:300])
     finally:
         repo.set_setting("everloot_disenchant", st)
         repo.close()

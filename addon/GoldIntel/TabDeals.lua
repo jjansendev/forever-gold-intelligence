@@ -18,7 +18,7 @@ local VIEWS = {
   { key = "flips", label = "Flips", page = "flips",
     empty = "No flips at this house with the app's current data (the app's Flipping page says why items were skipped)." },
   { key = "cross", label = "N <-> Faction", page = "cross",
-    empty = "No Neutral <-> Faction flips above 15% return with the app's current data." },
+    empty = "No Neutral <-> Faction flips at 15%+ return (before market impact and the deposit) with the app's current data." },
   { key = "tovendor", label = "AH > vendor", page = "vendorflips",
     empty = "Nothing listed below vendor price in the app's latest full scan of this house." },
   { key = "fromvendor", label = "Vendor > AH", page = "vendorflips",

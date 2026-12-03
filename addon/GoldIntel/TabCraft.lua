@@ -412,7 +412,8 @@ T.register({
         { label = "Cart", kind = "cart", run = function(r) ns.cartAddLocal(r.item, toBuy(r), r.mx or r.u) end,
           enabled = function(r) return r.src == "a" and toBuy(r) > 0 end },
         { label = "Search", kind = "ah", width = 56, run = function(r) ns.ah.search(r.item, r.mx or r.u, toBuy(r)) end,
-          enabled = function(r) return ns.scan.ahOpen and r.src == "a" end },
+          -- nothing left to buy: no search (it spent the press's AH request on a target of 0, TAB-GAMEB-007)
+          enabled = function(r) return ns.scan.ahOpen and r.src == "a" and toBuy(r) > 0 end },
       },
     })
     place(pg.shop)
@@ -423,7 +424,11 @@ T.register({
 
   refresh = function(pg, sec)
     st.sec = sec
-    pg.mineChip:SetOn(st.mine)
+    -- lit only when it applies: a character the app has no recipes for sees every character's (TAB-GAMEB-011)
+    local known = myIndex(sec) ~= nil
+    pg.mineChip:SetOn(st.mine and known)
+    pg.mineChip.tip = known and "Only the recipes the character you're playing knows, or every character's"
+      or "Not available: the app has no recipes for the character you're playing yet (open its profession windows, then save). Showing every character's."
     pg.profChip:SetText(st.prof or "All professions")
     pg.countChip:SetText("Mats x" .. st.n)
     if st.view == 1 then

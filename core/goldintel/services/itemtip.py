@@ -174,7 +174,8 @@ def item_tip(svc, market_id: str, item_key: str) -> dict:
                              "materials": [{k: m.get(k) for k in ("item_id", "name", "chance", "lo", "hi", "per", "when",
                                                                   "unit", "net_unit", "net_value", "conf", "age", "basis",
                                                                   "flags")} for m in de.get("materials") or []]} \
-            if de else ({"can": True, "value": None} if cls is not None else None)
+            if de else ({"can": True, "value": None, "why": svc.disenchant_none_reason(iid) or "no price for its materials"}
+                        if cls is not None else None)
     try:
         out["craft"] = _craft_cost(svc, market_id, iid)
     except Exception as e:  # noqa: BLE001 - the craft line is extra too

@@ -142,6 +142,13 @@ class AuctionsMixin(ServicesPart):
                 from ..market.expiry import apply as apply_deposit_risk
                 apply_deposit_risk(out[-1], risk.assess(m, iid, qty, a.demand if a else None, ahead or 0),
                                    profit_key="expected_profit", roi_key=None, explanation_key=None, assumptions_key=None)
+        for o in out:
+            # ended or sold: no longer listed, so no "cheapest now / units cheaper / days to sell"; an ended
+            # auction pays nothing it can be sure of, so no "Pays (est.)" either (TAB-APPB-010)
+            if o["status"] != "active":
+                o.update(cheapest=None, units_ahead=None, days_to_sell=None, undercut=False, undercut_by=None)
+                if o["status"] == "ended":
+                    o.update(net=None, expected_profit=None)
         active = [o for o in out if o["status"] == "active"]
         return {"auctions": out, "active": len(active), "ended": sum(1 for o in out if o["status"] == "ended"),
                 "undercut": sum(1 for o in active if o["undercut"]),

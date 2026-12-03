@@ -19,7 +19,10 @@ class SettingsMixin(ServicesPart):
         return self.repo.query("SELECT * FROM market ORDER BY market_id")
 
     def price_alerts(self) -> list[dict]:
-        return self.repo.query("SELECT * FROM price_alert ORDER BY created_at DESC")
+        # the item's name and quality too: the Intel list showed the raw key (TAB-APPA-012)
+        return self.repo.query("SELECT a.*, i.name, i.quality FROM price_alert a "
+                               "LEFT JOIN item i ON i.item_id = CAST(a.item_key AS INTEGER) "
+                               "ORDER BY a.created_at DESC")
 
     def newest_snapshot_at(self, market_id: str) -> int | None:
         """The newest complete non-auctionhouse.fyi snapshot of a house (hour-of-day trust)."""

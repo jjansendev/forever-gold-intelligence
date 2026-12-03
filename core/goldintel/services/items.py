@@ -259,6 +259,7 @@ class ItemsMixin(ServicesPart):
         tm._a[str(item_key)] = a                                     # selling it costs / fetches, with trust
         bq, sq = tm.buy_price(item_key), tm.sell_price(item_key)
         return {"forecast": fcast, "houses": houses, "analysis": a.to_dict(), "meta": meta, "variant": variant, "history": hist, "disenchant": de,
+                "disenchant_note": None if de else self.disenchant_none_reason(iid),
                 "buy_quote": bq.to_dict(), "sell_quote": sq.to_dict(),
                 "your_sales": your_sales[0] if your_sales else None,
                 "listings": listings, "snapshots": obs, "held_units": held, "signal": sig.__dict__, "depth": depth,

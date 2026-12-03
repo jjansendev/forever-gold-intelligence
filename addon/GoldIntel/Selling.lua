@@ -712,6 +712,9 @@ end)
 local function bought(ok)
   local b = S.buy
   if not b then return end
+  -- a success counts only after our own confirm (state "buying"): the event carries no item, so one bought
+  -- in Blizzard's AH window while our quote waits isn't ours (TAB-GAMEA-010)
+  if ok and b.state ~= "buying" then return end
   if b.timer then b.timer:Cancel() end
   S.buy = nil
   S.message = ok and string.format("Bought %dx %s.", b.qty, ns.itemName(b.id)) or "The purchase didn't go through (sold out or price changed)."

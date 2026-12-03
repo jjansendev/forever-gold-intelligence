@@ -454,8 +454,9 @@ local function refreshListPage(p, nav)
   local all = ns.ahRows(name)
   local rows = decorate(Sh.filterRows(name, all))
   local shown, total = 0, 0
-  for _, r in ipairs(rows) do if not r.header then shown = shown + 1 end end
-  for _, r in ipairs(all) do if not r.header then total = total + 1 end end
+  -- pinned notes (the "Fit to your gold" line) aren't rows: an emptied cart showed the filters' message (TAB-GAMEA-008)
+  for _, r in ipairs(rows) do if not r.header and not r.pin then shown = shown + 1 end end
+  for _, r in ipairs(all) do if not r.header and not r.pin then total = total + 1 end end
   p.hint:SetText(((A.subText and A.subText(name)) or A.SUB[name] or "") .. (shown < total and (ui.hex(C.gold) .. "   showing " .. shown .. " of " .. total .. "|r") or ""))
   p.list:SetRows(rows, p.lastName == name)
   p.lastName = name
@@ -480,10 +481,15 @@ end
 
 local function listAction(name)
   local ah = ns.scan.ahOpen
-  local label = A.nextLabel(name) .. bindHint()
+  local main = A.nextLabel(name)
+  local label = main .. bindHint()
   local l2, e2, r2
   if name == "Sell" then l2, e2, r2 = "Skip", ah, ns.skipNext
-  elseif name == "Snipe" then l2, e2, r2 = ns.sniper.running and "Stop sniper" or "Start sniper", ah and ns.features.sniper and true or false, ns.sniperToggle
+  elseif name == "Snipe" then
+    -- no second "Start sniper" beside the main one while it's off (TAB-GAMEA-009)
+    if ns.sniper.running or main ~= "Start sniper" then
+      l2, e2, r2 = ns.sniper.running and "Stop sniper" or "Start sniper", ah and ns.features.sniper and true or false, ns.sniperToggle
+    end
   elseif name ~= "Mine" then l2, e2, r2 = quickAlt() end
   local status = ah and A.status() or "Open the Auction House to buy, post or cancel. The lists still show what to do."
   local prog

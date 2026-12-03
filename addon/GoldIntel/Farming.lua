@@ -27,9 +27,32 @@ end
 
 -- loot windows: gains count while one is open and for LOOT_GRACE seconds after it closes
 local LOOT_GRACE = 3
-local lootOpen, lootUntil = false, 0
-ns.on("LOOT_OPENED", function() lootOpen = true end)
-ns.on("LOOT_CLOSED", function() lootOpen = false; lootUntil = GetTime() + LOOT_GRACE end)
+local lootOpen, lootUntil, fromItem = false, 0, false
+-- a loot window from one of your own items (disenchanting, a lockbox, a clam: source GUID "Item-..."), or
+-- while a disenchant cast is waiting for its loot, isn't farmed loot (TAB-GAMEB-005)
+local function itemLoot()
+  if GetLootSourceInfo then
+    local ok, guid = pcall(GetLootSourceInfo, 1)
+    if ok and type(guid) == "string" and not ns.isSecret(guid) and guid:match("^Item%-") then return true end
+  end
+  local de = ns.de
+  if type(de) == "table" and type(de.open) == "table" then
+    local gt = GetTime()
+    for _, e in ipairs(de.open) do
+      if type(e) == "table" and not e.looted and gt - (e.at or 0) <= (de.WINDOW or 0) then return true end
+    end
+  end
+  return false
+end
+ns.farmItemLoot = itemLoot
+ns.on("LOOT_OPENED", function()
+  fromItem = itemLoot()
+  lootOpen = not fromItem
+end)
+ns.on("LOOT_CLOSED", function()
+  lootOpen = false
+  if fromItem then fromItem = false; lootUntil = 0 else lootUntil = GetTime() + LOOT_GRACE end
+end)
 local function looting() return lootOpen or GetTime() <= lootUntil end
 ns.farmLooting = looting
 
