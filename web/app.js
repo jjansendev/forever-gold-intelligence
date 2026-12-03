@@ -4743,6 +4743,7 @@ route("shopping", "Shopping List", async () => {
   // the app's saved list is what the game shows: it is the source. This browser's copy is only a fallback
   // when the app can't be read, and nothing is saved back until you edit the list (GB-018)
   let list = store.get("shopping.list", []), craftOn = store.get("shopping.craft", true);
+  const heldChk = h("input", { type: "checkbox", checked: store.get("shopping.held", true) });
   try {
     const sv = await apiFetch("/api/shopping-saved");
     if (sv && Array.isArray(sv.items)) { list = sv.items.map((w) => ({ rid: +w.rid, n: +w.n })); craftOn = sv.craft !== false; }
@@ -4768,27 +4769,30 @@ route("shopping", "Shopping List", async () => {
       h("button", { onclick: () => { list.splice(i, 1); paintList(true); compute(); } }, "Remove"))) : [h("div", { class: "empty" }, "Add the crafts you plan to make.")]));
   }
   async function compute() {
-    store.set("shopping.craft", craftChk.checked);
+    store.set("shopping.craft", craftChk.checked); store.set("shopping.held", heldChk.checked);
     if (!list.length) { out.replaceChildren(); return; }
     out.replaceChildren(loading("Pricing materials…"));
     try {
-      const d = await api(`/api/shopping-list?${mq()}&items=${list.map((w) => w.rid + ":" + w.n).join(",")}&craft=${craftChk.checked ? 1 : 0}`);
+      const d = await api(`/api/shopping-list?${mq()}&items=${list.map((w) => w.rid + ":" + w.n).join(",")}&craft=${craftChk.checked ? 1 : 0}&held=${heldChk.checked ? 1 : 0}`);
       const nm = (id) => d.names[String(id)] || "item " + id;
+      const heldTip = (r) => Object.entries(r.held_by || {}).map(([k, v]) => `${k}: ${v}`).join(" · ");
       out.replaceChildren(
         h("div", { class: "grid g3" },
-          card("Materials cost", h("div", { class: "kpi" }, money(d.total_cost)), h("div", { class: "sub" }, d.complete === false ? "some lines are estimates (see the badges)" : "buying everything below")),
+          card("Materials cost", h("div", { class: "kpi" }, money(d.total_cost)), h("div", { class: "sub" }, (d.complete === false ? "some lines are estimates (see the badges)" : "buying everything below")
+            + (d.held_used ? ` · ${d.held_used} units from what you hold` : ""))),
           card(["Products worth", estTag()], h("div", { class: "kpi" }, money(d.produce_net)), h("div", { class: "sub" }, `after the ${pct(d.cut_rate)} AH cut`)),
           card(["Expected profit", estTag()], h("div", { class: "kpi" }, d.complete === false ? money(null) : money(d.expected_profit ?? (d.produce_net - d.total_cost))),
             h("div", { class: "sub" }, d.complete === false ? (d.profit_note || "no expected profit: not everything can be bought now") : "estimate at current prices; assumes it sells"),
             h("div", { class: "kpi-trust" }, trustBadge(d)))),
         card("Buy", table([
           { key: "item", label: "Material", render: (r) => h("a", { href: "#/item/" + r.item }, nm(r.item)) },
-          { key: "qty", label: "Qty", num: true },
-          { key: "source", label: "Where", render: (r) => h("span", { class: "pill " + (r.source === "vendor" ? "ok" : "") }, r.source) },
+          { key: "qty", label: "Buy", num: true },
+          { key: "held_used", label: "You hold", num: true, render: (r) => r.held_used ? h("span", { class: "pii", title: heldTip(r) }, String(r.held_used)) : "" },
+          { key: "source", label: "Where", render: (r) => h("span", { class: "pill " + (r.source === "vendor" || r.source === "held" ? "ok" : "") }, r.source === "held" ? "you hold it" : r.source) },
           { key: "max_unit", label: "Pay at most", num: true, render: (r) => r.max_unit ? money(r.max_unit) : "n/a" },
           { key: "total", label: "Total", num: true, render: (r) => money(r.total) },
           { key: "units_listed", label: "Listed now", num: true, render: (r) => r.units_listed ?? "n/a" },
-          { key: "from_listings", label: "Based on", render: (r) => r.source === "AH" ? (r.from_listings ? "current listings" : (r.ah_basis || "") + " × qty") : r.source === "vendor" ? "vendor price" : "no price" }],
+          { key: "from_listings", label: "Based on", render: (r) => r.source === "AH" ? (r.from_listings ? "current listings" : (r.ah_basis || "") + " × qty") : r.source === "vendor" ? "vendor price" : r.source === "held" ? "nothing to buy" : "no price" }],
           d.buy, { id: "shopbuy", trust: { of: (r) => r.source === "vendor" ? { basis: "vendor", conf: 0.95 } : {} } })),
         card(["Crafts", info("Your crafts, plus intermediate materials that are cheaper to craft yourself than to buy (only with recipes your characters know).")], table([
           { key: "recipe", label: "Recipe" }, { key: "crafts", label: "Times", num: true },
@@ -4802,10 +4806,12 @@ route("shopping", "Shopping List", async () => {
   const add = () => { const rid = +pick.value; if (!rid) return; const n = Math.max(1, +qty.value || 1);
     const ex = list.find((w) => w.rid === rid); if (ex) ex.n += n; else list.push({ rid, n }); paintList(true); compute(); };
   craftChk.addEventListener("change", () => { saveServer(); compute(); });
+  heldChk.addEventListener("change", compute);
   paintList(false); compute();
   return h("div", { class: "grid" },
     h("div", { class: "toolbar" }, h("label", {}, "Recipe", pick), h("label", {}, "Times", qty), h("button", { class: "primary", onclick: add }, "Add"),
       h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" } }, craftChk, "Craft materials myself when cheaper"),
+      h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" }, title: "Bags and bank of your characters at this house" }, heldChk, "Use what I hold"),
       h("button", { onclick: () => { list = []; paintList(true); compute(); } }, "Clear")),
     card("Planned crafts", listEl), out);
 });

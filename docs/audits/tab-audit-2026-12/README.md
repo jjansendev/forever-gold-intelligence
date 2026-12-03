@@ -20,9 +20,9 @@ Every fix has a regression test that fails without it. Gates after the final mer
   is not caught (docs/RISKS.md).
 - APPA-016: the shortage watch is pre-built in the background; not profiled further.
 - APPC-016: Crafting first load on a big database is documented only (the query is per user).
-- APPC-021 (third bullet): Shopping List "Buy" ignores what you hold — a behaviour change, awaiting a decision.
+- APPC-021 (third bullet): fixed in 0.14.2 — the Shopping List uses what your characters at the house hold ("Use what I hold").
 - GAMEA-011 part 3: mock badge widths — would change many existing tests' layout.
 - Blizzard bonus-id (`bz:`) variants can't be read from an in-game item link: in game they are separate
   lines but buy any listing of the item under the line's limit, as before.
 
-In-client checks: docs/RELEASE_CHECKLIST.md C-63..C-75.
+In-client checks: docs/RELEASE_CHECKLIST.md C-63..C-76.

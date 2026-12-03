@@ -117,6 +117,7 @@ Cart row clicks and the AH throttle (fix/cartfix, 2026-11-29: "clicking a cart r
 | C-73 | A tooltip's N-day median and resale equal Item intel's for the same item; Deals "Upcoming: … in N days" drops by one a day without a rebuild | Tooltip parity, event countdown (TAB-PAR-003/008) |
 | C-74 | Farming session: disenchant an item and open a lockbox: neither counts as loot. Buy in Blizzard's AH window with a Gold Intel quote waiting: the cart's bought count doesn't change | Farming loot, own purchases (TAB-GAMEB-005, GAMEA-010) |
 | C-75 | Snipe page, sniper off: one start button. Cart after Clear cart: header "N removed here". `/gi item <exported name>` for an uncached item works. Crafting tab on a character with no app recipes: "My recipes" unlit. Settings Scale slider applies on release | Addon controls (batch D) |
+| C-76 | App Shopping List with "Use what I hold" on: an item in a Horde character's bags shows under "You hold" and Buy drops by that much; an Alliance alt's bags don't count at the Horde house; off: Buy is the full need. In game the AH shopping list's Have/Buy columns are unchanged (the game subtracts its own bags) | Shopping list uses held (TAB-APPC-021) |
 
 ## Open — requires credentials or network
 | # | Check |

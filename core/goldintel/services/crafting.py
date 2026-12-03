@@ -16,10 +16,11 @@ from ._common import (CATALOG_SOURCE, POISON_SUPPLIES, ServicesPart, TRADE_SUPPL
 
 class CraftingMixin(ServicesPart):
     def shopping_list(self, market_id: str, wants: list[tuple[int, int]], *, character_id: int | None = None,
-                      craft_intermediates: bool = True) -> dict:
+                      craft_intermediates: bool = True, use_held: bool = True) -> dict:
         """Materials for several crafts at once: totals, the cheapest source of each (AH, vendor or
         crafting it yourself from a known recipe), and the real AH cost of buying that many from the
-        current listings."""
+        current listings. `use_held`: what your characters at this house hold (bags and bank, or the
+        picked character's) is used first, like the Planner and the budget plan (TAB-APPC-021)."""
         import math
         from collections import Counter
         from ..crafting.shuffle import Price, ShuffleEngine
@@ -35,6 +36,9 @@ class CraftingMixin(ServicesPart):
         cache: dict[int, Price | None] = {}
         bcache: dict[int, Price | None] = {}
         model = TrustModel(self.repo, self.h, market_id, now)     # buy and sell legs differ (GI-003)
+        held, held_by = self._held_here(market_id, character_id) if use_held else ({}, {})
+        avail: Counter = Counter(held)                             # what's left of it to use
+        used: Counter = Counter()
 
         def _words(q) -> str:
             return {"live": "AH now", "median": f"AH {q.days}-day median", "last_seen": "AH last seen"}.get(q.basis, q.basis)
@@ -77,6 +81,13 @@ class CraftingMixin(ServicesPart):
         for _ in range(3):
             nxt: Counter = Counter()
             for item, qty in need.items():
+                take = min(qty, avail[item])                       # what you hold goes first, at every level
+                if take:
+                    avail[item] -= take
+                    used[item] += take
+                    qty -= take
+                if qty <= 0:
+                    continue
                 plan = eng.acquire(item, 1) if craft_intermediates else None
                 if plan is not None and plan.kind == "craft":
                     r = all_recipes[plan.detail["recipe_id"]]
@@ -93,8 +104,16 @@ class CraftingMixin(ServicesPart):
             need = nxt
             if not need:
                 break
-        buy.update(need)
+        for item, qty in need.items():                             # beyond the 3 levels: still use what you hold
+            take = min(qty, avail[item])
+            avail[item] -= take
+            used[item] += take
+            if qty - take > 0:
+                buy[item] += qty - take
         lines, total, short = [], 0, []
+        held_lines = [{"item": i, "qty": 0, "held_used": n, "held_by": held_by.get(i, {}), "source": "held",
+                       "total": 0, "max_unit": None, "basis": "held", "conf": 1.0, "age": None, "flags": [],
+                       "quote": None} for i, n in sorted(used.items()) if i not in buy]
         for item, qty in sorted(buy.items()):
             p, v = ah_buy(item), vbuy.get(item)
             q = model.buy_price(item)
@@ -128,8 +147,11 @@ class CraftingMixin(ServicesPart):
                 line.update(source="unknown", total=None, max_unit=None, basis="none", conf=0.0, age=None,
                             flags=["no_price"], quote=None)
                 short.append(item)
+            if used[item]:
+                line["held_used"], line["held_by"] = used[item], held_by.get(item, {})
             total += line["total"] or 0
             lines.append(line)
+        lines += held_lines
         value = sum(x["qty"] * (x["price"] or 0) for x in produce)
         # selling the products on the AH: the expected deposit loss (GB-174, decision 6)
         from ..market.expiry import DepositRisk
@@ -161,11 +183,35 @@ class CraftingMixin(ServicesPart):
                 "profit_note": None if complete else
                 "no expected profit: some materials aren't listed now, or not in that quantity (see each line)",
                 "missing_recipes": missing, "names": names, **t,
+                "held_used": sum(used.values()), "use_held": use_held,
                 "notes": ["AH totals walk the listings of the current scan (the real cost of buying that many); "
                           "a material not listed now is an estimate at the higher of its median and its last price "
                           "seen, and one listed in a smaller quantity says how many are available",
                           "a material is crafted instead of bought only with a recipe one of your characters knows",
-                          "vendor prices count only for unlimited stock"]}
+                          "vendor prices count only for unlimited stock",
+                          "materials your characters at this house hold are used first and cost nothing here; "
+                          "the expected profit counts only what you buy" if use_held else
+                          "what you hold isn't subtracted (Use what I hold is off)"]}
+
+    def _held_here(self, market_id: str, character_id: int | None) -> tuple[dict[int, int], dict[int, dict[str, int]]]:
+        """Bags + bank (each character's latest snapshot) of the characters who can trade at this market,
+        or of the picked character. Only characters at this house count (GB-176: another realm's or
+        faction's bags made plans under-buy); per character, not per name (GB-096)."""
+        held: dict[int, int] = {}
+        held_by: dict[int, dict[str, int]] = {}
+        here_chars = self.characters_at(market_id)
+        label = self._char_labels()
+        for r in self.repo.query(
+                """SELECT s.item_id, s.character_id cid, SUM(s.quantity) q FROM inventory_snapshot s
+                   JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
+                         WHERE location IN ('bags','bank') GROUP BY character_id, location) m
+                     ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
+                   WHERE (? IS NULL OR s.character_id=?) GROUP BY s.item_id, s.character_id""", (character_id, character_id)):
+            if character_id is None and r["cid"] not in here_chars:
+                continue
+            held[r["item_id"]] = held.get(r["item_id"], 0) + r["q"]
+            held_by.setdefault(r["item_id"], {})[label.get(r["cid"], str(r["cid"]))] = r["q"]
+        return held, held_by
 
     # ── crafting ────────────────────────────────────────────────────────────
     def _providers(self, market_id: str, method: str, user_costs: dict[int, int] | None = None, recipes=None):
@@ -241,24 +287,9 @@ class CraftingMixin(ServicesPart):
         res["recipes_considered"] = len(recipes)
         if budget and budget > 0:
             from ..crafting.budget import plan as budget_plan
-            held: dict[int, int] = {}
-            held_by: dict[int, dict[str, int]] = {}
-            # only characters who can trade at this market count (GB-176: another realm's or faction's bags
-            # and recipes made the plan under-buy and propose crafts that can't be done here); per
-            # character, not per name (GB-096: two "Grukk"s on two realms were added together)
             here_chars = self.characters_at(market_id)
             label = self._char_labels()
-            if use_held:
-                for r in self.repo.query(
-                        """SELECT s.item_id, s.character_id cid, SUM(s.quantity) q FROM inventory_snapshot s
-                           JOIN (SELECT character_id, location, MAX(observed_at) t FROM inventory_snapshot
-                                 WHERE location IN ('bags','bank') GROUP BY character_id, location) m
-                             ON m.character_id=s.character_id AND m.location=s.location AND m.t=s.observed_at
-                           WHERE (? IS NULL OR s.character_id=?) GROUP BY s.item_id, s.character_id""", (character_id, character_id)):
-                    if character_id is None and r["cid"] not in here_chars:
-                        continue
-                    held[r["item_id"]] = held.get(r["item_id"], 0) + r["q"]
-                    held_by.setdefault(r["item_id"], {})[label.get(r["cid"], str(r["cid"]))] = r["q"]
+            held, held_by = self._held_here(market_id, character_id) if use_held else ({}, {})
             pool = [r for r in res["all"] if (not plan_profession or r["profession"] == plan_profession)
                     and r.get("known", True)]          # never plan a craft none of your characters can make
             impact = self._shrink_and_impact(market_id, pool)

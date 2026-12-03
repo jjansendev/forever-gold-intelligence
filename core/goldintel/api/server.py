@@ -1427,7 +1427,7 @@ class App:
         if not wants:
             raise ApiError(400, "items=recipeId:count,... is required")
         return s.shopping_list(self.market(s, q, True), wants[:50], character_id=_int(q, "character"),
-                               craft_intermediates=q.get("craft", "1") != "0")
+                               craft_intermediates=q.get("craft", "1") != "0", use_held=q.get("held", "1") != "0")
 
     def guide_check(self, s, q, b):
         try:

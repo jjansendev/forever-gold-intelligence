@@ -548,7 +548,9 @@ def shopping_for(svc, market_id: str) -> list | None:
     if not wants:
         return None
     try:
-        sl = svc.shopping_list(market_id, wants, craft_intermediates=bool(repo.get_setting("shopping.craft", True)))
+        # use_held=False: the game subtracts what the character holds from its live bags itself
+        sl = svc.shopping_list(market_id, wants, craft_intermediates=bool(repo.get_setting("shopping.craft", True)),
+                               use_held=False)
         from .trustexport import row_fields
         return [{"id": int(x["item"]), "q": x["qty"], "max": x.get("max_unit") or 0,
                  "src": x.get("source") or "", **(row_fields(x) if x.get("source") == "AH" else {})} for x in sl["buy"]]

@@ -266,3 +266,29 @@ def test_plan_only_crafts_recipes_a_character_at_this_house_knows():
     # the alt's own pick still plans it (character_id: their recipes, at the house you asked about)
     p = svc.crafting(M, character_id=ally, budget=100_000, sell_days=3, max_share=1.0)["budget_plan"]
     assert {c["name"] for c in p["crafts"]} == {"Ring"}
+
+
+def test_shopping_list_uses_what_characters_at_this_house_hold():
+    """TAB-APPC-021: the Shopping List's Buy subtracts the bags and bank of characters who can trade at
+    this house (like the Planner and the budget plan); another faction's bags don't count; use_held=False
+    (the game's own list, which subtracts its live bags) doesn't subtract."""
+    svc = build()
+    horde = svc.repo.upsert_character("Gearhead", "us", faction="horde")
+    ally = svc.repo.upsert_character("Allyalt", "us", faction="alliance")
+    svc.repo.conn.execute("INSERT INTO inventory_snapshot VALUES (?,?,?,?,?)", (horde, "bags", BAR, 3, NOW))
+    svc.repo.conn.execute("INSERT INTO inventory_snapshot VALUES (?,?,?,?,?)", (horde, "bank", GEM, 5, NOW))
+    svc.repo.conn.execute("INSERT INTO inventory_snapshot VALUES (?,?,?,?,?)", (ally, "bags", BAR, 50, NOW))
+    svc.repo.commit()
+    wants = [(1, 4), (2, 2)]                                 # 4 Bolts = 8 bars; 2 Rings = 2 gems
+    off = {x["item"]: x for x in svc.shopping_list(M, wants, craft_intermediates=False, use_held=False)["buy"]}
+    assert off[BAR]["qty"] == 8 and off[GEM]["qty"] == 2 and "held_used" not in off[BAR]
+    d = svc.shopping_list(M, wants, craft_intermediates=False)
+    on = {x["item"]: x for x in d["buy"]}
+    assert on[BAR]["qty"] == 5 and on[BAR]["held_used"] == 3 and on[BAR]["held_by"] == {"Gearhead": 3}
+    assert on[BAR]["total"] < off[BAR]["total"]              # fewer bought: the cheaper listings
+    assert on[GEM]["qty"] == 0 and on[GEM]["source"] == "held" and on[GEM]["total"] == 0
+    assert d["held_used"] == 5 and d["total_cost"] < svc.shopping_list(M, wants, craft_intermediates=False,
+                                                                       use_held=False)["total_cost"]
+    # the alt's pick: only their bags (none of these at a Horde house's list, but the pick is theirs)
+    mine = {x["item"]: x for x in svc.shopping_list(M, wants, character_id=ally, craft_intermediates=False)["buy"]}
+    assert mine[BAR]["qty"] == 0 and mine[BAR]["held_used"] == 8

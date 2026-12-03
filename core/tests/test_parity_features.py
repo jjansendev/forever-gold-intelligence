@@ -53,9 +53,9 @@ def test_shopping_list_totals_and_crafts_cheaper_intermediates(db):
     repo = SQLiteRepository(db)
     svc = Services(repo)
     rid = svc.crafting(MKT)["all"][0]["recipe_id"]
-    out = svc.shopping_list(MKT, [(rid, 10)])
+    out = svc.shopping_list(MKT, [(rid, 10)], use_held=False)   # pricing; held: test_craft_budget
     assert out["buy"] and out["total_cost"] == sum(x["total"] or 0 for x in out["buy"])
-    assert all(x["source"] in ("AH", "vendor", "unknown") for x in out["buy"])
+    assert all(x["source"] in ("AH", "vendor", "unknown", "held") for x in out["buy"])
     assert out["crafts"][0]["kind"] == "requested" and out["crafts"][0]["crafts"] == 10
     line = out["buy"][0]
     if line["from_listings"]:
