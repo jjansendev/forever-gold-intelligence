@@ -1944,7 +1944,8 @@ class App:
             override = as_money(fit.get("capital"), "fit.capital")
             capital, source, _saved, _reserve = _fit_capital(s.repo, override)
             items = cart_view(s.repo)["items"]
-            snap = send_snapshot(items, plan_cart(items, capital, mode, house), mode=mode, house=house,
+            # no capital saved or typed (TAB-APPC-002): nothing to divide, so the full quantities go, never zeros
+            snap = None if capital <= 0 else send_snapshot(items, plan_cart(items, capital, mode, house), mode=mode, house=house,
                                  capital=capital, source=source, at=s.clock())
         if snap is None and s.repo.get_setting(FIT_SEND_SETTING) is None:
             return None

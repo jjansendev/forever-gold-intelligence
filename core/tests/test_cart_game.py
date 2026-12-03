@@ -180,3 +180,19 @@ def test_apply_to_cart_stores_the_split_and_restore_puts_it_back(env):
     items = [{k: v for k, v in c.items() if k != "q0"} | {"q": c.get("q0") or c["q"]} for c in view["items"]]
     r = call(app, "POST", "/api/cart", {"items": items, "seen": [c["k"] for c in view["items"]], "base_rev": view["rev"]})
     assert {c["k"]: (c["q"], c.get("q0")) for c in r["items"]} == {"cA1": (20, None), "cA2": (10, None)}
+
+
+def test_send_with_fit_on_and_no_capital_sends_the_full_quantities(env):
+    """TAB-APPC-002: Fit on with no capital saved or typed: nothing to divide. The game gets the full
+    quantities, never a 0 for every line."""
+    app, w, out = env
+    call(app, "POST", "/api/cart", {"items": LINES, "seen": []})
+    view = call(app, "GET", "/api/cart")
+    assert call(app, "GET", "/api/cart/allocation")["source"] == "none"
+    r = send(app, w, {"items": view["items"], "seen": [c["k"] for c in view["items"]], "base_rev": view["rev"],
+                      "fit": {"on": True, "mode": "best", "house": "all"}})
+    assert r["fit_sent"] is None
+    cart = cart_of(out)
+    for ln in LINES:
+        row = re.search(r'\{k="%s",[^}]*\}' % ln["k"], cart).group(0)
+        assert f"q={ln['q']}," in row and "q0=" not in row, row

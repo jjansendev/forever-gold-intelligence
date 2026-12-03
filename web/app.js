@@ -2960,7 +2960,7 @@ function cartCard(onlyGroup) {
     else if (o.on && r) {
       const src = r.source === "override" ? "the amount typed" : r.source === "saved"
         ? h("span", {}, "saved capital ", money(r.saved_capital), r.reserve ? h("span", {}, " − reserve ", money(r.reserve)) : null)
-        : h("span", { style: { color: "var(--warn)" } }, "no capital saved: set it on Flipping → capital planner, or type an amount");
+        : h("span", { style: { color: "var(--warn)" } }, "no capital saved: set it on Flipping → capital planner, or type an amount. Until then Send to game sends the full quantities");
       summary = h("span", { class: "sub" }, "Spend ", money(r.spent), " of ", money(r.capital), " (", src, ")",
         r.spent < r.total ? h("span", {}, " · full cart ", money(r.total), ": lines marked part / doesn't fit get less") : " · everything fits",
         r.house === "all" && r.houses.length > 1 ? h("span", {}, " · ", r.houses.map((x) => `${x.house === "vendor" ? "Vendors" : HOUSE_NAME[x.house] ?? x.house} ${moneyText(x.spent)}`).join(", ")) : null);
@@ -2969,7 +2969,8 @@ function cartCard(onlyGroup) {
       h("label", { title: "Qty shows what your capital covers, and Send to game sends those quantities to the game (off: the full quantities). Apply to cart writes them into the cart. In game, 'Fit to my gold' divides what's left of them by your gold." }, on, " Fit to my capital"),
       o.on ? h("label", { class: "sub" }, mode) : null, o.on ? h("label", { class: "sub" }, house) : null,
       o.on ? h("label", { class: "sub" }, "amount ", amount) : null, summary,
-      o.on && r ? h("button", { title: "Set each line's quantity to the split (the cart changes; Restore full quantities undoes it)", onclick: applyFit }, "Apply to cart") : null,
+      // no capital (none saved, none typed): nothing to apply; Apply would set every line to 0 (TAB-APPC-002)
+      o.on && r && r.capital > 0 ? h("button", { title: "Set each line's quantity to the split (the cart changes; Restore full quantities undoes it)", onclick: applyFit }, "Apply to cart") : null,
       Cart.items.some((c) => c.q0 > c.q) ? h("button", { title: "Put back each line's quantity from before Apply to cart", onclick: restoreFull }, "Restore full quantities") : null);
   }
   const fitOf = (c) => fit.opts.on && fit.res ? (fit.res.lines || []).find((x) => x.k === c.k) : null;
@@ -2979,6 +2980,7 @@ function cartCard(onlyGroup) {
     ...((fit.opts.override || "").trim() ? { capital: fit.opts.override.trim() } : {}) } } : null;
   // Apply to cart: the split becomes the cart's quantities (q0 keeps each line's own for Restore)
   function applyFit() {
+    if (!(fit.res && fit.res.capital > 0)) { toast("No capital to divide: set it on Flipping → capital planner, or type an amount."); return; }
     let n = 0;
     for (const c of Cart.items) {
       const q = fitQty(c);
@@ -3107,7 +3109,7 @@ function cartCard(onlyGroup) {
         h("span", { class: "row", style: { gap: "6px" } },
           h("button", { onclick: async () => { if (await confirmBox("Empty the whole cart? This also clears it in game after the next send.", "Empty cart", { title: "Clear cart" })) { Cart.items = []; Cart.save(true); } } }, "Clear all"),
           h("button", { class: "primary", disabled: !!Cart.sending, title: fit.opts.on ? "Writes the cart into the game's data file with the capital split's quantities (the bold Qty)" : "Writes the cart into the game's data file",
-            onclick: () => Cart.save(true, fitBody()) }, Cart.sending ? "Sending…" : fit.opts.on ? "Send to game (capital split)" : "Send to game"))),
+            onclick: () => Cart.save(true, fitBody()) }, Cart.sending ? "Sending…" : fit.opts.on && !(fit.res && !(fit.res.capital > 0)) ? "Send to game (capital split)" : "Send to game"))),
       sent ? h("p", { class: "note", style: { color: st && st.state !== "ok" && !Cart.sending ? "var(--warn)" : "" } }, sent) : null,
       Cart.unsaved ? h("p", { class: "note", role: "status", style: { color: "var(--warn)" } }, "Not saved in the app yet: your changes are kept in this browser and saved again by themselves. ",
         h("button", { onclick: () => Cart.save(false) }, "Save now")) : null));
