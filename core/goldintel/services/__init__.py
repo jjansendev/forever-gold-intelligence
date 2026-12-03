@@ -268,8 +268,11 @@ class Services(ItemsMixin, AuctionsMixin, FlipsMixin, CrossAhMixin, CraftingMixi
         """full=False: what every page needs (markets, freshness, counts), kept small and quick.
         full=True adds the Settings page's details (diagnostics, data quality, house matching...)."""
         q = self.repo.one
-        last_batches = self.repo.query("SELECT market_id, source, scope, MAX(observed_at) at, COUNT(*) batches "
-                                       "FROM ingest_batch GROUP BY market_id, source, scope ORDER BY at DESC")
+        # full_at: the newest complete batch of a whole house (or its items/commodities half): the header's "Latest scan"
+        # for the selected market (TAB-APPA-001), so a few imported rows don't read as a fresh scan
+        last_batches = self.repo.query("SELECT market_id, source, scope, MAX(observed_at) at, "
+                                       "MAX(CASE WHEN complete=1 AND scope<>'item-list' THEN observed_at END) full_at, "
+                                       "COUNT(*) batches FROM ingest_batch GROUP BY market_id, source, scope ORDER BY at DESC")
         if not full:
             return {
                 "now": self.clock(),
@@ -279,7 +282,8 @@ class Services(ItemsMixin, AuctionsMixin, FlipsMixin, CrossAhMixin, CraftingMixi
                 "attribution": {"everloot": bool(self.repo.get_setting("attribution.everloot"))},
                 "markets": [m for m in self.repo.query("SELECT * FROM market ORDER BY provisional, market_id")],
                 "default_market": self.default_market(),
-                "sources": [{"market_id": r["market_id"], "source": r["source"], "at": r["at"]} for r in last_batches],
+                "sources": [{"market_id": r["market_id"], "source": r["source"], "at": r["at"], "full_at": r["full_at"]}
+                            for r in last_batches],
                 "last_addon_import": self.repo.get_setting("last_addon_import"),
                 "sample_data": bool(self.repo.get_setting("sample_data", False)),
             }

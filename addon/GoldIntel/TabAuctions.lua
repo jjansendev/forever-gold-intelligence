@@ -52,6 +52,7 @@ function TA.request(r)
   r.t = now()
   q[#q + 1] = r
   TA.gen = (TA.gen or 0) + 1
+  if ns.markDirty then pcall(ns.markDirty, "requests") end   -- waits for the next save (TAB-GAMEB-002)
   return r
 end
 function TA.pending(op, id, extra)
@@ -255,7 +256,7 @@ end
 local histMemo = {}
 function TA.histRows(sec)
   local app, part = rowsOf(sec.hist)
-  local since = tonumber(sec.t) or 0
+  local since = T.secTime(sec) or 0           -- realm clock, as the mail records (TAB-GAMEB-001)
   local sig = { tostring(sec) }
   for k, c in pairs(GoldIntelDB.characters or {}) do
     sig[#sig + 1] = k .. ":" .. #(c.sales or {}) .. ":" .. #(c.purchases or {}) .. ":" .. #(c.returns or {})
@@ -544,7 +545,7 @@ function TA.summary(i, sec)
     return table.concat(t, " · ") .. " · " .. (s.days or 60) .. " days"
   elseif i == 6 then
     local s, t = sec.dsum or {}, {}
-    local new = ns.de and ns.de.since and ns.de.since(tonumber(sec.t) or 0) or 0
+    local new = ns.de and ns.de.since and ns.de.since(T.secTime(sec) or 0) or 0
     if (s.n or 0) == 0 and new == 0 then return "No disenchants yet: disenchant in game, then Save now." end
     t[#t + 1] = string.format("%d disenchanted (%d days)", s.n or 0, s.days or 60)
     if new > 0 then t[#t + 1] = new .. " in game since the app's data" end

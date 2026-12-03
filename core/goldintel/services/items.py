@@ -30,8 +30,9 @@ class ItemsMixin(ServicesPart):
         with _prefetch(self.repo, market_id, [r["item_key"] for r in rows], self.clock()):     # GB-050
             for r in rows:
                 a = analyse_item(self.repo, self.h, market_id, r["item_key"], self.clock(), r["name"])
+                # "if you bought 20 right now": only from a live scan, never from a days-old one (TAB-APPA-004)
                 d20 = depth_costs(current_listings(self.repo, market_id, r["item_key"], a.observed_at), (20,)) \
-                    if a.observed_at else {}
+                    if a.observed_at and a.live else {}
                 out.append({"item_key": r["item_key"], "name": r["name"], "quality": r["quality"],
                             "buy20_avg": (d20.get("20") or {}).get("avg"),
                             "current": a.market_value, "live": a.live, "observed_at": a.observed_at,

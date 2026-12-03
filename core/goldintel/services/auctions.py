@@ -103,14 +103,17 @@ class AuctionsMixin(ServicesPart):
                 if ck not in comp_cache:
                     comp_cache[ck] = _competitor_listings(self.repo, m, ik, a.observed_at, own.get(ck, []))
                 comp = comp_cache[ck]
+            state = price["state"]
+            if state != "active":
+                comp = None           # sold or ended: no longer listed, so no live "cheapest now" or wait (TAB-APPB-010)
             cheapest = min((u for u, _ in comp), default=None) if comp is not None else None
             ahead = None
             if comp is not None and unit:
                 ahead = sum(q for u, q in comp if u < unit)
-            state = price["state"]
             sold = state == "sold"
             undercut = state == "active" and cheapest is not None and unit is not None and cheapest < unit
-            net = round(total * (1 - cut)) if total else None
+            # an ended auction pays nothing (expired, or sold with the mail unread): no estimate
+            net = round(total * (1 - cut)) if total and state != "ended" else None
             cost = paid.get(iid)
             from ..market.demand import sizing
             from ..market.demand import share as _dshare
@@ -135,7 +138,8 @@ class AuctionsMixin(ServicesPart):
                         "market_value": a.market_value if a and a.live else (a.hist_median_30d if a else None),
                         "net": net, "cost_each": cost,
                         "expected_profit": round(net - cost * qty) if (net is not None and cost) else None,
-                        "days_to_sell": round(((ahead or 0) + qty) / (dpd * _dshare(a.demand)), 1) if dpd else None})
+                        "days_to_sell": (round(((ahead or 0) + qty) / (dpd * _dshare(a.demand)), 1)
+                                         if dpd and state == "active" else None)})
             if state == "active" and m and a is not None:
                 # trust of "cheapest now" / the expected sale (P3-03): the item's sell quote at that house
                 tm = tms.setdefault(m, TrustModel(self.repo, self.h, m, now))

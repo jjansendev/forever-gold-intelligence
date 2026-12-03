@@ -21,6 +21,12 @@ from ..flipping.tracker import REASONS, _faction, _proceeds
 DAY_MS = 86_400_000
 
 
+def _recipe_row(per_recipe: dict, rid: int, name: str, profession) -> dict:
+    return per_recipe.setdefault(rid, {"recipe_id": rid, "recipe": name, "profession": profession, "crafts": 0,
+                                       "units": 0, "cost": 0, "cost_known": True, "sold": 0, "revenue": 0,
+                                       "sold_cost": 0, "profit": 0})
+
+
 def track(svc, days: int = 60, value_open: bool = True) -> dict:
     """value_open False: unsold stock is not priced (the Disenchant Tracker only needs the lots)."""
     from ..disenchanting.removals import de_removals
@@ -31,13 +37,14 @@ def track(svc, days: int = 60, value_open: bool = True) -> dict:
     now = svc.clock()
     since = now - days * DAY_MS
     recipes = {r.recipe_id: r for r in repo.recipes()}
+    # every craft and all your mail are matched (TAB-APPC-005): the look-back only picks which batches and
+    # sales are listed and summed. Matching inside the window lost the stock you still hold, and a sale of
+    # units crafted before the window had no cost.
     crafts = repo.query("SELECT l.character_id, l.recipe_id, l.crafts, l.occurred_at, c.name char_name FROM craft_log l "
-                        "LEFT JOIN character c USING (character_id) WHERE l.occurred_at>=? ORDER BY l.occurred_at", (since,))
-    # purchases from a month earlier count as materials bought before the crafts in the window
+                        "LEFT JOIN character c USING (character_id) ORDER BY l.occurred_at")
     mail = repo.query(
         "SELECT kind, occurred_at, market_id, item_id, item_name, quantity, gross, cut, deposit, net FROM auction_mail "
-        "WHERE kind IN ('purchase','sale') AND item_id IS NOT NULL AND occurred_at>=? ORDER BY occurred_at, mail_id",
-        (since - 30 * DAY_MS,))
+        "WHERE kind IN ('purchase','sale') AND item_id IS NOT NULL ORDER BY occurred_at, mail_id")
     market = svc.default_market() or next((r["market_id"] for r in repo.query(
         "SELECT market_id FROM market WHERE provisional=0 ORDER BY market_id LIMIT 1")), None)
     vendor = VendorProvider(repo.vendor_buy_prices())
@@ -110,10 +117,9 @@ def track(svc, days: int = 60, value_open: bool = True) -> dict:
                     if units > 0:
                         made[o.item_id].append({"qty": units, "unit": (total / units) if not missing else None,
                                                 "at": at, "recipe_id": r.recipe_id, "recipe": r.name})
-            pr = per_recipe.setdefault(e["recipe_id"], {"recipe_id": e["recipe_id"], "recipe": b["recipe"],
-                                                         "profession": b["profession"], "crafts": 0, "units": 0,
-                                                         "cost": 0, "cost_known": True, "sold": 0, "revenue": 0,
-                                                         "sold_cost": 0, "profit": 0})
+            if at < since:
+                continue                                # before the look-back: its units count, it isn't listed
+            pr = _recipe_row(per_recipe, e["recipe_id"], b["recipe"], b["profession"])
             pr["crafts"] += n
             pr["units"] += b["units"]
             if b["cost"] is None:
@@ -155,12 +161,17 @@ def track(svc, days: int = 60, value_open: bool = True) -> dict:
             left -= take
             cost = lot["unit"] * take if lot["unit"] is not None else None
             earned = unit_net * take
+            if at < since:                              # sold before the look-back: matched, not listed
+                if lot["qty"] <= 0:
+                    lots.popleft()
+                continue
             sales.append({"item_id": e["item_id"], "name": e["item_name"], "recipe": lot["recipe"], "qty": take,
                           "sold_at": e["market_id"], "cost": round(cost) if cost is not None else None,
                           "proceeds": round(earned), "profit": round(earned - cost) if cost is not None else None,
                           "roi": round((earned - cost) / cost, 4) if cost else None, "crafted": lot["at"], "sold": at,
                           "days": round((at - lot["at"]) / DAY_MS, 1)})
-            pr = per_recipe[lot["recipe_id"]]
+            r0 = recipes.get(lot["recipe_id"])
+            pr = _recipe_row(per_recipe, lot["recipe_id"], lot["recipe"], r0.profession if r0 else None)
             pr["sold"] += take
             pr["revenue"] += round(earned)
             if cost is not None:
@@ -228,7 +239,7 @@ def track(svc, days: int = 60, value_open: bool = True) -> dict:
     batches.sort(key=lambda b: -b["at"])
     sales.sort(key=lambda s: -s["sold"])
     return {
-        "days": days,
+        "days": days, "crafts_ever": len(crafts),
         "summary": {"crafts": sum(b["crafts"] for b in batches), "batches": len(batches),
                     "material_cost": sum(b["cost"] or 0 for b in batches),
                     "unknown_cost_batches": sum(1 for b in batches if b["cost"] is None),

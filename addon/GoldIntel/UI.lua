@@ -12,11 +12,15 @@ function ns.markDirty(kind, n)
   ns.dirty[kind] = (ns.dirty[kind] or 0) + (n or 1)
   ns.emit("DIRTY")
 end
+-- every kind something marks (TAB-GAMEB-002): one not listed here would read "Everything is saved"
 local DIRTY_LABEL = { scans = "scan", searches = "searched item", sales = "mail record", recipes = "recipe update",
-                      sessions = "farming session", cart = "cart removal" }
+                      sessions = "farming session", cart = "cart change", requests = "watchlist/tracker change",
+                      disenchants = "disenchant", crafts = "craft", trainer = "trainer update" }
+local DIRTY_ORDER = { "scans", "searches", "sales", "sessions", "recipes", "cart", "requests", "disenchants", "crafts",
+                      "trainer" }
 function ns.dirtySummary()
   local parts, total = {}, 0
-  for _, k in ipairs({ "scans", "searches", "sales", "sessions", "recipes", "cart" }) do
+  for _, k in ipairs(DIRTY_ORDER) do
     local n = ns.dirty[k]
     if n and n > 0 then
       total = total + n
@@ -88,8 +92,10 @@ P[1] = {
   end,
   refresh = function(p)
     local n, what = ns.dirtySummary()
+    if ns.readOnly then n = math.max(n, 1) end     -- the banner stays up: nothing is kept (TAB-GAMEB-003)
     p.banner:SetShown(n > 0)
-    p.bannerText:SetText("New since your last save: " .. what)
+    p.bannerText:SetText(ns.readOnly and "Read-only: nothing from this session is saved. Update the addon."
+      or ("New since your last save: " .. what))
     local yOff = n > 0 and 0 or 30
     for i, s in ipairs(p.stats) do s:SetPoint("TOPLEFT", ((i - 1) % 3) * 180, -40 + yOff - math.floor((i - 1) / 3) * 62) end
     p.dealsTitle:SetPoint("TOPLEFT", 0, -172 + yOff)
@@ -170,10 +176,8 @@ P[2] = {
     else
       p.house:SetText(ui.hex(C.muted) .. "Auction House closed|r")
     end
-    local cd = ns.scanCooldown()
     local busy = s.state == "requesting" or s.state == "receiving"
-    p.state:SetText((s.message ~= "" and s.message) or (cd > 0 and string.format("Next full scan in %dm %ds (15-minute server limit)",
-      math.floor(cd / 60), cd % 60)) or "Full scan available")
+    p.state:SetText(ns.scanStatus())
     p.bar:SetProgress(busy and (s.total or 0) > 0 and (s.progress or 0) / s.total or (s.state == "complete" and 1 or 0))
     p.auto:SetText("Scan reminder: " .. (GoldIntelDB.settings.autoScan and (ui.hex(C.good) .. "on|r") or (ui.hex(C.muted) .. "off|r")))
     local rows = {}
@@ -292,7 +296,8 @@ P[5] = {
     local pr = GoldIntelDB.account.pruned
     -- the file's age on the realm's clock, with a note when the computer's clock is off (GB-149)
     p.info:SetText(table.concat({
-      "Gold Intel " .. ns.VERSION .. "  ·  client " .. tostring(GoldIntelDB.clientBuild),
+      "Gold Intel " .. ns.VERSION .. "  ·  client " .. tostring(GoldIntelDB.clientBuild)
+        .. (ns.schemaNote and ("\n" .. ui.hex(C.warn) .. ns.schemaNote .. "|r") or ""),     -- read-only (TAB-GAMEB-003)
       "Price data: " .. (D.ok() and ("written by the app " .. ns.ago(D.fileAge()) .. D.clockNote()) or (ui.hex(C.warn) .. "not loaded|r (let the app run, then Save now)")),
       "Waiting to be saved: " .. #GoldIntelDB.scans .. " scans (" .. rows .. " rows, " .. string.format("%.1f MB", (ns.storedScanBytes and ns.storedScanBytes() or 0) / 1048576) .. "), " .. count(GoldIntelDB.characters) .. " character(s)" .. (notImported > 0 and (ui.hex(C.warn) .. "  ·  " .. notImported .. " the app could not import|r") or ""),
       pr and ("Cleaned up at login: " .. pr.n .. " records the app already had (" .. ns.ago(ns.now() - pr.t) .. ")") or "",

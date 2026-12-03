@@ -16,6 +16,8 @@ local SN = { running = false, hits = {}, byId = {}, round = 0, done = 0, manual 
              stats = { read = 0, priced = 0 } }
 ns.sniper = SN
 
+local SNIPER_ON = "Sniper on: each press of Next reads one page of listings. Click a hit (or press Next) to buy."
+local SNIPER_WAIT = "Waiting for the AH's listings..."
 local ANSWER_WAIT = 10                       -- seconds before a query without an answer counts as failed
 local function num(v) if type(v) == "number" and not ns.isSecret(v) then return v end end
 local function setting(k, d) local v = GoldIntelDB.settings[k]; if v == nil then return d end; return v end
@@ -257,6 +259,8 @@ onResults = function(first, added)
   rebuild()
   if SN.watch then SN.watch:Cancel(); SN.watch = nil end
   if full() then roundDone() else SN.state = "more" end
+  -- a page was read: the round's line (sniperStatus) replaces the sniper's own "on" / "waiting" notes (TAB-GAMEA-005)
+  if ns.sell and (ns.sell.message == SNIPER_ON or ns.sell.message == SNIPER_WAIT) then ns.sell.message = nil end
   ns.emit("AHPANEL")
 end
 onResults = ns.timed("sniper page", onResults)
@@ -319,7 +323,7 @@ function ns.sniperStart()
   if not ns.scan.ahOpen then return ns.print("Open the Auction House first.") end
   if SN.blocked then return ns.print("This client blocked the sniper's AH query (see /gi diag): it can't run here.") end
   SN.running, SN.paused, SN.state = true, false, "idle"
-  if ns.sell then ns.sell.message = "Sniper on: each press of Next reads one page of listings. Click a hit (or press Next) to buy." end
+  if ns.sell then ns.sell.message = SNIPER_ON end
   if not ns.sniperRound() then
     -- the first query didn't go (busy, or no press): the next press of Next sends it
     SN.state = "error"
@@ -354,7 +358,7 @@ function ns.sniperNext()
   if SN.running then
     if SN.state == "more" then return more() end
     if SN.state == "waiting" or SN.state == "paging" then
-      if ns.sell then ns.sell.message = "Waiting for the AH's listings..." end
+      if ns.sell then ns.sell.message = SNIPER_WAIT end
       return ns.emit("AHPANEL")
     end
     return ns.sniperRound()

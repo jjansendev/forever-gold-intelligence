@@ -185,7 +185,7 @@ def item_row(ctx, model, market_id: str, key: str, *, de_table, de_cache, sales,
     if sq.value is None and a.hist_median_30d is None and not de:
         return None
     today = epoch_day(svc.clock())
-    hist = [r["market_value"] for r in svc.repo.price_daily(market_id, key, today - 30, today) if r.get("market_value")]
+    hist = [r["market_value"] for r in svc.repo.price_daily(market_id, key, today - 29, today) if r.get("market_value")]  # the 30-day window
     dem = a.demand or {}
     row = {"id": key, "item": iid, "n": name or a.name or meta.get("name") or "",
            "s": sq.value, **ctx.trust(sq.fields()),

@@ -515,7 +515,8 @@ local ACTIONS = {
     local n, what = ns.dirtySummary()
     return "Save now", true, ns.askSave,
       ns.session and "Stop farming" or "Start farming", true, function() if ns.session then ns.stopSession() else ns.startSession() end end,
-      n > 0 and ("Not saved yet: " .. what .. ". Saving reloads your UI for a moment.") or "Everything is saved. Prices: " ..
+      ns.readOnly and "Read-only (newer saved data): nothing from this session is saved. Update the addon."
+      or n > 0 and ("Not saved yet: " .. what .. ". Saving reloads your UI for a moment.") or "Everything is saved. Prices: " ..
         (D.ok() and ns.ago(D.age(D.playerKind()) or 0) or "not loaded yet") .. "."
   end,
   Scan = function()
@@ -525,8 +526,7 @@ local ACTIONS = {
     local l2, e2, r2 = quickAlt()
     return busy and "Scanning..." or "Start full scan", s.ahOpen and cd == 0 and not busy, function() ns.startScan() end,
       l2, e2, r2,
-      not s.ahOpen and "Open the Auction House to scan." or (s.message ~= "" and s.message)
-        or (cd > 0 and string.format("Next full scan in %dm %ds (15-minute server limit).", math.floor(cd / 60), cd % 60)) or "Full scan available.",
+      not s.ahOpen and "Open the Auction House to scan." or ns.scanStatus("."),
       busy and (s.total or 0) > 0 and (s.progress or 0) / s.total or nil
   end,
   Farm = function()

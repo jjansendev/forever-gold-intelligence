@@ -93,6 +93,9 @@ local function summarise(itemID, listings)
   for _, l in ipairs(listings) do if not l.mine then others[#others + 1] = { unit = l.unit, qty = l.qty } end end
   local r = { id = itemID, lowest = lowest, target = target, under = under, cost = cost, count = #listings, t = ns.now(), others = others }
   A.results[itemID] = r
+  -- "the last search hasn't answered yet" no longer holds once one answers: the live status shows (TAB-GAMEA-005)
+  local lr = A.lastRefused
+  if ns.sell and lr and lr.why == "search in flight" and ns.sell.message == lr.text then ns.sell.message = nil end
   local ls = A.lastSearch
   if ls and ls.id == itemID then
     local units = 0
@@ -332,10 +335,16 @@ function A.searchState(itemID)
   if GetTime() - ls.t >= ANSWER_WAIT then return "none", ls end
   return "searching", ls
 end
+-- units you just bought are no longer "under limit" on the row's badge (TAB-GAMEA-006)
+function A.noteBoughtUnits(itemID, qty)
+  local ls = A.lastSearch
+  if ls and ls.id == itemID and ls.under then ls.under = math.max(0, ls.under - (qty or 0)) end
+end
 -- the short text a row shows for its last search (nil: none, or over 10 minutes old)
 function A.searchBadge(itemID)
   local st, ls = A.searchState(itemID)
   if not st or ns.now() - (ls.at or 0) > 600 then return nil end
+  if ls.house and ls.house ~= D.currentKind() then return nil end      -- another house's search (TAB-GAMEA-006)
   local C = ns.ui.C
   if st == "searching" then return ns.ui.hex(C.gold) .. "searching…|r" end
   if st == "none" then return ns.ui.hex(C.warn) .. "no answer from the AH|r" end
@@ -450,6 +459,7 @@ function ns.cartAddLocal(id, qty, max, at)
   local c = { k = k, id = id, q = qty, max = max, at = at, to = "",
               g = "item", w = "added in game" }
   table.insert(GoldIntelDB.cartAdd, c)
+  if ns.markDirty then pcall(ns.markDirty, "cart") end     -- unsaved until the next save (TAB-GAMEB-002)
   ns.print(string.format("Added %dx %s to your cart%s (up to %s each). It goes to the app with your next save.", c.q, ns.itemName(id), where, ns.money(max)))
   ns.emit("AHPANEL")
   return c
@@ -1113,6 +1123,7 @@ function A.nextLabel(name)
   end
   if name == "Snipe" then return ns.sniperLabel() end
   if S.buy and S.buy.state == "quoted" then return "Confirm buy" end
+  if S.buy and S.buy.state == "buying" then return "Buying..." end      -- confirmed: not a third press (TAB-GAMEA-005)
   if ns.buyPlan() then return "Buy" end
   return "Search next"
 end
@@ -1168,4 +1179,12 @@ function A.toggle() ns.shell.toggleAH() end
 ns.on("AUCTION_HOUSE_SHOW", function()
   hookSellFrames()
   A.mine, A.others = {}, {}
+  -- another house than the last visit's: its auctions, undercuts and search answers aren't this house's
+  -- (TAB-GAMEA-006). My auctions is empty until "Read my auctions"; the Listed badge counts this house.
+  local here = D.currentKind()
+  if A.visitHouse and A.visitHouse ~= here then
+    A.undercuts, A.results, A.lastSearch, A.othersLong, A.othersShort = {}, {}, nil, {}, {}
+    if ns.sell then ns.sell.owned, ns.sell.ownedMin, ns.sell.ownedUnsure = {}, nil, nil end
+  end
+  A.visitHouse = here
 end)

@@ -101,10 +101,12 @@ def track(svc, days: int = 60, value_open: bool = True) -> dict:
     repo = svc.repo
     now = svc.clock()
     since = now - days * DAY_MS
+    # lots are matched over ALL your mail (TAB-APPC-005): the look-back only picks which realised flips are
+    # listed. Matching inside the window made held items vanish, profits change and removals read "0".
     rows = repo.query(
         "SELECT kind, occurred_at, market_id, item_id, item_name, quantity, gross, cut, deposit, net FROM auction_mail "
-        "WHERE kind IN ('purchase','sale') AND item_id IS NOT NULL AND market_id IS NOT NULL AND occurred_at>=? "
-        "ORDER BY occurred_at, mail_id", (since,))
+        "WHERE kind IN ('purchase','sale') AND item_id IS NOT NULL AND market_id IS NOT NULL "
+        "ORDER BY occurred_at, mail_id")
     rows += [{"kind": "removal", "occurred_at": x["created_at"], "market_id": None, "item_id": x["item_id"],
               "item_name": None, "quantity": x["quantity"], "removal_id": x["removal_id"], "reason": x["reason"],
               "note": x["note"], "value": x["value"], "de_event_id": x.get("de_event_id")}
@@ -112,6 +114,7 @@ def track(svc, days: int = 60, value_open: bool = True) -> dict:
     rows.sort(key=lambda r: (r["occurred_at"], r["kind"] == "removal"))
     removed: list[dict] = []
     flips, open_lots = match(rows, removed)
+    flips = [f for f in flips if f["sold"] >= since]          # sold in the look-back
     # disenchants of items you bought (addon): taken off automatically, listed apart from your own removals
     de_removed = [x for x in removed if x.get("de_event_id") is not None]
     removed = [x for x in removed if x.get("de_event_id") is None]

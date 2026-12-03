@@ -56,11 +56,21 @@ function trend(x) {
 }
 function age(ms) {
   if (!ms) return "never";
+  if (ms < 1e11) return "unknown";       // a sentinel (1, a seconds value...), not a real time: not "20790 d ago" (TAB-APPA-019)
   const m = (Date.now() - ms) / 60000;
   if (m < 1) return "just now";
   if (m < 120) return Math.round(m) + " min ago";
   if (m < 2880) return (m / 60).toFixed(1) + " h ago";
   return Math.round(m / 1440) + " d ago";
+}
+// Listings and quantities from a scan older than the freshness window (analysis `live` false): shown with their
+// age and marked stale, never as what is on the AH now (TAB-APPA-004).
+function staleNote(a) {
+  return a && !a.live && a.observed_at ? h("div", { class: "flag sev-warn stale-note" }, `stale: from a scan ${age(a.observed_at)}, not what is listed now`) : null;
+}
+function staleNum(v, r) {
+  if (v == null || !r || r.live || !r.observed_at) return v ?? "";
+  return h("span", { class: "muted", title: `From a scan ${age(r.observed_at)}: stale, not what is listed now` }, String(v), "*");
 }
 function fresh(ms, liveHours = 2) {
   if (!ms) return h("span", { class: "pill bad" }, "no data");
@@ -207,7 +217,8 @@ const clientCache = new Map();
 const CLIENT_TTL_MS = 180_000;
 const CLIENT_STALE_MS = 1_800_000;
 let seenAt = Date.now();   // when the data on screen was loaded; the server may answer with a copy at least this new
-function clientCacheClear() { clientCache.clear(); }
+// The item tooltip's answers go with the pages' (TAB-APPA-009): new prices or a saved setting ask again.
+function clientCacheClear() { clientCache.clear(); ItemTip.forget(); }
 
 async function api(path, opts = {}) {
   const method = opts.method || "GET";
@@ -548,6 +559,8 @@ const DE = {
 const ItemTip = {
   DELAY_MS: 250, HIDE_MS: 120, TTL_MS: 120_000, MAX: 300,
   cache: new Map(),          // market + " " + key -> { at, data } | { at, pending: Promise }
+  gen: 0,                    // bumped by forget(): an answer asked for before it is not kept
+  forget() { this.cache.clear(); this.gen++; },
   el: null, anchor: null, key: null, timer: null, hideTimer: null, seq: 0, ready: false,
   keyOf(el) {
     if (!el || !el.closest) return null;
@@ -597,9 +610,10 @@ const ItemTip = {
     const id = market + " " + key;
     const hit = this.cache.get(id);
     if (hit && Date.now() - hit.at < this.TTL_MS) return hit.pending || Promise.resolve(hit.data);
+    const gen = this.gen;
     const pending = apiFetch("/api/item-tip/" + encodeURIComponent(key) + "?" + mq(), { page: false, timeout: 20_000 })
-      .then((data) => { this.cache.set(id, { at: Date.now(), data }); return data; },
-        (e) => { this.cache.delete(id); throw e; });
+      .then((data) => { if (gen === this.gen) this.cache.set(id, { at: Date.now(), data }); return data; },
+        (e) => { if (gen === this.gen) this.cache.delete(id); throw e; });
     this.cache.set(id, { at: Date.now(), pending });
     while (this.cache.size > this.MAX) this.cache.delete(this.cache.keys().next().value);
     return pending;
@@ -772,7 +786,7 @@ function paintChrome() {
   if (!state.market || !markets.some((m) => m.market_id === state.market)) state.market = state.status.default_market || (markets[0] && markets[0].market_id) || "";
   sel.replaceChildren(...(markets.length ? markets.map((m) => h("option", { value: m.market_id, selected: m.market_id === state.market },
     marketLabel(m.market_id) + (m.provisional ? " (provisional)" : ""))) : [h("option", { value: "" }, "no markets yet")]));
-  sel.onchange = () => { state.market = sel.value; store.set("market", state.market); render(); };
+  sel.onchange = () => { state.market = sel.value; store.set("market", state.market); paintFreshness(); render(); };
   paintFreshness();
   $("#nav-foot").replaceChildren(
     h("div", {}, `${state.status.counts.observations.toLocaleString()} observations`),
@@ -782,7 +796,11 @@ function paintChrome() {
 }
 
 function paintFreshness() {
-  const last = Math.max(0, ...(state.status.sources || []).map((s) => s.at || 0));
+  // The selected market's newest complete scan (TAB-APPA-001): another house's scan, or a few imported rows,
+  // must not make a days-old house read as fresh. A house with only partial data shows that, marked partial.
+  const mine = (state.status.sources || []).filter((s) => !state.market || s.market_id === state.market);
+  const full = Math.max(0, ...mine.map((s) => s.full_at || 0));
+  const last = full || Math.max(0, ...mine.map((s) => s.at || 0));
   const aw = state.status.autowatch;
   const live = aw && aw.state !== "error"
     ? h("span", { class: "pill ok live", title: aw.path ? "Watching " + aw.path : "Waiting for the WoW folder" }, "● Live")
@@ -795,7 +813,7 @@ function paintFreshness() {
           refreshAll();
         } catch (e) { toast(e.message); }
       } }, "Import error") : null;
-  $("#freshness").replaceChildren(...(live ? [live, " "] : []), "Latest scan: ", fresh(last || null, 2));
+  $("#freshness").replaceChildren(...(live ? [live, " "] : []), full || !last ? "Latest scan: " : "Latest data (partial): ", fresh(last || null, 2));
 }
 
 // ── live updates ─────────────────────────────────────────────────────────────
@@ -1220,7 +1238,7 @@ route("auction", "Auction House", async () => {
         { key: "avg_30d", label: "30d avg", num: true, render: (r) => money(r.avg_30d) },
         { key: "buy20_avg", label: "Buy 20 (avg)", num: true, tip: "Average price per unit if you bought 20 right now from the cheapest listings", render: (r) => r.buy20_avg ? money(r.buy20_avg) : "n/a" },
         { key: "trend_7d", label: "7d", num: true, render: (r) => trend(r.trend_7d) },
-        { key: "units", label: "Supply", num: true },
+        { key: "units", label: "Supply", num: true, render: (r) => staleNum(r.units, r) },
         { key: "demand_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (see an item's page for the range and how sure it is)", render: (r) => r.demand_per_day ?? "n/a" },
         { key: "profit_potential", label: "Potential", render: (r) => r.profit_potential || "n/a" },
         { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
@@ -1282,7 +1300,8 @@ route("item", "Item market analysis", async (key) => {
       card("Current market value", h("div", { class: "kpi" }, money(a.market_value)), h("div", { class: "sub" }, a.live ? ["Source ", a.source, " · ", age(a.observed_at)] : "Stale or missing — not shown as current"),
         h("div", { class: "kpi-trust" }, trustBadge(a, { basis: a.live ? "live" : (a.hist_median_30d ? "median" : "none"), flags: a.live ? [] : ["stale"], quote: null }))),
       card("30-day median / avg", h("div", { class: "kpi" }, money(a.hist_median_30d)), h("div", { class: "sub" }, "avg ", money(a.hist_avg_30d), ` · ${a.days_of_history} days`)),
-      card("Current min / median", h("div", { class: "kpi" }, money(a.current_min)), h("div", { class: "sub" }, "median ", money(a.current_median), ` · ${a.listings ?? 0} listings, ${a.units ?? 0} units`)),
+      card(a.live ? "Current min / median" : "Min / median at the last scan", h("div", { class: "kpi" }, money(a.current_min)), h("div", { class: "sub" }, "median ", money(a.current_median), ` · ${a.listings ?? 0} listings, ${a.units ?? 0} units`),
+        staleNote(a)),
       card(["Trend & risk", info("Trends: OLS slope of daily log market value. Volatility: stdev of daily log returns (30d).")],
         h("div", {}, "7d ", trend(a.trends["7d"]), " · 14d ", trend(a.trends["14d"]), " · 30d ", trend(a.trends["30d"]), " · 60d ", trend(a.trends["60d"])),
         h("div", { class: "sub" }, `volatility ${a.volatility_30d === null ? "n/a" : a.volatility_30d.toFixed(3)} · deviation ${pct(a.deviation_from_avg, 1)} · confidence `, conf(a.confidence)))),
@@ -1301,7 +1320,8 @@ route("item", "Item market analysis", async (key) => {
         { key: "flip_profit", label: "Flip from here", num: true, render: (r) => r.same_realm === false ? h("span", { class: "sub", title: "Another realm: items can't be moved there" }, "other realm") : r.flip_profit == null ? "" : h("span", { class: r.flip_profit > 0 ? "up" : "down" }, money(r.flip_profit), r.flip_roi != null ? ` (${pct(r.flip_roi)})` : "") },
         { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], d.houses, { id: "houses", trust: true })) : null,
     h("div", { class: "grid g2" },
-      card(["Cost by quantity", info("What buying N units costs right now, walking the cheapest listings of the latest full scan.")],
+      card([a.live ? "Cost by quantity" : "Cost by quantity at the last scan", info("What buying N units costs right now, walking the cheapest listings of the latest full scan. When that scan is older than the freshness window, it is what they cost then, not now.")],
+        staleNote(a),
         d.depth ? table([{ key: "n", label: "Buy", render: (r) => r.n + " units" },
           { key: "avg", label: "Avg each", num: true, render: (r) => r.c ? money(r.c.avg) : "not enough listed" },
           { key: "total", label: "Total", num: true, render: (r) => r.c ? money(r.c.total) : "" },
@@ -1338,7 +1358,7 @@ route("item", "Item market analysis", async (key) => {
         a.demand.method !== "lifecycle_v2" ? h("div", { class: "sub" }, a.demand.caveat) : null]),
     itemSignals(key),
     h("div", { class: "grid g2" },
-      card("Current listings (latest snapshot)", table([{ key: "unit", label: "Unit price", num: true, render: (r) => money(r.unit) }, { key: "quantity", label: "Qty", num: true }, { key: "listings", label: "Listings", num: true }], d.listings, { id: "listings", sort: { key: "unit", asc: true } })),
+      card(a.live ? "Current listings (latest snapshot)" : "Listings at the last scan (not current)", staleNote(a), table([{ key: "unit", label: "Unit price", num: true, render: (r) => money(r.unit) }, { key: "quantity", label: "Qty", num: true }, { key: "listings", label: "Listings", num: true }], d.listings, { id: "listings", sort: { key: "unit", asc: true } })),
       card("Individual observations", table([{ key: "observed_at", label: "When", render: (r) => new Date(r.observed_at).toLocaleString(), sortVal: (r) => r.observed_at },
         { key: "source", label: "Source" }, { key: "rows", label: "Rows", num: true }, { key: "units", label: "Units", num: true }, { key: "min_unit", label: "Min", num: true, render: (r) => money(r.min_unit) }], d.snapshots, { id: "snaps" }))));
 });
@@ -1556,7 +1576,9 @@ route("crafttracker", "Craft Tracker", async () => {
     try {
       const d = await api("/api/craft-tracker?days=" + days.value);
       const s = d.summary;
-      if (!s.batches && !d.open.length) {
+      if (!s.batches && !s.sales && !d.open.length) {
+        // crafts before the look-back: say so, not "none recorded" (TAB-APPC-005)
+        if (d.crafts_ever) { out.replaceChildren(h("div", { class: "card empty" }, `No crafts or sales of crafted items in the last ${days.value} days, and nothing crafted is unsold. Pick a longer look-back to see older crafts.`)); return; }
         out.replaceChildren(h("div", { class: "card empty" }, "No crafts recorded yet. With the addon updated (0.10.1+), craft as usual: every craft of a recipe the addon knows (open each profession window once) is recorded. Save in game (or /reload) and they appear here, with what the materials cost and, once you open the sale mail, what they sold for."));
         return;
       }
@@ -4259,7 +4281,8 @@ route("vendorflips", "Vendor Flips", async () => {
   const d = await api("/api/vendor-flips?" + mq());
   return h("div", { class: "grid" },
     card(["Buy on the AH, sell to a vendor", info("Listings in your latest full scan priced below what a vendor pays. Buy them before someone else does.")],
-      h("p", { class: "note" }, d.scan_at ? ["From your full scan ", age(d.scan_at), "."] : "Needs a full scan of this house."),
+      d.scan_stale ? h("div", { class: "flag sev-warn" }, "Stale: ", d.ah_to_vendor_note || `your latest full scan is ${age(d.scan_at)}: scan again`)
+        : h("p", { class: "note" }, d.scan_at ? ["From your full scan ", age(d.scan_at), "."] : "Needs a full scan of this house."),
       table([
         { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, qname(r.name, r.quality, String(r.item_id))) },
         { key: "units", label: "Units", num: true },
@@ -4270,7 +4293,9 @@ route("vendorflips", "Vendor Flips", async () => {
         { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
         { key: "roi", label: "ROI", num: true, render: (r) => r.roi === null ? "n/a" : pct(r.roi) },
         { key: "cart", label: "", render: (r) => Cart.button({ group: "vendor", id: r.item_id, name: r.name, q: r.units, max: r.max_unit, from: houseOf(state.market), to: "vendor", sell: r.vendor_sell }) }],
-        d.ah_to_vendor, { id: "tovendor", trust: true, sort: { key: "profit", asc: false }, empty: "Nothing listed below vendor price in the latest scan." })),
+        d.ah_to_vendor, { id: "tovendor", trust: true, sort: { key: "profit", asc: false },
+          // a stale scan isn't searched at all (TAB-APPB-017): don't say "nothing listed"
+          empty: d.scan_stale ? "Not checked: " + (d.ah_to_vendor_note || "your latest full scan is too old") + "." : !d.scan_at ? "Needs a full scan of this house." : "Nothing listed below vendor price in the latest scan." })),
     card(["Buy from a vendor, sell on the AH", info(`Unlimited-stock vendor items that actually sell on the AH for more than they cost after the ${pct(d.cut_rate)} cut. Sell price = what the item left the AH at over the last 7 days (auctions bought, or cancelled, between hourly snapshots), never above today's asking price. Vendor prices come from the addon (open merchants) or Everloot.`)],
       table([
         { key: "name", label: "Item", render: (r) => h("span", {}, h("a", { href: "#/item/" + r.item_id }, r.name || "item " + r.item_id), r.warn ? h("span", { class: "pill warn", title: r.warn }, " check") : null) },
@@ -4361,7 +4386,7 @@ route("myauctions", "My Auctions", async () => {
   if (!d.auctions.length) return h("div", { class: "card empty" }, "No auctions recorded yet. " + d.note);
   const chars = [...new Set(d.auctions.map((a) => a.character))];
   const who = h("select", {}, h("option", { value: "" }, "All characters"), chars.map((c) => h("option", { value: c }, c)));
-  const only = h("select", {}, [["", "All"], ["undercut", "Undercut only"], ["active", "Active"], ["sold", "Sold (in the mailbox)"]].map(([v, l]) => h("option", { value: v }, l)));
+  const only = h("select", {}, [["", "All"], ["undercut", "Undercut only"], ["active", "Active"], ["sold", "Sold (in the mailbox)"], ["ended", "Ended"]].map(([v, l]) => h("option", { value: v }, l)));
   const tbl = h("div");
   function paint() {
     const rows = d.auctions.filter((a) => (!who.value || a.character === who.value)
@@ -4379,7 +4404,7 @@ route("myauctions", "My Auctions", async () => {
         : h("span", { class: "pill" }, "cheapest") },
       { key: "units_ahead", label: "Units cheaper", num: true },
       { key: "time_left_h", label: "Time left", num: true, render: (r) => r.time_left_h == null ? "" : r.time_left_h + " h" },
-      { key: "net", label: "Pays (after cut)", num: true, tip: "Sold: what the sale paid (actual). Active: what it pays if it sells at your price (estimate).", render: (r) => h("span", {}, money(r.net), r.status === "sold" ? actTag("sold") : estTag("est")) },
+      { key: "net", label: "Pays (after cut)", num: true, tip: "Sold: what the sale paid (actual). Active: what it pays if it sells at your price (estimate).", render: (r) => r.net == null ? "" : h("span", {}, money(r.net), r.status === "sold" ? actTag("sold") : estTag("est")) },
       { key: "cost_each", label: "Paid each", num: true, render: (r) => money(r.cost_each) },
       { key: "expected_profit", label: "Profit (sold: actual · active: expected)", num: true, render: (r) => r.expected_profit == null ? "" : h("span", { class: r.expected_profit >= 0 ? "up" : "down" }, money(r.expected_profit), r.status === "sold" ? actTag() : estTag("est")) },
       { key: "deposit_risk", label: "Deposit*", num: true, tip: "Expected deposit cost: this listing's deposit is lost if it expires, and each relist pays another (taken off Expected profit)", sortVal: (r) => r.deposit_risk && r.deposit_risk.known ? r.deposit_risk.cost : -1, render: (r) => r.status === "sold" ? "" : depositCell(r.deposit_risk) },
