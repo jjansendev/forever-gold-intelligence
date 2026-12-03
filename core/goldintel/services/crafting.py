@@ -534,7 +534,8 @@ class CraftingMixin(ServicesPart):
                      ranks=[] if poisons else None)
         makes = {c.recipe_id: c.makes for c in cands}
         sold_cap = None
-        if credit in ("ah", "best") and plan.get("legs"):
+        # "de" too (TAB-APPC-001): with no one able to disenchant, "de" falls back to the AH, demand-capped like "ah"
+        if credit in ("ah", "best", "de") and plan.get("legs"):
             plan, sold_cap = self._leveling_demand_cap(market_id, model, cut, cands, plan, start, target, credit,
                                                        made_value, vendor_sell, sell_side, objective, mining, poisons)
         for leg in plan["legs"]:
@@ -613,7 +614,9 @@ class CraftingMixin(ServicesPart):
                            "price without demand evidence",
                      "de": "made weapons and armour (uncommon or better) are counted at the expected value of "
                            "disenchanting them: each material's average yield x its price here (after the AH cut "
-                           "unless you'd keep them for Enchanting); items that don't disenchant count as nothing",
+                           "unless you'd keep them for Enchanting); items that don't disenchant count as nothing; "
+                           "with no character able to disenchant them, the AH value for the share expected to sell "
+                           "(the rest at the vendor price)",
                      "best": "each made item is counted at the best of vendor, AH (after the cut, for the share expected "
                              "to sell; the rest at the vendor price) and disenchant"}[credit],
                     "a made item's credit only lowers its craft's cost to zero: profit from selling it isn't counted"
@@ -661,6 +664,11 @@ class CraftingMixin(ServicesPart):
                 exp_ah = int(row["each"] * q)
                 if credit == "ah":
                     out[c.recipe_id] = exp_ah
+                elif credit == "de":
+                    d = made_value(item, q, "de")
+                    # disenchantable here: the disenchant value; else the AH fallback, capped by sell-through
+                    out[c.recipe_id] = (d["credit"] if d["de"].get("credited")
+                                        else pick("ah", (d["vendor"] or {}).get("value"), exp_ah, None)[1])
                 else:
                     d = made_value(item, q, "best")
                     out[c.recipe_id] = pick("best", (d["vendor"] or {}).get("value"), exp_ah,

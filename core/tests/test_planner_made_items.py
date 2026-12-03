@@ -330,3 +330,16 @@ def test_planner_unknown_demand_counts_the_vendor_price(monkeypatch):
     st = p["sell_through"][0]
     assert st["fraction"] is None and "no demand evidence" in st["basis"] and st["each"] == 10
     assert p["legs"][0]["credit_per_craft"] == 10
+
+
+def test_planner_de_without_enchanting_is_demand_capped_like_ah():
+    """TAB-APPC-001: "Disenchant them" with no one able to disenchant falls back to the AH; that fallback
+    gets the same sell-through cap as "Sell on the AH", never the full uncapped AH value."""
+    svc = build()
+    _shirt_on_the_ah(svc)
+    ah = svc.leveling(M, None, "Tailoring", 20, credit="ah", exclude={1})["plan"]
+    de = svc.leveling(M, None, "Tailoring", 20, credit="de", exclude={1})["plan"]
+    leg = de["legs"][0]
+    assert leg["credit_per_craft"] == ah["legs"][0]["credit_per_craft"] == 10      # vendor: no demand evidence
+    assert leg["made"]["credit"] == 10 and "sell_through" in leg["made"]
+    assert de["net_cost"] == ah["net_cost"] > 0
