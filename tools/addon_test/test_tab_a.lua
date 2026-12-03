@@ -55,4 +55,21 @@ function T.shopping_list_limits_are_this_houses(ns)
   if q then expect(#q >= 1 and q[1] == 2840, "quick scan takes this house's shopping list") end
 end
 
+-- TAB-GAMEA-002: after a search that found no other seller, the helper never matches the app's old lowest listing
+function T.post_helper_after_an_empty_search_agrees_with_the_sell_page(ns)
+  MOCK.items[2589] = { name = "Linen Cloth", sell = 13, stack = 20 }
+  fire("AUCTION_HOUSE_SHOW"); advance(0.5)
+  local before = ns.postPrice(2589)
+  expectEq(before.price, 480, "not searched yet: the app's lowest listing (480)")
+  expect(before.why:find("not searched this visit"), before.why)
+  press(ns.ah.search, 2589)
+  MOCK.commodity[2589] = {}
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589); advance(0.3)
+  local after = ns.postPrice(2589)
+  local sell = ns.sellPrice(2589, ns.postLowest(2589))
+  expectEq(after.price, sell.price, "the Sell page's price")
+  expect(after.price ~= 480, "not the app's stale 480")
+  expect(not after.why:find("not searched"), after.why)
+end
+
 return T

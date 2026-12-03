@@ -707,12 +707,18 @@ end)
 function ns.postPrice(itemID, kind)
   kind = kind or D.currentKind()
   local e = D.item(itemID, kind) or {}
-  local lowest = ns.postLowest(itemID)
-  if lowest == nil and not (ns.ignoredShort and ns.ignoredShort(itemID)) then lowest = A.others[itemID] or (e.minLive and e.min) or e.min end
+  -- the cheapest other seller this visit, as the Sell page and Post next use it (TAB-GAMEA-002: the app's older
+  -- lowest listing was matched even after a fresh search found nobody else)
+  -- lowest listing was matched even after a fresh search found nobody else). Not searched or scanned this
+  -- visit: the app's lowest listing, said so
+  local lowest, age = ns.postLowest(itemID)
+  local fromApp = false
+  if lowest == nil and age == nil and e.min then lowest, fromApp = e.min, true end
   local sp = ns.sellPrice(itemID, lowest)
   local out
   if sp.action == "post" then
-    out = { price = sp.price, why = sp.why .. (lowest and (" (" .. ns.money(lowest) .. ")") or "") }
+    out = { price = sp.price, why = sp.why .. (lowest and (" (" .. ns.money(lowest) .. ")") or "")
+              .. (fromApp and "\nThe app's lowest listing: not searched this visit (Post next searches it first)" or "") }
   else
     -- the usual price as the app's posting rules define it (posting.py: the median, else the market value)
     local usual = e.med or e.mv
