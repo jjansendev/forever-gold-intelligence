@@ -106,6 +106,17 @@ def _liquidity(a: ItemAnalysis) -> str:
     return "low" if lv == "none seen" else lv
 
 
+def saved_strategy(repo) -> str:
+    """The Flipping page's saved strategy (flip_strategy, GB-122), validated; "balanced" when unset or unknown.
+    Everything that shows flips follows it: alerts, the briefing, the game's Deals tab, Home and tooltip signals
+    (TAB-PAR-001)."""
+    try:
+        v = repo.get_setting("flip_strategy")
+    except Exception:  # noqa: BLE001 - a damaged setting is the default
+        v = None
+    return v if isinstance(v, str) and v in STRATEGIES else "balanced"
+
+
 def strategy_gate(strategy: Strategy, *, volatility: float | None, confidence: float, manipulation: bool,
                   demand_known: bool, demand_positive: bool, provisional: bool = False) -> list[str]:
     """The live rules a strategy applies before looking at listings (why it rejects; [] = passes). One

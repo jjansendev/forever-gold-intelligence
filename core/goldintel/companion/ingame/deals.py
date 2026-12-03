@@ -3,7 +3,7 @@
 The rows of the dashboard's Flip & trade pages, per house, from the SAME service calls their API routes
 make with the pages' default filters, so a row here shows the dashboard's numbers:
 
-  flips       Flipping            (#/flips, GET /api/flips?strategy=balanced: svc.flips(m), the saved Short
+  flips       Flipping            (#/flips, GET /api/flips?strategy=<saved flip_strategy, else balanced>: svc.flips(m, st), the saved Short
                                    history choice; demoted rows hidden, as the page does by default)
   cross       Neutral <-> Faction (#/cross, GET /api/cross-ah?min_roi=0.15: svc.cross_ah(m, 0.15))
   tovendor    AH -> vendor        (#/vendorflips, GET /api/vendor-flips: svc.vendor_flips_both(m)["ah_to_vendor"])
@@ -33,7 +33,7 @@ VERSION = 1
 BUDGET = 48 * 1024
 # rows per list per house (the file is parsed whole at /reload): the header shows "top N of M"
 LIMITS = {"flips": 20, "cross": 20, "tovendor": 12, "fromvendor": 12}
-STRATEGY = "balanced"           # the Flipping page's default strategy (the addon's Buy list uses it too)
+STRATEGY = "balanced"           # the Flipping page's default; the saved flip_strategy wins (TAB-PAR-001)
 CROSS_MIN_ROI = 0.15            # the Neutral <-> Faction page's default "Min ROI 15%"
 RISK = {"low": "l", "medium": "m", "high": "h"}
 DEMAND = {"high": "h", "medium": "m", "low": "l", "none seen": "n", "unknown": "u"}
@@ -137,7 +137,9 @@ def house_lists(ctx, market_id: str) -> dict:
     svc = ctx.svc
     failed = {"rows": [], "err": 1}
     out: dict = {}
-    fl = _safe(lambda: svc.flips(market_id, STRATEGY), None)
+    from ...flipping.engine import saved_strategy
+    st = saved_strategy(svc.repo)
+    fl = _safe(lambda: svc.flips(market_id, st), None)
     if fl is None:
         out["flips"] = dict(failed)
     else:
@@ -192,4 +194,5 @@ def build(ctx):
             ev = event_line(ctx, m, up)
             if ev:
                 evs[kind] = ev
-    return {"houses": houses, "st": STRATEGY, **({"ev": evs} if evs else {})}
+    from ...flipping.engine import saved_strategy
+    return {"houses": houses, "st": saved_strategy(ctx.svc.repo), **({"ev": evs} if evs else {})}

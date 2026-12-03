@@ -1098,7 +1098,14 @@ class App:
         with self.write_lock:
             s.add_watch(d["market_id"], key, self.clock())
             s.repo.commit()
+        self._game_file_soon()
         return {"ok": True}
+
+    @staticmethod
+    def _game_file_soon():
+        """A setting or list the game uses changed: rebuild the data file on the writer's next cycle (TAB-PAR-002)."""
+        if App.datafile_worker:
+            App.datafile_worker.trigger()
 
     def del_watch(self, s, q, b):
         """Stop watching an item at one market (GI-096: there was no way to remove one)."""
@@ -1109,6 +1116,7 @@ class App:
         n = self._user_write(s, lambda: s.delete_watch(mk, key), "watchlist change")
         if not n:
             raise ApiError(404, "that item isn't on your watchlist")
+        self._game_file_soon()
         return {"ok": True}
 
     def add_alert(self, s, q, b):
@@ -1214,6 +1222,9 @@ class App:
             if any(k.startswith("de.") for k in clean):       # disenchant rates: the cached tooltips use them
                 from ..services.itemtip import _forget_all
                 _forget_all()
+            from ..companion.datafile import GAME_SETTINGS
+            if any(k in GAME_SETTINGS for k in clean):
+                self._game_file_soon()
         return self.get_settings(s, q, b)
 
     def _user_write(self, s, fn, what: str):

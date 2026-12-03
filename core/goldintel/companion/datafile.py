@@ -25,6 +25,7 @@ from pathlib import Path
 
 from .. import atomicfile
 from ..db.repository import SQLiteRepository, now_ms
+from ..flipping.engine import saved_strategy
 from ..market.history import epoch_day
 from ..models import clean_name, exact_unit
 
@@ -388,6 +389,20 @@ class BuildMemo:
         return call
 
 
+# settings the game uses that change no price data: a change rebuilds the file on the writer's next cycle
+# (TAB-PAR-002: reserve, disenchant rates, the flip strategy and the watchlist waited for the next price batch)
+GAME_SETTINGS = ("reserve", "capital", "de.my_rates", "de.min_n", "flip_strategy")
+
+
+def watch_signature(repo) -> tuple:
+    """A cheap fingerprint of the watchlist (adds and removals change it)."""
+    try:
+        r = repo.one("SELECT COUNT(*) n, MAX(created_at) t, TOTAL(LENGTH(market_id) + LENGTH(item_key)) l FROM watchlist")
+        return (r["n"], r["t"], r["l"]) if r else ()
+    except Exception:  # noqa: BLE001 - no watchlist table yet
+        return ()
+
+
 def build(svc, now: int | None = None) -> dict:
     if not isinstance(svc, BuildMemo):
         svc = BuildMemo(svc)                  # one computation per list and house for the whole build
@@ -419,7 +434,7 @@ def build(svc, now: int | None = None) -> dict:
             "ORDER BY u DESC LIMIT ?", (m, today - 30, MAX_ITEMS)) if _ID.match(r["item_key"])]
         keys += [str(i) for i in de_mats if str(i) not in set(keys)]      # disenchant values need the materials
         try:
-            fl = svc.flips(m)
+            fl = svc.flips(m, saved_strategy(repo))     # the Flipping page's saved strategy (TAB-PAR-001)
         except Exception as e:  # noqa: BLE001 - one failing list must not cost the whole file
             log.warning("datafile flips %s: %s", m, e)
             fl = {"opportunities": [], "signals": []}
@@ -1142,7 +1157,8 @@ class DataFileWorker:
                 return st
             token = data_token(repo)[1:] + tuple(repr(repo.get_setting(k)) for k in ("shopping.list", "cart", "craft_plan", "sv_ack", "sv_receipt", "route.active",
                                                                                      "flip.short_history", "post.rules",
-                                                                                     "sniper.settings"))
+                                                                                     "sniper.settings") + GAME_SETTINGS) \
+                + (watch_signature(repo),)
             if not force and token == self._last_token:
                 return {"state": "unchanged"}
             # a big database takes minutes to build: wait at least three builds' time between them
