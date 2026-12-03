@@ -246,6 +246,7 @@ class App:
         r("POST", r"/api/secrets", self.save_secret)
         r("GET", r"/api/ledger",lambda s, q, b: s.ledger(_int(q, "days", 30), _int(q, "character")))
         r("POST", r"/api/ledger/manual", self.manual_tx)
+        r("POST", r"/api/ledger/manual/(?P<tid>\d+)/delete", self.delete_manual_tx)
         r("GET", r"/api/characters", lambda s, q, b: s.characters())
         r("GET", r"/api/characters/worth", self.characters_worth)
         r("GET", r"/api/portfolio", lambda s, q, b: s.portfolio())
@@ -983,8 +984,10 @@ class App:
         d = _json(b)
         try:
             amount = as_money(d.get("amount"), "amount", allow_negative=True, required=True)
+            category = as_str(d.get("category"), "category", default="adjustment", max_len=40)
+            amount = ledger.manual_amount(category, amount)      # the sign follows the category (TAB-APPC-006)
             tx = ledger.TxIn(_int(d, "character_id"), as_int(d.get("occurred_at") or None, "occurred_at", default=self.clock()),
-                             amount, as_str(d.get("category"), "category", default="adjustment", max_len=40), "manual",
+                             amount, category, "manual",
                              as_str(d.get("ref") or None, "ref", max_len=200) or f"manual:{now_ms()}", 1.0,
                              _int(d, "item_id"), _int(d, "quantity"))
             if tx.character_id is not None and not s.character_exists(tx.character_id):
@@ -994,7 +997,13 @@ class App:
                 s.repo.commit()
         except (KeyError, ValueError) as e:
             raise ApiError(400, str(e)) from None
-        return {"result": res}
+        return {"result": res, "amount": amount}
+
+    def delete_manual_tx(self, s, q, b, tid):
+        """Remove a manual ledger entry made by mistake (TAB-APPC-006). Imported rows can't be removed here."""
+        if not self._user_write(s, lambda: ledger.delete_manual(s.repo, int(tid)), "ledger entry removal"):
+            raise ApiError(404, "no manual ledger entry with that id")
+        return {"ok": True}
 
     def add_position(self, s, q, b):
         d = _json(b)

@@ -36,6 +36,33 @@ EXPENSE_GROUP = {"auction_purchase": "Investment / AH buys", "auction_spend": "I
                  "mail_out": "Mail", "trade_out": "Trade", "unknown_out": "Other", "adjustment": "Adjustments"}
 
 
+def manual_amount(category: str, amount: int) -> int:
+    """A manual entry's signed amount: the sign follows the category (TAB-APPC-006: "Repair 5g" was booked as
+    +5g income). Money-in categories are positive, money-out ones negative; an adjustment keeps the sign typed."""
+    if category == "adjustment":
+        return amount
+    if category in INCOME_GROUP:
+        return abs(amount)
+    if category in EXPENSE_GROUP:
+        return -abs(amount)
+    raise ValueError(f"category {category!r} can't be entered by hand")
+
+
+def delete_manual(repo: SQLiteRepository, tx_id: int) -> bool:
+    """Remove a manual entry (source 'manual'); False if there is none with that id. Rows that were linked to it
+    as duplicates count again: the highest-priority one becomes the canonical row, the rest its duplicates."""
+    row = repo.one("SELECT tx_id FROM gold_transaction WHERE tx_id=? AND source='manual'", (tx_id,))
+    if not row:
+        return False
+    kids = repo.query("SELECT tx_id, source FROM gold_transaction WHERE duplicate_of=? ORDER BY tx_id", (tx_id,))
+    if kids:
+        head = max(kids, key=lambda k: SOURCE_PRIORITY.get(k["source"], 0))["tx_id"]
+        repo.conn.execute("UPDATE gold_transaction SET duplicate_of=NULL WHERE tx_id=?", (head,))
+        repo.conn.execute("UPDATE gold_transaction SET duplicate_of=? WHERE duplicate_of=?", (head, tx_id))
+    repo.conn.execute("DELETE FROM gold_transaction WHERE tx_id=?", (tx_id,))
+    return True
+
+
 @dataclass
 class TxIn:
     character_id: int | None
@@ -183,8 +210,9 @@ def summary(repo: SQLiteRepository, *, since: int, until: int, character_id: int
             by_group[EXPENSE_GROUP.get(r["category"], "Other") + " (out)"] += -r["amount"]
             daily[_day(r["occurred_at"])]["expense"] += -r["amount"]
     low_conf = sum(1 for r in rows if r["confidence"] < 0.7)
-    dup = repo.one("SELECT COUNT(*) n FROM gold_transaction WHERE duplicate_of IS NOT NULL AND occurred_at>=? AND occurred_at<?",
-                   (since, until))["n"]
+    dup = repo.one("SELECT COUNT(*) n FROM gold_transaction WHERE duplicate_of IS NOT NULL AND occurred_at>=? AND occurred_at<?"
+                   + (" AND character_id=?" if character_id is not None else ""),      # the character picked (TAB-APPC-017)
+                   [since, until] + ([character_id] if character_id is not None else []))["n"]
     return {
         "income": income, "expense": expense, "net": income - expense, "transactions": len(rows),
         "by_group": dict(sorted(by_group.items(), key=lambda kv: -kv[1])),

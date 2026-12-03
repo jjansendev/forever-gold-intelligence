@@ -3943,17 +3943,23 @@ route("ledger", "Gold Ledger", async () => {
       const groups = Object.entries(d.lifetime.by_group);
       const maxg = Math.max(1, ...groups.map((g) => g[1]));
       out.replaceChildren(h("div", { class: "grid" },
-        h("div", { class: "grid g4" }, s(d.day, "Today"), s(d.week, "7 days"), s(d.month, "30 days"), s(d.lifetime, "Lifetime")),
-        salesCard(sl),
+        h("div", { class: "grid g4" }, s(d.day, "Last 24 h"), s(d.week, "7 days"), s(d.month, "30 days"), s(d.lifetime, "Lifetime")),
+        salesCard(sl, ch.value ? " (all characters)" : ""),
         h("div", { class: "grid g2" }, card("Income vs expenditure (90 days)", lineChart([{ name: "Income", color: "#3fb97a", points: daily }, { name: "Expenses", color: "#e0605e", points: exp }], { zero: true, days: true })),
           card("Gold balance per character (observed snapshots)", lineChart(balSeries))),
         h("div", { class: "grid g2" }, card(["Lifetime by category", info("Transfers between your own characters and cross-source duplicates are excluded.")],
           ...groups.map(([k, v]) => h("div", { style: { margin: "4px 0" } }, h("div", { class: "row", style: { justifyContent: "space-between" } }, k, money(v)), h("div", { class: "bar", style: { width: (100 * v / maxg) + "%", background: k.endsWith("(in)") ? "#2f7d57" : "#8a3a39" } }))),
           h("p", { class: "note" }, `${d.lifetime.duplicates_excluded} duplicate(s) excluded · ${d.lifetime.low_confidence_transactions} transaction(s) with an inferred category`)),
-          card("Balances", table([{ key: "name", label: "Character" }, { key: "copper", label: "Gold", num: true, render: (r) => money(r.copper) }, { key: "observed_at", label: "Observed", render: (r) => fresh(r.observed_at, 24) }], d.balances, { id: "bal" }))),
+          card("Balances", table([{ key: "name", label: "Character" }, { key: "copper", label: "Gold", num: true, render: (r) => money(r.copper) }, { key: "observed_at", label: "Observed", render: (r) => fresh(r.observed_at, 24) }],
+            ch.value ? d.balances.filter((b) => String(b.character_id) === String(ch.value)) : d.balances, { id: "bal" }))),
         card("Recent transactions", table([{ key: "occurred_at", label: "When", render: (r) => new Date(r.occurred_at).toLocaleString(), sortVal: (r) => r.occurred_at },
           { key: "character", label: "Character" }, { key: "category", label: "Category" }, { key: "amount", label: "Amount", num: true, render: (r) => money(r.amount) },
-          { key: "source", label: "Source" }, { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) }, { key: "duplicate_of", label: "Dup of", render: (r) => r.duplicate_of ?? "" }], d.recent, { id: "tx" })),
+          { key: "source", label: "Source" }, { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) }, { key: "duplicate_of", label: "Dup of", render: (r) => r.duplicate_of ?? "" },
+          // a manual entry made by mistake can be removed (TAB-APPC-006); imported rows can't
+          { key: "tx_id", label: "", render: (r) => r.source === "manual" ? h("button", { title: "Remove this manual entry", onclick: async (e) => {
+            e.stopPropagation();
+            if (!confirm(`Remove the manual entry ${r.category} ${moneyText(r.amount)}?`)) return;
+            try { await post(`/api/ledger/manual/${r.tx_id}/delete`, {}); toast("Manual entry removed."); load(); } catch (x) { toast("Couldn't remove it: " + x.message); } } }, "Remove") : "" }], d.recent, { id: "tx" })),
         card("Manual adjustment", manualForm())));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
@@ -3968,17 +3974,18 @@ route("ledger", "Gold Ledger", async () => {
       if (bad) return;
       try { await post("/api/ledger/manual", { amount: v.replace(/^−/, "-"), category: cat.value, character_id: ch.value || null }); load(); }
       catch (x) { err.textContent = "Couldn't add: " + x.message; } } },
-      h("label", {}, "Amount ", amt), h("label", {}, "Category ", cat), h("button", {}, "Add")), err);
+      h("label", {}, "Amount ", amt), h("label", {}, "Category ", cat), h("button", {}, "Add")), err,
+      h("p", { class: "note" }, "The sign follows the category: sales and other income are money in, purchases, repairs, training and other costs money out (type the amount either way). Only an adjustment uses the sign you type (-2g 50s = money out)."));
   }
   ch.addEventListener("change", load);
   load();
   return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch)), out);
 });
 
-function salesCard(sl) {
+function salesCard(sl, scope = "") {
   if (!sl) return null;
   const t = sl.totals;
-  const head = ["Auction sales (30 days)", info(sl.note)];
+  const head = ["Auction sales (30 days)" + scope, info(sl.note)];
   if (!sl.items.length) return card(head, h("div", { class: "empty" }, "No auction mail yet. With addon 0.7.0+, sales, purchases and expired auctions are recorded when you open your mailbox; save (/gi save) to send them here."));
   return card(head,
     h("div", { class: "grid g4" },

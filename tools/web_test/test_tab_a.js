@@ -62,6 +62,32 @@ test("TAB-APPC-002 no capital: no Apply to cart, the cart keeps its quantities, 
   assert.strictEqual(posts.length, 0, "nothing saved");
 });
 
+// ── TAB-APPC-006 / TAB-APPC-017: Ledger page ───────────────────────────────────────────────────────
+test("TAB-APPC-006/017 Ledger: Remove on manual rows only, 'Last 24 h', balances follow the character", async () => {
+  const c = fresh();
+  const sum = { income: 0, expense: 0, net: 0, transactions: 0, by_group: {}, daily: [], low_confidence_transactions: 0, duplicates_excluded: 0 };
+  c.on("GET", "/api/characters", () => ({ json: [{ character_id: 1, name: "Me", level: 60 }, { character_id: 2, name: "Alt", level: 20 }] }));
+  c.on("GET", "/api/sales", () => ({ json: { totals: { sold: 0, sales: 0, net: 0, cut: 0 }, items: [], note: "" } }));
+  c.on("GET", "/api/ledger", () => ({ json: { day: sum, week: sum, month: sum, range: sum, lifetime: sum, balance_history: [],
+    balances: [{ character_id: 1, name: "Me", copper: 10000, observed_at: Date.now() }, { character_id: 2, name: "Alt", copper: 500, observed_at: Date.now() }],
+    recent: [{ tx_id: 7, occurred_at: Date.now(), character: "Me", category: "repair", amount: -50000, source: "manual", confidence: 1 },
+      { tx_id: 8, occurred_at: Date.now(), character: "Me", category: "loot", amount: 700, source: "addon", confidence: 0.85 }] } }));
+  let removed = null;
+  c.on("POST", "/api/ledger/manual/7/delete", () => { removed = 7; return { json: { ok: true } }; });
+  c.run('store.set("ledger.char", "2")');
+  const p = await c.run("routes").ledger.fn();
+  c.document.body.append(p); await flush(c, 60);
+  const txt = c.text(p);
+  assert.match(txt, /Last 24 h/); assert.doesNotMatch(txt, /Today/);
+  assert.match(txt, /Auction sales \(30 days\) \(all characters\)/);
+  assert.match(txt, /Alt/); assert.doesNotMatch(c.text(p.querySelectorAll(".card").find((x) => /Balances/.test(c.text(x)))), /\bMe\b/);
+  assert.match(txt, /The sign follows the category/);
+  const rm = p.querySelectorAll("button").filter((b) => c.text(b) === "Remove");
+  assert.strictEqual(rm.length, 1, "one Remove: the manual row");
+  rm[0].dispatchEvent(new c.Event("click")); await flush(c, 60);
+  assert.strictEqual(removed, 7);
+});
+
 let unhandled = [];
 process.on("unhandledRejection", (e) => unhandled.push(e));
 (async () => {

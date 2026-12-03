@@ -318,6 +318,8 @@ CASES = [
     ("POST", "/api/ledger/manual", {}, {"character_id": 1, "amount": 2500, "category": "loot", "ref": "manual:route-test"}, 200,
      lambda r, e: _one(e, "SELECT amount FROM gold_transaction WHERE source_ref='manual:route-test'")["amount"] == 2500),
     ("POST", "/api/ledger/manual", {}, {"character_id": 1}, 400, None),
+    ("POST", Dyn("/api/ledger/manual/1/delete", lambda e: f"/api/ledger/manual/{_one(e, 'SELECT MAX(tx_id) t FROM gold_transaction WHERE source=' + chr(39) + 'manual' + chr(39))['t']}/delete"),
+     {}, {}, 200, lambda r, e: r == {"ok": True}),
     ("POST", "/api/portfolio", {}, {"market_id": HORDE, "item_key": "9000001", "quantity": 10, "unit_cost": "1g"}, 200, None),
     ("POST", Dyn("/api/portfolio/1/close", lambda e: f"/api/portfolio/{_one(e, 'SELECT MAX(position_id) p FROM portfolio_position')['p']}/close"), {},
      {"unit_sale": "2g"}, 200, None),
