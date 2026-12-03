@@ -496,3 +496,21 @@ def test_cart_line_deleted_in_the_app_is_not_brought_back_by_the_game(app):
     rep = I.import_export(repo, sv2)
     assert len(repo.get_setting("cart")) == I.MAX_CART and "g2000" not in {c["k"] for c in repo.get_setting("cart")}
     assert "g2000" in repo.get_setting(I.CART_DONE_SETTING) and any("cart full" in w for w in rep.warnings)
+
+
+def test_import_observations_csv_is_a_partial_batch_unless_marked_complete(app):
+    """TAB-APPA-005: a few hand-made rows are a targeted batch, never the house's complete full scan."""
+    r = call(app, "POST", "/api/import/observations", {"format": "csv", "observed_at": "1795000000001"},
+             b"item_id,quantity,unit_buyout\n9000001,5,901\n")
+    repo = app.services().repo
+    b = repo.one("SELECT complete, scope FROM ingest_batch WHERE batch_id=?", (r["batch_id"],))
+    assert (b["complete"], b["scope"]) == (0, "item-list")
+    r = call(app, "POST", "/api/import/observations", {"format": "json", "observed_at": "1795000000002"},
+             b'{"complete": true, "observations": [{"item_id": 9000001, "quantity": 5, "unit_buyout": 902}]}')
+    b = repo.one("SELECT complete, scope FROM ingest_batch WHERE batch_id=?", (r["batch_id"],))
+    assert (b["complete"], b["scope"]) == (0, "item-list")
+    # the Import card's "complete scan of the house" box
+    r = call(app, "POST", "/api/import/observations", {"format": "csv", "observed_at": "1795000000003", "complete": "1"},
+             b"item_id,quantity,unit_buyout\n9000001,5,903\n")
+    b = repo.one("SELECT complete, scope FROM ingest_batch WHERE batch_id=?", (r["batch_id"],))
+    assert (b["complete"], b["scope"]) == (1, "all")

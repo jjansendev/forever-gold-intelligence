@@ -5623,13 +5623,15 @@ route("settings", "Settings & Data", async () => {
   const file = h("input", { type: "file", accept: ".lua,.csv,.json" });
   const fmt = h("select", {}, [["savedvariables", "GoldIntel.lua (addon export)"], ["csv", "CSV observations"], ["json", "JSON observations"], ["blizzard_api", "Blizzard API response"], ["ahfyi", "auctionhouse.fyi book"]].map(([v, l]) => h("option", { value: v }, l)));
   const obsAt = h("input", { type: "datetime-local" });
+  // CSV/JSON: a partial batch unless this is ticked (a few rows must not become the house's full scan: TAB-APPA-005)
+  const fullScan = h("input", { type: "checkbox" });
   async function doImport(e) {
     e.preventDefault();
     if (!file.files[0]) { msg.textContent = "Choose a file first."; return; }
     msg.textContent = "Importing…";
     try {
       const buf = await file.files[0].arrayBuffer();
-      const path = fmt.value === "savedvariables" ? "/api/import/savedvariables" : `/api/import/observations?format=${fmt.value}&${mq()}${obsAt.value ? "&observed_at=" + Date.parse(obsAt.value) : ""}`;
+      const path = fmt.value === "savedvariables" ? "/api/import/savedvariables" : `/api/import/observations?format=${fmt.value}&${mq()}${obsAt.value ? "&observed_at=" + Date.parse(obsAt.value) : ""}${fullScan.checked && (fmt.value === "csv" || fmt.value === "json") ? "&complete=1" : ""}`;
       const r = await api(path, { method: "POST", body: buf, raw: true });
       msg.textContent = "Imported: " + JSON.stringify(r, (k, v) => (Array.isArray(v) && v.length > 5 ? v.slice(0, 5) : v));
       // the markets the import made and each house's faction (new cart lines need it): fetched again now,
@@ -5648,7 +5650,9 @@ route("settings", "Settings & Data", async () => {
           set: (v) => { ruleset.value = v || "pvp"; rmsg.textContent = "Not saved."; }, prev: settings.ruleset, reload: async () => (await api("/api/settings")).ruleset }); } },
         h("label", {}, "Ruleset ", ruleset), h("button", {}, "Save"), rmsg),
         h("p", { class: "note" }, "Addon scans are filed under forever.<region>.<ruleset>.<faction>. Neutral (Blackwater) houses are detected from the zone name — unverified.")),
-      card("Import data", h("form", { class: "inline", onsubmit: doImport }, fmt, file, h("label", {}, "Observed at (if not in file) ", obsAt), h("button", { class: "primary" }, "Import")), msg,
+      card("Import data", h("form", { class: "inline", onsubmit: doImport }, fmt, file, h("label", {}, "Observed at (if not in file) ", obsAt),
+        h("label", { title: "CSV/JSON only. Ticked: the file lists every auction at the house, so items missing from it count as sold out and it becomes the latest full scan. Unticked: only the items in the file are updated." }, fullScan, " complete scan of the house"),
+        h("button", { class: "primary" }, "Import")), msg,
         h("p", { class: "note" }, "SavedVariables are parsed as data only — never executed. Re-importing the same file changes nothing."))),
     h("div", { class: "grid g2" },
       dataSourcesCard(st),

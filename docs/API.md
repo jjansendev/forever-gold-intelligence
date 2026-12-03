@@ -41,7 +41,7 @@ table by `tools/gen_api_docs.py` (CI checks it is current), so it is the complet
 | POST | `/api/alerts/{id}/delete` | — | ok |
 | GET/POST | `/api/settings` | `ruleset`, `default_market`, `user_costs {itemId: money}`, `capital`, `reserve` | settings |
 | POST | `/api/import/savedvariables` | raw `GoldIntel.lua` bytes | import report |
-| POST | `/api/import/observations` | raw file; query `format=csv\|json\|blizzard_api\|ahfyi, market, observed_at?` | batch result and rejections |
+| POST | `/api/import/observations` | raw file; query `format=csv\|json\|blizzard_api\|ahfyi, market, observed_at?, complete?` (CSV/JSON: a partial batch of the listed items unless `complete=1`) | batch result and rejections |
 | POST | `/api/advisor/chat` | `{message, conversation_id?, character_id?, market_id?, profile}` (profiles: `low_risk`, `balanced`, `high_risk`, `max_profit`, `minimal_time`, `no_capital`) | `{answer, mode: llm\|rule_based, tool_calls, grounding:{unverified}}` |
 | POST | `/api/backfill/ahfyi` | — | start an auctionhouse.fyi history backfill now (status in `/api/status` → `ahfyi_backfill`) |
 | GET | `/api/version` | — | data fingerprint; the dashboard polls it for live updates |

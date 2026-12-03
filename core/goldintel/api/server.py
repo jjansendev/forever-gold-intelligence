@@ -1263,10 +1263,16 @@ class App:
             raise ApiError(400, "format must be csv|json|blizzard_api|ahfyi")
         market = self.market(s, q, True)
         source = {"csv": "csv", "json": "json", "blizzard_api": "blizzard_api", "ahfyi": "ahfyi"}[fmt]
+        # a hand-made CSV/JSON file is a partial (targeted) batch unless you say it is a complete scan of the house
+        # (complete=1): a few rows never become the house's full snapshot or "latest full scan" (TAB-APPA-005)
+        kw: dict = {}
+        if fmt in ("csv", "json"):
+            full = q.get("complete") in ("1", "true")
+            kw = {"complete": full, "scope": "all" if full else "item-list"}
         with self.write_lock:
             try:
                 res = IngestService(s.repo, self.clock).import_bytes(source, b, market_id=market,
-                                                                     observed_at=_int(q, "observed_at"))
+                                                                     observed_at=_int(q, "observed_at"), **kw)
             except ValueError as e:
                 raise ApiError(400, str(e)) from None
         ids = [res.batch_id] if res.batch_id else []
