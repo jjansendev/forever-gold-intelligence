@@ -1,0 +1,58 @@
+-- Money-moving regressions from the tab audit (batch A): buy limits and posting prices taken from the right
+-- house and the right rule.
+local T = {}
+
+function T._data()
+  return { v = 2, t = MOCK.time, vendor = {},
+    markets = {
+      horde = { t = MOCK.time - 600, items = { [2589] = "500,480,40,500" },
+                deals = { { id = 2589, n = "Linen Cloth", b = 400, u = 20, s = 500, p = 1500 } },
+                cross = {}, toVendor = {}, vendorFlips = {}, watch = {}, recipes = {},
+                shopping = { { id = 2840, q = 12, max = 700, src = "AH" } } },
+      neutral = { t = MOCK.time - 600, items = { [2589] = "150,140,40,150" }, deals = {}, cross = {}, toVendor = {},
+                  vendorFlips = {}, watch = {}, recipes = {},
+                  shopping = { { id = 2840, q = 12, max = 90, src = "AH" } } },
+    } }
+end
+
+local function strip(s) return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
+
+local function atNeutral()
+  MOCK.items[2589] = { name = "Linen Cloth", sell = 13, stack = 20 }
+  MOCK.items[2840] = { name = "Copper Bar", sell = 10, stack = 20 }
+  MOCK.subzone = "Gadgetzan"
+  fire("AUCTION_HOUSE_SHOW"); advance(0.5)
+end
+
+-- TAB-GAMEA-001: at the Neutral AH, Home's deals and the shopping list are the Neutral house's
+function T.home_deals_are_the_house_you_stand_at(ns)
+  GoldIntelDB.settings.ui = { guideDone = true }
+  atNeutral()
+  expectEq(ns.data.currentKind(), "neutral")
+  ns.shell.go("Home"); advance(0.3)
+  local h = ns.shell.page("Home"); h.deals:SetHeight(600); h.deals:Refresh()
+  local n = 0
+  for _, r in ipairs(h.deals.rows) do if r:IsShown() and r.data then n = n + 1 end end
+  expectEq(n, 0, "the Horde deal (buy <= 4s) is not offered at the Neutral AH")
+  -- back at the faction house it is
+  fire("AUCTION_HOUSE_CLOSED"); MOCK.subzone = "Orgrimmar"; fire("AUCTION_HOUSE_SHOW"); advance(0.5)
+  expectEq(ns.data.currentKind(), "horde")
+  ns.shell.go("Buy"); advance(0.3); ns.shell.go("Home"); advance(0.3)
+  h = ns.shell.page("Home"); h.deals:SetHeight(600); h.deals:Refresh()
+  n = 0
+  for _, r in ipairs(h.deals.rows) do if r:IsShown() and r.data then n = n + 1 end end
+  expectEq(n, 1, "the Horde deal at the Horde AH")
+end
+
+function T.shopping_list_limits_are_this_houses(ns)
+  atNeutral()
+  local rows = ns.ahRows("Shopping")
+  local found
+  for _, r in ipairs(rows) do if r.id == 2840 then found = r end end
+  expect(found, "the shopping row")
+  expectEq(found.max, 90, "the Neutral house's limit, not the Horde one (700)")
+  local q = ns.ah.quickList and ns.ah.quickList() or nil
+  if q then expect(#q >= 1 and q[1] == 2840, "quick scan takes this house's shopping list") end
+end
+
+return T

@@ -599,7 +599,8 @@ function A.quickList()
   local home = D.market(D.playerKind())
   for _, id in ipairs(m and m.watch or {}) do addUnique(list, seen, id) end
   for _, c in ipairs(ns.cartHere(here)) do if ns.cartLeft(c) > 0 then addUnique(list, seen, c.id) end end
-  for _, s in ipairs(home and home.shopping or {}) do if s.src == "AH" then addUnique(list, seen, s.id) end end
+  -- this house's shopping list (the app writes one per house; TAB-GAMEA-001)
+  for _, s in ipairs(m and m.shopping or {}) do if s.src == "AH" then addUnique(list, seen, s.id) end end
   for _, u in ipairs(A.undercuts) do addUnique(list, seen, u.id) end
   for _, d in ipairs(m and m.deals or {}) do addUnique(list, seen, d.id) end
   for _, c in ipairs(home and home.cross or {}) do
@@ -1020,11 +1021,13 @@ local function rowsFor(which)
           .. " Buy stops at each line's N. Only lines bought at this house; turn it off for the full quantities." }
     end
     cartRows(out, here, fit)
-    if #out > 0 and hm and hm.shopping and #hm.shopping > 0 then
+    -- the shopping list priced at the house you stand at, not your faction's (TAB-GAMEA-001): its limits are
+    -- that house's prices
+    if #out > 0 and m and m.shopping and #m.shopping > 0 then
       out[#out + 1] = { header = true, left = "Shopping list", color = C.gold, right = "", note = "From the app's Shopping List page." }
     end
-    for _, s in ipairs(hm and hm.shopping or {}) do
-      local t = s.src ~= "vendor" and D.rowTrust(s, home) or nil
+    for _, s in ipairs(m and m.shopping or {}) do
+      local t = s.src ~= "vendor" and D.rowTrust(s, here) or nil
       local badge = t and ns.trustBadge(t) or ""
       out[#out + 1] = { id = s.id, max = s.src ~= "vendor" and s.max or nil, want = s.q,
                         left = ((t and t.vd ~= "ok") and "~ " or "") .. s.q .. "x " .. ns.itemName(s.id),

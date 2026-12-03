@@ -130,9 +130,12 @@ P[1] = {
       s and C.good or C.text)
 
     local rows = {}
-    local m = D.market(D.playerKind())
+    -- the house you stand at (the Neutral one at Gadgetzan), as Buy > Deals: a click sets a buy limit there
+    -- (TAB-GAMEA-001: the faction house's deals set limits from the wrong house's prices)
+    local here = D.currentKind()
+    local m = D.market(here)
     for _, d in ipairs(m and m.deals or {}) do
-      local t = D.rowTrust(d, D.playerKind())
+      local t = D.rowTrust(d, here)
       local badge = t and ns.trustBadge(t) or ""
       rows[#rows + 1] = { id = d.id, left = ((d.pv or (t and t.vd ~= "ok")) and "~ " or "") .. (d.n ~= "" and d.n or ns.itemName(d.id)),
                           right = "buy <= " .. ns.money(d.b) .. "   " .. ui.hex(C.good) .. "+" .. ns.money(d.p) .. "|r"
