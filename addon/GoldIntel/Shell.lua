@@ -303,10 +303,13 @@ function Sh.rowMenu(name, r)
   local price = r.max or (e and (e.min or e.mv))
   local items = {
     { text = "Search the Auction House", disabled = not ns.scan.ahOpen, onClick = function()
-        if A.search(r.id, r.max, r.want) and ns.sell then ns.sell.message = nil end     -- refused: the old target stays (GB-003)
+        if A.search(r.id, r.max, r.want, r.sx) and ns.sell then ns.sell.message = nil end     -- refused: the old target stays (GB-003)
       end },
-    { text = "Add to cart (buy here)", disabled = not price, onClick = function() ns.cartAddLocal(r.id, r.want or 1, price) end },
   }
+  -- not on a cart line: it is in the cart already (TAB-GAMEA-007; Remove from cart is below)
+  if type(r.k) ~= "string" then
+    items[#items + 1] = { text = "Add to cart (buy here)", disabled = not price, onClick = function() ns.cartAddLocal(r.id, r.want or 1, price) end }
+  end
   -- a cart line: removed here, and from the app's cart with the next save (AHPanel.lua ns.cartRemove)
   if type(r.k) == "string" and ns.cartRemove then
     items[#items + 1] = { text = "Remove from cart", onClick = function()
@@ -367,7 +370,7 @@ local function buildListPage(p, nav)
       elseif d.elsewhere and d.elsewhere ~= D.currentKind() then
         ok, why = A.refuseElsewhere(d.id, d.elsewhere)     -- a cart line bought at another house: no request
       else
-        ok, why = A.search(d.id, d.max, d.want)
+        ok, why = A.search(d.id, d.max, d.want, d.sx)
       end
       if ok then
         if ns.sell then ns.sell.message = nil end

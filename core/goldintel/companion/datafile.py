@@ -522,6 +522,22 @@ def _safe_int(v) -> int | None:
         return None
 
 
+def _cart_var(v) -> dict:
+    """A variant cart line's fields for the game (TAB-APPB-008): v = the variant key (the line is that
+    variant, not the plain item); sx = its random suffix id when the game can read it from an item link
+    (an `sfx:` key; AHPanel.lua buys and counts only that suffix there). Blizzard bonus-id variants (bz:)
+    carry v only."""
+    if not isinstance(v, str) or not v:
+        return {}
+    out: dict = {"v": v[:80]}
+    if v.startswith("sfx:"):
+        try:
+            out["sx"] = int(v[4:])
+        except ValueError:
+            pass
+    return out
+
+
 def user_state(svc, now: int) -> dict:
     repo = svc.repo
     from .importer import ack_for_addon, receipts_for_addon
@@ -543,6 +559,7 @@ def user_state(svc, now: int) -> dict:
         out["cart"] = [{"k": c["k"], "id": int(c["id"]), "q": int(c["q"]), "max": int(c["max"]), "at": c["from"],
                         "to": c.get("to") or "", "s": int(c.get("sell") or 0), "g": c.get("group") or "cross",
                         **({"w": c["why"]} if c.get("why") else {}),
+                        **_cart_var(c.get("var")),
                         **({"q0": int(c["q0"])} if isinstance(c.get("q0"), int) and c["q0"] > int(c["q"]) else {})}
                        for c in cart]
         # Send to game with "Fit to my capital" on: the split's quantities (q; the line's own in q0)

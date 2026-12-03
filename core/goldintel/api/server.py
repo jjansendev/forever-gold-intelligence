@@ -1781,11 +1781,14 @@ class App:
                       "from": str(w["from"]), "to": str(w.get("to") or ""), "sell": max(0, int(w.get("sell") or 0)),
                       "name": name, "k": k,
                       "group": str(w.get("group") or "cross"), "why": str(w.get("why") or "")[:60]}
+                var = _var_of(w)
+                if var:
+                    it["var"] = var        # the variant the line was added for (TAB-APPB-008)
                 it.update(cart_extra(w))
                 if q0 and q0 > it["q"]:
                     it["q0"] = q0          # Apply to cart: the line's own quantity, for Restore full quantities
             except (KeyError, TypeError, ValueError, OverflowError):
-                dropped.append({"k": k, "name": name, "why": "the item id, quantity or price isn't a number"})
+                dropped.append({"k": k, "name": name, "why": "the item id, variant, quantity or price isn't valid"})
                 continue
             if it["id"] <= 0:
                 dropped.append({"k": k, "name": name, "why": "no item id"})
@@ -2080,6 +2083,11 @@ def _q0_of(w) -> int | None:
     if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 10_000:
         return None
     return v
+
+
+def _var_of(w: dict) -> str | None:
+    from ..cartcheck import clean_var
+    return clean_var(w.get("var"))
 
 
 def cart_extra(w: dict) -> dict:

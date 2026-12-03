@@ -599,7 +599,9 @@ ns.on("ITEM_SEARCH_RESULTS_UPDATED", function(_, itemKey)
     local ok, info = ns.safe(C_AuctionHouse.GetItemSearchResultInfo, itemKey, i)
     if ok and type(info) == "table" and num(info.auctionID) and num(info.buyoutAmount) and info.buyoutAmount > 0
        and not info.containsOwnerItem then
-      list[#list + 1] = { auctionID = info.auctionID, buyout = info.buyoutAmount, qty = num(info.quantity) or 1, key = itemKey }
+      -- sx: the listing's random suffix when its link says (a variant cart line buys only its own, TAB-APPB-008)
+      local sx = type(info.itemLink) == "string" and ns.variantOf and ns.variantOf(info.itemLink) or nil
+      list[#list + 1] = { auctionID = info.auctionID, buyout = info.buyoutAmount, qty = num(info.quantity) or 1, key = itemKey, sx = sx }
     end
   end
   table.sort(list, function(a, b) return a.buyout / a.qty < b.buyout / b.qty end)
@@ -619,7 +621,10 @@ function ns.buyPlan()
   local items = S.itemListings[t.id]
   if items and #items > 0 then
     for _, l in ipairs(items) do
-      if not l.bought and not l.pending and not l.unconfirmed and l.buyout / l.qty <= t.max then
+      -- a target for one suffix (a variant cart line) skips listings of another suffix; a listing whose
+      -- suffix can't be read is offered as before
+      local otherVariant = t.sx and l.sx and l.sx ~= t.sx
+      if not l.bought and not l.pending and not l.unconfirmed and not otherVariant and l.buyout / l.qty <= t.max then
         return { kind = "item", id = t.id, listing = l, qty = l.qty, cost = l.buyout, unit = math.floor(l.buyout / l.qty) }
       end
     end
@@ -781,7 +786,7 @@ resolveAct = function(a, ok, why)
     l.pending = nil
     if ok then
       l.bought = true
-      if ns.cartNoteBought then ns.cartNoteBought(a.id, a.qty) end
+      if ns.cartNoteBought then ns.cartNoteBought(a.id, a.qty, l.sx) end
       if A.target and A.target.id == a.id and A.target.want then A.target.want = math.max(0, A.target.want - a.qty) end
       S.message = string.format("Bought %s for %s.", name, ns.money(a.cost))
     elseif why == "timeout" then

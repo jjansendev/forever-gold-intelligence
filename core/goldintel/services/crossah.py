@@ -7,7 +7,7 @@ from ..fees import cut_rate
 from ..market.analysis import analyse_item
 from ..market.history import epoch_day
 from ..market.quote import TrustModel, combine as combine_quotes
-from ..models import split_item_key
+from ..models import make_item_key, split_item_key
 
 from ._common import SETTINGS_EPOCH, ServicesPart, _CROSS_MEMO, _MEMO_LOCK, _passes, shared
 
@@ -199,6 +199,8 @@ class CrossAhMixin(ServicesPart):
             if o["profit"] <= 0:
                 reasons["no expected profit after sell-through and deposits"] += 1
                 continue
+            # the per-unit figure the cart takes is the same expectation as Profit (TAB-APPB-007)
+            o["profit_per_unit"] = o["profit"] // max(1, o["units"])
             kept.append(o)
         opps[:] = kept
         opps.sort(key=lambda o: -o["profit"])
@@ -223,15 +225,8 @@ class CrossAhMixin(ServicesPart):
         if capital and (plan_filter or {}).get("from_cart"):
             # the plan only spends on what you put in the cart (Neutral/Faction rows), up to each
             # entry's quantity; the page's filters don't apply (you picked these)
-            want = {}
-            for c in self.repo.get_setting("cart") or []:
-                if c.get("group", "cross") == "cross":
-                    want[(str(c["id"]), f"{c['from']} -> {c['to']}")] = (int(c["q"]), c.get("name") or "")
-            chosen = []
-            for o in opps:
-                q = want.get((o["item_key"], o["direction"]))
-                if not q:
-                    continue
+            want, chosen = _cart_cross_lines(self.repo.get_setting("cart") or [], pairs_out), []
+            for o, q in _match_cart_lines(want, opps):
                 tiers, left = [], q[0]
                 for unit, qty in o.get("tiers") or []:
                     if left <= 0:
@@ -239,7 +234,7 @@ class CrossAhMixin(ServicesPart):
                     tiers.append((unit, min(qty, left)))
                     left -= min(qty, left)
                 chosen.append({**o, "tiers": tiers})
-            found = {(o["item_key"], o["direction"]) for o in chosen}
+            found = {q[2] for _, q in _match_cart_lines(want, opps)}
             plan_cart = {"items": len(want), "used": len(chosen),
                          "missing": [{"item_key": k[0], "direction": k[1], "name": v[1]}
                                      for k, v in want.items() if k not in found]}
@@ -262,8 +257,49 @@ class CrossAhMixin(ServicesPart):
             plan["rows"].sort(key=lambda r: -r["profit"])
             plan["profit"] = sum(r["profit"] for r in plan["rows"])
         for o in opps:
-            o.pop("tiers", None)
+            # the dearest listing the row's own units buy, for the cart's price limit (TAB-APPB-006: the
+            # tiers themselves stay server-side)
+            top, acc = 0, 0
+            for unit, qty in sorted(o.pop("tiers", None) or []):
+                top, acc = unit, acc + qty
+                if acc >= o["units"]:
+                    break
+            if top:
+                o["buy_top"] = top
         return {"pairs": pairs_out, "opportunities": opps, "evaluated": evaluated, "min_roi": roi,
                 "capital": capital, "plan": plan, "plan_cart": plan_cart, "quest_data": self.repo.get_setting("questdb_sync") or None,
                 "rejection_reasons": [{"reason": r, "count": n} for r, n in reasons.most_common(6)],
                 "fees": {"cut_rate": FEES.cut_rate}}
+
+
+def _cart_cross_lines(cart: list, pairs_out: list) -> dict:
+    """The cart's Neutral/Faction lines for this page's house pair: {(item key, direction): (q, name, key)}.
+    A line keeps the variant it was added for (var, TAB-APPB-005); a line of another house pair is left
+    out quietly (it is not "missing" here)."""
+    houses = {"neutral"} | {p.get("faction") for p in pairs_out if p.get("faction")}
+    want: dict = {}
+    for c in cart:
+        if c.get("group", "cross") != "cross" or c.get("from") not in houses or c.get("to") not in houses:
+            continue
+        try:
+            key = make_item_key(int(c["id"]), c.get("var") or None)
+            want[(key, f"{c['from']} -> {c['to']}")] = (int(c["q"]), c.get("name") or "")
+        except (KeyError, TypeError, ValueError):
+            continue
+    return want
+
+
+def _match_cart_lines(want: dict, opps: list):
+    """(opportunity, (q, name, cart key)) for each cart line that has a row. A line with a variant matches
+    that variant's row; a line without one (the plain item, or a line saved before cart lines kept their
+    variant) matches the plain item's row, else the best row of any variant of the item not taken already."""
+    taken = set()
+    by = {(o["item_key"], o["direction"]): o for o in opps}
+    for k, (q, name) in want.items():
+        o = by.get(k)
+        if o is None and "|" not in k[0]:
+            o = next((x for x in opps if split_item_key(x["item_key"])[0] == int(k[0]) and x["direction"] == k[1]
+                      and (x["item_key"], x["direction"]) not in want and (x["item_key"], x["direction"]) not in taken), None)
+        if o is not None:
+            taken.add((o["item_key"], o["direction"]))
+            yield o, (q, name, k)

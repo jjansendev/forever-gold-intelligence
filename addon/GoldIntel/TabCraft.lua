@@ -54,8 +54,9 @@ end
 -- add q of an item to the in-game cart at this house, on top of what an earlier add put there
 local function addToCart(id, q, max)
   if not id or not q or q <= 0 then return end
-  local have = 0
-  for _, c in ipairs(GoldIntelDB.cartAdd or {}) do if c.id == id and c.at == ns.data.currentKind() then have = c.q or 0 end end
+  -- what the cart already plans for it here: the app's line too, after a /reload (TAB-PAR-005)
+  local line = ns.cartLineFor and ns.cartLineFor(id, ns.data.currentKind())
+  local have = line and line.q or 0
   ns.cartAddLocal(id, have + q, max)
 end
 

@@ -169,6 +169,10 @@ class ItemsMixin(ServicesPart):
             # the sell anchor: the 30-day median only on MIN_MEDIAN_DAYS+ days in its window (GB-001)
             med_ok = a.hist_median_30d if a.days_of_history >= MIN_MEDIAN_DAYS else None
             sell = med_ok or (a.market_value if a.live else None)
+            # never above the other house's current lowest listing: the same rule as Neutral ⇄ Faction
+            # (TAB-APPB-016); the median leg is then the live price's
+            if med_ok and a.live and a.current_min and a.current_min < med_ok:
+                sell, med_ok = a.current_min, None
             row = {"market_id": m, "house_type": self.house_type(m), "here": m == market_id,
                    "market_value": a.market_value if a.live else None, "median_30d": a.hist_median_30d,
                    "current_min": a.current_min if a.live else None, "units": a.units if a.live else None,

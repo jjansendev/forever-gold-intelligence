@@ -77,8 +77,11 @@ class AuctionsMixin(ServicesPart):
             ends = (r["seen_at"] or 0) + min(max(0, left), MAX_AUCTION_MS)
             r_state = "sold" if r["status"] == 1 else ("ended" if now > ends else "active")   # alerts.py: ends < now
             prices[id(r)].update(ends=ends, state=r_state)
-            if r_state == "active" and r["market_id"]:
-                own.setdefault((r["market_id"], r["item_id"]), []).append(
+        keys = _auction_keys(self.repo, rows, prices)          # the variant each auction is (TAB-APPB-009)
+        for r in rows:
+            qty = max(1, r["quantity"])
+            if prices[id(r)]["state"] == "active" and r["market_id"] and keys.get(id(r)):
+                own.setdefault((r["market_id"], keys[id(r)]), []).append(
                     (r["auction_id"], prices[id(r)]["unit"], qty))
         comp_cache: dict = {}
         for r in rows:
@@ -86,18 +89,19 @@ class AuctionsMixin(ServicesPart):
             price = prices[id(r)]
             unit, total = price["unit"], price["total"]
             a = None
-            if m:
-                key = (m, iid)
+            ik = keys.get(id(r), str(iid))         # None: a variant item whose variant can't be told
+            if m and ik:
+                key = (m, ik)
                 if key not in cache:
-                    cache[key] = analyse_item(self.repo, self.h, m, str(iid), now)
+                    cache[key] = analyse_item(self.repo, self.h, m, ik, now)
                 a = cache[key]
             cut = cut_rate(self.house_type(m) if m else None)
             # other sellers' listings only (GB-066): your own cheaper auction of the item is not an undercut
             comp = None
-            if a and a.live and a.observed_at is not None:
-                ck = (m, iid)
+            if a and ik and a.live and a.observed_at is not None:
+                ck = (m, ik)
                 if ck not in comp_cache:
-                    comp_cache[ck] = _competitor_listings(self.repo, m, str(iid), a.observed_at, own.get(ck, []))
+                    comp_cache[ck] = _competitor_listings(self.repo, m, ik, a.observed_at, own.get(ck, []))
                 comp = comp_cache[ck]
             cheapest = min((u for u, _ in comp), default=None) if comp is not None else None
             ahead = None
@@ -123,6 +127,10 @@ class AuctionsMixin(ServicesPart):
                         "time_left_seen_h": round(r["time_left_s"] / 3600, 1) if r["time_left_s"] else None,
                         "ends_at": price["ends"] if not sold else None,
                         "seen_at": r["seen_at"], "cheapest": cheapest, "undercut": undercut,
+                        # compared: the market's current listings were checked (False: no current data, or a
+                        # variant item whose variant can't be told; the page then says so, not "cheapest")
+                        "compared": comp is not None, "item_key": ik,
+                        **({} if ik else {"variant_note": "listed as several variants: can't tell which one this is"}),
                         "undercut_by": round(unit - cheapest) if undercut else None, "units_ahead": ahead,
                         "market_value": a.market_value if a and a.live else (a.hist_median_30d if a else None),
                         "net": net, "cost_each": cost,
@@ -227,3 +235,46 @@ class AuctionsMixin(ServicesPart):
                 "to_disenchant": sum(1 for e in items if e["verdict"] == "disenchant"), "enchanter": enchanter,
                 "change_7d": round(total / total_7d - 1, 4) if total_7d else None,
                 "locations": sorted({r["location"] for r in rows})}
+
+
+def _auction_keys(repo, rows, prices: dict) -> dict[int, str | None]:
+    """{id(row): the item key to compare an auction with} (TAB-APPB-009). The addon saves your auctions by
+    item id; gear with random suffixes is listed under variant keys ("id|sfx:1203", "id|bz:..."). Among the
+    keys listed in the house's newest snapshot of the item: one key -> that key; else the key holding this
+    auction (a Blizzard listing's auction id, else the only key listed at exactly this unit price); else
+    the plain item when it is listed; else None: the variant can't be told, so the auction is not compared
+    (rather than called the cheapest)."""
+    out: dict[int, str | None] = {}
+    snap: dict[tuple, list] = {}
+    for r in rows:
+        m, iid = r["market_id"], int(r["item_id"])
+        if not m:
+            continue
+        sk = (m, iid)
+        if sk not in snap:
+            rng = (m, str(iid), f"{iid}|", f"{iid}}}")
+            newest = {x["item_key"]: int(x["t"]) for x in repo.query(
+                "SELECT item_key, MAX(observed_at) t FROM auction_observation WHERE market_id=? "
+                "AND (item_key=? OR (item_key>=? AND item_key<?)) GROUP BY item_key", rng)}
+            top = max(newest.values(), default=None)
+            snap[sk] = [x for k, t in newest.items() if t == top for x in repo.query(
+                "SELECT item_key, auction_ref, unit_buyout FROM auction_observation WHERE market_id=? AND item_key=? "
+                "AND observed_at=? AND unit_buyout>0", (m, k, t))]
+        listed = snap[sk]
+        ks = sorted({x["item_key"] for x in listed})
+        if len(ks) <= 1:
+            out[id(r)] = ks[0] if ks else str(iid)
+            continue
+        aid = r.get("auction_id")
+        by_id = {x["item_key"] for x in listed if aid and x["auction_ref"] == f"bz:{aid}"}
+        unit = (prices.get(id(r)) or {}).get("unit")
+        at_price = {x["item_key"] for x in listed if unit and int(x["unit_buyout"]) == round(unit)}
+        if len(by_id) == 1:
+            out[id(r)] = by_id.pop()
+        elif len(at_price) == 1:
+            out[id(r)] = at_price.pop()
+        elif str(iid) in ks:
+            out[id(r)] = str(iid)
+        else:
+            out[id(r)] = None
+    return out

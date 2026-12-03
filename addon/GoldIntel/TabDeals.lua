@@ -64,22 +64,10 @@ local function buyHouse(r, house) return r.at or house end
 local function addToCart(r, q, max, at, to, group, sell)
   if not r.item or not max or max <= 0 then return end
   q = math.max(1, q or 1)
-  local c
-  if at == D.currentKind() then
-    c = ns.cartAddLocal(r.item, q, max)
-  else
-    GoldIntelDB.cartAdd = GoldIntelDB.cartAdd or {}
-    for _, x in ipairs(GoldIntelDB.cartAdd) do if x.id == r.item and x.at == at then c = x end end
-    if c then c.q, c.max = q, max
-    else
-      c = { k = "g" .. tostring(ns.now()) .. tostring(r.item), id = r.item, q = q, max = max, at = at, to = "" }
-      table.insert(GoldIntelDB.cartAdd, c)
-    end
-    ns.print(string.format("Added %dx %s to your cart (buy at the %s house, up to %s each). It goes to the app with your next save.",
-      q, ns.itemName(r.item), HOUSE[at] or tostring(at), ns.money(max)))
-    ns.emit("AHPANEL")
-  end
-  if c then c.to, c.g, c.w, c.s = to or "", group, "Deals & flips tab", sell end
+  -- the shared add: an item already in the cart for that house (the app's line too) changes that line
+  -- (TAB-PAR-004); an edit of an app line keeps the app's group and note
+  local c = ns.cartAddLocal(r.item, q, max, at)
+  if c and not c.e then c.to, c.g, c.w, c.s = to or "", group, "Deals & flips tab", sell end
   return c
 end
 

@@ -1268,7 +1268,7 @@ route("item", "Item market analysis", async (key) => {
             check: (x) => parseMoney(x) ? null : "Couldn't read that price. Use e.g. 1g 20s or 12000 (copper)." }], "Add to cart");
         if (!v) return;
         const price = a.live && a.market_value ? a.market_value : null;
-        Cart.add({ group: "item", id: baseId(key), name: a.name || m.name, q: Math.round(+v.q), max: parseMoney(v.max), from: houseOf(state.market), to: "", sell: a.hist_median_30d || 0,
+        Cart.add({ group: "item", ...cartId(key), name: a.name || m.name, q: Math.round(+v.q), max: parseMoney(v.max), from: houseOf(state.market), to: "", sell: a.hist_median_30d || 0,
           ...(price ? { price, seen: a.observed_at } : {}) });
         if (await Cart.lastAdd) toast("Added to the cart");
       } }, "+ Cart")),
@@ -1428,7 +1428,7 @@ route("swing", "Swing Trades", async () => {
           { key: "model", label: "Model", render: (r) => r.model === "reversion" ? `reverts (½ in ${r.half_life_days ?? "?"}d)` : "trend" },
           { key: "skill", label: "Beat naive by", num: true, sortVal: (r) => r.backtest.skill, render: (r) => `${Math.round((1 - r.backtest.skill) * 100)}%` },
           { key: "data_as_of", label: "Data", render: (r) => fresh(r.data_as_of) },
-          { key: "cart", label: "", render: (r) => Cart.button({ group: "swing", id: baseId(r.item_key), name: r.name, q: r.units, max: r.buy_below, from: houseOf(state.market), to: houseOf(state.market), sell: r.expected_sell, why: `sell in ${d.horizon_days}d`,
+          { key: "cart", label: "", render: (r) => Cart.button({ group: "swing", ...cartId(r.item_key), name: r.name, q: r.units, max: r.buy_below, from: houseOf(state.market), to: houseOf(state.market), sell: r.expected_sell, why: `sell in ${d.horizon_days}d`,
             price: r.avg_cost, ...(r.units ? { profit: r.expected_profit / r.units } : {}) }) }],
           d.opportunities, { id: "swing", trust: true, sort: { key: "expected_profit", asc: false },
             detail: (r) => `Buy up to ${r.units} at or below ${moneyText(r.buy_below)} (avg ${moneyText(r.avg_cost)}), list in ${d.horizon_days} day(s) near ${moneyText(r.expected_sell)}.\n`
@@ -2344,7 +2344,7 @@ route("flips", "Flipping Opportunities", async () => {
           { key: "est_days_to_sell", label: "Days to sell*", num: true, render: (r) => r.est_days_to_sell ?? "n/a" },
           { key: "liquidity", label: "Liquidity" }, { key: "risk", label: "Risk" },
           realisedCol((r) => real.items[+String(r.item_key).split(/[|:]/)[0]], "flip"),
-          { key: "cart", label: "", render: (r) => Cart.button({ group: "flip", id: baseId(r.item_key), name: r.name, q: r.units_available, max: r.buy_below, from: houseOf(state.market), to: houseOf(state.market), sell: r.expected_resale_unit,
+          { key: "cart", label: "", render: (r) => Cart.button({ group: "flip", ...cartId(r.item_key), name: r.name, q: r.units_available, max: r.buy_below, from: houseOf(state.market), to: houseOf(state.market), sell: r.expected_resale_unit,
             ...(r.units_available ? { price: r.acquisition_cost / r.units_available, profit: r.expected_net_profit / r.units_available, seen: r.data_as_of } : {}) }) }],
           rows, { id: "flips", trust: true, sort: { key: "expected_net_profit", asc: false }, detail: (r) => r.explanation.join("\n") + "\n\nAssumptions:\n- " + r.assumptions.join("\n- "),
             empty: "No opportunities with current data. Strategies need several days of history and fresh scans." }));
@@ -2452,10 +2452,12 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
   const cartEl = cartCard();
   const cartButton = (o, units, max) => { const [from, to] = o.direction.split(" -> ");
     // price limit: the dearest listing the plan actually buys, +5% for small moves (never the break-even)
+    // (the API sends the dearest listing of the row's own units as buy_top; tiers when it has them, TAB-APPB-006)
     let top = 0, acc = 0;
     for (const [u, q] of (o.tiers || []).slice().sort((a, b) => a[0] - b[0])) { top = u; acc += q; if (acc >= units) break; }
+    if (!top && o.buy_top && units >= (o.units || 0)) top = o.buy_top;
     if (top) max = Math.min(max, Math.ceil(top * 1.05));
-    return Cart.button({ group: "cross", id: baseId(o.item_key), name: o.name, q: units, max, from, to, sell: o.sell_unit, ...crossPrice(o) }); };
+    return Cart.button({ group: "cross", ...cartId(o.item_key), name: o.name, q: units, max, from, to, sell: o.sell_unit, ...crossPrice(o) }); };
   const scanLine = (label, s) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
     h("span", {}, label), s ? fresh(s.observed_at, 6) : h("span", { class: "pill bad" }, "never scanned"));
   async function load() {
@@ -2541,14 +2543,16 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
             let n = 0;
             for (const r of p.rows) {
               const [from, to] = r.direction.split(" -> ");
-              const c = Cart.items.find((x) => x.group === "cross" && String(x.id) === String(baseId(r.item_key)) && x.from === from && x.to === to);
+              // a line saved before lines kept their variant (no var) is this item's line too
+              const c = Cart.find({ group: "cross", ...cartId(r.item_key), from, to })
+                || Cart.items.find((x) => x.group === "cross" && !x.var && +x.id === baseId(r.item_key) && x.from === from && x.to === to);
               if (c) { c.q = r.units; c.max = r.max_buy; n++; }
             }
             Cart.save(false); toast(`Cart updated: ${n} item${n === 1 ? "" : "s"} set to this plan. Items the plan didn't fund keep their quantity.`);
           } }, "Set cart to this plan")
           : h("button", { class: "primary", onclick: () => {
             const adds = p.rows.map((r) => { const o = d.opportunities.find((x) => x.item_key === r.item_key && x.direction === r.direction); if (!o) return null;
-              const [from, to] = o.direction.split(" -> "); return { group: "cross", id: baseId(o.item_key), name: o.name, q: r.units, max: r.max_buy, from, to, sell: o.sell_unit, ...crossPrice(o) }; }).filter(Boolean);
+              const [from, to] = o.direction.split(" -> "); return { group: "cross", ...cartId(o.item_key), name: o.name, q: r.units, max: r.max_buy, from, to, sell: o.sell_unit, ...crossPrice(o) }; }).filter(Boolean);
             Cart.addMany(adds); toast(`Added ${adds.length} item${adds.length === 1 ? "" : "s"} to the cart`);
           } }, "Add whole plan to cart")) : null) : null;
       out.replaceChildren(houses, questNote, planCard,
@@ -2621,6 +2625,11 @@ const houseOf = (m) => { const x = String(m || "").match(/\.(alliance|horde|neut
   return mk && HOUSE_NAME[mk.faction] && mk.faction !== "vendor" ? mk.faction : null; };
 // the base item id of an item key: "9974|bz:12760;" (a variant) -> 9974 (GB-036); null when there's none
 const baseId = (key) => { const n = +String(key ?? "").split(/[|:]/)[0]; return Number.isInteger(n) && n > 0 ? n : null; };
+// the variant part of an item key ("9974|sfx:1203" -> "sfx:1203"; a plain item -> "")
+const keyVar = (key) => { const s = String(key ?? ""); const i = s.indexOf("|"); return i > 0 ? s.slice(i + 1).slice(0, 80) : ""; };
+// a cart line's item: the base id the game buys, and the variant (random suffix) it was added for, so two
+// variants of one item are two lines (TAB-APPB-008 / APPC-008). Lines saved before carry no var: the base item.
+const cartId = (key) => ({ id: baseId(key), var: keyVar(key) });
 const Cart = {
   items: [], loaded: false, sent: null, _subs: new Set(),
   // What this page holds from the app (decision 2, GB-004): the keys it loaded (seen), the cart revision
@@ -2628,7 +2637,7 @@ const Cart = {
   // The app deletes only seen lines the page left out: a failed load (nothing seen) or a line the game
   // added after the page opened is never deleted by this page's save.
   seen: new Set(), rev: null, base: new Map(), _saving: 0,
-  EDIT_FIELDS: ["group", "id", "name", "q", "q0", "max", "from", "to", "sell", "why", "price", "seen", "profit", "added", "market"],
+  EDIT_FIELDS: ["group", "id", "var", "name", "q", "q0", "max", "from", "to", "sell", "why", "price", "seen", "profit", "added", "market"],
   sig(c) { return JSON.stringify(this.EDIT_FIELDS.map((f) => c[f] ?? null)); },
   adopt(r) {
     this.items = r.items || [];
@@ -2640,7 +2649,7 @@ const Cart = {
   edited() { return this.items.filter((c) => this.base.get(c.k) !== this.sig(c)).map((c) => c.k); },
   dirty() { return !!this.unsaved || this.edited().length > 0 || [...this.seen].some((k) => !this.items.some((c) => c.k === k)); },
   key() { return "c" + Date.now().toString(36) + Math.floor(Math.random() * 46656).toString(36); },
-  same(a, b) { return a.group === b.group && +a.id === +b.id && a.from === b.from && (a.to || "") === (b.to || "") && (a.why || "") === (b.why || ""); },
+  same(a, b) { return a.group === b.group && +a.id === +b.id && (a.var || "") === (b.var || "") && a.from === b.from && (a.to || "") === (b.to || "") && (a.why || "") === (b.why || ""); },
   find(e) { return this.items.find((c) => this.same(c, e)); },
   // An edit the app couldn't save (busy database, app restarting, offline) is kept in this browser
   // (gi.cart.unsaved, with the keys it had seen) and saved again by itself, also after a reload (GI-080).
@@ -2724,9 +2733,13 @@ const Cart = {
     const id = +e.id;
     if (!Number.isInteger(id) || id <= 0) { toast(`Can't add ${e.name || "this item"} to the cart: no item id.`); return false; }
     if (!e.from || e.to === null) { toast(`Can't add ${e.name || "this item"}: can't tell which house (Alliance, Horde or Neutral) this market is. Reload the page and try again.`); return false; }
-    const have = this.find(e);
+    let have = this.find(e);
+    // a line the game already bought from (all or part) added again is a new purchase: a new line, so the
+    // game's count of the old one doesn't make it buy nothing (TAB-PAR-006). The old line leaves the cart.
+    if (have && (+have.bought || 0) > 0) { const old = have; this.items = this.items.filter((c) => c !== old); have = null; }
     const clean = { group: e.group, id: +e.id, name: e.name || "", q: Math.max(1, Math.round(e.q || 1)), max: Math.max(1, Math.round(e.max || 1)),
       from: e.from, to: e.to || "", sell: Math.round(e.sell || 0), why: (e.why || "").slice(0, 60), market: e.market || state.market || undefined };
+    if (e.var) clean.var = String(e.var).slice(0, 80);
     // optional: the unit price the page planned on, when it was observed, and the expected profit per unit
     for (const k of ["price", "seen", "profit"]) if (e[k] !== undefined && e[k] !== null && Number.isFinite(+e[k])) clean[k] = Math.round(+e[k]);
     clean.added = Date.now();          // a fresh (re-)add: the server keeps nothing from an older copy of the line
@@ -2929,7 +2942,8 @@ function cartCard(onlyGroup) {
           h("span", { class: "row", style: { gap: "8px" } }, anyP ? h("span", { class: "sub" }, "expected profit ", money(gp)) : null, h("span", { class: "sub" }, "up to ", money(gc)),
             h("button", { title: "Remove this group", onclick: () => { Cart.items = Cart.items.filter((c) => c.group !== g); Cart.save(false); } }, "Remove group"))),
         table([
-          { key: "name", label: "Item", render: (c) => h("span", {}, qname(c.name, null, String(c.id)), c.why ? h("span", { class: "sub", title: c.why,
+          { key: "name", label: "Item", render: (c) => h("span", {}, qname(c.name, null, c.var ? `${c.id}|${c.var}` : String(c.id)),
+            c.var ? h("span", { class: "pill", style: { marginLeft: "6px" }, title: "One variant (random suffix) of this item: in game the line buys only that suffix where the listing shows it" }, "variant") : null, c.why ? h("span", { class: "sub", title: c.why,
               style: { display: "inline-block", maxWidth: "220px", overflow: "hidden", textOverflow: "ellipsis", verticalAlign: "bottom", margin: 0 } }, " · " + c.why) : null) },
           { key: "from", label: "Buy at → sell", render: (c) => `${HOUSE_NAME[c.from] ?? c.from}${c.to ? " → " + (HOUSE_NAME[c.to] ?? c.to) : ""}` },
           { key: "q", label: "Qty", num: true, sortVal: (c) => fitQty(c) ?? c.q,
@@ -4359,7 +4373,10 @@ route("myauctions", "My Auctions", async () => {
       { key: "quantity", label: "Qty", num: true },
       { key: "unit", label: "Your price each", num: true, render: (r) => money(r.unit) },
       { key: "cheapest", label: "Cheapest now", num: true, render: (r) => money(r.cheapest) },
-      { key: "undercut", label: "Status", sortVal: (r) => r.status === "sold" ? 2 : r.status === "ended" ? 3 : r.undercut ? 0 : 1, render: (r) => r.status === "sold" ? h("span", { class: "pill ok" }, "sold") : r.status === "ended" ? h("span", { class: "pill", title: "Past its time left: no longer listed (expired, or sold and the mail not read yet)" }, "ended") : r.undercut ? h("span", { class: "pill bad", title: `${r.units_ahead ?? "?"} unit(s) listed cheaper` }, "undercut " + moneyText(r.undercut_by)) : h("span", { class: "pill" }, "cheapest") },
+      { key: "undercut", label: "Status", sortVal: (r) => r.status === "sold" ? 2 : r.status === "ended" ? 3 : r.undercut ? 0 : r.compared === false ? 0.5 : 1, render: (r) => r.status === "sold" ? h("span", { class: "pill ok" }, "sold") : r.status === "ended" ? h("span", { class: "pill", title: "Past its time left: no longer listed (expired, or sold and the mail not read yet)" }, "ended") : r.undercut ? h("span", { class: "pill bad", title: `${r.units_ahead ?? "?"} unit(s) listed cheaper` }, "undercut " + moneyText(r.undercut_by))
+        // not compared with the market (no current listings data, or gear listed as several variants): not "cheapest" (TAB-APPB-009)
+        : r.compared === false ? h("span", { class: "pill warn", title: r.variant_note || "No current listings of this item at this house to compare with (scan it)" }, "no market data")
+        : h("span", { class: "pill" }, "cheapest") },
       { key: "units_ahead", label: "Units cheaper", num: true },
       { key: "time_left_h", label: "Time left", num: true, render: (r) => r.time_left_h == null ? "" : r.time_left_h + " h" },
       { key: "net", label: "Pays (after cut)", num: true, tip: "Sold: what the sale paid (actual). Active: what it pays if it sells at your price (estimate).", render: (r) => h("span", {}, money(r.net), r.status === "sold" ? actTag("sold") : estTag("est")) },
@@ -4411,7 +4428,7 @@ route("disenchant", "Disenchanting", async () => {
         card(["Buy to disenchant", info("Weapons and armour listed below what disenchanting them is worth. 'Buy ≤' leaves your minimum return; click a row for the materials.")],
           table([
             { key: "name", label: "Item", render: (r) => qname(r.name, r.quality, r.item_key) },
-            { key: "cart", label: "", render: (r) => Cart.button({ group: "disenchant", id: r.item_id, name: r.name, q: r.units, max: r.buy_below, from: houseOf(state.market), to: "", sell: r.de_net, why: `disenchant (skill ${r.skill ?? "?"})`,
+            { key: "cart", label: "", render: (r) => Cart.button({ group: "disenchant", ...cartId(r.item_key || r.item_id), name: r.name, q: r.units, max: r.buy_below, from: houseOf(state.market), to: "", sell: r.de_net, why: `disenchant (skill ${r.skill ?? "?"})`,
               ...(r.units ? { price: r.cost / r.units, profit: r.profit_each } : {}) }) },
             { key: "kind", label: "Type", render: (r) => `${QN[r.quality] || ""} ${r.kind}` },
             { key: "item_level", label: "iLvl", num: true },
@@ -4514,7 +4531,7 @@ route("upgrades", "Upgrades for you", async () => {
       for (const r of d.rows || []) (bySlot[r.slot_name] = bySlot[r.slot_name] || []).push(r);
       const cols = [
         { key: "name", label: "Item", render: (r) => h("span", {}, qname(r.name, r.quality, r.item_key), r.flags.length ? h("span", { class: "pill warn", style: { marginLeft: "6px" } }, r.flags.join(", ")) : null) },
-        { key: "cart", label: "", render: (r) => Cart.button({ group: "upgrade", id: r.item_id, name: r.name, q: 1, max: r.price, from: r.house || houseOf(r.market_id), to: "", sell: 0,
+        { key: "cart", label: "", render: (r) => Cart.button({ group: "upgrade", ...cartId(r.item_key || r.item_id), name: r.name, q: 1, max: r.price, from: r.house || houseOf(r.market_id), to: "", sell: 0,
             market: r.market_id, why: `upgrade: ${r.slot_name} (+${r.gain})`.slice(0, 60), price: r.price, seen: r.observed_at }) },
         { key: "gain", label: "Upgrade", num: true, tip: "Weighted stats of this item minus what you wear in that slot",
           render: (r) => h("span", { class: "up", title: `${r.score} vs ${r.current_score} (${r.replaces ? r.replaces.name || "your item" : "empty slot"}${r.replaces_also ? " + " + (r.replaces_also.name || "off hand") : ""}). Stats: ${r.stats_basis}.` +

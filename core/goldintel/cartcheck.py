@@ -9,12 +9,15 @@ Every entry may carry (all optional, older carts have none of them):
   profit  expected profit per unit, from the page that added it (a shuffle puts its whole profit on its
           main input). Without it, an estimate from `sell` and `price` after the AH cut is shown, marked so.
   market  the market the page was showing when the line was added (to find the house to re-price at)
+  var     the item variant (random suffix: "sfx:1203", "bz:...") the line was added for: two variants of
+          one item are two lines, each priced as its own variant (TAB-APPB-008). Without it: the plain item.
 
 A re-check never changes what you planned: it stores its result next to the cart ("cart.check") so the
 page can flag lines whose price moved more than the threshold, went over the price limit, or whose
 data is stale. Nothing is made up: a line without data says so."""
 from __future__ import annotations
 import logging
+import re
 log = logging.getLogger(__name__)
 
 HOUSES = ("neutral", "alliance", "horde")
@@ -22,6 +25,24 @@ from .fees import cut_rate as _cut, kind_cuts
 CUT = kind_cuts()                 # the one table (fees.py)
 DEFAULT_THRESHOLD = 0.10          # flag a line whose price moved more than 10%
 STALE_H = 12                      # ... or whose newest price is older than this (Blizzard snapshots come every 4-10 h)
+
+
+VAR_RE = re.compile(r"^[a-z]{1,8}:[0-9A-Za-z.;=,:\-]{0,72}$")
+
+
+def clean_var(v) -> str | None:
+    """A posted line's variant ("" / None: the plain item); raises ValueError for one that isn't a variant key."""
+    if v is None or v == "":
+        return None
+    if not isinstance(v, str) or not VAR_RE.match(v):
+        raise ValueError("bad variant")
+    return v
+
+
+def line_key(it: dict) -> str:
+    """The item key a cart line is priced at: its variant's when it has one (TAB-APPB-008)."""
+    v = it.get("var")
+    return f"{int(it['id'])}|{v}" if isinstance(v, str) and v else str(int(it["id"]))
 
 
 def _int_or_none(v, lo=None):
@@ -73,7 +94,7 @@ def buy_market(svc, it: dict, fallback: str | None = None) -> str | None:
     return None
 
 
-def price_now(svc, market_id: str, item_id: int, now: int) -> dict:
+def price_now(svc, market_id: str, item_id: int | str, now: int) -> dict:
     """The latest price of a line, with the shared buy-side quote (market/quote.py): `buy` is what buying
     costs by the trust model (live listings; not current: the higher of the median and the last price
     seen, flagged), `quote` its basis, age, confidence and flags."""
@@ -89,6 +110,7 @@ def fill_prices(svc, items: list[dict], prev: dict[str, dict], market_hint: str 
     for it in items:
         old = prev.get(it["k"])
         same = (old is not None and int(old.get("id", -1)) == it["id"] and old.get("from") == it["from"]
+                and (old.get("var") or None) == (it.get("var") or None)
                 and it.get("added") in (None, old.get("added")))      # a new "added" = added again: price it again
         for k in ("added", "price", "seen", "market", "profit", "basis", "conf"):
             if k not in it and same and old.get(k) is not None:
@@ -102,7 +124,7 @@ def fill_prices(svc, items: list[dict], prev: dict[str, dict], market_hint: str 
             m = buy_market(svc, it, market_hint)
             if not m:
                 continue
-            p = price_now(svc, m, it["id"], now)
+            p = price_now(svc, m, line_key(it), now)
         except Exception as e:  # noqa: BLE001
             log.warning("cart: couldn't price %s at %s: %s", it.get("id"), it.get("from"), e)
             continue
@@ -138,7 +160,7 @@ def recheck(svc, items: list[dict], *, market_hint: str | None, now: int,
             threshold: float = DEFAULT_THRESHOLD, stale_h: float = STALE_H) -> dict[str, dict]:
     """Re-price every AH line from the latest data. Returns {cart key: result}."""
     out: dict[str, dict] = {}
-    memo: dict[tuple[str, int], dict] = {}
+    memo: dict[tuple[str, str], dict] = {}
     for it in items:
         r: dict = {"at": now, "flags": []}
         out[it["k"]] = r
@@ -151,9 +173,9 @@ def recheck(svc, items: list[dict], *, market_hint: str | None, now: int,
             r["flags"].append("no_data")
             r["note"] = "can't tell which market to price this house at"
             continue
-        key = (m, it["id"])
+        key = (m, line_key(it))
         if key not in memo:
-            memo[key] = price_now(svc, m, it["id"], now)
+            memo[key] = price_now(svc, m, key[1], now)
         p = memo[key]
         r["market"] = m
         r["seen"] = p["observed_at"]

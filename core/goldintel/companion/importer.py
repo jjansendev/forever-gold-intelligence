@@ -938,7 +938,10 @@ def _import_cart(ctx: _Ctx, db: dict) -> None:
                 c = have[k]
                 gt = _game_t(a)
                 newer = gt is not None and gt > int(c.get("gt") or 0)
-                if "gq" in c and (newer or (c.get("gq"), c.get("gmax")) != (q, mx)):
+                # e = true: the game changed this line itself (an app line edited in game, TAB-PAR-004/005):
+                # taken when its time is newer than the last game change the app took
+                edit = a.get("e") is True and newer
+                if edit or ("gq" in c and (newer or (c.get("gq"), c.get("gmax")) != (q, mx))):
                     c["q"], c["max"] = q, mx
                 c["gq"], c["gmax"] = q, mx
                 if gt is not None:

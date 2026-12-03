@@ -292,7 +292,7 @@ function A.refuseElsewhere(itemID, house)
   return false, "other house"
 end
 
-function A.search(itemID, maxPrice, want)
+function A.search(itemID, maxPrice, want, sx)
   -- the "type it into Blizzard's search box" option: on every click, sent or not (it is no AH request)
   if itemID then fillSearchBox(ns.itemName(itemID)) end
   local ok, why = sendSearch(itemID)
@@ -302,7 +302,7 @@ function A.search(itemID, maxPrice, want)
     return false, why
   end
   A.lastRefused = nil
-  A.target = { id = itemID, max = maxPrice, want = want }
+  A.target = { id = itemID, max = maxPrice, want = want, sx = sx }     -- sx: buy only that suffix (a variant cart line)
   A.noteSearchSent(itemID, maxPrice)
   ns.emit("AHPANEL")
   return true
@@ -381,33 +381,76 @@ local function cartGone()
   local g = GoldIntelDB.cartGone
   return type(g) == "table" and g or nil
 end
+-- An app line changed in game (TAB-PAR-004/005) is a cartAdd entry with the line's own key and e = true:
+-- it shows the line with the game's quantity and limit, and the importer takes it as an edit of that line.
 local function cartList()
   local list = D.ok() and type(GoldIntelData.cart) == "table" and GoldIntelData.cart or {}
   local adds = GoldIntelDB.cartAdd
   local gone = cartGone()
   if (not adds or #adds == 0) and not (gone and next(gone)) then return list end
+  local edits = {}
+  for _, a in ipairs(adds or {}) do if type(a) == "table" and a.e == true and type(a.k) == "string" then edits[a.k] = a end end
   local seen, out = cartDone(), {}
   for _, c in ipairs(list) do
     seen[c.k] = true
-    if not (gone and gone[c.k]) then out[#out + 1] = c end
+    if not (gone and gone[c.k]) then
+      local e = edits[c.k]
+      if e then
+        local x = {}
+        for f, v in pairs(c) do x[f] = v end
+        x.q, x.max = e.q, e.max
+        c = x
+      end
+      out[#out + 1] = c
+    end
   end
   for _, c in ipairs(adds or {}) do if not seen[c.k] and not (gone and gone[c.k]) then out[#out + 1] = c end end
   return out
 end
 ns.cartList = cartList
--- add to the cart in game; it goes to the app with your next save
-function ns.cartAddLocal(id, qty, max)
+-- the cart's line for this item at this house (any source: the app's file or added here), or nil. v: the
+-- variant of an app line (TAB-APPB-008); lines added in game are the plain item (v nil).
+function ns.cartLineFor(id, at, v)
+  at = at or D.currentKind()
+  for _, c in ipairs(cartList()) do
+    if c.id == id and c.at == at and c.v == v then return c end
+  end
+end
+-- add to the cart in game; it goes to the app with your next save. at: the house to buy at (default here).
+-- An item already in the cart for that house changes that line (the app's line too: GB-025 for every line,
+-- TAB-PAR-004/005, TAB-GAMEA-007) and says so (TAB-GAMEB-012); a new line is added otherwise.
+function ns.cartAddLocal(id, qty, max, at)
   GoldIntelDB.cartAdd = GoldIntelDB.cartAdd or {}
   local here = D.currentKind()
-  for _, c in ipairs(GoldIntelDB.cartAdd) do
-    if c.id == id and c.at == here then c.q, c.max = qty, max; ns.emit("AHPANEL"); return c end
+  at = at or here
+  local where = at ~= here and (" (buy at the " .. (HOUSE[at] or tostring(at)) .. " house)") or ""
+  qty = math.max(1, qty or 1)
+  local have = ns.cartLineFor(id, at)
+  if have then
+    local was, wasMax = have.q, have.max
+    local c
+    for _, a in ipairs(GoldIntelDB.cartAdd) do if type(a) == "table" and a.k == have.k then c = a end end
+    if not c then                       -- the app's line: an edit by its key
+      c = { k = have.k, id = id, at = at, to = have.to or "", e = true }
+      table.insert(GoldIntelDB.cartAdd, c)
+    end
+    c.q, c.max, c.t = qty, max, ns.now()
+    if was ~= qty or wasMax ~= max then
+      ns.print(string.format("Cart: %s is now %dx up to %s each (was %dx up to %s)%s. It goes to the app with your next save.",
+        ns.itemName(id), qty, ns.money(max), tonumber(was) or 0, ns.money(tonumber(wasMax) or 0), where))
+    else
+      ns.print(string.format("%s is already in your cart: %dx up to %s each%s.", ns.itemName(id), qty, ns.money(max), where))
+    end
+    if ns.markDirty then pcall(ns.markDirty, "cart") end
+    ns.emit("AHPANEL")
+    return c
   end
   local k = "g" .. tostring(ns.now()) .. tostring(id)
   if cartGone() and cartGone()[k] then k = k .. "b" end     -- removed and added again within a second
-  local c = { k = k, id = id, q = math.max(1, qty or 1), max = max, at = here, to = "",
+  local c = { k = k, id = id, q = qty, max = max, at = at, to = "",
               g = "item", w = "added in game" }
   table.insert(GoldIntelDB.cartAdd, c)
-  ns.print(string.format("Added %dx %s to your cart (up to %s each). It goes to the app with your next save.", c.q, ns.itemName(id), ns.money(max)))
+  ns.print(string.format("Added %dx %s to your cart%s (up to %s each). It goes to the app with your next save.", c.q, ns.itemName(id), where, ns.money(max)))
   ns.emit("AHPANEL")
   return c
 end
@@ -478,17 +521,25 @@ function ns.cartHere(here)
   for _, c in ipairs(cartList()) do if c.at == (here or D.currentKind()) then out[#out + 1] = c end end
   return out
 end
--- a purchase of `qty` of `id` here fills this house's cart entries for it in order
-function ns.cartNoteBought(id, qty)
+-- a purchase of `qty` of `id` here fills this house's cart entries for it in order. sx: the random suffix of
+-- what was bought, when the listing's link told it: a line for another suffix isn't filled (TAB-APPB-008);
+-- that suffix's own line first, then lines for the item without a variant
+function ns.cartNoteBought(id, qty, sx)
   local left = qty or 0
+  local lines, plain = {}, {}
   for _, c in ipairs(ns.cartHere()) do
-    if left <= 0 then break end
     if c.id == id then
-      local take = math.min(left, ns.cartLeft(c))
-      if take > 0 then
-        GoldIntelDB.cartBought[c.k] = boughtOf(c.k) + take
-        left = left - take
-      end
+      if sx and c.sx == sx then lines[#lines + 1] = c
+      elseif not (sx and c.sx) then plain[#plain + 1] = c end
+    end
+  end
+  for _, c in ipairs(plain) do lines[#lines + 1] = c end
+  for _, c in ipairs(lines) do
+    if left <= 0 then break end
+    local take = math.min(left, ns.cartLeft(c))
+    if take > 0 then
+      GoldIntelDB.cartBought[c.k] = boughtOf(c.k) + take
+      left = left - take
     end
   end
 end
@@ -496,8 +547,16 @@ ns.on("PLAYER_LOGIN", function()
   -- in-game additions the app now sends back are the app's again
   if GoldIntelDB.cartAdd and D.ok() and (type(GoldIntelData.cart) == "table" or type(GoldIntelData.cartDone) == "table") then
     local inApp = cartDone()                -- and the ones the app deleted or refused
-    for _, c in ipairs(type(GoldIntelData.cart) == "table" and GoldIntelData.cart or {}) do inApp[c.k] = true end
-    for i = #GoldIntelDB.cartAdd, 1, -1 do if inApp[GoldIntelDB.cartAdd[i].k] then table.remove(GoldIntelDB.cartAdd, i) end end
+    local fileLine = {}
+    for _, c in ipairs(type(GoldIntelData.cart) == "table" and GoldIntelData.cart or {}) do inApp[c.k] = true; fileLine[c.k] = c end
+    for i = #GoldIntelDB.cartAdd, 1, -1 do
+      local a = GoldIntelDB.cartAdd[i]
+      local f = type(a) == "table" and fileLine[a.k]
+      -- an edit of an app line (e): kept until the app's file has the game's quantity and limit (or the
+      -- app removed the line), so an edit the app hasn't imported yet isn't lost at /reload
+      local keep = type(a) == "table" and a.e == true and f and not (f.q == a.q and f.max == a.max)
+      if type(a) == "table" and inApp[a.k] and not keep then table.remove(GoldIntelDB.cartAdd, i) end
+    end
   end
   -- lines removed in game: forgotten once the app says it removed them too (cartDone), or after 60 days
   local gone = cartGone()
@@ -822,7 +881,8 @@ local function cartRows(out, here, fit)
           local g = CART_GROUPS[c.g] and c.g or "cross"
           byGroup[g] = byGroup[g] or { now = {}, rest = {} }
           local left = ns.cartLeft(c)
-          local iname = ns.itemName(c.id)
+          -- a line for one variant of the item (random-suffix gear, TAB-APPB-008)
+          local iname = ns.itemName(c.id) .. (type(c.v) == "string" and c.v ~= "" and " (one variant)" or "")
           local why = c.w and c.w ~= "" and (" · " .. c.w) or ""
           local label = CART_GROUPS[g]
           local q0 = splitOf(c)
@@ -850,7 +910,7 @@ local function cartRows(out, here, fit)
                 or " Doesn't fit your gold now (nothing to buy while Fit to my gold is on)."
             end
             if q0 then fitNote = " The app's capital split sent " .. c.q .. " of the line's " .. q0 .. "." .. fitNote end
-            table.insert(byGroup[g].now, { id = c.id, max = c.max, want = want, cart = true, fit = a and a.state or nil, k = c.k,
+            table.insert(byGroup[g].now, { id = c.id, max = c.max, want = want, cart = true, fit = a and a.state or nil, k = c.k, sx = c.sx,
               color = (a and a.n == 0) and C.muted or nil,
               left = ((t and t.vd ~= "ok") and "~ " or "") .. qtyText .. iname .. (left < c.q and (" (" .. (c.q - left) .. " bought)") or ""),
               right = (a and a.n == 0) and "doesn't fit" or (right .. (badge ~= "" and ("  " .. badge) or "")),
