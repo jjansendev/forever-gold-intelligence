@@ -101,7 +101,11 @@ test("TAB-APPC-006/017 Ledger: Remove on manual rows only, 'Last 24 h', balances
   assert.match(txt, /The sign follows the category/);
   const rm = p.querySelectorAll("button").filter((b) => c.text(b) === "Remove");
   assert.strictEqual(rm.length, 1, "one Remove: the manual row");
-  rm[0].dispatchEvent(new c.Event("click")); await flush(c, 60);
+  rm[0].dispatchEvent(new c.Event("click")); await flush(c, 30);
+  const dlg = c.document.querySelector(".modal");
+  assert.ok(dlg && /Remove the manual entry repair/.test(c.text(dlg)), "asks first (in-page dialog)");
+  dlg.dispatchEvent(new c.Event("submit"));                          // the primary button (Remove) submits
+  await flush(c, 60);
   assert.strictEqual(removed, 7);
 });
 

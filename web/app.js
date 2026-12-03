@@ -3959,7 +3959,7 @@ route("ledger", "Gold Ledger", async () => {
           // a manual entry made by mistake can be removed (TAB-APPC-006); imported rows can't
           { key: "tx_id", label: "", render: (r) => r.source === "manual" ? h("button", { title: "Remove this manual entry", onclick: async (e) => {
             e.stopPropagation();
-            if (!confirm(`Remove the manual entry ${r.category} ${moneyText(r.amount)}?`)) return;
+            if (!await confirmBox(`Remove the manual entry ${r.category} ${moneyText(r.amount)}?`, "Remove", { title: "Remove ledger entry" })) return;
             try { await post(`/api/ledger/manual/${r.tx_id}/delete`, {}); toast("Manual entry removed."); load(); } catch (x) { toast("Couldn't remove it: " + x.message); } } }, "Remove") : "" }], d.recent, { id: "tx" })),
         card("Manual adjustment", manualForm())));
     } catch (e) { out.replaceChildren(errorBox(e)); }
