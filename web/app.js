@@ -2083,8 +2083,12 @@ route("posting", "Posting & Sniper Rules", async () => {
       max_expires: num(r.max_expires, 50),
       ignore_short: tri(r.ignore_short, partial), cost_floor: tri(r.cost_floor, partial),
     };
+    // fields this editor shows; anything else in the loaded rule (copper amounts min_c/normal_c/max_c, a type or
+    // item craft_floor) is kept as loaded on Save (TAB-APPB-011)
+    const OWN = ["min", "normal", "max", "keep", "cap", "max_expires", "ignore_short", "cost_floor", "mode", "below", "usual", "dur", "hold"];
     const read = () => {
       const o = {};
+      for (const [k, v] of Object.entries(r)) if (!OWN.includes(k) && (partial || k !== "craft_floor")) o[k] = v;
       for (const k of ["min", "normal", "max", "keep", "cap", "max_expires"]) if (f[k].value !== "") o[k] = +f[k].value;
       for (const k of ["ignore_short", "cost_floor"]) if (f[k].value !== "") o[k] = f[k].value === "1";
       for (const k of ["mode", "below", "usual"]) if (f[k].value) o[k] = f[k].value;
@@ -2101,6 +2105,8 @@ route("posting", "Posting & Sniper Rules", async () => {
       h("label", { title: "Stop reposting an item after this many expiries in a row (no sale in between, last 14 days, all your characters). 0 = never stop. A sale resets it." }, "Stop after expiries ", f.max_expires),
       h("label", { title: "Ignore other sellers' auctions with under 30 minutes left when picking the price to match or undercut, and don't cancel over them: they expire before anyone buys yours." }, "Ignore expiring ", f.ignore_short),
       h("label", { title: "Never post below what you paid (Flip Tracker) or the materials (Craft Tracker), plus the AH cut and the deposit you paid before. Off = your override." }, "Cost floor ", f.cost_floor));
+    const fixed = ["min", "normal", "max"].filter((k) => r[k + "_c"]).map((k) => k + " " + fmtGold(r[k + "_c"]));
+    if (fixed.length) row.append(h("span", { class: "note", title: "Set outside this editor; kept when you save. A fixed amount is used instead of its %." }, "Fixed amounts (kept): " + fixed.join(", ")));
     return { row, read };
   }
   const def = editor(rules.default, false);
