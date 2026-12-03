@@ -421,6 +421,9 @@ class FlipsMixin(ServicesPart):
             if o["expected_net_profit"] <= 0:
                 reasons["no expected profit after sell-through and deposits"] += 1
                 continue
+            if o.get("roi") is not None and o["roi"] < st.min_roi:    # the strategy's own minimum (TAB-APPB-002)
+                reasons["return under this strategy's minimum after sell-through and deposits"] += 1
+                continue
             kept.append(o)
         opps = kept
         opps.sort(key=lambda o: -o["expected_net_profit"])

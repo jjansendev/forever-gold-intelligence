@@ -139,7 +139,12 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
     """Return (opportunity or None, reasons it was rejected). With short_history, items with at least
     SHORT_HISTORY_DAYS (but fewer than the strategy's) days pass as provisional, at reduced confidence.
     `impact`: a market-impact model (market/impact.calibrate): resale is discounted for selling that
-    many into the market, and the quantity is cut back to where profit after impact is highest."""
+    many into the market, and the quantity is cut back to where profit after impact is highest.
+    Falling market (GI-002): when the 14- or 30-day trend is below -15%, the resale is never above today's
+    market value: the median overstates what it sells for (TAB-APPB-001: the 30-day trend alone missed a
+    market falling for two weeks). Not the live price or the 7-day trend: one day's dip, the very listings a
+    flip buys, moves both. A row always meets the strategy's minimum return after market impact
+    (TAB-APPB-002)."""
     why: list[str] = []
     if not a.live or a.observed_at is None:
         return None, ["no current price"]
@@ -159,8 +164,11 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
     if why:
         return None, why
     resale = a.hist_median_30d
-    if a.trends.get("30d") is not None and a.trends["30d"] < -0.15:
-        resale = min(resale, a.market_value or resale)  # falling market: don't assume recovery
+    # falling market: don't assume recovery. Not the live price alone: a flip's cheap listings are the dip it buys
+    falling = [k for k in ("14d", "30d") if a.trends.get(k) is not None and a.trends[k] < -0.15]
+    capped = bool(falling and a.market_value and a.market_value < resale)
+    if capped:
+        resale = a.market_value
     cut_rate = _cut_rate(house_type, fee_model)
     net_unit = resale * (1 - cut_rate)
     buy_below = math.floor(net_unit / (1 + strategy.min_roi))
@@ -204,9 +212,11 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
         from ..market.impact import discount
         best = (None, 0, 0)
         steps = sorted({max(1, round(units * i / 40)) for i in range(1, 41)})
-        for n in steps:                       # the size where profit after impact is highest
+        for n in steps:                       # the size where profit after impact is highest, at the min return
             c = _take_cheapest(listings, buy_below, n)[1]
             pr = resale * n * (1 - (discount(impact["k"], n, v, window) or 0)) * (1 - cut_rate) - c
+            if c and pr / c < strategy.min_roi:
+                continue
             if best[0] is None or pr > best[0]:
                 best = (pr, n, c)
         if best[1] and best[1] < units:
@@ -223,6 +233,9 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
     if profit <= 0:
         return None, ["no profit after fees" + (" and market impact" if imp_pct else "")]
     roi = profit / cost
+    if roi < strategy.min_roi:
+        return None, [f"return {roi:.0%} under this strategy's minimum {strategy.min_roi:.0%}"
+                      + (" after market impact" if imp_pct else "")]
     if roi > SUSPECT_ROI:
         sus = []
         if a.days_of_history < 7:
@@ -235,9 +248,12 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
             return None, [f"price not trusted ({roi:.0%} return): " + "; ".join(sus)]
     expl = [
         f"Current listings at or below {buy_below}c: {units} units for {cost}c total.",
-        f"Resale anchored to the 30-day median {a.hist_median_30d}c ({a.days_of_history} days of data"
-        + (f", {a.history_sources['auctionhouse.fyi']} from auctionhouse.fyi" if a.history_sources.get("auctionhouse.fyi") else "")
-        + "), not today's price.",
+        (f"Resale {resale}c: today's market value, not the 30-day median {a.hist_median_30d}c: the price is falling "
+         f"({', '.join(f'{k} trend {a.trends[k]:.0%}' for k in falling)}), so the median overstates what it sells for "
+         "now." if capped else
+         f"Resale anchored to the 30-day median {a.hist_median_30d}c ({a.days_of_history} days of data"
+         + (f", {a.history_sources['auctionhouse.fyi']} from auctionhouse.fyi" if a.history_sources.get("auctionhouse.fyi") else "")
+         + "), not today's price."),
         f"After the {cut_rate:.0%} AH cut ({cut}c), expected profit {profit}c (ROI {roi:.0%}).",
     ]
     if provisional:

@@ -54,7 +54,11 @@ def build(path: str, seed: int = 42) -> str:
             auctions = []
             for iid, (_, _, base, _, _) in ITEMS.items():
                 drift = 1 + 0.15 * __import__("math").sin(d / 6 + iid % 7)
+                if iid == 9000003:
+                    drift = 1.0                         # a steady market ...
                 price = base * drift
+                if iid == 9000003 and d == 0:
+                    price *= 0.7                        # ... with a dip today: the sample flip (not a falling market)
                 if iid == 9000001 and d == 0:
                     price *= 0.62                       # an undervalued material today
                 if iid == 9000009 and d == 0:
