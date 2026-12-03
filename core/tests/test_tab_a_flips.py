@@ -59,3 +59,61 @@ def test_balanced_heavy_impact_is_rejected_not_shown_at_6pct(flip):
     opp, why = evaluate_flip(mk.repo, a, STRATEGIES["balanced"], house_type="faction", fee_model=FM,
                              impact={"k": 3.0, "source": "test"})
     assert opp is None and ("minimum 20%" in why[0] or "no profit" in why[0]), why
+
+
+def _service_flip(monkeypatch):
+    """Services.flips over the engine test market, with demand evidence (as test_wire_gaps does)."""
+    import json
+
+    import goldintel.services.flips as S
+    from goldintel.market.history import epoch_day
+    from goldintel.services import Services
+    from test_engines import DAY_MS, T0
+    real = S.analyse_item
+
+    def with_demand(*a, **k):
+        r = real(*a, **k)
+        r.demand = {**r.demand, "units_per_day": 12.0, "sizing_per_day": 10.0, "method": "test"}
+        return r
+    monkeypatch.setattr(S, "analyse_item", with_demand)
+    mk = Market()
+    ids = None
+    for d in range(5):
+        ids = mk.snap(T0 + d * DAY_MS, ORE, 1000, n=10)
+        mk.h.rollup_day(MKT, str(ORE), epoch_day(T0) + d)
+    now = T0 + 5 * DAY_MS
+    cheap = [{"id": 90000 + i, "item": {"id": ORE}, "quantity": 20, "unit_price": 600, "time_left": "VERY_LONG"}
+             for i in range(3)]
+    rest = [{"id": a, "item": {"id": ORE}, "quantity": 20, "unit_price": 1000, "time_left": "VERY_LONG"} for a in ids[3:]]
+    mk.svc.import_bytes("blizzard_api", json.dumps({"auctions": cheap + rest}).encode(), market_id=MKT,
+                        observed_at=now, scope="commodities")
+    mk.repo.set_setting("flip.short_history", True)       # the capital planner uses the saved choice
+    return Services(mk.repo, clock=lambda: now + H)
+
+
+def test_rows_meet_the_strategy_minimum_after_sell_through(monkeypatch):
+    from goldintel.market import expiry
+    svc = _service_flip(monkeypatch)
+    rows = svc.flips(MKT, "aggressive", short_history=True)["opportunities"]
+    assert rows and all(o["roi"] >= 0.10 for o in rows)
+    # three quarters expected to sell (the rest at vendor price): still a profit, but under 10%
+    monkeypatch.setattr(expiry.DepositRisk, "sell_through",
+                        lambda self, *a, **k: {"fraction": 0.75, "source": "formula", "basis": "three quarters sell"})
+    d = svc.flips(MKT, "aggressive", short_history=True)
+    assert d["opportunities"] == []
+    assert any("under this strategy's minimum" in r["reason"] for r in d["rejection_reasons"]), d["rejection_reasons"]
+
+
+def test_capital_plan_skips_rows_the_scorecard_demoted(monkeypatch):
+    from goldintel.flipping import scorecard as sc
+    from goldintel.flipping.engine import CapitalRules
+    svc = _service_flip(monkeypatch)
+    rules = CapitalRules(bankroll=10_000_000, risk_tolerance="high")
+    assert svc.capital_plan(MKT, "aggressive", rules)["allocations"], "allocates while the rule stands"
+    monkeypatch.setattr(sc, "demotions", lambda s, m: {"rule:flip_aggressive": {
+        "dimension": "rule", "value": "flip_aggressive", "n": 25, "source": "live", "mean_net": -0.08}})
+    assert all(o.get("demoted") for o in svc.flips(MKT, "aggressive", short_history=True)["opportunities"])
+    p = svc.capital_plan(MKT, "aggressive", rules)
+    assert p["allocations"] == [] and p["summary"]["demoted_skipped"] >= 1
+    # the page's "show them" box: included, ranked last
+    assert svc.capital_plan(MKT, "aggressive", rules, include_demoted=True)["allocations"]

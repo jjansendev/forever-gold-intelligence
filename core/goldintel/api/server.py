@@ -700,7 +700,8 @@ class App:
             raise ApiError(400, "invalid max_per_item_pct or risk_tolerance", "max_per_item_pct")
         # an unknown strategy reached STRATEGIES[...] (KeyError -> 500) (SVC-010 / GB-114)
         strategy = choice(d.get("strategy"), "strategy", tuple(STRATEGIES), default="balanced")
-        return s.capital_plan(self.market(s, q, True), strategy, rules)
+        # rows from rules the Scorecard demoted only when asked (the Flipping page's "show them"; TAB-APPB-003)
+        return s.capital_plan(self.market(s, q, True), strategy, rules, include_demoted=d.get("include_demoted") is True)
 
     def capital_rank(self, s, q, b):
         src = q.get("source", "flips")

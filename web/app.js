@@ -2465,8 +2465,9 @@ route("flips", "Flipping Opportunities", async () => {
     saveCapital(bank.value, reserve.value, saved);
     plan.replaceChildren(loading());
     try {
-      const p = await post("/api/capital-plan?" + mq(), { bankroll: bank.value || "0", reserve: reserve.value || "0", risk_tolerance: risk.value, strategy: strat.value });
-      plan.replaceChildren(h("p", { class: "note" }, estTag(), " Investable ", money(p.summary.investable), " · per-item cap ", money(p.summary.per_item_cap), " · allocated ", money(p.summary.allocated), " · kept in reserve ", money(p.summary.reserve_kept), " · expected profit (estimate) ", money(p.summary.expected_profit)),
+      const p = await post("/api/capital-plan?" + mq(), { bankroll: bank.value || "0", reserve: reserve.value || "0", risk_tolerance: risk.value, strategy: strat.value, include_demoted: !!store.get("flip.demoted", false) });
+      plan.replaceChildren(h("p", { class: "note" }, estTag(), " Investable ", money(p.summary.investable), " · per-item cap ", money(p.summary.per_item_cap), " · allocated ", money(p.summary.allocated), " · kept in reserve ", money(p.summary.reserve_kept), " · expected profit (estimate) ", money(p.summary.expected_profit),
+          p.summary.demoted_skipped ? ` · ${p.summary.demoted_skipped} row(s) from rules the Scorecard demoted left out` : ""),
         table([{ key: "item_key", label: "Item" }, { key: "units", label: "Units", num: true }, { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
           { key: "expected_profit", label: "Exp. profit", num: true, render: (r) => money(r.expected_profit) }, { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) }, { key: "risk", label: "Risk" }],
           p.allocations, { id: "alloc", trust: true, empty: "Nothing to allocate under these rules." }));

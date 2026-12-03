@@ -23,7 +23,7 @@ table by `tools/gen_api_docs.py` (CI checks it is current), so it is the complet
 | GET | `/api/items` | `market, q, limit` | items with current value, 30d avg, 7d trend, supply, demand estimate, confidence, flags, `observed_at` |
 | GET | `/api/items/{item_key}` | `market, days` | full analysis, daily history, current listings, snapshots, held units, signal |
 | GET | `/api/flips` | `market, strategy` (`conservative`, `balanced`, `aggressive`, `commodity`, `rare`, `long_term`) | opportunities (with explanation and assumptions), signals, fees used |
-| POST | `/api/capital-plan` | `{bankroll, reserve, max_total?, max_per_item?, max_per_item_pct?, min_profit?, min_roi?, risk_tolerance, strategy}` | allocations and summary |
+| POST | `/api/capital-plan` | `{bankroll, reserve, max_total?, max_per_item?, max_per_item_pct?, min_profit?, min_roi?, risk_tolerance, strategy, include_demoted?}` | allocations and summary (rows from rules the Scorecard demoted only with `include_demoted: true`; `summary.demoted_skipped` counts them) |
 | GET | `/api/crafting` | `market, method=current\|historical\|user, character?, capital?` | ranked lists (`best_immediate`, `best_bulk`, `best_low_capital`, `best_high_capital`, `unprofitable`, `incomplete`, `undervalued_materials`, `all`), each row with line items and `explain` |
 | GET | `/api/leveling` | `market, character, profession, target` | plan steps, expected cost, shopping list, excluded recipes with reasons; `recipe_source` when the bundled recipe snapshot is in use; `downloading: true` while it's fetched |
 | POST | `/api/recipes/{id}/bands` | `{orange, yellow, green, grey}` | sets verified skill thresholds |

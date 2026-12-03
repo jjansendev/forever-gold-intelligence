@@ -742,13 +742,17 @@ class FlipsMixin(ServicesPart):
                           "AH -> vendor uses the listings in your latest full scan (only when it is under 12 h old); others "
                           "may buy them first; at least 5% or 50c a unit"]}
 
-    def capital_plan(self, market_id: str, strategy: str, rules: CapitalRules) -> dict:
+    def capital_plan(self, market_id: str, strategy: str, rules: CapitalRules, include_demoted: bool = False) -> dict:
+        """Capital allocation over the strategy's rows. Rows from rules the Scorecard demoted are left out (as the
+        Flipping table hides them and Rank by gold per day skips them) unless include_demoted (TAB-APPB-003)."""
         from ..flipping.engine import FlipOpportunity
         f = self.flips(market_id, strategy)
         import dataclasses
         fields = {x.name for x in dataclasses.fields(FlipOpportunity)}   # rows carry extra keys (deposits, demotion)
-        opps = [FlipOpportunity(**{k: v for k, v in o.items() if k in fields}) for o in f["opportunities"]]
+        rows = [o for o in f["opportunities"] if include_demoted or not o.get("demoted")]
+        opps = [FlipOpportunity(**{k: v for k, v in o.items() if k in fields}) for o in rows]
         allocs, summ = allocate(opps, rules)
+        summ["demoted_skipped"] = len(f["opportunities"]) - len(rows)
         out = [dict(a.__dict__) for a in allocs]
         _copy_trust(out, {o["item_key"]: o for o in f["opportunities"]}, lambda a: a.get("item_key"))
         return {"allocations": out, "summary": summ, "strategy": strategy}
