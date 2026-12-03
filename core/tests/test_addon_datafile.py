@@ -33,7 +33,8 @@ def test_addon_dir_from_saved_variables_path(tmp_path):
 def market_db(tmp_path):
     sys.path.insert(0, str(Path(__file__).parent))
     from test_cross_ah import build
-    svc = build()
+    from goldintel.db.repository import now_ms
+    svc = build(now_ms())      # recent scans: the data-file worker reads the real clock
     return svc
 
 

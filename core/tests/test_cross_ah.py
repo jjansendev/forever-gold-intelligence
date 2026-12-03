@@ -25,7 +25,9 @@ def scan(ing, market, ts, prices, tag):
                                          sort_keys=True).encode(), parser="json", market_id=market, scope="all")
 
 
-def build():
+def build(now=NOW):
+    """`now`: the scans' clock. A test whose code reads the real clock (a worker) passes the current time."""
+    NOW = now
     repo = SQLiteRepository()
     for f in ("horde", "neutral"):
         repo.upsert_market(canonical_market("us", "pvp", f))
