@@ -176,3 +176,17 @@ def test_in_game_event_line_carries_its_epoch_day_and_sell_window():
     ev = deals.event_line(SimpleNamespace(svc=None), HO, up)
     assert ev["e"] == 20_800 and ev["d"] == 0
     assert ev["w"] == int(load()["timing"]["sell_window_days"])
+
+
+def test_in_game_cart_trust_uses_the_last_price_seen_too():
+    """TAB-GAMEA-012: the data file's cart line badge agrees with the cart line's price basis."""
+    from goldintel.companion import trustexport as TX
+    repo = SQLiteRepository()
+    repo.upsert_market(canonical_market("us", "pvp", "horde"))
+    now = T0 + 10 * D
+    ing = IngestService(repo, clock=lambda: now)
+    _import(ing, HO, now - 2 * D, 2589, 500)
+    repo.commit()
+    svc = Services(repo, lambda: now)
+    f = TX.cart_trust(svc, [{"k": "c1", "id": 2589, "q": 5, "max": 900, "from": "horde"}], {"horde": HO}, now)[0]
+    assert f["fl"][:1] == "S", f                                         # basis last seen, not X (no price)

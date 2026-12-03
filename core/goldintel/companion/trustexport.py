@@ -227,6 +227,12 @@ def cart_trust(svc, cart: list[dict], market_ids: dict[str, str], now: int) -> d
         tm = models.setdefault(m, TrustModel(svc.repo, svc.h, m, now))
         from ..cartcheck import line_key
         q = tm.buy_price(line_key(c))         # a variant line: that variant's price (TAB-APPB-008)
+        if q.value is None:
+            # nothing current and no median: the last price seen, as the cart line is priced (cartcheck.price_now),
+            # so the badge says "last seen", not "no price" next to a price (TAB-APPC-014, TAB-GAMEA-012)
+            q2 = tm.buy_price(line_key(c), last_seen_alone=True)
+            if q2.value is not None:
+                q = q2
         f = row_fields({"conf": q.confidence, "age": q.age_s, "basis": q.basis, "flags": list(q.flags)})
         if q.value is not None and int(c.get("max") or 0) and q.value > int(c["max"]):
             f["fl"] += "o" if "o" not in f["fl"] else ""          # over your max: the cheapest now costs more
