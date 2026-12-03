@@ -246,3 +246,23 @@ def test_demand_helper():
     d = _demand({"liquidity_units_per_day": 8}, 20)
     assert (d["demand_per_day"], d["demand_level"], d["days_to_sell"]) == (8, "medium", 10.0)
     assert _demand({"liquidity_units_per_day": None}, 5)["demand_level"] == "unknown"
+
+
+def test_plan_only_crafts_recipes_a_character_at_this_house_knows():
+    """TAB-APPC-004: an Alliance alt alone knows the Ring: the Horde house's plan doesn't make it (it was 82%
+    of a plan nobody here could craft) and the row says it isn't known."""
+    svc = build()
+    horde = svc.repo.upsert_character("Gearhead", "us", faction="horde")
+    ally = svc.repo.upsert_character("Allyalt", "us", faction="alliance")
+    svc.repo.set_known_recipes(horde, {1}, NOW)               # Bolts
+    svc.repo.set_known_recipes(ally, {2}, NOW)                # Ring
+    svc.repo.commit()
+    r = svc.crafting(M, budget=100_000, sell_days=3, max_share=1.0)
+    rows = {x["name"]: x for x in r["all"]}
+    assert rows["Bolts"]["known"] and not rows["Ring"]["known"]
+    p = r["budget_plan"]
+    assert {c["name"] for c in p["crafts"]} == {"Bolts"}
+    assert GEM not in {s["item_id"] for s in p["shopping"]}
+    # the alt's own pick still plans it (character_id: their recipes, at the house you asked about)
+    p = svc.crafting(M, character_id=ally, budget=100_000, sell_days=3, max_share=1.0)["budget_plan"]
+    assert {c["name"] for c in p["crafts"]} == {"Ring"}

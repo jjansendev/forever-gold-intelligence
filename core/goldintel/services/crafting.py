@@ -216,6 +216,14 @@ class CraftingMixin(ServicesPart):
                    output_prices=out, fee_model=FEES, house_type=self.house_type(market_id), capital=capital)
         src = {r.recipe_id: ("catalog" if r.source == CATALOG_SOURCE else "addon") for r in recipes}
         mine = {r.recipe_id for r in own}
+        # known = a character who can trade at this market knows it (GB-176; TAB-APPC-004: an Alliance alt's
+        # recipe isn't craftable for the Horde house). Without any per-character recipe data, captured = known.
+        if known_any:
+            here_ids = self.characters_at(market_id) | ({int(character_id)} if character_id else set())
+            known_here = {r["recipe_id"] for r in self.repo.query("SELECT DISTINCT character_id, recipe_id FROM character_recipe")
+                          if int(r["character_id"]) in here_ids}
+        else:
+            known_here = mine
         seen_rows: set[int] = set()
         for lst in res.values():
             for r in lst if isinstance(lst, list) else []:
@@ -224,7 +232,7 @@ class CraftingMixin(ServicesPart):
                     rid = r["recipe_id"]
                     r["recipe_source"] = src.get(rid, "addon")
                     # captured by the addon = a character of yours had it in a profession window
-                    r["known"] = rid in known_any or rid in mine
+                    r["known"] = rid in known_here
         res["catalog"] = {"included": catalog, "recipes": sum(1 for v in src.values() if v == "catalog"),
                           "yours": sum(1 for v in src.values() if v == "addon")}
         names = self.names({str(x["item_id"]) for r in res["all"] for x in r["reagents"] + r["outputs"]})
