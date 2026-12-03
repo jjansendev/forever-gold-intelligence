@@ -318,5 +318,7 @@ def test_in_game_deals_section_carries_the_line_per_house(world):
     mk, svc, _ = world
     data = IH.build_data([("deals", deals)], svc=svc, now_ms=NOW, houses={"horde": MKT})
     sec = data["ext"]["deals"]
-    assert sec["ev"]["horde"] == {"n": "Raids unlock: Barrow Deeps, Hyjal Summi…", "d": 2, "s": ["Dreamfoil", "Elemental Fire"]}
+    # e/w: the event's epoch day and sell window, so the game counts down from today (TAB-PAR-008)
+    assert sec["ev"]["horde"] == {"n": "Raids unlock: Barrow Deeps, Hyjal Summi…", "d": 2, "s": ["Dreamfoil", "Elemental Fire"],
+                                  "e": NOW // 86_400_000 + 2, "w": EP.load()["timing"]["sell_window_days"]}
     assert set(sec["houses"]["horde"]) == {"flips", "cross", "tovendor", "fromvendor"}      # the lists stay lists only

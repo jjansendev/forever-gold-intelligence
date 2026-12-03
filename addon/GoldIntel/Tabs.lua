@@ -52,10 +52,17 @@ function T.section(name, versions)
   return sec, "ok"
 end
 
+-- a section's t (the computer's clock when the app built it) on the realm's clock: the clock-skew
+-- correction the core ages use (D.fileTime, GB-149), so every tab agrees with Home (TAB-GAMEB-001)
+function T.secTime(sec)
+  if type(sec) ~= "table" or not tonumber(sec.t) then return nil end
+  return D.fileTime(tonumber(sec.t))
+end
 -- seconds since the app built the section (its own t: a quick write of the cart keeps the file's t new)
 function T.age(sec)
-  if type(sec) ~= "table" or not sec.t then return nil end
-  return math.max(0, ns.now() - sec.t)
+  local t = T.secTime(sec)
+  if not t then return nil end
+  return math.max(0, ns.now() - t)
 end
 
 -- rows (and the total before the app's cap) of a section, per house when it has houses

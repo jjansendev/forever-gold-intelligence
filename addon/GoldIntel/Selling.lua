@@ -655,6 +655,8 @@ function ns.buyNext()
       return ns.emit("AHPANEL")
     end
     S.buy = { state = "buying", id = b.id, qty = b.qty, total = b.total }
+    -- the quote's "Press Buy again to confirm" no longer applies (TAB-GAMEA-005)
+    S.message = string.format("Buying %dx %s for %s...", b.qty, ns.itemName(b.id), ns.money(b.total))
     ns.buyTimeout()
     return ns.emit("AHPANEL")
   end
@@ -725,6 +727,7 @@ local function bought(ok)
   S.message = ok and string.format("Bought %dx %s.", b.qty, ns.itemName(b.id)) or "The purchase didn't go through (sold out or price changed)."
   if ok and A.target and A.target.id == b.id and A.target.want then A.target.want = math.max(0, A.target.want - b.qty) end
   if ok and ns.cartNoteBought then ns.cartNoteBought(b.id, b.qty) end
+  if ok and A.noteBoughtUnits then A.noteBoughtUnits(b.id, b.qty) end
   ns.emit("AHPANEL")
 end
 ns.on("COMMODITY_PURCHASE_SUCCEEDED", function() bought(true) end)
@@ -790,6 +793,7 @@ resolveAct = function(a, ok, why)
     if ok then
       l.bought = true
       if ns.cartNoteBought then ns.cartNoteBought(a.id, a.qty, l.sx) end
+      if A.noteBoughtUnits then A.noteBoughtUnits(a.id, a.qty) end
       if A.target and A.target.id == a.id and A.target.want then A.target.want = math.max(0, A.target.want - a.qty) end
       S.message = string.format("Bought %s for %s.", name, ns.money(a.cost))
     elseif why == "timeout" then

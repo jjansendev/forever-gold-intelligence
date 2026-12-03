@@ -217,6 +217,25 @@ def drop_data(repo) -> dict:
     return out
 
 
+def _raw_value_at(repo, svc, market_id: str, key: str, t: int) -> tuple[int | None, str] | None:
+    """(market value, source) of an item's observation at `t` (its newest raw one): the app's "last seen"
+    (HistoryService.live_price's last_value and source), not the day's rollup (TAB-PAR-003). One index probe."""
+    from ..market.stats import Listing, snapshot_stats
+    from ..models import SOURCE_RELIABILITY
+    by: dict[str, list] = {}
+    for r in repo.query("SELECT source, unit_buyout, stack_buyout, quantity, listing_count FROM auction_observation "
+                        "WHERE market_id=? AND item_key=? AND observed_at=? AND unit_buyout IS NOT NULL",
+                        (market_id, key, t)):
+        by.setdefault(r["source"], []).append(Listing(exact_unit(r["unit_buyout"], r["stack_buyout"], r["quantity"]),
+                                                      r["quantity"], r["listing_count"]))
+    if not by:
+        return None
+    src = max(by, key=lambda x: SOURCE_RELIABILITY.get(x, 0))
+    h = getattr(svc, "h", None)
+    st = snapshot_stats(by[src], h.floor_fraction) if h is not None else snapshot_stats(by[src])
+    return (st.market_value if st else None), src
+
+
 def bulk_items(repo, svc, market_id: str, keys: list[str], sig: dict, now: int,
                trust_out: dict | None = None) -> tuple[dict, int]:
     """Tooltip prices for thousands of items in a few set queries (per-item analyses took minutes on a
@@ -259,14 +278,26 @@ def bulk_items(repo, svc, market_id: str, keys: list[str], sig: dict, now: int,
     hist: dict[str, list[tuple[int, int]]] = {}
     units: dict[str, list[int]] = {}
     snaps: dict[str, int] = {}
+    # the app's 30-day window (HistoryService.summary: day > today-30), with auctionhouse.fyi's days where the
+    # house has none of its own: the tooltip's "N-day median" is the Item page's (TAB-PAR-003, TAB-GAMEB-004)
     for r in repo.query("SELECT item_key, day, market_value, units_listed, snapshots FROM price_daily WHERE market_id=? "
-                        "AND day BETWEEN ? AND ? AND market_value > 0 ORDER BY day", (market_id, today - 30, today)):
+                        "AND day > ? AND day <= ? AND market_value > 0 ORDER BY day", (market_id, today - 30, today)):
         k = r["item_key"]
         if k in want:
             hist.setdefault(k, []).append((r["day"], r["market_value"]))
             units.setdefault(k, []).append(r["units_listed"] or 0)
             if r["day"] == today:
                 snaps[k] = r["snapshots"] or 1          # snapshots today: the 24 h sample, from the rollup
+    ext_days: dict[str, list[tuple[int, int]]] = {}
+    for r in repo.query("SELECT item_key, day, last FROM external_daily WHERE source='ahfyi' AND market_id=? "
+                        "AND day > ? AND day <= ? AND last IS NOT NULL", (market_id, today - 30, today)):
+        if r["item_key"] in want:
+            ext_days.setdefault(r["item_key"], []).append((r["day"], r["last"]))
+    for k, ev in ext_days.items():
+        own = {d for d, _ in hist.get(k, [])}
+        add = [(d, v) for d, v in ev if d not in own]
+        if add:
+            hist[k] = sorted(hist.get(k, []) + add)
     dem = estimate_market(repo, market_id, now, keys=want)
     model = TrustModel(repo, getattr(svc, "h", None), market_id, now)
     rows_t: dict[int, tuple[list, dict]] = {}
@@ -283,7 +314,8 @@ def bulk_items(repo, svc, market_id: str, keys: list[str], sig: dict, now: int,
             t = TX.item_trust(model, k, st=st if st and st.market_value is not None else None,
                               observed_at=listings[k][0] if k in listings else None, source=src.get(k), hv_days=hv,
                               units_usual=_median(us) if us else None, snapshots=snaps.get(k, 1), demand=dem.get(k), now=now,
-                              seen_at=lambda k=k: repo.latest_snapshot_time(market_id, k, now))
+                              seen_at=lambda k=k: repo.latest_snapshot_time(market_id, k, now),
+                              last_seen=lambda t, k=k: _raw_value_at(repo, svc, market_id, k, t))
             mv, med = t["mv"], t["med"]
             if mv is None and med is None:
                 continue

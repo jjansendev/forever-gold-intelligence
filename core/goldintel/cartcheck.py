@@ -100,7 +100,14 @@ def price_now(svc, market_id: str, item_id: int | str, now: int) -> dict:
     seen, flagged), `quote` its basis, age, confidence and flags."""
     pv = svc.h.live_price(market_id, str(item_id), now)
     from .market.quote import TrustModel
-    q = TrustModel(svc.repo, svc.h, market_id, now).buy_price(str(item_id))
+    tm = TrustModel(svc.repo, svc.h, market_id, now)
+    q = tm.buy_price(str(item_id))
+    if q.value is None and pv.last_value:
+        # nothing current and no median: the last price seen is all there is. Its quote says so (basis
+        # last_seen, its age and confidence) rather than "no price" next to a price (TAB-APPC-014)
+        q2 = tm.buy_price(str(item_id), last_seen_alone=True)
+        if q2.value is not None:
+            q = q2
     return {"value": pv.value if pv.is_live else None, "last": pv.last_value, "observed_at": pv.observed_at,
             "live": pv.is_live, "source": pv.source, "buy": q.value, "quote": q}
 
@@ -134,6 +141,9 @@ def fill_prices(svc, items: list[dict], prev: dict[str, dict], market_hint: str 
             # the trust model's buy price: never a median below the last price seen (GI-002)
             it["price"], it["seen"] = int(v), (p["observed_at"] if p["value"] else q.observed_at or p["observed_at"])
             it["basis"], it["conf"] = q.basis, q.confidence
+            if not p["value"] and not q.value:
+                # priced from the last price seen alone, too old even for a last-seen quote: say so
+                it["basis"], it["conf"] = "last_seen", 0.0
 
 
 def profit_of(it: dict) -> tuple[int | None, str | None]:

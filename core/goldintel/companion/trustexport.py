@@ -112,21 +112,22 @@ class _Flag:
 
 
 def item_trust(model, key: str, *, st, observed_at: int | None, source: str | None, hv_days: list[tuple[int, int]],
-               units_usual: float | None, snapshots: int, demand: dict | None, now: int, seen_at=None) -> dict:
+               units_usual: float | None, snapshots: int, demand: dict | None, now: int, seen_at=None,
+               last_seen=None) -> dict:
     """The sell quote and the guarded market value for one item, from data bulk_items already holds.
 
     The facts are set on a light stand-in for `analyse_item` (per-item analyses take minutes for a
     house's 8,000 items) and priced by the shared `TrustModel`, so the rules are the app's own.
     hv_days: (day, daily market value) for the median window, oldest first. seen_at(): the item's newest
-    raw observation (only asked for items not in a current scan)."""
-    from statistics import median
+    raw observation (only asked for items not in a current scan). last_seen(t): (market value, source) of the
+    observation at t, the app's "last seen" price (TAB-PAR-003)."""
 
     from ..market.analysis import LONE_HIGH_RATIO, LONE_LISTINGS, THIN_LISTINGS
     from ..market.history import DAY_MS
-    from ..market.stats import volatility
+    from ..market.stats import median_value, volatility
     vals = [v for _, v in hv_days]
     days = len(vals)
-    med = int(median(vals)) if days >= 3 else None
+    med = median_value(vals) if days >= 3 else None        # rounded as the app's 30-day median (TAB-PAR-003)
     raw = st.market_value if st else None
     live = raw is not None
     extra: list[str] = []
@@ -153,12 +154,16 @@ def item_trust(model, key: str, *, st, observed_at: int | None, source: str | No
         # no current scan: the last daily value, dated by its newest raw observation that day, else at the
         # START of its day (the oldest it can honestly be; market/history.py median_observed_at)
         obs = last_day * DAY_MS if last_day is not None else None
-        if obs is not None and seen_at is not None:
-            t = seen_at()
-            if t is not None and obs <= t <= min(now, obs + DAY_MS - 1):
-                obs = t
-        last = hv_days[-1][1] if hv_days else None
+        t = seen_at() if seen_at is not None else None
+        if obs is not None and t is not None and obs <= t <= min(now, obs + DAY_MS - 1):
+            obs = t
         med_obs = obs
+        last = hv_days[-1][1] if hv_days else None
+        raw_last = last_seen(t) if (last_seen is not None and t is not None) else None
+        if raw_last is not None and raw_last[0]:
+            # the app's last seen: the newest raw observation's value, time and source (TAB-PAR-003)
+            last, obs = raw_last[0], t
+            source = source or raw_last[1]
     a = SimpleNamespace(live=live, observed_at=obs, raw_live_value=raw if live else None, market_value=mv,
                         flags=flags, days_of_history=days, hist_median_30d=med, lone_high=lone,
                         listings=st.listings if st else None, units=st.units if st else None, source=source,
@@ -222,6 +227,12 @@ def cart_trust(svc, cart: list[dict], market_ids: dict[str, str], now: int) -> d
         tm = models.setdefault(m, TrustModel(svc.repo, svc.h, m, now))
         from ..cartcheck import line_key
         q = tm.buy_price(line_key(c))         # a variant line: that variant's price (TAB-APPB-008)
+        if q.value is None:
+            # nothing current and no median: the last price seen, as the cart line is priced (cartcheck.price_now),
+            # so the badge says "last seen", not "no price" next to a price (TAB-APPC-014, TAB-GAMEA-012)
+            q2 = tm.buy_price(line_key(c), last_seen_alone=True)
+            if q2.value is not None:
+                q = q2
         f = row_fields({"conf": q.confidence, "age": q.age_s, "basis": q.basis, "flags": list(q.flags)})
         if q.value is not None and int(c.get("max") or 0) and q.value > int(c["max"]):
             f["fl"] += "o" if "o" not in f["fl"] else ""          # over your max: the cheapest now costs more

@@ -25,6 +25,20 @@ function ns.scanCooldown()
   local last = GoldIntelDB.account.lastReplicateT or 0
   return math.max(0, THROTTLE - (ns.now() - last))
 end
+-- the Scan page's and the action bar's line: a running scan's message; otherwise the last message (e.g.
+-- "Scan complete: ...") followed by the cooldown while "Start full scan" waits for it (TAB-GAMEA-004)
+function ns.scanStatus(dot)
+  local s = ns.scan
+  local busy = s.state == "requesting" or s.state == "receiving"
+  local msg = s.message ~= "" and s.message or nil
+  if busy then return msg or "Scanning..." end
+  local cd = ns.scanCooldown()
+  if cd > 0 then
+    local wait = string.format("Next full scan in %dm %ds (15-minute server limit)%s", math.floor(cd / 60), cd % 60, dot or "")
+    return msg and (msg .. " · " .. wait) or wait
+  end
+  return msg or ("Full scan available" .. (dot or ""))
+end
 
 -- ── stored scans ───────────────────────────────────────────────────────────
 -- Every scan stays in the save until the app has imported it (Data.lua drops it once the app's ack

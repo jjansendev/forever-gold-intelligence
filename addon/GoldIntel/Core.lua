@@ -410,6 +410,7 @@ end
 
 -- After a scan or farming session (can be turned off in Options).
 function ns.offerSave(summary)
+  if ns.readOnly then return end      -- read-only (newer saved data): nothing would be kept (TAB-GAMEB-003)
   if not GoldIntelDB.settings.promptSave then return end
   showPrompt(summary .. " Save it to Gold Intel now?")
 end
@@ -418,6 +419,12 @@ end
 -- the secure /reload; the windows themselves stay free of secure buttons so they can open and
 -- close in combat.
 function ns.askSave()
+  if ns.readOnly then
+    -- a reload still loads the app's newest prices, but saves nothing from this session (TAB-GAMEB-003)
+    showPrompt("Read-only: your saved data is from a newer Gold Intel, so nothing from this session is saved. "
+      .. "Update the addon. Reload anyway to load the app's newest prices?")
+    return
+  end
   local n, what = 0, ""
   if ns.dirtySummary then n, what = ns.dirtySummary() end
   showPrompt(n > 0 and ("New since your last save: " .. what .. ".") or "Save your data for Gold Intel and load the app's newest prices?")
@@ -463,6 +470,10 @@ ns.on("PLAYER_REGEN_DISABLED", function() if prompt and prompt:IsShown() then pr
 -- A newer addon the app has installed: does it need a /reload or a full restart of WoW?
 -- WoW reads the list of addon files only at launch (the TOC), but the files themselves on every /reload.
 function ns.addonUpdateNote()
+  if ns.readOnly then
+    -- the window's badge says it as long as it lasts, not one chat line at login (TAB-GAMEB-003)
+    return { short = "Read-only: update Gold Intel", long = ns.schemaNote or "Read-only: nothing from this session is saved. Update the addon." }
+  end
   local a = GoldIntelData and type(GoldIntelData.addon) == "table" and GoldIntelData.addon or {}
   local meta = (C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata)
   -- pcall's first value says whether the second is the version or an error message (GB-155)
@@ -491,6 +502,6 @@ ns.on("PLAYER_LOGIN", function()
   C_Timer.After(5, function()
     local n = ns.addonUpdateNote()
     if n then ns.print(n.long) end
-    if ns.schemaNote then ns.print(ns.schemaNote) end
+    if ns.schemaNote and not (n and n.long == ns.schemaNote) then ns.print(ns.schemaNote) end
   end)
 end)

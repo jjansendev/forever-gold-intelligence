@@ -31,6 +31,21 @@ local DEMAND = { h = "high", m = "medium", l = "low", n = "none seen", u = "unkn
 local CHECK_ROI = 3          -- the app marks a return above 300% "check" (often a mistyped listing that's gone)
 
 local function S() return ns.shell.settings() end
+local TD = {}
+ns.tabDeals = TD
+
+-- "Upcoming: <event> in N days - stock: ..." (nil: no line). Days from today on the realm's clock, from the
+-- event's epoch day (e), not the count at build time (d, older apps only); past its sell window (w): no line
+-- (TAB-PAR-008)
+function TD.eventText(ev)
+  if type(ev) ~= "table" or type(ev.n) ~= "string" or not tonumber(ev.d) then return nil end
+  local d = tonumber(ev.d)
+  if tonumber(ev.e) then d = tonumber(ev.e) - math.floor(ns.now() / 86400) end
+  if tonumber(ev.w) and d < 0 and -d >= tonumber(ev.w) then return nil end
+  local text = "Upcoming: " .. ev.n .. (d > 0 and (" in " .. d .. (d == 1 and " day" or " days")) or d == 0 and " today" or " (under way)")
+  if d > 0 and type(ev.s) == "table" and #ev.s > 0 then text = text .. " - stock: " .. table.concat(ev.s, ", ") .. " (estimate)" end
+  return text
+end
 
 local function pct(r)
   if r == nil then return "" end
@@ -234,12 +249,7 @@ T.register({
     local shown, total, extra = 0, 0, {}
     -- the nearest raid event and materials at or below their usual price here (the app's Events page)
     local ev = type(sec) == "table" and type(sec.ev) == "table" and type(sec.ev[house]) == "table" and sec.ev[house] or nil
-    local evText
-    if ev and type(ev.n) == "string" and tonumber(ev.d) then
-      local d = tonumber(ev.d)
-      evText = "Upcoming: " .. ev.n .. (d > 0 and (" in " .. d .. (d == 1 and " day" or " days")) or d == 0 and " today" or " (under way)")
-      if type(ev.s) == "table" and #ev.s > 0 then evText = evText .. " - stock: " .. table.concat(ev.s, ", ") .. " (estimate)" end
-    end
+    local evText = TD.eventText(ev)
     for i, v in ipairs(VIEWS) do
       local tb = pg.lists[i]
       local L = listOf(sec, v.key, house)

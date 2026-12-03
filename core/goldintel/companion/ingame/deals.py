@@ -169,12 +169,15 @@ def house_lists(ctx, market_id: str) -> dict:
 def event_line(ctx, market_id: str, up: dict | None) -> dict | None:
     """The tab's "Upcoming: <raid> in N days, stock: ..." line (eventplaybook.py): the nearest raid event
     with a playbook in the next 30 days and up to 3 of its materials at or below their usual price at
-    this house. {n: event name, d: days until (0 = today, < 0 = under way), s: [names]}."""
+    this house. {n: event name, d: days until (0 = today, < 0 = under way), s: [names], e: the event's UTC epoch
+    day and w: its sell window in days, so the game counts down from today, not from the build (TAB-PAR-008)}."""
     if not up:
         return None
-    from ...eventplaybook import short_name, stock_now
+    from ...eventplaybook import load, short_name, stock_now
     stock = _safe(lambda: stock_now(ctx.svc, market_id, up), []) if up["days"] > 0 else []
-    return _drop_none({"n": short_name(up["event"]["name"]), "d": int(up["days"]), "s": stock or None})
+    w = _safe(lambda: int(load()["timing"]["sell_window_days"]), None)
+    return _drop_none({"n": short_name(up["event"]["name"]), "d": int(up["days"]), "s": stock or None,
+                       "e": int(up["event"]["day"]), "w": w})
 
 
 def build(ctx):
