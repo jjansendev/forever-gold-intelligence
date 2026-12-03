@@ -79,7 +79,8 @@ function T.mine_page_refresh_is_fast_with_full_history(ns)
   local worst = times[3]                                   -- the median (the machine is shared)
   expect(#ns.cancelRows() > 0, "the page has work to show")
   print(string.format("  perf: Mine refresh median %.2f ms (100 auctions, 3 x 4,000 mail records)", worst))
-  expect(worst < 10, string.format("Mine refresh %.1f ms (target < 10 ms; was 97-154 ms)", worst))
+  -- 40 ms: shared CI runners (Windows) measured 12 ms for a 2.5 ms local run; the regression was 97-154 ms
+  expect(worst < 40, string.format("Mine refresh %.1f ms (target < 40 ms; was 97-154 ms)", worst))
 end
 
 function T.cancel_rows_built_once_per_refresh(ns)
