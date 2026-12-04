@@ -182,6 +182,8 @@ class App:
                                                     "attribution": s.repo.get_setting("attribution.everloot")})
         r("POST", r"/api/everloot/sync", self.trigger_everloot)
         r("GET", r"/api/hub", self.hub_status)
+        r("GET", r"/api/shared-sales", self.shared_sales_status)
+        r("GET", r"/api/shared-sales/preview", self.shared_sales_preview)
         r("GET", r"/api/calibration", lambda s, q, b: s.calibration())
         r("POST", r"/api/calibration/refresh", lambda s, q, b: s.refresh_calibration())
         r("GET", r"/api/item-sales", lambda s, q, b: s.item_sales(self.market(s, q, True), _item_key(q), _int(q, "days", 30) or 30))
@@ -206,6 +208,7 @@ class App:
         r("GET", r"/api/perf", self.perf)
         r("GET", r"/api/profile", self.profile)
         r("POST", r"/api/hub", self.hub_update)
+        r("POST", r"/api/shared-sales", self.shared_sales_update)
         r("GET", r"/api/shuffles", lambda s, q, b: s.shuffles(
             self.market(s, q, True), character_id=_int(q, "character"), depth=_int(q, "depth", 3) or 3,
             min_roi=(_float(q, "min_roi") if q.get("min_roi") else 0.05), disenchant=q.get("disenchant", "1") != "0"))
@@ -1304,6 +1307,7 @@ class App:
 
     backfill_worker = None
     everloot_worker = None
+    shared_sales_worker: Any = None
     hub_worker = None
     datafile_worker = None
     maintenance_worker = None
@@ -2064,6 +2068,39 @@ class App:
         if b.get("sync_now") and App.hub_worker is not None:
             result = App.hub_worker.run_now()
         return {**self.hub_status(s, q, None), "result": result}
+
+    def shared_sales_status(self, s, q, b):
+        from ..sources import shared_sales as ss
+        return {**ss.status(s.repo), "running": App.shared_sales_worker is not None}
+
+    def shared_sales_preview(self, s, q, b):
+        """Exactly what "Share my sales" sends (the rows, plus item names for reading them here only)."""
+        from ..sources import shared_sales as ss
+        return ss.preview(s.repo)
+
+    def shared_sales_update(self, s, q, b):
+        from ..sources import shared_sales as ss
+        d = _json(b) or {}
+        changes = {}
+        if "share" in d:
+            changes[ss.SHARE] = as_bool(d["share"], "share")
+        if "use" in d:
+            changes[ss.USE] = as_bool(d["use"], "use")
+        if "url" in d:
+            if os.environ.get("GOLDINTEL_SHARED_SALES_URL") is not None:
+                raise ApiError(409, "The collector is set by GOLDINTEL_SHARED_SALES_URL in settings.env; change it there.")
+            url = str(d["url"] or "").strip().rstrip("/")
+            if not ss.valid_url(url):
+                raise ApiError(400, "The collector address must be https://host[/path].")
+            changes[ss.URL] = url
+        if changes:
+            self._user_write(s, lambda: set_settings_atomic(s.repo, changes), "shared sales")
+            s.repo.commit()
+        if d.get("new_id") is True:
+            ss.forget_token(s.repo)
+        if (d.get("sync_now") or changes.get(ss.SHARE) or changes.get(ss.URL)) and App.shared_sales_worker is not None:
+            App.shared_sales_worker.trigger()
+        return {**self.shared_sales_status(s, q, None)}
 
     def own_sync_status(self, s, q, b):
         return {**s.own_sync_status(), "sync_running": _sync.sync_running()}

@@ -383,6 +383,22 @@ CREATE TABLE IF NOT EXISTS external_daily (
     PRIMARY KEY (source, market_id, item_key, day)
 );
 
+-- Pooled auction sales of other Gold Intel users who share theirs (sources/shared_sales.py): per house,
+-- item and UTC day, published by the collector only when 3+ installs sold it. units = what they sold
+-- together (a floor of the market's sales), median/low/high = of each seller's own average price.
+CREATE TABLE IF NOT EXISTS community_sales (
+    market_id    TEXT NOT NULL,
+    item_key     TEXT NOT NULL,
+    day          INTEGER NOT NULL,
+    contributors INTEGER NOT NULL,
+    units        INTEGER NOT NULL,
+    median_unit  INTEGER NOT NULL,
+    low_unit     INTEGER NOT NULL,
+    high_unit    INTEGER NOT NULL,
+    fetched_at   INTEGER NOT NULL,
+    PRIMARY KEY (market_id, item_key, day)
+);
+
 CREATE TABLE IF NOT EXISTS external_fetch (
     source     TEXT NOT NULL,
     market_id  TEXT NOT NULL,

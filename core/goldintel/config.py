@@ -27,6 +27,7 @@ WORKER_SWITCHES = {
     "GOLDINTEL_EVERLOOT": "Everloot drop/vendor sync",
     "GOLDINTEL_QUESTDB": "QuestieDB quest data",
     "GOLDINTEL_HUB_WORKER": "shared data repo",
+    "GOLDINTEL_SHARED_SALES": "shared sales (hourly upload if you share, download of pooled sales)",
     "GOLDINTEL_ADDON_DATA": "in-game data file",
     "GOLDINTEL_AHFYI_BACKFILL": "auctionhouse.fyi history backfill",
     "GOLDINTEL_GIT_UPDATES": "app updates (Mac git checkout)",
@@ -71,6 +72,7 @@ ENV: dict[str, tuple[str | None, str]] = {
     # data
     "GOLDINTEL_REGION": ("us", "Blizzard API region"),
     "GOLDINTEL_SYNC_MINUTES": ("60", "scheduled Blizzard sync interval (minimum 15)"),
+    "GOLDINTEL_SHARED_SALES_URL": (None, "shared-sales collector address (https://...); overrides Settings"),
     "GOLDINTEL_HUB": (None, "shared data repo (owner/repo); set here, Settings cannot change it"),
     "GOLDINTEL_BUNDLED_RECIPES": ("1", "0: don't use the bundled recipe database snapshot"),
     "GOLDINTEL_RAW_RETENTION_DAYS": ("21", "days raw listings are kept (minimum 8)"),

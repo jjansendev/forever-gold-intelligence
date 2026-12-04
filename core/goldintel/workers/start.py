@@ -79,6 +79,10 @@ def start_workers(app: "App", db_path: str, watch: bool = False) -> None:
         from ..sources.hub import HubWorker
         App.hub_worker = HubWorker(db_path)
         App.hub_worker.start()
+    if worker_enabled("GOLDINTEL_SHARED_SALES"):
+        from ..sources.shared_sales import SharedSalesWorker
+        App.shared_sales_worker = SharedSalesWorker(db_path)
+        App.shared_sales_worker.start()
     if watch:
         from ..companion.autowatch import AutoWatcher
         w = AutoWatcher(db_path, os.environ.get("GOLDINTEL_SV") or None, os.environ.get("GOLDINTEL_WOW_DIR") or None)

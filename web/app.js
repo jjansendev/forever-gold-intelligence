@@ -1389,6 +1389,13 @@ route("item", "Item market analysis", async (key) => {
         h("div", {}, h("div", { class: "sub" }, "Sell-through"), h("div", { class: "kpi" }, d.your_sales.sell_through == null ? "n/a" : pct(d.your_sales.sell_through))),
         h("div", {}, h("div", { class: "sub" }, "Received"), h("div", { class: "kpi" }, money(d.your_sales.net))))) : null,
     mySalesCard(key),
+    d.shared_sales ? card(["Shared sales (" + d.shared_sales.window_days + " days)", info(d.shared_sales.note + ". Only days when 3+ players who share sold it are shown.")],
+      h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap" } },
+        h("div", {}, h("div", { class: "sub" }, "Sold by sharing players"), h("div", { class: "kpi" }, String(d.shared_sales.units))),
+        h("div", {}, h("div", { class: "sub" }, "Per day (at least)"), h("div", { class: "kpi" }, String(d.shared_sales.units_per_day))),
+        h("div", {}, h("div", { class: "sub" }, "Typical sale price"), h("div", { class: "kpi" }, money(d.shared_sales.median_unit))),
+        h("div", {}, h("div", { class: "sub" }, "Days with sales"), h("div", { class: "kpi" }, d.shared_sales.days_with_sales + " / " + d.shared_sales.window_days)),
+        h("div", {}, h("div", { class: "sub" }, "Players (most in a day)"), h("div", { class: "kpi" }, String(d.shared_sales.max_contributors))))) : null,
     !d.disenchant && d.disenchant_note ? card("Disenchants into", h("p", { class: "muted" }, d.disenchant_note.charAt(0).toUpperCase() + d.disenchant_note.slice(1) + ".")) : null,
     d.disenchant ? card(["Disenchants into", info("What one disenchant of this item likely gives: each material's chance, how many when it comes and its expected value at this house's sell quote after the AH cut. Rates per item band (class, quality, item level): your own once you have " + "enough disenchants of that band (Disenchant Tracker), blended with typical below that, else typical (" + (d.disenchant.windows ? `Everloot's player-reported data, ${d.disenchant.windows} disenchants observed` : "Classic's disenchant table, built in; Forever may differ") + "). An average: one disenchant can give more or less.")],
       h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap", alignItems: "baseline" } },
@@ -5422,6 +5429,60 @@ function hubCard() {
   return wrap;
 }
 
+// Shared sales (sources/shared_sales.py): opt-in upload of your own sales totals, download of the pooled ones
+function sharedSalesCard() {
+  const body = h("div", {}, loading());
+  async function load() {
+    let st;
+    try { st = await api("/api/shared-sales"); } catch (e) { body.replaceChildren(errorBox(e)); return; }
+    const msg = h("span", { class: "note" });
+    const act = async (payload, text) => {
+      msg.textContent = text;
+      try { await post("/api/shared-sales", payload); await load(); } catch (e) { msg.textContent = e.message; }
+    };
+    const url = h("input", { type: "text", value: st.url || "", placeholder: "https://goldintel-shared.<you>.workers.dev", style: { width: "340px" }, disabled: st.url_from_env });
+    const share = h("input", { type: "checkbox", checked: st.share, disabled: !st.url });
+    const use = h("input", { type: "checkbox", checked: st.use });
+    share.addEventListener("change", async () => {
+      if (share.checked && !await confirmBox(`Share your auction sales?\n\nEvery hour Gold Intel sends the collector at ${st.url} one line per house, item and day of the last ${st.days} days: units sold and the gross price. No character names, buyers, gold or times. A house/item/day is published only when 3 or more players sold it, so your own sales can't be read back. You can see exactly what is sent with "Show what's sent", and turn this off at any time.`, "Share my sales", { title: "Shared sales" })) { share.checked = false; return; }
+      act({ share: share.checked }, share.checked ? "Sharing…" : "Stopped sharing.");
+    });
+    use.addEventListener("change", () => act({ use: use.checked }, use.checked ? "Downloading…" : "Not using shared sales."));
+    const last = st.last || {}, up = last.upload || {}, down = last.download || {};
+    const pill = !st.url ? h("span", { class: "pill" }, "not set up")
+      : (up.state === "error" || down.state === "error") ? h("span", { class: "pill bad" }, "problem")
+      : last.at ? h("span", { class: "pill ok" }, "working") : h("span", { class: "pill warn" }, "waiting");
+    const preview = h("div");
+    body.replaceChildren(
+      h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } }, pill, url,
+        h("button", { class: "primary", disabled: st.url_from_env, onclick: () => act({ url: url.value.trim(), sync_now: true }, "Saving…") }, "Save"),
+        st.url ? h("button", { onclick: () => act({ sync_now: true }, "Checking…") }, "Check now") : null, msg),
+      h("label", { class: "row", style: { gap: "6px", alignItems: "center" } }, share, `Share my sales (off by default · ${st.would_send} line(s) ready from the last ${st.days} days)`),
+      h("label", { class: "row", style: { gap: "6px", alignItems: "center" } }, use, "Use shared sales (download what other players sold)"),
+      last.at ? h("div", { class: "sub" }, "Last check ", age(last.at),
+        up.state === "ok" && up.sent ? ` · sent ${up.sent} line(s), ${up.accepted || 0} accepted` : up.state === "error" ? ` · upload failed: ${up.error}` : "",
+        down.state ? ` · ${st.rows} shared line(s) on file` : "",
+        down.state === "error" || down.state === "partial" ? ` · download: ${Object.values(down.errors || {})[0] || down.error || "failed"}` : "") : null,
+      h("div", { class: "row", style: { gap: "8px" } },
+        h("button", { onclick: async () => {
+          try {
+            const p = await api("/api/shared-sales/preview");
+            preview.replaceChildren(p.rows.length ? table([
+              { key: "0", label: "House" }, { key: "1", label: "Item", render: (r) => (p.names[String(r[1])] || "item " + r[1]) },
+              { key: "2", label: "Day", render: (r) => new Date(r[2] * 864e5).toISOString().slice(0, 10) },
+              { key: "3", label: "Units", num: true }, { key: "4", label: "Gross", num: true, render: (r) => money(r[4]) }], p.rows)
+              : h("p", { class: "muted" }, "Nothing to send: no auction sales in the last " + p.days + " days."));
+          } catch (e) { preview.replaceChildren(errorBox(e)); }
+        } }, "Show what's sent"),
+        st.registered ? h("button", { onclick: () => act({ new_id: true }, "A new anonymous id is used from the next upload.") }, "New anonymous id") : null),
+      preview,
+      h("p", { class: "note" }, "Blizzard's data shows what's listed, never what sold. Players who share pool their sales here: once 3 or more sold an item at a house on a day, everyone sees how many they sold and at what price (Item page → Shared sales). ",
+        "The collector is a small Cloudflare Worker you run yourself (collector/README.md); nothing is sent until you set its address and tick Share."));
+  }
+  load();
+  return card(["Shared sales", info("Opt-in. What is sent: house, item id, UTC day, units sold and gross copper from your sale mail, for the last 14 days. What is never sent: characters, buyers, gold, times of day. Your install is a random id with no account.")], body);
+}
+
 // ── Demand calibration: your sell-through, share of sales and the classifier's measured weights ──
 const BAND_LABEL = { early_near: "Gone early, near the cheapest price", early_high: "Gone early, 20%+ above the cheapest" };
 const VERDICT_LABEL = { early_near: "gone early, near cheapest", early_high: "gone early, 20%+ above", cancel_proven: "proven cancel (cheaper unit stayed)", ambiguous: "could have expired", too_far: "snapshots 12 h+ apart" };
@@ -5683,6 +5744,7 @@ route("settings", "Settings & Data", async () => {
     appUpdateCard(), speedCard(),
     addonDataCard(),
     hubCard(),
+    sharedSalesCard(),
     ownSyncCard(), calibrationCard(),
     keysCard(),
     notifyCard(),

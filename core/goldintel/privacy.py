@@ -6,6 +6,9 @@ Outbound connections, all made by the app (the addon has no network access):
   * auctionhouse.fyi, Everloot, Blizzard's API (with your own key), YouTube (guide search, with your own
     key): downloads of public data; each request names an item/region/channel, nothing about you;
   * Discord (only if you set a webhook): the deal alerts you turned on;
+  * the shared-sales collector (only if you set its address; sources/shared_sales.py): downloads of pooled
+    sales totals, and, only with "Share my sales" ticked, your own sale totals per house, item and UTC day
+    (units, gross copper) under a random install id: no characters, buyers, gold or times;
   * a cloud AI provider (only if you choose Claude or an OpenAI-compatible service in Settings -> AI model):
     see CLOUD_LLM_DISCLOSURE. Ollama runs on this computer and sends nothing out.
 

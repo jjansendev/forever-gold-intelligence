@@ -225,6 +225,14 @@ class ItemsMixin(ServicesPart):
         """The shared sell-side PriceQuote of one item (market/quote.py)."""
         return TrustModel(self.repo, self.h, market_id, now if now is not None else self.clock()).sell_price(item_id)
 
+    def _shared_sales(self, market_id: str, item_key: str) -> dict | None:
+        """Pooled sales of Gold Intel users who share theirs (sources/shared_sales.py), or None."""
+        try:
+            from ..sources.shared_sales import item_sales
+            return item_sales(self.repo, market_id, item_key, self.clock())
+        except Exception:  # noqa: BLE001 - a database without the table yet (before migration 13)
+            return None
+
     def item_detail(self, market_id: str, item_key: str, days: int = 60) -> dict:
         now = self.clock()
         iid, variant = split_item_key(item_key)
@@ -267,6 +275,7 @@ class ItemsMixin(ServicesPart):
                 "disenchant_note": None if de else self.disenchant_none_reason(iid),
                 "buy_quote": bq.to_dict(), "sell_quote": sq.to_dict(),
                 "your_sales": your_sales[0] if your_sales else None,
+                "shared_sales": self._shared_sales(market_id, item_key),
                 "listings": listings, "snapshots": obs, "held_units": held, "signal": sig.__dict__, "depth": depth,
                 "weekdays": self.weekday_profile(market_id, item_key)}
 

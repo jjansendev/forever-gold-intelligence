@@ -1,0 +1,6 @@
+{
+  "name": "goldintel-shared",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test test/collector.test.mjs", "deploy": "wrangler deploy" }
+}

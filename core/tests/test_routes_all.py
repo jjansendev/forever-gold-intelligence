@@ -86,7 +86,8 @@ def env(sample, tmp_path_factory):
     shutil.copy(sample, db)
     mp = pytest.MonkeyPatch()
     workers = {k: FakeWorker() for k in ("hub_worker", "datafile_worker", "everloot_worker", "backfill_worker",
-                                           "guide_worker", "update_checker", "autowatcher", "maintenance_worker")}
+                                           "guide_worker", "update_checker", "autowatcher", "maintenance_worker",
+                                           "shared_sales_worker")}
     for k, w in workers.items():
         mp.setattr(App, k, w)
     remote = FakeRemote()
@@ -189,6 +190,8 @@ CASES = [
     ("GET", "/api/world", M, None, 200, None),
     ("GET", "/api/everloot", {}, None, 200, lambda r, e: r["enabled"] is True and r["has_key"] is False),
     ("GET", "/api/hub", {}, None, 200, lambda r, e: r["running"] is True and r["local_keys"] is False),
+    ("GET", "/api/shared-sales", {}, None, 200, lambda r, e: r["share"] is False and r["use"] is True and r["url"] == ""),
+    ("GET", "/api/shared-sales/preview", {}, None, 200, lambda r, e: isinstance(r["rows"], list) and r["days"] == 14),
     ("GET", "/api/calibration", {}, None, 200, None),
     ("GET", "/api/item-sales", {**M, "item": "9000001"}, None, 200, None),
     ("GET", "/api/item-sales", {**M, "item": "x;drop"}, None, 400, None),
@@ -285,6 +288,11 @@ CASES = [
     ("POST", "/api/backups/keep", {}, {"keep": 3}, 200, None),
     ("POST", "/api/backups/restore", {}, {"name": "../../etc/passwd"}, 404, lambda r, e: e["restarts"] == []),
     ("POST", "/api/hub", {}, {"repo": "https://evil.example/x"}, 400, None),
+    ("POST", "/api/shared-sales", {}, {"url": "http://plain.example"}, 400, None),
+    ("POST", "/api/shared-sales", {}, {"url": "https://collector.example.workers.dev", "share": True}, 200,
+     lambda r, e: r["share"] is True and r["url"] == "https://collector.example.workers.dev"
+     and e["workers"]["shared_sales_worker"].calls == ["trigger"]),
+    ("POST", "/api/shared-sales", {}, {"share": False, "url": ""}, 200, lambda r, e: r["share"] is False and r["url"] == ""),
     ("POST", "/api/hub", {}, {"all_houses": True, "sync_now": True}, 200,
      lambda r, e: r["all_houses"] is True and r["result"] == {"imported": 0}
      and e["workers"]["hub_worker"].calls == ["run_now"]),
