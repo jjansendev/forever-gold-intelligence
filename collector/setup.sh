@@ -56,7 +56,9 @@ say "Creating the tables"
 $WR d1 execute "$DB_NAME" --remote --file=schema.sql >/dev/null
 echo "tables ready"
 
-say "Deploying the Worker"
+say "Deploying the Worker (first time: Cloudflare may ask you to pick a workers.dev subdomain; answer here)"
+$WR deploy || die "deploy failed (if it asked for a workers.dev subdomain, register one at dash.cloudflare.com -> Workers, then run this again)"
+# again, quietly, to read the address (no questions the second time)
 OUT=$($WR deploy 2>&1) || { echo "$OUT"; die "deploy failed"; }
 URL=$(printf '%s' "$OUT" | grep -oE 'https://[A-Za-z0-9.-]+\.workers\.dev' | head -1)
 [ -n "$URL" ] || { echo "$OUT"; die "deployed, but couldn't read its address from the output above"; }
