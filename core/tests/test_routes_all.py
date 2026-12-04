@@ -190,7 +190,7 @@ CASES = [
     ("GET", "/api/world", M, None, 200, None),
     ("GET", "/api/everloot", {}, None, 200, lambda r, e: r["enabled"] is True and r["has_key"] is False),
     ("GET", "/api/hub", {}, None, 200, lambda r, e: r["running"] is True and r["local_keys"] is False),
-    ("GET", "/api/shared-sales", {}, None, 200, lambda r, e: r["share"] is False and r["use"] is True and r["url"] == ""),
+    ("GET", "/api/shared-sales", {}, None, 200, lambda r, e: r["share"] is False and r["use"] is True and r["url"] == r["default_url"]),
     ("GET", "/api/shared-sales/preview", {}, None, 200, lambda r, e: isinstance(r["rows"], list) and r["days"] == 14),
     ("GET", "/api/calibration", {}, None, 200, None),
     ("GET", "/api/item-sales", {**M, "item": "9000001"}, None, 200, None),

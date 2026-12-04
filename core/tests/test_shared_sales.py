@@ -72,7 +72,9 @@ def test_only_sale_totals_per_house_item_day_are_sent(repo):
 def test_nothing_is_sent_until_share_is_ticked_and_a_collector_set(repo):
     fake = FakeCollector()
     http = HttpClient(fake, retries=0)
+    repo.set_setting(ss.URL, "")                                  # turned off
     assert ss.run_once(repo, http, NOW)["upload"]["state"] == "not set up"
+    assert not fake.calls
     repo.set_setting(ss.URL, URL)
     out = ss.run_once(repo, http, NOW)
     assert out["upload"]["state"] == "off"
@@ -135,6 +137,11 @@ def test_use_off_downloads_nothing(repo):
     repo.set_setting(ss.USE, False)
     assert ss.run_once(repo, HttpClient(fake, retries=0), NOW)["download"]["state"] == "off"
     assert not fake.calls
+
+
+def test_the_projects_collector_is_the_default_and_sharing_stays_off(repo):
+    assert ss.collector_url(repo) == ss.DEFAULT_URL == "https://goldintel-shared.jjansendev.workers.dev"
+    assert ss.sharing(repo) is False and ss.using(repo) is True
 
 
 def test_collector_address_must_be_https(repo, monkeypatch):

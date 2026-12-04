@@ -10,8 +10,8 @@ back. "Use shared sales" (on) downloads those totals hourly for your houses into
 What a published row means: `units` is what the contributors sold together, a floor of the market's sales
 (not its total); `median_unit` is the median of the contributors' own average prices (one vote each).
 
-The collector's address: setting shared_sales.url, or GOLDINTEL_SHARED_SALES_URL (settings.env). Until one is
-set the feature is idle and says "not set up". The install's token (from the collector's /v1/register) lives
+The collector's address: DEFAULT_URL (the project's collector), setting shared_sales.url (an empty value turns it
+off), or GOLDINTEL_SHARED_SALES_URL (settings.env). With "Share my sales" off (the default) only downloads happen. The install's token (from the collector's /v1/register) lives
 in shared-sales.token beside the database (0600), never in the database.
 """
 from __future__ import annotations
@@ -35,6 +35,7 @@ FORMAT = 1
 SHARE = "shared_sales.share"                # default off: nothing is sent until you turn it on
 USE = "shared_sales.use"                    # default on: download the pooled totals
 URL = "shared_sales.url"
+DEFAULT_URL = "https://goldintel-shared.jjansendev.workers.dev"   # the project's collector (collector/README.md)
 STATE = "shared_sales.state"
 TOKEN_FILE = "shared-sales.token"
 MARKET_RE = re.compile(r"^forever\.(us|eu|kr|tw)\.(pvp|pve|hc|hardcore|sod|era)\.(alliance|horde|neutral)$")
@@ -45,7 +46,8 @@ _lock = threading.Lock()
 def collector_url(repo: SQLiteRepository) -> str:
     v = os.environ.get("GOLDINTEL_SHARED_SALES_URL")
     if v is None:
-        v = repo.get_setting(URL, "") or ""
+        v = repo.get_setting(URL, None)
+        v = DEFAULT_URL if v is None else (v or "")        # "" saved = turned off; never saved = the default
     v = str(v).strip().rstrip("/")
     return v if _URL_RE.match(v) else ""
 
@@ -236,7 +238,7 @@ def run_once(repo: SQLiteRepository, http: HttpClient | None = None, now: int | 
 def status(repo: SQLiteRepository) -> dict:
     st = repo.get_setting(STATE, None) or {}
     n = repo.one("SELECT COUNT(*) n, MAX(fetched_at) t FROM community_sales")
-    return {"url": collector_url(repo), "url_from_env": os.environ.get("GOLDINTEL_SHARED_SALES_URL") is not None,
+    return {"url": collector_url(repo), "default_url": DEFAULT_URL, "url_from_env": os.environ.get("GOLDINTEL_SHARED_SALES_URL") is not None,
             "share": sharing(repo), "use": using(repo), "registered": bool(_read_token(repo)),
             "would_send": len(upload_rows(repo)), "last": st, "rows": int(n["n"] or 0) if n else 0,
             "fetched_at": n["t"] if n else None, "days": DAYS}

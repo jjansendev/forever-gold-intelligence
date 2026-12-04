@@ -5477,7 +5477,7 @@ function sharedSalesCard() {
         st.registered ? h("button", { onclick: () => act({ new_id: true }, "A new anonymous id is used from the next upload.") }, "New anonymous id") : null),
       preview,
       h("p", { class: "note" }, "Blizzard's data shows what's listed, never what sold. Players who share pool their sales here: once 3 or more sold an item at a house on a day, everyone sees how many they sold and at what price (Item page → Shared sales). ",
-        "The collector is a small Cloudflare Worker you run yourself (collector/README.md); nothing is sent until you set its address and tick Share."));
+        "The collector is Gold Intel's own small Cloudflare service (collector/README.md); with Share off, Gold Intel only downloads from it. Clear the address and Save to stop using it."));
   }
   load();
   return card(["Shared sales", info("Opt-in. What is sent: house, item id, UTC day, units sold and gross copper from your sale mail, for the last 14 days. What is never sent: characters, buyers, gold, times of day. Your install is a random id with no account.")], body);
