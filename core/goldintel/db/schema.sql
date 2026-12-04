@@ -384,7 +384,7 @@ CREATE TABLE IF NOT EXISTS external_daily (
 );
 
 -- Pooled auction sales of other Gold Intel users who share theirs (sources/shared_sales.py): per house,
--- item and UTC day, published by the collector only when 3+ installs sold it. units = what they sold
+-- item and UTC day, published by the collector only when 2+ installs sold it. units = what they sold
 -- together (a floor of the market's sales), median/low/high = of each seller's own average price.
 CREATE TABLE IF NOT EXISTS community_sales (
     market_id    TEXT NOT NULL,

@@ -143,7 +143,7 @@ async function upload(request, env, now) {
 }
 
 async function published(env, market, days, now) {
-  const minC = Math.max(1, num(env.MIN_CONTRIBUTORS, 3));
+  const minC = Math.max(1, num(env.MIN_CONTRIBUTORS, 2));
   const from = today(now) - days;
   const res = await env.DB.prepare(`SELECT item_key, day, units, gross FROM contribution WHERE market = ? AND day >= ?`)
     .bind(market, from).all();

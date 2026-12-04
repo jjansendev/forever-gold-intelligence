@@ -8,8 +8,9 @@ mail. Pooled, they give real sell-through and real sale prices per house.
 - **Stored:** per random install id (no account, no name), per house, item and UTC day: units sold and gross
   copper. A re-upload replaces that row. Registrations are rate-limited per network using an HMAC of the IP;
   no IP address is stored. Rows older than 35 days are deleted daily.
-- **Published** (`GET /v1/sales/<house>?days=14`): per item and day, only when **3 or more** different
-  installs sold it (`MIN_CONTRIBUTORS`): how many installs, the units they sold together (a floor of the
+- **Published** (`GET /v1/sales/<house>?days=14`): per item and day, only when **2 or more** different
+  installs sold it (`MIN_CONTRIBUTORS` in wrangler.toml; at 2, each of two sharers can work out the other's
+  sales for that item and day, so raise it to 3 once more players share): how many installs, the units they sold together (a floor of the
   market's sales), and the median / lowest / highest of each install's own average unit price (one vote per
   install, so one big seller can't move it).
 

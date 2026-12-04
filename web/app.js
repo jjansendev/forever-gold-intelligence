@@ -1389,7 +1389,7 @@ route("item", "Item market analysis", async (key) => {
         h("div", {}, h("div", { class: "sub" }, "Sell-through"), h("div", { class: "kpi" }, d.your_sales.sell_through == null ? "n/a" : pct(d.your_sales.sell_through))),
         h("div", {}, h("div", { class: "sub" }, "Received"), h("div", { class: "kpi" }, money(d.your_sales.net))))) : null,
     mySalesCard(key),
-    d.shared_sales ? card(["Shared sales (" + d.shared_sales.window_days + " days)", info(d.shared_sales.note + ". Only days when 3+ players who share sold it are shown.")],
+    d.shared_sales ? card(["Shared sales (" + d.shared_sales.window_days + " days)", info(d.shared_sales.note + ". Only days when 2+ players who share sold it are shown.")],
       h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap" } },
         h("div", {}, h("div", { class: "sub" }, "Sold by sharing players"), h("div", { class: "kpi" }, String(d.shared_sales.units))),
         h("div", {}, h("div", { class: "sub" }, "Per day (at least)"), h("div", { class: "kpi" }, String(d.shared_sales.units_per_day))),
@@ -5444,7 +5444,7 @@ function sharedSalesCard() {
     const share = h("input", { type: "checkbox", checked: st.share, disabled: !st.url });
     const use = h("input", { type: "checkbox", checked: st.use });
     share.addEventListener("change", async () => {
-      if (share.checked && !await confirmBox(`Share your auction sales?\n\nEvery hour Gold Intel sends the collector at ${st.url} one line per house, item and day of the last ${st.days} days: units sold and the gross price. No character names, buyers, gold or times. A house/item/day is published only when 3 or more players sold it, so your own sales can't be read back. You can see exactly what is sent with "Show what's sent", and turn this off at any time.`, "Share my sales", { title: "Shared sales" })) { share.checked = false; return; }
+      if (share.checked && !await confirmBox(`Share your auction sales?\n\nEvery hour Gold Intel sends the collector at ${st.url} one line per house, item and day of the last ${st.days} days: units sold and the gross price. No character names, buyers, gold or times. A house/item/day is published only when 2 or more players sold it: with just two sharers, the other one can work out your sales of that item on that day. You can see exactly what is sent with "Show what's sent", and turn this off at any time.`, "Share my sales", { title: "Shared sales" })) { share.checked = false; return; }
       act({ share: share.checked }, share.checked ? "Sharing…" : "Stopped sharing.");
     });
     use.addEventListener("change", () => act({ use: use.checked }, use.checked ? "Downloading…" : "Not using shared sales."));
@@ -5476,7 +5476,7 @@ function sharedSalesCard() {
         } }, "Show what's sent"),
         st.registered ? h("button", { onclick: () => act({ new_id: true }, "A new anonymous id is used from the next upload.") }, "New anonymous id") : null),
       preview,
-      h("p", { class: "note" }, "Blizzard's data shows what's listed, never what sold. Players who share pool their sales here: once 3 or more sold an item at a house on a day, everyone sees how many they sold and at what price (Item page → Shared sales). ",
+      h("p", { class: "note" }, "Blizzard's data shows what's listed, never what sold. Players who share pool their sales here: once 2 or more sold an item at a house on a day, everyone sees how many they sold and at what price (Item page → Shared sales). ",
         "The collector is Gold Intel's own small Cloudflare service (collector/README.md); with Share off, Gold Intel only downloads from it. Clear the address and Save to stop using it."));
   }
   load();

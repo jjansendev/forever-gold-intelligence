@@ -12,9 +12,10 @@ database_name = "goldintel-shared"
 database_id = "REPLACE_WITH_THE_ID_FROM_wrangler_d1_create"
 
 [vars]
-# A house/item/day is published only when at least this many different installs sold it, so no one's
-# own sales can be read back out of the totals. Lower it to 2 only if every user agrees.
-MIN_CONTRIBUTORS = "3"
+# A house/item/day is published only when at least this many different installs sold it. At 2, each of two
+# sharers can work out the other's sales for that item and day (total minus their own); 3+ prevents that.
+# Set to 2 on 2026-12-04 by the owner so a small group (two players) sees shared data.
+MIN_CONTRIBUTORS = "2"
 KEEP_DAYS = "35"
 MAX_UPLOADS_PER_DAY = "48"
 MAX_REGISTRATIONS_PER_DAY = "5"

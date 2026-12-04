@@ -4,8 +4,8 @@ Blizzard's API shows what is listed, never what sold; each player only learns th
 mail. With "Share my sales" on, the app sends the collector (collector/ in this repo: a Cloudflare Worker)
 one row per house, item and UTC day of the last DAYS days: units sold and gross copper (auction_mail rows of
 kind 'sale'). Nothing else: no character, no buyer, no gold, no time of day. The collector publishes a house,
-item and day only when MIN_CONTRIBUTORS (3) different installs sold it, so no one's own sales can be read
-back. "Use shared sales" (on) downloads those totals hourly for your houses into community_sales.
+item and day only when MIN_CONTRIBUTORS (2, collector/wrangler.toml) different installs sold it; with only two
+sharers, each can work out the other's sales for that item and day. "Use shared sales" (on) downloads those totals hourly for your houses into community_sales.
 
 What a published row means: `units` is what the contributors sold together, a floor of the market's sales
 (not its total); `median_unit` is the median of the contributors' own average prices (one vote each).
