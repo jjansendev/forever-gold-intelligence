@@ -16,6 +16,14 @@ mail. Pooled, they give real sell-through and real sale prices per house.
 ## Deploy (about 10 minutes, free)
 Needs Node.js 18+ and a free Cloudflare account (https://dash.cloudflare.com/sign-up).
 
+**One command** (Mac/Linux Terminal; it signs you in through the browser once, then does everything below and
+prints the address):
+```sh
+curl -fsSLo /tmp/gi-setup.sh https://raw.githubusercontent.com/jjansendev/forever-gold-intelligence/main/collector/setup.sh && bash /tmp/gi-setup.sh
+```
+
+Or by hand:
+
 ```sh
 cd collector
 npx wrangler login                                   # opens the browser once
