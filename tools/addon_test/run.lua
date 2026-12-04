@@ -28,6 +28,9 @@ local function boot()
   -- press(fn, ...): run fn as one hardware press (a click or key), as the game would
   press = function(fn, ...) return ns.pressed(fn)(...) end
   fire("ADDON_LOADED", "GoldIntel")
+  -- the mock's frames answer every method, so Blizzard's AH window would always "take" the search: tests
+  -- run with Gold Intel's own search unless they turn these on (the shipped defaults are on: test_blizz_cart)
+  GoldIntelDB.settings.blizzShow, GoldIntelDB.settings.blizzSearchText = false, false
   fire("PLAYER_LOGIN")
   advance(10)
   return ns

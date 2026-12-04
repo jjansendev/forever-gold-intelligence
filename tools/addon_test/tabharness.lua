@@ -29,6 +29,8 @@ for _, f in ipairs(EXTRA or {}) do
 end
 press = function(fn, ...) return ns.pressed(fn)(...) end
 fire("ADDON_LOADED", "GoldIntel")
+-- as run.lua: the mock's frames answer every method, so tests use Gold Intel's own search
+GoldIntelDB.settings.blizzShow, GoldIntelDB.settings.blizzSearchText = false, false
 fire("PLAYER_LOGIN")
 advance(10)
 GoldIntelDB.settings.ui = GoldIntelDB.settings.ui or {}

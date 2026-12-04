@@ -151,7 +151,7 @@ function T.search_box_option_and_buy_for_the_rows_quantity(ns)
   fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)
   local plan = ns.buyPlan()
   expect(plan and plan.qty == 15 and plan.id == 2589, "Buy buys 15")
-  expectEq(ns.ah.nextLabel("Shopping"), "Buy")
+  expectEq(ns.ah.nextLabel("Shopping"), "Buy 15x", "the button says exactly how many")
   -- a refused click types the name too (it is no AH request)
   C_AuctionHouse.IsThrottledMessageSystemReady = function() return false end
   fire("AUCTION_HOUSE_THROTTLED_MESSAGE_SENT")

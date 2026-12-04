@@ -720,10 +720,13 @@ end)
 
 local function bought(ok)
   local b = S.buy
-  if not b then return end
-  -- a success counts only after our own confirm (state "buying"): the event carries no item, so one bought
-  -- in Blizzard's AH window while our quote waits isn't ours (TAB-GAMEA-010)
-  if ok and b.state ~= "buying" then return end
+  -- a success counts as ours only after our own confirm (state "buying"): the event carries no item, so one
+  -- bought in Blizzard's AH window isn't ours (TAB-GAMEA-010). It counts toward the cart when it was bought
+  -- with Blizzard's Buy button (A.bz.pending: the item and quantity Blizzard's window showed).
+  if not b or (ok and b.state ~= "buying") then
+    if ok and A.bz then A.bz.commodityBought() end
+    return
+  end
   if b.timer then b.timer:Cancel() end
   S.buy = nil
   S.message = ok and string.format("Bought %dx %s.", b.qty, ns.itemName(b.id)) or "The purchase didn't go through (sold out or price changed)."
@@ -827,7 +830,8 @@ ns.on("AUCTION_CANCELED", function(_, auctionID)
 end)
 ns.on("AUCTION_HOUSE_PURCHASE_COMPLETED", function(_, auctionID)
   local a = findAct(function(x) return x.what == "bid" and (x.auctionID == auctionID or not num(auctionID)) end)
-  if a then resolveAct(a, true) end
+  if a then resolveAct(a, true)
+  elseif A.bz then A.bz.itemBought(auctionID) end         -- bought with Blizzard's Buy button
 end)
 -- the client refused the call itself (FORBIDDEN / BLOCKED): that action failed, say so now
 ns.listen("ACTION_BLOCKED", function(fn)

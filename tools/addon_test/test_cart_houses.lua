@@ -161,7 +161,7 @@ function T.the_clicked_row_shows_searching_then_what_the_ah_answered(ns)
   ns.shell.refresh()
   r = find(shown(p), "Iron Ore")
   expect(r.right:find("2 listed") and r.right:find("cheapest") and r.right:find("3 under limit"), r.right)
-  expect(ns.ah.nextLabel("Shopping") == "Buy", "the action bar's Buy target is the clicked line")
+  expect(ns.ah.nextLabel("Shopping"):find("^Buy %d+x$"), "the action bar's Buy target is the clicked line")
   local n = #MOCK.printed
   SlashCmdList.GOLDINTEL("diag")
   local last = MOCK.printed[#MOCK.printed]
@@ -199,17 +199,23 @@ function T.blizzard_window_option_turns_itself_off_when_it_fails(ns)
   GoldIntelDB.settings.blizzShow = true
   local p = openCart(ns, "neutral")
   rowFor(p, 2772):Click()
-  expect(GoldIntelDB.settings.blizzShow == nil, "turned off")
+  expect(GoldIntelDB.settings.blizzShow == false, "turned off (and stays off: the default doesn't turn it back on)")
   expect(contains(MOCK.printed, "is now off"), "and said")
   rowFor(p, 2772):Click()
   expectEq(searches(), 1, "the next click uses Gold Intel's own search")
 end
 
-function T.blizzard_window_option_off_by_default(ns)
+function T.blizzard_window_option_on_by_default_unless_turned_off(ns)
+  GoldIntelDB.settings.blizzShow, GoldIntelDB.settings.blizzSearchText = nil, nil
+  fire("ADDON_LOADED", "GoldIntel")
+  expect(GoldIntelDB.settings.blizzShow == true and GoldIntelDB.settings.blizzSearchText == true, "on by default (0.15.0)")
+  GoldIntelDB.settings.blizzShow = false
+  fire("ADDON_LOADED", "GoldIntel")
+  expect(GoldIntelDB.settings.blizzShow == false, "a choice to turn it off is kept")
   AuctionHouseFrame.SelectBrowseResult = function() table.insert(MOCK.calls, "SelectBrowseResult") end
   local p = openCart(ns, "neutral")
   rowFor(p, 2772):Click()
-  expect(not contains(MOCK.calls, "SelectBrowseResult") and searches() == 1, "Blizzard's window untouched (GI-071)")
+  expect(not contains(MOCK.calls, "SelectBrowseResult") and searches() == 1, "off: Blizzard's window untouched")
 end
 
 -- ── C: the app's capital split reaches the game ────────────────────────────

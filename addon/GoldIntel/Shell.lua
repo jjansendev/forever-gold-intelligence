@@ -303,7 +303,7 @@ function Sh.rowMenu(name, r)
   local price = r.max or (e and (e.min or e.mv))
   local items = {
     { text = "Search the Auction House", disabled = not ns.scan.ahOpen, onClick = function()
-        if A.search(r.id, r.max, r.want, r.sx) and ns.sell then ns.sell.message = nil end     -- refused: the old target stays (GB-003)
+        if A.search(r.id, r.max, r.want, r.sx, r.cart and (r.k or true) or nil) and ns.sell then ns.sell.message = nil end     -- refused: the old target stays (GB-003)
       end },
   }
   -- not on a cart line: it is in the cart already (TAB-GAMEA-007; Remove from cart is below)
@@ -370,7 +370,7 @@ local function buildListPage(p, nav)
       elseif d.elsewhere and d.elsewhere ~= D.currentKind() then
         ok, why = A.refuseElsewhere(d.id, d.elsewhere)     -- a cart line bought at another house: no request
       else
-        ok, why = A.search(d.id, d.max, d.want, d.sx)
+        ok, why = A.search(d.id, d.max, d.want, d.sx, d.cart and (d.k or true) or nil)
       end
       if ok then
         if ns.sell then ns.sell.message = nil end

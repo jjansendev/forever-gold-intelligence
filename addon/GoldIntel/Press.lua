@@ -168,6 +168,7 @@ function ns.pressDiagLines()
   local now = GetTime()
   local function ago(t) return t and string.format("%.1f s ago", now - t) or "never" end
   local out = {}
+  if ns.ah and ns.ah.bz and ns.ah.bz.diagLine then out[#out + 1] = ns.ah.bz.diagLine() end
   out[#out + 1] = string.format("presses: %d, AH requests sent: %d, refused: %d", P.id, P.sent, P.refused)
   local api = TH.api()
   local evs = {}

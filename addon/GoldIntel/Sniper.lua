@@ -277,7 +277,7 @@ end)
 function ns.sniperLabel()
   local S = ns.sell
   if S and S.buy and S.buy.state == "quoted" then return "Confirm buy" end
-  if A.target and SN.byId[A.target.id] and ns.buyPlan() then return "Buy" end
+  if A.target and SN.byId[A.target.id] and ns.buyPlan() then return "Buy " .. (ns.buyPlan().qty or 1) .. "x" end
   if SN.hits[1] then return "Take top hit" end
   if not SN.running then return "Start sniper" end
   if SN.state == "more" then return "Next page" end

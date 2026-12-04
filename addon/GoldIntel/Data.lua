@@ -16,7 +16,7 @@ local DEFAULTS = {
   sellJunk = true, neutralReminder = true, neutralStaleHours = 6, undercutWarning = true,
   tooltipVerdict = true, tooltipDisenchant = true, tooltipDrops = true, undercut1c = false, buyConfirmPct = 10,
   sniperPct = 40, sniperRoi = 20, sniperMinProfit = 2000, sniperSound = true,
-  ahPanel = true, profPanel = true, minimap = { hide = false, angle = 205 },
+  ahPanel = true, profPanel = true, blizzShow = true, blizzSearchText = true, minimap = { hide = false, angle = 205 },
 }
 
 ns.on("ADDON_LOADED", function(_, name)

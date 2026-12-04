@@ -215,7 +215,7 @@ local function itemKeyFor(itemID)
 end
 A.itemKeyFor = itemKeyFor
 
--- The "Show it in Blizzard's AH window" option (off by default; needs in-client verification, C-44):
+-- The "Show it in Blizzard's AH window" option (on by default since 0.15.0; in-client check C-44, C-77):
 -- Blizzard's AH window lists only searches it made itself. With the option on, a click asks Blizzard's
 -- window to open the item (AuctionHouseFrame:SelectBrowseResult, its own browse-row click): Blizzard's
 -- code then sends ITS search, and that is the press's ONE request instead of Gold Intel's
@@ -237,7 +237,7 @@ local function sendSearch(itemID)
     local ok, a, b = ns.ahRequest("SendSearchQuery", show, itemKeyFor(itemID))
     if ok then A.lastVia = "blizzard"; return true end
     if b == false then                             -- the call was made and failed (an error, or blocked)
-      GoldIntelDB.settings.blizzShow = nil         -- tainted or refused: back to Gold Intel's own search
+      GoldIntelDB.settings.blizzShow = false       -- tainted or refused: back to Gold Intel's own search (stays off)
       ns.print("Blizzard's AH window refused to show the item (" .. tostring(a) .. "): \"Show it in Blizzard's AH window\" is now off. Click again.")
     end
     if ns.press.lastRefusal and ns.press.lastRefusal.what == "SendSearchQuery" then ns.press.lastRefusal.id = itemID end
@@ -295,7 +295,7 @@ function A.refuseElsewhere(itemID, house)
   return false, "other house"
 end
 
-function A.search(itemID, maxPrice, want, sx)
+function A.search(itemID, maxPrice, want, sx, cartKey)
   -- the "type it into Blizzard's search box" option: on every click, sent or not (it is no AH request)
   if itemID then fillSearchBox(ns.itemName(itemID)) end
   local ok, why = sendSearch(itemID)
@@ -305,7 +305,8 @@ function A.search(itemID, maxPrice, want, sx)
     return false, why
   end
   A.lastRefused = nil
-  A.target = { id = itemID, max = maxPrice, want = want, sx = sx }     -- sx: buy only that suffix (a variant cart line)
+  -- sx: buy only that suffix (a variant cart line); cart/k: from a cart row (Blizzard's window follows it, A.bz)
+  A.target = { id = itemID, max = maxPrice, want = want, sx = sx, cart = cartKey ~= nil, k = type(cartKey) == "string" and cartKey or nil }
   A.noteSearchSent(itemID, maxPrice)
   ns.emit("AHPANEL")
   return true
@@ -1133,7 +1134,8 @@ function A.nextLabel(name)
   if name == "Snipe" then return ns.sniperLabel() end
   if S.buy and S.buy.state == "quoted" then return "Confirm buy" end
   if S.buy and S.buy.state == "buying" then return "Buying..." end      -- confirmed: not a third press (TAB-GAMEA-005)
-  if ns.buyPlan() then return "Buy" end
+  local plan = ns.buyPlan()
+  if plan then return "Buy " .. (plan.qty or 1) .. "x" end           -- exactly how many this press buys
   return "Search next"
 end
 
@@ -1205,3 +1207,280 @@ ns.on("AUCTION_HOUSE_SHOW", function()
   end
   A.visitHouse = here
 end)
+
+-- ── Blizzard's AH window follows the cart ──────────────────────────────────
+-- A cart row click opens the item in Blizzard's own AH window (A.blizzShowFn, now on by default), sets
+-- Blizzard's quantity box to what the cart line still needs (commodities; gear is one auction at a time)
+-- and shows a strip under Blizzard's window: how many are left to buy, the line's price limit, and a
+-- warning when Blizzard's quantity is more than the cart needs or the cheapest is over the limit.
+-- Purchases made with Blizzard's own Buy button count toward the cart line too (BZ.pending, set when
+-- Blizzard's Buy button is pressed; AUCTION_HOUSE_PURCHASE_COMPLETED for gear). Nothing here sends an AH
+-- request: Blizzard's window does that from your own press. Every Blizzard frame method is looked up and
+-- called under pcall; /gi diag says which ones this client has (BZ.diagLine).
+local BZ = { hooks = {} }
+A.bz = BZ
+
+local function bzFrame()
+  local f = AuctionHouseFrame
+  if type(f) == "table" and f.IsShown and f:IsShown() then return f end
+end
+local function commodityFrame()
+  local f = bzFrame()
+  local c = f and f.CommoditiesBuyFrame
+  return type(c) == "table" and c or nil
+end
+local function buyDisplay(c)
+  local b = c and (type(c.BuyDisplay) == "table" and c.BuyDisplay or nil)
+  return b
+end
+local function quantityInput(c)
+  local b = buyDisplay(c)
+  local q = b and b.QuantityInput
+  return type(q) == "table" and q or nil
+end
+
+-- Blizzard's commodity quantity box, or nil when it can't be read
+function BZ.readQuantity()
+  local c = commodityFrame()
+  local q = quantityInput(c)
+  if not q then return nil end
+  if type(q.GetQuantity) == "function" then
+    local ok, n = pcall(q.GetQuantity, q)
+    if ok and tonumber(n) then return tonumber(n) end
+  end
+  local box = type(q.InputBox) == "table" and q.InputBox or nil
+  if box and type(box.GetNumber) == "function" then
+    local ok, n = pcall(box.GetNumber, box)
+    if ok and tonumber(n) then return tonumber(n) end
+  end
+  return nil
+end
+
+-- Set Blizzard's commodity quantity box; returns the way that worked (for /gi diag) or nil
+function BZ.setQuantity(n)
+  local c = commodityFrame()
+  if not c or type(n) ~= "number" or n < 1 then return nil end
+  local b, q = buyDisplay(c), quantityInput(c)
+  local box = q and type(q.InputBox) == "table" and q.InputBox or nil
+  local tries = {
+    { "CommoditiesBuyFrame:SetQuantitySelected", c, c.SetQuantitySelected },
+    { "BuyDisplay:SetQuantitySelected", b, b and b.SetQuantitySelected },
+    { "QuantityInput:SetQuantity", q, q and q.SetQuantity },
+  }
+  for _, t in ipairs(tries) do
+    if type(t[3]) == "function" then
+      local ok = pcall(t[3], t[2], n)
+      if ok and (BZ.readQuantity() == nil or BZ.readQuantity() == n) then BZ.qtyVia = t[1]; return t[1] end
+    end
+  end
+  if box and type(box.SetNumber) == "function" then
+    local ok = pcall(box.SetNumber, box, n)
+    if ok then
+      local h = type(box.GetScript) == "function" and box:GetScript("OnTextChanged")
+      if h then pcall(h, box, true) end                  -- Blizzard's box recalculates the total on this
+      BZ.qtyVia = "QuantityInput.InputBox:SetNumber"
+      return BZ.qtyVia
+    end
+  end
+  BZ.qtyVia = "none (this client's quantity box wasn't found)"
+  return nil
+end
+
+-- The cart line the current target came from (a cart row click), or nil
+function BZ.cartLine()
+  local t = A.target
+  if not t or not t.cart then return nil end
+  local here = D.currentKind()
+  if t.k then
+    for _, c in ipairs(ns.cartHere(here)) do if c.k == t.k then return c end end
+  end
+  for _, c in ipairs(ns.cartHere(here)) do if c.id == t.id and (not t.sx or c.sx == t.sx) then return c end end
+  return nil
+end
+
+-- How many Blizzard's box should show: what the line still needs, no more than what's listed at or under
+-- its limit (when the AH said); nil: don't touch Blizzard's box
+function BZ.wanted()
+  local c = BZ.cartLine()
+  if not c then return nil end
+  local left = ns.cartLeft(c)
+  local want = A.target.want and math.min(A.target.want, left) or left
+  if want <= 0 then return 0 end
+  local r = A.results and A.results[c.id]
+  if r and r.target and r.under then return math.min(want, r.under) end
+  return want
+end
+
+-- after Blizzard's window answered for our item: fill its quantity box (again a moment later: Blizzard's
+-- own results handler may reset it after ours runs)
+function BZ.fill(itemID)
+  local t = A.target
+  if not t or t.id ~= itemID or not BZ.cartLine() or A.lastVia ~= "blizzard" then return end
+  local n = BZ.wanted()
+  if n and n > 0 then
+    BZ.setQuantity(n)
+    if C_Timer and C_Timer.After then
+      C_Timer.After(0.2, function() if A.target == t and BZ.readQuantity() ~= n then BZ.setQuantity(n) end; BZ.refresh() end)
+    end
+  end
+  BZ.refresh()
+end
+ns.on("COMMODITY_SEARCH_RESULTS_UPDATED", function(_, itemID) if num(itemID) then BZ.fill(itemID) else BZ.refresh() end end)
+ns.on("ITEM_SEARCH_RESULTS_UPDATED", function() BZ.refresh() end)
+
+-- ── the strip under Blizzard's window ──────────────────────────────────────
+local strip
+local function makeStrip()
+  local f = AuctionHouseFrame
+  if strip or type(f) ~= "table" or type(CreateFrame) ~= "function" then return strip end
+  strip = CreateFrame("Frame", "GoldIntelCartGuard", f)
+  strip:SetHeight(42)
+  strip:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, -2)
+  strip:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", 0, -2)
+  local bg = strip:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints()
+  ns.ui.paint(bg, { 0.06, 0.065, 0.08, 0.94 })
+  strip.line1 = ns.ui.text(strip, "normal", ns.ui.C.text)
+  strip.line1:SetPoint("TOPLEFT", 8, -5)
+  strip.line1:SetPoint("RIGHT", -8, 0)
+  strip.line1:SetWordWrap(false)
+  strip.line2 = ns.ui.text(strip, "small", ns.ui.C.muted)
+  strip.line2:SetPoint("TOPLEFT", 8, -23)
+  strip.line2:SetPoint("RIGHT", -8, 0)
+  strip.line2:SetWordWrap(false)
+  strip:Hide()
+  return strip
+end
+BZ.strip = function() return strip end
+
+-- the strip's two lines for the current target, or nil (no cart line clicked, or Blizzard's window closed)
+function BZ.lines()
+  local c = BZ.cartLine()
+  if not c or not bzFrame() then return nil end
+  local C = ns.ui.C
+  local left, bought = ns.cartLeft(c), (c.q or 0) - ns.cartLeft(c)
+  local name = ns.itemName(c.id) .. (type(c.v) == "string" and c.v ~= "" and " (one variant)" or "")
+  local l1
+  if left <= 0 then
+    l1 = ns.ui.hex(C.good) .. "Cart: all " .. (c.q or 0) .. " " .. name .. " bought.|r " .. ns.ui.hex(C.bad) .. "Anything more is over your cart.|r"
+  else
+    l1 = string.format("Cart: buy %s%d|r more %s (%d of %d bought) · up to %s each", ns.ui.hex(C.gold), left, name, bought, c.q or 0, ns.money(c.max or 0))
+  end
+  local l2
+  local r = A.results and A.results[c.id]
+  local q = BZ.readQuantity()
+  if left > 0 and q and q > left then
+    l2 = ns.ui.hex(C.bad) .. "Blizzard's quantity is " .. q .. ": " .. (q - left) .. " more than your cart needs.|r"
+  elseif left <= 0 and q and q > 0 and A.lastVia == "blizzard" then
+    l2 = ns.ui.hex(C.bad) .. "Blizzard's quantity is " .. q .. ": your cart needs none.|r"
+  elseif r and r.t and r.target and (r.count or 0) > 0 and (r.under or 0) == 0 then
+    l2 = ns.ui.hex(C.bad) .. "Cheapest is " .. ns.money(r.lowest) .. ", over your limit of " .. ns.money(c.max or 0) .. ". Don't buy yet.|r"
+  elseif r and r.t and r.target and (r.under or 0) > 0 and r.under < left then
+    l2 = ns.ui.hex(C.warn) .. "Only " .. r.under .. " listed at or under your limit; the rest costs more.|r"
+  elseif q and left > 0 then
+    l2 = ns.ui.hex(C.good) .. "Blizzard's quantity is " .. q .. "." .. "|r Press Blizzard's Buy Now, or Gold Intel's Buy: either counts toward the cart."
+  elseif left > 0 then
+    l2 = "Pick auctions at or under " .. ns.money(c.max or 0) .. " each. Blizzard's Buy and Gold Intel's Buy both count toward the cart."
+  else
+    l2 = ""
+  end
+  return l1, l2
+end
+
+function BZ.refresh()
+  local l1, l2 = BZ.lines()
+  if not l1 then
+    if strip then strip:Hide() end
+    return
+  end
+  makeStrip()
+  if not strip then return end
+  strip.line1:SetText(l1)
+  strip.line2:SetText(l2 or "")
+  strip:Show()
+end
+ns.listen("AHPANEL", function() BZ.refresh() end)
+ns.on("AUCTION_HOUSE_CLOSED", function() if strip then strip:Hide() end end)
+
+-- ── Blizzard's Buy buttons: count those purchases toward the cart ──────────
+local function hookOnce(name, btn, fn)
+  if BZ.hooks[name] or type(btn) ~= "table" or type(btn.HookScript) ~= "function" then return end
+  local ok = pcall(btn.HookScript, btn, "OnClick", fn)
+  if ok then BZ.hooks[name] = true end
+end
+function BZ.hookFrames()
+  local f = AuctionHouseFrame
+  if type(f) ~= "table" then return end
+  local c = type(f.CommoditiesBuyFrame) == "table" and f.CommoditiesBuyFrame or nil
+  local b = buyDisplay(c)
+  hookOnce("commodityBuy", b and b.BuyButton, function()
+    local id
+    if c and type(c.GetItemID) == "function" then
+      local ok, v = pcall(c.GetItemID, c); if ok and num(v) then id = v end
+    end
+    id = id or (A.target and A.target.id)
+    local q = BZ.readQuantity()
+    if id and q and q > 0 then BZ.pending = { id = id, qty = q, t = GetTime() } end
+  end)
+  local q = quantityInput(c)
+  local box = q and type(q.InputBox) == "table" and q.InputBox or nil
+  if box and not BZ.hooks.qtyBox and type(box.HookScript) == "function" then
+    if pcall(box.HookScript, box, "OnTextChanged", function() BZ.refresh() end) then BZ.hooks.qtyBox = true end
+  end
+end
+ns.on("AUCTION_HOUSE_SHOW", function() BZ.hookFrames() end)
+
+-- a commodity bought with Blizzard's Buy button (Selling.lua's handler calls this when the purchase
+-- wasn't Gold Intel's own): counted for a cart line at this house; true when counted
+function BZ.commodityBought()
+  local p = BZ.pending
+  BZ.pending = nil
+  if not p or GetTime() - p.t > 120 then return false end
+  local line
+  for _, c in ipairs(ns.cartHere(D.currentKind())) do if c.id == p.id then line = c; break end end
+  if not line then return false end
+  ns.cartNoteBought(p.id, p.qty)
+  if A.noteBoughtUnits then A.noteBoughtUnits(p.id, p.qty) end
+  if A.target and A.target.id == p.id and A.target.want then A.target.want = math.max(0, A.target.want - p.qty) end
+  local left = ns.cartLeft(line)
+  if ns.sell then
+    ns.sell.message = string.format("Bought %dx %s in Blizzard's window: counted toward your cart (%s).", p.qty, ns.itemName(p.id),
+      left > 0 and (left .. " left") or "line done")
+  end
+  if ns.markDirty then pcall(ns.markDirty, "cart") end
+  ns.emit("AHPANEL")
+  return true
+end
+
+-- a gear auction bought in Blizzard's window (no Gold Intel bid waiting for it): the listing is known from
+-- the item search Blizzard's window made (Selling.lua's ITEM_SEARCH_RESULTS_UPDATED); true when counted
+function BZ.itemBought(auctionID)
+  if not num(auctionID) or not ns.sell or type(ns.sell.itemListings) ~= "table" then return false end
+  for id, list in pairs(ns.sell.itemListings) do
+    for _, l in ipairs(list) do
+      if l.auctionID == auctionID and not l.bought then
+        l.bought = true
+        local line
+        for _, c in ipairs(ns.cartHere(D.currentKind())) do if c.id == id then line = c; break end end
+        if not line then return false end
+        ns.cartNoteBought(id, l.qty, l.sx)
+        if A.noteBoughtUnits then A.noteBoughtUnits(id, l.qty) end
+        if A.target and A.target.id == id and A.target.want then A.target.want = math.max(0, A.target.want - l.qty) end
+        ns.sell.message = string.format("Bought %s in Blizzard's window: counted toward your cart (%s).", ns.itemName(id),
+          ns.cartLeft(line) > 0 and (ns.cartLeft(line) .. " left") or "line done")
+        if ns.markDirty then pcall(ns.markDirty, "cart") end
+        ns.emit("AHPANEL")
+        return true
+      end
+    end
+  end
+  return false
+end
+
+function BZ.diagLine()
+  local h = {}
+  for k in pairs(BZ.hooks) do h[#h + 1] = k end
+  table.sort(h)
+  return string.format("Blizzard's window: %s; quantity via %s; hooks: %s", GoldIntelDB.settings.blizzShow and "follows the cart" or "off",
+    BZ.qtyVia or "not set yet", #h > 0 and table.concat(h, ", ") or "none")
+end
