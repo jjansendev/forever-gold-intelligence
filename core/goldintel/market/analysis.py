@@ -8,6 +8,7 @@ UPPER-BOUND estimate. Without ids, only net supply change is available (labelled
 """
 from __future__ import annotations
 
+import json
 import math
 import time
 from collections import defaultdict
@@ -75,6 +76,25 @@ class ItemAnalysis:
 def current_listings(repo: SQLiteRepository, market_id: str, item_key: str, at: int) -> list[Listing]:
     return [Listing(r["unit_buyout"], r["quantity"], r["listing_count"])
             for r in repo.observations(market_id, item_key, at, at + 1) if r["unit_buyout"]]
+
+
+def listings_at_many(repo: SQLiteRepository, market_id: str, keys: list[str], at: int) -> dict[str, list[Listing]]:
+    """current_listings for many items at one snapshot time, in one statement per 500 keys (perf, 2026-12:
+    impact calibration made one query per item). Same rows, same exact units, same order (index order)."""
+    from ..models import exact_unit
+    out: dict[str, list[Listing]] = {k: [] for k in keys}
+    cur = repo.conn.cursor()
+    cur.row_factory = None
+    for i in range(0, len(keys), 500):
+        ch = json.dumps(keys[i:i + 500])
+        for k, unit, stack, q, n in cur.execute(
+                """SELECT item_key, unit_buyout, stack_buyout, quantity, listing_count FROM auction_observation
+                   WHERE market_id=? AND observed_at=? AND item_key IN (SELECT value FROM json_each(?))
+                   ORDER BY item_key, observed_at, obs_id""", (market_id, at, ch)):
+            u = exact_unit(unit, stack, q)
+            if u:
+                out[k].append(Listing(u, q, n))
+    return out
 
 
 DEPTH_SIZES = (5, 20, 100)

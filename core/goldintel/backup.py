@@ -47,6 +47,11 @@ FUTURE_SLACK_MS = 3_600_000                 # a backup named more than this ahea
 PRE_MIGRATE_SKIP_S = 600                    # a backup this recent (e.g. the pre-update one) covers a migration
 DAILY_S = 86_400
 QUICK_CHECK_BUDGET_S = 10.0                 # longer than this at start-up: finish the check in the background
+# quick_check reads ~60 MB/s (1.5 GB: 26 s): a database over this size can't finish in the budget anyway, so it
+# waits only BIG_CHECK_BUDGET_S before the background takes over (perf, 2026-12: every start of a 4.5 GB
+# database waited the full 10 s first). The header, truncation and schema checks still run before the app opens.
+QUICK_CHECK_FULL_BYTES = 500 * 1024 ** 2
+BIG_CHECK_BUDGET_S = 1.0
 HEADER = b"SQLite format 3\x00"
 _NAME = re.compile(r"^(?P<stem>.+)-(?P<ts>\d{8}-\d{6})-(?P<reason>[a-z0-9-]+)\.db$")
 _LOCK = threading.Lock()
@@ -536,6 +541,8 @@ def startup_check(db_path, budget_s: float = QUICK_CHECK_BUDGET_S) -> dict | Non
         conn = sqlite3.connect(str(p), timeout=30)
     except sqlite3.Error as e:
         return {"error": f"can't open the database: {e}", "kind": "open_failed"}
+    if budget_s == QUICK_CHECK_BUDGET_S and p.stat().st_size > QUICK_CHECK_FULL_BYTES:
+        budget_s = BIG_CHECK_BUDGET_S
     t0 = time.monotonic()
     timer = threading.Timer(budget_s, conn.interrupt)
     try:

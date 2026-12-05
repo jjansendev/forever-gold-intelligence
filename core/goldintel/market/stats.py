@@ -40,6 +40,28 @@ def weighted_quantile(values: Sequence[float], weights: Sequence[float], q: floa
     return pairs[-1][0]
 
 
+def _wq_sorted(pairs: list, total: float, q: float) -> float:
+    """weighted_quantile on (value, weight) pairs already sorted (one sort shared by several statistics)."""
+    target, acc = q * total, 0.0
+    for v, w in pairs:
+        acc += w
+        if acc >= target - 1e-12:
+            return v
+    return pairs[-1][0]
+
+
+def _wm_sorted(pairs: list, total: float) -> float:
+    """weighted_median on (value, weight) pairs already sorted."""
+    target, acc = 0.5 * total, 0.0
+    for i, (v, w) in enumerate(pairs):
+        acc += w
+        if acc >= target - 1e-12:
+            if abs(acc - target) <= 1e-12 * max(1.0, total) and i + 1 < len(pairs):
+                return (v + pairs[i + 1][0]) / 2
+            return v
+    return pairs[-1][0]
+
+
 def weighted_median(values: Sequence[float], weights: Sequence[float]) -> float:
     """The one median convention (GB-141): the weighted median, and on an exact even split (the cumulative
     weight reaches half exactly at a value) the midpoint of that value and the next: [10, 20] -> 15, the same
@@ -155,6 +177,8 @@ def snapshot_stats(listings: Sequence[Listing], floor_fraction: float = 0.15,
     units = sum(l.quantity for l in priced)
     n_list = sum(l.listings for l in priced)
     vals, w = [l.unit for l in priced], [l.quantity for l in priced]
+    pairs = sorted(zip(vals, w))          # one sort for p10 and the median (perf: each sorted its own copy)
+    total = sum(q for _, q in pairs)
     rep = split_outliers(priced)
     kept = rep.kept or priced
     reasons: list[str] = []
@@ -179,8 +203,8 @@ def snapshot_stats(listings: Sequence[Listing], floor_fraction: float = 0.15,
         reasons.append(f"{len(rep.high)} abnormally high listing(s) excluded")
     return SnapshotStats(
         units=units, listings=n_list, min_unit=_whole(min(vals)),
-        p10_unit=price_round(weighted_quantile(vals, w, 0.10)),
-        median_unit=round_half_up(weighted_median(vals, w)),
+        p10_unit=price_round(_wq_sorted(pairs, total, 0.10)),
+        median_unit=round_half_up(_wm_sorted(pairs, total)),
         mean_unit=price_round(sum(v * q for v, q in zip(vals, w)) / units),
         max_unit=_whole(max(vals)), market_value=mv,
         outliers_low=len(rep.low), outliers_high=len(rep.high), thin=thin, reasons=tuple(reasons),

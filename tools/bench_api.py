@@ -62,8 +62,21 @@ def main() -> None:
     ap.add_argument("--profile")
     ap.add_argument("--only")
     ap.add_argument("--warm", action="store_true", help="keep the in-process memos between pages")
+    ap.add_argument("--at-latest", action="store_true",
+                    help="run as if now were 30 min after the database's newest observation (an old copy behaves as live)")
     a = ap.parse_args()
+    if a.at_latest:
+        import sqlite3
+        c = sqlite3.connect(a.db)
+        newest = c.execute("SELECT MAX(observed_at) FROM auction_observation").fetchone()[0] or 0
+        c.close()
+        offset = newest / 1000 + 1800 - time.time()
+        real = time.time
+        time.time = lambda: real() + offset            # type: ignore[assignment]
+        print(f"clock moved {offset / 86400:+.1f} days", flush=True)
+    t0 = time.perf_counter()
     app = App(a.db)
+    print(f"{(time.perf_counter() - t0) * 1000:9.0f} ms  (open the database and build the app)", flush=True)
     recipe = first_recipe(app)
     rows = []
     for page in PAGES:

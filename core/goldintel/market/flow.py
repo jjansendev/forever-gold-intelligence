@@ -23,6 +23,7 @@ an estimate of them to its sales). Every row says how many snapshot pairs and da
 from __future__ import annotations
 
 from .history import DAY_MS, epoch_day
+from ..db.repository import bulk_executemany
 from .lifecycle import MAX_GAP_MS
 
 COLS = ["new_units", "new_auctions", "new_low_units", "gone_units", "partial_units", "listed_before",
@@ -41,9 +42,9 @@ def _ref_id(ref) -> int:
 
 
 def _snapshot(repo, batch_id: int) -> dict:
-    return {r["auction_ref"]: (r["item_key"], r["quantity"], r["unit_buyout"])
-            for r in repo.query("SELECT auction_ref, item_key, quantity, unit_buyout FROM auction_observation "
-                                "WHERE batch_id=?", (batch_id,))}
+    """{auction_ref: (item_key, quantity, unit_buyout)}: the demand pairing's read of the same batch (shared)."""
+    from .demand import _snapshot as rows
+    return {ref: v[:3] for ref, v in rows(repo, batch_id).items()}
 
 
 def classify(before: dict, after: dict) -> dict[str, list[int]]:
@@ -101,7 +102,7 @@ def record_flow(repo, batch_id: int) -> str:
     rows = classify(before, after)
     day = epoch_day(b["observed_at"])
     upd = ", ".join(f"{c}={c}+excluded.{c}" for c in COLS) + ", last_listed=excluded.last_listed"
-    repo.conn.executemany(
+    bulk_executemany(repo, 
         f"INSERT INTO supply_flow_daily (market_id, item_key, day, {', '.join(COLS)}, first_listed, last_listed) "
         f"VALUES (?,?,?,{','.join('?' * len(COLS))},?,?) ON CONFLICT(market_id, item_key, day) DO UPDATE SET {upd}",
         [(b["market_id"], k, day, *v[:7], 1, gap, v[5], v[6]) for k, v in rows.items()])

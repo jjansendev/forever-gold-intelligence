@@ -21,6 +21,7 @@ from ..models import exact_row
 DAY_MS = 86_400_000
 ENABLED = [True]                  # tests compare every result with and without it
 CHUNK = 500                       # keys per statement (999 bound variables on older SQLite builds)
+_ROW_COLS = ("source", "observed_at", "quantity", "unit_buyout", "stack_buyout", "listing_count", "confidence", "batch_id")
 PAIR_CHUNK = 400                  # (key, time) pairs per statement
 HISTORY_DAYS = 60                 # HistoryService.summary's window
 DEMAND_DAYS = 14                  # demand.estimate's default window
@@ -141,13 +142,15 @@ class HousePrefetch:
             flat = [x for p in ch for x in p]
             # the newest observation's rows in the index's order (latest_snapshot_time's row, then obs_id);
             # CROSS JOIN keeps the pairs as the outer loop (else SQLite may scan the whole house: 14 s)
-            for r in c.execute(
+            cur = c.cursor()
+            cur.row_factory = None                     # plain tuples: ~2x faster than sqlite3.Row -> dict (perf)
+            for t in cur.execute(
                     f"""SELECT o.item_key, o.source, o.observed_at, o.quantity, o.unit_buyout, o.stack_buyout,
                                o.listing_count, o.confidence, o.batch_id FROM (VALUES {vals}) v
                         CROSS JOIN auction_observation o ON o.market_id=? AND o.item_key=v.column1 AND o.observed_at=v.column2
                         ORDER BY o.item_key, o.obs_id""", (*flat, m)):
-                d = exact_row(dict(r))                 # the exact unit of a stack total (GI-065)
-                self._rows.setdefault(d.pop("item_key"), []).append(d)
+                d = exact_row(dict(zip(_ROW_COLS, t[1:])))   # the exact unit of a stack total (GI-065)
+                self._rows.setdefault(t[0], []).append(d)
             for k, n in c.execute(
                     f"""SELECT v.column1, (SELECT COUNT(DISTINCT o.observed_at) FROM auction_observation o
                         WHERE o.market_id=? AND o.item_key=v.column1 AND o.observed_at>v.column2-? AND o.observed_at<=v.column2)

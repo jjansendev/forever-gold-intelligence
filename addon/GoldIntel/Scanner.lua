@@ -107,7 +107,7 @@ local function finish(state, message)
     -- write how many there were as an 8th field (",n"), only when n > 1. About half the rows of a
     -- full scan are repeats, so this roughly halves the SavedVariables. The app expands them again.
     for idx, n in pairs(current.mult or {}) do current.entries[idx] = current.entries[idx] .. "," .. n end
-    current.seen, current.mult = nil, nil
+    current.seen, current.mult, current.whiteSeen, current.kind = nil, nil, nil, nil   -- not saved
     current.merged = 1                       -- format marker for the app's importer
     current.rows = #current.entries
     current.count = current.listings or #current.entries
@@ -153,11 +153,13 @@ function ns.startScan(auto)
     zone = GetZoneText(), subzone = GetSubZoneText(),
     entries = {}, status = "requesting", rowErrors = 0, skipped = 0, me = UnitName("player"),
     seen = {}, mult = {}, listings = 0,      -- merging identical rows (not saved: cleared in finish)
+    whiteSeen = {},
   }
   timedOut = nil
   local house = ns.detectHouse()
   current.neutral = house.neutral
   current.houseBy = house.by
+  current.kind = house.neutral and "neutral" or ns.data.playerKind()
   if ns.beforeFullScan then ns.beforeFullScan() end
   local ok, err = ns.ahRequest("ReplicateItems", C_AuctionHouse.ReplicateItems)
   if not ok then
@@ -201,7 +203,7 @@ local function readRow(idx, wantLinks)
   buyout, minBid, quality, level = num(buyout) or 0, num(minBid) or 0, num(quality), num(level)
   if buyout > 0 and ns.noteListing then
     local mine = type(owner) == "string" and not ns.isSecret(owner) and owner == current.me
-    ns.noteListing(itemID, buyout / count, mine, current.neutral and "neutral" or nil)
+    ns.noteListing(itemID, buyout / count, mine, current.kind)    -- the house kind, worked out once per scan
   end
   -- item names: take them from the row when present, otherwise load them in the background
   local items = GoldIntelDB.items
@@ -221,7 +223,10 @@ local function readRow(idx, wantLinks)
   -- weapon/armour stats for the app (Gear.lua reads them later, a few per frame; never breaks the row)
   if ns.noteItemLink then
     if link ~= "" then pcall(ns.noteItemLink, link)
-    elseif quality and quality < 2 then pcall(ns.noteItemLink, "item:" .. int(itemID)) end   -- no random suffix below green
+    elseif quality and quality < 2 and not current.whiteSeen[itemID] then   -- no random suffix below green:
+      current.whiteSeen[itemID] = true                                     -- one note per item per scan
+      pcall(ns.noteItemLink, "item:" .. int(itemID))
+    end
   end
   -- compact row: itemID,count,buyoutTotal,minBid,quality,level,itemString
   return table.concat({ int(itemID), int(count), int(buyout), int(minBid),
@@ -229,12 +234,16 @@ local function readRow(idx, wantLinks)
 end
 
 local FRAME_BUDGET_MS = 8      -- keep each frame's work small so the game stays smooth
+local SCAN_CAP = 5000
 local STALL_SECONDS = 15
 
 local function processBatch(i, total)
   if not current then return end
   if not S.ahOpen then return finish("partial", string.format("Auction House closed at row %d of %d", i, total)) end
-  local cap = GoldIntelDB.settings.scanBatch or 500
+  -- rows per frame: the frame budget (8 ms) sets the pace; the cap only bounds a frame on a very fast machine.
+  -- 500 (the old saved default) held fast machines to 500 rows a frame (perf, 2026-12).
+  local cap = GoldIntelDB.settings.scanBatch
+  if not cap or cap == 500 then cap = SCAN_CAP end
   local wantLinks = ns.features.auctionLinks
   local clock = debugprofilestop
   local t0 = clock and clock() or 0
@@ -295,7 +304,8 @@ local function acceptLate()
   end
   current = { id = tostring(old.id) .. "-late", t = old.t, mode = old.mode, faction = old.faction, zone = old.zone,
               subzone = old.subzone, me = old.me, neutral = old.neutral, houseBy = old.houseBy, late = true,
-              entries = {}, status = "requesting", rowErrors = 0, skipped = 0, seen = {}, mult = {}, listings = 0 }
+              entries = {}, status = "requesting", rowErrors = 0, skipped = 0, seen = {}, mult = {}, listings = 0,
+              whiteSeen = {}, kind = old.neutral and "neutral" or ns.data.playerKind() }
   setState("requesting", "A late answer from the server: reading it…")
   return true
 end

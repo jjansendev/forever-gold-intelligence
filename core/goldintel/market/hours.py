@@ -23,6 +23,7 @@ best-to-worst spread must beat 99% of the shuffled ones, with 5+ days behind bot
 """
 from __future__ import annotations
 
+from ..db.repository import bulk_executemany
 import datetime as _dt
 import math
 import random
@@ -113,7 +114,7 @@ def record_batch(repo, batch_id: int, *, commit: bool = True) -> str:
                 m[slot], u[slot] = mv, units
             n[slot] = min(255, c + 1)
             out.append((b["market_id"], day, k, _I.pack(*m), _U.pack(*u), _B.pack(*n)))
-        repo.conn.executemany(
+        bulk_executemany(repo, 
             "INSERT INTO price_hourly (market_id, day, item_key, mv, units, snaps) VALUES (?,?,?,?,?,?) "
             "ON CONFLICT(market_id, day, item_key) DO UPDATE SET mv=excluded.mv, units=excluded.units, snaps=excluded.snaps",
             out)
@@ -161,7 +162,7 @@ def add_pair_sales(repo, market_id: str, batch_id: int, t_a: int, t_b: int, rows
                     s[slot] += float(v[0]) * share
                     c[slot] = min(60, c[slot] + minutes)
                 upd.append((_F.pack(*s), _H.pack(*c), market_id, day, k))
-            repo.conn.executemany("UPDATE price_hourly SET sales=?, cover=? WHERE market_id=? AND day=? AND item_key=?", upd)
+            bulk_executemany(repo, "UPDATE price_hourly SET sales=?, cover=? WHERE market_id=? AND day=? AND item_key=?", upd)
             n += len(upd)
     return n
 

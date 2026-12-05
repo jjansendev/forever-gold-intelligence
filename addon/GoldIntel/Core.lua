@@ -4,7 +4,7 @@
 -- press, one per press (Press.lua); nothing runs on a timer.
 local ADDON, ns = ...
 ns.ADDON = ADDON          -- the addon's folder name as WoW loaded it (GB-087: never assume "GoldIntel")
-ns.VERSION = "0.16.0"
+ns.VERSION = "0.16.1"
 -- SavedVariables export schema (the app's importer reads 1 and 2):
 --   2: mail records carry k (occurrence in one mailbox pass), owned-auction lines a unit price, and
 --      scans stay until the app acknowledged them.
@@ -221,7 +221,7 @@ ns.on("ADDON_LOADED", function(_, name)
   T("scans")                         -- AH scans (compact entry strings)
   T("sessions")                      -- farming sessions
   T("diagnostics")
-  T("settings", { scanBatch = 500 })
+  T("settings", {})
   -- other account-wide tables the modules read with `or {}` / `if db.x then`: a scalar there is damage
   for _, k in ipairs({ "durations", "cartBought", "cartAdd", "cartGone", "positions", "deposits", "errors", "tabReq" }) do
     if db[k] ~= nil then T(k) end

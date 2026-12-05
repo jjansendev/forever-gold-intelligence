@@ -290,7 +290,30 @@ def _watch(repo) -> None:
         repo.conn.set_trace_callback(trace)
     except Exception:  # noqa: BLE001
         return
+    repo._trace_cb = trace
     _OPEN.add(repo)
+
+
+def bulk_executemany(repo, sql: str, rows) -> None:
+    """executemany without the write watch's trace on every row (perf, 2026-12: SQLite expanded each row's SQL
+    for the callback; a 172k-row snapshot spent seconds there). Only inside a write the watch has already seen
+    (repo._wstart set), so it still knows a write is holding the lock; otherwise a plain executemany."""
+    cb = getattr(repo, "_trace_cb", None)
+    if cb is None:
+        repo.conn.executemany(sql, rows)
+        return
+    rows = rows if isinstance(rows, list) else list(rows)
+    if not rows:
+        return
+    w = getattr(repo, "_wstart", None)
+    if w is None or w[4] != "write":
+        repo.conn.execute(sql, rows[0])                 # traced: the watch sees the write start
+        rows = rows[1:]
+    repo.conn.set_trace_callback(None)
+    try:
+        repo.conn.executemany(sql, rows)
+    finally:
+        repo.conn.set_trace_callback(cb)
 
 
 def lock_holders(min_s: float = LOCK_WARN_S, *, waiting: bool = False) -> list[dict]:
@@ -845,7 +868,7 @@ class SQLiteRepository(AppRepoMixin):
         return BatchResult(batch_id, accepted, len(rejections), dup, False, status, rejections)
 
     def _insert_ignore(self, rows: list[tuple]) -> None:
-        self.conn.executemany(
+        bulk_executemany(self, 
             """INSERT OR IGNORE INTO auction_observation (batch_id, source, market_id, item_key, item_id,
                  item_level, auction_ref, quantity, unit_buyout, stack_buyout, bid, time_left,
                  listing_count, observed_at, confidence) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",

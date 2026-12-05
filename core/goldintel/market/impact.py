@@ -71,7 +71,7 @@ def calibrate(repo, market_id: str, now: int, demand: dict | None = None) -> dic
 
 
 def _calibrate(repo, market_id: str, now: int, demand: dict | None) -> dict:
-    from .analysis import current_listings
+    from .analysis import listings_at_many
     from . import demand as dm
     if demand is None:                   # only the rate ranks and sizes here: no 80% ranges needed (perf)
         # only items selling >= 1 a day are candidates: the rest need no rate (min_rate, GB-048)
@@ -83,9 +83,10 @@ def _calibrate(repo, market_id: str, now: int, demand: dict | None) -> dict:
     at = batch["t"] if batch else None
     ks, items = [], 0
     if at:
+        book = listings_at_many(repo, market_id, [k for k, _e in cands], at)   # one statement, not one per item
         for key, e in cands:
             v = e["units_per_day"]
-            ls = sorted((l for l in current_listings(repo, market_id, key, at) if l.unit), key=lambda l: l.unit)
+            ls = sorted((l for l in book[key] if l.unit), key=lambda l: l.unit)
             if len(ls) < 3:
                 continue
             used = False

@@ -23,6 +23,7 @@ from __future__ import annotations
 import functools
 import math
 
+from ..db.repository import bulk_executemany
 from ..db.repository import SQLiteRepository
 from .history import DAY_MS, epoch_day
 from .lifecycle import FIELDS, classify_pair
@@ -31,6 +32,7 @@ log = logging.getLogger("goldintel.market.demand")
 
 DECAY = 0.85                 # per day: half-life ~4 days
 PRIOR_A, PRIOR_B = 0.1, 0.1  # weak prior: about 1 buy a day, worth ~2.4 h of evidence
+NO_SALE_CEILING = 0.91       # an item with no sale seen and 30+ min per day of coverage stays under this (rates_market)
 Z80 = 1.2816
 DEFAULT_SHARE = 0.25         # share of a house's sales you're assumed to win until your own sales say otherwise
 
@@ -100,9 +102,22 @@ def share(d: dict | None) -> float:
 
 
 def _snapshot(repo: SQLiteRepository, batch_id: int) -> dict:
-    return {r["auction_ref"]: (r["item_key"], r["quantity"], r["unit_buyout"], r["time_left"])
-            for r in repo.query("SELECT auction_ref, item_key, quantity, unit_buyout, time_left "
-                                "FROM auction_observation WHERE batch_id=?", (batch_id,))}
+    """{auction_ref: (item_key, quantity, unit_buyout, time_left)} of one batch. A batch's rows never change once
+    written, so the last two read are kept on the connection: demand and supply flow (market/flow.py) pair the
+    same two snapshots right after an import, and read each once instead of twice (perf, 2026-12)."""
+    memo = repo.__dict__.setdefault("_snapshot_memo", {})
+    hit = memo.get(batch_id)
+    if hit is not None:
+        return hit
+    cur = repo.conn.cursor()
+    cur.row_factory = None
+    snap = {ref: (key, q, unit, tl) for ref, key, q, unit, tl in cur.execute(
+        "SELECT auction_ref, item_key, quantity, unit_buyout, time_left FROM auction_observation WHERE batch_id=?",
+        (batch_id,))}
+    while len(memo) >= 2:
+        memo.pop(next(iter(memo)))
+    memo[batch_id] = snap
+    return snap
 
 
 def add_rows(repo: SQLiteRepository, market_id: str, day: int, source: str, rows: dict, replace: bool = False) -> None:
@@ -115,7 +130,7 @@ def add_rows(repo: SQLiteRepository, market_id: str, day: int, source: str, rows
         sql = (f"INSERT INTO demand2_daily (market_id, item_key, day, source, {cols}) "
                f"VALUES (?,?,?,?,{','.join('?' * len(FIELDS))}) "
                f"ON CONFLICT(market_id, item_key, day, source) DO UPDATE SET {upd}")
-    repo.conn.executemany(sql, [(market_id, k, day, source, *v) for k, v in rows.items()])
+    bulk_executemany(repo, sql, [(market_id, k, day, source, *v) for k, v in rows.items()])
 
 
 def _mark(repo: SQLiteRepository, batch_id: int, prev: int, outcome: str) -> str:
@@ -364,8 +379,20 @@ def rates_market(repo: SQLiteRepository, market_id: str, now: int, days: int = 1
     posterior mean s*a/b, so those need no quantile: GB-048, most of a house's items)."""
     today = epoch_day(now)
     by: dict[str, list] = {}
-    for r in repo.query(f"""SELECT item_key, day, source, {', '.join(FIELDS)} FROM demand2_daily
-                            WHERE market_id=? AND day BETWEEN ? AND ?""", (market_id, today - days, today)):
+    # Perf (2026-12): most of a house's items had no sale seen. With min_rate >= NO_SALE_CEILING such an item
+    # can't reach it, so the database leaves it out (exact, not an estimate): with every row's sales_est 0 the
+    # posterior is a = PRIOR_A*D0, b = PRIOR_A*D0 + sum(w*span*D), so the rate <= PRIOR_A/(PRIOR_A + sum(w*span_d)).
+    # Every row with pairs > 0 has w >= 0.5, and every row's span >= 30 min, so the rate <= 0.1/(0.1+0.0104) =
+    # 0.906 < NO_SALE_CEILING. Rows with pairs = 0 (w = 0) or a shorter span keep the item in.
+    skip_quiet = min_rate is not None and min_rate >= NO_SALE_CEILING
+    sql = f"""SELECT item_key, day, source, {', '.join(FIELDS)} FROM demand2_daily
+              WHERE market_id=? AND day BETWEEN ? AND ?"""
+    args: tuple = (market_id, today - days, today)
+    if skip_quiet:
+        sql += """ AND item_key IN (SELECT item_key FROM demand2_daily WHERE market_id=? AND day BETWEEN ? AND ?
+                                    GROUP BY item_key HAVING MAX(sales_est) > 0 OR MIN(pairs) = 0 OR MIN(span_ms) < 1800000)"""
+        args += (market_id, today - days, today)
+    for r in repo.query(sql, args):
         by.setdefault(r["item_key"], []).append(r)
     out = {}
     for k, rows in by.items():

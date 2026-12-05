@@ -23,6 +23,7 @@ last and hidden behind a toggle on the Flipping page, and it raises no alerts.
 """
 from __future__ import annotations
 
+import json
 import math
 import statistics
 from collections import defaultdict
@@ -284,8 +285,12 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
         b = first + ((d - first) // CANDIDATE_BLOCK_DAYS) * CANDIDATE_BLOCK_DAYS
         return key in pool_of.get(b, ())
     series: dict[str, dict[int, int]] = defaultdict(dict)
+    # only the candidates' rows (perf: the house's every item was read and filtered here; json_each keeps it
+    # one statement whatever the number of keys)
+    kj = json.dumps(sorted(keys))
     for r in repo.query("SELECT item_key, day, market_value v FROM price_daily WHERE market_id=? AND day>=? "
-                        "AND market_value>0", (market_id, today - REPLAY_DAYS - 30)):
+                        "AND market_value>0 AND item_key IN (SELECT value FROM json_each(?))",
+                        (market_id, today - REPLAY_DAYS - 30, kj)):
         if r["item_key"] in keys:
             series[r["item_key"]][r["day"]] = r["v"]
     # demand evidence the live engine requires (GI-013): estimated sales in the days before the signal
@@ -293,7 +298,8 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
     cover: dict[str, dict[int, tuple[float, int]]] = defaultdict(dict)    # day -> (hours paired, pairs)
     try:
         for r in repo.query("SELECT item_key, day, SUM(sales_est) s, SUM(span_ms) sp, SUM(pairs) n FROM demand2_daily "
-                            "WHERE market_id=? AND day>=? GROUP BY item_key, day", (market_id, today - REPLAY_DAYS - 30)):
+                            "WHERE market_id=? AND day>=? AND item_key IN (SELECT value FROM json_each(?)) "
+                            "GROUP BY item_key, day", (market_id, today - REPLAY_DAYS - 30, kj)):
             if r["item_key"] in keys:
                 if r["s"]:
                     sold[r["item_key"]][r["day"]] = r["s"]
@@ -303,7 +309,8 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
     thin_by: dict[tuple[str, int], bool] = {}
     snaps_by: dict[tuple[str, int], tuple[int, str]] = {}
     for r in repo.query("SELECT item_key, day, listings, units_listed, snapshots, sources FROM price_daily "
-                        "WHERE market_id=? AND day>=?", (market_id, today - REPLAY_DAYS - 30)):
+                        "WHERE market_id=? AND day>=? AND item_key IN (SELECT value FROM json_each(?))",
+                        (market_id, today - REPLAY_DAYS - 30, kj)):
         if r["item_key"] in keys:
             thin_by[(r["item_key"], r["day"])] = (r["units_listed"] or 0) < 5 or (r["listings"] or 0) < 3
             snaps_by[(r["item_key"], r["day"])] = (r["snapshots"] or 1, (r["sources"] or "").split(",")[0])
