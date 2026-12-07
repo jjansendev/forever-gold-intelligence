@@ -456,7 +456,9 @@ end
 -- add to the cart in game; it goes to the app with your next save. at: the house to buy at (default here).
 -- An item already in the cart for that house changes that line (the app's line too: GB-025 for every line,
 -- TAB-PAR-004/005, TAB-GAMEA-007) and says so (TAB-GAMEB-012); a new line is added otherwise.
-function ns.cartAddLocal(id, qty, max, at)
+-- group: what the line is for (CART_GROUPS key, default "item" = Picked by hand); sell: the planned sell price;
+-- to: where it is sold (a house kind, or "vendor"; a cross line needs the other house)
+function ns.cartAddLocal(id, qty, max, at, group, sell, to)
   GoldIntelDB.cartAdd = GoldIntelDB.cartAdd or {}
   local here = D.currentKind()
   at = at or here
@@ -484,11 +486,14 @@ function ns.cartAddLocal(id, qty, max, at)
   end
   local k = "g" .. tostring(ns.now()) .. tostring(id)
   if cartGone() and cartGone()[k] then k = k .. "b" end     -- removed and added again within a second
-  local c = { k = k, id = id, q = qty, max = max, at = at, to = "",
-              g = "item", w = "added in game" }
+  local g = (type(group) == "string" and CART_GROUPS[group]) and group or "item"
+  local c = { k = k, id = id, q = qty, max = max, at = at, to = (g ~= "item" and type(to) == "string") and to or "",
+              g = g, w = g == "item" and "added in game" or (CART_GROUPS[g] .. ", added in game"),
+              s = (type(sell) == "number" and sell > 0) and math.floor(sell) or nil }
   table.insert(GoldIntelDB.cartAdd, c)
   if ns.markDirty then pcall(ns.markDirty, "cart") end     -- unsaved until the next save (TAB-GAMEB-002)
-  ns.print(string.format("Added %dx %s to your cart%s (up to %s each). It goes to the app with your next save.", c.q, ns.itemName(id), where, ns.money(max)))
+  ns.print(string.format("Added %dx %s to your cart%s (up to %s each%s). It goes to the app with your next save.", c.q, ns.itemName(id), where, ns.money(max),
+    g ~= "item" and (", " .. string.lower(CART_GROUPS[g])) or ""))
   ns.emit("AHPANEL")
   return c
 end
@@ -581,6 +586,29 @@ function ns.cartNoteBought(id, qty, sx)
     end
   end
 end
+-- Units of an item bought on "To disenchant" cart lines that this character hasn't disenchanted yet (its
+-- Disenchant Tracker records of that item): the Sell tab holds them back, tooltips and the cart say so.
+function ns.deReserved(id)
+  local bought = 0
+  for _, c in ipairs(cartList()) do
+    if c.id == id and c.g == "disenchant" then bought = bought + boughtOf(c.k) end
+  end
+  if bought <= 0 then return 0 end
+  local done = 0
+  local ch = ns.char and ns.char()
+  for _, r in ipairs(type(ch) == "table" and type(ch.disenchants) == "table" and ch.disenchants or {}) do
+    if type(r) == "table" and r.id == id then done = done + 1 end
+  end
+  return math.max(0, bought - done)
+end
+-- the purpose of an item's cart line here (the first line's group label), or nil
+function ns.cartPurpose(id)
+  for _, c in ipairs(cartList()) do
+    if c.id == id and CART_GROUPS[c.g] then return c.g, CART_GROUPS[c.g] end
+  end
+end
+ns.CART_GROUPS = CART_GROUPS
+
 ns.on("PLAYER_LOGIN", function()
   -- in-game additions the app now sends back are the app's again
   if GoldIntelDB.cartAdd and D.ok() and (type(GoldIntelData.cart) == "table" or type(GoldIntelData.cartDone) == "table") then
@@ -1116,11 +1144,13 @@ local function rowsFor(which)
   elseif which == "Sell" then
     for _, r in ipairs(ns.sellRows()) do
       local p = r.plan
-      local right = p.action == "post" and ("post " .. ns.money(p.price) .. (r.fresh and "" or " ?")) or "hold"
+      local right = p.action == "post" and ("post " .. ns.money(p.price) .. (r.fresh and "" or " ?"))
+        or (p.action == "disenchant" and "to disenchant" or "hold")
       out[#out + 1] = { id = r.id, link = r.link, left = r.qty .. "x " .. ns.itemName(r.id), right = right, sell = true, postable = p.action == "post" and not r.skipped,
                         price = p.price, profit = p.action == "post" and (p.price or 0) * r.qty or nil,
                         color = (p.action ~= "post" or r.skipped) and ns.ui.C.muted or nil,
-                        note = p.why .. (r.fresh and "" or " (price not checked in the last 2 minutes: Post next searches it first)")
+                        note = p.why .. ((r.fresh or p.action ~= "post") and "" or " (price not checked in the last 2 minutes: Post next searches it first)")
+                          .. ((r.de or 0) > 0 and p.action == "post" and (" " .. r.de .. " more are held back: bought to disenchant (your cart).") or "")
                           .. (r.skipped and ". Skipped this visit." or "") }
     end
   elseif which == "Mine" then
@@ -1434,7 +1464,8 @@ function BZ.lines()
   if left <= 0 then
     l1 = ns.ui.hex(C.good) .. "Cart: all " .. (c.q or 0) .. " " .. name .. " bought.|r " .. ns.ui.hex(C.bad) .. "Anything more is over your cart.|r"
   else
-    l1 = string.format("Cart: buy %s%d|r more %s (%d of %d bought) · up to %s each", ns.ui.hex(C.gold), left, name, bought, c.q or 0, ns.money(c.max or 0))
+    l1 = string.format("Cart: buy %s%d|r more %s%s (%d of %d bought) · up to %s each", ns.ui.hex(C.gold), left, name,
+      c.g == "disenchant" and (" " .. ns.ui.hex(C.gold) .. "to disenchant|r") or "", bought, c.q or 0, ns.money(c.max or 0))
   end
   local l2
   local r = A.results and A.results[c.id]

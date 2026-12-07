@@ -57,7 +57,7 @@ local function addToCart(id, q, max)
   -- what the cart already plans for it here: the app's line too, after a /reload (TAB-PAR-005)
   local line = ns.cartLineFor and ns.cartLineFor(id, ns.data.currentKind())
   local have = line and line.q or 0
-  ns.cartAddLocal(id, have + q, max)
+  ns.cartAddLocal(id, have + q, max, nil, "craft")      -- labelled Crafting materials, in game and in the app
 end
 
 local function openRecipe(r)

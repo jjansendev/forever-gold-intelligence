@@ -62,6 +62,13 @@ timer or event). Idling at the AH sends nothing. The same goes for the rest:
   Options → "...including the profit if you buy the listing under the mouse". Read from the row's own data; nothing
   is clicked or sent.
 
+## Cart lines and what they're for
+Every cart line keeps its purpose (the app's group): lines you add in game from the Deals tab, the Craft tab
+(Crafting materials) or a guided session (the board's kind) are labelled the same way in game and in the app.
+A **To disenchant** line: the strip under Blizzard's window says "to disenchant", the item's tooltip says "Your
+cart: to disenchant", and the units you bought on it are held back on the Sell tab (Post next never posts them)
+until your Disenchant Tracker records that many disenchants of that item.
+
 ## Scanner
 - Open the Auction House and click **Scan available** (the Gold Intel button beside the AH) or **Start full scan** on the Scan page. One press, one scan.
 - The full scan uses `ReplicateItems`. On Mainline that call allows one scan per 15 minutes per account, so the addon tracks your last successful scan and shows a countdown. The Forever throttle hasn't been verified; diagnostics will reveal it.

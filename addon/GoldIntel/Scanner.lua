@@ -153,7 +153,7 @@ function ns.startScan(auto)
     zone = GetZoneText(), subzone = GetSubZoneText(),
     entries = {}, status = "requesting", rowErrors = 0, skipped = 0, me = UnitName("player"),
     seen = {}, mult = {}, listings = 0,      -- merging identical rows (not saved: cleared in finish)
-    whiteSeen = {},
+    whiteSeen = {}, refreshBefore = ns.now() - (ns.CATALOG_REFRESH_S or 86400),
   }
   timedOut = nil
   local house = ns.detectHouse()
@@ -207,12 +207,15 @@ local function readRow(idx, wantLinks)
   end
   -- item names: take them from the row when present, otherwise load them in the background
   local items = GoldIntelDB.items
-  if not (items[itemID] and items[itemID].name) then
+  local ce = items[itemID]
+  if not (ce and ce.name) then
     if hasAll == true and type(name) == "string" and not ns.isSecret(name) then
       items[itemID] = { name = name, q = quality, t = ns.now() }
     else
       ns.queueName(itemID)
     end
+  elseif (ce.t or 0) < (current.refreshBefore or 0) then
+    ns.queueName(itemID)               -- read again: a vendor price can change in a hotfix (Collectors.lua)
   end
   local link = ""
   -- links (for random-suffix variants) only for uncommon+ rows whose data is loaded
@@ -305,7 +308,8 @@ local function acceptLate()
   current = { id = tostring(old.id) .. "-late", t = old.t, mode = old.mode, faction = old.faction, zone = old.zone,
               subzone = old.subzone, me = old.me, neutral = old.neutral, houseBy = old.houseBy, late = true,
               entries = {}, status = "requesting", rowErrors = 0, skipped = 0, seen = {}, mult = {}, listings = 0,
-              whiteSeen = {}, kind = old.neutral and "neutral" or ns.data.playerKind() }
+              whiteSeen = {}, refreshBefore = ns.now() - (ns.CATALOG_REFRESH_S or 86400),
+              kind = old.neutral and "neutral" or ns.data.playerKind() }
   setState("requesting", "A late answer from the server: reading it…")
   return true
 end

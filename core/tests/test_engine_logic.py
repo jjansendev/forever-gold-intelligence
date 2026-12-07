@@ -253,8 +253,9 @@ def _vendor_market(age_ms: int, prices: dict):
     repo = SQLiteRepository()
     repo.upsert_market(canonical_market("us", "pvp", "horde"))
     for iid, (vend, _) in prices.items():
-        repo.conn.execute("INSERT INTO item (item_id, name, vendor_sell, source, updated_at) VALUES (?,?,?,?,0)",
-                          (iid, f"item {iid}", vend, "test"))
+        # the vendor price as your client reports it (market/vendor_check.py: only those are traded)
+        repo.conn.execute("INSERT INTO item (item_id, name, vendor_sell, source, verification, updated_at) "
+                          "VALUES (?,?,?,'addon','confirmed',?)", (iid, f"item {iid}", vend, NOW))
     obs = [{"item_id": iid, "quantity": 2, "unit_buyout": unit, "auction_ref": f"a{iid}"} for iid, (_, unit) in prices.items()]
     IngestService(repo, clock=lambda: NOW).import_bytes(
         "addon", json.dumps({"observed_at": NOW - age_ms, "complete": True, "observations": obs}).encode(),

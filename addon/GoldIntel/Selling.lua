@@ -252,13 +252,21 @@ function ns.sellRows()
     if e or A.others[id] or A.results[id] then
       local rule = ns.ruleFor(id)
       local qty = b.have - (rule.keep or 0)
+      -- bought to disenchant (a "To disenchant" cart line): never posted (TAB: cart purpose)
+      local de = ns.deReserved and math.min(math.max(0, qty), ns.deReserved(id)) or 0
+      qty = qty - de
       if rule.cap and rule.cap > 0 then qty = math.min(qty, rule.cap - (S.posted[id] or 0) - ns.pendingPostQty(id)) end
+      if qty <= 0 and de > 0 then
+        rows[#rows + 1] = { id = id, qty = de, have = b.have, de = de, link = b.link, value = 0, fresh = true,
+                            plan = { action = "disenchant", rule = rule,
+                                     why = "Bought to disenchant (your cart's To disenchant line): not posted. Disenchant it; the tracker counts it" } }
+      end
       if qty > 0 then
         local lowest, age = ns.postLowest(id, rule)
         local p = ns.sellPrice(id, lowest)
         local fresh = age and age <= FRESH
         rows[#rows + 1] = { id = id, qty = qty, have = b.have, plan = p, fresh = fresh, skipped = S.skipped[id], link = b.link,
-                            value = (p.price or 0) * qty }
+                            value = (p.price or 0) * qty, de = de > 0 and de or nil }
       end
     end
   end
@@ -899,6 +907,9 @@ end)
 local GUIDE_STEPS = 8
 local GUIDE_LETTER = { neutral = "n", alliance = "a", horde = "h" }
 local GUIDE_KINDS = { f = true, x = true, d = true, a = true, s = true, u = true }
+-- the board's kind -> the cart group the line is labelled with in game and in the app
+local GUIDE_GROUP = { f = "flip", x = "cross", d = "disenchant", a = "vendor", s = "swing", u = "shuffle" }
+local GUIDE_TO = { n = "neutral", a = "alliance", h = "horde" }
 
 local function guideBought(k) return (type(GoldIntelDB.cartBought) == "table" and GoldIntelDB.cartBought[k]) or 0 end
 local function guideLine(k)
@@ -914,7 +925,8 @@ function ns.guidePlan(here)
     if #out >= GUIDE_STEPS then break end
     if type(o) == "table" and type(o.id) == "number" and o.at == GUIDE_LETTER[here] and GUIDE_KINDS[o.k]
         and type(o.b) == "number" and o.b > 0 and type(o.q) == "number" and o.q >= 1 then
-      out[#out + 1] = { id = o.id, q = math.floor(o.q), b = o.b, p = tonumber(o.p) or 0, pl = tostring(o.pl or ""), n = o.n }
+      out[#out + 1] = { id = o.id, q = math.floor(o.q), b = o.b, p = tonumber(o.p) or 0, pl = tostring(o.pl or ""), n = o.n,
+                        g = GUIDE_GROUP[o.k], to = o.k == "a" and "vendor" or (o.k == "d" and "" or GUIDE_TO[o.to or ""] or "") }
     end
   end
   return out
@@ -930,7 +942,7 @@ function ns.guideStart(here)
   local steps = {}
   for _, st in ipairs(plan) do
     local c = ns.cartLineFor(st.id, here)
-    if not c then c = ns.cartAddLocal(st.id, st.q, st.b, here) end
+    if not c then c = ns.cartAddLocal(st.id, st.q, st.b, here, st.g, nil, st.to) end
     if c and c.k then
       st.k, st.b0 = c.k, guideBought(c.k)
       steps[#steps + 1] = st

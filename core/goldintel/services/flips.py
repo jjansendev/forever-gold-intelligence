@@ -693,7 +693,8 @@ class FlipsMixin(ServicesPart):
         last = self.repo.one("""SELECT batch_id, observed_at FROM ingest_batch WHERE market_id=? AND complete=1
                                 AND scope='all' AND status='ok' AND source!='ahfyi' ORDER BY observed_at DESC LIMIT 1""",
                              (market_id,))
-        to_vendor = []
+        to_vendor: list[dict] = []
+        doubtful: list[dict] = []
         from ..market.history import NEWEST_SCAN_MAX_MS
         now = self.clock()
         scan_age_h = round((now - last["observed_at"]) / 3_600_000, 1) if last else None
@@ -730,9 +731,16 @@ class FlipsMixin(ServicesPart):
             for a in agg.values():
                 a["profit"] = a["units"] * a["vendor_sell"] - a["cost"]
                 a["roi"] = round(a["profit"] / a["cost"], 3) if a["cost"] else None
-            to_vendor = sorted(agg.values(), key=lambda a: -a["profit"])[:limit]
+            ranked = sorted(agg.values(), key=lambda a: -a["profit"])
+            from ..market.vendor_check import check as vendor_check
+            vendor_check(self.repo, market_id, ranked, now)
+            # a vendor price in doubt (not confirmed by your client, or the market says otherwise) is no trade:
+            # shown apart, never in Opportunities, alerts, the briefing or the game's list
+            doubtful = [a for a in ranked if a.get("vendor_doubt")][:limit]
+            to_vendor = [a for a in ranked if not a.get("vendor_doubt")][:limit]
             _trust_rows(TrustModel(self.repo, self.h, market_id, self.clock()), to_vendor, buy="item_id")
         return {"vendor_to_ah": to_ah, "vendor_to_ah_skipped": skipped, "ah_to_vendor": to_vendor,
+                "ah_to_vendor_doubtful": doubtful,
                 "scan_at": last["observed_at"] if last else None, "scan_age_h": scan_age_h, "scan_stale": stale,
                 "ah_to_vendor_min": {"copper": AH_TO_VENDOR_MIN_C, "roi": AH_TO_VENDOR_MIN_ROI},
                 **({"ah_to_vendor_note": f"your latest full scan is {scan_age_h} h old (over "

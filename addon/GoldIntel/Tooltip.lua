@@ -131,6 +131,17 @@ function ns.tooltipLines(itemID, stack, link)
       .. (v.days or 0) .. " day" .. (v.days == 1 and "" or "s") .. ")") or "")
       .. ((v.age or 0) > 0 and ("  " .. D.BADGE_WARN .. v.age .. "d old|r") or "") })
   end
+  if ns.cartPurpose then
+    local g, label = ns.cartPurpose(itemID)
+    if g == "disenchant" then
+      if #lines == 0 then table.insert(lines, { "Gold Intel", "", header = true }) end
+      local held = ns.deReserved and ns.deReserved(itemID) or 0
+      table.insert(lines, { "Your cart", D.BADGE_WARN .. "to disenchant|r" .. (held > 0 and (" (" .. held .. " bought, not posted)") or "") })
+    elseif g and label then
+      if #lines == 0 then table.insert(lines, { "Gold Intel", "", header = true }) end
+      table.insert(lines, { "Your cart", label })
+    end
+  end
   if s.tooltipVendor then
     local vb = D.vendorBuy(itemID)
     if vb then

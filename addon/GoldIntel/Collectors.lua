@@ -13,15 +13,29 @@ end
 
 -- Returns true when the item is (now) named in the catalogue. If the client doesn't have the
 -- item cached yet, GetItemInfo starts loading it and GET_ITEM_INFO_RECEIVED fires later.
+-- An entry is read again once it is CATALOG_REFRESH_S old: the game can change an item's vendor price in a
+-- hotfix (2026-12: Lich's Index Finger went from 2g 50s to 50s), and the app trusts the newest reading.
+-- `t` is when the client last said it. A changed vendor price keeps the old one as `sellWas` (and when, `sellWasT`).
+local CATALOG_REFRESH_S = 86400
+ns.CATALOG_REFRESH_S = CATALOG_REFRESH_S
+local function stale(e) return not e.t or ns.now() - e.t >= CATALOG_REFRESH_S end
+ns.catalogStale = function(id) local e = GoldIntelDB.items[id]; return e ~= nil and e.name ~= nil and stale(e) end
+
 function ns.catalogItem(itemID)
   if not itemID or ns.isSecret(itemID) then return false end
   local items = GoldIntelDB.items
   local e = items[itemID]
-  if e and e.name and e.sell then return true end
+  if e and e.name and e.sell and not stale(e) then return true end
   local name, quality, ilvl, req, stack, sell, cls, sub = getItemInfo(itemID)
   if type(name) == "string" and not ns.isSecret(name) then
-    items[itemID] = { name = name, q = quality, ilvl = ilvl, req = req, stack = stack, sell = sell,
-                      cls = cls, sub = sub, t = ns.now() }
+    local n = { name = name, q = quality, ilvl = ilvl, req = req, stack = stack, sell = sell,
+                cls = cls, sub = sub, t = ns.now() }
+    if e and type(e.sell) == "number" and type(sell) == "number" and not ns.isSecret(sell) and e.sell ~= sell then
+      n.sellWas, n.sellWasT = e.sell, e.t
+    elseif e then
+      n.sellWas, n.sellWasT = e.sellWas, e.sellWasT
+    end
+    items[itemID] = n
     return true
   end
   return e and e.name and true or false
@@ -62,7 +76,7 @@ end
 function ns.queueName(id)
   if not id or queued[id] or pending[id] then return end
   local e = GoldIntelDB.items[id]
-  if e and e.name then return end
+  if e and e.name and not stale(e) then return end
   queued[id] = true
   table.insert(nameQueue, id)
   if not ticker then lastAnswerAt = GetTime(); ticker = C_Timer.NewTicker(TICK, tick) end

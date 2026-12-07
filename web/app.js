@@ -4547,7 +4547,18 @@ route("vendorflips", "Vendor Flips", async () => {
         { key: "cart", label: "", render: (r) => Cart.button({ group: "vendor", id: r.item_id, name: r.name, q: r.units, max: Math.ceil(r.max_unit), from: houseOf(state.market), to: "vendor", sell: r.vendor_sell }) }],
         d.ah_to_vendor, { id: "tovendor", trust: true, sort: { key: "profit", asc: false },
           // a stale scan isn't searched at all (TAB-APPB-017): don't say "nothing listed"
-          empty: d.scan_stale ? "Not checked: " + (d.ah_to_vendor_note || "your latest full scan is too old") + "." : !d.scan_at ? "Needs a full scan of this house." : "Nothing listed below vendor price in the latest scan." })),
+          empty: d.scan_stale ? "Not checked: " + (d.ah_to_vendor_note || "your latest full scan is too old") + "." : !d.scan_at ? "Needs a full scan of this house." : "Nothing listed below vendor price in the latest scan." }),
+      (d.ah_to_vendor_doubtful || []).length ? h("div", {},
+        h("h4", {}, "Vendor price in doubt (not offered as trades)"),
+        h("p", { class: "note" }, "These look like AH → vendor flips only if the vendor price below is right. Each says why it's in doubt. Check the price at a vendor in game, then save: once your client confirms it, the row moves back up (or drops out if the vendor pays less)."),
+        table([
+          { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_id }, qname(r.name, r.quality, String(r.item_id))) },
+          { key: "units", label: "Units", num: true },
+          { key: "cheapest", label: "Cheapest", num: true, render: (r) => money(r.cheapest) },
+          { key: "vendor_sell", label: "Vendor price on file", num: true, render: (r) => h("span", { title: r.vendor_basis === "client" ? "from your WoW client" : "from the game files" }, money(r.vendor_sell)) },
+          { key: "vendor_checked_at", label: "Client confirmed", render: (r) => r.vendor_checked_at ? age(r.vendor_checked_at) : "never" },
+          { key: "vendor_doubt", label: "Why in doubt", render: (r) => h("span", { class: "sub warn", style: { whiteSpace: "normal" } }, r.vendor_doubt) }],
+          d.ah_to_vendor_doubtful, { id: "tovendor-doubt", sort: { key: "units", asc: false } })) : null),
     card(["Buy from a vendor, sell on the AH", info(`Unlimited-stock vendor items that actually sell on the AH for more than they cost after the ${pct(d.cut_rate)} cut. Sell price = what the item left the AH at over the last 7 days (auctions bought, or cancelled, between hourly snapshots), never above today's asking price. Vendor prices come from the addon (open merchants) or Everloot.`)],
       table([
         { key: "name", label: "Item", render: (r) => h("span", {}, h("a", { href: "#/item/" + r.item_id }, r.name || "item " + r.item_id), r.warn ? h("span", { class: "pill warn", title: r.warn }, " check") : null) },
