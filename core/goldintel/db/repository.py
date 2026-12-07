@@ -151,6 +151,14 @@ def _m14_opportunity_snapshot(repo, sql: str) -> None:
     c.commit()
 
 
+def _m15_trade_prediction(repo, sql: str) -> None:
+    """Predicted against actual: trade_prediction. Additive: a new table only."""
+    c = repo.conn
+    c.execute("BEGIN IMMEDIATE")
+    c.execute(_schema_ddl(sql, "trade_prediction"))
+    c.commit()
+
+
 MIGRATIONS = [
     (7, "addon_diagnostic: one row per check", _m7_addon_diagnostic_unique),
     (8, "character: guid + realm identity", _m8_character_identity),
@@ -160,9 +168,10 @@ MIGRATIONS = [
     (12, "disenchant tracker: de_event + de_mat", _m12_disenchant_tracker),
     (13, "shared sales: community_sales", _m13_community_sales),
     (14, "opportunities board: opportunity_snapshot", _m14_opportunity_snapshot),
+    (15, "predicted vs actual: trade_prediction", _m15_trade_prediction),
 ]
 # Steps that only add tables / columns / indexes: they never block on a missing backup (GB-093)
-ADDITIVE_STEPS = frozenset({12, 13, 14})
+ADDITIVE_STEPS = frozenset({12, 13, 14, 15})
 LATEST_VERSION = max(v for v, *_ in MIGRATIONS)
 
 # Tables up to this many raw rows get the narrow dedup index during migration (a second or two).

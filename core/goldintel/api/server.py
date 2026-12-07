@@ -136,6 +136,7 @@ class App:
         r("GET", r"/api/signals/dips", lambda s, q, b: s.signals_dips(self.market(s, q, True), q.get("declining") == "1"))
         r("GET", r"/api/flips", self.flips)
         r("GET", r"/api/opportunities", self.opportunities)
+        r("GET", r"/api/track-record", self.track_record)
         r("GET", r"/api/craft-plan", self.craft_plan)
         r("POST", r"/api/craft-plan", self.craft_plan_save)
         r("POST", r"/api/craft-plan/clear", self.craft_plan_clear)
@@ -701,6 +702,15 @@ class App:
         except Exception as e:  # noqa: BLE001 - a busy database: the board is still shown, stored next time
             log.info("opportunities: not stored (%s)", e)
         return board
+
+    def track_record(self, s, q, b):
+        """Predicted against actual per strategy (services/track_record.py)."""
+        from ..services import track_record
+        out = track_record.summary(s.repo, s.clock())
+        names = s.names([str(r["item_id"]) for r in out["recent"]] + [str(r["item_id"]) for r in out["items"]])
+        for r in out["recent"] + out["items"]:
+            r["name"] = names.get(str(r["item_id"]))
+        return out
 
     def flips(self, s, q, b):
         st = q.get("strategy", "balanced")
@@ -1913,6 +1923,9 @@ class App:
             if not m["changed"]:
                 return
             vals = {"cart": m["cart"], cartsync.REV_SETTING: m["rev"]}
+            from ..services import track_record
+            track_record.record(s.repo, [it for it in m["cart"] if it.get("k") not in prev       # new, or added again
+                                         or (prev[it["k"]].get("added") != it.get("added"))])
             from ..companion.importer import CART_DONE_SETTING, trim_cart_done
             gone = set(m["deleted"]) - {None, ""}
             if gone:               # deleted here: an in-game copy not heard back about can't re-add it (GI-068)

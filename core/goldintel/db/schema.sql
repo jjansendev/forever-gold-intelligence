@@ -408,6 +408,23 @@ CREATE TABLE IF NOT EXISTS opportunity_snapshot (
     body      TEXT NOT NULL
 );
 
+-- Predicted against actual (services/track_record.py): a cart line's expected profit per unit, recorded when it
+-- was added; outcomes come from purchase and sale mail.
+CREATE TABLE IF NOT EXISTS trade_prediction (
+    k           TEXT NOT NULL,
+    created_at  INTEGER NOT NULL,
+    strategy    TEXT NOT NULL,
+    item_id     INTEGER NOT NULL,
+    buy_house   TEXT,
+    sell_house  TEXT,
+    qty         INTEGER NOT NULL,
+    buy_price   INTEGER,
+    sell_unit   INTEGER,
+    profit_unit INTEGER NOT NULL,
+    basis       TEXT,
+    PRIMARY KEY (k, created_at)
+);
+
 CREATE TABLE IF NOT EXISTS external_fetch (
     source     TEXT NOT NULL,
     market_id  TEXT NOT NULL,

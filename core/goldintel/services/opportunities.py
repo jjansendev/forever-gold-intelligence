@@ -229,9 +229,19 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
     take("swing", swing)
     take("shuffle", shuffles)
     counts = {k: sum(1 for r in rows if r["kind"] == k) for k in KINDS}    # vendor() fills two kinds
-    rows.sort(key=lambda r: (-r["gpd"], -r["gpd_k"]))
+    # predicted against actual (services/track_record.py): a strategy whose predictions came true only in part
+    # is ranked on what it delivered, and the row says so
+    from . import track_record
+    rec = track_record.factors(svc.repo, svc.clock())
+    for r in rows:
+        f = rec.get(r["kind"])
+        r["rank_gpd"] = r["gpd"]
+        if f:
+            r["record"] = f
+            r["rank_gpd"] = int(round(r["gpd"] * f["factor"]))
+    rows.sort(key=lambda r: (-r["rank_gpd"], -r["gpd_k"]))
     return {"market_id": market_id, "house": house, "rows": rows[:MAX_ROWS], "total": len(rows), "counts": counts,
-            "errors": errors, "labels": LABELS,
+            "errors": errors, "labels": LABELS, "track_record": rec,
             "measure": "gold per day: expected profit / days until sold (per 1,000g tied up: that / gold spent x 1000)",
             "notes": ["Every figure comes from the strategy's own page; the board only puts them side by side.",
                       "Days: until the gold is back (sold); at least 6 h. Disenchant rows assume 1 day to sell the materials.",

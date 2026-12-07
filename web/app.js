@@ -4429,7 +4429,9 @@ route("opportunities", "Opportunities", async () => {
     if (!c) return null;
     const to = c.to === "vendor" ? "vendor" : c.to ? houseOf(c.to) : "";
     return { group: c.group, ...cartId(c.item_key), name: r.name, q: c.q, max: Math.ceil(+c.max || 0),
-             from: c.from === "vendor" ? "vendor" : houseOf(c.from), to, sell: c.sell || 0, why: r.label + ": " + r.plan.slice(0, 60) };
+             from: c.from === "vendor" ? "vendor" : houseOf(c.from), to, sell: c.sell || 0, why: r.label + ": " + r.plan.slice(0, 60),
+             // the board's expected profit per unit: what the track record compares the outcome with
+             ...(c.q > 0 ? { profit: Math.round(r.profit / c.q) } : {}) };
   };
   const draw = () => {
     store.set("opp.filters", f);
@@ -4465,7 +4467,9 @@ route("opportunities", "Opportunities", async () => {
         { key: "label", label: "Strategy", render: (r) => h("a", { class: "pill", href: "#/" + r.page }, r.label) },
         { key: "name", label: "Item and plan", render: (r) => h("div", { style: { maxWidth: "420px", whiteSpace: "normal" } },
           r.kind === "craft" ? h("a", { href: "#/crafting" }, r.name || "recipe " + r.item_key) : h("a", { href: "#/item/" + r.item_key }, r.name || "item " + r.item_key),
-          h("div", { class: "sub", title: `${placeName(r.buy_at)} → ${placeName(r.sell_at)}` }, r.plan)) },
+          h("div", { class: "sub", title: `${placeName(r.buy_at)} → ${placeName(r.sell_at)}` }, r.plan),
+          r.record ? h("div", { class: "sub " + (r.record.factor < 0.8 ? "warn" : ""), title: `Ranked at ${Math.round(r.record.factor * 100)}% of its gold per day` },
+            `Track record: delivered ${Math.round(r.record.delivered * 100)}% of predicted over ${r.record.resolved} trades`) : null) },
         { key: "gpd", label: "Gold/day", num: true, render: (r) => h("b", {}, money(r.gpd)) },
         { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
         { key: "p10", label: "Worst likely", num: true, tip: "If the sale price comes in at the low end of its usual swings (an estimate, not a floor)",
@@ -4480,9 +4484,26 @@ route("opportunities", "Opportunities", async () => {
       Object.keys(d.errors || {}).length ? h("div", { class: "flag sev-warn" }, "Left out (an error): ", Object.entries(d.errors).map(([k, e]) => `${label(k)}: ${e}`).join("; ")) : null);
   };
   draw();
+  const record = h("div", {}, loading());
+  api("/api/track-record").then((t) => {
+    const label2 = (k) => (d.labels || {})[k] || ({ event: "Event", item: "Item page", upgrade: "Upgrade" })[k] || k;
+    record.replaceChildren(t.strategies.length ? table([
+      { key: "strategy", label: "Strategy", render: (r) => label2(r.strategy) },
+      { key: "predictions", label: "Trades added", num: true },
+      { key: "resolved", label: "With sales", num: true },
+      { key: "predicted", label: "Predicted", num: true, render: (r) => money(r.predicted) },
+      { key: "realised", label: "Made", num: true, render: (r) => money(r.realised) },
+      { key: "delivered", label: "Delivered", num: true, render: (r) => r.delivered == null ? "" : h("span", { class: r.delivered < 0.8 ? "warn" : "good" }, Math.round(r.delivered * 100) + "%") },
+      { key: "hit_rate", label: "Units at a profit", num: true, render: (r) => r.hit_rate == null ? "" : Math.round(r.hit_rate * 100) + "%" },
+      { key: "factor", label: "Board", render: (r) => r.factor == null ? h("span", { class: "muted" }, `needs ${t.min_resolved}`) : Math.round(r.factor * 100) + "%" }],
+      t.strategies, { id: "record" })
+      : h("p", { class: "muted" }, "Nothing yet: add trades to the cart, buy and sell them, and their outcome shows here."),
+      h("p", { class: "note" }, ...t.notes.map((n) => n + " ")));
+  }).catch((e) => record.replaceChildren(errorBox(e)));
   return h("div", { class: "grid" },
     card(["Opportunities", info("Every strategy's trades on one list. Each figure comes from the strategy's own page; this only puts them side by side on the same measure.")],
-      h("p", { class: "sub" }, d.from_store ? "Ready from the last build " : "Built ", age(d.built_at), "."), body));
+      h("p", { class: "sub" }, d.from_store ? "Ready from the last build " : "Built ", age(d.built_at), "."), body),
+    card(["Track record: predicted against actual", info("What each strategy said a trade would make when you added it to the cart, against what those units made once sold (your mail).")], record));
 });
 
 route("vendorflips", "Vendor Flips", async () => {
