@@ -399,7 +399,7 @@ function GetLootSlotType(slot) return MOCK.loot[slot].money and 2 or 1 end
 function GetLootSlotInfo(slot) local l = MOCK.loot[slot]; return 0, l.money and "Coins" or "Thing", l.qty or 1 end
 ItemLocation = {}
 function ItemLocation:CreateFromBagAndSlot(bag, slot) return { bag = bag, slot = slot } end
-AuctionHouseFrameDisplayMode = { Buy = "Buy", ItemSell = "ItemSell", CommoditiesSell = "CommoditiesSell" }
+AuctionHouseFrameDisplayMode = { Buy = "Buy", ItemSell = "ItemSell", CommoditiesSell = "CommoditiesSell", CommoditiesBuy = "CommoditiesBuy", ItemBuy = "ItemBuy" }
 C_AuctionHouse = {
   ReplicateItems = function() table.insert(MOCK.calls, "ReplicateItems") end,
   GetNumReplicateItems = function() return #MOCK.replicate end,

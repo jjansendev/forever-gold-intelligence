@@ -194,6 +194,31 @@ function T.blizzard_window_option_uses_blizzards_search_as_the_one_request(ns)
   expect(ns.ah.searchDiagLine():find("via Blizzard's AH window"), ns.ah.searchDiagLine())
 end
 
+-- 2026-12-07 report: the first click opened the item in Blizzard's window, later clicks only changed its search
+-- box. Blizzard's buy page searches when it opens; Gold Intel now goes back to the browse list first.
+function T.blizzard_window_opens_each_clicked_item_not_only_the_first(ns)
+  local modes = AuctionHouseFrameDisplayMode
+  local mode, shownItem, blizzSearches = modes.Buy, nil, 0
+  AuctionHouseFrame.GetDisplayMode = function() return mode end
+  AuctionHouseFrame.SetDisplayMode = function(_, m) mode = m; table.insert(MOCK.calls, "SetDisplayMode:" .. tostring(m)) end
+  AuctionHouseFrame.SelectBrowseResult = function(_, res)
+    table.insert(MOCK.calls, "SelectBrowseResult")
+    local opening = mode ~= modes.CommoditiesBuy             -- the page's OnShow is what sends its search
+    mode = modes.CommoditiesBuy
+    if opening then shownItem = res.itemKey.itemID; blizzSearches = blizzSearches + 1 end
+  end
+  GoldIntelDB.settings.blizzShow = true
+  local p = openCart(ns, "alliance")
+  rowFor(p, 2589):Click()
+  expect(shownItem == 2589 and blizzSearches == 1, "first click: Linen opened")
+  fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2589)               -- the answer arrives: the next press may search
+  rowFor(p, 2592):Click()
+  expectEq(shownItem, 2592, "second click: Wool opened, not still Linen")
+  expectEq(blizzSearches, 2, "Blizzard's window searched again")
+  expect(contains(MOCK.calls, "SetDisplayMode:Buy"), "back to the browse list first (no request)")
+  AuctionHouseFrame.GetDisplayMode, AuctionHouseFrame.SetDisplayMode = nil, nil
+end
+
 function T.blizzard_window_option_turns_itself_off_when_it_fails(ns)
   AuctionHouseFrame.SelectBrowseResult = function() error("blocked") end
   GoldIntelDB.settings.blizzShow = true

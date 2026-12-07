@@ -226,10 +226,35 @@ local function blizzShowFn()
   if not GoldIntelDB.settings.blizzShow then return nil end
   if not (type(f) == "table" and type(f.SelectBrowseResult) == "function" and f.IsShown and f:IsShown()) then return nil end
   return function(key)
+    -- Blizzard's buy page searches only when it opens: on an item's page already, asking for another item
+    -- changes its title and search box but sends no search (2026-12-07 report: the window "stays on the last
+    -- searched item" until you back out). So first go back to the browse list, as Blizzard's Back button does
+    -- (no request), then open the item: the page opens again and makes its one search.
+    A.bzBackToBrowse(f)
     f:SelectBrowseResult({ itemKey = key, minPrice = 0, totalQuantity = 0, containsOwnerItem = false })
   end
 end
 A.blizzShowFn = blizzShowFn
+
+-- Blizzard's window back to its browse list when it shows an item's buy page; true when it went back
+function A.bzBackToBrowse(f)
+  local modes = AuctionHouseFrameDisplayMode
+  if type(f) ~= "table" or type(f.SetDisplayMode) ~= "function" or type(modes) ~= "table" or modes.Buy == nil then return false end
+  local cur
+  if type(f.GetDisplayMode) == "function" then
+    local ok, m = pcall(f.GetDisplayMode, f)
+    if ok then cur = m end
+  end
+  if cur == nil then
+    local function shown(x) return type(x) == "table" and type(x.IsShown) == "function" and x:IsShown() end
+    if not (shown(f.CommoditiesBuyFrame) or shown(f.ItemBuyFrame)) then return false end
+  elseif cur ~= modes.CommoditiesBuy and cur ~= modes.ItemBuy then
+    return false
+  end
+  local ok = pcall(f.SetDisplayMode, f, modes.Buy)
+  if ok then A.bzBacks = (A.bzBacks or 0) + 1 end
+  return ok
+end
 
 local function sendSearch(itemID)
   local show = type(itemID) == "number" and blizzShowFn() or nil
