@@ -134,6 +134,13 @@ P[1] = {
     -- (TAB-GAMEA-001: the faction house's deals set limits from the wrong house's prices)
     local here = D.currentKind()
     local m = D.market(here)
+    if m and type(m.opp) == "table" and #m.opp > 0 then
+      p.dealsTitle:SetText("BEST TRADES HERE (gold per day, every strategy)")
+      rows = ns.homeOppRows(m.opp, here)
+      p.deals:SetRows(rows, true)
+      return
+    end
+    p.dealsTitle:SetText("BEST DEALS AT YOUR AUCTION HOUSE")
     for _, d in ipairs(m and m.deals or {}) do
       local t = D.rowTrust(d, here)
       local badge = t and ns.trustBadge(t) or ""
@@ -148,6 +155,46 @@ P[1] = {
   end,
   tick = true,
 }
+
+-- The app's Opportunities board (GoldIntelData markets[kind].opp, companion/datafile.py opportunity_rows): the
+-- house's best trades across every strategy, most gold per day first. Rows you can start here (bought at this
+-- house or from a vendor) come first; a click on one with a price limit searches it with the planned quantity,
+-- others print their plan.
+local OPP_TAG = { f = "Flip", x = "N⇄F", c = "Craft", d = "DE", v = "Vendor", a = "To vendor", s = "Swing", u = "Shuffle" }
+local HOUSE_LETTER = { neutral = "n", alliance = "a", horde = "h" }
+function ns.homeOppRows(list, here)
+  local ui, C = ns.ui, ns.ui.C
+  local mine = HOUSE_LETTER[here] or "?"
+  local startHere, elsewhere = {}, {}
+  for _, o in ipairs(list) do
+    if type(o) == "table" and type(o.id) == "number" then
+      if o.at == mine or o.at == "v" then startHere[#startHere + 1] = o else elsewhere[#elsewhere + 1] = o end
+    end
+  end
+  local rows = {}
+  local function add(o, canStart)
+    local tag = OPP_TAG[o.k] or "?"
+    local left = ui.hex(C.muted) .. tag .. "|r  " .. ((o.n ~= "" and o.n) or ns.itemName(o.id))
+    if not canStart then left = left .. ui.hex(C.muted) .. " (buy at " .. ({ n = "Neutral", a = "Alliance", h = "Horde" })[o.at or ""] .. ")|r" end
+    local right = ui.hex(C.good) .. "+" .. ns.money(o.g or 0) .. "/day|r  " .. tostring(o.dy or "?") .. "d"
+      .. ((o.w or 0) < 0 and (ui.hex(C.warn) .. "  risky|r") or "")
+    rows[#rows + 1] = {
+      id = (o.k == "c") and nil or o.id, left = left, right = right,
+      card = { { "Plan", tostring(o.pl or "") }, { "Profit", ns.money(o.p or 0) },
+               { "Worst likely", ns.money(o.w or 0) }, { "Days until sold", tostring(o.dy or "?") },
+               { "Confidence", tostring(o.cf or 0) .. "%" } },
+      onClick = function()
+        if canStart and o.b and o.b > 0 and o.at ~= "v" and ns.scan.ahOpen then
+          ns.ah.search(o.id, o.b, o.q)
+        else
+          ns.print((OPP_TAG[o.k] or "") .. ": " .. tostring(o.pl or "") .. "  (+" .. ns.money(o.p or 0) .. ", ~" .. tostring(o.dy) .. " days, worst likely " .. ns.money(o.w or 0) .. ")")
+        end
+      end }
+  end
+  for _, o in ipairs(startHere) do add(o, true) end
+  for _, o in ipairs(elsewhere) do add(o, false) end
+  return rows
+end
 
 -- Scanner: house, progress, scan + quick scan, stored scans
 P[2] = {

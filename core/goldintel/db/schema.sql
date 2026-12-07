@@ -399,6 +399,15 @@ CREATE TABLE IF NOT EXISTS community_sales (
     PRIMARY KEY (market_id, item_key, day)
 );
 
+-- The Opportunities board's last build per house (services/opportunities.py): served at once after a restart
+-- while the cache warmer rebuilds it, and read by the in-game data file. data_key = what it was built from.
+CREATE TABLE IF NOT EXISTS opportunity_snapshot (
+    market_id TEXT PRIMARY KEY,
+    built_at  INTEGER NOT NULL,
+    data_key  TEXT,
+    body      TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS external_fetch (
     source     TEXT NOT NULL,
     market_id  TEXT NOT NULL,

@@ -135,6 +135,7 @@ class App:
         r("GET", r"/api/signals/flow", self.signals_flow)
         r("GET", r"/api/signals/dips", lambda s, q, b: s.signals_dips(self.market(s, q, True), q.get("declining") == "1"))
         r("GET", r"/api/flips", self.flips)
+        r("GET", r"/api/opportunities", self.opportunities)
         r("GET", r"/api/craft-plan", self.craft_plan)
         r("POST", r"/api/craft-plan", self.craft_plan_save)
         r("POST", r"/api/craft-plan/clear", self.craft_plan_clear)
@@ -377,7 +378,7 @@ class App:
 
     # Heavy read-only pages are cached until the data changes (new batch, rollup or game data) or for
     # CACHE_TTL_S at most, so switching between sections is instant. Any POST clears the cache.
-    CACHEABLE = re.compile(r"^/api/(overview|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|"
+    CACHEABLE = re.compile(r"^/api/(overview|opportunities|items|flips|cross-ah|crafting|leveling|farming|world|shuffles|ledger|"
                            r"characters|portfolio|vendor-flips|swing|flip-tracker|craft-tracker|events/\d+/(plan|playbook)|event-schedule|shopping-list|hours|my-items|scorecard|briefing|sales|signals)(/|$)")
     CACHE_TTL_S = 300
     _cache_epoch = 0
@@ -680,6 +681,26 @@ class App:
                 "boot": App.BOOT,          # changes when the app restarts (e.g. after an update): the page reloads
                 "app_update_state": _update_state(),   # the header's update wheel (update/progress.py)
                 "app_version": app_version(), "addon_version": addon_version()}   # one source: the TOC (GI-083)          # changes when the app restarts (e.g. after an update): the page reloads
+
+    def opportunities(self, s, q, b):
+        """The Opportunities board (services/opportunities.py). The stored build is served when it was made from
+        the current data (right after a restart: no rebuild wait); otherwise it is built and stored."""
+        from ..services import opportunities as opp
+        m = self.market(s, q, True)
+        key = opp.data_key(s.repo)
+        if q.get("fresh") != "1":
+            got = opp.load(s.repo, m)
+            if got and got.get("data_key") == key:
+                got["from_store"] = True
+                return got
+        board = opp.build(s, m)
+        now = int(time.time() * 1000)
+        board["built_at"], board["data_key"] = now, key
+        try:
+            opp.save(s.repo, m, board, key, now)
+        except Exception as e:  # noqa: BLE001 - a busy database: the board is still shown, stored next time
+            log.info("opportunities: not stored (%s)", e)
+        return board
 
     def flips(self, s, q, b):
         st = q.get("strategy", "balanced")

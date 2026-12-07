@@ -109,7 +109,8 @@ class CacheWarmer:
         m = s.default_market()
         if m and not self.app._recent:
             with self.app._lock:
-                for path, q in (("/api/overview", {"market": m}), ("/api/flips", {"market": m, "strategy": "balanced"}),
+                for path, q in (("/api/opportunities", {"market": m}),
+                                ("/api/overview", {"market": m}), ("/api/flips", {"market": m, "strategy": "balanced"}),
                                 ("/api/briefing", {"market": m}), ("/api/cross-ah", {"market": m, "min_roi": "0.15"}),
                                 # Intel's shortage watch: ~11 s cold on a big house (TAB-APPA-016)
                                 ("/api/signals/shortage", {"market": m})):

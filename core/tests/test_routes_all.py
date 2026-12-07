@@ -161,6 +161,7 @@ CASES = [
     ("GET", "/api/signals/flow", {**M, "flag": "nonsense"}, None, 400, None),
     ("GET", "/api/signals/dips", {**M, "declining": 1}, None, 200, None),
     ("GET", "/api/flips", {**M, "strategy": "balanced"}, None, 200, None),
+    ("GET", "/api/opportunities", M, None, 200, lambda r, e: isinstance(r["rows"], list) and "counts" in r),
     ("GET", "/api/craft-plan", {}, None, 200, None),
     ("GET", "/api/craft-tracker", {}, None, 200, None),
     ("GET", "/api/flip-tracker", {}, None, 200, None),

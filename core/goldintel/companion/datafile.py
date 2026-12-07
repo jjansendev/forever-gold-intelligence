@@ -403,6 +403,52 @@ def watch_signature(repo) -> tuple:
         return ()
 
 
+
+OPP_ROWS = 30
+_OPP_KIND = {"flip": "f", "cross": "x", "craft": "c", "disenchant": "d", "vendor_ah": "v", "ah_vendor": "a",
+             "swing": "s", "shuffle": "u"}
+
+
+def _house_letter(m: str | None) -> str:
+    if m == "vendor":
+        return "v"
+    if not m:
+        return ""
+    for k in ("neutral", "alliance", "horde"):
+        if m.endswith("." + k):
+            return k[0]
+    return "?"
+
+
+def opportunity_rows(svc, market_id: str, kind: str) -> list[dict]:
+    """The Opportunities board's best rows for the in-game Home list (services/opportunities.py): the stored
+    build when it was made from the current data, else built (and stored) here. Compact keys:
+    k kind, id item (or recipe), n name, pl plan, p profit, g gold/day, dy days, w worst likely, cf confidence,
+    at / to where to buy / sell (n/a/h house, v vendor), and for rows with a cart line q units, b price limit."""
+    from ..services import opportunities as opp
+    key = opp.data_key(svc.repo)
+    board = opp.load(svc.repo, market_id)
+    if not board or board.get("data_key") != key:
+        board = opp.build(svc, market_id)
+        try:
+            opp.save(svc.repo, market_id, board, key, int(time.time() * 1000))
+        except Exception:  # noqa: BLE001 - stored next time
+            pass
+    out = []
+    for r in board.get("rows", [])[:OPP_ROWS]:
+        try:
+            rid = int(str(r["item_key"]).split("|")[0])
+        except (TypeError, ValueError):
+            continue
+        row = {"k": _OPP_KIND.get(r["kind"], "?"), "id": rid, "n": r.get("name") or "", "pl": r.get("plan") or "",
+               "p": int(r["profit"]), "g": int(r["gpd"]), "dy": round(float(r["days"]), 1), "w": int(r["p10"]),
+               "cf": int(round((r.get("conf") or 0) * 100)), "at": _house_letter(r.get("buy_at")), "to": _house_letter(r.get("sell_at"))}
+        c = r.get("cart")
+        if c:
+            row["q"], row["b"] = int(c.get("q") or 0), int(round(float(c.get("max") or 0)))
+        out.append(row)
+    return out
+
 def build(svc, now: int | None = None) -> dict:
     if not isinstance(svc, BuildMemo):
         svc = BuildMemo(svc)                  # one computation per list and house for the whole build
@@ -453,6 +499,12 @@ def build(svc, now: int | None = None) -> dict:
                               if _ID.match(r["item_key"])]}
         if uv:          # not matched to your market: the game labels it (Data.lua D.unverified)
             mk["uv"], mk["uvn"] = uv["house"], uv["of"]
+        try:
+            opp_rows = opportunity_rows(svc, m, kind)
+            if opp_rows:
+                mk["opp"] = opp_rows
+        except Exception as e:  # noqa: BLE001 - the board is extra; the file goes without it
+            log.warning("datafile opportunities %s: %s", m, e)
         try:
             vars_ = variant_prices(repo, m, today)
             if vars_:

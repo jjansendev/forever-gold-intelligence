@@ -4414,6 +4414,77 @@ route("alerts", "Alerts", async () => {
 });
 
 // ── Vendor flips (both directions) ───────────────────────────────────────────
+// ── Opportunities board (services/opportunities.py): every strategy on one list, the same measure ─────────
+route("opportunities", "Opportunities", async () => {
+  if (!state.market) return noMarket();
+  const d = await api("/api/opportunities?" + mq());
+  const f = store.get("opp.filters", { kinds: {}, maxCost: "", minConf: 0, maxDays: "", sort: "gpd" });
+  const kinds = Object.keys(d.labels || {});
+  const body = h("div");
+  const label = (k) => (d.labels || {})[k] || k;
+  const pctConf = (c) => c == null ? "" : Math.round(c * 100) + "%";
+  const placeName = (m) => m === "vendor" ? "a vendor" : (houseOf(m) || m || "").replace(/^./, (x) => x.toUpperCase());
+  const cartLine = (r) => {
+    const c = r.cart;
+    if (!c) return null;
+    const to = c.to === "vendor" ? "vendor" : c.to ? houseOf(c.to) : "";
+    return { group: c.group, ...cartId(c.item_key), name: r.name, q: c.q, max: Math.ceil(+c.max || 0),
+             from: c.from === "vendor" ? "vendor" : houseOf(c.from), to, sell: c.sell || 0, why: r.label + ": " + r.plan.slice(0, 60) };
+  };
+  const draw = () => {
+    store.set("opp.filters", f);
+    const maxCost = f.maxCost === "" ? null : parseMoney(f.maxCost);
+    const maxDays = f.maxDays === "" ? null : +f.maxDays;
+    const on = kinds.filter((k) => f.kinds[k] !== false);
+    let rows = d.rows.filter((r) => on.includes(r.kind) && (maxCost == null || r.cost <= maxCost)
+      && (r.conf == null || r.conf >= f.minConf) && (maxDays == null || r.days <= maxDays));
+    const key = f.sort === "gpd_k" ? "gpd_k" : f.sort === "p10" ? "p10" : f.sort === "profit" ? "profit" : "gpd";
+    rows = rows.slice().sort((a, b) => (b[key] - a[key]) || (b.gpd - a.gpd));
+    const chips = h("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } }, ...kinds.map((k) => {
+      const n = (d.counts || {})[k] || 0;
+      const b = h("button", { class: f.kinds[k] === false ? "" : "primary", disabled: !n,
+        onclick: () => { f.kinds[k] = f.kinds[k] === false; draw(); } }, `${label(k)} ${n}`);
+      return b;
+    }));
+    const costIn = h("input", { type: "text", value: f.maxCost, placeholder: "any", style: { width: "90px" } });
+    costIn.addEventListener("change", () => { const v = costIn.value.trim(); if (v && parseMoney(v) == null) { costIn.value = f.maxCost; toast("Couldn't read " + v); return; } f.maxCost = v; draw(); });
+    const daysIn = h("input", { type: "number", min: "0", step: "0.5", value: f.maxDays, placeholder: "any", style: { width: "70px" } });
+    daysIn.addEventListener("change", () => { f.maxDays = daysIn.value; draw(); });
+    const confSel = h("select", {}, ...[[0, "any"], [0.4, "40%+"], [0.6, "60%+"], [0.75, "75%+"]].map(([v, t]) => h("option", { value: v, selected: +f.minConf === v }, t)));
+    confSel.addEventListener("change", () => { f.minConf = +confSel.value; draw(); });
+    const sortSel = h("select", {}, ...[["gpd", "Gold per day"], ["gpd_k", "Per 1,000g tied up"], ["p10", "Worst likely"], ["profit", "Total profit"]]
+      .map(([v, t]) => h("option", { value: v, selected: f.sort === v }, t)));
+    sortSel.addEventListener("change", () => { f.sort = sortSel.value; draw(); });
+    const lab = (t, el, tip) => h("label", { class: "row", style: { gap: "6px", alignItems: "center" }, title: tip || "" }, t, el);
+    body.replaceChildren(
+      chips,
+      h("div", { class: "row", style: { gap: "14px", flexWrap: "wrap", margin: "10px 0" } },
+        lab("Sort by", sortSel), lab("Spend up to", costIn, "Rows that cost more than this are hidden (e.g. 50g)"),
+        lab("Back within (days)", daysIn), lab("Confidence", confSel)),
+      table([
+        { key: "label", label: "Strategy", render: (r) => h("a", { class: "pill", href: "#/" + r.page }, r.label) },
+        { key: "name", label: "Item and plan", render: (r) => h("div", { style: { maxWidth: "420px", whiteSpace: "normal" } },
+          r.kind === "craft" ? h("a", { href: "#/crafting" }, r.name || "recipe " + r.item_key) : h("a", { href: "#/item/" + r.item_key }, r.name || "item " + r.item_key),
+          h("div", { class: "sub", title: `${placeName(r.buy_at)} → ${placeName(r.sell_at)}` }, r.plan)) },
+        { key: "gpd", label: "Gold/day", num: true, render: (r) => h("b", {}, money(r.gpd)) },
+        { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
+        { key: "p10", label: "Worst likely", num: true, tip: "If the sale price comes in at the low end of its usual swings (an estimate, not a floor)",
+          render: (r) => h("span", { class: r.p10 < 0 ? "bad" : "" }, money(r.p10)) },
+        { key: "days", label: "Days", num: true, render: (r) => h("span", { title: r.days_note || "expected days until sold" }, r.days + (r.days_note ? "*" : "")) },
+        { key: "cost", label: "Spend", num: true, render: (r) => money(r.cost) },
+        { key: "gpd_k", label: "Per 1,000g", num: true, tip: "Gold per day for each 1,000g it ties up", render: (r) => money(Math.round(r.gpd_k * 10000)) },
+        { key: "conf", label: "Conf.", num: true, render: (r) => pctConf(r.conf) },
+        { key: "cart", label: "", render: (r) => r.cart ? Cart.button(cartLine(r)) : h("a", { class: "btn", href: "#/" + r.page }, "Open") }],
+        rows, { id: "opp", sort: null, empty: d.total ? "Nothing matches these filters." : "No profitable trades found for this house right now (see each strategy's page for why)." }),
+      h("p", { class: "note" }, `${rows.length} of ${d.total} shown. `, d.measure, ". ", ...(d.notes || []).map((n) => n + " ")),
+      Object.keys(d.errors || {}).length ? h("div", { class: "flag sev-warn" }, "Left out (an error): ", Object.entries(d.errors).map(([k, e]) => `${label(k)}: ${e}`).join("; ")) : null);
+  };
+  draw();
+  return h("div", { class: "grid" },
+    card(["Opportunities", info("Every strategy's trades on one list. Each figure comes from the strategy's own page; this only puts them side by side on the same measure.")],
+      h("p", { class: "sub" }, d.from_store ? "Ready from the last build " : "Built ", age(d.built_at), "."), body));
+});
+
 route("vendorflips", "Vendor Flips", async () => {
   if (!state.market) return noMarket();
   const d = await api("/api/vendor-flips?" + mq());
