@@ -75,6 +75,8 @@ local SHORT_SECS = 30 * 60
 
 local function summarise(itemID, listings)
   -- listings: { unit, qty, mine }
+  A.listingsSeen = A.listingsSeen or {}
+  A.listingsSeen[itemID] = listings                 -- the last search's listings (ns.bestPostPrice)
   local target = A.target and A.target.id == itemID and A.target.max or nil
   local lowest, under, cost, mineMin, otherMin, otherLong, shortN = nil, 0, 0, nil, nil, nil, 0
   for _, l in ipairs(listings) do
@@ -729,6 +731,43 @@ ns.on("AUCTION_HOUSE_CLOSED", function()
 end)
 
 -- ── posting helper ─────────────────────────────────────────────────────────
+-- The price to post at for the most gold per day (the app's market/selling.best_post_price, same rule): buyers
+-- take the cheapest first, so the other sellers' units below your price go first, then yours, at a quarter of
+-- the item's sales (the low end of the app's range when the file has it). Candidates: 1c under each other
+-- seller's price, and the usual price. Within 7 days to sell; the most gold per day wins, ties to the higher
+-- price. Needs a search this visit (the listings) and the app's sales estimate; else nil.
+function ns.bestPostPrice(itemID, units, kind)
+  kind = kind or D.currentKind()
+  local e = D.item(itemID, kind) or {}
+  local rate = e.lo or e.dpd
+  local ls = A.listingsSeen and A.listingsSeen[itemID]
+  if not rate or rate <= 0 or type(ls) ~= "table" then return nil end
+  units = math.max(1, units or 1)
+  local others = {}
+  for _, l in ipairs(ls) do if not l.mine and l.unit and l.unit > 0 then others[#others + 1] = l end end
+  local cands, seen = {}, {}
+  for _, l in ipairs(others) do
+    local p = math.floor(l.unit) - 1
+    if p > 0 and not seen[p] then seen[p] = true; cands[#cands + 1] = p end
+  end
+  local usual = e.med or e.mv
+  if usual and not seen[usual] then cands[#cands + 1] = usual end
+  local cut, mine = D.cutRate(kind), rate * 0.25
+  local best
+  for _, p in ipairs(cands) do
+    local ahead = 0
+    for _, l in ipairs(others) do if l.unit < p then ahead = ahead + l.qty end end
+    local days = (ahead + units) / mine
+    if days <= 7 then
+      local perDay = p * (1 - cut) * units / math.max(days, 0.25)
+      if not best or perDay > best.perDay or (perDay == best.perDay and p > best.price) then
+        best = { price = p, days = days, ahead = ahead, perDay = perDay }
+      end
+    end
+  end
+  return best
+end
+
 -- Suggested price for one unit at the current house: { price, why, warn }
 function ns.postPrice(itemID, kind)
   kind = kind or D.currentKind()
@@ -756,6 +795,12 @@ function ns.postPrice(itemID, kind)
   end
   if ns.ignoredShort(itemID) then
     out.why = out.why .. string.format("\nIgnored %d cheaper auction(s) about to expire (under 30 min left)", A.othersShort[itemID] or 0)
+  end
+  local held = (C_Item and C_Item.GetItemCount) and (select(2, pcall(C_Item.GetItemCount, itemID)) or 1) or 1
+  local bp = ns.bestPostPrice(itemID, type(held) == "number" and held or 1, kind)
+  if bp and math.abs(bp.price - out.price) >= 1 then
+    out.best = bp
+    out.why = out.why .. string.format("\nMost gold per day: %s each (sells in ~%.1f days, %d listed below)", ns.money(bp.price), bp.days, bp.ahead)
   end
   if e.dpd then
     -- sizing on the low end of the app's 80% range when the file has it (TRU-009), else a quarter of the estimate

@@ -58,4 +58,17 @@ function T.without_a_board_home_shows_the_flip_deals_as_before(ns)
   expect(p.dealsTitle:GetText():find("BEST DEALS"), p.dealsTitle:GetText())
 end
 
+function T.best_post_price_from_the_last_search(ns)
+  MOCK.faction = "Horde"
+  MOCK.zone, MOCK.subzone = "Orgrimmar", "Valley of Strength"
+  expect(ns.bestPostPrice(9000005, 1, "horde") == nil, "no search this visit: nothing")
+  ns.ah.listingsSeen = { [9000005] = { { unit = 420, qty = 2 }, { unit = 500, qty = 30 }, { unit = 300, qty = 5, mine = true } } }
+  local b = ns.bestPostPrice(9000005, 1, "horde")                -- sells ~6.3/day (low end): a quarter is yours
+  expectEq(b.price, 419, "1c under the cheapest other seller sells first")
+  expectEq(b.ahead, 0)
+  -- 40 to post: under 7 days only below the 500s; the most gold per day
+  local b2 = ns.bestPostPrice(9000005, 8, "horde")
+  expect(b2 and b2.days <= 7, "within a week")
+end
+
 return T

@@ -233,6 +233,32 @@ class ItemsMixin(ServicesPart):
         except Exception:  # noqa: BLE001 - a database without the table yet (before migration 13)
             return None
 
+    def _post_price(self, market_id: str, item_key: str, a, held: int) -> dict | None:
+        """The price to post at for the most gold per day (market/selling.best_post_price), for what you hold here
+        (at least 1), at the low end of the sales rate and your measured share of sales."""
+        try:
+            from ..fees import cut_rate
+            from ..market.demand import share as demand_share
+            from ..market.selling import best_post_price
+            if not a.observed_at or not a.live:
+                return None
+            rate = (a.demand or {}).get("sizing_per_day") or (a.demand or {}).get("units_per_day")
+            ls = current_listings(self.repo, market_id, item_key, a.observed_at)
+            out = best_post_price(ls, max(1, int(held or 0)), rate, cut_rate(self.house_type(market_id)),
+                                  market_value=a.hist_median_30d or a.market_value, share=demand_share(a.demand))
+            if out:
+                out["units"] = max(1, int(held or 0))
+            return out
+        except Exception:  # noqa: BLE001 - an extra card; the page goes without it
+            return None
+
+    def _sell_ratio(self, market_id: str, item_key: str) -> dict | None:
+        try:
+            from ..market.selling import sell_ratios
+            return sell_ratios(self.repo, market_id, [item_key], self.clock()).get(item_key)
+        except Exception:  # noqa: BLE001
+            return None
+
     def item_detail(self, market_id: str, item_key: str, days: int = 60) -> dict:
         now = self.clock()
         iid, variant = split_item_key(item_key)
@@ -276,6 +302,8 @@ class ItemsMixin(ServicesPart):
                 "buy_quote": bq.to_dict(), "sell_quote": sq.to_dict(),
                 "your_sales": your_sales[0] if your_sales else None,
                 "shared_sales": self._shared_sales(market_id, item_key),
+                "post_price": self._post_price(market_id, item_key, a, held),
+                "sell_ratio": self._sell_ratio(market_id, item_key),
                 "listings": listings, "snapshots": obs, "held_units": held, "signal": sig.__dict__, "depth": depth,
                 "weekdays": self.weekday_profile(market_id, item_key)}
 

@@ -228,6 +228,7 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
     take("vendor_ah", vendor)          # both vendor directions in one pass
     take("swing", swing)
     take("shuffle", shuffles)
+    adjust_measured(svc, rows)
     counts = {k: sum(1 for r in rows if r["kind"] == k) for k in KINDS}    # vendor() fills two kinds
     # predicted against actual (services/track_record.py): a strategy whose predictions came true only in part
     # is ranked on what it delivered, and the row says so
@@ -248,6 +249,48 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
                       "Worst likely: the profit if the sale price comes in at the low end of its usual swings over the "
                       "holding time (wider when the row's confidence is low). An estimate, not a floor.",
                       "Crafts and shuffles open their page for the cart (their cart is the recipe's reagents)."]}
+
+
+def adjust_measured(svc, rows: list[dict]) -> None:
+    """What you actually sell at (market/selling.sell_ratios: your sales, else shared sales): a ratio under 1
+    comes off the revenue of rows that sell on the AH; and the worst likely uses each item's own 30-day price
+    swings (market/analysis volatility_30d) where the row didn't carry one."""
+    from ..market.analysis import analyse_item
+    from ..market.selling import sell_ratios
+    now = svc.clock()
+    by_market: dict[str, list[dict]] = {}
+    for r in rows:
+        if r["sell_at"] and r["sell_at"] != "vendor" and r["kind"] not in ("ah_vendor",):
+            by_market.setdefault(r["sell_at"], []).append(r)
+    for m, rs in by_market.items():
+        try:
+            ratios = sell_ratios(svc.repo, m, [r["item_key"] for r in rs if r["kind"] != "craft"], now)
+        except Exception:  # noqa: BLE001 - a measure, never a reason to lose the board
+            ratios = {}
+        for r in rs:
+            vol = r.pop("_vol", None)
+            if vol is None and r["kind"] != "craft":
+                try:
+                    vol = analyse_item(svc.repo, svc.h, m, r["item_key"], now).volatility_30d
+                except Exception:  # noqa: BLE001
+                    vol = None
+            got = ratios.get(r["item_key"])
+            if got and got["ratio"] < 1:
+                revenue = r["profit"] + r["cost"]
+                r["profit_at_market"] = r["profit"]
+                r["profit"] = int(round(r["profit"] - revenue * (1 - got["ratio"])))
+                r["sell_ratio"], r["sell_ratio_basis"], r["sell_ratio_n"] = got["ratio"], got["basis"], got["n"]
+                d = r["days"]
+                r["gpd"] = int(round(r["profit"] / d))
+                r["gpd_k"] = round(r["gpd"] / r["cost"] * 1000, 1) if r["cost"] else 0
+                r["roi"] = round(r["profit"] / r["cost"], 4) if r["cost"] else None
+            elif got:
+                r["sell_ratio"], r["sell_ratio_basis"], r["sell_ratio_n"] = got["ratio"], got["basis"], got["n"]
+            if vol is not None or got:
+                r["p10"] = worst_case(r["profit"], r["cost"], r["conf"], vol, r["days"])
+            if vol is not None:
+                r["volatility"] = round(float(vol), 4)
+    rows[:] = [r for r in rows if r["profit"] > 0]
 
 
 # ── the stored copy (opportunity_snapshot) ──────────────────────────────────
