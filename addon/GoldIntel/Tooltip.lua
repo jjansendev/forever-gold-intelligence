@@ -141,6 +141,83 @@ function ns.tooltipLines(itemID, stack, link)
   return lines
 end
 
+-- ── "Profit if bought now" in Blizzard's AH (#11) ────────────────────────
+-- Hovering a listing in Blizzard's AH window: the listing's unit price, from the row under the mouse
+-- (rowData: item auctions carry buyoutAmount and quantity, commodities unitPrice, browse rows minPrice).
+-- Reads fields only; nothing is called on Blizzard's frames but GetParent.
+local function num(v) if type(v) == "number" and not ns.isSecret(v) and v > 0 then return v end end
+function ns.ahRowUnit(owner)
+  local f = owner
+  for _ = 1, 4 do
+    if type(f) ~= "table" then return nil end
+    local d = rawget(f, "rowData")
+    if type(d) == "table" then
+      local buy, q = num(rawget(d, "buyoutAmount")), num(rawget(d, "quantity"))
+      if buy then return math.floor(buy / (q or 1)), "listing" end
+      local u = num(rawget(d, "unitPrice"))
+      if u then return u, "listing" end
+      local m = num(rawget(d, "minPrice"))
+      if m then return m, "cheapest" end
+      return nil
+    end
+    local gp = rawget(f, "GetParent")
+    if type(gp) ~= "function" then
+      local mt = getmetatable(f)
+      gp = mt and type(mt.__index) == "table" and rawget(mt.__index, "GetParent") or nil
+    end
+    if type(gp) ~= "function" then return nil end
+    local ok, parent = pcall(gp, f)
+    if not ok or parent == f then return nil end
+    f = parent
+  end
+end
+
+local LETTER = { neutral = "n", alliance = "a", horde = "h" }
+-- Pure: the lines for buying one unit at `unit` copper here (tested offline). Profit = what it resells for
+-- after the cut, here and at the other house, minus `unit`; the board's buy limit when the item is on it.
+function ns.buyNowLines(itemID, unit, kind, what)
+  local s = GoldIntelDB.settings
+  if not s.tooltip or not s.tooltipBuyNow or not unit or unit <= 0 or not D.ok() then return {} end
+  kind = kind or D.currentKind()
+  local lines = {}
+  local best
+  local function try(k)
+    local r = D.resale(D.item(itemID, k), k)
+    if not r or r.vd == "no" then return end
+    local net = math.floor(r.value * (1 - D.cutRate(k)) - unit)
+    if not best or net > best.net then best = { net = net, k = k, r = r } end
+  end
+  try(kind)
+  try(kind == "neutral" and D.playerKind() or "neutral")
+  local label = what == "cheapest" and "Profit at the cheapest" or "Profit if bought now"
+  if best and best.net > 0 then
+    local c = best.r.trust and best.r.vd == "caution"
+    lines[#lines + 1] = { label, (c and "~" or "") .. "+" .. ns.money(best.net) .. string.format(" (%d%%)", math.floor(best.net / unit * 100))
+      .. (best.k ~= kind and (" at " .. (KIND[best.k] or best.k)) or "") }
+  elseif best then
+    lines[#lines + 1] = { label, D.BADGE_BAD .. "none: resells for " .. ns.money(math.floor(best.r.value * (1 - D.cutRate(best.k)))) .. " after the cut|r" }
+  end
+  local m = D.market(kind)
+  for _, o in ipairs(m and type(m.opp) == "table" and m.opp or {}) do
+    if type(o) == "table" and o.id == itemID and o.at == LETTER[kind] and num(o.b) then
+      lines[#lines + 1] = { "Your board", (unit <= o.b and (ns.money(unit) .. " is within ") or (D.BADGE_WARN .. ns.money(unit) .. " is over|r "))
+        .. "the buy limit " .. ns.money(o.b) .. (o.q and (" (plan: " .. o.q .. ")") or "") }
+      break
+    end
+  end
+  return lines
+end
+
+local function ahOwnerUnit(tt)
+  local f = _G.AuctionHouseFrame
+  if not f or not f.IsShown then return nil end
+  local okS, shown = pcall(f.IsShown, f)
+  if not okS or not shown or not tt.GetOwner then return nil end
+  local ok, owner = pcall(tt.GetOwner, tt)
+  if not ok then return nil end
+  return ns.ahRowUnit(owner)
+end
+
 local function add(tt, itemID, link)
   if not itemID or ns.isSecret(itemID) or type(itemID) ~= "number" then return end
   local stack
@@ -154,6 +231,16 @@ local function add(tt, itemID, link)
   end
   local ok, lines = pcall(ns.tooltipLines, itemID, stack, link)
   if not ok then ns.logError("tooltip", lines); return end
+  local okU, unit, what = pcall(ahOwnerUnit, tt)
+  if okU and unit then
+    local okB, extra = pcall(ns.buyNowLines, itemID, unit, nil, what)
+    if okB then
+      if #extra > 0 and #lines == 0 then lines[1] = { "Gold Intel", "", header = true } end
+      for _, l in ipairs(extra) do lines[#lines + 1] = l end
+    else
+      ns.logError("tooltip buy now", extra)
+    end
+  end
   if #lines == 0 then return end
   for _, l in ipairs(lines) do
     if l.header then

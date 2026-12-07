@@ -85,6 +85,16 @@ P[1] = {
     p.dealsTitle = ui.text(p, "small", C.muted)
     p.dealsTitle:SetPoint("TOPLEFT", 0, -172)
     p.dealsTitle:SetText("BEST DEALS AT YOUR AUCTION HOUSE")
+    -- guided session (#12, Selling.lua): start / skip / stop beside the board's title
+    p.guideBtn = ui.button(p, "Start session", 110, 20, "ghost")
+    p.guideBtn:SetScript("OnClick", function()
+      if ns.guideProgress() then ns.guideStop() else ns.guideStart() end
+      ns.emit("AHPANEL")
+    end)
+    p.guideBtn:SetTip("Guided session", "Puts the board's trades you can start at this house into your cart, best first. At the Auction House each Search next (or your Next key) searches the next one; Buy buys under its limit. One press each.")
+    p.skipBtn = ui.button(p, "Skip", 50, 20, "ghost")
+    p.skipBtn:SetScript("OnClick", function() ns.guideSkip(); ns.emit("AHPANEL") end)
+    p.skipBtn:SetTip("Skip this step", "Moves the session to the next trade; the cart line stays.")
     p.deals = ui.list(p, 24, { empty = "No deals in the latest data. The app refreshes them as prices change.",
                                hint = "Click to search for it at the Auction House" })
     p.deals:SetPoint("TOPLEFT", 0, -188)
@@ -100,6 +110,9 @@ P[1] = {
     for i, s in ipairs(p.stats) do s:SetPoint("TOPLEFT", ((i - 1) % 3) * 180, -40 + yOff - math.floor((i - 1) / 3) * 62) end
     p.dealsTitle:SetPoint("TOPLEFT", 0, -172 + yOff)
     p.deals:SetPoint("TOPLEFT", 0, -188 + yOff)
+    p.guideBtn:ClearAllPoints(); p.guideBtn:SetPoint("TOPRIGHT", p, "TOPRIGHT", 0, -168 + yOff)
+    p.skipBtn:ClearAllPoints(); p.skipBtn:SetPoint("RIGHT", p.guideBtn, "LEFT", -4, 0)
+    p.guideBtn:Hide(); p.skipBtn:Hide()
 
     local c = ns.char() or {}
     p.stats[1]:Set(ns.money(c.money and c.money.copper), c.info and (c.info.name .. ", level " .. tostring(c.info.level)) or "")
@@ -136,6 +149,19 @@ P[1] = {
     local m = D.market(here)
     if m and type(m.opp) == "table" and #m.opp > 0 then
       p.dealsTitle:SetText("BEST TRADES HERE (gold per day, every strategy)")
+      local pr = ns.guideProgress and ns.guideProgress()
+      if pr then
+        local st, i = ns.guideCurrent()
+        p.dealsTitle:SetText(st and string.format("SESSION %d/%d: next %s, %d at up to %s (Search next at the AH)", i, pr.n,
+            ns.itemName(st.id), ns.cartLeft(ns.cartLineFor(st.id, pr.kind) or { q = 0, k = "" }), ns.money(st.b))
+          or string.format("SESSION DONE: %d unit%s bought, ~+%s expected", pr.units, pr.units == 1 and "" or "s", ns.money(pr.profit)))
+        p.guideBtn:SetText(st and "Stop session" or "End session")
+        p.guideBtn:Show()
+        p.skipBtn:SetShown(st ~= nil)
+      elseif ns.guidePlan and #ns.guidePlan(here) > 0 then
+        p.guideBtn:SetText("Start session")
+        p.guideBtn:Show()
+      end
       rows = ns.homeOppRows(m.opp, here)
       p.deals:SetRows(rows, true)
       return

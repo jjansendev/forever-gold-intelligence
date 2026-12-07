@@ -82,7 +82,7 @@ def ingest_log_days() -> int:
         return 90
 
 
-RAW_RETENTION_DEFAULT = 10                 # was 21 before 0.17.0; a shorter window takes effect at the next run
+RAW_RETENTION_DEFAULT = 10                 # 21 before 0.17.0; a shorter window takes effect at the next run
 
 
 def retention_days() -> int:

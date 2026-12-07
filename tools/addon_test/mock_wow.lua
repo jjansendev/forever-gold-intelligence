@@ -140,6 +140,7 @@ function Obj:CreateTexture(name) return Obj.new("Texture", name, self) end
 function Obj:CreateAnimationGroup() return Obj.new("AnimationGroup") end
 function Obj:IsOwned(o) return self._owner == o end
 function Obj:SetOwner(o, anchor) self._owner = o; self._anchor = anchor; self._lines = {}; self._item, self._link = nil, nil end
+function Obj:GetOwner() return self._owner end
 -- like SetText: a tooltip line takes a string or a number (a table or a function is the client's error)
 local function tipText(v, what)
   if v ~= nil and type(v) ~= "string" and type(v) ~= "number" then

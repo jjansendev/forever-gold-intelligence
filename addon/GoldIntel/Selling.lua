@@ -890,9 +890,126 @@ ns.on("AUCTION_HOUSE_SHOW_ERROR", function(_, code)
   if a and a.state ~= "confirm" then resolveAct(a, false, "error " .. tostring(num(code) or "?")) end
 end)
 
+-- ── Guided session (#12): the app's Opportunities board, one trade at a time ──
+-- Start: the board's trades you can start at this house (bought here, with a buy limit and a quantity; not
+-- crafts or vendor buys), at most GUIDE_STEPS, in the board's order (most gold per day first), go into your cart
+-- (an item already in the cart keeps its line as it is). Then each press of Search next / Next searches the
+-- current step with what's left to buy; Buy buys under its limit as always (one press each). A step is done when
+-- its cart line is bought out, removed, or skipped. Stored in GoldIntelDB.guide; the cart goes to the app as usual.
+local GUIDE_STEPS = 8
+local GUIDE_LETTER = { neutral = "n", alliance = "a", horde = "h" }
+local GUIDE_KINDS = { f = true, x = true, d = true, a = true, s = true, u = true }
+
+local function guideBought(k) return (type(GoldIntelDB.cartBought) == "table" and GoldIntelDB.cartBought[k]) or 0 end
+local function guideLine(k)
+  for _, c in ipairs(ns.cartList and ns.cartList() or {}) do if c.k == k then return c end end
+end
+
+-- the steps a session would have here: { id, q, b, p, pl, n }
+function ns.guidePlan(here)
+  here = here or D.currentKind()
+  local m = D.market(here)
+  local out = {}
+  for _, o in ipairs(m and type(m.opp) == "table" and m.opp or {}) do
+    if #out >= GUIDE_STEPS then break end
+    if type(o) == "table" and type(o.id) == "number" and o.at == GUIDE_LETTER[here] and GUIDE_KINDS[o.k]
+        and type(o.b) == "number" and o.b > 0 and type(o.q) == "number" and o.q >= 1 then
+      out[#out + 1] = { id = o.id, q = math.floor(o.q), b = o.b, p = tonumber(o.p) or 0, pl = tostring(o.pl or ""), n = o.n }
+    end
+  end
+  return out
+end
+
+function ns.guideStart(here)
+  here = here or D.currentKind()
+  local plan = ns.guidePlan(here)
+  if #plan == 0 then
+    ns.print("No trades on the app's board to start at this house. Save now loads the newest board.")
+    return nil
+  end
+  local steps = {}
+  for _, st in ipairs(plan) do
+    local c = ns.cartLineFor(st.id, here)
+    if not c then c = ns.cartAddLocal(st.id, st.q, st.b, here) end
+    if c and c.k then
+      st.k, st.b0 = c.k, guideBought(c.k)
+      steps[#steps + 1] = st
+    end
+  end
+  GoldIntelDB.guide = { t = ns.now(), kind = here, steps = steps }
+  local spend = 0
+  for _, st in ipairs(steps) do spend = spend + st.b * st.q end
+  ns.print(string.format("Guided session: %d trade%s from the app's board, up to %s to spend. At the Auction House, press Search next (or your Next key) for each step, then Buy.",
+    #steps, #steps == 1 and "" or "s", ns.money(spend)))
+  ns.emit("AHPANEL")
+  return GoldIntelDB.guide
+end
+
+-- the session's current step and its number, or nil when there is no session here or every step is done
+function ns.guideCurrent()
+  local g = GoldIntelDB.guide
+  if type(g) ~= "table" or type(g.steps) ~= "table" or g.kind ~= D.currentKind() then return nil end
+  for i, st in ipairs(g.steps) do
+    local c = not st.skip and guideLine(st.k)
+    if c and ns.cartLeft(c) > 0 then return st, i, ns.cartLeft(c) end
+  end
+  return nil
+end
+
+-- { n, done, spent (at the limits), profit (the board's expected profit of what you bought) }
+function ns.guideProgress()
+  local g = GoldIntelDB.guide
+  if type(g) ~= "table" or type(g.steps) ~= "table" then return nil end
+  local done, units, profit, spent = 0, 0, 0, 0
+  for _, st in ipairs(g.steps) do
+    local c = guideLine(st.k)
+    local got = math.min(st.q, math.max(0, guideBought(st.k) - (st.b0 or 0)))
+    units = units + got
+    profit = profit + (st.q > 0 and st.p * got / st.q or 0)
+    spent = spent + got * st.b
+    if st.skip or not c or ns.cartLeft(c) <= 0 then done = done + 1 end
+  end
+  return { n = #g.steps, done = done, units = units, profit = math.floor(profit), spent = spent, kind = g.kind }
+end
+
+function ns.guideStop(quiet)
+  local pr = ns.guideProgress()
+  GoldIntelDB.guide = nil
+  if pr and not quiet then
+    ns.print(string.format("Session ended: %d of %d trade%s done, %d unit%s bought (up to %s), ~+%s expected profit once sold (the board's estimate).",
+      pr.done, pr.n, pr.n == 1 and "" or "s", pr.units, pr.units == 1 and "" or "s", ns.money(pr.spent), ns.money(pr.profit)))
+  end
+  ns.emit("AHPANEL")
+end
+
+function ns.guideSkip()
+  local st = ns.guideCurrent()
+  if not st then return false end
+  st.skip = true
+  S.message = "Skipped " .. ns.itemName(st.id) .. "."
+  ns.emit("AHPANEL")
+  return true
+end
+
+-- one press: search the current step (true when a session step was handled)
+local function guideSearch()
+  local g = GoldIntelDB.guide
+  if type(g) ~= "table" or g.kind ~= D.currentKind() then return false end
+  local st, i, left = ns.guideCurrent()
+  if not st then ns.guideStop(); return true end
+  if not A.search(st.id, st.b, left, nil, st.k) then return true end
+  if A.target then A.target.want = left end
+  S.message = string.format("Session %d of %d: %s, %d to buy at up to %s each. %s",
+    i, #g.steps, ns.itemName(st.id), left, ns.money(st.b), st.pl)
+  ns.emit("AHPANEL")
+  return true
+end
+ns.guideSearch = guideSearch
+
 -- ── Search next (one search per press, round your watch items) ─────────────
 function ns.searchNext()
   if not ns.scan.ahOpen then return ns.print("Open the Auction House first.") end
+  if guideSearch() then return end
   local items = A.quickList()
   if #items == 0 then S.message = "Nothing to search: add items to your watchlist or shopping list in the app."; return ns.emit("AHPANEL") end
   S.searchIdx = ((S.searchIdx or 0) % #items) + 1

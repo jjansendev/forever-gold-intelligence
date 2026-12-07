@@ -12,6 +12,7 @@ local OPTIONS = {
   { key = "tooltipDisenchant", label = "  ...including what it disenchants into (likely materials, average value after the cut; your rates when the app has them)", indent = true },
   { key = "tooltipDrops", label = "  ...including what mobs and nodes drop, and what a kill is worth", indent = true },
   { key = "tooltipVerdict", label = "  ...including an auction-or-vendor verdict", indent = true },
+  { key = "tooltipBuyNow", label = "  ...including the profit if you buy the listing under the mouse in Blizzard's AH window", indent = true },
   { key = "ahPanel", label = "Open the Gold Intel window beside the Auction House" },
   { key = "autoScan", label = "Tell me when a full scan is available as the Auction House opens (you press to scan)" },
   { key = "blizzSearchText", label = "Type the item's name into Blizzard's AH search box when Gold Intel searches it" },

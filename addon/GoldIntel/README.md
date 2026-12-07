@@ -51,6 +51,17 @@ timer or event). Idling at the AH sends nothing. The same goes for the rest:
 
 **It never:** sends addon messages or makes network calls. It buys, posts, cancels and mails only on your press, as above. It reads auction owner names only to recognise your own listings in a scan, and it stores the buyer or seller named in your auction mail.
 
+## Guided session and the buy-now line
+- **Home → Start session** (with the app's Opportunities board loaded): the board's trades you can start at this
+  house (bought here with a buy limit; not crafts or vendor buys), best first, up to 8, go into your cart; an item
+  already in the cart keeps its line. At the Auction House each **Search next** (or your Next key) searches the
+  current trade with what's left to buy, and **Buy** buys under its limit, one press each. **Skip** moves on;
+  **Stop session** ends it and prints what was bought and the board's expected profit for it (an estimate).
+- **Profit if bought now:** hovering a listing in Blizzard's AH window adds what one unit makes after the cut,
+  here or at the other house (whichever is more), and whether its price is within your board's buy limit.
+  Options → "...including the profit if you buy the listing under the mouse". Read from the row's own data; nothing
+  is clicked or sent.
+
 ## Scanner
 - Open the Auction House and click **Scan available** (the Gold Intel button beside the AH) or **Start full scan** on the Scan page. One press, one scan.
 - The full scan uses `ReplicateItems`. On Mainline that call allows one scan per 15 minutes per account, so the addon tracks your last successful scan and shows a countdown. The Forever throttle hasn't been verified; diagnostics will reveal it.
