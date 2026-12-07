@@ -100,4 +100,14 @@ def start_workers(app: "App", db_path: str, watch: bool = False) -> None:
             # write of the user state); the prices follow with the next full build (triggered here)
             dw = App.datafile_worker
             App.autowatcher.on_import = lambda _rep: (dw.write_soon(), dw.trigger())
+    if App.autowatcher is not None and App.shared_sales_worker is not None:
+        # a new addon scan may be in a gap between Blizzard updates: offer it to the collector now
+        prev, ssw = App.autowatcher.on_import, App.shared_sales_worker
+
+        def _on_import(rep, prev=prev, ssw=ssw):
+            if prev is not None:
+                prev(rep)
+            if getattr(rep, "scans_imported", 0):
+                ssw.trigger(sales=False)
+        App.autowatcher.on_import = _on_import
 

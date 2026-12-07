@@ -233,6 +233,14 @@ class ItemsMixin(ServicesPart):
         except Exception:  # noqa: BLE001 - a database without the table yet (before migration 13)
             return None
 
+    def _pooled_scan(self, market_id: str, item_key: str, newest_own: int | None) -> dict | None:
+        """Other players' gap scan of this item, when newer than your data (sources/shared_sales.py), or None."""
+        try:
+            from ..sources.shared_sales import item_scan
+            return item_scan(self.repo, market_id, item_key, newest_own, self.clock())
+        except Exception:  # noqa: BLE001 - a database without the table yet (before migration 16)
+            return None
+
     def _post_price(self, market_id: str, item_key: str, a, held: int) -> dict | None:
         """The price to post at for the most gold per day (market/selling.best_post_price), for what you hold here
         (at least 1), at the low end of the sales rate and your measured share of sales."""
@@ -327,6 +335,7 @@ class ItemsMixin(ServicesPart):
                 "buy_quote": bq.to_dict(), "sell_quote": sq.to_dict(),
                 "your_sales": your_sales[0] if your_sales else None,
                 "shared_sales": self._shared_sales(market_id, item_key),
+                "pooled_scan": self._pooled_scan(market_id, item_key, a.observed_at),
                 "post_price": self._post_price(market_id, item_key, a, held),
                 "sell_ratio": self._sell_ratio(market_id, item_key),
                 "listings": listings, "snapshots": obs, "held_units": held, "signal": sig.__dict__, "depth": depth,

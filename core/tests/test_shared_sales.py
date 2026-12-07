@@ -158,3 +158,120 @@ def test_a_collector_error_is_recorded_not_raised(repo):
     out = ss.run_once(repo, HttpClient(lambda *a: Response(503, b""), retries=0, sleep=lambda s: None), NOW)
     assert out["upload"]["state"] == "error" and out["download"]["state"] == "error"
     assert repo.get_setting(ss.STATE)["upload"]["state"] == "error"
+
+
+# ---- gap scans (#10) ----
+from goldintel.markets import Market  # noqa: E402
+from goldintel.models import ObservationIn  # noqa: E402
+
+MIN = 60_000
+
+
+class ScanCollector(FakeCollector):
+    def __init__(self):
+        super().__init__()
+        self.scans: dict[str, list] = {}
+        self.not_in_gap = False
+
+    def __call__(self, method, url, headers, body, timeout):
+        if url.endswith("/v1/scans") and method == "POST":
+            doc = json.loads(body)
+            self.calls.append((method, url, dict(headers), doc))
+            if self.not_in_gap:
+                return Response(409, b'{"error":"not in a gap"}')
+            return Response(200, json.dumps({"accepted": len(doc["rows"]), "rejected": 0, "reasons": {}}).encode())
+        if "/v1/scans/" in url:
+            mk = url.split("/v1/scans/")[1].split("?")[0]
+            self.calls.append((method, url, dict(headers), None))
+            return Response(200, json.dumps({"market": mk, "blizzard_at": NOW - 60 * MIN, "rows": self.scans.get(mk, [])}).encode())
+        return super().__call__(method, url, headers, body, timeout)
+
+
+def _house(repo, mk=NEU):
+    _, region, kind, side = mk.split(".")
+    repo.upsert_market(Market(mk, region, kind, side, "neutral" if side == "neutral" else "faction", False))
+
+
+def _batch(repo, sha, source, at, obs, mk=NEU, complete=True):
+    repo.write_batch(source=source, content_sha256=sha, market_id=mk, observed_at=at, complete=complete,
+                     observations=[ObservationIn(item_id=i, quantity=q, unit_buyout=u, auction_ref=f"{sha}{n}")
+                                   for n, (i, q, u) in enumerate(obs)], rejections=[])
+
+
+def test_only_complete_addon_scans_in_a_gap_are_offered_and_each_once(repo):
+    _house(repo)
+    _batch(repo, "bz", "blizzard_api", NOW - 60 * MIN, [(2589, 5, 100)])
+    _batch(repo, "early", "addon", NOW - 50 * MIN, [(2589, 5, 90)])          # 10 min after Blizzard: no gap
+    _batch(repo, "part", "addon", NOW - 30 * MIN, [(2589, 5, 90)], complete=False)
+    _batch(repo, "gap", "addon", NOW - 20 * MIN, [(2589, 5, 95), (2589, 3, 80), (2772, 1, 400)])
+    todo = ss.scans_to_send(repo, NOW)
+    assert [(t["market"], t["observed_at"], t["blizzard_at"]) for t in todo] == [(NEU, NOW - 20 * MIN, NOW - 60 * MIN)]
+    assert ss.scan_rows(repo, todo[0]["batch_id"]) == [[2589, 80, 8, 2], [2772, 400, 1, 1]]
+    fake = ScanCollector()
+    http = HttpClient(fake, retries=0)
+    repo.set_setting(ss.URL, URL)
+    assert ss.upload_scans(repo, http, NOW)["state"] == "off", "a separate opt-in"
+    repo.set_setting(ss.SHARE_SCANS, True)
+    out = ss.upload_scans(repo, http, NOW)
+    assert out == {"state": "ok", "sent": 1, "accepted": 2}
+    post = [c for c in fake.calls if c[1].endswith("/v1/scans")][0][3]
+    assert post == {"v": 1, "market": NEU, "observed_at": NOW - 20 * MIN, "blizzard_at": NOW - 60 * MIN,
+                    "rows": [[2589, 80, 8, 2], [2772, 400, 1, 1]]}
+    assert ss.scans_to_send(repo, NOW) == [], "sent once"
+    _batch(repo, "bz2", "blizzard_api", NOW - 5 * MIN, [(2589, 5, 100)])
+    _batch(repo, "late", "addon", NOW, [(2589, 5, 90)])                      # 5 min after the new update
+    assert ss.scans_to_send(repo, NOW) == []
+
+
+def test_a_scan_the_collector_says_is_no_gap_is_not_offered_again(repo):
+    _house(repo)
+    _batch(repo, "gap", "addon", NOW - 20 * MIN, [(2589, 5, 95)])
+    fake = ScanCollector()
+    fake.not_in_gap = True
+    http = HttpClient(fake, retries=0)
+    repo.set_setting(ss.URL, URL)
+    repo.set_setting(ss.SHARE_SCANS, True)
+    out = ss.upload_scans(repo, http, NOW)
+    assert out["sent"] == 0 and out["refused"] == {NEU: "not in a gap"}
+    assert ss.scans_to_send(repo, NOW) == []
+
+
+def test_pooled_scans_download_and_show_only_when_newer_than_your_data(repo):
+    _house(repo)
+    fake = ScanCollector()
+    fake.scans[NEU] = [["2589", NOW - 10 * MIN, 2, 120, 110, 130, 40],
+                       ["2772", NOW - 4 * 3_600_000, 1, 50, 50, 50, 1],          # too old: dropped
+                       ["3000", NOW - 10 * MIN, 1, 50, 60, 40, 1]]               # low > median: dropped
+    http = HttpClient(fake, retries=0)
+    repo.set_setting(ss.URL, URL)
+    out = ss.run_once(repo, http, NOW, sales=False)
+    assert out["scans"]["download"]["rows"][NEU] == 1
+    p = ss.item_scan(repo, NEU, "2589", NOW - 60 * MIN, NOW)
+    assert p["median_unit"] == 120 and p["contributors"] == 2 and p["age_min"] == 10 and p["blizzard_at"] == NOW - 60 * MIN
+    assert ss.item_scan(repo, NEU, "2589", NOW - 5 * MIN, NOW) is None, "your own data is newer"
+    assert not [c for c in fake.calls if "/v1/sales" in c[1]], "a scan-only cycle leaves sales alone"
+    repo.set_setting(ss.USE, False)
+    assert ss.download_scans(repo, http, NOW) == {"state": "off"}
+
+
+def test_board_rows_are_marked_when_a_pooled_scan_is_above_the_buy_limit(repo):
+    from goldintel.services.opportunities import annotate_pooled
+    _house(repo)
+    _batch(repo, "bz", "blizzard_api", NOW - 60 * MIN, [(2589, 5, 100)])
+    repo.conn.execute("INSERT INTO community_scan VALUES (?,?,?,?,?,?,?,?,?,?)",
+                      (NEU, "2589", NOW - 10 * MIN, 1, 150, 150, 150, 3, NOW - 60 * MIN, NOW))
+    repo.commit()
+    board = {"rows": [{"item_key": "2589", "cart": {"from": NEU, "max": 120}},
+                      {"item_key": "2772", "cart": {"from": NEU, "max": 120}},
+                      {"item_key": "2589", "cart": {"from": "vendor", "max": 1}}]}
+    annotate_pooled(repo, board, NOW)
+    assert board["rows"][0]["pooled"] == {"unit": 150, "at": NOW - 10 * MIN, "players": 1, "above_limit": True}
+    assert "pooled" not in board["rows"][1] and "pooled" not in board["rows"][2]
+
+
+def test_sales_run_hourly_while_scans_run_every_cycle(repo):
+    assert ss.sales_due(repo, NOW)
+    repo.set_setting(ss.STATE, {"at": NOW})
+    assert not ss.sales_due(repo, NOW + 10 * MIN)
+    assert ss.sales_due(repo, NOW + 60 * MIN)
+    assert ss.sales_due(repo, NOW - 60 * MIN), "a run recorded in the future (clock corrected) is due"

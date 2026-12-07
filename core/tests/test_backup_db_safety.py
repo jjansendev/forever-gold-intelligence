@@ -833,3 +833,24 @@ def test_gb120_run_own_sync_now_runs_one_at_a_time(tmp_path, monkeypatch):
     assert a["started"] is True and b["started"] is False and b.get("already_running")
     time.sleep(0.1)
     assert len(runs) == 1
+
+
+def test_raw_retention_defaults_to_10_days_and_a_shorter_window_catches_up_at_once(tmp_path, monkeypatch):
+    monkeypatch.delenv("GOLDINTEL_RAW_RETENTION_DAYS", raising=False)
+    assert maintenance.retention_days() == 10
+    monkeypatch.setenv("GOLDINTEL_RAW_RETENTION_DAYS", "3")
+    assert maintenance.retention_days() == 8                 # the minimum holds
+    now = int(time.time() * 1000)
+    repo = _raw_db(tmp_path / "gi.db", now)
+    monkeypatch.setenv("GOLDINTEL_RAW_RETENTION_DAYS", "21")
+    maintenance.prune(repo, now)                             # the old 21-day window
+    repo.write_batch(source="addon", content_sha256="d15", market_id=M, observed_at=now - 15 * DAY, complete=True,
+                     observations=[ObservationIn(item_id=2589, quantity=1, unit_buyout=1, auction_ref="d15")],
+                     rejections=[])
+    n = lambda: repo.one("SELECT COUNT(*) n FROM auction_observation WHERE auction_ref='d15'")["n"]  # noqa: E731
+    maintenance.prune(repo, now + 2 * 3_600_000)
+    assert n() == 1                                          # inside 21 days
+    monkeypatch.delenv("GOLDINTEL_RAW_RETENTION_DAYS")
+    out = maintenance.prune(repo, now + 4 * 3_600_000)       # upgraded: 10 days, without waiting for the weekly pass
+    assert n() == 0 and out["retention_days"] == 10 and out["full_at"] == now + 4 * 3_600_000
+    repo.close()

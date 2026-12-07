@@ -6,6 +6,11 @@
 //   GET  /v1/sales/<market>?days=14
 //                            -> { market, min_contributors, generated_at, rows: [[item, day, contributors, units,
 //                                 median_unit, low_unit, high_unit], ...] }
+//   POST /v1/scans           (Authorization: Bearer <token>) body { v: 1, market, observed_at, blizzard_at,
+//                              rows: [[item, min_unit, units, listings], ...] }
+//                            -> { accepted, rejected, reasons } or 409 { error: "not in a gap" }
+//   GET  /v1/scans/<market>  -> { market, blizzard_at, min_contributors, generated_at, rows: [[item, observed_at,
+//                                 contributors, median_min_unit, low_min_unit, high_min_unit, median_units], ...] }
 //   GET  /v1/health          -> { ok: true, format: 1 }
 //
 // What is stored: per install (a random id, no account, no name), per house, item and UTC day, the units sold
@@ -14,6 +19,11 @@
 // installs, the units they sold together (a floor of the market's sales, not its total), and the median,
 // lowest and highest of the installs' average unit prices (one vote per install, so one big seller can't
 // move the price).
+// Gap scans: an addon scan is accepted only when it was taken GAP_MIN_MINUTES (20) or more after the newest
+// Blizzard snapshot of that house (the newer of what this upload and any earlier one reported), and only the
+// points newer than that snapshot are published: once Blizzard's next update lands, the gap is closed and
+// those points drop out. One point per install, house and item (the newest). Listings are public data, so a
+// point is published from MIN_SCAN_CONTRIBUTORS (1) install; the app shows how many players saw it.
 
 export const FORMAT = 1;
 const DAY_MS = 86_400_000;
@@ -23,6 +33,9 @@ const MAX_BODY = 512 * 1024;
 const MAX_ROWS = 5000;
 const MAX_UNITS = 100_000;          // per install per item per day
 const MAX_UNIT_PRICE = 10_000_000_000; // 1,000,000g in copper
+const SCAN_MAX_AGE_MS = 2 * 3_600_000;  // a gap scan older than this when uploaded is refused
+const SCAN_KEEP_MS = 3 * 3_600_000;     // published points are at most this old
+const MAX_SCAN_UNITS = 10_000_000;
 
 const json = (obj, status = 200, extra = {}) =>
   new Response(JSON.stringify(obj), {
@@ -150,12 +163,114 @@ async function published(env, market, days, now) {
   return { market, format: FORMAT, min_contributors: minC, days, generated_at: now, rows: merge(res.results || [], minC) };
 }
 
+// One gap-scan row -> a clean row or a reason it was refused
+export function checkScanRow(r) {
+  if (!Array.isArray(r) || r.length !== 4) return { why: "shape" };
+  const [item, minUnit, units, listings] = r;
+  const key = String(item);
+  if (!ITEM_RE.test(key) || key === "0") return { why: "item" };
+  if (!Number.isInteger(minUnit) || minUnit < 1 || minUnit > MAX_UNIT_PRICE) return { why: "price" };
+  if (!Number.isInteger(units) || units < 1 || units > MAX_SCAN_UNITS) return { why: "units" };
+  if (!Number.isInteger(listings) || listings < 1 || listings > units) return { why: "listings" };
+  return { row: { item: key, minUnit, units, listings } };
+}
+
+// The gap rule: taken at least gapMin after the newest Blizzard snapshot known for the house
+export function inGap(observedAt, blizzardAt, gapMinMs) { return observedAt - (blizzardAt || 0) >= gapMinMs; }
+
+async function knownBlizzard(env, market) {
+  const r = await env.DB.prepare("SELECT blizzard_at FROM market_blizzard WHERE market = ?").bind(market).first();
+  return r ? r.blizzard_at : 0;
+}
+
+async function uploadScan(request, env, now) {
+  const install = await checkToken(env, request.headers.get("authorization"));
+  if (!install) return json({ error: "bad or missing token: register again" }, 401);
+  const len = num(request.headers.get("content-length"), 0);
+  if (len > MAX_BODY) return json({ error: "body too large" }, 413);
+  const text = await request.text();
+  if (text.length > MAX_BODY) return json({ error: "body too large" }, 413);
+  let body;
+  try { body = JSON.parse(text); } catch { return json({ error: "not JSON" }, 400); }
+  if (!body || body.v !== FORMAT || !Array.isArray(body.rows)) return json({ error: "expected { v: 1, market, observed_at, blizzard_at, rows: [...] }" }, 400);
+  const { market } = body;
+  const at = body.observed_at, bz = body.blizzard_at;
+  if (typeof market !== "string" || !MARKET_RE.test(market)) return json({ error: "unknown market" }, 400);
+  if (!Number.isInteger(at) || at > now + 5 * 60_000 || at < now - SCAN_MAX_AGE_MS) return json({ error: "observed_at out of range" }, 400);
+  if (!Number.isInteger(bz) || bz < 0 || bz > at) return json({ error: "blizzard_at out of range" }, 400);
+  if (body.rows.length > MAX_ROWS) return json({ error: `at most ${MAX_ROWS} rows per upload` }, 413);
+  const n = await bump(env, "upload_count", "install", "scan:" + install, today(now));
+  if (n > num(env.MAX_SCAN_UPLOADS_PER_DAY, 96)) return json({ error: "too many scan uploads today" }, 429);
+  const known = Math.max(bz, await knownBlizzard(env, market));
+  if (bz > 0) {
+    await env.DB.prepare(`INSERT INTO market_blizzard (market, blizzard_at) VALUES (?, ?)
+                          ON CONFLICT(market) DO UPDATE SET blizzard_at = MAX(blizzard_at, excluded.blizzard_at)`).bind(market, bz).run();
+  }
+  if (!inGap(at, known, num(env.GAP_MIN_MINUTES, 20) * 60_000)) return json({ error: "not in a gap", blizzard_at: known }, 409);
+  const reasons = {};
+  const good = [];
+  const seen = new Set();
+  for (const r of body.rows) {
+    const c = checkScanRow(r);
+    if (c.why) { reasons[c.why] = (reasons[c.why] || 0) + 1; continue; }
+    if (seen.has(c.row.item)) { reasons.duplicate = (reasons.duplicate || 0) + 1; continue; }
+    seen.add(c.row.item);
+    good.push(c.row);
+  }
+  const stmt = env.DB.prepare(`INSERT INTO scan_point (install, market, item_key, observed_at, min_unit, units, listings, received_at)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                               ON CONFLICT(install, market, item_key) DO UPDATE SET
+                                 observed_at = excluded.observed_at, min_unit = excluded.min_unit, units = excluded.units,
+                                 listings = excluded.listings, received_at = excluded.received_at
+                               WHERE excluded.observed_at > scan_point.observed_at`);
+  for (let i = 0; i < good.length; i += 100) {
+    await env.DB.batch(good.slice(i, i + 100).map((r) => stmt.bind(install, market, r.item, at, r.minUnit, r.units, r.listings, now)));
+  }
+  return json({ accepted: good.length, rejected: body.rows.length - good.length, reasons, blizzard_at: known });
+}
+
+// scan points (one per install) -> published rows
+export function mergeScans(rows, minContributors) {
+  const groups = new Map();
+  for (const r of rows) {
+    if (!groups.has(r.item_key)) groups.set(r.item_key, { item: r.item_key, at: 0, prices: [], units: [] });
+    const g = groups.get(r.item_key);
+    g.at = Math.max(g.at, r.observed_at);
+    g.prices.push(r.min_unit);
+    g.units.push(r.units);
+  }
+  const out = [];
+  for (const g of groups.values()) {
+    if (g.prices.length < minContributors) continue;
+    out.push([g.item, g.at, g.prices.length, median(g.prices), Math.min(...g.prices), Math.max(...g.prices), median(g.units)]);
+  }
+  out.sort((a, b) => Number(a[0]) - Number(b[0]));
+  return out;
+}
+
+async function publishedScans(env, market, now) {
+  const minC = Math.max(1, num(env.MIN_SCAN_CONTRIBUTORS, 1));
+  const known = await knownBlizzard(env, market);
+  const from = Math.max(known, now - SCAN_KEEP_MS);
+  const res = await env.DB.prepare(`SELECT item_key, observed_at, min_unit, units FROM scan_point WHERE market = ? AND observed_at > ?`)
+    .bind(market, from).all();
+  return { market, format: FORMAT, blizzard_at: known, min_contributors: minC, generated_at: now,
+           rows: mergeScans(res.results || [], minC) };
+}
+
 export async function handle(request, env, now = Date.now(), cache = null) {
   const url = new URL(request.url);
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: { "access-control-allow-origin": "*" } });
   if (url.pathname === "/v1/health") return json({ ok: true, format: FORMAT });
   if (url.pathname === "/v1/register" && request.method === "POST") return register(request, env, now);
   if (url.pathname === "/v1/sales" && request.method === "POST") return upload(request, env, now);
+  if (url.pathname === "/v1/scans" && request.method === "POST") return uploadScan(request, env, now);
+  const sm = /^\/v1\/scans\/([a-z0-9.]+)$/.exec(url.pathname);
+  if (sm && request.method === "GET") {
+    if (!MARKET_RE.test(sm[1])) return json({ error: "unknown market" }, 404);
+    // short-lived: gaps are minutes long (no shared cache, so an upload shows on the next read)
+    return json(await publishedScans(env, sm[1], now), 200, { "cache-control": "public, max-age=120" });
+  }
   const m = /^\/v1\/sales\/([a-z0-9.]+)$/.exec(url.pathname);
   if (m && request.method === "GET") {
     if (!MARKET_RE.test(m[1])) return json({ error: "unknown market" }, 404);
@@ -174,6 +289,7 @@ export async function cleanup(env, now = Date.now()) {
   await env.DB.prepare("DELETE FROM contribution WHERE day < ?").bind(today(now) - keep).run();
   await env.DB.prepare("DELETE FROM upload_count WHERE day < ?").bind(today(now) - 2).run();
   await env.DB.prepare("DELETE FROM register_count WHERE day < ?").bind(today(now) - 2).run();
+  await env.DB.prepare("DELETE FROM scan_point WHERE observed_at < ?").bind(now - DAY_MS).run();
 }
 
 export default {

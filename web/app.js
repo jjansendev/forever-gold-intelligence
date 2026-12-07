@@ -1400,6 +1400,14 @@ route("item", "Item market analysis", async (key) => {
              { key: "units_ahead", label: "Listed below", num: true },
              { key: "days", label: "Days to sell", num: true, render: (r) => h("span", { class: r.ok ? "" : "muted" }, String(r.days)) },
              { key: "per_day", label: "Gold/day", num: true, render: (r) => money(r.per_day) }], d.post_price.candidates, { id: "postprice" })) : null,
+    d.pooled_scan ? card(["Newer price from other players", info(d.pooled_scan.note + ".")],
+      h("div", { class: "grid cols-4" },
+        h("div", {}, h("div", { class: "sub" }, "Lowest price seen"), h("div", { class: "kpi" }, money(d.pooled_scan.median_unit))),
+        h("div", {}, h("div", { class: "sub" }, "Range across players"), h("div", { class: "kpi" }, d.pooled_scan.low_unit === d.pooled_scan.high_unit ? "—" : money(d.pooled_scan.low_unit) + " – " + money(d.pooled_scan.high_unit))),
+        h("div", {}, h("div", { class: "sub" }, "Units listed"), h("div", { class: "kpi" }, String(d.pooled_scan.units))),
+        h("div", {}, h("div", { class: "sub" }, "Seen"), h("div", { class: "kpi" }, d.pooled_scan.age_min + " min ago")),
+      ),
+      h("p", { class: "note" }, `${d.pooled_scan.contributors} player${d.pooled_scan.contributors === 1 ? "" : "s"}' addon scan${d.pooled_scan.contributors === 1 ? "" : "s"}, taken after Blizzard's last update of this house. A single player's scan can't be checked by anyone else: compare before you rely on it.`)) : null,
     d.shared_sales ? card(["Shared sales (" + d.shared_sales.window_days + " days)", info(d.shared_sales.note + ". Only days when 2+ players who share sold it are shown.")],
       h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap" } },
         h("div", {}, h("div", { class: "sub" }, "Sold by sharing players"), h("div", { class: "kpi" }, String(d.shared_sales.units))),
@@ -4480,7 +4488,10 @@ route("opportunities", "Opportunities", async () => {
           r.kind === "craft" ? h("a", { href: "#/crafting" }, r.name || "recipe " + r.item_key) : h("a", { href: "#/item/" + r.item_key }, r.name || "item " + r.item_key),
           h("div", { class: "sub", title: `${placeName(r.buy_at)} → ${placeName(r.sell_at)}` }, r.plan),
           r.record ? h("div", { class: "sub " + (r.record.factor < 0.8 ? "warn" : ""), title: `Ranked at ${Math.round(r.record.factor * 100)}% of its gold per day` },
-            `Track record: delivered ${Math.round(r.record.delivered * 100)}% of predicted over ${r.record.resolved} trades`) : null) },
+            `Track record: delivered ${Math.round(r.record.delivered * 100)}% of predicted over ${r.record.resolved} trades`) : null,
+          r.pooled ? h("div", { class: "sub " + (r.pooled.above_limit ? "warn" : "ok"), title: "Other Gold Intel players' addon scan, taken after Blizzard's last update of the house: newer than your data. One player's scan can't be checked by anyone else." },
+            `${r.pooled.players} player${r.pooled.players === 1 ? "" : "s"} saw ${money(r.pooled.unit)} ${age(r.pooled.at)}` +
+            (r.pooled.above_limit ? ": above your buy limit, the deal may be gone" : ": still under your buy limit")) : null) },
         { key: "gpd", label: "Gold/day", num: true, render: (r) => h("b", {}, money(r.gpd)) },
         { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
         { key: "p10", label: "Worst likely", num: true, tip: "If the sale price comes in at the low end of its usual swings (an estimate, not a floor)",
@@ -5546,6 +5557,12 @@ function sharedSalesCard() {
     const url = h("input", { type: "text", value: st.url || "", placeholder: "https://goldintel-shared.<you>.workers.dev", style: { width: "340px" }, disabled: st.url_from_env });
     const share = h("input", { type: "checkbox", checked: st.share, disabled: !st.url });
     const use = h("input", { type: "checkbox", checked: st.use });
+    const sc = st.scans || {}, scLast = sc.last || {}, scUp = scLast.upload || {};
+    const shareScans = h("input", { type: "checkbox", checked: st.share_scans, disabled: !st.url });
+    shareScans.addEventListener("change", async () => {
+      if (shareScans.checked && !await confirmBox(`Share your gap scans?\n\nBlizzard updates each house about once an hour. When one of your complete addon scans is taken ${sc.gap_min || 20} minutes or more after Blizzard's last update, Gold Intel sends the collector at ${st.url}: the house, the scan's time, Blizzard's update time, and per item the lowest unit price, units listed and listings. All of that is public on the auction house; no character, gold or bags are sent. Other players see it until Blizzard's next update.`, "Share my gap scans", { title: "Gap scans" })) { shareScans.checked = false; return; }
+      act({ share_scans: shareScans.checked }, shareScans.checked ? "Sharing gap scans…" : "Stopped sharing gap scans.");
+    });
     share.addEventListener("change", async () => {
       if (share.checked && !await confirmBox(`Share your auction sales?\n\nEvery hour Gold Intel sends the collector at ${st.url} one line per house, item and day of the last ${st.days} days: units sold and the gross price. No character names, buyers, gold or times. A house/item/day is published only when 2 or more players sold it: with just two sharers, the other one can work out your sales of that item on that day. You can see exactly what is sent with "Show what's sent", and turn this off at any time.`, "Share my sales", { title: "Shared sales" })) { share.checked = false; return; }
       act({ share: share.checked }, share.checked ? "Sharing…" : "Stopped sharing.");
@@ -5561,7 +5578,11 @@ function sharedSalesCard() {
         h("button", { class: "primary", disabled: st.url_from_env, onclick: () => act({ url: url.value.trim(), sync_now: true }, "Saving…") }, "Save"),
         st.url ? h("button", { onclick: () => act({ sync_now: true }, "Checking…") }, "Check now") : null, msg),
       h("label", { class: "row", style: { gap: "6px", alignItems: "center" } }, share, `Share my sales (off by default · ${st.would_send} line(s) ready from the last ${st.days} days)`),
-      h("label", { class: "row", style: { gap: "6px", alignItems: "center" } }, use, "Use shared sales (download what other players sold)"),
+      h("label", { class: "row", style: { gap: "6px", alignItems: "center" } }, shareScans, `Share my gap scans (off by default · scans taken ${sc.gap_min || 20}+ min after Blizzard's update · ${sc.would_send || 0} ready)`),
+      h("label", { class: "row", style: { gap: "6px", alignItems: "center" } }, use, "Use shared sales and gap scans (download what other players sold and saw)"),
+      scLast.at ? h("div", { class: "sub" }, "Gap scans: last check ", age(scLast.at),
+        scUp.state === "ok" && scUp.sent ? ` · sent ${scUp.sent} scan(s)` : scUp.state === "error" ? ` · upload failed: ${scUp.error}` : "",
+        ` · ${sc.rows || 0} item(s) from other players on file`, sc.newest_at ? ", newest " + age(sc.newest_at) : "") : null,
       last.at ? h("div", { class: "sub" }, "Last check ", age(last.at),
         up.state === "ok" && up.sent ? ` · sent ${up.sent} line(s), ${up.accepted || 0} accepted` : up.state === "error" ? ` · upload failed: ${up.error}` : "",
         down.state ? ` · ${st.rows} shared line(s) on file` : "",
@@ -5570,11 +5591,12 @@ function sharedSalesCard() {
         h("button", { onclick: async () => {
           try {
             const p = await api("/api/shared-sales/preview");
-            preview.replaceChildren(p.rows.length ? table([
+            preview.replaceChildren(...[p.rows.length ? table([
               { key: "0", label: "House" }, { key: "1", label: "Item", render: (r) => (p.names[String(r[1])] || "item " + r[1]) },
               { key: "2", label: "Day", render: (r) => new Date(r[2] * 864e5).toISOString().slice(0, 10) },
               { key: "3", label: "Units", num: true }, { key: "4", label: "Gross", num: true, render: (r) => money(r[4]) }], p.rows)
-              : h("p", { class: "muted" }, "Nothing to send: no auction sales in the last " + p.days + " days."));
+              : h("p", { class: "muted" }, "Nothing to send: no auction sales in the last " + p.days + " days."),
+              (p.scans || []).length ? h("p", { class: "note" }, "Gap scans ready: " + p.scans.map((x) => `${x.house}, scan ${age(x.scan_at)}, ${x.items} item(s) (${p.scan_fields.join(", ")})`).join(" · ")) : null].filter(Boolean));
           } catch (e) { preview.replaceChildren(errorBox(e)); }
         } }, "Show what's sent"),
         st.registered ? h("button", { onclick: () => act({ new_id: true }, "A new anonymous id is used from the next upload.") }, "New anonymous id") : null),
@@ -5583,7 +5605,7 @@ function sharedSalesCard() {
         "The collector is Gold Intel's own small Cloudflare service (collector/README.md); with Share off, Gold Intel only downloads from it. Clear the address and Save to stop using it."));
   }
   load();
-  return card(["Shared sales", info("Opt-in. What is sent: house, item id, UTC day, units sold and gross copper from your sale mail, for the last 14 days. What is never sent: characters, buyers, gold, times of day. Your install is a random id with no account.")], body);
+  return card(["Shared sales", info("Opt-in. Sales: house, item id, UTC day, units sold and gross copper from your sale mail, for the last 14 days. Gap scans (a separate opt-in): per item the lowest price, units and listings your addon scan saw between Blizzard updates. Never sent: characters, buyers, gold, bags. Your install is a random id with no account.")], body);
 }
 
 // ── Demand calibration: your sell-through, share of sales and the classifier's measured weights ──

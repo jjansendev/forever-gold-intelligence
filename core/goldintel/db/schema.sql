@@ -399,6 +399,23 @@ CREATE TABLE IF NOT EXISTS community_sales (
     PRIMARY KEY (market_id, item_key, day)
 );
 
+-- Pooled gap scans (sources/shared_sales.py): per house and item, the lowest prices other players' addon scans
+-- saw between Blizzard's hourly updates, from the collector. One row per item: the house's rows are replaced
+-- at every download. Prices in copper; observed_at in ms; blizzard_at = the snapshot the gap follows.
+CREATE TABLE IF NOT EXISTS community_scan (
+    market_id    TEXT NOT NULL,
+    item_key     TEXT NOT NULL,
+    observed_at  INTEGER NOT NULL,
+    contributors INTEGER NOT NULL,
+    median_unit  INTEGER NOT NULL,
+    low_unit     INTEGER NOT NULL,
+    high_unit    INTEGER NOT NULL,
+    units        INTEGER NOT NULL,
+    blizzard_at  INTEGER NOT NULL,
+    fetched_at   INTEGER NOT NULL,
+    PRIMARY KEY (market_id, item_key)
+);
+
 -- The Opportunities board's last build per house (services/opportunities.py): served at once after a restart
 -- while the cache warmer rebuilds it, and read by the in-game data file. data_key = what it was built from.
 CREATE TABLE IF NOT EXISTS opportunity_snapshot (

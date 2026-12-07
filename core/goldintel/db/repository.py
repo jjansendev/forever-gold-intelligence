@@ -159,6 +159,14 @@ def _m15_trade_prediction(repo, sql: str) -> None:
     c.commit()
 
 
+def _m16_community_scan(repo, sql: str) -> None:
+    """Gap scans pooled by other players: community_scan. Additive: a new table only."""
+    c = repo.conn
+    c.execute("BEGIN IMMEDIATE")
+    c.execute(_schema_ddl(sql, "community_scan"))
+    c.commit()
+
+
 MIGRATIONS = [
     (7, "addon_diagnostic: one row per check", _m7_addon_diagnostic_unique),
     (8, "character: guid + realm identity", _m8_character_identity),
@@ -169,9 +177,10 @@ MIGRATIONS = [
     (13, "shared sales: community_sales", _m13_community_sales),
     (14, "opportunities board: opportunity_snapshot", _m14_opportunity_snapshot),
     (15, "predicted vs actual: trade_prediction", _m15_trade_prediction),
+    (16, "pooled gap scans: community_scan", _m16_community_scan),
 ]
 # Steps that only add tables / columns / indexes: they never block on a missing backup (GB-093)
-ADDITIVE_STEPS = frozenset({12, 13, 14, 15})
+ADDITIVE_STEPS = frozenset({12, 13, 14, 15, 16})
 LATEST_VERSION = max(v for v, *_ in MIGRATIONS)
 
 # Tables up to this many raw rows get the narrow dedup index during migration (a second or two).

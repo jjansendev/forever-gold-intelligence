@@ -10,6 +10,14 @@ sharers, each can work out the other's sales for that item and day. "Use shared 
 What a published row means: `units` is what the contributors sold together, a floor of the market's sales
 (not its total); `median_unit` is the median of the contributors' own average prices (one vote each).
 
+Gap scans (opt-in, "Share my gap scans", off by default): Blizzard updates each house about hourly; between
+updates, an addon scan is fresher than anything the API has. With sharing on, every complete addon scan taken
+GAP_MIN_MS (20 minutes) or more after your newest Blizzard snapshot of that house is sent as one row per item:
+lowest unit price, units listed, listings (all public on the auction house), plus the scan's time and that
+Blizzard snapshot's time. The collector keeps only scans inside a gap and publishes them until the house's next
+Blizzard update; "Use shared sales" downloads them every SCAN_EVERY_S into community_scan. They are shown beside
+your data ("players saw ... N min ago, newer than Blizzard's snapshot") and never replace it.
+
 The collector's address: DEFAULT_URL (the project's collector), setting shared_sales.url (an empty value turns it
 off), or GOLDINTEL_SHARED_SALES_URL (settings.env). With "Share my sales" off (the default) only downloads happen. The install's token (from the collector's /v1/register) lives
 in shared-sales.token beside the database (0600), never in the database.
@@ -34,6 +42,16 @@ DAYS = 14                                   # uploaded and downloaded window
 FORMAT = 1
 SHARE = "shared_sales.share"                # default off: nothing is sent until you turn it on
 USE = "shared_sales.use"                    # default on: download the pooled totals
+SHARE_SCANS = "shared_sales.share_scans"    # default off: gap scans are sent only when you turn this on
+SCAN_STATE = "shared_sales.scan_state"
+SCAN_SENT = "shared_sales.scan_sent"        # {market: observed_at of the newest scan sent}
+GAP_MIN_MS = 20 * 60_000                    # a scan this long after Blizzard's newest snapshot is in a gap
+SCAN_MAX_AGE_MS = 2 * 3_600_000             # older scans are never sent (the collector refuses them too)
+SCAN_SHOW_MS = 3 * 3_600_000                # pooled points older than this are not shown
+SCAN_EVERY_S = 600                          # gap scans: every 10 minutes; sales stay hourly
+SALES_EVERY_MS = 3_600_000
+SCAN_BATCHES_PER_CYCLE = 3                  # per house
+SCAN_MAX_ROWS = 5000
 URL = "shared_sales.url"
 DEFAULT_URL = "https://goldintel-shared.jjansendev.workers.dev"   # the project's collector (collector/README.md)
 STATE = "shared_sales.state"
@@ -58,6 +76,10 @@ def valid_url(v: str) -> bool:
 
 def sharing(repo: SQLiteRepository) -> bool:
     return bool(repo.get_setting(SHARE, False))
+
+
+def sharing_scans(repo: SQLiteRepository) -> bool:
+    return bool(repo.get_setting(SHARE_SCANS, False))
 
 
 def using(repo: SQLiteRepository) -> bool:
@@ -132,7 +154,10 @@ def preview(repo: SQLiteRepository, now: int | None = None) -> dict:
         chunk = ids[i:i + 500]
         for r in repo.query(f"SELECT item_id, name FROM item WHERE item_id IN ({','.join('?' * len(chunk))})", tuple(chunk)):
             names[str(r["item_id"])] = r["name"]
-    return {"rows": rows, "names": names, "days": DAYS, "fields": ["house", "item id", "UTC day", "units sold", "gross copper"]}
+    scans = [{"house": t["market"], "scan_at": t["observed_at"], "blizzard_at": t["blizzard_at"],
+              "items": len(scan_rows(repo, t["batch_id"]))} for t in scans_to_send(repo, now)]
+    return {"rows": rows, "names": names, "days": DAYS, "fields": ["house", "item id", "UTC day", "units sold", "gross copper"],
+            "scans": scans, "scan_fields": ["item id", "lowest unit price", "units listed", "listings"]}
 
 
 def _post(http: HttpClient, url: str, payload: dict, token: str | None = None) -> dict:
@@ -220,26 +245,194 @@ def download(repo: SQLiteRepository, http: HttpClient, now: int | None = None) -
     return {"state": "ok" if not errors else ("partial" if got else "error"), "rows": got, "errors": errors}
 
 
-def run_once(repo: SQLiteRepository, http: HttpClient | None = None, now: int | None = None) -> dict:
-    """One hourly cycle: upload (if sharing), then download (if using). Recorded in setting shared_sales.state."""
+# ---- gap scans ---------------------------------------------------------------------------------------------
+
+def _newest_blizzard(repo: SQLiteRepository, market_id: str) -> int:
+    r = repo.one("SELECT MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND source='blizzard_api' "
+                 "AND status='ok'", (market_id,))
+    return int(r["t"] or 0) if r else 0
+
+
+def scans_to_send(repo: SQLiteRepository, now: int | None = None) -> list[dict]:
+    """The gap scans an upload would send now: per house (not provisional), the complete addon scans of the last
+    SCAN_MAX_AGE_MS taken GAP_MIN_MS or more after that house's newest Blizzard snapshot, newer than the last
+    one sent, oldest first, at most SCAN_BATCHES_PER_CYCLE each."""
+    now = now or now_ms()
+    sent = repo.get_setting(SCAN_SENT, None) or {}
+    out = []
+    for m in repo.query("SELECT market_id FROM market WHERE provisional=0"):
+        mk = str(m["market_id"])
+        if not MARKET_RE.match(mk):
+            continue
+        bz = _newest_blizzard(repo, mk)
+        since = max(now - SCAN_MAX_AGE_MS, int(sent.get(mk) or 0) + 1, bz + GAP_MIN_MS)
+        for b in repo.query("""SELECT batch_id, observed_at FROM ingest_batch WHERE market_id=? AND source='addon'
+                               AND complete=1 AND status='ok' AND observed_at>=? AND observed_at<=?
+                               ORDER BY observed_at LIMIT ?""", (mk, since, now + 5 * 60_000, SCAN_BATCHES_PER_CYCLE)):
+            out.append({"market": mk, "batch_id": int(b["batch_id"]), "observed_at": int(b["observed_at"]),
+                        "blizzard_at": bz})
+    return out
+
+
+def scan_rows(repo: SQLiteRepository, batch_id: int) -> list[list[int]]:
+    """[item_id, lowest unit price, units, listings] per plain item (variants are not pooled) of one scan."""
+    rows = repo.query(
+        """SELECT CAST(item_key AS INTEGER) item, MIN(unit_buyout) lo, SUM(quantity) units,
+                  SUM(COALESCE(listing_count, 1)) listings
+           FROM auction_observation WHERE batch_id=? AND unit_buyout > 0 AND quantity > 0
+             AND item_key NOT GLOB '*[^0-9]*' AND item_key <> ''
+           GROUP BY item_key ORDER BY units DESC LIMIT ?""", (batch_id, SCAN_MAX_ROWS))
+    out = []
+    for r in rows:
+        units, listings = int(r["units"]), int(r["listings"])
+        if r["item"] and units >= 1:
+            out.append([int(r["item"]), int(r["lo"]), units, max(1, min(listings, units))])
+    return out
+
+
+def upload_scans(repo: SQLiteRepository, http: HttpClient, now: int | None = None) -> dict:
+    """Send the gap scans (sharing gap scans on and a collector set); one re-registration on 401."""
+    now = now or now_ms()
+    base = collector_url(repo)
+    if not base:
+        return {"state": "not set up"}
+    if not sharing_scans(repo):
+        return {"state": "off"}
+    todo = scans_to_send(repo, now)
+    if not todo:
+        return {"state": "ok", "sent": 0, "note": "no addon scan in a gap between Blizzard updates"}
+    sent = dict(repo.get_setting(SCAN_SENT, None) or {})
+    tok = _read_token(repo) or _register(repo, http, base)
+    done, accepted, refused = 0, 0, {}
+    for t in todo:
+        payload = {"v": FORMAT, "market": t["market"], "observed_at": t["observed_at"], "blizzard_at": t["blizzard_at"],
+                   "rows": scan_rows(repo, t["batch_id"])}
+        try:
+            try:
+                doc = _post(http, base + "/v1/scans", payload, tok)
+            except HttpError as e:
+                if e.status != 401:
+                    raise
+                tok = _register(repo, http, base)
+                doc = _post(http, base + "/v1/scans", payload, tok)
+            accepted += int(doc.get("accepted") or 0)
+            done += 1
+        except HttpError as e:
+            if e.status not in (400, 409):               # 409: another player reported a newer Blizzard update
+                raise
+            refused[t["market"]] = "not in a gap" if e.status == 409 else "refused"
+        sent[t["market"]] = max(int(sent.get(t["market"]) or 0), t["observed_at"])
+    repo.set_setting(SCAN_SENT, sent)
+    out = {"state": "ok", "sent": done, "accepted": accepted}
+    if refused:
+        out["refused"] = refused
+    return out
+
+
+def download_scans(repo: SQLiteRepository, http: HttpClient, now: int | None = None) -> dict:
+    """Other players' gap scans of your houses into community_scan (each house's rows replaced)."""
+    now = now or now_ms()
+    base = collector_url(repo)
+    if not base:
+        return {"state": "not set up"}
+    if not using(repo):
+        return {"state": "off"}
+    got: dict[str, int] = {}
+    errors: dict[str, str] = {}
+    for mk in markets_to_fetch(repo):
+        try:
+            doc = http.get_json(f"{base}/v1/scans/{mk}")
+        except (HttpError, ValueError, OSError) as e:
+            errors[mk] = str(e)[:160]
+            continue
+        try:
+            bz = max(0, int(doc.get("blizzard_at") or 0))
+        except (TypeError, ValueError):
+            bz = 0
+        rows = []
+        for r in doc.get("rows") or []:
+            try:
+                item, at, contributors, med, lo, hi, units = r
+                row = (mk, str(int(item)), int(at), int(contributors), int(med), int(lo), int(hi), int(units), bz, now)
+            except (TypeError, ValueError):
+                continue
+            if (0 < row[5] <= row[4] <= row[6] <= 10_000_000_000 and row[3] >= 1 and 0 < row[7] <= 10_000_000
+                    and now - SCAN_SHOW_MS <= row[2] <= now + 5 * 60_000):
+                rows.append(row)                         # out of range: never trust a value we can't check
+        c = repo.conn
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            c.execute("DELETE FROM community_scan WHERE market_id=?", (mk,))
+            c.executemany("INSERT OR REPLACE INTO community_scan VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
+        got[mk] = len(rows)
+    return {"state": "ok" if not errors else ("partial" if got else "error"), "rows": got, "errors": errors}
+
+
+def item_scan(repo: SQLiteRepository, market_id: str, item_key: str, newest_own: int | None,
+              now: int | None = None) -> dict | None:
+    """Other players' newest gap scan of one item, when it is newer than `newest_own` (your newest data of the
+    item at that house) and at most SCAN_SHOW_MS old; else None."""
+    now = now or now_ms()
+    base = str(item_key).split(":")[0].split("|")[0]
+    r = repo.one("""SELECT observed_at, contributors, median_unit, low_unit, high_unit, units, blizzard_at
+                    FROM community_scan WHERE market_id=? AND item_key=?""", (market_id, base))
+    if not r or r["observed_at"] < now - SCAN_SHOW_MS or (newest_own and r["observed_at"] <= newest_own):
+        return None
+    return {**dict(r), "age_min": max(0, round((now - r["observed_at"]) / 60_000)),
+            "note": "lowest price other Gold Intel players' addon scans saw between Blizzard updates (median of "
+                    "%d player%s); newer than your data, never used in place of it" % (r["contributors"],
+                                                                                     "" if r["contributors"] == 1 else "s")}
+
+
+def scans_for(repo: SQLiteRepository, market_id: str, now: int | None = None) -> dict[str, dict]:
+    """item_key -> the shown fields of the house's pooled gap scans (at most SCAN_SHOW_MS old)."""
+    now = now or now_ms()
+    return {r["item_key"]: dict(r) for r in repo.query(
+        """SELECT item_key, observed_at, contributors, median_unit, units FROM community_scan
+           WHERE market_id=? AND observed_at>=?""", (market_id, now - SCAN_SHOW_MS))}
+
+
+def run_once(repo: SQLiteRepository, http: HttpClient | None = None, now: int | None = None,
+             sales: bool = True) -> dict:
+    """One cycle: gap scans (upload if sharing them, then download if using); with `sales`, the hourly sales
+    upload and download too. Recorded in settings shared_sales.scan_state and shared_sales.state."""
     now = now or now_ms()
     http = http or HttpClient(timeout=30, retries=1)
     out: dict = {"at": now}
+    scans: dict = {"at": now}
     with _lock:
-        for name, fn in (("upload", upload), ("download", download)):
+        steps = [("upload", upload, out), ("download", download, out)] if sales else []
+        steps += [("upload", upload_scans, scans), ("download", download_scans, scans)]
+        for name, fn, into in steps:
             try:
-                out[name] = fn(repo, http, now)
+                into[name] = fn(repo, http, now)
             except Exception as e:  # noqa: BLE001 - a failed cycle is recorded, never raised
-                out[name] = {"state": "error", "error": str(e)[:200]}
-    repo.set_setting(STATE, out)
-    return out
+                into[name] = {"state": "error", "error": str(e)[:200]}
+    if sales:
+        repo.set_setting(STATE, out)
+    repo.set_setting(SCAN_STATE, scans)
+    return {**out, "scans": scans} if sales else {"at": now, "scans": scans}
+
+
+def sales_due(repo: SQLiteRepository, now: int | None = None) -> bool:
+    now = now or now_ms()
+    last = int((repo.get_setting(STATE, None) or {}).get("at") or 0)
+    return last > now + 300_000 or now - last >= SALES_EVERY_MS - 60_000
 
 
 def status(repo: SQLiteRepository) -> dict:
     st = repo.get_setting(STATE, None) or {}
     n = repo.one("SELECT COUNT(*) n, MAX(fetched_at) t FROM community_sales")
+    sc = repo.one("SELECT COUNT(*) n, MAX(observed_at) t FROM community_scan")
     return {"url": collector_url(repo), "default_url": DEFAULT_URL, "url_from_env": os.environ.get("GOLDINTEL_SHARED_SALES_URL") is not None,
-            "share": sharing(repo), "use": using(repo), "registered": bool(_read_token(repo)),
+            "share": sharing(repo), "share_scans": sharing_scans(repo), "use": using(repo), "registered": bool(_read_token(repo)),
+            "scans": {"last": repo.get_setting(SCAN_STATE, None) or {}, "rows": int(sc["n"] or 0) if sc else 0,
+                      "newest_at": sc["t"] if sc else None, "would_send": len(scans_to_send(repo)),
+                      "gap_min": GAP_MIN_MS // 60_000},
             "would_send": len(upload_rows(repo)), "last": st, "rows": int(n["n"] or 0) if n else 0,
             "fetched_at": n["t"] if n else None, "days": DAYS}
 
@@ -262,11 +455,14 @@ def item_sales(repo: SQLiteRepository, market_id: str, item_key: str, now: int |
 
 
 class SharedSalesWorker:
-    def __init__(self, db_path: str, every_s: float = 3600, first_delay_s: float = 90) -> None:
+    def __init__(self, db_path: str, every_s: float = SCAN_EVERY_S, first_delay_s: float = 90) -> None:
         self.db_path, self.every_s, self.first_delay_s = db_path, every_s, first_delay_s
         self._wake = threading.Event()
+        self._force_sales = False
 
-    def trigger(self) -> None:
+    def trigger(self, sales: bool = True) -> None:
+        """Run a cycle now: with `sales` (Settings), the sales part too; without (a new addon scan), gap scans only."""
+        self._force_sales = self._force_sales or sales
         self._wake.set()
 
     def start(self) -> threading.Thread:
@@ -275,10 +471,12 @@ class SharedSalesWorker:
         def once() -> None:
             repo = SQLiteRepository(self.db_path)
             try:
-                if collector_url(repo) and (sharing(repo) or using(repo)):
-                    r = run_once(repo)
-                    log.info("shared sales: upload %s, download %s", r.get("upload", {}).get("state"),
-                             r.get("download", {}).get("state"))
+                if collector_url(repo) and (sharing(repo) or sharing_scans(repo) or using(repo)):
+                    due, self._force_sales = self._force_sales or sales_due(repo), False
+                    r = run_once(repo, sales=due)
+                    if due:
+                        log.info("shared sales: upload %s, download %s", r.get("upload", {}).get("state"),
+                                 r.get("download", {}).get("state"))
             finally:
                 repo.close()
 

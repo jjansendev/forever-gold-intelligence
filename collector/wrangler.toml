@@ -16,6 +16,8 @@ database_id = "REPLACE_WITH_THE_ID_FROM_wrangler_d1_create"
 # sharers can work out the other's sales for that item and day (total minus their own); 3+ prevents that.
 # Set to 2 on 2026-12-04 by the owner so a small group (two players) sees shared data.
 MIN_CONTRIBUTORS = "2"
+MIN_SCAN_CONTRIBUTORS = "1"
+GAP_MIN_MINUTES = "20"
 KEEP_DAYS = "35"
 MAX_UPLOADS_PER_DAY = "48"
 MAX_REGISTRATIONS_PER_DAY = "5"

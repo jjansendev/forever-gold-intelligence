@@ -2,7 +2,8 @@
 
 - Raw listings of Blizzard houses that are not (yet) matched to one of your markets are only needed
   for matching, which compares against a scan taken within 2 hours: older ones are deleted.
-- Raw listings older than RETENTION_DAYS (default 21) are deleted; Blizzard snapshots after 4 days
+- Raw listings older than RETENTION_DAYS (default 10: hourly and daily summaries and demand pairs are built at
+  import, and the longest raw read is the 7-day scan-churn fallback) are deleted; Blizzard snapshots after 4 days
   (GOLDINTEL_BLIZZARD_RETENTION_DAYS): they're paired for demand when imported. Daily aggregates (price_daily) are
   kept forever, so charts, 30-day medians and trends are unaffected; demand estimates use 7 days.
 Deletes run in small chunks (at most DELETE_SLICE_ROWS rows per transaction, GB-051) so the dashboard
@@ -81,11 +82,14 @@ def ingest_log_days() -> int:
         return 90
 
 
+RAW_RETENTION_DEFAULT = 10                 # was 21 before 0.17.0; a shorter window takes effect at the next run
+
+
 def retention_days() -> int:
     try:
-        return max(8, int(os.environ.get("GOLDINTEL_RAW_RETENTION_DAYS", "21")))
+        return max(8, int(os.environ.get("GOLDINTEL_RAW_RETENTION_DAYS", str(RAW_RETENTION_DEFAULT))))
     except ValueError:
-        return 21
+        return RAW_RETENTION_DEFAULT
 
 
 def blizzard_retention_days() -> int:
@@ -145,9 +149,10 @@ def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False
                  (now - ref) / DAY_MS)
     pruned_until = min(last.get("pruned_until", 0), ref) if clock_back else last.get("pruned_until", 0)
     full_at = last.get("full_at") or 0
-    full = force or full_at > now or now - full_at >= FULL_PASS_MS or clock_back
-    since = 0 if full else pruned_until - DAY_MS       # look back a day in case batches arrived late
     keep_days = retention_days()
+    shortened = keep_days < (last.get("retention_days") or keep_days)   # the window got shorter: catch up at once
+    full = force or full_at > now or now - full_at >= FULL_PASS_MS or clock_back or shortened
+    since = 0 if full else pruned_until - DAY_MS       # look back a day in case batches arrived late
     cutoff = ref - keep_days * DAY_MS
     removed_prov = _delete_batches(
         repo, "market_id IN (SELECT market_id FROM market WHERE provisional=1) AND observed_at < ? "

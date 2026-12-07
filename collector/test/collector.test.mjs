@@ -126,3 +126,73 @@ test("unknown market is 404; days are clamped; old rows are cleaned up", async (
   await cleanup({ ...e, KEEP_DAYS: "10" }, NOW);
   assert.equal(e.DB.raw.prepare("SELECT COUNT(*) n FROM contribution").get().n, 1);
 });
+
+// ---- gap scans ----
+import { checkScanRow, inGap, mergeScans } from "../src/index.js";
+const MIN = 60_000;
+async function scan(e, token, body) {
+  const r = await handle(req("POST", "/v1/scans", { v: 1, market: MK, ...body }, { authorization: "Bearer " + token }), e, NOW);
+  return { status: r.status, body: await r.json() };
+}
+const getScans = async (e, market = MK) => (await handle(req("GET", `/v1/scans/${market}`), e, NOW)).json();
+
+test("scan rows are checked: item, price, units, listings", () => {
+  assert.ok(checkScanRow([2589, 100, 20, 3]).row);
+  assert.equal(checkScanRow([0, 100, 20, 3]).why, "item");
+  assert.equal(checkScanRow([2589, 0, 20, 3]).why, "price");
+  assert.equal(checkScanRow([2589, 100, 0, 1]).why, "units");
+  assert.equal(checkScanRow([2589, 100, 2, 3]).why, "listings");
+  assert.equal(checkScanRow([2589, 100, 2]).why, "shape");
+  assert.ok(inGap(NOW, NOW - 20 * MIN, 20 * MIN));
+  assert.ok(!inGap(NOW, NOW - 19 * MIN, 20 * MIN));
+});
+
+test("a scan is accepted only in the gap after the newest Blizzard snapshot anyone reported", async () => {
+  const e = env({ GAP_MIN_MINUTES: "20" });
+  const a = await registerOne(e), b = await registerOne(e);
+  let r = await scan(e, a, { observed_at: NOW - 15 * MIN, blizzard_at: NOW - 25 * MIN, rows: [[2589, 100, 20, 3]] });
+  assert.equal(r.status, 409, "10 minutes after Blizzard's update: no gap");
+  r = await scan(e, b, { observed_at: NOW - 15 * MIN, blizzard_at: NOW - 60 * MIN, rows: [[2589, 100, 20, 3]] });
+  assert.equal(r.status, 409, "b claims an older snapshot, but a reported a newer one");
+  r = await scan(e, b, { observed_at: NOW, blizzard_at: NOW - 60 * MIN, rows: [[2589, 120, 10, 2], [2589, 1, 1, 1], [7, 0, 1, 1]] });
+  assert.equal(r.status, 200);
+  assert.deepEqual([r.body.accepted, r.body.rejected, r.body.reasons], [1, 2, { duplicate: 1, price: 1 }]);
+  const out = await getScans(e);
+  assert.equal(out.blizzard_at, NOW - 25 * MIN);
+  assert.deepEqual(out.rows, [["2589", NOW, 1, 120, 120, 120, 10]]);
+});
+
+test("scan uploads: stale, future, bad market and forged token are refused", async () => {
+  const e = env();
+  const a = await registerOne(e);
+  assert.equal((await scan(e, a, { observed_at: NOW - 3 * 3_600_000, blizzard_at: 0, rows: [] })).status, 400);
+  assert.equal((await scan(e, a, { observed_at: NOW + 10 * MIN, blizzard_at: 0, rows: [] })).status, 400);
+  assert.equal((await scan(e, a, { observed_at: NOW, blizzard_at: NOW + MIN, rows: [] })).status, 400);
+  assert.equal((await scan(e, a, { market: "forever.us.pvp.mars", observed_at: NOW, blizzard_at: 0, rows: [] })).status, 400);
+  const r = await handle(req("POST", "/v1/scans", { v: 1, market: MK, observed_at: NOW, blizzard_at: 0, rows: [] }), e, NOW);
+  assert.equal(r.status, 401);
+});
+
+test("published points: one vote per install, the newest point each, dropped once Blizzard updates", async () => {
+  const e = env();
+  const a = await registerOne(e), b = await registerOne(e), c = await registerOne(e);
+  await scan(e, a, { observed_at: NOW - 30 * MIN, blizzard_at: NOW - 60 * MIN, rows: [[2589, 100, 10, 1]] });
+  await scan(e, a, { observed_at: NOW - 25 * MIN, blizzard_at: NOW - 60 * MIN, rows: [[2589, 110, 12, 2]] });
+  await scan(e, a, { observed_at: NOW - 35 * MIN, blizzard_at: NOW - 60 * MIN, rows: [[2589, 1, 1, 1]] });   // older: ignored
+  await scan(e, b, { observed_at: NOW - 22 * MIN, blizzard_at: NOW - 60 * MIN, rows: [[2589, 90, 30, 4]] });
+  await scan(e, c, { observed_at: NOW - 21 * MIN, blizzard_at: NOW - 60 * MIN, rows: [[2589, 500, 2, 1]] });
+  assert.deepEqual((await getScans(e)).rows, [["2589", NOW - 21 * MIN, 3, 110, 90, 500, 12]]);
+  // Blizzard's next update lands (reported by a's next scan): the old gap closes
+  const r = await scan(e, a, { observed_at: NOW, blizzard_at: NOW - 20 * MIN, rows: [[2589, 105, 9, 1]] });
+  assert.equal(r.status, 200);
+  assert.deepEqual((await getScans(e)).rows, [["2589", NOW, 1, 105, 105, 105, 9]]);
+  assert.equal(mergeScans([{ item_key: "1", observed_at: 1, min_unit: 5, units: 1 }], 2).length, 0);
+});
+
+test("cleanup drops scan points older than a day", async () => {
+  const e = env();
+  const a = await registerOne(e);
+  await scan(e, a, { observed_at: NOW, blizzard_at: 0, rows: [[2589, 100, 10, 1]] });
+  await cleanup(e, NOW + 2 * DAY);
+  assert.equal(e.DB.raw.prepare("SELECT COUNT(*) n FROM scan_point").get().n, 0);
+});

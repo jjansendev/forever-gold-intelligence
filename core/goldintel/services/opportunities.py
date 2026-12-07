@@ -327,3 +327,33 @@ def data_key(repo) -> list:
     r = repo.one("SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b, "
                  "(SELECT value FROM user_setting WHERE key='rollup_version') v")
     return [r["b"], r["v"]] if r else [0, None]
+
+
+def annotate_pooled(repo, board: dict, now: int) -> dict:
+    """Mark rows whose buy house has a newer gap scan from other players (sources/shared_sales.py): `pooled` =
+    the lowest price they saw, when, how many players, and whether it is above the row's buy limit (the deal may
+    be gone). Added when the board is served, never stored: scans change every few minutes."""
+    try:
+        from ..sources.shared_sales import scans_for
+    except Exception:  # noqa: BLE001
+        return board
+    by_house: dict[str, tuple[dict, int]] = {}
+    for r in board.get("rows") or []:
+        c = r.get("cart") or {}
+        house, limit = c.get("from"), c.get("max")
+        if not house or house == "vendor" or not limit:
+            continue
+        if house not in by_house:
+            try:
+                newest = repo.one("SELECT MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND source!='ahfyi'",
+                                  (house,))
+                by_house[house] = (scans_for(repo, house, now), int((newest or {})["t"] or 0) if newest else 0)
+            except Exception:  # noqa: BLE001 - before migration 16
+                by_house[house] = ({}, 0)
+        scans, newest_own = by_house[house]
+        p = scans.get(str(r.get("item_key")).split(":")[0].split("|")[0])
+        if not p or p["observed_at"] <= newest_own:
+            continue
+        r["pooled"] = {"unit": p["median_unit"], "at": p["observed_at"], "players": p["contributors"],
+                       "above_limit": p["median_unit"] > float(limit)}
+    return board

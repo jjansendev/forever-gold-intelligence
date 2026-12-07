@@ -693,7 +693,7 @@ class App:
             got = opp.load(s.repo, m)
             if got and got.get("data_key") == key:
                 got["from_store"] = True
-                return got
+                return opp.annotate_pooled(s.repo, got, int(time.time() * 1000))
         board = opp.build(s, m)
         now = int(time.time() * 1000)
         board["built_at"], board["data_key"] = now, key
@@ -701,7 +701,7 @@ class App:
             opp.save(s.repo, m, board, key, now)
         except Exception as e:  # noqa: BLE001 - a busy database: the board is still shown, stored next time
             log.info("opportunities: not stored (%s)", e)
-        return board
+        return opp.annotate_pooled(s.repo, board, now)
 
     def track_record(self, s, q, b):
         """Predicted against actual per strategy (services/track_record.py)."""
@@ -2120,6 +2120,8 @@ class App:
             changes[ss.SHARE] = as_bool(d["share"], "share")
         if "use" in d:
             changes[ss.USE] = as_bool(d["use"], "use")
+        if "share_scans" in d:
+            changes[ss.SHARE_SCANS] = as_bool(d["share_scans"], "share_scans")
         if "url" in d:
             if os.environ.get("GOLDINTEL_SHARED_SALES_URL") is not None:
                 raise ApiError(409, "The collector is set by GOLDINTEL_SHARED_SALES_URL in settings.env; change it there.")
@@ -2132,7 +2134,8 @@ class App:
             s.repo.commit()
         if d.get("new_id") is True:
             ss.forget_token(s.repo)
-        if (d.get("sync_now") or changes.get(ss.SHARE) or changes.get(ss.URL)) and App.shared_sales_worker is not None:
+        if (d.get("sync_now") or changes.get(ss.SHARE) or changes.get(ss.SHARE_SCANS) or changes.get(ss.URL)) \
+                and App.shared_sales_worker is not None:
             App.shared_sales_worker.trigger()
         return {**self.shared_sales_status(s, q, None)}
 

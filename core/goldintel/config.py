@@ -75,7 +75,7 @@ ENV: dict[str, tuple[str | None, str]] = {
     "GOLDINTEL_SHARED_SALES_URL": (None, "shared-sales collector address (https://...); overrides Settings"),
     "GOLDINTEL_HUB": (None, "shared data repo (owner/repo); set here, Settings cannot change it"),
     "GOLDINTEL_BUNDLED_RECIPES": ("1", "0: don't use the bundled recipe database snapshot"),
-    "GOLDINTEL_RAW_RETENTION_DAYS": ("21", "days raw listings are kept (minimum 8)"),
+    "GOLDINTEL_RAW_RETENTION_DAYS": ("10", "days raw listings are kept (minimum 8)"),
     "GOLDINTEL_BLIZZARD_RETENTION_DAYS": ("4", "days raw Blizzard snapshots are kept (minimum 2)"),
     "GOLDINTEL_INGEST_LOG_DAYS": ("90", "days an import batch's record is kept after its rows (minimum 35)"),
     "GOLDINTEL_ALERT_HISTORY_DAYS": ("365", "days deal alerts and their signal tags are kept (minimum 30)"),
