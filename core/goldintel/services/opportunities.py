@@ -105,7 +105,8 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
 
     def flips() -> list:
         out = []
-        for o in svc.flips(market_id).get("opportunities", []):
+        from ..flipping.engine import saved_strategy        # the Flipping page's saved strategy (as the game)
+        for o in svc.flips(market_id, saved_strategy(svc.repo)).get("opportunities", []):
             if o.get("demoted"):
                 continue
             q = _num(o.get("units_available"))

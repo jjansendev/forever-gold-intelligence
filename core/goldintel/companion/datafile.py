@@ -432,8 +432,8 @@ def opportunity_rows(svc, market_id: str, kind: str) -> list[dict]:
         board = opp.build(svc, market_id)
         try:
             opp.save(svc.repo, market_id, board, key, int(time.time() * 1000))
-        except Exception:  # noqa: BLE001 - stored next time
-            pass
+        except Exception as e:  # noqa: BLE001 - stored next time
+            log.info("datafile: opportunities board not stored (%s)", e)
     out = []
     for r in board.get("rows", [])[:OPP_ROWS]:
         try:

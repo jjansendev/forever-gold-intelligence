@@ -34,7 +34,7 @@ def test_every_strategy_lands_on_the_same_measure(app):
     for r in b["rows"]:
         assert r["cost"] > 0 and r["profit"] > 0 and r["days"] >= opp.MIN_DAYS
         assert abs(r["gpd"] - r["profit"] / r["days"]) <= 0.01 * r["gpd"] + 1    # days shown rounded to 0.01
-        assert abs(r["gpd_k"] - r["gpd"] / r["cost"] * 1000) <= 0.06 * max(1, r["gpd_k"])
+        assert abs(r["gpd_k"] * r["cost"] / 1000 - r["gpd"]) <= 1          # gpd shown in whole copper
         assert r["p10"] <= r["profit"], "the worst likely is never above the expected profit"
         assert r["plan"]
     gpd = [r["gpd"] for r in b["rows"]]

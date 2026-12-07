@@ -1394,6 +1394,7 @@ route("item", "Item market analysis", async (key) => {
         h("div", {}, h("div", { class: "sub" }, `Post ${d.post_price.units} at`), h("div", { class: "kpi" }, money(d.post_price.best.price))),
         h("div", {}, h("div", { class: "sub" }, "Sells in about"), h("div", { class: "kpi" }, d.post_price.best.days + " d")),
         h("div", {}, h("div", { class: "sub" }, "Listed below it"), h("div", { class: "kpi" }, String(d.post_price.best.units_ahead))),
+        d.post_price.timing ? h("div", {}, h("div", { class: "sub" }, "Post"), h("div", { class: "kpi", title: `prices run highest around ${d.post_price.timing.sell_hour ?? "?"}:00 (${d.post_price.timing.tz})` + (d.post_price.timing.busiest_hour != null ? `; most sales around ${d.post_price.timing.busiest_hour}:00` : "") }, d.post_price.timing.advice)) : null,
         d.sell_ratio ? h("div", {}, h("div", { class: "sub" }, "You usually sell at"), h("div", { class: "kpi", title: `median of ${d.sell_ratio.n} (${d.sell_ratio.basis}) against that day's market value` }, Math.round(d.sell_ratio.ratio * 100) + "% of market")) : null),
       table([{ key: "price", label: "Price", num: true, render: (r) => r.price === d.post_price.best.price ? h("b", {}, money(r.price)) : money(r.price) },
              { key: "units_ahead", label: "Listed below", num: true },

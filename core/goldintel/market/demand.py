@@ -95,6 +95,41 @@ def _with_share(repo: SQLiteRepository, market_id: str, est: dict[str, dict]) ->
     return est
 
 
+def _with_shared_floor(repo: SQLiteRepository, market_id: str, est: dict[str, dict], today: int, days: int) -> dict[str, dict]:
+    """Shared sales (sources/shared_sales.py: units that players who share sold, published for 2+ sharers) are
+    sales that happened: their total over the window, per day, is a floor of the market's sales. Where the
+    snapshot estimate is lower, the low end, the middle and the sizing rate are raised to that floor, and the
+    estimate says so (shared_floor). Never lowers anything."""
+    import json as _json
+    keys = [k for k, d in est.items() if d is not None]
+    if not keys:
+        return est
+    try:
+        rows = repo.query("SELECT item_key, SUM(units) u, COUNT(*) n FROM community_sales WHERE market_id=? AND day>=? AND day<=? "
+                          "AND item_key IN (SELECT value FROM json_each(?)) GROUP BY item_key",
+                          (market_id, today - days, today, _json.dumps(sorted({k.split('|')[0] for k in keys}))))
+    except Exception:  # noqa: BLE001 - before migration 13
+        return est
+    floor = {r["item_key"]: (r["u"] / max(1, days), r["n"]) for r in rows if r["u"]}
+    for k in keys:
+        f = floor.get(k.split("|")[0])
+        if not f:
+            continue
+        per_day, n_days = round(f[0], 1), f[1]
+        d = est[k]
+        d["shared_floor"] = {"per_day": per_day, "days": n_days}
+        if per_day > (d.get("lo80") or 0):
+            d["lo80"] = per_day
+            d["sizing_per_day"] = max(d.get("sizing_per_day") or 0, per_day)
+            if (d.get("units_per_day") or 0) < per_day:
+                d["units_per_day"] = per_day
+            d["hi80"] = max(d.get("hi80") or 0, d["units_per_day"])
+            d["prior_only"] = False
+            d["caveat"] = (d.get("caveat") or "") + (f"; raised to {per_day}/day: players who share their sales sold at "
+                                                     f"least that ({n_days} day(s) in {days})")
+    return est
+
+
 def share(d: dict | None) -> float:
     """Share of a house's estimated sales you can expect to win for this item (sizing, days to sell)."""
     v = (d or {}).get("share")
@@ -188,7 +223,8 @@ def estimate_market(repo: SQLiteRepository, market_id: str, now: int, days: int 
                             WHERE market_id=? AND day BETWEEN ? AND ?""", (market_id, today - days, today)):
         if keys is None or r["item_key"] in keys:
             by.setdefault(r["item_key"], []).append(r)
-    return _with_share(repo, market_id, {k: e for k, rows in by.items() if (e := from_rows(_best_per_day(rows), today))})
+    est = {k: e for k, rows in by.items() if (e := from_rows(_best_per_day(rows), today))}
+    return _with_share(repo, market_id, _with_shared_floor(repo, market_id, est, today, days))
 
 
 def _best_per_day(rows) -> list[dict]:
@@ -344,6 +380,7 @@ def estimate(repo: SQLiteRepository, market_id: str, item_key: str, now: int, da
     today = epoch_day(now)
     d = from_rows(daily(repo, market_id, item_key, today - days, today), today)
     if d is not None:
+        _with_shared_floor(repo, market_id, {item_key: d}, today, days)
         _with_share(repo, market_id, {item_key: d})
     return d
 

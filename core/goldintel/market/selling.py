@@ -16,7 +16,10 @@ relisted, and that nobody posts under you meanwhile (both shorten or lengthen th
 """
 from __future__ import annotations
 
+import logging
 import statistics
+
+log = logging.getLogger("goldintel.selling")
 
 DAY_MS = 86_400_000
 RATIO_DAYS = 60
@@ -61,8 +64,8 @@ def sell_ratios(repo, market_id: str, keys: list[str], now: int) -> dict[str, di
             v = mv.get((r["item_key"], r["day"])) or mv.get((r["item_key"], r["day"] - 1))
             if v:
                 shared.setdefault(r["item_key"], []).append(r["median_unit"] / v)
-    except Exception:  # noqa: BLE001 - before migration 13
-        pass
+    except Exception as e:  # noqa: BLE001 - before migration 13
+        log.debug("sell_ratios: no shared sales (%s)", e)
     out: dict[str, dict] = {}
     for k in keys:
         b = _base(k)

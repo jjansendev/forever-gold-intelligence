@@ -248,9 +248,34 @@ class ItemsMixin(ServicesPart):
                                   market_value=a.hist_median_30d or a.market_value, share=demand_share(a.demand))
             if out:
                 out["units"] = max(1, int(held or 0))
+                out["timing"] = self._post_timing(market_id, item_key)
             return out
         except Exception:  # noqa: BLE001 - an extra card; the page goes without it
             return None
+
+    def _post_timing(self, market_id: str, item_key: str) -> dict | None:
+        """When to post (market/hours.py): the hour its price runs highest and the hour most of it sells, when the
+        item's hourly pattern is reliable; "now" when the best hour is within the next 2 hours."""
+        try:
+            from ..market.hours import item_profile
+            p = item_profile(self.repo, market_id, item_key, self.clock())
+        except Exception:  # noqa: BLE001
+            return None
+        if not p.get("available"):
+            return None
+        b = p.get("best") or {}
+        sell, busy = b.get("sell"), b.get("busiest")
+        if not sell and not busy:
+            return None
+        import datetime as _dt
+        from ..market.hours import tz_from
+        tz, label = tz_from(None, None)
+        hour_now = _dt.datetime.fromtimestamp(self.clock() / 1000, tz).hour
+        pick = sell or busy or {}
+        target = int(pick.get("hour") or 0)
+        wait = (target - hour_now) % 24
+        return {"sell_hour": sell and sell["hour"], "sell_rel": sell and sell["rel"], "busiest_hour": busy and busy["hour"],
+                "tz": label, "hours_to_wait": wait, "advice": "now" if wait <= 2 or wait >= 22 else f"in about {wait} h"}
 
     def _sell_ratio(self, market_id: str, item_key: str) -> dict | None:
         try:

@@ -72,3 +72,28 @@ def test_item_page_has_the_post_price(tmp_path):
     svc = Services(SQLiteRepository(make_db(str(tmp_path / "s.db"))))
     d = svc.item_detail(H, "9000005")
     assert d["post_price"]["best"]["price"] > 0 and d["post_price"]["units"] >= 1
+
+
+def test_shared_sales_raise_a_low_demand_estimate_to_their_floor(tmp_path):
+    from goldintel.market import demand as dm
+    repo = SQLiteRepository(make_db(str(tmp_path / "s.db")))
+    now = Services(repo).clock()
+    today = now // DAY
+    before = dm.estimate(repo, H, "9000005", now)
+    floor = round((before["lo80"] + 10) * 14)                      # well above the snapshot estimate's low end
+    repo.conn.executemany("INSERT INTO community_sales VALUES (?,?,?,?,?,?,?,?,?)",
+                          [(H, "9000005", today - i, 2, floor // 7, 400, 380, 420, now) for i in range(7)])
+    repo.commit()
+    after = dm.estimate(repo, H, "9000005", now)
+    per_day = round((floor // 7) * 7 / 14, 1)
+    assert after["shared_floor"]["per_day"] == per_day
+    assert after["lo80"] == per_day and after["sizing_per_day"] >= per_day and after["units_per_day"] >= per_day
+    assert "share their sales" in after["caveat"]
+    m = dm.estimate_market(repo, H, now)["9000005"]
+    assert m["lo80"] == per_day, "the bulk path (data file, pages) agrees"
+    # a floor under the estimate changes nothing
+    repo.conn.execute("DELETE FROM community_sales")
+    repo.conn.execute("INSERT INTO community_sales VALUES (?,?,?,?,?,?,?,?,?)", (H, "9000005", today, 2, 1, 400, 380, 420, now))
+    repo.commit()
+    low = dm.estimate(repo, H, "9000005", now)
+    assert low["lo80"] == before["lo80"] and low["units_per_day"] == before["units_per_day"]

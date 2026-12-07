@@ -122,7 +122,7 @@ def test_warmer_seeds_default_pages_on_a_fresh_start(tmp_path):
     b = scan(ing, "forever.us.pvp.horde", NOW - H, range(1, 21), "a")
     Services(repo, clock=lambda: NOW).refresh_rollups(batch_ids=[b.batch_id])
     app = App(db, clock=lambda: NOW)
-    assert CacheWarmer(app).run_once() == 5        # overview, flips, briefing, neutral flips, shortage watch (TAB-APPA-016)
+    assert CacheWarmer(app).run_once() == 6        # opportunities, overview, flips, briefing, neutral flips, shortage watch
 
 
 def test_busy_database_postpones_import_instead_of_failing(tmp_path, monkeypatch):
@@ -333,6 +333,6 @@ def test_a_page_the_warmer_cannot_build_shows_in_its_status(tmp_path, monkeypatc
         raise RuntimeError("page broke")
     monkeypatch.setattr(app, "dispatch", boom)
     cw = CacheWarmer(app)
-    assert cw.run_once() == 0 and cw.failures == 5        # the five seeded pages (TAB-APPA-016: + shortage watch)
+    assert cw.run_once() == 0 and cw.failures == 6        # the six seeded pages (+ shortage watch, + opportunities)
     assert "page broke" in supervisor.status()["warmer"]["last_error"]
     w.soft_error("")
