@@ -454,6 +454,75 @@ def item_sales(repo: SQLiteRepository, market_id: str, item_key: str, now: int |
             "market's sales, not its total; price = median of each seller's average"}
 
 
+def items_view(repo: SQLiteRepository, market_id: str, days: int = DAYS, now: int | None = None) -> dict:
+    """The Shared Sales page: every item other players' pooled sales show at one house over `days` days, with
+    what you sold of it yourself, its current price and any newer gap scan. Units are a floor of the market's
+    sales (only sharers count); prices are the median of each day's median seller average."""
+    now = now or now_ms()
+    days = max(1, min(int(days), DAYS))
+    today = now // DAY_MS
+    from_day = today - days
+    per: dict[str, dict] = {}
+    for r in repo.query("""SELECT item_key, day, contributors, units, median_unit, low_unit, high_unit
+                           FROM community_sales WHERE market_id=? AND day>=? ORDER BY item_key, day""",
+                        (market_id, from_day)):
+        e = per.setdefault(r["item_key"], {"item_key": r["item_key"], "units": 0, "meds": [], "low": None, "high": None,
+                                           "sellers": 0, "days_with_sales": 0, "last_day": 0, "daily": []})
+        e["units"] += r["units"]
+        e["meds"].append(r["median_unit"])
+        e["low"] = r["low_unit"] if e["low"] is None else min(e["low"], r["low_unit"])
+        e["high"] = r["high_unit"] if e["high"] is None else max(e["high"], r["high_unit"])
+        e["sellers"] = max(e["sellers"], r["contributors"])
+        e["days_with_sales"] += 1
+        e["last_day"] = max(e["last_day"], r["day"])
+        e["daily"].append([r["day"], r["units"], r["median_unit"]])
+    keys = list(per)
+    names: dict[int, dict] = {}
+    mine: dict[int, int] = {}
+    price: dict[str, dict] = {}
+    for i in range(0, len(keys), 500):
+        ch = keys[i:i + 500]
+        ids = [int(k) for k in ch if k.isdigit()]
+        if ids:
+            ph = ",".join("?" * len(ids))
+            for r in repo.query(f"SELECT item_id, name, quality FROM item WHERE item_id IN ({ph})", tuple(ids)):
+                names[r["item_id"]] = dict(r)
+            for r in repo.query(f"""SELECT item_id, SUM(quantity) u FROM auction_mail WHERE kind='sale' AND market_id=?
+                                    AND occurred_at>=? AND item_id IN ({ph}) GROUP BY item_id""",
+                                (market_id, from_day * DAY_MS, *ids)):
+                mine[r["item_id"]] = int(r["u"] or 0)
+        ph = ",".join("?" * len(ch))
+        for r in repo.query(f"""SELECT p.item_key, p.day, p.min_unit, p.market_value FROM price_daily p
+                                JOIN (SELECT item_key, MAX(day) d FROM price_daily WHERE market_id=? AND day>=? AND
+                                      item_key IN ({ph}) GROUP BY item_key) x ON x.item_key=p.item_key AND x.d=p.day
+                                WHERE p.market_id=?""", (market_id, today - 3, *ch, market_id)):
+            price[r["item_key"]] = dict(r)
+    scans = scans_for(repo, market_id, now)
+    rows = []
+    for k, e in per.items():
+        meds = sorted(e.pop("meds"))
+        n = len(meds)
+        med = meds[n // 2] if n % 2 else (meds[n // 2 - 1] + meds[n // 2]) // 2
+        nm = names.get(int(k)) if k.isdigit() else None
+        pr = price.get(k) or {}
+        sc = scans.get(k)
+        rows.append({**e, "item_id": int(k) if k.isdigit() else None, "name": nm and nm["name"],
+                     "quality": nm and nm["quality"], "units_per_day": round(e["units"] / days, 2),
+                     "median_unit": med, "gross": e["units"] * med,
+                     "mine": mine.get(int(k), 0) if k.isdigit() else 0,
+                     "market_value": pr.get("market_value"), "cheapest": pr.get("min_unit"),
+                     "scan": {"unit": sc["median_unit"], "at": sc["observed_at"], "players": sc["contributors"]} if sc else None})
+    rows.sort(key=lambda r: (-r["gross"], -r["units"]))
+    st = status(repo)
+    return {"market_id": market_id, "days": days, "window_options": [d for d in (1, 3, 7, DAYS) if d <= DAYS],
+            "rows": rows, "items": len(rows), "units": sum(r["units"] for r in rows),
+            "gross": sum(r["gross"] for r in rows), "sellers": max((r["sellers"] for r in rows), default=0),
+            "fetched_at": st["fetched_at"], "use": st["use"], "share": st["share"], "url": st["url"],
+            "min_contributors_note": "an item shows only once at least 2 different players shared a sale of it that day",
+            "note": "Units are what sharing players sold: a floor of the market's sales, not its total. Price is the "
+                    "median of each day's median seller average."}
+
+
 class SharedSalesWorker:
     def __init__(self, db_path: str, every_s: float = SCAN_EVERY_S, first_delay_s: float = 90) -> None:
         self.db_path, self.every_s, self.first_delay_s = db_path, every_s, first_delay_s

@@ -275,3 +275,28 @@ def test_sales_run_hourly_while_scans_run_every_cycle(repo):
     assert not ss.sales_due(repo, NOW + 10 * MIN)
     assert ss.sales_due(repo, NOW + 60 * MIN)
     assert ss.sales_due(repo, NOW - 60 * MIN), "a run recorded in the future (clock corrected) is due"
+
+
+def test_the_shared_sales_page_lists_each_item_with_your_sales_and_its_price(repo):
+    _house(repo)
+    day = NOW // 86_400_000
+    rows = [(NEU, "2589", day - 1, 2, 30, 100, 90, 120, NOW), (NEU, "2589", day - 2, 3, 10, 140, 130, 150, NOW),
+            (NEU, "2772", day - 3, 2, 4, 900, 900, 900, NOW), (NEU, "2772", day - 20, 2, 99, 1, 1, 1, NOW)]
+    repo.conn.executemany("INSERT INTO community_sales VALUES (?,?,?,?,?,?,?,?,?)", rows)
+    repo.conn.execute("INSERT INTO item (item_id, name, quality, source, updated_at) VALUES (2589, 'Linen Cloth', 1, 'test', 0)")
+    cid = repo.upsert_character("Me", "us", faction="neutral")
+    repo.conn.execute("INSERT INTO auction_mail (character_id, kind, occurred_at, market_id, item_id, quantity, gross, cut, "
+                      "deposit, net, fingerprint) VALUES (?, 'sale', ?, ?, 2589, 5, 500, 25, 0, 475, 'f1')", (cid, NOW - 3_600_000, NEU))
+    repo.commit()
+    mine = repo.one("SELECT SUM(quantity) u FROM auction_mail WHERE kind='sale' AND item_id=2589 AND market_id=? "
+                    "AND occurred_at>=?", (NEU, (day - 14) * 86_400_000))["u"]
+    assert mine >= 5, "the fixture's sales and this one"
+    v = ss.items_view(repo, NEU, 14, NOW)
+    assert [r["item_key"] for r in v["rows"]] == ["2589", "2772"], "by gold traded"
+    lin = v["rows"][0]
+    assert (lin["name"], lin["units"], lin["median_unit"], lin["low"], lin["high"], lin["sellers"], lin["days_with_sales"],
+            lin["mine"]) == ("Linen Cloth", 40, 120, 90, 150, 3, 2, mine)
+    assert lin["units_per_day"] == round(40 / 14, 2) and lin["gross"] == 40 * 120
+    assert v["rows"][1]["units"] == 4, "the day 20 days ago is outside the window"
+    assert (v["items"], v["units"]) == (2, 44)
+    assert [r["item_key"] for r in ss.items_view(repo, NEU, 1, NOW)["rows"]] == ["2589"]

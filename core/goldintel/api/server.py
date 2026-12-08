@@ -186,6 +186,7 @@ class App:
         r("GET", r"/api/hub", self.hub_status)
         r("GET", r"/api/shared-sales", self.shared_sales_status)
         r("GET", r"/api/shared-sales/preview", self.shared_sales_preview)
+        r("GET", r"/api/shared-sales/items", self.shared_sales_items)
         r("GET", r"/api/calibration", lambda s, q, b: s.calibration())
         r("POST", r"/api/calibration/refresh", lambda s, q, b: s.refresh_calibration())
         r("GET", r"/api/item-sales", lambda s, q, b: s.item_sales(self.market(s, q, True), _item_key(q), _int(q, "days", 30) or 30))
@@ -2106,6 +2107,16 @@ class App:
     def shared_sales_status(self, s, q, b):
         from ..sources import shared_sales as ss
         return {**ss.status(s.repo), "running": App.shared_sales_worker is not None}
+
+    def shared_sales_items(self, s, q, b):
+        """The Shared Sales page: other players' pooled sales at one house (sources/shared_sales.items_view)."""
+        from ..sources import shared_sales as ss
+        m = self.market(s, q, True)
+        try:
+            days = int(q.get("days") or ss.DAYS)
+        except ValueError:
+            raise ApiError(400, "days must be a whole number") from None
+        return ss.items_view(s.repo, m, days, s.clock())
 
     def shared_sales_preview(self, s, q, b):
         """Exactly what "Share my sales" sends (the rows, plus item names for reading them here only)."""

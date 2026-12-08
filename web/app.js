@@ -1401,9 +1401,9 @@ route("item", "Item market analysis", async (key) => {
              { key: "days", label: "Days to sell", num: true, render: (r) => h("span", { class: r.ok ? "" : "muted" }, String(r.days)) },
              { key: "per_day", label: "Gold/day", num: true, render: (r) => money(r.per_day) }], d.post_price.candidates, { id: "postprice" })) : null,
     d.pooled_scan ? card(["Newer price from other players", info(d.pooled_scan.note + ".")],
-      h("div", { class: "grid cols-4" },
+      h("div", { class: "grid g4" },
         h("div", {}, h("div", { class: "sub" }, "Lowest price seen"), h("div", { class: "kpi" }, money(d.pooled_scan.median_unit))),
-        h("div", {}, h("div", { class: "sub" }, "Range across players"), h("div", { class: "kpi" }, d.pooled_scan.low_unit === d.pooled_scan.high_unit ? "—" : money(d.pooled_scan.low_unit) + " – " + money(d.pooled_scan.high_unit))),
+        h("div", {}, h("div", { class: "sub" }, "Range across players"), h("div", { class: "kpi" }, d.pooled_scan.low_unit === d.pooled_scan.high_unit ? "—" : h("span", {}, money(d.pooled_scan.low_unit), " – ", money(d.pooled_scan.high_unit)))),
         h("div", {}, h("div", { class: "sub" }, "Units listed"), h("div", { class: "kpi" }, String(d.pooled_scan.units))),
         h("div", {}, h("div", { class: "sub" }, "Seen"), h("div", { class: "kpi" }, d.pooled_scan.age_min + " min ago")),
       ),
@@ -3935,7 +3935,7 @@ function routeEvaluation(ev) {
     k("Value per loop (estimate)", money(ev.loop_value), ev.coin_per_loop ? `materials + ${moneyText(ev.coin_per_loop)} coin from one pass` : "expected materials from one pass"),
     k("Minutes per loop", ev.loop_minutes ?? "n/a", ev.loop_minutes ? `${ev.travel_minutes} travel + ${ev.action_minutes} gathering/killing` : "needs map size, speed and seconds per action"),
     k("Gold per hour (estimate)", ev.gold_per_hour !== null ? money(ev.gold_per_hour) : "n/a", "if every spot has a spawn each loop"),
-    k("Your sessions in this zone", ev.your_sessions_here ? money(ev.your_sessions_here.median_gph) + "/h" : "none", ev.your_sessions_here ? `median of ${ev.your_sessions_here.sessions} recorded session(s) — reality check` : "record a farming session with the addon to compare"));
+    k("Your sessions in this zone", ev.your_sessions_here ? h("span", {}, money(ev.your_sessions_here.median_gph), "/h") : "none", ev.your_sessions_here ? `median of ${ev.your_sessions_here.sessions} recorded session(s) — reality check` : "record a farming session with the addon to compare"));
   const mats = card(["Materials this route farms", info("Expected quantity and value per loop. Drop rates come from your own loot (addon) or Everloot, whichever has more loot windows.")],
     table([
       { key: "name", label: "Item", render: (m) => qname(m.name, m.quality, String(m.item_id)) },
@@ -4434,6 +4434,59 @@ route("alerts", "Alerts", async () => {
 
 // ── Vendor flips (both directions) ───────────────────────────────────────────
 // ── Opportunities board (services/opportunities.py): every strategy on one list, the same measure ─────────
+route("sharedsales", "Shared Sales", async () => {
+  if (!state.market) return noMarket();
+  const days = store.get("sharedsales.days", 14);
+  const d = await api(`/api/shared-sales/items?${mq()}&days=${days}`);
+  const f = store.get("sharedsales.filters", { q: "", minSellers: 2, mineOnly: false });
+  const body = h("div");
+  const dayLabel = (n) => n === 1 ? "today and yesterday" : `last ${n} days`;
+  const kpiCard = (label, value, sub) => card([label], h("div", { class: "kpi" }, value), h("div", { class: "sub" }, sub));
+  const draw = () => {
+    store.set("sharedsales.filters", f);
+    const ql = f.q.trim().toLowerCase();
+    const rows = d.rows.filter((r) => (!ql || String(r.name || r.item_key).toLowerCase().includes(ql))
+      && r.sellers >= f.minSellers && (!f.mineOnly || r.mine > 0));
+    const search = h("input", { type: "search", value: f.q, placeholder: "Find an item", style: { width: "200px" } });
+    search.addEventListener("input", () => { f.q = search.value; drawSoon(); });
+    const daySel = h("select", {}, ...d.window_options.map((n) => h("option", { value: n, selected: n === d.days }, dayLabel(n))));
+    daySel.addEventListener("change", () => { store.set("sharedsales.days", +daySel.value); render({ quiet: true }); });
+    const sellSel = h("select", {}, ...[[2, "2+ players"], [3, "3+ players"], [5, "5+ players"]].map(([v, t]) => h("option", { value: v, selected: f.minSellers === v }, t)));
+    sellSel.addEventListener("change", () => { f.minSellers = +sellSel.value; draw(); });
+    const mineBox = h("input", { type: "checkbox", checked: f.mineOnly });
+    mineBox.addEventListener("change", () => { f.mineOnly = mineBox.checked; draw(); });
+    body.replaceChildren(
+      h("div", { class: "grid g4" },
+        kpiCard("Items", String(d.items), dayLabel(d.days)),
+        kpiCard("Units sold", String(d.units), "by sharing players"),
+        kpiCard("Gold traded", money(d.gross), "units × median price"),
+        kpiCard("Last download", d.fetched_at ? age(d.fetched_at) : "never", d.use ? "updates hourly" : "Use shared sales is off")),
+      !d.use || !d.url ? h("p", { class: "note warn" }, "Shared sales downloads are off or not set up: turn on Use shared sales in Settings → Shared sales.") : null,
+      card(["Sold by other players at this house", info(d.note + " " + d.min_contributors_note + ".")],
+        h("div", { class: "row", style: { gap: "10px", flexWrap: "wrap", alignItems: "center", marginBottom: "8px" } },
+          search, daySel, sellSel, h("label", { class: "row", style: { gap: "4px", alignItems: "center" } }, mineBox, "Items I sold too"),
+          h("span", { class: "sub" }, `${rows.length} of ${d.rows.length}`)),
+        table([
+          { key: "name", label: "Item", render: (r) => r.item_id ? h("a", { href: "#/item/" + r.item_id }, qname(r.name, r.quality, r.item_key)) : r.item_key },
+          { key: "units", label: "Units", num: true },
+          { key: "units_per_day", label: "Per day", num: true },
+          { key: "median_unit", label: "Sold at (median)", num: true, render: (r) => money(r.median_unit) },
+          { key: "low", label: "Range", num: true, render: (r) => r.low === r.high ? money(r.low) : h("span", {}, money(r.low), " – ", money(r.high)) },
+          { key: "cheapest", label: "Listed now", num: true, render: (r) => r.cheapest ? money(r.cheapest) : "—" },
+          { key: "scan", label: "Gap scan", num: true, render: (r) => r.scan ? h("span", { title: `${r.scan.players} player(s)' addon scan after Blizzard's last update` }, money(r.scan.unit), " · " + age(r.scan.at)) : "" },
+          { key: "sellers", label: "Players", num: true },
+          { key: "days_with_sales", label: "Days sold", num: true },
+          { key: "mine", label: "You sold", num: true, render: (r) => r.mine ? String(r.mine) : "" },
+          { key: "gross", label: "Gold traded", num: true, render: (r) => money(r.gross) }],
+          rows, { id: "sharedsales", sort: { key: "gross", asc: false },
+                  empty: d.rows.length ? "No item matches these filters." : "No shared sales at this house in this window yet. Items show once 2 or more players who share sales sold them on the same day." })));
+  };
+  let t = null;
+  const drawSoon = () => { clearTimeout(t); t = setTimeout(draw, 150); };
+  draw();
+  return body;
+});
+
 route("opportunities", "Opportunities", async () => {
   if (!state.market) return noMarket();
   const d = await api("/api/opportunities?" + mq());
@@ -4490,7 +4543,7 @@ route("opportunities", "Opportunities", async () => {
           r.record ? h("div", { class: "sub " + (r.record.factor < 0.8 ? "warn" : ""), title: `Ranked at ${Math.round(r.record.factor * 100)}% of its gold per day` },
             `Track record: delivered ${Math.round(r.record.delivered * 100)}% of predicted over ${r.record.resolved} trades`) : null,
           r.pooled ? h("div", { class: "sub " + (r.pooled.above_limit ? "warn" : "ok"), title: "Other Gold Intel players' addon scan, taken after Blizzard's last update of the house: newer than your data. One player's scan can't be checked by anyone else." },
-            `${r.pooled.players} player${r.pooled.players === 1 ? "" : "s"} saw ${money(r.pooled.unit)} ${age(r.pooled.at)}` +
+            `${r.pooled.players} player${r.pooled.players === 1 ? "" : "s"} saw `, money(r.pooled.unit), ` ${age(r.pooled.at)}` +
             (r.pooled.above_limit ? ": above your buy limit, the deal may be gone" : ": still under your buy limit")) : null) },
         { key: "gpd", label: "Gold/day", num: true, render: (r) => h("b", {}, money(r.gpd)) },
         { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
