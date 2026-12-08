@@ -34,13 +34,20 @@ def start_workers(app: "App", db_path: str, watch: bool = False) -> None:
     if worker_enabled("GOLDINTEL_LOCK_WATCHDOG"):
         start_lock_watchdog(log)
     from .. import services as _services
+    from ..db import health as _dbhealth
     _services.MEMO_ENABLED[0] = True
+    # maintenance's weekly integrity check runs only while serving, when the dashboard is unused (D7)
+    _dbhealth.set_idle_hook(App.quiet_for)
     if worker_enabled("GOLDINTEL_POSTCOMMIT"):
         # rollups, calibration and house matching after an import run here, not on the import's thread
         def _results_changed(_name: str) -> None:
             App._cache_epoch += 1
             _services.bump_settings_epoch()
         JOBS.on_done.append(_results_changed)
+        # a big import leaves a big write-ahead log: fold it into the database once the import's jobs ran (D1)
+        def _fold_wal(_name: str) -> None:
+            _dbhealth.checkpoint_after_import(db_path)
+        JOBS.on_done.append(_fold_wal)
         JOBS.start(db_path)
     if worker_enabled("GOLDINTEL_INDEX_BUILD"):
         threading.Thread(target=oneoff._batch_ref_index, args=(db_path,), name="goldintel-obsindex", daemon=True).start()

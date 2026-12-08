@@ -203,6 +203,9 @@ CREATE TABLE IF NOT EXISTS loot_table_entry (
     verification TEXT NOT NULL DEFAULT 'unverified',
     avg_quantity REAL                             -- items per drop; NULL = unknown (Everloot has none)
 );
+-- One row per (npc or object, item, source): ux_loot_entry ON loot_table_entry (COALESCE(npc_id,-1),
+-- COALESCE(object_id,-1), item_id, source), created by numbered migration 18 after removing repeated rows (not
+-- here: this script runs before the numbered steps, and the index can't be built while repeats exist).
 
 -- ── User data ──────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS character (
@@ -563,6 +566,8 @@ CREATE TABLE IF NOT EXISTS auction_mail (
     fingerprint  TEXT NOT NULL UNIQUE
 );
 CREATE INDEX IF NOT EXISTS ix_mail_item ON auction_mail (item_id, kind, occurred_at);
+-- one house's sales/purchases over a time window (sale deposits, recent sale prices, scorecards). Migration 17.
+CREATE INDEX IF NOT EXISTS ix_mail_market_time ON auction_mail (market_id, kind, occurred_at);
 
 -- Content events (raid unlocks, patches): dates you can plan stockpiles around (events.py).
 CREATE TABLE IF NOT EXISTS content_event (
@@ -977,3 +982,20 @@ CREATE TABLE IF NOT EXISTS de_mat (
     quantity INTEGER NOT NULL CHECK (quantity > 0),
     PRIMARY KEY (de_id, item_id)
 );
+
+-- ── Tables created from here on are STRICT ─────────────────────────────────
+-- SQLite enforces each column's declared type (an INTEGER column refuses '12abc'). schema_text() (db/repository.py)
+-- drops the keyword on SQLite before 3.37, where those tables are ordinary ones. tests/test_db_strict.py keeps
+-- every new table STRICT (the tables above are listed there by name, as they were).
+
+-- Slow-query log (db/health.py): per statement shape (values replaced by ?), how often it took
+-- GOLDINTEL_SLOW_QUERY_MS (200) or more, the total and longest time, when last, and where it ran (JSON
+-- {page or job: count}). The costliest 200 shapes of the last 14 days are kept. Migration 17.
+CREATE TABLE IF NOT EXISTS db_slow_query (
+    sql        TEXT PRIMARY KEY,
+    count      INTEGER NOT NULL,
+    total_ms   REAL NOT NULL,
+    max_ms     REAL NOT NULL,
+    last_at    INTEGER NOT NULL,
+    where_json TEXT NOT NULL
+) STRICT;

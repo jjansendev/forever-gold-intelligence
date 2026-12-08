@@ -162,8 +162,8 @@ function T.owned_auction_exports_an_explicit_unit(ns)
   expectEq(unit, 25, "one shared reading")
 end
 
-function T.export_schema_is_2(ns)
-  expectEq(GoldIntelDB.schema, 2, "SavedVariables schema")
+function T.export_schema_is_3(ns)
+  expectEq(GoldIntelDB.schema, 3, "SavedVariables schema (3: short stat codes in itemStats)")
 end
 
 -- GB-026: the app refused cart lines added in game (its cart was full): said at login, not only in Settings

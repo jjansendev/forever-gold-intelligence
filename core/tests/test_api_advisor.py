@@ -257,6 +257,143 @@ def test_provider_adapters_request_shapes():
     assert seen["body"]["messages"][0] == {"role": "system", "content": "sys"}
 
 
+@pytest.mark.parametrize("question,tools,args", [
+    ("How much is Sample Herb worth?", {"get_item_market"}, {"item": "Sample Herb"}),
+    ("price of Sample Potion", {"get_item_market"}, {"item": "Sample Potion"}),
+    ("Neutral to faction flips?", {"list_cross_ah_flips"}, {}),
+    ("What should I do with 500 gold?", {"capital_plan", "get_character"}, {"bankroll": 5_000_000}),
+])
+def test_router_misroutes_fixed(db, question, tools, args):
+    """A1: these went to get_character + ledger_summary (or list_flips) before."""
+    r = Advisor(Services(SQLiteRepository(db))).ask(question, character_id=1)
+    names = [t["name"] for t in r["tool_calls"]]
+    assert tools <= set(names) and "ledger_summary" not in names and "list_flips" not in names, names
+    if args:
+        assert any(all(t["input"].get(k) == v for k, v in args.items()) for t in r["tool_calls"])
+
+
+def test_followups_use_the_previous_answers_recommendations(db):
+    """A9: the recommendations are stored with the answer and drive "which one is safer?" and friends."""
+    svc = Services(SQLiteRepository(db))
+    adv = Advisor(svc)
+    first = adv.ask("What are the best flips?", character_id=1)
+    conv = first["conversation_id"]
+    stored = json.loads(adv.history(conv)[-1]["tool_json"])
+    assert stored["recs"] and stored["recs"][0]["kind"] == "flip" and "profit" in stored["recs"][0]["numbers"]
+    assert adv.last_recommendations(conv) == stored["recs"]
+    safer = adv.ask("Which one is safer?", conversation_id=conv, character_id=1)
+    assert [t["name"] for t in safer["tool_calls"]] == ["list_flips"] and "safest first" in safer["answer"]
+    assert stored["recs"][0]["name"] in safer["answer"]
+    budget = adv.ask("What if I have 500 gold?", conversation_id=conv, character_id=1)
+    assert budget["tool_calls"][0] == {"name": "capital_plan", "input": {"bankroll": 5_000_000}}
+    crafts = adv.ask("What should I craft?", character_id=1)
+    cmp_ = adv.ask("Compare that with farming", conversation_id=crafts["conversation_id"], character_id=1)
+    assert cmp_["tool_calls"][0] == {"name": "compare_strategies", "input": {"kinds": ["craft", "farm"]}}
+    cheaper = adv.ask("Is there a cheaper alternative?", conversation_id=crafts["conversation_id"], character_id=1)
+    assert cheaper["tool_calls"][0]["name"] == "list_crafts" and "lowest material cost" in cheaper["answer"]
+
+
+class RecsProvider:
+    """Checks the model is given the previous recommendations and the user's saved preferences."""
+    def __init__(self):
+        self.prompts = []
+
+    def complete(self, system, messages, tools):
+        self.prompts.append(messages[-1]["content"])
+        return ModelTurn("Pick the safest one from the list above; recheck the prices in game before buying.", [],
+                         {"input": 10, "output": 5})
+
+
+def test_model_gets_previous_recommendations_and_preferences(db):
+    svc = Services(SQLiteRepository(db))
+    from goldintel.advisor.prefs import SETTING
+    svc.repo.set_setting(SETTING, {"risk": "low", "focus": "flips"})
+    try:
+        fake = RecsProvider()
+        a = Advisor(svc, fake)
+        r1 = a.ask("What are the best flips?", character_id=1)
+        r2 = a.ask("Which one is safer?", conversation_id=r1["conversation_id"], character_id=1)
+        assert "YOUR PREVIOUS ANSWER RECOMMENDED" not in fake.prompts[0]
+        assert "YOUR PREVIOUS ANSWER RECOMMENDED" in fake.prompts[1] and '"kind":"flip"' in fake.prompts[1]
+        assert "SAVED PREFERENCES" in fake.prompts[1] and '"focus": "flips"' in fake.prompts[1]
+        assert r2["metrics"]["tokens"] == {"input": 10, "output": 5} and r2["mode"] == "llm"
+    finally:
+        svc.repo.set_setting(SETTING, None)
+
+
+class BadArgsProvider:
+    """A model that calls a tool with arguments its schema doesn't allow, then answers."""
+    def __init__(self):
+        self.tool_reply = None
+        self.calls = 0
+
+    def complete(self, system, messages, tools):
+        self.calls += 1
+        if self.calls == 1:
+            return ModelTurn("", [{"id": "t1", "name": "list_flips", "input": {"limit": "many", "where": "1=1"}}])
+        self.tool_reply = messages[-1]["content"]
+        return ModelTurn("I could not read the flips with those arguments; ask again.")
+
+
+def test_invalid_tool_arguments_reach_the_model_as_a_clear_error(db):
+    fake = BadArgsProvider()
+    r = Advisor(Services(SQLiteRepository(db)), fake).ask("zzz", character_id=1)
+    assert "unknown argument(s) where" in fake.tool_reply and "Traceback" not in fake.tool_reply
+    assert r["metrics"]["tool_failures"] == 1
+
+
+def test_preferences_are_explicit_and_set_the_default_profile(app):
+    assert call(app, "GET", "/api/advisor/preferences")["preferences"]["risk"] is None
+    r = call(app, "POST", "/api/advisor/preferences", body={"risk": "low", "capital_limit": 2_000_000, "focus": "any"})
+    assert r["preferences"]["risk"] == "low"
+    out = call(app, "POST", "/api/advisor/chat", body={"message": "What's the safest way to make gold?", "character_id": 1})
+    assert "lowest risk first" in out["answer"]
+    # chatting never changes them
+    call(app, "POST", "/api/advisor/chat", body={"message": "I like high risk, remember that", "character_id": 1})
+    assert call(app, "GET", "/api/advisor/preferences")["preferences"]["risk"] == "low"
+    with pytest.raises(ApiError):
+        call(app, "POST", "/api/advisor/preferences", body={"capital_limit": -1})
+    call(app, "POST", "/api/advisor/preferences", body={})
+    assert call(app, "GET", "/api/advisor/preferences")["preferences"] == {"risk": None, "capital_limit": None,
+                                                                          "solo": False, "focus": "any"}
+
+
+def test_metrics_aggregate_without_question_text(app):
+    secret = "my secret question about Sample Herb worth"
+    call(app, "POST", "/api/advisor/chat", body={"message": secret, "character_id": 1})
+    m = call(app, "GET", "/api/advisor/metrics")
+    assert m["answers"] >= 1 and m["latency_ms"]["p50"] >= 0 and m["modes"].get("rule_based", 0) >= 1
+    assert "tool_calls_per_answer" in m and "secret" not in json.dumps(m)
+
+
+def test_streamed_chat_via_api_job(app, monkeypatch):
+    import time as _t
+
+    class Fake:
+        supports_tools = True
+
+        def complete(self, system, messages, tools):
+            return ModelTurn("Sample Herb is the one to watch; recheck the listings before buying anything at all.", [])
+
+        def stream(self, system, messages, tools, on_text):
+            on_text("Sample Herb ")
+            return self.complete(system, messages, tools)
+    monkeypatch.setattr("goldintel.api.server.provider_from_settings", lambda repo: Fake())
+    start = call(app, "POST", "/api/advisor/chat", body={"message": "How much is Sample Herb worth?", "character_id": 1,
+                                                          "stream": True})
+    assert start["streaming"] is True and start["job_id"] and start["conversation_id"]
+    for _ in range(300):
+        v = call(app, "GET", "/api/advisor/stream", {"job": start["job_id"]})
+        if v["done"]:
+            break
+        _t.sleep(0.02)
+    assert v["done"] and v["error"] is None and v["draft"] is None
+    assert v["result"]["mode"] == "llm" and v["result"]["metrics"]["streamed"] is True
+    assert v["result"]["conversation_id"] == start["conversation_id"]
+    hist = call(app, "GET", "/api/advisor/history", {"conversation_id": start["conversation_id"]})
+    assert [h["role"] for h in hist] == ["user", "assistant"]
+
+
 # ── hosted deployment ──────────────────────────────────────────────────────
 def test_healthz_is_open_but_reveals_nothing(server):
     code, body, _ = _get(server + "/healthz")

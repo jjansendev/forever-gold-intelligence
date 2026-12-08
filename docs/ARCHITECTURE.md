@@ -46,7 +46,9 @@ core/goldintel (Python 3.11+, stdlib only)
   sources/     http (retry, Retry-After) · blizzard (OAuth, ruleset houses) · hub (shared data repo: hourly
                snapshots from data-repo/fetch.py via GitHub Actions, sha256-checked) · community (ahfyi, Everloot)
   ingest/      parsers → validate → dedup → batches        db/  schema.sql (baseline 6 + numbered steps) · SQLiteRepository
-               · seeds (built-in map names, professions, events)
+               · seeds (built-in map names, professions, events) · health (WAL checkpoints, slow-query log,
+               integrity check, the /api/db/health report) · plans (busy read shapes, plan checks) · refcache
+               (reference data per process) · archive (your raw scans, before retention deletes them)
   market/      stats (outliers, floor value) · history (freshness, rollups, trends) · analysis (flags, demand est.)
                · pairing (snapshot pairing after an import's commit)
   fees         5%/15% cut (verified) · deposit unknown unless observed or configured
@@ -69,7 +71,7 @@ core/goldintel (Python 3.11+, stdlib only)
                · runner (install now, the install thread, the update checker)
   writer       writer queue · post-commit jobs     supervisor · backup
   cli          import-sv · watch · import-obs · sync-blizzard/items/ahfyi/everloot/hub · rollup · rekey-variants ·
-               serve · selftest · backup
+               serve · selftest · backup · archive-restore
                  │
 web/ (plain JS, no build step): 32 views, including the AI Advisor and Settings
 ```
@@ -105,14 +107,16 @@ The cut is verified. The deposit is **unknown by default**: it is left out of th
 The addon records every money change with its UI context (vendor, AH, mail, loot, quest, trainer, repair, trade). Categories inferred from context carry lower confidence. Cross-source duplicates (same character and amount within 60 s) are linked; the higher-priority source wins and the original is kept. Mail between your own characters becomes `transfer` and is excluded from income.
 
 ### Advisor
-The model sees data only through read-only tools. A grounding check extracts every gold/silver/copper amount from the answer and compares it against all numbers in that turn's tool results. Anything that doesn't match is marked `[unverified]`. Without a configured provider, a rule-based mode answers from the same tools.
+`core/goldintel/advisor/`: `router.py` picks the tools a question needs (item, recipe, strategy, follow-up) and writes the rule-based answer; `tools.py` holds 18 read-only tools over the services (schemas enforced: types, enums, `limit` 1–20, unknown arguments refused as data), each market row tagged with `observed_at`, `data_age`, `basis`, `confidence` and `stale`, and the selected character's level, gold and known recipes applied (`over_your_gold`, `above_your_level`, recipes it can't craft left out, missing attributes named); `grounding.py` checks every money amount, percentage and quantity in an answer against that turn's tool results (and the question), marks the rest `[unverified]` and removes suggestions that rely on them; `providers.py` talks to Ollama, Anthropic and OpenAI-compatible APIs, streaming where they support it (the streamed text is only a draft: the grounded answer replaces it, `streaming.py`). Each answer stores its recommendations (for follow-ups) and its metrics with the message (`metrics.py` aggregates them without question text). Preferences (`advisor.preferences`) are set only on the advisor page. Without a configured provider, the rule-based mode answers from the same tools. Quality is measured by a scenario library (`advisor/eval/`, `docs/ADVISOR_EVAL.md`).
 
 ## 4b. Performance
 Measured with `tools/make_perf_db.py` (2,500 items, two faction houses hourly with ~8k listings for 7 days, Neutral scans every 4 h: 2.8M observations, 680 MB) and `tools/bench_api.py` (every page's request, cold).
 
 - **Demand is pre-computed at import** (`market/demand.py`): each Blizzard snapshot is compared once with the previous one of the same house and scope, and per-item demand evidence (bought / gone early / maybe expired) goes into `demand2_daily`. Pages sum a few rows instead of re-reading a week of snapshots per item. Older snapshots are paired once in the background after updating (about 10 s per 500 snapshots); until then the exact slow path is used.
 - **Tab switches never wait for a rebuild.** When new data makes a cached page out of date, the server still answers with the kept copy (as long as it's at least as new as what the dashboard is showing, sent in the `X-GI-Seen` header) and rebuilds it on a background thread; "New prices — refresh" moves that line forward so you always get the new numbers when you ask. The browser keeps its own copies the same way, and saving the cart or other settings that change no page leaves both caches alone.
-- **Item analyses are shared** between pages (`analyse_item` cache, keyed by data version and minute), so Overview, Flipping, Neutral/Faction, the briefing and crafting reuse each other's work, and changing a filter or capital doesn't recompute anything.
+- **Item analyses are shared** between pages (`analyse_item`, C2), so Overview, Flipping, Neutral/Faction, the briefing and crafting reuse each other's work, and changing a filter or capital doesn't recompute anything. What an analysis reads (the price history summary per day, the newest snapshot's statistics, when the item was last seen) is cached until the data changes (data token; the house's batch list, which also sees auctionhouse.fyi top-ups, late imports and pruned raw rows); whether it is current, how old, sold out since and its confidence are worked out from that and the house's batches (bisect, no query), so the answer is what a fresh analysis at that moment gives (`tests/test_db_perf.py` compares both). As before, calls within one minute share the minute's first answer, and demand estimates are kept a minute; a new minute no longer re-reads the database. Eviction is least-recently-used (it used to empty the whole cache at 20,000 entries).
+- **Reference data is read once per change** (`db/refcache.py`, C1): market rows, item rows, recipes, professions and vendor prices are shared by every connection of the process; `PRAGMA data_version` plus the connection's own `total_changes`, checked before each use, empty the cache after any commit by anyone (another process too), and an open write bypasses it.
+- **Volatility in plain floats** (`market/stats.pstdev`, D4): `statistics.pstdev` computes exactly with fractions. On the 7,516 30-day series of the 14-day perf database: 659 ms → 25 ms, largest difference 2.2e-16 relative (the audit measured 551 → 34 ms for one Overview's 6,221 calls).
 - **Pages are pre-built**: the server remembers the dashboard's 30 most recent heavy requests and recomputes them in the background whenever data changes; simultaneous requests for the same page compute it once.
 - **The dashboard keeps pages it has shown** until you click "New prices — refresh", save something or 3 minutes pass, so going back is instant. Pages never change by themselves.
 - SQLite: WAL with `synchronous=NORMAL`, 64 MB page cache, 256 MB memory-mapped reads.
@@ -166,6 +170,7 @@ Measured with `tools/make_perf_db.py` (2,500 items, two faction houses hourly wi
 - What leaves the computer: `PRIVACY.md`.
 
 ## 6. Operations
+- **Database upkeep** (`maintenance.py` every 5 minutes, `db/health.py`): the slow-query counts go to `db_slow_query`, the WAL is checkpointed (and after each import's post-commit jobs; `journal_size_limit` 64 MiB on every connection), and weekly, while the dashboard is unused for 10 minutes, `PRAGMA integrity_check` runs (stopped after 10 minutes or when you use the dashboard). Before retention deletes the raw rows of your own scans, they are appended to `<db>-archive/raw-YYYY-MM.csv.gz` (`db/archive.py`; `cli archive-restore` puts them back). Settings → Database reads it all from `GET /api/db/health` (docs/API.md).
 - **Logging** (`logsetup.py`): every line is timestamped. The Mac service writes `~/Library/Logs/GoldIntel/server.log` itself (`GOLDINTEL_LOG_FILE`), rotated at 2 MB with 5 old files kept (`GOLDINTEL_LOG_MAX_MB`, `GOLDINTEL_LOG_KEEP`); output from before logging starts goes to `console.log`. Windows: `%LOCALAPPDATA%\GoldIntel\logs\server.log`, 2 MB × 3.
 - **One version**: the addon TOC's `## Version:` line. Core.lua's `ns.VERSION` and `core/pyproject.toml` are checked against it (`tools/check_version.py`, `--write` syncs them); the server header, `/api/version` (`app_version`, `addon_version`), the HTTP User-Agent and the Mac app bundle read it at run or install time. Windows releases start from it (`windows/release_decide.sh`); a Windows-only fix without an addon change is the next patch number.
 - **CI** (`.github/workflows/ci.yml`): pytest on 3.11 and 3.12, the addon's Lua tests with liblua 5.4 required, `ruff check .` (rule set F), the mypy ratchet (`tools/mypy_ratchet.py`: only errors missing from `core/mypy-baseline.txt` fail), the version check and the API reference check (`tools/gen_api_docs.py --check`).

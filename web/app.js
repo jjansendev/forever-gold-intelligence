@@ -4182,16 +4182,26 @@ function renderMarkdown(src) {
 route("advisor", "AI Gold Advisor", async () => {
   const ch = await charSelect("adv.char", false);
   const meta = await api("/api/meta");
-  const prof = h("select", {}, meta.profiles.map((p) => h("option", { value: p, selected: p === store.get("adv.profile", "balanced") }, p.replace("_", " "))));
+  // "" = your saved risk preference (Preferences below); a pick here overrides it for this question
+  const prof = h("select", {}, [h("option", { value: "" }, "from preferences")].concat(meta.profiles.map((p) => h("option", { value: p, selected: p === store.get("adv.profile", "") }, p.replace("_", " ")))));
   let conv = store.get("adv.conv", null);
   const log = h("div", { class: "chat" });
-  const box = h("textarea", { rows: 2, style: { width: "100%" }, placeholder: "e.g. What should I flip today? What's the best way to turn 50 gold into 100?" });
+  const box = h("textarea", { rows: 2, style: { width: "100%" }, placeholder: "e.g. What should I flip today? How much is Linen Cloth worth? What should I do with 500 gold?" });
+  const stats = h("p", { class: "note" });
+  const showStats = async () => {
+    try {
+      const m = await api("/api/advisor/metrics?last=50");
+      stats.textContent = m.answers ? `Last ${m.answers} answer(s): median ${(m.latency_ms.p50 / 1000).toFixed(1)} s, ${m.tool_calls_per_answer} tool calls each, ${m.tool_failures} tool failure(s), ${m.grounding_removed} unsupported suggestion(s) removed${m.tokens ? `, ${m.tokens.input + m.tokens.output} tokens` : ""}.` : "";
+    } catch { stats.textContent = ""; }
+  };
   const addMsg = (role, text, metaInfo) => {
     const m = h("div", { class: "msg " + role + (role === "assistant" ? " md" : "") });
     if (role === "assistant") m.append(...renderMarkdown(text)); else m.append(String(text));
     if (metaInfo) m.append(h("div", { class: "meta" }, metaInfo));
     log.append(m); log.scrollTop = log.scrollHeight;
+    return m;
   };
+  const metaLine = (r) => `${r.mode === "llm" ? "AI model" : r.mode === "llm_context" ? "AI model (data fetched by Gold Intel)" : r.mode === "rule_based_fallback" ? `AI model unavailable${r.ai_note ? " (" + r.ai_note + ")" : ""} — answered from data (see Settings → AI model)` : "Rule-based (no AI model configured)"} · tools: ${r.tool_calls.map((t) => t.name).join(", ") || "none"}${r.grounding.unverified.length ? ` · ${r.grounding.unverified.length} unverified figure(s)` : " · all figures checked against your data"}${r.grounding.removed_suggestions ? ` · ${r.grounding.removed_suggestions} unsupported suggestion(s) removed` : ""}`;
   if (conv) {
     try { for (const m of await api("/api/advisor/history?conversation_id=" + conv)) if (m.role !== "tool") addMsg(m.role, m.content); } catch { /* new conversation */ }
   }
@@ -4203,19 +4213,51 @@ route("advisor", "AI Gold Advisor", async () => {
     asking = true; askBtn.disabled = true;
     box.value = ""; addMsg("user", text);
     store.set("adv.char", ch.value); store.set("adv.profile", prof.value);
+    // the model's draft streams in (figures marked until checked); the grounded answer replaces it
     const wait = h("div", { class: "loading" }, "Analysing your data…"); log.append(wait);
+    const draft = h("div", { class: "msg assistant md", style: { opacity: 0.6 } });
     try {
-      const r = await post("/api/advisor/chat", { message: text, conversation_id: conv, character_id: ch.value || null, market_id: state.market || null, profile: prof.value });
-      conv = r.conversation_id; store.set("adv.conv", conv); wait.remove();
-      addMsg("assistant", r.answer, `${r.mode === "llm" ? "AI model" : r.mode === "llm_context" ? "AI model (data fetched by Gold Intel)" : r.mode === "rule_based_fallback" ? `AI model unavailable${r.ai_note ? " (" + r.ai_note + ")" : ""} — answered from data (see Settings → AI model)` : "Rule-based (no AI model configured)"} · tools: ${r.tool_calls.map((t) => t.name).join(", ") || "none"}${r.grounding.unverified.length ? ` · ${r.grounding.unverified.length} unverified amount(s)` : " · all amounts checked against your data"}${r.grounding.removed_suggestions ? ` · ${r.grounding.removed_suggestions} unsupported suggestion(s) removed` : ""}`);
-    } catch (err) { wait.remove(); addMsg("assistant", "Error: " + err.message); }
-    finally { asking = false; askBtn.disabled = false; }
+      const body = { message: text, conversation_id: conv, character_id: ch.value || null, market_id: state.market || null, stream: true };
+      if (prof.value) body.profile = prof.value;
+      let r = await post("/api/advisor/chat", body);
+      if (r.job_id) {
+        conv = r.conversation_id; store.set("adv.conv", conv);
+        for (;;) {
+          await new Promise((res) => setTimeout(res, 400));
+          const v = await api("/api/advisor/stream?job=" + r.job_id);
+          wait.textContent = v.stage === "reading data" ? `Reading your data (${v.tools.join(", ")})…` : v.stage === "writing" ? "Writing…" : v.stage === "checking figures" ? "Checking every figure against your data…" : "Analysing your data…";
+          if (v.draft) { draft.replaceChildren(...renderMarkdown(v.draft), h("div", { class: "meta" }, v.draft_note)); if (!draft.isConnected) log.insertBefore(draft, wait); }
+          if (v.done) { if (v.error) throw new Error(v.error); r = v.result; break; }
+        }
+      }
+      conv = r.conversation_id; store.set("adv.conv", conv); wait.remove(); draft.remove();
+      addMsg("assistant", r.answer, metaLine(r));
+    } catch (err) { wait.remove(); draft.remove(); addMsg("assistant", "Error: " + err.message); }
+    finally { asking = false; askBtn.disabled = false; showStats(); }
   }
   box.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) send(e); });
+  // preferences: only what you set here, never guessed from the chat
+  const pr = await api("/api/advisor/preferences").catch(() => null);
+  const prefsBox = pr ? (() => {
+    const p = pr.preferences;
+    const risk = h("select", {}, [h("option", { value: "" }, "not set")].concat(pr.risks.map((x) => h("option", { value: x, selected: p.risk === x }, x))));
+    const cap = h("input", { type: "text", size: 8, placeholder: "e.g. 200g", value: p.capital_limit ? `${Math.floor(p.capital_limit / 10000)}g ${Math.floor(p.capital_limit / 100) % 100}s ${p.capital_limit % 100}c` : "" });
+    const solo = h("input", { type: "checkbox", checked: !!p.solo });
+    const focus = h("select", {}, pr.focus.map((x) => h("option", { value: x, selected: p.focus === x }, x.replace("_", " "))));
+    const msg = h("span", { class: "note" });
+    const save = h("button", { onclick: async (e) => {
+      e.preventDefault();
+      try { await post("/api/advisor/preferences", { risk: risk.value || null, capital_limit: cap.value.trim() || null, solo: solo.checked, focus: focus.value }); msg.textContent = "Saved."; }
+      catch (err) { msg.textContent = "Not saved: " + err.message; }
+    } }, "Save");
+    return h("details", {}, h("summary", {}, "Preferences"), h("div", { class: "toolbar" }, h("label", {}, "Risk", risk), h("label", {}, "Capital limit", cap), h("label", {}, "Solo", solo), h("label", {}, "Focus", focus), save, msg));
+  })() : "";
+  showStats();
   return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Character", ch), h("label", {}, "Investment profile", prof),
     h("button", { onclick: () => { conv = null; store.set("adv.conv", null); log.replaceChildren(); } }, "New conversation")),
-    h("p", { class: "note" }, "Choose a free local model (Ollama) or an API model in Settings → AI model. The advisor reads only your imported data through tools. Every gold amount in an answer is checked against your data. If the model invents a price, it's asked to fix it, and suggestions that still rely on invented prices are removed."),
-    log, h("form", { onsubmit: send }, box, h("div", { class: "row", style: { marginTop: "6px" } }, askBtn)));
+    prefsBox,
+    h("p", { class: "note" }, "Choose a free local model (Ollama) or an API model in Settings → AI model. The advisor reads only your imported data through tools. Every gold amount, percentage and quantity in an answer is checked against your data; suggestions that rely on figures not in your data are removed. While the model writes you see its draft; the checked answer replaces it."),
+    log, h("form", { onsubmit: send }, box, h("div", { class: "row", style: { marginTop: "6px" } }, askBtn)), stats);
 });
 
 // ── 5c. Profession Shuffles ──────────────────────────────────────────────────

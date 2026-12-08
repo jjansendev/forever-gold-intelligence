@@ -786,6 +786,15 @@ function ns.ackFor(db)
   return nil, {}
 end
 
+-- The ack's other fields (a table ack only), for the item stats stubs (Gear.lua): db = the id of the app
+-- database that made this ack (an app that writes none doesn't know stubs), rs = 1 when that database
+-- lacks readings the save only carried stubs for ("send them again"). nil for a number ack / no ack.
+function ns.ackInfo(db)
+  local a = D.ok() and type(GoldIntelData.ack) == "table" and GoldIntelData.ack[db.accountKey]
+  if type(a) == "table" and type(a.t) == "number" then return a end
+  return nil
+end
+
 function ns.pruneImported()
   local db = GoldIntelDB
   local ack, skip = ns.ackFor(db)

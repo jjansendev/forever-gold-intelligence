@@ -3,8 +3,11 @@
 -- data untouched. The stamp is never downgraded.
 local T = {}
 
+-- a format newer than this version's own (set from ns.EXPORT_SCHEMA by each test)
+local own = 3
+
 local function newer()
-  return { schema = 3, accountKey = "acc-new", addonVersion = "9.0.0", savedAt = 1795000000,
+  return { schema = own + 1, accountKey = "acc-new", addonVersion = "9.0.0", savedAt = 1795000000,
            settings = "packed-by-v3",                 -- a type this version would 'repair'
            scans = { { id = "s1", t = 1795000000, entries = "v3-format" } },
            futureThing = { a = { 1, 2, 3 } }, characters = {} }
@@ -30,9 +33,10 @@ end
 
 function T.gb146_newer_schema_is_kept_and_never_rewritten(ns)
   MOCK.printed = {}
+  own = ns.EXPORT_SCHEMA
   load(newer(), { ui = "v3" })
-  expectEq(ns.readOnly, 3, "read-only mode")
-  expectEq(GoldIntelDB.schema, 3, "the stamp is not downgraded, even in the working copy")
+  expectEq(ns.readOnly, ns.EXPORT_SCHEMA + 1, "read-only mode")
+  expectEq(GoldIntelDB.schema, ns.EXPORT_SCHEMA + 1, "the stamp is not downgraded, even in the working copy")
   expect(contains(MOCK.printed, "only reads it"), "a chat notice")
   -- the session works on the copy: errors, a scan, logout stamping
   ns.logError("test", "x")
@@ -43,6 +47,7 @@ function T.gb146_newer_schema_is_kept_and_never_rewritten(ns)
 end
 
 function T.gb146_reload_stays_read_only(ns)
+  own = ns.EXPORT_SCHEMA
   load(newer(), nil)
   fire("PLAYER_LOGOUT")
   load(GoldIntelDB, GoldIntelCharDB)

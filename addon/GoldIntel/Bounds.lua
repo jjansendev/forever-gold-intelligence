@@ -26,6 +26,7 @@ local function ackTime()
   if db.savedAt and ack > db.savedAt then return nil end
   return ack
 end
+ns.ackTime = ackTime          -- Gear.lua: which item stats readings the app already has (sync Y3)
 
 local function capped(what, n)
   local acc = GoldIntelDB.account
@@ -79,6 +80,9 @@ function ns.applyBounds()
   local ack = ackTime()
   local out = { items = trimAcked(db.items, B.ITEMS, ack, B.ITEM_TTL), npcLevels = trimAcked(db.npcLevels, B.NPCS, ack) }
   out.sessions = ns.capSessions()
+  -- item stats readings the app has and no use is left for (Gear.lua); at load, so never during play
+  if ns.verifyItemStubs then out.itemStubs = ns.verifyItemStubs() end     -- stubs of another / restored database
+  if ns.pruneItemStats then out.itemStats = ns.pruneItemStats() end
   B.dropsN = nil
   B.last = out
   return out

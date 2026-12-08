@@ -82,9 +82,14 @@ class HistoryService:
         self.repo, self.floor_fraction = repo, floor_fraction
 
     # ── snapshots ───────────────────────────────────────────────────────────
-    def _snapshots(self, market_id: str, item_key: str, since: int, until: int) -> dict[tuple[int, str], list[Listing]]:
+    def _snapshots(self, market_id: str, item_key: str, since: int, until: int,
+                   first_batch: list | None = None) -> dict[tuple[int, str], list[Listing]]:
+        """Listings per (time, source). `first_batch`: gets the batch id of the first row (index order)."""
         snaps: dict[tuple[int, str], list[Listing]] = defaultdict(list)
-        for r in self.repo.observations(market_id, item_key, since, until):
+        rows = self.repo.observations(market_id, item_key, since, until)
+        if first_batch is not None and rows:
+            first_batch.append(rows[0].get("batch_id"))
+        for r in rows:
             if r["unit_buyout"] is None:
                 continue  # bid-only auctions don't establish a buyout price
             snaps[(r["observed_at"], r["source"])].append(
@@ -103,20 +108,48 @@ class HistoryService:
             memo[k] = r["t"] if r else None
         return memo[k]
 
-    def live_price(self, market_id: str, item_key: str, now: int | None = None) -> PriceView:
+    # ── the steps of live_price (market/analysis.py serves them from its cache: C2) ──────────────────
+    def latest_at(self, market_id: str, item_key: str, until: int) -> int | None:
+        """The item's newest observation at or before `until`."""
+        return self.repo.latest_snapshot_time(market_id, item_key, until)
+
+    def complete_batch_before(self, market_id: str, item_key: str, now: int) -> bool:
+        """Whether the house has a complete batch at or before `now` (for the "no listings" note)."""
+        pf = _prefetch_get(self.repo, market_id, item_key)
+        return bool(pf.has_complete_batch(now) if pf is not None else self.repo.latest_batch_time(market_id, now))
+
+    def snapshot_at(self, market_id: str, item_key: str, latest: int, first_batch: list | None = None) -> tuple:
+        """(time, source, statistics, snapshots in the 24 h up to it) of the item's observation at `latest`: the
+        most reliable source's listings when two sources observed it at the same moment. Reads data only.
+        `first_batch` gets the batch of the observation's first row (as newer_complete_scan_without_item reads it)."""
+        snaps = self._snapshots(market_id, item_key, latest, latest + 1, first_batch)
+        (ts, source), listings = max(snaps.items(), key=lambda kv: SOURCE_RELIABILITY.get(kv[0][1], 0)) \
+            if snaps else ((latest, None), [])
+        st = snapshot_stats(listings, self.floor_fraction) if listings else None
+        # the real number of snapshots of this item in the last 24 h (GI-014: a fixed 1 capped every
+        # live price at 0.594, so the strategies needing 0.6 could never fire)
+        return ts, source, st, self.snapshots_24h(market_id, item_key, ts)
+
+    def newest_scan(self, market_id: str, now: int) -> int | None:
+        return self._newest_scan(market_id, now)
+
+    def gone_at(self, market_id: str, item_key: str, ts: int, now: int) -> int | None:
+        """A newer complete scan of the same scope that didn't have the item (it likely sold out)."""
+        return self.repo.newer_complete_scan_without_item(market_id, item_key, ts, now)
+
+    def live_price(self, market_id: str, item_key: str, now: int | None = None, *, steps=None) -> PriceView:
+        """The item's current price with its provenance. `steps`: an object with the step methods above
+        (latest_at, complete_batch_before, snapshot_at, newest_scan, gone_at); default this service's own."""
         now = now if now is not None else now_ms()
-        latest = self.repo.latest_snapshot_time(market_id, item_key, now)
+        p = steps if steps is not None else self
+        latest = p.latest_at(market_id, item_key, now)
         if latest is None:
-            pf = _prefetch_get(self.repo, market_id, item_key)
-            batch = pf.has_complete_batch(now) if pf is not None else self.repo.latest_batch_time(market_id, now)
+            batch = p.complete_batch_before(market_id, item_key, now)
             none = ["no observations of this item in this market"]
             if batch:
                 none.append("the most recent complete scan of this market had no listings for it")
             return PriceView(market_id, item_key, None, True, None, None, None, None, None, none)
-        snaps = self._snapshots(market_id, item_key, latest, latest + 1)
-        (ts, source), listings = max(snaps.items(), key=lambda kv: SOURCE_RELIABILITY.get(kv[0][1], 0)) \
-            if snaps else ((latest, None), [])
-        st = snapshot_stats(listings, self.floor_fraction) if listings else None
+        ts, source, st, n24 = p.snapshot_at(market_id, item_key, latest)
         stale_after = STALE_AFTER_MS.get(source or "", 24 * 3_600_000)
         age = now - ts
         stale = age > stale_after
@@ -125,12 +158,12 @@ class HistoryService:
             # Snapshots don't always come hourly (the shared data's GitHub job runs every 4-10 h). If
             # this is from the newest scan we have of this market, it's still the current picture:
             # keep it, with lower confidence (the age factor) and a note.
-            newest = self._newest_scan(market_id, now)
+            newest = p.newest_scan(market_id, now)
             if newest is not None and newest <= ts:
                 stale = False
                 notes.append(f"from the newest scan of this house, {age / 3_600_000:.1f}h old")
         # If a newer complete scan of the same scope exists and this item was absent, it likely sold out.
-        gone_at = self.repo.newer_complete_scan_without_item(market_id, item_key, ts, now)
+        gone_at = p.gone_at(market_id, item_key, ts, now)
         if gone_at:
             stale = True
             notes.append("item absent from a newer complete scan (possibly sold out)")
@@ -139,9 +172,6 @@ class HistoryService:
         if st:
             notes.extend(st.reasons)
         mv = st.market_value if st else None
-        # the real number of snapshots of this item in the last 24 h (GI-014: a fixed 1 capped every
-        # live price at 0.594, so the strategies needing 0.6 could never fire)
-        n24 = self.snapshots_24h(market_id, item_key, ts)
         conf = confidence(source or "", n24, st.thin if st else True, age, stale_after)
         return PriceView(market_id, item_key, None if stale else mv, stale, ts, source, mv, st, conf, notes, n24)
 
@@ -157,7 +187,8 @@ class HistoryService:
                           (market_id, item_key, until - DAY_MS, until))
         return max(1, (r["n"] if r else 0) or 0)
 
-    def median_observed_at(self, market_id: str, item_key: str, last_day: int | None, now: int) -> int | None:
+    def median_observed_at(self, market_id: str, item_key: str, last_day: int | None, now: int, *,
+                           steps=None) -> int | None:
         """When the newest RAW observation behind a median taken up to `last_day` was made (GI-002).
         Never a day boundary and never later than `now`: a median used to be stamped at the end of its
         last UTC day, which is in the future for today's row ("just now", "data -53 min ago").
@@ -168,7 +199,7 @@ class HistoryService:
         lo, hi = last_day * DAY_MS, min(now, (last_day + 1) * DAY_MS - 1)
         if hi < lo:
             return None
-        t = self.repo.latest_snapshot_time(market_id, item_key, hi)
+        t = (steps if steps is not None else self).latest_at(market_id, item_key, hi)
         if t is not None and t >= lo:
             return t
         return lo

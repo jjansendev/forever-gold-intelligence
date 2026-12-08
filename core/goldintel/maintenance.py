@@ -12,6 +12,13 @@ an existing one after Settings -> Compact) gets the freed pages back after each 
 A database backup is written before Compact and once a day (goldintel/backup.py).
 History tables are bounded too (GB-099): inventory snapshots (decision 11), the import log, supply-flow pairing
 marks, deal alerts with their signal tags, `alerts.active.*` marks, and Advisor conversations.
+Your own addon scans are archived before their raw listings are deleted (H3, db/archive.py): appended to
+`<db>-archive/raw-YYYY-MM.csv.gz` and fsynced first; a batch whose archive write fails is not deleted (tried again
+next run). Blizzard snapshots are deleted without archiving, as before.
+
+Upkeep (db/health.py), every UPKEEP_EVERY_S on the maintenance thread: the slow-query counts are written to
+db_slow_query, the write-ahead log is checkpointed (PASSIVE; TRUNCATE past 128 MB), and once a week, while the app
+serves and the dashboard has been unused for 10 minutes, the full integrity check runs (setting db.integrity).
 
 Clock sanity (GB-011): retention is measured from min(now, newest data + CLOCK_SLACK_MS), so a clock
 that runs ahead never deletes the newest listings; a recorded run in the future (the clock was
@@ -23,6 +30,7 @@ import logging
 import os
 import threading
 
+from .db import archive, health
 from .db.repository import SQLiteRepository, now_ms
 from .writer import WRITER, background
 
@@ -34,6 +42,8 @@ DELETE_SLICE_ROWS = 20_000                 # rows per delete transaction (one sh
 FULL_PASS_MS = 7 * DAY_MS                  # an unbounded retention pass this often (GB-092)
 CLOCK_SLACK_MS = DAY_MS                    # retention never reaches past the newest data by more than this
 INCREMENTAL_VACUUM_PAGES = 2_000           # pages returned to the disk per write turn (~8 MB at 4 KB pages)
+RAW_CHANGED = "raw.changed_at"             # set when raw listings were deleted (or put back by archive-restore)
+UPKEEP_EVERY_S = 300                       # slow-query log flush, WAL checkpoint, integrity check when due
 
 
 # Inventory history (decision 11, GB-019): per character and place, the newest INVENTORY_KEEP_NEWEST snapshots
@@ -102,9 +112,16 @@ def blizzard_retention_days() -> int:
 def _delete_batches(repo: SQLiteRepository, where: str, params: tuple, *, slice_rows: int | None = None) -> int:
     """Delete the raw rows of whole import batches (uses the batch index, never a table scan), in
     transactions of at most `slice_rows` rows (GB-051: one chunk of 50 Blizzard snapshots used to be
-    4.4 M rows in a single 16 s write that no save could get past)."""
+    4.4 M rows in a single 16 s write that no save could get past). Batches of your own scans are archived
+    first (H3); one whose archive write failed keeps its rows."""
     slice_rows = slice_rows or DELETE_SLICE_ROWS
-    ids = [r["batch_id"] for r in repo.query(f"SELECT batch_id FROM ingest_batch WHERE {where}", params)]
+    found = repo.query(f"SELECT batch_id, source FROM ingest_batch WHERE {where}", params)
+    own = [r["batch_id"] for r in found if r["source"] in archive.ARCHIVE_SOURCES]
+    safe = archive.archive_batches(repo, own) if own else set()
+    if len(safe) < len(own):
+        log.warning("maintenance: %d batch(es) of your scans couldn't be archived: their raw listings are kept "
+                    "until the archive can be written", len(own) - len(safe))
+    ids = [r["batch_id"] for r in found if r["source"] not in archive.ARCHIVE_SOURCES or r["batch_id"] in safe]
     total = 0
     for bid in ids:
         while True:
@@ -188,6 +205,7 @@ def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False
         out["clock_clamped_to"] = ref
     if removed_prov or removed_old:
         log.info("maintenance: %s", out)
+        repo.set_setting(RAW_CHANGED, now)          # cached analyses re-read the newest observation (market/analysis.py)
         freed = incremental_vacuum(repo)
         if freed:
             out["freed_pages"] = freed
@@ -214,6 +232,36 @@ def prune(repo: SQLiteRepository, now: int | None = None, *, force: bool = False
         repo.set_setting("db.compact_requested", False)      # cleared when done: the card shows "compacting" until then
         repo.commit()
     _set_if_changed(repo, "maintenance", out)
+    return out
+
+
+def upkeep(repo: SQLiteRepository, now: int | None = None) -> dict:
+    """The database's small upkeep (module doc): slow-query log, WAL checkpoint, the weekly integrity check when
+    due and idle. Each step on its own; none inside a transaction. Recorded in the setting db.upkeep."""
+    now = now or now_ms()
+    out: dict = {"at": now}
+    if repo.conn.in_transaction:
+        repo.conn.commit()
+    with health.where("maintenance: upkeep"):
+        try:
+            out["slow_flushed"] = health.flush_slow(
+                repo, now, turn=lambda: background("maintenance: slow-query log", conn=repo.conn))
+        except Exception as e:  # noqa: BLE001
+            log.warning("maintenance: slow-query log: %s", e)
+        try:
+            out["checkpoint"] = health.checkpoint(repo)
+        except Exception as e:  # noqa: BLE001
+            log.warning("maintenance: checkpoint: %s", e)
+        try:
+            integ = health.maybe_integrity(repo, now)
+            if integ is not None:
+                out["integrity"] = {k: integ.get(k) for k in ("ok", "seconds", "stopped") if k in integ}
+        except Exception as e:  # noqa: BLE001
+            log.warning("maintenance: integrity check: %s", e)
+    try:
+        repo.set_setting("db.upkeep", out)
+    except Exception as e:  # noqa: BLE001
+        log.info("maintenance: upkeep not recorded: %s", e)
     return out
 
 
@@ -541,8 +589,9 @@ def compact_observation_index(repo: SQLiteRepository) -> dict | None:
 
 
 class MaintenanceWorker:
-    def __init__(self, db_path: str, every_s: float = 3600, first_delay_s: float = 120) -> None:
-        self.db_path, self.every_s, self.first_delay_s = db_path, every_s, first_delay_s
+    def __init__(self, db_path: str, every_s: float = 3600, first_delay_s: float = 120,
+                 upkeep_s: float = UPKEEP_EVERY_S) -> None:
+        self.db_path, self.every_s, self.first_delay_s, self.upkeep_s = db_path, every_s, first_delay_s, upkeep_s
         self._wake = threading.Event()
 
     def trigger(self) -> None:
@@ -554,12 +603,14 @@ class MaintenanceWorker:
         def once() -> None:
             repo = SQLiteRepository(self.db_path)
             try:
-                prune(repo)
+                with health.where("maintenance"):
+                    prune(repo)                           # does its work once an hour (EVERY_MS) or when asked
                 try:
                     from .backup import maybe_daily
                     maybe_daily(self.db_path, repo)          # GI-020: one backup a day (online, rotating)
                 except Exception as e:  # noqa: BLE001
                     log.error("daily backup failed: %s", e)
+                upkeep(repo)                              # every cycle: slow-query log, WAL, integrity when due
             finally:
                 repo.close()
 
@@ -568,6 +619,6 @@ class MaintenanceWorker:
             while True:
                 self._wake.clear()
                 w.run(once)                               # never kills the server; failures back off
-                w.sleep(self.every_s, self._wake)
+                w.sleep(min(self.every_s, self.upkeep_s), self._wake)
 
         return supervisor.spawn("maintenance", loop)

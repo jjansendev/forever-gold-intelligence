@@ -33,6 +33,7 @@ from .. import supervisor
 from ..advisor.advisor import PROFILES, Advisor
 from ..advisor.providers import provider_from_settings, provider_status
 from ..companion.importer import import_export
+from ..db import health as _dbhealth
 from ..db.repository import SQLiteRepository, now_ms
 from ..flipping.engine import STRATEGIES, CapitalRules
 from ..ingest.service import IngestService
@@ -49,6 +50,7 @@ from ..workers import sync as _sync
 from ..update import runner as _runner
 
 log = logging.getLogger("goldintel.api")
+_ID_IN_PATH = re.compile(r"/\d+(?=/|$)")
 
 
 _VERSION_STATE_KEYS = ("phase", "kind", "trigger", "mode", "started_at", "updated_at", "phase_started_at", "server_now",
@@ -275,8 +277,15 @@ class App:
         r("POST", r"/api/backfill/ahfyi", self.trigger_backfill)
         r("GET", r"/api/advisor/status", lambda s, q, b: provider_status(s.repo))
         r("GET", r"/api/advisor/history", lambda s, q, b: Advisor(s).history(q.get("conversation_id", "")))
+        r("GET", r"/api/advisor/stream", self.advisor_stream)
+        r("GET", r"/api/advisor/preferences", self.advisor_prefs)
+        r("POST", r"/api/advisor/preferences", self.set_advisor_prefs)
+        r("GET", r"/api/advisor/metrics", self.advisor_metrics)
         r("GET", r"/api/meta", lambda s, q, b: {"strategies": {k: v.__dict__ for k, v in STRATEGIES.items()},
                                                  "profiles": list(PROFILES)})
+        # ── database health (D6, db/health.py; JSON shape in docs/API.md) ─────────────────────────────
+        r("GET", r"/api/db/health", self.db_health)
+        r("POST", r"/api/db/health", self.db_health_do)
 
     ITEMS_MAX = 500
 
@@ -388,7 +397,7 @@ class App:
                                "/api/app-update/check", "/api/app-update/seen", "/api/app-update/install",
                                "/api/app-update/auto", "/api/craft-plan", "/api/craft-plan/clear",
                                "/api/cart/recheck", "/api/app-update/channel", "/api/backups/create",
-                               "/api/backups/keep"})   # change no page data          # bumped by background jobs that change results without a new batch
+                               "/api/backups/keep", "/api/db/health"})   # change no page data          # bumped by background jobs that change results without a new batch
 
     def _fingerprint(self, s) -> str:
         r = s.page_fingerprint()
@@ -411,16 +420,20 @@ class App:
 
     def dispatch(self, method: str, path: str, query: dict, body: bytes, *, warming: bool = False,
                  seen_at: float | None = None):
+        # the slow-query log counts statements by page (db/health.py); ids folded: one label per route
+        label = f"{'warm ' if warming else ''}{method} {_ID_IN_PATH.sub('/{id}', path)}"
         if not warming:
             with App._active_lock:
                 App._active += 1
             try:
-                return self._dispatch_tx(method, path, query, body, warming=warming, seen_at=seen_at)
+                with _dbhealth.where(label):
+                    return self._dispatch_tx(method, path, query, body, warming=warming, seen_at=seen_at)
             finally:
                 with App._active_lock:
                     App._active -= 1
                     App._idle_since = time.monotonic()
-        return self._dispatch_tx(method, path, query, body, warming=warming, seen_at=seen_at)
+        with _dbhealth.where(label):
+            return self._dispatch_tx(method, path, query, body, warming=warming, seen_at=seen_at)
 
     def _dispatch_tx(self, method: str, path: str, query: dict, body: bytes, *, warming: bool = False,
                      seen_at: float | None = None):
@@ -1312,6 +1325,63 @@ class App:
         App.maintenance_worker.trigger()
         return self.db_compact_status(s, q, b)
 
+    # ── database health (D6) ───────────────────────────────────────────────────────────────────────
+    def db_health(self, s, q, b):
+        """Settings → Database: size, free space, WAL, statistics, integrity, slow queries, plan check, archive and
+        advice (db/health.report). ?full=1 adds per-table and per-index sizes (reads the whole file)."""
+        return self._health_report(s, full=q.get("full") == "1")
+
+    @staticmethod
+    def _health_report(s, full: bool = False) -> dict:
+        from ..db import archive
+        path = s.repo.path
+        on_disk = path != ":memory:" and not str(path).startswith("file:")
+        return _dbhealth.report(s.repo, full=full, archive=archive.status(path) if on_disk else None)
+
+    def db_health_do(self, s, q, b):
+        """Body {"do": "checkpoint", "analyze" or "integrity"}: fold the WAL into the database (TRUNCATE), refresh
+        the query statistics, or start a full integrity check in the background (result: GET's "integrity").
+        Answers {"do", "result", "health": the report}."""
+        what = choice((_json(b) or {}).get("do"), "do", ("checkpoint", "analyze", "integrity"))
+        if what is None:
+            raise bad("do", "do must be one of: checkpoint, analyze, integrity")
+        out: dict = {"do": what}
+        if s.repo.conn.in_transaction:
+            s.repo.conn.commit()
+        if what == "checkpoint":
+            out["result"] = _dbhealth.checkpoint(s.repo, truncate=True)
+        elif what == "analyze":
+            from ..maintenance import analyze
+            with self.write_lock:
+                out["result"] = {"seconds": analyze(s.repo)}
+                s.repo.set_setting("db.analyzed_at", int(time.time() * 1000))
+        else:
+            out["result"] = {"started": self._start_integrity(App.db_path or s.repo.path)}
+        return {**out, "health": self._health_report(s)}
+
+    @staticmethod
+    def _start_integrity(db_path: str) -> bool:
+        """The full integrity check on a connection of its own, in the background (one at a time)."""
+        with App._active_lock:
+            if _dbhealth.INTEGRITY_RUNNING:
+                return False
+            _dbhealth.INTEGRITY_RUNNING.append(1)
+
+        def run() -> None:
+            try:
+                repo = SQLiteRepository(db_path)
+                try:
+                    with _dbhealth.where("integrity check"):
+                        _dbhealth.run_integrity(repo)
+                finally:
+                    repo.close()
+            except Exception as e:  # noqa: BLE001
+                log.warning("integrity check: %s", e)
+            finally:
+                _dbhealth.INTEGRITY_RUNNING.clear()
+        threading.Thread(target=run, name="goldintel-integrity", daemon=True).start()
+        return True
+
     def import_obs(self, s, q, b):
         fmt = q.get("format", "csv")
         if fmt not in ("csv", "json", "blizzard_api", "ahfyi"):
@@ -2178,27 +2248,89 @@ class App:
         return {"ok": True, "status": s.repo.get_setting("ahfyi_backfill")}
 
     def chat(self, s, q, b):
+        """Ask the advisor one question; with "stream": true it is answered in the background (poll /api/advisor/stream).
+        Streaming returns {"job_id", "conversation_id"} at once; GET /api/advisor/stream?job= shows the stages, the model's draft
+        while it writes (figures marked until checked), and finally the grounded answer (advisor/streaming.py)."""
+        from ..advisor.prefs import load_prefs, profile_for
         d = _json(b)
-        prof = d.get("profile", "balanced")
+        if not isinstance(d, dict):
+            raise ApiError(400, "expected a JSON object")
+        prof = d.get("profile") or profile_for(load_prefs(s.repo))      # explicit choice, else your saved risk preference
         if not isinstance(prof, str) or prof not in PROFILES:
             raise ApiError(400, "unknown profile")
+        message = str(d.get("message", ""))
+        if not message.strip():
+            raise ApiError(400, "empty question")
         unset = None
         try:
             prov = provider_from_settings(s.repo)
         except RuntimeError as e:          # a cloud model picked without its key: answer from the data, say why
             prov, unset = None, str(e)
-        # No write lock around the model call (GI-018): the advisor takes it only for its INSERTs.
-        try:
-            out = Advisor(s, prov, write_lock=self.write_lock).ask(
-                str(d.get("message", "")), conversation_id=d.get("conversation_id"),
-                character_id=_int(d, "character_id"), market_id=d.get("market_id"), profile=prof)
+        conv = d.get("conversation_id") or None
+        if conv is not None and (not isinstance(conv, str) or len(conv) > 64):
+            raise ApiError(400, "bad conversation_id")
+        kw = {"conversation_id": conv, "character_id": _int(d, "character_id"), "market_id": d.get("market_id"),
+              "profile": prof}
+
+        def finish(out: dict) -> dict:
             if unset:
                 out = {**out, "mode": "rule_based_fallback", "ai_note": f"AI model not configured: {unset}"}
             return out
+        if d.get("stream") and self.db_path != ":memory:":
+            import uuid as _uuid
+            from ..advisor.streaming import JOBS
+            kw["conversation_id"] = conv or _uuid.uuid4().hex
+            db_path, clock, lock = self.db_path, self.clock, self.write_lock
+
+            def run(progress):
+                repo = SQLiteRepository(db_path)        # the job's own connection (the request's closes when it ends)
+                try:
+                    return finish(Advisor(Services(repo, clock), prov, write_lock=lock).ask(
+                        message, on_progress=progress, **kw))
+                finally:
+                    repo.close()
+            try:
+                job = JOBS.start(kw["conversation_id"], run)
+            except RuntimeError as e:
+                raise ApiError(503, str(e)) from None
+            return {"job_id": job.id, "conversation_id": job.conversation_id, "streaming": True}
+        # No write lock around the model call (GI-018): the advisor takes it only for its INSERTs.
+        try:
+            return finish(Advisor(s, prov, write_lock=self.write_lock).ask(message, **kw))
         except WriteBusy as e:
             raise ApiError(503, str(e)) from None
         except ValueError as e:
             raise ApiError(400, str(e)) from None
+
+    def advisor_stream(self, s, q, b):
+        """Where a streamed answer is (POST /api/advisor/chat with "stream": true)."""
+        from ..advisor.streaming import JOBS
+        job = JOBS.get(str(q.get("job") or ""))
+        if job is None:
+            raise ApiError(404, "no such answer in progress (it may have finished more than 10 minutes ago)")
+        return job.view()
+
+    def advisor_prefs(self, s, q, b):
+        """Your advisor preferences (set here only, never inferred from the chat)."""
+        from ..advisor import prefs as P
+        return {"preferences": P.load_prefs(s.repo), "defaults": P.DEFAULTS, "risks": list(P.RISKS),
+                "focus": list(P.FOCUS)}
+
+    def set_advisor_prefs(self, s, q, b):
+        """Save advisor preferences: risk, capital_limit, solo, focus (advisor/prefs.py)."""
+        from ..advisor import prefs as P
+        try:
+            clean = P.validate_prefs(_json(b))
+        except ValueError as e:
+            raise ApiError(400, str(e)) from None
+        self._user_write(s, lambda: s.repo.set_setting(P.SETTING, clean), "advisor preferences")
+        return {"preferences": clean}
+
+    def advisor_metrics(self, s, q, b):
+        """Per-answer advisor metrics, aggregated (no question text)."""
+        from ..advisor.metrics import summary
+        n = _int(q, "last", 200)
+        return summary(s.repo, 200 if n is None else n)
 
 
 

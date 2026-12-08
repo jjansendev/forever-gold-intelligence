@@ -6,7 +6,18 @@ The schema lives in `core/goldintel/db/schema.sql`; `SCHEMA_VERSION = 6` in `db/
 `schema_migrations` records every numbered step (`db/repository.py` `MIGRATIONS`): 6 is the baseline every older layout is
 brought to; 7 `addon_diagnostic` one row per check; 8 `character.guid` + `realm` (unique by name, region, realm and by GUID; ids kept);
 9 `own_auction.unit_price`; 10 drops unused tables; 11 cleans WoW markup out of stored display names (GI-112: `item`,
-`catalog_item`, `recipe`, `recipe_catalog`, `vendor`, `npc_level`, `world_position`; names are cleaned at every import since). A database older than the newest step gets a backup first (`goldintel/backup.py`, when present). Table
+`catalog_item`, `recipe`, `recipe_catalog`, `vendor`, `npc_level`, `world_position`; names are cleaned at every import since);
+12 `de_event` + `de_mat`; 13 `community_sales`; 14 `opportunity_snapshot`; 15 `trade_prediction`; 16 `community_scan`;
+17 `db_slow_query` (the slow-query log, STRICT) and `ix_mail_market_time ON auction_mail (market_id, kind, occurred_at)`
+(one house's mail over a time window: 2.34 → 0.36 ms on 60k mails; the sale-deposit and recent-sale reads no longer scan
+the table); 18 one `loot_table_entry` row per key: repeated rows of the same `(COALESCE(npc_id,-1), COALESCE(object_id,-1),
+item_id, source)` are removed (the newest rowid kept, each removed row logged) and `ux_loot_entry` makes a repeat
+impossible (its two writers, `sources/community.py` and `companion/importer.py`, delete before they insert). Steps 12–17
+only add tables and indexes (`ADDITIVE_STEPS`: they go ahead without a backup); every other step, 18 included, waits for
+the pre-migration backup (or your explicit choice to go on without one, GB-093). Rolling 17 back: `DROP INDEX
+ix_mail_market_time; DROP TABLE db_slow_query;` (nothing reads them in older versions). Rolling 18 back: `DROP INDEX
+ux_loot_entry;` (the removed repeats are in the pre-migration backup; they were copies of the kept row's key with older
+rates). A database older than the newest step gets a backup first (`goldintel/backup.py`, when present). Table
 rebuilds run in one transaction and copy columns by name; a `*_old` table left by an older version's interrupted rebuild is
 recovered at start-up.
 
@@ -22,6 +33,35 @@ dedup index with more than 300k rows) get a plain `ix_obs_batch_ref(batch_id, au
 of scanning a whole snapshot per row (GI-019). Settings → Compact still rebuilds the table to the narrow layout (about 25%
 less disk) and says so while the old index is there. `tests/test_writer_perf.py` checks the query plans of the hot raw-listing
 queries on both layouts.
+
+### STRICT tables
+Tables added from 2026-12 on end with `) STRICT;` in `schema.sql`: SQLite then refuses a value of the wrong type (text in
+an INTEGER column) instead of storing it. `schema_text()` (`db/repository.py`) removes the keyword on SQLite before 3.37,
+where those tables are ordinary ones. The tables that existed before stay as they are (rebuilding them would rewrite every
+row); `tests/test_db_strict.py` lists them by name and fails for a new table that isn't STRICT, in `schema.sql` or
+created by a module itself.
+
+### Upkeep and health (`db/health.py`, `GET /api/db/health`)
+- **Write-ahead log.** Every connection sets `PRAGMA journal_size_limit = 64 MiB`: after a checkpoint SQLite cuts the
+  `-wal` file back to that. After an import's post-commit jobs (`workers/start.py`) and every 5 minutes in maintenance, a
+  checkpoint folds it into the database: PASSIVE (never waits for a reader), TRUNCATE (to 0 bytes) when it is over 128 MB
+  and no transaction is open.
+- **Slow-query log.** Every connection times its statements (`TimedConnection`; the `query()` helper times the whole read,
+  rows included). A statement of `GOLDINTEL_SLOW_QUERY_MS` (200) or more is counted per shape (values replaced by `?`,
+  IN lists and VALUES rows folded) with where it ran (`GET /api/overview`, `maintenance`, a worker's name). The counts are
+  kept in memory and written to `db_slow_query` every 5 minutes by maintenance in a write of their own (never inside
+  another transaction); the table keeps the 200 shapes with the most total time seen in the last 14 days.
+- **Query plans.** `db/plans.py` lists the busiest read shapes (copied from the code, with the module each comes from);
+  `tests/test_db_plans.py` fails when one of them reads a whole big table (raw listings, daily/hourly prices, demand,
+  batches, mail, shared sales, rejections, ledger, inventory), and the health report runs the same check on your database
+  (with its statistics; a big table that is still under 10,000 rows isn't reported).
+- **Integrity.** Once a week, while the app serves and the dashboard has been unused for 10 minutes, maintenance runs
+  `PRAGMA integrity_check`; it stops after 10 minutes or as soon as the dashboard is used, and tries again next time.
+  The result is the setting `db.integrity` `{at, ok, problems, seconds}`; Settings can start one (`POST /api/db/health`).
+- **Reference data cache.** Market rows, item rows, recipes, professions and vendor prices are kept in memory per process
+  (`db/refcache.py`). Before each use the connection asks `PRAGMA data_version` (changed by any other connection's commit,
+  also another program's) and its own `total_changes`: any change empties the cache, so a value is never older than the
+  database; inside an open write the cache isn't used.
 
 ## SavedVariables import
 One transaction per file (`companion/importer.py`): parsed completely first, then written; every scan in its own savepoint. A scan
@@ -40,7 +80,7 @@ trainers, bags) is only replaced by a newer observation; drop totals are kept pe
 | Layer | Tables | Rules |
 |---|---|---|
 | Markets | `market`, `market_alias` | Provisional markets (`forever.us.house-110`) until the house → ruleset/faction mapping is verified |
-| Raw | `ingest_batch`, `ingest_rejection`, `auction_observation` | Inserted, never edited; deleted by retention (`maintenance.py`: raw listings after `GOLDINTEL_RAW_RETENTION_DAYS`, default 10; Blizzard snapshots after `GOLDINTEL_BLIZZARD_RETENTION_DAYS`, default 4). Batch dedup by SHA-256 of source + market + payload; row dedup by batch and auction id (the narrow index; older databases keep the wide `(source, market_id, auction_ref, observed_at)` key until Compact) |
+| Raw | `ingest_batch`, `ingest_rejection`, `auction_observation` | Inserted, never edited; deleted by retention (`maintenance.py`: raw listings after `GOLDINTEL_RAW_RETENTION_DAYS`, default 10; Blizzard snapshots after `GOLDINTEL_BLIZZARD_RETENTION_DAYS`, default 4). Your own addon scans (`source='addon'`) are archived first (below). Batch dedup by SHA-256 of source + market + payload; row dedup by batch and auction id (the narrow index; older databases keep the wide `(source, market_id, auction_ref, observed_at)` key until Compact) |
 | Derived | `price_daily`, `demand_*`, `data_quality_issue` | Kept. Rebuilt from raw rows (`HistoryService.rollup_day`) only while those are retained; a day is never replaced by one built from fewer snapshots |
 | Reference | `item`, `profession`, `recipe`, `recipe_reagent`, `recipe_output`, `vendor`, `vendor_price`, `farm_location`, `loot_table_entry` | No row without a `source`; `drop_rate`, `x`/`y` stay NULL unless verified |
 | User | `character*`, `farming_session*` (`external_ref` makes re-import idempotent), `gold_transaction`, `gold_snapshot`, `inventory_snapshot`, `auction_mail`, `own_auction`, `watchlist`, `price_alert`, `portfolio_position` | `gold_transaction.duplicate_of` links cross-source duplicates; category `transfer` marks gold moved between your own characters. `auction_mail.counterparty` holds a keyed hash of the buyer/seller (`k:` + 16 hex, HMAC with the install's secret; `h:` from older versions; `privacy.py`), never the name; names stored by older versions can be replaced from Settings → AI model → Privacy |
@@ -51,6 +91,20 @@ trainers, bags) is only replaced by a newer observation; drop totals are kept pe
 `stack_buyout = unit_buyout × quantity`. Prices are read as `stack_buyout / quantity` where that differs from `unit_buyout`
 (`models.exact_unit`), so a price under 1c a unit stays fractional in `price_daily`, quotes, flips and crafting costs; it is
 rounded to whole copper only for display and the in-game data file (at least 1c).
+
+Raw-listing archive (H3, `db/archive.py`): before retention deletes the raw rows of your own addon scans, they are
+appended to `<db folder>/<db name>-archive/raw-YYYY-MM.csv.gz` (month of the scan, UTC; folder 0700, files 0600). Each
+prune appends one gzip member (compressed in memory, one write, fsynced; a failed write is cut back); the first member
+starts with a header naming every column: the raw listing's (`obs_id` … `confidence`) and its batch's (`batch_content_sha256`,
+`batch_scope`, `batch_complete`, `batch_status`, `batch_ingested_at`, `batch_note`). Rows are deleted only after their
+archive write succeeded; when it fails the batch keeps its rows and the next run tries again (logged). `manifest.json`
+lists the batches archived, so none is written twice. Blizzard snapshots are not archived (public, shared data). To put
+a month back: `python -m goldintel.cli archive-restore <db>-archive/raw-2026-11.csv.gz --db <db>`. It is idempotent: a
+listing already present under its `(batch_id, auction_ref)` is skipped, an existing batch (by id, or by source + house +
+scan time) gets its rows back, a batch whose record is gone is recreated under its old id with `note` "restored from
+archive …". Restored rows older than the retention window are deleted again by the next maintenance (not archived
+twice): raise `GOLDINTEL_RAW_RETENTION_DAYS` first to keep them. Size, measured on the 14-day perf database: 15 B per listing
+(108,172 addon listings in 1.66 MB, against 106 B per row in the table), written at ~47k listings a second.
 
 History retention (GB-099, `maintenance.prune`): `supply_flow_batch` marks go once their batch has no raw rows and is older
 than 35 days; `deal_alert` and its `signal_tag` rows after `GOLDINTEL_ALERT_HISTORY_DAYS` (365) unless the deal is still

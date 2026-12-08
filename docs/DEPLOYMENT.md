@@ -12,6 +12,7 @@ Both hosts below build the repo's `Dockerfile`. The database lives at `/data/gol
 | `BLIZZARD_CLIENT_ID`, `BLIZZARD_CLIENT_SECRET` | for sync | from develop.battle.net |
 | `GOLDINTEL_LLM_PROVIDER`, `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | no | AI advisor model; without them the advisor runs rule-based |
 | `EVERLOOT_API_KEY` | no | higher Everloot rate limit |
+| `GOLDINTEL_SLOW_QUERY_MS` | no | default `200`: database statements at least this long are counted in the slow-query log (`GET /api/db/health` → `slow`) |
 
 `PORT`, `GOLDINTEL_HOST=0.0.0.0` and `GOLDINTEL_DB=/data/goldintel.db` are already set by the Dockerfile (the host may override `PORT`).
 
@@ -21,7 +22,7 @@ Generate a token with `python3 -c "import secrets; print(secrets.token_urlsafe(3
 1. New → **Blueprint** → choose this GitHub repo. Render reads `render.yaml`.
 2. Fill in the prompted secrets. `GOLDINTEL_API_TOKEN` is generated for you; copy it from the service's Environment tab.
 3. Check that the plan in `render.yaml` supports persistent disks, and change it if Render asks you to.
-4. **Disk size:** `render.yaml` asks for 1 GB, which is too small for long use: databases measured 1.4–1.7 GB after a few weeks and grow with every hourly snapshot (about 4.5 GB at 16 M observations). Render bills per GB; 10 GB is a comfortable start. A disk can grow later but not shrink. When it is full, SQLite writes fail: imports and syncs stop, reading keeps working. Shorter raw retention keeps it smaller (`GOLDINTEL_RAW_RETENTION_DAYS`, default 10; `GOLDINTEL_BLIZZARD_RETENTION_DAYS`, default 4).
+4. **Disk size:** `render.yaml` asks for 1 GB, which is too small for long use: databases measured 1.4–1.7 GB after a few weeks and grow with every hourly snapshot (about 4.5 GB at 16 M observations). Render bills per GB; 10 GB is a comfortable start. A disk can grow later but not shrink. When it is full, SQLite writes fail: imports and syncs stop, reading keeps working. Shorter raw retention keeps it smaller (`GOLDINTEL_RAW_RETENTION_DAYS`, default 10; `GOLDINTEL_BLIZZARD_RETENTION_DAYS`, default 4). Raw listings of your own addon scans are archived next to the database before they are deleted (`/data/goldintel-archive/raw-YYYY-MM.csv.gz`, about 15 bytes a listing; `docs/DATABASE.md`): keep it on the same volume, or delete old months you don't need. The write-ahead log (`goldintel.db-wal`) is cut back to 64 MB after checkpoints; plan for that much beside the database.
 
 ## Railway
 1. New Project → **Deploy from GitHub repo** → choose this repo. Railway detects the `Dockerfile`.

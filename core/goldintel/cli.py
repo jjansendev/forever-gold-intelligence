@@ -13,6 +13,7 @@
   serve       [--host 127.0.0.1] [--port 8765]
   selftest                              check this code: imports, the database (read-only), a server on a spare port
   backup      [--reason manual]         write a database backup now (rotating; see goldintel/backup.py)
+  archive-restore <raw-YYYY-MM.csv.gz> [--db DB]   put archived raw listings of your scans back (db/archive.py)
 All commands take --db (default $GOLDINTEL_DB or goldintel.db).
 """
 from __future__ import annotations
@@ -44,6 +45,27 @@ def load_env_file(path: str | None) -> int:
             os.environ[k] = v
             n += 1
     return n
+
+
+def archive_restore(db: str, file: str) -> int:
+    """`archive-restore <file>`: the archived rows back into the database (db/archive.restore; idempotent)."""
+    from .db import archive
+    if not os.path.isfile(file):
+        print(f"no such file: {file}", file=sys.stderr)
+        return 2
+    repo = SQLiteRepository(db)
+    try:
+        res = archive.restore(repo, file)
+    except (ValueError, OSError) as e:
+        print(f"archive-restore: {e}", file=sys.stderr)
+        return 1
+    finally:
+        repo.close()
+    from .maintenance import retention_days
+    res["note"] = (f"Rows older than {retention_days()} days are deleted again at the next maintenance (not archived "
+                   "twice); set GOLDINTEL_RAW_RETENTION_DAYS higher first to keep them.")
+    print(json.dumps(res, indent=2))
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -80,7 +102,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=int(os.environ.get("GOLDINTEL_PORT", "8765")))
     p.add_argument("--print", dest="print_only", action="store_true", help="print the link instead of opening it")
     p = sub.add_parser("backup"); p.add_argument("--reason", default="manual")
+    p = sub.add_parser("archive-restore", help="put archived raw listings of your own scans back (idempotent)")
+    p.add_argument("file", help="an archive file, <db>-archive/raw-YYYY-MM.csv.gz")
+    p.add_argument("--db", dest="sub_db", default=None, help="the database (same as the global --db)")
     a = ap.parse_args(argv)
+    if getattr(a, "sub_db", None):
+        a.db = a.sub_db
     from .logsetup import configure as configure_logging
     configure_logging(logging.INFO)          # timestamps, rotation (GOLDINTEL_LOG_FILE), redaction (GI-079, GI-085)
 
@@ -95,6 +122,8 @@ def main(argv: list[str] | None = None) -> int:
         r = create_backup(a.db, a.reason)
         print(json.dumps(r, indent=2))
         return 0 if r.get("state") == "ok" else 1
+    if a.cmd == "archive-restore":
+        return archive_restore(a.db, a.file)
     if a.cmd == "watch":
         from .companion.importer import watch
         token = os.environ.get("GOLDINTEL_API_TOKEN")

@@ -43,7 +43,10 @@ table by `tools/gen_api_docs.py` (CI checks it is current), so it is the complet
 | GET/POST | `/api/settings` | `ruleset`, `default_market`, `user_costs {itemId: money}`, `capital`, `reserve` | settings |
 | POST | `/api/import/savedvariables` | raw `GoldIntel.lua` bytes | import report |
 | POST | `/api/import/observations` | raw file; query `format=csv\|json\|blizzard_api\|ahfyi, market, observed_at?, complete?` (CSV/JSON: a partial batch of the listed items unless `complete=1`) | batch result and rejections |
-| POST | `/api/advisor/chat` | `{message, conversation_id?, character_id?, market_id?, profile}` (profiles: `low_risk`, `balanced`, `high_risk`, `max_profit`, `minimal_time`, `no_capital`) | `{answer, mode: llm\|rule_based, tool_calls, grounding:{unverified}}` |
+| POST | `/api/advisor/chat` | `{message, conversation_id?, character_id?, market_id?, profile?, stream?}` (profiles: `low_risk`, `balanced`, `high_risk`, `max_profit`, `minimal_time`, `no_capital`; no profile: from your saved risk preference) | `{answer, mode: llm\|llm_context\|rule_based\|rule_based_fallback, tool_calls, grounding:{unverified, removed_suggestions}, recommendations, metrics}`; with `stream: true`: `{job_id, conversation_id}` at once |
+| GET | `/api/advisor/stream` | `job` | `{stage, tools, draft (figures marked until checked), done, result (the grounded answer), error}` |
+| GET/POST | `/api/advisor/preferences` | POST `{risk: low\|medium\|high\|null, capital_limit (money)\|null, solo, focus: any\|flips\|cross_ah\|crafting\|farming\|vendor}` | `{preferences}`; set only here, never inferred from the chat |
+| GET | `/api/advisor/metrics` | `last` (answers, default 200) | latency p50/p95, tool calls per answer, tool failures, tokens (when reported), grounding removals, modes; no question text |
 | POST | `/api/backfill/ahfyi` | — | start an auctionhouse.fyi history backfill now (status in `/api/status` → `ahfyi_backfill`) |
 | GET | `/api/version` | — | data fingerprint; the dashboard polls it for live updates |
 | GET | `/api/advisor/history` | `conversation_id` | stored messages |
@@ -52,11 +55,60 @@ table by `tools/gen_api_docs.py` (CI checks it is current), so it is the complet
 | GET | `/api/privacy` | — | `cloud_llm_allowed`, `cloud_llm_forced_off`, `disclosure` (what a cloud AI provider receives), `stored_player_names` |
 | POST | `/api/privacy/purge-names` | `{purge_backups?, confirm?}` | replaces player names older versions stored in auction mail by keyed hashes; with `purge_backups` and `confirm: true` also deletes the backups made before now; returns `purged` |
 
+## Database health (`/api/db/health`)
+
+For Settings → Database (D6; `core/goldintel/db/health.py`). Not cached: every GET reads the database's header and
+runs the plan check (a few milliseconds). `?full=1` adds `tables` and `indexes` (from `dbstat`, which reads every
+page: seconds on a big database) and `plans.all`.
+
+```jsonc
+{
+  "at": 1796740100000,                    // when the report was made (ms)
+  "sqlite": "3.53.1",                     // SQLite library version
+  "size_mb": 382.6, "free_mb": 0.0, "free_pct": 0.0,   // file size and empty pages (Compact returns them)
+  "page_size": 4096,
+  "auto_vacuum": "incremental",           // none | full | incremental
+  "journal_mode": "wal",
+  "wal_mb": 0.0, "wal_limit_mb": 64,      // the -wal file now; what SQLite cuts it back to after a checkpoint
+  "analyzed_at": 1796700000000,           // last ANALYZE (ms) or null
+  "integrity": {"at": 1796600000000, "ok": true, "problems": [], "seconds": 41.2},   // last finished check, or null
+  "integrity_attempt": {"at": …, "ok": null, "stopped": "the dashboard was used", "seconds": 3.1},  // or null
+  "integrity_running": false,             // a check started from POST is running
+  "upkeep": {"at": …, "slow_flushed": 2, "checkpoint": {"mode": "PASSIVE", "busy": false, "frames": 0,
+             "copied": 0, "before_mb": 0.0, "after_mb": 0.0, "seconds": 0.0}},     // maintenance's last upkeep, or null
+  "slow_ms": 200,                         // GOLDINTEL_SLOW_QUERY_MS
+  "slow": [                               // the 15 statement shapes with the most total time (stored + since the last flush)
+    {"sql": "SELECT … WHERE market_id=? AND item_key IN (?...)", "count": 12, "total_ms": 4810.3, "max_ms": 901.0,
+     "avg_ms": 400.9, "last_at": 1796740000000, "where": {"GET /api/overview": 9, "maintenance": 3}}
+  ],
+  "plans": {"checked": 36,                // busy read shapes checked (db/plans.py HOT_QUERIES)
+            "findings": [{"name": "…", "source": "market/selling.py", "plan": ["SCAN auction_mail"],
+                          "full_scans": ["auction_mail"]}],               // empty when every one uses an index
+            "all": [ … ]},                // ?full=1: every checked shape with its plan
+  "strict_tables": ["db_slow_query"],     // tables SQLite type-checks (STRICT)
+  "archive": {"path": "/…/goldintel-archive", "files": 3, "bytes": 1840022, "batches": 120, "rows": 160000,
+              "last_archived_day": "2026-11-28", "sources": ["addon"]},     // raw listings of your own scans
+  "advice": [{"id": "checkpoint" | "compact" | "analyze" | "integrity" | "plans", "text": "…"}],
+  "tables": [{"name": "auction_observation", "mb": 210.4}],               // ?full=1, biggest first
+  "indexes": [{"name": "ix_obs_item_time", "table": "auction_observation", "mb": 61.2}]   // ?full=1
+}
+```
+
+Advice ids: `checkpoint` (WAL over 128 MB: POST `checkpoint`), `compact` (20 %+ and 50 MB+ empty: Settings → Compact,
+`POST /api/db-compact`), `analyze` (statistics missing or over 8 days old: POST `analyze`), `integrity` (no check in
+8 days, or the last one found problems: POST `integrity`, or restore a backup), `plans` (a busy query reads a whole
+big table: POST `analyze`, then GET again).
+
+`POST /api/db/health` with `{"do": "checkpoint"}` (TRUNCATE: waits up to 2 s for readers), `{"do": "analyze"}`
+(sampled ANALYZE, seconds; sets `analyzed_at`) or `{"do": "integrity"}` (starts the full check in the background,
+interrupted after 10 minutes; `result.started` is false when one is already running; its result appears as
+`integrity`). Answers `{"do", "result", "health": <the report above>}`; 400 for any other `do`.
+
 ## All routes
 
 <!-- routes:begin (generated by tools/gen_api_docs.py; do not edit) -->
 
-139 routes (method, path, handler in `core/goldintel/api/server.py`, summary).
+145 routes (method, path, handler in `core/goldintel/api/server.py`, summary).
 
 | Method | Path | Handler | Summary |
 |---|---|---|---|
@@ -194,10 +246,16 @@ table by `tools/gen_api_docs.py` (CI checks it is current), so it is the complet
 | POST | `/api/settings` | set_settings | Validate every key first, then write them all in one transaction: an invalid key or value changes nothing (GI-077). |
 | POST | `/api/import/savedvariables` | import_sv | `refresh_after_import(r, rep, s if r is s.repo else None)` |
 | POST | `/api/import/observations` | import_obs | `(s if r is s.repo else Services(r, self.clock)).refresh_rollups( batch_ids=ids)` |
-| POST | `/api/advisor/chat` | chat |  |
+| POST | `/api/advisor/chat` | chat | Ask the advisor one question; with "stream": true it is answered in the background (poll /api/advisor/stream). |
 | POST | `/api/backfill/ahfyi` | trigger_backfill |  |
 | GET | `/api/advisor/status` | lambda | `provider_status(s.repo)` |
 | GET | `/api/advisor/history` | lambda | `Advisor(s).history(q.get("conversation_id", ""))` |
+| GET | `/api/advisor/stream` | advisor_stream | Where a streamed answer is (POST /api/advisor/chat with "stream": true). |
+| GET | `/api/advisor/preferences` | advisor_prefs | Your advisor preferences (set here only, never inferred from the chat). |
+| POST | `/api/advisor/preferences` | set_advisor_prefs | Save advisor preferences: risk, capital_limit, solo, focus (advisor/prefs.py). |
+| GET | `/api/advisor/metrics` | advisor_metrics | Per-answer advisor metrics, aggregated (no question text). |
 | GET | `/api/meta` | lambda | `{"strategies": {k: v.__dict__ for k, v in STRATEGIES.items()}, "profiles": list(PROFILES)}` |
+| GET | `/api/db/health` | db_health | Settings → Database: size, free space, WAL, statistics, integrity, slow queries, plan check, archive and advice (db/health.report). |
+| POST | `/api/db/health` | db_health_do | Body {"do": "checkpoint", "analyze" or "integrity"}: fold the WAL into the database (TRUNCATE), refresh the query statistics, or start a full integrity check in |
 
 <!-- routes:end -->

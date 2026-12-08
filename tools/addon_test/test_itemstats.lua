@@ -52,7 +52,8 @@ function T.full_scan_queues_distinct_gear_and_reads_50_per_frame(ns)
   ns.itemStatsStep(50); ns.itemStatsStep(50)
   expectEq(ns.itemStatsPending(), 0)
   local e = GoldIntelDB.itemStats["5003::"]
-  expect(e and e.s.ITEM_MOD_STAMINA_SHORT == 4, "stats stored for the variant key")
+  expect(e and ns.itemStatValue(e, "ITEM_MOD_STAMINA_SHORT") == 4, "stats stored for the variant key")
+  expectEq(e.s.STA, 4, "saved under its short code (format 3)")
   expectEq(e.a, 20, "armour from RESISTANCE0_NAME")
   expectEq(e.e, "INVTYPE_WRIST"); expectEq(e.c, 4); expectEq(e.sc, 2); expectEq(e.r, 12)
   expect(GoldIntelDB.itemStats["2589::"] == nil, "trade goods not read")
@@ -74,7 +75,7 @@ function T.uncached_items_are_retried_then_given_up(ns)
   expectEq(ns.itemStatsPending(), 2, "both waiting for item data")
   MOCK.items[7001].uncached = nil                -- the client loaded this one
   drain()
-  expect(GoldIntelDB.itemStats["7001::"].s.ITEM_MOD_AGILITY_SHORT == 3, "read once loaded")
+  expect(ns.itemStatValue(GoldIntelDB.itemStats["7001::"], "ITEM_MOD_AGILITY_SHORT") == 3, "read once loaded")
   expect(GoldIntelDB.itemStats["7002::"] == nil, "never loaded -> given up, nothing stored")
   expectEq(ns.itemStats.gaveUp, 1)
 end
@@ -97,7 +98,7 @@ function T.bag_links_with_bonus_ids_and_tooltip_damage(ns)
   drain()
   local e = GoldIntelDB.itemStats["4566::12919"]
   expect(e, "bag item cached under its bonus-id variant")
-  expectEq(e.s.ITEM_MOD_STRENGTH_SHORT, 5)
+  expectEq(ns.itemStatValue(e, "ITEM_MOD_STRENGTH_SHORT"), 5)
   expectEq(e.d[1], 20); expectEq(e.d[2], 45); expectEq(e.sp, 2.6, "speed from the tooltip line")
   expectEq(GoldIntelDB.itemStats["4567::"].a, 77, "armour from the tooltip when GetItemStats has none")
   C_TooltipInfo, ARMOR_TEMPLATE = nil, nil
@@ -134,7 +135,7 @@ function T.gear_and_missing_apis(ns)
   fire("PLAYER_EQUIPMENT_CHANGED", 16, false); advance(1)
   expectEq(ns.char().gear.items[1].stats.ITEM_MOD_STRENGTH_SHORT, 4, "worn stats still kept per slot")
   drain()
-  expectEq(GoldIntelDB.itemStats["15210:1017:"].s.ITEM_MOD_STRENGTH_SHORT, 4, "and cached by variant")
+  expectEq(ns.itemStatValue(GoldIntelDB.itemStats["15210:1017:"], "ITEM_MOD_STRENGTH_SHORT"), 4, "and cached by variant")
   -- no GetItemStats on this client: nothing stored, nothing breaks
   local a, b = C_Item.GetItemStats, GetItemStats
   C_Item.GetItemStats, GetItemStats = nil, nil

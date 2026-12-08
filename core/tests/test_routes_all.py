@@ -237,6 +237,13 @@ CASES = [
     ("GET", "/api/settings", {}, None, 200, None),
     ("GET", "/api/db-compact", {}, None, 200,
      lambda r, e: r["requested"] is False and r["size_mb"] >= 0 and r["disk_free_mb"] is not None and "old_index" in r),
+    ("GET", "/api/db/health", {}, None, 200,
+     lambda r, e: r["journal_mode"] == "wal" and r["plans"]["checked"] >= 20 and not r["plans"]["findings"]
+     and "db_slow_query" in r["strict_tables"] and {a["id"] for a in r["advice"]} <= {"checkpoint", "compact", "analyze",
+                                                                                    "integrity", "plans"}
+     and r["archive"]["files"] == 0 and "tables" not in r),
+    ("GET", "/api/db/health", {"full": "1"}, None, 200,
+     lambda r, e: any(t["name"] == "auction_observation" for t in r["tables"]) and r["indexes"] and r["plans"]["all"]),
     ("GET", "/api/advisor/status", {}, None, 200, None),
     ("GET", "/api/advisor/history", {"conversation_id": "x"}, None, 200, None),
     ("GET", "/api/meta", {}, None, 200, lambda r, e: "balanced" in r["strategies"]),
@@ -348,6 +355,13 @@ CASES = [
      lambda r, e: _one(e, "SELECT COUNT(*) n FROM price_alert")["n"] == 1),
     ("POST", "/api/db-compact", {}, {}, 200,
      lambda r, e: r["requested"] is True and "trigger" in e["workers"]["maintenance_worker"].calls),
+    ("POST", "/api/db/health", {}, {"do": "checkpoint"}, 200,
+     lambda r, e: r["do"] == "checkpoint" and r["result"]["mode"] == "TRUNCATE" and "advice" in r["health"]),
+    ("POST", "/api/db/health", {}, {"do": "analyze"}, 200,
+     lambda r, e: r["health"]["analyzed_at"] and not any(a["id"] == "analyze" for a in r["health"]["advice"])),
+    ("POST", "/api/db/health", {}, {"do": "integrity"}, 200, lambda r, e: _integrity_done(r, e)),
+    ("POST", "/api/db/health", {}, {"do": "vacuum"}, 400, None),
+    ("POST", "/api/db/health", {}, {}, 400, None),
     ("POST", "/api/settings", {}, {"api_key": "x"}, 400, None),
     ("POST", "/api/settings", {}, {"ruleset": "pvp"}, 200, None),
     ("POST", "/api/import/observations", {"format": "json", "market": HORDE},
@@ -357,9 +371,33 @@ CASES = [
     ("POST", "/api/import/savedvariables", {}, b'GoldIntelDB = os.exit(1)', 400, None),
     ("POST", "/api/advisor/chat", {}, b"not json", 400, None),
     ("POST", "/api/advisor/chat", {}, {"message": "hi", "profile": "nope"}, 400, None),
+    ("GET", "/api/advisor/stream", {"job": "nope"}, None, 404, None),
+    ("GET", "/api/advisor/preferences", {}, None, 200, lambda r, e: r["preferences"]["focus"] == "any"),
+    ("POST", "/api/advisor/preferences", {}, {"risk": "low", "capital_limit": "50g", "solo": True, "focus": "crafting"},
+     200, lambda r, e: r["preferences"] == {"risk": "low", "capital_limit": 500_000, "solo": True, "focus": "crafting"}),
+    ("POST", "/api/advisor/preferences", {}, {"risk": "reckless"}, 400, None),
+    ("POST", "/api/advisor/preferences", {}, {"mood": "happy"}, 400, None),
+    ("GET", "/api/advisor/metrics", {"last": "50"}, None, 200, lambda r, e: "answers" in r and "question" not in json.dumps(r)),
     ("POST", "/api/backfill/ahfyi", {}, {}, 200, lambda r, e: e["workers"]["backfill_worker"].calls == ["trigger"]),
     ("POST", "/api/nope", {}, {}, 404, None),
 ]
+
+
+def _integrity_done(r, env) -> bool:
+    """POST /api/db/health {"do": "integrity"} started the check in the background: wait for its result."""
+    import time
+    from goldintel.db import health
+    assert r["result"]["started"] is True
+    for _ in range(200):
+        if not health.INTEGRITY_RUNNING:
+            break
+        time.sleep(0.05)
+    got = SQLiteRepository(env["db"])
+    try:
+        res = got.get_setting("db.integrity")
+    finally:
+        got.close()
+    return bool(res) and res["ok"] is True and res["problems"] == [] and res["seconds"] >= 0
 
 
 def _path(case, env):
@@ -408,7 +446,8 @@ def test_every_route_has_a_case(sample):
     # routes whose only cases are error paths on purpose (their success needs a real install / restart)
     allowed = {"POST ^/api/app-update/install$", "POST ^/api/backups/restore$", "GET ^/api/guides/check$",
                "POST ^/api/guides/link$", "POST ^/api/secrets$", "POST ^/api/import/savedvariables$",
-               "POST ^/api/advisor/chat$"}
+               "POST ^/api/advisor/chat$",
+               "GET ^/api/advisor/stream$"}       # needs a job a POST started: test_api_advisor covers it
     assert not [r for r in no_success if r not in allowed], no_success
 
 

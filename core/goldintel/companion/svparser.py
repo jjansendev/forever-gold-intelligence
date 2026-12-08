@@ -7,6 +7,7 @@ and anything else are rejected. Size, depth and node limits guard against hostil
 """
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 
@@ -205,18 +206,22 @@ class _P:
         self.i += 1
 
 
-def parse_saved_variables(data: bytes | str, report: dict | None = None) -> dict:
-    """Return {global_name: value} for every top-level assignment. report (optional) gets the counts of
-    values left out because they can't be stored ({"numbers": n, "keys": n})."""
+def decode_text(data: bytes | str) -> str:
+    """The file's text (UTF-8, else Latin-1, as WoW may write either); too large a file is refused."""
     if isinstance(data, bytes):
         if len(data) > MAX_BYTES:
             raise SVParseError("file too large")
         try:
-            text = data.decode("utf-8")
+            return data.decode("utf-8")
         except UnicodeDecodeError:
-            text = data.decode("latin-1")
-    else:
-        text = data
+            return data.decode("latin-1")
+    return data
+
+
+def parse_saved_variables(data: bytes | str, report: dict | None = None) -> dict:
+    """Return {global_name: value} for every top-level assignment. report (optional) gets the counts of
+    values left out because they can't be stored ({"numbers": n, "keys": n})."""
+    text = decode_text(data)
     p = _P(text)
     out: dict = {}
     while True:
@@ -247,3 +252,150 @@ def as_list(v) -> list:
         ints = sorted(k for k in v if isinstance(k, int))
         return [v[k] for k in ints]
     raise TypeError("not a list")
+
+
+# ── section split (the importer's unchanged-section skip) ─────────────────────────────────────────
+# split_sections() cuts the file's text into its top-level assignments and, inside the table assigned
+# to `table` (GoldIntelDB), its depth-1 entries `["key"] = value` / `key = value`, WITHOUT parsing the
+# values: only the strings (to tell a brace in a string from a table's) and the braces are tracked, with
+# regular expressions (a fraction of the parse's time). It is deliberately strict: it handles the data
+# WoW writes (double-quoted strings, no comments) and anything else - a comment, a single-quoted or long
+# string, an unterminated string, unbalanced braces, a positional or non-string key at depth 1, a key
+# written twice, text between entries that isn't a separator - gives None, and the caller parses the
+# whole file as before.
+_STR = re.compile(r'"(?:[^"\\\n]|\\[\s\S])*"')
+_ODD = re.compile(r"'|--|\[=*\[")
+_BRACE = re.compile(r"[{}]")
+_WS = re.compile(r"\s*")
+_GLOBAL = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)\s*")
+_KEY = re.compile(r'(?:\["([A-Za-z0-9_ .:\-]*)"\]|([A-Za-z_][A-Za-z0-9_]*))\s*=(?!=)\s*')
+_SCALAR = re.compile(r'"(?:[^"\\\n]|\\[\s\S])*"|[^\s,;{}"=]+')
+_SEP = re.compile(r"\s*[,;]?\s*")
+
+
+class _Doubt(Exception):
+    pass
+
+
+def _skip(s: str, i: int, rx: re.Pattern = _WS) -> int:
+    m = rx.match(s, i)
+    return m.end() if m else i
+
+
+def split_sections(text: str, table: str = "GoldIntelDB") -> dict | None:
+    """-> {"globals": [(name, raw assignment text)] in file order (`table`'s own as (table, None)),
+    "entries": [(key, raw entry text)] of `table`'s depth-1 entries in file order}, or None when the
+    text can't be split with certainty (the caller then parses it all)."""
+    try:
+        return _split(text, table)
+    except _Doubt:
+        return None
+
+
+def _mask(s: str) -> str:
+    """s with the braces inside strings hidden (same length, so positions stay); _Doubt for anything
+    but WoW's plain data: a comment, a long or single-quoted string, an unterminated string."""
+    bare = _STR.sub('""', s)
+    if _ODD.search(bare) or '"' in bare.replace('""', ""):
+        raise _Doubt("not plain data")
+    if bare.count("{") == s.count("{") and bare.count("}") == s.count("}"):
+        return s                                   # no brace inside a string (the usual case)
+
+    def hide(m: re.Match) -> str:
+        t = m.group(0)
+        return t if "{" not in t and "}" not in t else '"' + "_" * (len(t) - 2) + '"'
+    return _STR.sub(hide, s)
+
+
+def _split(s: str, table: str) -> dict | None:
+    m_s = _mask(s)
+    ends: dict[int, int] = {}                      # "{" of a top-level or depth-1 table -> its "}"
+    stack: list[int] = []
+    for m in _BRACE.finditer(m_s):
+        if m.group(0) == "{":
+            stack.append(m.start())
+        else:
+            if not stack:
+                raise _Doubt("unbalanced braces")
+            o = stack.pop()
+            if len(stack) <= 1:
+                ends[o] = m.start()
+    if stack:
+        raise _Doubt("unbalanced braces")
+
+    def value_end(i: int) -> int:
+        if m_s.startswith("{", i):
+            if i not in ends:
+                raise _Doubt("table")
+            return ends[i] + 1
+        v = _SCALAR.match(m_s, i)
+        if not v:
+            raise _Doubt("no value")
+        return v.end()
+
+    n = len(s)
+    glob: list = []
+    entries: list | None = None
+    names: set = set()
+    i = _skip(m_s, 0)
+    while i < n:
+        g = _GLOBAL.match(m_s, i)
+        if not g or g.group(1) in names:
+            raise _Doubt("expected a new global assignment")
+        names.add(g.group(1))
+        if g.group(1) == table:
+            o = g.end()
+            if not m_s.startswith("{", o) or o not in ends:
+                raise _Doubt("the table is not a table constructor")
+            entries = _entries(s, m_s, o + 1, ends[o], value_end)
+            glob.append((table, None))
+            i = ends[o] + 1
+        else:
+            end = value_end(g.end())
+            glob.append((g.group(1), s[i:end]))
+            i = end
+        i = _skip(m_s, i)
+        if m_s.startswith(";", i):
+            i = _skip(m_s, i + 1)
+    if entries is None:
+        return None
+    return {"globals": glob, "entries": entries}
+
+
+def _entries(s: str, m_s: str, i: int, close: int, value_end) -> list:
+    out: list = []
+    seen: set = set()
+    i = _skip(m_s, i)
+    while i < close:
+        m = _KEY.match(s, i)
+        key = (m.group(1) if m.group(1) is not None else m.group(2)) if m else None
+        if m is None or key is None or key in seen or key in ("true", "false", "nil"):
+            raise _Doubt("a depth-1 entry without a plain string key")
+        seen.add(key)
+        end = value_end(m.end())
+        if end > close:
+            raise _Doubt("an entry past the table's end")
+        out.append((key, s[i:end]))
+        i = _skip(m_s, end, _SEP)
+        if i < close and not any(c in m_s[end:i] for c in ",;"):
+            raise _Doubt("two entries without a separator")
+        if i > close:
+            raise _Doubt("past the table's end")
+    return out
+
+
+def section_hash(raw: str) -> str:
+    return hashlib.blake2b(raw.encode("utf-8", "surrogatepass"), digest_size=16).hexdigest()
+
+
+def assemble(split: dict, keep, table: str = "GoldIntelDB") -> str:
+    """The file's text with only the depth-1 entries of `table` whose key is in keep (the rest of the
+    file as it was): parsing it gives the full parse minus the entries left out."""
+    parts = []
+    for name, raw in split["globals"]:
+        if raw is None:
+            body = ",\n".join(t for k, t in split["entries"] if k in keep)
+            parts.append(f"{table} = {{\n{body}\n}}")
+        else:
+            parts.append(raw)
+    return "\n".join(parts) + "\n"

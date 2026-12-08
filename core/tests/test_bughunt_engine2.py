@@ -137,7 +137,7 @@ def test_gb038_unrealized_excludes_positions_without_a_live_price(tmp_path):
                           "source) VALUES (?,?,?,?,?,?,?)", (MKT, key, 10, cost, 1, "open", "manual"))
     repo.commit()
     svc = Services(repo, clock=lambda: 10 ** 12)
-    svc.h.live_price = lambda m, k, now: (PriceView(m, k, 150, False, now - 60_000, "addon", 150, None, None)
+    svc.h.live_price = lambda m, k, now, **kw: (PriceView(m, k, 150, False, now - 60_000, "addon", 150, None, None)
                                           if k == "11" else PriceView(m, k, None, True, None, None, None, None, None))
     d = svc.portfolio()
     assert d["open_cost"] == 11_000 and d["open_value_live"] == 1_500

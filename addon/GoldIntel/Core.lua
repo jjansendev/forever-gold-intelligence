@@ -5,10 +5,15 @@
 local ADDON, ns = ...
 ns.ADDON = ADDON          -- the addon's folder name as WoW loaded it (GB-087: never assume "GoldIntel")
 ns.VERSION = "0.17.2"
--- SavedVariables export schema (the app's importer reads 1 and 2):
+-- SavedVariables export schema (the app's importer reads 1, 2 and 3):
 --   2: mail records carry k (occurrence in one mailbox pass), owned-auction lines a unit price, and
 --      scans stay until the app acknowledged them.
-ns.EXPORT_SCHEMA = 2
+--   3: itemStats entries keep their stats under short codes (Gear.lua ns.STAT_CODES: "INT", "ARM", ...;
+--      a key without a code as the game gave it); entries an older version saved are converted over
+--      time, so both forms can be in one file. An entry the app acknowledged may be a stub { t, u }
+--      with no stats (Gear.lua; only under an ack that names the app's database). Everything else as 2. (An app that reads only 1-2 says
+--      "update the app"; an older addon opens a format-3 save read-only, GB-146.)
+ns.EXPORT_SCHEMA = 3
 
 local frame = CreateFrame("Frame")
 ns.frame = frame

@@ -1,0 +1,563 @@
+"""The advisor's router and rule-based answers.
+
+plan()     which tools a question needs (and with which arguments), before any model call: the data a question
+           obviously needs is fetched up front, so even a small local model starts from real numbers.
+compose()  the deterministic answer from those tool results (the advisor's answer with no model configured, its
+           fallback when the model fails, and the draft the grounding falls back to).
+Both are pure functions of the question, the tool results and the previous answer's recommendations (A9).
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from ..money import format_copper
+from .grounding import age_words, conf_level, trust_words
+
+KIND_TOOL = {"flip": "list_flips", "cross": "list_cross_ah_flips", "craft": "list_crafts", "farm": "list_farms",
+             "vendor": "list_vendor_flips", "swing": "list_swing_trades", "opportunity": "get_opportunities",
+             "capital": "capital_plan", "recipe": "get_recipe", "item": "get_item_market"}
+LISTABLE = {"flip", "cross", "craft", "farm", "vendor", "swing", "opportunity"}   # kinds whose tool takes a limit
+STRATEGY_WORDS = {"flip": r"\bflip", "craft": r"\bcraft|\bprofession|\brecipe", "farm": r"\bfarm|\bgrind|\bgather",
+                  "cross": r"\bneutral|\bfaction|\bcross", "vendor": r"\bvendor"}
+
+_BANKROLL = re.compile(r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s*(k)?\s*(g|gold)\b", re.I)
+_CAPITAL_CUE = re.compile(r"\b(do with|invest|turn|have|got|spend|budget|what if|start with|use|put|bankroll)\b", re.I)
+_SAFER = re.compile(r"\b(safer|safest|less risk|lower risk|least risky|less risky|more reliable)\b", re.I)
+_CHEAPER = re.compile(r"\b(cheaper|alternative|less (gold|capital|money)|lower cost|costs? less|smaller)\b", re.I)
+_COMPARE_THAT = re.compile(r"\bcompare (that|this|it|them|those)\b|\b(that|this|it) (vs\.?|versus|against)\b", re.I)
+_PRONOUN = re.compile(r"\b(which one|that one|those|them|it|that)\b", re.I)
+_ITEM_CUE = re.compile(r"\b(worth|price|prices|cost|value|sell for|sells for|how much|good buy|buy|sell|market|"
+                       r"average|median|history|trend|volatil)\b", re.I)
+_RECIPE_CUE = re.compile(r"\b(craft|crafting|make|recipe|profitable|materials?|reagents?|cost to)\b", re.I)
+_HISTORY = re.compile(r"\b(history|trend|over time|last (week|month|\d+ days)|past (week|month|\d+ days)|chart)\b", re.I)
+
+
+_ITEM_ASK = (re.compile(r"\bhow much (?:is|are|does|do|would) (?:an? |the |my )?(?P<n>.+?)(?:\s+(?:worth|sell for|sells for|cost|go for|going for))?\s*\??$", re.I),
+             re.compile(r"\b(?:price|value|worth|cost|history|trend) (?:of|for) (?:an? |the |my )?(?P<n>.+?)\s*\??$", re.I),
+             re.compile(r"^(?:is|are) (?P<n>.+?) (?:worth|a good buy|cheap|expensive)\b", re.I))
+
+
+def item_candidate(question: str) -> str | None:
+    """An item name the question asks about that no exact name matched ('how much is X worth?', 'price of X'):
+    the tool then looks it up and says plainly when it has no data for it."""
+    q = question.strip()
+    if any(re.search(rx, q, re.I) for rx in STRATEGY_WORDS.values()):
+        return None                                  # 'is Sample Marsh worth farming?' is a farming question
+    for rx in _ITEM_ASK:
+        m = rx.search(q)
+        if m:
+            n = re.sub(r"\s+(right now|now|today|at the ah|on the ah|these days)$", "", m.group("n").strip(" ?.!"), flags=re.I)
+            if 2 <= len(n) <= 60 and not re.search(STRATEGY_WORDS["flip"] + "|" + STRATEGY_WORDS["craft"] + "|"
+                                                      + STRATEGY_WORDS["farm"] + r"|\bgold\b|\bmy (time|character)\b", n, re.I):
+                return n
+    return None
+
+
+@dataclass
+class Plan:
+    calls: list[tuple[str, dict]] = field(default_factory=list)
+    followup: str | None = None             # safer | cheaper | compare | budget | refer
+    item: str | None = None
+    recipe: str | None = None
+    bankroll: int | None = None
+
+    def add(self, name: str, args: dict | None = None) -> None:
+        if all(n != name or a != (args or {}) for n, a in self.calls):
+            self.calls.append((name, args or {}))
+
+
+def _ngrams(q: str, n_max: int = 6) -> list[str]:
+    words = [w for w in re.split(r"[^\w'-]+", q.replace("’", "'")) if w]
+    words = [re.sub(r"'s$", "", w) for w in words]
+    out = []
+    for n in range(min(n_max, len(words)), 0, -1):
+        for i in range(len(words) - n + 1):
+            out.append(" ".join(words[i:i + n]).lower())
+    return out
+
+
+def find_names(svc, question: str) -> tuple[str | None, str | None]:
+    """(item name, recipe name) named in the question: the longest exact name match (case-insensitive)."""
+    grams = [g for g in _ngrams(question) if len(g) >= 3]
+    if not grams:
+        return None, None
+    recipe = None
+    try:
+        rnames = {r["name"].lower(): r["name"] for r in svc.recipe_names() if r.get("name")}
+        recipe = next((rnames[g] for g in grams if g in rnames), None)
+    except Exception:  # noqa: BLE001 - no recipe data: no recipe match
+        recipe = None
+    item = None
+    try:
+        marks = ",".join("?" * len(grams))
+        rows = svc.repo.query(f"SELECT name FROM item WHERE lower(name) IN ({marks})", tuple(grams))
+        found = {r["name"].lower(): r["name"] for r in rows if r.get("name")}
+        item = next((found[g] for g in grams if g in found), None)
+    except Exception:  # noqa: BLE001
+        item = None
+    return item, recipe
+
+
+def last_kinds(last: list[dict] | None) -> list[str]:
+    return list(dict.fromkeys(str(r["kind"]) for r in (last or []) if r.get("kind")))
+
+
+def plan(question: str, *, has_character: bool, last: list[dict] | None = None,
+         names: tuple[str | None, str | None] = (None, None)) -> Plan:
+    q = question.strip()
+    ql = q.lower()
+    p = Plan()
+    item, recipe = names
+    bm = _BANKROLL.search(q)
+    if bm:
+        p.bankroll = int(round(float(bm.group(1).replace(",", "")) * (1000 if bm.group(2) else 1) * 10000))
+    kinds = last_kinds(last)
+    mentioned = [k for k, rx in STRATEGY_WORDS.items() if re.search(rx, ql)]
+
+    # follow-ups on the previous answer (A9)
+    if kinds and not item and not recipe:
+        prev = kinds[0]
+        if _COMPARE_THAT.search(q) or (re.search(r"\bcompare\b", ql) and len(set(mentioned) - {prev}) >= 1):
+            p.followup = "compare"
+            ks = [k for k in [prev] + mentioned if k in ("flip", "cross", "craft", "farm", "vendor")]
+            p.add("compare_strategies", {"kinds": list(dict.fromkeys(ks)) or None} if ks else {})
+            if has_character:
+                p.add("get_character")
+            return p
+        for rx, name in ((_SAFER, "safer"), (_CHEAPER, "cheaper")):
+            if rx.search(q):
+                p.followup = name
+                tool = KIND_TOOL[prev] if prev in LISTABLE else "compare_strategies"
+                p.add(tool, {"limit": 10} if tool != "compare_strategies" else {})
+                return p
+        if p.bankroll and re.search(r"\bwhat if\b|\binstead\b|\bif i ha(ve|d)\b", ql):
+            p.followup = "budget"
+            p.add("capital_plan", {"bankroll": p.bankroll})
+            if has_character:
+                p.add("get_character")
+            return p
+
+    # money to put to work
+    if p.bankroll and (_CAPITAL_CUE.search(q) or not mentioned):
+        p.add("capital_plan", {"bankroll": p.bankroll})
+        p.add("get_character")
+        if not mentioned:
+            return p
+
+    # one named recipe or item
+    if recipe and (_RECIPE_CUE.search(q) or not item):
+        p.recipe = recipe
+        p.add("get_recipe", {"recipe": recipe})
+        if has_character:
+            p.add("get_character")
+        return p
+    if item and (_ITEM_CUE.search(q) or len(ql.split()) <= 5 or not mentioned):
+        p.item = item
+        if _HISTORY.search(q):
+            p.add("get_item_history", {"item": item, "days": 14 if "week" not in ql else 7})
+        p.add("get_item_market", {"item": item})
+        return p
+
+    cand = None if item or recipe else item_candidate(q)
+    if cand:
+        p.item = cand
+        p.add("get_item_history" if _HISTORY.search(q) else "get_item_market", {"item": cand})
+        return p
+
+    # broad intents
+    if re.search(r"\btrack record\b|\baccura(te|cy)\b|\bpredictions?\b|\bhow (well|good) (have|did|were)\b", ql):
+        p.add("get_track_record")
+    if re.search(r"\bshared sales\b|\bother players\b|\bothers (are )?sell|\bwhat sells\b", ql):
+        p.add("get_shared_sales")
+    if re.search(r"\bbags?\b|\bbank\b|\binventory\b|\bwhat do i (have|own)\b|\bmy items\b", ql):
+        p.add("get_inventory")
+        p.add("get_character")
+    if re.search(r"\bguides?\b|\byoutube\b|\bvideos?\b", ql):
+        p.add("list_gold_guides")
+    if re.search(r"\bopportunit", ql):
+        p.add("get_opportunities")
+    if re.search(r"\bswing\b", ql):
+        p.add("list_swing_trades")
+    if re.search(r"\bvendor\b", ql):
+        p.add("list_vendor_flips")
+    cross = re.search(r"\bneutral\b|\bfaction\b|\bcross[- ]?(ah|house)|\bbetween (the )?houses\b|\bother house\b", ql)
+    if cross:
+        p.add("list_cross_ah_flips")
+    compare = re.search(r"\bcompare\b|\bvs\.?\b|\bversus\b|\bor\b.*\b(farm|craft|flip)|\bbest way\b|\bsafest\b|"
+                        r"\bmake (some |more )?(gold|money)\b|\bearn (some |more )?gold\b", ql)
+    if compare and not cross:
+        p.add("compare_strategies", {"kinds": [k for k in mentioned if k in STRATEGY_WORDS]} if len(mentioned) >= 2 else {})
+        p.add("get_character")
+    if re.search(r"\bflip|\bundervalued\b|\bbuy low\b|\bstockpile\b|\binvest", ql) and not cross \
+            and "list_vendor_flips" not in [c[0] for c in p.calls] and not compare:
+        p.add("list_flips", {"limit": 5})
+    if re.search(r"\bskill\b|\bmy professions?\b|\bwhat can i (craft|make)\b|\blevel (my|up)\b", ql):
+        p.add("get_character")
+    if re.search(r"\bcraft|\bprofession|\brecipe|\bmaterial", ql) and not compare:
+        p.add("get_character")
+        p.add("list_crafts", {"limit": 5})
+    if re.search(r"\bfarm|\bgold per hour\b|\bgph\b|\bgrind|\bgather", ql) and not compare:
+        p.add("list_farms", {"limit": 5})
+        if has_character:
+            p.add("get_character")
+    if re.search(r"\bincome\b|\bearned\b|\bspent\b|\bledger\b|\bhow much did i\b|\bexpenses?\b", ql):
+        p.add("ledger_summary", {"days": 30 if "month" in ql else 7})
+    if re.search(r"\bsafe|\blow risk|\blow-risk\b", ql) and not p.calls:
+        p.add("compare_strategies")
+    if not p.calls:
+        # nothing specific: who you are and every strategy side by side
+        p.add("get_character")
+        if has_character:
+            p.add("compare_strategies")
+    return p
+
+
+# ── rule-based answer ───────────────────────────────────────────────────────────────────────────────
+def _rec(kind: str, rid: Any, name: Any, **nums: Any) -> dict:
+    return {"kind": kind, "id": str(rid) if rid is not None else None, "name": name,
+            "numbers": {k: v for k, v in nums.items() if v is not None and k not in ("risk", "conf")},
+            "risk": nums.get("risk"), "conf": nums.get("conf")}
+
+
+def _marks(r: dict) -> str:
+    out = []
+    if r.get("over_your_gold"):
+        out.append("costs more than your gold")
+    if r.get("over_capital_limit"):
+        out.append("over your capital limit")
+    if r.get("above_your_level"):
+        out.append(f"above your level (recorded at level {r.get('recorded_at_level')})")
+    return (" — " + ", ".join(out)) if out else ""
+
+
+def _pct(x: Any) -> str:
+    return f"{x:.0%}" if isinstance(x, (int, float)) and not isinstance(x, bool) else "?"
+
+
+def compose(question: str, outputs: list[tuple[str, dict, Any]], now: int, plan_: Plan,
+            last: list[dict] | None = None) -> tuple[str, list[dict]]:
+    """The answer from the tool results: (text, the recommendations it made)."""
+    lines: list[str] = []
+    recs: list[dict] = []
+
+    def trust(r: dict, ts_key: str = "data_as_of") -> str:
+        return trust_words(r, now, ts_key)
+
+    def err(name: str, out: Any) -> bool:
+        if isinstance(out, dict) and out.get("error"):
+            lines.append(f"I couldn't read the {name.replace('_', ' ')} data ({out['error']}).")
+            return True
+        return False
+
+    by = {n: o for n, _, o in outputs}
+    fu = plan_.followup
+    for name, args, out in outputs:
+        if err(name, out):
+            continue
+        if name == "get_character":
+            if not out.get("selected", True) or "character_id" not in out:
+                names = ", ".join(c["name"] for c in out.get("characters", [])) or "none imported yet"
+                lines.append("No character selected: pick one at the top of this page so I can check its level, gold "
+                             f"and professions (your characters: {names}).")
+                continue
+            gold = (f"gold {format_copper(out['gold'])} ({age_words(max(0, (now - out['gold_observed_at']) // 1000)) if out.get('gold_observed_at') else 'data age unknown'})"
+                    if out.get("gold") is not None else "gold never recorded")
+            profs = ", ".join(f"{p['name']} {p['skill']}/{p['max_skill']}" for p in out.get("professions") or []) \
+                or "no professions recorded"
+            lines.append(f"{out['name']}: level {out.get('level') if out.get('level') is not None else 'unknown'}"
+                         f" {out.get('faction') or ''}, {gold}; {profs}.")
+            miss = out.get("missing") or []
+            if miss:
+                lines.append(f"Never recorded for {out['name']}: {', '.join(miss)}. I won't guess them: log in with the "
+                             "addon (open your profession windows and your bank) to record them.")
+        elif name in ("get_item_market",):
+            if not out.get("found", True):
+                lines.append(f"I have no market data for '{out.get('query')}' at this house (missing: no scan has seen it).")
+                continue
+            nm = out.get("name") or out.get("item_key")
+            c_ = out.get("confidence")
+            trust_s = (f"confidence {c_:.2f} ({conf_level(c_)})" if isinstance(c_, (int, float)) else "confidence unrated") \
+                + f", {out.get('data_age')}"
+            mv = out.get("market_value")
+            med, avg = out.get("median_30d"), out.get("avg_30d")
+            if mv is None:
+                sq = out.get("sell_quote") or {}
+                last_seen = sq.get("last_seen") or sq.get("value")
+                lines.append(f"{nm}: no current price at this house (missing); last observed {out.get('data_age')}" +
+                             (f", last seen at {format_copper(last_seen)} each" if last_seen else "") +
+                             (" — stale: not the current AH price." if out.get("stale") else "."))
+            else:
+                lines.append(f"{nm}: now {format_copper(mv)} each ({'live scan' if out.get('live') else 'not a live scan'}; "
+                             f"{trust_s}{'; stale: not the current AH price' if out.get('stale') else ''}).")
+            hist = []
+            if med is not None:
+                hist.append(f"30-day median {format_copper(med)}")
+            if avg is not None:
+                hist.append(f"average {format_copper(avg)}")
+            if hist:
+                lines.append(f"- History: {', '.join(hist)} over {out.get('days_of_history')} day(s) of data.")
+            flags = out.get("flags") or []
+            notes = []
+            if "stale" in flags and mv is not None:
+                notes.append("stale: not the current AH price")
+            if "thin_market" in flags:
+                notes.append(f"thin market: only a few listings ({out.get('units_listed')} units listed)")
+            if "short_history" in flags or (out.get("days_of_history") or 0) < 5:
+                notes.append(f"short history ({out.get('days_of_history')} day(s)): trends and averages are unreliable")
+            vol = out.get("volatility_30d")
+            if isinstance(vol, (int, float)) and vol >= 0.2:
+                notes.append(f"volatile: 30-day volatility {_pct(vol)}")
+            if mv and med:
+                if mv > 1.5 * med:
+                    notes.append("today's price is far above its median: a spike, not its usual price")
+                elif mv < 0.75 * med:
+                    notes.append("today's price is far below its median and average: the average overstates what it "
+                                 "sells for now")
+            for n_ in notes:
+                lines.append(f"- {n_[0].upper()}{n_[1:]}.")
+            sig = out.get("signal") or {}
+            if sig.get("signal"):
+                lines.append(f"- Signal: {sig['signal']}" + (f" ({sig.get('reason')})" if sig.get("reason") else "") + ".")
+            recs.append(_rec("item", out.get("item_key"), nm, price=mv, conf=out.get("confidence")))
+        elif name == "get_item_history":
+            if not out.get("found", True):
+                lines.append(f"No price history for '{out.get('query')}' at this house (missing).")
+                continue
+            rows = out.get("rows") or []
+            lines.append(f"{out.get('name')}: {out.get('days_with_data')} day(s) with prices in the last "
+                         f"{out.get('days_requested')} ({out.get('data_age')}):")
+            for r in rows[-7:]:
+                lines.append(f"- {r['date']}: median {format_copper(r['median_unit'])}, market value "
+                             f"{format_copper(r['market_value'])}, {r.get('units_listed')} listed")
+            if out.get("missing"):
+                lines.append(f"Note: {out['missing']}.")
+        elif name == "capital_plan":
+            if out.get("allocations"):
+                lines.append(f"Capital plan for {format_copper(args.get('bankroll'))} ({out.get('strategy')}): investable "
+                             f"{format_copper(out['summary']['investable'])}, expected profit "
+                             f"{format_copper(out['summary']['expected_profit'])} (estimate).")
+                for a in out["allocations"][:5]:
+                    lines.append(f"- {a.get('name') or a['item_key']}: buy {a['units']} for {format_copper(a['cost'])}, "
+                                 f"expected profit {format_copper(a['expected_profit'])} (estimate), risk {a['risk']}, "
+                                 f"{trust(a)}.")
+                    recs.append(_rec("capital", a["item_key"], a.get("name") or a["item_key"], cost=a["cost"],
+                                     profit=a["expected_profit"], risk=a.get("risk")))
+            else:
+                lines.append(f"No flip qualifies for a capital plan of {format_copper(args.get('bankroll'))} right now "
+                             "(missing: nothing passes the strategy's filters).")
+            if out.get("over_your_gold"):
+                lines.append(f"Note: that is more than the {format_copper(out.get('your_gold'))} your character has.")
+        elif name == "list_flips":
+            opps = list(out.get("opportunities") or [])
+            if fu == "safer":
+                opps.sort(key=lambda o: ({"low": 0, "medium": 1, "high": 2}.get(o.get("risk"), 1), -(o.get("confidence") or 0)))
+                prev = {r.get("name") for r in last or []}
+                opps = [o for o in opps if not prev or (o.get("name") or o["item_key"]) in prev] or opps
+                lines.append("Of the flips I suggested, safest first (lowest risk, then highest confidence):")
+            elif fu == "cheaper":
+                opps.sort(key=lambda o: o.get("acquisition_cost") or 0)
+                lines.append("Flips that tie up the least gold first:")
+            elif opps:
+                lines.append(f"Top flips ({out['strategy']} strategy, after the AH cut):")
+            if not opps:
+                lines.append("No flips pass the current strategy's filters with the data I have (missing: no qualifying flip).")
+            for o in opps[:5]:
+                nm = o.get("name") or o["item_key"]
+                lines.append(f"- {nm}: buy {o['units_available']} at or below {format_copper(o['buy_below'])} (cost "
+                             f"{format_copper(o['acquisition_cost'])}), expected net {format_copper(o['expected_net_profit'])} "
+                             f"(estimate), ROI {_pct(o.get('roi'))}, risk {o.get('risk')}, {trust(o)}{_marks(o)}.")
+                recs.append(_rec("flip", o["item_key"], nm, cost=o["acquisition_cost"], profit=o["expected_net_profit"],
+                                 roi=o.get("roi"), risk=o.get("risk"), conf=o.get("confidence")))
+        elif name == "list_cross_ah_flips":
+            opps = out.get("opportunities") or []
+            if not opps:
+                lines.append("No Neutral ⇄ faction flip passes right now (missing: no qualifying item; "
+                             f"{len(out.get('skipped_reasons') or [])} reason(s) recorded).")
+            else:
+                lines.append("Neutral ⇄ faction flips (after each house's cut):")
+            for o in opps[:5]:
+                nm = o.get("name") or o["item_key"]
+                lines.append(f"- {nm}: {o.get('direction')}, buy {o.get('units')} at or below {format_copper(o.get('buy_below'))} "
+                             f"(cost {format_copper(o.get('cost'))}), sell at {format_copper(o.get('sell_unit'))}, profit "
+                             f"{format_copper(o.get('profit'))} (estimate), risk {o.get('risk')}, {trust(o, 'buy_observed_at')}{_marks(o)}.")
+                recs.append(_rec("cross", o["item_key"], nm, cost=o.get("cost"), profit=o.get("profit"), risk=o.get("risk"),
+                                 conf=o.get("confidence")))
+        elif name == "list_vendor_flips":
+            a, b = out.get("vendor_to_ah") or [], out.get("ah_to_vendor") or []
+            if not a and not b:
+                lines.append(f"No vendor flips right now ({out.get('missing') or 'none pass'}).")
+            for o in a[:5]:
+                lines.append(f"- Vendor → AH {o.get('name')}: buy at {format_copper(o.get('vendor_price'))}, sell near "
+                             f"{format_copper(o.get('ah_value'))}, profit {format_copper(o.get('profit_per_unit'))} each "
+                             f"(estimate), {trust(o, 'observed_at')}{_marks(o)}.")
+                recs.append(_rec("vendor", o.get("item_id"), o.get("name"), cost=o.get("vendor_price"), profit=o.get("profit_per_unit")))
+            for o in b[:5]:
+                lines.append(f"- AH → vendor {o.get('name')}: buy {o.get('units')} for {format_copper(o.get('cost'))}, vendor "
+                             f"pays {format_copper(o.get('vendor_sell'))} each, profit {format_copper(o.get('profit'))}, "
+                             f"{trust(o, 'observed_at')}{_marks(o)}.")
+                recs.append(_rec("vendor", o.get("item_id"), o.get("name"), cost=o.get("cost"), profit=o.get("profit")))
+        elif name == "list_swing_trades":
+            opps = out.get("opportunities") or []
+            if not opps:
+                why = "; ".join(f"{s['reason']} ({s['count']})" for s in (out.get("skipped") or [])[:3])
+                lines.append(f"No swing trade passes right now (missing: none qualifies{'; ' + why if why else ''}).")
+            for o in opps[:5]:
+                lines.append(f"- {o.get('name') or o['item_key']}: buy {o.get('units')} at or below {format_copper(o.get('buy_below'))}, "
+                             f"sell in {o.get('horizon_days')} days near {format_copper(o.get('expected_sell'))}, expected profit "
+                             f"{format_copper(o.get('expected_profit'))} (estimate), {trust(o, 'observed_at')}{_marks(o)}.")
+                recs.append(_rec("swing", o["item_key"], o.get("name"), cost=o.get("cost"), profit=o.get("expected_profit")))
+        elif name == "get_opportunities":
+            rows = out.get("rows") or []
+            if not rows:
+                lines.append(f"The Opportunities board is empty right now ({out.get('missing') or 'missing: nothing qualifies'}).")
+            else:
+                lines.append("Best opportunities (gold per day the gold is tied up; estimates):")
+            for r in rows[:5]:
+                lines.append(f"- {r.get('label')}: {r.get('plan')} — profit {format_copper(r.get('profit'))}, "
+                             f"{format_copper(r.get('gpd'))}/day, worse case {format_copper(r.get('p10'))}, "
+                             f"confidence {r.get('conf')}, {r.get('data_age')}{_marks(r)}.")
+                recs.append(_rec("opportunity", r.get("recipe_id") or r.get("name"), r.get("name"), cost=r.get("cost"),
+                                 profit=r.get("profit"), gpd=r.get("gpd"), conf=r.get("conf")))
+            if out.get("excluded_not_your_recipes"):
+                lines.append(f"({out['excluded_not_your_recipes']} craft row(s) left out: your character doesn't know those recipes.)")
+        elif name == "get_shared_sales":
+            rows = out.get("rows") or []
+            if not rows:
+                lines.append(f"No shared sales to show ({out.get('missing')}). Turn on Shared Sales in Settings to "
+                             "download other players' pooled sales.")
+            for r in rows[:5]:
+                lines.append(f"- {r.get('name') or r.get('item_key')}: {r.get('units')} sold by sharing players, median "
+                             f"{format_copper(r.get('median_unit'))} each ({r.get('data_age')}).")
+        elif name == "get_track_record":
+            st = [s for s in out.get("strategies") or [] if s.get("resolved")]
+            if not st:
+                lines.append("No track record yet: no prediction has an outcome to compare with (missing). Predictions are "
+                             "recorded when you add a line to the cart and matched to your purchase and sale mail.")
+            for s in st:
+                lines.append(f"- {s['strategy']}: {s['resolved']} of {s['predictions']} prediction(s) resolved, delivered "
+                             f"{_pct(s.get('delivered'))} of the predicted profit, hit rate {_pct(s.get('hit_rate'))}.")
+        elif name == "get_inventory":
+            if out.get("missing") and not out.get("items"):
+                lines.append(f"I can't check the bags: {out['missing']} (missing data).")
+                continue
+            lines.append(f"{out.get('character')}'s bags/bank ({(out.get('snapshot') or {}).get('data_age')}), most valuable first:")
+            for r in (out.get("items") or [])[:8]:
+                lines.append(f"- {r.get('name')}: {r['quantity']} held, worth {format_copper(r.get('unit_value'))} each "
+                             f"({r.get('verdict') or 'no verdict'}; {r.get('data_age')}{'; stale' if r.get('stale') else ''}).")
+            if out.get("missing"):
+                lines.append(f"Note: {out['missing']}.")
+        elif name == "get_recipe":
+            if not out.get("found", True):
+                lines.append(f"I have no recipe named '{out.get('query')}' in your data (missing).")
+                continue
+            lines.append(f"{out['name']} ({out.get('profession')}):")
+            for mt in out.get("materials") or []:
+                lines.append(f"- {mt.get('name') or mt['item_id']}: {mt['qty']} needed, " +
+                             (f"{format_copper(mt['total'])} from the {mt.get('source')} ({mt.get('data_age')}"
+                              f"{'; stale' if mt.get('stale') else ''})" if mt.get("total") is not None else
+                              "no price (missing)"))
+            if out.get("missing"):
+                lines.append(f"- Cost incomplete: {out['missing']}. I can't say whether it's profitable.")
+            else:
+                prof_ = out.get("expected_profit")
+                lines.append(f"- Materials {format_copper(out.get('material_cost'))}; the product sells for "
+                             f"{format_copper(out.get('output_value'))} ({format_copper(out.get('output_net_after_cut'))} "
+                             f"after the cut).")
+                if isinstance(prof_, (int, float)):
+                    lines.append(f"- {'Expected profit' if prof_ > 0 else 'Not profitable: expected loss'} "
+                                 f"{format_copper(int(abs(prof_)))} per craft (estimate, {out.get('profit_basis')}; "
+                                 f"confidence {out.get('confidence')}, {out.get('data_age')}).")
+            you = out.get("you")
+            if you:
+                if you.get("missing"):
+                    lines.append(f"- {you['missing']}: I can't tell whether {you['character']} can craft it (missing).")
+                elif not you.get("knows_recipe"):
+                    hp = you.get("has_profession")
+                    lines.append(f"- {you['character']} doesn't know this recipe"
+                                 + ("" if hp else f": it needs {out.get('profession')}, which isn't recorded for "
+                                                   f"{you['character']}") + ".")
+                else:
+                    lines.append(f"- {you['character']} knows it ({out.get('profession')} {you.get('profession_skill')}).")
+            elif out.get("known_by") is None:
+                lines.append(f"- No character of yours knows it (needs {out.get('profession')}).")
+            recs.append(_rec("recipe", out.get("recipe_id"), out["name"], cost=out.get("material_cost"),
+                             profit=out.get("expected_profit"), conf=out.get("confidence")))
+        elif name == "list_crafts":
+            best = list(out.get("best") or [])
+            if fu == "cheaper":
+                best.sort(key=lambda r: r.get("material_cost") or 0)
+                lines.append("Cheapest crafts to make first (lowest material cost):")
+            elif best:
+                lines.append("Most profitable crafts right now (estimates):")
+            if not best:
+                lines.append(f"I have no profitable, fully priced recipes{' for ' + out['for_character'] if out.get('for_character') else ''}."
+                             + (f" {out['missing'][0].upper()}{out['missing'][1:]}." if out.get("missing") else
+                                " Open your profession windows in game so the addon records your recipes, and scan the "
+                                "Auction House."))
+            for r in best[:5]:
+                lines.append(f"- {r['name']} ({r['profession']}): materials {format_copper(r['material_cost'])}, net revenue "
+                             f"{format_copper(r['net_revenue'])}, profit {format_copper(r['profit'])}, {trust(r)}{_marks(r)}.")
+                recs.append(_rec("craft", r["recipe_id"], r["name"], cost=r["material_cost"], profit=r["profit"],
+                                 conf=r.get("confidence")))
+            if best and out.get("missing"):
+                lines.append(f"Note: {out['missing']}.")
+            for r in (out.get("incomplete") or [])[:2]:
+                lines.append(f"- {r['name']}: can't be priced (missing material prices).")
+        elif name == "list_farms":
+            top = out.get("top") or []
+            if top:
+                lines.append("Best farms from your recorded sessions (estimates: loot valued at today's prices):")
+            else:
+                lines.append("No farming sessions recorded yet, so I can't rank farms from real data (missing). Use /gi "
+                             "start and /gi stop in game to record sessions.")
+            for z in top:
+                real = (f"; actually came in {format_copper(z['realized_gph'])}/h"
+                        if z.get("realized_gph") is not None else "; no sales matched yet")
+                lines.append(f"- {z['zone']}: median {format_copper(z['median_net_gph'])}/h net (estimate) over "
+                             f"{z['sessions']} session(s), {z['hours']} h recorded{real}; {trust(z)}{_marks(z)}.")
+                recs.append(_rec("farm", z["zone"], z["zone"], gph=z.get("median_net_gph"), conf=z.get("conf")))
+            if top and sum(z.get("sessions") or 0 for z in top) < 3 * len(top):
+                lines.append("Drop rates and gold per hour rest on very few sessions: treat them as provisional, "
+                             "low-confidence estimates.")
+            if any(z.get("above_your_level") for z in top):
+                lines.append(f"Farms marked above your level were recorded by a higher-level character; at level "
+                             f"{out.get('your_level')} they may not be safe or possible.")
+        elif name == "compare_strategies":
+            rows = out.get("rows") or []
+            if fu == "cheaper":
+                rows = sorted(rows, key=lambda r: r.get("capital") or 0)
+            if fu == "safer":
+                rows = sorted(rows, key=lambda r: {"low": 0, "medium": 1, "high": 2}.get(r.get("risk"), 1))
+            lines.append("Strategies side by side (estimates; " + out.get("ranking", "") + "):")
+            for r in rows[:10]:
+                money = (f"{format_copper(r['gold_per_hour'])}/h (recorded sessions)" if r.get("gold_per_hour") is not None
+                         else f"profit {format_copper(r.get('profit'))}")
+                lines.append(f"- {r['strategy']}: {r['name']} — {money}, capital {format_copper(r.get('capital'))}, risk "
+                             f"{r.get('risk')}, confidence {r.get('confidence')}, {r.get('data_age')}"
+                             f"{'; stale' if r.get('stale') else ''}; needs {', '.join(r.get('requirements') or []) or 'nothing special'}"
+                             f"{_marks(r)}.")
+                recs.append(_rec(r["strategy"], r["name"], r["name"], cost=r.get("capital"), profit=r.get("profit"),
+                                 gph=r.get("gold_per_hour"), risk=r.get("risk"), conf=r.get("confidence")))
+            for k, why in (out.get("missing") or {}).items():
+                lines.append(f"- {k}: none to compare ({why}).")
+        elif name == "ledger_summary":
+            if "range" in out:
+                lines.append(f"Last {args.get('days', 7)} days (observed): income {format_copper(out['range']['income'])}, "
+                             f"expenses {format_copper(out['range']['expense'])}, net {format_copper(out['range']['net'])}.")
+        elif name == "list_gold_guides":
+            gs = out.get("guides") or []
+            if not gs:
+                lines.append("No gold guides found for that topic (missing).")
+            for g in gs[:5]:
+                lines.append(f"- {g.get('title')} by {g.get('creator')} ({g.get('category')}"
+                             f"{', AVOID: exploit/banned' if g.get('status') == 'exploit_banned' else ''}): {g.get('summary') or ''}")
+    if not lines:
+        lines.append("I answer from your imported data. Ask about an item's price, flips, crafts, farming, or a capital plan.")
+    if "get_character" in by and len(by) == 1 and (by["get_character"] or {}).get("selected", True):
+        lines.append("Ask about an item's price, a recipe, flips, crafts, farming, or what to do with an amount of gold.")
+    if fu and last and not recs:
+        lines.append("(I couldn't match that to your previous answer's suggestions.)")
+    lines.append("All profit figures are estimates based on recorded market data, not guarantees.")
+    return "\n".join(lines), recs

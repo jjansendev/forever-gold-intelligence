@@ -46,6 +46,11 @@ def make_cold(app: App) -> None:
     _scorecard._MEMO.clear()
     _scorecard._REPLAY.clear()
     _impact._MEMO.clear()
+    try:                                               # static reference cache (db/refcache.py)
+        from goldintel.db import refcache as _refcache
+        _refcache.invalidate()
+    except (ImportError, AttributeError):
+        pass
 
 
 def first_recipe(app: App) -> str:

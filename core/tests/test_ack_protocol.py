@@ -35,7 +35,8 @@ def test_skipped_scan_is_named_and_not_acked():
     rep = import_export(repo, txt.encode())
     assert rep.scans_imported == 0
     assert rep.skipped_scans == ["Player-9-STRANGER-1795001000"]
-    assert ack_for_addon(repo) == {"acc-1": {"t": SAVED, "skip": ["Player-9-STRANGER-1795001000"]}}
+    assert ack_for_addon(repo) == {"acc-1": {"t": SAVED, "skip": ["Player-9-STRANGER-1795001000"],
+                                             "db": repo.get_setting("db.id")}}       # + the database's id (stubs)
     rc = receipts_for_addon(repo)["acc-1"]
     assert rc["ok"] == 1 and rc["skipped"] == 1 and "unknown faction" in rc["msg"]
 
@@ -78,7 +79,7 @@ def test_data_file_carries_format_2_ack_receipt_and_ext_version():
 def test_newer_export_schema_is_refused_with_a_clear_message():
     repo = SQLiteRepository()
     with pytest.raises(ValueError, match="newer Gold Intel addon"):
-        import_export(repo, FIX.replace('["schema"] = 1,', '["schema"] = 3,', 1).encode())
+        import_export(repo, FIX.replace('["schema"] = 1,', '["schema"] = 4,', 1).encode())
     assert import_export(repo, FIX.replace('["schema"] = 1,', '["schema"] = 2,', 1).encode()).scans_imported == 1
 
 

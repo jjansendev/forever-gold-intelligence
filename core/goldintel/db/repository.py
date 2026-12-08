@@ -14,8 +14,9 @@ from typing import Iterable, Protocol
 from ..markets import Market
 from ..market.prefetch import NOT_COVERED as _NOT_COVERED
 from ..models import SOURCE_RELIABILITY, BatchResult, ObservationIn, Rejection, exact_row
-from . import seeds
+from . import refcache, seeds
 from .app_repo import AppRepoMixin
+from .health import JOURNAL_SIZE_LIMIT, TimedConnection, supports_strict
 
 SCHEMA_VERSION = 6          # baseline; numbered steps (MIGRATIONS, below) continue from here
 ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL"),
@@ -35,9 +36,20 @@ ADDED_COLUMNS = [("loot_table_entry", "avg_quantity", "REAL"),
 
 
 
+def schema_text() -> str:
+    """schema.sql as this SQLite can run it (S4). Tables created from 2026-12 on are STRICT (SQLite enforces each
+    column's type); SQLite before 3.37 doesn't know the keyword, so there they are created as ordinary tables."""
+    sql = resources.files("goldintel.db").joinpath("schema.sql").read_text(encoding="utf-8")
+    return sql if supports_strict() else strip_strict(sql)
+
+
+def strip_strict(sql: str) -> str:
+    return re.sub(r"\n\)\s*STRICT\s*;", "\n);", sql)
+
+
 def _schema_ddl(sql: str, table: str) -> str:
     """The CREATE TABLE statement of `table` in schema.sql (the one shape every database ends up with)."""
-    m = re.search(rf"CREATE TABLE IF NOT EXISTS {table} \((.*?)\n\);", sql, re.S)
+    m = re.search(rf"CREATE TABLE IF NOT EXISTS {table} \((.*?)\n\)(?: STRICT)?;", sql, re.S)
     if not m:
         raise RuntimeError(f"schema.sql has no table {table}")
     return m.group(0)
@@ -167,6 +179,47 @@ def _m16_community_scan(repo, sql: str) -> None:
     c.commit()
 
 
+def _m17_db_health(repo, sql: str) -> None:
+    """Database health (D2/S1): db_slow_query (STRICT) for the slow-query log, and ix_mail_market_time for one
+    house's mail over a time window (2.34 -> 0.36 ms on 60k mails). Additive: a new table and an index."""
+    c = repo.conn
+    c.execute("BEGIN IMMEDIATE")
+    c.execute(_schema_ddl(sql, "db_slow_query"))
+    c.execute("CREATE INDEX IF NOT EXISTS ix_mail_market_time ON auction_mail (market_id, kind, occurred_at)")
+    c.commit()
+
+
+LOOT_KEY = "COALESCE(npc_id,-1), COALESCE(object_id,-1), item_id, source"
+
+
+def _m18_loot_entry_unique(repo, sql: str) -> None:
+    """S2: one loot_table_entry row per (npc or object, item, source). Its two writers (sources/community.py,
+    companion/importer.py) delete before they insert, so repeats came only from older versions or concurrent
+    runs. Repeated rows are removed (the newest, highest rowid, is kept; each removed row is logged), then the
+    unique index makes a repeat impossible. NOT additive: it deletes rows, so it waits for the pre-migration
+    backup (backup.before_migrate) like every such step."""
+    import logging
+    lg = logging.getLogger("goldintel.db")
+    c = repo.conn
+    c.execute("BEGIN IMMEDIATE")
+    try:
+        gone = c.execute(f"""SELECT rowid, npc_id, object_id, item_id, source, drop_rate, sample_size FROM loot_table_entry
+                             WHERE rowid NOT IN (SELECT MAX(rowid) FROM loot_table_entry GROUP BY {LOOT_KEY})
+                             ORDER BY rowid""").fetchall()
+        for r in gone:
+            lg.info("migration 18: removing repeated loot_table_entry row %s (npc %s, object %s, item %s, source %s, "
+                    "rate %s, sample %s); the newest row of that key is kept", *tuple(r))
+        if gone:
+            c.execute(f"DELETE FROM loot_table_entry WHERE rowid NOT IN "
+                      f"(SELECT MAX(rowid) FROM loot_table_entry GROUP BY {LOOT_KEY})")
+            lg.warning("migration 18: %d repeated loot_table_entry row(s) removed (listed above)", len(gone))
+        c.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS ux_loot_entry ON loot_table_entry ({LOOT_KEY})")
+        c.commit()
+    except BaseException:
+        c.rollback()
+        raise
+
+
 MIGRATIONS = [
     (7, "addon_diagnostic: one row per check", _m7_addon_diagnostic_unique),
     (8, "character: guid + realm identity", _m8_character_identity),
@@ -178,9 +231,11 @@ MIGRATIONS = [
     (14, "opportunities board: opportunity_snapshot", _m14_opportunity_snapshot),
     (15, "predicted vs actual: trade_prediction", _m15_trade_prediction),
     (16, "pooled gap scans: community_scan", _m16_community_scan),
+    (17, "database health: db_slow_query, ix_mail_market_time", _m17_db_health),
+    (18, "loot_table_entry: one row per source, item and npc/object", _m18_loot_entry_unique),
 ]
 # Steps that only add tables / columns / indexes: they never block on a missing backup (GB-093)
-ADDITIVE_STEPS = frozenset({12, 13, 14, 15, 16})
+ADDITIVE_STEPS = frozenset({12, 13, 14, 15, 16, 17})
 LATEST_VERSION = max(v for v, *_ in MIGRATIONS)
 
 # Tables up to this many raw rows get the narrow dedup index during migration (a second or two).
@@ -409,7 +464,8 @@ class SQLiteRepository(AppRepoMixin):
         # Cache identity: the file for on-disk databases (shared by all threads), unique for in-memory ones.
         self.cache_id = self.path if self.path != ":memory:" else f"mem:{next(_MEM_IDS)}"
         new_file = self.path != ":memory:" and not self.path.startswith("file:") and not os.path.exists(self.path)
-        self.conn = sqlite3.connect(str(path), timeout=60)
+        # TimedConnection: every statement is timed for the slow-query log (db/health.py)
+        self.conn = sqlite3.connect(str(path), timeout=60, factory=TimedConnection)
         if new_file:
             _make_private(self.path)            # your sales, gold and characters: owner-only (GI-086)
             # decision 12: new databases return the space pruning frees (maintenance runs
@@ -430,6 +486,8 @@ class SQLiteRepository(AppRepoMixin):
             self.conn.execute("PRAGMA cache_size = -65536")          # 64 MB
             self.conn.execute("PRAGMA mmap_size = 268435456")        # 256 MB
             self.conn.execute("PRAGMA temp_store = MEMORY")
+            # the WAL file is cut back to this after each checkpoint: a big import no longer leaves it huge (D1)
+            self.conn.execute(f"PRAGMA journal_size_limit = {JOURNAL_SIZE_LIMIT}")
         if self.path == ":memory:":
             self.migrate()
         else:
@@ -455,7 +513,7 @@ class SQLiteRepository(AppRepoMixin):
 
     # ── schema ──────────────────────────────────────────────────────────────
     def migrate(self) -> None:
-        sql = resources.files("goldintel.db").joinpath("schema.sql").read_text(encoding="utf-8")
+        sql = schema_text()
         bk = None
         try:                                             # GI-020/GI-022: a copy before the schema changes
             from .. import backup as _bk
@@ -574,7 +632,7 @@ class SQLiteRepository(AppRepoMixin):
     # since (another version, a hand edit, a restore) changes the cookie, and the next open migrates.
     @staticmethod
     def _schema_sql() -> str:
-        return resources.files("goldintel.db").joinpath("schema.sql").read_text(encoding="utf-8")
+        return schema_text()
 
     @classmethod
     def _code_hash(cls, sql: str | None = None) -> str:
@@ -826,11 +884,15 @@ class SQLiteRepository(AppRepoMixin):
         self.conn.commit()
 
     def get_market(self, market_id: str) -> Market | None:
+        gen = refcache.generation(self)               # reference data, cached until the database changes (C1)
+        hit = refcache.get(gen, "market", market_id)
+        if hit is not refcache.MISSING:
+            return hit
         r = self.conn.execute("SELECT * FROM market WHERE market_id=?", (market_id,)).fetchone()
-        if not r:
-            return None
-        return Market(r["market_id"], r["region"], r["ruleset"], r["faction"], r["house_type"],
-                      bool(r["provisional"]), r["note"], r["realm"] if "realm" in r.keys() else None)
+        m = None if not r else Market(r["market_id"], r["region"], r["ruleset"], r["faction"], r["house_type"],
+                                      bool(r["provisional"]), r["note"], r["realm"] if "realm" in r.keys() else None)
+        refcache.put(gen, "market", market_id, m)
+        return m
 
     def add_market_alias(self, source: str, external_id: str, market_id: str, verified: bool) -> None:
         self.conn.execute(

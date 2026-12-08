@@ -1,14 +1,4 @@
 # mypy ratchet baseline (tools/mypy_ratchet.py --update); count, file, code, message
-1 goldintel/advisor/advisor.py: [assignment] Incompatible types in assignment (expression has type "Match[str] | None", variable has type "Match[str]")
-1 goldintel/advisor/advisor.py: [assignment] Incompatible types in assignment (expression has type "float", variable has type "int")
-1 goldintel/advisor/advisor.py: [attr-defined] "Provider" has no attribute "supports_tools"
-2 goldintel/advisor/advisor.py: [union-attr] Item "None" of "Provider | None" has no attribute "complete"
-1 goldintel/advisor/advisor.py: [var-annotated] Need type annotation for "out" (hint: "out: list[<type>] = ...")
-1 goldintel/advisor/providers.py: [dict-item] Dict entry 0 has incompatible type "str": "str | None"; expected "str": "str"
-1 goldintel/advisor/providers.py: [dict-item] Dict entry 1 has incompatible type "str": "Any | None"; expected "str": "str"
-1 goldintel/advisor/providers.py: [dict-item] Dict entry 2 has incompatible type "str": "list[dict[str, Any]]"; expected "str": "str"
-1 goldintel/advisor/providers.py: [dict-item] Dict entry 2 has incompatible type "str": "list[dict[str, dict[str, Any]]]"; expected "str": "str"
-1 goldintel/advisor/providers.py: [var-annotated] Need type annotation for "msgs" (hint: "msgs: list[<type>] = ...")
 2 goldintel/alerts.py: [assignment] Incompatible types in assignment (expression has type "tuple[Any, ...]", variable has type "None")
 1 goldintel/api/server.py: [arg-type] Argument "lock" to "user_write" has incompatible type "UserLock"; expected "LockType | None"
 1 goldintel/api/server.py: [arg-type] Argument 1 to "SQLiteRepository" has incompatible type "None"; expected "str | Path"

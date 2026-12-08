@@ -46,6 +46,10 @@ function T.full_session_export(ns)
   MOCK.linkStats[MOCK.equipped[16]] = { ITEM_MOD_STRENGTH_SHORT = 4 }
   MOCK.talentTabs = { { name = "Arcane", ranks = { 2 } }, { name = "Fire", ranks = { 5, 5 } }, { name = "Frost", ranks = { 0 } } }
   fire("PLAYER_EQUIPMENT_CHANGED", 16, false); fire("CHARACTER_POINTS_CHANGED", -1); advance(1)
+  -- the item stats cache reads the worn sword (one frame's worth; export format 3 short codes)
+  MOCK.items[15210] = MOCK.items[15210] or { name = "Raider Shortsword", classID = 2, subclassID = 7,
+                                             equipLoc = "INVTYPE_WEAPON", quality = 2, req = 20, ilvl = 25 }
+  ns.itemStatsStep(50)
   fire("PLAYER_LOGOUT")
   if EXPORT_PATH then
     local f = assert(io.open(EXPORT_PATH, "w"))

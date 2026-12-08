@@ -1,4 +1,4 @@
-"""Import a GoldIntel SavedVariables export (schema v1/v2) into the platform database.
+"""Import a GoldIntel SavedVariables export (schema v1/v2/v3) into the platform database.
 
 Idempotent: re-importing the same file changes nothing (scan batches are hashed, money events
 carry (character, seq, t) refs, sessions carry their addon id). Every row keeps source 'addon'.
@@ -23,11 +23,20 @@ back; a section that fails even record by record does too (as before).
 Honest ack (GI-001): the addon deletes records the app acknowledged. The ack names the save it
 covers (t = savedAt) and the scans it did NOT store (skip); a failed import writes no ack, so the
 addon keeps everything for the next try.
+
+Unchanged sections (sync Y1): the big cumulative sections (itemStats, items) are most of the file and
+usually the same as last time. The file is split into its sections without parsing (svparser.
+split_sections); a section whose text has the hash recorded by the last import of this account, whose
+tables are exactly as that import left them (a fingerprint, _GUARDS) and whose import is an idempotent
+merge (re-importing the same text onto the state it produced changes nothing) is neither parsed nor
+imported: the result is the same database. Anything uncertain (the split, a fingerprint, a section that
+had unreadable records) means the section is parsed and imported as before. See _skip_plan.
 """
 from __future__ import annotations
 
 import contextvars
 import copy
+import hashlib
 import json
 import logging
 import sqlite3
@@ -39,13 +48,19 @@ from ..ledger import ledger
 from ..markets import canonical_market
 from ..models import clean_name, unit_from_total
 from ..privacy import counterparty_token
-from .svparser import as_list, parse_saved_variables
+from . import statcodes
+from .svparser import (SVParseError, as_list, assemble, decode_text, parse_saved_variables, section_hash,
+                       split_sections)
 
 log = logging.getLogger("goldintel.companion")
 # SavedVariables export schema (GoldIntelDB.schema, addon Core.lua EXPORT_SCHEMA).
 #   1: up to addon 0.10.10.  2: mail records carry an occurrence index `k`; owned-auction lines carry
 #   the unit price as a 7th field; scans are no longer evicted before an ack (all readable as 1 too).
-SUPPORTED_SCHEMAS = (1, 2)
+#   3: itemStats entries' stats may use short codes ("INT" for ITEM_MOD_INTELLECT_SHORT; statcodes.py),
+#   long keys still allowed (entries the addon hasn't converted yet); an entry the app acknowledged may
+#   be a stub { t, u } without `s` (skipped here: the reading is already stored; see _import_item_stats
+#   and DB_ID_SETTING); everything else as 2.
+SUPPORTED_SCHEMAS = (1, 2, 3)
 SUPPORTED_SCHEMA = max(SUPPORTED_SCHEMAS)
 TIME_LEFT = {1: "SHORT", 2: "MEDIUM", 3: "LONG", 4: "VERY_LONG"}
 MAX_SKIP = 500                      # scan ids in one ack's skip list (the addon keeps those scans)
@@ -79,9 +94,12 @@ class ImportReport:
     ack: dict | None = None                                   # what the addon may now delete (None: nothing new)
     schema: int | None = None
     cart_full: int = 0                                        # in-game cart additions refused: the app's cart was full
+    stat_stubs: int = 0                                       # itemStats stubs (readings the app already has; skipped)
+    stat_stubs_unknown: int = 0                               # ...of which this database has no reading: resend asked
     cart_removed: int = 0                                     # the app's cart lines removed in game (Clear cart / Remove)
     bad_records: dict = field(default_factory=dict)           # kind -> records skipped: unreadable fields (GB-016)
     dropped_values: dict = field(default_factory=dict)        # values the parser left out (non-finite, > 64 bits, bad keys)
+    unchanged: list[str] = field(default_factory=list)        # sections not parsed nor imported: same as last time (Y1)
 
 
 def _ms(sec) -> int:
@@ -345,6 +363,8 @@ class _Ctx:
     saved: int | None                 # savedAt (s): the file's own clock
     account: str
     char_ids: dict = field(default_factory=dict)      # addon key -> character_id
+    unchanged: set = field(default_factory=set)       # skippable sections not parsed: same as last import (Y1)
+    clean_runs: dict = field(default_factory=dict)    # skippable section -> imported without a record skipped
     char_info: dict = field(default_factory=dict)     # addon key -> {region, faction, realm}
     per_realm: bool = False                            # markets.per_realm: file the data per realm (C-22)
 
@@ -389,11 +409,157 @@ class _Ctx:
         return None
 
 
+# ── unchanged sections (Y1) ────────────────────────────────────────────────────────────────────
+SKIP_SETTING = "import.unchanged"     # {accountKey: {"v": .., "s": {section: {"h": text hash, "g": fingerprint}}}}
+SKIP_FORMAT = 1                       # bump when what a section's import does changes (and on any doubt)
+
+
+def _fp_rows(repo, table: str) -> str:
+    """Every row of `table` (all columns, in key order), hashed: any change anywhere shows."""
+    cols = [r[1] for r in repo.conn.execute(f"PRAGMA table_info({table})")]
+    expr = "||','||".join(f"quote({c})" for c in cols)
+    row = repo.conn.execute(f"SELECT count(*), group_concat(r, char(10)) FROM "
+                            f"(SELECT {expr} r FROM {table} ORDER BY rowid)").fetchone()
+    return f"{row[0]}:" + hashlib.blake2b((row[1] or "").encode("utf-8", "surrogatepass"), digest_size=16).hexdigest()
+
+
+def _fp_link_stats(repo) -> str:
+    """item_link_stats is written only by the itemStats import, always with INSERT OR REPLACE of a NEWER
+    reading: every write adds a row, replaces one (a new rowid or, for the last row, a larger
+    observed_at) or a delete drops the count, so these three numbers change with any write. (VACUUM may
+    renumber rowids: that only means one full import.)"""
+    r = repo.conn.execute("SELECT count(*), max(rowid), total(observed_at) FROM item_link_stats").fetchone()
+    return f"{r[0]}:{r[1]}:{r[2]}"
+
+
+# Sections whose import is an idempotent merge into tables nothing else in the import writes:
+#   items     -> item (repo.upsert_item: same updated_at and source => COALESCE gives the same row; other
+#                writers outside imports - Blizzard API, data hub - change the fingerprint)
+#   itemStats -> item_link_stats (itemstats.import_saved writes only readings newer than the stored one)
+# section -> (fingerprint of the tables it writes, check of the parsed value: may its import be skipped
+# when unchanged? e.g. an item without its own time would be stamped with each save's time)
+def _items_skippable(v) -> bool:
+    if not isinstance(v, dict):
+        return isinstance(v, list) and not v
+    ids = set()
+    for k, e in v.items():
+        i = _int(k)
+        if i is None or i in ids or not isinstance(e, dict) or _t_ms(e.get("t")) is None:
+            return False
+        ids.add(i)
+    return True
+
+
+_GUARDS = {
+    "items": (lambda repo: _fp_rows(repo, "item"), _items_skippable),
+    "itemStats": (_fp_link_stats, lambda v: isinstance(v, (dict, list))),
+}
+
+
+def _skip_version(schema) -> str:
+    from ..version import app_version
+    return f"{SKIP_FORMAT}:{app_version()}:{schema}"
+
+
+def _parse_entry(raw: str) -> tuple[object, dict]:
+    """One depth-1 entry's value, parsed alone (with the counts of values left out)."""
+    dropped: dict = {}
+    v = parse_saved_variables("GoldIntelDB = {\n" + raw + "\n}\n", dropped)["GoldIntelDB"]
+    if not isinstance(v, dict) or len(v) != 1:
+        raise SVParseError("section split mismatch")
+    return next(iter(v.values())), dropped
+
+
+@dataclass
+class _Plan:
+    """What the parse found about the skippable sections."""
+    hashes: dict = field(default_factory=dict)          # section -> hash of its text (sections the file has)
+    raw: dict = field(default_factory=dict)             # section -> its text (to parse later if needed)
+    skipped: set = field(default_factory=set)           # sections not parsed (unchanged, so far)
+    clean: dict = field(default_factory=dict)           # section -> parsed with no value left out
+    state: dict = field(default_factory=dict)           # the stored state for this account
+    version: str = ""
+
+
+def _parse(repo, data: bytes | str, dropped: dict) -> tuple[dict, _Plan | None]:
+    """The file parsed; the skippable sections unchanged since the last import left out (see _Plan)."""
+    text = decode_text(data)
+    split = split_sections(text) if repo is not None else None
+    if split is None:
+        return parse_saved_variables(text, dropped), None
+    keys = [k for k, _ in split["entries"]]
+    cand = [k for k in keys if k in _GUARDS]
+    try:
+        sv = parse_saved_variables(assemble(split, set(keys) - set(cand)), dropped)
+        db = sv.get("GoldIntelDB")
+        if not isinstance(db, dict) or set(db) != {k for k in keys if k not in cand}:
+            raise SVParseError("section split mismatch")
+    except SVParseError:
+        dropped.clear()                               # parse it all: the errors name the real lines
+        return parse_saved_variables(text, dropped), None
+    plan = _Plan(version=_skip_version(_int(db.get("schema"))))
+    raw = dict(split["entries"])
+    acct = db.get("accountKey")
+    st = (repo.get_setting(SKIP_SETTING) or {}).get(acct) if isinstance(acct, str) and acct else None
+    plan.state = st if isinstance(st, dict) and st.get("v") == plan.version and isinstance(st.get("s"), dict) else {}
+    for k in cand:
+        plan.hashes[k], plan.raw[k] = section_hash(raw[k]), raw[k]
+        prev = (plan.state.get("s") or {}).get(k)
+        if isinstance(prev, dict) and prev.get("h") == plan.hashes[k] and prev.get("g") == _GUARDS[k][0](repo):
+            plan.skipped.add(k)
+            continue
+        try:
+            _parse_into(db, plan, k, dropped)
+        except SVParseError:
+            dropped.clear()                           # the whole file, so the error names the real line
+            return parse_saved_variables(text, dropped), None
+    return sv, plan
+
+
+def _parse_into(db: dict, plan: _Plan, k: str, dropped: dict) -> None:
+    v, d = _parse_entry(plan.raw[k])
+    db[k] = v
+    for kk, n in d.items():
+        dropped[kk] = dropped.get(kk, 0) + n
+    plan.clean[k] = not any(d.values()) and bool(_GUARDS[k][1](v))
+    plan.skipped.discard(k)
+
+
+def _recheck_skips(repo, db: dict, plan: _Plan | None, dropped: dict) -> None:
+    """Under the import's write lock: a table changed since the parse looked -> parse that section now."""
+    if plan is None:
+        return
+    for k in sorted(plan.skipped):
+        prev = (plan.state.get("s") or {}).get(k) or {}
+        if prev.get("g") != _GUARDS[k][0](repo):
+            _parse_into(db, plan, k, dropped)
+
+
+def _record_skips(ctx, plan: _Plan | None, clean_runs: dict) -> None:
+    """The state the next import compares with: per skippable section its text hash and the fingerprint
+    of its tables as this import leaves them; a section that wasn't imported cleanly is left out."""
+    repo = ctx.repo
+    all_st = dict(repo.get_setting(SKIP_SETTING) or {})
+    if not ctx.account:
+        return
+    if plan is None:
+        if all_st.pop(ctx.account, None) is not None:
+            repo.set_setting(SKIP_SETTING, all_st)
+        return
+    secs = {}
+    for k, h in plan.hashes.items():
+        if k in plan.skipped or (plan.clean.get(k) and clean_runs.get(k, True)):
+            secs[k] = {"h": h, "g": _GUARDS[k][0](repo)}
+    all_st[ctx.account] = {"v": plan.version, "s": secs}
+    repo.set_setting(SKIP_SETTING, dict(list(all_st.items())[-20:]))
+
+
 def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str | None = None,
-                  default_region: str = "us") -> ImportReport:
+                  default_region: str = "us", skip_unchanged: bool = True) -> ImportReport:
     rep = ImportReport()
     dropped: dict = {}
-    sv = parse_saved_variables(data, dropped)           # everything parsed before anything is written
+    # everything parsed before anything is written (but the sections unchanged since the last import)
+    sv, plan = _parse(repo if skip_unchanged else None, data, dropped)
     db = sv.get("GoldIntelDB")
     if not isinstance(db, dict):
         raise ValueError("file does not contain GoldIntelDB")
@@ -417,7 +583,12 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
         from ..markets import per_realm
         ctx.per_realm = per_realm(repo)
         tx.begin()
+        _recheck_skips(repo, db, plan, dropped)
+        rep.dropped_values = {k: v for k, v in dropped.items() if v}
+        ctx.unchanged = set(plan.skipped) if plan else set()
+        rep.unchanged = sorted(ctx.unchanged)
         _import_all(tx, ctx, db)
+        _record_skips(ctx, plan, ctx.clean_runs)
         _write_ack(ctx, db, tx)
         pending = set(repo.get_setting("rollup_pending") or []) | set(rep.batch_ids)
         repo.set_setting("rollup_pending", sorted(pending))       # cleared once the rollups ran (refresh_after_import)
@@ -458,9 +629,23 @@ def import_export(repo: SQLiteRepository, data: bytes, *, default_ruleset: str |
     return rep
 
 
+def _counts(rep: ImportReport) -> tuple:
+    return (repr(rep.bad_records), repr(rep.missing_time), repr(rep.older_ignored), len(rep.warnings))
+
+
+def _skippable_section(tx: _Atomic, ctx: _Ctx, name: str, fn, *args) -> None:
+    """A section that may be skipped when unchanged (Y1): skipped, or run noting whether it was clean."""
+    if name in ctx.unchanged:
+        ctx.rep.sections[name] = "unchanged"
+        return
+    before = _counts(ctx.rep)
+    tx.section(name, fn, *args)
+    ctx.clean_runs[name] = _counts(ctx.rep) == before
+
+
 def _import_all(tx: _Atomic, ctx: _Ctx, db: dict) -> None:
     repo, rep = ctx.repo, ctx.rep
-    tx.section("items", _import_items, ctx, db)
+    _skippable_section(tx, ctx, "items", _import_items, ctx, db)
     # ── characters (each in its own savepoint) ────────────────────────────
     chars = db.get("characters") or {}
     for key, c in (chars.items() if isinstance(chars, dict) else []):
@@ -475,8 +660,8 @@ def _import_all(tx: _Atomic, ctx: _Ctx, db: dict) -> None:
         if not isinstance(c, dict) or not isinstance(c.get("info"), dict):
             continue
         tx.section(f"character {c['info'].get('name') or key}", _import_one_character, ctx, str(key), c)
-    if isinstance(db.get("itemStats"), dict) and db["itemStats"]:
-        tx.section("itemStats", _import_item_stats, ctx, db)
+    if "itemStats" in ctx.unchanged or isinstance(db.get("itemStats"), dict) and db["itemStats"]:
+        _skippable_section(tx, ctx, "itemStats", _import_item_stats, ctx, db)
     if isinstance(db.get("durations"), (dict, list)) and db["durations"]:    # before deposits: they store the hours
         tx.section("durations", _import_durations, ctx, db)
     if db.get("deposits"):
@@ -598,18 +783,29 @@ def _write_ack(ctx: _Ctx, db: dict, tx: _Atomic) -> None:
         rep.ack = None                                   # an older file than the last one acknowledged: keep that ack
         return
     acks[ctx.account] = {"t": t, "skip": skip}
+    if rep.stat_stubs_unknown:
+        acks[ctx.account]["rs"] = 1                      # item stats stubs this database can't back: resend
     rep.ack = acks[ctx.account]
     repo.set_setting("sv_ack", acks)
+    db_id(repo, create=True)
 
 
 def ack_for_addon(repo) -> dict:
-    """sv_ack as GoldIntelData.ack: {accountKey: {t=, skip={...}}} (older databases stored a number)."""
+    """sv_ack as GoldIntelData.ack: {accountKey: {t=, skip={...}, db=, rs=}} (older databases stored a
+    number). db = this database's id (the addon cuts item stats entries down to stubs only under an ack
+    that names its database, and drops them when the id changes); rs = 1: resend the stubbed item stats.
+    Older addons ignore both."""
     out = {}
+    did = db_id(repo)
     for k, v in (repo.get_setting("sv_ack", {}) or {}).items():
         if isinstance(v, dict) and _int(v.get("t")):
             out[str(k)] = {"t": int(v["t"]), "skip": [str(x) for x in (v.get("skip") or [])][:MAX_SKIP]}
+            if v.get("rs"):
+                out[str(k)]["rs"] = 1
         elif _int(v):
             out[str(k)] = {"t": int(v), "skip": []}
+        if did and str(k) in out:
+            out[str(k)]["db"] = did
     return out
 
 
@@ -751,12 +947,59 @@ def _import_one_character(ctx: _Ctx, key: str, c: dict) -> None:
 def _import_item_stats(ctx: _Ctx, db: dict) -> None:
     """Item stats the game reported per variant (Gear.lua), for Upgrades for you; older saves have none."""
     from ..gear import itemstats
-    ctx.rep.item_stats = itemstats.import_saved(ctx.repo, db["itemStats"], ms=_ms)
+    saved = db["itemStats"]
+    if ctx.rep.schema is not None and ctx.rep.schema >= 3 and isinstance(saved, dict):
+        saved = _without_stubs(ctx, saved, itemstats)
+    # format 3: short stat codes -> the game's own keys (item_link_stats keeps those, as before)
+    ctx.rep.item_stats = itemstats.import_saved(ctx.repo, statcodes.expand_entries(saved), ms=_ms)
     if ctx.rep.item_stats:
         try:
             itemstats.log_check(ctx.repo)
         except Exception:                                   # the check is a report, never an import failure
             log.exception("item stats check failed")
+
+
+DB_ID_SETTING = "db.id"            # this database's random id, written into every ack (GoldIntelData.ack[..].db)
+
+
+def db_id(repo, create: bool = False) -> str | None:
+    """The id that tells the addon which app database acknowledged its data. It lives in the database, so a
+    new database (or another install's) has another one; made at the first import that acknowledges."""
+    v = repo.get_setting(DB_ID_SETTING)
+    if isinstance(v, str) and v:
+        return v
+    if not create:
+        return None
+    import secrets
+    v = secrets.token_hex(8)
+    repo.set_setting(DB_ID_SETTING, v)
+    return v
+
+
+def _without_stubs(ctx: _Ctx, saved: dict, itemstats) -> dict:
+    """Format 3: an entry without `s` is a stub - the addon kept only { t, u } of a reading this app
+    acknowledged. It carries no stats, so it is never imported (a stored row is never replaced or
+    deleted because of one). A stub whose reading this database does NOT have (a new or restored
+    database) is counted: the ack then asks the addon to read and send those items again (rs)."""
+    stubs = [(k, e) for k, e in saved.items() if isinstance(e, dict) and "s" not in e]
+    if not stubs:
+        return saved
+    ctx.rep.stat_stubs = len(stubs)
+    have = {r["item_string"]: r["observed_at"] for r in ctx.repo.query("SELECT item_string, observed_at FROM item_link_stats")}
+    unknown = 0
+    for k, e in stubs:
+        p = itemstats.parse_key(k)
+        t = e.get("t")
+        if p is None or isinstance(t, bool) or not isinstance(t, (int, float)) or not t:
+            continue
+        got = have.get(itemstats.make_key(p["item_id"], p["suffix"] if p["suffix_id"] else None, p["bonus_ids"]))
+        if got is None or got < _ms(t):
+            unknown += 1
+    if unknown:
+        ctx.rep.stat_stubs_unknown = unknown
+        ctx.rep.warnings.append(f"item stats: {unknown} reading(s) the game kept only a stub of are not in this "
+                                "database (new or restored?); the game will read and send them again")
+    return {k: e for k, e in saved.items() if not (isinstance(e, dict) and "s" not in e)}
 
 
 def _import_durations(ctx: _Ctx, db: dict) -> None:

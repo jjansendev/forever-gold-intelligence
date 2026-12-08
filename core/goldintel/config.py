@@ -83,6 +83,7 @@ ENV: dict[str, tuple[str | None, str]] = {
     "GOLDINTEL_ADVISOR_KEEP_DAYS": ("90", "Advisor conversations with a message this recent are kept too (minimum 7)"),
     "GOLDINTEL_BACKUP_KEEP": (None, "backups kept (default: setting backup.keep, else by database size)"),
     "GOLDINTEL_MIGRATE_WITHOUT_BACKUP": (None, "1: a schema change may go ahead when no backup can be made"),
+    "GOLDINTEL_SLOW_QUERY_MS": ("200", "statements at least this long (ms) are counted in the slow-query log (db/health.py)"),
     # updates
     "GOLDINTEL_APP_VERSION": (None, "set by the Windows build: its version (turns on release checks)"),
     "GOLDINTEL_UPDATE_CHANNEL": (None, "release | branch (default: the Settings choice, else release)"),
@@ -97,6 +98,7 @@ ENV: dict[str, tuple[str | None, str]] = {
     "GOLDINTEL_OLLAMA_MODEL": (None, "Ollama model (default: the provider's)"),
     "GOLDINTEL_OLLAMA_CTX": (None, "Ollama context window in tokens (default 16384)"),
     "GOLDINTEL_OLLAMA_THINK": ("0", "1: let the Ollama model think"),
+    "GOLDINTEL_LLM_STREAM": ("1", "0: don't stream the advisor model's answer (the page then shows only its stages)"),
     "GOLDINTEL_NO_CLOUD_LLM": (None, "1: never send data to a cloud model"),
     "GOLDINTEL_NO_KEYCHAIN": (None, "1: don't use the macOS Keychain for secrets"),
 }

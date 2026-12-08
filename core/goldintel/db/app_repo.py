@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import json
+from time import perf_counter as _perf
 from typing import Any, Iterable
 
 from ..models import clean_name
+from . import health as _health
+from . import refcache
 
 # Classic skill-line ids (stable since 1.x). Forever values are confirmed at runtime by the
 # addon, which records the skillLine it actually sees; mismatches raise a data-quality issue.
@@ -45,7 +48,8 @@ def retry_while_paused(conn, fn, *, max_s: float = 1800.0, sleep=None):
 def fetch_dicts(conn, sql: str, params: tuple = ()) -> list[dict]:
     """Rows as dicts, ~30% faster than [dict(sqlite3.Row)] on big results (perf, 2026-12): plain tuples zipped
     with the column names. A result with a repeated column name keeps sqlite3.Row's answer (the first column of
-    that name) by falling back to it."""
+    that name) by falling back to it. Timed as a whole, rows read included, for the slow-query log (db/health.py)."""
+    t = _perf()
     cur = conn.cursor()
     cur.row_factory = None
     cur.execute(sql, params)
@@ -54,6 +58,9 @@ def fetch_dicts(conn, sql: str, params: tuple = ()) -> list[dict]:
         cur.close()
         return [dict(r) for r in conn.execute(sql, params).fetchall()]
     rows = cur.fetchall()
+    ms = (_perf() - t) * 1000
+    if ms >= _health.slow_ms():
+        _health.note(sql, ms)
     return [dict(zip(cols, r)) for r in rows]
 
 
@@ -75,8 +82,14 @@ class AppRepoMixin:
         self.conn.commit()
 
     def profession_id(self, name: str) -> int | None:
+        gen = refcache.generation(self)                 # reference data, cached until the database changes (C1)
+        hit = refcache.get(gen, "profession_id", name)
+        if hit is not refcache.MISSING:
+            return hit
         r = self.one("SELECT profession_id FROM profession WHERE lower(name)=lower(?)", (name,))
-        return r["profession_id"] if r else None
+        pid = r["profession_id"] if r else None
+        refcache.put(gen, "profession_id", name, pid)
+        return pid
 
     # ── settings ────────────────────────────────────────────────────────────
     def get_setting(self, key: str, default: Any = None) -> Any:
@@ -131,10 +144,25 @@ class AppRepoMixin:
         ask = ids if memo is None else [i for i in ids if i not in memo]
         if memo is not None and ask:                    # the scope's other items too, in the same queries
             ask = list(dict.fromkeys(ask + [i for i in self.__dict__.get("_items_want", ()) if i not in memo]))
+        gen = refcache.generation(self) if ask else None   # item rows, cached until the database changes (C1)
         for i in range(0, len(ask), 500):
             chunk = ask[i:i + 500]
-            for r in self.query(f"SELECT * FROM item WHERE item_id IN ({','.join('?' * len(chunk))})", chunk):
-                out[r["item_id"]] = r
+            got: dict[int, dict | None] = {}
+            need = []
+            for x in chunk:
+                hit = refcache.get(gen, "item", x)
+                if hit is refcache.MISSING:
+                    need.append(x)
+                else:
+                    got[x] = hit
+            if need:
+                fresh = {r["item_id"]: r for r in self.query(
+                    f"SELECT * FROM item WHERE item_id IN ({','.join('?' * len(need))})", need)}
+                refcache.put_many(gen, "item", {x: (dict(fresh[x]) if x in fresh else None) for x in need})
+                got.update({x: fresh.get(x) for x in need})
+            # as one query per chunk gave them: by id within the chunk, each caller its own dicts
+            for x in sorted(k for k, v in got.items() if v is not None):
+                out[x] = dict(got[x])  # type: ignore[arg-type]
         if memo is None:
             return out
         for i in ask:
@@ -247,6 +275,15 @@ class AppRepoMixin:
                               [(recipe_id, i, a, b) for i, a, b in outputs])
 
     def recipes(self, profession_id: int | None = None) -> list:
+        gen = refcache.generation(self)                 # cached until the database changes (C1)
+        hit = refcache.get(gen, "recipes", profession_id)
+        if hit is not refcache.MISSING:
+            return list(hit)
+        result = self._recipes(profession_id)
+        refcache.put(gen, "recipes", profession_id, tuple(result))
+        return result
+
+    def _recipes(self, profession_id: int | None = None) -> list:
         from ..models import Output, Reagent, Recipe
         rows = self.query("SELECT r.*, p.name AS profession FROM recipe r JOIN profession p USING (profession_id)"
                           + (" WHERE r.profession_id=?" if profession_id else "") + " ORDER BY r.recipe_id",
@@ -274,7 +311,17 @@ class AppRepoMixin:
                           (npc_id, item_id, price, unit_qty, int(limited), observed_at, source))
 
     def vendor_buy_prices(self) -> dict[int, tuple[int, str, int]]:
-        """Cheapest *unlimited* vendor price per unit, latest observation per vendor/item."""
+        """Cheapest *unlimited* vendor price per unit, latest observation per vendor/item (cached until the
+        database changes, C1)."""
+        gen = refcache.generation(self)
+        hit = refcache.get(gen, "vendor_buy_prices", None)
+        if hit is not refcache.MISSING:
+            return dict(hit)
+        best = self._vendor_buy_prices()
+        refcache.put(gen, "vendor_buy_prices", None, dict(best))
+        return best
+
+    def _vendor_buy_prices(self) -> dict[int, tuple[int, str, int]]:
         rows = self.query(
             """SELECT vp.item_id, vp.price, vp.unit_qty, vp.source, vp.observed_at FROM vendor_price vp
                JOIN (SELECT npc_id, item_id, MAX(observed_at) t FROM vendor_price GROUP BY npc_id, item_id) m
