@@ -154,6 +154,29 @@ def _health_ok(r):
     return True
 
 
+def _has_dbstat() -> bool:
+    """dbstat is a compile-time option of SQLite: python.org's Windows build has none (found by the 0.18.0
+    Windows build), so the size tables are empty there and the page says so."""
+    import sqlite3
+    c = sqlite3.connect(":memory:")
+    try:
+        c.execute("SELECT 1 FROM dbstat LIMIT 1").fetchall()
+        return True
+    except sqlite3.Error:
+        return False
+    finally:
+        c.close()
+
+
+def _health_full_ok(r):
+    assert r["plans"]["all"], r["plans"]
+    if _has_dbstat():
+        assert any(t["name"] == "auction_observation" for t in r["tables"]) and r["indexes"], (r["tables"], r["indexes"])
+    else:
+        assert r["tables"] == [] and r["indexes"] == [], (r["tables"], r["indexes"])
+    return True
+
+
 CASES = [
     # read pages
     ("GET", "/api/status", {}, None, 200, lambda r, e: r["default_market"] == HORDE),
@@ -254,8 +277,7 @@ CASES = [
     ("GET", "/api/db-compact", {}, None, 200,
      lambda r, e: r["requested"] is False and r["size_mb"] >= 0 and r["disk_free_mb"] is not None and "old_index" in r),
     ("GET", "/api/db/health", {}, None, 200, lambda r, e: _health_ok(r)),
-    ("GET", "/api/db/health", {"full": "1"}, None, 200,
-     lambda r, e: any(t["name"] == "auction_observation" for t in r["tables"]) and r["indexes"] and r["plans"]["all"]),
+    ("GET", "/api/db/health", {"full": "1"}, None, 200, lambda r, e: _health_full_ok(r)),
     ("GET", "/api/advisor/status", {}, None, 200, None),
     ("GET", "/api/advisor/history", {"conversation_id": "x"}, None, 200, None),
     ("GET", "/api/meta", {}, None, 200, lambda r, e: "balanced" in r["strategies"]),
