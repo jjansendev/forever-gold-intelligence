@@ -20,7 +20,7 @@ table by `tools/gen_api_docs.py` (CI checks it is current), so it is the complet
 | GET | `/api/status` | — | counts, markets, latest batch per source, addon diagnostics, data-quality issues, attribution, `sample_data` flag |
 | GET | `/api/markets` | — | market rows (`provisional` flag) |
 | GET | `/api/overview` | `market` | total gold, daily/weekly/monthly net, best farm/craft/flip, alerts fired, 7-day movers, profession performance |
-| GET | `/api/items` | `market, q, limit` | items with current value, 30d avg, 7d trend, supply, demand estimate, confidence, flags, `observed_at` |
+| GET | `/api/items` | `market, q, limit` (max 500), `offset` (pages through the house, most listed first) | items with current value, 30d avg, 7d trend, supply, demand estimate, confidence, flags, `observed_at` |
 | GET | `/api/items/{item_key}` | `market, days` | full analysis, daily history, current listings, snapshots, held units, signal |
 | GET | `/api/flips` | `market, strategy` (`conservative`, `balanced`, `aggressive`, `commodity`, `rare`, `long_term`) | opportunities (with explanation and assumptions), signals, fees used |
 | POST | `/api/capital-plan` | `{bankroll, reserve, max_total?, max_per_item?, max_per_item_pct?, min_profit?, min_roi?, risk_tolerance, strategy, include_demoted?}` | allocations and summary (rows from rules the Scorecard demoted only with `include_demoted: true`; `summary.demoted_skipped` counts them) |
@@ -116,7 +116,7 @@ interrupted after 10 minutes; `result.started` is false when one is already runn
 | GET | `/api/version` | version | Cheap fingerprints the dashboard polls. |
 | GET | `/api/markets` | lambda | `s.markets()` |
 | GET | `/api/overview` | lambda | `s.overview(self.market(s, q))` |
-| GET | `/api/items` | lambda | `s.search_items(self.market(s, q, True), q.get("q", ""), self._limit(q))` |
+| GET | `/api/items` | lambda | `s.search_items(self.market(s, q, True), q.get("q", ""), self._limit(q), max(0, _int(q, "offset", 0) or 0))` |
 | GET | `/api/items/{key}` | lambda | `s.item_detail(self.market(s, q, True), key, _int(q, "days", 60))` |
 | GET | `/api/items/{key}/signals` | lambda | `s.item_signals(self.market(s, q, True), key)` |
 | GET | `/api/items/{key}/hours` | item_hours |  |

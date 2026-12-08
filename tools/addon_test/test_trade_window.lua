@@ -215,7 +215,7 @@ function T.gb134_one_undercut_count(ns)
   expect(u == 1 and m == 1, "1 undercut, 1 matched: " .. u .. ", " .. m)
   ns.toggleUI("Home")
   expectEq(strip(GoldIntelFrame.badges.under.label:GetText()), "Undercut 2")
-  local home = ns.shell.page("Home").stats[5]
+  local home = ns.shell.page("Home").tile.undercut
   local txt = strip(home.value and home.value:GetText() or home.big and home.big:GetText() or "")
   expect(txt == "" or txt:find("^2 items"), "Home says the same: " .. txt)
 end

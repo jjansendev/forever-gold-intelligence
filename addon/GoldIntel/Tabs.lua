@@ -207,7 +207,7 @@ function T.header(parent)
     if not (self.text.cut or (self.stale and overflow(self.banner, self:GetWidth()))) then return end
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
     GameTooltip:AddLine(self.plain or "", 1, 1, 1, true)
-    if self.stale then GameTooltip:AddLine(self.banner:GetText() or "", 0.96, 0.66, 0.26, true) end
+    if self.stale then GameTooltip:AddLine(self.banner:GetText() or "", C.warn[1], C.warn[2], C.warn[3], true) end
     GameTooltip:Show()
   end)
   h:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -236,7 +236,8 @@ end
 --                min (narrowest width before the column is dropped; default its width, 90 for the flexible one),
 --                prio (which columns stay when the table is narrow: higher stays longer; default 100 - position),
 --                keep (never dropped), short = fn(row, sec) (a shorter text when the full one doesn't fit,
---                e.g. 13.4g for money) } ... }; text defaults to row[key]
+--                e.g. 13.4g for money), draw = fn(row, sec) -> text, short (what the cell shows instead of
+--                its value: a profit with its sign and colour) } ... }; text defaults to row[key]
 --   rowH, empty (text when there are no rows), filter (false: no filter box), placeholder
 --   item     fn(row) -> item id for the icon, item tooltip and quality colour (default row.item)
 --   trust    true: the trust lines in the tooltip (default true)
@@ -331,7 +332,7 @@ function T.moneyShort(c, plainText)
   if c >= 9950 then
     local g = c / 10000
     local t = g >= 100 and tostring(math.floor(g + 0.5)) or (string.gsub(string.format("%.1f", g), "%.0$", ""))
-    return plainText and (sign .. t .. "g") or (sign .. "|cffffd700" .. t .. "g|r")
+    return plainText and (sign .. t .. "g") or (sign .. "|cffffd700" .. t .. "g|r")      -- the game's coin colours
   elseif c >= 100 then
     local s = math.floor(c / 100 + 0.5)
     return plainText and (sign .. s .. "s") or (sign .. "|cffc7c7cf" .. s .. "s|r")
@@ -425,7 +426,7 @@ function T.table(parent, opts)
   tb.empty:SetPoint("LEFT", 12, 0)
   tb.empty:SetPoint("RIGHT", -12, 0)
   tb.thumb = tb.body:CreateTexture(nil, "OVERLAY")
-  ui.paint(tb.thumb, { 1, 1, 1, 0.18 })
+  ui.paint(tb.thumb, C.thumb)
   tb.thumb:SetWidth(3)
   tb.lines = {}
 
@@ -532,7 +533,7 @@ function T.table(parent, opts)
     r:SetPoint("TOPRIGHT", -6, -(i - 1) * rowH)
     r.stripe = r:CreateTexture(nil, "BACKGROUND")
     r.stripe:SetAllPoints()
-    ui.paint(r.stripe, (i % 2 == 0) and C.stripe or { 0, 0, 0, 0 })
+    ui.paint(r.stripe, (i % 2 == 0) and C.stripe or C.clear)
     r.hl = r:CreateTexture(nil, "HIGHLIGHT")
     r.hl:SetAllPoints()
     ui.paint(r.hl, C.hover)
@@ -611,17 +612,21 @@ function T.table(parent, opts)
 
   -- a cell's text; a value too wide for its column tries the column's short form (money: 13.4g), and
   -- either way the whole value goes to the row tooltip
+  -- A column's draw(row, sec) -> text, short text is what the cell shows instead of its value when it
+  -- returns one: profit and return columns draw the value with its sign in the profit / loss colour
+  -- (ui.signed). The value itself (text: sorting, the filter, Snapshot) stays the plain number.
   local function fillCell(r, j, c, d, sec, w)
     local fs = r.cells[j]
     local text = cellText(c, d, sec)
-    fs:SetText(text)
+    local drawn, dshort
+    if c.draw and text ~= "" then drawn, dshort = c.draw(d, sec) end
+    fs:SetText(drawn or text)
     r.full[j] = nil
     if text ~= "" and overflow(fs, w) then
-      r.full[j] = text
-      if c.short then
-        local s = c.short(d, sec)
-        if s and s ~= "" then fs:SetText(s) end
-      end
+      r.full[j] = drawn or text
+      local s = dshort
+      if not s and not drawn and c.short then s = c.short(d, sec) end
+      if s and s ~= "" then fs:SetText(s) end
     end
   end
 
@@ -753,6 +758,19 @@ function T.col.money(key, label, width, prio)
   return { key = key, label = label, width = width or 70, min = 46, align = "RIGHT", prio = prio,
            text = function(r) local v = tonumber(r[key]); return v and ns.money(v) or "" end,
            short = function(r) local v = tonumber(r[key]); return v and T.moneyShort(v) or nil end }
+end
+-- a profit or loss: the same value, drawn with its sign in the profit / loss colour ("+1g 20s", "-45s")
+function T.signedDraw(get)
+  return function(r)
+    local v = tonumber(get(r))
+    if not v then return nil end
+    return ui.signed(v), ui.signed(v, true)
+  end
+end
+function T.col.profit(key, label, width, prio)
+  local c = T.col.money(key, label, width, prio)
+  c.draw = T.signedDraw(function(r) return r[key] end)
+  return c
 end
 function T.col.number(key, label, width, prio)
   return { key = key, label = label, width = width or 44, align = "RIGHT", prio = prio }

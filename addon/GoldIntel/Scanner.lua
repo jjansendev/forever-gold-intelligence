@@ -88,7 +88,7 @@ function ns.storeScan(sc)
   if dropped > 0 then
     local e = db.account.evicted or { n = 0, rows = 0 }
     db.account.evicted = { n = (e.n or 0) + dropped, rows = (e.rows or 0) + rows, t = ns.now() }
-    ns.print(string.format("|cffff8040Stored scans are over %d MB: dropped the %d oldest (%d listings) that the app had not imported yet.|r Save (/reload) with the app running to keep every scan.",
+    ns.print(string.format(ns.col("warn") .. "Stored scans are over %d MB: dropped the %d oldest (%d listings) that the app had not imported yet.|r Save (/reload) with the app running to keep every scan.",
       math.floor(cap / 1048576), dropped, rows))
   end
   return dropped

@@ -1,6 +1,8 @@
 -- The Gold Intel window: one place for everything.
---   header      title, what/where, compact and close buttons
---   badges      gold, this session, sold today, listed, undercut, cart, data age (click to jump)
+--   header      title, character, gold, this house's data age (fresh / ageing / stale), what's waiting to be
+--               saved, compact and close buttons: one line
+--   badges      this session, sold today, listed, undercut, cart (click to jump)
+--   detail      a row's plan and numbers with its actions (Add to cart, Search), above the action bar
 --   sidebar     Home, Buy, Cart, Sell, My auctions, Snipe, Scan, Farm, Route, Settings
 --   page        Home/Scan/Farm/Route/Settings come from UI.lua; the AH lists from AHPanel.lua,
 --               with search, filter chips, sorting, hover cards and a right-click menu
@@ -20,6 +22,7 @@ local W, H = 700, 500                      -- the default size; yours is remembe
 local MIN_W = 600
 local NAV_W, NAV_MINI = 122, 38
 local HEAD, BADGES, BAR = 29, 26, 64
+local DETAIL_H = 90                         -- the detail panel (Sh.showDetail), when it is open
 
 local NAV = {
   { key = "Home", label = "Home", icon = "Interface\\Icons\\INV_Misc_Coin_01" },
@@ -233,10 +236,13 @@ local function decorate(rows)
       r.tip[#r.tip + 1] = ui.hex(C.warn) .. "Not searched: " .. lr.text .. "|r"
     end
     if r.header then r.icon = false end
+    local tr = r.trade                   -- a trade row's number columns (AHPanel.lua tradeOf)
+    if tr and not r.cells then r.cells = Sh.tradeCells(tr.buy, tr.sell, tr.profit, tr.cost, tr.t) end
     -- the clicked row's search: searching…, then what the AH answered (A.searchBadge)
     if r.id and not r.header and not r.pin and A.searchBadge then
       local sb = A.searchBadge(r.id)
       if sb then
+        r.status = sb                    -- beside the name when the list shows number columns
         r.right = sb .. (r.right and r.right ~= "" and ("  " .. r.right) or "")
         r.tip = r.tip or {}
         r.tip[#r.tip + 1] = "Searched: " .. (sb:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) .. ". The results are read here; Blizzard's AH window doesn't list an addon's search."
@@ -264,6 +270,37 @@ local function decorate(rows)
     end
   end
   return rows
+end
+
+-- ── number columns of the trade lists ──────────────────────────────────────
+-- The app's order: item, buy, sell, profit, return, confidence, data age. Right-aligned; the narrow window
+-- drops them from the lowest prio up (age, confidence, return, sell, buy): profit stays, and the row's
+-- tooltip has everything.
+Sh.TRADE_COLUMNS = {
+  { key = "buy", label = "Buy", width = 68, prio = 50 }, { key = "sell", label = "Sell", width = 68, prio = 40 },
+  { key = "profit", label = "Profit", width = 76, prio = 90 }, { key = "roi", label = "ROI", width = 42, prio = 30 },
+  { key = "conf", label = "Conf", width = 36, prio = 20 }, { key = "age", label = "Age", width = 30, prio = 10 },
+}
+-- the Home board (every strategy): what it costs, what it makes, how fast, how sure
+Sh.BOARD_COLUMNS = {
+  { key = "buy", label = "Buy", width = 68, prio = 40 }, { key = "profit", label = "Profit", width = 76, prio = 80 },
+  { key = "day", label = "Per day", width = 76, prio = 90 }, { key = "days", label = "Days", width = 36, prio = 30 },
+  { key = "conf", label = "Conf", width = 36, prio = 20 },
+}
+-- A row's cells for those columns. buy / sell: copper each; profit: copper for the whole trade; cost: what
+-- the trade ties up (for the return); t: the row's trust (D.rowTrust) for confidence and age.
+function Sh.tradeCells(buy, sell, profit, cost, t)
+  local cells = {}
+  if buy and buy > 0 then cells.buy = { ns.money(buy), ns.tabs.moneyShort(buy) } end
+  if sell and sell > 0 then cells.sell = { ns.money(sell), ns.tabs.moneyShort(sell) } end
+  if profit then cells.profit = { ui.signed(profit), ui.signed(profit, true) } end
+  if profit and cost and cost > 0 then cells.roi = ui.signedPct(profit / cost) end
+  if t then
+    local _, _, col = ns.trustBadge(t)
+    if t.conf then cells.conf = (col or "") .. math.floor(t.conf * 100 + 0.5) .. "%|r" end
+    if t.age then cells.age = ui.hex(ui.freshness(t.age)) .. ns.shortAge(t.age) .. "|r" end
+  end
+  return cells
 end
 
 -- ── right-click menu on a list row ─────────────────────────────────────────
@@ -358,6 +395,7 @@ local function buildListPage(p, nav)
   p.hint:SetPoint("RIGHT", p.sort, "LEFT", -8, 0)
   p.hint:SetWordWrap(false)
   p.list = ui.list(p, 26, { quality = true, hint = "Click: search the AH   Right-click: more",
+    columns = (nav.key == "Buy") or nil,          -- Deals, Flips, Vendor: the app's number columns
     onClick = function(d, mouse, row)
       if d.hit then return ns.sniperTake(d.hit) end
       if not d.id then return end
@@ -460,7 +498,8 @@ local function refreshListPage(p, nav)
   -- pinned notes (the "Fit to your gold" line) aren't rows: an emptied cart showed the filters' message (TAB-GAMEA-008)
   for _, r in ipairs(rows) do if not r.header and not r.pin then shown = shown + 1 end end
   for _, r in ipairs(all) do if not r.header and not r.pin then total = total + 1 end end
-  p.hint:SetText(((A.subText and A.subText(name)) or A.SUB[name] or "") .. (shown < total and (ui.hex(C.gold) .. "   showing " .. shown .. " of " .. total .. "|r") or ""))
+  p.hint:SetText(((A.subText and A.subText(name)) or A.SUB[name] or "") .. (shown < total and (ui.hex(C.info) .. "   showing " .. shown .. " of " .. total .. "|r") or ""))
+  if p.list.head then p.list:SetColumns(Sh.TRADE_COLUMNS) end
   p.list:SetRows(rows, p.lastName == name)
   p.lastName = name
   p.list:SetEmptyText(total > 0 and "Nothing matches the search or filters." or A.emptyText(name))
@@ -564,10 +603,52 @@ local function auctionsListed()
   return n
 end
 
+-- the header's fields (one line): character, gold, the data age of the house you stand at, and what is
+-- waiting to be saved. Sh.headerState() is the same as data (tests, other pages).
+local HOUSE_NAME = { horde = "Horde", alliance = "Alliance", neutral = "Neutral" }
+function Sh.headerState()
+  local c = ns.char()
+  local kind = D.currentKind()
+  local ok = D.ok()
+  local age = ok and D.age(kind) or nil
+  local noCur = ok and D.noCurrentScan(kind) or false
+  local uv = ok and D.unverified(kind) or nil
+  local col, word = ui.freshness(age, noCur)
+  if uv and col == C.good then col = C.warn end
+  local n, what = ns.dirtySummary()
+  return { name = c and c.info and c.info.name or (UnitName and UnitName("player")) or "", level = c and c.info and c.info.level,
+           money = GetMoney and GetMoney() or 0, kind = kind, house = HOUSE_NAME[kind] or kind, age = age, fresh = word,
+           color = col, notCurrent = noCur, unverified = uv, pending = n, what = what, readOnly = ns.readOnly and true or false }
+end
+
+local function refreshHeader()
+  local b = win.badges
+  local h = Sh.headerState()
+  win.subtitle:SetText(h.name)
+  b.gold:Set(ns.money(h.money), C.gold, "Gold on " .. (h.name ~= "" and h.name or "this character") .. (h.level and (", level " .. tostring(h.level)) or ""))
+  b.data:Set(h.age and (h.house .. " " .. ns.ago(h.age) .. (h.notCurrent and " · not current" or "") .. (h.unverified and " · unverified" or ""))
+      or (h.house .. ": no prices"), h.color,
+    "Prices for the " .. h.house .. " Auction House: " .. (h.age and (h.fresh .. ", scanned " .. ns.ago(h.age)) or "none in the app's data yet")
+    .. ". Over 12 h old: no current prices (the app values from medians). Save now (or /reload) loads newer ones."
+    .. (h.unverified and (" Unverified: these prices are Blizzard house " .. h.unverified .. ", not yet matched to your auction house (scan here once so the app can match it).") or "")
+    .. " Click: Settings.")
+  if h.readOnly then
+    b.sync:Set("Read-only", C.bad, "Your saved data is from a newer Gold Intel: nothing from this session is saved. Update the addon.")
+  elseif h.pending > 0 then
+    b.sync:Set("Unsaved " .. h.pending, C.warn, "Waiting to be saved: " .. h.what .. ". Save now (or /reload) writes it for the app. Click: Save now.")
+  else
+    b.sync:Set("Saved", C.muted, "Everything is saved: nothing new since your last save. Click: Save now (loads the app's newest prices).")
+  end
+  Sh.fitHeader()
+end
+
+-- in the header line, and in the strip under it (most important first: the ones that don't fit are hidden)
+Sh.HEADER = { gold = true, data = true, sync = true }
+Sh.STRIP = { "update", "session", "sold", "listed", "under", "cart" }
 local function refreshBadges()
   local b = win.badges
+  refreshHeader()
   local money = GetMoney and GetMoney() or 0
-  b.gold:Set(ns.money(money), C.gold, "Gold on this character")
   local delta = Sh.loginMoney and (money - Sh.loginMoney) or 0
   b.session:Set("Session " .. (delta >= 0 and "+" or "-") .. ns.money(math.abs(delta)), delta > 0 and C.good or delta < 0 and C.bad or C.muted,
     "Gold gained or spent since you logged in (sales, purchases, loot, repairs: everything).")
@@ -592,14 +673,7 @@ local function refreshBadges()
   b.cart:Set(left > 0 and ("Cart " .. left .. (here > 0 and here < left and (" (" .. here .. " here)") or "")) or "", C.text, "Click: your cart")
   local upd = ns.addonUpdateNote and ns.addonUpdateNote()
   b.update:Set(upd and upd.short or "", C.warn, upd and upd.long)
-  local age = D.ok() and D.age(D.currentKind())
-  local noCur = D.ok() and D.noCurrentScan(D.currentKind())
-  local uv = D.ok() and D.unverified(D.currentKind())
-  b.data:Set(age and ("Prices " .. ns.ago(age) .. (noCur and " (not current)" or "") .. (uv and " (unverified house)" or "")) or "No prices",
-    (not age or age > 6 * 3600 or noCur or uv) and C.warn or C.muted,
-    "The newest scan of this house in the app's data. Over 12 h old: no current prices (the app values from medians). Save now (or /reload) loads newer ones."
-    .. (uv and (" Unverified: these prices are Blizzard house " .. uv .. ", not yet matched to your auction house (scan here once so the app can match it).") or ""))
-  for _, k in ipairs({ "update", "gold", "session", "sold", "listed", "under", "cart", "data" }) do b[k].wanted = b[k]:IsShown() end
+  for _, k in ipairs(Sh.STRIP) do b[k].wanted = b[k]:IsShown() end
   Sh.fitBadges()
 end
 
@@ -635,7 +709,7 @@ local function fitBadges()
   local b = win.badges
   local room = (win.badgeStrip:GetWidth() or 0) - 16
   local used, prev = 0, nil
-  for _, k in ipairs({ "update", "gold", "session", "sold", "listed", "under", "cart", "data" }) do
+  for _, k in ipairs(Sh.STRIP) do
     local x = b[k]
     x:ClearAllPoints()
     if x.wanted then
@@ -653,6 +727,18 @@ local function fitBadges()
 end
 Sh.fitBadges = function() if win then fitBadges() end end
 
+-- the header line: gold, data age and sync sit at the right (before the compact button) and always show;
+-- the character's name takes what is left after the title and is hidden when there is no room for it
+local function fitHeader()
+  local b = win.badges
+  local w = win.header:GetWidth() or 0
+  local used = (win.title:GetStringWidth() or 0) + 10 + 56 + 6
+  for _, k in ipairs({ "gold", "data", "sync" }) do used = used + (b[k]:GetWidth() or 0) + 4 end
+  local nameW = win.subtitle:GetStringWidth() or 0
+  win.subtitle:SetShown(w <= 1 or w - used - 16 >= math.min(nameW, 40))
+end
+Sh.fitHeader = function() if win then fitHeader() end end
+
 -- the window background's opacity: yours, never under ALPHA_MIN so nothing behind (the quest tracker)
 -- reads through the text (GB-159; a value saved by an older version is clamped too)
 Sh.ALPHA_MIN = 0.85
@@ -667,10 +753,19 @@ local function layout()
   win.nav:SetWidth(navW)
   for _, b in ipairs(win.nav.buttons) do b.label:SetShown(not u.navMini) end
   win.navToggle.label:SetText(u.navMini and ">>" or "<<")
+  local compact = u.compact or (Sh.autoCompact and true or false)
+  -- the detail panel sits between the page and the action bar; the page ends above it (nothing overlaps)
+  local det = win.detail
+  if det and compact and det:IsShown() then det:Hide() end
+  local dh = (det and det:IsShown()) and (DETAIL_H + 6) or 0
+  if det then
+    det:ClearAllPoints()
+    det:SetPoint("BOTTOMLEFT", navW + 12, BAR + 6)
+    det:SetPoint("BOTTOMRIGHT", -10, BAR + 6)
+  end
   win.content:ClearAllPoints()
   win.content:SetPoint("TOPLEFT", navW + 12, -(HEAD + BADGES + 8))
-  win.content:SetPoint("BOTTOMRIGHT", -10, BAR + 6)
-  local compact = u.compact or (Sh.autoCompact and true or false)
+  win.content:SetPoint("BOTTOMRIGHT", -10, BAR + 6 + dh)
   win.nav:SetShown(not compact)
   win.content:SetShown(not compact)
   local w, h = Sh.size()
@@ -691,7 +786,8 @@ local function setNavSelected()
   for _, b in ipairs(win.nav.buttons) do
     local on = b.key == cur
     b.sel:SetShown(on)
-    local c = on and C.gold or C.text
+    b.active = on
+    local c = on and C.text or C.muted          -- the active page: bright, on a raised row with a gold edge
     b.label:SetTextColor(c[1], c[2], c[3])
     b.icon:SetDesaturated(not on and BY[b.key].ah and not ns.scan.ahOpen or false)
   end
@@ -743,9 +839,7 @@ local function refresh()
   bar.status:SetText(status or "")
   bar.progress:SetShown(prog ~= nil)
   bar.progress:SetProgress(prog or 0)
-  local c = ns.char()
-  local here = D.currentKind()
-  win.subtitle:SetText((c and c.info and c.info.name or "") .. "  ·  " .. (ns.scan.ahOpen and ((here == "neutral" and "Neutral" or (here:sub(1, 1):upper() .. here:sub(2))) .. " AH") or (BY[cur].label)))
+  Sh.refreshDetail()
   setNavSelected()
 end
 Sh.refresh = ns.timed("Gold Intel window refresh", function(...)
@@ -782,6 +876,153 @@ function Sh.tick()
   Sh.ticks = (Sh.ticks or 0) + 1
 end
 
+-- ── detail panel ───────────────────────────────────────────────────────────
+-- A row's plan and numbers inside the window, above the action bar (instead of a line in chat):
+--   Sh.showDetail{ page = the page the row is on (nil: the one on screen),
+--                  id = itemID (icon, quality colour), title, tag (the strategy: "Flip"),
+--                  lines = { { label, value }, ... } (the numbers, one line), plan = text,
+--                  cart = { id, q, max, at, group, sell, to } or nil (Add to cart: ns.cartAddLocal, no AH request),
+--                  search = { id, max, want } or nil (Search: one AH search, this button's own press),
+--                  searchWhy = why Search is off when it isn't the closed AH (bought at another house...) }
+-- returns true when the panel is on screen (false: the window or its page isn't shown; the caller prints).
+-- Search is one hardware press for one request (Press.lua), exactly as a row click; nothing here chains
+-- a second action. It belongs to the page it was opened on: leaving the page closes it.
+local function buildDetail()
+  local d = CreateFrame("Frame", nil, win)
+  d:SetHeight(DETAIL_H)
+  d:EnableMouse(true)
+  local bg = d:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints()
+  ui.paint(bg, C.panel)
+  for _, side in ipairs({ "TOP", "BOTTOM" }) do
+    local t = d:CreateTexture(nil, "BORDER")
+    ui.paint(t, C.border)
+    t:SetPoint(side .. "LEFT")
+    t:SetPoint(side .. "RIGHT")
+    t:SetHeight(1)
+  end
+  local mark = d:CreateTexture(nil, "ARTWORK")          -- the selection's gold edge, as on the sidebar
+  ui.paint(mark, C.gold)
+  mark:SetPoint("TOPLEFT")
+  mark:SetPoint("BOTTOMLEFT")
+  mark:SetWidth(2)
+  d.icon = d:CreateTexture(nil, "ARTWORK")
+  d.icon:SetSize(20, 20)
+  d.icon:SetPoint("TOPLEFT", 10, -7)
+  d.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  d.close = ui.button(d, "x", 22, 20, "ghost")
+  d.close:SetPoint("TOPRIGHT", -4, -7)                   -- level with the icon and the title
+  d.close:SetTip("Close", "Hide these details.")
+  d.close:SetScript("OnClick", function() Sh.hideDetail() end)
+  d.title = ui.text(d, "normal", C.text)
+  d.title:SetPoint("LEFT", d.icon, "RIGHT", 8, 0)
+  d.title:SetPoint("RIGHT", d.close, "LEFT", -8, 0)
+  d.title:SetWordWrap(false)
+  d.figures = ui.text(d, "small", C.text)
+  d.figures:SetPoint("TOPLEFT", 10, -32)
+  d.figures:SetPoint("TOPRIGHT", -10, -32)
+  d.figures:SetWordWrap(false)
+  -- Search: one press, one AH search (the row's item, limit and quantity)
+  d.search = ui.button(d, "Search", 84, 22, "primary")
+  d.search:SetPoint("BOTTOMRIGHT", -8, 8)
+  d.search:SetScript("OnClick", ns.pressed(function(self)
+    local sp = d.spec and d.spec.search
+    if not sp or not self.enabled then return end
+    local ok, why = A.search(sp.id, sp.max, sp.want)
+    if ok and ns.sell then ns.sell.message = nil end         -- refused: the refusal stays on the bar (GB-003)
+    Sh.refreshSoon()
+    return ok, why
+  end))
+  -- Add to cart: the in-game cart (no AH request, so not a press)
+  d.cart = ui.button(d, "Add to cart", 94, 22)
+  d.cart:SetPoint("RIGHT", d.search, "LEFT", -6, 0)
+  d.cart:SetScript("OnClick", function(self)
+    local c = d.spec and d.spec.cart
+    if not c or not self.enabled then return end
+    ns.cartAddLocal(c.id, c.q, c.max, c.at, c.group, c.sell, c.to)
+    Sh.refreshSoon()
+  end)
+  d.plan = ui.text(d, "small", C.muted)
+  d.plan:SetHeight(30)                                   -- two lines; longer plans end in "..." (whole on hover)
+  d.plan:SetJustifyV("TOP")
+  if d.plan.SetMaxLines then d.plan:SetMaxLines(2) end
+  d:SetScript("OnEnter", function(self)
+    local sp = self.spec
+    if not sp then return end
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine(sp.title or "")
+    for _, l in ipairs(sp.lines or {}) do GameTooltip:AddDoubleLine(l[1], l[2], C.muted[1], C.muted[2], C.muted[3], 1, 1, 1) end
+    if sp.plan and sp.plan ~= "" then GameTooltip:AddLine(sp.plan, 1, 1, 1, true) end
+    GameTooltip:Show()
+  end)
+  d:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  d:Hide()
+  win.detail = d
+  return d
+end
+
+function Sh.refreshDetail()
+  local d = win and win.detail
+  if not d or not d:IsShown() or not d.spec then return end
+  local sp = d.spec
+  local ah = ns.scan.ahOpen and true or false
+  local showSearch = sp.search ~= nil or sp.searchWhy ~= nil
+  d.cart:SetShown(sp.cart ~= nil)
+  d.search:SetShown(showSearch)
+  -- the buttons sit at the bottom right; the plan text ends before whichever are shown
+  d.cart:ClearAllPoints()
+  if showSearch then d.cart:SetPoint("RIGHT", d.search, "LEFT", -6, 0) else d.cart:SetPoint("BOTTOMRIGHT", -8, 8) end
+  d.plan:ClearAllPoints()
+  d.plan:SetPoint("TOPLEFT", 10, -50)
+  d.plan:SetPoint("TOPRIGHT", d, "TOPRIGHT", -(10 + (showSearch and 90 or 0) + (sp.cart and 100 or 0)), -50)
+  d.search:SetEnabled(sp.search ~= nil and ah)
+  d.search:SetTip("Search the Auction House", sp.search == nil and sp.searchWhy
+    or (ah and "One search for this item with its price limit and quantity. Then the action bar's Buy buys under the limit (one press each)."
+        or "Open the Auction House first."))
+  if sp.cart then
+    local have = ns.cartLineFor and ns.cartLineFor(sp.cart.id, sp.cart.at or D.currentKind())
+    d.cart:SetText(have and "In cart" or "Add to cart")
+    d.cart:SetTip(have and "In your cart" or "Add to cart",
+      have and "This item is already in your cart for that house. Click to set the line to this trade's quantity and limit."
+        or "Add this trade's quantity and price limit to your cart for the house you buy it at. It goes to the app with your next save.")
+  end
+end
+
+function Sh.showDetail(spec)
+  if type(spec) ~= "table" or not win or not win:IsShown() then return false end
+  if S().compact or Sh.autoCompact then return false end           -- only the badges and the bar show
+  local pg = pages[cur]
+  if not pg or not pg:IsShown() or (spec.page and spec.page ~= cur) then return false end     -- the row's page isn't on screen
+  local d = win.detail or buildDetail()
+  d.spec, d.page = spec, cur
+  d.icon:SetTexture(spec.icon or ui.itemIcon(spec.id))
+  local q = spec.id and ui.qualityColor(ns.itemQuality(spec.id)) or C.text
+  d.title:SetTextColor(q[1], q[2], q[3])
+  d.title:SetText((spec.tag and spec.tag ~= "" and (ui.hex(C.muted) .. spec.tag .. "|r  ") or "") .. tostring(spec.title or ""))
+  local parts = {}
+  for _, l in ipairs(spec.lines or {}) do parts[#parts + 1] = ui.hex(C.muted) .. tostring(l[1]) .. "|r " .. tostring(l[2]) end
+  d.figures:SetText(table.concat(parts, "    "))
+  d.plan:SetText(tostring(spec.plan or ""))
+  local was = d:IsShown()
+  d:Show()
+  if not was then
+    layout()
+    refresh()                     -- the page makes room (Home folds its tiles away while the panel is open)
+  end
+  Sh.refreshDetail()
+  return true
+end
+function Sh.hideDetail()
+  local d = win and win.detail
+  if not d or not d:IsShown() then return end
+  d:Hide()
+  d.spec = nil
+  layout()
+  refresh()
+end
+-- the spec on screen (nil: closed)
+function Sh.detail() local d = win and win.detail; return d and d:IsShown() and d.spec or nil end
+
 -- ── pages ──────────────────────────────────────────────────────────────────
 function Sh.go(key, sub)
   if type(key) == "number" then key = LEGACY[key] or "Home" end
@@ -796,6 +1037,7 @@ function Sh.go(key, sub)
     if type(sub) == "number" then S().sub[key] = sub end
   end
   for k, pg in pairs(pages) do pg:SetShown(k == key) end
+  if win.detail and win.detail:IsShown() and win.detail.page ~= key then Sh.hideDetail() end     -- it belongs to its page
   if not pages[key] then
     local pg = CreateFrame("Frame", nil, win.content)
     pg:SetAllPoints()
@@ -846,6 +1088,7 @@ function Sh.build()
       if not win.nav or not win.nav:IsShown() then return end
       layoutNav(h)
       fitBadges()
+      fitHeader()
       Sh.refreshSoon()
     end,
   } })
@@ -875,7 +1118,6 @@ function Sh.build()
     Sh.layout()
   end)
   win.compactBtn:SetTip("Compact", "Shrink to the badges and the action bar (click again to expand).")
-  win.subtitle:SetPoint("RIGHT", win.compactBtn, "LEFT", -6, 0)
   -- badges
   local bs = CreateFrame("Frame", nil, win)
   bs:SetPoint("TOPLEFT", 1, -HEAD)
@@ -883,9 +1125,10 @@ function Sh.build()
   bs:SetHeight(BADGES)
   local jump = { under = "Auctions", cart = "Cart", sold = "Auctions", listed = "Auctions", data = "More" }
   win.badges = {}
-  for _, k in ipairs({ "update", "gold", "session", "sold", "listed", "under", "cart", "data" }) do
-    local x = ui.badge(bs)
+  for _, k in ipairs({ "update", "gold", "session", "sold", "listed", "under", "cart", "data", "sync" }) do
+    local x = ui.badge(Sh.HEADER[k] and win.header or bs)
     x:SetScript("OnClick", function()
+      if k == "sync" then return ns.askSave() end
       if not jump[k] then return end
       -- expand first: compact by choice or by docking (GB-131), else the page would change unseen
       if S().compact or Sh.autoCompact then S().compact, Sh.autoCompact = false, false; layout() end
@@ -894,13 +1137,22 @@ function Sh.build()
     win.badges[k] = x
   end
   win.badgeStrip = bs
+  -- the header line: title, character ......... gold, this house's data age, sync, [-] [x]
+  win.badges.sync:SetPoint("RIGHT", win.compactBtn, "LEFT", -6, 0)
+  win.badges.data:SetPoint("RIGHT", win.badges.sync, "LEFT", -4, 0)
+  win.badges.gold:SetPoint("RIGHT", win.badges.data, "LEFT", -4, 0)
+  win.subtitle:ClearAllPoints()
+  win.subtitle:SetPoint("LEFT", win.title, "RIGHT", 10, 0)
+  win.subtitle:SetPoint("RIGHT", win.badges.gold, "LEFT", -8, 0)
+  win.subtitle:SetJustifyH("LEFT")
+  win.subtitle:SetTextColor(C.text[1], C.text[2], C.text[3])
   -- sidebar
   local nav = CreateFrame("Frame", nil, win)
   nav:SetPoint("TOPLEFT", 1, -(HEAD + BADGES))
   nav:SetPoint("BOTTOMLEFT", 1, BAR)
   local nbg = nav:CreateTexture(nil, "BACKGROUND")
   nbg:SetAllPoints()
-  ui.paint(nbg, { 1, 1, 1, 0.025 })
+  ui.paint(nbg, C.header)
   nav.buttons = {}
   -- added tabs make the sidebar longer: rows shrink (down to 18 px in a short window) so all fit above
   -- the << button; layoutNav places them (and again when the window is resized)
@@ -908,7 +1160,7 @@ function Sh.build()
     local b = CreateFrame("Button", nil, nav)
     b.sel = b:CreateTexture(nil, "BACKGROUND")
     b.sel:SetAllPoints()
-    ui.paint(b.sel, { C.gold[1], C.gold[2], C.gold[3], 0.12 })
+    ui.paint(b.sel, C.raised)
     b.sel:Hide()
     local edge = b:CreateTexture(nil, "ARTWORK")
     edge:SetPoint("TOPLEFT")
@@ -925,7 +1177,7 @@ function Sh.build()
     b.icon:SetPoint("LEFT", 10, 0)
     b.icon:SetTexture(n.icon)
     b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-    b.label = ui.text(b, "small", C.text)
+    b.label = ui.text(b, "small", C.muted)
     b.label:SetPoint("LEFT", b.icon, "RIGHT", 8, 0)
     b.label:SetPoint("RIGHT", -4, 0)             -- never past the sidebar's edge (GB-132); the full name is in the tooltip
     b.label:SetWordWrap(false)
@@ -935,8 +1187,8 @@ function Sh.build()
     b:SetScript("OnEnter", function(self)
       GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
       GameTooltip:AddLine(n.label)
-      if n.ah then GameTooltip:AddLine("Works at the Auction House", 0.6, 0.62, 0.68) end
-      if n.ext then GameTooltip:AddLine("The app's data (Save now loads newer)", 0.6, 0.62, 0.68) end
+      if n.ah then GameTooltip:AddLine("Works at the Auction House", C.muted[1], C.muted[2], C.muted[3]) end
+      if n.ext then GameTooltip:AddLine("The app's data (Save now loads newer)", C.muted[1], C.muted[2], C.muted[3]) end
       GameTooltip:Show()
     end)
     b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1145,7 +1397,7 @@ local GUIDE = {
   { target = "bar", title = "One button for the next thing",
     text = "The gold button always does the next useful thing on this page: buy, post, cancel, check or scan. One press, one action. Bind a key for it: Options > Key Bindings > AddOns > Gold Intel." },
   { target = "badges", title = "Your status at a glance",
-    text = "Gold, this session, sales today, undercuts, the cart and how fresh prices are. Click a badge to jump there. In the app, + Cart on any page and Send to game fills the Cart page after a /reload here. - in the header makes the window compact." },
+    text = "The top line has your gold, how fresh this house's prices are and what is waiting to be saved; under it this session, sales today, undercuts and the cart. Click a badge to jump there. In the app, + Cart on any page and Send to game fills the Cart page after a /reload here. - in the header makes the window compact." },
 }
 local guideFrame
 function Sh.guide(step)
@@ -1157,7 +1409,7 @@ function Sh.guide(step)
     guideFrame:EnableMouse(true)
     local dim = guideFrame:CreateTexture(nil, "BACKGROUND")
     dim:SetAllPoints()
-    ui.paint(dim, { 0, 0, 0, 0.45 })
+    ui.paint(dim, C.shade)
     guideFrame.ring = CreateFrame("Frame", nil, guideFrame)
     for _, side in ipairs({ "TOP", "BOTTOM", "LEFT", "RIGHT" }) do
       local t = guideFrame.ring:CreateTexture(nil, "OVERLAY")

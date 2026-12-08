@@ -45,22 +45,51 @@ end
 local P = {}
 
 -- stat tiles in rows of `per`, as wide as the page allows (the window can be resized): placed again
--- when the page's width changes
-local function tiles(p, stats, per, top)
+-- when the page's width changes. Returns shift(dy): move the block down by dy px (a banner above it).
+local function tiles(p, stats, per, top, minW)
+  local off = 0
   local function place()
     local w = p:GetWidth() or 0
-    local tw = (w > 1) and math.max(110, math.min(172, math.floor((w - (per - 1) * 8) / per))) or 172
+    local tw = (w > 1) and math.max(minW or 110, math.min(172, math.floor((w - (per - 1) * 8) / per))) or 172
     for i, s in ipairs(stats) do
       s:SetWidth(tw)
       s:ClearAllPoints()
-      s:SetPoint("TOPLEFT", ((i - 1) % per) * (tw + 8), top - math.floor((i - 1) / per) * 62)
+      s:SetPoint("TOPLEFT", ((i - 1) % per) * (tw + 8), top + off - math.floor((i - 1) / per) * 62)
     end
   end
   place()
   p:HookScript("OnSizeChanged", place)
+  return function(dy) if dy ~= off then off = dy; place() end end
+end
+
+-- One line per house in the app's data: how old its newest scan is, fresh / ageing / stale, and whether it
+-- is the house you stand at. { { kind, name, age, color, word, here, notCurrent, unverified, text } ... }
+local HOUSE_ORDER = { "horde", "alliance", "neutral" }
+local HOUSE_NAME = { horde = "Horde", alliance = "Alliance", neutral = "Neutral" }
+function ns.houseFreshness()
+  local out = {}
+  if not D.ok() or type(GoldIntelData.markets) ~= "table" then return out end
+  local here, mine = D.currentKind(), D.playerKind()
+  for _, kind in ipairs(HOUSE_ORDER) do
+    if type(GoldIntelData.markets[kind]) == "table" then
+      local age, noCur, uv = D.age(kind), D.noCurrentScan(kind), D.unverified(kind)
+      local col, word = ui.freshness(age, noCur)
+      if uv and col == C.good then col = C.warn end
+      local where = kind == here and (ns.scan.ahOpen and "you are here" or (kind == mine and "your faction's" or nil)) or nil
+      local text = ui.hex(C.text) .. HOUSE_NAME[kind] .. " AH|r  " .. ui.hex(col)
+        .. (age and (word .. " · scanned " .. ns.ago(age)) or "no scan in the app's data yet") .. "|r"
+        .. (age and noCur and (ui.hex(C.muted) .. " · no current prices (valued from medians)|r") or "")
+        .. (uv and (ui.hex(C.warn) .. " · unverified house " .. uv .. "|r") or "")
+        .. (where and (ui.hex(C.dim) .. " · " .. where .. "|r") or "")
+      out[#out + 1] = { kind = kind, name = HOUSE_NAME[kind], age = age, color = col, word = word, here = kind == here,
+                        notCurrent = noCur, unverified = uv, text = text }
+    end
+  end
+  return out
 end
 
 -- Overview: what matters now + the save banner
+local HOME_TILES_TOP, FRESH_H = -40, 14
 P[1] = {
   build = function(p)
     p.banner = CreateFrame("Frame", nil, p)
@@ -69,19 +98,31 @@ P[1] = {
     p.banner:SetHeight(30)
     local bbg = p.banner:CreateTexture(nil, "BACKGROUND")
     bbg:SetAllPoints()
-    ui.paint(bbg, { 0.83, 0.69, 0.22, 0.12 })
+    ui.paint(bbg, ui.tint(C.warn, 0.12))
     p.bannerText = ui.text(p.banner, "small", C.text)
     p.bannerText:SetPoint("LEFT", 8, 0)
     p.save = ui.button(p.banner, "Save now", 90, 22, "primary")
     p.save:SetPoint("RIGHT", -4, 0)
+    p.bannerText:SetPoint("RIGHT", p.save, "LEFT", -8, 0)
+    p.bannerText:SetWordWrap(false)
     p.save:SetScript("OnClick", function() ns.askSave() end)
     p.save:SetTip("Save now", "Reloads your UI for a moment: WoW writes your data for the Gold Intel app and loads its newest prices.")
+    -- gold and the data age are in the window's top line and the house lines below: the tiles are the rest
     p.stats = {}
-    local labels = { "Gold", "Prices", "Last AH scan", "Sales (7 days)", "Undercut", "Farming" }
+    local labels = { "Last AH scan", "Sales (7 days)", "Undercut", "Farming" }
     for i, l in ipairs(labels) do
-      p.stats[i] = ui.stat(p, l, 172, 54)
+      p.stats[i] = ui.stat(p, l, 130, 54)
     end
-    tiles(p, p.stats, 3, -40)
+    p.tile = { scan = p.stats[1], sales = p.stats[2], undercut = p.stats[3], farming = p.stats[4] }
+    p.shiftTiles = tiles(p, p.stats, 4, HOME_TILES_TOP, 100)
+    -- data freshness: one line per house in the app's data
+    p.fresh = {}
+    for i = 1, #HOUSE_ORDER do
+      local fs = ui.text(p, "small", C.muted)
+      fs:SetWordWrap(false)
+      fs:Hide()
+      p.fresh[i] = fs
+    end
     p.dealsTitle = ui.text(p, "small", C.muted)
     p.dealsTitle:SetPoint("TOPLEFT", 0, -172)
     p.dealsTitle:SetText("BEST DEALS AT YOUR AUCTION HOUSE")
@@ -95,8 +136,9 @@ P[1] = {
     p.skipBtn = ui.button(p, "Skip", 50, 20, "ghost")
     p.skipBtn:SetScript("OnClick", function() ns.guideSkip(); ns.emit("AHPANEL") end)
     p.skipBtn:SetTip("Skip this step", "Moves the session to the next trade; the cart line stays.")
+    p.dealsTitle:SetWordWrap(false)
     p.deals = ui.list(p, 24, { empty = "No deals in the latest data. The app refreshes them as prices change.",
-                               hint = "Click to search for it at the Auction House" })
+                               hint = "Click: details here (and a search at the Auction House)", columns = true })
     p.deals:SetPoint("TOPLEFT", 0, -188)
     p.deals:SetPoint("BOTTOMRIGHT", 0, 0)
   end,
@@ -107,39 +149,60 @@ P[1] = {
     p.bannerText:SetText(ns.readOnly and "Read-only: nothing from this session is saved. Update the addon."
       or ("New since your last save: " .. what))
     local yOff = n > 0 and 0 or 30
-    for i, s in ipairs(p.stats) do s:SetPoint("TOPLEFT", ((i - 1) % 3) * 180, -40 + yOff - math.floor((i - 1) / 3) * 62) end
-    p.dealsTitle:SetPoint("TOPLEFT", 0, -172 + yOff)
-    p.deals:SetPoint("TOPLEFT", 0, -188 + yOff)
-    p.guideBtn:ClearAllPoints(); p.guideBtn:SetPoint("TOPRIGHT", p, "TOPRIGHT", 0, -168 + yOff)
+    p.shiftTiles(yOff)
+    -- while a row's details are open (the panel above the action bar) the tiles fold away, so the list
+    -- keeps its rows in a short window
+    local folded = ns.shell.detail and ns.shell.detail() ~= nil
+    for _, s in ipairs(p.stats) do s:SetShown(not folded) end
+    -- the house lines, then the board's title and list under them
+    local fresh = ns.houseFreshness()
+    local y = HOME_TILES_TOP + yOff - (folded and 0 or 60)
+    for i, fs in ipairs(p.fresh) do
+      local f = fresh[i]
+      fs:SetShown(f ~= nil)
+      if f then
+        fs:ClearAllPoints()
+        fs:SetPoint("TOPLEFT", 0, y)
+        fs:SetPoint("TOPRIGHT", 0, y)
+        fs:SetText(f.text)
+        y = y - FRESH_H
+      end
+    end
+    if #fresh == 0 then
+      p.fresh[1]:ClearAllPoints()
+      p.fresh[1]:SetPoint("TOPLEFT", 0, y)
+      p.fresh[1]:SetPoint("TOPRIGHT", 0, y)
+      p.fresh[1]:SetText(ui.hex(C.warn) .. "No price data from the app yet|r: let the app run, then Save now.")
+      p.fresh[1]:Show()
+      y = y - FRESH_H
+    end
+    p.freshShown = math.max(1, #fresh)
+    y = y - 6
+    p.dealsTitle:SetPoint("TOPLEFT", 0, y)
+    p.dealsTitle:SetPoint("TOPRIGHT", -172, y)           -- ends before Skip and Start / Stop session
+    p.deals:SetPoint("TOPLEFT", 0, y - 16)
+    p.guideBtn:ClearAllPoints(); p.guideBtn:SetPoint("TOPRIGHT", p, "TOPRIGHT", 0, y + 4)
     p.skipBtn:ClearAllPoints(); p.skipBtn:SetPoint("RIGHT", p.guideBtn, "LEFT", -4, 0)
     p.guideBtn:Hide(); p.skipBtn:Hide()
 
     local c = ns.char() or {}
-    p.stats[1]:Set(ns.money(c.money and c.money.copper), c.info and (c.info.name .. ", level " .. tostring(c.info.level)) or "")
-    if D.ok() then
-      local fa, na = D.age(D.playerKind()), D.age("neutral")
-      p.stats[2]:Set(fa and ns.ago(fa) or "no data", na and ("Neutral " .. ns.ago(na)) or "no Neutral prices yet",
-        fa and fa > 6 * 3600 and C.warn or C.text)
-    else
-      p.stats[2]:Set("not loaded", "run the app, then Save now", C.warn)
-    end
     local ls = lastScan()
     local cd = ns.scanCooldown()
-    p.stats[3]:Set(ls and ns.ago(ns.now() - (ls.tEnd or ls.t)) or "never",
+    p.tile.scan:Set(ls and ns.ago(ns.now() - (ls.tEnd or ls.t)) or "never",
       cd > 0 and string.format("next in %dm %ds", math.floor(cd / 60), cd % 60) or "full scan available")
     local sold, net = 0, 0
     for _, s in ipairs(c.sales or {}) do
       if ns.now() - (s.t or 0) < 7 * 86400 then sold, net = sold + 1, net + (s.net or 0) end
     end
-    p.stats[4]:Set(sold > 0 and ns.money(net) or "none yet", sold > 0 and (sold .. " sale" .. (sold == 1 and "" or "s")) or "read when you open your mail")
+    p.tile.sales:Set(sold > 0 and ns.money(net) or "none yet", sold > 0 and (sold .. " sale" .. (sold == 1 and "" or "s")) or "read when you open your mail")
     local uc, mt = 0, 0                    -- the badge's count (GB-134): undercut + matched, here
     if ns.undercutCount then uc, mt = ns.undercutCount() end
     local u = uc + mt
-    p.stats[5]:Set(u > 0 and (u .. " item" .. (u == 1 and "" or "s")) or "none",
+    p.tile.undercut:Set(u > 0 and (u .. " item" .. (u == 1 and "" or "s")) or "none",
       u > 0 and (mt > 0 and (uc .. " undercut, " .. mt .. " matched here") or "here: see My auctions") or "at this house",
       u > 0 and C.warn or C.text)
     local s = ns.session
-    p.stats[6]:Set(s and fmtTime(ns.now() - s.startT) or "idle", s and (s.zone or "") or "start a session on the Farming tab",
+    p.tile.farming:Set(s and fmtTime(ns.now() - s.startT) or "idle", s and (s.zone or "") or "start a session on the Farming tab",
       s and C.good or C.text)
 
     local rows = {}
@@ -163,6 +226,7 @@ P[1] = {
         p.guideBtn:Show()
       end
       rows = ns.homeOppRows(m.opp, here)
+      p.deals:SetColumns(ns.shell.BOARD_COLUMNS)
       p.deals:SetRows(rows, true)
       return
     end
@@ -170,13 +234,29 @@ P[1] = {
     for _, d in ipairs(m and m.deals or {}) do
       local t = D.rowTrust(d, here)
       local badge = t and ns.trustBadge(t) or ""
-      rows[#rows + 1] = { id = d.id, left = ((d.pv or (t and t.vd ~= "ok")) and "~ " or "") .. (d.n ~= "" and d.n or ns.itemName(d.id)),
-                          right = "buy <= " .. ns.money(d.b) .. "   " .. ui.hex(C.good) .. "+" .. ns.money(d.p) .. "|r"
+      local name = d.n ~= "" and d.n or ns.itemName(d.id)
+      local cost = (d.b or 0) * (d.u or 1)
+      rows[#rows + 1] = { id = d.id, left = ((d.pv or (t and t.vd ~= "ok")) and "~ " or "") .. name,
+                          right = "buy <= " .. ns.money(d.b) .. "   " .. ui.signed(d.p)
                             .. (badge ~= "" and ("  " .. badge) or ""),
+                          cells = ns.shell.tradeCells(d.b, d.s, d.p, cost, t),
                           onClick = function()        -- with the app's quantity (GB-005)
-                            if ns.scan.ahOpen then ns.ah.search(d.id, d.b, d.u) else ns.print("Open the Auction House, then click the deal again.") end
+                            local lines = { { "Buy <=", ns.money(d.b) } }
+                            if d.s then lines[#lines + 1] = { "Sell ~", ns.money(d.s) } end
+                            lines[#lines + 1] = { "Profit", ui.signed(d.p) }
+                            if cost > 0 and d.p then lines[#lines + 1] = { "ROI", ui.signedPct(d.p / cost) } end
+                            if d.u then lines[#lines + 1] = { "Units", tostring(d.u) } end
+                            if badge ~= "" then lines[#lines + 1] = { "Confidence", badge } end
+                            local shown = ns.shell.showDetail({
+                              page = "Home", id = d.id, title = name, tag = "Flip", lines = lines,
+                              plan = "Buy " .. (d.u and (d.u .. " ") or "") .. "at or below " .. ns.plainMoney(d.b) .. (d.s and (", relist at about " .. ns.plainMoney(d.s)) or "") .. ".",
+                              cart = (d.b and d.b > 0) and { id = d.id, q = d.u or 1, max = d.b, at = here, group = "flip", sell = d.s, to = here } or nil,
+                              search = (d.b and d.b > 0) and { id = d.id, max = d.b, want = d.u } or nil })
+                            if ns.scan.ahOpen then return ns.ah.search(d.id, d.b, d.u) end
+                            if not shown then ns.print("Open the Auction House, then click the deal again.") end
                           end }
     end
+    p.deals:SetColumns(ns.shell.TRADE_COLUMNS)
     p.deals:SetRows(rows, true)
   end,
   tick = true,
@@ -184,10 +264,47 @@ P[1] = {
 
 -- The app's Opportunities board (GoldIntelData markets[kind].opp, companion/datafile.py opportunity_rows): the
 -- house's best trades across every strategy, most gold per day first. Rows you can start here (bought at this
--- house or from a vendor) come first; a click on one with a price limit searches it with the planned quantity,
--- others print their plan.
+-- house or from a vendor) come first. A click shows the trade in the window's detail panel (its plan, numbers,
+-- Add to cart and Search); a row you can start here with a price limit is also searched, with the planned
+-- quantity, when the Auction House is open (one press, one search). With the window hidden the plan goes to chat.
 local OPP_TAG = { f = "Flip", x = "N⇄F", c = "Craft", d = "DE", v = "Vendor", a = "To vendor", s = "Swing", u = "Shuffle" }
 local HOUSE_LETTER = { neutral = "n", alliance = "a", horde = "h" }
+local LETTER_HOUSE = { n = "neutral", a = "alliance", h = "horde" }
+-- the board's kind -> the cart group (as the guided session labels its lines: Selling.lua GUIDE_GROUP)
+local OPP_GROUP = { f = "flip", x = "cross", d = "disenchant", a = "vendor", s = "swing", u = "shuffle" }
+function ns.plainMoney(c) return (ns.money(c):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) end
+
+-- what the detail panel shows for a board row (Shell.lua Sh.showDetail)
+function ns.oppDetail(o, here)
+  here = here or D.currentKind()
+  local mine = HOUSE_LETTER[here] or "?"
+  local canStart = o.at == mine or o.at == "v"
+  local limit = type(o.b) == "number" and o.b > 0
+  local qty = type(o.q) == "number" and o.q >= 1 and math.floor(o.q) or nil
+  local at = LETTER_HOUSE[o.at or ""]
+  local cost = limit and qty and o.b * qty or nil
+  local lines = {}
+  if limit then lines[#lines + 1] = { "Buy <=", ns.money(o.b) .. (qty and (" x" .. qty) or "") } end
+  lines[#lines + 1] = { "Profit", ui.signed(o.p or 0) }
+  if cost and cost > 0 then lines[#lines + 1] = { "ROI", ui.signedPct((o.p or 0) / cost) } end
+  lines[#lines + 1] = { "Per day", ui.signed(o.g or 0) }
+  lines[#lines + 1] = { "Sold in", "~" .. tostring(o.dy or "?") .. " d" }
+  lines[#lines + 1] = { "Worst likely", ui.signed(o.w or 0) }
+  lines[#lines + 1] = { "Confidence", tostring(o.cf or 0) .. "%" }
+  local spec = { page = "Home", id = (o.k ~= "c") and o.id or nil, title = (o.n ~= "" and o.n) or ns.itemName(o.id), tag = OPP_TAG[o.k] or "?",
+                 lines = lines, plan = tostring(o.pl or "") }
+  if o.k == "c" then spec.icon = "Interface\\Icons\\Trade_Alchemy" end        -- a recipe, not an item
+  if limit and qty and at and OPP_GROUP[o.k] then
+    spec.cart = { id = o.id, q = qty, max = o.b, at = at, group = OPP_GROUP[o.k],
+                  to = o.k == "a" and "vendor" or (o.k == "d" and "" or LETTER_HOUSE[o.to or ""] or "") }
+  end
+  if limit and at then
+    if canStart then spec.search = { id = o.id, max = o.b, want = qty }
+    else spec.searchWhy = "This trade is bought at the " .. HOUSE_NAME[at] .. " Auction House: search it there." end
+  end
+  return spec
+end
+
 function ns.homeOppRows(list, here)
   local ui, C = ns.ui, ns.ui.C
   local mine = HOUSE_LETTER[here] or "?"
@@ -201,18 +318,27 @@ function ns.homeOppRows(list, here)
   local function add(o, canStart)
     local tag = OPP_TAG[o.k] or "?"
     local left = ui.hex(C.muted) .. tag .. "|r  " .. ((o.n ~= "" and o.n) or ns.itemName(o.id))
-    if not canStart then left = left .. ui.hex(C.muted) .. " (buy at " .. ({ n = "Neutral", a = "Alliance", h = "Horde" })[o.at or ""] .. ")|r" end
-    local right = ui.hex(C.good) .. "+" .. ns.money(o.g or 0) .. "/day|r  " .. tostring(o.dy or "?") .. "d"
-      .. ((o.w or 0) < 0 and (ui.hex(C.warn) .. "  risky|r") or "")
+    if not canStart then left = left .. ui.hex(C.muted) .. " (buy at " .. (({ n = "Neutral", a = "Alliance", h = "Horde" })[o.at or ""] or "?") .. ")|r" end
+    local risky = (o.w or 0) < 0
+    local right = ui.signed(o.g or 0) .. ui.hex(C.good) .. "/day|r  " .. tostring(o.dy or "?") .. "d"
+      .. (risky and (ui.hex(C.warn) .. "  risky|r") or "")
+    local cf = tonumber(o.cf) or 0
+    local cells = { profit = { ui.signed(o.p or 0), ui.signed(o.p or 0, true) }, day = { ui.signed(o.g or 0), ui.signed(o.g or 0, true) },
+                    days = ui.hex(risky and C.warn or C.text) .. tostring(o.dy or "?") .. "d|r",
+                    conf = ui.hex(cf < 15 and C.bad or cf < 35 and C.warn or C.good) .. cf .. "%|r" }
+    if type(o.b) == "number" and o.b > 0 then cells.buy = { ns.money(o.b), ns.tabs.moneyShort(o.b) } end
     rows[#rows + 1] = {
-      id = (o.k == "c") and nil or o.id, left = left, right = right,
+      id = (o.k == "c") and nil or o.id, left = left, right = right, cells = cells,
       card = { { "Plan", tostring(o.pl or "") }, { "Profit", ns.money(o.p or 0) },
                { "Worst likely", ns.money(o.w or 0) }, { "Days until sold", tostring(o.dy or "?") },
                { "Confidence", tostring(o.cf or 0) .. "%" } },
+      tip = risky and { ui.hex(C.warn) .. "Risky: the worst likely outcome is a loss.|r" } or nil,
       onClick = function()
+        -- the details in the window; the search (one press, one request) as before when it can start here
+        local shown = ns.shell.showDetail(ns.oppDetail(o, here))
         if canStart and o.b and o.b > 0 and o.at ~= "v" and ns.scan.ahOpen then
-          ns.ah.search(o.id, o.b, o.q)
-        else
+          return ns.ah.search(o.id, o.b, o.q)
+        elseif not shown then
           ns.print((OPP_TAG[o.k] or "") .. ": " .. tostring(o.pl or "") .. "  (+" .. ns.money(o.p or 0) .. ", ~" .. tostring(o.dy) .. " days, worst likely " .. ns.money(o.w or 0) .. ")")
         end
       end }
@@ -341,7 +467,7 @@ P[5] = {
         self.armedAt = ns.now()
         local rows = 0
         for _, sc in ipairs(GoldIntelDB.scans) do rows = rows + (sc.count or #(sc.entries or {})) end
-        ns.print(string.format("|cffff8040Delete %d stored scan(s) (%d listings) the app has not imported yet?|r Press \"Delete stored scans\" again within 5 seconds to delete them.", n, rows))
+        ns.print(string.format(ui.hex(C.warn) .. "Delete %d stored scan(s) (%d listings) the app has not imported yet?|r Press \"Delete stored scans\" again within 5 seconds to delete them.", n, rows))
         return
       end
       self.armedAt = nil

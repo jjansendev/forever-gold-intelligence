@@ -127,7 +127,8 @@ class App:
         r("GET", r"/api/version", self.version)
         r("GET", r"/api/markets", lambda s, q, b: s.markets())
         r("GET", r"/api/overview", lambda s, q, b: s.overview(self.market(s, q)))
-        r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), self._limit(q)))
+        r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), self._limit(q),
+                                                             max(0, _int(q, "offset", 0) or 0)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/signals", lambda s, q, b, key: s.item_signals(self.market(s, q, True), key))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/hours", self.item_hours)

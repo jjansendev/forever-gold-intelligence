@@ -19,6 +19,8 @@
 local _, ns = ...
 local T = ns.tabs
 local ui, C = ns.ui, ns.ui.C
+-- the palette as colour codes for the cells (Style.lua)
+local GOOD, MUTED, BAD, WARN = ui.hex(C.good), ui.hex(C.muted), ui.hex(C.bad), ui.hex(C.warn)
 local D = ns.data
 
 local TA = { views = { "Auctions", "Sales", "History", "Trackers", "Watchlist", "Disenchant" } }
@@ -224,13 +226,13 @@ function TA.mineRows(sec)
 end
 
 local function statusText(r)
-  if r.state == "sold" then return "|cff4dcc7asold|r" end
-  if r.state == "gone" then return "|cff9499adgone|r" end
+  if r.state == "sold" then return GOOD .. "sold|r" end
+  if r.state == "gone" then return MUTED .. "gone|r" end
   if r.state == "undercut" then
     local by = r.src == "app" and r.ub or (r.lowest and r.u and r.u - r.lowest)
-    return "|cffeb6160undercut|r" .. (by and by > 0 and (" " .. ns.money(by)) or "")
+    return BAD .. "undercut|r" .. (by and by > 0 and (" " .. ns.money(by)) or "")
   end
-  if r.state == "matched" then return "|cfff5a842matched|r" end
+  if r.state == "matched" then return WARN .. "matched|r" end
   if r.state == "unchecked" then return "not checked" end
   if r.src == "app" then
     -- cn is the market's cheapest price, yours included: at your own price it can be another seller's tie,
@@ -241,8 +243,8 @@ local function statusText(r)
   return "cheapest"
 end
 local function sourceText(r, sec)
-  if r.src == "live" then return "|cff4dcc7alive|r" end
-  if r.src == "new" then return "|cff4dcc7anew|r" end
+  if r.src == "live" then return GOOD .. "live|r" end
+  if r.src == "new" then return GOOD .. "new|r" end
   if r.src == "gone" then return "gone" end
   if not r.seen then return "app" end
   return T.old(math.max(0, now() - r.seen))
@@ -331,7 +333,7 @@ local function tables(pg, sec)
       { key = "state", label = "Status", width = 96, min = 70, prio = 85, text = function(r) return statusText(r) end,
         short = function(r) return (string.gsub(statusText(r), " .*$", "")) end,
         value = function(r) return STATE_RANK[r.state] or 3 end },
-      T.col.money("ep", "Profit", 70, 60),
+      T.col.profit("ep", "Profit", 70, 60),
       { key = "src", label = "Source", width = 46, prio = 40, align = "RIGHT", text = sourceText,
         value = function(r) return r.src == "live" and 0 or r.src == "new" and 1 or r.src == "gone" and 3 or 2 end },
     },
@@ -395,7 +397,7 @@ local function tables(pg, sec)
       T.col.item("Item"),
       { key = "k", label = "What", width = 64, prio = 90, text = function(r)
           local w = KIND[r.k] or r.k or ""
-          if r.k == "sale" then return "|cff4dcc7a" .. w .. "|r" elseif r.k == "expired" then return "|cfff5a842" .. w .. "|r" end
+          if r.k == "sale" then return GOOD .. w .. "|r" elseif r.k == "expired" then return WARN .. w .. "|r" end
           return w end },
       T.col.number("q", "Qty", 34, 70),
       { key = "amt", label = "Amount", width = 72, min = 46, prio = 85, align = "RIGHT",
@@ -403,7 +405,7 @@ local function tables(pg, sec)
         short = function(r) local v = tonumber(r.k == "sale" and (r.net or r.g) or r.g); return v and T.moneyShort(v) end,
         value = function(r) return tonumber(r.k == "sale" and (r.net or r.g) or r.g) end },
       { key = "at", label = "When", width = 52, prio = 80, align = "RIGHT", text = function(r) return r.at and T.old(math.max(0, now() - r.at)) or "" end },
-      { key = "src", label = "Source", width = 46, prio = 30, align = "RIGHT", text = function(r) return r.src == "game" and "|cff4dcc7agame|r" or "app" end },
+      { key = "src", label = "Source", width = 46, prio = 30, align = "RIGHT", text = function(r) return r.src == "game" and GOOD .. "game|r" or "app" end },
     },
     tooltip = function(r)
       local l = { r.src == "game" and "Read from your mail in game since the app's data: it reaches the app with your next save." or "From the app (your auction mail)." }
@@ -424,7 +426,7 @@ local function tables(pg, sec)
       { key = "rp", label = "Realised", width = 90, min = 60, prio = 70, align = "RIGHT",
         text = function(r) return r.rp and (ns.money(r.rp) .. " (" .. (r.ru or 0) .. ")") or (r.ru and ("? (" .. r.ru .. ")")) or "" end,
         short = function(r) return r.rp and (T.moneyShort(r.rp) .. " (" .. (r.ru or 0) .. ")") or nil end },
-      T.col.money("ep", "Projected", 70, 90),
+      T.col.profit("ep", "Projected", 70, 90),
     },
     tooltip = function(r)
       local l = { "Realised: what your sales made after the cut, minus what the units cost (actual). Projected: the open "
@@ -455,12 +457,12 @@ local function tables(pg, sec)
       T.col.item("Item"),
       { key = "h", label = "House", width = 58, prio = 60, text = function(r) return HOUSE[r.h] or r.h or "" end },
       { key = "v", label = "Now", width = 72, min = 46, prio = 90, align = "RIGHT", text = function(r)
-          if r.pend == "on" then return "|cfff5a842at save|r" end
+          if r.pend == "on" then return WARN .. "at save|r" end
           if r.v then return ns.money(r.v) end
-          return r.last and ("|cff9499ad" .. ns.money(r.last) .. "|r") or "" end,
+          return r.last and (MUTED .. ns.money(r.last) .. "|r") or "" end,
         short = function(r)
           if r.v then return T.moneyShort(r.v) end
-          return r.last and ("|cff9499ad" .. T.moneyShort(r.last, true) .. "|r") or nil end,
+          return r.last and (MUTED .. T.moneyShort(r.last, true) .. "|r") or nil end,
         value = function(r) return tonumber(r.v or r.last) end },
       T.col.trust("Trust", 80, 70),
     },

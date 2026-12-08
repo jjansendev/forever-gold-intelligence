@@ -4,8 +4,10 @@
 local _, ns = ...
 local D = ns.data
 
-local GOLD = { 0.83, 0.69, 0.22 }
-local LABEL, VALUE = { 0.8, 0.8, 0.8 }, { 1, 1, 1 }
+-- the palette (Style.lua): Gold Intel's heading lines in its gold, labels muted, values in the text colour
+local PAL = ns.ui.C
+local GOLD = PAL.gold
+local LABEL, VALUE = PAL.muted, PAL.text
 local KIND = { horde = "Horde AH", alliance = "Alliance AH", neutral = "Neutral AH" }
 
 -- Pure: the lines for an item, as { left, right } pairs (right may be nil). Tested offline.
@@ -338,7 +340,7 @@ end
 --            lines = { { label, value } | "text" }, hint = "Click: ...", anchor = "ANCHOR_LEFT" }
 local TIP = {}
 local TIP_EVENTS = { "GET_ITEM_INFO_RECEIVED", "ITEM_DATA_LOAD_RESULT", "MODIFIER_STATE_CHANGED" }
-local ROW_LABEL, ROW_VALUE, ROW_TEXT, ROW_HINT = { 0.6, 0.62, 0.68 }, { 0.93, 0.93, 0.94 }, { 0.85, 0.85, 0.85 }, { 0.55, 0.75, 1 }
+local ROW_LABEL, ROW_VALUE, ROW_TEXT, ROW_HINT = PAL.muted, PAL.text, PAL.text, PAL.info
 local tipFrame, tipListening
 
 -- the text a tooltip line can take: a string or a number (SetText's rule; anything else shows nothing)

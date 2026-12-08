@@ -374,7 +374,7 @@ function A.searchBadge(itemID)
   if not st or ns.now() - (ls.at or 0) > 600 then return nil end
   if ls.house and ls.house ~= D.currentKind() then return nil end      -- another house's search (TAB-GAMEA-006)
   local C = ns.ui.C
-  if st == "searching" then return ns.ui.hex(C.gold) .. "searching…|r" end
+  if st == "searching" then return ns.ui.hex(C.info) .. "searching…|r" end
   if st == "none" then return ns.ui.hex(C.warn) .. "no answer from the AH|r" end
   if (ls.count or 0) == 0 then return ns.ui.hex(C.warn) .. "none listed|r" end
   local t = ls.count .. " listed · cheapest " .. ns.money(ls.lowest)
@@ -987,7 +987,7 @@ local function cartRows(out, here, fit)
       local name = HOUSE[h] or h
       if h == here then
         if others > 0 or byHouse.vendor then
-          out[#out + 1] = { pin = true, color = C.gold,
+          out[#out + 1] = { pin = true, color = C.text,
             left = (atAH and "Buy here: " or "Your house: ") .. name .. " AH",
             right = #lines .. " line" .. (#lines == 1 and "" or "s") .. " · up to " .. ns.money(cost(lines)),
             note = "The cart's lines bought at the " .. name .. " Auction House. Click a row to search it, then Buy." }
@@ -1038,7 +1038,7 @@ local function cartRows(out, here, fit)
         for _, g in ipairs(CART_ORDER) do
           local b = byGroup[g]
           if b then
-            out[#out + 1] = { header = true, left = CART_GROUPS[g], color = C.gold,
+            out[#out + 1] = { header = true, left = CART_GROUPS[g], color = C.text,
                               right = #b.now > 0 and (#b.now .. " to buy here") or "", note = "From the app's cart." }
             for _, r in ipairs(b.now) do out[#out + 1] = r end
             for _, r in ipairs(b.rest) do out[#out + 1] = r end
@@ -1053,7 +1053,7 @@ local function cartRows(out, here, fit)
         local right = #lines .. " line" .. (#lines == 1 and "" or "s")
           .. (vendor and "" or (" · up to " .. ns.money(cost(lines))))
           .. ((not vendor and atAH) and (" · you're at " .. hereName) or "")
-        out[#out + 1] = { pin = true, color = barred and C.warn or C.gold, left = head, right = right,
+        out[#out + 1] = { pin = true, color = barred and C.warn or C.text, left = head, right = right,
           note = (vendor and "Reminders: buy these from a merchant." or ("These lines are bought at the " .. name .. " Auction House"
               .. (atAH and (", not here at the " .. hereName .. " one") or "") .. ": they're searched and bought there."))
             .. (barred and (" Your character is " .. (HOUSE[me] or me) .. ": the " .. name .. " AH is for " .. name .. " characters (buy these on one, or change the line's house in the app).") or "")
@@ -1077,6 +1077,10 @@ local function cartRows(out, here, fit)
   end
 end
 
+-- a trade row's numbers for the list's columns: buy each, sell each, profit, cost, trust. The window turns
+-- them into cells only for the list on screen (Shell.lua decorate -> Sh.tradeCells), not on every lookup.
+local function tradeOf(buy, sell, profit, cost, t) return { buy = buy, sell = sell, profit = profit, cost = cost, t = t } end
+
 local function rowsFor(which)
   local here, home = D.currentKind(), D.playerKind()
   local m, hm = D.market(here), D.market(home)
@@ -1087,7 +1091,8 @@ local function rowsFor(which)
       local badge = t and ns.trustBadge(t) or ""
       local warn = t and t.vd ~= "ok"
       out[#out + 1] = { id = d.id, max = d.b, want = d.u, left = ((d.pv or warn) and "~ " or "") .. d.n, profit = d.p, price = d.b,
-                        right = "buy <= " .. ns.money(d.b) .. "  +" .. ns.money(d.p) .. (badge ~= "" and ("  " .. badge) or ""),
+                        right = "buy <= " .. ns.money(d.b) .. "  " .. ns.ui.signed(d.p) .. (badge ~= "" and ("  " .. badge) or ""),
+                        trade = tradeOf(d.b, d.s, d.p, (d.b or 0) * (d.u or 1), t),
                         note = ns.rowTrustNote(t, d.pv) }
     end
   elseif which == "Flips" then
@@ -1099,16 +1104,20 @@ local function rowsFor(which)
         local badge = t and ns.trustBadge(t) or ""
         out[#out + 1] = { id = c.id, max = c.b, want = c.u, left = ((t and t.vd ~= "ok") and "~ " or "") .. c.n, profit = c.p, price = c.b,
                           right = "buy <= " .. ns.money(c.b) .. " -> " .. where .. " " .. ns.money(c.s) .. (badge ~= "" and ("  " .. badge) or ""),
+                          trade = tradeOf(c.b, c.s, c.p, (c.b or 0) * (c.u or 1), t),
                           note = ns.rowTrustNote(t) }
       end
     end
   elseif which == "Vendor" then
     for _, v in ipairs(m and m.toVendor or {}) do
-      out[#out + 1] = { id = v.id, max = v.b, want = v.u, left = v.n, price = v.b, profit = math.max(0, (v.s - v.b)) * (v.u or 1),
-                        right = "buy <= " .. ns.money(v.b) .. ", vendor pays " .. ns.money(v.s) }
+      local profit = math.max(0, (v.s - v.b)) * (v.u or 1)
+      out[#out + 1] = { id = v.id, max = v.b, want = v.u, left = v.n, price = v.b, profit = profit,
+                        right = "buy <= " .. ns.money(v.b) .. ", vendor pays " .. ns.money(v.s),
+                        trade = tradeOf(v.b, v.s, profit, (v.b or 0) * (v.u or 1)) }
     end
     for _, v in ipairs(m and m.vendorFlips or {}) do
-      out[#out + 1] = { id = v.id, left = v.n, price = v.c, profit = v.p, right = "vendor " .. ns.money(v.c) .. " -> AH " .. ns.money(v.s), note = v.v }
+      out[#out + 1] = { id = v.id, left = v.n, price = v.c, profit = v.p, right = "vendor " .. ns.money(v.c) .. " -> AH " .. ns.money(v.s), note = v.v,
+                        trade = tradeOf(v.c, v.s, v.p, v.c) }         -- each: bought from the vendor, sold on the AH
     end
   elseif which == "Shopping" then
     local C = ns.ui.C
@@ -1116,7 +1125,7 @@ local function rowsFor(which)
     local fit = ns.cartFit and ns.cartFit(here)
     if fit then
       local over = fit.spent < fit.total
-      out[#out + 1] = { pin = true, color = C.gold,
+      out[#out + 1] = { pin = true, color = C.text,
         left = "Fit to your gold: " .. ns.CART_FIT_MODES[fit.mode],
         right = ns.money(fit.spent) .. " of " .. ns.money(fit.capital) .. (over and (" · full cart " .. ns.money(fit.total)) or " · all fits"),
         note = (fit.source == "typed" and "Gold typed in the box, less what you spent since. "
@@ -1129,7 +1138,7 @@ local function rowsFor(which)
     -- the shopping list priced at the house you stand at, not your faction's (TAB-GAMEA-001): its limits are
     -- that house's prices
     if #out > 0 and m and m.shopping and #m.shopping > 0 then
-      out[#out + 1] = { header = true, left = "Shopping list", color = C.gold, right = "", note = "From the app's Shopping List page." }
+      out[#out + 1] = { header = true, left = "Shopping list", color = C.text, right = "", note = "From the app's Shopping List page." }
     end
     for _, s in ipairs(m and m.shopping or {}) do
       local t = s.src ~= "vendor" and D.rowTrust(s, here) or nil
@@ -1439,7 +1448,7 @@ local function makeStrip()
   strip:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", 0, -2)
   local bg = strip:CreateTexture(nil, "BACKGROUND")
   bg:SetAllPoints()
-  ns.ui.paint(bg, { 0.06, 0.065, 0.08, 0.94 })
+  ns.ui.paint(bg, ns.ui.tint(ns.ui.C.bg, 0.94))
   strip.line1 = ns.ui.text(strip, "normal", ns.ui.C.text)
   strip.line1:SetPoint("TOPLEFT", 8, -5)
   strip.line1:SetPoint("RIGHT", -8, 0)

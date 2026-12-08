@@ -2,7 +2,7 @@
 --   ui.window   dark panel with a header (title, subtitle, close), drag to move, Esc closes,
 --               position remembered
 --   ui.button   flat buttons: "primary" (gold), "secondary", "ghost"
---   ui.tabs     underline tabs
+--   ui.tabs     tabs: the active one is bright on a raised background with a gold marker under it
 --   ui.list     virtual list (only visible rows exist, so long lists stay instant): item icons,
 --               hover highlight, stripes, mouse-wheel scrolling with a slim scroll thumb
 --   ui.stat     label + big value + small note
@@ -15,14 +15,36 @@ local _, ns = ...
 local ui = {}
 ns.ui = ui
 
+-- The palette: the Gold Intel app's "trading desk" colours (background, header, panel, raised, border,
+-- text, secondary text, tertiary text, gold, up, down, warn, info) as 0-1 colour tables.
+-- Surfaces go bg < header < panel < raised; borders and separators are the neutral border colour.
+-- Gold is an accent only: the brand, the active tab / page marker, a selection, the one key figure and
+-- the primary button. good / bad are profit / loss (always with a sign too), warn is "check this",
+-- info is a hint. Every colour in the addon comes from here (ui.C, ui.hex, ui.tint) except the game's
+-- own: item quality, coin (g/s/c) and recipe difficulty colours.
+local function rgb(hex, a)
+  return { tonumber(hex:sub(1, 2), 16) / 255, tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255, a or 1 }
+end
 local C = {
-  bg = { 0.055, 0.063, 0.082, 1 }, header = { 0.085, 0.095, 0.12, 1 }, line = { 1, 1, 1, 0.07 },
-  border = { 0.83, 0.69, 0.22, 0.45 }, gold = { 0.83, 0.69, 0.22, 1 }, text = { 0.93, 0.93, 0.94, 1 },
-  muted = { 0.58, 0.61, 0.68, 1 }, good = { 0.30, 0.80, 0.48, 1 }, bad = { 0.92, 0.38, 0.36, 1 },
-  warn = { 0.96, 0.66, 0.26, 1 }, hover = { 1, 1, 1, 0.07 }, stripe = { 1, 1, 1, 0.022 },
-  btn = { 0.15, 0.165, 0.2, 1 }, btnHover = { 0.2, 0.22, 0.27, 1 }, ghostHover = { 1, 1, 1, 0.08 },
+  bg = rgb("0B0E13"), header = rgb("11161E"), panel = rgb("171D27"), raised = rgb("1D2531"),
+  border = rgb("2A3442"), line = rgb("2A3442"),
+  text = rgb("E8EDF4"), muted = rgb("9AA7B7"), dim = rgb("657386"),
+  gold = rgb("D6AA55"), goldHover = rgb("E3BD6E"), onGold = rgb("14100A"),
+  good = rgb("35C98B"), bad = rgb("F06464"), warn = rgb("E8B75A"), info = rgb("69A9E8"),
+  btn = rgb("1D2531"), btnHover = rgb("263040"),
+  -- overlays on whatever is underneath (white / black with alpha)
+  hover = { 1, 1, 1, 0.06 }, ghostHover = { 1, 1, 1, 0.08 }, stripe = { 1, 1, 1, 0.022 }, thumb = { 1, 1, 1, 0.18 },
+  track = { 1, 1, 1, 0.10 }, input = { 0, 0, 0, 0.35 }, shade = { 0, 0, 0, 0.45 }, clear = { 0, 0, 0, 0 },
 }
 ui.C = C
+ui.rgb = rgb
+-- a palette colour at another opacity (a tinted background, a soft bar)
+function ui.tint(c, a) return { c[1], c[2], c[3], a } end
+-- the trust badge's colour codes (Data.lua ns.trustBadge, loaded before this file) come from here too
+if ns.data then
+  local function code(c) return string.format("|cff%02x%02x%02x", math.floor(c[1] * 255 + 0.5), math.floor(c[2] * 255 + 0.5), math.floor(c[3] * 255 + 0.5)) end
+  ns.data.BADGE_GOOD, ns.data.BADGE_WARN, ns.data.BADGE_BAD = code(C.good), code(C.warn), code(C.bad)
+end
 local WHITE = "Interface\\Buttons\\WHITE8x8"
 
 function ui.hex(c)
@@ -30,6 +52,37 @@ function ui.hex(c)
   return string.format("|cff%02x%02x%02x", b(c[1]), b(c[2]), b(c[3]))
 end
 function ui.paint(t, c) t:SetColorTexture(c[1], c[2], c[3], c[4] or 1) end
+
+-- ── numbers ────────────────────────────────────────────────────────────────
+-- Profit and loss always carry a sign as well as a colour: "+1g 20s" (good), "-45s" (bad), "0c" (muted).
+-- short: at most ~6 characters ("+13.4g") for a narrow cell.
+local function plainMoney(c, short)
+  if short and ns.tabs and ns.tabs.moneyShort then return ns.tabs.moneyShort(c, true) end
+  return (ns.money(c):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
+end
+function ui.signed(c, short)
+  c = tonumber(c)
+  if not c then return "" end
+  c = math.floor(c + 0.5)
+  local col = c > 0 and C.good or c < 0 and C.bad or C.muted
+  return ui.hex(col) .. (c > 0 and "+" or c < 0 and "-" or "") .. plainMoney(math.abs(c), short) .. "|r"
+end
+-- a return as a signed, coloured percentage: 0.153 -> "+15%"
+function ui.signedPct(r)
+  r = tonumber(r)
+  if not r then return "" end
+  local n = math.floor(math.abs(r) * 100 + 0.5)
+  local col = (n == 0 and C.muted) or (r > 0 and C.good) or C.bad
+  return ui.hex(col) .. ((n == 0 and "") or (r > 0 and "+") or "-") .. n .. "%|r"
+end
+-- how fresh a house's prices are: colour and word. Under 6 h fresh, to 12 h ageing, past that (or no
+-- current scan) stale: the app values from medians then (Data.lua D.LIVE_MAX).
+function ui.freshness(age, notCurrent)
+  if not age then return C.bad, "no data" end
+  if notCurrent or age > 12 * 3600 then return C.bad, "stale" end
+  if age > 6 * 3600 then return C.warn, "ageing" end
+  return C.good, "fresh"
+end
 
 local function fill(frame, c, layer)
   local t = frame:CreateTexture(nil, layer or "BACKGROUND")
@@ -39,6 +92,7 @@ local function fill(frame, c, layer)
 end
 
 local function border(frame, c)
+  local edges = {}
   for _, side in ipairs({ { "TOPLEFT", "TOPRIGHT", nil, 1 }, { "BOTTOMLEFT", "BOTTOMRIGHT", nil, 1 },
                           { "TOPLEFT", "BOTTOMLEFT", 1, nil }, { "TOPRIGHT", "BOTTOMRIGHT", 1, nil } }) do
     local t = frame:CreateTexture(nil, "BORDER")
@@ -46,7 +100,9 @@ local function border(frame, c)
     t:SetPoint(side[1])
     t:SetPoint(side[2])
     if side[3] then t:SetWidth(side[3]) else t:SetHeight(side[4]) end
+    edges[#edges + 1] = t
   end
+  return edges
 end
 
 function ui.text(parent, size, color, justify)
@@ -69,7 +125,7 @@ function ui.window(name, parent, w, h, title, opts)
   f:SetClampedToScreen(true)
   f:EnableMouse(true)
   f.bgTex = fill(f, C.bg)
-  border(f, C.border)
+  f.edges = border(f, C.border)          -- the neutral border: gold is for the title and the active markers
   local hd = CreateFrame("Frame", nil, f)
   hd:SetPoint("TOPLEFT", 1, -1)
   hd:SetPoint("TOPRIGHT", -1, -1)
@@ -97,6 +153,7 @@ function ui.window(name, parent, w, h, title, opts)
     icon:SetSize(12, 12)
     icon:SetPoint("CENTER")
     icon:SetVertexColor(C.muted[1], C.muted[2], C.muted[3])
+    x:SetTip("Close", "Esc closes it too.")
     x:SetScript("OnClick", function() f:Hide(); if opts.onClose then opts.onClose(f) end end)
     f.close = x
   end
@@ -152,11 +209,11 @@ function ui.button(parent, text, w, h, kind, template)
   kind = kind or "secondary"
   local b = CreateFrame("Button", nil, parent, template)
   b:SetSize(w or 110, h or 24)
-  local base = kind == "primary" and C.gold or kind == "ghost" and { 0, 0, 0, 0 } or C.btn
-  local hover = kind == "primary" and { 0.92, 0.78, 0.3, 1 } or kind == "ghost" and C.ghostHover or C.btnHover
+  local base = kind == "primary" and C.gold or kind == "ghost" and C.clear or C.btn
+  local hover = kind == "primary" and C.goldHover or kind == "ghost" and C.ghostHover or C.btnHover
   b.bg = fill(b, base)
-  if kind ~= "ghost" then border(b, kind == "primary" and { 0, 0, 0, 0.25 } or C.line) end
-  b.label = ui.text(b, "small", kind == "primary" and { 0.08, 0.07, 0.04, 1 } or C.text, "CENTER")
+  if kind ~= "ghost" then border(b, kind == "primary" and ui.tint(C.onGold, 0.25) or C.line) end
+  b.label = ui.text(b, "small", kind == "primary" and C.onGold or C.text, "CENTER")
   b.label:SetPoint("CENTER")
   b.label:SetText(text or "")
   b.kind, b.enabled = kind, true
@@ -195,6 +252,9 @@ function ui.saveButton(parent, text, w, h)
 end
 
 -- ── tabs ───────────────────────────────────────────────────────────────────
+-- One look for every tab bar (list sub-tabs, Deals & flips, Crafting, My auctions): the active tab is
+-- bright text on a raised background with a gold marker under it; the others are muted and brighten on
+-- hover. No animation.
 function ui.tabs(parent, names, onSelect, width)
   local bar = CreateFrame("Frame", nil, parent)
   bar:SetHeight(24)
@@ -206,13 +266,18 @@ function ui.tabs(parent, names, onSelect, width)
     b:SetSize(w, 24)
     b:SetPoint("LEFT", x, 0)
     x = x + w + 2
+    b.bg = b:CreateTexture(nil, "BACKGROUND")
+    b.bg:SetPoint("TOPLEFT", 0, -1)
+    b.bg:SetPoint("BOTTOMRIGHT", 0, 1)
+    ui.paint(b.bg, C.raised)
+    b.bg:Hide()
     b.label = ui.text(b, "small", C.muted, "CENTER")
     b.label:SetPoint("CENTER", 0, 1)
     b.label:SetText(n)
     b.underline = b:CreateTexture(nil, "ARTWORK")
     ui.paint(b.underline, C.gold)
-    b.underline:SetPoint("BOTTOMLEFT", 4, 0)
-    b.underline:SetPoint("BOTTOMRIGHT", -4, 0)
+    b.underline:SetPoint("BOTTOMLEFT", 0, 0)
+    b.underline:SetPoint("BOTTOMRIGHT", 0, 0)
     b.underline:SetHeight(2)
     b.underline:Hide()
     b:SetScript("OnClick", function() bar:Select(i) end)
@@ -229,9 +294,11 @@ function ui.tabs(parent, names, onSelect, width)
     self.selected = i
     for j, b in ipairs(self.buttons) do
       local on = (j == i)
-      local c = on and C.gold or C.muted
+      local c = on and C.text or C.muted
       b.label:SetTextColor(c[1], c[2], c[3])
       b.underline:SetShown(on)
+      b.bg:SetShown(on)
+      b.active = on
     end
     if onSelect and not silent then onSelect(i) end
   end
@@ -267,30 +334,143 @@ end
 
 -- ── virtual list ───────────────────────────────────────────────────────────
 -- rows: { id = itemID (icon + item tooltip), icon = texture, left, right, sub, color = C.*, onClick = fn(row) }
+-- Number columns (opts.columns = true keeps a header line; L:SetColumns(cols) picks them):
+--   cols  { { key, label, width, prio, tip }, ... } left to right; every one is right-aligned
+--   row   cells = { [key] = text or { text, short } }: shown in the columns instead of `right` (which stays
+--         the row's whole text for its tooltip); status = a short note after the name (a search's answer)
+-- Rows without cells (headings, notes) show `right` as before. Columns that don't fit beside LIST_NAME_MIN
+-- px of name are dropped, lowest prio first; the tooltip still has the whole row.
+ui.LIST_NAME_MIN, ui.LIST_GAP = 130, 8
 function ui.list(parent, rowH, opts)
   opts = opts or {}
   rowH = rowH or 24
   local L = CreateFrame("Frame", nil, parent)
   L.rows, L.data, L.offset = {}, {}, 0
+  local headH = opts.columns and 16 or 0
+  L.headH = headH
+  if opts.columns then
+    L.head = CreateFrame("Frame", nil, L)
+    L.head:SetPoint("TOPLEFT", 0, 0)
+    L.head:SetPoint("TOPRIGHT", -6, 0)
+    L.head:SetHeight(headH)
+    L.head.item = ui.text(L.head, "tiny", C.dim)
+    L.head.item:SetPoint("LEFT", rowH + 4, 0)
+    L.head.item:SetText("ITEM")
+    L.head.labels = {}
+    local sep = L.head:CreateTexture(nil, "ARTWORK")
+    ui.paint(sep, C.line)
+    sep:SetPoint("BOTTOMLEFT")
+    sep:SetPoint("BOTTOMRIGHT")
+    sep:SetHeight(1)
+  end
+  -- where the columns go at the list's width: L.colX[i] = px from a row's right edge to the column's right
+  -- edge (nil: dropped), L.colsW = the room they take. Recomputed only when the columns or the width change.
+  local function layoutCols()
+    local cols = L.columns
+    local w = math.floor((L:GetWidth() or 0) + 0.5)
+    if L.colFor == cols and L.colAt == w then return end
+    L.colFor, L.colAt = cols, w
+    L.colSig = (L.colSig or 0) + 1
+    L.colX, L.colsW = {}, 0
+    if not L.head then return end
+    for _, fs in ipairs(L.head.labels) do fs:Hide() end
+    L.head:SetShown(cols ~= nil)
+    if not cols then return end
+    local gap = ui.LIST_GAP
+    local avail = w - 6 - (rowH + 4) - ui.LIST_NAME_MIN - 6
+    local shown, need = {}, 0
+    for i, c in ipairs(cols) do shown[i] = true; need = need + c.width + gap end
+    while need > avail do
+      local drop, dp
+      for i, c in ipairs(cols) do
+        local pr = c.prio or 50
+        if shown[i] and (not drop or pr < dp) then drop, dp = i, pr end
+      end
+      if not drop then break end
+      shown[drop] = false
+      need = need - cols[drop].width - gap
+    end
+    local x = 6
+    for i = #cols, 1, -1 do
+      if shown[i] then
+        L.colX[i] = x
+        x = x + cols[i].width + gap
+        local fs = L.head.labels[i]
+        if not fs then
+          fs = ui.text(L.head, "tiny", C.dim, "RIGHT")
+          fs:SetWordWrap(false)
+          L.head.labels[i] = fs
+        end
+        fs:ClearAllPoints()
+        fs:SetPoint("RIGHT", L.head, "RIGHT", -L.colX[i], 0)
+        fs:SetWidth(cols[i].width)
+        fs:SetText(string.upper(cols[i].label or ""))
+        fs:Show()
+      end
+    end
+    L.colsW = x
+  end
+  function L:SetColumns(cols)
+    self.columns = cols          -- drawn by the next SetRows / Refresh
+  end
+  -- the columns on screen, left to right (tests, tooltips)
+  function L:ShownColumns()
+    local out = {}
+    for i, c in ipairs(self.columns or {}) do if self.colX and self.colX[i] then out[#out + 1] = c.key end end
+    return out
+  end
   L.empty = ui.text(L, "small", C.muted, "CENTER")
-  L.empty:SetPoint("TOP", 0, -24)
+  L.empty:SetPoint("TOP", 0, -24 - (opts.columns and 16 or 0))
   L.empty:SetPoint("LEFT", 12, 0)
   L.empty:SetPoint("RIGHT", -12, 0)
   L.empty:SetText(opts.empty or "Nothing here yet.")
   local thumb = L:CreateTexture(nil, "OVERLAY")
-  ui.paint(thumb, { 1, 1, 1, 0.18 })
+  ui.paint(thumb, C.thumb)
   thumb:SetWidth(3)
   L.thumb = thumb
 
-  local function visible() return math.max(1, math.floor((L:GetHeight() or rowH) / rowH)) end
+  local function visible() return math.max(1, math.floor(((L:GetHeight() or rowH) - headH) / rowH)) end
+
+  -- a row's name and numbers: `right` (plain rows) or one cell per shown column; re-anchored only when the
+  -- row changes between the two or the columns moved
+  local function placeRow(r, cells)
+    local mode = cells and L.colSig or 0
+    if r.mode == mode then return end
+    r.mode = mode
+    r.left:ClearAllPoints()
+    r.left:SetPoint("LEFT", r.icon, "RIGHT", 6, 0)
+    for _, fs in ipairs(r.cells) do fs:Hide() end
+    if not cells then
+      r.left:SetPoint("RIGHT", r.right, "LEFT", -8, 0)
+      r.right:Show()
+      return
+    end
+    r.right:Hide()
+    r.left:SetPoint("RIGHT", r, "RIGHT", -(L.colsW + 2), 0)
+    for i, c in ipairs(L.columns) do
+      if L.colX[i] then
+        local fs = r.cells[i]
+        if not fs then
+          fs = ui.text(r, "small", C.text, "RIGHT")
+          fs:SetWordWrap(false)
+          r.cells[i] = fs
+        end
+        fs:ClearAllPoints()
+        fs:SetPoint("RIGHT", r, "RIGHT", -L.colX[i], 0)
+        fs:SetWidth(c.width)
+        fs:Show()
+      end
+    end
+  end
 
   local function makeRow(i)
     local r = CreateFrame("Button", nil, L)
     r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     r:SetHeight(rowH)
-    r:SetPoint("TOPLEFT", 0, -(i - 1) * rowH)
-    r:SetPoint("TOPRIGHT", -6, -(i - 1) * rowH)
-    r.stripe = fill(r, (i % 2 == 0) and C.stripe or { 0, 0, 0, 0 })
+    r:SetPoint("TOPLEFT", 0, -headH - (i - 1) * rowH)
+    r:SetPoint("TOPRIGHT", -6, -headH - (i - 1) * rowH)
+    r.cells = {}
+    r.stripe = fill(r, (i % 2 == 0) and C.stripe or C.clear)
     r.hl = r:CreateTexture(nil, "HIGHLIGHT")
     r.hl:SetAllPoints()
     ui.paint(r.hl, C.hover)
@@ -311,7 +491,7 @@ function ui.list(parent, rowH, opts)
     r.bar:Hide()
     r.flash = r:CreateTexture(nil, "OVERLAY")          -- a refused click: the row flashes (L:Flash)
     r.flash:SetAllPoints()
-    ui.paint(r.flash, { C.warn[1], C.warn[2], C.warn[3], 0.35 })
+    ui.paint(r.flash, ui.tint(C.warn, 0.35))
     r.flash:Hide()
     -- a row click is a press: it may make one AH request (Press.lua)
     r:SetScript("OnClick", ns.pressed(function(self, mouse)
@@ -337,6 +517,8 @@ function ui.list(parent, rowH, opts)
   function L:Refresh()
     local n = visible()
     local total = #self.data
+    layoutCols()
+    local cols = self.columns
     self.offset = math.max(0, math.min(self.offset, total - n))
     for i = 1, math.max(n, #self.rows) do
       local r = self.rows[i] or (i <= n and makeRow(i))
@@ -349,15 +531,32 @@ function ui.list(parent, rowH, opts)
           local c = d.color or (opts.quality and d.id and ui.qualityColor(d.quality or ns.itemQuality and ns.itemQuality(d.id))) or C.text
           if d.bar and d.bar > 0 then
             r.bar:SetWidth(math.max(2, ((r:GetWidth() or 300) - 4) * math.min(1, d.bar)))
-            ui.paint(r.bar, d.barColor or { C.good[1], C.good[2], C.good[3], 0.55 })
+            ui.paint(r.bar, d.barColor or ui.tint(C.good, 0.55))
             r.bar:Show()
           else
             r.bar:Hide()
           end
           if d.header then r.stripe:Hide() else r.stripe:Show() end
+          local cells = cols and type(d.cells) == "table" and d.cells or nil
+          placeRow(r, cells)
           r.left:SetTextColor(c[1], c[2], c[3])
-          r.left:SetText(d.left or "")
-          r.right:SetText(d.right or "")
+          if cells then
+            r.left:SetText((d.left or "") .. (d.status and ("  " .. d.status) or ""))
+            r.right:SetText("")
+            for j, col in ipairs(cols) do
+              local fs = self.colX[j] and r.cells[j]
+              if fs then
+                local v = cells[col.key]
+                local short = type(v) == "table" and v[2] or nil
+                if type(v) == "table" then v = v[1] end
+                fs:SetText(v or "")
+                if short and (fs:GetStringWidth() or 0) > col.width + 0.5 then fs:SetText(short) end
+              end
+            end
+          else
+            r.left:SetText(d.left or "")
+            r.right:SetText(d.right or "")
+          end
           r:Show()
         else
           r.data = nil
@@ -367,11 +566,11 @@ function ui.list(parent, rowH, opts)
     end
     self.empty:SetShown(total == 0)
     if total > n then
-      local h = self:GetHeight()
+      local h = (self:GetHeight() or 0) - headH
       local th = math.max(16, h * n / total)
       thumb:SetHeight(th)
       thumb:ClearAllPoints()
-      thumb:SetPoint("TOPRIGHT", 0, -((h - th) * self.offset / (total - n)))
+      thumb:SetPoint("TOPRIGHT", 0, -headH - ((h - th) * self.offset / (total - n)))
       thumb:Show()
     else
       thumb:Hide()
@@ -407,7 +606,7 @@ end
 function ui.stat(parent, label, w, h)
   local s = CreateFrame("Frame", nil, parent)
   s:SetSize(w or 150, h or 54)
-  fill(s, { 1, 1, 1, 0.03 })
+  fill(s, C.panel)
   border(s, C.line)
   s.label = ui.text(s, "tiny", C.muted)
   s.label:SetPoint("TOPLEFT", 8, -7)
@@ -433,7 +632,7 @@ end
 function ui.progress(parent, w, h)
   local p = CreateFrame("Frame", nil, parent)
   p:SetSize(w or 200, h or 6)
-  fill(p, { 1, 1, 1, 0.08 })
+  fill(p, C.track)
   p.bar = p:CreateTexture(nil, "ARTWORK")
   ui.paint(p.bar, C.gold)
   p.bar:SetPoint("TOPLEFT")
@@ -448,7 +647,8 @@ function ui.progress(parent, w, h)
 end
 
 -- ── item quality colours ───────────────────────────────────────────────────
-local QUALITY = { [0] = { 0.62, 0.62, 0.62 }, [1] = { 0.93, 0.93, 0.94 }, [2] = { 0.12, 1, 0 }, [3] = { 0, 0.44, 0.87 },
+-- the game's own colours (not the palette): poor, common (the palette's text), uncommon, rare, epic, legendary
+local QUALITY = { [0] = { 0.62, 0.62, 0.62 }, [1] = C.text, [2] = { 0.12, 1, 0 }, [3] = { 0, 0.44, 0.87 },
                   [4] = { 0.64, 0.21, 0.93 }, [5] = { 1, 0.5, 0 } }
 function ui.qualityColor(q) return q and QUALITY[q] or nil end
 
@@ -456,7 +656,7 @@ function ui.qualityColor(q) return q and QUALITY[q] or nil end
 function ui.search(parent, w, placeholder, onChange)
   local box = CreateFrame("Frame", nil, parent)
   box:SetSize(w or 150, 22)
-  fill(box, { 0, 0, 0, 0.35 })
+  fill(box, C.input)
   border(box, C.line)
   local e = CreateFrame("EditBox", nil, box)
   e:SetPoint("TOPLEFT", 6, 0)
@@ -473,6 +673,12 @@ function ui.search(parent, w, placeholder, onChange)
   clear.label = ui.text(clear, "small", C.muted, "CENTER")
   clear.label:SetPoint("CENTER")
   clear.label:SetText("x")
+  clear:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine("Clear")
+    GameTooltip:Show()
+  end)
+  clear:SetScript("OnLeave", function() GameTooltip:Hide() end)
   clear:Hide()
   local function changed()
     local t = e:GetText() or ""
@@ -486,14 +692,14 @@ function ui.search(parent, w, placeholder, onChange)
   clear:SetScript("OnClick", function() e:SetText(""); changed() end)
   function box:GetText() return e:GetText() or "" end
   function box:SetText(t) e:SetText(t or ""); ph:SetShown((t or "") == ""); clear:SetShown((t or "") ~= "") end
-  box.edit = e
+  box.edit, box.clear = e, clear
   return box
 end
 
 -- ── chip (toggle) ──────────────────────────────────────────────────────────
 function ui.chip(parent, text, onClick)
   local b = CreateFrame("Button", nil, parent)
-  b.bg = fill(b, { 1, 1, 1, 0.05 })
+  b.bg = fill(b, C.panel)
   border(b, C.line)
   b.label = ui.text(b, "tiny", C.muted, "CENTER")
   b.label:SetPoint("CENTER")
@@ -504,7 +710,7 @@ function ui.chip(parent, text, onClick)
   end
   function b:SetOn(on)
     self.on = on and true or false
-    ui.paint(self.bg, on and { C.gold[1], C.gold[2], C.gold[3], 0.22 } or { 1, 1, 1, 0.05 })
+    ui.paint(self.bg, on and ui.tint(C.gold, 0.22) or C.panel)
     local c = on and C.gold or C.muted
     self.label:SetTextColor(c[1], c[2], c[3])
   end
@@ -521,23 +727,24 @@ end
 -- ── badge (status pill, clickable) ─────────────────────────────────────────
 function ui.badge(parent)
   local b = CreateFrame("Button", nil, parent)
-  b.bg = fill(b, { 1, 1, 1, 0.045 })
+  b.bg = fill(b, C.panel)
   b.label = ui.text(b, "tiny", C.text, "CENTER")
   b.label:SetPoint("CENTER")
   b:SetHeight(18)
   function b:Set(text, color, tip)
     self.label:SetText(text or "")
     local c = color or C.text
+    self.color = c
     self.label:SetTextColor(c[1], c[2], c[3])
     self:SetWidth(math.max(20, (self.label:GetStringWidth() or 30) + 14))
     self.tip = tip
     self:SetShown(text ~= nil and text ~= "")
   end
   b:SetScript("OnEnter", function(self)
-    ui.paint(self.bg, { 1, 1, 1, 0.1 })
+    ui.paint(self.bg, C.btnHover)
     if self.tip then GameTooltip:SetOwner(self, "ANCHOR_BOTTOM"); GameTooltip:AddLine(self.tip, 1, 1, 1, true); GameTooltip:Show() end
   end)
-  b:SetScript("OnLeave", function(self) ui.paint(self.bg, { 1, 1, 1, 0.045 }); GameTooltip:Hide() end)
+  b:SetScript("OnLeave", function(self) ui.paint(self.bg, C.panel); GameTooltip:Hide() end)
   return b
 end
 
@@ -548,7 +755,7 @@ function ui.check(parent, text, onToggle)
   local box = CreateFrame("Frame", nil, b)
   box:SetSize(14, 14)
   box:SetPoint("LEFT", 0, 0)
-  fill(box, { 0, 0, 0, 0.4 })
+  fill(box, C.input)
   border(box, C.line)
   b.tick = box:CreateTexture(nil, "ARTWORK")
   b.tick:SetPoint("TOPLEFT", 3, -3)
@@ -570,7 +777,7 @@ function ui.slider(parent, label, w, lo, hi, step, fmt, onChange)
   f:SetSize(w or 220, 34)
   f.label = ui.text(f, "small", C.text)
   f.label:SetPoint("TOPLEFT", 0, 0)
-  f.value = ui.text(f, "small", C.gold, "RIGHT")
+  f.value = ui.text(f, "small", C.text, "RIGHT")
   f.value:SetPoint("TOPRIGHT", 0, 0)
   local s = CreateFrame("Slider", nil, f)
   s:SetPoint("BOTTOMLEFT", 0, 2)
@@ -584,7 +791,7 @@ function ui.slider(parent, label, w, lo, hi, step, fmt, onChange)
   track:SetPoint("LEFT")
   track:SetPoint("RIGHT")
   track:SetHeight(4)
-  ui.paint(track, { 1, 1, 1, 0.12 })
+  ui.paint(track, C.track)
   local thumb = s:CreateTexture(nil, "OVERLAY")
   thumb:SetSize(10, 14)
   ui.paint(thumb, C.gold)
@@ -643,7 +850,7 @@ function ui.menu(anchor, items, title)
     r:ClearAllPoints()
     r:SetPoint("TOPLEFT", 1, y)
     r:SetPoint("TOPRIGHT", -1, y)
-    local c = it.title and C.gold or (it.disabled and C.muted) or C.text
+    local c = it.title and C.muted or (it.disabled and C.dim) or C.text
     r.label:SetTextColor(c[1], c[2], c[3])
     r.label:SetText((it.checked and "* " or "") .. (it.text or ""))
     w = math.max(w, (r.label:GetStringWidth() or 100) + 30)

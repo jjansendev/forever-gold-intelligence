@@ -51,6 +51,27 @@ timer or event). Idling at the AH sends nothing. The same goes for the rest:
 
 **It never:** sends addon messages or makes network calls. It buys, posts, cancels and mails only on your press, as above. It reads auction owner names only to recognise your own listings in a scan, and it stores the buyer or seller named in your auction mail.
 
+## The window at a glance
+The window uses the Gold Intel app's colours: dark neutral surfaces and borders, with gold only for the title,
+the active page or tab marker, a selection and the main button. Green and red are profit and loss, and a
+profit or loss always has its sign too (`+1g 20s`, `-45s`).
+- **Top line:** your character, your gold, how old the prices are for the house you stand at (green: fresh,
+  under 6 h; amber: ageing; red: stale, over 12 h or no current scan, when the app values from medians), and
+  what is waiting to be saved ("Unsaved 3": hover for what; click for Save now). Under it: this session, sold
+  today, listed, undercut and the cart; click one to jump there.
+- **Home:** tiles for the last scan, sales, undercuts and farming; one line per house in the app's data with
+  the age of its newest scan; then **Best trades here** (or the house's deals) and the guided session buttons.
+- **Trade lists** (Home, Buy → Deals / Neutral ⇄ Faction / Vendor): the app's column order, item, buy, sell,
+  profit, ROI, confidence, data age (Home's board: buy, profit, per day, days, confidence), numbers
+  right-aligned. A narrow window drops columns, least important first (age, confidence, ROI, sell; profit
+  stays); the row's tooltip always has everything.
+- **Details:** clicking a row on Home opens its details inside the window, above the action bar: the plan, the
+  numbers, **Add to cart** (the in-game cart; no Auction House request) and **Search** (one press, one search,
+  at the house the trade is bought at, while the Auction House is open). A row you can start here is still
+  searched by the click itself, as before. Home's tiles fold away while the panel is open. The x closes the
+  panel; leaving the page closes it too. With the
+  window hidden or compact, the plan is printed to chat instead.
+
 ## Guided session and the buy-now line
 - **Home → Start session** (with the app's Opportunities board loaded): the board's trades you can start at this
   house (bought here with a buy limit; not crafts or vendor buys), best first, up to 8, go into your cart; an item

@@ -426,16 +426,19 @@ function T.badges_that_dont_fit_are_hidden(ns)
   setup()
   ns.toggleUI("Home")
   local strip_ = GoldIntelFrame.badgeStrip
+  local B = GoldIntelFrame.badges
+  -- the strip under the header (session, sold, listed, undercut, cart); gold, data age and sync are in the header line
   strip_:SetWidth(2000)
   ns.shell.refresh()
   local wide = 0
-  for _, b in pairs(GoldIntelFrame.badges) do if b:IsShown() then wide = wide + 1 end end
+  for _, k in ipairs(ns.shell.STRIP) do if B[k]:IsShown() then wide = wide + 1 end end
   strip_:SetWidth(150)
   ns.shell.fitBadges()
   local narrow, used = 0, 0
-  for _, b in pairs(GoldIntelFrame.badges) do if b:IsShown() then narrow = narrow + 1; used = used + b:GetWidth() + 4 end end
+  for _, k in ipairs(ns.shell.STRIP) do if B[k]:IsShown() then narrow = narrow + 1; used = used + B[k]:GetWidth() + 4 end end
   expect(narrow < wide and used <= 150, string.format("%d of %d badges, %d px", narrow, wide, used))
-  expect(GoldIntelFrame.badges.gold:IsShown(), "gold (first) stays")
+  expect(B.session:IsShown(), "the first one stays")
+  expect(B.gold:IsShown() and B.data:IsShown() and B.sync:IsShown(), "the header's gold, data age and sync don't depend on the strip")
   noErrors()
 end
 

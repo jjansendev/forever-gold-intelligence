@@ -474,7 +474,8 @@ end)
 ns.on("BAG_UPDATE_DELAYED", function() if M.bar and M.bar:IsShown() then paintSendButton() end end)
 
 -- ── bag colours ────────────────────────────────────────────────────────────
-local MARK = { auction = { 0.30, 0.80, 0.48, 0.95 }, vendor = { 0.83, 0.69, 0.22, 0.95 }, disenchant = { 0.64, 0.21, 0.93, 0.95 } }
+-- auction: the palette's good; vendor: its gold; disenchant: the game's epic purple (the enchanting colour)
+local MARK = { auction = ui.tint(C.good, 0.95), vendor = ui.tint(C.gold, 0.95), disenchant = ui.tint(ui.qualityColor(4), 0.95) }
 
 local function markFor(bag, slot)
   local ok, info = pcall(C_Container.GetContainerItemInfo, bag, slot)

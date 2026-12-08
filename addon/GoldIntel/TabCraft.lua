@@ -13,6 +13,7 @@ local ui, C = ns.ui, ns.ui.C
 
 local VIEWS = { "Top crafts", "Level plan", "Shopping list" }
 local COUNTS = { 1, 5, 10, 20 }
+-- the game's recipe difficulty colours (red, orange, yellow, green, grey), not the palette
 local COLOUR = { r = { 1, 0.25, 0.25 }, o = { 1, 0.5, 0.25 }, y = { 1, 0.82, 0 }, g = { 0.25, 0.75, 0.25 }, x = { 0.6, 0.6, 0.6 } }
 local COLOUR_WORD = { r = "red", o = "orange", y = "yellow", g = "green", x = "grey" }
 local USED = { v = "vendor", a = "AH", d = "disenchant" }
@@ -163,7 +164,7 @@ local function planSummary(sec, p)
     p.pr, p.s0, p.s1, houseWord(p.h), tostring(math.floor((p.x or 0) + 0.5)), ns.money(p.gr or 0), ns.money(p.cd or 0), ns.money(p.net or 0))
   if (p.lc or 0) > 0 then s = s .. " · learning " .. ns.money(p.lc) end
   s = s .. " · total " .. ns.money(p.tot or 0)
-  if p.ok == 0 then s = s .. ". |cffff6060Can't get past " .. tostring(p.bl or "?") .. ": no priced recipe gives points there.|r" end
+  if p.ok == 0 then s = s .. ". " .. ui.hex(C.bad) .. "Can't get past " .. tostring(p.bl or "?") .. ": no priced recipe gives points there.|r" end
   if p.rk and #p.rk > 0 then s = s .. ". Train: " .. table.concat(p.rk, "; ") end
   return s
 end
@@ -310,7 +311,8 @@ T.register({
         T.col.money("r", "Sells for", 66, 70),
         { key = "p", label = "Profit", width = 70, min = 46, prio = 95, align = "RIGHT", text = function(r) return ns.money(r.p or 0) end,
           short = function(r) return T.moneyShort(r.p or 0) end,
-          color = function(r) return (r.p or 0) > 0 and C.good or C.bad end },
+          color = function(r) return (r.p or 0) > 0 and C.good or C.bad end,
+          draw = T.signedDraw(function(r) return r.p or 0 end) },
         { key = "d", label = "Sells/d", width = 44, prio = 50, align = "RIGHT", text = function(r) return r.d and tostring(r.d) or "?" end },
         T.col.trust(nil, 80, 80),
       },
@@ -350,7 +352,8 @@ T.register({
         { key = "cp", label = "Made", width = 80, min = 56, prio = 50, align = "RIGHT", text = madeText,
           short = function(r) return (not r.gt and r.u) and (USED[r.u] .. " " .. T.moneyShort(r.cp or 0)) or nil end },
         { key = "p", label = "Net", width = 66, min = 46, prio = 90, align = "RIGHT", text = function(r) return r.gt and "time" or ns.money(r.p or 0) end,
-          short = function(r) return (not r.gt) and T.moneyShort(r.p or 0) or nil end },
+          short = function(r) return (not r.gt) and T.moneyShort(r.p or 0) or nil end,
+          draw = T.signedDraw(function(r) return (not r.gt) and (r.p or 0) or nil end) },
         T.col.trust(nil, 80, 70),
       },
       tooltip = function(r)

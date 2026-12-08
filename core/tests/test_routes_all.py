@@ -151,6 +151,10 @@ CASES = [
     ("GET", "/api/markets", {}, None, 200, lambda r, e: {m["market_id"] for m in r} >= {HORDE, NEUTRAL}),
     ("GET", "/api/overview", M, None, 200, None),
     ("GET", "/api/items", {**M, "limit": 5}, None, 200, lambda r, e: 0 < len(r) <= 5),
+    # paging (Market Scanner): offset skips rows in the same order; past the end is an empty page, not an error
+    ("GET", "/api/items", {**M, "limit": 2, "offset": 1}, None, 200, lambda r, e: 0 < len(r) <= 2),
+    ("GET", "/api/items", {**M, "limit": 5, "offset": 100000}, None, 200, lambda r, e: r == []),
+    ("GET", "/api/items", {**M, "limit": 5, "offset": -3}, None, 200, lambda r, e: 0 < len(r) <= 5),
     ("GET", "/api/items/9000001", M, None, 200, lambda r, e: r["listings"]),
     ("GET", "/api/items/9000001/signals", M, None, 200, None),
     ("GET", "/api/items/9000001/hours", M, None, 200, None),
@@ -522,9 +526,22 @@ def test_every_api_path_the_dashboard_calls_exists(sample):
 
 
 def test_ui_smoke_visits_every_dashboard_section():
-    """tools/ui_smoke.js (Playwright, TST-007) visits every section in the nav of web/index.html."""
-    nav = set(re.findall(r'href="#/([a-z]+)"', (WEB / "index.html").read_text(encoding="utf-8")))
+    """tools/ui_smoke.js (Playwright, TST-007) visits every section of the dashboard. The sidebar is built by
+    web/app.js from NAV (18 entries; each entry's tabs are routes), so the sections are the routes app.js
+    registers, plus the old addresses that now open the Trading Desk."""
+    js = (WEB / "app.js").read_text(encoding="utf-8")
+    registered = set(re.findall(r'^route\("([a-z]+)"', js, re.M)) - {"item"}       # an item's page needs a key (ITEM)
+    nav_block = re.search(r"const NAV = \[(.*?)\n\];", js, re.S).group(1)
+    nav = set(re.findall(r'\["([a-z]+)"', nav_block)) - {"item"}                   # every tab's route (item: `also`)
+    aliases = set(re.findall(r"(\w+): \"desk\"", re.search(r"const ROUTE_ALIAS = \{(.*?)\};", js).group(1)))
+    assert len(re.findall(r"\{ label: ", nav_block)) == 18, "the sidebar has 18 entries"
+    assert nav == registered, f"routes without a sidebar entry or tab: {sorted(registered ^ nav)}"
+    assert aliases == {"overview", "opportunities"}
+    # index.html carries no page list of its own any more: only the brand, the bell and the gear link somewhere
+    html_links = set(re.findall(r'href="#/([a-z]+)"', (WEB / "index.html").read_text(encoding="utf-8")))
+    assert html_links <= nav, f"index.html links to unknown sections: {sorted(html_links - nav)}"
     smoke = (Path(__file__).resolve().parents[2] / "tools" / "ui_smoke.js").read_text(encoding="utf-8")
     block = re.search(r"const ROUTES = \[(.*?)\];", smoke, re.S).group(1)
     routes = set(re.findall(r"'([a-z]+)'", block))
-    assert len(nav) >= 30 and not nav - routes, f"sections ui_smoke.js doesn't visit: {sorted(nav - routes)}"
+    sections = nav | aliases
+    assert len(sections) >= 30 and not sections - routes, f"sections ui_smoke.js doesn't visit: {sorted(sections - routes)}"

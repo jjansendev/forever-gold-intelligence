@@ -80,7 +80,7 @@ function ns.runDiagnostics(verbose)
                      blocked = prev.blocked, lootGuids = prev.lootGuids, de = prev.de }
   if verbose then
     for _, b in ipairs(db.diagnostics.blocked or {}) do
-      ns.print(string.format("|cffff8040blocked|r %s ago: %s (%s%s)", ns.ago(ns.now() - (b.t or 0)), tostring(b.fn), tostring(b.event),
+      ns.print(string.format(ns.col("warn") .. "blocked|r %s ago: %s (%s%s)", ns.ago(ns.now() - (b.t or 0)), tostring(b.fn), tostring(b.event),
         b.press and ", on a press" or ""))
     end
     local lg = db.diagnostics.lootGuids or {}
@@ -94,13 +94,13 @@ function ns.runDiagnostics(verbose)
       ns.print(string.format("disenchants: %d cast(s); item from %s; materials from %s", de.casts, list(de.target), list(de.mats)))
     end
     for feature, r in pairs(results) do
-      local state = r.ok and "|cff00ff00ok|r" or (r.optional and "|cff888888fallback not needed|r" or "|cffff4040unavailable|r")
+      local state = r.ok and (ns.col("good") .. "ok|r") or (r.optional and (ns.col("muted") .. "fallback not needed|r") or (ns.col("bad") .. "unavailable|r"))
       ns.print(string.format("%s: %s%s", feature, state,
         (not r.ok and not r.optional and r.missing ~= "") and (" (missing " .. r.missing .. ")") or ""))
     end
     -- last, where the chat window shows it: presses, the AH throttle, the last request and refusal
     if ns.pressDiagLines then
-      for _, line in ipairs(ns.pressDiagLines()) do ns.print("|cff88ccff" .. line .. "|r") end
+      for _, line in ipairs(ns.pressDiagLines()) do ns.print(ns.col("info") .. line .. "|r") end
     end
   end
   ns.emit("DIAGNOSTICS")

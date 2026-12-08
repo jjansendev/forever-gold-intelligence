@@ -52,7 +52,8 @@ function moneyText(c) {
 const pct = (x, d = 0) => (x === null || x === undefined) ? "n/a" : (x * 100).toFixed(d) + "%";
 function trend(x) {
   if (x === null || x === undefined) return h("span", { class: "muted" }, "n/a");
-  return h("span", { class: x > 0 ? "up" : x < 0 ? "down" : "" }, (x > 0 ? "+" : "") + (x * 100).toFixed(1) + "%");
+  // sign + arrow (CSS, .chg) + colour: the direction never depends on colour alone
+  return h("span", { class: "chg " + (x > 0 ? "up" : x < 0 ? "down" : "flat") }, (x > 0 ? "+" : "") + (x * 100).toFixed(1) + "%");
 }
 function age(ms) {
   if (!ms) return "never";
@@ -73,9 +74,11 @@ function staleNum(v, r) {
   return h("span", { class: "muted", title: `From a scan ${age(r.observed_at)}: stale, not what is listed now` }, String(v), "*");
 }
 function fresh(ms, liveHours = 2) {
-  if (!ms) return h("span", { class: "pill bad" }, "no data");
+  // status pill: fresh / stale / no data. The dot's shape differs per state too (round, square, dash).
+  if (!ms) return h("span", { class: "pill st bad", title: "Nothing recorded yet" }, "no data");
   const hrs = (Date.now() - ms) / 3.6e6;
-  return h("span", { class: "pill " + (hrs <= liveHours ? "ok" : hrs <= 24 ? "warn" : "bad"), title: new Date(ms).toLocaleString() }, age(ms));
+  const st = hrs <= liveHours ? "ok" : hrs <= 24 ? "warn" : "bad";
+  return h("span", { class: "pill st " + st, title: (st === "ok" ? "Fresh: " : "Stale: ") + new Date(ms).toLocaleString() }, age(ms));
 }
 const conf = (c) => h("span", { class: "pill " + (c >= 0.7 ? "ok" : c >= 0.4 ? "warn" : "bad"), title: "Confidence = source reliability × sample size × market depth × age" }, (c ?? 0).toFixed(2));
 const info = (text) => h("i", { class: "info", title: text, tabindex: 0, role: "note", "aria-label": text }, "i");
@@ -338,11 +341,21 @@ function table(cols, rows, opts = {}) {
   }
   const key = "sort." + (opts.id || "t");
   let sort = store.get(key, opts.sort || null);
-  const wrap = h("div", { class: "table-wrap" });
+  const wrap = h("div", { class: "table-wrap" + (opts.stickyLast ? " sticky-last" : "") });
   // rows past the limit (and rows the server already left out: opts.total) are said, not silently cut
   // (TAB-APPB-021 / TAB-APPC-012)
   const capNote = h("span", { class: "sub table-cap", role: "status" });
+  // opts.pick: a Columns button chooses which columns show; the choice is kept per table (gi.cols.<id>).
+  // Columns marked `fixed` (and the trust badge) always show. opts.hide = the keys hidden until you choose.
+  const allCols = cols;
+  const colKey = "cols." + (opts.id || "t");
+  let hidden = opts.pick ? new Set(store.get(colKey, opts.hide || [])) : null;
+  const pickable = (c) => !c.fixed && c.key !== "_trust" && (typeof c.label === "string" ? c.label.trim() : c.label);
+  // opts.pageSize: more rows than this are shown a page at a time (Prev / Next) instead of cut at opts.limit
+  const pager = h("span", { class: "pager" });
+  let page = 0;
   function render() {
+    cols = hidden ? allCols.filter((c) => !pickable(c) || !hidden.has(c.key)) : allCols;
     const sorted = rows.slice();
     if (sort) {
       const col = cols.find((c) => c.key === sort.key);
@@ -356,7 +369,7 @@ function table(cols, rows, opts = {}) {
       }
     }
     // sortable headers and clickable rows work from the keyboard too (Tab, then Enter or Space) (GI-081)
-    const resort = (c) => { sort = { key: c.key, asc: sort && sort.key === c.key ? !sort.asc : false }; store.set(key, sort); render();
+    const resort = (c) => { sort = { key: c.key, asc: sort && sort.key === c.key ? !sort.asc : false }; store.set(key, sort); page = 0; render();
       const th = wrap.querySelector(`th[data-key="${CSS.escape(String(c.key))}"]`); if (th) th.focus(); };
     const keyed = (fn) => (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); fn(); } };
     const thead = h("thead", {}, h("tr", {}, cols.map((c) => h("th", {
@@ -367,16 +380,30 @@ function table(cols, rows, opts = {}) {
     }, c.label))));
     const tbody = h("tbody");
     const lim = opts.limit || 500, total = Math.max(+opts.total || 0, rows.length);
-    capNote.textContent = sorted.length > lim
-      ? `Showing the first ${lim} of ${total} rows in this sort. Export CSV has all ${rows.length}.`
-      : total > rows.length ? `Showing ${rows.length} of ${total} rows (the newest or best ${rows.length}).` : "";
-    for (const r of sorted.slice(0, lim)) {
+    const size = opts.pageSize || 0, pages = size ? Math.ceil(sorted.length / size) : 1;
+    let shown;
+    if (size && pages > 1) {
+      page = Math.max(0, Math.min(pages - 1, page));
+      shown = sorted.slice(page * size, (page + 1) * size);
+      capNote.textContent = `Rows ${page * size + 1}–${page * size + shown.length} of ${sorted.length} in this sort` + (total > rows.length ? ` (${total} in all)` : "") + `. Export CSV has all ${rows.length}.`;
+      const go = (d) => { page += d; render(); const b = pager.querySelector(d < 0 ? ".pg-prev" : ".pg-next"); if (b && !b.disabled) b.focus(); wrap.scrollTop = 0; };
+      pager.replaceChildren(h("button", { type: "button", class: "pg-prev", disabled: page === 0, "aria-label": "Previous page", onclick: () => go(-1) }, "‹ Prev"),
+        h("span", {}, `Page ${page + 1} of ${pages}`),
+        h("button", { type: "button", class: "pg-next", disabled: page >= pages - 1, "aria-label": "Next page", onclick: () => go(1) }, "Next ›"));
+    } else {
+      shown = sorted.slice(0, lim);
+      pager.replaceChildren();
+      capNote.textContent = sorted.length > lim
+        ? `Showing the first ${lim} of ${total} rows in this sort. Export CSV has all ${rows.length}.`
+        : total > rows.length ? `Showing ${rows.length} of ${total} rows (the newest or best ${rows.length}).` : "";
+    }
+    for (const r of shown) {
       const clickable = !!(opts.onRow || opts.detail);
       const tr = h("tr", { class: (clickable ? "clickable" : "") + (opts.rowClass ? " " + (opts.rowClass(r) || "") : "") + (opts.trust ? " " + trustRowClass(typeof opts.trust === "object" && opts.trust.row ? opts.trust.row(r) : r) : ""),
         tabindex: clickable ? 0 : null, "aria-expanded": opts.detail && !opts.onRow ? "false" : null },
         cols.map((c) => h("td", { class: c.num ? "num" : "" }, c.render ? c.render(r) : (r[c.key] ?? ""))));
       tbody.append(tr);
-      if (opts.onRow) { tr.addEventListener("click", () => opts.onRow(r)); tr.addEventListener("keydown", keyed(() => opts.onRow(r))); }
+      if (opts.onRow) { tr.addEventListener("click", () => opts.onRow(r, tr)); tr.addEventListener("keydown", keyed(() => opts.onRow(r, tr))); }
       else if (opts.detail) {
         const toggle = () => {
           if (tr.nextSibling && tr.nextSibling.classList && tr.nextSibling.classList.contains("detail")) { tr.nextSibling.remove(); tr.setAttribute("aria-expanded", "false"); return; }
@@ -413,8 +440,29 @@ function table(cols, rows, opts = {}) {
     const a = h("a", { href: URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })), download: `gold-intel-${opts.id || "table"}-${new Date().toISOString().slice(0, 10)}.csv` });
     document.body.append(a); a.click(); a.remove();
   };
+  let picker = null;
+  if (opts.pick) {
+    const pop = h("div", { class: "col-pop" + (opts.pickSlot ? " down" : ""), hidden: true, role: "group", "aria-label": "Columns shown" });
+    const btn = h("button", { type: "button", class: "csv-btn col-btn", "aria-expanded": "false", title: "Choose the columns this table shows (kept for next time)" }, icon("columns"), " Columns");
+    const paint = () => pop.replaceChildren(...allCols.filter(pickable).map((c) => {
+      const box = h("input", { type: "checkbox", checked: !hidden.has(c.key) });
+      box.addEventListener("change", () => { if (box.checked) hidden.delete(c.key); else hidden.add(c.key); store.set(colKey, [...hidden]); render(); });
+      return h("label", {}, box, typeof c.label === "string" ? c.label : csvText(c.label));
+    }), h("button", { type: "button", class: "csv-btn mt-6", onclick: () => { hidden = new Set(opts.hide || []); store.set(colKey, [...hidden]); render(); paint(); } }, "Reset"));
+    let isOpen = false;
+    const open = (on) => { isOpen = !!on; pop.hidden = !on; btn.setAttribute("aria-expanded", on ? "true" : "false"); if (on) { paint(); const f = pop.querySelector("input"); if (f) f.focus(); } };
+    btn.addEventListener("click", () => open(!isOpen));
+    picker = h("span", { class: "col-menu", onkeydown: (e) => { if (e.key === "Escape" && isOpen) { open(false); btn.focus(); e.stopPropagation(); } } }, btn, pop);
+    let wasOn = false;
+    const outside = (e) => {
+      if (picker.isConnected) wasOn = true; else if (wasOn) { document.removeEventListener("click", outside); return; }
+      if (isOpen && !picker.contains(e.target)) open(false);
+    };
+    document.addEventListener("click", outside);
+    if (opts.pickSlot) opts.pickSlot.replaceChildren(picker);
+  }
   return h("div", { class: "table-box" }, wrap,
-    h("div", { class: "table-foot" }, capNote, h("button", { class: "csv-btn", title: "Download this table as CSV (opens in Excel/Numbers)", onclick: csv }, "Export CSV")));
+    h("div", { class: "table-foot" }, capNote, pager, opts.pick && !opts.pickSlot ? picker : null, h("button", { class: "csv-btn", title: "Download this table as CSV (opens in Excel/Numbers)", onclick: csv }, "Export CSV")));
 }
 
 // A table cell as CSV text (TAB-APPA-008 / TAB-APPC-007): an array of nodes is joined with spaces (it was
@@ -441,55 +489,309 @@ function csvMoney(v) {
   return v.matches(".money") ? [v] : Array.from(v.querySelectorAll(".money"));
 }
 
+// ── charts (hand-drawn SVG, no library) ──────────────────────────────────────
 // opts.days: x values are whole UTC days (day * 86400000, "2026-11-20"): label them as that calendar day,
 // not as the local time of UTC midnight (which is the day before in the Americas). Timestamps (the
 // default) are shown in your local time.
 const UTC_DAY = (v) => new Date(v).toLocaleDateString(undefined, { timeZone: "UTC" });
+const DAY_MS = 86400000;
+// A line's points as the runs to draw: a missing value (null) or a hole wider than `gap` ms ends a run, so a
+// day without data is a gap in the line, never a zero and never bridged (R5).
+function lineSegments(points, gap) {
+  const out = [];
+  let cur = [];
+  for (const p of points || []) {
+    if (!p || p[1] === null || p[1] === undefined || Number.isNaN(p[1])) { if (cur.length) out.push(cur); cur = []; continue; }
+    if (cur.length && gap && p[0] - cur[cur.length - 1][0] > gap) { out.push(cur); cur = []; }
+    cur.push(p);
+  }
+  if (cur.length) out.push(cur);
+  return out;
+}
+// The last `days` days of every series, counted back from the newest observed point (a dashed series is a
+// forecast: it reaches into the future and doesn't move the window). days 0 / null = everything.
+function chartWindow(series, days, bars) {
+  if (!days) return { series, bars: bars || null, from: null };
+  const xs = series.filter((s) => !s.dash).flatMap((s) => (s.points || []).filter((p) => p[1] !== null && p[1] !== undefined).map((p) => p[0]));
+  if (!xs.length) return { series, bars: bars || null, from: null };
+  const from = Math.max(...xs) - days * DAY_MS;
+  const cut = (a) => (a || []).filter((p) => p[0] >= from);
+  return { from, bars: bars ? { ...bars, points: cut(bars.points) } : null,
+    series: series.map((s) => ({ ...s, points: cut(s.points), ...(s.band ? { band: cut(s.band) } : {}), ...(s.whiskers ? { whiskers: cut(s.whiskers) } : {}) })) };
+}
+const CHART_RANGES = [[7, "7d"], [30, "30d"], [90, "90d"], [0, "All"]];
+// series: [{ name, color (a CSS colour or var(--token)), points: [[x, y|null]], dash?, band?: [[x, lo, hi]],
+//            whiskers?: [[x, lo, hi]] }]   whiskers = that day's real minimum–maximum, drawn as a thin range bar
+// opts: height, zero, days, fmt, xfmt, empty, mini, gap (ms: a wider hole breaks the line), ranges (true: 7d/30d/90d/All
+//       buttons), range (the default, in days), id (remembers the range), bars: { name, points: [[x, n]], fmt } drawn as
+//       light bars under the plot (units listed), label (what the chart shows, for screen readers).
 function lineChart(series, opts = {}) {
   if (opts.days && !opts.xfmt) opts = { ...opts, xfmt: UTC_DAY };
-  const pts = series.flatMap((s) => s.points.filter((p) => p[1] !== null && p[1] !== undefined)
-    .concat((s.band || []).flatMap((b) => [[b[0], b[1]], [b[0], b[2]]])));
-  if (pts.length < 2) return h("div", { class: "empty" }, opts.empty || "Not enough history to chart yet.");
-  const W = 800, H = opts.height || 260, P = { l: 70, r: 14, t: 12, b: 28 };
-  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs);
-  let y0 = Math.min(...ys, opts.zero ? 0 : Infinity), y1 = Math.max(...ys);
-  if (y0 === y1) { y0 -= 1; y1 += 1; }
-  const sx = (x) => P.l + ((x - x0) / Math.max(1, x1 - x0)) * (W - P.l - P.r);
-  const sy = (y) => H - P.b - ((y - y0) / (y1 - y0)) * (H - P.t - P.b);
+  const fmt = opts.fmt || moneyText;
+  const xAxis = opts.xfmt || ((v) => new Date(v).toLocaleDateString());
+  const xTip = opts.xfmt || ((v) => new Date(v).toLocaleString());
+  const count = (ss) => ss.reduce((n, s) => n + (s.points || []).filter((p) => p[1] !== null && p[1] !== undefined).length + (s.band || []).length * 2, 0);
+  if (count(series) < 2) return h("div", { class: "empty" }, opts.empty || "Not enough history to chart yet.");
+  const rangeKey = opts.id ? "chart.range." + opts.id : null;
+  let range = opts.ranges ? +((rangeKey && store.get(rangeKey, null)) ?? opts.range ?? 0) : 0;
+  if (!CHART_RANGES.some((r) => r[0] === range)) range = 0;
   const NS = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(NS, "svg");
-  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.setAttribute("class", "chart"); svg.setAttribute("role", "img");
-  const el = (t, a) => { const e = document.createElementNS(NS, t); for (const [k, v] of Object.entries(a)) e.setAttribute(k, v); return e; };
-  for (let i = 0; i <= 4; i++) {
-    const y = y0 + ((y1 - y0) * i) / 4;
-    svg.append(el("line", { x1: P.l, x2: W - P.r, y1: sy(y), y2: sy(y), class: "axis" }));
-    const t = el("text", { x: P.l - 6, y: sy(y) + 3, "text-anchor": "end" }); t.textContent = (opts.fmt || moneyText)(y); svg.append(t);
-  }
-  for (const xv of [x0, x1]) {
-    const t = el("text", { x: sx(xv), y: H - 6, "text-anchor": xv === x0 ? "start" : "end" });
-    t.textContent = (opts.xfmt || ((v) => new Date(v).toLocaleDateString()))(xv); svg.append(t);
-  }
-  for (const s of series) {
-    if (s.band && s.band.length > 1) {          // shaded range, e.g. a forecast's 80% interval
-      const top = s.band.map((b) => `${sx(b[0])},${sy(b[2])}`), bot = s.band.slice().reverse().map((b) => `${sx(b[0])},${sy(b[1])}`);
-      svg.append(el("polygon", { points: top.concat(bot).join(" "), fill: s.color, "fill-opacity": 0.15, stroke: "none" }));
+  const el = (t, a) => { const e = document.createElementNS(NS, t); for (const [k, v] of Object.entries(a || {})) if (v !== null && v !== undefined) e.setAttribute(k, v); return e; };
+  const plot = h("div", { class: "chart-plot" });
+  const tip = h("div", { class: "chart-tip", hidden: true, role: "status" });
+  function draw() {
+    const win = chartWindow(series, range, opts.bars);
+    const ss = win.series, bars = win.bars && win.bars.points.length ? win.bars : null;
+    if (count(ss) < 2) { plot.replaceChildren(h("div", { class: "empty" }, "Not enough history in this range. Try a longer one.")); return; }
+    const pts = ss.flatMap((s) => s.points.filter((p) => p[1] !== null && p[1] !== undefined)
+      .concat((s.band || []).flatMap((b) => [[b[0], b[1]], [b[0], b[2]]]), (s.whiskers || []).flatMap((b) => [[b[0], b[1]], [b[0], b[2]]])));
+    // drawn at the box's real width (redrawn when it changes), so labels keep their size and the plot fills the panel
+    const W = Math.max(280, Math.round(plot.clientWidth || 0) || (opts.mini ? 360 : 800)), H = opts.height || (opts.mini ? 150 : 250), BAR_H = bars ? (opts.mini ? 24 : 36) : 0;
+    const P = { l: 58, r: 10, t: 10, b: 22 + BAR_H };
+    const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs);
+    let y0 = Math.min(...ys, opts.zero ? 0 : Infinity), y1 = Math.max(...ys);
+    if (y0 === y1) { y0 -= 1; y1 += 1; }
+    const sx = (x) => P.l + ((x - x0) / Math.max(1, x1 - x0)) * (W - P.l - P.r);
+    const sy = (y) => H - P.b - ((y - y0) / (y1 - y0)) * (H - P.t - P.b);
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart" + (opts.mini ? " mini" : ""), role: "img", tabindex: 0,
+      "aria-label": (opts.label || ss.map((s) => s.name).join(", ")) + ` from ${xAxis(x0)} to ${xAxis(x1)}. Arrow keys read the values.` });
+    const rows = opts.mini ? 2 : 4;
+    for (let i = 0; i <= rows; i++) {
+      const y = y0 + ((y1 - y0) * i) / rows;
+      svg.append(el("line", { x1: P.l, x2: W - P.r, y1: sy(y), y2: sy(y), class: "axis" }));
+      const t = el("text", { x: P.l - 6, y: sy(y) + 4, "text-anchor": "end" }); t.textContent = fmt(y); svg.append(t);
     }
-    const p = s.points.filter((q) => q[1] !== null && q[1] !== undefined);
-    if (!p.length) continue;
-    svg.append(el("polyline", { points: p.map((q) => `${sx(q[0])},${sy(q[1])}`).join(" "), fill: "none", stroke: s.color, "stroke-width": 2, ...(s.dash ? { "stroke-dasharray": "6 4" } : {}) }));
-    for (const q of p) {
-      const c = el("circle", { cx: sx(q[0]), cy: sy(q[1]), r: 2.5, fill: s.color });
-      const tt = document.createElementNS(NS, "title"); tt.textContent = `${s.name}: ${(opts.fmt || moneyText)(q[1])} — ${(opts.xfmt || ((v) => new Date(v).toLocaleString()))(q[0])}`;
-      c.append(tt); svg.append(c);
+    for (const xv of (x1 - x0 > 4 * DAY_MS && !opts.mini ? [x0, (x0 + x1) / 2, x1] : [x0, x1])) {
+      const t = el("text", { x: sx(xv), y: H - 6, "text-anchor": xv === x0 ? "start" : xv === x1 ? "end" : "middle" });
+      t.textContent = xAxis(opts.days ? Math.round(xv / DAY_MS) * DAY_MS : xv); svg.append(t);
     }
+    if (bars) {                                 // units listed per day: light bars in their own strip under the plot
+      const top = H - 22 - BAR_H + 4, maxB = Math.max(1, ...bars.points.map((b) => b[1] || 0));
+      const bw = Math.max(1.5, Math.min(12, ((W - P.l - P.r) / Math.max(1, bars.points.length)) * 0.6));
+      for (const b of bars.points) {
+        if (b[1] === null || b[1] === undefined) continue;          // no count that day: no bar (not a zero bar)
+        const bh = Math.max(1, (b[1] / maxB) * (BAR_H - 6));
+        svg.append(el("rect", { x: sx(b[0]) - bw / 2, y: top + (BAR_H - 6 - bh), width: bw, height: bh, class: "vol" }));
+      }
+    }
+    for (const s of ss) {
+      const col = "stroke:" + s.color, fill = "fill:" + s.color;
+      if (s.band && s.band.length > 1) {          // shaded range, e.g. a forecast's 80% interval
+        const top = s.band.map((b) => `${sx(b[0])},${sy(b[2])}`), bot = s.band.slice().reverse().map((b) => `${sx(b[0])},${sy(b[1])}`);
+        svg.append(el("polygon", { points: top.concat(bot).join(" "), style: fill, "fill-opacity": 0.14, stroke: "none" }));
+      }
+      for (const w of s.whiskers || []) {         // the day's real minimum–maximum
+        const x = sx(w[0]);
+        svg.append(el("line", { x1: x, x2: x, y1: sy(w[1]), y2: sy(w[2]), class: "whisker", style: col }));
+        svg.append(el("line", { x1: x - 2.5, x2: x + 2.5, y1: sy(w[1]), y2: sy(w[1]), class: "whisker", style: col }));
+        svg.append(el("line", { x1: x - 2.5, x2: x + 2.5, y1: sy(w[2]), y2: sy(w[2]), class: "whisker", style: col }));
+      }
+      const segs = lineSegments(s.points, s.dash ? null : opts.gap);      // a forecast is one line
+      const n = segs.reduce((a, g) => a + g.length, 0);
+      for (const g of segs) {
+        if (g.length > 1) svg.append(el("polyline", { points: g.map((q) => `${sx(q[0])},${sy(q[1])}`).join(" "), fill: "none", style: col, "stroke-width": 2, "stroke-linejoin": "round", ...(s.dash ? { "stroke-dasharray": "6 4" } : {}) }));
+        // a lone point between two gaps would vanish as a line: mark it; few points: mark each
+        if (g.length === 1 || n <= 45) for (const q of g) svg.append(el("circle", { cx: sx(q[0]), cy: sy(q[1]), r: 2.4, style: fill }));
+      }
+    }
+    // crosshair + tooltip: the values at the nearest x, by pointer or arrow keys
+    const stops = [...new Set(ss.flatMap((s) => s.points.filter((p) => p[1] !== null && p[1] !== undefined).map((p) => p[0]))
+      .concat(bars ? bars.points.map((b) => b[0]) : []))].sort((a, b) => a - b);
+    const cross = el("line", { y1: P.t, y2: H - 22, class: "cross", visibility: "hidden" });
+    svg.append(cross);
+    let at = -1;
+    const show = (i) => {
+      at = Math.max(0, Math.min(stops.length - 1, i));
+      const x = stops[at], vx = sx(x);
+      cross.setAttribute("x1", vx); cross.setAttribute("x2", vx); cross.setAttribute("visibility", "visible");
+      const lines = [];
+      for (const s of ss) {
+        const p = s.points.find((q) => q[0] === x && q[1] !== null && q[1] !== undefined);
+        const w = (s.whiskers || []).find((q) => q[0] === x), b = (s.band || []).find((q) => q[0] === x);
+        if (!p && !w) continue;
+        lines.push(h("div", { class: "tip-row" }, h("span", {}, h("i", { style: { background: s.color } }), s.name), h("b", {}, p ? fmt(p[1]) : "–")));
+        if (w) lines.push(h("div", { class: "tip-row muted" }, h("span", {}, "day's min – max"), h("span", {}, `${fmt(w[1])} – ${fmt(w[2])}`)));
+        if (b) lines.push(h("div", { class: "tip-row muted" }, h("span", {}, "80% range"), h("span", {}, `${fmt(b[1])} – ${fmt(b[2])}`)));
+      }
+      const bar = bars ? bars.points.find((q) => q[0] === x) : null;
+      if (bar && bar[1] !== null && bar[1] !== undefined) lines.push(h("div", { class: "tip-row" }, h("span", {}, bars.name), h("b", {}, (bars.fmt || ((v) => Number(v).toLocaleString()))(bar[1]))));
+      tip.replaceChildren(h("div", { class: "tip-x" }, xTip(x)), ...lines);
+      tip.hidden = false;
+      const frac = vx / W;
+      tip.style.top = "8px";
+      if (frac > 0.55) { tip.style.left = ""; tip.style.right = `calc(${(1 - frac) * 100}% + 10px)`; } else { tip.style.right = ""; tip.style.left = `calc(${frac * 100}% + 10px)`; }
+    };
+    const hide = () => { cross.setAttribute("visibility", "hidden"); tip.hidden = true; at = -1; };
+    svg.addEventListener("mousemove", (e) => {
+      const r = svg.getBoundingClientRect();
+      if (!r.width || !stops.length) return;
+      const vx = ((e.clientX - r.left) / r.width) * W;
+      let best = 0, bd = Infinity;
+      for (let i = 0; i < stops.length; i++) { const d = Math.abs(sx(stops[i]) - vx); if (d < bd) { bd = d; best = i; } }
+      show(best);
+    });
+    svg.addEventListener("mouseleave", hide);
+    svg.addEventListener("blur", hide);
+    svg.addEventListener("keydown", (e) => {
+      if (!stops.length) return;
+      if (e.key === "ArrowLeft") { show(at < 0 ? stops.length - 1 : at - 1); e.preventDefault(); }
+      else if (e.key === "ArrowRight") { show(at < 0 ? 0 : at + 1); e.preventDefault(); }
+      else if (e.key === "Home") { show(0); e.preventDefault(); }
+      else if (e.key === "End") { show(stops.length - 1); e.preventDefault(); }
+      else if (e.key === "Escape") hide();
+    });
+    plot.replaceChildren(svg);
+    plot._show = show; plot._stops = stops;
   }
-  return h("div", {}, svg, h("div", { class: "legend" }, series.map((s) => h("span", {}, h("i", { style: { background: s.color } }), s.name))));
+  const seg = opts.ranges ? h("div", { class: "seg", role: "group", "aria-label": "Time range" }, CHART_RANGES.map(([d, l]) => h("button", { type: "button", "data-range": d,
+    class: d === range ? "on" : "", "aria-pressed": d === range ? "true" : "false", onclick: (e) => {
+      range = d; if (rangeKey) store.set(rangeKey, d);
+      for (const b of e.currentTarget.parentNode.children) { const on = +b.dataset.range === d; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false"); }
+      tip.hidden = true; draw();
+    } }, l))) : null;
+  draw();
+  if (typeof ResizeObserver !== "undefined") {
+    let lastW = 0;
+    new ResizeObserver(() => { const w = Math.round(plot.clientWidth || 0); if (w && Math.abs(w - lastW) > 6) { lastW = w; tip.hidden = true; draw(); } }).observe(plot);
+  }
+  const legend = opts.mini && series.length < 2 && !opts.bars ? null : h("div", { class: "legend" },
+    series.map((s) => h("span", {}, h("i", { style: { background: s.color } }), s.name)),
+    series.some((s) => (s.whiskers || []).length) ? h("span", {}, h("i", { class: "box", style: { background: (series.find((s) => (s.whiskers || []).length) || {}).color, width: "2px" } }), "day's min – max") : null,
+    opts.bars ? h("span", {}, h("i", { class: "box", style: { background: "var(--text-2)" } }), opts.bars.name) : null);
+  return h("div", { class: "chart-box" }, seg ? h("div", { class: "chart-head" }, h("span", { class: "sub m-0" }, opts.caption || ""), seg) : null, h("div", { class: "chart-area" }, plot, tip), legend);
+}
+// Signed horizontal bars: rows = [{ label, value (number), text? (node shown instead of the formatted value) }].
+// Gains grow right in the up colour, losses left in the down colour, from a shared zero line; the value is
+// printed with its sign, so the direction never depends on the colour.
+function hbarChart(rows, opts = {}) {
+  rows = (rows || []).filter((r) => r.value !== null && r.value !== undefined);
+  if (!rows.length) return h("div", { class: "empty" }, opts.empty || "Nothing to chart yet.");
+  const fmt = opts.fmt || ((v) => (v > 0 && opts.signed !== false ? "+" : "") + moneyText(v));
+  const neg = Math.max(0, ...rows.map((r) => -r.value)), pos = Math.max(0, ...rows.map((r) => r.value));
+  const span = (neg + pos) || 1, zero = (neg / span) * 100;
+  return h("div", { class: "hbars", role: "list" }, rows.flatMap((r) => {
+    const w = (Math.abs(r.value) / span) * 100;
+    const cls = opts.neutral ? "" : r.value < 0 ? "down" : r.value > 0 ? "up" : "";
+    return [h("span", { class: "hbar-label", role: "listitem" }, r.label),
+      h("div", { class: "hbar-track", "aria-hidden": "true" },
+        h("div", { class: "hbar-fill " + cls, style: r.value < 0 ? { right: (100 - zero) + "%", width: w + "%" } : { left: zero + "%", width: w + "%" } }),
+        neg ? h("div", { class: "hbar-zero", style: { left: zero + "%" } }) : null),
+      h("span", { class: "hbar-val " + cls }, r.text || fmt(r.value))];
+  }));
 }
 
 function card(title, ...body) { return h("div", { class: "card" }, h("h3", {}, ...[].concat(title)), ...body); }
 const loading = (t = "Loading…") => h("div", { class: "loading" }, t);
 const errorBox = (e) => h("div", { class: "error", role: "alert" }, "Could not load: " + e.message);
+
+// ── shared components (the design system's building blocks; styles in app.css §4) ──────────────
+// Icons: 16px line drawings, drawn here (no icon font, no external file). `d` is one or more SVG paths.
+const ICONS = {
+  desk: "M2 2.5h5v5H2zM9 2.5h5v3H9zM9 7.5h5v6H9zM2 9.5h5v4H2z",
+  bell: "M4 11V7a4 4 0 0 1 8 0v4l1.5 1.5h-11zM6.5 14a1.5 1.5 0 0 0 3 0",
+  scan: "M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.6 10.6L14 14M5 7h4M7 5v4",
+  trend: "M2 12l4-4 3 2 5-6M10.5 4H14v3.5",
+  share: "M5.5 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM11.5 8a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2zM2 13.5c.3-1.8 1.7-3 3.5-3s3.2 1.2 3.5 3M10 10.2c.5-.2 1-.3 1.5-.3 1.4 0 2.3 1 2.5 2.3",
+  flip: "M3 5.5h9.5M10 3l2.5 2.5L10 8M13 10.5H3.5M6 8L3.5 10.5 6 13",
+  cart: "M1.5 2.5h2l1.8 7.5h7.2l1.5-5.5H4.5M6 13.5a.8.8 0 1 0 0-1.6.8.8 0 0 0 0 1.6zM11.5 13.5a.8.8 0 1 0 0-1.6.8.8 0 0 0 0 1.6z",
+  tag: "M2 2h5.5l6.5 6.5L8.5 14 2 7.5zM5 5h.01",
+  calendar: "M2.5 3.5h11v10h-11zM2.5 6.5h11M5.5 2v3M10.5 2v3",
+  hammer: "M9 2.5l4.5 4.5-1.5 1.5-1.5-1.5-6 6a1.4 1.4 0 0 1-2-2l6-6L7 3.5z",
+  leaf: "M3 13c0-6 3.5-10 10.5-10.5C13 9.5 9 13 3 13zM3 13l5-5",
+  coins: "M6 8.5c2.2 0 4-.9 4-2s-1.8-2-4-2-4 .9-4 2 1.8 2 4 2zM2 6.5v3c0 1.1 1.8 2 4 2s4-.9 4-2M10 8.2c2.2 0 4 .8 4 1.9v1.4c0 1.1-1.8 2-4 2s-4-.9-4-2",
+  box: "M2 5l6-3 6 3v6l-6 3-6-3zM2 5l6 3 6-3M8 8v6",
+  gavel: "M8.5 2.5l4 4M6.5 4.5l4 4M9.5 3.5l-5 5M7.5 6.5L2.5 11.5M9 13.5h5",
+  target: "M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12zM8 10.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM8 8h.01",
+  users: "M6 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM1.5 13.5c.3-2.3 2.1-3.8 4.5-3.8s4.2 1.5 4.5 3.8M11 3.3a2.3 2.3 0 0 1 0 4.4M12.5 10c1.2.5 1.9 1.7 2 3.5",
+  bot: "M3 6h10v7H3zM8 6V3.5M8 3a.6.6 0 1 0 0-1.2A.6.6 0 0 0 8 3zM6 9.5h.01M10 9.5h.01M1.5 8.5v2M14.5 8.5v2",
+  gear: "M8 10.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4zM8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4",
+  search: "M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM10.6 10.6L14 14",
+  collapse: "M9.5 4L5.5 8l4 4M13 4L9 8l4 4",
+  close: "M3.5 3.5l9 9M12.5 3.5l-9 9",
+  columns: "M2.5 2.5h11v11h-11zM6.2 2.5v11M9.8 2.5v11",
+  open: "M9 2.5h4.5V7M13.5 2.5L8 8M11.5 9.5v4h-9v-9h4",
+  refresh: "M13 8a5 5 0 1 1-1.5-3.5M13 2.5v3h-3",
+  star: "M8 2l1.8 3.8 4.2.5-3.1 2.9.8 4.1L8 11.3l-3.7 2 .8-4.1L2 6.3l4.2-.5z",
+};
+function icon(name, title) {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16"); svg.setAttribute("class", "ico");
+  svg.setAttribute("aria-hidden", title ? "false" : "true");
+  if (title) { svg.setAttribute("role", "img"); svg.setAttribute("aria-label", title); }
+  const p = document.createElementNS(NS, "path");
+  p.setAttribute("d", ICONS[name] || ICONS.desk);
+  svg.append(p);
+  return svg;
+}
+// Tabs: items = [[key, label]]; Left/Right move between them. Returns the bar; `pick(key)` runs on a change.
+function tabBar(items, current, pick, label) {
+  const bar = h("div", { class: "tabs", role: "tablist", "aria-label": label || null });
+  const set = (k, focus) => {
+    for (const b of bar.children) { const on = b.dataset.tab === String(k); b.classList.toggle("on", on); b.setAttribute("aria-selected", on ? "true" : "false"); b.setAttribute("tabindex", on ? "0" : "-1"); if (on && focus) b.focus(); }
+  };
+  items.forEach(([k, l], i) => bar.append(h("button", { type: "button", role: "tab", "data-tab": k, onclick: () => { set(k); pick(k); },
+    onkeydown: (e) => {
+      const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+      if (!d) return;
+      e.preventDefault();
+      const n = items[(i + d + items.length) % items.length][0];
+      set(n, true); pick(n);
+    } }, l)));
+  set(current);
+  return bar;
+}
+// Panel: a slim header (title, optional tabs, small controls) over a body.
+//   panel("Title", { tabs: [{ key, label, render() -> node | [nodes] | Promise }], id (remembers the tab),
+//                    tools: [nodes], flush (a table fills the panel edge to edge), class }, ...body)
+function panel(title, opts, ...body) {
+  const o = opts || {};
+  const bodyEl = h("div", { class: "panel-body" }, ...body);
+  let tabsEl = null;
+  if (o.tabs && o.tabs.length) {
+    const key = o.id ? "ptab." + o.id : null;
+    let cur = (key && store.get(key, null)) || o.tabs[0].key, seq = 0;
+    if (!o.tabs.some((t) => t.key === cur)) cur = o.tabs[0].key;
+    const show = () => {
+      const my = ++seq, t = o.tabs.find((x) => x.key === cur);
+      let out;
+      try { out = t.render(); } catch (e) { out = errorBox(e); }
+      if (out && typeof out.then === "function") {
+        bodyEl.replaceChildren(loading());
+        out.then((kids) => { if (my === seq) bodyEl.replaceChildren(...[].concat(kids)); }).catch((e) => { if (my === seq) bodyEl.replaceChildren(errorBox(e)); });
+      } else bodyEl.replaceChildren(...[].concat(out));
+    };
+    tabsEl = tabBar(o.tabs.map((t) => [t.key, t.label]), cur, (k) => { cur = k; if (key) store.set(key, k); show(); }, typeof title === "string" ? title : null);
+    show();
+  }
+  return h("section", { class: "card panel" + (o.flush ? " flush" : "") + (o.class ? " " + o.class : "") },
+    h("div", { class: "panel-head" }, h("h3", {}, ...[].concat(title)), tabsEl, o.tools ? h("div", { class: "panel-tools" }, ...o.tools) : null), bodyEl);
+}
+// Metric: a label, one figure and a line of context. A figure with no data says so (noData()), never 0.
+//   opts: tip, key (the one gold-accented figure), href, trust (a row for trustBadge), lg, cls
+const noData = (why, text = "no data") => h("span", { class: "nodata", title: why || "Nothing recorded for this yet" }, text);
+function metric(label, value, sub, opts = {}) {
+  const el = h(opts.href ? "a" : "div", { class: "metric" + (opts.key ? " key" : "") + (opts.cls ? " " + opts.cls : ""), href: opts.href || null },
+    h("div", { class: "metric-label" }, label, opts.tip ? info(opts.tip) : null),
+    h("div", { class: "metric-value" + (opts.lg ? " lg" : "") }, value === null || value === undefined ? noData(opts.why) : value),
+    h("div", { class: "metric-sub" }, ...[].concat(sub ?? "")));
+  if (opts.trust) { el.append(h("div", { class: "kpi-trust" }, trustBadge(opts.trust))); if (trustDeemph(trustOf(opts.trust))) el.classList.add("t-deemph"); }
+  return el;
+}
+// A compact strip of label/value pairs (an item's key numbers).
+const statStrip = (pairs) => h("div", { class: "stat-strip" }, pairs.filter(Boolean).map(([l, v, tip]) =>
+  h("div", { class: "stat", title: tip || null }, h("div", { class: "stat-label" }, l), h("div", { class: "stat-value" }, v === null || v === undefined || v === "" ? noData() : v))));
+// Profit or loss as money: sign ("+" / "−"), arrow (CSS) and colour together; null = no data.
+function pnl(copper, opts = {}) {
+  if (copper === null || copper === undefined || Number.isNaN(copper)) return noData();
+  return h("span", { class: copper > 0 ? "up" : copper < 0 ? "down" : "" }, copper > 0 ? "+" : "", money(copper, opts));
+}
+// States: nothing here / a stale notice. (loading() and errorBox() are the other two.)
+const emptyState = (title, hint) => h("div", { class: "state empty-state" }, h("div", { class: "state-title" }, title), hint ? h("div", {}, hint) : null);
+const staleState = (text) => h("div", { class: "state stale", role: "note" }, text);
+const filterBar = (...kids) => h("div", { class: "filter-bar", role: "search" }, ...kids);
+const field = (label, control, tip) => h("label", { title: tip || null }, label, control);
 
 // ── small in-page dialogs (instead of the browser's prompt/confirm/alert, which block the page) ──
 // modal(title, body, buttons): buttons = [{ label, value, primary, danger }]; resolves with the clicked
@@ -532,7 +834,7 @@ function askBox(title, fields, ok = "Save", intro = null) {
 }
 // itemPicker(onPick): type a name (or id), pick from the list (uses /api/item-names, like the top-bar finder)
 function itemPicker(onPick, placeholder = "item name or id") {
-  const input = h("input", { type: "text", placeholder, autocomplete: "off", style: { width: "240px" } });
+  const input = h("input", { type: "text", placeholder, autocomplete: "off", class: "w-240" });
   const list = h("div", { class: "finder-list", hidden: true });
   let items = [], on = -1, seq = 0, timer = null;
   const paint = () => {
@@ -746,6 +1048,170 @@ const routes = {};
 function route(name, title, fn) { routes[name] = { title, fn }; }
 function mq(extra = "") { return "market=" + encodeURIComponent(state.market || "") + extra; }
 
+// ── navigation: one list for the sidebar, each page's tabs and the old addresses (R2) ─────────────
+// Every entry is one sidebar link; its `tabs` are the routes it holds ([route, tab label]); the first one is
+// where the link goes. Each route keeps its own address (#/cross, #/planner, …), so old links and bookmarks
+// open the right entry with the right tab. `also`: routes shown under the entry without a tab (an item's page).
+const NAV = [
+  ["Desk", [
+    { label: "Trading Desk", icon: "desk", tabs: [["desk"]] },
+    { label: "Alerts", icon: "bell", tabs: [["alerts"]] }]],
+  ["Market", [
+    { label: "Market Scanner", icon: "scan", tabs: [["auction"]], also: ["item"] },
+    { label: "Market Trends", icon: "trend", tabs: [["intel", "Trends"], ["scorecard", "Signals"]] },
+    { label: "Shared Sales", icon: "share", tabs: [["sharedsales"]] }]],
+  ["Trade", [
+    { label: "Flips", icon: "flip", tabs: [["flips", "Same house"], ["cross", "Neutral ⇄ Faction"], ["vendorflips", "Vendor"], ["swing", "Swing"]] },
+    { label: "Cart", icon: "cart", tabs: [["cart"]] },
+    { label: "Posting & Sniper", icon: "tag", tabs: [["posting"]] },
+    { label: "Content Events", icon: "calendar", tabs: [["events"]] }]],
+  ["Craft & farm", [
+    { label: "Crafting", icon: "hammer", tabs: [["crafting", "Profits"], ["planner", "Planner"], ["shuffles", "Shuffles"], ["disenchant", "Disenchanting"], ["shopping", "Shopping list"]] },
+    { label: "Farming", icon: "leaf", tabs: [["farming", "Rankings"], ["routes", "Routes"]] }]],
+  ["Portfolio", [
+    { label: "Gold & P&L", icon: "coins", tabs: [["ledger", "Ledger"], ["portfolio", "Portfolio"]] },
+    { label: "Holdings", icon: "box", tabs: [["myitems", "Items"], ["stockhealth", "Inventory health"], ["upgrades", "Upgrades"]] },
+    { label: "My Auctions", icon: "gavel", tabs: [["myauctions"]] },
+    { label: "Track Record", icon: "target", tabs: [["tracker", "Flips"], ["crafttracker", "Crafts"], ["detracker", "Disenchants"]] },
+    { label: "Characters", icon: "users", tabs: [["characters"]] }]],
+  ["Assistant", [
+    { label: "AI Advisor", icon: "bot", tabs: [["advisor", "Advisor"], ["guides", "Gold guides"]] }]],
+  ["System", [
+    { label: "Settings", icon: "gear", tabs: [["settings"]] }]],
+];
+// Addresses of pages that were merged into another one: they open that page (and the address bar follows).
+const ROUTE_ALIAS = { overview: "desk", opportunities: "desk" };
+const HOME_ROUTE = "desk";
+const navEntries = () => NAV.flatMap(([, items]) => items);
+// The sidebar entry a route lives under: { entry, tab: [route, label] | null }, or null for an unknown route.
+function navEntryOf(name) {
+  name = ROUTE_ALIAS[name] || name;
+  for (const entry of navEntries()) {
+    const tab = entry.tabs.find((t) => t[0] === name);
+    if (tab) return { entry, tab };
+    if ((entry.also || []).includes(name)) return { entry, tab: null };
+  }
+  return null;
+}
+// "#/cross/x" -> { name: "cross", arg: "x", hash: "cross/x" }; an empty, unknown or merged address resolves to
+// the page that answers it (hash = the address to show).
+function resolveRoute(hash) {
+  const raw = String(hash || "").replace(/^#\/?/, "");
+  const [first, ...rest] = raw.split("/");
+  let name = ROUTE_ALIAS[first] || first || HOME_ROUTE;
+  if (!routes[name]) name = HOME_ROUTE;
+  const arg = name === first ? rest.join("/") : "";
+  return { name, arg, hash: name + (arg ? "/" + arg : ""), moved: name !== first };
+}
+function paintNav() {
+  const list = $("#nav-list");
+  if (!list) return;
+  list.replaceChildren(...NAV.flatMap(([sec, items]) => [h("div", { class: "nav-sec" }, sec),
+    ...items.map((e) => h("a", { class: "nav-link", href: "#/" + e.tabs[0][0], title: e.label, "data-entry": e.tabs[0][0] }, icon(e.icon), h("span", { class: "nav-label" }, e.label)))]));
+  const col = $("#nav-collapse");
+  if (col) {
+    const apply = (on) => {
+      const shell = $("#shell");
+      if (shell) shell.classList.toggle("nav-collapsed", on);
+      col.setAttribute("aria-pressed", on ? "true" : "false");
+      col.title = on ? "Show the sidebar's labels" : "Collapse the sidebar to icons";
+      col.replaceChildren(icon("collapse"), h("span", { class: "nav-label" }, "Collapse"));
+    };
+    col.onclick = () => { const on = !store.get("nav.collapsed", false); store.set("nav.collapsed", on); apply(on); };
+    apply(!!store.get("nav.collapsed", false));
+  }
+  const a = $("#top-alerts"), s = $("#top-settings"), f = document.querySelector(".topbar .finder");
+  if (a && !a.firstChild) a.append(icon("bell"));
+  if (s && !s.firstChild) s.append(icon("gear"));
+  if (f && !f.querySelector(".ico")) f.prepend(icon("search"));
+  Cart.changed();                // the cart's count on its link
+}
+// The active sidebar entry and the page's tabs for a route (always visible: R2).
+function paintNavState(name) {
+  const at = navEntryOf(name);
+  const key = at ? at.entry.tabs[0][0] : null;
+  document.querySelectorAll("#nav-list a").forEach((a) => {
+    const on = a.dataset.entry === key;
+    a.classList.toggle("active", on);
+    if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  });
+  for (const [id, r] of [["#top-alerts", "alerts"], ["#top-settings", "settings"]]) { const el = $(id); if (el) el.classList.toggle("active", name === r); }
+  const tabs = $("#page-tabs");
+  if (!tabs) return;
+  const list = at && at.tab && at.entry.tabs.length > 1 ? at.entry.tabs : [];
+  if (tabs.dataset.entry !== (list.length ? key : "")) {
+    tabs.dataset.entry = list.length ? key : "";
+    tabs.setAttribute("aria-label", list.length ? at.entry.label + " sections" : "Sections of this page");
+    tabs.replaceChildren(...list.map(([r, l]) => h("a", { class: "tab", href: "#/" + r, "data-route": r }, l)));
+  }
+  for (const t of tabs.children) { if (t.dataset.route === name) t.setAttribute("aria-current", "page"); else t.removeAttribute("aria-current"); }
+}
+// What a page is called in the header: its sidebar entry (the tab says which part); an item keeps its own title.
+function pageTitleOf(name) {
+  const at = navEntryOf(name);
+  return at && at.tab ? at.entry.label : routes[name].title;
+}
+
+// ── desk strip: your gold at a glance, on every page (R2). Each figure comes from an endpoint a page
+// already uses; one that has nothing recorded says "no data", never 0. ────────────────────────────────
+// Pure: the strip's figures from the answers (any of them may be null = that request failed).
+function deskFigures({ worth, portfolio, auctions, cart, ledger }) {
+  const acct = worth && worth.account;
+  const liquid = acct && acct.gold_known ? acct.gold : null;
+  const out = [];
+  out.push({ key: "total", label: "Net worth", href: "#/characters", accent: true,
+    value: acct && acct.gold_known ? acct.net_worth : null,
+    tip: acct ? `Gold on ${acct.gold_known} character(s) plus their stock at the AH sell price (an estimate, before the AH cut)` + (acct.unpriced_types ? `; ${acct.unpriced_types} item type(s) have no price and aren't counted` : "") : "",
+    why: "No character gold recorded yet: log in with the addon and import its file" });
+  out.push({ key: "liquid", label: "Liquid gold", href: "#/ledger", value: liquid,
+    tip: "Gold your characters carry, from the addon's latest snapshot of each", why: "No character gold recorded yet" });
+  const open = portfolio ? (portfolio.positions || []).filter((p) => p.status === "open") : null;
+  const priced = open ? open.filter((p) => p.current_value !== null && p.current_value !== undefined) : [];
+  out.push({ key: "portfolio", label: "Portfolio value", href: "#/portfolio",
+    value: open && open.length && priced.length ? priced.reduce((a, p) => a + p.current_value, 0) : null,
+    note: open && priced.length && priced.length < open.length ? `${open.length - priced.length} unpriced` : "",
+    tip: "Open positions at live prices; a position without a live price is left out, not counted as 0",
+    why: !open ? "Couldn't load your positions" : !open.length ? "No open positions" : "None of your open positions has a live price right now" });
+  const listed = auctions ? (auctions.auctions || []).length : 0;
+  out.push({ key: "auctions", label: "In auctions", href: "#/myauctions",
+    value: auctions && (listed || auctions.oldest_seen) ? auctions.listed_value : null,
+    note: auctions && auctions.active ? `${auctions.active} active` : "",
+    tip: "What your active auctions are listed for (from the addon)", why: "No auctions recorded: open the auction house with the addon so it can list yours" });
+  const lines = cart || null;
+  const left = (c) => Math.max(0, (+c.q || 0) - (+c.bought || 0));
+  out.push({ key: "cart", label: "In cart", href: "#/cart",
+    value: lines && lines.length ? lines.reduce((a, c) => a + left(c) * (+c.max || 0), 0) : null,
+    note: lines && lines.length ? `${lines.length} line${lines.length === 1 ? "" : "s"}` : "",
+    tip: "The most the cart can still spend: each line's remaining quantity at its price limit", why: "Your cart is empty", empty: "empty" });
+  const day = ledger && ledger.day;
+  out.push({ key: "today", label: "Realised 24 h", href: "#/ledger", pnl: true,
+    value: day && day.transactions ? day.net : null,
+    tip: "Money in minus money out in the last 24 hours, from your recorded transactions (transfers between your characters excluded)",
+    why: "No transactions recorded in the last 24 hours" });
+  return out;
+}
+let stripSeq = 0;
+async function paintDeskStrip() {
+  const el = $("#desk-strip");
+  if (!el) return;
+  const my = ++stripSeq;
+  const get = (p) => api(p, { page: false }).catch(() => null);
+  const m = state.market ? "?" + mq() : "";
+  const [worth, portfolio, auctions, ledger] = await Promise.all([get("/api/characters/worth" + m), get("/api/portfolio"), get("/api/my-auctions"), get("/api/ledger?days=30")]);
+  if (my !== stripSeq) return;
+  const draw = () => {
+    const figs = deskFigures({ worth, portfolio, auctions, ledger, cart: Cart.loaded ? Cart.items : null });
+    el.replaceChildren(...figs.map((f) => h("a", { class: "strip-cell" + (f.accent ? " key" : ""), href: f.href, title: f.value === null ? f.why : f.tip, "data-fig": f.key },
+      h("span", { class: "strip-label" }, f.label),
+      h("span", { class: "strip-value" }, f.value === null ? noData(f.why, f.empty || "no data") : f.pnl ? pnl(f.value, { short: true }) : money(f.value, { short: true }),
+        f.note ? h("span", { class: "sub ml-6" }, f.note) : null))));
+  };
+  draw.el = el;
+  Cart._subs.forEach((fn) => { if (fn.strip) Cart._subs.delete(fn); });
+  draw.strip = true; Cart.subscribe(draw);
+  draw();
+}
+
 function applyStreamer() { document.body.classList.toggle("streamer", !!store.get("streamer", false)); }
 // ── item finder (top bar): type a name, Enter or click jumps to its page; "/" focuses it ──
 function setupFinder() {
@@ -807,6 +1273,7 @@ function setupNavToggle() {
 
 async function boot() {
   ItemTip.init();
+  paintNav();
   setupFinder();
   setupNavToggle();
   applyStreamer();
@@ -837,8 +1304,9 @@ function paintChrome() {
   if (!state.market || !markets.some((m) => m.market_id === state.market)) state.market = state.status.default_market || (markets[0] && markets[0].market_id) || "";
   sel.replaceChildren(...(markets.length ? markets.map((m) => h("option", { value: m.market_id, selected: m.market_id === state.market },
     marketLabel(m.market_id) + (m.provisional ? " (provisional)" : ""))) : [h("option", { value: "" }, "no markets yet")]));
-  sel.onchange = () => { state.market = sel.value; store.set("market", state.market); paintFreshness(); render(); };
+  sel.onchange = () => { state.market = sel.value; store.set("market", state.market); paintFreshness(); paintDeskStrip(); render(); };
   paintFreshness();
+  paintDeskStrip();
   $("#nav-foot").replaceChildren(
     h("div", {}, `${state.status.counts.observations.toLocaleString()} observations`),
     h("div", {}, `${state.status.counts.recipes} recipes · ${state.status.counts.characters} characters`),
@@ -949,8 +1417,7 @@ function paintWorkerBanner(down) {
   const bad = (down || []).filter((w) => w.state !== "failing" || (w.failures || 0) >= 3);
   if (!bad.length) { if (el) el.remove(); return; }
   if (!el) {
-    el = h("div", { id: "worker-banner", role: "alert", class: "note warn",
-      style: { background: "#5c2b00", color: "#ffd8a8", padding: "6px 12px", textAlign: "center" } });
+    el = h("div", { id: "worker-banner", role: "alert" });
     const anchor = $("#sample-banner");
     if (anchor) anchor.after(el); else document.body.prepend(el);
   }
@@ -1158,7 +1625,7 @@ function startLiveUpdates() {
 // Local sign-in (GB-042): this browser has no session yet. The apps open a one-time sign-in link for you.
 function localSignIn() {
   $("#page-title").textContent = "Sign in";
-  return h("div", { class: "card", style: { maxWidth: "620px" } }, h("h3", {}, "Open Gold Intel from its app to sign in"),
+  return h("div", { class: "card mw-620" }, h("h3", {}, "Open Gold Intel from its app to sign in"),
     h("p", {}, "The dashboard only answers browsers that were signed in by Gold Intel itself, so other programs and other users of this computer can't control it."),
     h("ul", {},
       h("li", {}, "Mac: open the Gold Intel app (after updating, run macos/install.command once more)."),
@@ -1169,8 +1636,8 @@ function localSignIn() {
 
 function tokenPrompt() {
   $("#page-title").textContent = "Sign in";
-  const tok = h("input", { type: "password", placeholder: "GOLDINTEL_API_TOKEN", autocomplete: "current-password", style: { width: "320px" } });
-  return h("div", { class: "card", style: { maxWidth: "520px" } }, h("h3", {}, "This server requires an access token"),
+  const tok = h("input", { type: "password", placeholder: "GOLDINTEL_API_TOKEN", autocomplete: "current-password", class: "w-320" });
+  return h("div", { class: "card mw-520" }, h("h3", {}, "This server requires an access token"),
     h("p", { class: "note" }, "Enter the GOLDINTEL_API_TOKEN you set on your host. It is stored only in this browser."),
     h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value.trim()); location.reload(); } },
       tok, h("button", { class: "primary" }, "Sign in")));
@@ -1178,23 +1645,28 @@ function tokenPrompt() {
 
 let renderSeq = 0, lastRendered = null;
 async function render(opts = {}) {
-  const hash = location.hash.replace(/^#\//, "") || "overview";
-  const [name, ...rest] = hash.split("/");
-  const r = routes[name] || routes.overview;
+  const at = resolveRoute(location.hash);
+  const name = at.name, hash = at.hash;
+  // a merged or unknown address shows the page that answers it (#/overview and #/opportunities -> #/desk)
+  if (at.moved && location.hash && location.hash !== "#/" + hash) { try { history.replaceState(null, "", "#/" + hash); } catch { /* not available: the old address stays */ } }
+  const r = routes[name];
   const seq = ++renderSeq;
   pageAbort.abort();                       // the previous page's reads are no longer wanted
   pageAbort = new AbortController();
-  document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === "#/" + (name === "item" ? "auction" : name)));
-  $("#page-title").textContent = r.title;
+  paintNavState(name);
+  const title = pageTitleOf(name);
+  $("#page-title").textContent = title;
+  try { document.title = title + " — Gold Intel"; } catch { /* no document title (tests) */ }
   // show a spinner only if the page takes a moment; quiet refreshes keep the old page visible
   const spin = opts && opts.quiet ? null : setTimeout(() => { if (seq === renderSeq) view().replaceChildren(loading()); }, 150);
   try {
-    const node = await r.fn(decodeURIComponent(rest.join("/")));
+    const node = await r.fn(decodeURIComponent(at.arg));
     if (seq === renderSeq && node) {
       view().replaceChildren(node);
       const navigated = !(opts && opts.quiet) && lastRendered !== hash;
       lastRendered = hash;
       // a page change moves keyboard focus to the new page's title, unless you're typing somewhere
+      // (a tab of the page keeps the focus: the next tab is one arrow or Tab away)
       if (navigated && document.activeElement && !userIsEditing() && document.activeElement.closest("nav, .topbar")) $("#page-title").focus({ preventScroll: true });
     }
   } catch (e) {
@@ -1208,107 +1680,420 @@ function noMarket() {
   return h("div", { class: "card empty" }, "No auction data yet. Import an addon export or a scan in Settings, or run a Blizzard sync from the command line.");
 }
 
-// ── 1. Overview ──────────────────────────────────────────────────────────────
-route("overview", "Overview", async () => {
-  const o = await api("/api/overview?" + mq());
-  const k = (title, v, sub, tip) => card([title, tip ? info(tip) : null], h("div", { class: "kpi" }, v), h("div", { class: "sub" }, sub));
-  const best = (title, item, body, why) => { const c = card(title, item ? body(item) : h("div", { class: "empty" }, why ? `Nothing yet: most items ${why}.` : "Nothing qualifies with current data."));
-    if (item) { c.append(h("div", { class: "kpi-trust" }, trustBadge(item))); if (trustDeemph(trustOf(item))) c.classList.add("t-deemph"); }
-    return c; };
+// ── 1. Trading Desk (R3): the default screen. It holds everything the Overview and the Opportunities pages
+// showed (#/overview and #/opportunities open it): key metrics, the opportunities board with its filters,
+// track record and notes, the market briefing, price moves, deals, alerts, recent trades and your plan. ──
+route("desk", "Trading Desk", async () => {
+  const [o, led] = await Promise.all([api("/api/overview?" + mq()), api("/api/ledger?days=30").catch(() => null)]);
   const EST = "Expected after the AH cut, sell-through and deposits: an estimate, not a guaranteed sale.";
   const THEO_FLIP = "Theoretical: sell-through unknown (no demand evidence), so this assumes it all sells.";
   const THEO_CROSS = "Theoretical: no demand evidence at the house you sell to, so this assumes it all sells.";
-  const brief = h("div", {}, loading("Writing briefing…"));
+  // a period's net from the ledger: with no transaction in it there is nothing to report (not "0c")
+  const net = (period, fallback) => {
+    const p = led && led[period];
+    if (p) return p.transactions ? pnl(p.net) : null;
+    return fallback === null || fallback === undefined ? null : pnl(fallback);
+  };
+  const inOut = (period) => { const p = led && led[period]; return p && p.transactions ? ["in ", money(p.income, { short: true }), " · out ", money(p.expense, { short: true })] : ""; };
+  const NO_TX = "No transactions recorded in this period";
+  const metrics = h("div", { class: "metric-row" },
+    metric("Total gold", o.gold_observed_at ? money(o.total_gold) : null, o.gold_observed_at ? [actTag("recorded"), " observed ", age(o.gold_observed_at)] : "",
+      { key: true, lg: true, tip: "Sum of the latest observed gold snapshot of each character (from the addon).", why: "No character gold recorded yet" }),
+    metric("Daily net", net("day", o.daily_net), [actTag(), " last 24 h ", inOut("day")], { tip: "Income minus expenses from recorded transactions; duplicates and transfers between your characters excluded.", why: NO_TX }),
+    metric("Weekly net", net("week", o.weekly_net), [actTag(), " last 7 days ", inOut("week")], { tip: "Income minus expenses from recorded transactions.", why: NO_TX }),
+    metric("Monthly net", net("month", o.monthly_net), [actTag(), " last 30 days ", inOut("month")], { tip: "Income minus expenses from recorded transactions.", why: NO_TX }));
+
+  // Best opportunities + track record (the board builds in the background: the desk is up at once)
+  const boardBody = h("div", {}, state.market ? loading("Building the board…") : noMarket());
+  const recordBody = h("div", {}, state.market ? loading() : emptyState("No market selected", "Choose a house in the top bar."));
+  if (state.market) opportunitiesParts().then((p) => { boardBody.replaceChildren(p.board); recordBody.replaceChildren(p.record); })
+    .catch((e) => { boardBody.replaceChildren(errorBox(e)); recordBody.replaceChildren(errorBox(e)); });
+
+  // Market overview: the briefing (rule-based, or reworded by your AI model) over the house's vital signs
+  const brief = h("div", { class: "brief" }, loading("Writing briefing…"));
   const loadBrief = async (ai) => {
     brief.replaceChildren(loading(ai ? "Asking the AI model…" : "Writing briefing…"));
     try {
       const b = await api("/api/briefing?" + mq(ai ? "&ai=1" : ""));
       const lines = ai && b.ai_text ? renderMarkdown(b.ai_text) : [h("ul", {}, ...b.lines.map((l, i) => h("li", {}, ItemTip.named(l, (b.line_items || [])[i]), (b.line_trust || [])[i] ? [" ", trustBadge((b.line_trust || [])[i])] : null)))];
       brief.replaceChildren(...lines, b.ai_note ? h("p", { class: "note" }, b.ai_note) : null,
-        h("div", { class: "row", style: { gap: "8px", marginTop: "6px" } },
+        h("div", { class: "row gap-8 mt-6 wrap" },
           !ai ? h("button", { onclick: () => loadBrief(true), title: "Rewrites the same facts with your AI model; every amount is checked against your data" }, "Write with AI") : h("button", { onclick: () => loadBrief(false) }, "Rule-based version"),
-          h("span", { class: "note" }, ai ? "AI wording; amounts checked against your data" : "Built from fixed rules over your data")));
+          h("span", { class: "note m-0" }, ai ? "AI wording; amounts checked against your data" : "Built from fixed rules over your data")));
     } catch (e) { brief.replaceChildren(errorBox(e)); }
   };
   if (state.market) loadBrief(false); else brief.replaceChildren(h("div", { class: "empty" }, "Choose a market to get a briefing."));
+  const mine = ((state.status && state.status.sources) || []).filter((s) => !state.market || s.market_id === state.market);
+  const lastScan = Math.max(0, ...mine.map((s) => s.full_at || 0)) || Math.max(0, ...mine.map((s) => s.at || 0));
+  const movers = o.movers || [];
+  const top = movers.filter((m) => m.trend_7d > 0).sort((a, b) => b.trend_7d - a.trend_7d)[0];
+  const bottom = movers.filter((m) => m.trend_7d < 0).sort((a, b) => a.trend_7d - b.trend_7d)[0];
+  const moverStat = (m) => m ? h("a", { href: "#/item/" + m.item_key, class: "inherit" }, trend(m.trend_7d), " ", h("span", { class: "sub" }, m.name || m.item_key)) : null;
+  const marketPanel = panel(["Market overview", info("A summary of your latest scan: BUY signals, best flip, unusual prices, items listed below vendor price and what your items are worth.")], {},
+    statStrip([["Latest scan", fresh(lastScan || null, 2)], ["Top riser 7d", moverStat(top)], ["Top faller 7d", moverStat(bottom)]]),
+    h("div", { class: "mt-10" }, brief));
+
+  // Market activity: price moves, new deals, alerts that fired, recent trades
+  const moversTable = () => table([
+    { key: "name", label: "Item", render: (r) => qname(r.name, r.quality, r.item_key) },
+    { key: "current", label: "Now", num: true, render: (r) => money(r.current) },
+    { key: "trend_7d", label: "7d", num: true, render: (r) => trend(r.trend_7d) }], movers,
+    { id: "movers", trust: { of: (r) => ({ basis: r.live ? "live" : "median", days: r.days_of_history }) }, onRow: (r) => { location.hash = "#/item/" + r.item_key; }, empty: "Needs at least 3 days of history." });
+  const alertsTable = () => o.alerts.length ? table([
+    { key: "item_key", label: "Item", render: (r) => r.name || r.item_key }, { key: "direction", label: "When" },
+    { key: "threshold", label: "Threshold", num: true, render: (r) => money(r.threshold) },
+    { key: "value", label: "Now", num: true, render: (r) => money(r.value) },
+    { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], o.alerts, { id: "alerts" })
+    : h("div", { class: "empty" }, "No alerts triggered. Alerts only fire on current (non-stale) prices.");
+  // the newest deals, as the Alerts page lists them; reading them here doesn't mark them seen
+  const dealsFeed = async () => {
+    const d = await api("/api/deals");
+    if (!(d.deals || []).length) return h("div", { class: "empty" }, "No deals yet. They're checked as soon as new data arrives.");
+    return [h("ul", { class: "feed" }, d.deals.slice(0, 12).map((r) => { const [c, l] = DEAL_KIND[r.kind] || ["", r.kind];
+      return h("li", {}, h("span", { class: "feed-main" }, h("span", { class: "pill " + c }, l), " ",
+        r.item_key ? h("a", { href: "#/item/" + r.item_key, class: r.seen_at ? "" : "unseen", title: r.detail || "" }, r.title) : h("span", { class: r.seen_at ? "" : "unseen", title: r.detail || "" }, r.title)),
+        h("span", { class: "feed-side" }, age(r.created_at))); })),
+      h("p", { class: "note" }, d.unseen ? `${d.unseen} new. ` : "", h("a", { href: "#/alerts" }, "All alerts and deals"))];
+  };
+  const TRADE = /^(auction|vendor)_/;
+  const tradesFeed = () => {
+    if (!led) return h("div", { class: "error" }, "Could not load your ledger.");
+    const rows = (led.recent || []).filter((r) => TRADE.test(r.category || ""));
+    if (!rows.length) return h("div", { class: "empty" }, "No auction or vendor trades among your latest recorded transactions.");
+    return [table([{ key: "occurred_at", label: "When", sortVal: (r) => r.occurred_at, render: (r) => h("span", { title: new Date(r.occurred_at).toLocaleString() }, age(r.occurred_at)) },
+      { key: "character", label: "Character", render: (r) => h("span", { class: "pii" }, r.character || "") },
+      { key: "category", label: "Trade", render: (r) => String(r.category || "").replace(/_/g, " ") },
+      { key: "amount", label: "Amount", num: true, render: (r) => pnl(r.amount) }], rows, { id: "desk-trades", sort: { key: "occurred_at", asc: false } }),
+      h("p", { class: "note" }, actTag("recorded"), " from your ledger. ", h("a", { href: "#/ledger" }, "Full ledger"))];
+  };
+  const activity = panel("Market activity", { id: "desk-activity", tabs: [
+    { key: "moves", label: "Price moves", render: moversTable },
+    { key: "deals", label: "New deals", render: dealsFeed },
+    { key: "alerts", label: `Alerts${o.alerts.length ? " " + o.alerts.length : ""}`, render: alertsTable },
+    { key: "trades", label: "Recent trades", render: tradesFeed }] });
+
+  // Your plan: the best of each strategy right now, what's coming up, and what is waiting in the cart
+  const planItem = (kind, item, href, build, why) => {
+    if (!item) return h("div", { class: "plan-item" }, h("span", { class: "plan-kind" }, kind), h("span", { class: "plan-fig" }, noData(why ? `Most items ${why}` : "Nothing qualifies with current data", "nothing yet")),
+      h("span", { class: "plan-what muted" }, why ? `Most items ${why}.` : "Nothing qualifies with current data."));
+    const b = build(item);
+    const el = h("a", { class: "plan-item", href }, h("span", { class: "plan-kind" }, kind), h("span", { class: "plan-fig" }, ...[].concat(b.fig)),
+      h("span", { class: "plan-what" }, ...[].concat(b.what)), ...(b.subs || []).map((s) => h("div", { class: "sub" }, ...[].concat(s))),
+      h("div", { class: "kpi-trust" }, trustBadge(item)));
+    if (trustDeemph(trustOf(item))) el.classList.add("t-deemph");
+    return el;
+  };
+  const cartCount = h("span", {});
+  const paintCart = () => { const n = Cart.items.length; cartCount.replaceChildren(n ? `${n} line${n === 1 ? "" : "s"} waiting in your cart` : "Your cart is empty"); };
+  paintCart.el = cartCount; Cart.subscribe(paintCart); paintCart();
+  const plan = panel(["Your plan", info("The best of each strategy with current data, your next events and your cart. Estimates are marked; each links to its page.")], {},
+    h("div", { class: "plan-list" },
+      planItem("Best flip", o.best_flip, "#/flips", (f) => ({ fig: [money(f.expected_net_profit), estTag(f.theoretical ? "theoretical" : "expected")],
+        what: [`${f.name || f.item_key} · buy ≤ `, money(f.buy_below)], subs: [`ROI ${pct(f.roi)} · risk ${f.risk}`, f.theoretical ? THEO_FLIP : EST] }), o.best_flip_reason),
+      planItem("Best Neutral ⇄ Faction flip", o.best_cross, "#/cross", (c) => ({ fig: [money(c.profit), estTag(c.theoretical ? "theoretical" : "expected")],
+        what: [`${c.name || c.item_key} · ${c.direction}`], subs: [[`${c.units} at ≤ `, money(c.buy_below), ` · ROI ${pct(c.roi)}`], c.theoretical ? THEO_CROSS : EST] })),
+      planItem("Best crafting", o.best_craft, "#/crafting", (c) => ({ fig: [money(c.profit), estTag()], what: `${c.name} · ROI ${pct(c.roi)}`, subs: [EST] })),
+      planItem(["Best farming", info("Estimate: the median of your recorded sessions in that zone, with the loot valued at today's prices after the AH cut. Actual: what really came in (coin + your matched AH sales − consumables).")],
+        o.best_farm, "#/farming", (f) => ({ fig: [money(f.median_net_gph), h("small", {}, " /h"), estTag()],
+          what: `${f.zone} · ${f.sessions} session(s) · ${f.hours} h recorded`,
+          subs: ["loot valued at today's prices", [actTag(), " ", f.realized_gph == null ? "no sales matched yet" : [money(f.realized_gph), " /h came in"]]] }))),
+    h("h4", {}, "Coming up"),
+    (o.next_events || []).length ? h("div", {}, ...o.next_events.map((e) => h("div", { class: "row between my-3" },
+      h("a", { href: "#/events/" + e.event_id }, e.name.replace(/\s*\(.*\)$/, "")),
+      h("span", { class: "pill" + (e.days_until <= 3 ? " warn" : "") }, e.days_until === 0 ? "today" : `in ${e.days_until} d`))))
+      : h("div", { class: "sub" }, "No events. Add some on ", h("a", { href: "#/events" }, "Content Events"), "."),
+    h("h4", {}, "Cart"),
+    h("div", { class: "row between" }, cartCount, h("a", { class: "btn", href: "#/cart" }, "Open cart")));
+
   return h("div", { class: "grid" },
-    card(["Market briefing", info("A summary of your latest scan: BUY signals, best flip, unusual prices, items listed below vendor price and what your items are worth.")], brief),
-    h("div", { class: "grid g4" },
-      k("Total gold", money(o.total_gold), [actTag("recorded"), " observed ", age(o.gold_observed_at)], "Sum of the latest observed gold snapshot of each character (from the addon)."),
-      k("Daily net", money(o.daily_net), [actTag(), " last 24 h, excluding transfers between your characters"], "Income minus expenses from recorded transactions; duplicates and alt transfers excluded."),
-      k("Weekly net", money(o.weekly_net), [actTag(), " last 7 days"], "Income minus expenses from recorded transactions."),
-      k("Monthly net", money(o.monthly_net), [actTag(), " last 30 days"], "Income minus expenses from recorded transactions.")),
-    h("div", { class: "grid g3" },
-      best(["Best farming", info("Estimate: the median of your recorded sessions in that zone, with the loot valued at today's prices after the AH cut. Actual: what really came in (coin + your matched AH sales − consumables).")], o.best_farm, (f) => h("div", {}, h("div", { class: "kpi" }, money(f.median_net_gph), h("small", {}, " /h"), estTag()),
-        h("div", { class: "sub" }, `${f.zone} · ${f.sessions} session(s) · ${f.hours} h recorded · loot valued at today's prices`),
-        h("div", { class: "sub" }, actTag(), " ", f.realized_gph == null ? "no sales matched yet" : [money(f.realized_gph), " /h came in"]))),
-      best("Best crafting", o.best_craft, (c) => h("div", {}, h("div", { class: "kpi" }, money(c.profit), estTag()),
-        h("div", { class: "sub" }, `${c.name} · ROI ${pct(c.roi)}`), h("div", { class: "sub" }, EST))),
-      best("Best flip", o.best_flip, (f) => h("div", {}, h("div", { class: "kpi" }, money(f.expected_net_profit), estTag(f.theoretical ? "theoretical" : "expected")),
-        h("div", { class: "sub" }, `${f.name || f.item_key} · buy ≤ `, money(f.buy_below), ` · ROI ${pct(f.roi)} · risk ${f.risk}`), h("div", { class: "sub" }, f.theoretical ? THEO_FLIP : EST)), o.best_flip_reason)),
-    h("div", { class: "grid g2" },
-      best("Best Neutral ⇄ Faction flip", o.best_cross, (c) => h("a", { href: "#/cross", style: { color: "inherit", textDecoration: "none" } },
-        h("div", { class: "kpi" }, money(c.profit), estTag(c.theoretical ? "theoretical" : "expected")),
-        h("div", { class: "sub" }, `${c.name || c.item_key} · ${c.direction} · ${c.units} at ≤ `, money(c.buy_below), ` · ROI ${pct(c.roi)}`), h("div", { class: "sub" }, c.theoretical ? THEO_CROSS : EST))),
-      card("Coming up", (o.next_events || []).length ? h("div", {}, ...o.next_events.map((e) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
-        h("a", { href: "#/events/" + e.event_id }, e.name.replace(/\s*\(.*\)$/, "")),
-        h("span", { class: "pill" + (e.days_until <= 3 ? " warn" : "") }, e.days_until === 0 ? "today" : `in ${e.days_until} d`))))
-        : h("div", { class: "empty" }, "No events. Add some on Content Events."))),
-    h("div", { class: "grid g2" },
-      card("Market alerts", o.alerts.length ? table([
-        { key: "item_key", label: "Item", render: (r) => r.name || r.item_key }, { key: "direction", label: "When" },
-        { key: "threshold", label: "Threshold", num: true, render: (r) => money(r.threshold) },
-        { key: "value", label: "Now", num: true, render: (r) => money(r.value) },
-        { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], o.alerts, { id: "alerts" })
-        : h("div", { class: "empty" }, "No alerts triggered. Alerts only fire on current (non-stale) prices.")),
-      card(["Price movement (7-day)", info("Largest 7-day trend among items with current prices")], table([
-        { key: "name", label: "Item", render: (r) => qname(r.name, r.quality, r.item_key) },
-        { key: "current", label: "Now", num: true, render: (r) => money(r.current) },
-        { key: "trend_7d", label: "7d", num: true, render: (r) => trend(r.trend_7d) }], o.movers, { id: "movers", trust: { of: (r) => ({ basis: r.live ? "live" : "median", days: r.days_of_history }) }, onRow: (r) => { location.hash = "#/item/" + r.item_key; }, empty: "Needs at least 3 days of history." }))),
-    card(["Profession performance (current prices)", estTag()], table([
-      { key: "profession", label: "Profession" }, { key: "recipes", label: "Priced recipes", num: true },
-      { key: "profitable", label: "Profitable", num: true }, { key: "median_profit", label: "Median profit / craft", num: true, render: (r) => money(r.median_profit) }],
-      o.profession_performance, { id: "profperf", empty: "Open your profession windows in game so the addon records your recipes." })),
+    metrics,
+    h("div", { class: "desk" },
+      h("div", { class: "desk-col" },
+        panel(["Best opportunities", info("Every strategy's trades on one list. Each figure comes from the strategy's own page; this only puts them side by side on the same measure.")], {}, boardBody),
+        activity,
+        panel(["Track record: predicted against actual", info("What each strategy said a trade would make when you added it to the cart, against what those units made once sold (your mail).")], {}, recordBody)),
+      h("div", { class: "desk-col" }, plan, marketPanel,
+        panel(["Profession performance", estTag("current prices")], {}, table([
+          { key: "profession", label: "Profession" }, { key: "recipes", label: "Priced", num: true, tip: "Priced recipes" },
+          { key: "profitable", label: "Profitable", num: true }, { key: "median_profit", label: "Median", num: true, tip: "Median profit per craft", render: (r) => money(r.median_profit) }],
+          o.profession_performance, { id: "profperf", empty: "Open your profession windows in game so the addon records your recipes." })))),
     o.errors ? h("div", { class: "error" }, o.errors.join("; ")) : null);
 });
 
-// ── 2. Auction House + item detail ───────────────────────────────────────────
-route("auction", "Auction House", async () => {
-  if (!state.market) return noMarket();
-  const q = store.get("ah.q", "");
-  const input = h("input", { type: "search", placeholder: "Search item name or id", value: q, style: { width: "280px" } });
-  const out = h("div", {}, loading());
-  async function load() {
-    store.set("ah.q", input.value);
-    out.replaceChildren(loading());
-    try {
-      const rows = await api("/api/items?" + mq("&limit=200&q=" + encodeURIComponent(input.value)));
-      out.replaceChildren(table([
-        { key: "name", label: "Item", render: (r) => qname(r.name, r.quality, r.item_key) },
-        { key: "current", label: "Current", num: true, render: (r) => money(r.current), tip: "Floor-weighted market value of the latest current scan; outliers removed" },
-        { key: "avg_30d", label: "30d avg", num: true, render: (r) => money(r.avg_30d) },
-        { key: "buy20_avg", label: "Buy 20 (avg)", num: true, tip: "Average price per unit if you bought 20 right now from the cheapest listings", render: (r) => r.buy20_avg ? money(r.buy20_avg) : "n/a" },
-        { key: "trend_7d", label: "7d", num: true, render: (r) => trend(r.trend_7d) },
-        { key: "units", label: "Supply", num: true, render: (r) => staleNum(r.units, r) },
-        { key: "demand_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (see an item's page for the range and how sure it is)", render: (r) => r.demand_per_day ?? "n/a" },
-        { key: "profit_potential", label: "Potential", render: (r) => r.profit_potential || "n/a" },
-        { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
-        { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) },
-        { key: "flags", label: "Flags", sortVal: (r) => r.flags.length, render: (r) => flags(r.flags) }],
-        rows, { id: "ah", onRow: (r) => { location.hash = "#/item/" + r.item_key; }, empty: "No items match. Items appear after daily rollups of imported scans." }));
-    } catch (e) { out.replaceChildren(errorBox(e)); }
+// ── 2. Market Scanner (the Auction House page) + item side panel + item detail ─────────────────
+// AH depth ladder (pure): the latest scan's price levels, cheapest first, with what a buy of `qty` units
+// under `limit` (copper each; 0/null = no limit) takes from each level.
+//   -> { rows: [{ unit, quantity, listings, cum, within, take }], limitAt (index of the first level above the
+//        limit; rows.length = every level is within it; null = no limit), filled, cost, avg, short, total, maxQty }
+function depthLadder(listings, limit, qty) {
+  // one row per price: listings at the same unit price are one level
+  const by = new Map();
+  for (const l of listings || []) {
+    if (!l || !(l.unit > 0) || !(l.quantity > 0)) continue;
+    const x = by.get(l.unit) || { unit: l.unit, quantity: 0, listings: 0 };
+    x.quantity += l.quantity; x.listings += l.listings || 1; by.set(l.unit, x);
   }
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter") load(); });
-  load();
-  return h("div", {}, h("div", { class: "toolbar" }, input, h("button", { onclick: load }, "Search")), out,
-    h("p", { class: "note" }, "* Demand is estimated, never observed directly. Prices older than the source's freshness window are shown as n/a, not as current."));
+  const levels = [...by.values()].sort((a, b) => a.unit - b.unit);
+  const lim = limit > 0 ? limit : null;
+  let cum = 0, left = qty > 0 ? Math.floor(qty) : 0, filled = 0, cost = 0;
+  const rows = levels.map((l) => {
+    cum += l.quantity;
+    const within = lim === null || l.unit <= lim;
+    const take = within && left > 0 ? Math.min(left, l.quantity) : 0;
+    left -= take; filled += take; cost += take * l.unit;
+    return { unit: l.unit, quantity: l.quantity, listings: l.listings ?? null, cum, within, take };
+  });
+  const over = rows.findIndex((r) => !r.within);
+  return { rows, limitAt: lim === null ? null : over < 0 ? rows.length : over, filled, cost, avg: filled ? cost / filled : null,
+    short: Math.max(0, (qty > 0 ? Math.floor(qty) : 0) - filled), total: cum, maxQty: Math.max(0, ...rows.map((r) => r.quantity)) };
+}
+// The ladder as a component. opts: limit, qty, max (levels shown, default 12), live (false: the scan is stale).
+function ladderView(listings, opts = {}) {
+  const d = depthLadder(listings, opts.limit, opts.qty);
+  if (!d.rows.length) return h("div", { class: "empty" }, "No listings in the latest scan.");
+  const max = opts.max || 12;
+  // show the cheapest levels; when the limit sits beyond them, keep the level right under it in view
+  const shown = d.rows.slice(0, max);
+  const line = () => h("div", { class: "ladder-limit", role: "separator", title: "Levels above this line cost more than your buy limit" }, "buy limit " + moneyText(opts.limit));
+  const kids = [h("div", { class: "ladder-head" }, h("span", {}, "Unit price"), h("span", { class: "num" }, "Units"), h("span", { class: "num" }, "Running"))];
+  shown.forEach((r, i) => {
+    if (d.limitAt === i) kids.push(line());
+    kids.push(h("div", { class: "ladder-row" + (r.within ? " in" : " over") + (r.take ? " take" : ""),
+      title: `${r.quantity} unit(s) at ${moneyText(r.unit)}` + (r.listings ? ` in ${r.listings} listing(s)` : "") + (r.take ? `; your plan buys ${r.take}` : "") },
+      h("span", { class: "ladder-bar", style: { width: Math.max(2, (r.quantity / (d.maxQty || 1)) * 100) + "%" } }),
+      h("span", {}, money(r.unit)), h("span", { class: "num" }, String(r.quantity)), h("span", { class: "num muted" }, String(r.cum))));
+  });
+  if (d.limitAt !== null && d.limitAt >= shown.length) kids.push(line());
+  if (d.rows.length > shown.length) kids.push(h("div", { class: "ladder-more" }, `${d.rows.length - shown.length} more price level(s) above, ${d.total - shown[shown.length - 1].cum} units` +
+    (d.limitAt !== null && d.limitAt > shown.length ? `; ${d.limitAt - shown.length} of them under your limit` : "")));
+  return h("div", { class: "ladder", role: "table", "aria-label": "Price levels of the latest scan, cheapest first" }, kids);
+}
+// What a buy plan is expected to make (pure; an estimate before deposits): `sell` = the sell quote per unit
+// before the AH cut, `cut` = the house's cut rate. With fresh listings it prices the units the ladder fills;
+// otherwise (`ladder` null) every unit at the limit. null when it can't be said.
+function buyPlanProfit({ qty, limit, sell, cut, ladder }) {
+  if (!(qty > 0) || !(limit > 0) || !(sell > 0) || cut === null || cut === undefined) return null;
+  const netEach = sell * (1 - cut);
+  if (ladder) return ladder.filled ? { units: ladder.filled, cost: ladder.cost, profit: Math.round(ladder.filled * netEach - ladder.cost), basis: "listings" } : { units: 0, cost: 0, profit: null, basis: "listings" };
+  return { units: qty, cost: qty * limit, profit: Math.round(qty * (netEach - limit)), basis: "limit" };
+}
+const watchItem = async (key) => {
+  try { await post("/api/watchlist", { market_id: state.market, item_key: key }); toast("Added to your watchlist"); }
+  catch (e) { toast("Couldn't save: " + e.message); }
+};
+// Price history for one item: market value line (gaps stay gaps), optional median line, each day's real
+// min–max as whiskers and the units listed as light bars. `d.history` rows come from /api/items/{key}.
+function priceHistoryChart(d, opts = {}) {
+  const day = (r) => r.day * DAY_MS;
+  const hist = d.history.map((r) => [day(r), r.market_value]);
+  const series = [{ name: "Market value", color: "var(--c1)", points: hist,
+    whiskers: opts.mini ? null : d.history.filter((r) => r.min_unit != null && r.max_unit != null).map((r) => [day(r), r.min_unit, r.max_unit]) }];
+  const state_ = { median: !!store.get("chart.median", false) };
+  const build = () => {
+    const ss = series.slice();
+    if (!opts.mini) ss.push({ name: "Minimum", color: "var(--c2)", points: d.history.map((r) => [day(r), r.min_unit]) });
+    if (state_.median && !opts.mini) ss.push({ name: "Median listing", color: "var(--c6)", points: d.history.map((r) => [day(r), r.median_unit]) });
+    if (d.forecast && !opts.mini) ss.push({ name: "Forecast (80% range)", color: "var(--c4)", dash: true,
+      points: [[d.forecast.from_day * DAY_MS, hist.length ? hist[hist.length - 1][1] : null]].concat(d.forecast.days.map((x) => [(d.forecast.from_day + x.h) * DAY_MS, x.mid])),
+      band: d.forecast.days.map((x) => [(d.forecast.from_day + x.h) * DAY_MS, x.lo, x.hi]) });
+    return lineChart(ss, { days: true, gap: 1.5 * DAY_MS, mini: opts.mini, ranges: !opts.mini, range: 90, id: "item", label: "Price history",
+      bars: { name: "Units listed", points: d.history.map((r) => [day(r), r.units_listed]) },
+      empty: "Not enough history to chart yet." });
+  };
+  if (opts.mini) return build();
+  const slot = h("div", {}, build());
+  const box = h("input", { type: "checkbox", checked: state_.median });
+  box.addEventListener("change", () => { state_.median = box.checked; store.set("chart.median", box.checked); slot.replaceChildren(build()); });
+  return h("div", {}, slot, h("label", { class: "sub" }, box, " show the median listing price"));
+}
+// The item side panel (Market Scanner): the item at a glance and a buy plan, without leaving the list.
+function itemSidePanel(key, onClose) {
+  const body = h("div", { class: "side-body" }, loading());
+  const title = h("h2", { class: "side-title", tabindex: -1 }, "Item " + String(key).split("|")[0]);
+  const closeBtn = h("button", { type: "button", class: "icon-btn", "aria-label": "Close the item panel", title: "Close (Esc)", onclick: onClose }, icon("close"));
+  const el = h("aside", { class: "side-panel", "aria-label": "Item details", onkeydown: (e) => { if (e.key === "Escape" && !document.querySelector(".modal-back")) { e.stopPropagation(); onClose(); } } },
+    h("div", { class: "side-head" }, title, closeBtn), body);
+  api("/api/items/" + encodeURIComponent(key) + "?" + mq("&days=90")).then((d) => {
+    const a = d.analysis, m = d.meta || {};
+    const name = a.name || m.name;
+    title.replaceChildren(qname(name, m.quality, key));
+    const here = (d.houses || []).find((x) => x.here) || {};
+    const cut = here.cut_rate ?? null;
+    const sell = d.sell_quote && d.sell_quote.value;
+    const qty = h("input", { type: "number", min: 1, step: 1, value: "10", "aria-label": "Quantity to buy" });
+    const lim = h("input", { type: "text", value: fmtGold(a.market_value || a.hist_median_30d || a.current_min || 0), "aria-label": "Buy limit, each" });
+    const limErr = h("div", { class: "field-error full", role: "alert" });
+    const ladderSlot = h("div"), out = h("div", { class: "full" });
+    const plan = () => {
+      const q = Math.round(+qty.value), limit = parseMoney(lim.value);
+      const okQ = q > 0, okL = limit > 0;
+      limErr.textContent = !okL ? "Couldn't read that price. Use e.g. 1g 20s or 12000 (copper)." : !okQ ? "Enter how many (1 or more)." : "";
+      lim.setAttribute("aria-invalid", okL ? "false" : "true"); qty.setAttribute("aria-invalid", okQ ? "false" : "true");
+      const lad = depthLadder(d.listings, okL ? limit : null, okQ ? q : 0);
+      ladderSlot.replaceChildren(ladderView(d.listings, { limit: okL ? limit : null, qty: okQ ? q : 0, max: 10 }));
+      const p = okQ && okL ? buyPlanProfit({ qty: q, limit, sell, cut, ladder: a.live && d.listings.length ? lad : null }) : null;
+      out.replaceChildren(
+        h("div", { class: "buy-out" }, h("span", {}, "Expected profit", estTag()), h("b", {}, p && p.profit !== null ? pnl(p.profit) : noData(!sell ? "No sell quote for this item here" : cut === null ? "This house's AH cut isn't known" : "Nothing listed under your limit")),
+        ),
+        h("div", { class: "sub" }, !p ? (okQ && okL ? "Not enough data for an estimate: needs a sell quote for this house." : "")
+          : p.basis === "listings" ? (p.units ? [`Fills ${p.units} of ${q} under your limit for `, money(p.cost), `, about ${moneyText(Math.round(p.cost / p.units))} each` + (lad.short ? `; ${lad.short} more aren't listed that cheap` : "") + "."] : "Nothing is listed at or under your limit right now.")
+            : ["Scan is stale, so this assumes every unit costs your limit: ", money(p.cost), " in all."]),
+        sell ? h("div", { class: "sub" }, "Sells at about ", money(sell), cut !== null ? ` less the ${pct(cut)} AH cut` : "", " (", (d.sell_quote.label || "sell quote"), "); deposits not included.") : null);
+    };
+    qty.addEventListener("input", plan); lim.addEventListener("input", plan);
+    const add = async () => {
+      const q = Math.round(+qty.value), limit = parseMoney(lim.value);
+      if (!(q > 0) || !(limit > 0)) { plan(); return; }
+      const price = a.live && a.market_value ? a.market_value : null;
+      Cart.add({ group: "item", ...cartId(key), name, q, max: limit, from: houseOf(state.market), to: "", sell: a.hist_median_30d || 0, ...(price ? { price, seen: a.observed_at } : {}) });
+      if (await Cart.lastAdd) toast("Added to the cart");
+    };
+    const price = a.live ? a.market_value : null;
+    body.replaceChildren(
+      h("div", { class: "side-sec" },
+        h("div", { class: "price-now" }, h("div", { class: "kpi" }, price !== null && price !== undefined ? money(price) : noData("No current price: the latest scan is older than the freshness window", "no current price")),
+          h("span", { class: "sig " + d.signal.signal, title: d.signal.rule }, d.signal.signal.replace("_", " ")), fresh(a.observed_at, 2)),
+        !a.live && a.last_value ? h("div", { class: "sub" }, "Last seen at ", money(a.last_value), ` ${age(a.observed_at)}: stale, not what is listed now.`) : null,
+        h("div", { class: "kpi-trust" }, trustBadge(a, { basis: a.live ? "live" : (a.hist_median_30d ? "median" : "none"), flags: a.live ? [] : ["stale"], quote: null }))),
+      h("div", { class: "side-sec" }, h("h4", {}, "Price history (90 days)"), priceHistoryChart(d, { mini: true })),
+      statStrip([["30d median", a.hist_median_30d != null ? money(a.hist_median_30d) : null], ["7d trend", a.trends["7d"] != null ? trend(a.trends["7d"]) : null],
+        [a.live ? "Listed" : "Listed (stale)", a.units != null ? staleNum(a.units, a) : null, "Units listed in the latest scan"],
+        ["Sells/day", a.demand.units_per_day != null ? "~" + perDay(a.demand.units_per_day) : null, "Estimated units sold per day (the item's page shows the range)"],
+        ["Cheapest", a.current_min != null ? money(a.current_min) : null, a.live ? "Cheapest listing now" : "Cheapest listing at the last scan"],
+        ["Vendor", m.vendor_sell ? money(m.vendor_sell) : null, "What a vendor pays for it"]]),
+      h("div", { class: "side-sec" }, h("h4", {}, a.live ? "AH depth" : "AH depth at the last scan", info("Each price level of the latest scan with the units listed at it, cheapest first. The dashed line is your buy limit: levels under it are what your plan can buy.")),
+        staleNote(a), ladderSlot),
+      h("div", { class: "side-sec" }, h("h4", {}, "Buy plan"),
+        h("div", { class: "buy-plan" }, h("label", {}, "Quantity", qty), h("label", {}, "Buy limit (each)", lim), limErr, out,
+          h("button", { type: "button", class: "primary", title: "Add to the cart you send to the game", onclick: add }, "Add to cart"),
+          h("button", { type: "button", onclick: () => watchItem(key) }, "Watch"))),
+      h("a", { href: "#/item/" + key, class: "btn" }, "Open the full item page"));
+    plan();
+  }).catch((e) => { if (e.name !== "AbortError") body.replaceChildren(errorBox(e)); });
+  return el;
+}
+const QUALITY_NAME = ["Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary"];
+// The scanner's client-side filters (pure): rows of /api/items -> the rows that pass.
+function scanFilter(rows, f) {
+  const min = f.min ? parseMoney(f.min) : null, max = f.max ? parseMoney(f.max) : null;
+  return rows.filter((r) => (f.quality === "" || f.quality === undefined || f.quality === null || (r.quality ?? 1) >= +f.quality)
+    && (!f.live || r.live) && (!f.demand || r.demand_per_day != null)
+    && (!(+f.conf > 0) || (r.confidence ?? 0) >= +f.conf)
+    && (min === null || (r.current ?? r.avg_30d ?? -1) >= min) && (max === null || ((r.current ?? r.avg_30d) != null && (r.current ?? r.avg_30d) <= max)));
+}
+const SCAN_PAGE = 200;            // rows per request (the server builds each row's analysis)
+route("auction", "Market Scanner", async () => {
+  if (!state.market) return noMarket();
+  const f = store.get("ah.filters", { quality: "", live: false, demand: false, conf: 0, min: "", max: "" });
+  const input = h("input", { type: "search", placeholder: "Search item name or id", value: store.get("ah.q", ""), class: "w-220", "aria-label": "Search item name or id" });
+  const out = h("div", {}, loading());
+  const colSlot = h("span", {});
+  const rail = h("div", { class: "scanner-rail" });
+  const root = h("div", { class: "scanner" });
+  let rows = [], more = false, selected = null, loadSeq = 0;
+  const railPanels = () => [
+    panel(["Biggest movers", info("Largest 7-day moves among items with current prices at this house.")], { id: "ah-movers", tabs: [
+      { key: "up", label: "Rising", render: () => moversList(1) }, { key: "down", label: "Falling", render: () => moversList(-1) }] }),
+    panel(["Newest deals", info("Deals found when new data arrived, for this house. Reading them here doesn't mark them seen.")], {}, lazy(async () => {
+      const d = await api("/api/deals");
+      const mine = (d.deals || []).filter((r) => !r.market_id || r.market_id === state.market).slice(0, 8);
+      if (!mine.length) return h("div", { class: "empty" }, "No deals at this house yet.");
+      return [h("ul", { class: "feed" }, mine.map((r) => h("li", {}, h("span", { class: "feed-main" },
+        r.item_key ? h("a", { href: "#/item/" + r.item_key, title: r.detail || "", onclick: (e) => { e.preventDefault(); openSide(String(r.item_key)); } }, r.title) : r.title),
+        h("span", { class: "feed-side" }, age(r.created_at))))), h("p", { class: "note" }, h("a", { href: "#/alerts" }, "All alerts and deals"))];
+    }))];
+  const lazy = (load) => { const b = h("div", {}, loading()); load().then((k) => b.replaceChildren(...[].concat(k))).catch((e) => b.replaceChildren(errorBox(e))); return b; };
+  const moversList = async (dir) => {
+    const o = await api("/api/overview?" + mq());
+    const list = (o.movers || []).filter((m) => dir * m.trend_7d > 0).sort((a, b) => dir * (b.trend_7d - a.trend_7d)).slice(0, 8);
+    if (!list.length) return h("div", { class: "empty" }, (o.movers || []).length ? `Nothing ${dir > 0 ? "rising" : "falling"} over 7 days.` : "Needs at least 3 days of history and a current scan.");
+    return h("ul", { class: "feed" }, list.map((m) => h("li", {}, h("span", { class: "feed-main" },
+      h("a", { href: "#/item/" + m.item_key, onclick: (e) => { e.preventDefault(); openSide(String(m.item_key)); } }, qname(m.name, m.quality, m.item_key))),
+      h("span", { class: "feed-side" }, money(m.current), " ", trend(m.trend_7d)))));
+  };
+  function closeSide() {
+    const was = selected;
+    selected = null;
+    root.classList.remove("has-side");
+    rail.replaceChildren(...railPanels());
+    for (const tr of out.querySelectorAll("tr.selected")) tr.classList.remove("selected");
+    const back = was && [...out.querySelectorAll("tr.clickable")].find((tr) => tr.dataset.key === was);
+    if (back) back.focus();
+  }
+  function openSide(key, tr) {
+    selected = key;
+    for (const x of out.querySelectorAll("tr.selected")) x.classList.remove("selected");
+    if (tr) tr.classList.add("selected");
+    root.classList.add("has-side");
+    const p = itemSidePanel(key, closeSide);
+    rail.replaceChildren(p);
+    const t = p.querySelector(".side-title");
+    if (t) t.focus({ preventScroll: true });
+  }
+  const draw = () => {
+    store.set("ah.filters", f);
+    const shown = scanFilter(rows, f);
+    out.replaceChildren(table([
+      { key: "name", label: "Item", fixed: true, render: (r) => qname(r.name, r.quality, r.item_key) },
+      { key: "current", label: "Current", num: true, render: (r) => money(r.current), tip: "Floor-weighted market value of the latest current scan; outliers removed" },
+      { key: "avg_30d", label: "30d avg", num: true, render: (r) => money(r.avg_30d) },
+      { key: "buy20_avg", label: "Buy 20 (avg)", num: true, tip: "Average price per unit if you bought 20 right now from the cheapest listings", render: (r) => r.buy20_avg ? money(r.buy20_avg) : "n/a" },
+      { key: "trend_7d", label: "7d", num: true, render: (r) => trend(r.trend_7d) },
+      { key: "units", label: "Supply", num: true, render: (r) => staleNum(r.units, r) },
+      { key: "demand_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (see an item's page for the range and how sure it is)", render: (r) => r.demand_per_day ?? "n/a" },
+      { key: "profit_potential", label: "Potential", render: (r) => r.profit_potential || "n/a" },
+      { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
+      { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) },
+      { key: "flags", label: "Flags", sortVal: (r) => r.flags.length, render: (r) => flags(r.flags) }],
+      shown, { id: "ah", pick: true, pickSlot: colSlot, pageSize: 250,
+        rowClass: (r) => (String(r.item_key) === selected ? "selected" : ""),
+        onRow: (r, tr) => { if (tr) tr.dataset.key = String(r.item_key); openSide(String(r.item_key), tr); },
+        empty: rows.length ? "No loaded item passes these filters." : "No items match. Items appear after daily rollups of imported scans." }),
+      h("div", { class: "row between wrap" },
+        h("p", { class: "note m-0", role: "status" }, `${shown.length} of ${rows.length} loaded item(s) shown` + (more ? `; more at this house (most listed first)` : "") + ". Click a row for its depth and a buy plan."),
+        more ? h("button", { type: "button", onclick: () => load(true) }, `Load ${SCAN_PAGE} more`) : null));
+  };
+  async function load(append) {
+    const my = ++loadSeq;
+    store.set("ah.q", input.value);
+    if (!append) { rows = []; out.replaceChildren(loading()); }
+    try {
+      const got = await api("/api/items?" + mq(`&limit=${SCAN_PAGE}&offset=${append ? rows.length : 0}&q=` + encodeURIComponent(input.value)));
+      if (my !== loadSeq) return;
+      const have = new Set(rows.map((r) => r.item_key));
+      rows = rows.concat(got.filter((r) => !have.has(r.item_key)));
+      more = got.length >= SCAN_PAGE;
+      draw();
+    } catch (e) { if (my === loadSeq) out.replaceChildren(errorBox(e)); }
+  }
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") load(false); });
+  const sel = (opts, val, on, label) => { const s = h("select", { "aria-label": label }, opts.map(([v, t]) => h("option", { value: v, selected: String(v) === String(val) }, t))); s.addEventListener("change", () => on(s.value)); return s; };
+  const check = (k, label, tip) => { const b = h("input", { type: "checkbox", checked: !!f[k] }); b.addEventListener("change", () => { f[k] = b.checked; draw(); }); return h("label", { title: tip }, b, label); };
+  const price = (k, ph, label) => { const i = h("input", { type: "text", value: f[k] || "", placeholder: ph, class: "w-80", "aria-label": label });
+    i.addEventListener("change", () => { const v = i.value.trim(); if (v && parseMoney(v) == null) { i.value = f[k] || ""; toast("Couldn't read " + v); return; } f[k] = v; draw(); }); return i; };
+  rail.replaceChildren(...railPanels());
+  load(false);
+  root.append(h("div", { class: "scanner-main" },
+    filterBar(input, h("button", { type: "button", onclick: () => load(false) }, "Search"),
+      field("Quality", sel([["", "any"]].concat(QUALITY_NAME.map((n, i) => [i, n + (i < 5 ? "+" : "")])), f.quality, (v) => { f.quality = v; draw(); }, "Minimum quality")),
+      field("Confidence", sel([[0, "any"], [0.4, "0.40+"], [0.7, "0.70+"]], f.conf, (v) => { f.conf = +v; draw(); }, "Minimum confidence")),
+      field("Price", h("span", { class: "row gap-4" }, price("min", "min", "Lowest price"), "–", price("max", "max", "Highest price")), "Current price (or the 30-day average when nothing is current), e.g. 50s or 2g"),
+      check("live", " current prices only", "Hide items whose latest scan is older than the freshness window"),
+      check("demand", " with a demand estimate", "Hide items with no sales estimate"),
+      h("span", { class: "spacer" }), colSlot),
+    out,
+    h("p", { class: "note" }, "* Demand is estimated, never observed directly. Prices older than the source's freshness window are shown as n/a, not as current.")), rail);
+  return root;
 });
 
 route("item", "Item market analysis", async (key) => {
-  const d = await api("/api/items/" + encodeURIComponent(key) + "?" + mq("&days=60"));
+  const d = await api("/api/items/" + encodeURIComponent(key) + "?" + mq("&days=365"));
   const a = d.analysis, m = d.meta || {};
-  const hist = d.history.map((r) => [r.day * 86400000, r.market_value]);
-  const mins = d.history.map((r) => [r.day * 86400000, r.min_unit]);
+  // AH depth ladder: the latest scan's price levels, with your buy limit drawn as a line
+  const ladLimit = h("input", { type: "text", class: "w-100", value: fmtGold(a.market_value || a.hist_median_30d || a.current_min || 0), "aria-label": "Buy limit, each" });
+  const ladSlot = h("div");
+  const paintLadder = () => { const v = parseMoney(ladLimit.value); ladLimit.setAttribute("aria-invalid", ladLimit.value.trim() && !v ? "true" : "false"); ladSlot.replaceChildren(ladderView(d.listings, { limit: v || null, max: 14 })); };
+  ladLimit.addEventListener("input", paintLadder); paintLadder();
   const add = async (kind) => {
     try {
       if (kind === "watch") { await post("/api/watchlist", { market_id: state.market, item_key: key }); toast("Added to your watchlist"); return; }
@@ -1328,7 +2113,7 @@ route("item", "Item market analysis", async (key) => {
     } catch (e) { toast("Couldn't save: " + e.message); }
   };
   return h("div", { class: "grid" },
-    h("div", { class: "row" }, h("h2", { style: { margin: 0 } }, qname(a.name || m.name, m.quality, key)), d.variant ? h("span", { class: "pill" }, "variant " + d.variant) : null,
+    h("div", { class: "item-head" }, h("h2", {}, qname(a.name || m.name, m.quality, key)), d.variant ? h("span", { class: "pill" }, "variant " + d.variant) : null,
       h("span", { class: "sig " + d.signal.signal, title: d.signal.rule }, d.signal.signal.replace("_", " ")),
       h("button", { onclick: () => add("watch") }, "Watch"), h("button", { onclick: () => add("alert"), title: "Below a price, a percent under the 30-day median, or fewer than N listed" }, "Alert…"),
       h("button", { class: "primary", title: "Add to the cart you send to the game", onclick: async () => {
@@ -1357,11 +2142,8 @@ route("item", "Item market analysis", async (key) => {
       card(["Trend & risk", info("Trends: OLS slope of daily log market value. Volatility: stdev of daily log returns (30d).")],
         h("div", {}, "7d ", trend(a.trends["7d"]), " · 14d ", trend(a.trends["14d"]), " · 30d ", trend(a.trends["30d"]), " · 60d ", trend(a.trends["60d"])),
         h("div", { class: "sub" }, `volatility ${a.volatility_30d === null ? "n/a" : a.volatility_30d.toFixed(3)} · deviation ${pct(a.deviation_from_avg, 1)} · confidence `, conf(a.confidence)))),
-    card(["Price history (daily)" + (d.forecast ? " and forecast" : ""), info("Forecast: a Kalman filter fitted to this item's daily market values (model chosen per item). Dashed line = expected value, shaded = 80% range. An estimate, not a guarantee.")],
-      lineChart([{ name: "Market value", color: "#d4af37", points: hist }, { name: "Minimum", color: "#5b9be0", points: mins }]
-        .concat(d.forecast ? [{ name: "Forecast (80% range)", color: "#b38cf0", dash: true,
-          points: [[d.forecast.from_day * 86400000, hist.length ? hist[hist.length - 1][1] : null]].concat(d.forecast.days.map((x) => [(d.forecast.from_day + x.h) * 86400000, x.mid])),
-          band: d.forecast.days.map((x) => [(d.forecast.from_day + x.h) * 86400000, x.lo, x.hi]) }] : []), { days: true }),
+    card(["Price history (daily)" + (d.forecast ? " and forecast" : ""), info("The line is each day's market value; a day without data is a gap, not a zero. Thin bars: that day's lowest to highest listing. Grey bars underneath: units listed. Forecast: a Kalman filter fitted to this item's daily market values (model chosen per item). Dashed line = expected value, shaded = 80% range. An estimate, not a guarantee.")],
+      priceHistoryChart(d),
       d.forecast ? forecastNote(d.forecast) : null),
     (d.houses || []).length > 1 ? card(["At every house", info("This item at each house you have prices for. Flip: buy the cheapest listing here, sell at its usual (30-day median) price there, after that house's AH cut. An estimate: prices move, and you have to carry it there.")],
       table([{ key: "market_id", label: "House", render: (r) => h("span", {}, marketLabel(r.market_id), r.here ? h("span", { class: "pill" }, " here") : null) },
@@ -1371,7 +2153,10 @@ route("item", "Item market analysis", async (key) => {
         { key: "demand_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (the item's page shows the range and how sure it is)" },
         { key: "flip_profit", label: "Flip from here", num: true, render: (r) => r.same_realm === false ? h("span", { class: "sub", title: "Another realm: items can't be moved there" }, "other realm") : r.flip_profit == null ? "" : h("span", { class: r.flip_profit > 0 ? "up" : "down" }, money(r.flip_profit), r.flip_roi != null ? ` (${pct(r.flip_roi)})` : "") },
         { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], d.houses, { id: "houses", trust: true })) : null,
-    h("div", { class: "grid g2" },
+    h("div", { class: "grid g3" },
+      card([a.live ? "AH depth" : "AH depth at the last scan", info("Each price level of the latest scan with the units listed at it, cheapest first, and the running total. The dashed line is your buy limit: everything under it is what a buy at that limit can take.")],
+        staleNote(a), h("label", { class: "row gap-6 sub mb-6" }, "Buy limit (each)", ladLimit), ladSlot,
+        d.listings.length ? h("div", { class: "sub" }, `${d.listings.length} price level(s) in the latest scan`) : null),
       card([a.live ? "Cost by quantity" : "Cost by quantity at the last scan", info("What buying N units costs right now, walking the cheapest listings of the latest full scan. When that scan is older than the freshness window, it is what they cost then, not now.")],
         staleNote(a),
         d.depth ? table([{ key: "n", label: "Buy", render: (r) => r.n + " units" },
@@ -1383,14 +2168,14 @@ route("item", "Item market analysis", async (key) => {
       card(["Best days to buy / sell", info("Average price per weekday compared with this item's average over the last 90 days (from daily market values).")], weekdayStrip(d.weekdays))),
     hoursCard("/api/items/" + encodeURIComponent(key) + "/hours", false),
     d.your_sales ? card(["Your sales (30 days)", info("From your auction mail (addon 0.7.0+).")],
-      h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap" } },
+      h("div", { class: "row gap-24 wrap" },
         h("div", {}, h("div", { class: "sub" }, "Sold"), h("div", { class: "kpi" }, String(d.your_sales.sold))),
         h("div", {}, h("div", { class: "sub" }, "Average price"), h("div", { class: "kpi" }, money(d.your_sales.avg_unit))),
         h("div", {}, h("div", { class: "sub" }, "Sell-through"), h("div", { class: "kpi" }, d.your_sales.sell_through == null ? "n/a" : pct(d.your_sales.sell_through))),
         h("div", {}, h("div", { class: "sub" }, "Received"), h("div", { class: "kpi" }, money(d.your_sales.net))))) : null,
     mySalesCard(key),
     d.post_price && d.post_price.best ? card(["Best price to post", info("For the most gold per day: buyers take the cheapest first, so the units listed below your price sell before yours, then yours sell at your share of the item's sales (the low end of its range). Assumes nobody posts under you meanwhile and the listings below don't expire.")],
-      h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap" } },
+      h("div", { class: "row gap-24 wrap" },
         h("div", {}, h("div", { class: "sub" }, `Post ${d.post_price.units} at`), h("div", { class: "kpi" }, money(d.post_price.best.price))),
         h("div", {}, h("div", { class: "sub" }, "Sells in about"), h("div", { class: "kpi" }, d.post_price.best.days + " d")),
         h("div", {}, h("div", { class: "sub" }, "Listed below it"), h("div", { class: "kpi" }, String(d.post_price.best.units_ahead))),
@@ -1409,7 +2194,7 @@ route("item", "Item market analysis", async (key) => {
       ),
       h("p", { class: "note" }, `${d.pooled_scan.contributors} player${d.pooled_scan.contributors === 1 ? "" : "s"}' addon scan${d.pooled_scan.contributors === 1 ? "" : "s"}, taken after Blizzard's last update of this house. A single player's scan can't be checked by anyone else: compare before you rely on it.`)) : null,
     d.shared_sales ? card(["Shared sales (" + d.shared_sales.window_days + " days)", info(d.shared_sales.note + ". Only days when 2+ players who share sold it are shown.")],
-      h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap" } },
+      h("div", { class: "row gap-24 wrap" },
         h("div", {}, h("div", { class: "sub" }, "Sold by sharing players"), h("div", { class: "kpi" }, String(d.shared_sales.units))),
         h("div", {}, h("div", { class: "sub" }, "Per day (at least)"), h("div", { class: "kpi" }, String(d.shared_sales.units_per_day))),
         h("div", {}, h("div", { class: "sub" }, "Typical sale price"), h("div", { class: "kpi" }, money(d.shared_sales.median_unit))),
@@ -1417,7 +2202,7 @@ route("item", "Item market analysis", async (key) => {
         h("div", {}, h("div", { class: "sub" }, "Players (most in a day)"), h("div", { class: "kpi" }, String(d.shared_sales.max_contributors))))) : null,
     !d.disenchant && d.disenchant_note ? card("Disenchants into", h("p", { class: "muted" }, d.disenchant_note.charAt(0).toUpperCase() + d.disenchant_note.slice(1) + ".")) : null,
     d.disenchant ? card(["Disenchants into", info("What one disenchant of this item likely gives: each material's chance, how many when it comes and its expected value at this house's sell quote after the AH cut. Rates per item band (class, quality, item level): your own once you have " + "enough disenchants of that band (Disenchant Tracker), blended with typical below that, else typical (" + (d.disenchant.windows ? `Everloot's player-reported data, ${d.disenchant.windows} disenchants observed` : "Classic's disenchant table, built in; Forever may differ") + "). An average: one disenchant can give more or less.")],
-      h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap", alignItems: "baseline" } },
+      h("div", { class: "row gap-24 wrap ai-base" },
         h("div", {}, h("div", { class: "sub" }, "Expected, after the AH cut"), h("div", { class: "kpi" }, money(d.disenchant.net))),
         h("div", {}, h("div", { class: "sub" }, "Before the cut"), h("div", { class: "kpi" }, money(d.disenchant.value))),
         h("div", { class: "sub" }, d.disenchant.band, " ", DE.ratesTag(d.disenchant.rates))),
@@ -1506,8 +2291,8 @@ route("swing", "Swing Trades", async () => {
         swingStatus(d),
         h("p", { class: "note" }, `${d.evaluated} busiest items forecast. A trade needs: at least ${d.rules.min_days ?? 21} days of daily prices, a forecast that beat "price stays the same" on this item's own recent days, at least ${pct(d.rules.min_prob)} chance of a profit after the ${pct(d.cut_rate)} AH cut, ${pct(d.rules.min_roi)} expected return, and enough sales to exit (you're assumed to capture ${pct(d.rules.capture)} of demand, or your measured share where known).`),
         (d.funnel || []).length ? card(["Checks, step by step", info("How many items are left after each check, in order. The page is working when these numbers are there, even if the last one is 0.")],
-          ...d.funnel.map((r) => h("div", { class: "row swing-step", style: { justifyContent: "space-between", margin: "3px 0" } }, h("span", {}, r.step), h("span", { class: "pill" }, String(r.count))))) : null,
-        (d.skipped || []).length ? card("Why items were skipped", ...d.skipped.map((r) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } }, h("span", {}, r.reason), h("span", { class: "pill" }, String(r.count))))) : null,
+          ...d.funnel.map((r) => h("div", { class: "row swing-step between my-3" }, h("span", {}, r.step), h("span", { class: "pill" }, String(r.count))))) : null,
+        (d.skipped || []).length ? card("Why items were skipped", ...d.skipped.map((r) => h("div", { class: "row between my-3" }, h("span", {}, r.reason), h("span", { class: "pill" }, String(r.count))))) : null,
         !d.opportunities.length && (d.near_misses || []).length ? card(["Near misses", info("The items that got furthest through the checks, and the check each one failed. Not trades: a reason to look again later.")],
           table([
             { key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_key }, qname(r.name, null, r.item_key)) },
@@ -1550,9 +2335,9 @@ route("swing", "Swing Trades", async () => {
 function removalCell(tracker, r, reasons, onDone) {
   const wrap = h("span");
   const open = () => {
-    const qty = h("input", { type: "number", min: 1, max: r.qty, value: r.qty, style: { width: "60px" }, title: "How many" });
+    const qty = h("input", { type: "number", min: 1, max: r.qty, value: r.qty, class: "w-60", title: "How many" });
     const why = h("select", {}, Object.entries(reasons || {}).map(([k, l]) => h("option", { value: k }, l)));
-    const val = h("input", { placeholder: "got back (opt.)", style: { width: "110px" }, title: "What you got back, if anything (e.g. 3s 50c): disenchant materials, vendor gold" });
+    const val = h("input", { placeholder: "got back (opt.)", class: "w-110", title: "What you got back, if anything (e.g. 3s 50c): disenchant materials, vendor gold" });
     const save = h("button", { class: "primary", onclick: async () => {
       // only what is open can come off: the toast said the number typed (999) while 40 came off (TAB-APPC-010)
       const n = Number(qty.value);
@@ -1562,7 +2347,7 @@ function removalCell(tracker, r, reasons, onDone) {
         toast(`${n} × ${r.name || r.item_id} taken off the tracker`); onDone();
       } catch (e) { toast(e.message); }
     } }, "Remove");
-    wrap.replaceChildren(h("span", { class: "row", style: { gap: "4px", flexWrap: "nowrap" } }, qty, why, val, save,
+    wrap.replaceChildren(h("span", { class: "row gap-4 nowrap-flex" }, qty, why, val, save,
       h("button", { onclick: () => wrap.replaceChildren(btn) }, "✕")));
   };
   const btn = h("button", { title: "Used it, disenchanted it, gave it away...: take it off your open positions", onclick: (e) => { e.stopPropagation(); open(); } }, "Remove…");
@@ -1762,7 +2547,7 @@ route("detracker", "Disenchant Tracker", async () => {
   const who = h("select", { title: "Only this character's disenchants" }, h("option", { value: "" }, "All characters"));
   const basisSel = h("select", { title: "Only disenchants whose item cost comes from here" }, h("option", { value: "" }, "Any cost basis"),
     ...Object.entries(DE_BASIS).map(([k, l]) => h("option", { value: k }, l)));
-  const search = h("input", { type: "search", placeholder: "Filter by item or material", style: { width: "200px" } });
+  const search = h("input", { type: "search", placeholder: "Filter by item or material", class: "w-200" });
   const out = h("div", {}, loading());
   let last = null;
   function render(d) {
@@ -1786,7 +2571,7 @@ route("detracker", "Disenchant Tracker", async () => {
         card(["Projected", estTag(), info("Sold materials plus the unsold ones at the sell quote now after the AH cut, minus the whole cost. An estimate, not a guarantee: prices move and not everything sells.")],
           h("div", { class: "kpi" }, money(s.value)), h("div", { class: "sub" }, ["profit ", deProfit(s.projected_profit, true), ` · ROI ${pct(s.projected_roi)}`]),
           // unsold materials with no price count 0 in the projection: say so (TAB-APPC-009)
-          s.unpriced ? h("div", { class: "sub de-partial", style: { color: "var(--warn)" }, title: "Materials with no sell quote at this house count 0 in the projected value, profit and ROI." },
+          s.unpriced ? h("div", { class: "sub de-partial warn", title: "Materials with no sell quote at this house count 0 in the projected value, profit and ROI." },
             `partial: ${s.unpriced} disenchant(s) have unsold materials with no price (counted as 0)`) : null),
         card(["Luck vs typical", info("What your disenchants gave (valued at the quote now) against the disenchant table's average for the same items. 1.00× = typical; small samples swing a lot.")],
           h("div", { class: "kpi" }, luck == null ? "n/a" : luck.toFixed(2) + "×"), h("div", { class: "sub" }, `${priced.reduce((a, b) => a + b.n, 0)} disenchant(s) of known items · ${d.table}`))),
@@ -1894,8 +2679,8 @@ route("events", "Content Events", async (eid) => {
   const list = h("div", { class: "grid g3" }, ...evs.map((e) => h("a", { href: "#/events/" + e.event_id, class: "card" + (e.event_id === pick ? " selected" : ""), style: { textDecoration: "none" } },
     h("h3", {}, e.name), h("div", { class: "sub" }, e.recurs ? (e.recurs === "dmf" ? "monthly" : "weekly") : dayDate(e.day)),
     h("div", { class: "sub" }, (e.categories || "").split(",").map((c) => EVENT_CATS[c] || c).join(" · ")))));
-  const rise = h("input", { type: "number", min: 0, max: 300, step: 5, value: store.get("event.rise", 20), style: { width: "70px" } });
-  const days = h("input", { type: "number", min: 1, max: 30, step: 1, value: store.get("event.days", 7), style: { width: "60px" } });
+  const rise = h("input", { type: "number", min: 0, max: 300, step: 5, value: store.get("event.rise", 20), class: "w-70" });
+  const days = h("input", { type: "number", min: 1, max: 30, step: 1, value: store.get("event.days", 7), class: "w-60" });
   const out = h("div", {}, loading());
   async function load() {
     store.set("event.rise", +rise.value); store.set("event.days", +days.value);
@@ -1903,7 +2688,7 @@ route("events", "Content Events", async (eid) => {
     try {
       const [d, pb] = await Promise.all([api(`/api/events/${pick}/plan?` + mq(`&rise=${rise.value}&days=${days.value}`)),
         api(`/api/events/${pick}/playbook?` + mq()).catch((e) => ({ error: e }))]);
-      out.replaceChildren(d.recurring ? recurringView(d) : h("div", {}, playbookView(pb, d), h("h3", { style: { marginTop: "18px" } }, "Scenario: every item in the event's categories"), oneOffView(d)));
+      out.replaceChildren(d.recurring ? recurringView(d) : h("div", {}, playbookView(pb, d), h("h3", { class: "mt-18" }, "Scenario: every item in the event's categories"), oneOffView(d)));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
   function head(d) {
@@ -1986,7 +2771,7 @@ route("events", "Content Events", async (eid) => {
     return h("div", {},
       card([`Playbook: what past raid releases put in demand`, estTag(ESTIMATE_WORDS), info("From data/event_playbook.json (version " + p.playbook_version + "): Classic 2019-2020, Season of Discovery, the Anniversary realms and Forever's pre-raid weeks, with sources. The prices, holdings and craft costs are this house's; the suggestions follow fixed rules (below). None of this is a guarantee.")],
         h("div", { class: "sub" }, `${p.started ? "Under way" : "In " + p.days_until + " day" + (p.days_until === 1 ? "" : "s")} · phase: ${phaseWords[p.phase] || p.phase}`),
-        ...p.playbooks.map((pb) => h("div", { style: { marginTop: "6px" } }, h("b", {}, pb.label), h("div", { class: "sub" }, pb.mechanic))),
+        ...p.playbooks.map((pb) => h("div", { class: "mt-6" }, h("b", {}, pb.label), h("div", { class: "sub" }, pb.mechanic))),
         info0 ? h("ul", { class: "sub" }, ...info0.notes.map((n) => h("li", {}, n))) : null,
         info0 ? h("div", { class: "sub" }, `Date: ${info0.date} (${info0.status}). Sources: `, ...src(info0.sources.concat(info0.note_sources || []))) : null,
         h("div", { class: "sub" }, `Timing (${p.timing.basis.startsWith("assumption") ? "an assumption" : "from sources"}): ${p.timing.basis} Sources: `, ...src(p.timing.sources)),
@@ -2025,7 +2810,7 @@ route("events", "Content Events", async (eid) => {
       h("p", { class: "note" }, "Assumes: " + d.assumptions.join("; ") + "."));
   }
   // add your own event
-  const nm = h("input", { type: "text", placeholder: "e.g. Spring raids", style: { width: "200px" } });
+  const nm = h("input", { type: "text", placeholder: "e.g. Spring raids", class: "w-200" });
   const dt = h("input", { type: "date" });
   const wk = h("input", { type: "checkbox" });
   const cats = Object.entries(EVENT_CATS).map(([k, l]) => [k, h("input", { type: "checkbox", checked: k.startsWith("raid") || k === "consumable_mats" }), l]);
@@ -2066,12 +2851,12 @@ function sniperCard() {
   (async () => {
     const v = await api("/api/sniper-settings");
     const n = (x, w = 80) => h("input", { type: "number", value: x, style: { width: w + "px" } });
-    const pctI = n(v.pct), roiI = n(v.roi), minI = h("input", { type: "text", value: fmtGold(v.min_profit), style: { width: "90px" } });
+    const pctI = n(v.pct), roiI = n(v.roi), minI = h("input", { type: "text", value: fmtGold(v.min_profit), class: "w-90" });
     const chk = (on) => h("input", { type: "checkbox", checked: on !== false });
     const vend = chk(v.vendor), flip = chk(v.flip), res = chk(v.resale), snd = chk(v.sound);
     const msg = h("span", { class: "note" });
     body.replaceChildren(
-      h("div", { class: "toolbar", style: { flexWrap: "wrap" } },
+      h("div", { class: "toolbar wrap" },
         h("label", {}, vend, " Vendor (a vendor pays more)"), h("label", {}, flip, " Flip to the other house"), h("label", {}, res, " Resale here"),
         h("label", { title: "Resale: how far under this house's usual price" }, "Resale under usual by ", pctI, "%"),
         h("label", {}, "Min return ", roiI, "%"), h("label", { title: "For the whole hit (up to 100 units of what's listed): cheap trade goods flip for copper a unit but by the stack" }, "Min profit per hit ", minI), h("label", {}, snd, " Sound")),
@@ -2124,7 +2909,7 @@ route("posting", "Posting & Sniper Rules", async () => {
       if (!partial) o.craft_floor = r.craft_floor !== false;
       return o;
     };
-    const row = h("div", { class: "toolbar", style: { flexWrap: "wrap" } },
+    const row = h("div", { class: "toolbar wrap" },
       h("label", { title: "What the percentages are of. The median: the 30-day median at that house (else its market value). Its resale value: what the app expects it to really sell for now (its sell quote: lower in a falling market; the median when there's no quote)." }, "Usual price ", f.usual),
       h("label", { title: "% of the usual price" }, "Min % ", f.min), h("label", {}, "Normal % ", f.normal), h("label", {}, "Max % ", f.max),
       h("label", {}, "Price ", f.mode), h("label", {}, "Under min ", f.below), h("label", { title: "leave this many in your bags" }, "Keep ", f.keep),
@@ -2141,8 +2926,8 @@ route("posting", "Posting & Sniper Rules", async () => {
   const itemRows = h("div");
   const items = Object.entries(rules.items).map(([id, r]) => ({ id, e: editor(r, true) }));
   function paintItems() {
-    itemRows.replaceChildren(...items.map((it, i) => h("div", { class: "card", style: { marginBottom: "6px" } },
-      h("div", { class: "row", style: { justifyContent: "space-between" } }, h("a", { href: "#/item/" + it.id }, d.item_names[it.id] || "item " + it.id),
+    itemRows.replaceChildren(...items.map((it, i) => h("div", { class: "card mb-6" },
+      h("div", { class: "row between" }, h("a", { href: "#/item/" + it.id }, d.item_names[it.id] || "item " + it.id),
         h("button", { onclick: () => { items.splice(i, 1); paintItems(); } }, "Remove")), it.e.row)));
   }
   paintItems();
@@ -2196,7 +2981,7 @@ function hourStrip(st, label, kind, marks = {}) {
   const vals = st.buckets.map((b) => b.rel);
   const max = Math.max(...vals.filter((v) => v !== null).map(Math.abs), 0.005);
   const H = kind === "price" ? 56 : 30;
-  return h("div", { style: { marginTop: "10px" } },
+  return h("div", { class: "mt-10" },
     h("div", { class: "sub" }, label),
     h("div", { class: "hours" + (st.reliable ? "" : " unsure"), style: { height: (H + 16) + "px" } }, ...st.buckets.map((b) => {
       const v = b.rel, m = marks[b.hour];
@@ -2218,7 +3003,7 @@ function hourCallouts(d) {
   if (b.least_supply) items.push(["Least competition", at(b.least_supply), `${signedPct(b.least_supply.rel, 0)} units · ${b.least_supply.days} days`]);
   if (b.busiest) items.push(["Most sales", at(b.busiest), `${signedPct(b.busiest.rel, 0)} sales/hour · ${b.busiest.days} days`]);
   if (!items.length) return h("p", { class: "note" }, "No reliable hour pattern: the differences between hours are within what chance gives. Buy or sell whenever suits you.");
-  return h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap" } }, ...items.map(([t, v, sub]) =>
+  return h("div", { class: "row gap-24 wrap" }, ...items.map(([t, v, sub]) =>
     h("div", {}, h("div", { class: "sub" }, t), h("div", { class: "kpi" }, v), h("div", { class: "sub" }, sub))));
 }
 function hoursCard(path, house) {
@@ -2322,7 +3107,7 @@ function marketSignals() {
     try {
       const d = await api("/api/signals/dips?" + mq(decl.checked ? "&declining=1" : ""));
       dipBody.replaceChildren(
-        d.rough ? h("p", { class: "note", style: { color: "var(--warn)" } }, `Rough: only ${d.days_of_history} day(s) of daily prices here (the full score needs ${d.days_full}+). Treat these as leads to check, not signals.`) : null,
+        d.rough ? h("p", { class: "note warn" }, `Rough: only ${d.days_of_history} day(s) of daily prices here (the full score needs ${d.days_full}+). Treat these as leads to check, not signals.`) : null,
         !d.items.length && d.expected_at ? h("p", { class: "sub" }, `${d.days_of_history} day(s) of daily prices so far; dips appear (rough) once there are ${d.days_needed}, around ${new Date(d.expected_at).toLocaleDateString()}.` + (d.published_days != null ? ` The shared data repo has published ${d.published_days} finished day(s) so far (all imported for the houses you use); it adds one a day.` : "")) : null,
         d.excluded_declining ? h("p", { class: "sub" }, `${d.excluded_declining} more dip(s) left out as structural decline (falling 30-day trend or falling sales). Tick the box to see them.`) : null,
         table([{ key: "name", label: "Item", render: (r) => h("a", { href: "#/item/" + r.item_key }, qname(r.name, null, r.item_key), r.structural_decline ? h("span", { class: "pill bad", title: r.decline_why.join("; ") }, " declining") : null) },
@@ -2371,27 +3156,27 @@ function itemSignals(key) {
     const p = d.price, dm = d.demand, f = d.flow, im = d.impact;
     const w = (x) => x == null ? "n/a" : pct(x);
     body.replaceChildren(h("div", { class: "grid g3" },
-      h("div", {}, h("h4", { style: { margin: "0 0 4px" } }, "Price, borrowing strength ", info("This house's own price blended with the same item on the other houses and similar items here, each weighted by how noisy it is (empirical Bayes). Useful when the item is new or thin here.")),
+      h("div", {}, h("h4", { class: "mb-4" }, "Price, borrowing strength ", info("This house's own price blended with the same item on the other houses and similar items here, each weighted by how noisy it is (empirical Bayes). Useful when the item is new or thin here.")),
         p.value == null ? h("div", { class: "sub" }, "No data.") : [
           h("div", { class: "kpi" }, money(p.value)),
           h("div", { class: "sub" }, "own ", money(p.own && p.own.value), " · borrowed ", money(p.prior && p.prior.value)),
           h("div", { class: "sub" }, `weights: own ${w(p.weights.own)}, other houses ${w(p.weights.houses)}, similar items ${w(p.weights.peers)} · ${p.n_eff_days} effective days`),
           p.contradiction ? h("div", { class: "sub warn" }, `Own price is ${p.ratio_own_to_prior}x the borrowed one: more than the noise explains. Check in game.`) : null,
           h("div", { class: "sub" }, "Estimate. Basis: ", p.basis.replace(/^estimate from /, ""))]),
-      h("div", {}, h("h4", { style: { margin: "0 0 4px" } }, "Demand, borrowing strength ", info("Estimated sales a day here blended with the same item on the other houses, each scaled by house size (a Gamma-Poisson prior). The own estimate weighs more the more snapshots back it.")),
+      h("div", {}, h("h4", { class: "mb-4" }, "Demand, borrowing strength ", info("Estimated sales a day here blended with the same item on the other houses, each scaled by house size (a Gamma-Poisson prior). The own estimate weighs more the more snapshots back it.")),
         dm.units_per_day == null ? h("div", { class: "sub" }, dm.basis) : [
           h("div", { class: "kpi" }, `~${perDay(dm.units_per_day)}/day`),
           h("div", { class: "sub" }, `likely ${perDay(dm.lo80)}–${perDay(dm.hi80)} · own ${dm.own.units_per_day == null ? "n/a" : perDay(dm.own.units_per_day)}${dm.prior ? ` · other houses (scaled) ${perDay(dm.prior.units_per_day)}` : ""}`),
           h("div", { class: "sub" }, `own weight ${w(dm.weight_own)} · ~${dm.n_eff_events} effective sales · ${dm.houses_used} house(s) used`),
           h("div", { class: "sub" }, "Estimate. Basis: ", dm.basis.replace(/^estimate from /, ""))]),
-      h("div", {}, h("h4", { style: { margin: "0 0 4px" } }, "Selling more: market impact ", info("Selling Q units into a market that sells V a day costs about k·√(Q/V) below value. k comes from this house's current listings (or a labelled default).")),
+      h("div", {}, h("h4", { class: "mb-4" }, "Selling more: market impact ", info("Selling Q units into a market that sells V a day costs about k·√(Q/V) below value. k comes from this house's current listings (or a labelled default).")),
         im.sizes.length ? table([{ key: "units", label: "Sell in a day", num: true },
           { key: "discount", label: "Below value", num: true, render: (r) => pct(r.discount, 1) },
           { key: "net_each", label: "Net each", num: true, tip: "After the AH cut and the impact", render: (r) => h("span", { title: "Impact on all of them: " + moneyText(r.cost) }, money(r.net_each)) }], im.sizes, { id: "impact" }) : null,
         h("div", { class: "sub" }, "Estimate. ", im.basis))),
-      h("h4", { style: { margin: "12px 0 4px" } }, "Supply in / out ", info("New listings (auction ids not in the previous Blizzard snapshot) vs listings that left (bought, cancelled or expired), per day. Postings bought before the next snapshot are never seen, so 'posted' is a lower bound.")),
+      h("h4", { class: "m-h4" }, "Supply in / out ", info("New listings (auction ids not in the previous Blizzard snapshot) vs listings that left (bought, cancelled or expired), per day. Postings bought before the next snapshot are never seen, so 'posted' is a lower bound.")),
       !f ? h("div", { class: "sub" }, "No data: needs two complete Blizzard snapshots of this house a few hours apart.") : [
-        h("div", { class: "row", style: { gap: "18px", flexWrap: "wrap", alignItems: "baseline" } },
+        h("div", { class: "row gap-18 wrap ai-base" },
           h("div", {}, h("div", { class: "sub" }, "Posted/day"), h("div", { class: "kpi" }, perDay(f.inflow_per_day))),
           h("div", {}, h("div", { class: "sub" }, "Left/day"), h("div", { class: "kpi" }, perDay(f.removed_per_day))),
           h("div", {}, h("div", { class: "sub" }, "Sold/day*"), h("div", { class: "kpi" }, perDay(f.sold_est_per_day))),
@@ -2440,14 +3225,14 @@ route("flips", "Flipping Opportunities", async () => {
       const nDemoted = d.opportunities.filter((o) => o.demoted).length;
       const rows = d.opportunities.filter((o) => o.expected_net_profit >= mp && (!f.minRoi || o.roi * 100 >= +f.minRoi)
         && riskN[o.risk] <= riskN[f.maxRisk] && (!f.minConf || o.confidence >= +f.minConf) && (showDemoted || !o.demoted));
-      const demotedNote = nDemoted ? h("p", { class: "note", style: { color: "var(--warn)" } },
+      const demotedNote = nDemoted ? h("p", { class: "note warn" },
         `${nDemoted} row(s) come from rules the Signal Scorecard demoted (they lost money after fees over enough signals): `,
         Object.values(d.demoted_rules || {}).map((x) => `${x.dimension} ${x.value} (${x.n} signals, ${x.source}, net ${pct(x.mean_net, 1)})`).join("; "), ". ",
         h("label", {}, h("input", { type: "checkbox", checked: showDemoted, onchange: (e) => { store.set("flip.demoted", e.target.checked); load(); } }), " show them (ranked last)"),
         " · ", h("a", { href: "#/scorecard" }, "Scorecard")) : null;
       const why = (d.rejection_reasons || []).length
-        ? h("div", { class: "card", style: { marginBottom: "10px" } }, h("h3", {}, "Why items were skipped"),
-            ...d.rejection_reasons.map((r) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
+        ? h("div", { class: "card mb-10" }, h("h3", {}, "Why items were skipped"),
+            ...d.rejection_reasons.map((r) => h("div", { class: "row between my-3" },
               h("span", {}, r.reason), h("span", { class: "pill" }, r.count + " item" + (r.count === 1 ? "" : "s")))),
             h("p", { class: "note" }, "History builds up every hour from the shared data repo, which also keeps 30 days of daily history for the days this computer was off (auctionhouse.fyi adds little for Forever). Too few days yet? Tick “Short history” for provisional results from 3 days. Strategies that need a demand estimate also need Blizzard API data."))
         : null;
@@ -2575,8 +3360,8 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
     .map(([v, l]) => h("option", { value: v, selected: v === fs.dir }, l)));
   const minProfit = h("input", { type: "text", placeholder: "e.g. 5g", value: fs.minProfit });
   const minRoi = h("input", { type: "number", step: "1", min: 0, placeholder: "%", value: fs.minRoi });
-  const capital = h("input", { type: "text", placeholder: "e.g. 500g (blank = no limit)", value: fs.capital || "", style: { width: "170px" } });
-  const share = h("input", { type: "number", step: "5", min: 5, max: 100, value: fs.share || "100", style: { width: "70px" } });
+  const capital = h("input", { type: "text", placeholder: "e.g. 500g (blank = no limit)", value: fs.capital || "", class: "w-170" });
+  const share = h("input", { type: "number", step: "5", min: 5, max: 100, value: fs.share || "100", class: "w-70" });
   const useGold = h("button", { title: "Fill in the gold all your characters hold", onclick: async () => {
     try { const o = await api("/api/overview?" + mq()); capital.value = fmtGold(o.total_gold || 0); load(); } catch (e) { toast(e.message); } } }, "All my gold");
   const out = h("div", {}, loading());
@@ -2589,7 +3374,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
     if (!top && o.buy_top && units >= (o.units || 0)) top = o.buy_top;
     if (top) max = Math.min(max, Math.ceil(top * 1.05));
     return Cart.button({ group: "cross", ...cartId(o.item_key), name: o.name, q: units, max, from, to, sell: o.sell_unit, ...crossPrice(o) }); };
-  const scanLine = (label, s) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
+  const scanLine = (label, s) => h("div", { class: "row between my-3" },
     h("span", {}, label), s ? fresh(s.observed_at, 6) : h("span", { class: "pill bad" }, "never scanned"));
   async function load() {
     const f = { dir: dir.value, minProfit: minProfit.value, minRoi: minRoi.value, demand: demandSel.value, capital: capital.value, share: share.value, quest: questSel.value, planFrom: planFrom.value };
@@ -2622,12 +3407,12 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
         && rank[(o.sell_demand || {}).level || "unknown"] >= need
         && (f.quest === "any" || (o.quest && (f.quest === "all" || questFor(o.quest, sellSide(o))))));
       const why = (d.rejection_reasons || []).length
-        ? card(["Why items were skipped"], ...d.rejection_reasons.map((r) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "3px 0" } },
+        ? card(["Why items were skipped"], ...d.rejection_reasons.map((r) => h("div", { class: "row between my-3" },
             h("span", {}, r.reason), h("span", { class: "pill" }, r.count + " item" + (r.count === 1 ? "" : "s")))))
         : null;
       const qd = d.quest_data;
       const questNote = f.quest !== "any" && (!qd || qd.state !== "complete")
-        ? h("p", { class: "note", style: { color: "var(--warn)" } }, qd && qd.message ? `Quest data isn't loaded yet: ${qd.message}. It retries every few hours.` : "Quest data is still downloading (QuestieDB, about 1 MB, a minute or two after the app starts).")
+        ? h("p", { class: "note warn" }, qd && qd.message ? `Quest data isn't loaded yet: ${qd.message}. It retries every few hours.` : "Quest data is still downloading (QuestieDB, about 1 MB, a minute or two after the app starts).")
         : null;
       const dirLabel = (o) => o.direction.split(" -> ").map((x) => x[0].toUpperCase() + x.slice(1)).join(" → ");
       const crossImpact = (r) => impactCell(r.impact_pct == null ? { pct: null, basis: r.impact_basis || "No sales estimate at the other house: impact not estimated" } : { pct: r.impact_pct, cost: r.impact_cost, basis: r.impact_basis });
@@ -2645,13 +3430,13 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
           h("div", { class: "empty" }, "Your cart has no Neutral ⇄ Faction items yet. Press + Cart on the rows you want to buy (and set how many in the cart); the plan then spends your capital on those only. Or choose “All flips” under Plan from."))
         : p ? card([fromCart ? `Spending plan for ${fmtGold(p.capital)} from your cart (${pc.used} of ${pc.items} item${pc.items === 1 ? "" : "s"})` : "Spending plan for " + fmtGold(p.capital),
           info((fromCart ? "Only the Neutral ⇄ Faction items in your cart, up to the quantity set in the cart. " : "") + "Your capital split across these flips: the units that return the most per gold are bought first (the cheapest listings of the best-margin items), up to what each house can absorb" + (p.max_share < 1 ? ` and ${pct(p.max_share)} of your capital per item` : "") + ". Expected profit assumes every unit sells at the price shown.")],
-        fromCart && pc.missing.length ? h("p", { class: "note", style: { color: "var(--warn)" } }, `Not in today's flips (the price moved, it sold out, or it's no longer profitable after the cut): ${pc.missing.map((m) => m.name || "item " + m.item_key).join(", ")}. The plan leaves them out.`) : null,
+        fromCart && pc.missing.length ? h("p", { class: "note warn" }, `Not in today's flips (the price moved, it sold out, or it's no longer profitable after the cut): ${pc.missing.map((m) => m.name || "item " + m.item_key).join(", ")}. The plan leaves them out.`) : null,
         h("div", { class: "grid g4" },
           h("div", {}, h("div", { class: "sub" }, "Spend"), h("div", { class: "kpi" }, money(p.spent))),
           h("div", {}, h("div", { class: "sub" }, "Left over"), h("div", { class: "kpi" }, money(p.left))),
           h("div", {}, h("div", { class: "sub" }, "Expected profit ", estTag()), h("div", { class: "kpi" }, money(p.profit))),
           h("div", {}, h("div", { class: "sub" }, "Return"), h("div", { class: "kpi" }, p.spent ? pct(p.profit / p.spent) : "n/a"))),
-        suspect.length ? h("p", { class: "note", style: { color: "var(--warn)" } }, money(suspectProfit), ` of the expected profit comes from ${suspect.length} item${suspect.length === 1 ? "" : "s"} with a return above ${pct(CHECK_ROI)} (marked "check"). Returns that high usually mean a mispriced listing that may already be sold, or a stale scan. Look at the listing in game before buying; click the row for the numbers.`) : null,
+        suspect.length ? h("p", { class: "note warn" }, money(suspectProfit), ` of the expected profit comes from ${suspect.length} item${suspect.length === 1 ? "" : "s"} with a return above ${pct(CHECK_ROI)} (marked "check"). Returns that high usually mean a mispriced listing that may already be sold, or a stale scan. Look at the listing in game before buying; click the row for the numbers.`) : null,
         p.rows.length ? table([
           { key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) },
           { key: "direction", label: "Buy → Sell", render: dirLabel },
@@ -2670,7 +3455,7 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
             return o ? o.explanation.join("\n") + "\n\nAssumptions:\n- " + o.assumptions.join("\n- ") : "";
           } })
           : h("div", { class: "empty" }, "Nothing to buy with this amount."),
-        p.rows.length ? h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "8px" } },
+        p.rows.length ? h("div", { class: "row end mt-8" },
           fromCart ? h("button", { class: "primary", title: "Sets each cart item to the quantity and price limit in this plan, ready to Send to game", onclick: () => {
             let n = 0;
             for (const r of p.rows) {
@@ -2890,14 +3675,14 @@ const Cart = {
   subscribe(fn) { this._subs.add(fn); },
   changed() {
     for (const fn of [...this._subs]) { if (fn.el && !fn.el.isConnected) { this._subs.delete(fn); continue; } fn(); }
-    const a = document.querySelector('nav a[href="#/cart"]');
+    const a = document.querySelector('#nav-list a[href="#/cart"]');
     if (a) { let b = a.querySelector(".nav-badge"); const n = this.items.length;
       if (n && !b) { b = h("span", { class: "nav-badge" }); a.append(b); }
       if (b) { if (n) b.textContent = n; else b.remove(); } }
   },
   // A "+ Cart" button for one entry; it updates itself when the cart changes.
   button(e, label = "+ Cart") {
-    const b = h("button", { style: { padding: "2px 8px" } });
+    const b = h("button", { class: "pad-pill" });
     const paint = () => { const have = this.find(e); b.className = have ? "" : "primary"; b.textContent = have ? "✓ In cart" : label;
       b.title = have ? "In your cart: click to remove" : `${CART_GROUPS[e.group]}: add ${e.q} to the cart, paying up to ${moneyText(e.max)} each`; };
     b.onclick = (ev) => { ev.stopPropagation(); if (this.find(e)) this.remove(e); else this.add(e); };
@@ -2984,16 +3769,16 @@ function cartCard(onlyGroup) {
       title: "Divide this amount instead of the capital planner's saved capital minus reserve (e.g. 500g). Empty: the saved one.",
       onchange: (e) => { const v = e.target.value.trim(); if (v && !parseMoney(v)) { toast("Couldn't read that amount. Use e.g. 500g or 12g 30s."); return; } setFit({ override: v }); } });
     let summary = null;
-    if (o.on && fit.error) summary = h("span", { class: "sub", style: { color: "var(--warn)" } }, "Couldn't divide the cart: " + fit.error);
+    if (o.on && fit.error) summary = h("span", { class: "sub warn" }, "Couldn't divide the cart: " + fit.error);
     else if (o.on && r) {
       const src = r.source === "override" ? "the amount typed" : r.source === "saved"
         ? h("span", {}, "saved capital ", money(r.saved_capital), r.reserve ? h("span", {}, " − reserve ", money(r.reserve)) : null)
-        : h("span", { style: { color: "var(--warn)" } }, "no capital saved: set it on Flipping → capital planner, or type an amount. Until then Send to game sends the full quantities");
+        : h("span", { class: "warn" }, "no capital saved: set it on Flips → Same house → capital planner, or type an amount. Until then Send to game sends the full quantities");
       summary = h("span", { class: "sub" }, "Spend ", money(r.spent), " of ", money(r.capital), " (", src, ")",
         r.spent < r.total ? h("span", {}, " · full cart ", money(r.total), ": lines marked part / doesn't fit get less") : " · everything fits",
         r.house === "all" && r.houses.length > 1 ? h("span", {}, " · ", r.houses.map((x) => `${x.house === "vendor" ? "Vendors" : HOUSE_NAME[x.house] ?? x.house} ${moneyText(x.spent)}`).join(", ")) : null);
     }
-    return h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px", margin: "4px 0" } },
+    return h("div", { class: "row wrap gap-8 my-4" },
       h("label", { title: "Qty shows what your capital covers, and Send to game sends those quantities to the game (off: the full quantities). Apply to cart writes them into the cart. In game, 'Fit to my gold' divides what's left of them by your gold." }, on, " Fit to my capital"),
       o.on ? h("label", { class: "sub" }, mode) : null, o.on ? h("label", { class: "sub" }, house) : null,
       o.on ? h("label", { class: "sub" }, "amount ", amount) : null, summary,
@@ -3008,7 +3793,7 @@ function cartCard(onlyGroup) {
     ...((fit.opts.override || "").trim() ? { capital: fit.opts.override.trim() } : {}) } } : null;
   // Apply to cart: the split becomes the cart's quantities (q0 keeps each line's own for Restore)
   function applyFit() {
-    if (!(fit.res && fit.res.capital > 0)) { toast("No capital to divide: set it on Flipping → capital planner, or type an amount."); return; }
+    if (!(fit.res && fit.res.capital > 0)) { toast("No capital to divide: set it on Flips → Same house → capital planner, or type an amount."); return; }
     let n = 0;
     for (const c of Cart.items) {
       const q = fitQty(c);
@@ -3024,7 +3809,7 @@ function cartCard(onlyGroup) {
     for (const c of Cart.items) if (c.q0 > c.q) { c.q = c.q0; delete c.q0; n++; } else if (c.q0) delete c.q0;
     Cart.save(false); toast(`${n} line${n === 1 ? "" : "s"} back to the full quantity.`);
   }
-  const threshold = h("input", { type: "number", min: 1, max: 500, step: 1, value: store.get("cart.threshold", 10), style: { width: "64px" }, title: "Flag lines whose price moved more than this" });
+  const threshold = h("input", { type: "number", min: 1, max: 500, step: 1, value: store.get("cart.threshold", 10), class: "w-64", title: "Flag lines whose price moved more than this" });
   let checking = false;
   async function recheck() {
     const th = Math.max(1, +threshold.value || 10); store.set("cart.threshold", th);
@@ -3045,7 +3830,7 @@ function cartCard(onlyGroup) {
   }
   function paint() {
     const items = Cart.items.filter((c) => !onlyGroup || c.group === onlyGroup);   // `|| true` made onlyGroup dead (GB-117)
-    if (!items.length) { el.replaceChildren(onlyGroup ? "" : h("div", { class: "card empty" }, "Your cart is empty. Use + Cart on Flipping, Neutral ⇄ Faction, Swing Trades, Content Events, Crafting Profits, Profession Shuffles, Vendor Flips or an item page.")); return; }
+    if (!items.length) { el.replaceChildren(onlyGroup ? "" : h("div", { class: "card empty" }, "Your cart is empty. Use + Cart on the Trading Desk, Flips (same house, Neutral ⇄ Faction, vendor, swing), Content Events, Crafting (profits, shuffles) or an item's panel in the Market Scanner.")); return; }
     const left = (c) => Math.max(0, c.q - (c.bought || 0));
     const cost = items.filter((c) => c.from !== "vendor").reduce((a, c) => a + c.max * left(c), 0);
     const lineProfit = (c) => c.profit_unit === null || c.profit_unit === undefined ? null : c.profit_unit * left(c);
@@ -3079,13 +3864,13 @@ function cartCard(onlyGroup) {
       const rows = items.filter((c) => c.group === g);
       const gc = rows.filter((c) => c.from !== "vendor").reduce((a, c) => a + c.max * left(c), 0);
       const gp = sumProfit(rows), anyP = rows.some((c) => lineProfit(c) !== null);
-      return h("div", { style: { marginTop: "10px" } },
-        h("div", { class: "row", style: { justifyContent: "space-between" } }, h("strong", {}, CART_GROUPS[g], " ", h("span", { class: "sub" }, `(${rows.length})`)),
-          h("span", { class: "row", style: { gap: "8px" } }, anyP ? h("span", { class: "sub" }, "expected profit ", money(gp)) : null, h("span", { class: "sub" }, "up to ", money(gc)),
+      return h("div", { class: "mt-10" },
+        h("div", { class: "row between" }, h("strong", {}, CART_GROUPS[g], " ", h("span", { class: "sub" }, `(${rows.length})`)),
+          h("span", { class: "row gap-8" }, anyP ? h("span", { class: "sub" }, "expected profit ", money(gp)) : null, h("span", { class: "sub" }, "up to ", money(gc)),
             h("button", { title: "Remove this group", onclick: () => { Cart.items = Cart.items.filter((c) => c.group !== g); Cart.save(false); } }, "Remove group"))),
         table([
           { key: "name", label: "Item", render: (c) => h("span", {}, qname(c.name, null, c.var ? `${c.id}|${c.var}` : String(c.id)),
-            c.var ? h("span", { class: "pill", style: { marginLeft: "6px" }, title: "One variant (random suffix) of this item: in game the line buys only that suffix where the listing shows it" }, "variant") : null, c.why ? h("span", { class: "sub", title: c.why,
+            c.var ? h("span", { class: "pill ml-6", title: "One variant (random suffix) of this item: in game the line buys only that suffix where the listing shows it" }, "variant") : null, c.why ? h("span", { class: "sub", title: c.why,
               style: { display: "inline-block", maxWidth: "220px", overflow: "hidden", textOverflow: "ellipsis", verticalAlign: "bottom", margin: 0 } }, " · " + c.why) : null) },
           { key: "from", label: "Buy at → sell", render: (c) => `${HOUSE_NAME[c.from] ?? c.from}${c.to ? " → " + (HOUSE_NAME[c.to] ?? c.to) : ""}` },
           { key: "q", label: "Qty", num: true, sortVal: (c) => fitQty(c) ?? c.q,
@@ -3123,7 +3908,7 @@ function cartCard(onlyGroup) {
     const checkedAt = Math.max(0, ...items.map((c) => (c.check && c.check.at) || 0));
     const nFlag = items.filter(flagged).length;
     el.replaceChildren(card(["Cart: " + items.length + " item" + (items.length === 1 ? "" : "s"), info("Send to game writes the cart into the addon's data file; WoW reads that file only at login or /reload, so type /reload after sending. In game each item appears on the Gold Intel window's Cart page under the house where you buy it, then its group (Neutral ⇄ Faction, Crafting materials, ...) at the house where you buy it, with the price limit and how many are left. Buy never pays more than the limit; what you buy counts down and the app sees it after your next save. Vendor items are reminders: buy them from the merchant.")],
-      h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px", marginBottom: "4px" } },
+      h("div", { class: "row wrap gap-8 mb-4" },
         h("button", { disabled: checking, title: "Look up every line's price in the latest data: flags lines whose price moved more than the threshold, went over your price limit, or whose data is stale", onclick: recheck }, checking ? "Checking…" : "Re-check prices"),
         h("label", { class: "sub" }, "flag moves over ", threshold, " %"),
         checkedAt ? h("span", { class: "sub" }, `last checked ${age(checkedAt)}` + (nFlag ? ` · ${nFlag} line${nFlag === 1 ? "" : "s"} flagged` : " · nothing flagged")) : h("span", { class: "sub" }, "not re-checked yet: prices are as of when each line was added")),
@@ -3131,15 +3916,15 @@ function cartCard(onlyGroup) {
         ". In game the Cart page lists the house you're at first; lines for other houses are under their own heading."),
       onlyGroup ? null : fitPanel(),
       ...sections,
-      h("div", { class: "row", style: { justifyContent: "space-between", marginTop: "10px", flexWrap: "wrap", gap: "8px" } },
+      h("div", { class: "row between mt-10 wrap gap-8" },
         h("span", {}, "Up to ", money(cost), " to spend at auction houses",
           anyProfit ? h("span", { title: "Sum of the lines' expected profit for what's still to buy. Estimates from the prices shown, before deposits; they move." }, " · expected profit ", money(totalP), " (estimate)") : null),
-        h("span", { class: "row", style: { gap: "6px" } },
+        h("span", { class: "row gap-6" },
           h("button", { onclick: async () => { if (await confirmBox("Empty the whole cart? This also clears it in game after the next send.", "Empty cart", { title: "Clear cart" })) { Cart.items = []; Cart.save(true); } } }, "Clear all"),
           h("button", { class: "primary", disabled: !!Cart.sending, title: fit.opts.on ? "Writes the cart into the game's data file with the capital split's quantities (the bold Qty)" : "Writes the cart into the game's data file",
             onclick: () => Cart.save(true, fitBody()) }, Cart.sending ? "Sending…" : fit.opts.on && !(fit.res && !(fit.res.capital > 0)) ? "Send to game (capital split)" : "Send to game"))),
       sent ? h("p", { class: "note", style: { color: st && st.state !== "ok" && !Cart.sending ? "var(--warn)" : "" } }, sent) : null,
-      Cart.unsaved ? h("p", { class: "note", role: "status", style: { color: "var(--warn)" } }, "Not saved in the app yet: your changes are kept in this browser and saved again by themselves. ",
+      Cart.unsaved ? h("p", { class: "note warn", role: "status" }, "Not saved in the app yet: your changes are kept in this browser and saved again by themselves. ",
         h("button", { onclick: () => Cart.save(false) }, "Save now")) : null));
   }
   const repaint = () => { paint(); loadFit(); };
@@ -3220,8 +4005,8 @@ const DEPOSIT_FORMULA = "Expected deposit cost = deposit × expected expiries be
   + "Deposit: learned in game (addon), else your sale mail, else a configured formula; none known = not counted. An estimate.";
 function depositCell(m) {
   if (!m) return h("span", { class: "sub", title: DEPOSIT_FORMULA }, "n/a");
-  if (!m.known) return h("span", { class: "sub", title: (m.basis || "not estimated") + "\n\n" + DEPOSIT_FORMULA, style: { cursor: "help" } }, "n/a");
-  if (m.lines) return h("span", { title: m.basis + "\n\n" + DEPOSIT_FORMULA, style: { cursor: "help", whiteSpace: "nowrap" } },
+  if (!m.known) return h("span", { class: "sub help", title: (m.basis || "not estimated") + "\n\n" + DEPOSIT_FORMULA }, "n/a");
+  if (m.lines) return h("span", { title: m.basis + "\n\n" + DEPOSIT_FORMULA, class: "help nowrap" },
     "−", money(m.cost), h("span", { class: "sub" }, ` ${m.lines.filter((x) => x.known).length} of ${m.lines.length} items`));
   const src = { learned: "learned", mail: "sale mail", formula: "formula" }[m.deposit_source] || m.deposit_source || "";
   const ps = m.p_source === "your auctions" ? "your auctions" : m.p_source === "formula" ? "formula" : "";
@@ -3237,7 +4022,7 @@ function craftProfitCell(r) {
   const dep = r.deposit_risk && r.deposit_risk.known && r.deposit_risk.cost ? ` Includes −${moneyText(r.deposit_risk.cost)} expected deposit cost.` : "";
   if (!sh) return dep ? h("span", { title: dep.trim() }, money(r.profit)) : money(r.profit);
   return h("span", { title: `Valued at the shrunk price ${moneyText(sh.unit_value)} instead of ${moneyText(sh.raw_unit_value)} each: only a little history here, so the price is weighed against other houses and similar items (${sh.n_eff_days} effective days of evidence; own weight ${pct((sh.weights || {}).own ?? 0)}). At the raw price: ${moneyText(sh.raw_profit)}. The budget plan uses the same price.${dep} ${sh.basis || ""}`, style: { cursor: "help" } },
-    money(r.profit), h("div", { class: "sub", style: { whiteSpace: "nowrap" } }, "shrunk ", money(sh.unit_value), " ← ", money(sh.raw_unit_value), ` · n≈${sh.n_eff_days}d`));
+    money(r.profit), h("div", { class: "sub nowrap" }, "shrunk ", money(sh.unit_value), " ← ", money(sh.raw_unit_value), ` · n≈${sh.n_eff_days}d`));
 }
 // a saved plan's line: its data was this old when saved, and the plan has aged since
 const savedAge = (x, p) => ({ age: x.age == null || !p.saved_at ? (p.saved_at ? (Date.now() - p.saved_at) / 1000 : null) : x.age + (Date.now() - p.saved_at) / 1000,
@@ -3264,7 +4049,7 @@ function userCostsCard(settings) {
       ids.map((id) => ({ id, cost: costs[id] })), { id: "usercosts", limit: 500 })
       : h("p", { class: "note" }, "No costs yet. Add the reagents you farm or buy cheaper than the AH; Crafting Profits then offers “My acquisition costs”."));
   }
-  const price = h("input", { type: "text", placeholder: "e.g. 1g 50s", style: { width: "90px" } });
+  const price = h("input", { type: "text", placeholder: "e.g. 1g 50s", class: "w-90" });
   let picked = null;
   const pickedEl = h("span", { class: "sub" });
   const picker = itemPicker((it) => { picked = it; pickedEl.textContent = (it.name || "item") + " #" + it.item_id; });
@@ -3276,7 +4061,7 @@ function userCostsCard(settings) {
   } }, "Add");
   paint();
   return card(["My acquisition costs", info("What a reagent really costs you (farmed, bought cheaper, made yourself). Crafting Profits uses it with “My acquisition costs”; items without one are priced from the AH as usual.")],
-    body, h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap", marginTop: "6px" } }, picker, pickedEl, price, add, msg));
+    body, h("div", { class: "row gap-8 ai-c wrap mt-6" }, picker, pickedEl, price, add, msg));
 }
 route("crafting", "Crafting Profits", async () => {
   if (!state.market) return noMarket();
@@ -3287,18 +4072,18 @@ route("crafting", "Crafting Profits", async () => {
   const methods = [["current", "Current AH cost"], ["historical", "30-day median cost"], ...(myCosts ? [["user", `My acquisition costs (${myCosts})`]] : [])];
   const wantMethod = store.get("craft.method", "current");
   const method = h("select", {}, methods.map(([v, l]) => h("option", { value: v, selected: v === (methods.some((m) => m[0] === wantMethod) ? wantMethod : "current") }, l)));
-  const capital = h("input", { type: "text", placeholder: "e.g. 500g", value: store.get("craft.capital", ""), style: { width: "90px" } });
+  const capital = h("input", { type: "text", placeholder: "e.g. 500g", value: store.get("craft.capital", ""), class: "w-90" });
   const sellDays = h("select", {}, [[1, "1 day"], [3, "3 days"], [7, "a week"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("craft.selldays", 3) }, l)));
-  const maxShare = h("input", { type: "number", min: 5, max: 100, step: 5, value: store.get("craft.share", 50), style: { width: "60px" } });
+  const maxShare = h("input", { type: "number", min: 5, max: 100, step: 5, value: store.get("craft.share", 50), class: "w-60" });
   const useHeld = h("input", { type: "checkbox", checked: store.get("craft.held", true) });
-  const maxCrafts = h("input", { type: "number", min: 1, step: 1, placeholder: "no limit", value: store.get("craft.maxcrafts", 20), style: { width: "70px" } });
+  const maxCrafts = h("input", { type: "number", min: 1, step: 1, placeholder: "no limit", value: store.get("craft.maxcrafts", 20), class: "w-70" });
   const unverified = h("input", { type: "checkbox", checked: store.get("craft.unverified", false) });
   // recipes you took out of the plan / swapped in (kept while you plan; cleared by "Reset swaps")
   const swaps = { exclude: new Set(store.get("craft.exclude", [])), prefer: new Set(store.get("craft.prefer", [])) };
   const saveSwaps = () => { store.set("craft.exclude", [...swaps.exclude]); store.set("craft.prefer", [...swaps.prefer]); };
   const replan = () => { saveSwaps(); planning = true; load(); };
   const planEl = h("div", {});
-  const crafts = h("input", { type: "number", min: 1, value: store.get("craft.n", 5), style: { width: "70px" }, onchange: () => store.set("craft.n", Math.max(1, +crafts.value || 1)) });
+  const crafts = h("input", { type: "number", min: 1, value: store.get("craft.n", 5), class: "w-70", onchange: () => store.set("craft.n", Math.max(1, +crafts.value || 1)) });
   // materials for N crafts of a recipe; AH ones get a price limit 5% over the price this page used
   function craftEntries(r) {
     const n = Math.max(1, +crafts.value || 1);
@@ -3388,14 +4173,14 @@ route("crafting", "Crafting Profits", async () => {
     const done = total > 0 && made >= total;
     savedEl.replaceChildren(card([`Your crafting plan${done ? " ✓ done" : ""}`, info("The plan you saved, with progress: crafts the addon logged since you saved it (0.10.1+) and materials bought from the cart. It stays here until you plan new crafts or clear it; prices below are from when you saved it.")],
       h("div", { class: "sub" }, `Saved ${age(p.saved_at)} · budget ${moneyText(p.budget)} · materials ${moneyText(p.spend)} · expected profit ${moneyText(p.profit)} · crafted ${made} of ${total}`),
-      h("h4", { style: { margin: "10px 0 4px" } }, "Crafts"),
+      h("h4", { class: "m-h4b" }, "Crafts"),
       table([{ key: "name", label: "Recipe" }, { key: "profession", label: "Profession" },
         { key: "crafts", label: "Planned", num: true },
         { key: "made", label: "Made", num: true, render: (c) => h("span", { class: c.made >= c.crafts ? "pill good" : "" }, `${c.made || 0} / ${c.crafts}`) },
         { key: "units", label: "Makes", num: true, render: (c) => `${c.units} ${c.output_name || ""}` },
         { key: "crafter", label: "Crafted by", render: (c) => c.crafter || h("span", { class: "sub" }, "no character knows it yet") },
         { key: "profit", label: "Expected profit", num: true, render: (c) => money(c.profit) }], p.crafts, { id: "savedcrafts", trust: { of: (c) => savedAge(c, p) } }),
-      h("h4", { style: { margin: "10px 0 4px" } }, "Materials"),
+      h("h4", { class: "m-h4b" }, "Materials"),
       table([{ key: "name", label: "Material", render: (m) => h("a", { href: "#/item/" + m.item_id }, m.name || String(m.item_id)) },
         { key: "buy", label: "To buy", num: true },
         { key: "bought", label: "Bought", num: true, render: (m) => m.buy ? h("span", { class: m.bought >= m.buy ? "pill good" : "" }, `${m.bought || 0} / ${m.buy}`) : "have them" },
@@ -3404,7 +4189,7 @@ route("crafting", "Crafting Profits", async () => {
         { key: "for", label: "For", render: (m) => (m.for || []).map((f) => `${f.crafts}× ${f.recipe}`).join(", ") },
           { key: "send_to", label: "Send to", render: (m) => sendTo(m) },
         { key: "in_cart", label: "", render: (m) => m.buy && !m.in_cart ? h("span", { class: "sub" }, "not in cart") : "" }], p.shopping, { id: "savedshop", trust: { of: (m) => m.source === "vendor" ? { basis: "vendor", conf: 0.95 } : savedAge(m, p) } }),
-      h("div", { class: "row", style: { justifyContent: "flex-end", gap: "6px", marginTop: "8px" } },
+      h("div", { class: "row end gap-6 mt-8" },
         h("button", { onclick: async () => { if (!await confirmBox("Clear your crafting plan? The cart keeps its items.", "Clear plan", { title: "Crafting plan" })) return; try { await post("/api/craft-plan/clear", {}); saved = null; paintSaved(); } catch (e) { toast(e.message); } } }, "Clear plan"),
         h("button", { title: "Put this plan's materials back in the cart (e.g. after clearing the cart)", onclick: async () => {
           const keys = planToCart({ shopping: p.shopping.filter((m) => m.buy > 0 && !m.in_cart) }, (id) => String(id));
@@ -3450,7 +4235,7 @@ route("crafting", "Crafting Profits", async () => {
     const tip = c.demand_per_day == null ? "No sales estimate for this item yet (too few scans of it). Planned at 3 crafts at most unless you swap it in."
       : `Estimated ${c.demand_per_day} sold a day on this house${c.demand_lo80 != null ? ` (likely ${c.demand_lo80}–${c.demand_hi80}, trust: ${c.demand_trust})` : ""}. Planned on the low end. `
         + (c.days_to_sell != null ? `Selling ${c.units} at a quarter of that takes about ${c.days_to_sell} days.` : "");
-    return h("span", { title: tip, style: { whiteSpace: "nowrap" } }, h("span", { class: "pill " + cls }, c.demand_level), per ? " " + per : "", days);
+    return h("span", { title: tip, class: "nowrap" }, h("span", { class: "pill " + cls }, c.demand_level), per ? " " + per : "", days);
   }
   function swapControl(c, p) {
     const alts = (p.alternatives || []).filter((a) => a.recipe_id !== c.recipe_id);
@@ -3461,7 +4246,7 @@ route("crafting", "Crafting Profits", async () => {
     } }, h("option", { value: "" }, alts.length ? "Swap for…" : "Nothing to swap"),
       ...alts.map((a) => h("option", { value: a.recipe_id },
         `${a.name} · ${moneyText(a.profit_per_craft)}/craft · demand ${a.demand_level}${a.checks.some((x) => x.level === "block") ? " · unverified" : ""}`)));
-    return h("span", { class: "row", style: { gap: "4px", flexWrap: "nowrap" } }, sel,
+    return h("span", { class: "row gap-4 nowrap-flex" }, sel,
       h("button", { title: "Remove from the plan; the budget goes to the next best craft", onclick: () => {
         swaps.exclude.add(c.recipe_id); swaps.prefer.delete(c.recipe_id); replan(); } }, "✕"));
   }
@@ -3494,7 +4279,7 @@ route("crafting", "Crafting Profits", async () => {
         h("div", {}, h("div", { class: "sub" }, "Expected profit ", estTag()), h("div", { class: "kpi" }, money(p.profit))),
         h("div", {}, h("div", { class: "sub" }, "Crafts"), h("div", { class: "kpi" }, String(p.crafts.reduce((a, c) => a + c.crafts, 0))))),
       p.crafts.length ? h("div", {},
-        h("h4", { style: { margin: "12px 0 4px" } }, "What to craft"),
+        h("h4", { class: "m-h4" }, "What to craft"),
         table([{ key: "name", label: "Recipe", render: (c) => h("span", {}, c.name, priceChecks(c.checks)) }, { key: "profession", label: "Profession" }, { key: "crafts", label: "Crafts", num: true },
           { key: "units", label: "Makes", num: true, render: (c) => `${c.units} ${nmb(c.output_item)}` },
           { key: "cost", label: "Materials", num: true, render: (c) => money(c.cost) },
@@ -3507,7 +4292,7 @@ route("crafting", "Crafting Profits", async () => {
           { key: "capped_by", label: "Stopped by", render: (c) => c.capped_by || "budget / price" },
           { key: "swap", label: "", render: (c) => swapControl(c, p) }], p.crafts, { id: "craftbudget", trust: true }),
         swapNotes(p), craftCapitalSection(p),
-        h("h4", { style: { margin: "12px 0 4px" } }, "Shopping list"),
+        h("h4", { class: "m-h4" }, "Shopping list"),
         table([{ key: "name", label: "Material", render: (s) => h("a", { href: "#/item/" + s.item_id }, s.name || nmb(s.item_id)) },
           { key: "need", label: "Need", num: true }, { key: "have", label: "You have", num: true },
           { key: "buy", label: "Buy", num: true, render: (s) => h("strong", {}, String(s.buy)) },
@@ -3515,10 +4300,10 @@ route("crafting", "Crafting Profits", async () => {
           { key: "pay_up_to", label: "Pay up to", num: true, render: (s) => money(s.pay_up_to) },
           { key: "est_cost", label: "Est. cost", num: true, render: (s) => money(s.est_cost) },
           { key: "send_to", label: "Send to", render: (s) => sendTo(s) },], p.shopping, { id: "craftshop", trust: { of: (s) => s.source === "vendor" ? { basis: "vendor", conf: 0.95 } : {} } }),
-        h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "8px" } },
+        h("div", { class: "row end mt-8" },
           h("button", { class: "primary", onclick: addAll }, saved ? "Replace my plan & add to cart" : "Save plan & add to cart")))
         : h("div", { class: "empty" }, "Nothing worth crafting with this budget right now: no fully priced recipe makes money at the prices you'd pay."),
-      p.skipped.some((x) => x.check) ? h("p", { class: "note", style: { color: "var(--warn)" } },
+      p.skipped.some((x) => x.check) ? h("p", { class: "note warn" },
         `Held back, price not verified (${p.skipped.filter((x) => x.check).length}): `,
         ...p.skipped.filter((x) => x.check).slice(0, 5).map((x, i) => h("span", { title: x.why, style: { cursor: "help", textDecoration: "underline dotted" } }, (i ? ", " : "") + x.recipe)),
         `. Their sell price has nothing to check it against (too little history, or far above other auction houses). Tick "Include unverified" to plan them anyway.`) : null,
@@ -3546,9 +4331,9 @@ route("planner", "Profession Planner", async () => {
     byLevel.map((c) => h("option", { value: c.character_id, selected: String(c.character_id) === String(store.get("plan.char", "")) }, `${c.name} (${c.level ?? "?"})`)));
   const PROFS = ["Alchemy", "Blacksmithing", "Cooking", "Enchanting", "Engineering", "First Aid", "Leatherworking", "Mining", "Tailoring", "Poisons"];
   const prof = h("select", {}, PROFS.map((p) => h("option", { value: p, selected: p === store.get("plan.prof", "Enchanting") }, p === "Mining" ? "Mining (smelting + nodes)" : p)));
-  const current = h("input", { type: "number", min: 1, max: 300, placeholder: "auto", value: store.get("plan.cur", ""), style: { width: "70px" },
+  const current = h("input", { type: "number", min: 1, max: 300, placeholder: "auto", value: store.get("plan.cur", ""), class: "w-70",
     title: "Your skill now. Empty: the character's skill in this profession, or 1 if they don't have it (planning a new profession)." });
-  const target = h("input", { type: "number", min: 2, max: 300, value: store.get("plan.target", 150), style: { width: "70px" } });
+  const target = h("input", { type: "number", min: 2, max: 300, value: store.get("plan.target", 150), class: "w-70" });
   const credit = h("select", { title: "What to do with what you make: its value comes off each craft's cost, and the route picks recipes by that net cost. Disenchant: weapons/armour of uncommon+ quality, valued at the expected materials' prices here. Best: the highest of vendor, AH and disenchant, per item." },
     [["none", "Keep them (no credit)"], ["vendor", "Sell to a vendor"], ["ah", "Sell on the AH"], ["de", "Disenchant them"], ["best", "Best of these (per item)"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("plan.credit", "vendor") }, l)));
   const knownOnly = h("input", { type: "checkbox", checked: store.get("plan.known", false) });
@@ -3557,8 +4342,8 @@ route("planner", "Profession Planner", async () => {
   let removed = new Set(store.get("plan.removed", []));
   const out = h("div");
   const COL = { red: "bad", orange: "warn", yellow: "", green: "ok", grey: "" };
-  const colourPill = (c) => h("span", { class: "pill " + (COL[c] ?? ""), style: c === "orange" ? { color: "#ff8040", borderColor: "#7a3d1c" } : c === "yellow" ? { color: "#ffd100" } : {} }, c);
-  const bandsTxt = (b) => h("span", { style: { whiteSpace: "nowrap" } }, h("span", { style: { color: "#ff8040" } }, b[0]), " ", h("span", { style: { color: "#ffd100" } }, b[1]), " ", h("span", { style: { color: "#40c040" } }, b[2]), " ", h("span", { style: { color: "#999" } }, b[3]));
+  const colourPill = (c) => h("span", { class: "pill " + (COL[c] ?? ""), "data-skill": c }, c);
+  const bandsTxt = (b) => h("span", { class: "nowrap" }, h("span", { class: "sk-orange" }, b[0]), " ", h("span", { class: "sk-yellow" }, b[1]), " ", h("span", { class: "sk-green" }, b[2]), " ", h("span", { class: "sk-grey" }, b[3]));
   async function load() {
     store.set("plan.char", ch.value); store.set("plan.prof", prof.value); store.set("plan.target", target.value);
     store.set("plan.cur", current.value); store.set("plan.credit", credit.value); store.set("plan.known", knownOnly.checked);
@@ -3620,7 +4405,7 @@ route("planner", "Profession Planner", async () => {
             { key: "buy", label: "Buy", num: true, render: (m) => h("strong", {}, String(Math.max(0, m.buy - (m.have || 0)))) },
             { key: "source", label: "From" }, { key: "unit", label: "Each", num: true, render: (m) => money(m.unit) },
             { key: "cost", label: "Cost", num: true, render: (m) => h("span", {}, money(m.cost), m.estimate ? h("span", { class: "sub", title: m.note || "" }, " est.") : "") }], d.shopping, { id: "lvlshop", trust: { of: (m) => m.source === "vendor" ? { basis: "vendor", conf: m.conf ?? 0.95 } : {} }, empty: "Nothing to buy." }),
-          h("div", { class: "row", style: { justifyContent: "flex-end", marginTop: "8px" } }, h("button", { class: "primary", onclick: shopCart }, "Add to cart"))),
+          h("div", { class: "row end mt-8" }, h("button", { class: "primary", onclick: shopCart }, "Add to cart"))),
         card("How it's worked out", h("ul", {}, d.assumptions.map((a) => h("li", {}, a)))),
         d.excluded.length ? card(["Left out", info("Recipes the planner couldn't use. Recipe items that aren't on the AH (drops, quests, limited vendors) are left out because their cost can't be known; materials with no price leave their recipe out rather than counting them as free.")],
           table([{ key: "name", label: "Recipe" }, { key: "why", label: "Why" },
@@ -3637,7 +4422,7 @@ route("planner", "Profession Planner", async () => {
     if (!m) return l.kind === "gather" ? "" : h("span", { class: "sub" }, "makes nothing");
     return h("span", {}, `${m.qty > 1 ? m.qty + "× " : ""}${m.name}`, " ",
       m.used ? h("span", { class: "sub", title: "Counted per craft (only down to a zero cost)" }, USED[m.used], " ", money(m.counted)) : h("span", { class: "sub" }, m.mode === "none" ? "kept" : "no credit"),
-      m.de && m.de.needs && (m.used === "de" || m.mode === "de") ? h("span", { class: "pill warn", style: { marginLeft: "4px" } }, m.de.needs) : "");
+      m.de && m.de.needs && (m.used === "de" || m.mode === "de") ? h("span", { class: "pill warn ml-4" }, m.de.needs) : "");
   }
   function madeCard(legs) {
     const rows = legs.filter((l) => l.made);
@@ -3651,7 +4436,7 @@ route("planner", "Profession Planner", async () => {
           if (!de.eligible) return h("span", { class: "sub" }, de.why);
           return h("span", { class: "sub", title: (de.band || "") + " · " + (de.table || "") }, de.materials.map((x, i) => h("span", { title: priceTip(x.basis, x.observed_at) },
             i ? ", " : "", `${(x.expected * l.expected_crafts).toFixed(1)}× ${x.name}`, x.unit ? [" @ ", money(x.unit)] : h("span", { class: "muted" }, " (no price)"))),
-            de.needs ? h("span", { class: "pill warn", style: { marginLeft: "4px" } }, de.needs) : "",
+            de.needs ? h("span", { class: "pill warn ml-4" }, de.needs) : "",
             de.rates ? [" ", DE.ratesTag(de.rates)] : "");
         } },
         { key: "de", label: "Disenchant", num: true, sortVal: (l) => l.made.de.value, render: (l) => l.made.de.eligible ? (l.made.de.value ? h("span", { title: l.made.de.basis + " · " + l.made.de.table }, money(l.made.de.value), l.made.de.unpriced.length ? h("span", { class: "sub" }, " partial") : "") : h("span", { class: "muted", title: l.made.de.basis }, "no price")) : h("span", { class: "muted" }, "—") },
@@ -3667,8 +4452,8 @@ route("planner", "Profession Planner", async () => {
         rows, { id: "lvlmade", sort: { key: "range", asc: true } }),
       h("p", { class: "note" }, rows[0].made.de.table ? `Disenchant results: ${rows[0].made.de.table}. ` : "", "Disenchant values are averages: a single disenchant can give less (or a shard). Each made item's rates are labelled: your own (from your disenchants of that band), blended with typical, or typical. Materials are valued after the AH cut, or at full market value when you have (or are levelling) Enchanting and may keep them."));
   }
-  const rid = h("input", { type: "number", placeholder: "recipe (spell) id", style: { width: "130px" } });
-  const band = ["orange", "yellow", "green", "grey"].map((k) => h("input", { type: "number", placeholder: k, style: { width: "80px" } }));
+  const rid = h("input", { type: "number", placeholder: "recipe (spell) id", class: "w-130" });
+  const band = ["orange", "yellow", "green", "grey"].map((k) => h("input", { type: "number", placeholder: k, class: "w-80" }));
   async function saveBands(e) {
     e.preventDefault();
     if (!String(rid.value).trim()) { toast("Enter the recipe (spell) id first."); return; }
@@ -3733,36 +4518,36 @@ function routeMapSvg(d) {
   const NS = "http://www.w3.org/2000/svg";
   const el = (tag, attrs, text) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text !== undefined) e.textContent = text; return e; };
   const X = (x) => x * 1.5, Y = (y) => y;
-  const svg = el("svg", { viewBox: "-6 -6 162 112", style: "width:100%;max-width:820px;background:#0d1016;border:1px solid #262b38;border-radius:10px" });
+  const svg = el("svg", { viewBox: "-6 -6 162 112", class: "route-map" });
   const defs = el("defs", {});
   const mk = el("marker", { id: "rt-arrow", viewBox: "0 0 10 10", refX: "5", refY: "5", markerWidth: "4", markerHeight: "4", orient: "auto-start-reverse" });
-  mk.append(el("path", { d: "M0,0 L10,5 L0,10 z", fill: "#d4af37" }));
+  mk.append(el("path", { d: "M0,0 L10,5 L0,10 z", class: "rt-gold" }));
   defs.append(mk); svg.append(defs);
-  svg.append(el("rect", { x: 0, y: 0, width: 150, height: 100, fill: "#121620", stroke: "#2a3040", "stroke-width": "0.3" }));
+  svg.append(el("rect", { x: 0, y: 0, width: 150, height: 100, class: "rt-land", "stroke-width": "0.3" }));
   for (let g = 10; g < 100; g += 10) {
-    svg.append(el("line", { x1: X(g), y1: 0, x2: X(g), y2: 100, stroke: "#1f2533", "stroke-width": "0.2" }));
-    svg.append(el("line", { x1: 0, y1: Y(g), x2: 150, y2: Y(g), stroke: "#1f2533", "stroke-width": "0.2" }));
-    svg.append(el("text", { x: X(g), y: -1.5, "font-size": "2.2", fill: "#5d6678", "text-anchor": "middle" }, String(g)));
-    svg.append(el("text", { x: -1.5, y: Y(g) + 0.8, "font-size": "2.2", fill: "#5d6678", "text-anchor": "end" }, String(g)));
+    svg.append(el("line", { x1: X(g), y1: 0, x2: X(g), y2: 100, class: "rt-grid", "stroke-width": "0.2" }));
+    svg.append(el("line", { x1: 0, y1: Y(g), x2: 150, y2: Y(g), class: "rt-grid", "stroke-width": "0.2" }));
+    svg.append(el("text", { x: X(g), y: -1.5, "font-size": "2.2", class: "rt-text", "text-anchor": "middle" }, String(g)));
+    svg.append(el("text", { x: -1.5, y: Y(g) + 0.8, "font-size": "2.2", class: "rt-text", "text-anchor": "end" }, String(g)));
   }
   for (const p of d.points) {
-    const c = el("circle", { cx: X(p.x), cy: Y(p.y), r: "0.7", fill: p.kind === "object" ? "#3fb97a" : "#5b9be0", opacity: "0.55" });
+    const c = el("circle", { cx: X(p.x), cy: Y(p.y), r: "0.7", class: p.kind === "object" ? "rt-node" : "rt-mob", opacity: "0.55" });
     c.append(el("title", {}, `${p.name || p.ref_id} (${p.x.toFixed(1)}, ${p.y.toFixed(1)}), seen ${p.sightings}x`)); svg.append(c);
   }
   const st = d.stops || [];
   for (let i = 0; i < st.length; i++) {
     const a = st[i], b = st[(i + 1) % st.length];
-    if (st.length > 1) svg.append(el("line", { x1: X(a.x), y1: Y(a.y), x2: X((a.x + b.x) / 2), y2: Y((a.y + b.y) / 2), stroke: "#d4af37", "stroke-width": "0.6", "marker-end": "url(#rt-arrow)", opacity: "0.95" }),
-      el("line", { x1: X((a.x + b.x) / 2), y1: Y((a.y + b.y) / 2), x2: X(b.x), y2: Y(b.y), stroke: "#d4af37", "stroke-width": "0.6", opacity: "0.95" }));
+    if (st.length > 1) svg.append(el("line", { x1: X(a.x), y1: Y(a.y), x2: X((a.x + b.x) / 2), y2: Y((a.y + b.y) / 2), class: "rt-path", "stroke-width": "0.6", "marker-end": "url(#rt-arrow)", opacity: "0.95" }),
+      el("line", { x1: X((a.x + b.x) / 2), y1: Y((a.y + b.y) / 2), x2: X(b.x), y2: Y(b.y), class: "rt-path", "stroke-width": "0.6", opacity: "0.95" }));
   }
   for (const s of st) {
     const g = el("g", {});
-    g.append(el("circle", { cx: X(s.x), cy: Y(s.y), r: "2.6", fill: s.n === 1 ? "#3fb97a" : "#d4af37", stroke: "#0d1016", "stroke-width": "0.5" }));
-    g.append(el("text", { x: X(s.x), y: Y(s.y) + 0.95, "font-size": "2.6", "font-weight": "700", fill: "#0d1016", "text-anchor": "middle" }, String(s.n)));
+    g.append(el("circle", { cx: X(s.x), cy: Y(s.y), r: "2.6", class: s.n === 1 ? "rt-stop first" : "rt-stop", "stroke-width": "0.5" }));
+    g.append(el("text", { x: X(s.x), y: Y(s.y) + 0.95, "font-size": "2.6", "font-weight": "700", class: "rt-stop-n", "text-anchor": "middle" }, String(s.n)));
     g.append(el("title", {}, `Stop ${s.n}${s.n === 1 ? " (start)" : ""}: ${s.what} · ${s.spots} spot(s) · ${s.x.toFixed(1)}, ${s.y.toFixed(1)}`));
     svg.append(g);
   }
-  if (d.zone) svg.append(el("text", { x: 2, y: 4, "font-size": "3", fill: "#8b93a5" }, d.zone));
+  if (d.zone) svg.append(el("text", { x: 2, y: 4, "font-size": "3", class: "rt-text" }, d.zone));
   return svg;
 }
 
@@ -3771,8 +4556,8 @@ route("routes", "Farming Routes", async () => {
   const charSel = await charSelect("route.char", true);
   charSel.firstChild.textContent = "Any level";
   const rf = store.get("route.filters", { min: "", max: "", unknown: true, drops: false });
-  const lvMin = h("input", { type: "number", min: 1, max: 100, placeholder: "min", value: rf.min, style: { width: "70px" } });
-  const lvMax = h("input", { type: "number", min: 1, max: 100, placeholder: "max", value: rf.max, style: { width: "70px" } });
+  const lvMin = h("input", { type: "number", min: 1, max: 100, placeholder: "min", value: rf.min, class: "w-70" });
+  const lvMax = h("input", { type: "number", min: 1, max: 100, placeholder: "max", value: rf.max, class: "w-70" });
   const unknownChk = h("input", { type: "checkbox", checked: rf.unknown });
   const dropsChk = h("input", { type: "checkbox", checked: rf.drops });
   const filterQS = () => {
@@ -3808,11 +4593,11 @@ route("routes", "Farming Routes", async () => {
   fillMaps(world.maps);
   const filter = h("input", { type: "text", placeholder: "Filter, e.g. node, Peacebloom, Scorpid", value: store.get("route.filter", "") });
   const list = h("div"), out = h("div"), evalOut = h("div");
-  const w = h("input", { type: "number", placeholder: "map width (yd)", value: store.get("route.w", ""), style: { width: "130px" } });
-  const hh = h("input", { type: "number", placeholder: "map height (yd)", value: store.get("route.h", ""), style: { width: "130px" } });
-  const sp = h("input", { type: "number", placeholder: "speed (yd/s)", value: store.get("route.sp", ""), style: { width: "110px" } });
-  const gs = h("input", { type: "number", placeholder: "e.g. 5", value: store.get("route.gs", ""), style: { width: "90px" } });
-  const ks = h("input", { type: "number", placeholder: "e.g. 20", value: store.get("route.ks", ""), style: { width: "90px" } });
+  const w = h("input", { type: "number", placeholder: "map width (yd)", value: store.get("route.w", ""), class: "w-130" });
+  const hh = h("input", { type: "number", placeholder: "map height (yd)", value: store.get("route.h", ""), class: "w-130" });
+  const sp = h("input", { type: "number", placeholder: "speed (yd/s)", value: store.get("route.sp", ""), class: "w-110" });
+  const gs = h("input", { type: "number", placeholder: "e.g. 5", value: store.get("route.gs", ""), class: "w-90" });
+  const ks = h("input", { type: "number", placeholder: "e.g. 20", value: store.get("route.ks", ""), class: "w-90" });
   let chosen = new Set(store.get("route.refs", []));
   let things = [];
   const ref = (x) => `${x.kind}:${x.ref_id}`;
@@ -3886,7 +4671,7 @@ route("routes", "Farming Routes", async () => {
         showBtn.disabled = false;
       } }, "Show in game");
       out.replaceChildren(
-        h("div", { class: "row", style: { gap: "10px", alignItems: "center", flexWrap: "wrap", marginBottom: "8px" } }, showBtn,
+        h("div", { class: "row gap-10 ai-c wrap mb-8" }, showBtn,
           h("span", { class: "note" }, "Draws this route on WoW's own world map and guides you stop by stop with the game's waypoint arrow.")),
         routeMapSvg(d),
         h("p", { class: "note" }, `${d.stops.length} stops covering ${d.points.length} spots (from ${d.raw_sightings} sightings), in walking order; the loop returns to stop 1. Loop length: ${d.route.distance_yards !== null ? d.route.distance_yards.toLocaleString() + " yd" : d.route.distance_map_units + " map units"}${d.route.minutes_per_loop !== null ? ` · ~${d.route.minutes_per_loop} min per loop` : ""}. ${(d.route.assumptions || []).join("; ")}.`),
@@ -3914,8 +4699,8 @@ route("routes", "Farming Routes", async () => {
   return h("div", { class: "grid" }, activeBar,
     card(["Mobs & nodes", info("Level filter applies to mobs; gathering nodes have no level and always show. Choosing a character sets the range to its level −3 to +3; edit it freely.")],
       h("div", { class: "toolbar" }, h("label", {}, "Character", charSel), h("label", {}, "Mob level from", lvMin), h("label", {}, "to", lvMax),
-        h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" } }, unknownChk, "Include mobs with unknown level"),
-        h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" } }, dropsChk, "Only with drop data")),
+        h("label", { class: "fd-row gap-6 ai-c as-end" }, unknownChk, "Include mobs with unknown level"),
+        h("label", { class: "fd-row gap-6 ai-c as-end" }, dropsChk, "Only with drop data")),
       h("div", { class: "toolbar" }, h("label", {}, "Map", mapSel), h("label", {}, "Search", filter)), list),
     h("div", {},
       card(["Route", info("Nearest-neighbour + 2-opt loop through recorded positions. Nearby sightings are merged into one spot. Length is in yards when the map size is known (yours, or Everloot's player-reported map bounds); time needs your speed too (run ≈ 7 yd/s, 60% mount ≈ 11 yd/s).")],
@@ -3950,6 +4735,29 @@ function routeEvaluation(ev) {
 }
 
 // ── 9. Ledger ────────────────────────────────────────────────────────────────
+// Total gold over time from per-character snapshots (pure): at each snapshot, the sum of every character's
+// latest known balance. It starts once each character in the history has been seen, so the total never
+// jumps just because a character's first snapshot arrived.
+function balanceTotal(history) {
+  const rows = (history || []).filter((r) => r && r.copper !== null && r.copper !== undefined).slice().sort((a, b) => a.observed_at - b.observed_at);
+  const chars = new Set(rows.map((r) => r.character_id)), last = new Map(), out = [];
+  for (const r of rows) {
+    last.set(r.character_id, r.copper);
+    if (last.size < chars.size) continue;
+    const total = [...last.values()].reduce((a, b) => a + b, 0);
+    if (out.length && out[out.length - 1][0] === r.observed_at) out[out.length - 1][1] = total; else out.push([r.observed_at, total]);
+  }
+  return out;
+}
+const STRATEGY_LABEL = { flip: "Flip", cross: "Neutral ⇄ Faction", craft: "Craft", disenchant: "Disenchant", vendor_ah: "Vendor → AH", ah_vendor: "AH → vendor",
+  swing: "Swing", shuffle: "Shuffle", event: "Event", item: "Item page", upgrade: "Upgrade" };
+// Profit by strategy as horizontal bars: what the trades you added to the cart made once sold (track record).
+function strategyProfitBars(t, labels) {
+  const rows = (t.strategies || []).filter((s) => s.resolved > 0 && s.realised !== null && s.realised !== undefined)
+    .map((s) => ({ label: (labels || {})[s.strategy] || STRATEGY_LABEL[s.strategy] || s.strategy, value: s.realised, text: pnl(s.realised) }))
+    .sort((a, b) => b.value - a.value);
+  return hbarChart(rows, { empty: "No sold trades yet: add trades to the cart, buy and sell them, and each strategy's realised profit shows here." });
+}
 route("ledger", "Gold Ledger", async () => {
   const ch = await charSelect("ledger.char");
   ch.firstChild.textContent = "All characters";
@@ -3962,20 +4770,24 @@ route("ledger", "Gold Ledger", async () => {
       const s = (x, t) => card(t, h("div", { class: "kpi" }, money(x.net)), h("div", { class: "sub" }, "in ", money(x.income), " · out ", money(x.expense)));
       const daily = d.range.daily.map((r) => [Date.parse(r.day), r.income]);
       const exp = d.range.daily.map((r) => [Date.parse(r.day), r.expense]);
-      const palette = ["#d4af37", "#5b9be0", "#3fb97a", "#c678dd", "#e0605e", "#56b6c2"];
+      const palette = ["var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "var(--c6)", "var(--orange)"];
       const names = Object.fromEntries(d.balances.map((b) => [b.character_id, b.name]));
       const byChar = {};
       for (const r of d.balance_history) (byChar[r.character_id] = byChar[r.character_id] || []).push([r.observed_at, r.copper]);
       const balSeries = Object.entries(byChar).map(([cid, pts], i) => ({ name: names[cid] || "char " + cid, color: palette[i % palette.length], points: pts }));
       const groups = Object.entries(d.lifetime.by_group);
-      const maxg = Math.max(1, ...groups.map((g) => g[1]));
+      const total = balanceTotal(d.balance_history);
+      if (balSeries.length > 1 && total.length) balSeries.unshift({ name: "All characters", color: "var(--c1)", points: total });
+      else if (balSeries.length === 1) balSeries[0].color = "var(--c1)";
       out.replaceChildren(h("div", { class: "grid" },
         h("div", { class: "grid g4" }, s(d.day, "Last 24 h"), s(d.week, "7 days"), s(d.month, "30 days"), s(d.lifetime, "Lifetime")),
         salesCard(sl, ch.value ? " (all characters)" : ""),
-        h("div", { class: "grid g2" }, card("Income vs expenditure (90 days)", lineChart([{ name: "Income", color: "#3fb97a", points: daily }, { name: "Expenses", color: "#e0605e", points: exp }], { zero: true, days: true })),
-          card("Gold balance per character (observed snapshots)", lineChart(balSeries))),
+        h("div", { class: "grid g2" }, card(["Income vs expenditure (90 days)", info("Recorded money in and out per day. A day with no recorded transaction is a gap in the line, not a zero.")],
+          lineChart([{ name: "Income", color: "var(--up)", points: daily }, { name: "Expenses", color: "var(--down)", points: exp }], { zero: true, days: true, gap: 1.5 * DAY_MS, ranges: true, id: "ledger-io", label: "Income and expenses per day" })),
+          card(["Gold balance over time", info("From the addon's snapshots of each character's gold. The total starts once every character has been seen, and only changes when a snapshot arrives.")],
+            lineChart(balSeries, { ranges: true, id: "ledger-bal", label: "Gold balance over time", empty: "Needs at least two gold snapshots from the addon." }))),
         h("div", { class: "grid g2" }, card(["Lifetime by category", info("Transfers between your own characters and cross-source duplicates are excluded.")],
-          ...groups.map(([k, v]) => h("div", { style: { margin: "4px 0" } }, h("div", { class: "row", style: { justifyContent: "space-between" } }, k, money(v)), h("div", { class: "bar", style: { width: (100 * v / maxg) + "%", background: k.endsWith("(in)") ? "#2f7d57" : "#8a3a39" } }))),
+          hbarChart(groups.map(([k, v]) => { const x = k.endsWith("(in)") ? v : -v; return { label: k, value: x, text: pnl(x) }; }).sort((a, b) => b.value - a.value), { empty: "No transactions recorded yet." }),
           h("p", { class: "note" }, `${d.lifetime.duplicates_excluded} duplicate(s) excluded · ${d.lifetime.low_confidence_transactions} transaction(s) with an inferred category`)),
           card("Balances", table([{ key: "name", label: "Character" }, { key: "copper", label: "Gold", num: true, render: (r) => money(r.copper) }, { key: "observed_at", label: "Observed", render: (r) => fresh(r.observed_at, 24) }],
             ch.value ? d.balances.filter((b) => String(b.character_id) === String(ch.value)) : d.balances, { id: "bal" }))),
@@ -3987,6 +4799,8 @@ route("ledger", "Gold Ledger", async () => {
             e.stopPropagation();
             if (!await confirmBox(`Remove the manual entry ${r.category} ${moneyText(r.amount)}?`, "Remove", { title: "Remove ledger entry" })) return;
             try { await post(`/api/ledger/manual/${r.tx_id}/delete`, {}); toast("Manual entry removed."); load(); } catch (x) { toast("Couldn't remove it: " + x.message); } } }, "Remove") : "" }], d.recent, { id: "tx" })),
+        lazyCard(["Realised profit by strategy", info("What the trades you added to the cart made once sold, per strategy (from your auction mail). The same figures as the Trading Desk's track record.")],
+          async () => strategyProfitBars(await api("/api/track-record"))),
         card("Manual adjustment", manualForm())));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
@@ -4057,7 +4871,7 @@ route("portfolio", "Investment Portfolio", async () => {
     if (!await confirmBox(`Remove ${r.name || "item " + r.item_key} × ${r.quantity} from the portfolio? Use this for a position entered by mistake; for a sale use Close.`, "Remove", { title: "Remove position" })) return;
     try { await post(`/api/portfolio/${r.position_id}/delete`, {}); render({ quiet: true }); } catch (e) { toast("Couldn't remove: " + e.message); }
   };
-  const actions = (r) => h("span", { class: "row", style: { gap: "4px" } },
+  const actions = (r) => h("span", { class: "row gap-4" },
     r.status === "open" ? h("button", { onclick: (e) => { e.stopPropagation(); sellBox(r); }, "aria-label": "Close or sell " + (r.name || "item " + r.item_key) }, "Close…") : null,
     h("button", { title: "Remove (entered by mistake)", "aria-label": "Remove " + (r.name || "item " + r.item_key), onclick: (e) => { e.stopPropagation(); del(r); } }, "✕"));
   const base = [{ key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) }, { key: "quantity", label: "Qty", num: true }, { key: "unit_cost", label: "Unit cost", num: true, render: (r) => money(r.unit_cost) },
@@ -4067,8 +4881,8 @@ route("portfolio", "Investment Portfolio", async () => {
   const pick = h("span", { class: "sub" }, "");
   let picked = null;
   const finder = itemPicker((it) => { picked = it; pick.textContent = (it.name || "item " + it.item_id) + " #" + it.item_id; err.textContent = ""; });
-  const qty = h("input", { type: "number", min: 1, step: 1, placeholder: "qty", "aria-label": "Quantity", style: { width: "80px" } });
-  const cost = h("input", { type: "text", placeholder: "unit cost e.g. 12s", "aria-label": "Unit cost", style: { width: "140px" } });
+  const qty = h("input", { type: "number", min: 1, step: 1, placeholder: "qty", "aria-label": "Quantity", class: "w-80" });
+  const cost = h("input", { type: "text", placeholder: "unit cost e.g. 12s", "aria-label": "Unit cost", class: "w-140" });
   const submit = async (e) => {
     e.preventDefault();
     const n = +qty.value, c = parseMoney(cost.value);
@@ -4110,20 +4924,20 @@ route("characters", "Characters", async () => {
     : h("span", { class: "pill bad", title: "No AH price at this house and no vendor price: not counted in the totals" }, "unpriced");
   const basisLine = (by) => Object.entries(by || {}).sort((x, y) => y[1] - x[1]).map(([b, v]) => `${WORTH_BASIS[b] ? WORTH_BASIS[b][1] : b} ${moneyText(v)}`).join(" · ");
   const acct = A ? card(["Account net worth", info(A.note)],
-    h("div", { class: "row", style: { gap: "28px", flexWrap: "wrap", alignItems: "flex-end" } },
+    h("div", { class: "row gap-28 wrap ai-end" },
       h("div", {}, h("div", { class: "kpi" }, money(A.net_worth)), h("div", { class: "sub" }, "gold + stock ", estTag())),
-      h("div", {}, h("div", { class: "kpi", style: { fontSize: "16px" } }, money(A.gold)), h("div", { class: "sub" }, `gold on ${A.gold_known} of ${A.characters} character${A.characters === 1 ? "" : "s"}`)),
-      h("div", {}, h("div", { class: "kpi", style: { fontSize: "16px" } }, money(A.stock_value)), h("div", { class: "sub" }, "stock: ", basisLine(A.by_basis) || "nothing priced")),
-      A.unpriced_types ? h("div", {}, h("div", { class: "kpi warn", style: { fontSize: "16px" } }, String(A.unpriced_types)), h("div", { class: "sub" }, "item types unpriced (not counted)")) : null),
+      h("div", {}, h("div", { class: "kpi fs-16" }, money(A.gold)), h("div", { class: "sub" }, `gold on ${A.gold_known} of ${A.characters} character${A.characters === 1 ? "" : "s"}`)),
+      h("div", {}, h("div", { class: "kpi fs-16" }, money(A.stock_value)), h("div", { class: "sub" }, "stock: ", basisLine(A.by_basis) || "nothing priced")),
+      A.unpriced_types ? h("div", {}, h("div", { class: "kpi warn fs-16" }, String(A.unpriced_types)), h("div", { class: "sub" }, "item types unpriced (not counted)")) : null),
     h("p", { class: "note" }, `Valued at ${A.market_id ? marketLabel(A.market_id) : "no market"} (a character's home house when it has one). `, A.note)) : null;
   return h("div", { class: "grid" }, acct, h("div", { class: "grid g2" }, state.chars.map((c) => {
     const w = c.worth;
     const inv = (c.inventory || []).slice();
     return card([`${c.name}`, h("span", { class: "pill" }, `${c.level ?? "?"} ${c.race ?? ""} ${c.class ?? ""} · ${c.faction ?? "?"}`)],
-      h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap" } },
+      h("div", { class: "row gap-24 wrap" },
         h("div", {}, h("div", { class: "kpi" }, money(c.gold)), h("div", { class: "sub" }, "gold, observed ", age(c.gold_observed_at))),
-        w ? h("div", { title: basisLine(w.by_basis) }, h("div", { class: "kpi", style: { fontSize: "16px" } }, inv.length ? money(w.stock_value) : money(null)), h("div", { class: "sub" }, "stock at market", w.unpriced_rows ? ` · ${w.unpriced_rows} unpriced` : "")) : null,
-        w ? h("div", {}, h("div", { class: "kpi", style: { fontSize: "16px" } }, money(w.net_worth)), h("div", { class: "sub" }, w.net_worth === null ? "net worth: no gold or bags seen yet" : w.gold_known ? "net worth (gold + stock)" : "net worth (stock only: gold not seen yet)")) : null),
+        w ? h("div", { title: basisLine(w.by_basis) }, h("div", { class: "kpi fs-16" }, inv.length ? money(w.stock_value) : money(null)), h("div", { class: "sub" }, "stock at market", w.unpriced_rows ? ` · ${w.unpriced_rows} unpriced` : "")) : null,
+        w ? h("div", {}, h("div", { class: "kpi fs-16" }, money(w.net_worth)), h("div", { class: "sub" }, w.net_worth === null ? "net worth: no gold or bags seen yet" : w.gold_known ? "net worth (gold + stock)" : "net worth (stock only: gold not seen yet)")) : null),
       h("div", { class: "sub" }, `${c.known_recipes} known recipes · ${c.sessions} farming sessions · 30-day net `, money(c.income_30d)),
       table([{ key: "name", label: "Profession" }, { key: "skill", label: "Skill", num: true, render: (p) => `${p.skill} / ${p.max_skill}` }, { key: "observed_at", label: "Seen", render: (p) => p.observed_at > 1e11 ? age(p.observed_at) : "unknown" }], c.professions, { id: "prof" + c.character_id, empty: "No professions recorded." }),
       h("details", {}, h("summary", {}, `Inventory (${inv.length} item types${w && inv.length ? ", worth " + moneyText(w.stock_value) + (w.unpriced_rows ? ` + ${w.unpriced_rows} unpriced` : "") : ""})`),
@@ -4186,7 +5000,7 @@ route("advisor", "AI Gold Advisor", async () => {
   const prof = h("select", {}, [h("option", { value: "" }, "from preferences")].concat(meta.profiles.map((p) => h("option", { value: p, selected: p === store.get("adv.profile", "") }, p.replace("_", " ")))));
   let conv = store.get("adv.conv", null);
   const log = h("div", { class: "chat" });
-  const box = h("textarea", { rows: 2, style: { width: "100%" }, placeholder: "e.g. What should I flip today? How much is Linen Cloth worth? What should I do with 500 gold?" });
+  const box = h("textarea", { rows: 2, class: "w-full", placeholder: "e.g. What should I flip today? How much is Linen Cloth worth? What should I do with 500 gold?" });
   const stats = h("p", { class: "note" });
   const showStats = async () => {
     try {
@@ -4215,7 +5029,7 @@ route("advisor", "AI Gold Advisor", async () => {
     store.set("adv.char", ch.value); store.set("adv.profile", prof.value);
     // the model's draft streams in (figures marked until checked); the grounded answer replaces it
     const wait = h("div", { class: "loading" }, "Analysing your data…"); log.append(wait);
-    const draft = h("div", { class: "msg assistant md", style: { opacity: 0.6 } });
+    const draft = h("div", { class: "msg assistant md dim" });
     try {
       const body = { message: text, conversation_id: conv, character_id: ch.value || null, market_id: state.market || null, stream: true };
       if (prof.value) body.profile = prof.value;
@@ -4257,7 +5071,7 @@ route("advisor", "AI Gold Advisor", async () => {
     h("button", { onclick: () => { conv = null; store.set("adv.conv", null); log.replaceChildren(); } }, "New conversation")),
     prefsBox,
     h("p", { class: "note" }, "Choose a free local model (Ollama) or an API model in Settings → AI model. The advisor reads only your imported data through tools. Every gold amount, percentage and quantity in an answer is checked against your data; suggestions that rely on figures not in your data are removed. While the model writes you see its draft; the checked answer replaces it."),
-    log, h("form", { onsubmit: send }, box, h("div", { class: "row", style: { marginTop: "6px" } }, askBtn)), stats);
+    log, h("form", { onsubmit: send }, box, h("div", { class: "row mt-6" }, askBtn)), stats);
 });
 
 // ── 5c. Profession Shuffles ──────────────────────────────────────────────────
@@ -4267,9 +5081,9 @@ route("shuffles", "Profession Shuffles", async () => {
   const charSel = await charSelect("shuffle.char", true);
   charSel.firstChild.textContent = "All my characters";
   const depth = h("select", {}, [1, 2, 3, 4].map((d) => h("option", { value: d, selected: String(d) === sf.depth }, d + (d === 1 ? " step" : " steps"))));
-  const roi = h("input", { type: "number", min: 0, step: 1, value: sf.roi, style: { width: "70px" } });
+  const roi = h("input", { type: "number", min: 0, step: 1, value: sf.roi, class: "w-70" });
   const de = h("input", { type: "checkbox", checked: sf.de });
-  const batch = h("input", { type: "number", min: 1, value: sf.batch, style: { width: "80px" } });
+  const batch = h("input", { type: "number", min: 1, value: sf.batch, class: "w-80" });
   const multiOnly = h("input", { type: "checkbox", checked: !!sf.multi });
   const demandSel = h("select", {}, [["any", "Any (incl. unknown)"], ["known", "Known demand only"], ["low", "Low or better"], ["medium", "Medium or better"], ["high", "High"]]
     .map(([v, l]) => h("option", { value: v, selected: v === (sf.demand || "any") }, l)));
@@ -4394,9 +5208,9 @@ route("shuffles", "Profession Shuffles", async () => {
   load();
   return h("div", { class: "grid" },
     h("div", { class: "toolbar" }, h("label", {}, "Recipes of", charSel), h("label", {}, "Up to", depth), h("label", {}, "Min ROI %", roi),
-      h("label", {}, "Batch size", batch), h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" } }, de, "Include disenchanting"),
+      h("label", {}, "Batch size", batch), h("label", { class: "fd-row gap-6 ai-c as-end" }, de, "Include disenchanting"),
       h("label", {}, "Demand", demandSel),
-      h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" }, title: "Single crafts are also on Crafting Profits" }, multiOnly, "Multi-step only")),
+      h("label", { class: "fd-row gap-6 ai-c as-end", title: "Single crafts are also on Crafting Profits" }, multiOnly, "Multi-step only")),
     h("p", { class: "note" }, "Shuffles turn something you can buy into something worth more through a chain of conversions you can actually do: crafting with recipes your characters know, and disenchanting if one of them is an enchanter (e.g. ore → bars → gear → disenchant → enchanting materials). Each row is one chain, after the AH cut, starting from the input you spend most on."),
     out);
 });
@@ -4449,11 +5263,14 @@ const dealsToMarkSeen = (deals) => (deals || []).filter((r) => !r.seen_at).map((
 async function paintDealBadge() {
   try {
     const d = await api("/api/deals");
-    const a = document.querySelector('nav a[href="#/alerts"]');
-    if (!a) return;
-    let b = a.querySelector(".nav-badge");
-    if (d.unseen && !b) { b = h("span", { class: "nav-badge" }); a.append(b); }
-    if (b) { if (d.unseen) b.textContent = d.unseen > 99 ? "99+" : d.unseen; else b.remove(); }
+    // the count sits on the sidebar's Alerts link and on the top bar's bell
+    for (const a of [document.querySelector('#nav-list a[href="#/alerts"]'), $("#top-alerts")]) {
+      if (!a) continue;
+      let b = a.querySelector(".nav-badge");
+      if (d.unseen && !b) { b = h("span", { class: "nav-badge" }); a.append(b); }
+      if (b) { if (d.unseen) b.textContent = d.unseen > 99 ? "99+" : d.unseen; else b.remove(); }
+      a.setAttribute("aria-label", d.unseen ? `Alerts (${d.unseen} new)` : "Alerts");
+    }
   } catch { /* ignore */ }
 }
 route("alerts", "Alerts", async () => {
@@ -4489,7 +5306,7 @@ route("sharedsales", "Shared Sales", async () => {
     const ql = f.q.trim().toLowerCase();
     const rows = d.rows.filter((r) => (!ql || String(r.name || r.item_key).toLowerCase().includes(ql))
       && r.sellers >= f.minSellers && (!f.mineOnly || r.mine > 0));
-    const search = h("input", { type: "search", value: f.q, placeholder: "Find an item", style: { width: "200px" } });
+    const search = h("input", { type: "search", value: f.q, placeholder: "Find an item", class: "w-200" });
     search.addEventListener("input", () => { f.q = search.value; drawSoon(); });
     const daySel = h("select", {}, ...d.window_options.map((n) => h("option", { value: n, selected: n === d.days }, dayLabel(n))));
     daySel.addEventListener("change", () => { store.set("sharedsales.days", +daySel.value); render({ quiet: true }); });
@@ -4505,8 +5322,8 @@ route("sharedsales", "Shared Sales", async () => {
         kpiCard("Last download", d.fetched_at ? age(d.fetched_at) : "never", d.use ? "updates hourly" : "Use shared sales is off")),
       !d.use || !d.url ? h("p", { class: "note warn" }, "Shared sales downloads are off or not set up: turn on Use shared sales in Settings → Shared sales.") : null,
       card(["Sold by other players at this house", info(d.note + " " + d.min_contributors_note + ".")],
-        h("div", { class: "row", style: { gap: "10px", flexWrap: "wrap", alignItems: "center", marginBottom: "8px" } },
-          search, daySel, sellSel, h("label", { class: "row", style: { gap: "4px", alignItems: "center" } }, mineBox, "Items I sold too"),
+        h("div", { class: "row gap-10 wrap ai-c mb-8" },
+          search, daySel, sellSel, h("label", { class: "row gap-4 ai-c" }, mineBox, "Items I sold too"),
           h("span", { class: "sub" }, `${rows.length} of ${d.rows.length}`)),
         table([
           { key: "name", label: "Item", render: (r) => r.item_id ? h("a", { href: "#/item/" + r.item_id }, qname(r.name, r.quality, r.item_key)) : r.item_key },
@@ -4529,8 +5346,8 @@ route("sharedsales", "Shared Sales", async () => {
   return body;
 });
 
-route("opportunities", "Opportunities", async () => {
-  if (!state.market) return noMarket();
+// The board and its track record, as the Trading Desk's panels: { board, record } (nodes).
+async function opportunitiesParts() {
   const d = await api("/api/opportunities?" + mq());
   const f = store.get("opp.filters", { kinds: {}, maxCost: "", minConf: 0, maxDays: "", sort: "gpd" });
   const kinds = Object.keys(d.labels || {});
@@ -4556,30 +5373,28 @@ route("opportunities", "Opportunities", async () => {
       && (r.conf == null || r.conf >= f.minConf) && (maxDays == null || r.days <= maxDays));
     const key = f.sort === "gpd_k" ? "gpd_k" : f.sort === "p10" ? "p10" : f.sort === "profit" ? "profit" : "gpd";
     rows = rows.slice().sort((a, b) => (b[key] - a[key]) || (b.gpd - a.gpd));
-    const chips = h("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } }, ...kinds.map((k) => {
+    const chips = h("div", { class: "chips", role: "group", "aria-label": "Strategies shown" }, ...kinds.map((k) => {
       const n = (d.counts || {})[k] || 0;
-      const b = h("button", { class: f.kinds[k] === false ? "" : "primary", disabled: !n,
+      const b = h("button", { class: "chip" + (f.kinds[k] === false ? "" : " on"), disabled: !n, "aria-pressed": f.kinds[k] === false ? "false" : "true",
         onclick: () => { f.kinds[k] = f.kinds[k] === false; draw(); } }, `${label(k)} ${n}`);
       return b;
     }));
-    const costIn = h("input", { type: "text", value: f.maxCost, placeholder: "any", style: { width: "90px" } });
+    const costIn = h("input", { type: "text", value: f.maxCost, placeholder: "any", class: "w-90" });
     costIn.addEventListener("change", () => { const v = costIn.value.trim(); if (v && parseMoney(v) == null) { costIn.value = f.maxCost; toast("Couldn't read " + v); return; } f.maxCost = v; draw(); });
-    const daysIn = h("input", { type: "number", min: "0", step: "0.5", value: f.maxDays, placeholder: "any", style: { width: "70px" } });
+    const daysIn = h("input", { type: "number", min: "0", step: "0.5", value: f.maxDays, placeholder: "any", class: "w-70" });
     daysIn.addEventListener("change", () => { f.maxDays = daysIn.value; draw(); });
     const confSel = h("select", {}, ...[[0, "any"], [0.4, "40%+"], [0.6, "60%+"], [0.75, "75%+"]].map(([v, t]) => h("option", { value: v, selected: +f.minConf === v }, t)));
     confSel.addEventListener("change", () => { f.minConf = +confSel.value; draw(); });
     const sortSel = h("select", {}, ...[["gpd", "Gold per day"], ["gpd_k", "Per 1,000g tied up"], ["p10", "Worst likely"], ["profit", "Total profit"]]
       .map(([v, t]) => h("option", { value: v, selected: f.sort === v }, t)));
     sortSel.addEventListener("change", () => { f.sort = sortSel.value; draw(); });
-    const lab = (t, el, tip) => h("label", { class: "row", style: { gap: "6px", alignItems: "center" }, title: tip || "" }, t, el);
     body.replaceChildren(
-      chips,
-      h("div", { class: "row", style: { gap: "14px", flexWrap: "wrap", margin: "10px 0" } },
-        lab("Sort by", sortSel), lab("Spend up to", costIn, "Rows that cost more than this are hidden (e.g. 50g)"),
-        lab("Back within (days)", daysIn), lab("Confidence", confSel)),
+      filterBar(chips, h("span", { class: "spacer" }),
+        field("Sort by", sortSel), field("Spend up to", costIn, "Rows that cost more than this are hidden (e.g. 50g)"),
+        field("Back within (days)", daysIn), field("Confidence", confSel)),
       table([
         { key: "label", label: "Strategy", render: (r) => h("a", { class: "pill", href: "#/" + r.page }, r.label) },
-        { key: "name", label: "Item and plan", render: (r) => h("div", { style: { maxWidth: "420px", whiteSpace: "normal" } },
+        { key: "name", label: "Item and plan", render: (r) => h("div", { class: "plan-cell" },
           r.kind === "craft" ? h("a", { href: "#/crafting" }, r.name || "recipe " + r.item_key) : h("a", { href: "#/item/" + r.item_key }, r.name || "item " + r.item_key),
           h("div", { class: "sub", title: `${placeName(r.buy_at)} → ${placeName(r.sell_at)}` }, r.plan),
           r.record ? h("div", { class: "sub " + (r.record.factor < 0.8 ? "warn" : ""), title: `Ranked at ${Math.round(r.record.factor * 100)}% of its gold per day` },
@@ -4596,7 +5411,7 @@ route("opportunities", "Opportunities", async () => {
         { key: "gpd_k", label: "Per 1,000g", num: true, tip: "Gold per day for each 1,000g it ties up", render: (r) => money(Math.round(r.gpd_k * 10000)) },
         { key: "conf", label: "Conf.", num: true, render: (r) => pctConf(r.conf) },
         { key: "cart", label: "", render: (r) => r.cart ? Cart.button(cartLine(r)) : h("a", { class: "btn", href: "#/" + r.page }, "Open") }],
-        rows, { id: "opp", sort: null, empty: d.total ? "Nothing matches these filters." : "No profitable trades found for this house right now (see each strategy's page for why)." }),
+        rows, { id: "opp", sort: null, stickyLast: true, empty: d.total ? "Nothing matches these filters." : "No profitable trades found for this house right now (see each strategy's page for why)." }),
       h("p", { class: "note" }, `${rows.length} of ${d.total} shown. `, d.measure, ". ", ...(d.notes || []).map((n) => n + " ")),
       Object.keys(d.errors || {}).length ? h("div", { class: "flag sev-warn" }, "Left out (an error): ", Object.entries(d.errors).map(([k, e]) => `${label(k)}: ${e}`).join("; ")) : null);
   };
@@ -4604,7 +5419,8 @@ route("opportunities", "Opportunities", async () => {
   const record = h("div", {}, loading());
   api("/api/track-record").then((t) => {
     const label2 = (k) => (d.labels || {})[k] || ({ event: "Event", item: "Item page", upgrade: "Upgrade" })[k] || k;
-    record.replaceChildren(t.strategies.length ? table([
+    record.replaceChildren(t.strategies.some((s) => s.resolved > 0) ? h("div", { class: "mb-12" }, h("h4", { class: "m-0 mb-8" }, "Realised profit by strategy"), strategyProfitBars(t, d.labels)) : null,
+      t.strategies.length ? table([
       { key: "strategy", label: "Strategy", render: (r) => label2(r.strategy) },
       { key: "predictions", label: "Trades added", num: true },
       { key: "resolved", label: "With sales", num: true },
@@ -4617,11 +5433,8 @@ route("opportunities", "Opportunities", async () => {
       : h("p", { class: "muted" }, "Nothing yet: add trades to the cart, buy and sell them, and their outcome shows here."),
       h("p", { class: "note" }, ...t.notes.map((n) => n + " ")));
   }).catch((e) => record.replaceChildren(errorBox(e)));
-  return h("div", { class: "grid" },
-    card(["Opportunities", info("Every strategy's trades on one list. Each figure comes from the strategy's own page; this only puts them side by side on the same measure.")],
-      h("p", { class: "sub" }, d.from_store ? "Ready from the last build " : "Built ", age(d.built_at), "."), body),
-    card(["Track record: predicted against actual", info("What each strategy said a trade would make when you added it to the cart, against what those units made once sold (your mail).")], record));
-});
+  return { board: h("div", {}, body, h("p", { class: "sub" }, d.from_store ? "Ready from the last build " : "Built ", age(d.built_at), ".")), record };
+}
 
 route("vendorflips", "Vendor Flips", async () => {
   if (!state.market) return noMarket();
@@ -4652,7 +5465,7 @@ route("vendorflips", "Vendor Flips", async () => {
           { key: "cheapest", label: "Cheapest", num: true, render: (r) => money(r.cheapest) },
           { key: "vendor_sell", label: "Vendor price on file", num: true, render: (r) => h("span", { title: r.vendor_basis === "client" ? "from your WoW client" : "from the game files" }, money(r.vendor_sell)) },
           { key: "vendor_checked_at", label: "Client confirmed", render: (r) => r.vendor_checked_at ? age(r.vendor_checked_at) : "never" },
-          { key: "vendor_doubt", label: "Why in doubt", render: (r) => h("span", { class: "sub warn", style: { whiteSpace: "normal" } }, r.vendor_doubt) }],
+          { key: "vendor_doubt", label: "Why in doubt", render: (r) => h("span", { class: "sub warn ws-normal" }, r.vendor_doubt) }],
           d.ah_to_vendor_doubtful, { id: "tovendor-doubt", sort: { key: "units", asc: false } })) : null),
     card(["Buy from a vendor, sell on the AH", info(`Unlimited-stock vendor items that actually sell on the AH for more than they cost after the ${pct(d.cut_rate)} cut. Sell price = what the item left the AH at over the last 7 days (auctions bought, or cancelled, between hourly snapshots), never above today's asking price. Vendor prices come from the addon (open merchants) or Everloot.`)],
       table([
@@ -4674,6 +5487,89 @@ route("vendorflips", "Vendor Flips", async () => {
 
 // Settings: the one-off rebuild of the raw listings table (~25% less disk). It locks the database for
 // minutes on a big one, so it only runs when started here.
+// Settings → Database health (D6; GET/POST /api/db/health, docs/API.md): size, empty space, the WAL, statistics,
+// integrity, the slowest statement shapes, the plan check and the scan archive, with the three upkeep actions.
+// "Details" asks ?full=1 (table and index sizes, every checked plan): it reads every page, so only on request.
+function dbHealthCard() {
+  const body = h("div", {}, loading("Checking the database…"));
+  const mb = (n) => n == null ? "?" : n >= 1000 ? (n / 1000).toFixed(1) + " GB" : (Math.round(n * 10) / 10) + " MB";
+  const when = (ms) => ms ? age(ms) : "never";
+  let full = false, busy = "", last = null, msg = "";
+  const act = async (what, label) => {
+    busy = what; msg = ""; paint(last);
+    try {
+      const r = await post("/api/db/health", { do: what });
+      const res = r.result || {};
+      msg = what === "integrity" ? (res.started === false ? "An integrity check is already running." : "Integrity check started in the background; its result appears here when it finishes.")
+        : what === "checkpoint" ? (res.busy ? "Checkpoint ran, but a reader was busy: part of the WAL is still there. Try again in a moment." : `Checkpoint done: WAL ${mb(res.before_mb)} → ${mb(res.after_mb)}.`)
+        : `${label} done.`;
+      last = r.health || last; busy = "";
+      if (full) { try { last = await apiFetch("/api/db/health?full=1"); } catch { /* the short report stays */ } }
+      paint(last);
+      if (last && last.integrity_running) poll();
+    } catch (e) { busy = ""; msg = `${label} failed: ${e.message}`; paint(last); }
+  };
+  const load = async () => {
+    try { last = await apiFetch("/api/db/health" + (full ? "?full=1" : "")); paint(last); if (last.integrity_running) poll(); }
+    catch (e) { body.replaceChildren(errorBox(e), h("button", { type: "button", class: "mt-8", onclick: load }, "Try again")); }
+  };
+  function poll() { pollWhile(body, () => apiFetch("/api/db/health" + (full ? "?full=1" : "")), (d) => { last = d; paint(d); }, (d) => d.integrity_running, 5000); }
+  function paint(d) {
+    if (!d) return;
+    const integ = d.integrity, att = d.integrity_attempt;
+    const integText = d.integrity_running ? h("span", { class: "pill warn" }, "checking…")
+      : integ ? h("span", { class: "pill st " + (integ.ok ? "ok" : "bad"), title: (integ.problems || []).join("\n") }, integ.ok ? "ok" : `${(integ.problems || []).length} problem(s)`)
+        : h("span", { class: "pill st bad", title: "No full integrity check has finished yet" }, "never checked");
+    const btn = (what, label, tip) => h("button", { type: "button", disabled: !!busy || (what === "integrity" && d.integrity_running), title: tip, "data-do": what, onclick: () => act(what, label) }, busy === what ? label + "…" : label);
+    const arch = d.archive;
+    body.replaceChildren(
+      (d.advice || []).length ? h("ul", { class: "health-advice", "aria-label": "Advice" }, d.advice.map((a) => h("li", { "data-advice": a.id }, a.text)))
+        : h("div", { class: "health-ok" }, "Nothing needs doing: no advice for this database right now."),
+      statStrip([
+        ["Size", mb(d.size_mb), "The database file"],
+        ["Empty space", `${mb(d.free_mb)} (${d.free_pct ?? 0}%)`, "Pages left empty by pruning; Compact returns them to the disk"],
+        ["WAL", `${mb(d.wal_mb)} / ${mb(d.wal_limit_mb)}`, "The write-ahead log now, and what SQLite cuts it back to after a checkpoint"],
+        ["Statistics", when(d.analyzed_at), "When the query statistics (ANALYZE) were last refreshed"],
+        ["Integrity", [integText, integ ? h("span", { class: "sub ml-6" }, when(integ.at)) : null], "The last finished full integrity check"],
+        ["Plan check", d.plans ? ((d.plans.findings || []).length ? h("span", { class: "warn" }, `${d.plans.findings.length} of ${d.plans.checked} scan a table`) : `${d.plans.checked} ok`) : null, "Busy read queries checked for using an index"],
+        ["SQLite", `${d.sqlite || "?"} · ${d.journal_mode || "?"}`, `page size ${d.page_size}, auto-vacuum ${d.auto_vacuum}`]]),
+      att && att.ok === null ? h("div", { class: "sub" }, `The last integrity check stopped early ${when(att.at)}` + (att.stopped ? ` (${att.stopped})` : "") + ` after ${att.seconds}s.`) : null,
+      integ && !integ.ok && (integ.problems || []).length ? h("div", { class: "flag sev-danger ws-normal" }, "Integrity problems: " + integ.problems.slice(0, 5).join("; ")) : null,
+      h("div", { class: "row gap-8 wrap mt-10" },
+        btn("checkpoint", "Checkpoint", "Fold the write-ahead log into the database file (waits up to 2 s for readers)"),
+        btn("analyze", "Refresh statistics", "Sampled ANALYZE: a few seconds; helps the database pick the right index"),
+        btn("integrity", "Check integrity", "Full integrity check in the background (interrupted after 10 minutes)"),
+        h("button", { type: "button", "aria-pressed": full ? "true" : "false", disabled: !!busy, title: "Table and index sizes and every checked plan: reads the whole file (seconds on a big database)",
+          onclick: () => { full = !full; body.replaceChildren(loading(full ? "Reading every page…" : "Checking the database…")); load(); } }, full ? "Hide details" : "Details"),
+        h("span", { class: "sub m-0", role: "status" }, msg, msg ? "" : `Checked ${when(d.at)}.`)),
+      d.upkeep ? h("div", { class: "sub" }, `Automatic upkeep ${when(d.upkeep.at)}` + (d.upkeep.checkpoint ? `: checkpoint ${d.upkeep.checkpoint.mode}${d.upkeep.checkpoint.busy ? " (a reader was busy)" : ""}, WAL ${mb(d.upkeep.checkpoint.before_mb)} → ${mb(d.upkeep.checkpoint.after_mb)}` : "") + ".") : null,
+      h("h4", {}, `Slowest queries (over ${Math.round(d.slow_ms)} ms)`),
+      (d.slow || []).length ? table([
+        { key: "sql", label: "Statement", render: (r) => h("span", { class: "sql", title: r.sql }, shortText(r.sql, 160)) },
+        { key: "count", label: "Times", num: true },
+        { key: "total_ms", label: "Total", num: true, render: (r) => Math.round(r.total_ms).toLocaleString() + " ms" },
+        { key: "avg_ms", label: "Average", num: true, render: (r) => Math.round(r.avg_ms).toLocaleString() + " ms" },
+        { key: "max_ms", label: "Slowest", num: true, render: (r) => Math.round(r.max_ms).toLocaleString() + " ms" },
+        { key: "last_at", label: "Last", render: (r) => when(r.last_at) },
+        { key: "where", label: "Where", sortVal: (r) => Object.keys(r.where || {}).length, render: (r) => h("span", { class: "sub ws-normal", title: Object.entries(r.where || {}).map(([k, n]) => `${k}: ${n}`).join("\n") },
+          Object.entries(r.where || {}).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k, n]) => `${k} ×${n}`).join(", ")) }],
+        d.slow, { id: "db-slow", sort: { key: "total_ms", asc: false } })
+        : h("div", { class: "sub" }, "No statement has been slower than that."),
+      (d.plans && (d.plans.findings || []).length) ? [h("h4", {}, "Queries that read a whole table"),
+        table([{ key: "name", label: "Query" }, { key: "source", label: "In" }, { key: "full_scans", label: "Scans", render: (r) => (r.full_scans || []).join(", ") },
+          { key: "plan", label: "Plan", render: (r) => h("span", { class: "sql" }, (r.plan || []).join(" · ")) }], d.plans.findings, { id: "db-plans" })] : null,
+      arch ? [h("h4", {}, "Scan archive"), h("div", { class: "sub" }, arch.files ? `${arch.files} file(s), ${mb((arch.bytes || 0) / 1048576)}: ${(arch.rows || 0).toLocaleString()} raw listings in ${arch.batches} batch(es), up to ${arch.last_archived_day || "?"}` : "Nothing archived yet.",
+        (arch.sources || []).length ? ` Sources: ${arch.sources.join(", ")}.` : ""), h("div", { class: "sub pii" }, arch.path || "")] : null,
+      (d.strict_tables || []).length ? h("div", { class: "sub" }, `Type-checked (STRICT) tables: ${d.strict_tables.join(", ")}.`) : null,
+      full && d.tables ? h("div", { class: "grid g2 mt-10" },
+        h("div", {}, h("h4", { class: "m-0 mb-8" }, "Biggest tables"), table([{ key: "name", label: "Table" }, { key: "mb", label: "Size", num: true, render: (r) => mb(r.mb) }], d.tables, { id: "db-tables", sort: { key: "mb", asc: false }, empty: "No table sizes (dbstat is not available in this SQLite)." })),
+        h("div", {}, h("h4", { class: "m-0 mb-8" }, "Biggest indexes"), table([{ key: "name", label: "Index" }, { key: "table", label: "On" }, { key: "mb", label: "Size", num: true, render: (r) => mb(r.mb) }], d.indexes || [], { id: "db-indexes", sort: { key: "mb", asc: false }, empty: "No index sizes." }))) : null,
+      full && d.plans && d.plans.all ? h("details", {}, h("summary", {}, `All ${d.plans.all.length} checked query plans`),
+        table([{ key: "name", label: "Query" }, { key: "source", label: "In" }, { key: "plan", label: "Plan", render: (r) => h("span", { class: "sql" }, (r.plan || []).join(" · ")) }], d.plans.all, { id: "db-plans-all" })) : null);
+  }
+  load();
+  return card(["Database health", info("How the database file is doing, and three upkeep actions. Compact (the card above) is the one that returns empty space to the disk.")], body);
+}
 function dbCompactCard() {
   const body = h("div", {}, "Checking…");
   const mb = (n) => n == null ? "?" : n >= 1000 ? (n / 1000).toFixed(1) + " GB" : n + " MB";
@@ -4712,7 +5608,7 @@ function backupsCard() {
     if (!d.enabled) { body.replaceChildren(h("p", { class: "note" }, "Backups need a database file (this copy runs in memory).")); return; }
     const msg = h("span", { class: "note" });
     const last = d.last, hl = d.health || {};
-    const keep = h("input", { type: "number", min: 1, max: 50, value: d.keep, style: { width: "56px" } });
+    const keep = h("input", { type: "number", min: 1, max: 50, value: d.keep, class: "w-56" });
     body.replaceChildren(
       h("div", { class: "sub" }, `Kept: the newest ${d.keep}, beside the database in ${d.dir}. Disk free: ${mb(d.disk_free_mb)}.`),
       hl.ok === false ? h("div", { class: "flag sev-danger" }, `The database check found a problem: ${hl.detail}. Restore a backup below.`) : null,
@@ -4727,7 +5623,7 @@ function backupsCard() {
           try { const x = await post("/api/backups/restore", { name: r.name }); toast(x.message || "Restoring… Gold Intel restarts."); } catch (e) { msg.textContent = e.message; }
         } }, "Restore") }], d.backups, { id: "backups", limit: 10 })
         : h("p", { class: "note" }, "No backups yet."),
-      h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap", marginTop: "6px" } },
+      h("div", { class: "row gap-8 ai-c wrap mt-6" },
         d.busy ? h("span", { class: "note" }, "Writing a backup… (Gold Intel keeps working meanwhile)")
           : h("button", { onclick: async () => { try { load(await post("/api/backups/create", {})); poll(); } catch (e) { msg.textContent = e.message; } } }, "Back up now"),
         h("label", {}, "Keep ", keep, " ", h("button", { onclick: async () => { try { load(await post("/api/backups/keep", { keep: Number(keep.value) })); } catch (e) { msg.textContent = e.message; } } }, "Save")),
@@ -4786,9 +5682,9 @@ route("myauctions", "My Auctions", async () => {
 // ── Disenchanting ────────────────────────────────────────────────────────────
 route("disenchant", "Disenchanting", async () => {
   if (!state.market) return noMarket();
-  const minRoi = h("input", { type: "number", min: 0, step: 5, value: store.get("de.roi", 10), style: { width: "70px" } });
+  const minRoi = h("input", { type: "number", min: 0, step: 5, value: store.get("de.roi", 10), class: "w-70" });
   const kind = h("select", {}, [["", "Weapons & armour"], ["weapon", "Weapons"], ["armour", "Armour"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("de.kind", "") }, l)));
-  const maxSkill = h("input", { type: "number", min: 1, max: 300, placeholder: "any", value: store.get("de.skill", ""), style: { width: "70px" }, title: "Your Enchanting skill: hide items you can't disenchant yet" });
+  const maxSkill = h("input", { type: "number", min: 1, max: 300, placeholder: "any", value: store.get("de.skill", ""), class: "w-70", title: "Your Enchanting skill: hide items you can't disenchant yet" });
   const out = h("div", {}, loading());
   const QN = { 2: "uncommon", 3: "rare", 4: "epic" };
   async function load() {
@@ -4807,7 +5703,7 @@ route("disenchant", "Disenchanting", async () => {
           card(["Expected profit", estTag(), info("Average outcome over many disenchants, materials sold at their market value after the AH cut. Few disenchants can come out lower (or higher, with a shard).")], h("div", { class: "kpi" }, money(tot)), h("div", { class: "sub" }, `ROI ${cost ? pct(tot / cost) : "n/a"}`)),
           card(["Disenchant data", info("Typical rates come from this source. Where you've disenchanted enough items of a band yourself, your own rates are used (blended below that); Settings: Use my disenchant rates.")], h("div", { class: "sub" }, d.table),
             d.rates_used ? h("div", { class: "sub" }, `Rates on these rows: ${d.rates_used.yours || 0} your own · ${d.rates_used.blended || 0} blended · ${d.rates_used.typical || 0} typical` + (d.my_rates === false ? " (your rates are off in Settings)" : "")) : null,
-            !d.has_enchanter ? h("div", { class: "sub", style: { color: "var(--warn)" } }, "None of your characters has Enchanting yet.") : null)),
+            !d.has_enchanter ? h("div", { class: "sub warn" }, "None of your characters has Enchanting yet.") : null)),
         card(["Buy to disenchant", info("Weapons and armour listed below what disenchanting them is worth. 'Buy ≤' leaves your minimum return; click a row for the materials.")],
           table([
             { key: "name", label: "Item", render: (r) => qname(r.name, r.quality, r.item_key) },
@@ -4842,7 +5738,7 @@ route("upgrades", "Upgrades for you", async () => {
     ["chest", "Chest"], ["wrist", "Wrist"], ["hands", "Hands"], ["waist", "Waist"], ["legs", "Legs"], ["feet", "Feet"],
     ["finger", "Rings"], ["trinket", "Trinkets"], ["weapon", "Main & off hand"], ["main_hand", "Main hand"], ["off_hand", "Off hand"],
     ["ranged", "Ranged / relic"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("up.slot", "") }, l)));
-  const maxPrice = h("input", { type: "text", placeholder: "any", value: store.get("up.max", ""), style: { width: "80px" }, title: "Most you'd pay, e.g. 25g" });
+  const maxPrice = h("input", { type: "text", placeholder: "any", value: store.get("up.max", ""), class: "w-80", title: "Most you'd pay, e.g. 25g" });
   const discOnly = h("input", { type: "checkbox", checked: !!store.get("up.disc", false) });
   const neutral = h("input", { type: "checkbox", checked: !!store.get("up.neutral", false) });
   const house = h("select", { title: "Which auction house to search" }, [["home", "My character's faction AH"], ["top", "The market picked at the top"]].map(([v, l]) => h("option", { value: v, selected: v === store.get("up.house", "home") }, l)));
@@ -4859,8 +5755,8 @@ route("upgrades", "Upgrades for you", async () => {
     const ch = d.character;
     const keys = [...new Set([...Object.keys(d.default_weights || {}), ...Object.keys(d.weights || {}), "str", "agi", "sta", "int", "spi"])];
     const inputs = {};
-    const grid = h("div", { class: "row", style: { flexWrap: "wrap", gap: "8px" } }, keys.map((k) => {
-      inputs[k] = h("input", { type: "number", step: "any", value: d.weights[k] ?? "", placeholder: "0", style: { width: "70px" } });
+    const grid = h("div", { class: "row wrap gap-8" }, keys.map((k) => {
+      inputs[k] = h("input", { type: "number", step: "any", value: d.weights[k] ?? "", placeholder: "0", class: "w-70" });
       return h("label", { title: `default ${d.default_weights[k] ?? "–"}` }, fmtStat(k, d.stat_labels) + " ", inputs[k]);
     }));
     const save = async (reset) => {
@@ -4871,7 +5767,7 @@ route("upgrades", "Upgrades for you", async () => {
     };
     return card([`Stat weights: ${ch.spec || "?"} ${ch.class ? ch.class.toLowerCase() : ""}`, info("Points per 1 of each stat (Hit/Crit: per 1%; weapon DPS: per 1 DPS). " + d.weights_label + ".")],
       h("p", { class: "sub" }, d.weights_source === "yours" ? "Your weights for this spec." : "Community default weights (approximate Classic-era values, not measured on Forever) — edit them to match your build."),
-      grid, h("div", { class: "row", style: { marginTop: "8px" } }, h("button", { class: "primary", onclick: () => save(false) }, "Save weights"),
+      grid, h("div", { class: "row mt-8" }, h("button", { class: "primary", onclick: () => save(false) }, "Save weights"),
         d.weights_source === "yours" ? h("button", { onclick: () => save(true) }, "Reset to defaults") : null));
   }
   function statsCheckCard(c, labels) {
@@ -4914,7 +5810,7 @@ route("upgrades", "Upgrades for you", async () => {
       const bySlot = {};
       for (const r of d.rows || []) (bySlot[r.slot_name] = bySlot[r.slot_name] || []).push(r);
       const cols = [
-        { key: "name", label: "Item", render: (r) => h("span", {}, qname(r.name, r.quality, r.item_key), r.flags.length ? h("span", { class: "pill warn", style: { marginLeft: "6px" } }, r.flags.join(", ")) : null) },
+        { key: "name", label: "Item", render: (r) => h("span", {}, qname(r.name, r.quality, r.item_key), r.flags.length ? h("span", { class: "pill warn ml-6" }, r.flags.join(", ")) : null) },
         { key: "cart", label: "", render: (r) => Cart.button({ group: "upgrade", ...cartId(r.item_key || r.item_id), name: r.name, q: 1, max: r.price, from: r.house || houseOf(r.market_id), to: "", sell: 0,
             market: r.market_id, why: `upgrade: ${r.slot_name} (+${r.gain})`.slice(0, 60), price: r.price, seen: r.observed_at }) },
         { key: "gain", label: "Upgrade", num: true, tip: "Weighted stats of this item minus what you wear in that slot",
@@ -4976,7 +5872,7 @@ route("shopping", "Shopping List", async () => {
     if (sv && Array.isArray(sv.items)) { list = sv.items.map((w) => ({ rid: +w.rid, n: +w.n })); craftOn = sv.craft !== false; }
   } catch { /* shown from this browser; saved to the app only after an edit */ }
   const pick = h("select", {}, h("option", { value: "" }, "Choose a recipe…"), ...recipes.map((r) => h("option", { value: r.recipe_id }, `${r.name} (${r.profession})`)));
-  const qty = h("input", { type: "number", min: 1, value: 1, style: { width: "80px" } });
+  const qty = h("input", { type: "number", min: 1, value: 1, class: "w-80" });
   const craftChk = h("input", { type: "checkbox", checked: craftOn });
   const listEl = h("div"), out = h("div");
   const rname = (id) => (recipes.find((r) => r.recipe_id === id) || {}).name || "recipe " + id;
@@ -4990,7 +5886,7 @@ route("shopping", "Shopping List", async () => {
   function paintList(edited) {
     store.set("shopping.list", list);
     if (edited) saveServer();
-    listEl.replaceChildren(...(list.length ? list.map((w, i) => h("div", { class: "row", style: { gap: "8px", margin: "4px 0", alignItems: "center" } },
+    listEl.replaceChildren(...(list.length ? list.map((w, i) => h("div", { class: "row gap-8 my-4 ai-c" },
       h("input", { type: "number", min: 1, value: w.n, style: { width: "70px" }, onchange: (e) => { w.n = Math.max(1, +e.target.value || 1); paintList(true); compute(); } }),
       h("span", {}, "× " + rname(w.rid)),
       h("button", { onclick: () => { list.splice(i, 1); paintList(true); compute(); } }, "Remove"))) : [h("div", { class: "empty" }, "Add the crafts you plan to make.")]));
@@ -5037,8 +5933,8 @@ route("shopping", "Shopping List", async () => {
   paintList(false); compute();
   return h("div", { class: "grid" },
     h("div", { class: "toolbar" }, h("label", {}, "Recipe", pick), h("label", {}, "Times", qty), h("button", { class: "primary", onclick: add }, "Add"),
-      h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" } }, craftChk, "Craft materials myself when cheaper"),
-      h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", alignSelf: "flex-end" }, title: "Bags and bank of your characters at this house" }, heldChk, "Use what I hold"),
+      h("label", { class: "fd-row gap-6 ai-c as-end" }, craftChk, "Craft materials myself when cheaper"),
+      h("label", { class: "fd-row gap-6 ai-c as-end", title: "Bags and bank of your characters at this house" }, heldChk, "Use what I hold"),
       h("button", { onclick: () => { list = []; paintList(true); compute(); } }, "Clear")),
     card("Planned crafts", listEl), out);
 });
@@ -5178,16 +6074,16 @@ function scorecardRulesCard() {
         ...cols.slice(1),
         { key: "live_signals", label: "Recorded | replayed", render: (r) => h("span", { class: "sub" }, `${side(r.live)} | ${side(r.replay)}`) }];
       body.replaceChildren(
-        h("h4", { style: { margin: "0 0 4px" } }, "Per rule (primary result)"),
+        h("h4", { class: "mb-4" }, "Per rule (primary result)"),
         table(pcols, d.primary || [], { id: "scprimary", empty: `No rule has signals yet: no data. Daily prices at this house: ${hist.days || 0} day(s) over ${hist.span_days || 0}; the replay needs ${hist.replay_needs_days || "?"}+ days (most rules more: 7 to 30 days of history plus the ${d.horizon_days}-day horizon)${hist.replay_in_days ? `, so about ${hist.replay_in_days} more day(s)` : ""}.` }),
         h("p", { class: "note" }, `Each rule is scored on your own recorded signals once it has ${d.min_signals}+ of them; until then on the walk-forward replay over past daily prices (simulated, rough), with its sample size. Daily prices here: ${hist.days || 0} day(s).`),
         h("p", { class: "note" }, `${d.evaluated} recorded signal(s) older than ${d.horizon_days} days scored (${d.pending} still pending), after the ${pct(d.cut_rate)} cut`
           + `${d.evaluated ? `; the deposit you paid was known for ${d.deposit_known}` : ""}. A verdict needs ${d.min_signals}+ signals.`),
-        dem.length ? h("p", { class: "note", style: { color: "var(--warn)" } }, "Demoted (ranked last and hidden on the Flipping page, no alerts): "
+        dem.length ? h("p", { class: "note warn" }, "Demoted (ranked last and hidden on the Flipping page, no alerts): "
           + dem.map((x) => `${x.dimension} ${x.value} (${x.n} signals, ${x.source}, net ${pct(x.mean_net, 1)})`).join("; ")) : null,
         h("h4", { style: { margin: "8px 0 4px" } }, "Recorded signals"),
         table(cols, d.rules, { id: "scrules", empty: "No recorded BUY signals old enough to score yet." }),
-        h("h4", { style: { margin: "12px 0 4px" } }, `Replay of the last ${d.replay_days || 0} days (simulated, rough)`),
+        h("h4", { class: "m-h4" }, `Replay of the last ${d.replay_days || 0} days (simulated, rough)`),
         table(cols, d.replay, { id: "screplay", empty: "Not enough daily history at this house to replay the rules." }),
         h("p", { class: "note" }, ...d.notes.map((n) => h("span", {}, "· " + n + " "))));
     } catch (e) { body.replaceChildren(errorBox(e)); }
@@ -5228,9 +6124,9 @@ function capitalTable(r, extraCols = [], trustRow = null) {
 function capitalRankCard(getStrategy) {
   const cfg = store.get("capitalrank", { source: "flips", bankroll: "", item: 10, group: 30 });
   const src = h("select", {}, [["flips", "Flipping opportunities"], ["cross", "Neutral ⇄ Faction flips"]].map(([v, l]) => h("option", { value: v, selected: v === cfg.source }, l)));
-  const bank = h("input", { type: "text", placeholder: "from gold snapshot", value: cfg.bankroll, style: { width: "130px" } });
-  const item = h("input", { type: "number", min: 1, max: 100, value: cfg.item, style: { width: "60px" } });
-  const group = h("input", { type: "number", min: 1, max: 100, value: cfg.group, style: { width: "60px" } });
+  const bank = h("input", { type: "text", placeholder: "from gold snapshot", value: cfg.bankroll, class: "w-130" });
+  const item = h("input", { type: "number", min: 1, max: 100, value: cfg.item, class: "w-60" });
+  const group = h("input", { type: "number", min: 1, max: 100, value: cfg.group, class: "w-60" });
   const demoted = h("input", { type: "checkbox" });
   const body = h("div", {}, h("p", { class: "note" }, "Ranks by profit per gold per day and sizes each buy with a quarter of the Kelly fraction, capped per item and per item group. Press Rank."));
   async function run(e) {
@@ -5258,7 +6154,7 @@ function craftCapitalSection(p) {
       body.replaceChildren(capitalTable(r, [], (x) => p.crafts.find((c) => String(c.recipe_id) === String(x.key)) || x));
     } catch (e) { body.replaceChildren(errorBox(e)); }
   } }, "Rank by gold per day (¼-Kelly)");
-  return h("div", { style: { marginTop: "8px" } }, btn, body);
+  return h("div", { class: "mt-8" }, btn, body);
 }
 
 // ── Settings cards: notifications, remote view, streamer mode ───────────────
@@ -5266,7 +6162,7 @@ function notifyCard() {
   const body = h("div", {}, loading());
   (async () => {
     const c = await api("/api/alert-settings");
-    const chk = (k, label) => h("label", { style: { flexDirection: "row", gap: "6px", alignItems: "center", display: "flex", margin: "4px 0" } },
+    const chk = (k, label) => h("label", { class: "fd-row gap-6 ai-c flex my-4" },
       h("input", { type: "checkbox", checked: c[k], "data-setting": k, onchange: (e) => { const el = e.target;
         saveControl(() => post("/api/alert-settings", { [k]: el.checked }), { what: label, ok: (r) => { el.checked = !!r[k]; toast("Saved."); },
           set: (v) => { el.checked = !!v; }, prev: !el.checked, reload: async () => (await api("/api/alert-settings"))[k] }); } }), label);
@@ -5279,7 +6175,7 @@ function notifyCard() {
       chk("discord", c.discord_configured ? "Discord message (webhook saved)" : "Discord message (add the webhook URL under API keys)"),
       chk("buy_signals", "BUY signals"), chk("price_alerts", "My price alerts"), chk("vendor_flips", "Vendor flips"),
       chk("undercuts", "My auctions undercut (once per auction each time it happens)"),
-      h("label", { style: { display: "flex", gap: "6px", alignItems: "center" } }, "Minimum vendor-flip profit", minp),
+      h("label", { class: "flex gap-6 ai-c" }, "Minimum vendor-flip profit", minp),
       h("button", { onclick: async () => { try { const r = await post("/api/deals/test", {}); toast([r.sent.length ? "Sent to: " + r.sent.join(", ") + "." : "", (r.failed || []).join(". "), !r.sent.length && !(r.failed || []).length ? "Nothing sent — enable a channel first." : ""].filter(Boolean).join(" ")); }
         catch (e) { toast("Test not sent: " + e.message); } } }, "Send a test"));
   })().catch((e) => body.replaceChildren(errorBox(e)));
@@ -5293,10 +6189,10 @@ function remoteCard() {
         r.enabled && r.url ? [" Open ", h("strong", {}, r.url), " on your phone or tablet (same Wi-Fi)."] : ""),
       pin ? h("p", {}, "PIN: ", h("strong", { style: { fontSize: "20px", letterSpacing: ".2em" } }, pin), h("span", { class: "note" }, "  — shown only now; pair each device with it" + (r.pin_expires_at ? " before " + new Date(r.pin_expires_at).toLocaleTimeString() : "") + ".")) : null,
       r.enabled && !pin && !r.pin_active ? h("p", { class: "note" }, "The PIN has expired (paired devices stay paired). Make a new PIN to pair another device.") : null,
-      r.bind_note ? h("p", { class: "note", style: { color: "var(--warn)" } }, r.bind_note) : null,
+      r.bind_note ? h("p", { class: "note warn" }, r.bind_note) : null,
       r.enabled ? h("p", { class: "note" }, `${r.paired_devices} device(s) paired. Remote devices can only look, never change anything.`) : null,
-      r.warning ? h("p", { class: "note", style: { color: "var(--warn)" } }, r.warning) : null,
-      h("div", { class: "row", style: { gap: "8px" } },
+      r.warning ? h("p", { class: "note warn" }, r.warning) : null,
+      h("div", { class: "row gap-8" },
         h("button", { class: r.enabled ? "" : "primary", onclick: () => change({ enabled: !r.enabled }, r.enabled ? "turn off" : "turn on") }, r.enabled ? "Turn off" : "Turn on"),
         r.enabled ? h("button", { onclick: () => change({ enabled: true, new_pin: true }, "new PIN") }, "New PIN (unpairs devices)") : null));
   }
@@ -5309,7 +6205,7 @@ function remoteCard() {
 function streamerCard() {
   const c = h("input", { type: "checkbox", checked: !!store.get("streamer", false), onchange: (e) => { store.set("streamer", e.target.checked); applyStreamer(); } });
   return card(["Streamer mode", info("Blurs gold amounts, character names and folder paths so you can share your screen. Hover to peek.")],
-    h("label", { style: { display: "flex", gap: "6px", alignItems: "center" } }, c, "Blur gold amounts and names"));
+    h("label", { class: "flex gap-6 ai-c" }, c, "Blur gold amounts and names"));
 }
 
 // ── 12b. Gold Guides ─────────────────────────────────────────────────────────
@@ -5317,11 +6213,11 @@ const GUIDE_CATS = { farming: "Farming", dungeon: "Dungeon farm", gathering: "Ga
   flipping: "Flipping", auction_house: "Auction House", vendor_flip: "Vendor flip", strategy: "Strategy", warning: "Warning" };
 const GUIDE_STATUS = { active: ["ok", "Active"], caution: ["warn", "Caution"], exploit_banned: ["bad", "Exploit · accounts suspended"],
   nerfed: ["warn", "Nerfed"], unreviewed: ["", "New · not reviewed"] };
-const APP_LINKS = { routes: "Farming Routes", farming: "Farming Rankings", crafting: "Crafting Profits", flips: "Flipping", auction: "Auction House", ledger: "Gold Ledger" };
+const APP_LINKS = { routes: "Farming → Routes", farming: "Farming → Rankings", crafting: "Crafting → Profits", flips: "Flips", auction: "Market Scanner", ledger: "Gold & P&L" };
 
 route("guides", "Gold Guides", async () => {
   const gf = store.get("guides.filters", { q: "", cat: "", state: "", char: "" });
-  const q = h("input", { type: "text", placeholder: "Search titles, creators, summaries", value: gf.q, style: { width: "240px" } });
+  const q = h("input", { type: "text", placeholder: "Search titles, creators, summaries", value: gf.q, class: "w-240" });
   const cat = h("select", {}, h("option", { value: "" }, "All topics"), Object.entries(GUIDE_CATS).map(([v, l]) => h("option", { value: v, selected: v === gf.cat }, l)));
   const stateSel = h("select", {}, [["", "All (not hidden)"], ["new", "New"], ["saved", "Saved"], ["tried", "Tried"], ["hidden", "Hidden"]].map(([v, l]) => h("option", { value: v, selected: v === gf.state }, l)));
   const charSel = await charSelect("guides.char", true);
@@ -5352,11 +6248,11 @@ route("guides", "Gold Guides", async () => {
     const level = g.level_min || g.level_max ? `Level ${g.level_min ?? "?"}${g.level_max && g.level_max !== g.level_min ? "–" + g.level_max : ""}` : null;
     const d = g.details || {};
     return h("div", { class: "card guide" + (g.status === "exploit_banned" ? " danger" : "") },
-      h("div", { class: "row", style: { justifyContent: "space-between", gap: "10px", alignItems: "flex-start" } },
+      h("div", { class: "row between gap-10 ai-start" },
         h("div", {},
           h("a", { href: g.url, target: "_blank", rel: "noopener", class: "guide-title" }, g.title),
           h("div", { class: "sub" }, [g.creator || "you added", g.published_at ? new Date(g.published_at).toLocaleDateString() : null, g.kind].filter(Boolean).join(" · "))),
-        h("div", { class: "row", style: { gap: "6px", flexWrap: "wrap", justifyContent: "flex-end" } },
+        h("div", { class: "row gap-6 wrap end" },
           g.category ? h("span", { class: "pill" }, GUIDE_CATS[g.category] || g.category) : null,
           level ? h("span", { class: "pill" }, level) : null,
           h("span", { class: "pill " + scls }, slabel),
@@ -5364,8 +6260,8 @@ route("guides", "Gold Guides", async () => {
       g.claimed_gph ? h("p", { class: "note" }, h("strong", {}, `Creator's claim: ~${Math.round(g.claimed_gph / 10000)}g/hour`), g.claim_note ? ` (${g.claim_note.replace(/^creator's claim:?\s*/i, "")})` : "", g.user_gph ? ` · You measured: ${moneyText(g.user_gph)}/hour` : "") : (g.user_gph ? h("p", { class: "note" }, `You measured: ${moneyText(g.user_gph)}/hour`) : null),
       g.summary ? h("p", {}, g.summary) : null,
       g.how_to_check ? h("p", { class: "note" }, "Check it here: ", g.how_to_check) : null,
-      (d.links || []).length ? h("div", { class: "row", style: { gap: "6px", flexWrap: "wrap" } }, ...d.links.map((l) => h("a", { class: "pill", href: "#/" + l }, APP_LINKS[l] || l))) : null,
-      h("div", { class: "row", style: { gap: "6px", marginTop: "8px", flexWrap: "wrap" } },
+      (d.links || []).length ? h("div", { class: "row gap-6 wrap" }, ...d.links.map((l) => h("a", { class: "pill", href: "#/" + l }, APP_LINKS[l] || l))) : null,
+      h("div", { class: "row gap-6 mt-8 wrap" },
         (d.items || []).length || (d.zones || []).length || d.check ? h("button", { class: "primary", onclick: () => runCheck(g, check) }, "Check with my data") : null,
         h("button", { onclick: () => setState(g, { state: g.user_state === "saved" ? "new" : "saved" }) }, g.user_state === "saved" ? "Unsave" : "Save"),
         h("button", { onclick: async () => {
@@ -5411,12 +6307,12 @@ route("guides", "Gold Guides", async () => {
         c.vendor_flips, { id: "vflips", sort: { key: "profit_per_unit", asc: false }, empty: "No vendor item currently sells on your AH for more than it costs (needs vendor prices from the addon or Everloot, and AH prices)." }));
       if (!parts.length) parts.push(h("p", { class: "note" }, "Nothing in this guide can be checked automatically yet."));
       parts.push(h("p", { class: "note" }, "* Demand is an upper-bound estimate (see Reading the numbers)."));
-      el.replaceChildren(h("div", { class: "card", style: { marginTop: "8px" } }, ...parts));
+      el.replaceChildren(h("div", { class: "card mt-8" }, ...parts));
     } catch (e) { el.replaceChildren(errorBox(e)); }
   }
 
   function paintSide() {
-    const followUrl = h("input", { type: "text", placeholder: "Paste a YouTube channel or video link", style: { width: "100%" } });
+    const followUrl = h("input", { type: "text", placeholder: "Paste a YouTube channel or video link", class: "w-full" });
     const msg = h("div", { class: "note" });
     const follow = async (e) => {
       e.preventDefault(); msg.textContent = "Looking up the channel…";
@@ -5429,24 +6325,24 @@ route("guides", "Gold Guides", async () => {
     const f = data.feed;
     side.replaceChildren(
       card(["Channels you follow", info("Gold Intel checks each followed channel's public YouTube feed every few hours and adds new WoW Forever gold videos here, marked “New · not reviewed”. Only the title, link, date and a short excerpt of the description are kept.")],
-        h("form", { onsubmit: follow }, followUrl, h("div", { class: "row", style: { marginTop: "6px", gap: "6px" } }, h("button", { class: "primary" }, "Follow"),
+        h("form", { onsubmit: follow }, followUrl, h("div", { class: "row mt-6 gap-6" }, h("button", { class: "primary" }, "Follow"),
           h("button", { type: "button", onclick: async () => { try { await post("/api/guides/refresh", {}); toast("Checking for new videos…"); setTimeout(load, 8000); } catch (e) { toast(e.message); } } }, "Check now"))), msg,
-        ...followed.map((s) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "4px 0", gap: "6px" } },
-          h("span", { title: s.last_error || "" }, s.name, s.last_error ? h("span", { class: "pill bad", style: { marginLeft: "6px" } }, "error") : null),
+        ...followed.map((s) => h("div", { class: "row between my-4 gap-6" },
+          h("span", { title: s.last_error || "" }, s.name, s.last_error ? h("span", { class: "pill bad ml-6" }, "error") : null),
           h("button", { onclick: () => toggle(s, false) }, "Unfollow"))),
         f ? h("p", { class: "note" }, `Last check ${age(f.at)}: ${f.added} new video(s) from ${f.channels_checked} channel(s)${f.search_enabled ? ` and ${f.searches} YouTube search(es)` : ""}.`) : h("p", { class: "note" }, "First check runs about a minute after Gold Intel starts."),
         f && !f.search_enabled ? h("p", { class: "note" }, "Optional: add a free YouTube Data API key in Settings → API keys to also search all of YouTube for new WoW Forever gold videos.") : null),
       suggested.length ? card(["Suggested channels", info("Found by YouTube search; not followed until you choose.")],
-        ...suggested.slice(0, 15).map((s) => h("div", { class: "row", style: { justifyContent: "space-between", margin: "4px 0" } }, h("a", { href: s.url, target: "_blank" }, s.name), h("button", { onclick: () => toggle(s, true) }, "Follow")))) : null,
+        ...suggested.slice(0, 15).map((s) => h("div", { class: "row between my-4" }, h("a", { href: s.url, target: "_blank" }, s.name), h("button", { onclick: () => toggle(s, true) }, "Follow")))) : null,
       card(["Add a guide yourself"], addLinkForm()),
       h("p", { class: "note" }, data.about || ""));
   }
 
   function addLinkForm() {
-    const url = h("input", { type: "text", placeholder: "https://… (video or article)", style: { width: "100%" } });
-    const title = h("input", { type: "text", placeholder: "Title (optional)", style: { width: "100%", marginTop: "6px" } });
+    const url = h("input", { type: "text", placeholder: "https://… (video or article)", class: "w-full" });
+    const title = h("input", { type: "text", placeholder: "Title (optional)", class: "w-full mt-6" });
     return h("form", { onsubmit: async (e) => { e.preventDefault(); try { const g = await post("/api/guides/link", { url: url.value, title: title.value }); url.value = title.value = ""; toast(g.already ? `Already in your guides: “${g.title}” (it's in Saved).` : "Added to Saved."); load(); } catch (err) { toast(err.message); } } },
-      url, title, h("button", { class: "primary", style: { marginTop: "6px" } }, "Add"));
+      url, title, h("button", { class: "primary mt-6" }, "Add"));
   }
 
   [cat, stateSel, charSel].forEach((x) => x.addEventListener("change", load));
@@ -5464,7 +6360,7 @@ function aiCard(settings) {
   const prov = h("select", {}, [["none", "None (rule-based answers)"], ["ollama", "Ollama (free, runs on this computer)"],
     ["anthropic", "Claude (Anthropic API key)"], ["openai", "OpenAI-compatible (API key)"]]
     .map(([v, l]) => h("option", { value: v, selected: v === cfg.provider }, l)));
-  const model = h("input", { type: "text", list: "ollama-models", placeholder: "qwen3:8b", value: cfg.model || "", style: { width: "200px" } });
+  const model = h("input", { type: "text", list: "ollama-models", placeholder: "qwen3:8b", value: cfg.model || "", class: "w-200" });
   const list = h("datalist", { id: "ollama-models" });
   const status = h("div", { class: "note" }, "Checking…");
   async function check() {
@@ -5497,7 +6393,7 @@ function aiCard(settings) {
         ok: () => { paintPrivacy(); check(); }, set: (x) => paintPrivacy(x || { ...p }), reload: () => api("/api/privacy") }) });
     priv.replaceChildren(
       h("p", {}, p.disclosure),
-      h("label", { style: { display: "flex", gap: "6px", alignItems: "center" } }, allow,
+      h("label", { class: "flex gap-6 ai-c" }, allow,
         p.cloud_llm_forced_off ? "Cloud AI providers are turned off on this computer (GOLDINTEL_NO_CLOUD_LLM=1)" : "Allow cloud AI providers (Claude, OpenAI-compatible services)"),
       p.stored_player_names ? h("p", {}, `${p.stored_player_names} auction mail(s) from older versions still hold other players' names. `,
         h("button", { type: "button", onclick: () => saveControl(() => post("/api/privacy/purge-names", {}), { what: "forget names",
@@ -5527,7 +6423,7 @@ function addonDataCard() {
     const msg = h("span", { class: "note" });
     const counts = st.markets ? Object.entries(st.markets).map(([k, n]) => `${k[0].toUpperCase() + k.slice(1)} ${n.toLocaleString()}`).join(" · ") : "";
     body.replaceChildren(
-      h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+      h("div", { class: "row gap-8 ai-c wrap" },
         st.state === "ok" ? h("span", { class: "pill ok" }, "written") : st.state === "error" ? h("span", { class: "pill bad" }, "problem")
           : h("span", { class: "pill warn" }, st.state === "no_addon" ? "addon not found" : "not written yet"),
         st.written_at ? h("span", {}, "Updated ", age(st.written_at), counts ? ` · items: ${counts}` : "") : null,
@@ -5568,7 +6464,7 @@ function appUpdateCard() {
     const res = u.last_result;
     if (u.state && !updState) updState = u.state;
     body.replaceChildren(
-      h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+      h("div", { class: "row gap-8 ai-c wrap" },
         h("span", {}, mac ? `Version ${u.current || "?"}${u.addon_version ? ` · addon ${u.addon_version}` : ""}` : `Installed: ${u.current}`),
         u.newer ? h("span", { class: "pill warn" }, mac ? `${u.behind} update${u.behind === 1 ? "" : "s"} available` : `${u.latest} available`) : u.latest ? h("span", { class: "pill ok" }, "up to date") : null,
         u.newer ? h("button", { class: "primary", onclick: () => installAppUpdate(u.latest, u) }, "Update now") : null,
@@ -5579,17 +6475,17 @@ function appUpdateCard() {
       res && res.state === "rolled_back" ? h("div", { class: "flag sev-warn" }, `The last update was undone ${age(res.at)}: ${res.reason}. Gold Intel went back to the version you had (${res.to.slice(0, 7)}).`) : null,
       res && res.state === "rollback_failed" ? h("div", { class: "flag sev-danger" }, `The last update failed and couldn't be undone automatically (${res.error}). Ask for help.`) : null,
       mac && u.auto_notice ? h("div", { class: "flag sev-warn" }, "Automatic updates are now OFF by default, for safety: updates install only when you click Update now. Tick the box below if you want them to install by themselves again (only while Gold Intel is idle).") : null,
-      mac ? h("label", { class: "row", style: { gap: "6px", alignItems: "center", marginTop: "6px" } },
+      mac ? h("label", { class: "row gap-6 ai-c mt-6" },
         h("input", { type: "checkbox", checked: !!u.auto, onchange: async (e) => { try { load(await post("/api/app-update/auto", { on: e.target.checked })); } catch (err) { msg.textContent = err.message; } } }),
         `Install updates by themselves when Gold Intel is idle (dashboard not used for ${u.auto_idle_min || 15} minutes; database backed up first; then type /reload in WoW)`) : null,
-      mac ? h("label", { class: "row", style: { gap: "6px", alignItems: "center", marginTop: "6px" } }, "Updates from ",
+      mac ? h("label", { class: "row gap-6 ai-c mt-6" }, "Updates from ",
         h("select", { onchange: async (e) => { try { load(await post("/api/app-update/channel", { channel: e.target.value })); } catch (err) { msg.textContent = err.message; } } },
           h("option", { value: "release", selected: u.channel !== "branch" }, "releases only (tags like v1.2.3)"),
           h("option", { value: "branch", selected: u.channel === "branch" }, `every change on ${u.branch || "the tracked branch"} (testers)`)),
         u.require_signed ? h("span", { class: "pill ok" }, "signed only") : null) : null,
       mac && u.info ? h("div", { class: "sub" }, u.info) : null,
-      u.dirty ? h("p", { class: "note", style: { color: "var(--warn)" } }, "Some Gold Intel files were changed by hand, so an update could stop with an error. Undo those changes, or ask for help.") : null,
-      u.newer && u.notes ? h("pre", { class: "note", style: { whiteSpace: "pre-wrap" } }, u.notes) : null);
+      u.dirty ? h("p", { class: "note warn" }, "Some Gold Intel files were changed by hand, so an update could stop with an error. Undo those changes, or ask for help.") : null,
+      u.newer && u.notes ? h("pre", { class: "note ws-pre" }, u.notes) : null);
   }
   load();
   return box;
@@ -5600,7 +6496,7 @@ function hubCard() {
   async function load(result) {
     let st;
     try { st = await api("/api/hub"); } catch (e) { body.replaceChildren(errorBox(e)); return; }
-    const input = h("input", { type: "text", value: st.repo || "", placeholder: "owner/name, e.g. jjansendev/Gold-Intel-Database", style: { width: "320px" }, disabled: st.from_env });
+    const input = h("input", { type: "text", value: st.repo || "", placeholder: "owner/name, e.g. jjansendev/Gold-Intel-Database", class: "w-320", disabled: st.from_env });
     const msg = h("span", { class: "note" });
     const last = st.last || {};
     // the shared data is "old" when the repo's newest snapshots are over 2 h old, even if the last check worked
@@ -5623,7 +6519,7 @@ function hubCard() {
       : last.state === "error" ? [h("div", { class: "note" }, last.error, " (", age(last.at), ")")] : [];
     body.replaceChildren(
       stale ? h("div", { class: "note warn" }, `The shared data is ${age(last.manifest_at).replace(" ago", "")} old (over 2 h): the repo's last run is late. Prices on every page are from then; Check now looks again.`) : null,
-      h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } }, pill, input,
+      h("div", { class: "row gap-8 ai-c wrap" }, pill, input,
         h("button", { class: "primary", disabled: st.from_env, onclick: async () => {
           // a different repo is trusted for every price, item name and recipe: say so and ask first
           const repo = input.value.trim(), payload = { repo, enabled: true, sync_now: true };
@@ -5638,7 +6534,7 @@ function hubCard() {
       ...info1,
       result && result.state === "ok" ? h("div", { class: "note" }, `Imported ${result.new_files} new snapshot(s).`) : null,
       hubHousesLine(st, act),
-      st.enabled && st.repo && st.default_repo && st.repo !== st.default_repo ? h("div", { class: "note", style: { color: "var(--warn)" } }, `Not the default data repo: prices and recipes come from ${st.repo}.`) : null,
+      st.enabled && st.repo && st.default_repo && st.repo !== st.default_repo ? h("div", { class: "note warn" }, `Not the default data repo: prices and recipes come from ${st.repo}.`) : null,
       h("p", { class: "note" }, "Every Blizzard auction house, every hour, with no API keys: a GitHub Action fetches the snapshots into a public repo and Gold Intel downloads the new ones every 15 minutes. ",
         st.local_keys ? "You also have Blizzard keys saved: while the data repo is current, the local hourly Blizzard sync is skipped so the same data isn't fetched twice; it takes over if the repo goes stale for 2 hours. " : "",
         st.from_env ? "Set by GOLDINTEL_HUB in settings.env. " : "",
@@ -5660,7 +6556,7 @@ function sharedSalesCard() {
       msg.textContent = text;
       try { await post("/api/shared-sales", payload); await load(); } catch (e) { msg.textContent = e.message; }
     };
-    const url = h("input", { type: "text", value: st.url || "", placeholder: "https://goldintel-shared.<you>.workers.dev", style: { width: "340px" }, disabled: st.url_from_env });
+    const url = h("input", { type: "text", value: st.url || "", placeholder: "https://goldintel-shared.<you>.workers.dev", class: "w-340", disabled: st.url_from_env });
     const share = h("input", { type: "checkbox", checked: st.share, disabled: !st.url });
     const use = h("input", { type: "checkbox", checked: st.use });
     const sc = st.scans || {}, scLast = sc.last || {}, scUp = scLast.upload || {};
@@ -5680,12 +6576,12 @@ function sharedSalesCard() {
       : last.at ? h("span", { class: "pill ok" }, "working") : h("span", { class: "pill warn" }, "waiting");
     const preview = h("div");
     body.replaceChildren(
-      h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } }, pill, url,
+      h("div", { class: "row gap-8 ai-c wrap" }, pill, url,
         h("button", { class: "primary", disabled: st.url_from_env, onclick: () => act({ url: url.value.trim(), sync_now: true }, "Saving…") }, "Save"),
         st.url ? h("button", { onclick: () => act({ sync_now: true }, "Checking…") }, "Check now") : null, msg),
-      h("label", { class: "row", style: { gap: "6px", alignItems: "center" } }, share, `Share my sales (off by default · ${st.would_send} line(s) ready from the last ${st.days} days)`),
-      h("label", { class: "row", style: { gap: "6px", alignItems: "center" } }, shareScans, `Share my gap scans (off by default · scans taken ${sc.gap_min || 20}+ min after Blizzard's update · ${sc.would_send || 0} ready)`),
-      h("label", { class: "row", style: { gap: "6px", alignItems: "center" } }, use, "Use shared sales and gap scans (download what other players sold and saw)"),
+      h("label", { class: "row gap-6 ai-c" }, share, `Share my sales (off by default · ${st.would_send} line(s) ready from the last ${st.days} days)`),
+      h("label", { class: "row gap-6 ai-c" }, shareScans, `Share my gap scans (off by default · scans taken ${sc.gap_min || 20}+ min after Blizzard's update · ${sc.would_send || 0} ready)`),
+      h("label", { class: "row gap-6 ai-c" }, use, "Use shared sales and gap scans (download what other players sold and saw)"),
       scLast.at ? h("div", { class: "sub" }, "Gap scans: last check ", age(scLast.at),
         scUp.state === "ok" && scUp.sent ? ` · sent ${scUp.sent} scan(s)` : scUp.state === "error" ? ` · upload failed: ${scUp.error}` : "",
         ` · ${sc.rows || 0} item(s) from other players on file`, sc.newest_at ? ", newest " + age(sc.newest_at) : "") : null,
@@ -5693,7 +6589,7 @@ function sharedSalesCard() {
         up.state === "ok" && up.sent ? ` · sent ${up.sent} line(s), ${up.accepted || 0} accepted` : up.state === "error" ? ` · upload failed: ${up.error}` : "",
         down.state ? ` · ${st.rows} shared line(s) on file` : "",
         down.state === "error" || down.state === "partial" ? ` · download: ${Object.values(down.errors || {})[0] || down.error || "failed"}` : "") : null,
-      h("div", { class: "row", style: { gap: "8px" } },
+      h("div", { class: "row gap-8" },
         h("button", { onclick: async () => {
           try {
             const p = await api("/api/shared-sales/preview");
@@ -5734,7 +6630,7 @@ function mySalesCard(key) {
       return;
     }
     body.replaceChildren(
-      h("div", { class: "row", style: { gap: "24px", flexWrap: "wrap" } },
+      h("div", { class: "row gap-24 wrap" },
         h("div", {}, h("div", { class: "sub" }, "Sell-through"), h("div", { class: "kpi" }, pct(d.sell_through)),
           h("div", { class: "sub" }, `${d.sales} sold of ${d.auctions_ended} ended (${d.expired} expired, ${d.cancelled} cancelled)`)),
         h("div", {}, h("div", { class: "sub" }, "Average sale price"), h("div", { class: "kpi" }, money(d.avg_sale_unit)),
@@ -5773,7 +6669,7 @@ function calibrationCard() {
       h("div", { class: "sub" }, `Share of sales: measured for ${d.shares.items} item/house pair(s), in use for ${d.shares.used} (needs ${th.min_share_auctions}+ auctions and ${th.min_share_listed_h}+ h listed in ${th.share_window_days} days); everything else uses ${pct(th.default_share)}.`),
       d.confusion.length ? table([{ key: "snap_class", label: "Classifier said", render: (r) => VERDICT_LABEL[r.snap_class] || r.snap_class },
         { key: "outcome", label: "What really happened", render: (r) => r.outcome || "not known yet" }, { key: "n", label: "Auctions", num: true }], d.confusion, { id: "calibconf" }) : null,
-      h("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+      h("div", { class: "row gap-8 ai-c" },
         h("button", { onclick: async () => { msg.textContent = "Recomputing…"; try { await post("/api/calibration/refresh", {}); load("Recomputed."); } catch (e) { msg.textContent = e.message; } } }, "Recompute now"),
         d.last ? h("span", { class: "sub" }, "last run ", age(d.last.at)) : null, msg),
       d.history ? h("p", { class: "note" }, d.history.note + " " + d.history.shares_note) : null,
@@ -5793,7 +6689,7 @@ function ownSyncCard() {
     const last = d.last || {};
     const act = async (payload, text) => { msg.textContent = text; try { await post("/api/own-sync", payload); load(payload.run_now ? "Started: it runs in the background." : "Saved."); } catch (e) { msg.textContent = e.message; } };
     body.replaceChildren(
-      h("div", { class: "row", style: { gap: "8px", alignItems: "center", flexWrap: "wrap" } },
+      h("div", { class: "row gap-8 ai-c wrap" },
         h("span", { class: "pill " + pill[0] }, pill[1]),
         h("label", {}, h("input", { type: "checkbox", checked: d.enabled, onchange: (e) => act({ enabled: e.target.checked }, "Saving…") }), " Fetch my houses myself when the shared data is over ", String(d.stale_after_min), " min old"),
         d.enabled && d.has_keys ? h("button", { onclick: () => act({ run_now: true }, "Starting…") }, "Run now") : null, msg),
@@ -5842,7 +6738,7 @@ function keysCard() {
         } catch (e) { msg.textContent = e.message; }
       }
       return h("div", { class: "row", style: { gap: "8px", margin: "6px 0", alignItems: "center", flexWrap: "wrap" } },
-        h("span", { style: { width: "220px" } }, k.label),
+        h("span", { class: "w-220" }, k.label),
         h("span", { class: "pill " + (k.set ? "ok" : "") }, k.set ? `set · ${k.source}` : "not set"),
         input,
         h("button", { class: "primary", onclick: () => input.value.trim() && save(input.value.trim()) }, "Save"),
@@ -5901,7 +6797,7 @@ function backfillCard(st) {
     : [h("div", { class: "sub" }, "No backfill has run yet. It starts about 20 seconds after the app starts, then hourly.")];
   return card(["Price history from auctionhouse.fyi", info("Fetches 7 days of daily history and the latest price for items seen in your markets, busiest first, at about 48 requests/minute (their anonymous limit is 60). Your own scans always win for any day.")],
     ...body,
-    h("div", { class: "row", style: { marginTop: "8px" } }, h("button", { onclick: async () => {
+    h("div", { class: "row mt-8" }, h("button", { onclick: async () => {
       try { await post("/api/backfill/ahfyi", {}); msg.textContent = "Started. Progress updates here; tools refresh automatically as history arrives."; }
       catch (e) { msg.textContent = e.message; } } }, "Fetch history now")), msg);
 }
@@ -5910,15 +6806,15 @@ function backfillCard(st) {
 // enough disenchants of it (blended with typical below that). Every disenchant value follows it, in game too.
 function deRatesCard(settings) {
   const on = h("input", { type: "checkbox", checked: settings["de.my_rates"] !== false });
-  const minN = h("input", { type: "number", min: 5, max: 500, value: settings["de.min_n"] ?? 20, style: { width: "70px" } });
+  const minN = h("input", { type: "number", min: 5, max: 500, value: settings["de.min_n"] ?? 20, class: "w-70" });
   const m = h("span", { class: "note" });
   const save = (body, what, set, prev, key) => saveControl(() => post("/api/settings", body), { what, ok: () => { m.textContent = "Saved. The game gets it with the next data file."; },
     set, prev, reload: async () => (await api("/api/settings"))[key] });
   on.addEventListener("change", () => save({ "de.my_rates": on.checked }, "Use my disenchant rates", (v) => { on.checked = v !== false; }, !on.checked, "de.my_rates"));
   minN.addEventListener("change", () => save({ "de.min_n": Math.round(+minN.value) || 20 }, "disenchants per band", (v) => { minN.value = v ?? 20; }, settings["de.min_n"], "de.min_n"));
   return card(["Disenchant rates", info("What an item disenchants into, everywhere (item tooltips, the Item page, the Disenchant finder, the Profession Planner, the game's tooltip and Item intel): per item band, your own rates from your recorded disenchants (Disenchant Tracker) once you have enough of that band; below that they're blended with typical (your weight n / (n + 20)); with none, or with this off, typical rates.")],
-    h("label", { class: "row", style: { gap: "6px", alignItems: "center" } }, on, "Use my disenchant rates"),
-    h("label", { class: "row", style: { gap: "6px", alignItems: "center", marginTop: "6px" } }, "Your rates alone from ", minN, " disenchants per band"), m,
+    h("label", { class: "row gap-6 ai-c" }, on, "Use my disenchant rates"),
+    h("label", { class: "row gap-6 ai-c mt-6" }, "Your rates alone from ", minN, " disenchants per band"), m,
     h("p", { class: "note" }, "Rates are averages over many disenchants: one disenchant can give more or less. See them per band on the ", h("a", { href: "#/detracker" }, "Disenchant Tracker"), "."));
 }
 route("settings", "Settings & Data", async () => {
@@ -5964,6 +6860,7 @@ route("settings", "Settings & Data", async () => {
       dataSourcesCard(st),
       card("Addon diagnostics", table([{ key: "check_name", label: "Feature" }, { key: "ok", label: "Status", render: (r) => r.ok ? h("span", { class: "pill ok" }, "available")
         : (String(r.detail || "").startsWith("optional") ? h("span", { class: "pill", title: "Older API used only as a fallback; not needed on this client" }, "fallback not needed") : h("span", { class: "pill bad" }, "unavailable")) }, { key: "detail", label: "Missing" }, { key: "client_build", label: "Client" }], st.diagnostics, { id: "diag", empty: "Import an addon export to see which game APIs your client supports." }))),
+    dbHealthCard(),
     h("div", { class: "grid g2" },
       dbCompactCard(), backupsCard(),
       card("Data quality", table([{ key: "kind", label: "Issue" }, { key: "n", label: "Count", num: true }], st.quality_issues, { id: "dq", empty: "No data-quality issues recorded." }),

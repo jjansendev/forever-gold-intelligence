@@ -38,6 +38,7 @@ local function label()
 end
 
 local function tooltip(self)
+  local C = ns.ui.C
   GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
   GameTooltip:AddLine("Gold Intel")
   local S = ns.scan
@@ -47,11 +48,11 @@ local function tooltip(self)
   local cd = ns.scanCooldown()
   GameTooltip:AddLine(cd > 0 and string.format("Next full scan possible in %dm %ds", math.floor(cd / 60), cd % 60)
     or "Full scan available", 1, 1, 1)
-  if S.message and S.message ~= "" then GameTooltip:AddLine(S.message, 0.8, 0.8, 0.8, true) end
+  if S.message and S.message ~= "" then GameTooltip:AddLine(S.message, C.muted[1], C.muted[2], C.muted[3], true) end
   GameTooltip:AddLine(" ")
-  GameTooltip:AddLine("Left-click: scan now (one press, one scan)", 0.6, 0.8, 1)
+  GameTooltip:AddLine("Left-click: scan now (one press, one scan)", C.info[1], C.info[2], C.info[3])
   GameTooltip:AddLine("Right-click: tell me when a scan is available as the AH opens: " ..
-    (GoldIntelDB.settings.autoScan and "|cff40ff40on|r" or "|cffff6060off|r"), 0.6, 0.8, 1)
+    (GoldIntelDB.settings.autoScan and (ns.col("good") .. "on|r") or (ns.col("bad") .. "off|r")), C.info[1], C.info[2], C.info[3])
   GameTooltip:Show()
 end
 

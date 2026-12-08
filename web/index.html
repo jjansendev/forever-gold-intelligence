@@ -8,60 +8,30 @@
 </head>
 <body>
 <div id="sample-banner" hidden>SAMPLE DATA — development database with synthetic values. Not real market data.</div>
-<div class="shell">
+<div class="shell" id="shell">
+  <!-- the sidebar's entries are built by app.js from NAV (one list for the links, the tabs and the old addresses) -->
   <nav id="nav" aria-label="Pages">
-    <div class="brand"><span class="coin"></span>Gold Intel<small>WoW: Forever</small></div>
-    <button id="nav-toggle" class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
-    <a href="#/opportunities">Opportunities</a>
-    <a href="#/overview">Overview</a>
-    <a href="#/alerts">Alerts</a>
-    <a href="#/cart">Cart</a>
-    <div class="nav-sec">Market</div>
-    <a href="#/auction">Auction House</a>
-    <a href="#/intel">Market Intelligence</a>
-    <a href="#/scorecard">Signal Scorecard</a>
-    <div class="nav-sec">Flip &amp; trade</div>
-    <a href="#/flips">Flipping</a>
-    <a href="#/cross">Neutral ⇄ Faction</a>
-    <a href="#/tracker">Flip Tracker</a>
-    <a href="#/crafttracker">Craft Tracker</a>
-    <a href="#/detracker">Disenchant Tracker</a>
-    <a href="#/swing">Swing Trades</a>
-    <a href="#/vendorflips">Vendor Flips</a>
-    <a href="#/sharedsales">Shared Sales</a>
-    <a href="#/events">Content Events</a>
-    <a href="#/posting">Posting &amp; Sniper</a>
-    <div class="nav-sec">Craft &amp; farm</div>
-    <a href="#/crafting">Crafting Profits</a>
-    <a href="#/planner">Profession Planner</a>
-    <a href="#/shuffles">Profession Shuffles</a>
-    <a href="#/disenchant">Disenchanting</a>
-    <a href="#/shopping">Shopping List</a>
-    <a href="#/farming">Farming Rankings</a>
-    <a href="#/routes">Farming Routes</a>
-    <div class="nav-sec">You</div>
-    <a href="#/ledger">Gold Ledger</a>
-    <a href="#/portfolio">Investment Portfolio</a>
-    <a href="#/myauctions">My Auctions</a>
-    <a href="#/myitems">My Items</a>
-    <a href="#/stockhealth">Inventory Health</a>
-    <a href="#/upgrades">Upgrades for you</a>
-    <a href="#/characters">Characters</a>
-    <div class="nav-sec">Help &amp; setup</div>
-    <a href="#/guides">Gold Guides</a>
-    <a href="#/advisor">AI Advisor</a>
-    <a href="#/settings">Settings</a>
+    <a class="brand" href="#/desk" title="Gold Intel: Trading Desk"><span class="coin" aria-hidden="true"></span><span class="brand-text">Gold Intel<small>WoW: Forever</small></span></a>
+    <div id="nav-list"></div>
     <div class="nav-foot" id="nav-foot"></div>
+    <button id="nav-collapse" type="button" aria-pressed="false" title="Collapse the sidebar to icons"></button>
   </nav>
   <main>
     <header class="topbar">
-      <h1 id="page-title" tabindex="-1">Overview</h1>
+      <button id="nav-toggle" class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+      <div class="finder"><input id="finder" type="search" placeholder="Find an item…  ( / )" autocomplete="off" aria-label="Find an item"><div id="finder-list" class="finder-list" hidden></div></div>
       <div class="topbar-right">
-        <div class="finder"><input id="finder" type="search" placeholder="Find an item…  ( / )" autocomplete="off" aria-label="Find an item"><div id="finder-list" class="finder-list" hidden></div></div>
-        <label>Market <select id="market-select"></select></label>
-        <span id="freshness" class="pill"></span>
+        <label><span class="house-label">House</span> <select id="market-select" aria-label="Auction house"></select></label>
+        <span id="freshness"></span>
+        <a id="top-alerts" class="icon-btn" href="#/alerts" aria-label="Alerts" title="Alerts"></a>
+        <a id="top-settings" class="icon-btn" href="#/settings" aria-label="Settings" title="Settings"></a>
       </div>
     </header>
+    <div id="desk-strip" class="desk-strip" role="group" aria-label="Your gold at a glance"></div>
+    <div class="page-head">
+      <h1 id="page-title" tabindex="-1">Trading Desk</h1>
+      <div id="page-tabs" class="page-tabs" role="navigation" aria-label="Sections of this page"></div>
+    </div>
     <section id="view" aria-labelledby="page-title"></section>
   </main>
 </div>

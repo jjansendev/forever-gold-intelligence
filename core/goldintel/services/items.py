@@ -15,7 +15,9 @@ from ._common import ServicesPart, _potential, shared
 class ItemsMixin(ServicesPart):
     # ── items ───────────────────────────────────────────────────────────────
     @shared
-    def search_items(self, market_id: str, q: str = "", limit: int = 100) -> list[dict]:
+    def search_items(self, market_id: str, q: str = "", limit: int = 100, offset: int = 0) -> list[dict]:
+        """Items of a house, most listed first. `offset` pages through them (the Market Scanner loads the next
+        `limit` rows on request): same order every time (ties by item key)."""
         today = epoch_day(self.clock())
         rows = self.repo.query(
             """SELECT p.item_key, p.market_value, p.units_listed, p.day, p.confidence, i.name, i.quality
@@ -23,8 +25,8 @@ class ItemsMixin(ServicesPart):
                WHERE p.market_id=? AND p.day=(SELECT MAX(day) FROM price_daily x WHERE x.market_id=p.market_id
                                                AND x.item_key=p.item_key)
                  AND (?='' OR i.name LIKE ? OR p.item_key=?)
-               ORDER BY p.units_listed DESC LIMIT ?""",
-            (market_id, q, f"%{q}%", q, int(limit)))
+               ORDER BY p.units_listed DESC, p.item_key LIMIT ? OFFSET ?""",
+            (market_id, q, f"%{q}%", q, int(limit), max(0, int(offset or 0))))
         out = []
         from ..market.prefetch import scope as _prefetch
         with _prefetch(self.repo, market_id, [r["item_key"] for r in rows], self.clock()):     # GB-050

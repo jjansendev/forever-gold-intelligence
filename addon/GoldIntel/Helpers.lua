@@ -35,7 +35,7 @@ function ns.checkNeutralReminder()
   local msg = age and ("Neutral AH prices are " .. ns.ago(age):gsub(" ago", " old") .. ": scan here to refresh Neutral/faction flips.")
               or "No Neutral AH prices yet: scan here so Gold Intel can find Neutral/faction flips."
   ns.print(msg)
-  if UIErrorsFrame then UIErrorsFrame:AddMessage("Gold Intel: " .. msg, 0.83, 0.69, 0.22) end
+  if UIErrorsFrame then UIErrorsFrame:AddMessage("Gold Intel: " .. msg, ns.ui.C.gold[1], ns.ui.C.gold[2], ns.ui.C.gold[3]) end
   return true
 end
 

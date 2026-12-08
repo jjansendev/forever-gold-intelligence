@@ -93,6 +93,10 @@ function Obj:GetWordWrap() return self._wrap end
 -- scale, resizing, mouse wheel (the client's frame API; MOCK.noResizeBounds: an older client with
 -- SetMinResize / SetMaxResize only)
 function Obj:SetColorTexture(r, g, b, a) self._color = { r, g, b, a or 1 } end
+-- a font string's colour (the client's FontString:SetTextColor / GetTextColor): remembered so tests can
+-- check what a status is drawn in
+function Obj:SetTextColor(r, g, b, a) self._textColor = { r, g, b, a or 1 } end
+function Obj:GetTextColor() local c = rawget(self, "_textColor") or { 1, 1, 1, 1 }; return c[1], c[2], c[3], c[4] end
 function Obj:SetScale(s) self._scale = s end
 function Obj:GetScale() return rawget(self, "_scale") or 1 end
 function Obj:GetEffectiveScale()

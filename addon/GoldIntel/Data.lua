@@ -448,7 +448,8 @@ local function shortAge(sec)
   return math.floor(sec / 86400) .. "d"
 end
 ns.shortAge = shortAge
-D.BADGE_GOOD, D.BADGE_WARN, D.BADGE_BAD = "|cff40c040", "|cffffb000", "|cffff5050"
+-- the badge's colour codes: the palette's good / warn / bad, set by Style.lua (it loads after this file)
+D.BADGE_GOOD, D.BADGE_WARN, D.BADGE_BAD = "|cffffffff", "|cffffffff", "|cffffffff"
 -- t: { conf (0-1), age (s), basis, vd } -> text (with colour codes), plain text, colour code
 function ns.trustBadge(t)
   if not t then return "", "", nil end
@@ -745,6 +746,7 @@ function ns.money(c)
   if neg then c = -c end
   local g, s, cc = math.floor(c / 10000), math.floor(c / 100) % 100, c % 100
   local parts = {}
+  -- the game's coin colours (gold, silver, copper), not the palette
   if g > 0 then table.insert(parts, "|cffffd700" .. g .. "g|r") end
   if s > 0 then table.insert(parts, "|cffc7c7cf" .. s .. "s|r") end
   if cc > 0 or #parts == 0 then table.insert(parts, "|cffeda55f" .. cc .. "c|r") end
@@ -842,12 +844,12 @@ function ns.receiptText()
     ns.ago(ns.now() - D.fileTime(r.t)), tonumber(r.scans) or 0, tonumber(r.rows) or 0, tonumber(r.mail) or 0)
   if D.skew then s = s .. D.clockNote() end
   if (tonumber(r.skipped) or 0) > 0 then
-    s = s .. string.format(", |cffff8040%d scan(s) not imported (kept here)|r", r.skipped)
+    s = s .. string.format(", " .. ns.col("warn") .. "%d scan(s) not imported (kept here)|r", r.skipped)
   end
-  if r.ok == 0 then s = s .. " |cffff8040- incomplete, nothing was cleaned up|r" end
+  if r.ok == 0 then s = s .. " " .. ns.col("warn") .. "- incomplete, nothing was cleaned up|r" end
   local cart = tonumber(r.cart) or 0
   if cart > 0 then          -- GB-026: the game said "Added ... to your cart"; the app's cart was full
-    s = s .. string.format(", |cffff8040%d cart line(s) not added: the app's cart is full|r", cart)
+    s = s .. string.format(", " .. ns.col("warn") .. "%d cart line(s) not added: the app's cart is full|r", cart)
   end
   if type(r.msg) == "string" and r.msg ~= "" then s = s .. "\n  " .. r.msg end
   return s

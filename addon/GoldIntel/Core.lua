@@ -4,7 +4,7 @@
 -- press, one per press (Press.lua); nothing runs on a timer.
 local ADDON, ns = ...
 ns.ADDON = ADDON          -- the addon's folder name as WoW loaded it (GB-087: never assume "GoldIntel")
-ns.VERSION = "0.17.2"
+ns.VERSION = "0.18.0"
 -- SavedVariables export schema (the app's importer reads 1, 2 and 3):
 --   2: mail records carry k (occurrence in one mailbox pass), owned-auction lines a unit price, and
 --      scans stay until the app acknowledged them.
@@ -49,8 +49,16 @@ function ns.keyEntropy()
   return h
 end
 
+-- A palette colour (Style.lua ui.C: "gold", "good", "bad", "warn", "muted", "info"...) as a chat colour
+-- code, for every file's chat lines, also the files loaded before Style.lua. Before the palette exists
+-- (a line printed while the addon is still loading) it is plain white.
+function ns.col(name)
+  local u = ns.ui
+  return (u and u.C[name]) and u.hex(u.C[name]) or "|cffffffff"
+end
+
 function ns.print(msg)
-  DEFAULT_CHAT_FRAME:AddMessage("|cffd4af37Gold Intel|r: " .. tostring(msg))
+  DEFAULT_CHAT_FRAME:AddMessage(ns.col("gold") .. "Gold Intel|r: " .. tostring(msg))
 end
 
 function ns.on(event, fn)
@@ -88,7 +96,7 @@ function ns.logError(where, err)
   local msg = tostring(err):gsub("^.-AddOns[/\\]GoldIntel[/\\]", "")
   if not ns.errorsSaid[msg] and ns.print then      -- one line per distinct error, wherever it came from
     ns.errorsSaid[msg] = true
-    ns.print("|cffff5050Error (" .. tostring(where) .. "):|r " .. msg:sub(1, 200) .. "  /gi errors lists them; a screenshot helps.")
+    ns.print(ns.col("bad") .. "Error (" .. tostring(where) .. "):|r " .. msg:sub(1, 200) .. "  /gi errors lists them; a screenshot helps.")
   end
 end
 
