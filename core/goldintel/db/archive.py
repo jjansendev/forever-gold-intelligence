@@ -103,7 +103,9 @@ def append_member(path: Path, rows: list[tuple], *, header: tuple = COLUMNS) -> 
     from ..filemodes import private_file
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    # O_BINARY: without it Windows opens the descriptor in text mode and turns every 0x0A byte of the
+    # compressed data into 0x0D 0x0A, which destroys the archive (found by the Windows build, 0.18.0)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
     try:
         size = os.fstat(fd).st_size
         if size == 0:

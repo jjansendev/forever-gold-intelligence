@@ -52,8 +52,9 @@ def test_prune_archives_own_scans_first_and_deletes_them_after(tmp_path):
     assert repo.one("SELECT COUNT(*) n FROM auction_observation WHERE source='blizzard_api'")["n"] == 1
     d = tmp_path / "gi-archive"
     files = sorted(d.glob("raw-*.csv.gz"))
-    assert files and all(stat.S_IMODE(f.stat().st_mode) == 0o600 for f in files)
-    if os.name == "posix":
+    assert files
+    if os.name == "posix":                      # Windows has no owner-only mode bits; the user profile's ACL applies
+        assert all(stat.S_IMODE(f.stat().st_mode) == 0o600 for f in files)
         assert stat.S_IMODE(d.stat().st_mode) == 0o700
     got = [r for f in files for r in archive.read_archive(f)]
     assert len(got) == 6 and {r["source"] for r in got} == {"addon"}       # Blizzard snapshots are not archived
@@ -162,3 +163,16 @@ def test_in_memory_databases_prune_as_before():
     repo = _db(":memory:", now)
     maintenance.prune(repo, now, force=True)
     assert repo.one("SELECT COUNT(*) n FROM auction_observation WHERE source='addon'")["n"] == 3
+
+
+def test_the_archive_is_written_in_binary_mode(tmp_path):
+    """Every byte value survives (0x0A inside compressed data must not become 0x0D 0x0A on Windows), and the
+    descriptor is opened with O_BINARY where the platform has it."""
+    import inspect
+    assert 'getattr(os, "O_BINARY", 0)' in inspect.getsource(archive.append_member)
+    f = tmp_path / "raw-2026-01.csv.gz"
+    rows = [tuple(f"v{i}-{c}\n" if c == "auction_ref" else i for c in archive.COLUMNS) for i in range(400)]
+    archive.append_member(f, rows)
+    archive.append_member(f, rows[:7])
+    got = list(archive.read_archive(f))
+    assert len(got) == 407

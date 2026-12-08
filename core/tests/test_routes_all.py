@@ -142,6 +142,18 @@ class Dyn:
 # ── the table: (method, path or callable(env) -> path, query, body, expected status, check) ──────────
 # A check gets (result, env). Cases run in this order; POSTs build on earlier ones.
 M = {"market": HORDE}
+def _health_ok(r):
+    """Each part asserted on its own, so a failure says which (the Windows build once failed here unreadably)."""
+    assert r["journal_mode"] == "wal", r["journal_mode"]
+    assert r["plans"]["checked"] >= 20, r["plans"]
+    assert not r["plans"]["findings"], (r["sqlite"], r["plans"]["findings"])
+    assert "db_slow_query" in r["strict_tables"], (r["sqlite"], r["strict_tables"])
+    assert {a["id"] for a in r["advice"]} <= {"checkpoint", "compact", "analyze", "integrity", "plans"}, r["advice"]
+    assert r["archive"]["files"] == 0, r["archive"]
+    assert "tables" not in r
+    return True
+
+
 CASES = [
     # read pages
     ("GET", "/api/status", {}, None, 200, lambda r, e: r["default_market"] == HORDE),
@@ -241,11 +253,7 @@ CASES = [
     ("GET", "/api/settings", {}, None, 200, None),
     ("GET", "/api/db-compact", {}, None, 200,
      lambda r, e: r["requested"] is False and r["size_mb"] >= 0 and r["disk_free_mb"] is not None and "old_index" in r),
-    ("GET", "/api/db/health", {}, None, 200,
-     lambda r, e: r["journal_mode"] == "wal" and r["plans"]["checked"] >= 20 and not r["plans"]["findings"]
-     and "db_slow_query" in r["strict_tables"] and {a["id"] for a in r["advice"]} <= {"checkpoint", "compact", "analyze",
-                                                                                    "integrity", "plans"}
-     and r["archive"]["files"] == 0 and "tables" not in r),
+    ("GET", "/api/db/health", {}, None, 200, lambda r, e: _health_ok(r)),
     ("GET", "/api/db/health", {"full": "1"}, None, 200,
      lambda r, e: any(t["name"] == "auction_observation" for t in r["tables"]) and r["indexes"] and r["plans"]["all"]),
     ("GET", "/api/advisor/status", {}, None, 200, None),
