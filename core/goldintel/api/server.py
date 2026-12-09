@@ -2575,6 +2575,7 @@ def make_handler(app: App, token: str | None, local_only: bool = True, auth="aut
                     return self._send(401, json.dumps(localauth.UNAUTHORISED if auth is not None and not token
                                                       else {"error": "unauthorised"}).encode())
                 if not self._same_site(method):
+                    self._drain_refused(method)
                     return self._send(403, b'{"error":"cross-site request refused"}')
                 if path == "/api/csrf" and method == "GET":      # the dashboard's per-boot write token
                     return self._send(200, json.dumps({"token": httpguard.CSRF_TOKEN, "header": httpguard.CSRF_HEADER}).encode(),
@@ -2584,10 +2585,12 @@ def make_handler(app: App, token: str | None, local_only: bool = True, auth="aut
                 # browsers never send that header cross-site on their own.
                 if not self._bearer_client() and (method != "GET" or httpguard.sensitive_get(path, q)):
                     if method != "GET" and not httpguard.content_type_ok(path, self.headers):
+                        self._drain_refused(method)
                         return self._send(403, json.dumps({"error": "refused: send Content-Type: application/json"
                                                            + (" or application/octet-stream" if path in httpguard.RAW_BODY_ROUTES else ""),
                                                            "code": "content_type"}).encode())
                     if not httpguard.csrf_ok(self.headers):
+                        self._drain_refused(method)
                         return self._send(403, json.dumps({"error": "refused: missing or expired page token; reload the page",
                                                            "code": "csrf"}).encode())
                 if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():
@@ -2636,6 +2639,21 @@ def make_handler(app: App, token: str | None, local_only: bool = True, auth="aut
 
         def do_GET(self):  # noqa: N802
             self._handle("GET")
+
+        DRAIN_MAX = 65536
+
+        def _drain_refused(self, method: str) -> None:
+            """Read and discard a small body of a POST that is about to be refused, so the client receives
+            the 403 instead of a connection reset (closing a socket with unread data resets it on Windows).
+            Bounded: larger or unparsable bodies are left unread. The bytes are never used."""
+            if method == "GET":
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                if 0 < n <= self.DRAIN_MAX:
+                    self.rfile.read(n)
+            except (ValueError, OSError):
+                pass
 
         def do_POST(self):  # noqa: N802
             self._handle("POST")
