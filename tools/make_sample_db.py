@@ -48,9 +48,14 @@ def build(path: str, seed: int = 42) -> str:
                          source="sample", verification="unverified", updated_at=now)
     aid = 1
     live: dict[int, list[dict]] = {}
+    # Snapshot times: three per past UTC day (04:00, 12:00, 20:00 of that day) and three today in the 2 h before
+    # `now`, never before today's midnight. Daily rows are UTC days, so times taken relative to `now` alone put a
+    # past snapshot into the next day after 20:00 UTC and made the sample's numbers depend on the time of day
+    # (a borderline sample flip vanished between 20:00 and midnight UTC).
+    day0 = now // DAY * DAY
     for d in range(45, -1, -1):
         for hour in (0, 8, 16) if d else (0, 6, 12):
-            ts = now - d * DAY - (12 - hour) * HOUR if d else now - (12 - hour) * HOUR // 6
+            ts = day0 - d * DAY + (4 + hour) * HOUR if d else max(day0, now - (12 - hour) * HOUR // 6)
             auctions = []
             for iid, (_, _, base, _, _) in ITEMS.items():
                 drift = 1 + 0.15 * __import__("math").sin(d / 6 + iid % 7)
