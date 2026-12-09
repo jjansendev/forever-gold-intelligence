@@ -138,7 +138,7 @@ async function settle(page, ms = 90000) {   // a big database: the first Overvie
   } else console.log('shell: scanner has no rows in this database (side panel not exercised)');
   // an item's page: range buttons and the depth ladder
   await page.goto(BASE + '/#/' + ITEM); await settle(page);
-  check('item page: chart ranges and depth ladder', await page.evaluate(() => document.querySelectorAll('#view .seg button').length === 4 && !!document.querySelector('#view .ladder, #view .card .empty')));
+  check('item page: chart ranges and depth ladder', await page.evaluate(() => document.querySelectorAll('#view .seg button[data-range]').length === 4 && (!document.querySelector('#view svg.candles') || document.querySelectorAll('#view .seg button[data-v]').length === 8) && !!document.querySelector('#view .ladder, #view .card .empty')));
   // Settings: the database health panel and its three actions
   await page.goto(BASE + '/#/settings'); await settle(page);
   check('settings: database health panel', await page.evaluate(() => ['checkpoint', 'analyze', 'integrity'].every((d) => document.querySelector(`#view button[data-do="${d}"]`)) && !!document.querySelector('#view .stat-strip')));
