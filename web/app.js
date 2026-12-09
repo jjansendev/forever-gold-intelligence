@@ -661,6 +661,153 @@ function lineChart(series, opts = {}) {
     opts.bars ? h("span", {}, h("i", { class: "box", style: { background: "var(--text-2)" } }), opts.bars.name) : null);
   return h("div", { class: "chart-box" }, seg ? h("div", { class: "chart-head" }, h("span", { class: "sub m-0" }, opts.caption || ""), seg) : null, h("div", { class: "chart-area" }, plot, tip), legend);
 }
+// ── Hourly candles (market/hours.item_hourly) ──
+// The app stores ONE market value per hour (from complete Blizzard snapshots), not trades, so a candle is
+// built from consecutive hourly values: open = the value of the hour just before the candle (when that hour
+// has data, else the candle's first value), close = its last value, high / low = the highest / lowest value
+// among those. points = [[hour start ms, market value, units listed, snapshots]]; `every` = hours per candle
+// (1, 4 or 24), binned on the viewer's local clock. An hour without a snapshot adds nothing: gaps stay gaps.
+const HOUR_MS = 3600000;
+function hourlyCandles(points, every = 1, offsetOf = (t) => new Date(t).getTimezoneOffset() * 60000) {
+  const out = [];
+  let cur = null, prev = null;
+  for (const p of points || []) {
+    if (!p || !(p[1] > 0)) continue;
+    const off = offsetOf(p[0]), span = every * HOUR_MS;
+    const start = Math.floor((p[0] - off) / span) * span + off;
+    if (!cur || cur.t !== start) {
+      const linked = prev && p[0] - prev[0] === HOUR_MS;        // the hour right before has data: it is the open
+      cur = { t: start, span, o: linked ? prev[1] : p[1], h: p[1], l: p[1], c: p[1], units: p[2], n: 0, from: p[0], to: p[0], linked: !!linked };
+      if (linked) { cur.h = Math.max(cur.h, prev[1]); cur.l = Math.min(cur.l, prev[1]); }
+      out.push(cur);
+    }
+    cur.h = Math.max(cur.h, p[1]); cur.l = Math.min(cur.l, p[1]); cur.c = p[1]; cur.units = p[2]; cur.n += 1; cur.to = p[0];
+    prev = p;
+  }
+  return out;
+}
+const CANDLE_RANGES = [[1, "24h"], [3, "3d"], [7, "7d"], [14, "14d"], [31, "30d"]];
+const CANDLE_STEPS = [[1, "1h"], [4, "4h"], [24, "1d"]];
+// opts: id (remembers range and candle size), mini, height, label.
+function candleChart(points, opts = {}) {
+  points = (points || []).filter((p) => p && p[1] > 0);
+  if (points.length < 2) return h("div", { class: "empty" }, opts.empty || "Not enough hourly data to draw candles yet.");
+  const key = (k) => (opts.id ? `candle.${k}.${opts.id}` : null);
+  const pick = (k, list, dflt) => { const v = +((key(k) && store.get(key(k), null)) ?? dflt); return list.some((r) => r[0] === v) ? v : dflt; };
+  let range = pick("range", CANDLE_RANGES, opts.range || 3), every = pick("step", CANDLE_STEPS, opts.step || 1);
+  const NS = "http://www.w3.org/2000/svg";
+  const el = (t, a) => { const e = document.createElementNS(NS, t); for (const [k, v] of Object.entries(a || {})) if (v !== null && v !== undefined) e.setAttribute(k, v); return e; };
+  const plot = h("div", { class: "chart-plot" });
+  const tip = h("div", { class: "chart-tip", hidden: true, role: "status" });
+  const when = (t) => new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const dayOnly = (t) => new Date(t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  function draw() {
+    const last = points[points.length - 1][0], from = last - range * DAY_MS + HOUR_MS;
+    const cs = hourlyCandles(points, every).filter((c) => c.to >= from);
+    if (!cs.length) { plot.replaceChildren(h("div", { class: "empty" }, "No hourly data in this range.")); return; }
+    const W = Math.max(280, Math.round(plot.clientWidth || 0) || (opts.mini ? 360 : 800)), H = opts.height || (opts.mini ? 170 : 280), BAR_H = opts.mini ? 22 : 36;
+    const P = { l: 58, r: 12, t: 10, b: 22 + BAR_H };
+    const span = every * HOUR_MS;
+    const x0 = Math.min(from, cs[0].t), x1 = Math.max(last + HOUR_MS, cs[cs.length - 1].t + span);
+    let y0 = Math.min(...cs.map((c) => c.l)), y1 = Math.max(...cs.map((c) => c.h));
+    if (y0 === y1) { y0 -= 1; y1 += 1; }
+    const pad = (y1 - y0) * 0.06; y0 -= pad; y1 += pad;
+    const sx = (x) => P.l + ((x - x0) / Math.max(1, x1 - x0)) * (W - P.l - P.r);
+    const sy = (y) => H - P.b - ((y - y0) / (y1 - y0)) * (H - P.t - P.b);
+    const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart candles" + (opts.mini ? " mini" : ""), role: "img", tabindex: 0,
+      "aria-label": (opts.label || "Hourly price candles") + ` from ${when(cs[0].t)} to ${when(last)}, ${cs.length} candles. Arrow keys read the values.` });
+    const rows = opts.mini ? 2 : 4;
+    for (let i = 0; i <= rows; i++) {
+      const y = y0 + ((y1 - y0) * i) / rows;
+      svg.append(el("line", { x1: P.l, x2: W - P.r, y1: sy(y), y2: sy(y), class: "axis" }));
+      const t = el("text", { x: P.l - 6, y: sy(y) + 4, "text-anchor": "end" }); t.textContent = moneyText(Math.round(y)); svg.append(t);
+    }
+    for (const xv of (opts.mini ? [x0, x1] : [x0, (x0 + x1) / 2, x1])) {
+      const t = el("text", { x: sx(xv), y: H - 6, "text-anchor": xv === x0 ? "start" : xv === x1 ? "end" : "middle" });
+      t.textContent = range <= 1 ? new Date(xv).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : dayOnly(xv); svg.append(t);
+    }
+    const slotW = sx(x0 + span) - sx(x0), bw = Math.max(1, Math.min(14, slotW * 0.7));
+    const top = H - 22 - BAR_H + 4, maxU = Math.max(1, ...cs.map((c) => c.units || 0));
+    for (const c of cs) {
+      const cx = sx(c.t + span / 2), cls = c.c > c.o ? "up" : c.c < c.o ? "down" : "flat";
+      if (c.h > c.l) svg.append(el("line", { x1: cx, x2: cx, y1: sy(c.h), y2: sy(c.l), class: "wick " + cls }));
+      const yt = sy(Math.max(c.o, c.c)), bh = Math.max(1, sy(Math.min(c.o, c.c)) - yt);
+      // direction never depends on colour alone: a rise is a hollow body, a fall a filled one
+      svg.append(el("rect", { x: cx - bw / 2, y: yt, width: bw, height: bh, class: "body " + cls, "data-t": c.t }));
+      if (c.units) { const uh = Math.max(1, (c.units / maxU) * (BAR_H - 6)); svg.append(el("rect", { x: cx - bw / 2, y: top + (BAR_H - 6 - uh), width: bw, height: uh, class: "vol" })); }
+    }
+    const lastC = cs[cs.length - 1];
+    svg.append(el("line", { x1: P.l, x2: W - P.r, y1: sy(lastC.c), y2: sy(lastC.c), class: "last-price" }));
+    const cross = el("line", { y1: P.t, y2: H - 22, class: "cross", visibility: "hidden" });
+    svg.append(cross);
+    let at = -1;
+    const row = (l, v, cls) => h("div", { class: "tip-row" + (cls ? " " + cls : "") }, h("span", {}, l), h("b", {}, v));
+    const show = (i) => {
+      at = Math.max(0, Math.min(cs.length - 1, i));
+      const c = cs[at], vx = sx(c.t + span / 2), ch = c.o ? (c.c - c.o) / c.o : 0;
+      cross.setAttribute("x1", vx); cross.setAttribute("x2", vx); cross.setAttribute("visibility", "visible");
+      tip.replaceChildren(h("div", { class: "tip-x" }, every === 24 ? dayOnly(c.t) : `${when(c.t)} – ${new Date(c.t + span).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`),
+        row("Open", moneyText(c.o)), row("High", moneyText(c.h)), row("Low", moneyText(c.l)), row("Close", moneyText(c.c)),
+        row("Change", (ch > 0 ? "▲ +" : ch < 0 ? "▼ " : "") + (ch * 100).toFixed(1) + "%", ch > 0 ? "up" : ch < 0 ? "down" : ""),
+        row("Units listed", Number(c.units || 0).toLocaleString()),
+        every > 1 ? h("div", { class: "tip-row muted" }, h("span", {}, "hours with data"), h("span", {}, `${c.n} of ${every}`)) : null,
+        !c.linked ? h("div", { class: "tip-row muted" }, h("span", {}, "no data the hour before: opens at its first value")) : null);
+      tip.hidden = false;
+      const frac = vx / W;
+      tip.style.top = "8px";
+      if (frac > 0.55) { tip.style.left = ""; tip.style.right = `calc(${(1 - frac) * 100}% + 10px)`; } else { tip.style.right = ""; tip.style.left = `calc(${frac * 100}% + 10px)`; }
+    };
+    const hide = () => { cross.setAttribute("visibility", "hidden"); tip.hidden = true; at = -1; };
+    svg.addEventListener("mousemove", (e) => {
+      const r = svg.getBoundingClientRect();
+      if (!r.width) return;
+      const vx = ((e.clientX - r.left) / r.width) * W;
+      let best = 0, bd = Infinity;
+      for (let i = 0; i < cs.length; i++) { const d = Math.abs(sx(cs[i].t + span / 2) - vx); if (d < bd) { bd = d; best = i; } }
+      show(best);
+    });
+    svg.addEventListener("mouseleave", hide);
+    svg.addEventListener("blur", hide);
+    svg.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowLeft") { show(at < 0 ? cs.length - 1 : at - 1); e.preventDefault(); }
+      else if (e.key === "ArrowRight") { show(at < 0 ? 0 : at + 1); e.preventDefault(); }
+      else if (e.key === "Home") { show(0); e.preventDefault(); }
+      else if (e.key === "End") { show(cs.length - 1); e.preventDefault(); }
+      else if (e.key === "Escape") hide();
+    });
+    plot.replaceChildren(svg);
+    plot._show = show; plot._candles = cs;
+  }
+  const seg = (list, cur, k, label, set) => h("div", { class: "seg", role: "group", "aria-label": label }, list.map(([v, l]) => h("button", { type: "button", "data-v": v,
+    class: v === cur ? "on" : "", "aria-pressed": v === cur ? "true" : "false", onclick: (e) => {
+      set(v); if (key(k)) store.set(key(k), v);
+      for (const b of e.currentTarget.parentNode.children) { const on = +b.dataset.v === v; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on ? "true" : "false"); }
+      tip.hidden = true; draw();
+    } }, l)));
+  draw();
+  if (typeof ResizeObserver !== "undefined") {
+    let lastW = 0;
+    new ResizeObserver(() => { const w = Math.round(plot.clientWidth || 0); if (w && Math.abs(w - lastW) > 6) { lastW = w; tip.hidden = true; draw(); } }).observe(plot);
+  }
+  const legend = h("div", { class: "legend" },
+    h("span", {}, h("i", { class: "candle-key up" }), "rose (hollow)"), h("span", {}, h("i", { class: "candle-key down" }), "fell (filled)"),
+    h("span", {}, h("i", { class: "candle-key flat" }), "unchanged"),
+    h("span", {}, h("i", { class: "box", style: { background: "var(--text-2)" } }), "Units listed"),
+    h("span", {}, h("i", { class: "candle-key last" }), "latest value"));
+  return h("div", { class: "chart-box" },
+    h("div", { class: "chart-head" }, seg(CANDLE_STEPS, every, "step", "Candle size", (v) => { every = v; }), seg(CANDLE_RANGES, range, "range", "Time range", (v) => { range = v; })),
+    h("div", { class: "chart-area" }, plot, tip), legend);
+}
+// The item's hourly candles as a lazy card body: /api/items/{key}/hourly (31 days kept, read once).
+async function hourlyCandleBody(key, opts = {}) {
+  const d = await api("/api/items/" + encodeURIComponent(key) + "/hourly?" + mq("&days=31"));
+  if (!d.hours) return h("div", { class: "empty" }, "No hourly prices for this item yet. They are recorded from each complete Blizzard snapshot of this house, for items with 5+ units over 3+ listings, and kept for " + (d.keep_days || 31) + " days.");
+  return [candleChart(d.points, { id: opts.mini ? "side" : "item", mini: opts.mini, label: "Hourly price candles" }),
+    opts.mini ? null : h("div", { class: "kpi-trust" }, trustBadge(d.trust, { why: "Measured market values, not estimates. The confidence is the share of hours in the last 31 days that have a snapshot." })),
+    h("p", { class: "note" }, opts.mini ? "One market value per hour from Blizzard snapshots; open = the hour before."
+      : `${d.hours} hourly values from ${new Date(d.first_at).toLocaleString()} to ${new Date(d.last_at).toLocaleString()} (your time zone). ` +
+        "The app has one market value per hour (cheapest 15% of units, from complete Blizzard snapshots), not individual trades. So each candle opens at the value of the hour before it and closes at its last value; high and low are the highest and lowest hourly values in it. A 1h candle therefore has no wick. Hours without a snapshot are left empty.")];
+}
 // Signed horizontal bars: rows = [{ label, value (number), text? (node shown instead of the formatted value) }].
 // Gains grow right in the up colour, losses left in the down colour, from a shared zero line; the value is
 // printed with its sign, so the direction never depends on the colour.
@@ -1956,6 +2103,8 @@ function itemSidePanel(key, onClose) {
         !a.live && a.last_value ? h("div", { class: "sub" }, "Last seen at ", money(a.last_value), ` ${age(a.observed_at)}: stale, not what is listed now.`) : null,
         h("div", { class: "kpi-trust" }, trustBadge(a, { basis: a.live ? "live" : (a.hist_median_30d ? "median" : "none"), flags: a.live ? [] : ["stale"], quote: null }))),
       h("div", { class: "side-sec" }, h("h4", {}, "Price history (90 days)"), priceHistoryChart(d, { mini: true })),
+      (() => { const slot = h("div", {}, loading()); hourlyCandleBody(key, { mini: true }).then((k) => slot.replaceChildren(...[].concat(k).filter(Boolean))).catch((e) => slot.replaceChildren(errorBox(e)));
+        return h("div", { class: "side-sec" }, h("h4", {}, "Hourly candles"), slot); })(),
       statStrip([["30d median", a.hist_median_30d != null ? money(a.hist_median_30d) : null], ["7d trend", a.trends["7d"] != null ? trend(a.trends["7d"]) : null],
         [a.live ? "Listed" : "Listed (stale)", a.units != null ? staleNum(a.units, a) : null, "Units listed in the latest scan"],
         ["Sells/day", a.demand.units_per_day != null ? "~" + perDay(a.demand.units_per_day) : null, "Estimated units sold per day (the item's page shows the range)"],
@@ -2145,6 +2294,8 @@ route("item", "Item market analysis", async (key) => {
     card(["Price history (daily)" + (d.forecast ? " and forecast" : ""), info("The line is each day's market value; a day without data is a gap, not a zero. Thin bars: that day's lowest to highest listing. Grey bars underneath: units listed. Forecast: a Kalman filter fitted to this item's daily market values (model chosen per item). Dashed line = expected value, shaded = 80% range. An estimate, not a guarantee.")],
       priceHistoryChart(d),
       d.forecast ? forecastNote(d.forecast) : null),
+    lazyCard(["Hourly candles", info("Hour-by-hour price candles from complete Blizzard snapshots of this house (last 31 days). Pick the candle size (1 hour, 4 hours, 1 day) and the range. Hollow = the price rose over the candle, filled = it fell. Grey bars: units listed. Measured values, not a forecast.")],
+      () => hourlyCandleBody(key)),
     (d.houses || []).length > 1 ? card(["At every house", info("This item at each house you have prices for. Flip: buy the cheapest listing here, sell at its usual (30-day median) price there, after that house's AH cut. An estimate: prices move, and you have to carry it there.")],
       table([{ key: "market_id", label: "House", render: (r) => h("span", {}, marketLabel(r.market_id), r.here ? h("span", { class: "pill" }, " here") : null) },
         { key: "current_min", label: "Cheapest", num: true, render: (r) => money(r.current_min) },

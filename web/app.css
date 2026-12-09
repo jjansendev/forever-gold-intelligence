@@ -330,6 +330,20 @@ tr.flagged td { background: var(--warn-soft); }
 .chart .cross { stroke: var(--text-2); stroke-width: 1; stroke-dasharray: 3 3; pointer-events: none; }
 .chart .vol { fill: var(--text-2); opacity: .28; }
 .chart .whisker { stroke-width: 1.5; opacity: .55; }
+.candles .wick { stroke-width: 1; shape-rendering: crispEdges; }
+.candles .wick.up, .candles .body.up { stroke: var(--up); }
+.candles .wick.down, .candles .body.down { stroke: var(--down); }
+.candles .body { stroke-width: 1; shape-rendering: crispEdges; }
+.candles .body.up { fill: var(--panel); }
+.candles .body.down { fill: var(--down); }
+.candles .wick.flat, .candles .body.flat { stroke: var(--text-2); fill: var(--text-2); }
+.candles .last-price { stroke: var(--gold); stroke-width: 1; stroke-dasharray: 2 4; opacity: .7; pointer-events: none; }
+.candle-key { display: inline-block; width: 8px; height: 10px; margin-right: 5px; border: 1px solid var(--up); background: transparent; vertical-align: -1px; }
+.candle-key.down { border-color: var(--down); background: var(--down); }
+.candle-key.flat { height: 0; border: 0; border-top: 2px solid var(--text-2); vertical-align: 3px; }
+.candle-key.last { height: 0; width: 12px; border: 0; border-top: 1px dashed var(--gold); vertical-align: 3px; }
+.chart-tip .tip-row.up b { color: var(--up); }
+.chart-tip .tip-row.down b { color: var(--down); }
 .chart-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-8); margin-bottom: 6px; flex-wrap: wrap; }
 .chart-tip { position: absolute; z-index: 5; pointer-events: none; background: var(--raised); border: 1px solid var(--border); border-radius: var(--r-6); padding: 6px 8px; font-size: var(--fs-11); line-height: 1.5; white-space: nowrap; min-width: 120px; }
 .chart-tip[hidden] { display: none; }

@@ -506,6 +506,25 @@ def item_profile(repo, market_id: str, item_key: str, now_ms: int, *, tz_name: s
     return out
 
 
+def item_hourly(repo, market_id: str, item_key: str, now_ms: int, *, days: int = 7) -> dict:
+    """The item's stored hourly values, oldest first, for the hourly candle chart: one point per UTC hour
+    that had a complete Blizzard snapshot. `points` = [[hour start ms, market value copper, units listed,
+    snapshots averaged]]. An hour without a snapshot has no point (a gap, never a guessed value). There is
+    one value per hour, so candles are built from consecutive hours by the reader, not from trades."""
+    days = max(1, min(KEEP_DAYS, int(days)))
+    day1 = now_ms // DAY_MS
+    h0 = now_ms // HOUR_MS - days * 24 + 1
+    rows = load_rows(repo, market_id, [item_key], h0 // 24, day1).get(item_key, [])
+    pts = sorted([h * HOUR_MS, mv, units, n] for h, mv, units, n, _s, _c in rows
+                 if n and mv and h >= h0 and h * HOUR_MS <= now_ms)
+    return {"item_key": item_key, "market_id": market_id, "window_days": days, "keep_days": KEEP_DAYS,
+            "points": pts, "hours": len(pts), "hours_possible": days * 24,
+            "first_at": pts[0][0] if pts else None, "last_at": pts[-1][0] if pts else None,
+            "basis": ("one market value (cheapest 15% of units) per hour from complete Blizzard snapshots; an hour "
+                      "with several snapshots is their average; hours without a snapshot are gaps; items need 5+ "
+                      f"units over 3+ listings in the snapshot; the last {KEEP_DAYS} days are kept")}
+
+
 def _capped(vol: dict[str, float], cap: float) -> dict[str, float]:
     """Shares of the total, none above `cap` (what a capped item gives up goes to the others)."""
     if not vol:

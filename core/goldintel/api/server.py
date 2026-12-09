@@ -132,6 +132,7 @@ class App:
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/signals", lambda s, q, b, key: s.item_signals(self.market(s, q, True), key))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/hours", self.item_hours)
+        r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/hourly", self.item_hourly)
         r("GET", r"/api/item-tip/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", self.item_tip)
         r("GET", r"/api/hours", self.house_hours)
         r("GET", r"/api/signals/shortage", lambda s, q, b: s.signals_shortage(self.market(s, q, True)))
@@ -359,6 +360,21 @@ class App:
         from ..market.hours import item_profile
         m = self.market(s, q, True)
         return self._hours_trust(s, m, item_profile(s.repo, m, key, s.clock(), **self._hours_args(q)))
+
+    def item_hourly(self, s: Services, q: dict, b, key: str) -> dict:
+        """Hourly market values of one item for the candle chart (market/hours.item_hourly): read-only."""
+        from ..market.hours import KEEP_DAYS, item_hourly
+        from ..trust_rows import snapshot_trust
+        days = _int(q, "days", 7) or 7
+        if not 1 <= days <= KEEP_DAYS:
+            raise ApiError(400, f"days out of range (1-{KEEP_DAYS})")
+        m = self.market(s, q, True) or ""
+        out = item_hourly(s.repo, m, key, s.clock(), days=days)
+        # measured values, not an estimate; confidence follows how many of the window's hours have a snapshot
+        cover = out["hours"] / out["hours_possible"]
+        out["trust"] = snapshot_trust(round(min(0.9, 0.3 + 0.6 * cover), 2) if out["hours"] else 0.0,
+                                      s.newest_snapshot_at(m), s.clock(), provisional=not out["hours"], estimate=False)
+        return out
 
     def house_hours(self, s: Services, q: dict, b) -> dict:
         from ..market.hours import house_profile

@@ -265,3 +265,43 @@ def test_api_endpoints(tmp_path):
         app.dispatch("GET", "/api/hours", {"market": M, "tz": "x;drop"}, b"")
     with pytest.raises(ApiError):
         app.dispatch("GET", "/api/hours", {"market": M, "days": "90"}, b"")
+
+
+# ── hourly series for the candle chart ───────────────────────────────────────
+def test_item_hourly_points_are_the_stored_values_with_gaps():
+    repo = _repo()
+    end = NOW // H
+    _fill(repo, "2589", lambda t, r: 1000 + t.hour, units_at=lambda t: 40 + t.hour, days=10, every_h=3)
+    out = hours.item_hourly(repo, M, "2589", NOW, days=2)
+    pts = out["points"]
+    assert out["window_days"] == 2 and out["hours_possible"] == 48 and out["hours"] == len(pts) == 16
+    assert pts == sorted(pts) and all(p[0] % H == 0 for p in pts)
+    assert pts[-1][0] == end * H and pts[0][0] > NOW - 48 * H            # only the window, newest hour included
+    assert all((b[0] - a[0]) == 3 * H for a, b in zip(pts, pts[1:]))      # hours without a snapshot: no point
+    for t, mv, units, n in pts:                                           # exactly what was stored, integer copper
+        hh = dt.datetime.fromtimestamp(t / 1000, dt.timezone.utc).hour
+        assert (mv, units, n) == (1000 + hh, 40 + hh, 1) and isinstance(mv, int)
+    assert out["first_at"] == pts[0][0] and out["last_at"] == pts[-1][0]
+
+
+def test_item_hourly_empty_and_clamped():
+    repo = _repo()
+    out = hours.item_hourly(repo, M, "999999", NOW, days=500)
+    assert out["points"] == [] and out["hours"] == 0 and out["first_at"] is None
+    assert out["window_days"] == hours.KEEP_DAYS
+
+
+def test_item_hourly_ignores_sales_only_slots_and_the_future():
+    repo = _repo()
+    end = NOW // H
+    d, s_ = divmod(end, 24)
+    m, u, n, sa, c = [0] * 24, [0] * 24, [0] * 24, [0.0] * 24, [0] * 24
+    m[s_], u[s_], n[s_] = 500, 9, 2
+    if s_ > 0:
+        sa[s_ - 1], c[s_ - 1] = 3.0, 60                                   # sales cover but no snapshot that hour
+    if s_ < 23:
+        m[s_ + 1], u[s_ + 1], n[s_ + 1] = 777, 1, 1                       # a slot after `now` (clock skew): not shown
+    repo.conn.execute("INSERT OR REPLACE INTO price_hourly VALUES (?,?,?,?,?,?,?,?)",
+                      (M, d, "774", hours._I.pack(*m), hours._U.pack(*u), hours._B.pack(*n), hours._F.pack(*sa), hours._H.pack(*c)))
+    repo.conn.commit()
+    assert hours.item_hourly(repo, M, "774", NOW, days=1)["points"] == [[end * H, 500, 9, 2]]

@@ -167,6 +167,60 @@ test("R5 chartWindow keeps the last N days of observed data; a forecast doesn't 
   assert.strictEqual(c.chartWindow(s, 0).series, s, "0 = everything, untouched");
 });
 
+const HOUR = 3600000;
+test("hourlyCandles: open is the hour before, gaps are not bridged, larger candles take the real high and low", () => {
+  const c = loadApp();
+  const utc = "(t) => 0";                                     // bin on UTC so the test doesn't depend on the machine's zone
+  const pts = [[0, 100, 5, 1], [HOUR, 110, 6, 1], [2 * HOUR, 90, 7, 1], [5 * HOUR, 120, 8, 2], [6 * HOUR, 120, 9, 1]];
+  const one = plain(c.run(`hourlyCandles(${JSON.stringify(pts)}, 1, ${utc})`));
+  assert.deepStrictEqual(one.map((k) => [k.t, k.o, k.h, k.l, k.c, k.units, k.linked]), [
+    [0, 100, 100, 100, 100, 5, false],                        // nothing before it: opens at its own value
+    [HOUR, 100, 110, 100, 110, 6, true],
+    [2 * HOUR, 110, 110, 90, 90, 7, true],
+    [5 * HOUR, 120, 120, 120, 120, 8, false],                 // hours 3 and 4 have no snapshot: not linked to hour 2
+    [6 * HOUR, 120, 120, 120, 120, 9, true]]);
+  assert.strictEqual(one.length, 5, "no candle is invented for the missing hours");
+  const four = plain(c.run(`hourlyCandles(${JSON.stringify(pts)}, 4, ${utc})`));
+  assert.deepStrictEqual(four.map((k) => [k.t, k.o, k.h, k.l, k.c, k.n]), [[0, 100, 110, 90, 90, 3], [4 * HOUR, 120, 120, 120, 120, 2]]);
+  // a candle whose previous hour has data opens there, and that value counts toward its high / low
+  const linked = plain(c.run(`hourlyCandles(${JSON.stringify([[3 * HOUR, 200, 1, 1], [4 * HOUR, 150, 1, 1], [5 * HOUR, 160, 1, 1]])}, 4, ${utc})`));
+  assert.deepStrictEqual(linked.map((k) => [k.o, k.h, k.l, k.c]), [[200, 200, 200, 200], [200, 200, 150, 160]]);
+  // zero / missing values are skipped, never drawn as a price of 0
+  assert.strictEqual(c.run(`hourlyCandles([[0, 0, 1, 1], null, [${HOUR}, 50, 1, 1]], 1, ${utc})`).length, 1);
+  assert.strictEqual(c.run("hourlyCandles([], 1).length"), 0);
+});
+
+test("candleChart draws a body per candle, hollow up and filled down, unit bars, a readable tooltip and remembers its buttons", () => {
+  const c = loadApp();
+  const pts = [];
+  for (let i = 0; i < 30; i++) if (i !== 10 && i !== 11) pts.push([i * HOUR, 1000 + (i % 5) * 40 - (i % 3) * 25, 20 + i, 1]);
+  const el = mount(c, c.candleChart(pts, { id: "t" }));
+  const cs = el.querySelector(".chart-plot")._candles;
+  assert.strictEqual(cs.length, 28, "one candle per hour that has data");
+  assert.strictEqual(el.querySelectorAll("rect.body").length, 28);
+  assert.strictEqual(el.querySelectorAll("rect.vol").length, 28);
+  const ups = cs.filter((k) => k.c > k.o).length, downs = cs.filter((k) => k.c < k.o).length;
+  assert.strictEqual(el.querySelectorAll("rect.body.up").length, ups);
+  assert.strictEqual(el.querySelectorAll("rect.body.down").length, downs);
+  assert.strictEqual(el.querySelectorAll("rect.body.flat").length, 28 - ups - downs, "an unchanged hour is neither a rise nor a fall");
+  assert.ok(ups > 0 && downs > 0 && ups + downs < 28);
+  assert.deepStrictEqual(el.querySelectorAll(".seg").map((g) => g.querySelectorAll("button").map((b) => c.text(b))), [["1h", "4h", "1d"], ["24h", "3d", "7d", "14d", "30d"]]);
+  el.querySelector(".chart-plot")._show(1);
+  const tip = c.text(el.querySelector(".chart-tip"));
+  for (const w of ["Open", "High", "Low", "Close", "Change", "Units listed"]) assert.match(tip, new RegExp(w));
+  el.querySelector(".chart-plot")._show(0);
+  assert.match(c.text(el.querySelector(".chart-tip")), /no data the hour before/);
+  // 24h range keeps only the newest day; the choice is remembered per chart
+  el.querySelectorAll(".seg")[1].querySelectorAll("button")[0].click();
+  assert.strictEqual(c.run("store.get('candle.range.t', null)"), 1);
+  assert.strictEqual(el.querySelector(".chart-plot")._candles.length, 22, "the newest 24 hours, less the two without data");
+  el.querySelectorAll(".seg")[0].querySelectorAll("button")[1].click();
+  assert.strictEqual(c.run("store.get('candle.step.t', null)"), 4);
+  assert.ok(el.querySelector(".chart-plot")._candles.length <= 8);
+  assert.match(c.text(el.querySelector(".legend")), /rose \(hollow\).*fell \(filled\)/);
+  assert.match(c.text(c.candleChart([[0, 5, 1, 1]])), /Not enough hourly data/);
+});
+
 test("R5 lineChart draws gaps as gaps, real min–max whiskers, unit bars and range buttons", () => {
   const c = loadApp();
   const pts = [[0, 100], [DAY, 110], [2 * DAY, 105], [5 * DAY, 120], [6 * DAY, 118]];
