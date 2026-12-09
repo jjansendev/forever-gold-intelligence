@@ -6,7 +6,9 @@ UNVERIFIED: the deposit formula (Blizzard has not published it for Forever), cut
 and the minimum deposit (announced 1s -> 1c, deferred to the 2026-11-17 maintenance).
 
 So the deposit is "unknown" here: it is *excluded* and an assumption is reported, unless the caller
-provides an observed deposit (e.g. captured by the addon from C_AuctionHouse.CalculateItemDeposit).
+provides an observed deposit (e.g. captured by the addon from C_AuctionHouse.CalculateItemDeposit) or,
+failing that, an ESTIMATED one (market/deposit_estimate.estimate: the community-reported formula, given
+only where it fits the user's own learned deposits; this module never computes one itself).
 The learned/observed deposit (market/deposits.py, market/expiry.DepositRisk) is the one source; the
 configured-formula setting was unreachable (nothing ever built one) and had no house dimension, so it
 was removed (GB-144, decision 7).
@@ -77,16 +79,23 @@ def ah_cut(sale_price: int, house_type: str, model: FeeModel) -> tuple[int, list
 
 
 def deposit(vendor_sell: int | None, quantity: int, duration_h: int, model: FeeModel,
-            observed_deposit: int | None = None) -> tuple[int | None, list[str]]:
-    """The observed deposit, else unknown (None). No formula: Forever's is unpublished (GB-144, decision 7)."""
+            observed_deposit: int | None = None, estimated_deposit: int | None = None,
+            estimate_basis: str | None = None) -> tuple[int | None, list[str]]:
+    """The observed deposit; else the caller's ESTIMATED one (market/deposit_estimate.estimate: only given when
+    the reported formula fits the user's learned deposits), labelled as an estimate; else unknown (None).
+    No formula is computed here: Forever's is unpublished (GB-144, decision 7)."""
     if observed_deposit is not None:
         return observed_deposit, ["deposit taken from in-game observation"]
+    if estimated_deposit is not None:
+        return estimated_deposit, ["deposit " + (estimate_basis or "estimated from a reported formula fitted to "
+                                                 "your own deposits") + ": an estimate, not an observation"]
     return None, ["deposit formula unknown for Forever; deposit excluded from expected cost"]
 
 
 def quote(sale_price: int, *, house_type: str, model: FeeModel, vendor_sell: int | None = None,
           quantity: int = 1, duration_h: int | None = None, sell_probability: float | None = None,
-          observed_deposit: int | None = None) -> FeeQuote:
+          observed_deposit: int | None = None, estimated_deposit: int | None = None,
+          estimate_basis: str | None = None) -> FeeQuote:
     """Fees for selling one posting (stack) at `sale_price` (total, copper).
 
     sell_probability: chance the posting sells before expiry. If None, 1.0 is assumed *and stated*.
@@ -97,7 +106,7 @@ def quote(sale_price: int, *, house_type: str, model: FeeModel, vendor_sell: int
     if duration_h is None:                    # the posting default's hours (market/durations.py; assumed)
         from .market.durations import hours as _hours
         duration_h = _hours()
-    dep, dnotes = deposit(vendor_sell, quantity, duration_h, model, observed_deposit)
+    dep, dnotes = deposit(vendor_sell, quantity, duration_h, model, observed_deposit, estimated_deposit, estimate_basis)
     notes += dnotes
     if sell_probability is None:
         p = 1.0

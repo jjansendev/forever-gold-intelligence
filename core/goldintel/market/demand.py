@@ -35,6 +35,18 @@ PRIOR_A, PRIOR_B = 0.1, 0.1  # weak prior: about 1 buy a day, worth ~2.4 h of ev
 NO_SALE_CEILING = 0.91       # an item with no sale seen and 30+ min per day of coverage stays under this (rates_market)
 Z80 = 1.2816
 DEFAULT_SHARE = 0.25         # share of a house's sales you're assumed to win until your own sales say otherwise
+# Competition-aware default (2026-12, docs/ECONOMICS_CHANGES.md). An ASSUMPTION, not a measurement: while your
+# share isn't measured and the number of listings of the item at the house is known (price_daily.listings, the
+# newest day within LISTINGS_MAX_AGE_DAYS), the share is min(DEFAULT_SHARE, 1 / (listings + 1)): an equal split
+# between the listings already there and yours. It can only lower the share, never raise it. Sellers are not
+# identifiable in the Blizzard feed, so listings stand in for competitors: one seller can hold many listings
+# (which overstates competition) and your own listings are counted too (they can't be told apart).
+# SHARE_FLOOR: the assumed share never goes below the lowest share the app accepts as MEASURED
+# (calibration.SHARE_CLAMP[0] = 2%; tests keep the two equal). Because listings over-count sellers, an equal
+# split per listing on a house with thousands of listings would put the share at a fraction of a percent,
+# below anything a measurement could ever report; the floor is reached from 49 listings up.
+SHARE_FLOOR = 0.02
+LISTINGS_MAX_AGE_DAYS = 3    # an older daily listing count is not "the competition now": the default applies
 
 
 def record_pair(repo: SQLiteRepository, batch_id: int) -> str:
@@ -82,16 +94,70 @@ def _weights(repo: SQLiteRepository) -> tuple[float, float]:
     return w_near, w_high
 
 
-def _with_share(repo: SQLiteRepository, market_id: str, est: dict[str, dict]) -> dict[str, dict]:
-    """Attach the share of sales to size with: yours, measured (calibration.py), or DEFAULT_SHARE."""
+def assumed_share(listings: int | None, default: float = DEFAULT_SHARE) -> float:
+    """The UNMEASURED share of a house's sales with `listings` competing listings of the item there:
+    min(default, 1 / (listings + 1)), never under SHARE_FLOOR; `default` when the count is unknown.
+    Never more than `default` (it only makes days to sell, sizing and stock cover more cautious)."""
+    if listings is None or listings < 0:
+        return default
+    return min(default, round(max(SHARE_FLOOR, 1.0 / (listings + 1)), 4))
+
+
+def _read_listings(repo: SQLiteRepository, market_id: str, keys: list[str], day_from: int, day_to: int) -> dict:
+    out: dict[str, tuple[int, int]] = {}
+    for i in range(0, len(keys), 500):
+        ch = keys[i:i + 500]
+        for k, day, n in repo.conn.execute(
+                f"SELECT item_key, day, listings FROM price_daily WHERE market_id=? AND item_key IN "
+                f"({','.join('?' * len(ch))}) AND day BETWEEN ? AND ?", (market_id, *ch, day_from, day_to)):
+            cur = out.get(k)
+            if n is not None and (cur is None or day > cur[1]):
+                out[k] = (int(n), int(day))
+    return out
+
+
+def competing_listings(repo: SQLiteRepository, market_id: str, keys, today: int) -> dict[str, tuple[int, int]]:
+    """{item_key: (listings, day)}: the item's listing count at the house on its newest daily row of the last
+    LISTINGS_MAX_AGE_DAYS days (price_daily.listings: mean listings per snapshot that day). Items without such a
+    row are left out (unknown, not zero). One statement per 500 keys; a single key inside a prefetch scope
+    (market/prefetch.py) is answered from one read for all of the scope's keys, so loops add no query per item."""
+    keys = [str(k) for k in keys]
+    if not keys or not market_id:
+        return {}
+    lo = today - LISTINGS_MAX_AGE_DAYS
+    try:
+        if len(keys) == 1:
+            from .prefetch import get
+            pf = get(repo, market_id, keys[0])
+            if pf is not None and pf.today == today:
+                memo = pf.__dict__.setdefault("_competing", {})
+                done = pf.__dict__.setdefault("_competing_done", set())
+                if keys[0] not in done:
+                    todo = [k for k in pf.keys if k not in done]
+                    done.update(todo)
+                    memo.update(_read_listings(repo, market_id, todo, lo, today))
+                hit = memo.get(keys[0])
+                return {keys[0]: hit} if hit else {}
+        return _read_listings(repo, market_id, keys, lo, today)
+    except Exception as exc:  # noqa: BLE001 - no daily prices (older database): the count is unknown
+        log.debug("demand: competing listings unreadable: %s", exc)
+        return {}
+
+
+def _with_share(repo: SQLiteRepository, market_id: str, est: dict[str, dict], today: int | None = None) -> dict[str, dict]:
+    """Attach the share of sales to size with: yours, measured (calibration.py); else assumed from the competing
+    listings (assumed_share) when their count is known (`today` given); else DEFAULT_SHARE. `share_basis` says which."""
     from .calibration import share_basis, share_rows
     try:
         rows = share_rows(repo, market_id, set(est))
     except Exception:  # noqa: BLE001
         rows = {}
+    todo = [k for k, d in est.items() if d is not None and not ((rows.get(k) or {}).get("used")
+                                                                and (rows.get(k) or {}).get("share") is not None)]
+    comp = competing_listings(repo, market_id, todo, today) if today is not None and todo else {}
     for k, d in est.items():
         if d is not None:
-            d["share"], d["share_basis"] = share_basis(rows.get(k), DEFAULT_SHARE)
+            d["share"], d["share_basis"] = share_basis(rows.get(k), DEFAULT_SHARE, comp.get(k))
     return est
 
 
@@ -131,9 +197,16 @@ def _with_shared_floor(repo: SQLiteRepository, market_id: str, est: dict[str, di
 
 
 def share(d: dict | None) -> float:
-    """Share of a house's estimated sales you can expect to win for this item (sizing, days to sell)."""
+    """Share of a house's estimated sales you can expect to win for this item (sizing, days to sell): the one the
+    estimate carries (measured, else assumed from the competing listings, else the default: `share_basis`);
+    DEFAULT_SHARE for an estimate without one."""
     v = (d or {}).get("share")
     return v if v else DEFAULT_SHARE
+
+
+def share_label(d: dict | None) -> str:
+    """What the share rests on, in words: "measured" | "assumed from N competing listings" | "default 25%"."""
+    return ((d or {}).get("share_basis") or {}).get("label") or f"default {DEFAULT_SHARE:.0%}"
 
 
 def _snapshot(repo: SQLiteRepository, batch_id: int) -> dict:
@@ -224,7 +297,7 @@ def estimate_market(repo: SQLiteRepository, market_id: str, now: int, days: int 
         if keys is None or r["item_key"] in keys:
             by.setdefault(r["item_key"], []).append(r)
     est = {k: e for k, rows in by.items() if (e := from_rows(_best_per_day(rows), today))}
-    return _with_share(repo, market_id, _with_shared_floor(repo, market_id, est, today, days))
+    return _with_share(repo, market_id, _with_shared_floor(repo, market_id, est, today, days), today)
 
 
 def _best_per_day(rows) -> list[dict]:
@@ -381,7 +454,7 @@ def estimate(repo: SQLiteRepository, market_id: str, item_key: str, now: int, da
     d = from_rows(daily(repo, market_id, item_key, today - days, today), today)
     if d is not None:
         _with_shared_floor(repo, market_id, {item_key: d}, today, days)
-        _with_share(repo, market_id, {item_key: d})
+        _with_share(repo, market_id, {item_key: d}, today)
     return d
 
 

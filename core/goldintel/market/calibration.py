@@ -20,8 +20,10 @@ From the labelled ones:
             PRIOR_K extra auctions, and used only once a band has MIN_BAND_N auctions with a known
             outcome. Until then the defaults (0.8 / 0.3) stay.
   share     your units sold / the estimated units sold at that house while you had the item listed.
-            Replaces the flat 25% for that item and house once MIN_SHARE_AUCTIONS auctions and
-            MIN_SHARE_LISTED_H hours listed are behind it; clamped to SHARE_CLAMP.
+            Replaces the assumed share for that item and house once MIN_SHARE_AUCTIONS auctions and
+            MIN_SHARE_LISTED_H hours listed are behind it; clamped to SHARE_CLAMP. The assumed share is 25%, or
+            less when the house has many listings of the item (demand.assumed_share: 1 / (listings + 1), never
+            under SHARE_CLAMP's low end): an assumption, since sellers can't be told apart in Blizzard's data.
 Every number is stored with the sample count behind it; the UI never shows one without the other.
 """
 from __future__ import annotations
@@ -426,14 +428,30 @@ def share_rows(repo: SQLiteRepository, market_id: str, keys=None) -> dict[str, d
     return {r["item_key"]: dict(r) for r in rows}
 
 
-def share_basis(row: dict | None, default: float) -> tuple[float, dict]:
-    """(share to size with, what it rests on). Measured only with enough samples, else the default."""
+def share_basis(row: dict | None, default: float, competing: tuple[int, int] | None = None) -> tuple[float, dict]:
+    """(share to size with, what it rests on). Measured only with enough samples (source "yours"); else, when
+    `competing` = (listings of the item at the house, the day of that count) is known and an equal split with them
+    is below the default, that split (source "listings": demand.assumed_share, an assumption: sellers are not
+    identifiable in the Blizzard feed, listings are a proxy); else the default (source "default"). `label` says
+    it in words. A measured share is never touched by the listing count."""
     if row and row["used"] and row["share"] is not None:
         return row["share"], {"source": "yours", "measured": row["share"], "auctions": row["auctions"],
-                              "sold_units": row["sold_units"], "listed_h": row["listed_h"], "over": bool(row["over"])}
-    return default, {"source": "default", "measured": row["share"] if row else None,
-                     "auctions": row["auctions"] if row else 0, "sold_units": row["sold_units"] if row else 0,
-                     "listed_h": row["listed_h"] if row else 0.0, "over": bool(row["over"]) if row else False}
+                              "sold_units": row["sold_units"], "listed_h": row["listed_h"], "over": bool(row["over"]),
+                              "label": "measured"}
+    basis = {"source": "default", "measured": row["share"] if row else None,
+             "auctions": row["auctions"] if row else 0, "sold_units": row["sold_units"] if row else 0,
+             "listed_h": row["listed_h"] if row else 0.0, "over": bool(row["over"]) if row else False,
+             "label": f"default {default:.0%}"}
+    if competing is None:
+        return default, basis
+    from .demand import SHARE_FLOOR, assumed_share
+    n, day = competing
+    sh = assumed_share(n, default)
+    basis.update({"listings": n, "listings_day": day, "default": default})
+    if sh < default:
+        basis.update({"source": "listings", "floor": SHARE_FLOOR, "floored": sh <= SHARE_FLOOR,
+                      "label": f"assumed from {n} competing listings"})
+    return sh, basis
 
 
 # ── one pass ─────────────────────────────────────────────────────────────────────────────────────
@@ -458,7 +476,7 @@ def refresh(repo: SQLiteRepository, now: int) -> dict:
 def summary(repo: SQLiteRepository, now: int) -> dict:
     """Everything the Calibration card shows: weights with their samples, the classifier's verdicts
     against the real outcomes, and where the data stands."""
-    from .demand import DEFAULT_SHARE
+    from .demand import DEFAULT_SHARE, LISTINGS_MAX_AGE_DAYS, SHARE_FLOOR
     _, _, info = weights(repo)
     from . import history_match as hm
     cal = {r["band"]: dict(r) for r in repo.query("SELECT * FROM demand_calibration WHERE scope='all'")}
@@ -495,13 +513,14 @@ def summary(repo: SQLiteRepository, now: int) -> dict:
                                                          "easier to match), which would bias a share upward."},
             "thresholds": {"min_band_n": MIN_BAND_N, "prior_k": PRIOR_K, "min_share_auctions": MIN_SHARE_AUCTIONS,
                            "min_share_listed_h": MIN_SHARE_LISTED_H, "share_clamp": list(SHARE_CLAMP),
-                           "share_window_days": SHARE_WINDOW_DAYS, "default_share": DEFAULT_SHARE},
+                           "share_window_days": SHARE_WINDOW_DAYS, "default_share": DEFAULT_SHARE,
+                           "share_floor": SHARE_FLOOR, "share_listings_max_age_days": LISTINGS_MAX_AGE_DAYS},
             "last": repo.get_setting("calibration.last"), "at": now}
 
 
 def item_sales(repo: SQLiteRepository, market_id: str, item_key: str, now: int, days: int = 30) -> dict:
     """Your sell-through and average sale price of one item at one house (mail), and your share."""
-    from .demand import DEFAULT_SHARE, estimate
+    from .demand import DEFAULT_SHARE, competing_listings, estimate
     iid = int(str(item_key).split("|")[0].split(":")[0])
     since = now - days * 86_400_000
     r = repo.one("""SELECT SUM(CASE WHEN kind='sale' THEN 1 ELSE 0 END) sales,
@@ -515,7 +534,9 @@ def item_sales(repo: SQLiteRepository, market_id: str, item_key: str, now: int, 
     sales, exp_, canc = r["sales"] or 0, r["expired"] or 0, r["cancelled"] or 0
     ended = sales + exp_ + canc
     row = share_rows(repo, market_id, {str(iid)}).get(str(iid))
-    sh, basis = share_basis(row, DEFAULT_SHARE)
+    # the same share the pages size with: measured, else assumed from the competing listings, else the default
+    sh, basis = share_basis(row, DEFAULT_SHARE,
+                            competing_listings(repo, market_id, [str(iid)], now // 86_400_000).get(str(iid)))
     d = estimate(repo, market_id, str(iid), now)
     try:
         from .history_match import item_counts
@@ -531,6 +552,9 @@ def item_sales(repo: SQLiteRepository, market_id: str, item_key: str, now: int, 
             "first_at": r["first_at"], "last_at": r["last_at"],
             "share": sh, "share_basis": basis, "estimate_per_day": d.get("units_per_day") if d else None,
             "thresholds": {"min_share_auctions": MIN_SHARE_AUCTIONS, "min_share_listed_h": MIN_SHARE_LISTED_H},
+            "share_note": ("Until your own share is measured it is assumed: an equal split with the listings of the item "
+                           "at this house (1 / (listings + 1)), at most the default and at least the floor. Sellers are "
+                           "not identifiable in Blizzard's data, so listings stand in for competitors."),
             "note": "From your auction mail at this house (sale, expiry and cancellation mails). Sell-through = "
                     "auctions sold / auctions ended (sold + expired + cancelled); the average is the sale price per "
                     "unit before the AH cut."}

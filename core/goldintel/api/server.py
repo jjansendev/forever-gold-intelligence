@@ -138,8 +138,13 @@ class App:
         r("GET", r"/api/signals/shortage", lambda s, q, b: s.signals_shortage(self.market(s, q, True)))
         r("GET", r"/api/signals/flow", self.signals_flow)
         r("GET", r"/api/signals/dips", lambda s, q, b: s.signals_dips(self.market(s, q, True), q.get("declining") == "1"))
+        r("GET", r"/api/signals/demand-jumps", lambda s, q, b: s.signals_demand_jumps(self.market(s, q, True)))
+        r("GET", r"/api/signals/gaps", lambda s, q, b: s.signals_gaps(self.market(s, q, True),
+                                                                     max(0, _int(q, "min_profit", 0) or 0)))
         r("GET", r"/api/flips", self.flips)
         r("GET", r"/api/opportunities", self.opportunities)
+        r("GET", r"/api/opportunities/best", self.opportunities_best)
+        r("GET", r"/api/pipeline/health", self.pipeline_health)
         r("GET", r"/api/track-record", self.track_record)
         r("GET", r"/api/craft-plan", self.craft_plan)
         r("POST", r"/api/craft-plan", self.craft_plan_save)
@@ -174,6 +179,8 @@ class App:
         r("GET", r"/api/my-auctions", lambda s, q, b: s.my_auctions())
         r("GET", r"/api/recipe-names", self.recipe_names)
         r("GET", r"/api/crafting", self.crafting)
+        r("GET", r"/api/crafting/cooldowns", lambda s, q, b: s.cooldown_crafts(self.market(s, q, True)))
+        r("GET", r"/api/crafting/catalog", self.crafting_catalog)
         r("GET", r"/api/leveling", self.leveling)
         r("POST", r"/api/recipes/(?P<rid>\d+)/bands", self.set_bands)
         r("GET", r"/api/farming", lambda s, q, b: s.farming(self.market(s, q, True)))
@@ -714,11 +721,53 @@ class App:
                 "app_update_state": _update_state(),   # the header's update wheel (update/progress.py)
                 "app_version": app_version(), "addon_version": addon_version()}   # one source: the TOC (GI-083)          # changes when the app restarts (e.g. after an update): the page reloads
 
+    def pipeline_health(self, s, q, b):
+        """Shared data pipeline health (sources/pipeline_health.py): last successful fetch, snapshot coverage,
+        missing houses or scopes, manifest and import state, history gaps, integrity failures and recovery.
+        Read-only. Anything that cannot be checked is reported as unknown, never as healthy."""
+        from ..sources.pipeline_health import health
+        return health(s.repo, s.clock())
+
+    OPP_PREFS = ("rank", "objective", "risk", "capital", "eligible", "max_trade_share", "max_days", "min_conf", "layer")
+
+    def _opp_prefs(self, q) -> dict:
+        """The opportunity layer's query parameters (docs/OPPORTUNITY_LAYER.md); absent = the saved preference."""
+        from ..opportunity import score
+        out = {"objective": choice(q.get("objective"), "objective", score.OBJECTIVES),
+               "risk": choice(q.get("risk"), "risk", tuple(score.RISK)),
+               "capital": as_money(q.get("capital"), "capital"),
+               "max_trade_share": as_float(q.get("max_trade_share"), "max_trade_share", lo=0.0001, hi=1),
+               "max_days": as_float(q.get("max_days"), "max_days", lo=0.01, hi=365),
+               "min_conf": as_float(q.get("min_conf"), "min_conf", lo=0, hi=1)}
+        return {k: v for k, v in out.items() if v is not None}
+
+    def opportunities_best(self, s, q, b):
+        """The best actions now (services/opportunities.best_actions): the top eligible rows by the risk-adjusted
+        score, each with its score breakdown, stop conditions and reason. Estimates, never guarantees."""
+        from ..services import opportunities as opp
+        n = _int(q, "n", 5) or 5
+        if not 1 <= n <= 50:
+            raise ApiError(400, "n out of range (1-50)")
+        try:
+            return opp.best_actions(s, self.market(s, q, True), n, **self._opp_prefs(q))
+        except ValueError as e:
+            raise ApiError(400, str(e)) from None
+
     def opportunities(self, s, q, b):
         """The Opportunities board (services/opportunities.py). The stored build is served when it was made from
-        the current data (right after a restart: no rebuild wait); otherwise it is built and stored."""
+        the current data (right after a restart: no rebuild wait); otherwise it is built and stored. With any
+        opportunity-layer parameter (rank, objective, risk, capital, eligible, max_trade_share, max_days, min_conf,
+        layer=1) the board is built with the layer (score, eligibility, stop conditions) and not stored."""
         from ..services import opportunities as opp
         m = self.market(s, q, True)
+        if any(q.get(k) not in (None, "") for k in self.OPP_PREFS):
+            try:
+                board = opp.build(s, m, rank=choice(q.get("rank"), "rank", ("gpd", "score"), default="gpd"),
+                                  eligible_only=q.get("eligible") == "1", layer=True, **self._opp_prefs(q))
+            except ValueError as e:
+                raise ApiError(400, str(e)) from None
+            board["built_at"] = int(time.time() * 1000)
+            return opp.annotate_pooled(s.repo, board, board["built_at"])
         key = opp.data_key(s.repo)
         if q.get("fresh") != "1":
             got = opp.load(s.repo, m)
@@ -801,6 +850,16 @@ class App:
             raise ApiError(400, f"bad crafts: {e}") from None
         return capital.rank(s, capital.rows_from_crafts([c for c in crafts if c["crafts"] > 0]), "crafts",
                             bankroll_override=bank)
+
+    def crafting_catalog(self, s, q, b):
+        """Whole-catalogue craft scan (crafting/catalog_scan.py), paged: limit 1..500 (default 50), offset."""
+        limit, offset = _int(q, "limit", 50), _int(q, "offset", 0)
+        if limit is None or not 1 <= limit <= 500:
+            raise ApiError(400, "limit must be 1..500")
+        if offset is None or offset < 0:
+            raise ApiError(400, "offset must be 0 or more")
+        return s.catalog_scan(self.market(s, q, True), limit=limit, offset=offset,
+                              profession=(str(q.get("profession") or "")[:40] or None))
 
     def crafting(self, s, q, b):
         method = q.get("method", "current")
@@ -1227,7 +1286,11 @@ class App:
                 "markets.per_realm": (True, False),      # per-realm markets (markets.py): off until C-22
                 # "Use my disenchant rates" (Settings; disenchanting/rates.py): None = on; and from how many
                 # disenchants per band your rates are used alone (blended below)
-                "de.my_rates": (True, False, None), "de.min_n": None}
+                "de.my_rates": (True, False, None), "de.min_n": None,
+                # the opportunity layer's preferences (docs/OPPORTUNITY_LAYER.md); None = the default
+                "opp.risk": ("bold", "balanced", "cautious", None),
+                "opp.objective": ("gold_per_day", "capital", "time", None),
+                "opp.max_trade_share": None, "opp.max_days": None, "opp.min_conf": None}
     # GB-160: default_market (read by every page without ?market=) and markets.per_realm (read by the
     # importer and the data file) have no dashboard control on purpose: the market picker remembers your
     # choice per browser, and per-realm filing waits for in-client check C-22. Both are API-only.
@@ -1267,6 +1330,10 @@ class App:
                     raise ApiError(400, f"{k}: {e}") from None
                 if v is None or v < 0:
                     raise ApiError(400, f"{k} must be zero or more")
+            if k in ("opp.max_trade_share", "opp.max_days", "opp.min_conf") and v is not None:
+                lo, hi = {"opp.max_trade_share": (0.0001, 1), "opp.max_days": (0.01, 365), "opp.min_conf": (0, 1)}[k]
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+                    raise ApiError(400, f"{k} must be a number {lo}-{hi}")
             if k == "de.min_n" and v is not None:
                 from ..disenchanting.rates import MIN_N_RANGE
                 if isinstance(v, bool) or not isinstance(v, int) or not MIN_N_RANGE[0] <= v <= MIN_N_RANGE[1]:

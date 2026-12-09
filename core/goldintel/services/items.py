@@ -255,7 +255,8 @@ class ItemsMixin(ServicesPart):
             rate = (a.demand or {}).get("sizing_per_day") or (a.demand or {}).get("units_per_day")
             ls = current_listings(self.repo, market_id, item_key, a.observed_at)
             out = best_post_price(ls, max(1, int(held or 0)), rate, cut_rate(self.house_type(market_id)),
-                                  market_value=a.hist_median_30d or a.market_value, share=demand_share(a.demand))
+                                  market_value=a.hist_median_30d or a.market_value, share=demand_share(a.demand),
+                                  share_basis=(a.demand or {}).get("share_basis"))
             if out:
                 out["units"] = max(1, int(held or 0))
                 out["timing"] = self._post_timing(market_id, item_key)

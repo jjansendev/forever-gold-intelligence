@@ -344,10 +344,27 @@ class FlipsMixin(ServicesPart):
                           "buy at or below 'Buy ≤' for at least your minimum return"]}
 
     # ── flips / signals / capital ───────────────────────────────────────────
+    SIGNAL_WATCH_ROWS = 400        # WATCH ("no edge") rows are listed for this many of the busiest items
+    LEGACY_SCAN_ROWS = 400         # the old scan: this many of the busiest keys (kept inside the full scan)
+
     @shared
-    def flips(self, market_id: str, strategy: str = "balanced", limit_items: int = 400,
+    def flips(self, market_id: str, strategy: str = "balanced", limit_items: int | None = None,
               short_history: bool | None = None) -> dict:
-        """short_history None = the saved choice (Flipping page toggle; the addon's Deals tab follows it)."""
+        """short_history None = the saved choice (Flipping page toggle; the addon's Deals tab follows it).
+
+        limit_items None or 0 (the default) = every item of the house with a daily price in the last 30
+        days, so every item that has a current price is evaluated (one without is rejected as "no current
+        price", as before). It used to be the 400 items with the most units listed, which on a real house
+        hid most of the opportunities: thin, high-value items are never among the 400 biggest stacks.
+        Random-enchant variants of gear (keys "id|suffix") beyond the 400 busiest keys are counted in
+        `scan.variants_skipped`, not scanned: on a real house they are 38,000 one-listing keys (28 s
+        instead of 6 s) whose sales estimates can include relisted auctions. The 400 busiest keys of the
+        old scan are always included, so nothing that was evaluated before is dropped.
+        A positive limit_items is the old behaviour: that many keys, most units first.
+
+        `signals` holds every signal that says something (BUY_NOW, STOCKPILE, AVOID, SELL_NOW, HOLD) and, as
+        before, the "nothing to do" WATCH rows of the SIGNAL_WATCH_ROWS busiest items only
+        (`signals_watch_omitted` counts the rest)."""
         from collections import Counter
         if not isinstance(strategy, str) or strategy not in STRATEGIES:     # was a KeyError (SVC-010 / GB-114)
             raise ValueError(f"unknown strategy {strategy!r}; one of {', '.join(STRATEGIES)}")
@@ -356,15 +373,32 @@ class FlipsMixin(ServicesPart):
             short_history = bool(self.repo.get_setting("flip.short_history", False))
         ht = self.house_type(market_id)
         today = epoch_day(self.clock())
-        keys = [r["item_key"] for r in self.repo.query(
-            """SELECT item_key, MAX(u) u FROM (
-                 SELECT item_key, units_listed u FROM price_daily WHERE market_id=? AND day>=?
-                 UNION ALL
-                 SELECT item_key, quantity u FROM external_daily WHERE market_id=? AND day>=?)
-               GROUP BY item_key ORDER BY u DESC LIMIT ?""",
-            (market_id, today - 30, market_id, today - 30, limit_items))]
+        limit = int(limit_items or 0)
+        scan_all = limit <= 0
+        since = today - 30
+
+        def busiest(n: int, only_items: bool) -> list[str]:
+            where = "AND instr(item_key,'|')=0" if only_items else ""
+            return [r["item_key"] for r in self.repo.query(
+                f"""SELECT item_key, MAX(u) u FROM (
+                     SELECT item_key, units_listed u FROM price_daily WHERE market_id=? AND day>=? {where}
+                     UNION ALL
+                     SELECT item_key, quantity u FROM external_daily WHERE market_id=? AND day>=? {where})
+                   GROUP BY item_key ORDER BY u DESC, item_key LIMIT ?""", (market_id, since, market_id, since, n))]
+        variants_skipped = 0
+        if scan_all:
+            # what the old scan covered (the LEGACY_SCAN_ROWS busiest keys, variants included: on a small house
+            # that is everything) plus every item key: nothing that was scanned before is dropped
+            keys = list(dict.fromkeys(busiest(self.LEGACY_SCAN_ROWS, False) + busiest(-1, True)))
+            # the variants that could have a current price (a daily price today or yesterday) and aren't scanned
+            r = self.repo.one("SELECT COUNT(DISTINCT item_key) n FROM price_daily WHERE market_id=? AND day>=? "
+                              "AND instr(item_key,'|')>0", (market_id, today - 1))
+            variants_skipped = max(0, int((r or {}).get("n") or 0) - sum(1 for k in keys if "|" in k))
+        else:
+            keys = busiest(limit, False)
         names = self.names(keys)
         opps, signals, reasons = [], [], Counter()
+        n_seen = watch_omitted = 0
         try:
             from ..market.impact import calibrate
             impact = calibrate(self.repo, market_id, self.clock())
@@ -398,6 +432,10 @@ class FlipsMixin(ServicesPart):
                     for w in why[:1]:
                         reasons[reason_group(w)] += 1
                 s = signal_for(a, flip=o)
+                n_seen += 1
+                if s.signal == "WATCH" and a.live and n_seen > self.SIGNAL_WATCH_ROWS:
+                    watch_omitted += 1                   # "no edge" for a quiet item: counted, not listed
+                    continue
                 if s.signal != "WATCH" or a.live:
                     sq = model.sell_price(k)
                     signals.append({"item_key": k, "name": names.get(k), **s.__dict__, "market_value": a.market_value,
@@ -432,6 +470,14 @@ class FlipsMixin(ServicesPart):
         from ..flipping import scorecard as _sc          # rules the Scorecard demoted: marked, ranked last
         demoted = _sc.apply(self, market_id, opps, signals)
         return {"strategy": st.__dict__, "opportunities": opps, "signals": signals, "evaluated": len(keys),
+                "scan": {"all_items": scan_all, "limit_items": None if scan_all else limit,
+                         "variants_skipped": variants_skipped,
+                         "basis": ("every item with a daily price in the last 30 days on this house, and the "
+                                   f"{self.LEGACY_SCAN_ROWS} busiest keys of any kind; other random-enchant variants of "
+                                   f"gear are not scanned ({variants_skipped} priced today or yesterday)"
+                                   if scan_all else
+                                   f"the {limit} items with the most units listed in the last 30 days")},
+                "signals_watch_omitted": watch_omitted,
                 "demoted_rules": demoted,
                 "short_history": short_history, "provisional": sum(1 for o in opps if o.get("provisional")),
                 "rejected": sum(reasons.values()),

@@ -98,6 +98,18 @@ Every table has **Export CSV** under it. Click a column heading to sort (remembe
 ## Charts
 Charts are drawn by the app itself (no outside library). Price history has **7d / 30d / 90d / All** buttons, a crosshair with the values under the pointer (or the arrow keys when the chart has the focus), an optional median-listing line, a thin bar for each day's real lowest-to-highest listing and grey bars underneath for the units listed. A day without data is a gap in the line, never a zero. Gold & P&L charts your gold balance over time (the total starts once every character has a snapshot) and money in and out per day; profit per strategy and the ledger's categories are horizontal bars with signed values.
 
+**What changed in the numbers (0.20.0).** Three estimates became more cautious; details and worked examples are in `docs/ECONOMICS_CHANGES.md`.
+
+- *Your share of sales.* Until your own sales measure it, your share of an item's sales is assumed to be an equal split with the listings already on the house (1 / (listings + 1)), at most 25% and at least 2%. Blizzard's data does not identify sellers, so listings stand in for competitors. Crowded commodities now show longer days-to-sell and smaller suggested sizes.
+- *Deposits never learned.* A deposit the addon has not seen is estimated only when the community-reported formula matches at least 8 of your own learned deposits; it is then labelled "estimated". Without that match nothing changes and the row keeps its "deposit excluded" note.
+- *Flipping scans the whole market.* Every item with a recent price is checked, not only the 400 with the most units listed.
+
+**New opportunity lists (API in 0.20.0; dashboard pages follow).** A cooldown-craft ranking (profit per craft and per 24 hours, one craft per cooldown), a whole-catalogue crafting scan that separates "you can craft" from "needs recipe", sales-rate jumps, price gaps (speculative: other sellers may refill the cheap layer) and structural breaks (a price collapse with a supply flood is listed apart and never offered as a dip to buy). All are estimates with confidence and data age.
+
+**Best action.** The Opportunities board can rank by a score in gold: expected profit less a share of the downside, per day, per 1,000g tied up or per hour, times data quality. Trades you cannot do (not enough gold, unreachable house, unknown recipe, stale or low-confidence data) are listed with the reason, not ranked. Each row shows when to walk away: maximum buy price, minimum sale price, and when the scan expires. Estimates, never guarantees. See `docs/OPPORTUNITY_LAYER.md`.
+
+**Advisor.** The advisor labels every suggestion with its evidence (verified on Forever, supported by current data, general principle, speculative) and can answer what is short, what to dump, when to sell, upcoming events, your watchlist and alerts, vendor prices and whether a strategy is verified on Forever.
+
 **Hourly candles** (item page and the Market Scanner's side panel) show the item's price hour by hour for the last 31 days, with **1h / 4h / 1d** candle sizes and **24h / 3d / 7d / 14d / 30d** ranges. The app keeps one market value per hour from complete Blizzard snapshots, not individual trades, so a candle opens at the value of the hour before it, closes at its last value, and its high and low are the highest and lowest hourly values inside it (a 1h candle has no wick). A rise is a hollow green body, a fall a filled red one, an unchanged hour a grey tick; hours without a snapshot stay empty. Only items with 5+ units over 3+ listings in a snapshot have hourly values.
 
 ## Turning on the AI model

@@ -62,7 +62,10 @@ def test_inventory_health():
     assert linen["value"] == 20 * 200 and linen["value_basis"] == "AH"
     assert 0 < linen["sizing_per_day"] < 40 and linen["days_of_cover_you"] < 30 and not linen["overstocked"]
     assert silk["sizing_per_day"] < 1.5 and silk["days_of_cover_you"] > 30 and silk["overstocked"]
-    assert silk["days_of_cover_you"] == round(30 / (silk["sizing_per_day"] * 0.25), 1)
+    # 2026-12 (docs/ECONOMICS_CHANGES.md): silk has 5 listings at the house in this fixture, so the unmeasured
+    # share is 1 / (5 + 1), not the flat 25% this line used: cover at your share 240.0 -> 359.9 days
+    assert silk["share"] == round(1 / 6, 4) and silk["share_basis"] == "assumed from 5 competing listings"
+    assert silk["days_of_cover_you"] == round(30 / (silk["sizing_per_day"] * silk["share"]), 1) == 359.9
     assert ore["value_basis"] == "vendor" and ore["days_of_cover"] is None      # no AH price or demand
     assert hs["value"] is None and d["summary"]["unvalued_items"] == 1
     assert d["summary"]["overstocked_items"] == 1 and d["summary"]["overstocked_value"] == 30 * 400

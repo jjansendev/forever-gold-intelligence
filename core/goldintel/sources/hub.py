@@ -13,6 +13,14 @@ Trust (GI-006): a sha256 only proves a file arrived intact. The repo must be on 
 changing it needs a confirmation in Settings, every value is checked (hub_validate.py) and a file
 with a bad value is rejected whole; gzip output is capped per file (GI-025); the recipe catalog is
 swapped in one transaction (GI-024).
+
+Failure handling (docs/DATA_PIPELINE.md): every file is one transaction (a snapshot is one
+ingest batch, a history day one commit), so a file that fails at any step leaves nothing behind and
+is not marked imported; the other files go on. What failed is kept in a bounded list (setting
+hub.failures) until the file imports or leaves the repo, and a file that keeps failing an integrity
+check is only tried again every RETRY_FAILED_AFTER_MS. Three small records feed the pipeline health
+report (sources/pipeline_health.py): hub.manifest_check (was the last manifest valid), hub.manifest_state
+(what it listed) and hub.import_state (what this sync did with it).
 """
 from __future__ import annotations
 
@@ -23,6 +31,7 @@ import os
 import re
 import threading
 import time
+import zlib
 
 from ..db.repository import SQLiteRepository, now_ms
 from ..models import clean_name
@@ -44,6 +53,93 @@ _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 # this computer's own Blizzard sync ('blizzard_api'). Snapshot batches keep source 'blizzard_api'
 # (batch de-duplication and every snapshot analysis rely on it); their note names the repo.
 REPO_SOURCE = "repo:blizzard_api"
+
+# ── failures (bounded record; no table) ──────────────────────────────────────
+FAILURES_KEY = "hub.failures"
+FAILURES_MAX = 50
+RETRY_FREE = 3                               # tries before a file that fails an integrity check backs off
+RETRY_FAILED_AFTER_MS = 6 * 3_600_000        # then: one try per this long (the file can't change under its sha)
+# what the file itself is to blame for (the same bytes fail again); the rest is transport and retried freely
+INTEGRITY = ("checksum", "truncated", "corrupt_gzip", "too_large", "invalid_json", "invalid_value",
+             "unknown_house", "mismatch")
+
+
+def classify(e: BaseException) -> str:
+    """Short class of an import failure, for the health report (never the message itself)."""
+    from .http import HttpError
+    if isinstance(e, hv.Invalid):
+        return "unknown_house" if "not in the manifest's house list" in str(e) else \
+            "mismatch" if "does not match the manifest" in str(e) else "invalid_value"
+    if isinstance(e, HttpError):
+        return "http"
+    if isinstance(e, (json.JSONDecodeError, UnicodeDecodeError)):
+        return "invalid_json"
+    if isinstance(e, zlib.error):
+        return "corrupt_gzip"
+    msg = str(e)
+    if "checksum mismatch" in msg:
+        return "checksum"
+    if "truncated gzip" in msg:
+        return "truncated"
+    if "decompressed size over" in msg or "file too large" in msg:
+        return "too_large"
+    if isinstance(e, (OSError, TimeoutError)):
+        return "network"
+    if isinstance(e, ValueError):
+        return "invalid_value"               # the parsers' own refusals (ParseError and the like)
+    return "other"
+
+
+class FailureLog:
+    """Files that failed to import, newest state per path, at most FAILURES_MAX (setting hub.failures).
+    state: open (still listed and not imported), recovered (imported later), expired (left the data
+    repo without ever importing: that file's data was never stored)."""
+
+    def __init__(self, repo: SQLiteRepository, now: int) -> None:
+        raw = repo.get_setting(FAILURES_KEY, []) or []
+        self.items = [dict(x) for x in raw if isinstance(x, dict) and isinstance(x.get("path"), str)] \
+            if isinstance(raw, list) else []
+        self.now, self.dirty = now, False
+
+    def _open(self, path: str) -> dict | None:
+        return next((x for x in self.items if x["path"] == path and x.get("state") == "open"), None)
+
+    def fail(self, kind: str, path: str, sha: str, e: BaseException) -> str:
+        cls = classify(e)
+        x = self._open(path)
+        if x is None:
+            x = {"path": path, "kind": kind, "first_at": self.now, "count": 0, "state": "open"}
+            self.items.append(x)
+        same = x.get("sha") == sha[:16] and x.get("cls") == cls
+        x.update(sha=sha[:16], cls=cls, reason=str(e)[:200], last_at=self.now,
+                 count=(x.get("count") or 0) + 1 if same or not x.get("sha") else 1)
+        self.dirty = True
+        return cls
+
+    def ok(self, path: str) -> None:
+        x = self._open(path)
+        if x is not None:
+            x.update(state="recovered", resolved_at=self.now)
+            self.dirty = True
+
+    def blocked(self, path: str, sha: str) -> bool:
+        x = self._open(path)
+        return bool(x and x.get("sha") == sha[:16] and x.get("cls") in INTEGRITY
+                    and (x.get("count") or 0) >= RETRY_FREE and self.now - (x.get("last_at") or 0) < RETRY_FAILED_AFTER_MS)
+
+    def expire(self, kind: str, listed: set[str]) -> None:
+        for x in self.items:
+            if x.get("kind") == kind and x.get("state") == "open" and x["path"] not in listed:
+                x.update(state="expired", resolved_at=self.now)
+                self.dirty = True
+
+    def save(self, repo: SQLiteRepository) -> None:
+        if not self.dirty:
+            return
+        self.items.sort(key=lambda x: (x.get("state") != "open", -(x.get("last_at") or 0)))
+        self.items = self.items[:FAILURES_MAX]
+        repo.set_setting(FAILURES_KEY, self.items)
+        self.dirty = False
 
 
 def hub_settings(repo: SQLiteRepository) -> dict:
@@ -95,77 +191,204 @@ def _gunzip(data: bytes, limit: int = LIMIT_SNAPSHOT) -> bytes:
     return gunzip_limited(data, limit)
 
 
+def read_manifest(repo: SQLiteRepository, http: HttpClient, base: str, now: int) -> dict:
+    """Download the manifest and check it before anything is imported. The outcome is recorded
+    (hub.manifest_check) either way; an unusable manifest raises and nothing is imported from it.
+
+    Versions: `format` is the breaking version; this app reads hv.SUPPORTED_FORMATS and refuses any
+    other (never a best-effort read of a layout it doesn't know). Within a format the data repo only
+    adds optional keys, which an app that doesn't know them ignores."""
+    check: dict = {"at": now, "ok": False, "kind": None, "reason": None, "format": None, "format_minor": None}
+    try:
+        try:
+            # Query string sidesteps the raw CDN's ~5 min cache for the small manifest only.
+            body = http.get(base + "manifest.json", {"t": now // 60_000}).body
+        except Exception:
+            check["kind"] = "download"           # not a verdict on the manifest: it never arrived
+            raise
+        m = json.loads(_gunzip(body, LIMIT_MANIFEST))
+        fmt = m.get("format") if isinstance(m, dict) else None
+        check["format"] = fmt if hv.is_int(fmt) else None
+        if not isinstance(m, dict) or not hv.is_int(fmt) or fmt not in hv.SUPPORTED_FORMATS:
+            check["kind"] = "unsupported_format"
+            raise ValueError(f"data repo uses format {fmt!r}; this Gold Intel reads format {FORMAT}. Update Gold Intel.")
+        hv.check_manifest(m)                     # whole manifest rejected on any bad entry
+        minor = m.get("format_minor")
+        check.update(ok=True, format_minor=minor if hv.is_int(minor) else 0)
+        return m
+    except Exception as e:
+        check["kind"] = check["kind"] or classify(e)
+        check["reason"] = str(e)[:300]
+        raise
+    finally:
+        _rollback(repo)
+        repo.set_setting("hub.manifest_check", check)
+
+
+def manifest_state(m: dict, now: int, done: set, hist_done: set) -> dict:
+    """What the manifest listed, small enough for a setting (15 houses x 2 scopes x 24 h is ~700
+    numbers): the pipeline health report reads it instead of downloading the manifest again.
+    Every snapshot and history day carries whether this app has imported it."""
+    snaps: dict[str, dict[str, list]] = {}
+    for s in m.get("snapshots") or []:
+        snaps.setdefault(str(s["house_id"]), {}).setdefault(s["scope"], []).append(
+            [s["last_modified"], s.get("fetched_at"), 1 if s["sha256"] in done else 0])
+    for scopes in snaps.values():
+        for lst in scopes.values():
+            lst.sort(key=lambda x: x[0])
+    hist: dict[str, list] = {}
+    for h in m.get("history") or []:
+        hist.setdefault(str(h["house_id"]), []).append([h["day"], h.get("snapshots"), 1 if h["sha256"] in hist_done else 0])
+    for lst in hist.values():
+        lst.sort(key=lambda x: x[0])
+    health, problem = hv.read_health(m)
+    items: dict = m["items"] if isinstance(m.get("items"), dict) else {}
+    names: dict[str, str | None] = {}
+    for h in m.get("houses") or []:
+        names[str(h["id"])] = h.get("name")
+    for e in (m.get("snapshots") or []) + (m.get("history") or []):
+        names.setdefault(str(e["house_id"]), e.get("house_name"))
+    return {"read_at": now, "generated_at": m.get("generated_at"), "format": m.get("format"),
+            "format_minor": m.get("format_minor") if hv.is_int(m.get("format_minor")) else 0,
+            "region": str(m.get("region") or "us"), "keep_hours": m.get("keep_hours"),
+            "history_days": m.get("history_days"), "attribution": bool(m.get("attribution")),
+            "houses_declared": sorted(hv.manifest_houses(m) or []) if hv.manifest_houses(m) is not None else None,
+            "house_names": names, "snapshots": snaps, "history": hist,
+            "history_partial": hv.read_partial(m), "health": health, "health_problem": problem,
+            "pipeline": hv.read_pipeline(m), "repo_errors": len(m.get("errors") or []),
+            "items": {k: items.get(k) if hv.is_int(items.get(k)) else None for k in ("count", "pending", "missing")}}
+
+
+def _undeclared(e: dict, declared: set[int] | None) -> bool:
+    return declared is not None and int(e["house_id"]) not in declared
+
+
 def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, now=now_ms) -> dict:
     """Download snapshots not imported yet. Returns a summary; raises on an unusable manifest."""
     http = http or HttpClient(retries=2)
     base = base_url(spec)
-    # Query string sidesteps the raw CDN's ~5 min cache for the small manifest only.
-    m = json.loads(_gunzip(http.get(base + "manifest.json", {"t": now() // 60_000}).body, LIMIT_MANIFEST))
-    if not isinstance(m, dict) or m.get("format") != FORMAT:
-        raise ValueError(f"data repo uses format {m.get('format') if isinstance(m, dict) else None!r}; this Gold Intel reads format {FORMAT}. Update Gold Intel.")
-    hv.check_manifest(m)                         # whole manifest rejected on any bad entry
+    flog = FailureLog(repo, now())
+    try:
+        m = read_manifest(repo, http, base, now())
+    except Exception as e:
+        if classify(e) not in ("http", "network"):      # a manifest that arrived and was refused
+            flog.fail("manifest", "manifest.json", "", e)
+            flog.save(repo)
+        raise
+    flog.ok("manifest.json")
     region = str(m.get("region") or "us")
+    declared = hv.manifest_houses(m)
     done = set(repo.get_setting("hub.imported", []) or [])
     listed = {s["sha256"] for s in m.get("snapshots", [])}
+    flog.expire("snapshot", {s["path"] for s in m.get("snapshots", [])})
     todo = [s for s in sorted(m.get("snapshots", []), key=lambda s: s["last_modified"]) if s["sha256"] not in done]
+    results, errors, accepted = [], [], 0
+    failed: list[dict] = []
+
+    def record(kind: str, entry_path: str, sha: str, e: BaseException) -> None:
+        cls = flog.fail(kind, entry_path, sha, e)
+        errors.append(f"{entry_path}: {e}")
+        failed.append({"path": entry_path, "kind": kind, "cls": cls, "reason": str(e)[:200]})
+
+    # a file for a house the manifest itself doesn't declare is refused before anything is created for it
+    for s in [s for s in todo if _undeclared(s, declared)]:
+        record("snapshot", s["path"], s["sha256"],
+               hv.Invalid(f"rejected: house {s['house_id']} is not in the manifest's house list"))
+    todo = [s for s in todo if not _undeclared(s, declared)]
     use = HouseFilter(repo, region)
     skipped = [s for s in todo if not use.snapshot(s)]
     todo = [s for s in todo if use.snapshot(s)]      # skipped files stay un-imported: fetched if a house gets used
+    waiting = [s for s in todo if flog.blocked(s["path"], s["sha256"])]
+    todo = [s for s in todo if not flog.blocked(s["path"], s["sha256"])]
     ing = IngestService(repo)
-    results, errors, accepted = [], [], 0
     for s in todo[:MAX_FILES_PER_RUN]:
         try:
             raw = _gunzip(http.get(base + s["path"]).body, LIMIT_SNAPSHOT)
             if hashlib.sha256(raw).hexdigest() != s["sha256"]:
                 raise ValueError("checksum mismatch")
+            hv.check_snapshot(json.loads(raw))   # the whole payload, before any of it is stored
             target = house_market(repo, region, int(s["house_id"]), str(s.get("house_name") or ""))
+            # one ingest batch = one transaction (repository.write_batch): all of the file or none of it
             res = ing.import_bytes("blizzard_api", raw, market_id=target, observed_at=int(s["last_modified"]),
                                    scope=s["scope"], note=f"data repo {spec} · house {s['house_id']} {s.get('house_name', '')}")
             repo.commit()                    # never carry an open write into the next download (GI-018)
             results.append(res)
             accepted += res.accepted
             done.add(s["sha256"])
+            flog.ok(s["path"])
         except Exception as e:  # noqa: BLE001 - one bad file must not stop the rest
             _rollback(repo)                  # a half-written file is retried next time, not left locking the DB
-            errors.append(f"{s.get('path')}: {e}")
+            record("snapshot", s["path"], s["sha256"], e)
     # Remember only what's still listed, so the setting stays small.
     repo.set_setting("hub.imported", sorted(done & listed))
+    n_failed_snapshots = len(failed)
 
-    hist = import_history(repo, m, base, region, http, now(), use)
+    hist = import_history(repo, m, base, region, http, now(), use, flog=flog, failed=failed)
     errors += hist.pop("errors")
 
     items_added = 0
+    items_state = recipes_state = "not_published"
     meta = m.get("items") or {}
+    if meta.get("sha256"):
+        items_state = "unchanged"
     if meta.get("sha256") and meta["sha256"] != repo.get_setting("hub.items_sha"):
+        ipath = meta.get("path", "items.json.gz")
         try:
-            raw = _gunzip(http.get(base + meta.get("path", "items.json.gz")).body, LIMIT_CATALOG)
+            raw = _gunzip(http.get(base + ipath).body, LIMIT_CATALOG)
             if hashlib.sha256(raw).hexdigest() != meta["sha256"]:
                 raise ValueError("items checksum mismatch")
             doc = json.loads(raw)
             hv.check_items(doc)                  # before any write: a bad file changes nothing
             items_added = _import_items(repo, doc)
             repo.set_setting("hub.items_sha", meta["sha256"])
+            items_state = "imported"
+            flog.ok(ipath)
         except Exception as e:  # noqa: BLE001
             repo.conn.rollback()
             errors.append(f"items: {e}")
+            cls = flog.fail("items", ipath, meta["sha256"], e)
+            failed.append({"path": ipath, "kind": "items", "cls": cls, "reason": str(e)[:200]})
+            items_state = "failed"
     recipes_added = 0
     rmeta = m.get("recipes") or {}
+    if rmeta.get("sha256"):
+        recipes_state = "unchanged"
     if rmeta.get("sha256") and rmeta["sha256"] != repo.get_setting("hub.recipes_sha"):
+        rpath = rmeta.get("path", "recipes.json.gz")
         try:
-            raw = _gunzip(http.get(base + rmeta.get("path", "recipes.json.gz")).body, LIMIT_CATALOG)
+            raw = _gunzip(http.get(base + rpath).body, LIMIT_CATALOG)
             if hashlib.sha256(raw).hexdigest() != rmeta["sha256"]:
                 raise ValueError("recipes checksum mismatch")
             recipes_added = import_recipe_catalog(repo, json.loads(raw))   # validates; all or nothing
             repo.set_setting("hub.recipes_sha", rmeta["sha256"])
+            recipes_state = "imported"
+            flog.ok(rpath)
         except Exception as e:  # noqa: BLE001
+            _rollback(repo)
             errors.append(f"recipes: {e}")
+            cls = flog.fail("recipes", rpath, rmeta["sha256"], e)
+            failed.append({"path": rpath, "kind": "recipes", "cls": cls, "reason": str(e)[:200]})
+            recipes_state = "failed"
     repo.commit()
+    flog.save(repo)
+    hist_done = set(repo.get_setting("hub.history_done", []) or [])
+    repo.set_setting("hub.manifest_state", manifest_state(m, now(), done, hist_done))
+    repo.set_setting("hub.import_state", {
+        "at": now(),
+        "snapshots": {"listed": len(listed), "imported": len(done & listed), "new": len(results),
+                      "failed": n_failed_snapshots, "skipped_unused_house": len(skipped),
+                      "waiting_retry": len(waiting), "deferred": max(0, len(todo) - MAX_FILES_PER_RUN)},
+        "history": {"listed": len(m.get("history") or []), "imported": len(hist_done), "new": hist["days"],
+                    "failed": hist.get("failed", 0), "skipped_unused_house": hist.get("skipped", 0),
+                    "waiting_retry": hist.get("waiting", 0)},
+        "items": items_state, "recipes": recipes_state, "failed": failed[:20]})
     return {"manifest_at": m.get("generated_at"), "recipes": recipes_added, "listed": len(listed), "new_files": len(results),
             "remaining": max(0, len(todo) - MAX_FILES_PER_RUN), "accepted": accepted, "items_updated": items_added,
             "history_days": hist["days"], "history_rows": hist["rows"],
             "skipped_files": len(skipped), "skipped_history": hist.get("skipped", 0),
             "skipped_houses": sorted({int(s["house_id"]) for s in skipped}), "all_houses": use.all_houses,
             "errors": errors[:20], "repo_errors": (m.get("errors") or [])[:10],
+            "failed_files": len(failed), "waiting_retry": len(waiting) + hist.get("waiting", 0),
             "batch_ids": [r.batch_id for r in results if r.batch_id], "attribution": m.get("attribution")}
 
 
@@ -218,27 +441,58 @@ class HouseFilter:
 
 
 def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http: HttpClient, now: int,
-                   use: HouseFilter | None = None) -> dict:
+                   use: HouseFilter | None = None, flog: FailureLog | None = None,
+                   failed: list[dict] | None = None) -> dict:
     """Fill price_daily (and demand2_daily) from the repo's finished days. A day this computer already
     has from its own scans (addon or more Blizzard snapshots) is left alone. Houses `use` rejects are
-    skipped and not marked done, so they come in if you start using one."""
+    skipped and not marked done, so they come in if you start using one.
+
+    A day is never counted twice: price_daily has one row per (market, item, day) and a repo row is
+    written with an upsert; demand rows are replaced per (market, item, day, source 'repo'), and the
+    demand model reads the best source per day, never a sum (market/demand._best_per_day). The day in
+    progress is not imported from the repo at all (its file isn't listed): today's numbers come from
+    the hourly snapshots through this app's own rollup, and the repo's finished day replaces that
+    rollup row only when it was built from more snapshots. A day the repo publishes again (same
+    house and day, new sha256) replaces the earlier repo row unless it has fewer snapshots."""
     from ..market.history import confidence
+    own_log = flog is None
+    flog = flog if flog is not None else FailureLog(repo, now)
+    failed = failed if failed is not None else []
+    declared = hv.manifest_houses(m)
     done = set(repo.get_setting("hub.history_done", []) or [])
     listed = {h["sha256"] for h in m.get("history") or []}
+    flog.expire("history", {h["path"] for h in m.get("history") or []})
     if not repo.get_setting("hub.history_rematch_v1"):
         # Matching a house to your market used to delete its history: fetch those days again once
         for h in m.get("history") or []:
+            if _undeclared(h, declared):
+                continue
             mk = repo.get_market(house_market(repo, region, int(h["house_id"]), str(h.get("house_name") or "")))
             if mk and not mk.provisional:
                 done.discard(h["sha256"])
         repo.set_setting("hub.history_rematch_v1", True)
-    days = rows = skipped = 0
+    days = rows = skipped = waiting = n_failed = 0
     errors: list[str] = []
+
+    def record(h: dict, e: BaseException) -> None:
+        nonlocal n_failed
+        n_failed += 1
+        cls = flog.fail("history", h["path"], h["sha256"], e)
+        errors.append(f"{h.get('path')}: {e}")
+        failed.append({"path": h["path"], "kind": "history", "cls": cls, "reason": str(e)[:200]})
+
     for h in sorted(m.get("history") or [], key=lambda h: (-int(h["day"]), int(h["house_id"]))):
         if h["sha256"] in done:
             continue
+        if _undeclared(h, declared):
+            # refused before a market is created for it: an unknown house never gets rows
+            record(h, hv.Invalid(f"rejected: house {h['house_id']} is not in the manifest's house list"))
+            continue
         if use is not None and not use.history(h):
             skipped += 1
+            continue
+        if flog.blocked(h["path"], h["sha256"]):
+            waiting += 1
             continue
         try:
             raw = _gunzip(http.get(base + h["path"]).body, LIMIT_HISTORY)
@@ -248,6 +502,10 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
             if not isinstance(doc, dict) or doc.get("fields") != HISTORY_FIELDS:
                 raise ValueError("unknown history layout; update Gold Intel")
             hv.check_history(doc, HISTORY_FIELDS, DEMAND_FIELDS)   # whole file rejected on any bad value
+            # the file must be the house and day the manifest listed it as (its rows are written under them)
+            if int(doc["day"]) != int(h["day"]) or doc.get("house_id") not in (None, h["house_id"]):
+                raise hv.Invalid(f"rejected: history file is for house {doc.get('house_id')!r} day {doc.get('day')!r}; "
+                                 "that does not match the manifest")
             market = house_market(repo, region, int(h["house_id"]), str(h.get("house_name") or ""))
             day = int(doc["day"])
             have = {r["item_key"]: (r["sources"], r["snapshots"] or 0) for r in repo.query(
@@ -261,8 +519,10 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
             for key, v in (doc.get("items") or {}).items():
                 own = have.get(key)
                 # your own data (addon, more Blizzard snapshots) always wins; a repo row only replaces
-                # a thinner Blizzard-only or earlier repo row
-                if own and (own[0] not in ("blizzard_api", REPO_SOURCE) or own[1] >= v[i_snap]):
+                # a thinner Blizzard-only row, or an earlier repo row for the day (the repo published
+                # the day again) unless the new one has fewer snapshots
+                if own and (own[0] not in ("blizzard_api", REPO_SOURCE)
+                            or (own[1] > v[i_snap] if own[0] == REPO_SOURCE else own[1] >= v[i_snap])):
                     continue
                 ck = (v[i_snap], bool(v[i_thin]))
                 if ck not in confs:
@@ -281,19 +541,22 @@ def import_history(repo: SQLiteRepository, m: dict, base: str, region: str, http
                                 replace=True)
             repo.commit()                    # one file at a time: never hold the write lock for long
             done.add(h["sha256"])
+            flog.ok(h["path"])
             days += 1
             rows += len(put)
         except Exception as e:  # noqa: BLE001 - one bad file must not stop the rest
             _rollback(repo)                  # nothing of a bad file is kept; no write held across the next download
-            errors.append(f"{h.get('path')}: {e}")
+            record(h, e)
     repo.set_setting("hub.history_done", sorted(done & listed))
+    if own_log:
+        flog.save(repo)
     # how deep the published history is (every listed day is imported; the repo keeps history_days)
     pub = sorted({int(h["day"]) for h in m.get("history") or []})
     repo.set_setting("hub.history_published", {"days": len(pub), "first_day": pub[0] if pub else None,
                                                "last_day": pub[-1] if pub else None, "keeps_days": m.get("history_days")})
     if days:
         repo.set_setting("rollup_version", now)      # tools and caches see the new history
-    return {"days": days, "rows": rows, "errors": errors, "skipped": skipped}
+    return {"days": days, "rows": rows, "errors": errors, "skipped": skipped, "waiting": waiting, "failed": n_failed}
 
 
 def _rollback(repo) -> None:
@@ -320,6 +583,8 @@ def ensure_recipe_catalog(repo: SQLiteRepository, http: HttpClient | None = None
         m = json.loads(_gunzip(http.get(base + "manifest.json").body, LIMIT_MANIFEST))
         if not isinstance(m, dict):
             raise ValueError("unreadable manifest")
+        if m.get("format") not in hv.SUPPORTED_FORMATS:
+            raise ValueError(f"data repo uses format {m.get('format')!r}; this Gold Intel reads format {FORMAT}")
         hv.check_manifest(m)
         rmeta = m.get("recipes") or {}
         if not rmeta.get("sha256"):

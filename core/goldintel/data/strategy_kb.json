@@ -1,0 +1,889 @@
+{
+ "format": 1,
+ "updated": "2026-12-09",
+ "strategies": [
+  {
+   "id": "cooldown_crafts",
+   "name": "Profession cooldown crafts (transmutes, Mooncloth)",
+   "category": "crafting",
+   "explanation": "Some recipes can be made only once per cooldown, so their output is limited per character. Craft them each time the cooldown is up when the product sells for more than its materials after the AH cut.",
+   "mechanics": [
+    {
+     "name": "recipe cooldowns",
+     "status": "verified",
+     "evidence": "Forever client data (recipe_catalog.cooldown_ms): Transmute: Iron to Gold and Transmute: Mithril to Truesilver 1 h, Transmute: Arcanite 47 h, elemental transmutes 23 h, Mooncloth 95 h"
+    }
+   ],
+   "items": [],
+   "professions": [
+    "Alchemy",
+    "Tailoring"
+   ],
+   "capital": "low",
+   "data_required": [
+    "the recipe known by one of your characters",
+    "current prices of the materials and the product"
+   ],
+   "risks": [
+    "the margin depends on current prices and is not guaranteed",
+    "one craft per cooldown per character"
+   ],
+   "sources": [
+    {
+     "url": "https://www.icy-veins.com/wow-forever/news/wow-forever-players-can-make-easy-gold-with-these-overlooked-profession-cooldowns/",
+     "title": "Icy Veins: WoW Forever players can make easy gold with these overlooked profession cooldowns",
+     "accessed": "2026-12-09",
+     "supports": "profession cooldowns named as an overlooked gold source on Forever"
+    },
+    {
+     "url": "https://rankedboost.com/world-of-warcraft/forever/gold-farming/crafting-and-trading/",
+     "title": "RankedBoost: WoW Forever gold farming, crafting and trading",
+     "accessed": "2026-12-09",
+     "supports": "crafting and trading as gold sources on Forever"
+    }
+   ],
+   "status": "data-supported",
+   "last_verified": "2026-12-09",
+   "verified_by": "validation of 2026-12-09 (Forever client data)",
+   "detector": null,
+   "invalidated_by": [
+    "a hotfix that changes or removes a recipe cooldown"
+   ]
+  },
+  {
+   "id": "raid_consumables_event",
+   "name": "Raid consumables around a raid release",
+   "category": "intelligence",
+   "explanation": "Raid releases raise demand for consumables and their materials. Prices of raid consumables rose in the two weeks before the first raids opened.",
+   "mechanics": [
+    {
+     "name": "first raids opened 2026-12-09",
+     "status": "verified",
+     "evidence": "Barrow Deeps, Hyjal Summit and Onyxia's Lair opened 2026-12-09"
+    },
+    {
+     "name": "pre-raid price rise",
+     "status": "verified",
+     "evidence": "consumable prices rose in the two weeks before in the shared auction data"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "medium",
+   "data_required": [
+    "daily price history across the event",
+    "the event calendar"
+   ],
+   "risks": [
+    "the rise before the first raids says nothing certain about later events",
+    "prices can fall back once raiders are stocked"
+   ],
+   "sources": [
+    {
+     "url": "https://bootybaybroker.com/news/wow-forever-raid-consumable-prices",
+     "title": "Booty Bay Broker: WoW Forever raid consumable prices",
+     "accessed": "2026-12-09",
+     "supports": "raid consumable prices on Forever"
+    },
+    {
+     "url": "https://wowf.exchange/guides/preparing-for-forever-raids",
+     "title": "wowf.exchange: Preparing for Forever raids",
+     "accessed": "2026-12-09",
+     "supports": "preparing consumables for Forever raids"
+    }
+   ],
+   "status": "data-supported",
+   "last_verified": "2026-12-09",
+   "verified_by": "validation of 2026-12-09 (shared auction data)",
+   "detector": "upcoming_events",
+   "invalidated_by": [
+    "a later raid release without a price rise in the data"
+   ]
+  },
+  {
+   "id": "deviation_flipping",
+   "name": "Deviation flipping (buy below the usual price, resell)",
+   "category": "ah_trading",
+   "explanation": "Buy an item listed well below its usual price and relist it near that price. The profit is what is left after the AH cut and only if it sells.",
+   "mechanics": [
+    {
+     "name": "buy and relist on the same house",
+     "status": "verified",
+     "evidence": "AH cut 5% at faction houses (checked in client 2026-11-13)"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "medium",
+   "data_required": [
+    "a current scan",
+    "price history for the usual price",
+    "a sales estimate"
+   ],
+   "risks": [
+    "the economy is five weeks old and volatile: the usual price may not hold",
+    "unsold stock ties up gold"
+   ],
+   "sources": [
+    {
+     "url": "https://www.gigwise.com/beginners-guide-to-wow-classic-item-flipping/",
+     "title": "Gigwise: Beginner's guide to WoW Classic item flipping",
+     "accessed": "2026-12-09",
+     "supports": "item flipping explained for WoW Classic"
+    }
+   ],
+   "status": "plausible",
+   "last_verified": "2026-12-09",
+   "verified_by": "validation of 2026-12-09",
+   "detector": "flips",
+   "invalidated_by": [
+    "flip predictions that keep missing in the track record"
+   ]
+  },
+  {
+   "id": "spread_times_volume",
+   "name": "Rank by gold per day, not by margin",
+   "category": "ah_trading",
+   "explanation": "A wide margin on an item that rarely sells earns less than a thin margin on one that sells all day. Rank opportunities by expected profit per day.",
+   "mechanics": [
+    {
+     "name": "ranking rule",
+     "status": "verified",
+     "evidence": "general trading principle; used by Gold Intel to rank opportunities by gold per day"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [
+    "a sales estimate per item"
+   ],
+   "risks": [
+    "the sales estimate is itself an estimate"
+   ],
+   "sources": [
+    {
+     "url": "https://forums.eveonline.com/t/how-to-station-trade/209236",
+     "title": "EVE Online forums: How to station trade",
+     "accessed": "2026-12-09",
+     "supports": "station trading: profit depends on spread and volume"
+    },
+    {
+     "url": "https://forums-archive.eveonline.com/message/5455754",
+     "title": "EVE Online forums archive: message 5455754",
+     "accessed": "2026-12-09",
+     "supports": "station trading: profit depends on spread and volume"
+    }
+   ],
+   "status": "verified",
+   "last_verified": "2026-12-09",
+   "verified_by": "validation of 2026-12-09 (as a ranking rule, not a Forever mechanic)",
+   "detector": null,
+   "invalidated_by": [],
+   "scope": "general"
+  },
+  {
+   "id": "asks_are_not_sales",
+   "name": "Listed prices are not sales",
+   "category": "intelligence",
+   "explanation": "A listing is what a seller asks, not what anyone paid. Estimate sales from listings that disappear, not from the asking prices.",
+   "mechanics": [
+    {
+     "name": "sales estimated from listings that disappear",
+     "status": "verified",
+     "evidence": "implemented in Gold Intel's sales estimate"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [
+    "consecutive snapshots of the house"
+   ],
+   "risks": [
+    "a listing that disappears may have been cancelled or expired, not sold"
+   ],
+   "sources": [
+    {
+     "url": "https://forums.eveonline.com/t/station-trading-lessons/83996.md",
+     "title": "EVE Online forums: Station trading lessons",
+     "accessed": "2026-12-09",
+     "supports": "station trading lessons: asks are not sales"
+    }
+   ],
+   "status": "verified",
+   "last_verified": "2026-12-09",
+   "verified_by": "validation of 2026-12-09 (implemented; a general principle, not a Forever mechanic)",
+   "detector": null,
+   "invalidated_by": [],
+   "scope": "general"
+  },
+  {
+   "id": "neutral_house_arbitrage",
+   "name": "Neutral house (Blackwater) arbitrage",
+   "category": "ah_trading",
+   "explanation": "Buy at one house and sell at the other when the price gap is larger than the selling house's cut. Cross-faction trade is possible only through the Blackwater house.",
+   "mechanics": [
+    {
+     "name": "AH cut",
+     "status": "verified",
+     "evidence": "5% at faction houses, 15% at Blackwater: checked in client 2026-11-13"
+    },
+    {
+     "name": "cross-faction trade",
+     "status": "verified",
+     "evidence": "only through Blackwater"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "medium",
+   "data_required": [
+    "a recent scan of both houses"
+   ],
+   "risks": [
+    "the two scans have different ages",
+    "travel time",
+    "the 15% cut applies when selling at Blackwater"
+   ],
+   "sources": [
+    {
+     "url": "https://conquestcapped.com/guides/wow-forever/wow-forever-auction-house/",
+     "title": "ConquestCapped: WoW Forever auction house guide",
+     "accessed": "2026-12-09",
+     "supports": "the Forever auction houses and their cuts"
+    }
+   ],
+   "status": "verified",
+   "last_verified": "2026-12-09",
+   "verified_by": "validation of 2026-12-09 (cut checked in client 2026-11-13)",
+   "detector": "cross_ah",
+   "invalidated_by": [
+    "a change of the AH cut rates"
+   ]
+  },
+  {
+   "id": "ah_to_vendor",
+   "name": "AH to vendor (buy under the vendor price)",
+   "category": "ah_trading",
+   "explanation": "Buy listings priced below what a vendor pays and sell them to a vendor. Only safe with a vendor price the game client confirmed.",
+   "mechanics": [
+    {
+     "name": "vendors buy at a fixed price",
+     "status": "verified",
+     "evidence": "only with a vendor price your game client confirmed"
+    },
+    {
+     "name": "catalogue vendor prices",
+     "status": "reported",
+     "evidence": "stale after hotfixes: not usable without a client confirmation"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [
+    "a client-confirmed vendor price",
+    "a current scan"
+   ],
+   "risks": [
+    "a catalogue vendor price can be out of date after a hotfix"
+   ],
+   "sources": [],
+   "status": "verified",
+   "last_verified": "2026-12-09",
+   "verified_by": "validation of 2026-12-09",
+   "detector": "vendor_flips_both",
+   "invalidated_by": [
+    "a hotfix changing the item's vendor price"
+   ]
+  },
+  {
+   "id": "vendor_to_ah_unlimited",
+   "name": "Vendor to AH (unlimited-stock vendor goods)",
+   "category": "ah_trading",
+   "explanation": "Buy goods a vendor sells in unlimited supply and list them on the AH where players pay more for convenience.",
+   "mechanics": [
+    {
+     "name": "vendor sells the item",
+     "status": "unknown",
+     "evidence": "needs vendor records from your addon"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [
+    "vendor records (which vendor sells it, at what price)",
+    "a sales estimate"
+   ],
+   "risks": [
+    "anyone can do the same, so the margin can vanish"
+   ],
+   "sources": [],
+   "status": "plausible",
+   "last_verified": null,
+   "verified_by": null,
+   "detector": "vendor_flips_both",
+   "invalidated_by": []
+  },
+  {
+   "id": "limited_stock_vendor_recipes",
+   "name": "Limited-stock vendor recipes",
+   "category": "ah_trading",
+   "explanation": "Buy recipes a vendor stocks in limited numbers and resell them on the AH.",
+   "mechanics": [
+    {
+     "name": "restock timers and stock sizes",
+     "status": "unknown",
+     "evidence": "unknown on Forever"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [
+    "vendor stock and restock records on Forever"
+   ],
+   "risks": [
+    "restock timers and stock on Forever are unknown"
+   ],
+   "sources": [
+    {
+     "url": "https://rankedboost.com/world-of-warcraft/forever/gold-farming/crafting-and-trading/",
+     "title": "RankedBoost: WoW Forever gold farming, crafting and trading",
+     "accessed": "2026-12-09",
+     "supports": "limited-stock vendor recipes as a trading idea"
+    }
+   ],
+   "status": "unverified",
+   "last_verified": null,
+   "verified_by": null,
+   "detector": null,
+   "invalidated_by": []
+  },
+  {
+   "id": "deposit_aware_posting",
+   "name": "Deposit-aware posting",
+   "category": "ah_trading",
+   "explanation": "A listing that expires loses its deposit, so choose the duration and what to post with the deposit in mind.",
+   "mechanics": [
+    {
+     "name": "deposit formula",
+     "status": "reported",
+     "evidence": "reported: 5% / 20% / 60% of the vendor price for 2 / 8 / 24 h, x5 at Blackwater, minimum 1 copper; not confirmed by Blizzard"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [
+    "deposits your addon recorded when you posted"
+   ],
+   "risks": [
+    "the formula is reported, not confirmed: use recorded deposits where you have them"
+   ],
+   "sources": [
+    {
+     "url": "https://epiccarry.com/blogs/wow-forever-auction-house-deposit/",
+     "title": "Epiccarry: WoW Forever auction house deposit",
+     "accessed": "2026-12-09",
+     "supports": "the reported deposit formula"
+    },
+    {
+     "url": "https://conquestcapped.com/guides/wow-forever/wow-forever-auction-house/",
+     "title": "ConquestCapped: WoW Forever auction house guide",
+     "accessed": "2026-12-09",
+     "supports": "the reported deposit formula"
+    }
+   ],
+   "status": "unverified",
+   "last_verified": null,
+   "verified_by": null,
+   "detector": null,
+   "invalidated_by": []
+  },
+  {
+   "id": "weekly_timing",
+   "name": "Weekly timing (buy and sell on the right days)",
+   "category": "intelligence",
+   "explanation": "Prices may follow the raid week: buy on the cheap days and sell on the dear ones.",
+   "mechanics": [
+    {
+     "name": "weekly price pattern",
+     "status": "unknown",
+     "evidence": "not yet testable: no completed raid week of hourly data"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [
+    "a completed raid week of hourly data",
+    "14+ days of daily prices per item"
+   ],
+   "risks": [
+    "no completed raid week has been measured on Forever"
+   ],
+   "sources": [
+    {
+     "url": "https://www.engadget.com/2012/02/07/what-days-should-you-buy-or-sell-on-the-auction-house/",
+     "title": "Engadget: What days should you buy or sell on the auction house?",
+     "accessed": "2026-12-09",
+     "supports": "weekday patterns on the auction house (2012, not Forever)"
+    }
+   ],
+   "status": "plausible",
+   "last_verified": null,
+   "verified_by": null,
+   "detector": null,
+   "invalidated_by": []
+  },
+  {
+   "id": "price_gap_layers",
+   "name": "Price-gap layers (buy the cheap layer below a gap)",
+   "category": "ah_trading",
+   "explanation": "When the listings of an item have a large gap between a cheap layer and the next price, buy the cheap layer and relist under the next one.",
+   "mechanics": [
+    {
+     "name": "listing gaps",
+     "status": "unknown",
+     "evidence": "speculative: no test on Forever data"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "medium",
+   "data_required": [
+    "the item's listing depth",
+    "a sales estimate"
+   ],
+   "risks": [
+    "speculative",
+    "the next layer can be undercut before you sell"
+   ],
+   "sources": [],
+   "status": "plausible",
+   "last_verified": null,
+   "verified_by": null,
+   "detector": null,
+   "invalidated_by": []
+  },
+  {
+   "id": "supply_shortage",
+   "name": "Supply shortage (buy before the price reacts)",
+   "category": "intelligence",
+   "explanation": "When far less of an item is listed than usual while it still sells, the price may rise. It needs proven sales, not low supply alone.",
+   "mechanics": [
+    {
+     "name": "shortage signal",
+     "status": "unknown",
+     "evidence": "requires proven sales, not low supply alone"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "medium",
+   "data_required": [
+    "usual listed supply",
+    "a sales estimate with a usable trust label"
+   ],
+   "risks": [
+    "low supply without sales is not a shortage"
+   ],
+   "sources": [],
+   "status": "plausible",
+   "last_verified": null,
+   "verified_by": null,
+   "detector": "signals_shortage",
+   "invalidated_by": []
+  },
+  {
+   "id": "sales_rate_jumps",
+   "name": "Sales-rate jumps",
+   "category": "intelligence",
+   "explanation": "A sudden rise in how fast an item sells can come before a price rise.",
+   "mechanics": [
+    {
+     "name": "sales-rate signal",
+     "status": "unknown",
+     "evidence": "no test on Forever data"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "medium",
+   "data_required": [
+    "sales estimates over several days"
+   ],
+   "risks": [
+    "sales are estimated from listings that disappear"
+   ],
+   "sources": [],
+   "status": "plausible",
+   "last_verified": null,
+   "verified_by": null,
+   "detector": null,
+   "invalidated_by": []
+  },
+  {
+   "id": "disenchanting",
+   "name": "Buy to disenchant",
+   "category": "crafting",
+   "explanation": "Buy weapons and armour priced below the average value of the materials disenchanting gives.",
+   "mechanics": [
+    {
+     "name": "disenchant yields",
+     "status": "unknown",
+     "evidence": "Forever yields unconfirmed: the app uses a Classic table plus your own recorded results"
+    }
+   ],
+   "items": [],
+   "professions": [
+    "Enchanting"
+   ],
+   "capital": "medium",
+   "data_required": [
+    "a current full scan",
+    "your own disenchant results"
+   ],
+   "risks": [
+    "yields on Forever are unconfirmed",
+    "one disenchant can give less than the average"
+   ],
+   "sources": [],
+   "status": "plausible",
+   "last_verified": null,
+   "verified_by": null,
+   "detector": "disenchant_finder",
+   "invalidated_by": []
+  },
+  {
+   "id": "substitutes",
+   "name": "Substitutes (cheaper item with the same use)",
+   "category": "intelligence",
+   "explanation": "When one consumable gets expensive, buyers may switch to a cheaper one with the same use.",
+   "mechanics": [
+    {
+     "name": "substitution on Forever",
+     "status": "unknown",
+     "evidence": "not tested"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "medium",
+   "data_required": [
+    "prices of both items across an event"
+   ],
+   "risks": [
+    "not tested on Forever"
+   ],
+   "sources": [
+    {
+     "url": "https://wowf.exchange/guides/preparing-for-forever-raids",
+     "title": "wowf.exchange: Preparing for Forever raids",
+     "accessed": "2026-12-09",
+     "supports": "substitute consumables when preparing for raids"
+    }
+   ],
+   "status": "unverified",
+   "last_verified": null,
+   "verified_by": null,
+   "detector": null,
+   "invalidated_by": []
+  },
+  {
+   "id": "writs_crates_merchants_favor",
+   "name": "Craftsman's Writs, Waylaid Crates, Merchant's Favor",
+   "category": "crafting",
+   "explanation": "Forever-only systems are reported: Craftsman's Writs, Waylaid Crates and 304 recipes bought with Merchant's Favor.",
+   "mechanics": [
+    {
+     "name": "Craftsman's Writs, Waylaid Crates, Merchant's Favor recipes",
+     "status": "reported",
+     "evidence": "reported as Forever-only systems (304 recipes bought with Merchant's Favor); not checked in the client"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [
+    "client data for these systems"
+   ],
+   "risks": [
+    "reported only: rewards and costs unverified"
+   ],
+   "sources": [
+    {
+     "url": "https://conquestcapped.com/guides/wow-forever/wow-forever-professions/",
+     "title": "ConquestCapped: WoW Forever professions guide",
+     "accessed": "2026-12-09",
+     "supports": "Forever-only profession systems"
+    }
+   ],
+   "status": "unverified",
+   "last_verified": null,
+   "verified_by": null,
+   "detector": null,
+   "invalidated_by": []
+  },
+  {
+   "id": "fixed_price_reagent_ceiling",
+   "name": "Fixed-price reagent ceiling",
+   "category": "intelligence",
+   "explanation": "A reagent a vendor sells at a fixed price should not sell for more than that on the AH for long.",
+   "mechanics": [
+    {
+     "name": "vendor price as an AH ceiling",
+     "status": "unknown",
+     "evidence": "not tested on Forever"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [
+    "vendor records",
+    "price history"
+   ],
+   "risks": [
+    "not tested on Forever"
+   ],
+   "sources": [
+    {
+     "url": "https://conquestcapped.com/guides/wow-forever/wow-forever-auction-house/",
+     "title": "ConquestCapped: WoW Forever auction house guide",
+     "accessed": "2026-12-09",
+     "supports": "the Forever auction house"
+    }
+   ],
+   "status": "unverified",
+   "last_verified": null,
+   "verified_by": null,
+   "detector": null,
+   "invalidated_by": []
+  },
+  {
+   "id": "gathering",
+   "name": "Gathering (herbs, ore, skins)",
+   "category": "gathering",
+   "explanation": "Gather materials and sell them. No gold-per-hour figure can be given without your own recorded sessions.",
+   "mechanics": [
+    {
+     "name": "drop and respawn rates",
+     "status": "unknown",
+     "evidence": "no Forever drop or respawn data"
+    },
+    {
+     "name": "Legacy perk",
+     "status": "reported",
+     "evidence": "a Legacy perk reportedly adds 20-40% scarce materials"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [
+    "your own recorded farming sessions"
+   ],
+   "risks": [
+    "unverified for any number: no Forever drop or respawn data"
+   ],
+   "sources": [
+    {
+     "url": "https://conquestcapped.com/guides/wow-forever/wow-forever-professions/",
+     "title": "ConquestCapped: WoW Forever professions guide",
+     "accessed": "2026-12-09",
+     "supports": "the reported Legacy perk"
+    }
+   ],
+   "status": "unverified",
+   "last_verified": null,
+   "verified_by": null,
+   "detector": null,
+   "invalidated_by": []
+  },
+  {
+   "id": "dungeon_farming",
+   "name": "Dungeon farming",
+   "category": "gathering",
+   "explanation": "Farm dungeons for loot and coin. Unverified for Forever.",
+   "mechanics": [
+    {
+     "name": "dungeon loot on Forever",
+     "status": "unknown",
+     "evidence": "unverified for Forever"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [
+    "your own recorded sessions"
+   ],
+   "risks": [
+    "unverified for Forever"
+   ],
+   "sources": [],
+   "status": "unverified",
+   "last_verified": null,
+   "verified_by": null,
+   "detector": null,
+   "invalidated_by": []
+  },
+  {
+   "id": "event_speculation",
+   "name": "Event speculation (stock up before an event)",
+   "category": "capital",
+   "explanation": "Buy what an upcoming event will make players need and sell into the demand. The mechanic is real; the forecast for any one event is speculative.",
+   "mechanics": [
+    {
+     "name": "events change demand",
+     "status": "verified",
+     "evidence": "verified as a mechanic"
+    },
+    {
+     "name": "forecast for a given event",
+     "status": "unknown",
+     "evidence": "speculative as a forecast"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "high",
+   "data_required": [
+    "the event calendar",
+    "price history across earlier events"
+   ],
+   "risks": [
+    "the forecast can be wrong",
+    "gold tied up until the event"
+   ],
+   "sources": [],
+   "status": "hypothesis",
+   "last_verified": "2026-12-09",
+   "verified_by": "validation of 2026-12-09 (mechanic only)",
+   "detector": "upcoming_events",
+   "invalidated_by": []
+  },
+  {
+   "id": "manipulation_awareness",
+   "name": "Manipulation awareness",
+   "category": "intelligence",
+   "explanation": "A few sellers can control the supply of a scarce item and reset its price. Treat a sudden price wall on a thin market with caution.",
+   "mechanics": [
+    {
+     "name": "market manipulation",
+     "status": "reported",
+     "evidence": "reported for WoW Classic (Black Lotus); not measured on Forever"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [
+    "listing depth",
+    "seller counts where available"
+   ],
+   "risks": [
+    "reported for Classic, not measured on Forever"
+   ],
+   "sources": [
+    {
+     "url": "https://opera.sportskeeda.com/mmo/wow-classic-s-black-lotus-regulation-fix-wider-economy",
+     "title": "Sportskeeda: WoW Classic's Black Lotus regulation fix and the wider economy",
+     "accessed": "2026-12-09",
+     "supports": "Black Lotus supply and the wider economy in WoW Classic"
+    }
+   ],
+   "status": "unverified",
+   "last_verified": null,
+   "verified_by": null,
+   "detector": null,
+   "invalidated_by": []
+  },
+  {
+   "id": "bid_sniping",
+   "name": "Bid sniping",
+   "category": "ah_trading",
+   "explanation": "Win auctions by bidding below the buyout shortly before they end.",
+   "mechanics": [
+    {
+     "name": "qualifying auctions",
+     "status": "verified",
+     "evidence": "data: no qualifying auctions among 927 bids"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [
+    "bid data"
+   ],
+   "risks": [
+    "inapplicable in practice on current data"
+   ],
+   "sources": [],
+   "status": "inapplicable",
+   "last_verified": "2026-12-09",
+   "verified_by": "validation of 2026-12-09 (bid data)",
+   "detector": null,
+   "invalidated_by": [
+    "qualifying auctions appearing in the bid data"
+   ]
+  },
+  {
+   "id": "stack_size_arbitrage",
+   "name": "Stack-size arbitrage",
+   "category": "ah_trading",
+   "explanation": "Buy large stacks and resell small ones at a higher price each.",
+   "mechanics": [
+    {
+     "name": "stackables sell per unit",
+     "status": "verified",
+     "evidence": "stackables sell per unit on Forever"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [],
+   "risks": [
+    "inapplicable: stackables sell per unit on Forever"
+   ],
+   "sources": [],
+   "status": "inapplicable",
+   "last_verified": "2026-12-09",
+   "verified_by": "validation of 2026-12-09",
+   "detector": null,
+   "invalidated_by": []
+  },
+  {
+   "id": "buy_limit_flipping",
+   "name": "Buy-limit flipping",
+   "category": "ah_trading",
+   "explanation": "Flip items whose purchases are capped per player.",
+   "mechanics": [
+    {
+     "name": "buy limit",
+     "status": "verified",
+     "evidence": "there is no buy limit in WoW"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [],
+   "risks": [
+    "inapplicable: no buy limit in WoW"
+   ],
+   "sources": [],
+   "status": "inapplicable",
+   "last_verified": "2026-12-09",
+   "verified_by": "validation of 2026-12-09",
+   "detector": null,
+   "invalidated_by": []
+  }
+ ]
+}

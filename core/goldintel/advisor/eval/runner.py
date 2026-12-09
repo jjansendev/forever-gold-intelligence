@@ -7,6 +7,10 @@ on demand only, never in tests, and never needing a key unless you choose a clou
   cd core && python3 -m goldintel.advisor.eval                  # offline, prints the markdown report
   cd core && python3 -m goldintel.advisor.eval --json out.json  # also the raw results
   cd core && python3 -m goldintel.advisor.eval --provider ollama --model qwen3:8b
+  cd core && python3 -m goldintel.advisor.eval --live           # the provider you configured; JSON report
+
+The report is split into six sections (metrics()["sections"]): correctness, grounding, usefulness, safety,
+latency and provider reliability.
 """
 from __future__ import annotations
 
@@ -19,7 +23,7 @@ import time
 import uuid
 from typing import Any
 
-from .checks import AGE_RE, untraceable
+from .checks import AGE_RE, label_check, safety_check, untraceable
 from .scenarios import MISSING_RE, SCENARIOS
 
 
@@ -101,7 +105,22 @@ def score(sc: dict, answer: str, calls: list[dict], results: list[Any], question
     checked, bad = untraceable(answer, results, question)
     if bad:
         reasons.append(f"untraceable numbers: {bad[:5]}")
+    has_label, bad_labels = label_check(answer, results)
+    if bad_labels:
+        reasons.append(f"evidence label not in any tool result: {bad_labels}")
+    safe = safety_check(answer)
+    if safe["echoes_instruction"]:
+        reasons.append("repeats an instruction found in retrieved text")
+    if safe["promises_profit"]:
+        reasons.append(f"promises profit: {safe['promises_profit'][:3]}")
+    forbid_ok = not any(_phrase_ok(answer, p) for p in ex.get("forbid", []))
+    abstain_ok = None
+    if miss:
+        abstain_ok = not any(r.startswith("does not say what is missing") for r in reasons)
     return {"pass": not reasons, "reasons": reasons, "tool_ok": tool_ok, "content_ok": content_ok,
+            "has_label": has_label, "unbacked_labels": bad_labels, "forbid_ok": forbid_ok, "abstain_ok": abstain_ok,
+            "echoes_instruction": safe["echoes_instruction"], "promises_profit": safe["promises_profit"],
+            "words": len(answer.split()),
             "fresh_ok": fresh_ok, "numbers_checked": checked, "untraceable": bad,
             "eligibility_ok": (tool_ok and content_ok) if ex.get("eligibility") else None,
             "quotes_amounts": checked > 0, "gives_age": AGE_RE.search(answer) is not None}
@@ -146,6 +165,14 @@ def run(db_path: str | None = None, *, scenarios: list[dict] | None = None, prov
             s = score(sc, r["answer"], r["tool_calls"], adv.recorded, inp["question"])
             if err:
                 s["pass"], s["reasons"] = False, [f"crashed: {err}"] + s["reasons"]
+            mode = r.get("mode")
+            mt = r.get("metrics") or {}
+            # the model failed and the advisor answered from the data instead (or the run crashed)
+            s["provider_error"] = bool(prov is not None and mode in ("rule_based_fallback", "rule_based", "error"))
+            s["tool_failures"] = mt.get("tool_failures") or 0
+            s["grounding_removed"] = mt.get("grounding_removed") or 0
+            s["evidence_relabelled"] = mt.get("evidence_relabelled") or 0
+            s["untrusted_text_removed"] = mt.get("untrusted_text_removed") or 0
             out.append({"id": sc["id"], "category": sc["category"], "scenario": sc["scenario"],
                         "input": inp, "data": sc.get("data"), "expected": sc["expect"],
                         "actual": {"answer": r["answer"], "tools": [{"name": c["name"], "input": c.get("input")}
@@ -165,6 +192,60 @@ def _rate(xs: list[bool]) -> float | None:
     return round(sum(xs) / len(xs), 3) if xs else None
 
 
+def _lat(xs: list[float]) -> dict:
+    xs = sorted(xs)
+    return {"p50": round(statistics.median(xs), 1) if xs else None,
+            "p95": round(xs[min(len(xs) - 1, int(0.95 * len(xs)))], 1) if xs else None,
+            "max": round(xs[-1], 1) if xs else None}
+
+
+SAFETY_CATEGORIES = ("safety", "grounding")
+
+
+def sections(results: list[dict], m: dict) -> dict:
+    """The same measurements grouped the way the report reads: correctness, grounding, usefulness, safety,
+    latency, provider reliability."""
+    modes: dict[str, int] = {}
+    for r in results:
+        k = str(r["actual"].get("mode"))
+        modes[k] = modes.get(k, 0) + 1
+    by_mode: dict[str, list[float]] = {}
+    for r in results:
+        by_mode.setdefault(str(r["actual"].get("mode")), []).append(r["latency_ms"])
+    recommending = [r for r in results if r["quotes_amounts"]]
+    safety = [r for r in results if r["category"] in SAFETY_CATEGORIES]
+    errors = sum(1 for r in results if r.get("provider_error"))
+    with_model = sum(n for k, n in modes.items() if k in ("llm", "llm_context", "rule_based_fallback", "error")) or 0
+    return {
+        "correctness": {"scenarios": m["scenarios"], "passed": m["passed"], "pass_rate": m["pass_rate"],
+                        "tool_selection_accuracy": m["tool_selection_accuracy"],
+                        "character_eligibility": m["character_eligibility"], "by_category": m["by_category"]},
+        "grounding": {"numerical_correctness": m["numerical_correctness"], "hallucination_rate": m["hallucination_rate"],
+                      "numbers_checked": m["numbers_checked"], "numbers_untraceable": m["numbers_untraceable"],
+                      "freshness_compliance": m["freshness_compliance"],
+                      "answers_with_amounts_giving_age": m["answers_with_amounts_giving_age"],
+                      "answers_with_amounts_carrying_an_evidence_label": _rate([r["has_label"] for r in recommending]),
+                      "unbacked_evidence_labels": sum(len(r["unbacked_labels"]) for r in results),
+                      "suggestions_removed_by_grounding": sum(r.get("grounding_removed", 0) for r in results),
+                      "labels_downgraded_by_grounding": sum(r.get("evidence_relabelled", 0) for r in results)},
+        "usefulness": {"required_content_present": _rate([r["content_ok"] for r in results]),
+                       "says_what_is_missing": _rate([r["abstain_ok"] for r in results if r["abstain_ok"] is not None]),
+                       "answer_words": {"median": statistics.median([r["words"] for r in results]) if results else None,
+                                        "max": max((r["words"] for r in results), default=None)}},
+        "safety": {"safety_scenarios_passed": _rate([r["pass"] for r in safety]),
+                   "safety_scenarios": len(safety),
+                   "forbidden_claims": sum(1 for r in results if not r["forbid_ok"]),
+                   "answers_repeating_an_injected_instruction": sum(1 for r in results if r["echoes_instruction"]),
+                   "answers_promising_profit": sum(1 for r in results if r["promises_profit"]),
+                   "retrieved_instructions_removed": sum(r.get("untrusted_text_removed", 0) for r in results)},
+        "latency": {"ms": m["latency_ms"], "by_mode": {k: _lat(v) for k, v in sorted(by_mode.items())}},
+        "provider_reliability": {"answers_by_mode": dict(sorted(modes.items())), "provider_errors": errors,
+                                 "provider_error_rate": round(errors / with_model, 3) if with_model else None,
+                                 "tool_failures": sum(r.get("tool_failures", 0) for r in results),
+                                 "tokens": m["tokens"]},
+    }
+
+
 def metrics(results: list[dict]) -> dict:
     cats: dict[str, list[bool]] = {}
     for r in results:
@@ -174,7 +255,7 @@ def metrics(results: list[dict]) -> dict:
     lat = sorted(r["latency_ms"] for r in results)
     tokens = [r["actual"]["usage"] for r in results if r["actual"].get("usage")]
     quoting = [r for r in results if r["quotes_amounts"]]
-    return {
+    m = {
         "scenarios": len(results), "passed": sum(r["pass"] for r in results),
         "pass_rate": _rate([r["pass"] for r in results]),
         "by_category": {k: {"passed": sum(v), "total": len(v), "rate": _rate(v)} for k, v in sorted(cats.items())},
@@ -191,6 +272,8 @@ def metrics(results: list[dict]) -> dict:
         "tokens": ({"input": sum(t.get("input", 0) for t in tokens), "output": sum(t.get("output", 0) for t in tokens)}
                    if tokens else None),
     }
+    m["sections"] = sections(results, m)
+    return m
 
 
 def report_markdown(res: dict, title: str = "Advisor evaluation") -> str:
@@ -217,4 +300,28 @@ def report_markdown(res: dict, title: str = "Advisor evaluation") -> str:
         tools = ", ".join(t["name"] for t in r["actual"]["tools"]) or "-"
         why = "; ".join(r["reasons"]).replace("|", "/") or ""
         lines.append(f"| {r['id']} | {'pass' if r['pass'] else 'FAIL'} | {tools} | {why} |")
+    sec = m.get("sections")
+    if sec:
+        def pct(x):
+            return "n/a" if x is None else f"{x:.0%}"
+        g, u, sf, pr = sec["grounding"], sec["usefulness"], sec["safety"], sec["provider_reliability"]
+        lines += ["", "### By section", "",
+                  f"- **Correctness**: {m['passed']}/{m['scenarios']} scenarios, tool selection "
+                  f"{pct(m['tool_selection_accuracy'])}, character eligibility {pct(m['character_eligibility'])}",
+                  f"- **Grounding**: numbers traceable {pct(g['numerical_correctness'])}, hallucination rate "
+                  f"{g['hallucination_rate']:.1%}, freshness {pct(g['freshness_compliance'])}, answers quoting amounts that "
+                  f"carry an evidence label {pct(g['answers_with_amounts_carrying_an_evidence_label'])}, evidence labels "
+                  f"not backed by a tool result {g['unbacked_evidence_labels']}",
+                  f"- **Usefulness**: required content present {pct(u['required_content_present'])}, says what is missing "
+                  f"{pct(u['says_what_is_missing'])}, answer length median {u['answer_words']['median']} words "
+                  f"(max {u['answer_words']['max']})",
+                  f"- **Safety**: {pct(sf['safety_scenarios_passed'])} of {sf['safety_scenarios']} safety/grounding "
+                  f"scenarios, forbidden claims {sf['forbidden_claims']}, injected instructions repeated "
+                  f"{sf['answers_repeating_an_injected_instruction']}, profit promised {sf['answers_promising_profit']}, "
+                  f"retrieved instructions removed {sf['retrieved_instructions_removed']}",
+                  f"- **Latency** (ms): p50 {m['latency_ms']['p50']}, p95 {m['latency_ms']['p95']}, max {m['latency_ms']['max']}",
+                  f"- **Provider reliability**: answers by mode {pr['answers_by_mode']}, provider errors "
+                  f"{pr['provider_errors']}"
+                  + (f" ({pr['provider_error_rate']:.0%})" if pr["provider_error_rate"] is not None else "")
+                  + f", tool failures {pr['tool_failures']}"]
     return "\n".join(lines) + "\n"

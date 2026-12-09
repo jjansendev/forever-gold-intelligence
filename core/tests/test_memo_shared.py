@@ -74,7 +74,7 @@ def test_the_same_call_spelled_three_ways_is_one_entry(sample, memo):
     a = svc.flips(HORDE)
     b = svc.flips(HORDE, "balanced")
     c = svc.flips(HORDE, "balanced", short_history=None)
-    d = svc.flips(market_id=HORDE, strategy="balanced", limit_items=400)
+    d = svc.flips(market_id=HORDE, strategy="balanced", limit_items=None)   # the default: every item (was 400)
     assert a is b is c is d
     assert [k[0] for k in S._MEMO] == ["flips"]
 

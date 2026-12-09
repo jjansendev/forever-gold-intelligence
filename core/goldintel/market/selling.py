@@ -9,7 +9,8 @@ takes a ratio under 1 off the revenue (never adds one over 1: it can be luck).
 
 Best price to post at (best_post_price): for each candidate price (1c under each distinct listing price, and the
 market value), how long your units take to sell when buyers take the cheapest first: the units listed below
-your price go first, then yours, at your share of the sales rate (the low end of its 80% range). Profit per day =
+your price go first, then yours, at your share of the sales rate (the low end of its 80% range; the share is
+measured from your sales, else assumed from the competing listings, 25% at most: market/demand.share). Profit per day =
 (price after the AH cut - your cost) x units / days. The candidate with the most profit per day within MAX_DAYS
 wins; ties go to the higher price. An estimate from the queue: it assumes listings below you don't expire or get
 relisted, and that nobody posts under you meanwhile (both shorten or lengthen the wait).
@@ -27,7 +28,7 @@ MIN_SALES = 3
 MIN_SHARED_DAYS = 2
 RATIO_LO, RATIO_HI = 0.5, 1.2
 MAX_DAYS = 7.0
-SHARE = 0.25
+SHARE = 0.25                 # the default when the caller has no share (= demand.DEFAULT_SHARE; a test keeps them equal)
 
 
 def _base(item_key: str) -> str:
@@ -81,9 +82,11 @@ def sell_ratios(repo, market_id: str, keys: list[str], now: int) -> dict[str, di
 
 
 def best_post_price(listings: list, units: int, rate_per_day: float | None, cut: float, cost: int | None = None,
-                    market_value: int | None = None, share: float = SHARE) -> dict | None:
+                    market_value: int | None = None, share: float = SHARE, share_basis: dict | None = None) -> dict | None:
     """listings: the current listings (unit, quantity), any order. units: how many you post. rate_per_day: the
-    item's sales per day (the low end). -> {"best", "candidates": [...]} or None when there's no sales rate."""
+    item's sales per day (the low end). share: your share of those sales (demand.share(estimate)); share_basis:
+    what it rests on (the estimate's share_basis), passed through to the result so the page can label it.
+    -> {"best", "candidates": [...]} or None when there's no sales rate."""
     if not rate_per_day or rate_per_day <= 0 or units <= 0:
         return None
     ls = sorted((int(l.unit), int(l.quantity)) for l in listings if getattr(l, "unit", None) and l.quantity > 0)
@@ -106,5 +109,8 @@ def best_post_price(listings: list, units: int, rate_per_day: float | None, cut:
         return {"best": None, "candidates": cands[:12], "why": f"no price sells {units} within {int(MAX_DAYS)} days"}
     best = max(ok, key=lambda c: (c["per_day"], c["price"]))
     near = sorted(cands, key=lambda c: abs(c["price"] - best["price"]))[:8]
-    return {"best": best, "candidates": sorted(near, key=lambda c: c["price"]), "share": share,
-            "rate_per_day": rate_per_day, "max_days": MAX_DAYS}
+    out = {"best": best, "candidates": sorted(near, key=lambda c: c["price"]), "share": share,
+           "rate_per_day": rate_per_day, "max_days": MAX_DAYS}
+    if share_basis is not None:
+        out["share_basis"] = share_basis
+    return out

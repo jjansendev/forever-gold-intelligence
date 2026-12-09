@@ -214,10 +214,13 @@ class CraftingMixin(ServicesPart):
         return held, held_by
 
     # ── crafting ────────────────────────────────────────────────────────────
-    def _providers(self, market_id: str, method: str, user_costs: dict[int, int] | None = None, recipes=None):
+    def _providers(self, market_id: str, method: str, user_costs: dict[int, int] | None = None, recipes=None,
+                   make_or_buy: bool = False):
         """Reagents: the cheapest way to get each one (vendor or AH); when it isn't listed now, its
         30-day median; when it can't be bought at all but you can make it, its own material cost.
-        Outputs: the current market value, else the 30-day median. Each line says which was used."""
+        Outputs: the current market value, else the 30-day median. Each line says which was used.
+        make_or_buy: a reagent you can make is priced at the CHEAPER of buying and making it (the cooldown
+        ranking); off (the Crafting page), making it counts only when it can't be bought."""
         now = self.clock()
         model = TrustModel(self.repo, self.h, market_id, now)      # one trust model: buy and sell sides (market/quote.py)
         vendor = VendorProvider(self.repo.vendor_buy_prices())
@@ -231,7 +234,11 @@ class CraftingMixin(ServicesPart):
             buy = FirstAvailable([UserCostProvider(user_costs or {}), Cheapest([vendor, buyq])])
         else:
             buy = Cheapest([vendor, buyq])
-        reag = FirstAvailable([buy, CraftedCost(buy, recipes)]) if recipes else buy
+        reag: Cheapest | FirstAvailable
+        if recipes and make_or_buy:
+            reag = Cheapest([buy, CraftedCost(buy, recipes)])
+        else:
+            reag = FirstAvailable([buy, CraftedCost(buy, recipes)]) if recipes else buy
         # selling: outlier-guarded live value; not current -> min(median, last seen), flagged
         return reag, SellQuoteProvider(self.h, market_id, now, model=model)
 
@@ -346,6 +353,151 @@ class CraftingMixin(ServicesPart):
         res["missing_items"] = [{"item_id": i, "name": mnames.get(str(i)), "recipes": n,
                                  "professions": sorted(miss_prof[i])} for i, n in top]
         return res
+
+    # ── cooldown crafts and the whole-catalogue scan (crafting/cooldowns.py, crafting/catalog_scan.py) ──
+    def _recipe_owners(self, market_id: str) -> dict[int, list[str]]:
+        """recipe id -> your characters who know it AND can trade at this market (GB-176), by name."""
+        here = self.characters_at(market_id)
+        label = self._char_labels()
+        out: dict[int, list[str]] = {}
+        for r in self.repo.query("SELECT recipe_id, character_id FROM character_recipe ORDER BY recipe_id, character_id"):
+            cid = int(r["character_id"])
+            if cid in here:
+                out.setdefault(int(r["recipe_id"]), []).append(label.get(cid, str(cid)))
+        return {rid: sorted(v) for rid, v in out.items()}
+
+    def _known_here(self, market_id: str, owners: dict[int, list[str]]) -> set[int]:
+        """Recipes counted as known at this market: a character here knows it; without any per-character
+        recipe data, every recipe the addon captured (the Crafting page's rule)."""
+        if self.repo.known_recipe_ids():
+            return set(owners)
+        return {r.recipe_id for r in self.repo.recipes()}
+
+    def _teach_prices(self, model, rows: list[dict]) -> None:
+        """For rows that need a recipe taught by an item: what that item costs now (the buy quote), or None
+        with the reason. The price of learning is shown, never folded into a per-craft profit."""
+        for r in rows:
+            ln = r.get("learn")
+            if not r.get("needs_recipe") or not ln or not ln.get("teach_item"):
+                continue
+            q = model.buy_price(ln["teach_item"])
+            ln["teach_item_price"] = q.value
+            ln["teach_item_price_basis"] = q.label if q.value is not None else "no price for the recipe item here"
+            ln["teach_item_price_flags"] = list(q.flags)
+
+    @shared
+    def cooldown_crafts(self, market_id: str) -> dict:
+        """Recipes with a cooldown of an hour or more, ranked by profit per 24 h of cooldown
+        (crafting/cooldowns.py). Estimates; rows with a missing price are incomplete (profit None)."""
+        from ..crafting import cooldowns as cd
+        from ..crafting.profit import calculate
+        from ..crafting.ranking import _leg, _trust
+        from ..market.prefetch import scope
+        from ..models import make_item_key
+        now = self.clock()
+        ht = self.house_type(market_id)
+        cats = cd.catalog_rows(self.repo)
+        recipes = {r.recipe_id: r for r in self._catalog_recipes()}
+        owners = self._recipe_owners(market_id)
+        known = self._known_here(market_id, owners)
+        usable = [r for r in self.repo.recipes() if r.recipe_id in known]      # what you can make intermediates with
+        reag, out = self._providers(market_id, "current", recipes=usable, make_or_buy=True)
+        model = out.model
+        # the output at the LOWER of the sell quote and the 30-day median (both from the shared trust model)
+        sell = cd.LowerOfSellAndMedian(out, HistoricalProvider(self.h, market_id, now, model=model))
+        ids: set[int] = set()
+        for c in cats:
+            ids.update(cd.reagent_ids(c))
+            ids.update(i for i in (c["makes_item"], c["teach_item"]) if i)
+        names = self.names({str(i) for i in ids})
+        rows, skipped = [], []
+        with scope(self.repo, market_id, [make_item_key(i) for i in ids], now):
+            for c in cats:
+                rc = recipes.get(int(c["recipe_id"]))
+                if rc is None:
+                    skipped.append({"recipe_id": int(c["recipe_id"]), "name": c["name"],
+                                    "why": "makes no item, has no reagents, or its profession isn't priced here"})
+                    continue
+                res = calculate(rc, reagent_prices=reag, output_prices=sell, fee_model=FEES, house_type=ht)
+                main = rc.outputs[0].item_id
+                legs = [{"item_id": x.item_id, "name": names.get(str(x.item_id)), "quantity": x.quantity,
+                         "unit_cost": x.unit_cost, "total": x.total, "method": x.price.method if x.price else None,
+                         "source": x.price.source if x.price else None, **_leg(x.price)} for x in res.reagents]
+                row = cd.row_for(c, res, demand=model.analysis(main).demand, owners=owners.get(rc.recipe_id, []),
+                                 known=rc.recipe_id in known, names=names, trust=_trust(res), legs=legs,
+                                 out_quote=model.sell_price(main))
+                rows.append(row)
+            self._teach_prices(model, rows)
+        rows = cd.sort_rows(rows)
+        cut = cut_rate(ht)
+        return {"rows": rows, "estimate": True, "cut_rate": cut, "house_type": ht,
+                "min_cooldown_h": cd.MIN_COOLDOWN_MS / 3_600_000, "notes": cd.NOTES, "skipped": skipped,
+                "counts": {"recipes": len(rows), "complete": sum(1 for r in rows if r["complete"]),
+                           "incomplete": sum(1 for r in rows if not r["complete"]),
+                           "known": sum(1 for r in rows if r["known"]),
+                           "needs_recipe": sum(1 for r in rows if r["needs_recipe"]),
+                           "profitable": sum(1 for r in rows if (r["profit"] or 0) > 0)},
+                "basis": (f"recipes of the recipe database with a cooldown of 1 h or more; profit per craft after the "
+                          f"{cut:.0%} AH cut, per 24 h at one craft per cooldown; estimates from AH snapshots")}
+
+    @shared
+    def _catalog_scan_all(self, market_id: str) -> dict:
+        """Every profitable catalogue recipe as a slim row with its caveats, unpaged (kept in the services
+        memo, so paging through the scan doesn't rank 2,300 recipes again)."""
+        from ..crafting import catalog_scan as cs
+        from ..crafting import cooldowns as cd
+        from ..flipping.engine import SUSPECT_ROI
+        from ..market.prefetch import scope
+        from ..models import make_item_key
+        now = self.clock()
+        res = self.crafting(market_id, catalog=True)          # the Crafting page's ranking of the whole catalogue
+        rows = res["all"]
+        owners = self._recipe_owners(market_id)
+        known = {r["recipe_id"]: bool(r.get("known")) for r in rows}
+        cat = {int(r["recipe_id"]): dict(r) for r in self.repo.query(
+            "SELECT recipe_id, learn, teach_item, teach_skill, cooldown_ms FROM recipe_catalog")}
+        good = [r for r in rows if r.get("complete") and (r.get("profit") or 0) > 0 and r.get("outputs")]
+        out_ids = {int(r["outputs"][0]["item_id"]) for r in good}
+        teach = {c["teach_item"] for r in good if (c := cat.get(r["recipe_id"])) and c.get("teach_item")}
+        names = {**res.get("item_names", {}), **self.names({str(i) for i in teach})}
+        info = dict(self.repo.items(out_ids))
+        lacking = [i for i in out_ids if (info.get(i) or {}).get("class_id") is None]
+        for j in range(0, len(lacking), 500):                 # the client's item data where the item table has no class
+            ch = lacking[j:j + 500]
+            for r in self.repo.query(f"SELECT item_id, class_id FROM catalog_item WHERE item_id IN ({','.join('?' * len(ch))})", ch):
+                if r["class_id"] is not None:
+                    info[r["item_id"]] = {**(info.get(r["item_id"]) or {}), "class_id": r["class_id"]}
+        model = TrustModel(self.repo, self.h, market_id, now)
+
+        def listed(item: int) -> dict:
+            a = model.analysis(item)
+            return {"listings": a.listings if a.live else None, "units": a.units if a.live else None}
+        with scope(self.repo, market_id, [make_item_key(i) for i in out_ids | teach], now):
+            out = cs.split(rows, known_of=known.get, owners_of=lambda rid: owners.get(rid, []),
+                           learn_of=lambda rid: cd.learn_source(cat.get(rid) or {}, names),
+                           listed_of=listed, info_of=info.get, names=names, suspect_roi=SUSPECT_ROI,
+                           cooldown_of=lambda rid: (cat.get(rid) or {}).get("cooldown_ms"),
+                           limit=10 ** 9, offset=0)
+            self._teach_prices(model, out["needs_recipe"]["rows"])
+        out["cut_rate"] = cut_rate(self.house_type(market_id))
+        out["catalog"] = res.get("catalog")
+        return out
+
+    def catalog_scan(self, market_id: str, *, limit: int = 50, offset: int = 0, profession: str | None = None) -> dict:
+        """Whole-catalogue craft scan (crafting/catalog_scan.py): profitable recipes split into "you can
+        craft" and "needs recipe", each paged with limit/offset; `profession` narrows both lists."""
+        full = self._catalog_scan_all(market_id)
+        limit, offset = max(1, min(500, int(limit))), max(0, int(offset))
+
+        def page(part: dict) -> dict:
+            rows = [r for r in part["rows"] if not profession or r["profession"] == profession]
+            return {"total": len(rows), "rows": rows[offset:offset + limit],
+                    "suspect_margin": sum(1 for x in rows if x["suspect_margin"]),
+                    "thin_market": sum(1 for x in rows if x["thin_market"]), "gear": sum(1 for x in rows if x["gear"])}
+        # the memoised result is shared: this builds new outer dicts and never changes its rows
+        return {**full, "can_craft": page(full["can_craft"]), "needs_recipe": page(full["needs_recipe"]),
+                "limit": limit, "offset": offset, "profession": profession,
+                "professions": sorted({r["profession"] for k in ("can_craft", "needs_recipe") for r in full[k]["rows"]})}
 
     def _catalog_recipes(self) -> list:
         """The shared recipe database (recipe_catalog) as Recipes: those that make an item, of a

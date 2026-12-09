@@ -19,6 +19,11 @@ only puts them side by side. Estimates, never guarantees.
 The board is built once per new data (the cache warmer builds it with the other main pages) and the last
 build per house is kept in opportunity_snapshot, so it opens at once even right after the app starts, and
 the in-game data file reads it instead of computing it again.
+
+The opportunity layer (goldintel/opportunity/, docs/OPPORTUNITY_LAYER.md) sits on top: asked for with any of
+build()'s optional arguments, it adds to each row the common schema (`opp`), the eligibility gates, a score in
+gold with every term (`score`, `score_parts`) and computed stop conditions (`stops`), and `best_actions` returns
+the top eligible rows. Without those arguments the board is exactly what it was.
 """
 from __future__ import annotations
 
@@ -67,7 +72,7 @@ def worst_case(profit: float, cost: float, conf: float, vol: float | None = None
 
 def _row(kind: str, key: str, name: str | None, *, cost: float, profit: float, days: float | None, conf: float,
          plan: str, buy_at: str, sell_at: str, qty: float, cart: dict | None, vol: float | None = None,
-         days_note: str | None = None, extra: dict | None = None) -> dict | None:
+         days_note: str | None = None, extra: dict | None = None, ev: dict | None = None) -> dict | None:
     cost, profit = _num(cost), _num(profit)
     if cost <= 0 or profit <= 0:
         return None
@@ -78,7 +83,31 @@ def _row(kind: str, key: str, name: str | None, *, cost: float, profit: float, d
             "roi": round(profit / cost, 4), "days": round(d, 2), "days_note": days_note or (None if days is not None else "assumed 1 day"),
             "gpd": int(round(gpd)), "gpd_k": round(gpd / cost * 1000, 1), "conf": round(_num(conf), 3),
             "p10": worst_case(profit, cost, _num(conf), vol, d), "qty": qty, "plan": plan, "buy_at": buy_at,
-            "sell_at": sell_at, "cart": cart, **(extra or {})}
+            "sell_at": sell_at, "cart": cart, **(extra or {}),
+            **({"_ev": ev} if ev is not None else {})}      # the page's evidence: the layer's, never in the board
+
+
+def _evidence(src: dict, **more) -> dict:
+    """What the strategy's own row says about itself, for the opportunity layer (opportunity/schema.py lists
+    the keys). Only what the row carries: a missing figure stays missing."""
+    def sub(key: str) -> dict:
+        v = src.get(key)
+        return v if isinstance(v, dict) else {}
+    q, dr = sub("quote"), sub("deposit_risk")
+    st = sub("sell_through") or dr.get("sell_through")
+    ev = {"observed_at": src.get("data_as_of") or q.get("observed_at") or src.get("observed_at"),
+          "age_s": src.get("age"), "basis": src.get("basis"), "flags": src.get("flags"),
+          "conf_parts": q.get("parts"), "source": q.get("source"),
+          "sold_share": st.get("sold_share") if isinstance(st, dict) else None,
+          "deposit_known": dr.get("known") if dr else None, "deposit_cost": dr.get("cost") if dr.get("known") else None,
+          "impact_cost": src.get("impact_cost")}
+    ev.update({k: v for k, v in more.items() if v is not None})
+    return {k: v for k, v in ev.items() if v is not None}
+
+
+def _times(a, b) -> float | None:
+    """a x b, or None when either is missing (never a product with a made-up 0)."""
+    return None if a is None or b is None else _num(a) * _num(b)
 
 
 def _money(c: float) -> str:
@@ -87,9 +116,24 @@ def _money(c: float) -> str:
     return (f"{g}g " if g else "") + (f"{s}s " if s or g else "") + f"{cc}c"
 
 
-def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
-    """The board for one house: every strategy's rows on the same measure, most gold per day first."""
+def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str | None = None,
+          risk: str | None = None, capital: int | None = None, rank: str = "gpd", eligible_only: bool = False,
+          max_trade_share: float | None = None, max_days: float | None = None, min_conf: float | None = None,
+          layer: bool | None = None) -> dict:
+    """The board for one house: every strategy's rows on the same measure, most gold per day first.
+
+    With none of the optional arguments the board is what it always was. Any of them (or layer=True) asks for
+    the opportunity layer (apply_layer): objective "gold_per_day" | "capital" | "time", risk "bold" | "balanced"
+    | "cautious", capital (copper; instead of the gold snapshots), rank "gpd" (the board's order) | "score",
+    eligible_only (leave rows that fail a gate out of `rows`), max_trade_share, max_days, min_conf. A preference
+    not given is read from its opp.* setting, else its default."""
+    if rank not in ("gpd", "score"):
+        raise ValueError("rank must be 'gpd' or 'score'")
+    if layer is None:
+        layer = rank != "gpd" or bool(eligible_only) or any(
+            v is not None for v in (objective, risk, capital, max_trade_share, max_days, min_conf))
     rows: list[dict] = []
+    needs_recipe: list[dict] = []          # crafts whose recipe nobody here knows: the layer lists them apart
     errors: dict[str, str] = {}
     house = svc.house_type(market_id) if hasattr(svc, "house_type") else None
 
@@ -115,7 +159,11 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
                             conf=o.get("conf", o.get("confidence")), qty=q, buy_at=market_id, sell_at=market_id,
                             plan=f"Buy {int(q)} at ≤ {_money(o.get('buy_below') or 0)}, relist at ~{_money(o.get('expected_resale_unit') or 0)}",
                             cart={"group": "flip", "item_key": o["item_key"], "q": int(q), "max": o.get("buy_below"),
-                                  "from": market_id, "to": market_id, "sell": o.get("expected_resale_unit")}))
+                                  "from": market_id, "to": market_id, "sell": o.get("expected_resale_unit")},
+                            ev=_evidence(o, unit_buy=o.get("buy_below"), unit_sell=o.get("expected_resale_unit"),
+                                         units_out=q, gross=_times(o.get("expected_resale_unit"), q),
+                                         cheaper=o.get("cheaper_units"), days_model=o.get("est_days_to_sell"),
+                                         liquidity_label=o.get("liquidity"))))
         return out
 
     def cross() -> list:
@@ -125,6 +173,7 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
                 continue
             q = _num(o.get("units"))
             dts = _days_to_sell(q, o.get("sell_demand"))
+            sd: dict = o["sell_demand"] if isinstance(o.get("sell_demand"), dict) else {}
             h = _num(o.get("horizon_days"), 3)
             days = min(dts, h) if dts is not None else h
             out.append(_row("cross", o["item_key"], o.get("name"), cost=o.get("cost"), profit=o.get("profit"),
@@ -134,13 +183,24 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
                                  f"sell at ~{_money(o.get('sell_unit') or 0)} ({o.get('direction', '').split(' -> ')[-1].title()})",
                             cart={"group": "cross", "item_key": o["item_key"], "q": int(q),
                                   "max": o.get("buy_top") or o.get("buy_below"), "from": o.get("buy_market"),
-                                  "to": o.get("sell_market"), "sell": o.get("sell_unit")}))
+                                  "to": o.get("sell_market"), "sell": o.get("sell_unit")},
+                            ev=_evidence(o, observed_at=min([t for t in (o.get("buy_observed_at"), o.get("sell_observed_at")) if t],
+                                                            default=None),
+                                         unit_buy=o.get("buy_below"), unit_sell=o.get("sell_unit"), units_out=q,
+                                         gross=_times(o.get("sell_unit"), q), cheaper=o.get("sell_cheaper"),
+                                         share=sd.get("share"), rate=sd.get("sizing_per_day"),
+                                         days_model=sd.get("days_to_sell"), units_per_day=sd.get("units_per_day"),
+                                         lo=sd.get("lo80"), hi=sd.get("hi80"), demand_trust=sd.get("trust"),
+                                         liquidity_label=sd.get("level"))))
         return out
 
     def crafts() -> list:
         out = []
         for c in svc.crafting(market_id).get("all", []):
-            if not c.get("complete") or c.get("known") is False:
+            if not c.get("complete"):
+                continue
+            unknown_recipe = c.get("known") is False
+            if unknown_recipe and not layer:
                 continue
             outs = c.get("outputs") or [{}]
             sell = outs[0].get("unit_value")
@@ -149,12 +209,28 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
             per_day = _num(c.get("demand_sizing")) * _num(c.get("demand_share"), SHARE)
             n = max(1, int(per_day))
             days = max(_num(c.get("est_days_to_sell")), (n / per_day) if per_day > 0 else 1.0)
-            out.append(_row("craft", str(c["recipe_id"]), c.get("name"), cost=_num(c.get("material_cost")) * n,
+            gross = [o.get("gross") for o in outs if o.get("disposition", "auction") == "auction"]
+            dr: dict = c["deposit_risk"] if isinstance(c.get("deposit_risk"), dict) else {}
+            ev = _evidence(c, unit_buy=c.get("material_cost"), unit_sell=sell,
+                           units_out=_times(outs[0].get("expected_qty"), n),
+                           gross=sum(_num(g) for g in gross) * n if gross and all(g is not None for g in gross) else None,
+                           cheaper=dr.get("cheaper"), share=c.get("demand_share"), rate=c.get("demand_sizing"),
+                           units_per_day=c.get("liquidity_units_per_day"), lo=c.get("demand_lo80"),
+                           hi=c.get("demand_hi80"), demand_trust=c.get("demand_trust"), known=c.get("known"),
+                           output_item=outs[0].get("item_id"), volatility=c.get("volatility"),
+                           reagents=[{"item_id": r.get("item_id"), "quantity": _times(r.get("quantity"), n)}
+                                     for r in c.get("reagents") or []] or None)
+            row = _row("craft", str(c["recipe_id"]), c.get("name"), cost=_num(c.get("material_cost")) * n,
                             profit=_num(c.get("profit")) * n, days=days, conf=c.get("conf", c.get("confidence")), qty=n,
                             vol=c.get("volatility"), buy_at=market_id, sell_at=market_id,
                             plan=f"Craft {n}x {c.get('name')} ({c.get('profession')}), {_money(c.get('material_cost') or 0)} of materials "
                                  f"each, sell at ~{_money(sell or 0)}",
-                            cart=None, extra={"recipe_id": c["recipe_id"], "profession": c.get("profession")}))
+                            cart=None, extra={"recipe_id": c["recipe_id"], "profession": c.get("profession")}, ev=ev)
+            if unknown_recipe:
+                if row:
+                    needs_recipe.append(row)
+                continue
+            out.append(row)
         return out
 
     def disenchant() -> list:
@@ -167,21 +243,39 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
                             days_note="assumed 1 day to sell the materials",
                             plan=f"Buy {int(q)} at ≤ {_money(r.get('buy_below') or 0)}, disenchant, sell the materials",
                             cart={"group": "disenchant", "item_key": key, "q": int(q), "max": r.get("buy_below"),
-                                  "from": market_id, "to": "", "sell": r.get("de_net")}))
+                                  "from": market_id, "to": "", "sell": r.get("de_net")},
+                            ev=_evidence(r, unit_buy=r.get("buy_below"))))
         return out
+
+    def _share_of(keys) -> dict:
+        """{item key: your share of its sales} (market/demand.share: measured, else assumed from the competing
+        listings, else the default) for rows whose page gives only a sales rate. One bulk read; a failure leaves
+        the default share."""
+        keys = {str(k) for k in keys if k is not None}
+        if not keys:
+            return {}
+        try:
+            from ..market import demand as _dm
+            est = _dm.estimate_market(svc.repo, market_id, svc.clock(), keys=keys)
+            return {k: _dm.share(e) for k, e in est.items()}
+        except Exception:  # noqa: BLE001 - the share is an adjustment; the default is the documented fallback
+            return {}
 
     def vendor() -> list:
         out = []
         v = svc.vendor_flips_both(market_id)
+        shares = _share_of(r.get("item_id") for r in v.get("vendor_to_ah", []))
         for r in v.get("vendor_to_ah", []):
             q = _num(r.get("suggest_units"), 1)
-            per_day = _num(r.get("sold_per_day")) * SHARE
+            per_day = _num(r.get("sold_per_day")) * shares.get(str(r.get("item_id")), SHARE)
             out.append(_row("vendor_ah", str(r["item_id"]), r.get("name"), cost=_num(r.get("vendor_price")) * q,
                             profit=_num(r.get("profit_per_unit")) * q, days=(q / per_day) if per_day > 0 else None,
                             conf=r.get("conf", 0.5), qty=q, buy_at="vendor", sell_at=market_id,
                             plan=f"Buy {int(q)} from a vendor at {_money(r.get('vendor_price') or 0)}, list at ~{_money(r.get('ah_value') or 0)}",
                             cart={"group": "vendor_ah", "item_key": str(r["item_id"]), "q": int(q), "max": r.get("vendor_price"),
-                                  "from": "vendor", "to": market_id, "sell": r.get("ah_value")}))
+                                  "from": "vendor", "to": market_id, "sell": r.get("ah_value")},
+                            ev=_evidence(r, unit_buy=r.get("vendor_price"), unit_sell=r.get("ah_value"), units_out=q,
+                                         gross=_times(r.get("ah_value"), q), units_per_day=r.get("sold_per_day"))))
         if not v.get("scan_stale"):
             for r in v.get("ah_to_vendor", []):
                 q = _num(r.get("units"))
@@ -191,7 +285,9 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
                                 plan=f"Buy {int(q)} at ≤ {_money(r.get('max_unit') or 0)}, sell to a vendor at {_money(r.get('vendor_sell') or 0)}",
                                 cart={"group": "vendor", "item_key": str(r["item_id"]), "q": int(q),
                                       "max": math.ceil(_num(r.get("max_unit"))), "from": market_id, "to": "vendor",
-                                      "sell": r.get("vendor_sell")}))
+                                      "sell": r.get("vendor_sell")},
+                                ev=_evidence(r, unit_buy=r.get("max_unit"), unit_sell=r.get("vendor_sell"),
+                                             units_out=q, gross=_times(r.get("vendor_sell"), q))))
         return out
 
     def swing() -> list:
@@ -203,23 +299,29 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
                             days=h, conf=o.get("conf", o.get("prob_profit", 0.5)), qty=q, buy_at=market_id, sell_at=market_id,
                             plan=f"Buy {int(q)} at ≤ {_money(o.get('buy_below') or 0)}, sell in {int(h)} days at ~{_money(o.get('expected_sell') or 0)}",
                             cart={"group": "swing", "item_key": o["item_key"], "q": int(q), "max": o.get("buy_below"),
-                                  "from": market_id, "to": market_id, "sell": o.get("expected_sell")}))
+                                  "from": market_id, "to": market_id, "sell": o.get("expected_sell")},
+                            ev=_evidence(o, unit_buy=o.get("buy_below"), unit_sell=o.get("expected_sell"), units_out=q,
+                                         gross=_times(o.get("expected_sell"), q), prob_profit=o.get("prob_profit"))))
         return out
 
     def shuffles() -> list:
         out = []
         d = svc.shuffles(market_id)
         names = d.get("names") or {}
+        shares = _share_of(s.get("start_item") for s in d.get("shuffles", []))
         for s in d.get("shuffles", []):
             start = s.get("start_item")
             nm = names.get(str(start)) or names.get(start) if isinstance(names, dict) else None
             dem = _num((s.get("demand") or {}).get("units_per_day") if isinstance(s.get("demand"), dict) else s.get("demand"))
             out.append(_row("shuffle", str(start), nm, cost=s.get("spend_per_run"), profit=s.get("profit_per_run"),
-                            days=(1 / (dem * SHARE)) if dem > 0 else None, conf=s.get("conf", 0.5), qty=1,
+                            days=(1 / (dem * shares.get(str(start), SHARE))) if dem > 0 else None, conf=s.get("conf", 0.5), qty=1,
                             buy_at=market_id, sell_at=market_id,
                             plan=f"Shuffle from {nm or start}: {s.get('steps', 1)} step(s), {_money(s.get('spend_per_run') or 0)} in, "
                                  f"+{_money(s.get('profit_per_run') or 0)} a run",
-                            cart=None))
+                            cart=None, ev=_evidence(s, professions=s.get("professions"), steps=s.get("steps"),
+                                                    units_per_day=dem if dem > 0 else None,
+                                                    liquidity_label="runs a day the slowest product's sales allow"
+                                                    if dem > 0 else None)))
         return out
 
     take("flip", flips)
@@ -230,6 +332,11 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
     take("swing", swing)
     take("shuffle", shuffles)
     adjust_measured(svc, rows)
+    if needs_recipe:
+        adjust_measured(svc, needs_recipe)
+    if not layer:
+        for r in rows:
+            r.pop("_ev", None)
     counts = {k: sum(1 for r in rows if r["kind"] == k) for k in KINDS}    # vendor() fills two kinds
     # predicted against actual (services/track_record.py): a strategy whose predictions came true only in part
     # is ranked on what it delivered, and the row says so
@@ -242,14 +349,180 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS) -> dict:
             r["record"] = f
             r["rank_gpd"] = int(round(r["gpd"] * f["factor"]))
     rows.sort(key=lambda r: (-r["rank_gpd"], -r["gpd_k"]))
-    return {"market_id": market_id, "house": house, "rows": rows[:MAX_ROWS], "total": len(rows), "counts": counts,
-            "errors": errors, "labels": LABELS, "track_record": rec,
+    total = len(rows)
+    extra: dict = {}
+    if layer:
+        for r in needs_recipe:
+            r["rank_gpd"] = r["gpd"]
+        extra = apply_layer(svc, market_id, rows, needs_recipe, record=rec, objective=objective, risk=risk,
+                            capital=capital, max_trade_share=max_trade_share, max_days=max_days, min_conf=min_conf)
+        if rank == "score":             # ranked best first, then the rows a term is unknown for, then the ineligible
+            place = {i: n for n, i in enumerate(extra["ranked"] + extra["unranked"])}
+            rows.sort(key=lambda r: place.get(r["id"], len(place)))     # stable: the rest keep the gpd order
+        if eligible_only:
+            rows = [r for r in rows if r["eligibility"]["ok"]]
+        extra["rank"] = rank
+    return {"market_id": market_id, "house": house, "rows": rows[:MAX_ROWS], "total": total, "counts": counts,
+            "errors": errors, "labels": LABELS, "track_record": rec, **extra,
             "measure": "gold per day: expected profit / days until sold (per 1,000g tied up: that / gold spent x 1000)",
             "notes": ["Every figure comes from the strategy's own page; the board only puts them side by side.",
                       "Days: until the gold is back (sold); at least 6 h. Disenchant rows assume 1 day to sell the materials.",
                       "Worst likely: the profit if the sale price comes in at the low end of its usual swings over the "
                       "holding time (wider when the row's confidence is low). An estimate, not a floor.",
                       "Crafts and shuffles open their page for the cart (their cart is the recipe's reagents)."]}
+
+
+# ── the opportunity layer (goldintel/opportunity/, docs/OPPORTUNITY_LAYER.md) ─
+def preferences(repo, **given) -> dict:
+    """The opportunity preferences in force: an argument, else the user's setting (opp.risk, opp.objective,
+    opp.max_trade_share, opp.max_days, opp.min_conf), else the default (opportunity.resolve_prefs)."""
+    from .. import opportunity as layer
+    stored = {}
+    for name, key in layer.PREF_KEYS.items():
+        try:
+            stored[name] = repo.get_setting(key, None)
+        except Exception:  # noqa: BLE001 - a damaged setting is the default
+            stored[name] = None
+    return layer.resolve_prefs(stored, **given)
+
+
+def _context(svc, rows: list[dict], capital: int | None) -> dict:
+    """Who is trading: liquid gold, which houses the characters reach, their levels. What is not known is
+    None with its reason, and the gate that needs it is then not applied (opportunity/eligibility.py)."""
+    ctx: dict = {"now": svc.clock(), "gold": None, "gold_basis": None, "gold_observed_at": None, "access": {}, "level": {}}
+    if capital is not None:
+        if isinstance(capital, bool) or not isinstance(capital, (int, float)) or capital < 0:
+            raise ValueError("capital must be copper, 0 or more")
+        ctx["gold"], ctx["gold_basis"] = int(capital), "the gold you entered"
+    else:
+        try:
+            from ..flipping.capital import bankroll
+            b = bankroll(svc.repo)
+            ctx["gold"], ctx["gold_basis"], ctx["gold_observed_at"] = b["copper"], b["note"], b.get("observed_at")
+        except Exception as e:  # noqa: BLE001 - no ledger tables: the gold is unknown, not zero
+            ctx["gold_basis"] = f"your gold could not be read ({str(e)[:80]}): the capital gates are not applied"
+    houses = {h for r in rows for h in (r.get("buy_at"), r.get("sell_at")) if h and h != "vendor"}
+    try:
+        everyone = svc.characters_at(None)
+    except Exception:  # noqa: BLE001
+        everyone = set()
+    levels: dict[int, int] = {}
+    if everyone:
+        try:
+            levels = {int(r["character_id"]): int(r["level"]) for r in svc.repo.query(
+                "SELECT character_id, level FROM character") if r["level"] is not None}
+        except Exception:  # noqa: BLE001 - levels unknown: the level gate is not applied
+            levels = {}
+    for h in houses:
+        if not everyone:
+            ctx["access"][h] = None           # no character recorded: access is unknown, not refused
+            continue
+        try:
+            here = svc.characters_at(h)
+        except Exception:  # noqa: BLE001
+            ctx["access"][h] = None
+            continue
+        ctx["access"][h] = bool(here)
+        known = [levels[c] for c in here if c in levels]
+        ctx["level"][h] = max(known) if known else None
+    return ctx
+
+
+def _recipe_requirements(svc, rows: list[dict]) -> None:
+    """Required level and skill of craft rows, where the recipe data has them (never guessed)."""
+    ids = sorted({int(r["recipe_id"]) for r in rows if r.get("kind") == "craft" and r.get("recipe_id") is not None})
+    if not ids:
+        return
+    got: dict[int, Any] = {}
+    try:
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            for x in svc.repo.query("SELECT recipe_id, required_level, required_skill FROM recipe WHERE recipe_id IN "
+                                    f"({','.join('?' * len(chunk))})", tuple(chunk)):
+                got[int(x["recipe_id"])] = x
+    except Exception:  # noqa: BLE001 - no recipe table: unknown
+        return
+    for r in rows:
+        x = got.get(int(r["recipe_id"])) if r.get("kind") == "craft" and r.get("recipe_id") is not None else None
+        if x and "_ev" in r:
+            for k in ("required_level", "required_skill"):
+                if x[k] is not None:
+                    r["_ev"][k] = int(x[k])
+
+
+def apply_layer(svc, market_id: str, rows: list[dict], needs_recipe: list[dict] | None = None, *,
+                record: dict | None = None, objective: str | None = None, risk: str | None = None,
+                capital: int | None = None, max_trade_share: float | None = None, max_days: float | None = None,
+                min_conf: float | None = None) -> dict:
+    """Add the opportunity layer to board rows (in place; no existing key changes) and return the board-level
+    keys: prefs, capital, ranked / unranked / ineligible / needs_recipe, layer_notes."""
+    from .. import opportunity as layer
+    from ..fees import cut_rate
+    needs_recipe = needs_recipe or []
+    prefs = preferences(svc.repo, objective=objective, risk=risk, max_trade_share=max_trade_share,
+                        max_days=max_days, min_conf=min_conf)
+    everything = rows + needs_recipe
+    ctx = _context(svc, everything, capital)
+    _recipe_requirements(svc, everything)
+    cuts: dict[str, float] = {}
+    for r in everything:
+        ev = r.setdefault("_ev", {})
+        h = r.get("sell_at")
+        if h == "vendor":
+            ev["cut_rate"] = 0.0                       # a vendor takes no cut
+        elif h:
+            if h not in cuts:
+                cuts[h] = cut_rate(svc.house_type(h))  # fees.CUT_RATES, the one table; unknown house: the highest
+            ev["cut_rate"] = cuts[h]
+    got = layer.evaluate(rows, prefs=prefs, ctx=ctx, record=record, needs_recipe=needs_recipe)
+    by_id = {r["id"]: r for r in rows}
+    return {"prefs": prefs,
+            "capital": {"copper": ctx["gold"], "basis": ctx["gold_basis"], "observed_at": ctx["gold_observed_at"],
+                        "per_trade_cap": (int(ctx["gold"] * prefs["max_trade_share"]) if ctx["gold"] is not None else None)},
+            "ranked": got["ranked"], "unranked": got["unranked"],
+            "ineligible": [{"id": i, "kind": by_id[i]["kind"], "name": by_id[i].get("name"), "cost": by_id[i]["cost"],
+                            "profit": by_id[i]["profit"], "failed": by_id[i]["eligibility"]["failed"],
+                            "reasons": by_id[i]["eligibility"]["reasons"]} for i in got["ineligible"]],
+            "needs_recipe": needs_recipe,
+            "score_unit": layer.score.UNITS[prefs["objective"]],
+            "layer_notes": [
+                "Score = (expected profit - lambda x (expected - worst likely)) / time x data quality, in "
+                f"{layer.score.UNITS[prefs['objective']]}; lambda {prefs['lambda']:g} ({prefs['risk']}).",
+                "Data quality = the row's confidence x the share of its predictions the strategy delivered "
+                "(when it has a track record).",
+                "A row that fails a gate is listed with its reasons and never ranked; a gate that cannot be "
+                "checked (no gold snapshot, no character data) is not applied and says so.",
+                "Estimates, never guarantees."]}
+
+
+def best_actions(svc, market_id: str, n: int = 5, **prefs) -> dict:
+    """The best things to do now at this house: the top n eligible rows by score, each with its explanation
+    (opp.rank_reason, score_parts, stops, eligibility), plus what was left out and why. `prefs`: objective,
+    risk, capital, max_trade_share, max_days, min_conf (as build). `funding` walks the list in order with the
+    known gold: whether each action still fits after the ones above it."""
+    n = max(1, min(int(n), 50))
+    b = build(svc, market_id, rank="score", eligible_only=True, layer=True, **prefs)
+    ranked = set(b["ranked"])
+    actions = [r for r in b["rows"] if r["id"] in ranked][:n]
+    left = b["capital"]["copper"]
+    for r in actions:
+        if left is None:
+            r["funding"] = {"fits": None, "left_after": None, "note": "your gold is not known"}
+            continue
+        fits = r["cost"] <= left
+        if fits:
+            left -= r["cost"]
+        r["funding"] = {"fits": fits, "left_after": left,
+                        "note": "fits after the actions above" if fits else "not enough gold left after the actions above"}
+    return {"market_id": market_id, "house": b["house"], "actions": actions, "prefs": b["prefs"], "capital": b["capital"],
+            "score_unit": b["score_unit"], "eligible": len(b["ranked"]), "unranked": b["unranked"],
+            "ineligible": b["ineligible"], "needs_recipe": b["needs_recipe"], "errors": b["errors"],
+            "track_record": b["track_record"],
+            "empty_reason": (None if actions else
+                             "no row can be ranked under this objective (see unranked)" if b["unranked"] else
+                             "every profitable row fails a gate (see ineligible)" if b["ineligible"] else
+                             "no profitable trade found for this house right now"),
+            "notes": b["layer_notes"]}
 
 
 def adjust_measured(svc, rows: list[dict]) -> None:

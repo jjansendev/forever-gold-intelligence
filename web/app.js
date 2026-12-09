@@ -4159,7 +4159,7 @@ function depositCell(m) {
   if (!m.known) return h("span", { class: "sub help", title: (m.basis || "not estimated") + "\n\n" + DEPOSIT_FORMULA }, "n/a");
   if (m.lines) return h("span", { title: m.basis + "\n\n" + DEPOSIT_FORMULA, class: "help nowrap" },
     "−", money(m.cost), h("span", { class: "sub" }, ` ${m.lines.filter((x) => x.known).length} of ${m.lines.length} items`));
-  const src = { learned: "learned", mail: "sale mail", formula: "formula" }[m.deposit_source] || m.deposit_source || "";
+  const src = { learned: "learned", mail: "sale mail", formula: "formula", estimated: "estimated" }[m.deposit_source] || m.deposit_source || "";
   const ps = m.p_source === "your auctions" ? "your auctions" : m.p_source === "formula" ? "formula" : "";
   const tip = [m.basis, m.deposit_basis ? "Deposit: " + m.deposit_basis : null, m.p_basis ? "Chance to sell: " + m.p_basis : null, "", DEPOSIT_FORMULA].filter((x) => x !== null).join("\n");
   return h("span", { title: tip, style: { cursor: "help", whiteSpace: "nowrap" }, class: m.p != null && m.p < 0.3 ? "warn" : "" },
@@ -6770,7 +6770,8 @@ function shareText(sb, share, th) {
   const th1 = th || { min_share_auctions: 10, min_share_listed_h: 24 };
   const basis = `${sb.auctions} auction(s) with a known outcome, ${Math.round(sb.listed_h || 0)} h listed, ${sb.sold_units} sold`;
   if (sb.source === "yours") return `${pct(share, 1)} (measured: ${basis})${sb.over ? " · you sold more than the estimate says sold in total: the estimate is low here" : ""}`;
-  return `${pct(share)} (assumed) · measured so far: ${sb.measured == null ? "nothing yet" : pct(sb.measured, 1)} from ${basis}; used from ${th1.min_share_auctions} auctions and ${th1.min_share_listed_h} h listed`;
+  const how = sb.source === "listings" && sb.label ? sb.label : "assumed";     // "assumed from N competing listings"
+  return `${pct(share)} (${how}) · measured so far: ${sb.measured == null ? "nothing yet" : pct(sb.measured, 1)} from ${basis}; used from ${th1.min_share_auctions} auctions and ${th1.min_share_listed_h} h listed`;
 }
 
 function mySalesCard(key) {

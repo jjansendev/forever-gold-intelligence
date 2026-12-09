@@ -1,0 +1,187 @@
+# Gold Intel: performance findings
+
+Audited 2026-12-09. Every number below is **measured** (with the command) or marked **not measured**. Code measured:
+commit `3870a5f` (0.19.0), exported with `git archive HEAD core tools` to a scratch folder so that other workstreams'
+edits did not change it mid-run; where the shared working copy was measured it says so.
+
+## 1. Setup
+
+| | |
+|---|---|
+| Machine | 2 CPUs, 8 GB, Python 3.13.18, shared with five other agents (load average 0.7-1.8 during runs): treat every figure as ±30% |
+| Synthetic database | copy of `/tmp/audit/perf.db`: 364 MB, 1.65M `auction_observation` rows, 902 batches, 109k `price_daily`, 75k `demand2_daily`, 2,508 items, 3 own recipes, 2,510 catalogue recipes, markets `forever.us.pvp.{horde,alliance,neutral}` |
+| Real-data database | copy of `/tmp/econ/econ.db` (public data repo through the app's importer): 880 MB, 3.70M observations, 48 batches, 891k `price_daily`, 837k `demand2_daily`, 7,573 items, 2,510 catalogue recipes, market `forever.us.house-113`. No addon data (no characters, recipes, mail, inventory) |
+| Clock | moved to 30 minutes after the newest observation (as `tools/bench_api.py --at-latest` does), so prices are current |
+| Method | `App(db)` then `app.dispatch("GET", path, {"market": m}, b"")`, as `tools/bench_api.py` does. **Cold** = `bench_api.make_cold(app)` before each page (response cache, services memo, analysis cache, scorecard, impact and reference caches cleared; SQLite's page cache stays). The wrapper script only adds pages `bench_api.PAGES` lacks and prints `ru_maxrss` |
+
+Not covered by these numbers: a personal database with years of inventory snapshots, mail and ledger rows (neither
+sample has addon data), the real HTTP path (threads, the warm process), Windows, and the in-game client.
+
+## 2. Measurements
+
+### 2.1 Cold pages at `3870a5f` (ms; two runs on the real-data copy)
+
+| Page | Real data, run 1 | Real data, run 2 | Synthetic |
+|---|---|---|---|
+| `/api/overview` | 4,849 | 5,782 | 2,606 |
+| `/api/briefing` | 5,802 | 5,283 | 903 |
+| `/api/flips` | 4,699 | 3,230 | 705 |
+| `/api/crafting` | 3,206 | 2,242 | 355 |
+| `/api/signals/flow` | 1,534 | 1,607 | 322 |
+| `/api/items` (empty query) | 1,403 | 1,042 | 106 |
+| `/api/disenchant` | 1,001 | 610 | 1 |
+| `/api/swing` | 689 | 539 | 356 |
+| `/api/cross-ah` | 2 (no Neutral data in this sample) | 1 | 1,959 |
+| `/api/opportunities` | 26 (reads the kept snapshot) | 17 | 21 |
+| `/api/inventory-health` | 10 | 10 | 143 |
+| `/api/shuffles`, `/api/vendor-flips`, `/api/deals` | ≤ 15 | ≤ 10 | ≤ 19 |
+
+Command: `python3 bench.py <db copy> <market>` (the wrapper described in §1), with `GOLDINTEL_NO_KEYCHAIN=1` and the
+network workers switched off.
+
+`tools/bench_api.py <synthetic copy> --at-latest` on the **working copy** (other agents' edits present): total
+8.4 s and 11.1 s in two runs for its 36 pages; slowest Overview 1.8-2.3 s, Neutral ⇄ Faction 1.4-1.9 s.
+
+`docs/ARCHITECTURE.md` §4b reports "All pages, cold, total 0.6 s" and Overview 0.16 s on its own 680 MB synthetic
+database. **Not reproduced** on either database here.
+
+### 2.2 Revisit
+
+With `services.MEMO_ENABLED[0] = True` (as `serve()` sets it) and only the response cache cleared, a second
+`/api/overview` on the real-data copy took **4 ms** (profiled: 6,778 function calls). The response cache and the
+warmer normally answer before that. So the cost is the first build after a start or after new data.
+
+`tools/bench_api.py --warm` does not show this: it never enables the memo, so its second-visit column recomputes
+(finding GF-15).
+
+### 2.3 Where the time goes (cProfile, real-data copy, cold, `3870a5f`)
+
+`/api/flips` (6.1 s under the profiler, 5.4M calls):
+
+| Function | Cumulative |
+|---|---|
+| `market/impact.py:73` `_calibrate` → `market/demand.py:411` `rates_market` | 3.4 s (46,844 `_posterior` and `_best_per_day` calls; 432 queries, 1.3 s in `sqlite3` execute and 0.8 s in fetch) |
+| `flipping/scorecard.py:268` `replay` (via `scorecard.apply` → `demotions` → `evaluate`) | 0.7-1.1 s |
+| 400 × `market/analysis.py:363` `_analyse_item` | 0.9 s |
+
+`/api/overview` (7.6 s under the profiler): `services/flips.py:347` `flips` 6.2 s of it, then
+`services/items.py:17` `search_items` 1.4 s. Overview also builds Crafting (`services/overview.py:167`).
+
+`/api/crafting` (4.5 s under the profiler): `crafting/ranking.py:104` `_rank` 4.4 s: 2,300 × `crafting/profit.py:76`
+`calculate` → 7,938 price lookups → 2,690 `_analyse_item` (3.0 s), `market/prefetch.py:136` `_load_rows` 0.9 s.
+
+### 2.4 The flip scan being widened (working copy)
+
+At `3870a5f` the scan is 400 items (GF-01). Another workstream is changing it to every item. On the real-data copy
+the working copy measured: at 14:11 UTC `/api/overview` 46.9 s, `/api/briefing` 32.8 s, `/api/flips` 29.6 s,
+`/api/opportunities` 28.4 s (a mid-edit state); at 14:20 UTC `/api/flips` 6.9 s, `/api/overview` 10.7 s,
+`/api/crafting` 4.2 s. The final figure must be measured on the integrated tree.
+
+### 2.5 Query plans
+
+`db.plans.plan_check(conn)` on both copies: 34 hot queries, **0** with a full scan of a big table (measured). The
+time in §2.3 is row volume and Python work, not a missing index.
+
+### 2.6 Memory
+
+Peak resident size (`resource.getrusage().ru_maxrss`): 37 MB after opening; on the real-data copy 398 MB after the
+first Overview, 513 MB after all pages once, 600-650 MB after a second round. On the synthetic copy 243-280 MB. This
+includes the 256 MB memory-mapped read window and the SQLite page cache (`docs/ARCHITECTURE.md` §4b: 64 MB cache,
+256 MB mmap). **Not measured**: the warm process (`api/warmproc.py`), which holds its own memos; the real server
+with request threads; Windows.
+
+Bounded by bytes (`memsize.approx_size`): response cache 96 MB (`api/server.py:549`), services memo 64 MB
+(`services/__init__.py`). Bounded by entry count only: analysis cache 20,000 entries (`market/analysis.py:194`),
+impact memo 64 keys, cross-AH and scorecard memos.
+
+### 2.7 Addon (mock only)
+
+`python3 tools/luarun.py` prints: "full scan 60000 rows: 1037 ms CPU (17.3 us/row), 123 frames"; "login 0.5 ms;
+pages (ms): Home 0.2, Deals 0.2, Cart 1.5, Sell 2.1, Snipe 1.7, Scan 2.1"; "Mine refresh median 6.51 ms (100
+auctions, 3 x 4,000 mail records)". Lua 5.4 on this machine, not the client's 5.1. In-client frame cost: **not
+measured** (checklist C-100).
+
+## 3. Targeted changes
+
+Each: what to change, how to measure before and after, and the guard test. None was implemented (read-only audit).
+
+### P-1 Demand rates for the impact model: only what is needed
+- **Evidence:** `market/impact.py:76-78` calls `dm.rates_market(repo, market_id, now, days=7, min_rate=0.95)` for the
+  whole house, then keeps the top `SAMPLE` items. On the real-data copy that is 2.9-3.4 s and 46,844 posterior
+  computations to calibrate one constant `k`.
+- **Change:** rank candidates by a cheap SQL aggregate first (sum of `sales_est` over 7 days per item from
+  `demand2_daily`, `ORDER BY … LIMIT SAMPLE × 3`), then compute posteriors for those keys only; or store a per-house
+  7-day rate summary when pairing runs at import (`market/pairing.py`).
+- **Measure:** `python3 tools/bench_api.py <real-size copy> --market <m> --at-latest --only /api/flips --profile /api/flips`
+  before and after; cumulative time of `impact._calibrate`.
+- **Must not change:** `k` and `items` from `impact.calibrate` on the perf database (compare the dict before/after).
+- **Guard:** in `core/tests/test_db_perf.py`, count statements and `_posterior` calls for `impact.calibrate` on a
+  2,500-item `make_perf_db.py` database; in `test_engine_logic.py`, equality of the calibrated `k`.
+
+### P-2 Keep the impact model across the hour boundary
+- **Evidence:** `market/impact.py:65` memo key `(data_token, market_id, now // 3_600_000)`: the model is rebuilt every
+  clock hour even when no data arrived, and the response cache's fingerprint can then pay P-1 again.
+- **Change:** key on the data token and market only; refresh when the token changes (keep a 24 h ceiling).
+- **Measure:** two `/api/flips` builds one simulated hour apart with no new batch; second should not call `_calibrate`.
+- **Guard:** `core/tests/test_memo_shared.py`: `_calibrate` called once across an hour boundary without new data.
+
+### P-3 Crafting in the page warmer
+- **Evidence:** `workers/warmer.py:108-116` `seed` lists Opportunities, Overview, Flips, Briefing, Neutral ⇄ Faction
+  and the shortage watch. Crafting is absent; cold it is 2.2-3.2 s on the real-data copy with the 2,510-recipe
+  catalogue (tab audit APPC-016: "documented only"). Overview builds Crafting internally (`services/overview.py:167`),
+  so with the services memo on, a warmed Overview already paid for it in the same process; the separate warm process
+  (`api/warmproc.py`) does not share that memo with the server.
+- **Change:** add `("/api/crafting", {"market": m})` with the dashboard's default query to `seed`; confirm the
+  query string matches what `web/app.js` sends, or the cache key differs.
+- **Measure:** start `serve`, wait for the warmer, then time the first `GET /api/crafting` from the dashboard
+  (`/api/perf` records slow requests: `App.note_timing`).
+- **Guard:** extend `core/tests/test_performance_paths.py::test_warmer_seeds_default_pages_on_a_fresh_start`.
+
+### P-4 Scorecard replay off the flips path
+- **Evidence:** `flipping/scorecard.py:268` `replay` costs 0.7-1.1 s inside every cold `flips()` (through
+  `scorecard.apply`, which demotes rules that lost on replay).
+- **Change:** compute demotions in a post-commit job after rollups (`writer.py` post-commit queue) and store them;
+  `flips()` reads the stored result. Until the first job has run, apply no demotion and say so in the response.
+- **Measure:** cumulative time of `scorecard.apply` in the P-1 profile.
+- **Must not change:** which rows are demoted on the sample database.
+- **Guard:** `core/tests/test_strategy_v2.py` (demotion equality) and a statement-count guard in `test_db_perf.py`.
+
+### P-5 A benchmark that can be trusted
+- **Evidence:** GF-15: `tools/bench_api.py` lacks `/api/opportunities`, `/api/disenchant`, `/api/signals/*`,
+  `/api/inventory-health`; `--warm` runs with the memo off; defaults fit only the synthetic database.
+- **Change:** page list from `CacheWarmer.seed` plus the navigation; `MEMO_ENABLED[0] = True` in `--warm`; default
+  market from `Services.default_market()`; print database size, row counts, commit and load average; `--json`.
+- **Guard:** a test that `bench_api.PAGES` includes every path in `CacheWarmer.seed`; thresholds in the CI
+  `parity` job, which already builds a 7-day database with `tools/make_perf_db.py`.
+
+### P-6 Memory: report it, then bound it
+- **Evidence:** §2.6. No endpoint reports resident size or the count-bounded caches' sizes.
+- **Change:** `/api/perf` adds RSS and `approx_size` of each cache; bound `market/analysis._CACHE` by estimated
+  bytes as the response cache is.
+- **Measure:** RSS after the §2.1 run, before and after; and the same inside `api/warmproc.py`.
+- **Guard:** `core/tests/test_perf_pass.py`: the analysis cache stays under its byte limit after 30,000 inserts.
+
+### P-7 SQLite writer contention
+- **Evidence (read, not measured):** one writer queue with priorities (`writer.py`: USER, JOB, BACKGROUND), rollups
+  commit in 0.25 s slices, user saves retry for 3 minutes (doc: ARCHITECTURE §4b). `test_writer_perf.py`,
+  `test_performance_paths.py::test_rollups_let_other_writers_in`, `test_gb166_locked_reads.py` exist; I did not run them.
+- **Not measured:** save latency during an import of a 70,000-listing scan on a large personal database; writers in
+  other processes (the CLI, a second tool) are outside the queue.
+- **Change:** none proposed without a measurement. Measure first: p50/p99 of `POST /api/cart` while
+  `import-sv` of a large file runs, on a personal-size database.
+- **Guard:** the measurement as a `perf`-marked test in `core/tests/test_writer_perf.py`.
+
+### P-8 Retention on a personal database
+- **Evidence (read, not measured):** raw listings 10 days, Blizzard snapshots 4 days, provisional houses 6 h
+  (`maintenance.py:39,95-110`); inventory snapshots newest 10 plus one a day for 30 days (`maintenance.py:52-53`);
+  deletes in 20,000-row slices; incremental vacuum; own scans archived before deletion (`db/archive.py`).
+- **Not measured:** prune time and database growth over months with real addon data; neither sample has any.
+- **Change:** none proposed. Measure on a copy of a real personal database (never committed): `db_stats`, the
+  `GET /api/db/health` report, and a forced `maintenance.prune(repo, force=True)` timing.
+- **Guard:** `core/tests/test_retention_integrity.py`, `test_history_retention.py` (exist).
+
+## 4. Order
+
+P-5 first (so every later change is measured the same way), then P-1 and P-2 (largest share of Overview, Briefing
+and Flips), P-3 (Crafting first paint), P-4, P-6. P-7 and P-8 are measurements to take on a real personal database.
+The widened flip scan (GF-01) should not ship without P-1 or an agreed budget.

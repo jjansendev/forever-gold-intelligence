@@ -7,8 +7,11 @@ time costs nothing, and one that needs relisting costs a deposit per expiry. Her
 
   deposit     learned in game for this item and house (market/deposits.py: what you were charged, or
               the client's quote; for the duration code your posting rules use), else the deposit on your sale mail for it there (the duration
-              isn't recorded there). Neither: no cost is computed and the row keeps its "deposit excluded"
-              caveat (there is no configured formula: GB-144, decision 7).
+              isn't recorded there). Neither: an ESTIMATE from the community-reported formula, only when that
+              formula has been checked against enough of your own learned deposits for that kind of house
+              and your client confirmed the item's vendor price (market/deposit_estimate.py; source
+              "estimated", labelled with how many of your deposits it was fitted to). Otherwise no cost is
+              computed and the row keeps its "deposit excluded" caveat (nothing is guessed).
   p           the chance a unit sells within one listing (of the hours that duration code means:
               market/durations.py, assumed until the client confirms them):
                 measured: your own auctions of this item at this house (market/calibration.py outcomes,
@@ -18,7 +21,8 @@ time costs nothing, and one that needs relisting costs a deposit per expiry. Her
                   lambda = share x max(0, V x T - C)
                   V = estimated units sold a day at that house (low end of the 80% range, demand.sizing),
                   T = listing length in days, C = units listed cheaper than you, share = your share of
-                  sales (demand.share: measured, else 25%); your sales X ~ Poisson(lambda), and
+                  sales (demand.share: measured, else assumed from the competing listings, 25% at most);
+                  your sales X ~ Poisson(lambda), and
                   p = E[min(Q, X)] / Q for the Q units you list. Unknown demand: not estimated.
   expiries    each unit sells on a given listing with chance p, and you stop relisting after R expiries in
               a row (posting rules' max_expires, default 3): E = sum_{k=1..R} (1-p)^k  (= (1-p)/p when
@@ -121,6 +125,15 @@ def expected_value(net_revenue: float, units: int, sold: float, salvage_unit: fl
             "lost": round(net_revenue - exp_rev)}
 
 
+def _share_words(sh: float, demand: dict | None) -> str:
+    """"25%" as before; "2% (assumed from 480 competing listings)" when the share is the competition-aware
+    assumption (demand.assumed_share), so the basis says what the share rests on."""
+    b = (demand or {}).get("share_basis") or {}
+    if b.get("source") == "listings":
+        return f"{sh:.1%} ({b.get('label')})" if sh < 0.1 else f"{sh:.0%} ({b.get('label')})"
+    return f"{sh:.0%}"
+
+
 class DepositRisk:
     """One per request: caches learned deposits, mail deposits, outcomes and posting rules."""
 
@@ -133,6 +146,7 @@ class DepositRisk:
         self._rules = None
         self._vendor: dict = {}
         self._dtab: dict | None = None
+        self._fit: dict | None = None
 
     def durations(self) -> dict:
         """The duration table (codes <-> hours, with its source), once per request."""
@@ -199,9 +213,43 @@ class DepositRisk:
         if per:
             return math.ceil(per * quantity), {"source": "mail", "label": "from your sale mail here (median per unit; "
                                                                            "listing length not recorded)"}
+        # last: the reported formula, only where it fits your own learned deposits (deposit_estimate.py)
+        est = self._estimated(market_id, item_id, quantity, code)
+        if est is not None:
+            return est
         # no configured formula (GB-144, decision 7): the learned/observed deposit is the source
         return None, {"source": None, "label": "deposit not known for this item here (no learned deposit, "
                                                 "no sale mail)"}
+
+    def deposit_fit(self) -> dict:
+        """The reported deposit formula checked against your learned deposits (deposit_estimate.fit), once per
+        request. Reads nothing more than the learned deposits when there are none."""
+        if self._fit is None:
+            try:
+                from . import deposit_estimate
+                tab = self.durations()
+                self._fit = deposit_estimate.fit(self.repo, tab["hours"], tab["source"])
+            except Exception as exc:  # noqa: BLE001 - an estimate must never break a page: no estimate
+                log.warning("expiry: deposit formula fit failed: %s", exc)
+                self._fit = {}
+        return self._fit
+
+    def _estimated(self, market_id: str, item_id: int, quantity: int, code: int) -> tuple[int, dict] | None:
+        """(deposit, info) from the fitted formula, or None (no fit for this kind of house, vendor price not
+        confirmed by your client, listing length not checked): then nothing changes."""
+        fit = self.deposit_fit()
+        if not fit or not any(v.get("verdict") == "fits" for v in (fit.get("houses") or {}).values()):
+            return None
+        try:
+            from . import deposit_estimate
+            e = deposit_estimate.estimate(self.repo, market_id, item_id, quantity, self.durations()["hours"][code],
+                                          fit=fit)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("expiry: deposit estimate failed: %s", exc)
+            return None
+        if e.get("deposit") is None:
+            return None
+        return e["deposit"], {"source": "estimated", "kind": "formula", "label": e["label"], "fit": e["fit"]}
 
     def outcomes(self, market_id: str) -> dict[int, tuple[int, int]]:
         if market_id not in self._outcomes:
@@ -242,7 +290,7 @@ class DepositRisk:
         return {"p": round(p, 4), "source": "formula", "n": s + e, "lambda": round(lam, 3),
                 "basis": (f"formula: ~{v:g} sold/day (low end) x {t:.3g} day listing "
                           f"({duration_h} h, {tab['source']}), {max(0, cheaper)} listed cheaper, "
-                          f"your share {sh:.0%} -> ~{lam:.2g} buyers for your {units} -> p {p:.0%}"
+                          f"your share {_share_words(sh, demand)} -> ~{lam:.2g} buyers for your {units} -> p {p:.0%}"
                           + (f" ({s + e} of your auctions with an outcome; {MIN_OUTCOMES} needed to use them)" if s + e else ""))}
 
     def vendor_sell(self, item_id: int) -> int:
@@ -297,7 +345,7 @@ class DepositRisk:
         return {"fraction": round(f, 4), "source": "formula", "horizon_days": round(h, 3), "lambda": round(lam, 3),
                 "basis": (f"~{v:g} sold/day (middle estimate) x {h:.3g} days ({cap_note}, {tab['hours'][code]} h listings "
                           f"{tab['source']}" + (f"; sized on {horizon_days:g} days" if horizon_days else "")
-                          + f"), {max(0, cheaper)} listed cheaper first, your share {sh:.0%} -> ~{lam:.3g} buyers "
+                          + f"), {max(0, cheaper)} listed cheaper first, your share {_share_words(sh, demand)} -> ~{lam:.3g} buyers "
                           f"for your {units}: {f:.0%} expected to sell")}
 
     # ── the estimate ────────────────────────────────────────────────────────
@@ -316,6 +364,7 @@ class DepositRisk:
         cap, cap_note = self.max_expires(item_id)
         out = {"duration": {"code": code, "hours": tab["hours"][code], "source": tab["source"], "label": tab["label"]},
                "deposit": dep, "deposit_source": dinfo["source"], "deposit_basis": dinfo["label"],
+               **({"deposit_estimated": True, "deposit_fit": dinfo.get("fit")} if dinfo["source"] == "estimated" else {}),
                "p": ps["p"], "p_source": ps["source"], "p_basis": ps["basis"], "max_expires": cap,
                "units": units, "cheaper": max(0, cheaper), "estimate": True, "formula": FORMULA}
         if dep is None or ps["p"] is None:
@@ -391,6 +440,9 @@ def apply(row: dict, est: dict, *, profit_key: str, cost_key: str | None = None,
     if assumptions_key and isinstance(row.get(assumptions_key), list):
         line = ("deposit counted as an expected cost (lost on each expiry, refunded on the sale): an estimate"
                 if est.get("known") else f"deposit excluded: {est['basis']}")
+        if est.get("known") and est.get("deposit_source") == "estimated":
+            # the deposit itself is not an observation: say so where the row lists its assumptions
+            line += f"; the deposit itself is {est.get('deposit_basis')}"
         row[assumptions_key] = [line if (a.startswith("deposit excluded") or "not counted in the profit" in a) else a
                                 for a in row[assumptions_key]]
         if line not in row[assumptions_key]:

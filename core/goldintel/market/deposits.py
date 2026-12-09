@@ -9,7 +9,9 @@ actually dropped by right after a post ("paid"). Saved as GoldIntelDB.deposits:
 Here they become per-unit deposits per house and duration. Deposits scale with the stack (Classic
 rule: a share of the vendor price per unit), so a per-unit value from the largest observed stack is
 scaled to the quantity asked for and labelled as learned. Nothing is guessed when there's no
-observation: callers keep their "deposit excluded" caveat.
+observation: callers keep their "deposit excluded" caveat, unless the community-reported formula has
+been checked against enough of these learned deposits (market/deposit_estimate.py): then the row gets
+an ESTIMATED deposit, labelled as such (deposit_source "estimated").
 
 Rows are keyed by the duration CODE the game was asked about (GI-015), with the hours that code was
 believed to mean when stored (market/durations.py: assumed until the client confirms it). Older
@@ -148,10 +150,14 @@ def apply_to_opportunities(repo, opps: list[dict], *, market_key: str | None, ma
     """Swap the 'deposit excluded' caveat for the learned deposit on rows whose item has one, and add
     `deposit` / `deposit_source` to the row. market_key: the row field naming the market you sell at
     (else market_id for all rows). The duration is the one your posting rules post the item with.
-    Returns how many rows got a learned deposit."""
+    Rows without a learned deposit get an ESTIMATED one (deposit_source "estimated", deposit_estimated True,
+    deposit_basis saying what it rests on) only where the reported formula fits your learned deposits and your
+    client confirmed the vendor price (deposit_estimate.py); otherwise they are left exactly as they were.
+    Returns how many rows got a learned deposit (estimated ones are not counted)."""
     from ..models import split_item_key
     cache: dict = {}
     rules = tab = None
+    fit: dict | None = None
     n = 0
     for o in opps:
         m = o.get(market_key) if market_key else market_id
@@ -160,15 +166,19 @@ def apply_to_opportunities(repo, opps: list[dict], *, market_key: str | None, ma
         if m not in cache:
             cache[m] = learned(repo, m)
         learn = cache[m]
-        if not learn:
+        if fit is None:
+            fit = _usable_fit(repo)
+        if not learn and not fit:
             continue
         if tab is None:
             rules, tab = _dur.load_rules(repo), _dur.table(repo)
         item = split_item_key(o["item_key"])[0]
         code = _dur.code_for_item(rules, item)
         units = int(o.get(units_key) or 0)
-        line = note(learn, item, units, code, fmt, tab)
+        line = note(learn, item, units, code, fmt, tab) if learn else None
         if not line:
+            if fit:
+                _apply_estimate(repo, o, m, item, units, code, tab, fit, fmt)
             continue
         o["deposit"] = deposit_for(learn, item, units, code)
         o["deposit_source"] = learn[item][code]["source"]
@@ -178,3 +188,37 @@ def apply_to_opportunities(repo, opps: list[dict], *, market_key: str | None, ma
             o["assumptions"].append(line)
         n += 1
     return n
+
+
+def _usable_fit(repo) -> dict:
+    """deposit_estimate.fit when the reported formula fits at some kind of house, else {} (no estimates)."""
+    try:
+        from . import deposit_estimate
+        tab = _dur.table(repo)
+        f = deposit_estimate.fit(repo, tab["hours"], tab["source"])
+    except Exception:  # noqa: BLE001 - an estimate must never break a page
+        return {}
+    return f if any(h.get("verdict") == deposit_estimate.FITS for h in f["houses"].values()) else {}
+
+
+def _apply_estimate(repo, o: dict, market_id: str, item: int, units: int, code: int, tab: dict, fit: dict, fmt) -> bool:
+    """Put an estimated deposit (deposit_estimate.estimate) on a row that has no learned one. False: nothing known."""
+    from . import deposit_estimate
+    try:
+        e = deposit_estimate.estimate(repo, market_id, item, units, tab["hours"][code], fit=fit)
+    except Exception:  # noqa: BLE001
+        return False
+    if e.get("deposit") is None:
+        return False
+    money = fmt(e["deposit"]) if fmt else f"{e['deposit']}c"
+    line = (f"deposit {money} for {units} at {_dur.describe(code, tab=tab)} ({e['label']}): "
+            f"back when it sells, lost if it expires; not counted in the profit")
+    o["deposit"] = e["deposit"]
+    o["deposit_source"] = "estimated"
+    o["deposit_estimated"] = True
+    o["deposit_basis"] = e["basis"]
+    o["deposit_duration"] = {"code": code, "hours": tab["hours"][code], "source": tab["source"]}
+    o["assumptions"] = [line if a.startswith("deposit excluded") else a for a in o.get("assumptions", [])]
+    if line not in o["assumptions"]:
+        o["assumptions"].append(line)
+    return True

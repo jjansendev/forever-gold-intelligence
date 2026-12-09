@@ -3,8 +3,8 @@
 - Days of cover: what you hold of an item (bags, bank, mail, your auctions; every character, latest
   record per place; only characters that can sell at the house, as My Items) divided by the house's
   sizing demand (units sold a day, the LOW end of the 80% range, market/demand.py). "At your share"
-  divides by your share of those sales (measured where you have sales, else 25%, market/demand.share),
-  as the rest of the app does. Over 30 days at your share = overstocked.
+  divides by your share of those sales (measured where you have sales; else assumed from the number
+  of listings of the item at the house, 25% at most: market/demand.share), as the rest of the app does. Over 30 days at your share = overstocked.
 - Aged stock: open positions of the Flip Tracker (bought on the AH, not sold) and the Craft Tracker
   (crafted, not sold), with how long you've held them. Over 14 days = aged.
 - Return per strategy: realised results from the trackers over the window: same-house flips
@@ -15,11 +15,13 @@ neither are counted but not valued. Nothing is estimated where the data is missi
 """
 from __future__ import annotations
 
-from .market.demand import estimate_market, share, sizing
+from .market.demand import SHARE_FLOOR, estimate_market, share, share_label, sizing
 from .market.history import epoch_day
 
 DAY_MS = 86_400_000
 SHARE = 0.25            # the default share of a house's sales (market/demand.DEFAULT_SHARE) when yours isn't measured
+#                         and the item's listing count is unknown; with a known count the default is lowered
+#                         (demand.assumed_share: 1 / (listings + 1), never under SHARE_FLOOR)
 OVERSTOCK_DAYS = 30
 AGED_DAYS = 14
 
@@ -101,13 +103,15 @@ def inventory_health(svc, market_id: str | None, days: int = 90) -> dict:
         d = demand.get(str(iid))
         dpd = sizing(d)
         cover = round(s["qty"] / dpd, 1) if dpd else None
-        cover_you = round(s["qty"] / (dpd * share(d)), 1) if dpd else None     # your measured share, as My Items
+        # your measured share, else the one assumed from the competing listings (25% at most), as My Items
+        cover_you = round(s["qty"] / (dpd * share(d)), 1) if dpd else None
         items.append({"item_id": iid, "name": it.get("name"), "quality": it.get("quality"), "qty": s["qty"],
                       "on_ah": s["on_ah"], "held_recorded_at": s["observed_at"],
                       "unit_value": unit, "value_basis": basis, "price_day": p["day"] if p else None,
                       "value": unit * s["qty"] if unit else None,
                       "sizing_per_day": dpd, "demand_label": d.get("label") if d else None,
                       "days_of_cover": cover, "days_of_cover_you": cover_you,
+                      "share": share(d) if d else None, "share_basis": share_label(d) if d else None,
                       "overstocked": cover_you is not None and cover_you > OVERSTOCK_DAYS,
                       "no_demand_seen": basis == "AH" and d is not None and not dpd})
     items.sort(key=lambda e: -(e["value"] or 0))
@@ -153,7 +157,7 @@ def inventory_health(svc, market_id: str | None, days: int = 90) -> dict:
     ]
     stuck = [e for e in items if e["overstocked"] and e["value"]]
     return {
-        "market": market_id, "days": days, "share": SHARE, "overstock_days": OVERSTOCK_DAYS, "aged_days": AGED_DAYS,
+        "market": market_id, "days": days, "share": SHARE, "share_floor": SHARE_FLOOR, "overstock_days": OVERSTOCK_DAYS, "aged_days": AGED_DAYS,
         "items": items, "aged": aged, "strategies": strategies,
         "summary": {"items": len(items), "value": sum(e["value"] or 0 for e in items), "unvalued_items": unvalued,
                     "overstocked_items": len(stuck), "overstocked_value": sum(e["value"] for e in stuck),
@@ -162,7 +166,10 @@ def inventory_health(svc, market_id: str | None, days: int = 90) -> dict:
                     "open_cost": sum(a["cost"] or 0 for a in aged),
                     "held_recorded_at": max((s["observed_at"] for s in stock.values()), default=None)},
         "notes": [f"days of cover = what you hold ÷ the house's sizing demand (low end of its 80% range); 'at your "
-                  f"share' uses your measured share of those sales where you have sales, else {SHARE:.0%}; over {OVERSTOCK_DAYS} days at your share = overstocked",
+                  f"share' uses your measured share of those sales where you have sales; else an assumed share: an equal split "
+                  f"with the item's listings at the house (1 / (listings + 1)), at most {SHARE:.0%} and at least "
+                  f"{SHARE_FLOOR:.0%} (sellers can't be told apart in Blizzard's data, so listings stand in for "
+                  f"competitors); over {OVERSTOCK_DAYS} days at your share = overstocked",
                   "values: the house's latest daily market value (last 30 days; date shown), else the vendor price. "
                   "My Items values at the current market value, so the two can differ",
                   "what you hold: characters that can sell at this house (realm and faction), as My Items",

@@ -111,4 +111,44 @@ For every implementation task, report:
 6. Risks and limitations
 7. Suggested follow-up work
 
+## UI Development Rules
+
+When working on the WoW Forever Gold Intel interface:
+
+1. Read the existing implementation before making changes.
+2. Use the established design system.
+3. Maintain a premium dark fintech trading terminal aesthetic.
+4. Preserve all existing application functionality.
+5. Preserve market data integrity.
+6. Do not fabricate auction house prices, profit values, or market statistics.
+7. Use reusable components when practical.
+8. Avoid unnecessary dependencies.
+9. Avoid large unrelated refactors.
+10. Maintain accessibility.
+11. Use responsive layouts.
+12. Use semantic HTML where applicable.
+13. Use tabular numerals for economic values.
+14. Clearly distinguish profit, loss, risk, and market intelligence.
+15. Provide loading, empty, error, and stale-data states where relevant.
+16. Review all UI changes before completing the task.
+17. Run appropriate project checks.
+18. Report any checks that could not be completed.
+
+## UI Implementation Workflow
+
+For substantial UI changes:
+
+1. Inspect the repository.
+2. Identify the relevant view and components.
+3. Create an implementation plan.
+4. Establish acceptance criteria.
+5. Implement incrementally.
+6. Run relevant checks.
+7. Use Playwright for browser verification when available.
+8. Use the UI Reviewer agent for independent review.
+9. Fix critical and high-severity findings.
+10. Summarize the modifications.
+
+Project agents for UI work: `.claude/agents/design-director.md` (design system and plans) and `.claude/agents/ui-reviewer.md` (independent review).
+
 Gold Intel must remain an evidence-based economic intelligence tool, not a source of fabricated market information.

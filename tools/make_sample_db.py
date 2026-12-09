@@ -127,4 +127,7 @@ def build(path: str, seed: int = 42) -> str:
 
 
 if __name__ == "__main__":
-    print(build(sys.argv[1] if len(sys.argv) > 1 else "sample.db"))
+    arg = sys.argv[1] if len(sys.argv) > 1 else "sample.db"
+    if arg.startswith("-"):                    # "--help" used to be taken as the file name and created a database
+        raise SystemExit("usage: make_sample_db.py [path]   (default: sample.db)")
+    print(build(arg))

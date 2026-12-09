@@ -4,6 +4,14 @@ The repo's sha256 values come from its own manifest, so they prove a file arrive
 its contents are sane. Every field is type- and range-checked here before anything is written, and
 a file with any bad value is rejected whole (the caller reports it; nothing of it is stored).
 Bounds are wide (well above anything WoW: Forever produces) so real data never trips them.
+
+Manifest versions (docs/DATA_PIPELINE.md): `format` is the breaking version and the app reads exactly
+the formats in SUPPORTED_FORMATS; within a format the data repo only ever ADDS optional keys
+(`format_minor` counts those). The keys of format 1.0 are checked strictly (check_manifest: any bad
+entry rejects the manifest). The additive, informational sections (`health`, `pipeline`,
+`history_partial`) are read leniently (read_health, read_pipeline, read_partial): a malformed one is
+reported as unreadable and treated as unknown, it never blocks the price data and nothing from it is
+shown unchecked.
 """
 from __future__ import annotations
 
@@ -22,6 +30,12 @@ _PATH_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,255}$")
 _KEY_RE = re.compile(r"^[0-9]{1,10}(\|[A-Za-z0-9:;=,._-]{0,200})?$")    # item key: id or id|variant
 _REGION_RE = re.compile(r"^[a-z]{2,4}$")
 _WORD_RE = re.compile(r"^[A-Za-z0-9_ .:-]{0,64}$")
+_SCOPE_RE = re.compile(r"^(items|commodities)$")
+_CLASS_RE = re.compile(r"^[A-Za-z0-9_]{1,40}$")
+SUPPORTED_FORMATS = (1,)
+AUCTION_ID_MAX = 2 ** 53          # auction ids are already past 4e8 (Dec 2026) and only grow
+SIZE_MAX = 2 ** 40
+SCOPES = ("items", "commodities")
 
 
 class Invalid(ValueError):
@@ -74,7 +88,21 @@ def item_id_key(k, where):
 
 # ── manifest ────────────────────────────────────────────────────────────────
 def check_manifest(m: dict) -> None:
+    """Format 1.0 keys, strictly. Unknown keys are ignored (the data repo may add optional ones)."""
+    if not isinstance(m, dict):
+        _fail("manifest", "expected an object")
     text(m.get("region") or "us", "manifest.region", pattern=_REGION_RE)
+    int_in(m.get("format_minor"), 0, 10_000, "manifest.format_minor", null=True)
+    num_in(m.get("keep_hours"), 0, 100_000, "manifest.keep_hours", null=True)
+    houses = m.get("houses")
+    if houses is not None:
+        if not isinstance(houses, list) or len(houses) > 10_000:
+            _fail("manifest.houses", "expected a list")
+        for i, h in enumerate(houses):
+            if not isinstance(h, dict):
+                _fail(f"manifest.houses[{i}]", "expected an object")
+            int_in(h.get("id"), 1, ID_MAX, f"manifest.houses[{i}].id")
+            text(h.get("name"), f"manifest.houses[{i}].name", null=True)
     int_in(m.get("generated_at"), 0, TS_MAX, "manifest.generated_at", null=True)
     text(m.get("attribution"), "manifest.attribution", null=True, max_len=2000)
     int_in(m.get("history_days"), 0, 10_000, "manifest.history_days", null=True)
@@ -87,6 +115,9 @@ def check_manifest(m: dict) -> None:
             continue
         if not isinstance(lst, list) or len(lst) > 200_000:
             _fail(f"manifest.{key}", "expected a list")
+        paths: set = set()
+        idents: set = set()
+        ident: tuple
         for i, s in enumerate(lst):
             w = f"manifest.{key}[{i}]"
             if not isinstance(s, dict):
@@ -95,11 +126,21 @@ def check_manifest(m: dict) -> None:
             sha(s.get("sha256"), w + ".sha256")
             int_in(s.get("house_id"), 1, ID_MAX, w + ".house_id")
             text(s.get("house_name"), w + ".house_name", null=True)
+            int_in(s.get("bytes"), 0, SIZE_MAX, w + ".bytes", null=True)
             if key == "snapshots":
                 int_in(s.get("last_modified"), 1, TS_MAX, w + ".last_modified")
-                text(s.get("scope"), w + ".scope", pattern=re.compile(r"^(items|commodities)$"))
+                int_in(s.get("fetched_at"), 0, TS_MAX, w + ".fetched_at", null=True)
+                text(s.get("scope"), w + ".scope", pattern=_SCOPE_RE)
+                ident = (s["house_id"], s["scope"], s["last_modified"])
             else:
                 int_in(s.get("day"), 0, DAY_MAX, w + ".day")
+                int_in(s.get("snapshots"), 0, COUNT_MAX, w + ".snapshots", null=True)
+                ident = (s["house_id"], s["day"])
+            # the same file, or the same house and time, listed twice: which checksum is the true one?
+            if s["path"] in paths or ident in idents:
+                _fail(w, "listed twice")
+            paths.add(s["path"])
+            idents.add(ident)
     for key in ("items", "recipes"):
         meta = m.get(key)
         if meta is None:
@@ -257,3 +298,124 @@ def check_recipes(payload: dict) -> None:
                 _fail(w + ".dmg", "expected [min, max]")
             for x in dmg:
                 num_in(x, 0, 10 ** 6, w + ".dmg", null=True)
+
+
+def manifest_houses(m: dict) -> set[int] | None:
+    """House ids the manifest declares, or None when it has no house list (then nothing can be checked
+    against it). An entry for a house that isn't declared is refused by the importer."""
+    houses = m.get("houses")
+    if not isinstance(houses, list) or not houses:
+        return None
+    return {h["id"] for h in houses if isinstance(h, dict) and is_int(h.get("id"))}
+
+
+# ── additive sections (format 1.1+): read leniently, never trusted unchecked ─
+def _ts(v):
+    return v if is_int(v) and 0 <= v <= TS_MAX else None
+
+
+def _count(v, hi=COUNT_MAX):
+    return v if is_int(v) and 0 <= v <= hi else None
+
+
+def _word(v, pattern=_CLASS_RE):
+    return v if isinstance(v, str) and pattern.match(v) else None
+
+
+def read_health(m: dict) -> tuple[dict | None, str | None]:
+    """The data repo's fetch health -> (clean copy, None), (None, None) when the manifest has none
+    (format 1.0), or (None, reason) when it is there but unreadable. Unknown values stay None."""
+    h = m.get("health")
+    if h is None:
+        return None, None
+    if not isinstance(h, dict) or not isinstance(h.get("scopes"), list) or len(h["scopes"]) > 10_000:
+        return None, "health section unreadable"
+    scopes = []
+    for e in h["scopes"]:
+        if not isinstance(e, dict) or not is_int(e.get("house_id")) or not 0 < e["house_id"] <= ID_MAX \
+                or e.get("scope") not in SCOPES:
+            return None, "health section unreadable"
+        scopes.append({"house_id": e["house_id"], "scope": e["scope"],
+                       "status": _word(e.get("status")) or "unknown",
+                       "last_ok": _ts(e.get("last_ok")), "last_new": _ts(e.get("last_new")),
+                       "last_modified": _ts(e.get("last_modified")),
+                       "consecutive_failures": _count(e.get("consecutive_failures")),
+                       "last_error": _word(e.get("last_error")), "last_error_at": _ts(e.get("last_error_at"))})
+    return {"status": _word(h.get("status")) or "unknown", "checked_at": _ts(h.get("checked_at")),
+            "index": _word(h.get("index")), "history": _word(h.get("history")),
+            "ok": _count(h.get("ok")), "failed": _count(h.get("failed")),
+            "last_success_at": _ts(h.get("last_success_at")),
+            "consecutive_failed_runs": _count(h.get("consecutive_failed_runs")), "scopes": scopes}, None
+
+
+def read_pipeline(m: dict) -> dict | None:
+    """Which rules computed the repo's history files (None: not published, i.e. unknown)."""
+    p = m.get("pipeline")
+    if not isinstance(p, dict):
+        return None
+    sha_ = p.get("lifecycle_sha256")
+    return {"fetcher": _count(p.get("fetcher")), "history_format": _count(p.get("history_format")),
+            "demand_version": _count(p.get("demand_version")),
+            "lifecycle_sha256": sha_ if isinstance(sha_, str) and _SHA_RE.match(sha_) else None}
+
+
+def read_partial(m: dict) -> list[dict] | None:
+    """Days in progress at the data repo (None: not published)."""
+    lst = m.get("history_partial")
+    if not isinstance(lst, list) or len(lst) > 10_000:
+        return None
+    out = []
+    for e in lst:
+        if isinstance(e, dict) and is_int(e.get("house_id")) and _count(e.get("day"), DAY_MAX) is not None:
+            out.append({"house_id": e["house_id"], "day": e["day"], "snapshots": _count(e.get("snapshots"))})
+    return out
+
+
+# ── snapshots/<house>/<scope>-<ms>.json.gz (the Blizzard payload) ───────────
+def check_snapshot(doc) -> dict:
+    """A Blizzard auction payload, checked whole before any of it is stored. The row parser
+    (ingest/parsers.parse_blizzard_house) drops a bad row and keeps the rest; for the shared repo that
+    is not enough, because a snapshot is imported as a COMPLETE picture of the house: every auction a
+    dropped row stood for would look sold or expired to the demand model. So one bad row rejects the
+    file. Measured on 360 real snapshots (16,991,336 auctions, Dec 2026): no row fails these checks;
+    3 auctions appeared twice, each time as an identical row, which is accepted and counted.
+
+    -> {"rows": n, "duplicates": identical repeats}. `auctions` may be absent (Blizzard's answer for
+    an empty house), but then the object must carry the house's own fields: a bare {} or an error
+    document is not an empty house."""
+    if not isinstance(doc, dict):
+        _fail("snapshot", "expected an object")
+    rows = doc.get("auctions")
+    if rows is None:
+        if not ({"_links", "id", "name", "commodities"} & doc.keys()):
+            _fail("snapshot", "no auctions and none of the house's own fields")
+        return {"rows": 0, "duplicates": 0}
+    if not isinstance(rows, list) or len(rows) > 50_000_000:
+        _fail("snapshot.auctions", "expected a list")
+    seen: dict = {}
+    dup = 0
+    for i, a in enumerate(rows):
+        if type(a) is not dict:
+            _fail(f"snapshot.auctions[{i}]", "expected an object")
+        aid, item, qty = a.get("id"), a.get("item"), a.get("quantity")
+        if type(aid) is not int or not 0 < aid <= AUCTION_ID_MAX:
+            _fail(f"snapshot.auctions[{i}].id", f"bad auction id {aid!r}"[:200])
+        if type(item) is not dict or type(item.get("id")) is not int or not 0 < item["id"] <= ID_MAX:
+            _fail(f"snapshot.auctions[{i}].item", "bad item")
+        if type(qty) is not int or not 0 < qty <= COUNT_MAX:
+            _fail(f"snapshot.auctions[{i}].quantity", f"expected a whole number 1..{COUNT_MAX}, got {qty!r}"[:200])
+        for f in ("unit_price", "buyout", "bid"):
+            v = a.get(f)
+            if v is not None and (type(v) is not int or not 0 <= v <= PRICE_MAX):
+                _fail(f"snapshot.auctions[{i}].{f}", f"expected copper 0..{PRICE_MAX}, got {v!r}"[:200])
+        tl = a.get("time_left")
+        if tl is not None and (type(tl) is not str or len(tl) > 32):
+            _fail(f"snapshot.auctions[{i}].time_left", "bad text")
+        prev = seen.get(aid)
+        if prev is None:
+            seen[aid] = a
+        elif prev == a:
+            dup += 1
+        else:
+            _fail(f"snapshot.auctions[{i}].id", f"auction {aid} listed twice with different contents")
+    return {"rows": len(rows), "duplicates": dup}

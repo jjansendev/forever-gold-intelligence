@@ -40,9 +40,23 @@ EXPECTED = {
     "get_track_record": {"strategies", "recent", "min_resolved"},
     "ledger_summary": {"range", "balances", "farming_gph_observed_raw"},
     "capital_plan": {"allocations", "summary"},
+    # read-only views of what the app already computes (detailed checks: test_advisor_new_tools.py)
+    "get_market_signals": {"shortage", "dips", "flow", "basis"},
+    "get_listing_depth": {"item_key", "name", "units_listed", "cost_to_buy", "data_age", "confidence", "evidence"},
+    "get_timing": {"item_key", "name", "hours", "weekdays", "data_age", "evidence"},
+    "list_events": {"events", "note", "evidence"},
+    "get_stock_health": {"summary", "overstocked", "no_demand_seen", "aged", "returns", "rules"},
+    "list_disenchants": {"rows", "table", "has_enchanter", "cut_rate", "data_age"},
+    "list_shuffles": {"shuffles", "recipes_known", "cut_rate", "basis"},
+    "get_watchlist": {"watchlist"},
+    "get_alerts": {"price_alerts", "deals", "deals_unseen"},
+    "get_vendor_price": {"item_id", "name", "vendor_sell", "verification", "evidence", "note", "data_age"},
+    "get_strategy_knowledge": {"strategies", "count", "updated"},
 }
 ARGS = {"get_item_market": {"item": "Sample Herb"}, "get_item_history": {"item": "Sample Herb"},
-        "get_recipe": {"recipe": "Sample Healing Potion"}, "capital_plan": {"bankroll": 1_000_000}}
+        "get_recipe": {"recipe": "Sample Healing Potion"}, "capital_plan": {"bankroll": 1_000_000},
+        "get_listing_depth": {"item": "Sample Herb"}, "get_timing": {"item": "Sample Herb"},
+        "get_vendor_price": {"item": "Sample Herb"}}
 
 
 @pytest.fixture(scope="module")

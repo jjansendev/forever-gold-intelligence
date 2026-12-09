@@ -57,10 +57,48 @@ class SignalsMixin(ServicesPart):
         from ..market.watch import dips
         cut = cut_rate(self.house_type(market_id))
         out = dips(self.repo, self.h, market_id, self.clock(), cut=cut, include_declining=include_declining)
-        nm = self.names({x["item_key"] for x in out["items"] + out["declining"]})
-        for x in out["items"] + out["declining"]:
+        breaks = out.get("breaks") or []
+        nm = self.names({x["item_key"] for x in out["items"] + out["declining"] + breaks})
+        for x in out["items"] + out["declining"] + breaks:
             x["name"] = nm.get(x["item_key"])
         self._signal_trust(market_id, out["items"] + out["declining"], lambda x: bool(out.get("rough")))
+        # structural breaks (market/watch.structural_break): listed apart, never among the dips to buy
+        self._signal_trust(market_id, breaks, lambda x: bool(out.get("rough")))
+        return out
+
+    @shared
+    def signals_demand_jumps(self, market_id: str) -> dict:
+        """Items whose estimated sales rate doubled (last 3 days vs the 10 before), with whether the price
+        has moved yet (market/watch.demand_jumps). Estimates: the sales estimate includes some cancellations."""
+        from ..market.watch import demand_jumps
+        out = demand_jumps(self.repo, self.h, market_id, self.clock())
+        nm = self.names({x["item_key"] for x in out["items"]})
+        for x in out["items"]:
+            x["name"] = nm.get(x["item_key"])
+        self._signal_trust(market_id, out["items"], lambda x: x.get("demand_trust") in ("rough", "poor", None))
+        return out
+
+    @shared
+    def signals_gaps(self, market_id: str, min_profit: int = 0) -> dict:
+        """Price-gap layers on commodities (market/gaps.py): persistent ones and "new, unconfirmed" ones.
+        SPECULATIVE estimates. Trust = the item's BUY quote (the layer is bought from today's listings)."""
+        from ..market.gaps import layers
+        out = layers(self.repo, self.h, market_id, self.clock(), cut=cut_rate(self.house_type(market_id)),
+                     min_profit=max(0, int(min_profit or 0)))
+        rows = out["items"] + out["unconfirmed"]
+        nm = self.names({x["item_key"] for x in rows})
+        tm = TrustModel(self.repo, self.h, market_id, self.clock())
+        for i, x in enumerate(rows):
+            x["name"] = nm.get(x["item_key"])
+            extra = ["estimate", "speculative"] + ([] if x["persistent"] else ["provisional"])
+            if i < self.SIGNAL_TRUST_ROWS:
+                t = tm.buy_price(x["item_key"]).fields()
+                t["flags"] = t["flags"] + [f for f in extra if f not in t["flags"]]
+                if x.get("demand_trust") in ("rough", "poor", None):
+                    t["flags"].append("rough")
+                x.update(t)
+            else:
+                x.update(conf=None, age=None, basis=None, flags=extra)
         return out
 
     def item_signals(self, market_id: str, item_key: str) -> dict:
@@ -84,6 +122,12 @@ class SignalsMixin(ServicesPart):
                 ln = line(value * (1 - cut), q, model, v, 1)
                 sizes.append({"units": q, "discount": ln["pct"], "cost": ln["cost"],
                               "net_each": round(value * (1 - cut) * (1 - (ln["pct"] or 0)))})
+        # structural break (market/watch.py): the price halved while 3x the usual units are listed. Shown with
+        # the price so a reader doesn't take it for a dip; None when it isn't one or the history is too short
+        from ..market.watch import item_break
+        price = {**price, "structural_break": item_break(self.repo, market_id, item_key, now,
+                                                         price_now=a.market_value if a.live else None,
+                                                         units_now=a.units if a.live else None)}
         return {"flow": item_flow(self.repo, market_id, item_key, now), "price": price, "demand": demand,
                 "impact": {"model": model, "per_day": v, "value": value, "sizes": sizes,
                            "basis": model["basis"] + ("; selling over 1 day into the estimated sales" if sizes else

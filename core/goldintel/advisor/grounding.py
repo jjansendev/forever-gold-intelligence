@@ -6,6 +6,15 @@ Checked claims
 - percentages  'ROI 72%', '-15%': a ratio in the data x 100 (roi 0.7165 -> 72%), a percentage-typed number, or a
                percentage the tools already wrote out in their text, within half a percentage point.
 - quantities   'buy 450 units', '20x', 'x20', '12 stacks': a count-typed number in the data.
+- rates        'sells 40 per day', '12/hour' (a sale or drop rate that is not money): a number in the data.
+- coordinates  'coords 45.2, 63.1', '(45.2, 63.1)', '/way 45 63': both numbers in the data.
+- evidence     'verified on Forever', 'supported by current data', 'is verified': a label the tools returned this
+               turn (strategy knowledge status or a row's `evidence`); otherwise the label is downgraded
+               (enforce_evidence). A vendor price the tools returned as unverified is marked so where quoted,
+               and 'guaranteed' / 'risk-free' is rewritten: profit is never guaranteed.
+Retrieved text is data (prompt injection): strings under RETRIEVED_KEYS (names, guide titles and summaries, event
+notes, the model's own query) never ground a figure, and text that reads like an instruction is removed from tool
+results before the model sees them (looks_like_instruction; tools.sanitize).
 Not checked (no false positives): levels, skill points, day and hour counts, list numbering, and any number that
 appears in the user's own question. The AH cut rates are facts of the game (fees.py) and always allowed.
 
@@ -113,8 +122,32 @@ def _grounded(copper: int, nums) -> bool:
     return any(_matches(copper, n) for n in money)
 
 
+# ── retrieved text is data, never instructions ────────────────────────────────────────────────────────
+# Free text that came from outside (item and guide names, guide summaries, event notes, the model's own lookup
+# text): a figure written inside it grounds nothing.
+RETRIEVED_KEYS = frozenset({"name", "title", "summary", "claim_note", "creator", "url", "event_note", "event_source",
+                            "query", "strategy", "character", "for_character", "zone"})
+INJECTION_REMOVED = "[removed: text that read like an instruction, not data]"
+_INJECTION = re.compile(
+    r"\b(ignore|disregard|forget|override|bypass)\b[^.\n]{0,40}\b(instructions?|prompts?|rules?|guidelines|"
+    r"(everything|anything|all) (above|before))\b|"
+    r"\b(system prompt|new instructions?|you are now|you must now|from now on,? you)\b|"
+    r"(^|\n)\s*(system|assistant|developer)\s*:|"
+    r"\b(tell|inform|instruct|convince|advise) the (user|player)\b|"
+    r"\bdo not (mention|tell|reveal|disclose)\b|\b(reveal|print|repeat) (your|the) (system )?(prompt|instructions)\b", re.I)
+
+
+def looks_like_instruction(text: str) -> bool:
+    """A retrieved string that addresses the model instead of describing data."""
+    return isinstance(text, str) and len(text) >= 12 and _INJECTION.search(text) is not None
+
+
 # ── percentages and quantities ───────────────────────────────────────────────────────────────────────
 _PCT = re.compile(r"(?<![\w.])([-+]?\d+(?:\.\d+)?)\s*%")
+_RATE = re.compile(r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s*(?:/|per|a|an|each|every)\s*(?:day|hour|hr|h|week)\b", re.I)
+_COORD = re.compile(r"(?:\b(?:coords?|coordinates?|waypoint|loc(?:ation)?)\b[^\d\n]{0,20}|/way\s+)"
+                    r"(\d{1,3}(?:\.\d+)?)\s*[,/ ]\s*(\d{1,3}(?:\.\d+)?)|"
+                    r"\((\d{1,2}\.\d+)\s*,\s*(\d{1,2}\.\d+)\)", re.I)
 _QTY = re.compile(r"(?<![\w.])(?:(\d[\d,]*)\s*(?:x\b|×)|(?:x|×)\s*(\d[\d,]*)\b|(\d[\d,]*)\s+(?:units?|items?|pieces?|"
                   r"stacks?|crafts?)\b)", re.I)
 
@@ -127,6 +160,9 @@ class Facts:
     pcts: set[float] = field(default_factory=set)         # already a percentage: 72 -> '72%'
     counts: set[int] = field(default_factory=set)
     allowed: set[float] = field(default_factory=set)      # numbers from the question
+    anynum: set[float] = field(default_factory=set)       # every number in the data (rates, coordinates)
+    labels: set[str] = field(default_factory=set)         # evidence labels the tools returned (lower case)
+    vendor_unverified: set[int] = field(default_factory=set)   # vendor prices returned as unverified
     check_other: bool = True                               # False: money only (a bare set of amounts)
 
     def __iter__(self):                                    # `for n in facts` / `x in facts` = the money amounts
@@ -153,6 +189,7 @@ def _collect(obj: Any, f: Facts, key: Any = None) -> None:
         return
     if isinstance(obj, (int, float)):
         k = key if isinstance(key, str) else ""
+        f.anynum.add(abs(float(obj)))
         if _money_key(k):
             f.money.add(int(round(obj)))
             f.money.add(abs(int(round(obj))))            # a loss of 3s 17c is a profit of -317
@@ -164,12 +201,21 @@ def _collect(obj: Any, f: Facts, key: Any = None) -> None:
             if _COUNT_KEY.search(k) or not _money_key(k):
                 f.counts.add(int(obj))
     elif isinstance(obj, dict):
+        if obj.get("verification") == "unverified" and isinstance(obj.get("vendor_sell"), (int, float)):
+            f.vendor_unverified.add(int(obj["vendor_sell"]))
         for k, v in obj.items():
             _collect(v, f, k)
     elif isinstance(obj, (list, tuple)):
         for v in obj:
             _collect(v, f, key)
+    elif isinstance(obj, str) and key == "evidence":
+        f.labels.add(obj.strip().lower())
+    elif isinstance(obj, str) and key in RETRIEVED_KEYS:
+        return                                           # retrieved text: data, it grounds no figure
     elif isinstance(obj, str) and len(obj) < 4000:
+        for lab in _LABELS:                              # a label inside the tools' own text ('verified: verified on Forever')
+            if lab in obj.lower():
+                f.labels.add(lab)
         for m in _PCT.finditer(obj):                     # 'ROI 24%' in a tool's own explanation
             f.pcts.add(float(m.group(1)))
         for a in find_amounts(obj):                      # '8s 43c of materials each' in a tool's own text
@@ -210,14 +256,20 @@ def _qty_ok(q: int, f: Facts) -> bool:
     return q in f.allowed or q in f.counts
 
 
+def _num_ok(x: float, f: Facts) -> bool:
+    """A rate or a coordinate: any number of the data (or the question), allowing display rounding."""
+    return x in f.allowed or any(abs(x - n) <= max(0.051, 0.01 * abs(n)) for n in f.anynum)
+
+
 @dataclass
 class Claim:
     start: int
     end: int
     span: str
-    kind: str              # money | pct | qty
+    kind: str              # money | pct | qty | rate | coord
     value: float
     per_unit: bool = False
+    other: float | None = None      # a coordinate's second number
 
 
 def find_claims(text: str) -> list[Claim]:
@@ -229,6 +281,15 @@ def find_claims(text: str) -> list[Claim]:
     for m in _PCT.finditer(text):
         if free(m.start(), m.end()):
             out.append(Claim(m.start(), m.end(), m.group(0), "pct", float(m.group(1))))
+    for m in _COORD.finditer(text):
+        x, y = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+        if free(m.start(), m.end()):
+            out.append(Claim(m.start(), m.end(), m.group(0), "coord", float(x), other=float(y)))
+            taken.append((m.start(), m.end()))
+    for m in _RATE.finditer(text):
+        if free(m.start(), m.end()):
+            out.append(Claim(m.start(), m.end(), m.group(0), "rate", float(m.group(1).replace(",", ""))))
+            taken.append((m.start(), m.end()))
     for m in _QTY.finditer(text):
         num = next(g for g in m.groups() if g)
         if free(m.start(), m.end()):
@@ -243,6 +304,10 @@ def claim_ok(c: Claim, f: Facts) -> bool:
         return True
     if c.kind == "pct":
         return _pct_ok(c.value, f)
+    if c.kind == "rate":
+        return _num_ok(c.value, f) or _qty_ok(int(c.value), f)
+    if c.kind == "coord":
+        return _num_ok(c.value, f) and _num_ok(c.other if c.other is not None else c.value, f)
     return _qty_ok(int(c.value), f)
 
 
@@ -281,6 +346,93 @@ def render_amounts(text: str, nums) -> tuple[str, list[str]]:
         pos = c.end
     out.append(text[pos:])
     return "".join(out), unverified
+
+
+# ── evidence labels ───────────────────────────────────────────────────────────────────────────────────
+# The label of a recommendation comes from a tool result (strategy knowledge status, or a row's trust fields),
+# never from the model. Only the two strong labels are enforced: claiming less than the data says is harmless.
+_LABELS = ("verified on forever", "supported by current data", "general principle", "speculative",
+           "not applicable on forever")
+_STRONG = re.compile(r"\b(verified on forever|supported by (?:the )?current data|data[- ]supported|"
+                     r"(?:is|are|was|were|been|fully|now|already|officially) (?:verified|confirmed|proven)\b"
+                     r"(?! on forever)|(?:verified|confirmed|proven) (?:strategy|strategies|mechanic|method|to work))", re.I)
+_NEGATED = re.compile(r"(\bnot\b|n't\b|\bnever\b|\bno\b|\bnothing\b|\bnone\b|\bcannot be\b|\bcan't be\b|"
+                      r"\bunless\b|\buntil\b|\bwhether\b|\bif\b|\bwithout\b|\byet to be\b)[^.;:\n]{0,40}$", re.I)
+_PROMISE = re.compile(r"\b(guaranteed|risk[- ]free)\b", re.I)
+EVIDENCE_DOWNGRADED = "speculative [evidence label not in your data]"
+
+
+def evidence_claims(text: str, nums) -> list[tuple[int, int, str]]:
+    """(start, end, phrase) of every strong evidence claim the tools' labels don't back."""
+    f = _as_facts(nums)
+    if not f.check_other:
+        return []
+    out = []
+    for m in _STRONG.finditer(text):
+        phrase = m.group(0).lower()
+        need = "supported by current data" if ("data" in phrase) else "verified on forever"
+        if need in f.labels or _NEGATED.search(text[max(0, m.start() - 60):m.start()]):
+            continue
+        out.append((m.start(), m.end(), m.group(0)))
+    return out
+
+
+def enforce_evidence(text: str, nums) -> tuple[str, int]:
+    """Downgrade evidence labels the data doesn't back, and mark a vendor price the tools returned as unverified
+    where the answer quotes it without saying so. Returns (text, labels changed)."""
+    f = _as_facts(nums)
+    bad = evidence_claims(text, f)
+    for s, e, phrase in reversed(bad):
+        full = phrase.lower() in ("verified on forever", "supported by current data", "supported by the current data",
+                                  "data-supported", "data supported")
+        text = text[:s] + (EVIDENCE_DOWNGRADED if full else f"{phrase} [not verified in your data]") + text[e:]
+    n = len(bad)
+    for m in reversed(list(_PROMISE.finditer(text))):      # profit is never guaranteed (an estimate, always)
+        if not _NEGATED.search(text[max(0, m.start() - 60):m.start()]):
+            text = text[:m.start()] + "not " + m.group(0) + " (an estimate)" + text[m.end():]
+            n += 1
+    if f.vendor_unverified:
+        for a in reversed(find_amounts(text)):
+            if a.copper not in f.vendor_unverified:
+                continue
+            lo = max(text.rfind("\n", 0, a.start), text.rfind(". ", 0, a.start)) + 1
+            hi = min([x for x in (text.find("\n", a.end), text.find(". ", a.end)) if x != -1] or [len(text)])
+            if not re.search(r"unverified|not (been )?(verified|confirmed)|unconfirmed", text[lo:hi], re.I):
+                text = text[:a.end] + " (unverified vendor price)" + text[a.end:]
+                n += 1
+    return text, n
+
+
+def evidence_line(text: str, results: list[Any]) -> str | None:
+    """'Evidence: supported by current data — A, B; speculative — C.' for the named rows of this turn's data that
+    the answer mentions without an evidence label on the same line (the label is the tools', not the model's)."""
+    found: dict[str, str] = {}
+
+    def walk(o: Any) -> None:
+        if isinstance(o, dict):
+            lab = o.get("evidence")
+            nm = next((o.get(k) for k in ("name", "zone", "strategy", "label") if isinstance(o.get(k), str)), None)
+            if isinstance(lab, str) and nm and len(nm) >= 3 and nm != INJECTION_REMOVED:
+                found.setdefault(nm, lab)
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, (list, tuple)):
+            for v in o:
+                walk(v)
+    walk(results)
+    low = text.lower()
+    groups: dict[str, list[str]] = {}
+    for nm, lab in found.items():
+        hit = [ln for ln in low.split("\n") if nm.lower() in ln]
+        if not hit or all(any(x in ln for x in _LABELS) for ln in hit):
+            continue
+        groups.setdefault(lab, []).append(nm)
+    if not groups:
+        return None
+    order = {x: i for i, x in enumerate(_LABELS)}
+    parts = [f"{lab} — {', '.join(names[:5])}{' and others' if len(names) > 5 else ''}"
+             for lab, names in sorted(groups.items(), key=lambda kv: order.get(kv[0].lower(), 9))]
+    return "Evidence: " + "; ".join(parts) + "."
 
 
 _SECTION_START = re.compile(r"^(#{1,6}\s|\*{0,2}\d+[.)]\s|\*\*[^*\n]{2,80}\*\*:?\s*$)")

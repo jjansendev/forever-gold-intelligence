@@ -5,6 +5,7 @@ section, plus the calibration tracker. GetOwnedAuctionInfo().buyoutAmount is per
 quantity a second time (1c each). Item ids and prices mirror the report; everything else is synthetic."""
 import json
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -20,7 +21,9 @@ from goldintel.market import owned  # noqa: E402
 from goldintel.markets import canonical_market  # noqa: E402
 from goldintel.services import Services  # noqa: E402
 
-T_S = 1_795_590_000
+# Relative to the real clock: the importer judges a snapshot as evidence for 14 days of real time
+# (market/owned.EVIDENCE_MS), so a fixed 2026-11-25 timestamp stopped counting on 2026-12-09.
+T_S = (int(time.time()) // 3600) * 3600 - 2 * 3600
 NOW = T_S * 1000 + 3_600_000
 HORDE, NEUTRAL = "forever.us.pvp.horde", "forever.us.pvp.neutral"
 FISH, DIAMOND, THREAD, SWORD, MYSTERY = 6533, 11754, 2320, 9001, 9002
