@@ -61,9 +61,32 @@ class FeeQuote:
     cut: int
     deposit: int | None              # None = unknown
     deposit_refunded_on_sale: bool
-    expected_deposit_loss: int       # deposit x P(not sold); 0 if deposit unknown (and flagged)
+    expected_deposit_loss: int | None   # deposit x P(not sold); None when the deposit is unknown (never 0: GF-13)
     net_if_sold: int
     assumptions: list[str]
+    # Structured versions of the caveats above, so a page or the opportunity layer can mark the row without
+    # parsing note strings. sell_probability None = unknown (net_if_sold is then "if it sells", nothing more).
+    sell_probability: float | None = None
+    deposit_known: bool = False
+    caveats: list[dict] = field(default_factory=list)   # [{"code", "text"}]: CAVEATS below
+
+    @property
+    def deposit_loss_or_zero(self) -> int:
+        """The expected deposit loss to SUBTRACT: 0 when the deposit is unknown. Only for arithmetic on a row
+        that also carries the `deposit_excluded` caveat (deposit_known False); never show it as the deposit."""
+        return self.expected_deposit_loss if self.expected_deposit_loss is not None else 0
+
+
+# Caveat codes a quote (and the rows built from it) can carry. The text is what a page may show.
+CAVEATS = {
+    "sale_likelihood_unknown": "sale likelihood unknown: profit shown is if it sells",
+    "deposit_excluded": "deposit unknown for this item here: not included in the cost (profit is before any "
+                        "deposit lost on expiry)",
+}
+
+
+def caveat(code: str) -> dict:
+    return {"code": code, "text": CAVEATS[code]}
 
 
 def ah_cut(sale_price: int, house_type: str, model: FeeModel) -> tuple[int, list[str]]:
@@ -117,5 +140,15 @@ def quote(sale_price: int, *, house_type: str, model: FeeModel, vendor_sell: int
         p = sell_probability
     if dep is not None:
         notes.append("deposit assumed refunded on sale (unverified for Forever)")
-    exp_loss = ceil_copper((dep or 0) * (1 - p))
-    return FeeQuote(sale_price, cut, dep, True, exp_loss, sale_price - cut, notes)
+    cav: list[dict] = []
+    if sell_probability is None:
+        cav.append(caveat("sale_likelihood_unknown"))
+    if dep is None:
+        # an unknown deposit has an unknown expected loss: None, never 0 (GF-02 / GF-13). The row says
+        # "deposit excluded" (assumptions) and carries the structured caveat.
+        exp_loss: int | None = None
+        cav.append(caveat("deposit_excluded"))
+    else:
+        exp_loss = ceil_copper(dep * (1 - p))
+    return FeeQuote(sale_price, cut, dep, True, exp_loss, sale_price - cut, notes,
+                    sell_probability=sell_probability, deposit_known=dep is not None, caveats=cav)

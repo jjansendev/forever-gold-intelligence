@@ -1,5 +1,6 @@
 // UI smoke test: loads every dashboard section, fails on load errors or console errors, and checks the
-// trust badge (P3-03, GI-041): on every recommendation page each row of each recommendation table
+// trust badge (P3-03, GI-041), and that the 0.20.0 panels render (cooldown crafts, catalogue, sales jumps, price gaps,
+// structural breaks, Best actions, Shared data pipeline): on every recommendation page each row of each recommendation table
 // (table[data-rec]) carries a badge (.trust: confidence, data age, basis, flags), and the page shows at
 // least one badge unless it says it has nothing to show (.empty).
 // Usage: BASE=http://127.0.0.1:8765 AUTH_FILE=<folder of the database>/local-auth.key PLAYWRIGHT_PATH=playwright
@@ -144,6 +145,67 @@ async function settle(page, ms = 90000) {   // a big database: the first Overvie
   check('settings: database health panel', await page.evaluate(() => ['checkpoint', 'analyze', 'integrity'].every((d) => document.querySelector(`#view button[data-do="${d}"]`)) && !!document.querySelector('#view .stat-strip')));
   await page.click('#view button[data-do="analyze"]'); await page.waitForTimeout(1500);
   check('settings: Refresh statistics answers', /Refresh statistics done/.test(await page.locator('#view').innerText()));
+  // ── 0.20.0 panels: cooldown crafts and catalogue (Crafting), sales jumps, price gaps and structural breaks
+  // (Market signals), Best actions (Trading Desk), Shared data pipeline (Settings). Each must render its
+  // table or say why it has none; nothing may be left loading or in an error state.
+  const cardOf = (title) => page.locator('#view .card', { has: page.locator('h3', { hasText: title }) }).last();
+  const filled = async (loc) => loc.evaluate((el) => ({ table: el.querySelectorAll('table').length, empty: el.querySelectorAll('.empty, .empty-state').length,
+    error: el.querySelectorAll('.error').length, loading: el.querySelectorAll('.loading').length, text: el.textContent.length }));
+  const okPanel = (f) => f.error === 0 && f.loading === 0 && (f.table > 0 || f.empty > 0);
+  const stat = await page.evaluate(async () => (await (await fetch('/api/pipeline/health?market=' + encodeURIComponent(state.market))).json()).status);
+  const pipe = await page.evaluate(() => { const p = document.querySelector('#view [data-pipeline]'); return p ? { status: p.dataset.pipeline, text: p.textContent, green: p.classList.contains('ok'), okBanner: !!p.closest('.card').querySelector('.health-ok'), recovery: !!p.closest('.card').querySelector('[data-recovery]'), stats: p.closest('.card').querySelectorAll('.stat').length } : null; });
+  check('settings: shared data pipeline panel', !!pipe && pipe.status === stat && pipe.text === (['healthy', 'degraded', 'failing', 'off'].includes(stat) ? stat : 'unknown') && pipe.recovery && pipe.stats >= 8, JSON.stringify({ pipe, stat }));
+  check('settings: pipeline is green only when healthy', !!pipe && (pipe.status === 'healthy') === pipe.green && (pipe.status === 'healthy') === pipe.okBanner, JSON.stringify(pipe));
+  await cardOf('Shared data pipeline').screenshot({ path: OUT + '/shot_pipeline.png' }).catch(() => {});
+  await page.goto(BASE + '/#/crafting'); await settle(page);
+  const more = cardOf('More crafting leads');
+  check('crafting: cooldown crafts tab', await more.count() === 1 && okPanel(await filled(more)) && /Estimate, never a guarantee/.test(await more.innerText()), JSON.stringify(await more.count() ? await filled(more) : {}));
+  if (await more.count()) {
+    await more.locator('.panel-head [role=tab]', { hasText: 'Whole catalogue' }).click(); await settle(page);
+    const cat = await more.evaluate((el) => ({ tabs: [...el.querySelectorAll('.panel-body [role=tab]')].map((b) => b.textContent.replace(/\s*\(\d+\)$/, '')), prof: !!el.querySelector('.panel-body select') }));
+    check('crafting: whole catalogue lists', okPanel(await filled(more)) && cat.tabs.join('|') === 'You can craft|Needs recipe' && cat.prof, JSON.stringify(cat));
+    await more.locator('.panel-body [role=tab]', { hasText: 'Needs recipe' }).click(); await settle(page);
+    check('crafting: needs-recipe list', okPanel(await filled(more)));
+    await more.screenshot({ path: OUT + '/shot_crafting_catalog.png' }).catch(() => {});
+    await more.locator('.panel-head [role=tab]', { hasText: 'Cooldown crafts' }).click(); await settle(page);   // the remembered tab goes back to the first
+  }
+  await page.goto(BASE + '/#/intel'); await settle(page);
+  for (const title of ['Sales jumps', 'Price gaps']) {
+    const cd = cardOf(title);
+    check('signals: ' + title.toLowerCase(), await cd.count() === 1 && okPanel(await filled(cd)), JSON.stringify(await cd.count() ? await filled(cd) : {}));
+  }
+  const spec = await page.evaluate(() => { const b = document.querySelector('#view [data-speculative]'); return b ? { first: b === b.parentElement.firstElementChild, text: b.textContent.slice(0, 11) } : null; });
+  check('signals: price gaps are labelled SPECULATIVE first', !!spec && spec.first && spec.text === 'SPECULATIVE', JSON.stringify(spec));
+  const brk = await page.evaluate(async () => {
+    const d = await (await fetch('/api/signals/dips?market=' + encodeURIComponent(state.market))).json();
+    const h4 = document.querySelector('#view h4[data-breaks]');
+    return { api: (d.excluded_breaks || 0) + (d.breaks || []).length, shown: !!h4, text: h4 ? h4.textContent : '' };
+  });
+  check('signals: structural breaks listed apart when there are any', brk.api ? brk.shown && /not dips/.test(brk.text) : !brk.shown, JSON.stringify(brk));
+  await cardOf('Price gaps').screenshot({ path: OUT + '/shot_gaps.png' }).catch(() => {});
+  await page.goto(BASE + '/#/desk'); await settle(page);
+  const best = page.locator('#view .panel.best-actions');
+  const ba = await best.count() ? await best.evaluate((el) => ({ selects: [...el.querySelectorAll('select')].map((x) => x.value), rows: el.querySelectorAll('table[data-rec] > tbody > tr:not(.detail)').length,
+    reasons: el.querySelectorAll('table[data-rec] [data-reason]').length, stops: el.querySelectorAll('table[data-rec] [data-stops]').length, emptyReason: (el.querySelector('[data-empty-reason]') || {}).textContent || '',
+    error: el.querySelectorAll('.error').length, loading: el.querySelectorAll('.loading').length, notes: el.querySelectorAll('.note-list li').length })) : null;
+  check('desk: best actions panel', !!ba && !ba.error && !ba.loading && ba.selects.length === 2 && ['bold', 'balanced', 'cautious'].includes(ba.selects[0]) && ['gold_per_day', 'capital', 'time'].includes(ba.selects[1])
+    && (ba.rows ? ba.reasons === ba.rows && ba.stops === ba.rows : ba.emptyReason.length > 40), JSON.stringify(ba));
+  if (ba && ba.rows) {
+    await best.locator('table[data-rec] > tbody > tr.clickable').first().focus(); await page.keyboard.press('Enter');
+    const dd = await best.evaluate((el) => ({ parts: el.querySelectorAll('tr.detail .score-parts li').length, stops: el.querySelectorAll('tr.detail .stop-list li').length }));
+    check('desk: best action drill-down by keyboard', dd.parts >= 6 && dd.stops === 4, JSON.stringify(dd));
+  } else console.log('shell: no eligible best action in this database (drill-down not exercised)');
+  await best.screenshot({ path: OUT + '/shot_best_actions.png' }).catch(() => {});
+  // narrow widths: the new panels stay inside the page (their tables scroll inside their own box)
+  for (const w of [1024, 390]) {
+    await page.setViewportSize({ width: w, height: 900 });
+    for (const [r, sel] of [['desk', '.panel.best-actions'], ['intel', '[data-speculative]'], ['settings', '[data-pipeline]'], ['crafting', '.panel.wrap-head']]) {
+      await page.goto(BASE + '/#/' + r); await settle(page);
+      const o = await page.evaluate((s) => { const el = document.querySelector('#view ' + s); const c = el && (el.closest('.card') || el); return c ? { right: Math.round(c.getBoundingClientRect().right), cw: document.documentElement.clientWidth } : null; }, sel);
+      check(`width ${w}: ${r} panel inside the page`, !!o && o.right <= o.cw + 1, JSON.stringify(o));
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
   // keyboard: Tab from the top reaches the sidebar; the focused element shows a ring (outline)
   await page.goto(BASE + '/#/desk'); await settle(page);
   await page.keyboard.press('Tab');

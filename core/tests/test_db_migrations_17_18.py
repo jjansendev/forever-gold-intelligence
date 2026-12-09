@@ -32,7 +32,7 @@ def _loot(c, rows):
 
 def test_17_is_additive_and_18_is_not():
     assert 17 in R.ADDITIVE_STEPS and 18 not in R.ADDITIVE_STEPS
-    assert R.LATEST_VERSION == 18
+    assert R.LATEST_VERSION >= 18
 
 
 def test_old_database_gets_both_steps_and_repeats_are_removed(tmp_path, caplog):
@@ -59,7 +59,7 @@ def test_old_database_gets_both_steps_and_repeats_are_removed(tmp_path, caplog):
     idx = {r["name"] for r in repo.query("SELECT name FROM sqlite_master WHERE type='index'")}
     assert {"ux_loot_entry", "ix_mail_market_time"} <= idx
     assert repo.one("SELECT 1 x FROM sqlite_master WHERE name='db_slow_query'")
-    assert [r["version"] for r in repo.query("SELECT version FROM schema_migrations WHERE version >= 17")] == [17, 18]
+    assert [r["version"] for r in repo.query("SELECT version FROM schema_migrations WHERE version IN (17, 18)")] == [17, 18]
     with pytest.raises(sqlite3.IntegrityError):                                    # a repeat is impossible now
         _loot(repo.conn, [(10, None, 2589, 0.9, 1, "addon:your-loot")])
     repo.conn.rollback()

@@ -12,7 +12,8 @@ brought to; 7 `addon_diagnostic` one row per check; 8 `character.guid` + `realm`
 (one house's mail over a time window: 2.34 → 0.36 ms on 60k mails; the sale-deposit and recent-sale reads no longer scan
 the table); 18 one `loot_table_entry` row per key: repeated rows of the same `(COALESCE(npc_id,-1), COALESCE(object_id,-1),
 item_id, source)` are removed (the newest rowid kept, each removed row logged) and `ux_loot_entry` makes a repeat
-impossible (its two writers, `sources/community.py` and `companion/importer.py`, delete before they insert). Steps 12–17
+impossible (its two writers, `sources/community.py` and `companion/importer.py`, delete before they insert);
+19 `house_audit` + `house_merge_backup` (the Blizzard house mapping's audit trail and undo rows, both STRICT; `docs/HOUSE_MAPPING.md`). Steps 12–17 and 19
 only add tables and indexes (`ADDITIVE_STEPS`: they go ahead without a backup); every other step, 18 included, waits for
 the pre-migration backup (or your explicit choice to go on without one, GB-093). Rolling 17 back: `DROP INDEX
 ix_mail_market_time; DROP TABLE db_slow_query;` (nothing reads them in older versions). Rolling 18 back: `DROP INDEX
@@ -79,7 +80,7 @@ trainers, bags) is only replaced by a newer observation; drop totals are kept pe
 ## Layers
 | Layer | Tables | Rules |
 |---|---|---|
-| Markets | `market`, `market_alias` | Provisional markets (`forever.us.house-110`) until the house → ruleset/faction mapping is verified |
+| Markets | `market`, `market_alias`, `house_audit`, `house_merge_backup` | Provisional markets (`forever.us.house-110`) until the house → ruleset/faction mapping is verified by the evidence rules or by you; every evidence observation and decision is a `house_audit` row, and the rows a merge replaced wait in `house_merge_backup` for an undo (`docs/HOUSE_MAPPING.md`) |
 | Raw | `ingest_batch`, `ingest_rejection`, `auction_observation` | Inserted, never edited; deleted by retention (`maintenance.py`: raw listings after `GOLDINTEL_RAW_RETENTION_DAYS`, default 10; Blizzard snapshots after `GOLDINTEL_BLIZZARD_RETENTION_DAYS`, default 4). Your own addon scans (`source='addon'`) are archived first (below). Batch dedup by SHA-256 of source + market + payload; row dedup by batch and auction id (the narrow index; older databases keep the wide `(source, market_id, auction_ref, observed_at)` key until Compact) |
 | Derived | `price_daily`, `demand_*`, `data_quality_issue` | Kept. Rebuilt from raw rows (`HistoryService.rollup_day`) only while those are retained; a day is never replaced by one built from fewer snapshots |
 | Reference | `item`, `profession`, `recipe`, `recipe_reagent`, `recipe_output`, `vendor`, `vendor_price`, `farm_location`, `loot_table_entry` | No row without a `source`; `drop_rate`, `x`/`y` stay NULL unless verified |

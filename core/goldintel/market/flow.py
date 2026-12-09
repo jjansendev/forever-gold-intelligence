@@ -126,6 +126,22 @@ def backfill(repo, limit: int | None = None) -> int:
     return len(ids)
 
 
+MIN_GONE_FOR_SHARE = 5
+
+
+def replaced_share(rows: list[dict]) -> float | None:
+    """Of the whole auctions removed (bought, cancelled or expired), the share that new postings replaced:
+    sum over days of min(new_units, gone_units) / sum of gone_units. An UPPER BOUND on the share of removals
+    that were cancel-and-relist (a relist needs a new posting; a seller restocking after a sale posts one too),
+    used by demand.churn_check: under 50% the removals can't mostly be relists. None with fewer than
+    MIN_GONE_FOR_SHARE removed units (too few to say). Daily sums, so a posting in the morning can 'replace'
+    a removal in the evening: it overstates same-hour replacement."""
+    gone = sum(r["gone_units"] for r in rows)
+    if gone < MIN_GONE_FOR_SHARE:
+        return None
+    return round(sum(min(r["new_units"], r["gone_units"]) for r in rows) / gone, 3)
+
+
 def _rates(rows: list[dict], sales: dict[int, float]) -> dict:
     span_d = sum(r["span_ms"] for r in rows) / DAY_MS
     pairs = sum(r["pairs"] for r in rows)
@@ -147,7 +163,8 @@ def _rates(rows: list[dict], sales: dict[int, float]) -> dict:
     if (pairs >= 2 and out_units >= MIN_UNITS and out_units >= BUILD_RATIO * max(tot["new_units"], 1)
             and la <= (1 - CHANGE) * first_b and first_b - la >= MIN_UNITS):
         flags.append("draining")
-    return {"inflow_per_day": per(tot["new_units"]), "removed_per_day": per(out_units),
+    return {"replaced_share": replaced_share(rows),
+            "inflow_per_day": per(tot["new_units"]), "removed_per_day": per(out_units),
             "sold_est_per_day": per(sold) if sales else None, "net_per_day": per(tot["new_units"] - out_units),
             "new_low_per_day": per(tot["new_low_units"]), "new_auctions": tot["new_auctions"],
             "listed_first": round(first_b), "listed_now": round(la), "pairs": pairs, "days": len(rows),

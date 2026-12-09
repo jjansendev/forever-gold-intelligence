@@ -204,3 +204,72 @@ Pages that use their own flat 25% constant instead of the estimate's share are *
   deposits that do not, too few, neutral house, unverified vendor price, unchecked listing length.
 - `core/tests/test_share_competition.py`: 0 / 3 / 50 / 5,000 listings, measured share overrides, unknown and
   stale listings, liquid versus thin market, no sale seen, never more optimistic than before.
+
+---
+
+# Economic integrity pass (2026-12-09, after 0.20.0)
+
+Full findings with reproducible cases: `docs/audits/ECONOMIC_CALCULATION_AUDIT.md`. The rule for this pass: no
+profit, ranking or days figure changes unless it was wrong; unknown values stop reading as 0; everything new is
+an additive field. Nothing here guarantees a profit.
+
+## 1. Numbers that changed
+
+| Where | Example | Before | After | Why |
+|---|---|---|---|---|
+| `fees.quote(...).expected_deposit_loss`, deposit unknown | 100s sale, 50% chance to sell, no deposit known | `0` | `None` (+ `deposit_known False`, caveat `deposit_excluded`) | an unknown deposit is not a free listing |
+| `CraftResult.expected_deposit_loss` and each `OutputLine`'s, deposit unknown | any craft sold on the AH without a learned deposit | `0` | `None` | same; **profit unchanged** (the deposit was and is excluded, and the row says so) |
+| `OutputLine.expected_deposit_loss` of an unpriced output | product with no price | `0` | `None` | unknown, not zero |
+| `selling.best_post_price` candidates when `cost` is not given | 1 unit, book 420c x2 / 500c x30 / 900c x5, 6.3 sold a day, cut 5% | `profit 398`, `per_day 627` | `profit None`, `per_day None`, `revenue 398`, `revenue_per_day 627`, `cost_known False` | the revenue was shown as profit. Same price chosen (419c), same days (0.63) |
+| `route_value.visit_value` row of an item with no AH and no vendor price | drop 50% x1 | `unit_value 0`, `expected_value 0.0`, `used True` | `unit_value None`, `expected_value None`, `used False`, `priced False` | unknown, not worth 0. Totals unchanged (it never added anything); now labelled a lower bound with `unpriced_items` |
+
+No flip, cross-house, craft, shuffle, disenchant or farming **profit, ROI, ranking or days** changed by default.
+
+## 2. New fields (additive)
+
+- **Sale likelihood** (`crafting/profit.py`, `crafting/ranking.py`): `profit_basis: "if_sold"`,
+  `sell_probability` (None = unknown), `sell_probability_known`, `deposit_known`, `caveats` (codes
+  `sale_likelihood_unknown`, `deposit_excluded`), `incomplete_reason`. `fees.FeeQuote`: `sell_probability`,
+  `deposit_known`, `caveats`.
+- **Undercut pressure** (`market/selling.py`: `undercut_pressure`, `undercut_pressure_many`, `undercut_rate`;
+  `market/expiry.py`: `days_to_sell(..., undercut_per_day=None)`, `days_to_sell_detail`). Results carry
+  `days_basis` (`fixed_queue` or `undercut_adjusted`) and `caveats` (`undercut_unmodelled` with the data needed,
+  `undercut_saturated`). `best_post_price(..., undercut=None)`, `evaluate_flip(..., undercut=None)` and
+  `crossah.demand_marker(..., undercut=None)` accept it. **Opt-in**: without the argument every number is the
+  0.20.0 number.
+
+  Formula (an estimate; the listing lengths and "new cheaper stock stays cheaper" are assumptions):
+  `V' = V - min(u, 0.9 V)`, `days = cheaper / V' + yours / (share x V')`, where `u` = units a day newly posted
+  below the cheapest price (`supply_flow_daily.new_low_units`, observed; needs 6 snapshot pairs over 12 h, newest
+  at most a day old). A flip's own bargain units are taken out of `u` first.
+
+  Worked example (real house-113 data, 2,000 units at the 2% share): Runecloth 1.08 -> 1.27 days;
+  Linen Cloth 1.88 -> 2.25; Mageweave Cloth 2.27 -> 5.34. Thin market (synthetic): 2 sold a day, 3 a day posted
+  below the floor, 1 unit at 25% share: 2.0 -> 20 days, flagged `undercut_saturated` (a lower bound).
+  Known limit: on house-113 most thin items hit the cap (16,183 of 27,123 keys with a usable pressure), so this
+  is a pessimistic case to validate against your own auctions before it ranks anything.
+- **Cost of capital** (`flipping/engine.py`): `realised_capital_rate(flips)` (your own profit per copper-day, from
+  10+ realised flips with a positive total), `opportunity_cost(capital, days, rate)`;
+  `FlipOpportunity.opportunity_cost` (None with the reason unless a rate is passed), `opportunity_cost_basis`,
+  `profit_after_opportunity_cost`. Never subtracted from the profit shown; no default rate exists.
+  Example: 15,600c tied up 13.8 days at a realised 5% a day = 10,764c, against an expected profit of 9,100c.
+- **Market impact unknown** (`market/impact.line`): `known`, `cost_estimate` (None when unknown);
+  `FlipOpportunity.caveats` gets `impact_unmodelled`; cross-house plan rows get `impact_known`.
+- **Farming** (`farming/engine.py`, `farming/route_value.py`): `gph_theoretical`, `gph_label`, `gph_basis`,
+  `sell_through_assumed`, `unvalued_items`, `value_complete`; zone rows `median_gph_theoretical`,
+  `sessions_incomplete_value`; routes `unpriced_items`, `unpriced_count`, `value_complete`. Old keys keep
+  their numbers.
+- **Disenchant and shuffle**: outcome `complete`, `incomplete_reason`, `yield_basis` (also per material row,
+  with `priced`), `value_basis`; shuffle rows `value_basis`, `cut`, `disenchant_basis`, `unpriced_materials`,
+  `profit_is_lower_bound`. Materials were already valued after the AH cut (confirmed by test).
+- **Net worth** (`worth.py`): `gold_unknown`, `net_worth_complete`, `net_worth_basis`.
+
+## 3. Tests
+
+- `core/tests/test_no_silent_zero.py`: source guard with an allow-list (28 legitimate zeros, 9 labelled
+  defaults, each with its reason) plus behaviour cases for every fixed site.
+- `core/tests/test_undercut_model.py`: liquid market with heavy undercutting, thin market, no sale, stale flow,
+  no flow data (numbers unchanged), bounds, a flip's own purchase.
+- `core/tests/test_economic_scenarios.py`: liquid, thin, no sale, stale prices, a 1c and a 999g listing,
+  deposit losses, negative profit, low and large capital, a craft with a missing input, the neutral 15% cut,
+  per-unit commodity pricing, cost of capital, theoretical gold per hour, shuffle and disenchant after the cut.

@@ -8,7 +8,8 @@ Inputs and where they come from (nothing is invented):
   own loot of the same item from the same source if you have 10+ loot windows of it.
 - Item value: the higher of what it sells for on the AH after the cut (the sell quote: current market value,
   else the lower of the 30-day median and the last price seen) and what a vendor pays. Items with neither
-  are listed but valued at 0 and flagged.
+  are UNPRICED: listed with unit_value None (`priced` False), left out of every total, and counted
+  (`unpriced`, `unpriced_items`): unknown is never shown as 0 (GF-13).
 - Time per loop: travel (route length / your speed) + your seconds per gather or kill.
 - Coin: the coins you looted from each mob (addon, your share in groups) over every corpse you
   looted, coins or not. Everloot has no coin data, so mobs you haven't looted have none.
@@ -109,8 +110,10 @@ class ItemValuer:
         elif vendor:
             out = {"unit": int(vendor), "basis": "vendor", "observed_at": None}
         else:
+            # unknown, not worth 0: "unit" stays 0 only as the amount older callers add; `priced` False is the truth
             out = {"unit": 0, "basis": "no price yet", "observed_at": None}
-        out.update(name=info.get("name"), quality=info.get("quality"), ah_gross=pp.value if pp else None)
+        out.update(name=info.get("name"), quality=info.get("quality"), ah_gross=pp.value if pp else None,
+                   priced=out["basis"] != "no price yet")
         self.cache[item_id] = out
         return out
 
@@ -118,6 +121,7 @@ class ItemValuer:
 def visit_value(drops: list[Drop], valuer: ItemValuer, coin: dict | None = None) -> dict:
     """Expected value of one kill/gather of a source (items + coin), and its material list."""
     lines, total, unknown_qty, low_sample, unpriced = [], 0.0, False, False, 0
+    unpriced_ids: list[int] = []
     coin_out = None
     if coin and coin.get("kills"):
         used = coin["kills"] >= MIN_COIN_KILLS
@@ -132,15 +136,22 @@ def visit_value(drops: list[Drop], valuer: ItemValuer, coin: dict | None = None)
         unknown_qty |= d.avg_qty is None
         usable = d.sample >= MIN_SAMPLE
         low_sample |= not usable
-        exp = d.rate * qty * v["unit"] if usable else 0.0
-        unpriced += v["unit"] == 0
-        total += exp
+        priced = v.get("priced", v["unit"] != 0)
+        if not priced:                       # no AH price and no vendor price: unknown, excluded and counted
+            unpriced += 1
+            unpriced_ids.append(d.item_id)
+            exp = None
+        else:
+            exp = d.rate * qty * v["unit"] if usable else 0.0      # 0.0: priced but not counted (`used` False)
+            total += exp
         lines.append({"item_id": d.item_id, "name": v["name"], "quality": v["quality"], "rate": round(d.rate, 4),
                       "avg_qty": round(d.avg_qty, 2) if d.avg_qty else None, "sample": d.sample, "source": d.source,
-                      "unit_value": v["unit"], "value_basis": v["basis"], "expected_value": round(exp, 1),
-                      "used": usable})
+                      "unit_value": v["unit"] if priced else None, "value_basis": v["basis"],
+                      "expected_value": round(exp, 1) if exp is not None else None,
+                      "used": usable and priced, "priced": priced})
     return {"value": round(total, 1), "materials": lines, "unknown_qty": unknown_qty, "low_sample": low_sample,
-            "unpriced": unpriced, "has_data": bool(drops) or coin_out is not None, "coin": coin_out,
+            "unpriced": unpriced, "unpriced_items": unpriced_ids, "value_complete": not unpriced,
+            "has_data": bool(drops) or coin_out is not None, "coin": coin_out,
             "counted": any(m["used"] for m in lines) or bool(coin_out and coin_out["used"])}
 
 
@@ -161,6 +172,7 @@ def evaluate(points: list[dict], route: dict, tables: dict, valuer: ItemValuer, 
             agg = materials.setdefault(m["item_id"], {**{k: m[k] for k in ("item_id", "name", "quality", "unit_value",
                                                                            "value_basis")},
                                                       "per_loop_qty": 0.0, "per_loop_value": 0.0, "from": []})
+            agg["priced"] = m["priced"]
             if m["used"]:
                 agg["per_loop_qty"] += m["rate"] * (m["avg_qty"] or 1) * n
                 agg["per_loop_value"] += m["expected_value"] * n
@@ -194,6 +206,10 @@ def evaluate(points: list[dict], route: dict, tables: dict, valuer: ItemValuer, 
     if any(v["low_sample"] for v in per_source.values()):
         notes.append(f"drop rates from fewer than {MIN_SAMPLE} loot windows (coin from fewer than "
                      f"{MIN_COIN_KILLS} kills) are shown but not counted")
+    unpriced_items = sorted({i for v in per_source.values() for i in v["unpriced_items"]})
+    if unpriced_items:
+        notes.append(f"{len(unpriced_items)} item type(s) have no AH or vendor price: left out of the totals "
+                     "(unknown, not counted as 0), so the value is a lower bound")
     no_data = [names.get(k) or f"{k[0]} {k[1]}" for k, v in per_source.items() if not v["has_data"]]
     if no_data:
         notes.append(f"no drop data yet for: {', '.join(no_data[:5])}{'…' if len(no_data) > 5 else ''}")
@@ -210,6 +226,13 @@ def evaluate(points: list[dict], route: dict, tables: dict, valuer: ItemValuer, 
         "travel_minutes": round(travel_min, 1) if travel_min is not None else None,
         "action_minutes": round(action_s / 60, 1) if not missing_action else None,
         "gold_per_hour": gph,
+        # the same number under its honest name: THEORETICAL (drop rates x prices, as if every spot has a spawn
+        # and everything sells at the value shown). Realised gold per hour is farming/realized.py's.
+        "gph_theoretical": gph,
+        "gph_label": "theoretical: expected drops x current values, if every spot has a spawn and everything sells",
+        "gph_basis": "theoretical",
+        "unpriced_items": unpriced_items, "unpriced_count": len(unpriced_items),
+        "value_complete": not unpriced_items,
         "materials": sorted(materials.values(), key=lambda m: -m["per_loop_value"]),
         "sources": [{"kind": k[0], "ref_id": k[1], "name": names.get(k), "spots": n,
                      "value_per_visit": per_source[k]["value"], "coin": per_source[k]["coin"]}

@@ -11,6 +11,12 @@ Used by the item tooltip and the Item page (Services.disenchant_value), the Dise
 planner's made-item credit (crafting/madecredit.de_value), the in-game data file and the Item intel tab.
 A table that isn't a RatedTable (tests, older callers) gives the typical rates. Expected values are averages
 over many disenchants: one disenchant can give more or less. An estimate, never a guarantee.
+
+Basis labels (every outcome and every material row carries `yield_basis`): the "typical" rates are Everloot's
+player-reported results or, failing that, a built-in Classic-era table: NOT verified for WoW: Forever. Only
+"your rates" are observations of this game. A material with no price is not worth 0: its row has value None,
+it is listed in `unpriced`, and the outcome says `complete` False ("value"/"net" are then a LOWER bound over the
+priced materials only, `priced_share` says how much of the yield they cover).
 """
 from __future__ import annotations
 
@@ -31,6 +37,21 @@ def _unit(p) -> tuple[int | None, Any, dict]:
     q = getattr(p, "quote", None)                                       # a PricePoint (crafting/valuation.py)
     extra = {"method": getattr(p, "method", None), "observed_at": getattr(p, "observed_at", None)}
     return (int(v) if v else None), (q if hasattr(q, "confidence") else None), extra
+
+
+YIELD_BASIS = {
+    "typical": "typical rates (player-reported / Classic-era table): not verified for WoW: Forever",
+    "blended": "your disenchants blended with the typical rates (player-reported / Classic-era table, not "
+               "verified for WoW: Forever)",
+    "yours": "your own disenchants (observed)",
+}
+
+
+def yield_basis(rates: dict) -> dict:
+    """{"source", "label", "verified"} for the rates a band uses (rates_of)."""
+    src = rates.get("source") or "typical"
+    return {"source": src, "label": YIELD_BASIS.get(src, YIELD_BASIS["typical"]), "n": rates.get("n", 0),
+            "verified": src == "yours"}
 
 
 def rates_of(table, band: dict) -> dict:
@@ -54,6 +75,7 @@ def de_outcome(info: dict, table, price: Callable[[int], object], *, cut: float,
     if not r["mats"]:
         return None
     rows, gross, priced, weight, quotes, unpriced = [], 0.0, 0.0, 0.0, [], []
+    yb = yield_basis(r)
     for m in r["mats"]:
         unit, q, extra = _unit(price(m["item_id"]))
         per = float(m["per"])
@@ -65,7 +87,7 @@ def de_outcome(info: dict, table, price: Callable[[int], object], *, cut: float,
                "when": round(when, 2) if when else None,
                "unit": unit, "net_unit": round(unit * (1 - cut)) if unit else None,
                "value": round(per * unit) if unit else None, "net_value": round(per * unit * (1 - cut)) if unit else None,
-               **extra}
+               "priced": bool(unit), "yield_basis": yb["source"], **extra}
         if q is not None:
             f = q.fields()
             row.update(conf=f["conf"], age=f["age"], basis=f["basis"], flags=f["flags"])
@@ -80,6 +102,12 @@ def de_outcome(info: dict, table, price: Callable[[int], object], *, cut: float,
            "rates": {k: r[k] for k in ("source", "label", "n", "weight")}, "materials": rows,
            "value": round(gross) if priced else None, "net": round(gross * (1 - cut)) if priced else None,
            "cut": cut, "priced_share": round(priced / weight, 3) if weight else 0.0, "unpriced": unpriced,
+           # a material without a price is unknown, not worth 0: the totals above cover the priced ones only
+           "complete": not unpriced,
+           "incomplete_reason": (f"{len(unpriced)} of {len(rows)} material(s) have no price: value and net cover the "
+                                 "priced materials only (a lower bound)") if unpriced else None,
+           "yield_basis": yb, "value_basis": "expected value per disenchant; net is after the AH cut "
+                                              f"({cut:.0%}) on every material",
            "estimate": True}
     if quotes:
         t = combine(quotes)

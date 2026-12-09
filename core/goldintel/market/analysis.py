@@ -26,6 +26,17 @@ SHORTAGE_RATIO = 0.3          # units listed now < 30% of the 30-day typical sup
 THIN_LISTINGS = 3
 
 
+# Book-shape proxies (2026-12). SELLERS ARE NOT IN BLIZZARD'S DATA: nothing here identifies a seller. These read
+# only the listed prices and units of the newest snapshot, and are named for what they measure.
+MIN_PRICE_POINTS = 3          # fewer distinct prices than this: the "market" is one or two opinions
+THIN_COVER_DAYS = 0.5         # units listed cover under half a day of estimated sales: thin relative to its flow
+CONCENTRATION_SHARE = 0.6     # this share of the listed units at ONE price point
+CONCENTRATION_MIN_UNITS = 5
+WALL_SHARE = 0.5              # a price point holding half the listed units or more ...
+WALL_MIN_UNITS = 5
+WALL_COVER_DAYS = 1.0         # ... that is a day or more of estimated sales (when sales are known)
+
+
 @dataclass
 class Flag:
     code: str
@@ -68,6 +79,9 @@ class ItemAnalysis:
     median_observed_at: int | None = None
     confidence_parts: dict = field(default_factory=dict)
     current_min_kept: int | None = None   # cheapest listing after outlier removal (GB-060)
+    # book-shape proxies of the newest snapshot (book_proxies): price points, concentration at one price, a
+    # single-price wall, thin relative to sales. Empty when the snapshot's listings could not be read.
+    book: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         d = self.__dict__.copy()
@@ -121,17 +135,99 @@ def depth_costs(listings: list[Listing], sizes=DEPTH_SIZES) -> dict:
     return out
 
 
+def book_proxies(listings: list[Listing], sales_per_day: float | None = None) -> dict:
+    """Shape of one snapshot's order book, from prices and units only (pure). Sellers are not identifiable in
+    Blizzard's data, so these are PROXIES and say so:
+      price_points               distinct unit prices listed
+      price_point_concentration  share of the listed units at the single most-stocked price. A proxy for one
+                                 seller controlling the book: one seller posting many auctions at one price, or
+                                 several sellers matching each other, look the same
+      top_price / top_units      that price point; top_is_floor: it is also the cheapest price
+      single_price_wall          the top price point holds WALL_SHARE+ of the units (WALL_MIN_UNITS+), and, when the
+                                 sales rate is known, that is WALL_COVER_DAYS+ days of estimated sales: the price
+                                 is unlikely to move past it until it clears. wall_cover_days: None = sales unknown
+      cover_days                 units listed / estimated sales a day (None when sales are unknown or zero)
+      thin_vs_sales              cover_days under THIN_COVER_DAYS: few units relative to what sells
+      few_price_points           under MIN_PRICE_POINTS distinct prices
+      thin_market                few_price_points or thin_vs_sales (the broader thin test for the trust model)
+    Empty dict for no priced listings. sales_per_day: the cautious rate (demand.sizing: the low end of the 80%
+    range, after the churn correction); None or 0 = unknown."""
+    by: dict = {}
+    n_list = 0
+    for l in listings:
+        if l.unit and l.unit > 0 and l.quantity > 0:
+            by[l.unit] = by.get(l.unit, 0) + l.quantity
+            n_list += l.listings or 1
+    if not by:
+        return {}
+    units = sum(by.values())
+    top_price, top_units = max(by.items(), key=lambda kv: (kv[1], -kv[0]))
+    share = top_units / units
+    sales = sales_per_day if sales_per_day and sales_per_day > 0 else None
+    cover = units / sales if sales else None
+    wall_cover = top_units / sales if sales else None
+    wall = (len(by) >= 2 and share >= WALL_SHARE and top_units >= WALL_MIN_UNITS
+            and (wall_cover is None or wall_cover >= WALL_COVER_DAYS))
+    few = len(by) < MIN_PRICE_POINTS
+    thin_vs = cover is not None and cover < THIN_COVER_DAYS
+    # with only one or two prices "most units at one price" says nothing more than few_price_points does
+    return {"units": units, "listings": n_list, "price_points": len(by),
+            "price_point_concentration": round(share, 3), "top_price": top_price, "top_units": top_units,
+            "top_is_floor": top_price == min(by),
+            "concentrated": share >= CONCENTRATION_SHARE and units >= CONCENTRATION_MIN_UNITS and not few,
+            "single_price_wall": wall, "wall_cover_days": round(wall_cover, 2) if wall_cover is not None else None,
+            "cover_days": round(cover, 2) if cover is not None else None,
+            "few_price_points": few, "thin_vs_sales": thin_vs, "thin_market": few or thin_vs,
+            "proxy": True, "sales_per_day": sales,
+            "note": "from listed prices and units only: sellers are not identifiable in Blizzard's data"}
+
+
+def book_flags(book: dict) -> list[Flag]:
+    """The proxies as flags (codes: few_price_points, thin_vs_sales, price_point_concentration,
+    single_price_wall). The existing thin_market flag (listings / units of the snapshot) is unchanged."""
+    f: list[Flag] = []
+    if not book:
+        return f
+    if book["few_price_points"]:
+        f.append(Flag("few_price_points", "info",
+                      f"only {book['price_points']} distinct price(s) listed ({book['units']} units): the market value "
+                      "rests on very few asks"))
+    if book["thin_vs_sales"]:
+        f.append(Flag("thin_vs_sales", "info",
+                      f"{book['units']} units listed cover about {book['cover_days']} day(s) of estimated sales "
+                      f"({book['sales_per_day']:g}/day at the low end; the estimate includes cancellations): the "
+                      "book turns over within hours, so the price can move quickly"))
+    if book["single_price_wall"]:
+        cover = (f", about {book['wall_cover_days']} day(s) of estimated sales" if book["wall_cover_days"] is not None
+                 else " (sales rate unknown)")
+        f.append(Flag("single_price_wall", "warn",
+                      f"{book['top_units']} of {book['units']} units ({book['price_point_concentration']:.0%}) are listed at "
+                      f"one price, {book['top_price']}c{cover}: the price is unlikely to pass it until it clears. "
+                      "A proxy: sellers are not in Blizzard's data"))
+    elif book["concentrated"]:
+        f.append(Flag("price_point_concentration", "info",
+                      f"{book['price_point_concentration']:.0%} of the listed units sit at one price ({book['top_price']}c): "
+                      "a proxy for one seller controlling the book (sellers are not in Blizzard's data; several "
+                      "sellers matching a price look the same)"))
+    return f
+
+
 def estimate_demand(repo: SQLiteRepository, market_id: str, item_key: str, now: int, days: int = 14) -> dict:
-    """Estimated sales per day with an 80% range and a trust label (market/demand.py)."""
-    from .demand import estimate
+    """Estimated sales per day with an 80% range and a trust label (market/demand.py). Every answer, the
+    scan-churn upper bound and "unavailable" included, carries the confidence report (demand.annotate):
+    trust, range80, basis, coverage_hours and caveats."""
+    from .demand import annotate, estimate
     d = estimate(repo, market_id, item_key, now, days)
     if d:
         return d
     churn = _scan_churn(repo, market_id, item_key, now, min(days, 7))
     if churn:
+        annotate(churn)
         return churn
-    return {"units_per_day": None, "method": "unavailable", "label": "unknown", "snapshots": 0, "span_days": 0,
+    none = {"units_per_day": None, "method": "unavailable", "label": "unknown", "snapshots": 0, "span_days": 0,
             "caveat": "no snapshots of this house up to 12 hours apart yet (Blizzard data or 2+ full addon scans)"}
+    annotate(none)
+    return none
 
 
 MAX_SCAN_GAP_MS = 48 * 3_600_000
@@ -221,7 +317,7 @@ def invalidate() -> None:
 
 class _Entry:
     """The cached, clock-free part of one item's analysis."""
-    __slots__ = ("latest", "snaps", "summaries", "demand", "last")
+    __slots__ = ("latest", "snaps", "summaries", "demand", "last", "book")
 
     def __init__(self) -> None:
         self.latest: tuple | None = None      # (newest observation at or before t0, t0, the house's batch version)
@@ -229,6 +325,7 @@ class _Entry:
         self.summaries: dict = {}             # day -> HistoryService.summary
         self.demand: dict = {}                # minute -> estimate_demand
         self.last: tuple | None = None        # (minute, name, house version, analysis): calls in the same minute
+        self.book: tuple | None = None        # ((observation time, source), its listings): book_proxies' input
 
 
 class _House:
@@ -415,6 +512,16 @@ def _analyse_item(repo: SQLiteRepository, history: HistoryService, market_id: st
     a.last_value = pv.last_value
     a.median_observed_at = history.median_observed_at(market_id, item_key, s.get("last_day"), now, steps=steps)
     a.flags = _flags(a, pv, st)
+    if a.live and st is not None and pv.observed_at is not None:
+        try:
+            a.book = book_proxies(_book_listings(repo, market_id, item_key, pv.observed_at, pv.source,
+                                                 cached[0] if cached else None),
+                                  # the cautious rate: the low end of the range, after the churn correction
+                                  demand.get("sizing_per_day", demand.get("units_per_day"))
+                                  if not demand.get("prior_only") else None)
+            a.flags.extend(book_flags(a.book))
+        except Exception:  # noqa: BLE001 - the proxies are extra detail: never fail an analysis over them
+            a.book = {}
     # One honest confidence (GI-014): snapshot quality (real 24 h sample, depth, age) x history days x
     # demand trust x spread, on the shared trust model's scale (market/quote.py).
     a.snapshots_24h = pv.snapshots_24h
@@ -437,6 +544,21 @@ def _analyse_item(repo: SQLiteRepository, history: HistoryService, market_id: st
                             f"{a.history_sources['auctionhouse.fyi']} day(s) of history from auctionhouse.fyi "
                             "(their daily 'last' price; player-contributed scans)"))
     return a
+
+
+def _book_listings(repo: SQLiteRepository, market_id: str, item_key: str, at: int, source: str | None,
+                   entry: "_Entry | None") -> list[Listing]:
+    """The listings of the snapshot the live price came from (that source's rows at that moment), kept on the
+    cache entry per snapshot like its statistics."""
+    k = (at, source)
+    if entry is not None and entry.book is not None and entry.book[0] == k:
+        return entry.book[1]
+    ls = [Listing(r["unit_buyout"], r["quantity"], r["listing_count"])
+          for r in repo.observations(market_id, item_key, at, at + 1)
+          if r["unit_buyout"] and (source is None or r["source"] == source)]
+    if entry is not None:
+        entry.book = (k, ls)
+    return ls
 
 
 def _flags(a: ItemAnalysis, pv, st) -> list[Flag]:

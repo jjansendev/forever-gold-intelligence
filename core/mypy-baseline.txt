@@ -85,8 +85,6 @@
 1 goldintel/farming/engine.py: [call-overload] No overload variant of "min" matches argument type "object"
 2 goldintel/farming/engine.py: [operator] Unsupported operand type for unary - ("object")
 1 goldintel/farming/engine.py: [var-annotated] Need type annotation for "merged" (hint: "merged: list[<type>] = ...")
-1 goldintel/farming/realized.py: [index] Unsupported target for indexed assignment ("tuple[Any, int, Any]")
-1 goldintel/farming/realized.py: [misc] List comprehension has incompatible type List[list[Any]]; expected List[tuple[Any, int, Any]]
 1 goldintel/farming/route_value.py: [union-attr] Item "None" of "PricePoint | None" has no attribute "method"
 1 goldintel/farming/route_value.py: [union-attr] Item "None" of "PricePoint | None" has no attribute "observed_at"
 2 goldintel/flipping/capital.py: [arg-type] Argument "key" to "min" has incompatible type overloaded function; expected "Callable[[str], SupportsDunderLT[Any] | SupportsDunderGT[Any]]"
@@ -209,9 +207,6 @@
 1 goldintel/sources/blizzard.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "str"
 1 goldintel/sources/catalog_fetch.py: [index] Value of type "tuple[str, str] | None" is not indexable
 1 goldintel/sources/community.py: [assignment] Incompatible types in assignment (expression has type "None", variable has type "dict[Any, Any]")
-1 goldintel/sources/house_match.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "dict[str, Sequence[Collection[str]]]"; expected "dict[str, object]"
-1 goldintel/sources/house_match.py: [arg-type] Argument 1 to "rollup_day" of "HistoryService" has incompatible type "object"; expected "str"
-2 goldintel/sources/house_match.py: [index] Value of type "dict[Any, Any] | None" is not indexable
 1 goldintel/sources/hub.py: [index] Value of type "Any | list[Any | None] | None" is not indexable
 1 goldintel/sources/questdb.py: [arg-type] Argument 1 to "group" of "Match" has incompatible type "str | None"; expected "str | int"
 1 goldintel/workers/start.py: [assignment] Incompatible types in assignment (expression has type "AutoWatcher", variable has type "None")

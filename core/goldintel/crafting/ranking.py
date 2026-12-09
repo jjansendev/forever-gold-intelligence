@@ -37,6 +37,11 @@ class RankedCraft:
             "material_cost": r.material_cost, "net_revenue": r.net_revenue, "profit": r.profit,
             "margin": r.margin, "roi": r.roi, "break_even_unit_price": r.break_even_unit_price,
             "complete": r.complete, "missing": r.missing, "assumptions": r.assumptions,
+            # structured caveats (crafting/profit.py): the profit is "if it sells"; None = unknown, never 100%
+            "profit_basis": r.profit_basis, "sell_probability": r.sell_probability,
+            "sell_probability_known": r.sell_probability_known, "deposit_known": r.deposit_known,
+            "expected_deposit_loss": r.expected_deposit_loss, "caveats": list(r.caveats or []),
+            "incomplete_reason": r.incomplete_reason,
             "data_as_of": r.data_as_of, "confidence": r.confidence, "score": round(self.score, 4),
             "liquidity_units_per_day": self.liquidity_units_per_day, "volatility": self.volatility,
             "est_days_to_sell": self.est_days_to_sell, "reasons": self.reasons, "checks": self.checks or [],

@@ -79,9 +79,12 @@ DEMAND_LABELS = {"lifecycle_v2": "Blizzard snapshots: bought-out units and listi
                  "scan_churn_upper_bound": "your scans: listings gone between scans (sold, cancelled or relisted)"}
 
 
-def demand_marker(a: ItemAnalysis, units: int | None = None, cheaper: int = 0) -> dict:
+def demand_marker(a: ItemAnalysis, units: int | None = None, cheaper: int = 0, undercut: dict | None = None) -> dict:
     """A compact demand marker: level, estimated units/day (upper bound), how it was measured and,
-    for a planned quantity, roughly how many days selling it would take."""
+    for a planned quantity, roughly how many days selling it would take.
+    `undercut` (GF-04): market/selling.undercut_pressure for the item at this house. Known: the days allow for new
+    stock posted below the cheapest price (never shorter); otherwise the fixed-queue days, unchanged, with
+    `days_basis` "fixed_queue" and the caveat `undercut_unmodelled`."""
     d = a.demand or {}
     upd = d.get("units_per_day")
     if upd is None:
@@ -91,16 +94,18 @@ def demand_marker(a: ItemAnalysis, units: int | None = None, cheaper: int = 0) -
     from ..market.demand import level as dlevel
     from ..market.demand import sizing
     level = dlevel(d)
-    sz = sizing(d) or 0
+    sz = sizing(d) or 0          # allow-zero: a rate, not money; 0 = no sales rate -> days None, sizing None below
     from ..market.demand import share as dshare
-    from ..market.expiry import days_to_sell
-    dts = days_to_sell(units, cheaper or 0, sz, dshare(d)) if units else None   # cheaper stock first (GI-046)
+    from ..market.expiry import days_to_sell_detail
+    det = days_to_sell_detail(units, cheaper or 0, sz, dshare(d), undercut) if units else None  # cheaper stock first (GI-046)
+    dts = det["days"] if det else None
     days = round(dts, 1) if dts is not None else None
     return {"level": level, "units_per_day": upd, "lo80": d.get("lo80"), "hi80": d.get("hi80"),
             "sizing_per_day": sz or None,
             "trust": d.get("label"), "coverage": d.get("coverage"), "method": DEMAND_LABELS.get(d.get("method"), d.get("method")),
             "note": d.get("caveat"), "days_to_sell": days, "span_days": d.get("span_days"),
             "share": dshare(d), "share_basis": d.get("share_basis"),
+            "days_basis": det["days_basis"] if det else None, "days_caveats": det["caveats"] if det else [],
             "units_listed": a.units, "typical_listed": a.supply_units_typical}
 
 
@@ -335,7 +340,8 @@ def plan_capital(opps: list[dict], capital: int, max_share: float = 1.0) -> dict
                      "units": p["units"], "cost": p["cost"], "sell_unit": o["sell_unit"], "cut_total": cut,
                      "profit": gross - cut - p["cost"], "roi": round((gross - cut - p["cost"]) / p["cost"], 4),
                      "max_buy": p["max_unit"], "impact_pct": imp["pct"], "impact_cost": imp["cost"],
-                     "impact_basis": imp["basis"],
+                     # unknown impact is not "no impact": impact_cost 0 means nothing was taken off (GF-13)
+                     "impact_known": imp["pct"] is not None, "impact_basis": imp["basis"],
                      "sell_demand": o.get("sell_demand")})
     rows.sort(key=lambda r: -r["profit"])
     spent = capital - left

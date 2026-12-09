@@ -78,13 +78,39 @@ def expected_expiries(p: float, cap: int) -> float:
     return f * (1 - f ** cap) / p
 
 
-def days_to_sell(units: float, cheaper: float, v: float | None, share: float) -> float | None:
+def days_to_sell(units: float, cheaper: float, v: float | None, share: float,
+                 undercut_per_day: float | None = None) -> float | None:
     """Days until `units` of yours sell when `cheaper` units listed below your price go first (GI-046).
     Consistent with the queue model above: the whole market (v a day) clears the cheaper stock, then you
-    win `share` of the buyers: cheaper/v + units/(v x share). None when demand is unknown or zero."""
+    win `share` of the buyers: cheaper/v + units/(v x share). None when demand is unknown or zero.
+    undercut_per_day (GF-04, market/selling.undercut_pressure): units a day newly posted below the cheapest
+    price; they are served first, so v - u is left (u capped at selling.MAX_UNDERCUT_SHARE of v). None = not
+    measured: the fixed-queue figure, unchanged. Never shorter than without it."""
     if not v or v <= 0 or share <= 0:
         return None
+    if undercut_per_day:
+        from .selling import MAX_UNDERCUT_SHARE
+        v = v - min(max(0.0, undercut_per_day), MAX_UNDERCUT_SHARE * v)
     return max(0.0, cheaper) / v + max(0.0, units) / (v * share)
+
+
+def days_to_sell_detail(units: float, cheaper: float, v: float | None, share: float,
+                        undercut: dict | None = None) -> dict:
+    """days_to_sell with what it rests on: {"days" (None: demand unknown or zero), "days_fixed_queue",
+    "days_basis": "fixed_queue" | "undercut_adjusted" | None, "undercut_per_day", "caveats": [{"code", "text"}]}.
+    `undercut`: market/selling.undercut_pressure(...); None or not derivable -> the fixed-queue days plus the
+    caveat `undercut_unmodelled` (with the data that would be needed). No sales -> days None, caveat `no_sales`."""
+    from .selling import undercut_rate
+    fixed = days_to_sell(units, cheaper, v, share)
+    if fixed is None:
+        return {"days": None, "days_fixed_queue": None, "days_basis": None, "undercut_per_day": None,
+                "caveats": [{"code": "no_sales", "text": "no sales rate (demand unknown or none seen): days to sell "
+                                                         "not estimated"}]}
+    uc = undercut_rate(v, undercut)
+    days = days_to_sell(units, cheaper, v, share, uc["undercut_per_day"])
+    return {"days": max(days or fixed, fixed), "days_fixed_queue": fixed, "days_basis": uc["days_basis"],
+            "undercut_per_day": uc["undercut_per_day"], "caveats": uc["caveats"],
+            **({"undercut": uc["undercut"]} if uc["days_basis"] == "undercut_adjusted" else {})}
 
 
 def max_units_within(horizon_days: float, v: float | None, share: float, ahead_fixed: float, pool: int) -> int:

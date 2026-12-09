@@ -161,13 +161,15 @@ class FarmingMixin(ServicesPart):
                                             house_type=self.house_type(market_id)).__dict__)
             except ValueError:
                 pass
-        # what actually came in (coin + matched AH sales − consumables), next to the estimate (GI-096)
+        # what actually came in (coin + matched AH sales + vendor − consumables), next to the estimate (GI-096);
+        # which sale belongs to which session: farming/attribution.py, docs/REALIZED_GPH.md
         from ..farming.realized import BASIS as REALIZED_BASIS, by_zone, realized_by_session
-        real = realized_by_session(self.repo)
+        real = realized_by_session(self.repo, unit_values=self._loot_unit_values(cur))
         for x in sessions:
             r = real.get(x["session_id"])
             x["realized"] = r
             x["realized_sales"] = r["ah_sales"] if r and r["units_sold"] else None
+            x["gph"] = self._gph_figures(x, r)
         rankings = farm_rankings(self.repo, cur, fee_model=FEES, house_type=self.house_type(market_id))
         zones = by_zone(self.repo.query("SELECT session_id, zone FROM farming_session WHERE ended_at IS NOT NULL"), real)
         for lst in rankings.values():
@@ -177,4 +179,65 @@ class FarmingMixin(ServicesPart):
                     z.update(farm_trust(z.get("sessions"), z.get("data_as_of"), self.clock()))
         for x in sessions:
             x.update(farm_trust(1, x.get("data_as_of"), self.clock()))
-        return {"rankings": rankings, "sessions": sessions, "realized_basis": REALIZED_BASIS}
+        from ..farming.attribution import assumptions
+        return {"rankings": rankings, "sessions": sessions, "realized_basis": REALIZED_BASIS,
+                "realized_assumptions": assumptions()}
+
+    def _loot_unit_values(self, cur) -> dict[int, int]:
+        """Copper per unit for every looted item, to weigh the match confidence by value: today's market value
+        (an estimate), else the vendor price. An item with neither is left out (its session is weighed by units)."""
+        ids = [r["item_id"] for r in self.repo.query("SELECT DISTINCT item_id FROM farming_session_item")]
+        info = self.repo.items(ids) if ids else {}
+        out: dict[int, int] = {}
+        for iid in ids:
+            pp = cur.price(iid)
+            v = pp.value if pp is not None else (info.get(iid) or {}).get("vendor_sell")
+            if v:
+                out[iid] = int(v)
+        return out
+
+    @staticmethod
+    def _gph_figures(x: dict, r: dict | None) -> dict:
+        """The three gold-per-hour figures of a session, side by side and never mixed (docs/REALIZED_GPH.md)."""
+        from ..farming.attribution import PROJECTED_LABEL, REALISED_LABEL, THEORETICAL_LABEL
+        r = r or {}
+        return {"gph_theoretical": x.get("gph_net_estimated"), "theoretical_label": THEORETICAL_LABEL,
+                "gph_realised_so_far": r.get("gph_realised_so_far"), "realised_label": REALISED_LABEL,
+                "realised_status": r.get("realised_status", "no_data"),
+                "realised_note": r.get("realised_note") if r else "no realised record for this session",
+                "gph_realised_projected": r.get("gph_realised_projected"), "projected_label": PROJECTED_LABEL,
+                "projected_reason": r.get("projected_reason"),
+                "sold_share": r.get("sold_share"), "unsold_units": r.get("unsold_units"),
+                "unknown_units": r.get("unknown_units"), "matched_value_share": r.get("matched_value_share"),
+                "share_basis": r.get("share_basis"), "confidence": r.get("confidence"),
+                "confidence_label": r.get("confidence_label")}
+
+    def farming_realised(self, market_id: str | None, session_id: int) -> dict:
+        """One session's realised income with every attributed sale (mail id, units, proceeds, rule), the vendor
+        transactions counted, the per-item fate of the loot and the three GPH figures: the audit behind the
+        Farming page's realised numbers. Raises ValueError when there is no such finished session."""
+        from ..farming.attribution import RULES, VENDOR_RULE, assumptions
+        from ..farming.realized import realized_by_session
+        cur = CurrentMarketProvider(self.h, market_id, self.clock(), selling=True) if market_id else None
+        r = realized_by_session(self.repo, [session_id], detail=True,
+                                unit_values=self._loot_unit_values(cur) if cur else None).get(session_id)
+        if r is None:
+            raise ValueError("no finished farming session with that id")
+        est = None
+        if cur is not None:
+            try:
+                est = session_gph(self.repo, session_id, cur, fee_model=FEES,
+                                  house_type=self.house_type(market_id)).__dict__
+            except ValueError:
+                est = None                              # no duration: no per-hour estimate either
+        names = self.names([str(i["item_id"]) for i in r["items"]])
+        for i in r["items"]:
+            i["name"] = names.get(str(i["item_id"]))
+        for a in r["sales"]:
+            a["name"] = names.get(str(a["item_id"]))
+        return {"session": r, "gph": self._gph_figures(est or {}, r), "sales": r["sales"],
+                "vendor": r.get("vendor_tx", []), "items": r["items"],
+                "rules": {**{k: {"weight": w, "meaning": m} for k, (w, m) in RULES.items()},
+                          VENDOR_RULE: {"weight": None, "meaning": "vendor money the farming character took during "
+                                        "the session, capped at the vendor value of its unaccounted units"}},
+                "assumptions": assumptions(), "market": market_id}

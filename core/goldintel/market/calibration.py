@@ -337,6 +337,30 @@ def weights(repo: SQLiteRepository) -> tuple[float, float, dict]:
     return w["early_near"][0], w["early_high"][0], info
 
 
+def factors(repo: SQLiteRepository) -> dict:
+    """The measured weights as read-time calibration factors for the demand estimate (demand._calibrate_rows):
+      bands          near / high: the weight in use, the default, the labelled auctions behind it (n; None while
+                     the default is in use), measured (true only with MIN_BAND_N+ labelled auctions), source
+      shared_factor  what a shared-data day of a single-unit item is scaled by: measured near weight / default,
+                     never above 1 (shared days are classified with the defaults; only a LOWER measured weight is
+                     applied to them), and exactly 1.0 while the near weight is not measured.
+    With no outcomes of your own this is the defaults and factor 1.0: nothing changes. Never raises."""
+    bands: dict[str, dict] = {"near": {"w": W_NEAR, "default": W_NEAR, "n": None, "measured": False, "source": "default"},
+             "high": {"w": W_HIGH, "default": W_HIGH, "n": None, "measured": False, "source": "default"}}
+    try:
+        _wn, _wh, raw = weights(repo)
+        for band, key in (("early_near", "near"), ("early_high", "high")):
+            r = raw.get(band) or {}
+            if r.get("calibrated"):
+                bands[key].update({"w": r["w"], "n": r["n"], "measured": True, "source": r.get("source")})
+    except Exception as e:  # noqa: BLE001 - no calibration table (an older database): the defaults
+        import logging
+        logging.getLogger(__name__).debug("calibration factors: defaults used (%s)", e)
+    near = bands["near"]
+    return {"bands": bands, "min_band_n": MIN_BAND_N,
+            "shared_factor": min(1.0, near["w"] / near["default"]) if near["measured"] else 1.0}
+
+
 # ── your share of sales ──────────────────────────────────────────────────────────────────────────
 def candidate_durations(repo=None) -> tuple[tuple[int, ...], str]:
     """The listing lengths (seconds) a posted auction can have (GB-061): the duration table (market/durations.py).

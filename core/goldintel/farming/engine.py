@@ -43,6 +43,14 @@ class SessionGPH:
     unpriced_items: list[int]
     data_as_of: int | None
     assumptions: list[str] = field(default_factory=list)
+    # ── the headline, labelled (additive). gph_net_estimated values the loot at market price as if all of it
+    # sold: it is THEORETICAL and must never be shown without this label. Realised GPH: farming/realized.py. ──
+    gph_theoretical: float | None = None      # = gph_net_estimated, under its honest name
+    gph_label: str = "theoretical: loot at current market value as if all of it sold (not realised sales)"
+    gph_basis: str = "theoretical"
+    sell_through_assumed: bool = True         # True: no measured sell-through was given (100% assumed, stated)
+    unvalued_items: list[int] = field(default_factory=list)   # no market price AND no vendor price: left out, not 0
+    value_complete: bool = True               # False when unvalued_items is not empty: the value is a lower bound
 
 
 def _category(repo: SQLiteRepository, items: dict[int, int]) -> str:
@@ -75,8 +83,11 @@ def session_gph(repo: SQLiteRepository, session_id: int, prices: PriceProvider, 
     no_sell: list[int] = []
     priced_units = 0
     unpriced: list[int] = []
+    unvalued: list[int] = []              # neither a market price nor a vendor price: unknown value
     stamps: list[int] = []
     for iid, q in items.items():
+        # allow-zero: an unknown vendor price adds nothing to the sums; the item is listed in no_sell and, when it
+        # has no market price either, in `unvalued` (left out of the value, flagged: never presented as worth 0)
         vend = (info.get(iid) or {}).get("vendor_sell") or 0
         if (info.get(iid) or {}).get("vendor_sell") is None:
             no_sell.append(iid)
@@ -84,6 +95,8 @@ def session_gph(repo: SQLiteRepository, session_id: int, prices: PriceProvider, 
         pp = prices.price(iid)
         if pp is None:
             unpriced.append(iid)
+            if not vend:
+                unvalued.append(iid)
             vendored += vend * q          # fall back to vendor value, counted as such
             continue
         priced_units += q
@@ -105,6 +118,10 @@ def session_gph(repo: SQLiteRepository, session_id: int, prices: PriceProvider, 
         assumptions.append(f"{len(unpriced)} item type(s) without a market price valued at vendor price")
     if no_sell:
         assumptions.append(f"{len(no_sell)} item type(s) with no known vendor price yet (counted as 0 if not on the AH)")
+    if unvalued:
+        assumptions.append(f"{len(unvalued)} item type(s) have neither a market price nor a vendor price: left out of "
+                           "the value (unknown, not worth 0); the totals are a lower bound")
+    assumptions.append("gold per hour here is THEORETICAL: loot at current market value as if all of it sold")
     if s["consumables_cost"] == 0:
         assumptions.append("consumable costs not recorded (0 used)")
     if notes.get("resumed"):
@@ -112,7 +129,9 @@ def session_gph(repo: SQLiteRepository, session_id: int, prices: PriceProvider, 
     return SessionGPH(session_id, s["character_id"], s["zone"], round(hours, 3), raw, value,
                       round(priced_units / total_units, 3), vendor, fees, s["consumables_cost"], net,
                       round(raw / hours), round((raw + value) / hours), round(net / hours), None,
-                      _category(repo, items), unpriced, min(stamps) if stamps else None, assumptions)
+                      _category(repo, items), unpriced, min(stamps) if stamps else None, assumptions,
+                      gph_theoretical=round(net / hours), sell_through_assumed=sell_through is None,
+                      unvalued_items=unvalued, value_complete=not unvalued)
 
 
 def rankings(repo: SQLiteRepository, prices: PriceProvider, *, fee_model: FeeModel, house_type: str = "faction",
@@ -133,6 +152,11 @@ def rankings(repo: SQLiteRepository, prices: PriceProvider, *, fee_model: FeeMod
         zones.append({
             "zone": zone, "sessions": len(gs), "hours": round(sum(g.hours for g in gs), 2),
             "median_net_gph": round(median(g.gph_net_estimated for g in gs)),
+            # the same number, labelled: theoretical (loot at market value as if all sold), not realised
+            "median_gph_theoretical": round(median(g.gph_net_estimated for g in gs)),
+            "gph_basis": "theoretical",
+            "gph_label": "theoretical: loot at current market value as if all of it sold (not realised sales)",
+            "sessions_incomplete_value": sum(1 for g in gs if not g.value_complete),
             "median_raw_gph": round(median(g.gph_raw for g in gs)),
             "category": max({g.category for g in gs}, key=lambda c: sum(1 for g in gs if g.category == c)),
             "levels": sorted({g.__dict__["level"] for g in gs if g.__dict__.get("level")}),

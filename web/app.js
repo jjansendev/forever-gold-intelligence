@@ -1957,6 +1957,7 @@ route("desk", "Trading Desk", async () => {
     h("div", { class: "desk" },
       h("div", { class: "desk-col" },
         panel(["Best opportunities", info("Every strategy's trades on one list. Each figure comes from the strategy's own page; this only puts them side by side on the same measure.")], {}, boardBody),
+        bestActionsPanel(),
         activity,
         panel(["Track record: predicted against actual", info("What each strategy said a trade would make when you added it to the cart, against what those units made once sold (your mail).")], {}, recordBody)),
       h("div", { class: "desk-col" }, plan, marketPanel,
@@ -2469,7 +2470,7 @@ route("swing", "Swing Trades", async () => {
             detail: (r) => `Buy up to ${r.units} at or below ${moneyText(r.buy_below)} (avg ${moneyText(r.avg_cost)}), list in ${d.horizon_days} day(s) near ${moneyText(r.expected_sell)}.\n`
               + `Chance the price then beats your cost after the AH cut: ${pct(r.prob_profit)} (model's own estimate).\n`
               + `Backtest on this item: ${r.backtest.horizon_days}-day forecasts off by ${r.backtest.mae_pct}% vs ${r.backtest.naive_mae_pct}% for "price stays the same", ${r.backtest.points} checks; ${pct(r.backtest.coverage80)} inside the 80% range.\n`
-              + `Assumes you capture 25% (or your measured share) of the low end of the estimated sales (~${r.demand_per_day} units/day in the middle).`,
+              + `Assumes you capture your share of sales (measured from your own auctions where known; otherwise assumed from the number of competing listings, 25% at most) of the low end of the estimated sales (~${r.demand_per_day} units/day in the middle).`,
             empty: d.history?.short ? `No swing trades yet: no item has ${d.history.required_days} days of daily prices (see above).`
               : "No swing trades right now. That's common: most items' prices are close to a random walk, and a trade only shows when the forecast has proven itself on that item. The checks above show where items dropped out." }),
         h("p", { class: "note" }, "Forecasts are estimates from past prices, never guarantees. A patch, a new player wave or one big seller can break any pattern."));
@@ -3273,7 +3274,7 @@ function marketSignals() {
           { key: "score", label: "Score", num: true },
           { key: "days", label: "Days", num: true, tip: "Days of daily prices used" }],
           d.items, { id: "dips", trust: true, sort: { key: "score", asc: false }, empty: /^no data/.test(d.basis) ? "Not enough history yet (see the basis below)." : "No dips right now." }),
-        basisNote(d));
+        basisNote(d), ...breaksView(d));
     } catch (e) { dipBody.replaceChildren(errorBox(e)); }
   };
   decl.addEventListener("change", () => { store.set("intel.declining", decl.checked); loadDips(); });
@@ -3297,7 +3298,11 @@ function marketSignals() {
     card(["Supply in / out", info("From consecutive Blizzard snapshots: new listings (auction ids not seen before) vs listings that left. Supply building tends to lead a price fall, draining a rise; a dump is a flood of new listings under the old cheapest price. An estimate.")],
       h("div", { class: "toolbar" }, h("label", {}, "Show", flowSel)), flowBody),
     card(["Dips", info("Price below its 14-day moving average by more than its usual daily move, scored by how far, whether supply is swollen (dumped) and whether sales are steady. Items in structural decline (30-day trend −15% or worse, or sales falling) are left out unless you tick the box. An estimate, not a guarantee it comes back.")],
-      h("div", { class: "toolbar" }, h("label", {}, h("span", {}, decl, " Include structural decline"))), dipBody));
+      h("div", { class: "toolbar" }, h("label", {}, h("span", {}, decl, " Include structural decline"))), dipBody),
+    lazyCard(["Sales jumps", estTag(), info("Items whose estimated sales a day jumped against the days before, with whether the price has moved yet. The estimate counts some cancellations and relists as sales, so a jump can be sellers reposting. A lead to check, not a signal to buy.")],
+      async () => demandJumpsView(await api("/api/signals/demand-jumps?" + mq()))),
+    lazyCard(["Price gaps", h("span", { class: "pill warn" }, "speculative"), info("Commodities whose cheapest units sit well below the next price on the book. Speculative: the listings are a snapshot, other sellers can refill the cheap layer, and reselling at the next price is an assumption. Never a guaranteed profit.")],
+      async () => gapsView(await api("/api/signals/gaps?" + mq()))));
 }
 
 // Item page: supply in/out, borrowed-strength estimates and market impact (one request).
@@ -3306,7 +3311,7 @@ function itemSignals(key) {
   api("/api/items/" + encodeURIComponent(key) + "/signals?" + mq()).then((d) => {
     const p = d.price, dm = d.demand, f = d.flow, im = d.impact;
     const w = (x) => x == null ? "n/a" : pct(x);
-    body.replaceChildren(h("div", { class: "grid g3" },
+    body.replaceChildren(structuralBreakNote(p.structural_break), h("div", { class: "grid g3" },
       h("div", {}, h("h4", { class: "mb-4" }, "Price, borrowing strength ", info("This house's own price blended with the same item on the other houses and similar items here, each weighted by how noisy it is (empirical Bayes). Useful when the item is new or thin here.")),
         p.value == null ? h("div", { class: "sub" }, "No data.") : [
           h("div", { class: "kpi" }, money(p.value)),
@@ -3336,6 +3341,227 @@ function itemSignals(key) {
         h("div", { class: "sub" }, "Estimate. Basis: " + f.basis)]);
   }).catch((e) => body.replaceChildren(errorBox(e)));
   return card(["Supply, borrowed estimates and impact", info("Estimates built from the data each part names.")], body);
+}
+
+// ── 0.20.0 lists: cooldown crafts, whole-catalogue scan, sales jumps, price gaps, structural breaks ──
+// Each view is a pure renderer of its route's payload (tools/web_test/test_newpanels.js): every figure and
+// every caveat comes from the API; the wording of a basis, label, caveat or note is the payload's own.
+const noteLines = (list) => (list || []).length ? h("ul", { class: "note-list" }, list.map((n) => h("li", {}, n))) : null;
+const STALE_PANEL_MS = 12 * 3600000;
+const newestAt = (rows) => Math.max(0, ...(rows || []).map((r) => r.data_as_of || r.observed_at || (r.quote && r.quote.observed_at) || 0)) || null;
+// A list built from a scan older than 12 h says so above the table (each row's badge says it too).
+function stalePanelNote(at) {
+  if (!at || at < 1e11 || Date.now() - at <= STALE_PANEL_MS) return null;
+  return staleState(`Stale: the newest prices behind this list are from ${age(at)}. Check the AH, or wait for the next scan, before acting on it.`);
+}
+const soldCell = (r) => r.sold_per_day == null ? h("span", { class: "sub", title: "No sales estimate" }, "n/a")
+  : h("span", { title: `Estimate. Likely ${r.sold_lo80 ?? "?"}–${r.sold_hi80 ?? "?"} a day; demand trust: ${r.demand_trust || "unknown"}` }, perDay(r.sold_per_day));
+const itemLink = (key, name) => key == null ? (name || "") : h("a", { href: "#/item/" + key }, qname(name, null, key));
+const retryBox = (e, again) => [errorBox(e), h("div", { class: "row end" }, h("button", { type: "button", onclick: again }, "Try again"))];
+// Who knows the recipe, or how it is learned (learn.text and the recipe item's price with its basis).
+function knownCell(r) {
+  if ((r.known_by || []).length) return h("span", { class: "pill ok", title: "Known by: " + r.known_by.join(", ") }, "known: ", h("span", { class: "pii" }, r.known_by.join(", ")));
+  if (r.known) return h("span", { class: "pill ok" }, "known");
+  const L = r.learn;
+  return h("div", { class: "learn-cell" }, h("span", { class: "pill warn", title: "None of your characters here knows this recipe: learn it before crafting" }, "needs recipe"),
+    L && L.text ? h("div", { class: "sub ws-normal" }, L.text,
+      L.teach_item ? [" · recipe item: ", L.teach_item_price != null ? [money(L.teach_item_price), ` (${L.teach_item_price_basis || "basis unknown"})`] : h("span", { class: "muted" }, L.teach_item_price_basis || "no price")].flat() : null)
+      : h("div", { class: "sub" }, "how it is learned: unknown"));
+}
+// A craft row's calculation: inputs with each price's basis, the output's value, caveats and assumptions.
+function craftRowDetail(r) {
+  const o = r.output || (r.output_item != null ? { item_id: r.output_item, name: r.output_name, quantity: r.output_qty, unit_value: r.output_unit_value } : null);
+  return h("div", { class: "detail-box" },
+    (r.reagents || []).length ? h("div", { class: "sub" }, "Inputs: ", r.reagents.flatMap((x, i) => [i ? " · " : "", `${x.quantity}× ${x.name || "item " + x.item_id} `,
+      x.total == null ? h("span", { class: "muted" }, "(no price)") : money(x.total), x.label ? ` (${x.label})` : x.basis ? ` (${x.basis})` : ""])) : null,
+    o ? h("div", { class: "sub" }, `Output: ${o.quantity ?? 1}× ${o.name || "item " + o.item_id} at `, money(o.unit_value), " each",
+      o.valued_at ? ` (${String(o.valued_at).replace(/_/g, " ")})` : "", o.ah_cut != null ? [" · AH cut ", money(o.ah_cut)] : null,
+      o.price_now != null && o.median_30d != null ? [" · now ", money(o.price_now), " · 30-day median ", money(o.median_30d)] : null) : null,
+    r.profit_before_deposit != null && r.profit_before_deposit !== r.profit ? h("div", { class: "sub" }, "Profit before the expected deposit cost: ", money(r.profit_before_deposit)) : null,
+    (r.caveats || []).length ? h("div", { class: "sub warn" }, "Caveats: " + r.caveats.join("; ")) : null,
+    (r.assumptions || []).length ? h("div", { class: "sub" }, "Assumptions: " + r.assumptions.join("; ")) : null);
+}
+
+// Cooldown crafts (GET /api/crafting/cooldowns): profit per craft and per 24 h at one craft per cooldown.
+function cooldownCraftsView(d) {
+  const rows = d.rows || [], done = rows.filter((r) => r.complete), inc = rows.filter((r) => !r.complete), c = d.counts || {};
+  const name = { key: "name", label: "Recipe", render: (r) => h("div", { class: "plan-cell" }, r.output && r.output.item_id != null ? itemLink(r.output.item_id, r.name) : r.name,
+    (r.caveats || []).map((t) => h("div", { class: "sub warn" }, t))) };
+  const cd = { key: "cooldown_h", label: "Cooldown", num: true, tip: "One craft per cooldown", render: (r) => r.cooldown_h == null ? "n/a" : h("span", { title: r.crafts_per_24h != null ? `${r.crafts_per_24h} craft(s) per 24 h` : null }, r.cooldown_h + " h") };
+  const known = { key: "known", label: "Recipe known", sortVal: (r) => (r.known ? 1 : 0), render: knownCell };
+  return [
+    stalePanelNote(newestAt(done)),
+    h("p", { class: "sub" }, `${c.recipes ?? rows.length} cooldown recipe(s): ${c.profitable ?? "?"} profitable now, ${c.known ?? "?"} known by your characters, ${c.needs_recipe ?? "?"} need the recipe, ${c.incomplete ?? inc.length} without a full price.`),
+    table([name, { key: "profession", label: "Profession" }, cd,
+      { key: "profit", label: "Profit / craft*", num: true, tip: "Estimate: output value after the AH cut minus the cost of the inputs", render: (r) => pnl(r.profit) },
+      { key: "profit_per_24h", label: "Profit / 24 h*", num: true, tip: "Estimate: profit per craft × 24 h ÷ cooldown, as if made the moment it is ready", render: (r) => h("b", {}, pnl(r.profit_per_24h)) },
+      { key: "material_cost", label: "Materials", num: true, render: (r) => money(r.material_cost) },
+      { key: "net_revenue", label: "Net revenue", num: true, tip: "Output value after the AH cut", render: (r) => money(r.net_revenue) },
+      { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
+      { key: "sold_per_day", label: "Sold/day*", num: true, tip: "Estimated sales a day of the output", render: soldCell }, known],
+      done, { id: "cooldowns", trust: true, sort: { key: "profit_per_24h", asc: false }, detail: craftRowDetail, caption: "Cooldown crafts ranked by estimated profit per 24 hours",
+        empty: rows.length ? "No cooldown recipe has every price right now (see Missing prices below)." : "No recipe with a cooldown in the recipe data yet." }),
+    inc.length ? [h("h4", {}, `Missing prices (${inc.length})`),
+      table([name, { key: "profession", label: "Profession" }, cd,
+        { key: "missing_text", label: "What is missing", render: (r) => h("span", { class: "ws-normal" }, r.missing_text || (r.missing || []).map((m) => `${m.name || "item " + m.item_id} (${m.role})`).join(", ") || "not stated") }, known],
+        inc, { id: "cooldowns-missing", caption: "Cooldown recipes that can't be priced, with the missing inputs" }),
+      h("p", { class: "sub" }, "No profit is shown for these: a missing price is never counted as zero.")] : null,
+    (d.skipped || []).length ? h("p", { class: "sub" }, `${d.skipped.length} recipe(s) skipped.`) : null,
+    h("p", { class: "note" }, h("strong", {}, "Estimate, never a guarantee. "), "Basis: " + (d.basis || "n/a") + ". Click a row for its inputs and assumptions."),
+    noteLines(d.notes)];
+}
+
+// Whole-catalogue craft scan (GET /api/crafting/catalog): one of its two lists ("can_craft" | "needs_recipe").
+function craftCatalogView(d, which) {
+  const part = d[which] || {}, rows = part.rows || [], rules = d.rules || {}, f = d.filtered || {}, needs = which === "needs_recipe";
+  const tags = (r) => [
+    r.suspect_margin ? h("span", { class: "pill bad", title: `Return above ${rules.suspect_roi != null ? pct(rules.suspect_roi) : "the limit"}: flagged and ranked last. Check both prices in game.` }, "too good to be true? check") : null,
+    r.thin_market ? h("span", { class: "pill warn", title: `Under ${rules.thin_listings ?? "a few"} listings of the result: ranked after the others` }, "thin market") : null,
+    r.gear ? h("span", { class: "pill", title: "Gear: the sales estimate may include relisted auctions" }, "gear") : null];
+  return [
+    stalePanelNote(newestAt(rows)),
+    h("p", { class: "sub" }, `${part.total ?? rows.length} recipe(s) ${needs ? "you would have to learn first" : "your characters can craft"}`
+      + (part.total ? `: ${part.gear ?? 0} gear, ${part.thin_market ?? 0} thin market, ${part.suspect_margin ?? 0} flagged as too good to be true` : "")
+      + `. ${d.recipes_evaluated ?? "?"} recipes evaluated; left out: ${f.missing_prices ?? "?"} missing prices, ${f.unprofitable ?? "?"} unprofitable, ${f.no_sales_evidence ?? "?"} without sales evidence.`),
+    table([
+      { key: "name", label: "Recipe", render: (r) => h("div", { class: "plan-cell" }, r.output_item != null ? itemLink(r.output_item, r.name) : r.name, " ", tags(r),
+        (r.caveats || []).map((t) => h("div", { class: "sub warn" }, t))) },
+      { key: "profession", label: "Profession" },
+      { key: "profit", label: "Profit*", num: true, tip: "Estimate after the AH cut and the expected deposit cost", render: (r) => pnl(r.profit) },
+      { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
+      { key: "material_cost", label: "Materials", num: true, render: (r) => money(r.material_cost) },
+      { key: "net_revenue", label: "Net revenue", num: true, render: (r) => money(r.net_revenue) },
+      { key: "sold_per_day", label: "Sold/day*", num: true, tip: "Estimated sales a day of the result (gear: may include relisting)", render: soldCell },
+      { key: "units_listed_now", label: "Listed now", num: true, tip: "Units of the result listed in the newest scan", render: (r) => r.units_listed_now == null ? h("span", { class: "sub", title: "Not listed in the newest scan" }, "none seen") : `${r.units_listed_now} in ${r.listings_now ?? "?"}` },
+      { key: "est_days_to_sell", label: "Days to sell*", num: true, render: (r) => r.est_days_to_sell ?? "n/a" },
+      { key: "known", label: needs ? "How to learn" : "Known by", sortVal: (r) => (r.known ? 1 : 0), render: knownCell }],
+      rows, { id: "catalog-" + which, trust: true, sort: null, detail: craftRowDetail, rowClass: (r) => (r.suspect_margin ? "flagged" : ""),
+        caption: needs ? "Profitable recipes none of your characters knows" : "Profitable recipes your characters can craft",
+        empty: part.total ? "No rows on this page." : needs ? "No profitable recipe to learn with current prices (see what was left out above)."
+          : "None of the recipes your characters know is complete, profitable and selling right now. Open each profession window in game so the addon records your recipes." }),
+    h("p", { class: "note" }, h("strong", {}, "Estimate, never a guarantee. "), "Basis: " + (d.basis || "n/a") + ". Click a row for its inputs.")];
+}
+const CATALOG_PAGE = 50;
+function craftCatalogCard() {
+  const st = { which: store.get("catalog.tab", "can_craft") === "needs_recipe" ? "needs_recipe" : "can_craft", prof: "", offset: 0 };
+  const body = h("div", {}, loading("Scanning the recipe catalogue…"));
+  const profSel = h("select", {}, h("option", { value: "" }, "All professions"));
+  const tabs = h("div", {}), pager = h("div", { class: "pager", role: "navigation", "aria-label": "Catalogue pages" });
+  let seq = 0;
+  const paint = (d) => {
+    profSel.replaceChildren(h("option", { value: "" }, "All professions"), ...(d.professions || []).map((p) => h("option", { value: p, selected: p === st.prof }, p)));
+    const pick = (k) => { st.which = k; store.set("catalog.tab", k); if (st.offset) { st.offset = 0; load(); } else paint(d); };
+    tabs.replaceChildren(tabBar([["can_craft", `You can craft (${(d.can_craft || {}).total ?? 0})`], ["needs_recipe", `Needs recipe (${(d.needs_recipe || {}).total ?? 0})`]], st.which, pick, "Catalogue lists"));
+    const part = d[st.which] || {}, total = part.total || 0, n = (part.rows || []).length, lim = d.limit || CATALOG_PAGE;
+    const go = (to) => { st.offset = Math.max(0, to); load(); };
+    pager.replaceChildren(total > lim || st.offset ? [
+      h("button", { type: "button", disabled: st.offset <= 0, "aria-label": "Previous page", onclick: () => go(st.offset - lim) }, "‹ Prev"),
+      h("span", { role: "status" }, n ? `Rows ${st.offset + 1}–${st.offset + n} of ${total}` : `No rows at ${st.offset + 1} of ${total}`),
+      h("button", { type: "button", disabled: st.offset + n >= total, "aria-label": "Next page", onclick: () => go(st.offset + lim) }, "Next ›")] : null);
+    body.replaceChildren(...craftCatalogView(d, st.which));
+  };
+  async function load() {
+    const my = ++seq;
+    body.replaceChildren(loading("Scanning the recipe catalogue…"));
+    try {
+      const d = await api("/api/crafting/catalog?" + mq(`&limit=${CATALOG_PAGE}&offset=${st.offset}` + (st.prof ? "&profession=" + encodeURIComponent(st.prof) : "")));
+      if (my === seq) paint(d);
+    } catch (e) { if (my === seq) body.replaceChildren(...retryBox(e, load)); }
+  }
+  profSel.addEventListener("change", () => { st.prof = profSel.value; st.offset = 0; load(); });
+  load();
+  return h("div", {}, h("div", { class: "toolbar" }, h("label", {}, "Profession", profSel), h("span", { class: "spacer" }), pager), tabs, body);
+}
+// The Crafting page's panel for both lists; a tab loads when it is opened.
+function craftMorePanel() {
+  return panel(["More crafting leads", estTag("estimates"), info("Two scans of the whole recipe database, beyond the recipes your characters know: recipes on a cooldown ranked per 24 hours, and every recipe split into what you can craft and what you would have to learn. Estimates from AH snapshots, never guarantees.")],
+    { id: "craft-more", class: "mt-18 wrap-head", tabs: [
+      { key: "cooldowns", label: "Cooldown crafts", render: () => api("/api/crafting/cooldowns?" + mq()).then(cooldownCraftsView) },
+      { key: "catalog", label: "Whole catalogue", render: craftCatalogCard }] });
+}
+
+// Sales-rate jumps (GET /api/signals/demand-jumps).
+function demandJumpsView(d) {
+  const rows = d.items || [];
+  return [
+    stalePanelNote(newestAt(rows)),
+    d.caveat ? h("p", { class: "note warn" }, h("strong", {}, "Caveat: "), d.caveat + ".") : null,
+    h("p", { class: "sub" }, `${d.candidates ?? rows.length} item(s): ${d.flat_price ?? "?"} where the price has not moved yet, ${d.price_moved ?? "?"} where it already has`
+      + (d.price_unknown ? `, ${d.price_unknown} with no price to compare` : "") + (d.too_few_hours ? `. ${d.too_few_hours} more had too few hours of snapshots to judge` : "") + "."),
+    table([
+      { key: "name", label: "Item", render: (r) => itemLink(r.item_key, r.name) },
+      { key: "sold_per_day_recent", label: "Sold/day now*", num: true, render: (r) => h("span", { title: `Estimate over ${r.recent_hours ?? "?"} h of snapshots, ${r.recent_buys ?? "?"} separate buys` }, perDay(r.sold_per_day_recent)) },
+      { key: "sold_per_day_before", label: "Before*", num: true, render: (r) => h("span", { title: `Estimate over ${r.before_hours ?? "?"} h of snapshots` }, perDay(r.sold_per_day_before)) },
+      { key: "ratio", label: "Jump", num: true, tip: "Recent sales a day ÷ sales a day before", render: (r) => r.ratio == null ? "n/a" : "×" + r.ratio },
+      { key: "price_recent", label: "Price now", num: true, render: (r) => money(r.price_recent) },
+      { key: "price_change", label: "Price change", num: true, render: (r) => r.price_change == null ? h("span", { class: "sub" }, "n/a") : trend(r.price_change) },
+      { key: "price_state", label: "Price", sortVal: (r) => r.price_state || "", render: (r) => h("span", { class: "pill" + (r.price_moved ? " warn" : ""), title: r.price_moved ? "The price has already reacted" : "The price has not reacted yet" }, "price " + (r.price_state || "unknown")) },
+      { key: "units_listed", label: "Listed", num: true, render: (r) => r.units_listed ?? "n/a" },
+      { key: "extra_per_day_value", label: "Extra sales value/day*", num: true, tip: "Estimate: the extra units a day × the recent median price. Gold changing hands, not a profit.", render: (r) => money(r.extra_per_day_value) }],
+      rows, { id: "jumps", trust: true, pageSize: 25, sort: null, caption: "Items whose estimated sales rate jumped",
+        empty: /^no data/.test(d.basis || "") ? "Not enough snapshots yet (see the basis below)." : "No sales-rate jumps right now." }),
+    basisNote(d)];
+}
+// The SPECULATIVE banner of the price-gap list: the payload's label, with the word itself in bold.
+function speculativeBanner(label) {
+  const m = /^(SPECULATIVE)\b([\s\S]*)$/.exec(label || "");
+  return h("div", { class: "state stale", role: "note", "data-speculative": "1" },
+    h("span", {}, h("strong", {}, "SPECULATIVE"), m ? m[2] : ": " + (label || "an assumption about what other sellers do, never a guaranteed profit"), "."));
+}
+// Price gaps (GET /api/signals/gaps): persistent gaps and new, unconfirmed ones, listed apart.
+function gapsView(d) {
+  const persistent = d.items || [], fresh1 = d.unconfirmed || [], sk = d.skipped || {}, noHist = /^no data/.test(d.basis || "");
+  const cols = [
+    { key: "name", label: "Item", render: (r) => itemLink(r.item_key, r.name) },
+    { key: "units", label: "Units", num: true, tip: "The cheap layer: at most one day of estimated sales (low end)" },
+    { key: "profit_if_resold_at_next", label: "If resold at next price*", num: true, tip: "An assumption, not a forecast: every unit resold at the next price, after the AH cut; deposits and sell-through not included", render: (r) => pnl(r.profit_if_resold_at_next) },
+    { key: "avg_cost", label: "Avg cost", num: true, render: (r) => money(r.avg_cost) },
+    { key: "total_cost", label: "Total cost", num: true, render: (r) => money(r.total_cost) },
+    { key: "next_price", label: "Next price", num: true, tip: "The next distinct price above the cheap layer", render: (r) => money(r.next_price) },
+    { key: "gap", label: "Gap after cut", num: true, render: (r) => pct(r.gap, 1) },
+    { key: "next_vs_median", label: "Next vs median", num: true, tip: "The next price against the item's median", render: (r) => r.next_vs_median == null ? h("span", { class: "sub" }, "n/a") : trend(r.next_vs_median) },
+    { key: "sold_per_day", label: "Sold/day*", num: true, render: soldCell },
+    { key: "days_of_sales", label: "Days of sales", num: true, tip: "The cheap layer as days of estimated sales", render: (r) => r.days_of_sales ?? "n/a" },
+    { key: "status", label: "Status", render: (r) => h("span", { class: "pill" + (r.persistent ? "" : " warn"), title: r.persistent ? "The gap was in the previous snapshot too" : "Seen in one snapshot only: it may already be gone" }, r.status || (r.persistent ? "persistent" : "new, unconfirmed")) }];
+  const tbl = (rows, id, caption, empty) => table(cols, rows, { id, trust: true, pageSize: 25, sort: null, caption, empty });
+  return [
+    speculativeBanner(d.label),
+    d.stale ? staleState(`Stale: the newest snapshot is from ${age(d.snapshot_at)}. Listings that old can't be assumed to be there, so no gaps are listed.`) : stalePanelNote(d.snapshot_at),
+    h("p", { class: "sub" }, `${d.scanned ?? 0} commodities scanned` + (d.with_gap != null ? `, ${d.with_gap} with a gap` : "") + (d.snapshot_at ? ` · snapshot ${age(d.snapshot_at)}` : "") + (d.previous_at ? ` · previous ${age(d.previous_at)}` : " · no previous snapshot to confirm against") + "."),
+    h("h4", {}, `Persistent: also in the previous snapshot (${d.persistent ?? persistent.length})`),
+    tbl(persistent, "gaps", "Price gaps also present in the previous snapshot", noHist ? "No data yet (see the basis below)." : "No persistent gaps right now."),
+    h("h4", {}, `New, unconfirmed: one snapshot only (${d.new_unconfirmed ?? fresh1.length})`),
+    d.previous_note ? h("p", { class: "note warn" }, d.previous_note) : null,
+    tbl(fresh1, "gaps-new", "Price gaps seen in one snapshot only", noHist ? "No data yet (see the basis below)." : "No new gaps right now."),
+    basisNote(d),
+    Object.keys(sk).length ? h("p", { class: "sub" }, "Left out: " + Object.entries(sk).map(([k, n]) => `${n} ${k.replace(/_/g, " ")}`).join(", ") + ".") : null];
+}
+// Structural breaks (the dips payload's `breaks` / `excluded_breaks`): listed apart, never dips to buy.
+function breaksView(d) {
+  const rows = d.breaks || [], n = d.excluded_breaks ?? rows.length;
+  if (!n && !rows.length) return [];
+  return [
+    h("h4", { "data-breaks": "1" }, `Structural breaks (${n}): not dips, never offered as a buy`),
+    h("div", { class: "state stale", role: "note" }, h("span", {}, d.breaks_basis || "A structural break is a price collapse with a supply flood: a supply shock or a repricing, listed apart and never offered as a dip to buy.")),
+    n > rows.length ? h("p", { class: "sub" }, `Showing ${rows.length} of ${n}.`) : null,
+    table([
+      { key: "name", label: "Item", render: (r) => h("span", {}, itemLink(r.item_key, r.name), " ", h("span", { class: "pill bad", title: r.why || null }, r.kind || "structural break")) },
+      { key: "price_now", label: "Now", num: true, render: (r) => money(r.price_now) },
+      { key: "prior_median", label: "Median before", num: true, tip: "Median of the earlier days", render: (r) => money(r.prior_median) },
+      { key: "fall", label: "Fall", num: true, render: (r) => r.fall == null ? "n/a" : trend(-r.fall) },
+      { key: "units_now", label: "Listed now", num: true },
+      { key: "usual_units", label: "Usual", num: true },
+      { key: "supply_vs_usual", label: "Supply vs usual", num: true, render: (r) => r.supply_vs_usual == null ? "n/a" : "×" + r.supply_vs_usual },
+      { key: "days", label: "Days", num: true, tip: "Earlier days the median is taken over" }],
+      rows, { id: "breaks", trust: true, pageSize: 25, sort: { key: "fall", asc: false }, detail: (r) => h("div", { class: "detail-box" }, r.why || "No explanation given."), caption: "Structural breaks: price collapses with a supply flood",
+        empty: "The newest breaks are not listed in this answer." })];
+}
+// Item page: the warning shown when the item's price signal carries a structural break.
+function structuralBreakNote(b) {
+  if (!b) return null;
+  return h("div", { class: "state stale mb-10", role: "alert", "data-break": "1" },
+    h("span", {}, h("strong", {}, "Structural break: not a dip to buy. "), (b.why || "The price collapsed while the supply flooded").replace(/\.?\s*$/, ". "),
+      b.price_now != null && b.prior_median != null ? ["Now ", money(b.price_now), ", median before ", money(b.prior_median), ". "] : null, estTag()));
 }
 
 // ── 4. Flipping ──────────────────────────────────────────────────────────────
@@ -3446,7 +3672,7 @@ route("flips", "Flipping Opportunities", async () => {
     capitalRankCard(() => strat.value),
     card(["Capital allocation", info("Greedy by risk-adjusted ROI with a 25% per-item cap; your reserve is never allocated.")],
       h("form", { class: "inline", onsubmit: runPlan }, h("label", {}, "Available gold ", bank), h("label", {}, "Emergency reserve ", reserve), h("label", {}, "Risk tolerance ", risk), h("button", { class: "primary" }, "Plan")), plan),
-    h("p", { class: "note" }, "* Days to sell assumes you capture 25% of estimated demand (or your measured share: item page, Your sales at this house). Resale is anchored to the 30-day median, never to a current spike."));
+    h("p", { class: "note" }, "* Days to sell assumes you capture your share of sales (measured from your own auctions where known; otherwise assumed from the number of competing listings, 25% at most) of estimated demand (item page, Your sales at this house, shows which). Resale is anchored to the 30-day median, never to a current spike."));
 });
 
 // the capital planner's amounts, kept in the app (settings capital / reserve); a failed save only says so
@@ -4151,7 +4377,7 @@ function impactCell(m) {
 // Expected deposit cost (market/expiry.py): deposit x expected expiries before a sale, with its basis.
 const DEPOSIT_FORMULA = "Expected deposit cost = deposit × expected expiries before a sale (the deposit comes back on the sale and is lost on each expiry). "
   + "Chance a unit sells in one 24 h listing: from your own auctions of the item at that house (sold ÷ (sold + expired), last 30 days) once 10 have an outcome; "
-  + "otherwise p = E[min(Q, X)] ÷ Q with X ~ Poisson(share × max(0, V × T − C)): V = estimated sales/day (low end), T = 1 day, C = units listed cheaper, Q = units you list, share = your share of sales (measured, else 25%). "
+  + "otherwise p = E[min(Q, X)] ÷ Q with X ~ Poisson(share × max(0, V × T − C)): V = estimated sales/day (low end), T = 1 day, C = units listed cheaper, Q = units you list, share = your share of sales (measured from your own auctions, else assumed from the competing listings: 1 ÷ (listings + 1), 25% at most). "
   + "Expected expiries = Σ(1−p)^k for k = 1..R, R = stop after this many expiries (posting rules, default 3). "
   + "Deposit: learned in game (addon), else your sale mail, else a configured formula; none known = not counted. An estimate.";
 function depositCell(m) {
@@ -4385,7 +4611,7 @@ route("crafting", "Crafting Profits", async () => {
     const days = c.days_to_sell != null ? ` · ~${c.days_to_sell < 1 ? "<1" : Math.round(c.days_to_sell)} day${c.days_to_sell >= 1.5 ? "s" : ""}` : "";
     const tip = c.demand_per_day == null ? "No sales estimate for this item yet (too few scans of it). Planned at 3 crafts at most unless you swap it in."
       : `Estimated ${c.demand_per_day} sold a day on this house${c.demand_lo80 != null ? ` (likely ${c.demand_lo80}–${c.demand_hi80}, trust: ${c.demand_trust})` : ""}. Planned on the low end. `
-        + (c.days_to_sell != null ? `Selling ${c.units} at a quarter of that takes about ${c.days_to_sell} days.` : "");
+        + (c.days_to_sell != null ? `Selling ${c.units} at your share of that (measured, else assumed from the competing listings, 25% at most) takes about ${c.days_to_sell} days.` : "");
     return h("span", { title: tip, class: "nowrap" }, h("span", { class: "pill " + cls }, c.demand_level), per ? " " + per : "", days);
   }
   function swapControl(c, p) {
@@ -4423,7 +4649,7 @@ route("crafting", "Crafting Profits", async () => {
         toast("Plan saved and its materials added to the cart (Crafting materials). Send to game from the Cart page.");
       } catch (e) { toast(e.message); }
     };
-    return card([`Budget plan: ${fmtGold(p.budget)} of materials`, info("The crafts that return the most per gold, one craft at a time, buying each material from the real listings cheapest first (bigger orders pay the higher listings). Each recipe stops at what the market takes in your selling window (a quarter of the low end of estimated sales per day; 3 crafts when unknown), at the max share of the budget, or when the next craft wouldn't profit. Materials you already hold come off the shopping list. Estimates from the latest scan.")],
+    return card([`Budget plan: ${fmtGold(p.budget)} of materials`, info("The crafts that return the most per gold, one craft at a time, buying each material from the real listings cheapest first (bigger orders pay the higher listings). Each recipe stops at what the market takes in your selling window (your share of the low end of estimated sales per day: measured, else assumed from the competing listings, 25% at most; 3 crafts when unknown), at the max share of the budget, or when the next craft wouldn't profit. Materials you already hold come off the shopping list. Estimates from the latest scan.")],
       h("div", { class: "grid g4" },
         h("div", {}, h("div", { class: "sub" }, "Buy materials for"), h("div", { class: "kpi" }, money(p.spend))),
         h("div", {}, h("div", { class: "sub" }, "Left over"), h("div", { class: "kpi" }, money(p.left))),
@@ -4470,7 +4696,8 @@ route("crafting", "Crafting Profits", async () => {
       h("label", { title: "Take what your characters already hold (bags, bank, mail) off the shopping list" }, useHeld, " Use what I have"),
       h("label", { title: "Also plan recipes whose sell price can't be checked (marked 'unverified'): too little history here, or far above other auction houses" }, unverified, " Include unverified"),
       h("label", { title: "+ Cart adds the materials for this many crafts" }, "Crafts", crafts), h("button", { class: "primary", onclick: () => { planning = !!capital.value.trim(); load(); } }, "Apply")),
-    savedEl, planEl, summary, tabsEl, out, h("p", { class: "note" }, "Click a row for the full calculation with each price's source and age. Materials not listed right now use their 30-day median, and parts you can make yourself use their own material cost; each line says which. Missing prices are never treated as zero. * Demand is an estimate."));
+    savedEl, planEl, summary, tabsEl, out, h("p", { class: "note" }, "Click a row for the full calculation with each price's source and age. Materials not listed right now use their 30-day median, and parts you can make yourself use their own material cost; each line says which. Missing prices are never treated as zero. * Demand is an estimate."),
+    craftMorePanel());
 });
 
 // ── 6. Profession planner ────────────────────────────────────────────────────
@@ -5506,15 +5733,7 @@ async function opportunitiesParts() {
   const label = (k) => (d.labels || {})[k] || k;
   const pctConf = (c) => c == null ? "" : Math.round(c * 100) + "%";
   const placeName = (m) => m === "vendor" ? "a vendor" : (houseOf(m) || m || "").replace(/^./, (x) => x.toUpperCase());
-  const cartLine = (r) => {
-    const c = r.cart;
-    if (!c) return null;
-    const to = c.to === "vendor" ? "vendor" : c.to ? houseOf(c.to) : "";
-    return { group: c.group, ...cartId(c.item_key), name: r.name, q: c.q, max: Math.ceil(+c.max || 0),
-             from: c.from === "vendor" ? "vendor" : houseOf(c.from), to, sell: c.sell || 0, why: r.label + ": " + r.plan.slice(0, 60),
-             // the board's expected profit per unit: what the track record compares the outcome with
-             ...(c.q > 0 ? { profit: Math.round(r.profit / c.q) } : {}) };
-  };
+  const cartLine = oppCartLine;
   const draw = () => {
     store.set("opp.filters", f);
     const maxCost = f.maxCost === "" ? null : parseMoney(f.maxCost);
@@ -5587,6 +5806,179 @@ async function opportunitiesParts() {
   return { board: h("div", {}, body, h("p", { class: "sub" }, d.from_store ? "Ready from the last build " : "Built ", age(d.built_at), ".")), record };
 }
 
+// ── Best actions (GET /api/opportunities/best; docs/OPPORTUNITY_LAYER.md): the top eligible trades by the
+// risk-adjusted score, each with its score parts, the reason for its rank and its stop conditions, and the
+// rows left out with their reasons. Scores and stops are estimates: never shown as a target or a guarantee.
+const OPP_RISK = [["bold", "Bold"], ["balanced", "Balanced"], ["cautious", "Cautious"]];
+const OPP_OBJECTIVE = [["gold_per_day", "Gold per day"], ["capital", "Return on gold tied up"], ["time", "Gold per hour of my time"]];
+// A score in its own unit: "copper a day" reads as money a day; any other unit is written out.
+function scoreFigure(score, unit) {
+  if (score === null || score === undefined) return noData("No score: a term of it is unknown", "unranked");
+  const m = /^copper (.*)$/.exec(unit || "");
+  return m ? h("span", { class: "nowrap" }, money(score), " ", h("small", {}, m[1])) : h("span", { class: "nowrap" }, String(score), " ", h("small", {}, unit || ""));
+}
+const oppWhen = (ms) => new Date(ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+// The four stop conditions as lines; an unknown stop says why (stops.unknown[name]), never 0.
+function stopLines(stops) {
+  const s = stops || {}, why = s.unknown || {};
+  const unknown = (label, name) => h("li", { class: "muted", "data-stop": name }, `${label}: unknown` + (why[name] ? ` (${why[name]})` : ""));
+  const extra = (x) => [...(x.notes || []), x.note].filter(Boolean).map((n) => h("div", { class: "sub warn" }, n));
+  const mb = s.max_buy, ms = s.min_sell, ex = s.expires, q = s.queue;
+  return h("ul", { class: "stop-list", "aria-label": "Stop conditions" },
+    mb ? h("li", { "data-stop": "max_buy", title: mb.basis || null }, "Walk away if you would pay more than ", money(mb.value), ` per ${mb.per || "unit"}`,
+      mb.now != null ? [" (now ", money(mb.now), mb.headroom_pct != null ? `, ${pct(mb.headroom_pct)} headroom` : "", ")"] : null, extra(mb)) : unknown("Highest price to pay", "max_buy"),
+    ms ? h("li", { "data-stop": "min_sell", title: ms.basis || null }, "Walk away if it would sell under ", money(ms.value), " each",
+      ms.now != null ? [" (now ", money(ms.now), ms.margin_pct != null ? `, ${pct(ms.margin_pct)} above that` : "", ")"] : null, extra(ms)) : unknown("Lowest price to sell at", "min_sell"),
+    ex ? h("li", { "data-stop": "expires", class: ex.expired ? "warn" : null, title: ex.basis || null },
+      ex.expired ? h("strong", {}, "Data expired: ") : null, ex.expired ? `the prices were current until ${oppWhen(ex.value)}. Rescan before acting.` : `Rescan after ${oppWhen(ex.value)}: the prices are from ${age(ex.observed_at)}`
+        + (ex.source ? ` (${String(ex.source).replace(/_/g, " ")})` : "") + ".", extra(ex)) : unknown("When the data expires", "expires"),
+    q ? h("li", { "data-stop": "queue", title: q.basis || null }, `Walk away if more than ${q.value} more unit(s) undercut you`,
+      q.cheaper_now != null ? ` (${q.cheaper_now} cheaper now, ${q.rate_per_day ?? "?"} sold a day, limit ${q.max_days ?? "?"} days)` : "", ". Estimate.", extra(q)) : unknown("Queue", "queue"));
+}
+// The score, term by term (each in gold or days), then what else the same gold could do.
+function scorePartsTable(a, unit) {
+  const p = a.score_parts || {}, oc = a.opportunity_cost;
+  const u = p.unit || unit;
+  const row = (label, value, note) => h("li", {}, h("div", { class: "row between gap-8" }, h("span", {}, label), h("span", { class: "nowrap" }, value)), note ? h("div", { class: "sub ws-normal" }, note) : null);
+  const num = (v, d = 2) => v == null ? noData("Unknown", "unknown") : String(Math.round(v * 10 ** d) / 10 ** d);
+  return h("ul", { class: "score-parts", "aria-label": "Score breakdown" },
+    [
+      row("Expected profit", p.ev == null ? noData("Unknown", "unknown") : money(p.ev), "the strategy page's own estimate"),
+      row("− Risk haircut", p.risk_haircut == null ? noData("Unknown", "unknown") : ["−", money(p.risk_haircut)],
+        `λ ${p.lambda ?? "?"} (${p.risk || "?"}) × (expected − worst likely ${p.p10 == null ? "unknown" : moneyText(p.p10)})`),
+      row("= After risk", p.ce == null ? noData("Unknown", "unknown") : money(p.ce), "certainty equivalent"),
+      row("÷ Time", p.t == null ? noData(p.unranked || "Unknown", "unknown") : num(p.t, 3), [p.t_unit, p.t_basis ? ` (${p.t_basis})` : ""].filter(Boolean).join("")),
+      row("× Data quality", num(p.q), `confidence ${num(p.conf)}` + (p.delivered != null ? ` × delivered ${num(p.delivered)}` : "") + (p.delivered_basis ? `; ${p.delivered_basis}` : "")),
+      row(h("b", {}, "= Score"), h("b", {}, scoreFigure(p.score ?? a.score, u)), p.unranked ? p.unranked : "rounded to 2 significant figures: an estimate built from estimates"),
+      oc ? row("Opportunity cost", oc.value == null ? noData(oc.reason || "Unknown", "unknown") : scoreFigure(oc.value, u), oc.reason || "") : null]);
+}
+function bestActionDetail(a, unit) {
+  const el = a.eligibility || {}, fu = a.funding;
+  return h("div", { class: "detail-box" },
+    h("div", {}, h("h4", { class: "m-0 mb-8" }, "Score parts"), scorePartsTable(a, unit)),
+    h("div", {}, h("h4", { class: "m-h4" }, "Stop conditions"), stopLines(a.stops),
+      fu ? h("div", { class: "sub" + (fu.fits === false ? " warn" : "") }, fu.fits === false ? "Does not fit your gold after the actions above. " : "", fu.note || "", fu.left_after != null ? [" Left after: ", money(fu.left_after), "."] : null) : null,
+      (el.not_applied || []).length ? h("div", { class: "sub" }, "Not checked: " + el.not_applied.join("; ") + ".") : null,
+      a.days_note ? h("div", { class: "sub" }, "Days: " + a.days_note + ".") : null));
+}
+const oppCartLine = (r) => {
+  const c = r.cart;
+  if (!c) return null;
+  const to = c.to === "vendor" ? "vendor" : c.to ? houseOf(c.to) : "";
+  return { group: c.group, ...cartId(c.item_key), name: r.name, q: c.q, max: Math.ceil(+c.max || 0),
+           from: c.from === "vendor" ? "vendor" : houseOf(c.from), to, sell: c.sell || 0, why: r.label + ": " + String(r.plan || "").slice(0, 60),
+           // the board's expected profit per unit: what the track record compares the outcome with
+           ...(c.q > 0 ? { profit: Math.round(r.profit / c.q) } : {}) };
+};
+// Pure renderer of the route's payload. `unrankedWhy`: [{ reason, n }] for rows the objective can't rank.
+function bestActionsView(d, unrankedWhy) {
+  const acts = d.actions || [], unit = d.score_unit, cap = d.capital || {}, prefs = d.prefs || {};
+  const inel = d.ineligible || [], needs = d.needs_recipe || [], unranked = d.unranked || [];
+  // the row's trust: its confidence, and the age, basis and flags of the data behind it (a stale row is de-emphasised)
+  const trustOfAct = (r) => { const o = r.opp || {}; return { conf: r.conf ?? o.confidence, age: o.age_s, observed_at: o.observed_at, basis: o.basis, flags: [...(o.flags || []), "estimate"] }; };
+  const compactStops = (r) => {
+    const s = r.stops || {}, bits = [];
+    if (s.max_buy) bits.push(["buy ≤ ", money(s.max_buy.value)]);
+    if (s.min_sell) bits.push(["sell ≥ ", money(s.min_sell.value)]);
+    if (s.expires) bits.push(s.expires.expired ? h("span", { class: "warn" }, "data expired: rescan") : "rescan after " + oppWhen(s.expires.value));
+    if (s.queue) bits.push(`≤ ${s.queue.value} more undercutting`);
+    return bits.length ? h("div", { class: "sub", "data-stops": "1" }, "Stop if: ", bits.flatMap((b, i) => (i ? [" · ", b] : [b])).flat()) : h("div", { class: "sub" }, "Stop conditions: unknown (open the row for why)");
+  };
+  const expired = acts.filter((r) => r.stops && r.stops.expires && r.stops.expires.expired).length;
+  const leftOut = (rows, id, caption) => table([
+    { key: "name", label: "Trade", render: (r) => h("span", {}, r.name || r.id, " ", h("span", { class: "sub" }, (r.label || String(r.kind || "").replace(/_/g, " ")))) },
+    { key: "profit", label: "Expected profit*", num: true, render: (r) => money(r.profit) },
+    { key: "cost", label: "Spend", num: true, render: (r) => money(r.cost) },
+    { key: "reasons", label: "Why not", sortVal: (r) => (r.reasons || []).length, render: (r) => (r.reasons || []).length
+      ? h("ul", { class: "reason-list" }, r.reasons.map((x) => h("li", {}, x))) : h("span", { class: "muted" }, "no reason given") }],
+    rows, { id, caption, limit: 100 });
+  return [
+    prefs.notes && prefs.notes.length ? h("p", { class: "note warn" }, prefs.notes.join(" ")) : null,
+    cap.copper == null ? h("p", { class: "note", "data-capital": "unknown" }, h("strong", {}, "Your gold is not known: the capital gates were not checked. "), cap.basis || "")
+      : h("p", { class: "sub", "data-capital": "known" }, "Gold counted: ", money(cap.copper), cap.per_trade_cap != null ? [" · at most ", money(cap.per_trade_cap), " a trade"] : null,
+        cap.basis ? ` · ${cap.basis}` : "", cap.observed_at ? ` · observed ${age(cap.observed_at)}` : ""),
+    expired ? staleState(`Stale: the scan behind ${expired} of these is past its limit. Rescan before acting.`) : null,
+    acts.length ? table([
+      { key: "name", label: "Action and why", sortVal: (r) => r.score_rank, render: (r) => h("div", { class: "plan-cell" },
+        r.score_rank != null ? h("b", {}, `#${r.score_rank} `) : null, h("a", { class: "pill", href: "#/" + r.page }, r.label || r.kind), " ",
+        r.kind === "craft" ? h("a", { href: "#/crafting" }, r.name || "recipe " + r.item_key) : h("a", { href: "#/item/" + r.item_key }, r.name || "item " + r.item_key),
+        h("div", { class: "sub" }, (r.opp && r.opp.action) || r.plan || ""),
+        r.opp && r.opp.rank_reason ? h("div", { class: "sub", "data-reason": "1" }, "Why here: " + r.opp.rank_reason) : null,
+        compactStops(r)) },
+      { key: "score", label: "Score*", num: true, tip: `Risk-adjusted score in ${unit || "its unit"}: an estimate for ranking, not a target or a promise`, sortVal: (r) => (r.score_parts || {}).raw ?? r.score, render: (r) => h("b", {}, scoreFigure(r.score, unit)) },
+      { key: "profit", label: "Expected profit*", num: true, render: (r) => pnl(r.profit) },
+      { key: "p10", label: "Worst likely*", num: true, tip: "If the sale price comes in at the low end of its usual swings (an estimate, not a floor)", render: (r) => pnl(r.p10) },
+      { key: "days", label: "Days", num: true, render: (r) => h("span", { title: r.days_note || "expected days until the gold is back" }, (r.days ?? "n/a") + (r.days_note ? "*" : "")) },
+      { key: "cost", label: "Spend", num: true, render: (r) => money(r.cost) },
+      { key: "cart", label: "", render: (r) => r.cart ? Cart.button(oppCartLine(r)) : h("a", { class: "btn", href: "#/" + r.page }, "Open") }],
+      acts, { id: "best-actions", trust: { row: trustOfAct }, sort: null, stickyLast: true, detail: (r) => bestActionDetail(r, unit), caption: "Best actions now, best score first" })
+      : h("div", { class: "state empty-state", "data-empty-reason": "1" }, h("div", { class: "state-title" }, "No action is recommended right now"),
+        h("div", {}, d.empty_reason ? d.empty_reason.replace(/^./, (x) => x.toUpperCase()) + "." : "No reason given."),
+        (unrankedWhy || []).map((w) => h("div", { "data-unranked-why": "1" }, `${w.n} row(s): ${w.reason}`)),
+        unranked.length && !(unrankedWhy || []).length ? h("div", {}, `${unranked.length} row(s) could not be ranked under this objective.`) : null),
+    acts.length ? h("p", { class: "sub" }, `${acts.length} of ${d.eligible ?? acts.length} eligible shown. Click a row for its score parts and stop conditions.`
+      + (unranked.length ? ` ${unranked.length} more could not be ranked under this objective.` : "")) : null,
+    inel.length ? h("details", { "data-list": "ineligible" }, h("summary", {}, `Not recommended (${inel.length}): ineligible rows and why`),
+      h("p", { class: "sub" }, "Each of these would show a profit on its strategy page but fails a check; the reasons are the checks' own."), leftOut(inel, "best-ineligible", "Trades not recommended, with the reasons")) : null,
+    needs.length ? h("details", { "data-list": "needs_recipe" }, h("summary", {}, `Needs a recipe (${needs.length})`),
+      table([{ key: "name", label: "Craft", render: (r) => r.name || r.id },
+        { key: "profit", label: "Expected profit*", num: true, render: (r) => money(r.profit) },
+        { key: "score_if_learned", label: "Score if learned*", num: true, render: (r) => r.score_if_learned == null ? h("span", { class: "muted" }, "n/a") : scoreFigure(r.score_if_learned, unit) },
+        { key: "cost", label: "Spend", num: true, render: (r) => money(r.cost) }], needs, { id: "best-needs", caption: "Crafts whose recipe none of your characters knows", limit: 100 })) : null,
+    Object.keys(d.errors || {}).length ? h("div", { class: "flag sev-warn ws-normal" }, "Left out (an error): " + Object.entries(d.errors).map(([k, e]) => `${k}: ${e}`).join("; ")) : null,
+    noteLines(d.notes)];
+}
+function bestActionsPanel() {
+  const body = h("div", {}, loading("Ranking the best actions…"));
+  const sel = (opts, label) => h("select", { "aria-label": label }, opts.map(([v, t]) => h("option", { value: v }, t)));
+  const risk = sel(OPP_RISK, "Risk"), objective = sel(OPP_OBJECTIVE, "Objective");
+  risk.value = "balanced"; objective.value = "gold_per_day";
+  const gold = h("input", { type: "text", class: "w-90", placeholder: "e.g. 500g", value: store.get("opp.capital", ""), "aria-label": "Your gold" });
+  const goldField = field("My gold", gold, "Only used when the app has no gold snapshot from the addon: the capital checks run against this amount. Kept in this browser.");
+  let seq = 0;
+  async function load() {
+    const my = ++seq;
+    body.replaceChildren(loading("Ranking the best actions…"));
+    try {
+      const entered = gold.value.trim() && !moneyUnreadable(gold.value) ? parseMoney(gold.value) : null;
+      const d = await api("/api/opportunities/best?" + mq("&n=5" + (entered != null ? "&capital=" + entered : "")));
+      if (my !== seq) return;
+      const p = d.prefs || {};
+      if (p.risk) risk.value = p.risk;
+      if (p.objective) objective.value = p.objective;
+      goldField.classList.toggle("is-hidden", !((d.capital || {}).copper == null || entered != null));
+      let why = null;
+      if (!(d.actions || []).length && (d.unranked || []).length) {
+        // the reason each row can't be ranked is on the board's rows (score_parts.unranked)
+        try {
+          const b = await api("/api/opportunities?" + mq("&rank=score&objective=" + encodeURIComponent(p.objective || objective.value)));
+          const ids = new Set(d.unranked), by = new Map();
+          for (const r of b.rows || []) { const t = ids.has(r.id) && r.score_parts && r.score_parts.unranked; if (t) by.set(t, (by.get(t) || 0) + 1); }
+          why = [...by].map(([reason, n]) => ({ reason, n }));
+        } catch { /* the payload's own empty_reason stays */ }
+        if (my !== seq) return;
+      }
+      body.replaceChildren(...bestActionsView(d, why));
+    } catch (e) { if (my === seq) body.replaceChildren(...retryBox(e, load)); }
+  }
+  const savePref = (el, key, what) => el.addEventListener("change", () => {
+    const prev = el.dataset.saved || null;
+    saveControl(() => post("/api/settings", { [key]: el.value }), { what, ok: () => { el.dataset.saved = el.value; toast("Saved."); load(); },
+      set: (v) => { if (v) el.value = v; }, prev, reload: async () => (await api("/api/settings"))[key] });
+  });
+  savePref(risk, "opp.risk", "risk preference"); savePref(objective, "opp.objective", "objective");
+  gold.addEventListener("change", () => {
+    const v = gold.value.trim();
+    if (moneyUnreadable(v)) { toast("Couldn't read " + v + ": enter an amount like 500g"); gold.value = store.get("opp.capital", ""); return; }
+    store.set("opp.capital", v); load();
+  });
+  if (state.market) load(); else body.replaceChildren(noMarket());
+  return panel(["Best actions", estTag("estimates"), info("The trades you can do now that score best after your risk setting: expected profit, less a haircut for the worst likely outcome, per day (or per gold tied up, or per hour), scaled by how good the data is. Each row gives the reason for its place and when to walk away. Estimates for ranking: never a target or a guaranteed profit.")],
+    { class: "best-actions" },
+    filterBar(field("Risk", risk, "How much of the gap between the expected and the worst likely profit is taken off. Saved in your settings."),
+      field("Rank by", objective, "What the score is measured in. Saved in your settings."), goldField), body);
+}
+
 route("vendorflips", "Vendor Flips", async () => {
   if (!state.market) return noMarket();
   const d = await api("/api/vendor-flips?" + mq());
@@ -5632,7 +6024,7 @@ route("vendorflips", "Vendor Flips", async () => {
         { key: "cart", label: "", render: (r) => Cart.button({ group: "vendor_ah", id: r.item_id, name: r.name, q: r.suggest_units || 1, max: r.vendor_price, from: "vendor", to: houseOf(state.market), sell: r.ah_value }) }],
         d.vendor_to_ah, { id: "fromvendor", trust: true, sort: { key: "profit_per_day", asc: false }, empty: "No vendor item currently sells on the AH for more than it costs." }),
       (d.vendor_to_ah_skipped || []).length ? h("div", { class: "sub" }, "Skipped: " + d.vendor_to_ah_skipped.map((r) => `${r.reason} (${r.count})`).join(" · ")) : null,
-      h("p", { class: "note" }, "Sells/day: estimated units sold per day (bought out of stacks, or gone before they could expire, weighted for cancels). Profit/day assumes you get 25% of those sales (or your measured share where known).")),
+      h("p", { class: "note" }, "Sells/day: estimated units sold per day (bought out of stacks, or gone before they could expire, weighted for cancels). Profit/day assumes you get your share of sales (measured from your own auctions where known; otherwise assumed from the number of competing listings, 25% at most) of those sales.")),
     h("p", { class: "note" }, d.notes.join(" · ")));
 });
 
@@ -5721,6 +6113,75 @@ function dbHealthCard() {
   load();
   return card(["Database health", info("How the database file is doing, and three upkeep actions. Compact (the card above) is the one that returns empty space to the disk.")], body);
 }
+// Settings: the shared data pipeline's health (GET /api/pipeline/health). "unknown" is drawn as unknown
+// (neutral, with what is not known), never as healthy.
+const PIPE_STATUS = { healthy: ["pill st ok", "healthy"], degraded: ["pill st warn", "degraded"], failing: ["pill st bad", "failing"],
+  unknown: ["pill st", "unknown"], off: ["pill", "off"] };
+const pipeStrip = (pairs) => { const el = statStrip(pairs); el.classList.add("wide"); return el; };
+function pipelineHealthView(d) {
+  const [cls, word] = PIPE_STATUS[d.status] || PIPE_STATUS.unknown;
+  const hrs = (ms) => ms == null ? null : (Math.round(ms / 360000) / 10) + " h";
+  const when = (ms) => ms ? h("span", { title: new Date(ms).toLocaleString() }, age(ms)) : null;
+  const sync = d.sync || {}, fetch1 = d.fetch || {}, fr = d.freshness || {}, cov = d.coverage_24h, integ = d.integrity || {}, imp = d.import || {}, rec = d.recovery || {}, man = d.manifest || {}, par = d.parity || {}, miss = d.missing || {}, hist = d.history || {};
+  const reasons = d.reasons || [];
+  const banner = d.status === "healthy" ? h("div", { class: "health-ok" }, "The shared data pipeline is healthy: nothing needs doing.")
+    : d.status === "off" ? h("div", { class: "health-unknown" }, reasons.length ? reasons.join("; ") : "Shared data is switched off.")
+      : h("ul", { class: "health-advice" + (d.status === "failing" ? " bad" : d.status === "unknown" ? " unknown" : ""), "aria-label": "Reasons" },
+        (reasons.length ? reasons : ["No reason given."]).map((r) => h("li", {}, r)));
+  const failRows = [...(integ.open || []).map((x) => ({ ...x, _what: "integrity check failed" })), ...(integ.open_transport || []).map((x) => ({ ...x, _what: "download failed" }))];
+  const houseRows = (d.houses || []).flatMap((hs) => Object.entries(hs.scopes || {}).map(([scope, s]) => ({ ...s, scope, house: hs.name || "house " + hs.house_id, house_id: hs.house_id, used: hs.imported_by_this_app })));
+  const COV = { hourly: ["pill st ok", "hourly"], gaps: ["pill st warn", "gaps"], broken: ["pill st bad", "broken"], none: ["pill st bad", "none"] };
+  return [
+    h("div", { class: "row gap-8 wrap ai-c mb-8" }, h("span", { class: cls, "data-pipeline": d.status || "unknown", title: "Status of the shared data pipeline" }, word),
+      h("span", { class: "sub m-0" }, d.repo ? `Data repo ${d.repo}` : "No data repo set", d.enabled === false ? " · shared data off" : "", d.checked_at ? [" · checked ", age(d.checked_at)] : null)),
+    banner,
+    (d.unknown || []).length ? h("p", { class: "sub", "data-unknown": "1" }, "Not known: " + d.unknown.map((u) => String(u).replace(/[._]/g, " ")).join(", ") + ". These are not counted as fine.") : null,
+    pipeStrip([
+      ["Last good fetch", fetch1.last_success_at ? when(fetch1.last_success_at) : null, fetch1.source ? "From the " + fetch1.source : "When the data repo last got data from Blizzard: not known yet"],
+      ["Last check", sync.at ? [when(sync.at), " ", h("span", { class: "pill" + (sync.state === "error" ? " bad" : sync.state === "ok" ? " ok" : "") }, sync.state || "unknown")] : (sync.state === "never" ? noData("This app has not checked the data repo yet", "never") : null), sync.error || "When this app last looked at the data repo"],
+      ["Newest snapshot", fr.newest_snapshot_at ? [when(fr.newest_snapshot_at), ...(fr.state && fr.state !== "unknown" ? [" ", h("span", { class: "pill" + (fr.state === "fresh" ? " ok" : fr.state === "dead" ? " bad" : " warn") }, fr.state)] : [])] : null, "The newest snapshot the data repo lists"],
+      ["Coverage 24 h", cov ? `${cov.scopes_hourly} of ${cov.scopes_hourly + cov.scopes_with_gaps + cov.scopes_broken + cov.scopes_without} hourly` : null, cov ? "House scopes this app imports with a snapshot every hour of the last 24" : "Not known until a manifest has been read"],
+      ["Largest gap 24 h", cov ? hrs(cov.largest_gap_ms) : null, "The longest stretch without a snapshot; demand can't be measured across more than 12 h"],
+      ["Import", imp.state && imp.state !== "unknown" ? [imp.state, ...(imp.at ? [" · ", when(imp.at)] : [])] : null, "The last import of shared data into this database"],
+      ["Integrity", `${(integ.open || []).length} open`, `Files that failed their checksum or format check: ${integ.recovered ?? 0} recovered, ${integ.expired ?? 0} lost`],
+      ["Manifest", man.validation && man.validation !== "unknown" ? String(man.validation).replace(/_/g, " ") : null, man.reason || "Whether the data repo's manifest was read and is valid"],
+      ["Classifier", par.demand_classifier && par.demand_classifier !== "unknown" ? par.demand_classifier : null, "Whether this app and the data repo use the same sales classifier"]]),
+    cov ? h("div", { class: "sub", "data-coverage": "1" }, `Snapshot coverage, last 24 h: ${cov.scopes_hourly} hourly, ${cov.scopes_with_gaps} with gaps, ${cov.scopes_broken} broken, ${cov.scopes_without} with none (house scopes this app imports: ${cov.houses_imported} of ${cov.houses_listed} houses).`) : null,
+    sync.error ? h("div", { class: "flag sev-warn ws-normal" }, "Last check failed: " + sync.error) : null,
+    (miss.houses || []).length || (miss.scopes || []).length ? h("div", { class: "flag sev-warn ws-normal", "data-missing": "1" },
+      (miss.houses || []).length ? `Houses with no snapshot: ${miss.houses.join(", ")}. ` : "",
+      (miss.scopes || []).length ? `Missing scopes: ${miss.scopes.map((x) => `house ${x.house_id} ${x.scope}`).join(", ")}.` : "") : null,
+    failRows.length ? [h("h4", {}, `Open failures (${failRows.length})`),
+      table([{ key: "path", label: "File", render: (r) => h("span", { class: "sql", title: r.path }, shortText(r.path, 60)) }, { key: "_what", label: "Problem" },
+        { key: "reason", label: "Reason", render: (r) => h("span", { class: "ws-normal" }, r.reason || "") }, { key: "count", label: "Times", num: true },
+        { key: "last_at", label: "Last", render: (r) => r.last_at ? age(r.last_at) : "" }], failRows, { id: "pipe-fail", caption: "Shared data files that failed" })] : null,
+    h("div", { class: "sub", "data-recovery": "1" }, `Recovery: ${String(rec.state || "unknown").replace(/_/g, " ")}`
+      + (rec.open_failures != null ? ` · ${rec.open_failures} open, ${rec.recovered ?? 0} recovered, ${rec.lost ?? 0} lost` : "") + (rec.last_recovered_at ? ` · last recovered ${age(rec.last_recovered_at)}` : "") + (rec.how ? `. ${rec.how}.` : ".")),
+    hist.state ? h("div", { class: "sub" }, `Daily history: ${hist.state}` + (hist.days_published != null ? ` · ${hist.days_published} day(s) published` : "")
+      + ((hist.gaps || []).length ? ` · missing days on ${hist.gaps.length} house(s)` : "") + ((hist.not_imported || []).length ? ` · not imported yet on ${hist.not_imported.length} house(s)` : "") + ".") : null,
+    houseRows.length ? h("details", {}, h("summary", {}, `Coverage by house and scope (${houseRows.length})`),
+      table([{ key: "house", label: "House" }, { key: "scope", label: "Scope" },
+        { key: "coverage", label: "Coverage 24 h", render: (r) => { const [c, w] = COV[r.coverage] || ["pill", r.coverage || "unknown"]; return h("span", { class: c }, w); } },
+        { key: "hours_with_snapshot", label: "Hours with a snapshot", num: true, render: (r) => r.hours_with_snapshot ?? "n/a" },
+        { key: "largest_gap_ms", label: "Largest gap", num: true, render: (r) => hrs(r.largest_gap_ms) ?? "n/a" },
+        { key: "last_fetch_ok_at", label: "Last fetch ok", render: (r) => r.last_fetch_ok_at ? h("span", { title: r.last_fetch_ok_basis || null }, age(r.last_fetch_ok_at)) : h("span", { class: "muted" }, "unknown") },
+        { key: "not_imported", label: "Not imported", num: true, render: (r) => r.used ? (r.not_imported ?? "n/a") : h("span", { class: "muted", title: "A house none of your markets uses" }, "not used") },
+        { key: "last_error", label: "Last error", render: (r) => h("span", { class: "ws-normal" }, r.last_error || "") }],
+        houseRows, { id: "pipe-houses", caption: "Snapshot coverage for each house and scope" })) : null,
+    (d.thresholds || {}).basis ? h("p", { class: "note" }, "Basis: " + d.thresholds.basis + ".") : null];
+}
+function pipelineHealthCard() {
+  const body = h("div", {}, loading("Checking the shared data pipeline…"));
+  const load = async () => {
+    body.replaceChildren(loading("Checking the shared data pipeline…"));
+    try { body.replaceChildren(...pipelineHealthView(await apiFetch("/api/pipeline/health?" + mq())),
+      h("div", { class: "row gap-8 mt-10" }, h("button", { type: "button", onclick: load, title: "Read the pipeline's state again" }, "Check again"))); }
+    catch (e) { body.replaceChildren(...retryBox(e, load)); }
+  };
+  load();
+  return card(["Shared data pipeline", info("How the shared data reaches this app: the data repo's last successful fetch from Blizzard, how complete the last 24 hours of snapshots are, what is missing, and files that failed a check and whether they were recovered. Unknown means not known, not fine.")], body);
+}
+
 function dbCompactCard() {
   const body = h("div", {}, "Checking…");
   const mb = (n) => n == null ? "?" : n >= 1000 ? (n / 1000).toFixed(1) + " GB" : n + " MB";
@@ -5813,7 +6274,7 @@ route("myauctions", "My Auctions", async () => {
       { key: "cost_each", label: "Paid each", num: true, render: (r) => money(r.cost_each) },
       { key: "expected_profit", label: "Profit (sold: actual · active: expected)", num: true, render: (r) => r.expected_profit == null ? "" : h("span", { class: r.expected_profit >= 0 ? "up" : "down" }, money(r.expected_profit), r.status === "sold" ? actTag() : estTag("est")) },
       { key: "deposit_risk", label: "Deposit*", num: true, tip: "Expected deposit cost: this listing's deposit is lost if it expires, and each relist pays another (taken off Expected profit)", sortVal: (r) => r.deposit_risk && r.deposit_risk.known ? r.deposit_risk.cost : -1, render: (r) => r.status === "sold" ? "" : depositCell(r.deposit_risk) },
-      { key: "days_to_sell", label: "Days to sell", num: true, tip: "Units listed cheaper plus yours, at a quarter of the low end of estimated sales" },
+      { key: "days_to_sell", label: "Days to sell", num: true, tip: "Units listed cheaper plus yours, at your share of the low end of estimated sales (measured, else assumed from the competing listings, 25% at most)" },
       { key: "seen_at", label: "Seen", render: (r) => age(r.seen_at) }],
       rows, { id: "myauctions", trust: { of: (r) => r.status === "sold" ? { why: "Sold: the amount is what your auction mail says came in." } : {} }, sort: { key: "undercut", asc: true } }));
   }
@@ -6116,7 +6577,7 @@ route("myitems", "My Items", async () => {
       { key: "days_to_sell", label: "Days to sell*", num: true, render: (r) => r.days_to_sell ?? "" },
       { key: "where", label: "Where", sortVal: (r) => Object.keys(r.where).length, render: (r) => h("span", { class: "pii" }, Object.entries(r.where).map(([k, v]) => `${k}: ${v}`).join(" · ")) }],
       d.items, { id: "myitems", trust: true, sort: { key: "value", asc: false }, empty: "Nothing recorded yet. The addon records bags at login/logout, the bank when you open it and your auctions when you open the AH." }),
-    h("p", { class: "note" }, "* Days to sell the quantity you hold, assuming you capture 25% of estimated demand (or your measured share; the estimate counts cancellations as sales, so it's optimistic)."));
+    h("p", { class: "note" }, "* Days to sell the quantity you hold, assuming you capture your share of sales (measured from your own auctions where known; otherwise assumed from the number of competing listings, 25% at most) of estimated demand (the estimate counts cancellations as sales, so it's optimistic)."));
 });
 
 // ── Inventory health: days of cover, aged stock, return per strategy ─────────
@@ -6932,7 +7393,7 @@ function dataSourcesCard(st) {
 function houseCard(st) {
   const hm = st.house_match;
   const rows = ((hm && hm.report) || []).flatMap((e) => (e.candidates || [{ house: "—", overlap: null }]).map((c) => ({ market: e.market, result: e.result, ...c })));
-  return card(["Blizzard houses", info("Blizzard's API numbers its 15 houses without saying which realm type they belong to. Gold Intel compares each house's listings with your own in-game scan from around the same time; a clear match is merged into your market automatically.")],
+  return card(["Blizzard houses", info("Blizzard's API numbers its 15 houses without saying which realm type they belong to. Gold Intel compares each house's listings with your own in-game scan from around the same time; a match is merged into your market only after three independent scans on two days agree (or you confirm it), is recorded, and can be undone.")],
     hm ? table([{ key: "market", label: "Your market" }, { key: "house", label: "Blizzard house" },
       { key: "overlap", label: "Shared listings", num: true, render: (r) => r.overlap === null ? "n/a" : pct(r.overlap) },
       { key: "result", label: "Result" }], rows, { id: "houses" })
@@ -7013,6 +7474,7 @@ route("settings", "Settings & Data", async () => {
       card("Addon diagnostics", table([{ key: "check_name", label: "Feature" }, { key: "ok", label: "Status", render: (r) => r.ok ? h("span", { class: "pill ok" }, "available")
         : (String(r.detail || "").startsWith("optional") ? h("span", { class: "pill", title: "Older API used only as a fallback; not needed on this client" }, "fallback not needed") : h("span", { class: "pill bad" }, "unavailable")) }, { key: "detail", label: "Missing" }, { key: "client_build", label: "Client" }], st.diagnostics, { id: "diag", empty: "Import an addon export to see which game APIs your client supports." }))),
     dbHealthCard(),
+    pipelineHealthCard(),
     h("div", { class: "grid g2" },
       dbCompactCard(), backupsCard(),
       card("Data quality", table([{ key: "kind", label: "Issue" }, { key: "n", label: "Count", num: true }], st.quality_issues, { id: "dq", empty: "No data-quality issues recorded." }),

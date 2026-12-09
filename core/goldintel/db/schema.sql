@@ -999,3 +999,51 @@ CREATE TABLE IF NOT EXISTS db_slow_query (
     last_at    INTEGER NOT NULL,
     where_json TEXT NOT NULL
 ) STRICT;
+
+-- Blizzard house mapping (sources/house_match.py, sources/house_merge.py; docs/HOUSE_MAPPING.md): the audit trail.
+-- One row per evidence observation (kind 'evidence': one of your complete in-game scans compared with one
+-- Blizzard house's snapshot taken within the window) and per decision (promote | demote: automatic; confirm |
+-- undo: yours; reject: supporting evidence voided by a contradiction). house = the Blizzard alias
+-- ('us:house:113'), market_id = your market. Numbers are NULL on decision rows; detail = JSON (the rule's numbers
+-- for a decision, what the merge moved). Never rewritten. Migration 19.
+CREATE TABLE IF NOT EXISTS house_audit (
+    audit_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    at           INTEGER NOT NULL,                -- ms, when recorded
+    kind         TEXT NOT NULL CHECK (kind IN ('evidence','promote','demote','confirm','undo','reject')),
+    actor        TEXT NOT NULL CHECK (actor IN ('auto','user')),
+    rule_version INTEGER NOT NULL,
+    house        TEXT NOT NULL,
+    market_id    TEXT NOT NULL,
+    scan_at      INTEGER,                         -- your scan (ms)
+    snapshot_at  INTEGER,                         -- the Blizzard snapshot compared with it
+    mine         INTEGER,                         -- listings in your scan
+    theirs       INTEGER,                         -- listings in the snapshot
+    shared       INTEGER,                         -- listings in both (multiset of item, quantity, unit price)
+    overlap      REAL,                            -- shared / the smaller of the two
+    rank         INTEGER,                         -- 1 = the best candidate for that scan
+    candidates   INTEGER,                         -- houses compared for that scan
+    runner_up    TEXT,                            -- the best other house (NULL: none was compared)
+    runner_up_overlap REAL,
+    margin       REAL,                            -- overlap / runner-up's overlap (NULL without a runner-up)
+    own_checked  INTEGER,                         -- your own auctions active at the scan (auction ids)
+    own_found    INTEGER,                         -- ... found in this house's snapshot with the same item and price
+    own_elsewhere INTEGER,                        -- ... found in another compared house's snapshot
+    verdict      TEXT,                            -- support | unopposed | ambiguous | weak | contradict
+    detail       TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS ix_house_audit_pair ON house_audit (house, market_id, kind, at);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_house_audit_evidence ON house_audit (market_id, house, scan_at) WHERE kind='evidence';
+
+-- Rows a house merge replaced or left out (sources/house_merge.py), kept so the merge can be undone exactly:
+-- audit_id = the promote/confirm decision, side = whose row it was, op = what happened to it (moved | dropped:
+-- the house's; kept | replaced: your market's), row_json = the whole row (BLOBs as {"__b": hex}). Removed by
+-- the undo that restores them. Migration 19.
+CREATE TABLE IF NOT EXISTS house_merge_backup (
+    backup_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    audit_id  INTEGER NOT NULL,
+    tbl       TEXT NOT NULL,
+    side      TEXT NOT NULL CHECK (side IN ('house','target')),
+    op        TEXT NOT NULL CHECK (op IN ('moved','dropped','kept','replaced')),
+    row_json  TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS ix_house_merge_backup_audit ON house_merge_backup (audit_id, tbl);

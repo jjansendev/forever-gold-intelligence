@@ -214,6 +214,13 @@ CASES = [
     ("GET", "/api/opportunities", {**M, "risk": "reckless"}, None, 400, None),
     ("GET", "/api/opportunities/best", M, None, 200, lambda r, e: isinstance(r["actions"], list) and "prefs" in r),
     ("GET", "/api/opportunities/best", {**M, "n": 99}, None, 400, None),
+    ("GET", "/api/farming/realised", {**M, "session": 999999}, None, 404, None),
+    ("GET", "/api/farming/realised", M, None, 400, None),
+    ("GET", "/api/houses", None, None, 200, lambda r, e: r["rule_version"] >= 1 and isinstance(r["houses"], list)),
+    ("POST", "/api/houses/confirm", None, {}, 400, None),
+    ("POST", "/api/houses/confirm", None, {"house": "nonsense", "market": "x"}, 400, None),
+    ("POST", "/api/houses/undo", None, {}, 400, None),
+    ("POST", "/api/houses/undo", None, {"house": "us:house:999"}, 200, lambda r, e: r["applied"] is False),
     ("GET", "/api/pipeline/health", None, None, 200,
      lambda r, e: r["status"] in ("healthy", "unknown", "degraded", "failing", "off") and "reasons" in r and "unknown" in r),
     ("GET", "/api/track-record", {}, None, 200, lambda r, e: isinstance(r["strategies"], list)),
@@ -503,7 +510,10 @@ def test_every_route_has_a_case(sample):
     allowed = {"POST ^/api/app-update/install$", "POST ^/api/backups/restore$", "GET ^/api/guides/check$",
                "POST ^/api/guides/link$", "POST ^/api/secrets$", "POST ^/api/import/savedvariables$",
                "POST ^/api/advisor/chat$",
-               "GET ^/api/advisor/stream$"}       # needs a job a POST started: test_api_advisor covers it
+               "GET ^/api/advisor/stream$",       # needs a job a POST started: test_api_advisor covers it
+               # success needs a recorded farming session / a real house with evidence: covered by
+               # test_gph_attribution*.py and test_house_merge.py at the service level
+               "GET ^/api/farming/realised$", "POST ^/api/houses/confirm$"}
     assert not [r for r in no_success if r not in allowed], no_success
 
 

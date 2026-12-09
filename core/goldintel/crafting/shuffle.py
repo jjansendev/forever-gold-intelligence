@@ -17,6 +17,11 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 MAX_DEPTH = 3
+# What a disenchant step's yields rest on. The engine only gets (material, units per disenchant) pairs from its
+# caller, so it cannot tell "your rates" from the table: the label states the weakest case.
+DISENCHANT_BASIS = ("disenchant yields are typical rates (player-reported or a Classic-era table, blended with your "
+                    "own where you have them): not verified for WoW: Forever; an average over many disenchants")
+VALUE_BASIS = "AH sales are valued after the AH cut; vendor sales at the vendor price; per unit of the start item"
 DE_CLASSES = (2, 4)            # weapons, armour
 DE_QUALITIES = (2, 3, 4)       # uncommon, rare, epic
 
@@ -91,15 +96,18 @@ class ShuffleEngine:
             sub = path | {item}
             mats = self.de(item) if self.can_de else None
             if mats:
-                kids, total = [], 0.0
+                kids, total, unpriced = [], 0.0, []
                 for mat, per in mats:
                     o = self.out(mat, depth - 1, sub)
                     if o is None:
+                        unpriced.append(mat)       # no way to sell it: unknown, NOT worth 0; left out and listed
                         continue
                     kids.append(Plan(o.kind, mat, o.value, {**o.detail, "qty": per}, o.children))
                     total += per * o.value
                 if kids:
-                    consider(Plan("disenchant", item, total, {"materials": [(m, q) for m, q in mats]}, kids))
+                    consider(Plan("disenchant", item, total,
+                                  {"materials": [(m, q) for m, q in mats], "unpriced_materials": unpriced,
+                                   "yield_basis": DISENCHANT_BASIS}, kids))
             for r in self.uses.get(item, []):
                 consider(self._craft_use(r, item, depth, sub))
         if not path:
@@ -183,7 +191,14 @@ class ShuffleEngine:
                           "profit_per_unit": round(profit, 1), "roi": round(profit / spend, 4),
                           "steps": _count_steps(best), "professions": sorted(_professions(best)),
                           "needs_enchanting": _has(best, "disenchant"), "sells": sells,
-                          "uses_disenchant_data": _has(best, "disenchant")})
+                          "uses_disenchant_data": _has(best, "disenchant"),
+                          # labels (additive): what the numbers rest on, and what was left out as unknown
+                          "value_basis": VALUE_BASIS, "cut": self.cut, "estimate": True,
+                          "disenchant_basis": DISENCHANT_BASIS if _has(best, "disenchant") else None,
+                          "unpriced_materials": sorted({m for x in _walk(best) if x.kind == "disenchant"
+                                                        for m in x.detail.get("unpriced_materials") or []}),
+                          "profit_is_lower_bound": any(x.detail.get("unpriced_materials") for x in _walk(best)
+                                                       if x.kind == "disenchant")})
         # The same chain shows up once per reagent you could "start" from; keep one row per chain,
         # starting from the input you spend the most on.
         by_sig: dict[tuple, dict] = {}

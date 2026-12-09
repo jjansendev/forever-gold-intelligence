@@ -145,6 +145,10 @@ class App:
         r("GET", r"/api/opportunities", self.opportunities)
         r("GET", r"/api/opportunities/best", self.opportunities_best)
         r("GET", r"/api/pipeline/health", self.pipeline_health)
+        r("GET", r"/api/farming/realised", self.farming_realised)
+        r("GET", r"/api/houses", self.houses_list)
+        r("POST", r"/api/houses/confirm", self.houses_confirm)
+        r("POST", r"/api/houses/undo", self.houses_undo)
         r("GET", r"/api/track-record", self.track_record)
         r("GET", r"/api/craft-plan", self.craft_plan)
         r("POST", r"/api/craft-plan", self.craft_plan_save)
@@ -720,6 +724,51 @@ class App:
                 "boot": App.BOOT,          # changes when the app restarts (e.g. after an update): the page reloads
                 "app_update_state": _update_state(),   # the header's update wheel (update/progress.py)
                 "app_version": app_version(), "addon_version": addon_version()}   # one source: the TOC (GI-083)          # changes when the app restarts (e.g. after an update): the page reloads
+
+    def farming_realised(self, s, q, b):
+        """The audit of one farming session's realised income (farming/attribution.py): every attributed sale with
+        its source mail, the rule that matched it, and the theoretical / realised / projected figures kept apart."""
+        sid = _int(q, "session")
+        if sid is None:
+            raise ApiError(400, "session is required")
+        try:
+            out = s.farming_realised(self.market(s, q, False), sid)
+        except (ValueError, KeyError, LookupError) as e:
+            raise ApiError(404, str(e) or "unknown session") from None
+        if out is None:
+            raise ApiError(404, "unknown session")
+        return out
+
+    def houses_list(self, s, q, b):
+        """Blizzard houses and the evidence for mapping each to one of your markets (sources/house_match.py):
+        best and runner-up candidate, status, what evidence is still missing, and the audit trail."""
+        from ..sources import house_match as hm
+        return {"rule_version": hm.RULE_VERSION, "rules": hm.RULES, "houses": hm.houses(s.repo),
+                "audit": hm.audit_trail(s.repo, limit=100)}
+
+    def _house_change(self, s, b, fn_name: str, need_market: bool):
+        from ..sources import house_match as hm
+        d = _json(b) if b else {}
+        if not isinstance(d, dict) or not d.get("house") or (need_market and not d.get("market")):
+            raise ApiError(400, "house and market are required" if need_market else "house is required")
+        args = [str(d["house"])] + ([str(d["market"])] if need_market else [])
+        fn = getattr(hm, fn_name)
+        try:
+            if d.get("yes") is True:                 # the change itself: one writer at a time
+                with self.write_lock:
+                    return fn(s.repo, *args, yes=True)
+            return fn(s.repo, *args)                 # the plan only: nothing is written
+        except ValueError as e:
+            raise ApiError(400, str(e)) from None
+
+    def houses_confirm(self, s, q, b):
+        """Confirm a house -> market mapping by hand. Without "yes": true the answer is the plan (what would move);
+        with it the merge runs in one transaction, is recorded in the audit trail and can be undone."""
+        return self._house_change(s, b, "confirm", True)
+
+    def houses_undo(self, s, q, b):
+        """Undo a house mapping (restores the rows backed up at the merge). Without "yes": true: the plan only."""
+        return self._house_change(s, b, "undo", False)
 
     def pipeline_health(self, s, q, b):
         """Shared data pipeline health (sources/pipeline_health.py): last successful fetch, snapshot coverage,

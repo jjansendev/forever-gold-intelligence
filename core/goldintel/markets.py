@@ -6,7 +6,11 @@ in-client check C-22), the addon's own data is filed under forever.{region}.{rul
 (the faction stays the last part, so code reading the house from the id keeps working). Sources disagree on what a market is
 (Blizzard exposes house ids; auctionhouse.fyi uses ruleset x faction), and the Blizzard
 house-id -> ruleset/faction mapping is UNVERIFIED (see RISKS.md R2). Unverified identities
-are stored as *provisional* markets and are never merged silently.
+are stored as *provisional* markets and are never merged silently: a house is filed under one of
+your markets only after the evidence rules of sources/house_match.py are met (or you confirm it), every
+step is written to the audit trail (house_audit) and the merge can be undone (sources/house_merge.py;
+docs/HOUSE_MAPPING.md). The house's *name* (Alliance / Horde / Blackwater Auction House) gives the
+faction type and is used as a constraint; it never says which ruleset the house belongs to.
 """
 from __future__ import annotations
 
@@ -79,6 +83,36 @@ def provisional_blizzard_house(region: str, house_id: int, house_name: str | Non
         region=region, ruleset=None, faction=faction, house_type=house_type,
         provisional=True, note=f"Blizzard house {house_id} {house_name or ''}".strip(),
     )
+
+
+HOUSE_ALIAS_SOURCE = "blizzard"                 # market_alias.source of a Blizzard house id
+_HOUSE_MARKET = re.compile(r"^forever\.([a-z]{2})\.house-(\d+)$")
+_HOUSE_ALIAS = re.compile(r"^([a-z]{2}):house:(\d+)$")
+
+
+def blizzard_house_alias(region: str, house_id: int) -> str:
+    """market_alias.external_id of a Blizzard house: 'us:house:113' (the key that survives a merge)."""
+    return f"{region.lower()}:house:{int(house_id)}"
+
+
+def parse_blizzard_house(ref: str, default_region: str | None = None) -> tuple[str, int]:
+    """(region, house id) from 'us:house:113', 'forever.us.house-113' or, with a default region, '113'."""
+    s = str(ref or "").strip().lower()
+    m = _HOUSE_ALIAS.match(s) or _HOUSE_MARKET.match(s)
+    if m and m.group(1) in REGIONS:
+        return m.group(1), int(m.group(2))
+    if s.isdigit() and default_region and default_region.lower() in REGIONS:
+        return default_region.lower(), int(s)
+    raise ValueError(f"not a Blizzard house: {ref!r} (use us:house:113 or forever.us.house-113)")
+
+
+def house_faction_consistent(house: Market, target: Market) -> bool | None:
+    """Does the house's name-derived faction type fit the target market? True / False, or None when the
+    house's name gave no faction (unknown: no constraint can be checked). Same faction is necessary for a
+    mapping, never sufficient: five houses per region share each faction type."""
+    if house.faction is None:
+        return None
+    return house.region == target.region and house.faction == target.faction
 
 
 def parse_ahfyi_market(external_id: str) -> Market:

@@ -85,9 +85,69 @@ class FlipOpportunity:
     cheaper_units: int = 0             # units listed below the resale price you wait behind (GI-046)
     horizon_days: float | None = None  # the days of demand the quantity was sized on
     tiers: list | None = None          # [(unit price, qty)] bought, cheapest first (capital allocation, GB-063)
+    # ── days-to-sell basis (GF-04, market/selling.undercut_rate) ──
+    days_basis: str | None = None      # "fixed_queue" (nobody posts under you: assumed) | "undercut_adjusted"
+    days_fixed_queue: float | None = None   # the days without the undercut adjustment
+    undercut_per_day: float | None = None   # units/day newly posted below the cheapest price (observed; None = unknown)
+    caveats: list | None = None        # [{"code", "text", ...}]: undercut_unmodelled, undercut_saturated, impact_unmodelled
+    # ── cost of the capital while it is tied up (opportunity_cost below). NOT taken off expected_net_profit. ──
+    opportunity_cost: int | None = None            # None = unknown: no justified rate (see opportunity_cost_basis)
+    opportunity_cost_basis: str = ("not estimated: no realised return of your own to measure it against "
+                                   "(no arbitrary rate is assumed)")
+    profit_after_opportunity_cost: int | None = None
 
     def to_dict(self) -> dict:
         return self.__dict__.copy()
+
+
+# ── opportunity cost of capital ────────────────────────────────────────────
+MIN_REALISED_FLIPS = 10        # realised flips before your own return per gold-day is used as a rate
+MIN_HOLD_DAYS = 0.1            # the tracker's resolution (days_held is rounded to 0.1): no division by 0
+NO_RATE = "not estimated: no realised return of your own to measure it against (no arbitrary rate is assumed)"
+
+
+def realised_capital_rate(flips: list[dict], min_flips: int = MIN_REALISED_FLIPS) -> dict:
+    """Your own realised return per copper per day, from the flip tracker's realised flips
+    (flipping/tracker.track(...)["flips"]: cost, profit, days_held; observed from your auction mail):
+
+        rate = total profit / sum(cost x days held)
+
+    -> {"rate_per_day" (None when not derivable), "n", "basis" | "reason", "source"}. None when there are fewer
+    than `min_flips` realised flips, or when they lost money overall (a negative rate would turn holding into
+    a gain). Calculated from observed sales; it is NOT a market rate and no default is ever substituted."""
+    usable = [f for f in flips or [] if f.get("cost") and f.get("profit") is not None and f.get("days_held") is not None]
+    n = len(usable)
+    if n < min_flips:
+        return {"rate_per_day": None, "n": n, "source": None,
+                "reason": f"only {n} realised flip(s) of yours ({min_flips} needed to measure your return per gold-day)"}
+    gold_days = sum(f["cost"] * max(float(f["days_held"]), MIN_HOLD_DAYS) for f in usable)
+    profit = sum(f["profit"] for f in usable)
+    if gold_days <= 0 or profit <= 0:
+        return {"rate_per_day": None, "n": n, "source": None,
+                "reason": f"your {n} realised flips made no profit overall: no positive alternative return to charge"}
+    rate = profit / gold_days
+    return {"rate_per_day": rate, "n": n, "source": "your realised flips", "estimate": True,
+            "basis": (f"your {n} realised flips earned {profit}c on {round(gold_days)} copper-days of capital: "
+                      f"{rate:.2%} a day")}
+
+
+def opportunity_cost(capital: int | None, days: float | None, capital_rate: dict | None) -> dict:
+    """What `capital` copper would have earned elsewhere over `days`, at YOUR realised return per gold-day
+    (realised_capital_rate). {"opportunity_cost": copper or None, "basis"}: None (with the reason) when the
+    capital, the days or the rate is unknown; never a guessed rate. An estimate: it assumes the capital would
+    otherwise be put to work at your past average, which a full bank of idle gold does not do."""
+    rate = (capital_rate or {}).get("rate_per_day")
+    if rate is None:
+        return {"opportunity_cost": None, "basis": "not estimated: " + ((capital_rate or {}).get("reason")
+                                                                        or NO_RATE[len("not estimated: "):])}
+    if capital is None or days is None:
+        return {"opportunity_cost": None, "basis": "not estimated: " + ("capital" if capital is None else "days held")
+                                                   + " unknown"}
+    cost = round(capital * rate * max(0.0, days))
+    return {"opportunity_cost": cost, "rate_per_day": rate,
+            "basis": (f"{capital}c tied up ~{days:g} day(s) at {rate:.2%} a day ({(capital_rate or {}).get('basis')}): "
+                      "an estimate, assuming the capital would otherwise earn your past average; not taken off the "
+                      "profit shown")}
 
 
 def _risk(a: ItemAnalysis) -> str:
@@ -146,7 +206,8 @@ def strategy_gate(strategy: Strategy, *, volatility: float | None, confidence: f
 
 def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *, house_type: str,
                   fee_model: FeeModel, short_history: bool = False,
-                  impact: dict | None = None) -> tuple[FlipOpportunity | None, list[str]]:
+                  impact: dict | None = None, undercut: dict | bool | None = None,   # dict | True | None
+                  capital_rate: dict | None = None) -> tuple[FlipOpportunity | None, list[str]]:
     """Return (opportunity or None, reasons it was rejected). With short_history, items with at least
     SHORT_HISTORY_DAYS (but fewer than the strategy's) days pass as provisional, at reduced confidence.
     `impact`: a market-impact model (market/impact.calibrate): resale is discounted for selling that
@@ -155,7 +216,15 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
     market value: the median overstates what it sells for (TAB-APPB-001: the 30-day trend alone missed a
     market falling for two weeks). Not the live price or the 7-day trend: one day's dip, the very listings a
     flip buys, moves both. A row always meets the strategy's minimum return after market impact
-    (TAB-APPB-002)."""
+    (TAB-APPB-002).
+    `undercut` (GF-04): market/selling.undercut_pressure for the item, or True to read it here from the stored
+    supply flow. None/False (the default): the fixed queue, every number as before, with `days_basis`
+    "fixed_queue" and the caveat `undercut_unmodelled`. Known pressure lengthens the days to sell (never
+    shortens) and so can shrink the quantity or reject the row. The cheap units this flip buys are themselves
+    "new stock below the old cheapest price": they are taken out of the measured inflow first (you remove them
+    by buying), so a flip is not penalised for its own bargain.
+    `capital_rate`: realised_capital_rate(...) (your own return per gold-day); without it opportunity_cost is
+    None with the reason. It is reported next to the profit, never taken off it."""
     why: list[str] = []
     if not a.live or a.observed_at is None:
         return None, ["no current price"]
@@ -203,16 +272,35 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
     pool = units                                         # everything at or below buy_below
     ahead_fixed = below - pool                           # listed between buy_below and resale: never bought
     horizon = strategy.max_days_to_sell or OPEN_HORIZON_DAYS
+    # undercut pressure (GF-04): new stock posted below the cheapest price is served before the queue and you
+    from ..market.selling import undercut_pressure, undercut_rate
+    if undercut is True:
+        try:
+            undercut = undercut_pressure(repo, a.market_id, a.item_key, a.observed_at)
+        except Exception as exc:  # noqa: BLE001 - an optional correction must never drop the row: fixed queue, said so
+            undercut = {"known": False, "per_day": None, "reason": f"supply flow unreadable ({type(exc).__name__})"}
+    if isinstance(undercut, dict) and undercut.get("known") and undercut.get("per_day") and undercut.get("hours"):
+        # the units at or below buy_below are part of that inflow and leave the book when you buy them
+        span_d = undercut["hours"] / 24
+        own = min(float(pool), undercut["per_day"] * span_d)
+        left = max(0.0, undercut["per_day"] - own / span_d)
+        undercut = {**undercut, "per_day": round(left, 2), "excluded_own_purchase_units": round(own, 1),
+                    "basis": undercut.get("basis", "") + f"; less the {own:g} cheap unit(s) this flip buys = "
+                                                         f"~{left:.3g} units/day"}
+    uc = undercut_rate(demand, undercut if isinstance(undercut, dict) else None)
+    demand_q = uc["rate"] or demand                      # the rate left for the queue (= demand when unmodelled)
 
     def _days(n: int) -> float:
-        return round(days_to_sell(n, ahead_fixed + pool - n, demand, capture), 1)
+        return round(days_to_sell(n, ahead_fixed + pool - n, demand_q, capture), 1)
     days = _days(units)
     if days > horizon:
         # scale down to what can sell in time (GI-013: Q capped at demand x horizon, behind the cheaper stock)
-        max_units = max_units_within(horizon, demand, capture, ahead_fixed, pool)
+        max_units = max_units_within(horizon, demand_q, capture, ahead_fixed, pool)
         if max_units <= 0:
             return None, [f"demand too low to sell within {horizon:g} days ({below} units listed below the resale "
-                          f"price, ~{demand:g} sold/day)"]
+                          f"price, ~{demand:g} sold/day"
+                          + (f", ~{uc['undercut_per_day']:g}/day newly posted below the cheapest price"
+                             if uc["days_basis"] == "undercut_adjusted" else "") + ")"]
         units, cost = _take_cheapest(listings, buy_below, max_units)
         days = _days(units)
     cheaper = ahead_fixed + pool - units
@@ -278,6 +366,16 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
                 + f"({demand} units/day, {a.demand['method']}).")
     if imp_basis:
         expl.append(f"Market impact: {imp_basis} = {imp_cost}c off the resale, included above.")
+    caveats = list(uc["caveats"])
+    adjusted = uc["days_basis"] == "undercut_adjusted"
+    days_fixed = round(days_to_sell(units, cheaper, demand, capture) or 0.0, 1)
+    if adjusted:
+        expl.append(f"Days to sell allow for undercutting: {uc['undercut']['basis']}; without it {days_fixed} day(s).")
+    if imp_pct is None:
+        # unknown is not "no impact": say so (GF-13). impact_cost stays 0 because nothing was taken off.
+        caveats.append({"code": "impact_unmodelled", "text": "market impact not estimated (no sales rate or no "
+                        "impact model): the resale price is not discounted for the quantity you sell"})
+    oc = opportunity_cost(cost, days, capital_rate)
     return FlipOpportunity(
         a.market_id, a.item_key, a.name, strategy.name, buy_below, units, cost, resale, cut, profit,
         round(profit / gross, 4), round(roi, 4), days, _liquidity(a), "high" if provisional else _risk(a),
@@ -286,7 +384,11 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
          "demand is an estimate from snapshots (see its range and trust label)"]
         + ([f"30-day median taken from only {a.days_of_history} days"] if provisional else []), provisional,
         round(imp_pct, 4) if imp_pct is not None else None, imp_cost, imp_basis, cheaper, horizon,
-        _tiers(listings, buy_below, units)), []
+        _tiers(listings, buy_below, units),
+        days_basis=uc["days_basis"], days_fixed_queue=days_fixed, undercut_per_day=uc["undercut_per_day"],
+        caveats=caveats, opportunity_cost=oc["opportunity_cost"], opportunity_cost_basis=oc["basis"],
+        profit_after_opportunity_cost=(profit - oc["opportunity_cost"]) if oc["opportunity_cost"] is not None
+        else None), []
 
 
 def _tiers(listings, limit_price: int, max_units: int) -> list[tuple[int, int]]:

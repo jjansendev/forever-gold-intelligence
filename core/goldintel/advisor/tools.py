@@ -482,7 +482,7 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
             rows.append(r)
         out = {"top": rows, "note": f["rankings"]["note"], "sessions_recorded": len(f["sessions"]),
                "basis": "estimate: recorded sessions, loot valued at today's prices after the AH cut; "
-                        "realized_gph = coin + your matched AH sales - consumables (actual)"}
+                        "realized_gph = coin + your matched AH sales + vendor sales during the session - consumables (actual)"}
         if ch is not None:
             out["your_level"] = lvl
         if not rows:

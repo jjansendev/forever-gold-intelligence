@@ -47,6 +47,23 @@ DEFAULT_SHARE = 0.25         # share of a house's sales you're assumed to win un
 # below anything a measurement could ever report; the floor is reached from 49 listings up.
 SHARE_FLOOR = 0.02
 LISTINGS_MAX_AGE_DAYS = 3    # an older daily listing count is not "the competition now": the default applies
+# Relisting churn (2026-12, docs/DEMAND_MODEL.md). A listing that is cancelled and posted again looks like a sale:
+# the old auction id is gone and a new one appears. Matching "gone" to "new at a similar price" does not separate
+# the two on real data (the match rate of a time-shifted placebo is as high), so nothing is subtracted on that
+# basis. Instead an estimate is marked CHURN SUSPECT by a stated plausibility rule, for single-unit auctions only
+# (gear and other non-stacking items: commodities have the "cheaper unit stayed" proof in lifecycle.py):
+#   the estimated sales a day are CHURN_MIN_RATE or more AND at least CHURN_TURNOVER times the units usually
+#   listed (the whole listed book would sell that many times a day), and the removals could have been relists
+#   (where supply flow is known, at least CHURN_MIN_REPLACED of the removed auctions were replaced by new postings).
+# A suspect estimate keeps its middle (units_per_day) but: its trust label drops one step, `sales_adj` is the rate
+# capped at CHURN_TURNOVER x the listed units (an ASSUMED ceiling, not a measurement), `sales_adj_lo` the low end
+# scaled the same way, and the sizing rate is lowered to it. Nothing here ever raises a number.
+CHURN_MIN_RATE = 2.0
+CHURN_TURNOVER = 2.0
+CHURN_MIN_REPLACED = 0.5
+CHURN_MIN_GONE = 5           # removed whole auctions before the replaced share says anything
+LABEL_DOWN = {"good": "rough", "rough": "poor", "poor": "poor"}
+RELIST_PRICE_BAND = (0.7, 1.0)   # relist_evidence: a new listing at 70-100% of the old price, same quantity
 
 
 def record_pair(repo: SQLiteRepository, batch_id: int) -> str:
@@ -296,8 +313,9 @@ def estimate_market(repo: SQLiteRepository, market_id: str, now: int, days: int 
                             WHERE market_id=? AND day BETWEEN ? AND ?""", (market_id, today - days, today)):
         if keys is None or r["item_key"] in keys:
             by.setdefault(r["item_key"], []).append(r)
-    est = {k: e for k, rows in by.items() if (e := from_rows(_best_per_day(rows), today))}
-    return _with_share(repo, market_id, _with_shared_floor(repo, market_id, est, today, days), today)
+    cal = _calibration_info(repo)
+    est = {k: e for k, rows in by.items() if (e := _from_rows_cal(_best_per_day(rows), today, cal))}
+    return _finish(repo, market_id, est, today, days, cal)
 
 
 def _best_per_day(rows) -> list[dict]:
@@ -451,10 +469,10 @@ def _gamma_q(a: float, z: float) -> float:
 
 def estimate(repo: SQLiteRepository, market_id: str, item_key: str, now: int, days: int = 14) -> dict | None:
     today = epoch_day(now)
-    d = from_rows(daily(repo, market_id, item_key, today - days, today), today)
+    cal = _calibration_info(repo)
+    d = _from_rows_cal(daily(repo, market_id, item_key, today - days, today), today, cal)
     if d is not None:
-        _with_shared_floor(repo, market_id, {item_key: d}, today, days)
-        _with_share(repo, market_id, {item_key: d}, today)
+        _finish(repo, market_id, {item_key: d}, today, days, cal)
     return d
 
 
@@ -505,8 +523,9 @@ def rates_market(repo: SQLiteRepository, market_id: str, now: int, days: int = 1
     for r in repo.query(sql, args):
         by.setdefault(r["item_key"], []).append(r)
     out = {}
+    cal = _calibration_info(repo)
     for k, rows in by.items():
-        post = _posterior(_best_per_day(rows), today)
+        post = _posterior(_calibrate_rows(_best_per_day(rows), cal), today)
         if post is not None:
             _r, s, a, b = post
             if min_rate is not None and s * a / b < min_rate:
@@ -522,6 +541,11 @@ def _middle(s: float, a: float, b: float) -> float:
 
 
 def from_rows(rows: list[dict], today: int) -> dict | None:
+    """The estimate from daily rows, with the confidence report (annotate)."""
+    return annotate(_from_rows(rows, today))
+
+
+def _from_rows(rows: list[dict], today: int) -> dict | None:
     post = _posterior(rows, today)
     if post is None:
         return None
@@ -558,6 +582,38 @@ def from_rows(rows: list[dict], today: int) -> dict | None:
     # always lies inside [lo80, hi80].
     prior_only = sold_units <= 0
     mid = _middle(s, a, b)
+    removed = {f: sum(_get(r, f) or 0 for r in rows) for f in ("partial", "early", "ambiguous", "cancels")}
+    # why the label is what it is (the first reason is the one explain() says)
+    why = []
+    if week_h < (36 if label != "poor" else 12):
+        why.append(f"only {week_h:.0f} h of snapshots in the last 7 days")
+    if (avg_gap_h or 99) > (2.2 if label != "poor" else 6.5):
+        why.append(f"snapshots about {(avg_gap_h or 0):.1f} h apart (up to {max_gap_h:.0f} h)")
+    if label == "rough" and not why:
+        why.append("few sales seen, so the range is wide")
+    if label == "good":
+        why = [f"about hourly snapshots over {week_h:.0f} h this week"]
+    elif not why:
+        why.append(f"only {week_h:.0f} h of snapshots in the last 7 days")
+    d = _from_rows_dict(mid, lo, hi, prior_only, mean, certain, rows, span_d, sold_units, label, pairs, span, rough,
+                        avg_gap_h, max_gap_h)
+    d.update({"units_per_buy": round(s, 2), "removed": removed, "range_ratio": round(ratio, 2) if ratio != float("inf") else None,
+              "week_hours": round(week_h, 1), "trust_why": why,
+              "sources": {"own_days": sum(1 for r in rows if _get(r, "source") == "own"),
+                          "shared_days": sum(1 for r in rows if _get(r, "source") == "repo")}})
+    return d
+
+
+def _get(r, k):
+    try:
+        return r[k]
+    except (KeyError, IndexError):
+        return None
+
+
+def _from_rows_dict(mid, lo, hi, prior_only, mean, certain, rows, span_d, sold_units, label, pairs, span, rough,
+                    avg_gap_h, max_gap_h) -> dict:
+    """The estimate's keys as they were before the confidence report (2026-12): unchanged."""
     return {"units_per_day": round(mid, 1), "lo80": round(lo, 1), "hi80": round(max(hi, mid), 1),
             "prior_only": prior_only, "mean_per_day": round(mean, 1),
             "sizing_per_day": round(lo, 1),
@@ -571,6 +627,387 @@ def from_rows(rows: list[dict], today: int) -> dict | None:
             "caveat": (f"estimated sales from {pairs} snapshot pair(s) over {span / 3_600_000:.0f} h "
                        f"(gaps ~{(avg_gap_h or 0):.1f} h): bought-out units and listings gone before they could expire, "
                        "weighted for cancels; 80% range shown")}
+
+
+# ── confidence report: trust, range, basis, caveats (2026-12) ─────────────────────────────────────────────
+CAVEAT_TEXT = {
+    "includes_cancels": "counts listings that left the auction house: cancellations look like sales and are only "
+                        "weighted out, not removed",
+    "prior_only": "no sale has been seen: the number is an upper guide from how long the item was watched, not demand",
+    "mostly_ambiguous": "most of the listings that left could also have expired",
+    "wide_range": "few sales seen, so the 80% range is wide",
+    "upper_bound": "an upper bound: listings gone between full scans (sold, cancelled, expired or relisted)",
+    "unknown": "no sales estimate",
+}
+MOSTLY_AMBIGUOUS = 0.6       # share of the removed units that could also have expired
+
+
+def annotate(d: dict | None) -> dict | None:
+    """Add the confidence report to an estimate, in place (idempotent; existing keys are never changed):
+      trust           the label (good / rough / poor / unknown), after any caveat that lowered it
+      range80         [low, high] of the 80% range (None when unknown)
+      basis           one sentence: what the number rests on
+      coverage_hours  hours of snapshot pairs behind it
+      caveats         [{code, text}]: everything that limits the number, in one list (the codes are stable)
+    Works on every estimate the app makes: lifecycle_v2, scan_churn_upper_bound and "unavailable"."""
+    if d is None:
+        return None
+    method = d.get("method")
+    cav: list[dict] = []
+
+    def add(code: str, text: str | None = None) -> None:
+        if not any(c["code"] == code for c in cav):
+            cav.append({"code": code, "text": text or CAVEAT_TEXT[code]})
+    if d.get("units_per_day") is None:
+        add("unknown", d.get("caveat") or CAVEAT_TEXT["unknown"])
+    elif method == "scan_churn_upper_bound":
+        add("upper_bound")
+    else:
+        if d.get("prior_only"):
+            add("prior_only")
+        add("includes_cancels")
+        why = [w for w in d.get("trust_why") or [] if w != "relisting suspected"]
+        if d.get("label_before_caveats", d.get("label")) in ("rough", "poor") and why:
+            add("coverage", "; ".join(why))
+        rm = d.get("removed") or {}
+        tot = (rm.get("partial") or 0) + (rm.get("early") or 0) + (rm.get("ambiguous") or 0)
+        if tot and (rm.get("ambiguous") or 0) / tot >= MOSTLY_AMBIGUOUS:
+            add("mostly_ambiguous")
+        if d.get("range_ratio") is None or d["range_ratio"] > 2.5:
+            if not d.get("prior_only"):
+                add("wide_range")
+        ch = d.get("churn") or {}
+        if d.get("churn_suspect"):
+            add("churn_suspect", ch.get("text") or "relisting suspected")
+        if d.get("shared_floor"):
+            sf = d["shared_floor"]
+            add("shared_floor", f"at least {sf['per_day']}/day: players who share their sales sold that much "
+                                f"({sf['days']} day(s))")
+        cal = d.get("calibration") or {}
+        if cal.get("note"):
+            add("calibration", cal["note"])
+        sb = d.get("share_basis") or {}
+        if sb and sb.get("source") != "yours":
+            add("share_assumed", f"your share of these sales is assumed ({sb.get('label')}), not measured")
+    d["caveats"] = cav
+    d["trust"] = d.get("label") or "unknown"
+    lo, hi = d.get("lo80"), d.get("hi80")
+    d["range80"] = [lo, hi] if lo is not None and hi is not None else None
+    d["basis"] = d.get("caveat")
+    cov = d.get("coverage") or {}
+    d["coverage_hours"] = cov.get("hours") if cov else (round(d["span_days"] * 24, 1) if d.get("span_days") else None)
+    d.setdefault("calibrated", False)
+    return d
+
+
+def _num(x: float) -> str:
+    return f"{x:.0f}" if x >= 10 or float(x).is_integer() else f"{x:.1f}"
+
+
+def explain(d: dict | None) -> str:
+    """One plain sentence for the UI and the advisor, e.g.
+    "about 12 a day (80% range 7-19), rough: snapshots about 3.0 h apart (up to 6 h); includes cancellations".
+    Never states more than the estimate carries: unknown stays "unknown" with the reason."""
+    if not d or d.get("units_per_day") is None:
+        return "sales a day unknown: " + ((d or {}).get("caveat") or "no snapshots to estimate from")
+    if "caveats" not in d:
+        d = annotate(dict(d)) or d
+    codes = {c["code"]: c["text"] for c in d.get("caveats") or []}
+    trust = d.get("trust") or d.get("label") or "unknown"
+    if d.get("method") == "scan_churn_upper_bound":
+        return (f"at most about {_num(d['units_per_day'])} a day, {trust}: listings gone between your full scans "
+                "(sold, cancelled, expired or relisted)")
+    lo, hi = d.get("lo80"), d.get("hi80")
+    rng = f" (80% range {_num(lo)}-{_num(hi)})" if lo is not None and hi is not None else ""
+    if d.get("prior_only"):
+        head = f"no sale seen in {_num(d.get('coverage_hours') or 0)} h of snapshots (likely under {_num(hi or 0)} a day)"
+    else:
+        head = f"about {_num(d['units_per_day'])} a day{rng}"
+    why = next((w for w in d.get("trust_why") or [] if w != "relisting suspected"), None)
+    if "churn_suspect" in codes:
+        adj = d.get("sales_adj")
+        tail = [f"{trust}: relisting suspected" + (f", more likely {_num(adj)} a day or fewer" if adj is not None else "")]
+        if why and d.get("label_before_caveats") != "good":
+            tail.append(why)
+    else:
+        tail = [f"{trust}: {why}" if why else trust]
+    if not d.get("prior_only"):
+        tail.append("includes cancellations")
+    if d.get("calibrated"):
+        tail.append("calibrated on your own auctions")
+    return head + ", " + "; ".join(tail)
+
+
+# ── relisting churn ───────────────────────────────────────────────────────────────────────────────────────
+def churn_check(d: dict | None, listed_units: float | None, replaced_share: float | None = None) -> dict | None:
+    """The plausibility rule for relisting churn (see CHURN_* above). None when it can't be judged: no estimate,
+    no sale seen, stackable auctions, or the units listed are unknown (unknown is not zero).
+    replaced_share: of the whole auctions removed, the share replaced by new postings (flow.replaced_share);
+    None when supply flow isn't recorded for the item (then that condition is not applied)."""
+    if not d or d.get("method") != "lifecycle_v2" or d.get("prior_only") or not d.get("units_per_day"):
+        return None
+    if (d.get("units_per_buy") or 0) != 1 or ((d.get("removed") or {}).get("partial") or 0) > 0:
+        return None                                   # stackable (commodity) auctions: lifecycle's own cancel proof
+    if not listed_units or listed_units <= 0:
+        return None
+    rate = d["units_per_day"]
+    turnover = rate / listed_units
+    could_relist = replaced_share is None or replaced_share >= CHURN_MIN_REPLACED
+    suspect = rate >= CHURN_MIN_RATE and turnover >= CHURN_TURNOVER and could_relist
+    out = {"suspect": suspect, "turnover_per_day": round(turnover, 2), "listed_units": round(listed_units, 1),
+           "replaced_share": round(replaced_share, 3) if replaced_share is not None else None,
+           "rule": (f"single-unit auctions, {CHURN_MIN_RATE:g}+ estimated sales a day, at least {CHURN_TURNOVER:g}x the "
+                    f"units usually listed, and {CHURN_MIN_REPLACED:.0%}+ of removed auctions replaced by new postings "
+                    "(where supply flow is recorded)")}
+    if suspect:
+        out["text"] = (f"relisting suspected: {_num(rate)} estimated sales a day against {_num(listed_units)} usually listed "
+                       f"(the whole book {turnover:.1f}x a day)"
+                       + (f", and {replaced_share:.0%} of removed auctions were replaced by new postings"
+                          if replaced_share is not None else "")
+                       + "; cancel-and-relist looks the same as a sale in Blizzard's data")
+    return out
+
+
+def apply_churn(d: dict, chk: dict | None) -> dict:
+    """Write the churn verdict on an estimate. Not suspect (or not judged): `sales_adj` / `sales_adj_lo` are the
+    estimate's own middle and low end. Suspect: the label drops one step; sales_adj = min(units_per_day,
+    CHURN_TURNOVER x listed units), sales_adj_lo = the low end scaled by the same factor; neither below what
+    players who share their sales certainly sold (shared_floor); the sizing rate is lowered to sales_adj_lo.
+    relist_share stays None: the share of removals that were relists is NOT measurable from the stored data;
+    relist_share_max is its upper bound where supply flow is recorded (replaced removals / removals)."""
+    d["churn"] = chk
+    d["churn_suspect"] = bool(chk and chk.get("suspect"))
+    d["relist_share"] = None
+    d["relist_share_max"] = (chk or {}).get("replaced_share")
+    mid, lo = d.get("units_per_day"), d.get("lo80")
+    d["sales_adj"], d["sales_adj_lo"] = mid, lo
+    if chk is None or not d["churn_suspect"] or not mid:
+        return d
+    floor = (d.get("shared_floor") or {}).get("per_day") or 0.0
+    cap = max(floor, CHURN_TURNOVER * chk["listed_units"])
+    adj = min(mid, round(cap, 1))
+    f = adj / mid
+    adj_lo = min(lo, max(floor, round(lo * f, 1))) if lo is not None else None
+    d["sales_adj"], d["sales_adj_lo"] = adj, adj_lo
+    if adj_lo is not None and d.get("sizing_per_day") is not None:
+        d["sizing_per_day"] = min(d["sizing_per_day"], adj_lo)
+    if "label_before_caveats" not in d:
+        d["label_before_caveats"] = d.get("label")
+        d["label"] = LABEL_DOWN.get(d.get("label") or "", d.get("label"))
+        d["trust_why"] = ["relisting suspected"] + list(d.get("trust_why") or [])
+        if d.get("caveat"):
+            d["caveat"] += "; " + chk["text"]
+    return d
+
+
+def _read_book(repo: SQLiteRepository, market_id: str, keys: list[str], day_from: int, day_to: int) -> dict:
+    """{item_key: {"listed": mean units listed per snapshot over the days with a daily price row, "replaced": share
+    of removed whole auctions replaced by new postings (supply flow), or None}}. Items without a daily row are
+    left out (unknown, not zero)."""
+    out: dict[str, dict] = {}
+    for i in range(0, len(keys), 500):
+        ch = keys[i:i + 500]
+        marks = ",".join("?" * len(ch))
+        for k, units, n in repo.conn.execute(
+                f"SELECT item_key, AVG(units_listed), COUNT(*) FROM price_daily WHERE market_id=? AND item_key IN "
+                f"({marks}) AND day BETWEEN ? AND ? GROUP BY item_key", (market_id, *ch, day_from, day_to)):
+            if n and units is not None:
+                out[k] = {"listed": float(units), "replaced": None}
+        try:
+            rows = repo.conn.execute(
+                f"SELECT item_key, SUM(MIN(new_units, gone_units)), SUM(gone_units) FROM supply_flow_daily WHERE "
+                f"market_id=? AND item_key IN ({marks}) AND day BETWEEN ? AND ? GROUP BY item_key",
+                (market_id, *ch, day_from, day_to)).fetchall()
+        except Exception as exc:  # noqa: BLE001 - an older database without supply flow: the share is unknown
+            log.debug("demand: supply flow unreadable: %s", exc)
+            rows = []
+        for k, rep, gone in rows:
+            if k in out and gone and gone >= CHURN_MIN_GONE:
+                out[k]["replaced"] = rep / gone
+    return out
+
+
+def _churn_candidate(d: dict | None) -> bool:
+    return bool(d and d.get("method") == "lifecycle_v2" and not d.get("prior_only")
+                and (d.get("units_per_day") or 0) >= CHURN_MIN_RATE and (d.get("units_per_buy") or 0) == 1
+                and not ((d.get("removed") or {}).get("partial") or 0))
+
+
+def _with_churn(repo: SQLiteRepository, market_id: str, est: dict[str, dict], today: int, days: int) -> dict[str, dict]:
+    """churn_check + apply_churn for every estimate: the listed units and the supply flow are read only for the
+    estimates the rule can apply to (single-unit auctions at CHURN_MIN_RATE+ a day). A single key inside a
+    prefetch scope is answered from one read for all of the scope's keys (no query per item in loops)."""
+    todo = [k for k, d in est.items() if _churn_candidate(d)]
+    book: dict[str, dict] = {}
+    if todo and market_id:
+        try:
+            pf = None
+            if len(est) == 1:
+                from .prefetch import get
+                pf = get(repo, market_id, todo[0])
+            if pf is not None and pf.today == today:
+                memo = pf.__dict__.setdefault("_book", {})
+                done = pf.__dict__.setdefault("_book_done", {})
+                if done.get(todo[0]) != days:
+                    want = [k for k in pf.keys if done.get(k) != days] + ([todo[0]] if todo[0] not in pf.keys else [])
+                    for k in want:
+                        done[k] = days
+                        memo.pop(k, None)
+                    memo.update(_read_book(repo, market_id, want, today - days, today))
+                book = {todo[0]: memo[todo[0]]} if todo[0] in memo else {}
+            else:
+                book = _read_book(repo, market_id, todo, today - days, today)
+        except Exception as exc:  # noqa: BLE001 - no daily prices (older database): the book is unknown
+            log.debug("demand: listed units unreadable: %s", exc)
+            book = {}
+    for k, d in est.items():
+        if d is None:
+            continue
+        b = book.get(k)
+        apply_churn(d, churn_check(d, b["listed"], b["replaced"]) if b else None)
+    return est
+
+
+def relist_evidence(snapshots: list[tuple[int, dict]], item_key: str | None = None) -> dict:
+    """What raw snapshots say about cancel-and-relist, for a diagnostic (Item page) and the audit: NOT used to
+    change an estimate. snapshots: [(observed_at ms, {auction_ref: (item_key, qty, unit, time_left)})] in time order.
+    For each consecutive pair up to lifecycle.MAX_GAP_MS apart: every auction gone at the later snapshot (whole
+    auction; early or possibly expired) is matched, one to one, to a NEW auction of the same item and quantity
+    priced at RELIST_PRICE_BAND of the old price that appears at that snapshot or the next one (the nearest price
+    first). `matched_share` is an UPPER BOUND on the relisted share: another seller's posting matches as well.
+    On real data a time-shifted placebo matches about as often (docs/DEMAND_MODEL.md), so the share proves
+    nothing by itself; 0 matched does show the removals were not relists at a similar or lower price."""
+    from .lifecycle import MAX_GAP_MS
+    gone_n = gone_units = matched_n = matched_units = pairs = 0
+    lo_band, hi_band = RELIST_PRICE_BAND
+    seen: set = set()
+    for i in range(len(snapshots) - 1):
+        (t0, before), (t1, after) = snapshots[i], snapshots[i + 1]
+        seen |= set(before)
+        if t1 - t0 <= 0 or t1 - t0 > MAX_GAP_MS:
+            continue
+        pairs += 1
+        later = snapshots[i + 2][1] if i + 2 < len(snapshots) and snapshots[i + 2][0] - t1 <= MAX_GAP_MS else {}
+        pools: list[dict] = []
+        for snap, skip in ((after, seen), (later, seen | set(after))):
+            pool: dict = {}
+            for ref, (key, qty, unit, _tl) in snap.items():
+                if ref not in skip and unit and (item_key is None or key == item_key):
+                    pool.setdefault((key, qty), []).append([unit, ref])
+            pools.append(pool)
+        used: set = set()
+        gone = [(key, qty, unit) for ref, (key, qty, unit, _tl) in before.items()
+                if ref not in after and unit and (item_key is None or key == item_key)]
+        for key, qty, unit in sorted(gone, key=lambda g: -g[2]):
+            gone_n += 1
+            gone_units += qty
+            best = None
+            for pool in pools:
+                for cand in pool.get((key, qty), ()):
+                    if cand[1] in used or not (lo_band * unit <= cand[0] <= hi_band * unit):
+                        continue
+                    if best is None or unit - cand[0] < best[0]:
+                        best = (unit - cand[0], cand[1])
+                if best is not None:
+                    break
+            if best is not None:
+                used.add(best[1])
+                matched_n += 1
+                matched_units += qty
+    return {"pairs": pairs, "gone_auctions": gone_n, "gone_units": gone_units, "matched_auctions": matched_n,
+            "matched_units": matched_units,
+            "matched_share": round(matched_units / gone_units, 3) if gone_units else None,
+            "upper_bound": True, "estimate": True,
+            "basis": (f"auctions gone between consecutive snapshots, matched one to one to a new auction of the same "
+                      f"item and quantity at {lo_band:.0%}-{hi_band:.0%} of the old price in the same or the next "
+                      "snapshot; an upper bound on relists (other sellers' postings match too)")}
+
+
+# ── calibration on the user's own outcomes, at read time ──────────────────────────────────────────────────
+def _calibration_info(repo: SQLiteRepository) -> dict:
+    """{band: {w, default, n, measured, source}} + the factor for shared-data days, memoised a few seconds."""
+    import time
+    memo = repo.__dict__.get("_demand_cal_memo")
+    mono = time.monotonic()
+    if memo is not None and mono - memo[0] < 5.0:
+        return memo[1]
+    from .calibration import factors
+    out = factors(repo)
+    repo.__dict__["_demand_cal_memo"] = (mono, out)
+    return out
+
+
+def _calibrate_rows(rows: list[dict], cal: dict) -> list[dict]:
+    """Shared-data days (source 'repo') are classified with the DEFAULT weights; your own days already carry the
+    weights measured on your auctions (record_pair). Once the near-floor weight is measured (calibration.MIN_BAND_N
+    labelled auctions) and is LOWER than the default, the shared days of a single-unit item are scaled by
+    measured / default: every counted removal of such an item was weighted by it. Only downward (a higher measured
+    weight leaves shared days as they are), and never for stackables, whose bought-out units and buy-frontier
+    removals do not carry the weight. With no measured weight the rows are returned untouched."""
+    f = cal.get("shared_factor", 1.0)
+    if f >= 1.0 or not rows:
+        return rows
+    if any((r["partial"] or 0) > 0 or (r["events"] or 0) != (r["early"] or 0) for r in rows):
+        return rows
+    out = []
+    for r in rows:
+        if _get(r, "source") == "repo" and r["sales_est"]:
+            r = {**dict(r), "sales_est": round(r["sales_est"] * f, 2), "sold_value": round(r["sold_value"] * f),
+                 "_cal": f}
+        out.append(r)
+    return out
+
+
+def _with_calibration(repo: SQLiteRepository, est: dict[str, dict], cal: dict) -> dict[str, dict]:
+    """`calibrated` (true only when a weight or the share measured on your own auctions is IN the number) and
+    `calibration`: the weights in use with their sample counts, how many days carry them, the share's samples."""
+    from .calibration import MIN_BAND_N, MIN_SHARE_AUCTIONS, MIN_SHARE_LISTED_H
+    bands = cal["bands"]
+    measured = any(b["measured"] for b in bands.values())
+    for d in est.values():
+        if d is None:
+            continue
+        src = d.get("sources") or {}
+        scaled = d.get("_cal_days", 0)
+        in_number = measured and ((src.get("own_days") or 0) > 0 or scaled > 0)
+        sb = d.get("share_basis") or {}
+        share_measured = sb.get("source") == "yours"
+        note = None
+        if measured and not in_number:
+            note = ("your measured cancel weights are not in this number: it rests on shared-data days, classified "
+                    "with the default weights")
+        d["calibration"] = {
+            "weights": bands, "min_band_n": MIN_BAND_N,       # shared between estimates: read only
+            "weights_in_number": in_number, "own_days": src.get("own_days") or 0,
+            "shared_days": src.get("shared_days") or 0, "shared_days_scaled": scaled,
+            "shared_factor": round(cal["shared_factor"], 4) if scaled else None,
+            "share": {"measured": share_measured, "auctions": sb.get("auctions") or 0,
+                      "listed_h": sb.get("listed_h") or 0.0, "min_auctions": MIN_SHARE_AUCTIONS,
+                      "min_listed_h": MIN_SHARE_LISTED_H},
+            "note": note}
+        d["calibrated"] = bool(in_number or share_measured)
+        d.pop("_cal_days", None)
+    return est
+
+
+def _finish(repo: SQLiteRepository, market_id: str, est: dict[str, dict], today: int, days: int, cal: dict) -> dict[str, dict]:
+    """The read-time layers, in order: shared-sales floor (raises), churn (lowers), share, calibration report,
+    then the confidence report over the result."""
+    _with_shared_floor(repo, market_id, est, today, days)
+    _with_churn(repo, market_id, est, today, days)
+    _with_share(repo, market_id, est, today)
+    _with_calibration(repo, est, cal)
+    for d in est.values():
+        annotate(d)
+    return est
+
+
+def _from_rows_cal(rows: list[dict], today: int, cal: dict) -> dict | None:
+    rows2 = _calibrate_rows(rows, cal)
+    d = _from_rows(rows2, today)
+    if d is not None and rows2 is not rows:
+        d["_cal_days"] = sum(1 for r in rows2 if isinstance(r, dict) and r.get("_cal"))
+    return d
 
 
 def level(d: dict | None) -> str:

@@ -105,6 +105,15 @@ def add_worth(svc, chars: list[dict], market_id: str | None) -> dict:
             acct["by_basis"][b] = acct["by_basis"].get(b, 0) + x
     acct["unpriced_types"] = len(seen_unpriced)
     acct["net_worth"] = acct["gold"] + acct["stock_value"]
+    # a character whose gold was never read adds nothing to the sum: that is unknown, not 0. Say how many, and
+    # that the total is then a lower bound (GF-13); unpriced stock likewise.
+    gold_unknown = sum(1 for c in chars if c.get("gold") is None)
+    acct["gold_unknown"] = gold_unknown
+    acct["net_worth_complete"] = gold_unknown == 0 and not seen_unpriced
+    acct["net_worth_basis"] = ("gold on every character plus priced stock" if acct["net_worth_complete"] else
+                               "a lower bound: " + "; ".join(x for x in (
+                                   f"gold not yet read on {gold_unknown} character(s)" if gold_unknown else "",
+                                   f"{len(seen_unpriced)} item type(s) unpriced" if seen_unpriced else "") if x))
     acct["characters"] = len(chars)
     acct["market_id"] = market_id
     acct["basis_labels"] = BASIS

@@ -105,6 +105,14 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("archive-restore", help="put archived raw listings of your own scans back (idempotent)")
     p.add_argument("file", help="an archive file, <db>-archive/raw-YYYY-MM.csv.gz")
     p.add_argument("--db", dest="sub_db", default=None, help="the database (same as the global --db)")
+    sub.add_parser("houses", help="Blizzard houses: status, evidence per candidate market, what is still missing")
+    p = sub.add_parser("houses-confirm", help="file a Blizzard house under one of your markets (shows the plan; --yes applies)")
+    p.add_argument("house", help="us:house:113, forever.us.house-113 or 113")
+    p.add_argument("market", help="your market, e.g. forever.us.pvp.horde")
+    p.add_argument("--yes", action="store_true", help="apply it (without: only show what would happen)")
+    p = sub.add_parser("houses-undo", help="take a Blizzard house out of your market again (shows the plan; --yes applies)")
+    p.add_argument("house")
+    p.add_argument("--yes", action="store_true", help="apply it (without: only show what would happen)")
     a = ap.parse_args(argv)
     if getattr(a, "sub_db", None):
         a.db = a.sub_db
@@ -124,6 +132,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if r.get("state") == "ok" else 1
     if a.cmd == "archive-restore":
         return archive_restore(a.db, a.file)
+    if a.cmd in ("houses", "houses-confirm", "houses-undo"):
+        return houses_command(a)
     if a.cmd == "watch":
         from .companion.importer import watch
         token = os.environ.get("GOLDINTEL_API_TOKEN")
@@ -191,6 +201,65 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         repo.close()
     return 0
+
+
+def houses_command(a) -> int:
+    """`houses`, `houses-confirm <house> <market> [--yes]`, `houses-undo <house> [--yes]` (docs/HOUSE_MAPPING.md).
+    Without --yes the two changing commands only print what would happen and exit 2."""
+    from .sources import house_match as hm
+    repo = SQLiteRepository(a.db)
+    try:
+        if a.cmd == "houses":
+            rows = hm.houses(repo)
+            if not rows:
+                print("No Blizzard house imported yet (Settings -> Shared data, or sync-hub).")
+            for h in rows:
+                print(f"{h['house']:<14} {h['status']:<20} {h.get('market') or h.get('candidate') or '-':<28} {h['text']}")
+                for p in h.get("pairs") or []:
+                    last = p.get("last") or {}
+                    print(f"    vs {p['market']}: {p['scans']} scan(s), {p['supports']} supporting on {p['support_days']} day(s), "
+                          f"{p['contradictions']} contradicting, own-auction matches {p['own_auction_matches']}; last overlap "
+                          f"{_pct(last.get('overlap'))}, runner-up {last.get('runner_up') or 'none'} "
+                          f"{_pct(last.get('runner_up_overlap'))}")
+                if h.get("last"):
+                    print(f"    last scan since: overlap {_pct(h['last'].get('overlap'))} ({h['last'].get('verdict')})")
+            print(f"rules v{hm.RULE_VERSION}: automatic when {hm.MIN_PAIRS} scans {hm.MIN_GAP_MS // 3_600_000}+ h apart on "
+                  f"{hm.MIN_DAYS}+ days each put the house first with {hm.MIN_OVERLAP:.0%}+ shared listings and "
+                  f"{hm.MIN_MARGIN:g}x the runner-up, or one of your own auctions is found in exactly that house plus one "
+                  f"overlap confirmation; nothing contradicting in {hm.CONTRA_DAYS} days.")
+            return 0
+        try:
+            r = hm.confirm(repo, a.house, a.market, yes=a.yes) if a.cmd == "houses-confirm" else hm.undo(repo, a.house, yes=a.yes)
+        except ValueError as e:
+            print(f"error: {e}")
+            return 1
+        pl = r["plan"]
+        if pl.get("text"):
+            print(pl["text"])
+        for k in ("move", "both_have", "back"):
+            if pl.get(k):
+                print(f"  {k.replace('_', ' ')}: " + ", ".join(f"{t} {n}" for t, n in pl[k].items() if n))
+        for w in r["warnings"]:
+            print(f"warning: {w}")
+        for msg in r["errors"]:
+            print(f"error: {msg}")
+        if r["errors"]:
+            return 1
+        if pl.get("state") in ("already", "not_applied"):
+            print("nothing to do" if pl["state"] == "not_applied" else f"already filed under {r['market']}: nothing to do")
+            return 0
+        if not a.yes:
+            print("Nothing was changed. Run again with --yes to apply.")
+            return 2
+        print(json.dumps({k: v for k, v in r["result"].items() if k != "house_market"}, indent=2))
+        print("done; recorded in the audit trail (house_audit)")
+        return 0
+    finally:
+        repo.close()
+
+
+def _pct(v) -> str:
+    return "n/a" if v is None else f"{v:.1%}"
 
 
 def serve_safely(db: str, host: str, port: int, watch: bool = False) -> int:

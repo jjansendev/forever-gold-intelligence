@@ -14,8 +14,9 @@ Dips: items whose price is below their moving average (14-day EWMA of daily valu
 their usual day-to-day noise, scored by how far (robust z), whether supply is swollen (someone
 dumped: dips with a supply spike tend to come back) and whether sales are steady. A "structural
 decline" filter leaves out items in long-term decline: a falling 30-day trend (-15% or worse,
-7+ days) or sales falling (7-day rate under 60% of the 28-day rate) as players out-level the
-content. Those are listed separately, not hidden silently.
+7+ days), a slow steady fall (slow_decline: Theil-Sen slope -0.4% a day or worse over 8-14 days with
+60%+ of days down and 70%+ of day pairs falling) or sales falling (7-day rate under 60% of the 28-day
+rate) as players out-level the content. Those are listed separately, not hidden silently.
 
 Structural break: a price 50%+ below the median of the earlier days while the units listed are 3x
 the usual or more. That is a supply shock or a repricing (a new source, a change to the item), not
@@ -254,6 +255,63 @@ def _slope(pts: list[tuple[int, float]]) -> float:
     return sum((d - mx) * (x - my) for d, x in pts) / sxx if sxx else 0.0
 
 
+# Slow decline (2026-12): a steady fall too gentle for the -15%/30-day rule (about -0.4% to -0.5% a day) still
+# makes "the average" a moving target: buying a "dip" below it is buying into the fall. Judged on the last
+# SLOW_WINDOW days before the newest one (so today's drop itself, a V-shaped dip, is not part of the evidence):
+SLOW_MIN_DAYS = 8           # daily values needed (fewer: no verdict, never "not declining")
+SLOW_WINDOW = 14            # at most this many of the latest days
+SLOW_SLOPE = -0.004         # Theil-Sen slope of the log daily value, per day: -0.4% a day (about -11% a month) or worse
+SLOW_DOWN_SHARE = 0.6       # share of day-to-day moves that are down (a one-day step fails this)
+SLOW_CONCORDANCE = 0.7      # share of all day pairs where the later day is lower (a V shape or noise fails this)
+
+
+def slow_decline(pts: list[tuple[int, float]]) -> dict | None:
+    """Robust slow-decline test on [(day, log daily value)] (any order; the latest SLOW_WINDOW days are used).
+    Returns None with fewer than SLOW_MIN_DAYS days (no verdict). Otherwise a dict with the numbers and
+    `declining`: true when ALL three hold: the Theil-Sen slope (median of the slopes between every pair of days:
+    one outlier day can't move it) is SLOW_SLOPE or worse, SLOW_DOWN_SHARE+ of the day-to-day moves are down,
+    and in SLOW_CONCORDANCE+ of all day pairs the later day is the lower one."""
+    pts = sorted(pts)[-SLOW_WINDOW:]
+    n = len(pts)
+    if n < SLOW_MIN_DAYS:
+        return None
+    slopes, lower = [], 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            dd = pts[j][0] - pts[i][0]
+            if dd <= 0:
+                continue
+            slopes.append((pts[j][1] - pts[i][1]) / dd)
+            lower += pts[j][1] < pts[i][1]
+    if not slopes:
+        return None
+    slope = median(slopes)
+    moves = [pts[i + 1][1] - pts[i][1] for i in range(n - 1)]
+    down = sum(1 for m in moves if m < 0) / len(moves)
+    conc = lower / len(slopes)
+    declining = slope <= SLOW_SLOPE and down >= SLOW_DOWN_SHARE and conc >= SLOW_CONCORDANCE
+    per_day = math.exp(slope) - 1
+    return {"declining": declining, "days": n, "slope_per_day": round(per_day, 4),
+            "per_30d": round(math.exp(slope * 30) - 1, 3), "down_days_share": round(down, 2),
+            "concordance": round(conc, 2), "estimate": True,
+            "rule": (f"Theil-Sen slope of the daily value over the last {n} days {SLOW_SLOPE:.1%} a day or worse, "
+                     f"{SLOW_DOWN_SHARE:.0%}+ of daily moves down, and the later day lower in {SLOW_CONCORDANCE:.0%}+ "
+                     f"of day pairs (needs {SLOW_MIN_DAYS}+ days)"),
+            "why": (f"slow steady fall: about {per_day:+.1%} a day over the last {n} days ({down:.0%} of days down)"
+                    if declining else None)}
+
+
+def item_slow_decline(repo, market_id: str, item_key: str, now: int) -> dict | None:
+    """slow_decline for one item (Item page signals): its daily values of the days BEFORE the newest daily row,
+    up to 30 days back. None when the history is too short for a verdict."""
+    today = epoch_day(now)
+    rows = repo.query("SELECT day, market_value FROM price_daily WHERE market_id=? AND item_key=? "
+                      "AND day BETWEEN ? AND ? AND market_value>0 ORDER BY day", (market_id, item_key, today - 30, today))
+    if len(rows) < 2:
+        return None
+    return slow_decline([(r["day"], math.log(r["market_value"])) for r in rows[:-1]])
+
+
 def structural_break(price_now, prior_median, units_now, usual_units, *, days: int | None = None) -> dict | None:
     """The one rule for a structural break: the price is 50%+ below the median of the earlier days AND the
     units listed are 3x the usual or more. None when it is not one, or when a number is missing (a missing
@@ -414,6 +472,9 @@ def dips(repo, history, market_id: str, now: int, *, cut: float | None = None, i
                 short = _short_decline(recent)
                 if short is not None:
                     why.append(f"steady fall over the last {len(recent)} days (about {short:+.0%} a month; short history)")
+            slow = slow_decline(recent)
+            if slow and slow["declining"] and not why:      # the -15% rule (kept) names it first when both hold
+                why.append(slow["why"])
             if ratio is not None and ratio < DEMAND_FALL:
                 why.append(f"sales falling: last 7 days at {ratio:.0%} of the 28-day rate")
             stab = min(1.2, max(0.5, ratio)) if ratio is not None else 1.0
@@ -425,7 +486,7 @@ def dips(repo, history, market_id: str, now: int, *, cut: float | None = None, i
                    "trend_30d": round(trend30, 3) if trend30 is not None else None,
                    "sales_7d_vs_28d": ratio, "supply_vs_usual": round(shock, 2) if shock is not None else None,
                    "sold_per_day": (d7 or {}).get("units_per_day"), "demand_trust": (d7 or {}).get("label"),
-                   "score": round(score, 2), "days": len(base), "structural_decline": bool(why), "decline_why": why,
+                   "score": round(score, 2), "days": len(base), "structural_decline": bool(why), "decline_why": why, "slow_decline": slow,
                    "observed_at": a.observed_at, "estimate": True}
             (declining if why else good).append(row)
     rows = sorted(good, key=lambda r: -r["score"])

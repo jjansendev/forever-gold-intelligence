@@ -25,7 +25,7 @@ from pathlib import Path
 PKG = Path(__file__).resolve().parents[1] / "goldintel"
 
 MAX_CYCLES = 5
-MAX_MODULES_IN_CYCLES = 41
+MAX_MODULES_IN_CYCLES = 40
 MAX_LARGEST_CYCLE = 25
 
 DB_ALLOWED = {"goldintel.writer", "goldintel.backup", "goldintel.filemodes", "goldintel.models", "goldintel.markets"}

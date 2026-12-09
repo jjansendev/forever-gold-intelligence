@@ -33,9 +33,11 @@ class OutputLine:
     disposition: str                  # auction | vendor | unpriced
     gross: int | None
     ah_cut: int
-    expected_deposit_loss: int
+    expected_deposit_loss: int | None   # None: sold on the AH and the deposit is unknown (excluded, flagged)
     net: int | None
     price: PricePoint | None
+    sell_probability: float | None = None   # chance this output sells before expiry; None = unknown
+    deposit_known: bool | None = None       # None: not sold on the AH (vendor / unpriced): no deposit applies
 
 
 @dataclass
@@ -58,6 +60,15 @@ class CraftResult:
     assumptions: list[str]
     data_as_of: int | None            # oldest auction-house observation used (ms); vendor prices don't age
     confidence: float
+    # ── structured caveats (additive; the note strings in `assumptions` stay) ──
+    # profit is "if it sells": the chance of selling only scales the expected deposit loss here, never the
+    # revenue (pages apply sell-through afterwards: market/expiry.apply).
+    profit_basis: str = "if_sold"
+    sell_probability: float | None = None   # lowest chance among the outputs sold on the AH; None = unknown
+    sell_probability_known: bool = False
+    deposit_known: bool = False             # every AH output's deposit known (observed/estimated)
+    caveats: list | None = None             # [{"code", "text"}] (fees.CAVEATS)
+    incomplete_reason: str | None = None    # why profit is None (first missing price), else None
 
     def explain(self) -> str:
         lines = [f"{self.recipe.name} x{self.crafts}"]
@@ -89,6 +100,7 @@ def calculate(recipe: Recipe, *, reagent_prices: PriceProvider, output_prices: P
     if recipe.verification != "confirmed":
         assumptions.append(f"recipe data is '{recipe.verification}' (source: {recipe.source})")
     used: list[PricePoint] = []
+    caveats: list[dict] = []
 
     # ── reagents ───────────────────────────────────────────────────────────
     rlines: list[ReagentLine] = []
@@ -114,7 +126,7 @@ def calculate(recipe: Recipe, *, reagent_prices: PriceProvider, output_prices: P
         vend = vendor_sell.get(out.item_id)
         if pp is None and vend is None:
             missing.append(f"no current/trusted sale price for output {out.item_id}")
-            olines.append(OutputLine(out.item_id, q, None, "unpriced", None, 0, 0, None, None))
+            olines.append(OutputLine(out.item_id, q, None, "unpriced", None, 0, None, None, None))
             continue
         ah_net = None
         fq = None
@@ -125,10 +137,12 @@ def calculate(recipe: Recipe, *, reagent_prices: PriceProvider, output_prices: P
                        vendor_sell=vend, duration_h=duration_h,
                        sell_probability=sell_probability.get(out.item_id),
                        observed_deposit=observed_deposit.get(out.item_id))
-            ah_net = fq.net_if_sold - fq.expected_deposit_loss
+            ah_net = fq.net_if_sold - fq.deposit_loss_or_zero     # unknown deposit: excluded, flagged below
         vend_total = round(vend * q) if vend is not None else None
         if vend_total is not None and (ah_net is None or vend_total >= ah_net):
-            olines.append(OutputLine(out.item_id, q, vend, "vendor", vend_total, 0, 0, vend_total, None))
+            # a vendor sale is certain: no cut, no deposit, no sale risk (legitimate zeros)
+            olines.append(OutputLine(out.item_id, q, vend, "vendor", vend_total, 0, 0, vend_total, None,
+                                     sell_probability=1.0, deposit_known=None))
             if pp is not None:
                 assumptions.append(f"item {out.item_id}: vendoring beats the AH after fees")
             continue
@@ -137,7 +151,11 @@ def calculate(recipe: Recipe, *, reagent_prices: PriceProvider, output_prices: P
             if a not in assumptions:
                 assumptions.append(a)
         olines.append(OutputLine(out.item_id, q, pp.value, "auction", fq.sale_price, fq.cut,
-                                 fq.expected_deposit_loss, ah_net, pp))
+                                 fq.expected_deposit_loss, ah_net, pp, sell_probability=fq.sell_probability,
+                                 deposit_known=fq.deposit_known))
+        for c in fq.caveats:
+            if c not in caveats:
+                caveats.append(c)
 
     complete = not missing
     gross = cut = dep = net = profit = None
@@ -146,7 +164,9 @@ def calculate(recipe: Recipe, *, reagent_prices: PriceProvider, output_prices: P
     if complete:
         gross = sum(o.gross for o in olines)                   # type: ignore[misc]
         cut = sum(o.ah_cut for o in olines)
-        dep = sum(o.expected_deposit_loss for o in olines)
+        # the total is known only when every AH output's deposit is: an unknown one is not a 0 (GF-13)
+        dep = (None if any(o.expected_deposit_loss is None for o in olines)
+               else sum(o.expected_deposit_loss for o in olines))                  # type: ignore[misc]
         net = sum(o.net for o in olines)                       # type: ignore[misc]
         profit = net - material                                # type: ignore[operator]
         margin = profit / gross if gross else None
@@ -156,8 +176,15 @@ def calculate(recipe: Recipe, *, reagent_prices: PriceProvider, output_prices: P
     # last saw the merchant (often days ago) says nothing about how current the result is.
     ts = [p.observed_at for p in used if p.observed_at is not None and p.method != "vendor"]
     conf = min((p.confidence for p in used), default=0.0) if complete else 0.0
+    auction = [o for o in olines if o.disposition == "auction"]
+    ps = [o.sell_probability for o in auction]
+    p_known = all(p is not None for p in ps)             # no AH output: nothing to sell there, so "known"
     return CraftResult(recipe, crafts, rlines, olines, material, gross, cut, dep, net, profit, margin, roi,
-                       be, complete, missing, assumptions, min(ts) if ts else None, round(conf, 3))
+                       be, complete, missing, assumptions, min(ts) if ts else None, round(conf, 3),
+                       sell_probability=(min(ps) if ps else 1.0) if p_known else None,   # type: ignore[type-var]
+                       sell_probability_known=p_known,
+                       deposit_known=all(o.deposit_known for o in auction),
+                       caveats=caveats, incomplete_reason=missing[0] if missing else None)
 
 
 def _break_even(olines: list[OutputLine], material: int, model: FeeModel, house_type: str) -> int | None:
@@ -167,7 +194,9 @@ def _break_even(olines: list[OutputLine], material: int, model: FeeModel, house_
         return None
     others = sum(o.net for o in olines[1:])            # type: ignore[misc]
     rate = 0.0 if primary.disposition == "vendor" else _cut_rate(house_type, model)
-    needed = material + primary.expected_deposit_loss - others
+    # an unknown deposit is excluded here as in the profit (the result carries the deposit_excluded caveat)
+    dep_loss = primary.expected_deposit_loss if primary.expected_deposit_loss is not None else 0
+    needed = material + dep_loss - others
     if needed <= 0:
         return 0
     return math.ceil(needed / (primary.expected_qty * (1 - rate)))

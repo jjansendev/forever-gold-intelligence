@@ -128,6 +128,17 @@ class SignalsMixin(ServicesPart):
         price = {**price, "structural_break": item_break(self.repo, market_id, item_key, now,
                                                          price_now=a.market_value if a.live else None,
                                                          units_now=a.units if a.live else None)}
+        # a slow, steady decline (market/watch.slow_decline) and the demand estimate in one plain sentence
+        # (market/demand.explain): nested, so the top-level keys stay as they were. Neither may fail the page.
+        try:
+            from ..market import demand as _dm
+            from ..market.watch import item_slow_decline
+            price = {**price, "slow_decline": item_slow_decline(self.repo, market_id, item_key, now)}
+            demand = {**demand, "explain": _dm.explain(a.demand) if a.demand else None,
+                      "caveats": (a.demand or {}).get("caveats") or []}
+        except Exception as e:  # noqa: BLE001 - extra context only
+            import logging
+            logging.getLogger(__name__).debug("item signals: slow decline / explain skipped (%s)", e)
         return {"flow": item_flow(self.repo, market_id, item_key, now), "price": price, "demand": demand,
                 "impact": {"model": model, "per_day": v, "value": value, "sizes": sizes,
                            "basis": model["basis"] + ("; selling over 1 day into the estimated sales" if sizes else

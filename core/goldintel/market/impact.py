@@ -108,12 +108,17 @@ def _calibrate(repo, market_id: str, now: int, demand: dict | None) -> dict:
 
 
 def line(net_per_unit: float, q: float, model: dict | None, v_per_day: float | None, days: float) -> dict:
-    """Impact for one plan line: {"pct", "cost", "basis"} (pct None when demand is unknown)."""
+    """Impact for one plan line: {"pct", "cost", "known", "basis"}. When demand (or the model) is unknown the
+    impact is UNKNOWN, not zero: pct None, known False, cost_estimate None. `cost` stays 0 there only because it
+    is the amount callers subtract (nothing was taken off); a caller must show `known` False as "impact not
+    estimated", never as "no impact" (GF-13)."""
     if not model:
-        return {"pct": None, "cost": 0, "basis": "no impact model"}
+        return {"pct": None, "cost": 0, "cost_estimate": None, "known": False, "basis": "no impact model"}
     d = discount(model["k"], q, v_per_day, days)
     if d is None:
-        return {"pct": None, "cost": 0, "basis": "demand unknown: impact not estimated"}
-    return {"pct": round(d, 4), "cost": round(net_per_unit * q * d), "k": model["k"], "source": model["source"],
+        return {"pct": None, "cost": 0, "cost_estimate": None, "known": False,
+                "basis": "demand unknown: impact not estimated"}
+    return {"pct": round(d, 4), "cost": round(net_per_unit * q * d), "cost_estimate": round(net_per_unit * q * d),
+            "known": True, "k": model["k"], "source": model["source"],
             "basis": (f"selling {q:g} into ~{v_per_day:g}/day over {days:g} day(s): ~{d:.0%} below value "
                       f"(k {model['k']}, {model['source']})")}

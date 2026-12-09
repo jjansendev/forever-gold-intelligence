@@ -192,6 +192,21 @@ def _m17_db_health(repo, sql: str) -> None:
 LOOT_KEY = "COALESCE(npc_id,-1), COALESCE(object_id,-1), item_id, source"
 
 
+def _m19_house_audit(repo, sql: str) -> None:
+    """Blizzard house mapping (docs/HOUSE_MAPPING.md): house_audit (every evidence observation and decision) and
+    house_merge_backup (rows a merge replaced, for an exact undo), both STRICT. Additive: two new tables and
+    their indexes."""
+    c = repo.conn
+    c.execute("BEGIN IMMEDIATE")
+    c.execute(_schema_ddl(sql, "house_audit"))
+    c.execute(_schema_ddl(sql, "house_merge_backup"))
+    c.execute("CREATE INDEX IF NOT EXISTS ix_house_audit_pair ON house_audit (house, market_id, kind, at)")
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_house_audit_evidence ON house_audit (market_id, house, scan_at) "
+              "WHERE kind='evidence'")
+    c.execute("CREATE INDEX IF NOT EXISTS ix_house_merge_backup_audit ON house_merge_backup (audit_id, tbl)")
+    c.commit()
+
+
 def _m18_loot_entry_unique(repo, sql: str) -> None:
     """S2: one loot_table_entry row per (npc or object, item, source). Its two writers (sources/community.py,
     companion/importer.py) delete before they insert, so repeats came only from older versions or concurrent
@@ -233,9 +248,10 @@ MIGRATIONS = [
     (16, "pooled gap scans: community_scan", _m16_community_scan),
     (17, "database health: db_slow_query, ix_mail_market_time", _m17_db_health),
     (18, "loot_table_entry: one row per source, item and npc/object", _m18_loot_entry_unique),
+    (19, "house mapping audit trail: house_audit, house_merge_backup", _m19_house_audit),
 ]
 # Steps that only add tables / columns / indexes: they never block on a missing backup (GB-093)
-ADDITIVE_STEPS = frozenset({12, 13, 14, 15, 16, 17})
+ADDITIVE_STEPS = frozenset({12, 13, 14, 15, 16, 17, 19})
 LATEST_VERSION = max(v for v, *_ in MIGRATIONS)
 
 # Tables up to this many raw rows get the narrow dedup index during migration (a second or two).
