@@ -293,17 +293,26 @@ game's own: item quality, coin (`D.COIN`) and recipe difficulty.
 | Selection, key figure, best action | `gold` | the active tab / page marker, the primary button, "Best N" on the board |
 | Profit / loss | `good` / `bad`, **always with a sign** (`ui.signed`, `ui.pnl`) | P&L cells, tooltips, summaries; a missing figure is "n/a", never 0 |
 | Market intelligence | `intel` (cyan) | the board's strategy tags (Flip, Craft, N<>F, ...) |
-| Caution, stale | `warn` (amber) | the Stale chip, the amber left edge of a stale row, "outside your limits" |
+| Caution, stale | `warn` (amber) | a stale chip (capped at amber), the amber left edge of a stale row, "outside your limits" |
 
 ### Confidence and age in the dashboard's words
 
-- `ui.confLevel(conf, stale)`: **High** from 0.70, **Medium** from 0.40, else **Low**; no figure: "Unrated". Data past
-  the 12 h a scan stays current is **Stale** (amber) whatever the figure.
+- `ui.confLevel(conf, stale)`: **High** from 0.70, **Medium** from 0.40, else **Low**; no figure: "Unrated" (the app
+  leaves `cf` out when it has no confidence; never a made-up 0%). The shared stale rule (the dashboard does the
+  same): data past the 12 h a scan stays current **keeps its word**, gets a **"stale" marker with its age**, and its
+  colour is **capped at amber**: High and Medium read amber, **Low stays red** (a stale Low never looks less alarming
+  than a fresh one), Unrated reads amber.
 - `ui.ageWords(s)`: "just now", "23 min ago", "5 h ago", "3 d old". `ui.confChip(conf, age, stale, short)`:
-  "High · 23 min ago", "Stale · 3 d old"; short (narrow cells) "High", "Med", "Low", "Stale 3d".
-- The shared trust badge (`ns.trustBadge`) leads with the word: "High 80% · live 10m", "Stale 40% · median 13h";
-  stale live data says "last scan", never "live". Its colour follows the word (High green, Medium amber, Low red), at
-  most amber for a careful verdict, stale data or a price that isn't live, and red for "don't" or no price.
+  "High · 23 min ago", "Medium · stale 3 d old"; short (narrow cells) the word alone, "High", "Med", "Low",
+  "Unrated", in the capped colour (the row's amber left edge marks it stale). Pass `stale = nil` to decide by the age;
+  `false` turns the age check off.
+- The shared trust badge (`ns.trustBadge`) leads with the word: "High 80% · live 10m", "Medium 40% · stale · median
+  13h"; stale live data says "last scan", never "live" ("High 90% · stale · last scan 3d", amber). Its colour follows
+  the word (High green, Medium amber, Low red), at most amber for a careful verdict, stale data or a price that isn't
+  live, and red for "don't", no price, or Low (stale or not).
+- Staleness is computed at draw time, never cached: the data file keeps ageing while the game runs, so a row that
+  was fresh at login reads stale once it passes 12 h, without a `/reload` (the Board view's memoised rows ask
+  `ns.oppStale` through `staleOf`).
 - In a `T.table` trust column that is too narrow, the cell shows the short chip; the whole badge is in the tooltip.
 
 ### Rows
@@ -311,7 +320,8 @@ game's own: item quality, coin (`D.COIN`) and recipe difficulty.
 - One row height: `ui.ROW_H` (24 px) for the Home board, the list pages (Buy, Cart, Sell, My auctions, Snipe), the
   profession panel and every `T.table` (a tab may still pass `rowH`).
 - **Stale rows** keep their numbers but never look live: an amber 2 px left edge (`ui.list` rows with `stale`,
-  `T.table` rows where `T.rowStale(row, sec)`: the app's `st = 1` or the row's age past 12 h) and a "Stale" chip.
+  `T.table` rows where `T.rowStale(row, sec)`: a row's own `staleOf`, else the app's `st = 1` or the row's age past
+  12 h, read at draw time) and a chip that keeps its word with a "stale" marker, capped at amber.
   `tb:Snapshot().stale[i]` says which rows are marked.
 - Money columns are right-aligned in fixed-width columns; a value too wide shows its short form ("13.4g") and the
   whole value is in the row tooltip.
@@ -336,6 +346,9 @@ Why marks on the board, not a separate "Best actions" list: every best action is
 separate list would repeat the rows. The board shows each row once with "Best N" (gold) and, for a row outside your
 limits, "· outside your limits" (amber) with the reasons in its tooltip, the dashboard's wording.
 
+Home lists the rows you can start at this house (bought here or from a vendor) first, then the rest, so it is not
+in board order: its title says "start here first · board rank shown" and every row keeps its board rank number.
+
 Per row (Home): rank, "Best N", strategy tag, item, then the columns Buy <=, **Expected** (estimate, signed),
 **Worst** likely (signed), Per day (signed), Days and Conf (the chip). A click shows the trade in the detail panel
 and, for a trade you can start at this house with a price limit, searches it (one press, one request). The Deals &
@@ -347,13 +360,14 @@ request, only at the house it is bought at).
 Nothing below can be checked outside the game client. At UI scale 1, the window at its default size, then at its
 minimum width (600):
 
-1. **Home**: the board's title reads "BEST TRADES HERE · the app's board, gold per day · estimates". Each row starts
-   with a dim rank number; the top Desk actions show "Best 1", "Best 2" in gold and a 2 px gold left edge. The strategy
+1. **Home**: the board's title reads "BEST TRADES HERE · start here first · board rank shown · estimates". Rows you
+   can start here come first, so the ranks need not be in order; each row starts with its dim board rank number; the top Desk actions show "Best 1", "Best 2" in gold and a 2 px gold left edge. The strategy
    tag (Craft, Flip, ...) is cyan. Compare three rows with the dashboard's Trading Desk: same rank, same Expected,
    Worst and Per day figures (the tooltip's "App id" is the dashboard's row id).
 2. **Signs**: Expected, Worst and Per day carry "+" or "-" and green / red; a Worst below 0 also says "risky".
-3. **Conf column**: "High" / "Med" / "Low"; after an old data file (or `/reload` with prices older than 12 h) the
-   rows read "Stale Nd" in amber with an amber left edge, never "High".
+3. **Conf column**: "High" / "Med" / "Low" / "Unrated"; once the data passes 12 h (an old data file, or leave the
+   game running past it: no `/reload` needed) each row keeps its word in amber (Low stays red) with an amber left
+   edge, and its tooltip says "Medium 40% · stale 3 d old".
 4. **Outside your limits**: with Settings at the dashboard (e.g. a minimum confidence above a row's), the row says
    "· outside your limits" in amber; hover: the reasons.
 5. **Deals & flips > Board**: five view tabs fit beside the house chip at the minimum width; the Board view lists the
@@ -362,6 +376,6 @@ minimum width (600):
 6. **Row height**: Home, Buy, Cart, Sell, My auctions, Snipe and the added tabs have the same row height (24 px);
    icons are not clipped; money stays right-aligned and short values ("13.4g") show the full value on hover.
 7. **Trust badges** (item tooltips, Deals, Crafting, Intel): "High 80% · live 10m" style, and an old price reads
-   "Stale ... last scan" or "Stale ... median".
+   "High 90% · stale · last scan 3d" or "Medium 40% · stale · median 13h", never green.
 8. **One press**: no button or row started an AH request on its own (no timers); Search / Buy / Post / Cancel each
    send one request per press as before.

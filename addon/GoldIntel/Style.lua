@@ -88,16 +88,20 @@ function ui.signedPct(r)
 end
 -- ── confidence and age, in the dashboard's words (web/app.js conf / trustBadge / trustAgeWords) ─────────
 -- The word for a confidence (0-1): High from 0.70, Medium from 0.40, else Low; no figure: "Unrated". Data past the
--- 12 h a scan stays current (D.LIVE_MAX) never reads as live: the word is "Stale" (amber) whatever the figure.
--- Returns word, colour (High good, Medium warn, Low bad, Stale warn, Unrated muted).
+-- 12 h a scan stays current (D.LIVE_MAX) keeps its word but never reads as live: its colour is capped at amber
+-- (High and Medium amber, Low stays red: a stale Low never looks less alarming than a fresh one; Unrated amber),
+-- and the chip adds a "stale" marker with the age (web/app.js, the same rule).
+-- Returns word, colour (High good, Medium warn, Low bad, Unrated muted; stale: at most warn).
 ui.CONF_HIGH, ui.CONF_MEDIUM = 0.70, 0.40
 function ui.confLevel(conf, stale)
   conf = tonumber(conf)
-  if stale then return "Stale", C.warn end
-  if not conf then return "Unrated", C.muted end
-  if conf >= ui.CONF_HIGH then return "High", C.good end
-  if conf >= ui.CONF_MEDIUM then return "Medium", C.warn end
-  return "Low", C.bad
+  local word, col
+  if not conf then word, col = "Unrated", C.muted
+  elseif conf >= ui.CONF_HIGH then word, col = "High", C.good
+  elseif conf >= ui.CONF_MEDIUM then word, col = "Medium", C.warn
+  else word, col = "Low", C.bad end
+  if stale and col ~= C.bad then col = C.warn end
+  return word, col
 end
 -- an age in the dashboard's words: "just now", "23 min ago", "5 h ago", "3 d old" (nil: "age unknown")
 function ui.ageWords(sec)
@@ -109,14 +113,17 @@ function ui.ageWords(sec)
   if sec < 48 * 3600 then return math.floor(sec / 3600 + 0.5) .. " h ago" end
   return math.floor(sec / 86400 + 0.5) .. " d old"
 end
--- the confidence chip of a row: "High · 23 min ago", "Stale · 3 d old" (coloured); short: "High", "Stale 3d".
--- conf 0-1, age in seconds, stale: past the 12 h (the app's st = 1, or the age says so)
+-- the confidence chip of a row: "High · 23 min ago", "Medium · stale 3 d old" (coloured, stale capped at amber);
+-- short: the word alone ("High", "Med", "Low", "Unrated") in that colour: the row's amber left edge marks it stale.
+-- conf 0-1, age in seconds, stale: true / false, or nil to decide by the age (past the 12 h a scan stays current)
 function ui.confChip(conf, age, stale, short)
   if stale == nil and tonumber(age) and ns.data and ns.data.LIVE_MAX then stale = tonumber(age) > ns.data.LIVE_MAX end
   local word, col = ui.confLevel(conf, stale)
   local text
   if short then
-    text = (stale and age) and (word .. " " .. (ns.shortAge and ns.shortAge(age) or "")) or (word == "Medium" and "Med" or word)
+    text = word == "Medium" and "Med" or word
+  elseif stale then
+    text = word .. " · stale" .. (age and (" " .. ui.ageWords(age)) or "")
   else
     text = word .. (age and (" · " .. ui.ageWords(age)) or "")
   end

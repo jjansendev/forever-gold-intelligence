@@ -211,7 +211,7 @@ P[1] = {
     local here = D.currentKind()
     local m = D.market(here)
     if m and type(m.opp) == "table" and #m.opp > 0 then
-      p.dealsTitle:SetText("BEST TRADES HERE · the app's board, gold per day · estimates")
+      p.dealsTitle:SetText("BEST TRADES HERE · start here first · board rank shown · estimates")
       local pr = ns.guideProgress and ns.guideProgress()
       if pr then
         local st, i = ns.guideCurrent()
@@ -321,14 +321,16 @@ function ns.oppStale(o)
 end
 
 -- A board row's confidence in the dashboard's words (cf = conf_effective, aged to when the file was written):
--- "Medium 62% · 20 min ago"; stale data never reads as live: "Stale · 3 d old (40%)"
+-- "Medium 62% · 20 min ago"; stale data keeps its word but never reads as live: "Medium 40% · stale 3 d old";
+-- no figure from the app: "Unrated" (never a made-up 0%)
 function ns.oppConfText(o)
   local cf = tonumber(o.cf)
   local age = ns.oppAge(o)
-  local pct = cf and (cf .. "%") or "unrated"
-  if ns.oppStale(o) then return "Stale" .. (age and (" · " .. ui.ageWords(age)) or "") .. " (" .. pct .. ")" end
-  local word = ui.confLevel(cf and cf / 100 or nil, false)
-  return word .. (cf and (" " .. pct) or "") .. (age and (" · " .. ui.ageWords(age)) or "")
+  local stale = ns.oppStale(o)
+  local word = ui.confLevel(cf and cf / 100 or nil, stale)
+  local head = word .. (cf and (" " .. cf .. "%") or "")
+  if stale then return head .. " · stale" .. (age and (" " .. ui.ageWords(age)) or "") end
+  return head .. (age and (" · " .. ui.ageWords(age)) or "")
 end
 
 -- the limits a row fails (the app's eligibility gates, nx letters), in the dashboard's words (web Desk "Why not")
@@ -347,8 +349,9 @@ end
 -- The Home board: the rows of the app's Opportunities board in its order (gold per day), the same rows and ids as the
 -- dashboard's Trading Desk. Per row: the board rank, the strategy tag (cyan: market intelligence), the item, and the
 -- columns Buy <=, Expected (estimate, signed), Worst likely (signed), Per day (signed), Days and the confidence chip
--- (High / Med / Low, "Stale 3d"). The Desk's "Best actions now" carry "Best N" in gold; a row outside your limits says
--- so (amber) with the reasons in its tooltip. Stale rows get the amber edge. Rows you can start here come first.
+-- (High / Med / Low; stale capped at amber). The Desk's "Best actions now" carry "Best N" in gold; a row outside your limits says
+-- so (amber) with the reasons in its tooltip. Stale rows get the amber edge. Rows you can start here come first (so the
+-- list is not in board order: the title says so, and every row keeps its board rank).
 function ns.homeOppRows(list, here)
   local mine = HOUSE_LETTER[here] or "?"
   local startHere, elsewhere = {}, {}

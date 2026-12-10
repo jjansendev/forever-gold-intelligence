@@ -445,7 +445,7 @@ def opportunity_rows(svc, market_id: str, kind: str) -> list[dict]:
     """The Opportunities board's best rows for the in-game Home list (services/opportunities.py): the stored
     build when it is current (opportunities.board_for), else built (and stored) here. Compact keys:
     k kind, id item (or recipe), n name, pl plan, p profit, g gold/day, dy days, w worst likely, cf confidence
-    (percent: the row's conf_effective, the figure the dashboard shows), ag minutes old and st 1 when stale (past
+    (percent: the row's conf_effective, the figure the dashboard shows; absent when unknown), ag minutes old and st 1 when stale (past
     12 h), at / to where to buy / sell (n/a/h house, v vendor), and for rows with a cart line q units, b price limit.
     Overhaul slice 4 (additive; older addons ignore them): ri the board's recommendation id (the dashboard's row
     id, "<kind>:<key>:<buy>><sell>"), ba the row's place in the Trading Desk's "Best actions now" (1..5), nx the
@@ -473,10 +473,13 @@ def opportunity_rows(svc, market_id: str, kind: str) -> list[dict]:
         except (TypeError, ValueError):
             continue
         row = {"k": _OPP_KIND.get(r["kind"], "?"), "id": rid, "ri": r["id"], "n": r.get("name") or "", "pl": r.get("plan") or "",
-               "p": int(r["profit"]), "g": int(r["gpd"]), "dy": round(float(r["days"]), 1), "w": int(r["p10"]),
-               # the confidence every surface shows: aged to now (opportunities.freshen), never the build's figure
-               "cf": int(round((r.get("conf_effective", r.get("conf")) or 0) * 100)),
-               "at": _house_letter(r.get("buy_at")), "to": _house_letter(r.get("sell_at"))}
+               "p": int(r["profit"]), "g": int(r["gpd"]), "dy": round(float(r["days"]), 1), "w": int(r["p10"])}
+        # the confidence every surface shows: aged to now (opportunities.freshen), never the build's figure; none
+        # known: no cf at all, so the game says "Unrated" (never a made-up 0%)
+        conf = r.get("conf_effective", r.get("conf"))
+        if conf is not None:
+            row["cf"] = int(round(float(conf) * 100))
+        row["at"], row["to"] = _house_letter(r.get("buy_at")), _house_letter(r.get("sell_at"))
         age_s = (r.get("conf_basis") or {}).get("age_s")
         if age_s is not None:
             row["ag"] = int(age_s // 60)             # minutes old when the file was written (as the deals rows' ag)

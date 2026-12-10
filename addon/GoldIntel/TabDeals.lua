@@ -152,9 +152,12 @@ end
 -- ── the board (core data, markets[kind].opp: companion/datafile.py opportunity_rows) ─────────────────────
 -- One view row per board row, made once per data file (the file only changes at /reload): the board rank (its place,
 -- or rk), the strategy tag, the signed estimates and the chip. No cf / ag on the view row: the board's age counts from
--- the data file (UI.lua ns.oppAge), not this section, so the chip and the stale mark (st) are set here.
+-- the data file (UI.lua ns.oppAge), not this section. Staleness is never cached: the file keeps ageing while the game
+-- runs, so the chip, the tooltip and the amber edge (T.rowStale via staleOf) ask ns.oppStale at draw time.
 local OPP_TAG = { f = "Flip", x = "N<>F", c = "Craft", d = "DE", v = "Vendor", a = "To vendor", s = "Swing", u = "Shuffle" }
 local boardMemo = setmetatable({}, { __mode = "k" })
+-- is a board view row stale now (the app's st = 1, or its age past the 12 h a scan stays current)?
+local function boardStale(r) return ns.oppStale(r.o) end
 function TD.boardRows(house)
   local m = D.market(house)
   local list = m and type(m.opp) == "table" and m.opp or nil
@@ -164,10 +167,9 @@ function TD.boardRows(house)
   local rows = {}
   for i, o in ipairs(list) do
     if type(o) == "table" and type(o.id) == "number" then
-      local stale = ns.oppStale(o)
       rows[#rows + 1] = { o = o, item = o.k ~= "c" and o.id or nil, n = (o.n ~= "" and o.n) or ns.itemName(o.id),
                           rank = tonumber(o.rk) or i, ba = tonumber(o.ba), tag = OPP_TAG[o.k] or "?", p = o.p, w = o.w, g = o.g,
-                          dy = o.dy, conf = tonumber(o.cf), st = stale and 1 or nil, ri = o.ri, b = o.b, q = o.q,
+                          dy = o.dy, conf = tonumber(o.cf), staleOf = boardStale, ri = o.ri, b = o.b, q = o.q,
                           limits = ns.oppLimits(o) }
     end
   end
@@ -175,7 +177,7 @@ function TD.boardRows(house)
   return rows
 end
 local function boardChip(r, short)
-  return ui.confChip(r.conf and r.conf / 100 or nil, ns.oppAge(r.o), r.st == 1, short)
+  return ui.confChip(r.conf and r.conf / 100 or nil, ns.oppAge(r.o), boardStale(r), short)
 end
 local function boardTip(r)
   local out = { { "Plan", tostring(r.o.pl or "") }, { "Board rank", "#" .. r.rank .. " (gold per day)" } }
@@ -185,7 +187,7 @@ local function boardTip(r)
   out[#out + 1] = { "Per day (est.)", ui.pnl(r.g) }
   out[#out + 1] = { "Confidence", ns.oppConfText(r.o) }
   if r.limits then out[#out + 1] = ui.hex(C.warn) .. "Outside your limits: " .. r.limits .. ".|r" end
-  if r.st == 1 then out[#out + 1] = ui.hex(C.warn) .. "Stale: past the 12 h a scan stays current. Rescan before acting.|r" end
+  if boardStale(r) then out[#out + 1] = ui.hex(C.warn) .. "Stale: past the 12 h a scan stays current. Rescan before acting.|r" end
   out[#out + 1] = "Estimates from the app's data, not a guarantee."
   if r.ri then out[#out + 1] = ui.hex(C.dim) .. "App id: " .. r.ri .. "|r" end
   return out

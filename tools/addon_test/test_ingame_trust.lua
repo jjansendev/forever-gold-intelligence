@@ -77,7 +77,7 @@ function T.case_C_stale_no_snipe_and_labels(ns)
   local s = tip(ns, 4306)
   expect(s:find("Market value=no current price", 1, true), s)
   expect(s:find("Resale value=~", 1, true) and s:find("Caution=no current price", 1, true), s)
-  expect(s:find("Confidence=Stale 20% · median 14h", 1, true), "per-row confidence and age: " .. s)
+  expect(s:find("Confidence=Low 20% · stale · median 14h", 1, true), "per-row confidence and age: " .. s)
 end
 
 -- the house's newest scan is always shown, with a warning when it isn't current (TRU-014)
@@ -167,9 +167,13 @@ function T.badge_colours(ns)
   local _, plain, col = ns.trustBadge({ conf = 0.8, age = 600, basis = "live", vd = "ok" })
   expect(plain == "High 80% · live 10m" and col == D.BADGE_GOOD, plain)
   _, plain, col = ns.trustBadge({ conf = 0.4, age = 13 * 3600, basis = "median", vd = "caution" })
-  expect(plain == "Stale 40% · median 13h" and col == D.BADGE_WARN, plain)        -- past 12 h: never a live word
+  expect(plain == "Medium 40% · stale · median 13h" and col == D.BADGE_WARN, plain)  -- past 12 h: keeps its word, "stale"
   _, plain, col = ns.trustBadge({ conf = 0.9, age = 3 * 86400, basis = "live", vd = "ok" })
-  expect(plain == "Stale 90% · last scan 3d" and col == D.BADGE_WARN, plain)      -- stale live data: "last scan", amber
+  expect(plain == "High 90% · stale · last scan 3d" and col == D.BADGE_WARN, plain) -- stale live data: "last scan", capped amber
+  _, plain, col = ns.trustBadge({ conf = 0.2, age = 3 * 86400, basis = "live", vd = "ok" })
+  expect(plain == "Low 20% · stale · last scan 3d" and col == D.BADGE_BAD, plain)   -- a stale Low stays red (M1)
+  _, plain, col = ns.trustBadge({ age = 3 * 86400, basis = "median", vd = "ok" })
+  expect(plain == "stale · median 3d" and col == D.BADGE_WARN, plain)               -- no figure: no word, still stale
   _, plain, col = ns.trustBadge({ conf = 0.5, age = 600, basis = "live", vd = "ok" })
   expect(plain == "Medium 50% · live 10m" and col == D.BADGE_WARN, plain)         -- the dashboard's Medium (0.40-0.69)
   _, plain, col = ns.trustBadge({ conf = 0.36, age = 600, basis = "live", vd = "ok" })

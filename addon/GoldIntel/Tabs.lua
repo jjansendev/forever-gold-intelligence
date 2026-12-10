@@ -90,16 +90,19 @@ function T.badge(row, sec)
   local text, plainText = ns.trustBadge(T.rowTrust(row, sec))
   return text, plainText
 end
--- Is a row's data past the 12 h a scan stays current? The app's own mark (st = 1), else the row's age (ag plus the
--- section's age). A stale row keeps its numbers but never looks live: an amber edge, and its badge says "Stale".
+-- Is a row's data past the 12 h a scan stays current, now? A row that knows how to tell (staleOf: the board's view
+-- rows, aged from the data file) asks it; else the app's own mark (st = 1), else the row's age (ag plus the section's
+-- age), both at draw time. A stale row keeps its numbers and its word but never looks live: an amber edge, and its
+-- badge says "stale" with a colour capped at amber.
 function T.rowStale(row, sec)
   if type(row) ~= "table" then return false end
+  if type(row.staleOf) == "function" then return row.staleOf(row) and true or false end
   if row.st == 1 then return true end
   local t = T.rowTrust(row, sec)
   return (t and t.age and t.age > T.STALE_AGE) and true or false
 end
--- the trust cell when the whole badge doesn't fit: the dashboard's word, plus the age when stale ("Med", "Stale 3d"),
--- in the badge's colour; the whole badge stays in the row tooltip
+-- the trust cell when the whole badge doesn't fit: the dashboard's word ("High", "Med", "Low") in the badge's colour
+-- (capped at amber when stale; the amber left edge marks the row stale); the whole badge stays in the row tooltip
 function T.badgeShort(row, sec)
   local t = T.rowTrust(row, sec)
   if not t then return nil end

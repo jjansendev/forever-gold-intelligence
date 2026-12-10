@@ -41,7 +41,8 @@ def test_the_same_id_shows_the_same_numbers_as_the_dashboards_board(app, rows):
         r = by_id[x["ri"]]                                   # the same id on the dashboard's board
         assert x["p"] == int(r["profit"]) and x["g"] == int(r["gpd"]) and x["w"] == int(r["p10"])
         assert x["dy"] == round(float(r["days"]), 1) and str(r["item_key"]).split("|")[0] == str(x["id"])
-        assert x["cf"] == int(round((r.get("conf_effective", r.get("conf")) or 0) * 100))
+        conf = r.get("conf_effective", r.get("conf"))
+        assert x.get("cf") == (None if conf is None else int(round(conf * 100)))
     # the order is the board's (gold per day): the game's rank is the dashboard's rank
     order = [r["id"] for r in board["rows"]]
     assert [x["ri"] for x in rows[:datafile.OPP_ROWS]] == [i for i in order if i in {x["ri"] for x in rows}][:len(rows)]
@@ -96,3 +97,24 @@ def test_additive_keys_keep_the_format_and_fit_the_budget(app, rows):
     # byte cost of the new keys per house: well under one section budget (docs/INGAME_TABS.md: 48 KB)
     extra = sum(len(datafile.to_lua({k: x[k]})) for x in rows for k in ("ri", "ba", "nx", "rk") if k in x)
     assert extra < 8 * 1024, extra
+
+
+def test_an_unknown_confidence_is_left_out_never_zero(app, monkeypatch):
+    """L1: a board row with no confidence is written without cf, so the game says "Unrated" (never 0%)."""
+    from goldintel.services import opportunities as opp
+    s = app.services()
+    board = opp.board_for(s, H, s.clock())
+    rows = [dict(r) for r in board["rows"][:3]]
+    assert len(rows) == 3
+    rows[0]["conf_effective"] = None                    # known to be unknown: no fallback to the build's figure
+    rows[1].pop("conf_effective", None)
+    rows[1]["conf"] = None                              # an older build's row with no figure
+    rows[2]["conf_effective"] = 0.0                     # a real zero stays a zero
+    monkeypatch.setattr(opp, "board_for", lambda *a, **k: {**board, "rows": rows})
+    monkeypatch.setattr(datafile, "best_marks", lambda *a, **k: ({}, {}, []))
+    out = datafile.opportunity_rows(s, H, "horde")
+    by_id = {x["ri"]: x for x in out}
+    assert "cf" not in by_id[rows[0]["id"]] and "cf" not in by_id[rows[1]["id"]]
+    assert by_id[rows[2]["id"]]["cf"] == 0
+    lua = datafile.to_lua(by_id[rows[0]["id"]])
+    assert "cf" not in lua

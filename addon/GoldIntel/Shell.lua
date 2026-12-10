@@ -284,7 +284,7 @@ Sh.TRADE_COLUMNS = {
   { key = "conf", label = "Conf", width = 44, prio = 20 }, { key = "age", label = "Age", width = 30, prio = 10 },
 }
 -- the Home board (every strategy), as the dashboard's Trading Desk: what it costs, the expected profit (an estimate),
--- the worst likely outcome, gold per day, how fast and how sure (the dashboard's High / Med / Low, "Stale 3d").
+-- the worst likely outcome, gold per day, how fast and how sure (the dashboard's High / Med / Low, capped at amber when stale).
 -- Narrow windows drop Days, Buy, then Worst; Per day, Expected and Conf stay longest.
 Sh.BOARD_COLUMNS = {
   { key = "buy", label = "Buy <=", width = 64, prio = 40 }, { key = "profit", label = "Expected", width = 70, prio = 80 },
@@ -300,7 +300,7 @@ function Sh.tradeCells(buy, sell, profit, cost, t)
   if profit then cells.profit = { ui.signed(profit), ui.signed(profit, true) } end
   if profit and cost and cost > 0 then cells.roi = ui.signedPct(profit / cost) end
   if t then
-    -- the dashboard's word (High / Med / Low, Stale), in the badge's colour; the figure is in the row tooltip
+    -- the dashboard's word (High / Med / Low), in the badge's colour (stale: at most amber); the figure is in the row tooltip
     local _, _, col = ns.trustBadge(t)
     if t.conf or (t.age and t.age > D.LIVE_MAX) then
       local _, word = ui.confChip(t.conf, nil, t.age and t.age > D.LIVE_MAX or false, true)

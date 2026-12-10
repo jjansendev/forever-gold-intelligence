@@ -34,6 +34,12 @@ function T.home_lists_the_boards_trades_you_can_start_here_first(ns)
   expect(rows[1].right:find("/day"), rows[1].right)
   expect(rows[2].right:find("risky"), "a negative worst-likely profit is flagged")
   expect(p.dealsTitle:GetText():find("BEST TRADES HERE"), p.dealsTitle:GetText())
+  -- L3: not in board order, and the title says so; each row keeps its board rank (the Neutral buy is #2, shown last)
+  expect(p.dealsTitle:GetText():find("start here first", 1, true) and p.dealsTitle:GetText():find("board rank", 1, true),
+         p.dealsTitle:GetText())
+  expectEq(rows[3].rank, 2)
+  expect(strip(rows[3].left):find("^2 "), rows[3].left)
+  expect(strip(rows[2].left):find("^3 "), rows[2].left)
 end
 
 function T.a_click_searches_a_trade_you_can_start_here_with_its_quantity(ns)
@@ -80,13 +86,15 @@ function T.a_stale_board_row_says_stale_with_its_age_never_a_bare_percent(ns)
   GoldIntelData.markets.horde.opp[1].cf = 3
   local p = home(ns)
   local row = p.deals.data[1]
-  expect(strip(row.cells.conf):find("^Stale %d+d$"), row.cells.conf)
-  expect(not row.cells.conf:find("3%%"), "no bare percent on a stale row: " .. row.cells.conf)
+  expectEq(strip(row.cells.conf), "Low", "the short cell keeps its word")
+  expect(row.cells.conf:find(ns.ui.hex(ns.ui.C.bad), 1, true) == 1, "a stale Low stays red: " .. row.cells.conf)
+  expect(not row.cells.conf:find("3%%"), "no bare percent in the cell: " .. row.cells.conf)
   expect(row.stale == true, "the stale row gets the amber edge")
   local card = row.card[#row.card][2]
-  expect(card:find("^Stale · %d+ d old %(3%%%)$"), card)
+  expect(card:find("^Low 3%% · stale %d+ d old$"), card)
   expectEq(ns.oppConfText({ cf = 73 }), "High 73%")
-  expect(ns.oppConfText({ cf = 40, st = 1, ag = 125 }):find("^Stale · %d+ h ago %(40%%%)$"), ns.oppConfText({ cf = 40, st = 1, ag = 125 }))
+  expect(ns.oppConfText({ cf = 40, st = 1, ag = 125 }):find("^Medium 40%% · stale %d+ h ago$"), ns.oppConfText({ cf = 40, st = 1, ag = 125 }))
+  expect(ns.oppConfText({ st = 1, ag = 125 }):find("^Unrated · stale %d+ h ago$"), ns.oppConfText({ st = 1, ag = 125 }))
 end
 
 -- Overhaul slice 4: the Home board is the dashboard's board. Each row carries the board's recommendation id (ri), its

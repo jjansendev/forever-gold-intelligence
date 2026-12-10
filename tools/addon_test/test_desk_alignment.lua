@@ -56,7 +56,7 @@ function T.the_deals_board_view_is_the_apps_board_in_its_order(ns)
   expectEq(s.rows[1][3], "Best 1 Craft", "the Desk's best action, then the strategy tag")
   expectEq(s.rows[3][2], "3", "sorted by board rank")
   expect(s.stale[3] and not s.stale[1], "the stale row (st = 1) is marked, the others are not")
-  expect(s.rows[3][8]:find("^Stale"), "a stale row's chip says Stale: " .. s.rows[3][8])
+  expect(s.rows[3][8]:find("^High · stale %d+ d old$"), "a stale row keeps its word, marked stale: " .. s.rows[3][8])
   expect(s.rows[1][8]:find("^High · "), s.rows[1][8])
   expect(s.rows[2][8]:find("^Low · "), s.rows[2][8])
   local ids = {}
@@ -123,8 +123,10 @@ function T.stale_rows_in_any_tab_table_get_the_amber_edge(ns)
   local iron
   for _, r in ipairs(tb.view) do if r.n == "Iron Ore" then iron = r end end
   local badge = strip((ns.tabs.badge(iron, tb.sec)))
-  expect(badge:find("^Stale 40%% · median"), badge)
-  expect(strip(ns.tabs.badgeShort(iron, tb.sec)):find("^Stale %d+h$"), strip(ns.tabs.badgeShort(iron, tb.sec)))
+  expect(badge:find("^Medium 40%% · stale · median"), badge)
+  local short = ns.tabs.badgeShort(iron, tb.sec)
+  expectEq(strip(short), "Med")
+  expect(short:find(ns.data.BADGE_WARN, 1, true) == 1, "the short cell in the badge's (amber) colour")
   -- a loss in the profit column keeps its sign (the column's drawing, whatever the mock window's width)
   local profit
   for _, c in ipairs(tb.cols) do if c.key == "p" then profit = c end end
@@ -139,21 +141,36 @@ function T.confidence_words_and_ages_match_the_dashboard(ns)
   expectEq((ui.confLevel(0.4)), "Medium")
   expectEq((ui.confLevel(0.39)), "Low")
   expectEq((ui.confLevel(nil)), "Unrated")
-  expectEq((ui.confLevel(0.95, true)), "Stale", "stale data never reads High")
-  local _, col = ui.confLevel(0.95, true)
-  expect(col == ui.C.warn, "Stale is amber")
+  -- stale keeps its word, its colour capped at amber; a stale Low stays red (never less alarming than a fresh Low)
+  local word, col = ui.confLevel(0.95, true)
+  expect(word == "High" and col == ui.C.warn, "stale High: the word, in amber")
+  word, col = ui.confLevel(0.5, true)
+  expect(word == "Medium" and col == ui.C.warn, "stale Medium: amber")
+  local _, freshLow = ui.confLevel(0.2, false)
+  word, col = ui.confLevel(0.2, true)
+  expect(word == "Low" and col == ui.C.bad and col == freshLow, "stale Low: red, as a fresh Low")
+  word, col = ui.confLevel(nil, true)
+  expect(word == "Unrated" and col == ui.C.warn, "stale Unrated: amber")
+  expect(select(2, ui.confLevel(nil)) == ui.C.muted, "fresh Unrated: muted")
   expectEq(ui.ageWords(30), "just now")
   expectEq(ui.ageWords(23 * 60), "23 min ago")
   expectEq(ui.ageWords(5 * 3600), "5 h ago")
   expectEq(ui.ageWords(3 * 86400), "3 d old")
   local _, plain = ui.confChip(0.8, 3 * 86400)
-  expectEq(plain, "Stale · 3 d old", "past 12 h: stale by its age")
+  expectEq(plain, "High · stale 3 d old", "past 12 h: stale by its age, keeps its word")
+  local _, _, c2 = ui.confChip(0.2, 3 * 86400)
+  expect(c2 == ui.C.bad, "a stale Low chip stays red")
   _, plain = ui.confChip(0.8, 600)
   expectEq(plain, "High · 10 min ago")
   _, plain = ui.confChip(0.5, 600, false, true)
   expectEq(plain, "Med")
-  _, plain = ui.confChip(0.5, 2 * 86400, true, true)
-  expectEq(plain, "Stale 2d")
+  local c3
+  _, plain, c3 = ui.confChip(0.5, 2 * 86400, true, true)
+  expect(plain == "Med" and c3 == ui.C.warn, "short stale: the word, amber")
+  _, plain, c3 = ui.confChip(0.9, 2 * 86400, nil, true)
+  expect(plain == "High" and c3 == ui.C.warn, "short stale by its age: High in amber")
+  _, plain, c3 = ui.confChip(0.9, 2 * 86400, false, true)
+  expect(plain == "High" and c3 == ui.C.good, "stale = false: no age check")
 end
 
 function T.pnl_is_signed_and_missing_is_na_never_zero(ns)
@@ -187,6 +204,55 @@ function T.the_stale_banner_uses_the_dashboards_wording(ns)
   local h = ns.shell.page("TabDeals").header
   expect(h.stale and h.banner:IsShown(), "stale banner")
   expectEq(h.banner:GetText(), "Stale · 3 d old: let the app update, then Save now (/reload).")
+end
+
+-- H4: the Board view never freezes staleness. Its view rows are made once per data file, but the file keeps ageing
+-- while the game runs: past the 12 h a fresh row reads stale (chip, amber edge, tooltip) without a /reload.
+function T.board_rows_turn_stale_as_the_file_ages(ns)
+  local D, ui = ns.data, ns.ui
+  local _, tb = open(ns, "board")
+  local rows = ns.tabDeals.boardRows("horde")
+  local potion = rows[1]
+  expectEq(potion.ri, "craft:9100002:m.horde>m.horde")
+  expect(not ns.tabs.rowStale(potion, tb.sec), "10 min old: not stale")
+  expect(tb:Snapshot().rows[1][8]:find("^High · 10 min ago$"), tb:Snapshot().rows[1][8])
+  MOCK.time = MOCK.time + D.LIVE_MAX + 60                   -- the file is now past the 12 h a scan stays current
+  expect(D.fileAge() > D.LIVE_MAX, "the file aged")
+  expect(ns.tabDeals.boardRows("horde") == rows, "the same memoised view rows (one per data file)")
+  expect(ns.tabs.rowStale(potion, tb.sec), "the same row is stale now: its age is read at draw time")
+  local s = tb:Snapshot()
+  expect(s.stale[1] and s.stale[2] and s.stale[3], "every row aged past 12 h is marked")
+  expect(s.rows[1][8]:find("^High · stale %d+ h ago$"), s.rows[1][8])
+  local conf
+  for _, c in ipairs(tb.cols) do if c.key == "conf" then conf = c end end
+  local full, short = conf.draw(potion)
+  expect(full:find(ui.hex(ui.C.warn), 1, true) == 1, "capped at amber: " .. full)
+  expectEq(strip(short), "High")
+  ns.shell.refresh()
+  local line
+  for _, l in ipairs(tb.lines) do if l.data == potion then line = l end end
+  expect(line and line.edge:IsShown(), "the amber edge appears on the next draw")
+end
+
+-- L1: a board row the app sent without a confidence reads "Unrated" (never a made-up 0%)
+function T.a_board_row_without_a_confidence_is_unrated(ns)
+  GoldIntelData.markets.horde.opp[1].cf = nil
+  local _, tb = open(ns, "board")
+  local s = tb:Snapshot()
+  expect(s.rows[1][8]:find("^Unrated · 10 min ago$"), s.rows[1][8])
+  local row = ns.tabDeals.boardRows("horde")[1]
+  local conf
+  for _, c in ipairs(tb.cols) do if c.key == "conf" then conf = c end end
+  local full, short = conf.draw(row)
+  expect(full:find(ns.ui.hex(ns.ui.C.muted), 1, true) == 1 and strip(short) == "Unrated", full)
+  expectEq(ns.oppConfText(GoldIntelData.markets.horde.opp[1]), "Unrated · 10 min ago")
+  ns.shell.go("Home")
+  local p = ns.shell.page("Home")
+  ns.homePages.Home.refresh(p)
+  local home
+  for _, r in ipairs(p.deals.data) do if r.ri == row.ri then home = r end end
+  expectEq(strip(home.cells.conf), "Unrated")
+  expect(not home.cells.conf:find("0%", 1, true), home.cells.conf)
 end
 
 return T
