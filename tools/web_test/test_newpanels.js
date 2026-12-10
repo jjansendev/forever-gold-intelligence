@@ -270,8 +270,10 @@ test("best actions: each row shows its score with the unit, the reason for its r
   const row = main.querySelector("tbody tr");
   assert.ok(/#1/.test(row.textContent) && /Sample Ore/.test(row.textContent) && /Buy 20 at ≤ 10s, relist at 15s/.test(row.textContent));
   assert.ok(/16s a day/.test(row.textContent), "1600 copper a day reads as money a day: " + row.textContent);
-  assert.ok(/Why here: #1: 1600 copper a day: mostly a large expected profit/.test(row.querySelector("[data-reason]").textContent));
-  const stops = row.querySelector("[data-stops]").textContent;
+  // one line a row: why it ranks here and its stops are on the row's dot (hover and keyboard focus) and in the drill-down
+  const dot = row.querySelector("[data-reason]");
+  assert.ok(dot.getAttribute("tabindex") === "0" && /Why here: #1: 1600 copper a day: mostly a large expected profit/.test(dot.getAttribute("data-tip")));
+  const stops = row.querySelector("[data-stops]").getAttribute("data-tip");
   assert.ok(/buy ≤ 14s/.test(stops) && /sell ≥ 10s 53c/.test(stops) && /rescan after/.test(stops), stops);
   assert.ok(row.querySelector(".trust"), "confidence and data age on the row");
   assert.ok(/\+80s/.test(row.textContent), "expected profit with its sign");

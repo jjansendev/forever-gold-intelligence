@@ -625,6 +625,67 @@ body.streamer .money:hover, body.streamer .pii:hover { filter: none; }
 .help { cursor: help; } .pointer { cursor: pointer; } .no-underline { text-decoration: none; } .inherit { color: inherit; text-decoration: none; }
 .fs-15 { font-size: var(--fs-15); } .fs-16 { font-size: 16px; } .dim { color: var(--text-2); } .pad-pill { padding: 2px 8px; }
 
+/* ── Trading Desk command centre (0.24.0): Best actions first, one line per action, the board compact, a side column ── */
+.desk-side .panel-body { font-size: var(--fs-12); }
+/* Best actions: the limits in one line (a disclosure), the session report, one-line rows */
+.limits { margin: 0 0 var(--sp-8); border: 1px solid var(--border); border-radius: var(--r-6); background: var(--bg-2); }
+.limits > summary { display: flex; align-items: center; gap: var(--sp-8); padding: 4px var(--sp-8); cursor: pointer; font-size: var(--fs-12); color: var(--text-2); list-style: none; min-width: 0; }
+.limits > summary::-webkit-details-marker { display: none; }
+.limits > summary::before { content: "▸"; color: var(--text-3); flex: none; transition: transform var(--t); }
+.limits[open] > summary::before { transform: rotate(90deg); }
+.limits-label { color: var(--text); font-weight: 600; flex: none; }
+.limits-sum { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; font-variant-numeric: tabular-nums; }
+.limits-body { padding: 0 var(--sp-8) var(--sp-8); }
+.limits-body .filter-bar { margin: 0 0 var(--sp-8); }
+.session-out:empty { display: none; }
+.session-report { margin: 0 0 var(--sp-8); padding: 6px 10px; border-left: 3px solid var(--gold-line); background: var(--gold-soft); border-radius: 0 var(--r-6) var(--r-6) 0; font-size: var(--fs-12); }
+.session-report .reason-list { margin: 4px 0 0; }
+.act-table td { padding-top: 4px; padding-bottom: 4px; white-space: nowrap; }
+.act-table td:first-child { white-space: normal; }
+.act-cell { min-width: 0; width: 225px; max-width: 225px; }
+.act-table th { white-space: normal; line-height: 1.2; vertical-align: bottom; }
+.act-table td, .act-table th { padding-left: 6px; padding-right: 6px; }
+.act-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.act-line > * { flex: none; }
+.act-rank { font-variant-numeric: tabular-nums; color: var(--text-2); min-width: 20px; }
+.act-name { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the plan is in the row's dot and drill-down; on a wide screen the row stays one line without it, stacked it shows */
+.act-plan { display: none; flex: 1 1 auto !important; min-width: 0; color: var(--text-2); font-size: var(--fs-11); }
+.days-note { color: var(--text-2); font-size: 10.5px; }
+.blockers { margin: 6px auto 4px; padding-left: 18px; text-align: left; font-size: var(--fs-12); }
+tr.detail .detail-why { grid-column: 1 / -1; margin-bottom: var(--sp-8); }
+/* the board: two lines a row at most (the plan cut to one line, in full on hover) */
+.opp-board .plan-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
+.opp-board .plan-cell { min-width: 150px; max-width: 190px; }
+.opp-board td { vertical-align: middle; }
+/* the side column's compact lists */
+.side-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.side-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-8); min-width: 0; }
+.side-list li > a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.movers-list { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 6px; }
+.movers-list li { min-width: 0; font-variant-numeric: tabular-nums; }
+.mover-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.mover-kind { flex: none; width: 76px; white-space: nowrap; font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--text-2); }
+.mover-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mover-fig { flex: none; color: var(--text); font-weight: 600; }
+.mover-sub { display: flex; align-items: center; gap: 6px; padding-left: 84px; font-size: var(--fs-11); }
+.mover-sub .tag-est, .mover-sub .tag-act, .mover-sub .tag-spec { margin-left: 0; }
+.opp-board .plan-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.best-actions > .panel-head { flex-wrap: wrap; row-gap: 4px; padding-top: 4px; padding-bottom: 4px; }
+/* speculative: an assumption about other players (cyan, dashed: never the estimate's blue) */
+.tag-spec { display: inline-block; font-size: 10px; font-weight: 600; padding: 0 5px; border-radius: 3px; margin-left: 4px; text-transform: uppercase; letter-spacing: .05em; vertical-align: middle; line-height: 13px;
+  color: var(--intel); background: var(--intel-soft); border: 1px dashed var(--intel-line); }
+.strip-label .tag-act { margin-left: 4px; font-size: 9px; line-height: 12px; padding: 0 3px; }
+/* half-screen and phone: an action's numbers stack under it (the columns would scroll off-screen) */
+@media (max-width: 760px) {
+  .act-table .narrow-only { display: block; }
+  .act-table th.narrow-hide, .act-table td.narrow-hide { display: none; }
+  .act-cell { max-width: none; width: auto; }
+  .act-line { flex-wrap: wrap; }
+  .act-plan { display: block; flex-basis: 100% !important; white-space: normal; }
+  .act-name { max-width: none; white-space: normal; }
+}
+
 /* ── 9. responsive ─────────────────────────────────────────────────────────── */
 @media (max-width: 1280px) {
   .desk { grid-template-columns: minmax(0, 1fr) 320px; }

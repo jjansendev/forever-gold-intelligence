@@ -290,7 +290,7 @@ function ns.oppDetail(o, here)
   lines[#lines + 1] = { "Per day", ui.signed(o.g or 0) }
   lines[#lines + 1] = { "Sold in", "~" .. tostring(o.dy or "?") .. " d" }
   lines[#lines + 1] = { "Worst likely", ui.signed(o.w or 0) }
-  lines[#lines + 1] = { "Confidence", tostring(o.cf or 0) .. "%" }
+  lines[#lines + 1] = { "Confidence", ns.oppConfText(o) }
   local spec = { page = "Home", id = (o.k ~= "c") and o.id or nil, title = (o.n ~= "" and o.n) or ns.itemName(o.id), tag = OPP_TAG[o.k] or "?",
                  lines = lines, plan = tostring(o.pl or "") }
   if o.k == "c" then spec.icon = "Interface\\Icons\\Trade_Alchemy" end        -- a recipe, not an item
@@ -303,6 +303,17 @@ function ns.oppDetail(o, here)
     else spec.searchWhy = "This trade is bought at the " .. HOUSE_NAME[at] .. " Auction House: search it there." end
   end
   return spec
+end
+
+-- a board row's confidence as the app shows it (cf = conf_effective, aged to when the file was written); a row whose
+-- prices are past the 12 h a scan stays current (st = 1) says "stale" with its age (ag, minutes), never a bare high %
+function ns.oppConfText(o)
+  local cf = tostring(tonumber(o.cf) or 0) .. "%"
+  if o.st == 1 then
+    local ag = tonumber(o.ag)
+    return cf .. " (stale" .. (ag and (", " .. (ag >= 2880 and (math.floor(ag / 1440) .. " d") or (math.floor(ag / 60) .. " h")) .. " old") or "") .. ")"
+  end
+  return cf
 end
 
 function ns.homeOppRows(list, here)
@@ -325,13 +336,13 @@ function ns.homeOppRows(list, here)
     local cf = tonumber(o.cf) or 0
     local cells = { profit = { ui.signed(o.p or 0), ui.signed(o.p or 0, true) }, day = { ui.signed(o.g or 0), ui.signed(o.g or 0, true) },
                     days = ui.hex(risky and C.warn or C.text) .. tostring(o.dy or "?") .. "d|r",
-                    conf = ui.hex(cf < 15 and C.bad or cf < 35 and C.warn or C.good) .. cf .. "%|r" }
+                    conf = o.st == 1 and (ui.hex(C.warn) .. "stale|r") or (ui.hex(cf < 15 and C.bad or cf < 35 and C.warn or C.good) .. cf .. "%|r") }
     if type(o.b) == "number" and o.b > 0 then cells.buy = { ns.money(o.b), ns.tabs.moneyShort(o.b) } end
     rows[#rows + 1] = {
       id = (o.k == "c") and nil or o.id, left = left, right = right, cells = cells,
       card = { { "Plan", tostring(o.pl or "") }, { "Profit", ns.money(o.p or 0) },
                { "Worst likely", ns.money(o.w or 0) }, { "Days until sold", tostring(o.dy or "?") },
-               { "Confidence", tostring(o.cf or 0) .. "%" } },
+               { "Confidence", ns.oppConfText(o) } },
       tip = risky and { ui.hex(C.warn) .. "Risky: the worst likely outcome is a loss.|r" } or nil,
       onClick = function()
         -- the details in the window; the search (one press, one request) as before when it can start here

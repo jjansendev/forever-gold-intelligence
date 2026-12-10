@@ -300,3 +300,57 @@ Linen Cloth 0.23, Dreamfoil 0.22 days of sales listed) because the sales estimat
 would have halved them (Runecloth 0.933 -> 0.466) below thin, churn-suspect gear (Persuader 0.414).
 
 Tests: `core/tests/test_wiring_followups.py`.
+
+# 0.24.0
+
+## One confidence per opportunity row (Trading Desk overhaul, slice 1)
+
+### What was wrong
+
+The Opportunities board is stored (`opportunity_snapshot`) and served again while the data is unchanged
+(`data_key`). A row's `conf` is the strategy page's confidence at the moment the board was built, and that
+confidence falls as the data ages (`market/quote.age_factor`). With no new scan the stored board kept its
+build-time figure for days, while Best actions (built at request time) gated on the confidence now. On the
+sample database 67.9 h after its last scan, the same row read:
+
+| surface | before | after |
+|---|---|---|
+| board "Conf." column (GET /api/opportunities, stored build) | Sample Healing Potion conf **0.733, "High"**, profit 24s 16c | conf 0.025, `conf_effective` **0.025**, badge "Low · 3 days old · stale", profit 2s 69c (the build of now) |
+| Best actions "Not recommended" (GET /api/opportunities/best) | confidence 0.03 (minimum 0.40), prices 67.9 h old | unchanged: confidence 0.03, prices 67.9 h old |
+| in-game Home list (`markets.<kind>.opp[].cf`) | 73% | 3%, plus `st = 1` and `ag` (minutes): the game shows "stale" |
+| advisor `get_opportunities` | conf 0.733 | conf 0.025 (the same figure), `stale: true` |
+
+### What it is now
+
+1. **The stored board is served only while it is under an hour old** (`services/opportunities.stored_current`,
+   `STORE_MAX_AGE_MS`) and no price-window limit was crossed since the build (the source's live window from
+   `market/history.STALE_AFTER_MS`, and the 12 h `NEWEST_SCAN_MAX_MS`); otherwise it is built again (and stored).
+   The board, the in-game file and the advisor all read it through `opportunities.board_for`.
+2. **Every served row carries `conf_effective`, `conf_basis` and `stale`** (`opportunities.freshen`, added when
+   the board is served, never stored): `conf_effective` = `conf` x the age decay from the build to now
+   (`age_factor(age now) / age_factor(age at build)`, capped at 1, so it never rises above `conf`);
+   `conf_basis` = {built, decay, age_s, age_at_build_s, observed_at, observed_from (row | house), source,
+   stale, note}; `stale` = the data is older than 12 h (the eligibility gate `fresh`). The data time is the
+   row's own (`opp.observed_at`) where the layer ran, else the newest scan of the house(s) it buys and sells at.
+   On a board built now the decay is 1 and `conf_effective == conf`: Best actions' rows are unchanged.
+3. Every surface displays and filters on `conf_effective`: the board's Trust column and confidence filter, Best
+   actions, the in-game file (`cf`), the advisor (`conf` / `confidence`). The trust badge never reads "High"
+   for stale data: the word is "Stale", the figure stays in the tooltip.
+
+Within the hour the aging matches the live figure: sample data, board built 5 min after the scan and served
+50 min later: built 0.731, `conf_effective` 0.654, live build 0.654.
+
+### What did not change
+
+- `build()` is byte-identical: `core/tests/fixtures/opportunity_board_golden.json` is not regenerated (the new
+  fields are added at serve time, never stored), so `conf` keeps its meaning (the page's figure at the build).
+- The ranking: Best actions still gates and scores on the confidence of a build at request time; the board's
+  order is unchanged (gold per day of the build).
+- No price, profit or fee changes. A board served after more than an hour with unchanged data is rebuilt, so
+  its profits are the pages' figures now (for stale data usually lower: last-seen and median prices), not the
+  figures of the earlier build.
+
+Tests: `core/tests/test_one_confidence.py` (no surface shows a confidence above the live, stale-adjusted one:
+board rows within the hour and after 68 h, Best actions, the in-game file, the advisor; window crossing forces a
+rebuild), `core/tests/test_opportunities.py` (the stored body never holds the served fields),
+`tools/addon_test/test_opportunities.lua` (a stale row says "stale" with its age in game).

@@ -72,7 +72,10 @@ def test_the_api_stores_the_board_and_serves_it_from_the_store(app):
     assert stored and stored["data_key"] == opp.data_key(s.repo)
     app._cache.clear()                                   # as after a restart: the response cache is empty
     again = app.dispatch("GET", "/api/opportunities", {"market": H}, b"")
-    assert again.get("from_store") is True and again["rows"] == first["rows"]
+    served = ("conf_effective", "conf_basis", "stale")        # aged to the moment of serving (freshen), never stored
+    plain = lambda rows: [{k: v for k, v in r.items() if k not in served} for r in rows]  # noqa: E731
+    assert again.get("from_store") is True and plain(again["rows"]) == plain(first["rows"])
+    assert all("conf_effective" in r for r in again["rows"]) and "conf_effective" not in str(opp.load(s.repo, H))
     app._cache.clear()
     fresh = app.dispatch("GET", "/api/opportunities", {"market": H, "fresh": "1"}, b"")
     assert not fresh.get("from_store")

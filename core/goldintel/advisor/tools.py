@@ -382,7 +382,8 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
         out["stops"] = _stops(r.get("stops"))
         el = r.get("eligibility") or {}
         out["eligibility"] = {k: el.get(k) for k in ("ok", "reasons", "not_applied") if el.get(k) not in (None, [])}
-        out.update(trust(now, observed_at=o.get("observed_at"), age_s=o.get("age_s"), conf=r.get("conf"),
+        # the one confidence every surface shows (services/opportunities.freshen): conf aged to now
+        out.update(trust(now, observed_at=o.get("observed_at"), age_s=o.get("age_s"), conf=r.get("conf_effective", r.get("conf")),
                          basis="Opportunities board (opportunity layer)", flags=o.get("flags")))
         if r.get("kind") in ("swing", "disenchant"):
             speculative(out)
@@ -393,7 +394,8 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
         from ..services import opportunities as opp
         mk = need_market()
         if id:
-            b = opp.build(svc, mk, layer=True, rank="score", risk=risk, objective=objective, capital=capital)
+            b = opp.freshen(svc.repo, opp.build(svc, mk, layer=True, rank="score", risk=risk, objective=objective,
+                                                capital=capital), now)
             rows = b["rows"] + list(b.get("needs_recipe") or [])
             q = id.lower()
             hit = next((r for r in rows if r["id"].lower() == q), None) or \
@@ -428,9 +430,8 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
         if id or risk or objective or capital is not None:
             return best_actions(kind, limit, risk, objective, capital, id)
         mk = need_market()
-        board = opp.load(svc.repo, mk)
-        if not board or board.get("data_key") != opp.data_key(svc.repo):
-            board = opp.build(svc, mk)               # read-only: built, not stored (the page stores its own)
+        # the dashboard's board (stored while current, else built: read-only, not stored), aged to now
+        board = opp.board_for(svc, mk, now, store=False)
         rows = [r for r in board.get("rows", []) if not kind or r.get("kind") == kind]
         c = char()
         excluded = 0
@@ -446,9 +447,12 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
         scan = svc.newest_snapshot_at(mk) if hasattr(svc, "newest_snapshot_at") else None
         out_rows = []
         for r in rows[:limit]:
-            o = _slim(r, ("id", "kind", "label", "name", "plan", "qty", "cost", "profit", "roi", "gpd", "days", "conf", "p10",
+            o = _slim(r, ("id", "kind", "label", "name", "plan", "qty", "cost", "profit", "roi", "gpd", "days", "p10",
                           "buy_at", "sell_at", "profession", "recipe_id"))
-            o.update(trust(now, observed_at=r.get("observed_at") or scan, conf=r.get("conf"), basis="Opportunities board"))
+            cb = r.get("conf_basis") or {}
+            o["conf"] = r.get("conf_effective", r.get("conf"))     # the figure the dashboard shows, aged to now
+            o.update(trust(now, observed_at=cb.get("observed_at") or scan, conf=r.get("conf_effective", r.get("conf")),
+                           basis="Opportunities board"))
             if r.get("kind") in ("swing", "disenchant"):          # a forecast / yields unconfirmed on Forever
                 speculative(o)
             out_rows.append(eligibility(o, r.get("cost")))

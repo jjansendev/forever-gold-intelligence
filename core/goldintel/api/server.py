@@ -804,7 +804,8 @@ class App:
 
     def opportunities(self, s, q, b):
         """The Opportunities board (services/opportunities.py). The stored build is served when it was made from
-        the current data (right after a restart: no rebuild wait); otherwise it is built and stored. With any
+        the current data and is under an hour old (right after a restart: no rebuild wait); otherwise it is built
+        and stored. Every row carries conf_effective / conf_basis / stale (opportunities.freshen). With any
         opportunity-layer parameter (rank, objective, risk, capital, eligible, max_trade_share, max_days, min_conf,
         layer=1) the board is built with the layer (score, eligibility, stop conditions) and not stored."""
         from ..services import opportunities as opp
@@ -815,21 +816,22 @@ class App:
                                   eligible_only=q.get("eligible") == "1", layer=True, **self._opp_prefs(q))
             except ValueError as e:
                 raise ApiError(400, str(e)) from None
-            board["built_at"] = int(time.time() * 1000)
+            board["built_at"] = s.clock()
+            opp.freshen(s.repo, board, board["built_at"])
             return opp.annotate_pooled(s.repo, board, board["built_at"])
-        key = opp.data_key(s.repo)
-        if q.get("fresh") != "1":
-            got = opp.load(s.repo, m)
-            if got and got.get("data_key") == key:
-                got["from_store"] = True
-                return opp.annotate_pooled(s.repo, got, int(time.time() * 1000))
-        board = opp.build(s, m)
-        now = int(time.time() * 1000)
-        board["built_at"], board["data_key"] = now, key
-        try:
-            opp.save(s.repo, m, board, key, now)
-        except Exception as e:  # noqa: BLE001 - a busy database: the board is still shown, stored next time
-            log.info("opportunities: not stored (%s)", e)
+        now = s.clock()
+        if q.get("fresh") == "1":
+            board = opp.build(s, m)
+            board["built_at"], board["data_key"] = now, opp.data_key(s.repo)
+            try:
+                opp.save(s.repo, m, board, board["data_key"], now)
+            except Exception as e:  # noqa: BLE001 - a busy database: the board is still shown, stored next time
+                log.info("opportunities: not stored (%s)", e)
+            opp.freshen(s.repo, board, now)
+        else:
+            # the stored build while it is current (built from this data, under an hour old), else built and stored;
+            # every row carries conf_effective (services/opportunities.freshen): one confidence on every surface
+            board = opp.board_for(s, m, now)
         return opp.annotate_pooled(s.repo, board, now)
 
     def track_record(self, s, q, b):

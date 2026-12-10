@@ -422,18 +422,12 @@ def _house_letter(m: str | None) -> str:
 
 def opportunity_rows(svc, market_id: str, kind: str) -> list[dict]:
     """The Opportunities board's best rows for the in-game Home list (services/opportunities.py): the stored
-    build when it was made from the current data, else built (and stored) here. Compact keys:
-    k kind, id item (or recipe), n name, pl plan, p profit, g gold/day, dy days, w worst likely, cf confidence,
-    at / to where to buy / sell (n/a/h house, v vendor), and for rows with a cart line q units, b price limit."""
+    build when it is current (opportunities.board_for), else built (and stored) here. Compact keys:
+    k kind, id item (or recipe), n name, pl plan, p profit, g gold/day, dy days, w worst likely, cf confidence
+    (percent: the row's conf_effective, the figure the dashboard shows), ag minutes old and st 1 when stale (past
+    12 h), at / to where to buy / sell (n/a/h house, v vendor), and for rows with a cart line q units, b price limit."""
     from ..services import opportunities as opp
-    key = opp.data_key(svc.repo)
-    board = opp.load(svc.repo, market_id)
-    if not board or board.get("data_key") != key:
-        board = opp.build(svc, market_id)
-        try:
-            opp.save(svc.repo, market_id, board, key, int(time.time() * 1000))
-        except Exception as e:  # noqa: BLE001 - stored next time
-            log.info("datafile: opportunities board not stored (%s)", e)
+    board = opp.board_for(svc, market_id, svc.clock())     # the dashboard's board, aged to now (one confidence)
     out = []
     for r in board.get("rows", [])[:OPP_ROWS]:
         try:
@@ -442,7 +436,14 @@ def opportunity_rows(svc, market_id: str, kind: str) -> list[dict]:
             continue
         row = {"k": _OPP_KIND.get(r["kind"], "?"), "id": rid, "n": r.get("name") or "", "pl": r.get("plan") or "",
                "p": int(r["profit"]), "g": int(r["gpd"]), "dy": round(float(r["days"]), 1), "w": int(r["p10"]),
-               "cf": int(round((r.get("conf") or 0) * 100)), "at": _house_letter(r.get("buy_at")), "to": _house_letter(r.get("sell_at"))}
+               # the confidence every surface shows: aged to now (opportunities.freshen), never the build's figure
+               "cf": int(round((r.get("conf_effective", r.get("conf")) or 0) * 100)),
+               "at": _house_letter(r.get("buy_at")), "to": _house_letter(r.get("sell_at"))}
+        age_s = (r.get("conf_basis") or {}).get("age_s")
+        if age_s is not None:
+            row["ag"] = int(age_s // 60)             # minutes old when the file was written (as the deals rows' ag)
+        if r.get("stale"):
+            row["st"] = 1                            # past the 12 h a scan stays current: the game says "stale"
         c = r.get("cart")
         if c:
             row["q"], row["b"] = int(c.get("q") or 0), int(round(float(c.get("max") or 0)))

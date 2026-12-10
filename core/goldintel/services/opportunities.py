@@ -28,8 +28,11 @@ the top eligible rows. Without those arguments the board is exactly what it was.
 from __future__ import annotations
 
 import json
+import logging
 import math
 from typing import Any, Callable
+
+log = logging.getLogger(__name__)
 
 MIN_DAYS = 0.25            # 6 h: nothing comes back faster than a trip to the AH and a sale
 SHARE = 0.25               # your share of a market's sales when the row doesn't say (the pages' default)
@@ -602,6 +605,7 @@ def best_actions(svc, market_id: str, n: int = 5, **prefs) -> dict:
             left -= r["cost"]
         r["funding"] = {"fits": fits, "left_after": left,
                         "note": "fits after the actions above" if fits else "not enough gold left after the actions above"}
+    freshen(svc.repo, {"market_id": market_id, "rows": actions}, svc.clock())   # built now: conf_effective == conf
     return {"market_id": market_id, "house": b["house"], "actions": actions, "prefs": b["prefs"], "capital": b["capital"],
             "score_unit": b["score_unit"], "eligible": len(b["ranked"]), "unranked": b["unranked"],
             "unranked_reasons": b["unranked_reasons"],
@@ -682,6 +686,132 @@ def load(repo, market_id: str) -> dict | None:
         return None
     body["built_at"], body["data_key"] = r["built_at"], json.loads(r["data_key"] or "null")
     return body
+
+
+# ── one confidence per row (0.24.0): the stored board, aged to now ─────────
+# A board row's `conf` is its page's confidence at the moment the board was built. The board is stored and
+# served again while the data is unchanged, but the data keeps ageing: a row built from a 1-hour-old scan and
+# served 68 hours later still said 0.73 ("High") while Best actions, built now, said 0.03. Two rules make every
+# surface show one figure (board, Best actions, Your plan, the in-game file, the advisor):
+#   1. the stored board is served only while it is under STORE_MAX_AGE_MS old (board_for); older, it is built
+#      again, so its confidence is the pages' confidence now, the one Best actions gates on;
+#   2. every served row carries `conf_effective`: `conf` aged from the build to now with the trust model's own
+#      age factor (market/quote.age_factor), never above `conf`, and `conf_basis` with its parts (the built
+#      figure, the decay, the data's age, whether it is stale). Displays and client-side filters use it.
+# `build()` is unchanged (the pinned board: tests/fixtures/opportunity_board_golden.json): both are added when
+# the board is served (freshen), never stored.
+STORE_MAX_AGE_MS = 3_600_000
+
+
+def _newest_scans(repo, houses) -> dict:
+    """house -> (newest observed_at ms, its source) of the house's own scans (shared AH.fyi rows excluded, as
+    data_key), or (None, None) when it has none or the table cannot be read."""
+    out: dict = {}
+    for h in houses:
+        try:
+            r = repo.one("SELECT observed_at t, source s FROM ingest_batch WHERE market_id=? AND source!='ahfyi' "
+                         "ORDER BY observed_at DESC LIMIT 1", (h,))
+        except Exception:  # noqa: BLE001 - no table: the age is unknown, said so
+            r = None
+        out[h] = (int(r["t"]), r["s"]) if r and r["t"] else (None, None)
+    return out
+
+
+def freshen(repo, board: dict, now: int) -> dict:
+    """Add `conf_effective`, `conf_basis` and `stale` to every row (and the ineligible / needs-recipe rows that
+    are full rows), and `freshness` to the board, in place; returns the board. Served, never stored.
+
+    The row's data time: its own (opp.observed_at, when the layer ran), else the newest scan of the house(s) it
+    buys and sells at (the oldest of the two). The decay is age_factor(age now) / age_factor(age at the build)
+    over the source's live window (market/history.STALE_AFTER_MS, else NEWEST_SCAN_MAX_MS), capped at 1: a
+    board built now has decay 1 and conf_effective == conf. Stale = older than NEWEST_SCAN_MAX_MS (12 h), the
+    limit the eligibility gate `fresh` uses. A row with no data time keeps its conf and says the age is unknown."""
+    from ..market.history import NEWEST_SCAN_MAX_MS, STALE_AFTER_MS
+    from ..market.quote import age_factor
+    rows = list(board.get("rows") or []) + [r for r in board.get("needs_recipe") or [] if isinstance(r, dict) and "conf" in r]
+    houses = {h for r in rows for h in (r.get("buy_at"), r.get("sell_at")) if h and h != "vendor"}
+    if board.get("market_id"):
+        houses.add(board["market_id"])
+    scans = _newest_scans(repo, houses)
+    built = int(board.get("built_at") or now)
+    for r in rows:
+        o = r.get("opp") if isinstance(r.get("opp"), dict) else {}
+        obs, src, origin = o.get("observed_at"), o.get("source"), "row"
+        if not obs:
+            legs = [scans.get(h) for h in (r.get("buy_at"), r.get("sell_at")) if h and h != "vendor"]
+            known = [x for x in legs if x and x[0]]
+            if known and len(known) == len(legs):
+                obs, src = min(known, key=lambda x: x[0])
+                origin = "house"
+            else:
+                obs = None
+        conf = r.get("conf")
+        if conf is None:
+            r["conf_effective"], r["stale"] = None, None
+            r["conf_basis"] = {"built": None, "note": "the row has no confidence figure"}
+            continue
+        if not obs:
+            r["conf_effective"], r["stale"] = conf, None
+            r["conf_basis"] = {"built": conf, "decay": None, "age_s": None, "stale": None,
+                               "note": "no observation time for this row: its confidence is shown as built, its age is unknown"}
+            continue
+        w = STALE_AFTER_MS.get(src or "", NEWEST_SCAN_MAX_MS)
+        age_now, age_built = max(0, now - int(obs)), max(0, built - int(obs))
+        decay = min(1.0, age_factor(age_now, w) / max(1e-9, age_factor(age_built, w)))
+        stale = age_now > NEWEST_SCAN_MAX_MS
+        r["conf_effective"] = round(float(conf) * decay, 3)
+        r["stale"] = stale
+        r["conf_basis"] = {"built": conf, "decay": round(decay, 3), "age_s": age_now // 1000,
+                           "age_at_build_s": age_built // 1000, "observed_at": int(obs), "observed_from": origin,
+                           "source": src, "stale": stale,
+                           "note": ("the data is " + f"{age_now / 3_600_000:.1f} h old: past the 12 h a scan stays current"
+                                    if stale else f"data {age_now / 3_600_000:.1f} h old")
+                                   + ("; aged from the build with the trust model's age factor" if decay < 1 else "")}
+    m = board.get("market_id")
+    t, src = scans.get(m, (None, None)) if m else (None, None)
+    board["freshness"] = {"newest_scan_at": t, "source": src, "age_s": None if t is None else max(0, now - t) // 1000,
+                          "stale": None if t is None else now - t > NEWEST_SCAN_MAX_MS,
+                          "board_age_s": max(0, now - built) // 1000}
+    return board
+
+
+def stored_current(board: dict | None, key: Any, now: int, scan: tuple | None = None) -> bool:
+    """Whether a stored board may be served: built from the current data, under STORE_MAX_AGE_MS old, and (with
+    `scan` = the house's newest (observed_at, source)) no live-window or 12 h limit crossed since the build, where
+    the pages' confidence steps down (a price stops being live) rather than ageing smoothly. Then its confidence
+    is the pages' confidence within the hour, and freshen ages it the rest of the way."""
+    if not board or board.get("data_key") != key:
+        return False
+    built = board.get("built_at")
+    if not isinstance(built, (int, float)) or not 0 <= now - built < STORE_MAX_AGE_MS:
+        return False
+    if scan and scan[0]:
+        from ..market.history import NEWEST_SCAN_MAX_MS, STALE_AFTER_MS
+        a0, a1 = built - scan[0], now - scan[0]
+        for limit in {STALE_AFTER_MS.get(scan[1] or "", NEWEST_SCAN_MAX_MS), NEWEST_SCAN_MAX_MS}:
+            if a0 <= limit < a1:
+                return False
+    return True
+
+
+def board_for(svc, market_id: str, now: int | None = None, *, store: bool = True) -> dict:
+    """The plain board as the dashboard, the in-game file and the advisor read it: the stored build when it is
+    current (stored_current), else built now (and stored unless store=False); freshened to `now`."""
+    now = int(now if now is not None else svc.clock())
+    key = data_key(svc.repo)
+    got = load(svc.repo, market_id)
+    if stored_current(got, key, now, _newest_scans(svc.repo, [market_id])[market_id]):
+        assert got is not None
+        got["from_store"] = True
+        return freshen(svc.repo, got, now)
+    board = build(svc, market_id)
+    board["built_at"], board["data_key"] = now, key
+    if store:
+        try:
+            save(svc.repo, market_id, board, key, now)
+        except Exception as e:  # noqa: BLE001 - a busy database: the board is still served, stored next time
+            log.info("opportunities: board not stored (%s)", e)
+    return freshen(svc.repo, board, now)
 
 
 def data_key(repo) -> list:

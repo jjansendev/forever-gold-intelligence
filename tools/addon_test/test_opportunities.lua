@@ -71,4 +71,20 @@ function T.best_post_price_from_the_last_search(ns)
   expect(b2 and b2.days <= 7, "within a week")
 end
 
+-- 0.24.0: the board row's confidence is the app's conf_effective (aged to the file's time); a stale row (st = 1) says
+-- "stale" with its age instead of a bare percentage, in the list and in the detail card
+function T.a_stale_board_row_says_stale_with_its_age_never_a_bare_percent(ns)
+  GoldIntelData.markets.horde.opp[1].st = 1
+  GoldIntelData.markets.horde.opp[1].ag = 4074
+  GoldIntelData.markets.horde.opp[1].cf = 3
+  local p = home(ns)
+  local row = p.deals.data[1]
+  expect(row.cells.conf:find("stale"), row.cells.conf)
+  expect(not row.cells.conf:find("3%%"), "no bare percent on a stale row: " .. row.cells.conf)
+  local card = row.card[#row.card][2]
+  expectEq(card, "3% (stale, 2 d old)")
+  expectEq(ns.oppConfText({ cf = 73 }), "73%")
+  expectEq(ns.oppConfText({ cf = 40, st = 1, ag = 125 }), "40% (stale, 2 h old)")
+end
+
 return T

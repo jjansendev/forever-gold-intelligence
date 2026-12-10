@@ -165,7 +165,9 @@ test("H6: a board row and a plan entry that Best actions rejects are marked with
   parts.setGates(best);
   const marks = board.querySelectorAll("[data-gate-fail]");
   assert.strictEqual(marks.length, 1, "only the rejected row");
-  assert.ok(/Sample Healing Potion/.test(c.text(marks[0].closest("tr"))) && /Fails your limits: confidence 0\.03 \(minimum 0\.40\)/.test(c.text(marks[0])), c.text(marks[0]));
+  // one short chip on the row; the full reason on hover and keyboard focus (tipped)
+  assert.ok(/Sample Healing Potion/.test(c.text(marks[0].closest("tr"))) && c.text(marks[0]) === "fails: confidence 0.03 < 0.40", c.text(marks[0]));
+  assert.ok(marks[0].getAttribute("tabindex") === "0" && /^Fails your limits: confidence 0\.03 \(minimum 0\.40\)\.$/.test(marks[0].getAttribute("data-tip")), marks[0].getAttribute("data-tip"));
   assert.ok(marks[0].closest("tr").classList.contains("gate-failed"));
   assert.ok(/1 row shown here is not recommended there/.test(c.text(board.querySelector("[data-board-basis]"))));
   // the board's order is unchanged

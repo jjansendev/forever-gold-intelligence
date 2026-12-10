@@ -117,11 +117,13 @@ async function settle(page, ms = 90000) {   // a big database: the first Overvie
     tab: [...document.querySelectorAll('#page-tabs a[aria-current=page]')].map((a) => a.textContent.trim()),
     strip: [...document.querySelectorAll('#desk-strip .strip-cell')].map((c) => c.querySelector('.strip-value').textContent.trim()) }));
   check('sidebar: 18 entries, Flips active, tab shown', nav.links === 18 && nav.active.join() === 'Flips' && nav.tab.join() === 'Neutral ⇄ Faction', JSON.stringify(nav));
-  check('desk strip: 6 figures, none a bare zero', nav.strip.length === 6 && !nav.strip.some((t) => /^0c?$/.test(t)), JSON.stringify(nav.strip));
-  // the desk: its five panels
+  // 0.24.0: the strip also carries the realised net over 7 and 30 days (the Desk's old KPI row)
+  check('desk strip: 8 figures, none a bare zero', nav.strip.length === 8 && !nav.strip.some((t) => /^0c?$/.test(t)), JSON.stringify(nav.strip));
+  // the desk: Best actions first, the board, the side column; no KPI tiles repeating the strip
   await page.goto(BASE + '/#/desk'); await settle(page);
   const panels = await page.evaluate(() => [...document.querySelectorAll('#view .panel-head h3')].map((h) => h.textContent.replace(/i$/, '').trim()));
-  check('desk panels', ['Best opportunities', 'Market activity', 'Your plan', 'Market overview'].every((t) => panels.some((p) => p.startsWith(t))) && await page.locator('#view .metric').count() >= 4, panels.join(' | '));
+  check('desk panels', panels[0].startsWith('Best actions now') && ['Opportunity board', 'Market activity', 'Market movers', 'Open positions', 'Next events', 'Alerts', 'Your plan', 'Market overview'].every((t) => panels.some((p) => p.startsWith(t)))
+    && await page.locator('#view .metric-row').count() === 0, panels.join(' | '));
   // Market Scanner: a row opens the item side panel (depth ladder, buy plan); Escape closes it and returns the focus
   await page.goto(BASE + '/#/auction'); await settle(page);
   if (await page.locator('#view tr.clickable').count()) {

@@ -97,18 +97,21 @@ test("R2 desk strip: a figure with nothing recorded is null (shown as 'no data')
   const by = (figs) => Object.fromEntries(plain(figs).map((f) => [f.key, f.value]));
   // nothing loaded at all
   assert.deepStrictEqual(by(c.deskFigures({ worth: null, portfolio: null, auctions: null, cart: null, ledger: null })),
-    { total: null, liquid: null, portfolio: null, auctions: null, cart: null, today: null });
+    { total: null, liquid: null, portfolio: null, auctions: null, cart: null, today: null, week: null, month: null });
   // answers that carry zeros because nothing was recorded
   const empty = c.deskFigures({ worth: { account: { gold: 0, gold_known: 0, net_worth: 0 } },
     portfolio: { positions: [{ status: "open", current_value: null }], open_value_live: 0 },
     auctions: { auctions: [], active: 0, listed_value: 0, oldest_seen: null }, cart: [], ledger: { day: { net: 0, transactions: 0 } } });
-  assert.deepStrictEqual(by(empty), { total: null, liquid: null, portfolio: null, auctions: null, cart: null, today: null });
+  assert.deepStrictEqual(by(empty), { total: null, liquid: null, portfolio: null, auctions: null, cart: null, today: null, week: null, month: null });
   // real figures, including a real zero (a day whose trades cancel out)
   const full = c.deskFigures({ worth: { account: { gold: 1284567, gold_known: 2, net_worth: 1310047, unpriced_types: 0 } },
     portfolio: { positions: [{ status: "open", current_value: 5000 }, { status: "open", current_value: null }, { status: "closed", current_value: 1 }] },
     auctions: { auctions: [{}], active: 1, listed_value: 42000, oldest_seen: 1 },
-    cart: [{ q: 5, bought: 2, max: 2000, from: "horde" }, { q: 1, max: 300, from: "horde" }], ledger: { day: { net: 0, transactions: 2 } } });
-  assert.deepStrictEqual(by(full), { total: 1310047, liquid: 1284567, portfolio: 5000, auctions: 42000, cart: 3 * 2000 + 300, today: 0 });
+    cart: [{ q: 5, bought: 2, max: 2000, from: "horde" }, { q: 1, max: 300, from: "horde" }],
+    ledger: { day: { net: 0, transactions: 2 }, week: { net: -700, transactions: 5, income: 100, expense: 800 }, month: { net: 0, transactions: 0 } } });
+  // the Desk's old KPI row lives in the strip: realised 24 h / 7 d / 30 d, signed, ACTUAL, "no data" for an empty period
+  assert.deepStrictEqual(by(full), { total: 1310047, liquid: 1284567, portfolio: 5000, auctions: 42000, cart: 3 * 2000 + 300, today: 0, week: -700, month: null });
+  assert.ok(plain(full).filter((f) => ["today", "week", "month"].includes(f.key)).every((f) => f.actual && f.pnl), "marked actual and signed");
   assert.strictEqual(plain(full).find((f) => f.key === "portfolio").note, "1 unpriced");
 });
 
@@ -121,7 +124,8 @@ test("R2 desk strip paints 'no data' text for missing figures", async () => {
   c.on("GET", "/api/ledger", () => ({ json: { day: { net: 2000, transactions: 2 } } }));
   await c.paintDeskStrip();
   const cells = el["desk-strip"].querySelectorAll("a");
-  assert.strictEqual(cells.length, 6);
+  assert.strictEqual(cells.length, 8);
+  assert.strictEqual(cells.filter((a) => a.querySelector(".tag-act")).length, 3, "the realised cells carry the ACTUAL tag");
   const text = Object.fromEntries(cells.map((a) => [a.dataset.fig, c.text(a.querySelector(".strip-value"))]));
   assert.strictEqual(text.total, "no data");
   assert.strictEqual(text.auctions, "no data");
