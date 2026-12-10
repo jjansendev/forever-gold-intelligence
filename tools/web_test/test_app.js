@@ -727,6 +727,132 @@ test("item tooltip: built without innerHTML, placed inside the window", async ()
 });
 
 // an unhandled rejection is itself a defect (GB-037: a control's failed save vanished into one)
+// ── Restock from the ledger (user request 2026-12-10): the cart button on rows that name an item ──
+test("Ledger restock: a sold item gets + Cart at most the sell quote after the cut; no quote or no cut = disabled with the reason", async () => {
+  const c = fresh();
+  c.run("state.market = 'forever.us.pvp.horde'");
+  const item = (sell, cut) => ({ analysis: { name: "Sample Herb", live: true, market_value: 430, hist_median_30d: 459, observed_at: Date.now() - 60000 }, meta: {},
+    sell_quote: sell == null ? null : { value: sell, label: "live" }, houses: [{ market_id: "forever.us.pvp.horde", here: true, cut_rate: cut }] });
+  c.on("GET", "/api/cart", () => ({ json: { items: [], rev: 0 } }));
+  c.on("POST", "/api/cart", (req) => ({ json: { items: req.body.items, rev: 1, dropped: [] } }));
+  c.on("GET", "/api/items/9000005", () => ({ json: item(415, 0.05) }));
+  c.on("GET", "/api/items/9000007", () => ({ json: item(null, 0.05) }));
+  c.on("GET", "/api/items/9000008", () => ({ json: item(500, null) }));
+  const sl = { totals: { sold: 3, sales: 2, net: 1000, cut: 50, sell_through: 1, expired: 0, paid: 0, bought: 0 }, note: "n",
+    items: [{ item_id: 9000005, name: "Sample Herb", sold: 20, net: 8000, avg_unit: 420 }, { item_id: 9000007, name: "Sample Cloth", sold: 5, net: 900, avg_unit: 190 },
+      { item_id: 9000008, name: "X", sold: 1, net: 400, avg_unit: 420 }, { item_id: null, name: "Unknown", sold: 1, net: 1, avg_unit: 1 }] };
+  const el = mount(c, c.salesCard(sl));
+  await flush(c, 60);
+  const rows = el.querySelectorAll("tbody tr");
+  const btn = rows.find((tr) => /Sample Herb/.test(c.text(tr))).querySelector("[data-restock] button");
+  assert.ok(btn && !btn.disabled && /\+ Cart/.test(c.text(btn)), "a button for the priced item");
+  btn.onclick({ stopPropagation() {} }); await flush(c, 40);      // (the tiny DOM does not route .click() to onclick)
+  const line = c.run("Cart.items").find((x) => +x.id === 9000005);
+  assert.ok(line, "added");
+  assert.strictEqual(line.max, Math.ceil(415 * 0.95) - 1, "the after-cut sell quote, one copper under");
+  assert.strictEqual(line.q, 20, "the row's units");
+  assert.strictEqual(line.group, "item"); assert.strictEqual(line.from, "horde");
+  const noQuote = rows.find((tr) => /Sample Cloth/.test(c.text(tr))).querySelector("[data-restock] button");
+  assert.ok(noQuote.disabled && /No sell quote/.test(noQuote.getAttribute("title")));
+  const noCut = rows.find((tr) => /^X/.test(c.text(tr).trim())).querySelector("[data-restock] button");
+  assert.ok(noCut.disabled && /AH cut isn't known/.test(noCut.getAttribute("title")));
+  assert.ok(!rows.find((tr) => /Unknown/.test(c.text(tr))).querySelector("[data-restock]"), "no item id: no button");
+  assert.strictEqual(c.requests.filter((r) => r.url.startsWith("/api/items/9000005")).length, 1, "one price read per item");
+});
+
+// ── Stage 7 (UI roadmap; audit L7): one-point charts say so; a period with no transaction is "no data", not a gold 0c ──
+test("Stage 7: a chart whose series have one point each draws no dots on empty axes; it says it needs two points", () => {
+  const c = fresh();
+  const one = mount(c, c.lineChart([{ name: "Income", color: "var(--up)", points: [[Date.now(), 2500]] }, { name: "Expenses", color: "var(--down)", points: [[Date.now(), 500]] }], { days: true }));
+  assert.ok(one.getAttribute("data-chart-few") && /two or more points/.test(c.text(one)), c.text(one));
+  const two = mount(c, c.lineChart([{ name: "Balance", color: "var(--c1)", points: [[Date.now() - 86400000, 2500], [Date.now(), 2600]] }], {}));
+  assert.ok(!two.getAttribute("data-chart-few"), "two points draw");
+});
+
+test("Stage 7: the ledger's period tiles are signed metrics; an empty period is 'no data'; sales tiles are metrics", async () => {
+  const c = fresh();
+  c.run("state.chars = []");
+  const P = (net, n) => ({ income: Math.max(net, 0), expense: Math.max(-net, 0), net, transactions: n });
+  c.on("GET", /^\/api\/ledger/, () => ({ json: { day: P(0, 0), week: P(2000, 3), month: P(-500, 4), lifetime: { ...P(2000, 9), by_group: {}, daily: [], low_confidence_transactions: 0, duplicates_excluded: 0 },
+    range: { daily: [] }, balances: [], balance_history: [], recent: [] } }));
+  c.on("GET", /^\/api\/sales/, () => ({ json: { totals: { sold: 0, sales: 0, net: 0, cut: 0, sell_through: null, expired: 0, paid: 0, bought: 0 }, items: [], note: "n" } }));
+  c.on("GET", "/api/track-record", () => ({ json: { strategies: [] } }));
+  const page = mount(c, await c.run("routes.ledger.fn")());
+  await flush(c, 60);
+  const tiles = page.querySelectorAll(".metric-row .metric");
+  assert.strictEqual(tiles.length, 4);
+  assert.ok(tiles[0].querySelector(".nodata") && !/0c/.test(c.text(tiles[0])), "no transaction: no data, not 0c");
+  assert.ok(tiles[1].querySelector(".up") && /\+20s/.test(c.text(tiles[1])) && tiles[2].querySelector(".down"), "signed");
+  assert.strictEqual(page.querySelectorAll(".kpi").length, 0);
+});
+
+// ── Stage 8 (UI roadmap; audit M5, M6; review M8, L6): Settings in tabs, Posting's overrides as a table ──
+const POSTING = () => ({ rules: { default: { min: 80, normal: 120, max: 300, mode: "undercut", below: "hold", usual: "median", keep: 0, cap: 0, dur: 2, max_expires: 3, ignore_short: true, cost_floor: true, craft_floor: true },
+  classes: { "0": { min: 90, hold: true }, "7": { dur: 3, cost_floor: false, min_c: 500 } }, items: { "2589": { max: 250, keep: 5 } } },
+  classes: { "0": "Consumable", "7": "Trade goods", "2": "Weapon" }, item_names: { "2589": "Linen Cloth" }, durations: { hours: { 1: 2, 2: 8, 3: 24 }, source: "assumed" } });
+async function postingPage(c) {
+  c.on("GET", "/api/posting-rules", () => ({ json: POSTING() }));
+  c.on("GET", /^\/api\/sniper/, () => ({ json: { rules: [], items: [] } }));
+  c.on("POST", "/api/posting-rules", (req) => { c.posted = req.body; return { json: { ok: true } }; });
+  const page = mount(c, await c.run("routes.posting.fn")());
+  await flush(c, 40);
+  return page;
+}
+test("Stage 8: Posting shows the overrides as a table (blank = same); saving unedited sends the rules exactly as loaded", async () => {
+  const c = fresh();
+  const page = await postingPage(c);
+  const tables = page.querySelectorAll("table.ov-table");
+  assert.strictEqual(tables.length, 2, "types and single items");
+  const rows = tables[0].querySelectorAll("tbody tr.clickable");
+  assert.strictEqual(rows.length, 3);
+  assert.ok(/Consumable/.test(c.text(rows[0])) && /90%/.test(c.text(rows[0])) && /on/.test(c.text(rows[0])));
+  const byName = (n) => rows.find((r) => new RegExp(n).test(c.text(r)));
+  assert.ok(byName("Weapon").querySelectorAll("td.ov-set").length === 0, "a type with no rule: every cell blank (same)");
+  assert.ok(/fixed amounts kept/.test(c.text(byName("Trade goods"))));
+  const kids0 = [...tables[0].querySelector("tbody").children];
+  const det = kids0[kids0.indexOf(rows[0]) + 1];
+  assert.ok(det.hasAttribute("hidden") && det.querySelector(".filter-bar"), "the editor is folded under its row");
+  rows[0].dispatchEvent(new c.Event("keydown", { key: "Enter" }));
+  assert.ok(!det.hasAttribute("hidden") && rows[0].getAttribute("aria-expanded") === "true", "Enter opens it");
+  page.querySelectorAll("button").find((b) => c.text(b) === "Save rules").dispatchEvent(new c.Event("click"));
+  await flush(c, 30);
+  const want = POSTING().rules;
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.posted)), JSON.parse(JSON.stringify(want)), "the same body as the rules the page loaded");
+});
+test("Stage 8: an edit made in a folded-out editor reaches its table row and the saved body", async () => {
+  const c = fresh();
+  const page = await postingPage(c);
+  const body = page.querySelectorAll("table.ov-table")[0].querySelector("tbody");
+  const kids = [...body.children];
+  const i = kids.findIndex((r) => /Weapon/.test(c.text(r)));
+  const minInput = kids[i + 1].querySelector("input[type=number]");
+  minInput.value = "70"; minInput.dispatchEvent(new c.Event("change", { bubbles: true }));
+  assert.ok(/70%/.test(c.text(kids[i])), "the summary follows");
+  page.querySelectorAll("button").find((b) => c.text(b) === "Save rules").dispatchEvent(new c.Event("click"));
+  await flush(c, 30);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(c.posted.classes["2"])), { min: 70 });
+});
+test("Stage 8: Settings is five tabs of one entry; #/settings stays the first; each tab builds only its own cards", async () => {
+  const c = fresh();
+  const tabs = c.run("navEntries()").find((e) => e.label === "Settings").tabs;
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(tabs.map((t) => t[0]))), ["settings", "settingssync", "settingskeys", "settingscosts", "settingsmaint"]);
+  for (const p of ["/api/status", "/api/settings"]) c.on("GET", p, () => ({ json: { sources: [], diagnostics: [], quality_issues: [], recent_rejections: [] } }));
+  const pg = mount(c, await c.run("routes")["settingscosts"].fn());
+  await flush(c, 30);
+  assert.ok(/My acquisition costs/.test(c.text(pg)) && !/Import data/.test(c.text(pg)));
+  assert.ok(!c.requests.some((r) => r.url.startsWith("/api/pipeline/health")), "the Data tab's pipeline check is not run here");
+});
+test("Stage 8 (review M8): the pipeline card says the error once, and an unchecked manifest is no integrity count", () => {
+  const c = fresh();
+  const d = { status: "failing", repo: "r", checked_at: Date.now(), reasons: ["the last check of the data repo failed: couldn't reach host"], sync: { at: Date.now() - 600000, state: "error", error: "couldn't reach host" },
+    integrity: { open: [] }, manifest: { validation: "unknown" } };
+  const el = mount(c, c.h("div", {}, ...c.pipelineHealthView(d)));
+  const t = c.text(el);
+  assert.strictEqual(t.split("couldn't reach host").length - 1, 1, "once");
+  assert.ok(/The last check/.test(t), "reasons start with a capital");
+  assert.ok(!/0 open/.test(t) && /status worked out/.test(t));
+});
+
 let unhandled = [];
 process.on("unhandledRejection", (e) => unhandled.push(e));
 

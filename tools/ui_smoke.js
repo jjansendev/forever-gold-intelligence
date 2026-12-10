@@ -25,7 +25,7 @@ const ITEM = 'item/' + (process.env.ITEM || '9000001');     // an item that exis
 // every route of web/app.js; REC = the ones that recommend something (a badge on every row)
 const ROUTES = ['desk', 'opportunities', 'sharedsales', 'overview', 'auction', ITEM, 'swing', 'tracker', 'crafttracker', 'detracker', 'events', 'posting', 'intel', 'flips',
   'cross', 'cart', 'crafting', 'planner', 'farming', 'routes', 'ledger', 'portfolio', 'characters', 'advisor', 'shuffles',
-  'alerts', 'vendorflips', 'myauctions', 'disenchant', 'upgrades', 'shopping', 'myitems', 'stockhealth', 'scorecard', 'guides', 'settings'];
+  'alerts', 'vendorflips', 'myauctions', 'disenchant', 'upgrades', 'shopping', 'myitems', 'stockhealth', 'scorecard', 'guides', 'settings', 'settingssync', 'settingskeys', 'settingscosts', 'settingsmaint'];
 const REC = new Set(['desk', 'overview', 'opportunities', ITEM, 'swing', 'intel', 'flips', 'cross', 'cart', 'crafting', 'planner', 'farming',
   'portfolio', 'characters', 'shuffles', 'vendorflips', 'myauctions', 'disenchant', 'upgrades', 'shopping', 'myitems']);
 

@@ -4,7 +4,7 @@
 Reads the colour tokens from every `:root` block of web/app.css and computes the WCAG 2 contrast ratio of each text
 token on each surface token, and of each meaning colour on its own tint (the tint composited over the surfaces it is
 drawn on). Text needs 4.5:1 (WCAG AA). It also checks that the addon palette (addon/GoldIntel/Style.lua `ui.C`) mirrors
-the dashboard for the values the design system names (`bad` = --down, `dim` = --text-3).
+the dashboard: every ui.C colour that has a token (MIRROR below; audit L10, roadmap Stage 9).
 
 A failure is a key such as `--text-3 on --panel`. The script exits 1 when a failure is new or worse than the recorded
 baseline (tools/ui_baseline.json, section "contrast"), and 0 otherwise. Exemptions below are pairs that never occur in
@@ -40,7 +40,11 @@ EXEMPT = {
     "--text-3 on --raised-2": "--text-3 is placeholder/disabled text; --raised-2 is a hovered button, never disabled",
 }
 # addon palette entries that must equal a dashboard token
-MIRROR = {"bad": "--down", "dim": "--text-3"}
+# Every ui.C colour that has a dashboard token (UI roadmap Stage 9, audit L10): the addon and the dashboard keep one
+# palette. Overlays (hover, stripe …) and goldHover / onGold have no token and are not compared.
+MIRROR = {"bg": "--bg", "header": "--bg-2", "panel": "--panel", "raised": "--raised", "border": "--border", "line": "--border",
+          "text": "--text", "muted": "--text-2", "dim": "--text-3", "gold": "--gold", "good": "--up", "bad": "--down",
+          "warn": "--warn", "info": "--info", "btn": "--raised", "btnHover": "--raised-2"}
 AA_TEXT = 4.5
 
 

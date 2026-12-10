@@ -450,6 +450,8 @@ end
 ns.shortAge = shortAge
 -- the badge's colour codes: the palette's good / warn / bad, set by Style.lua (it loads after this file)
 D.BADGE_GOOD, D.BADGE_WARN, D.BADGE_BAD = "|cffffffff", "|cffffffff", "|cffffffff"
+-- the game's own coin colours (gold, silver, copper): data, not the palette; one copy for Data.lua and Tabs.lua (audit L9)
+D.COIN = { g = "|cffffd700", s = "|cffc7c7cf", c = "|cffeda55f" }
 -- t: { conf (0-1), age (s), basis, vd } -> text (with colour codes), plain text, colour code
 function ns.trustBadge(t)
   if not t then return "", "", nil end
@@ -747,9 +749,9 @@ function ns.money(c)
   local g, s, cc = math.floor(c / 10000), math.floor(c / 100) % 100, c % 100
   local parts = {}
   -- the game's coin colours (gold, silver, copper), not the palette
-  if g > 0 then table.insert(parts, "|cffffd700" .. g .. "g|r") end
-  if s > 0 then table.insert(parts, "|cffc7c7cf" .. s .. "s|r") end
-  if cc > 0 or #parts == 0 then table.insert(parts, "|cffeda55f" .. cc .. "c|r") end
+  if g > 0 then table.insert(parts, D.COIN.g .. g .. "g|r") end
+  if s > 0 then table.insert(parts, D.COIN.s .. s .. "s|r") end
+  if cc > 0 or #parts == 0 then table.insert(parts, D.COIN.c .. cc .. "c|r") end
   return (neg and "-" or "") .. table.concat(parts, " ")
 end
 

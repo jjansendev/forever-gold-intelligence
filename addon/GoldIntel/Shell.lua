@@ -788,7 +788,7 @@ local function setNavSelected()
     b.sel:SetShown(on)
     b.active = on
     local c = on and C.text or C.muted          -- the active page: bright, on a raised row with a gold edge
-    b.label:SetTextColor(c[1], c[2], c[3])
+    ui.textColor(b.label, c)
     b.icon:SetDesaturated(not on and BY[b.key].ah and not ns.scan.ahOpen or false)
   end
 end
@@ -997,7 +997,7 @@ function Sh.showDetail(spec)
   d.spec, d.page = spec, cur
   d.icon:SetTexture(spec.icon or ui.itemIcon(spec.id))
   local q = spec.id and ui.qualityColor(ns.itemQuality(spec.id)) or C.text
-  d.title:SetTextColor(q[1], q[2], q[3])
+  ui.textColor(d.title, q)
   d.title:SetText((spec.tag and spec.tag ~= "" and (ui.hex(C.muted) .. spec.tag .. "|r  ") or "") .. tostring(spec.title or ""))
   local parts = {}
   for _, l in ipairs(spec.lines or {}) do parts[#parts + 1] = ui.hex(C.muted) .. tostring(l[1]) .. "|r " .. tostring(l[2]) end
@@ -1145,7 +1145,7 @@ function Sh.build()
   win.subtitle:SetPoint("LEFT", win.title, "RIGHT", 10, 0)
   win.subtitle:SetPoint("RIGHT", win.badges.gold, "LEFT", -8, 0)
   win.subtitle:SetJustifyH("LEFT")
-  win.subtitle:SetTextColor(C.text[1], C.text[2], C.text[3])
+  ui.textColor(win.subtitle, C.text)
   -- sidebar
   local nav = CreateFrame("Frame", nil, win)
   nav:SetPoint("TOPLEFT", 1, -(HEAD + BADGES))

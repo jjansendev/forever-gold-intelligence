@@ -62,7 +62,7 @@ test("Disenchant Tracker: character and cost-basis filters ask the server; searc
   const page = await c.run("routes").detracker.fn();
   c.document.body.append(page);
   await flush(c);
-  const [days, who, basis] = page.querySelectorAll(".toolbar select");
+  const [days, who, basis] = page.querySelectorAll(".filter-bar select");
   assert.deepStrictEqual(who.querySelectorAll("option").map((o) => o.value), ["", "Me", "Alt"]);
   who.value = "Alt"; who.dispatchEvent(new c.Event("change"));
   await flush(c);
@@ -73,7 +73,7 @@ test("Disenchant Tracker: character and cost-basis filters ask the server; searc
   assert.match(urls[urls.length - 1], /basis=market/);
   assert.ok(days);
   const n = urls.length;
-  const search = page.querySelector(".toolbar input");
+  const search = page.querySelector(".filter-bar input");
   search.value = "sword"; search.dispatchEvent(new c.Event("input"));
   await flush(c);
   assert.strictEqual(c.requests.filter((r) => r.url.startsWith("/api/disenchant-tracker")).length, n, "no new request");

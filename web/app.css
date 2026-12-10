@@ -26,7 +26,8 @@
   --hover: rgba(232, 237, 244, .045); --scrim: rgba(4, 6, 9, .62);
   /* coins and chart series */
   --silver: #C3CAD5; --copper: #D2935C; --violet: #B79AF2; --teal: #5FC4CE; --orange: #EE9A5B;
-  --c1: var(--gold); --c2: var(--info); --c3: var(--up); --c4: var(--violet); --c5: var(--down); --c6: var(--teal);
+  /* chart series (Stage 9, decision D2): the market line is cyan (market intelligence), gold is the user's own series */
+  --c1: var(--intel); --c2: var(--gold); --c3: var(--up); --c4: var(--violet); --c5: var(--down); --c6: var(--teal);
   /* item quality: the game's colours; rare and epic TEXT use lighter variants that pass AA on every surface,
      the game's exact values stay for non-text marks (--q3-game, --q4-game) */
   --q0: #9d9d9d; --q1: #ffffff; --q2: #1eff00; --q3: #4A9DF8; --q4: #C27BF5; --q5: #ff8000;
@@ -65,6 +66,9 @@ button:hover:not(:disabled), a.btn:hover { background: var(--raised-2); border-c
 button.primary { background: var(--gold-soft); border-color: var(--gold-line); color: var(--gold); font-weight: 600; }
 button.primary:hover:not(:disabled) { background: var(--gold-soft-2); border-color: var(--gold); }
 button.danger { border-color: var(--down-line); color: var(--down); }
+/* a destructive action that still asks first (house Undo, review L6): red text and edge on no fill */
+button.danger-ghost { background: transparent; border-color: var(--down-line); color: var(--down); }
+button.danger-ghost:hover { background: var(--down-soft); }
 /* disabled: dimmer text on the control's own fill, no opacity (text stays AA: --text-3 on --raised 4.75) */
 button:disabled, button.primary:disabled, .chip.on:disabled, .chip.primary:disabled { color: var(--text-3); cursor: default; }
 .chip.on:disabled, .chip.primary:disabled { background: transparent; }   /* the gold edge still marks the selected chip */
@@ -189,7 +193,7 @@ a.card { color: inherit; text-decoration: none; } a.card:hover { border-color: v
 .kpi small { font-size: var(--fs-12); font-weight: 400; color: var(--text-2); }
 .sub { color: var(--text-2); font-size: var(--fs-11); margin-top: 4px; }
 .metric { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px var(--sp-12); background: var(--panel); border: 1px solid var(--border); border-radius: var(--r-8); }
-.metric-label { font-size: var(--fs-11); text-transform: uppercase; letter-spacing: .07em; color: var(--text-2); display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.metric-label { font-size: var(--fs-11); text-transform: uppercase; letter-spacing: .07em; color: var(--text-2); display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .metric-value { font-size: var(--fs-18); font-weight: 650; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .metric-value.lg { font-size: var(--fs-22); }
 .metric-value .nodata, .kpi .nodata { font-size: var(--fs-15); font-weight: 400; }
@@ -198,6 +202,8 @@ a.card { color: inherit; text-decoration: none; } a.card:hover { border-color: v
 a.metric { color: inherit; text-decoration: none; } a.metric:hover { border-color: var(--gold-line); }
 .metric.t-deemph { box-shadow: inset 3px 0 0 var(--warn); } .metric.t-deemph .metric-value, .metric.t-deemph .metric-value .money .g { color: var(--text-2); }
 .metric-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--sp-8); }
+.panel-group { display: grid; gap: var(--sp-12); }
+.group-title { margin: var(--sp-8) 0 0; font-size: var(--fs-12); font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--text-2); }
 .stat-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 1px; background: var(--border); border: 1px solid var(--border); border-radius: var(--r-6); overflow: hidden; }
 .stat { background: var(--panel); padding: 6px 8px; min-width: 0; }
 .stat-label { font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-2); white-space: nowrap; }
@@ -251,7 +257,7 @@ button.pill { cursor: pointer; }
 .trust.t-medium .t-conf { color: var(--warn); border-color: var(--warn-line); }
 .trust.t-low .t-conf { color: var(--down); border-color: var(--down-line); }
 .trust.t-none .t-conf { color: var(--text-2); }
-.trust .t-age, .trust .t-basis { color: var(--text-2); background: var(--raised); }
+.trust .t-age, .trust .t-basis, .trust .t-more { color: var(--text-2); background: var(--raised); }
 .trust .t-flag { background: var(--warn-soft); color: var(--warn); }
 .trust .t-flag-stale, .trust .t-flag-diverging, .trust .t-flag-no_price, .trust .t-flag-falling { background: var(--down-soft); color: var(--down); }
 .trust .t-flag-estimate, .trust .t-flag-theoretical { background: var(--info-soft); color: var(--info); }
@@ -283,13 +289,13 @@ tr.expired .up, tr.expired .down { color: var(--text-2); }
 .state-title { color: var(--text); font-weight: 600; }
 /* labelled notes (UI review H3): data age, an assumption about other players, a market regime and a loss never
    share a look. Each leads with its word (.state-tag), so the meaning is not carried by colour alone. */
-.state.stale, .state.speculative, .state.regime, .state.loss { flex-direction: row; align-items: baseline; gap: 8px; text-align: left; padding: 6px 10px; border-left: 3px solid; border-radius: 0 var(--r-6) var(--r-6) 0; line-height: 1.45; }
+.state.stale, .state.speculative, .state.regime, .state.loss, .state.info { flex-direction: row; align-items: baseline; gap: 8px; text-align: left; padding: 6px 10px; border-left: 3px solid; border-radius: 0 var(--r-6) var(--r-6) 0; line-height: 1.45; }
 .state.stale { border-left-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
 .state.speculative { border-left-color: var(--intel); border-left-style: dashed; background: var(--intel-soft); color: var(--text); }
-.state.regime { border-left-color: var(--info); background: var(--info-soft); color: var(--text); }
+.state.regime, .state.info { border-left-color: var(--info); background: var(--info-soft); color: var(--text); }
 .state.loss { border-left-color: var(--down); background: var(--down-soft); color: var(--text); }
 .state-tag { flex: none; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; padding: 0 6px; border: 1px solid currentColor; border-radius: 999px; line-height: 16px; }
-.state.speculative .state-tag { color: var(--intel); } .state.regime .state-tag { color: var(--info); } .state.loss .state-tag { color: var(--down); }
+.state.speculative .state-tag { color: var(--intel); } .state.regime .state-tag, .state.info .state-tag { color: var(--info); } .state.loss .state-tag { color: var(--down); }
 .state-body { min-width: 0; }
 .state[data-state-note] + .state[data-state-note] { margin-top: 6px; }
 /* a speculative or flagged profit (UI review M3): signed but never in the profit colour or with its arrow */
@@ -356,6 +362,22 @@ tr.flagged td { background: var(--warn-soft); }
 .sticky-last th:last-child, .sticky-last td:last-child { position: sticky; right: 0; background: var(--panel); box-shadow: inset 1px 0 0 var(--border); }
 .sticky-last th:last-child { z-index: 2; box-shadow: inset 1px 0 0 var(--border), inset 0 -1px 0 var(--border); }
 .plan-cell { min-width: 230px; max-width: 420px; white-space: normal; }
+td.wrap-cell { white-space: normal; min-width: 120px; max-width: 200px; }
+.wrap-heads th { white-space: normal; line-height: 1.25; }
+.table-wrap.narrow-table { max-width: 720px; }   /* a few numeric columns stay close together (review L8) */
+.wrap-heads th, .wrap-heads td { padding-left: 8px; padding-right: 8px; }
+.realised-val { display: inline-block; }
+/* a drill-down row opens in place: the table's own 560 px scroller is lifted while one is open, so the rows below it
+   are not pushed out of a box inside the page (review M6) */
+.table-wrap:has(tr.detail) { max-height: none; }
+/* a table wider than its box says so: a fade on the right edge while there is more to scroll to (review M7) */
+.table-wrap.more-right { background-image: linear-gradient(to left, var(--scrim), transparent 28px); background-attachment: local, scroll; }
+/* Desk board (Stage 4, M11): every figure column fits beside the sticky action column at 1440: headers and the
+   strategy pill may wrap, the plan text wraps in a narrower cell */
+.opp-board th, .opp-board td { padding: 5px 8px; }
+.opp-board th { white-space: normal; line-height: 1.25; }
+.opp-board .strat-col .pill { white-space: normal; text-align: center; max-width: 84px; justify-content: center; border-radius: var(--r-6); line-height: 14px; padding: 2px 6px; }
+.opp-board .plan-cell { min-width: 168px; max-width: 230px; }
 .pager { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-11); color: var(--text-2); }
 .pager button { padding: 1px 8px; font-size: var(--fs-11); }
 .col-menu { position: relative; display: inline-block; }
@@ -490,6 +512,30 @@ main, #view, .grid > *, .card, .desk > *, .desk-col > * { min-width: 0; }   /* w
 .buy-plan .full { grid-column: 1 / -1; }
 .buy-out { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; padding: 6px 8px; background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--r-6); }
 .item-head { display: flex; align-items: center; gap: var(--sp-8); flex-wrap: wrap; }
+/* Item page (Stage 5, H4): verdict strip, price history beside the buy plan and ladder, collapsible sections */
+.item-strip { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.item-strip .stat { padding: 8px 10px; }
+.item-strip .stat-value { font-size: var(--fs-15); }
+.item-strip .stat-label { white-space: normal; }
+.item-strip .stat-sub { font-size: var(--fs-11); color: var(--text-2); margin-top: 2px; }
+.item-strip .stat-sub .stale-note { margin-top: 4px; }
+.item-strip .kpi-trust { margin-top: 4px; }
+.item-main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 380px); gap: var(--sp-12); align-items: start; }
+.item-buy { display: grid; gap: var(--sp-12); min-width: 0; }
+.item-main > .card, .item-buy > .card { margin: 0; }
+.item-sec, .fold-sec { border: 1px solid var(--border); border-radius: var(--r-8); background: var(--panel); }
+.item-sec > summary, .fold-sec > summary { cursor: pointer; padding: 10px 12px; display: flex; align-items: baseline; gap: var(--sp-8); flex-wrap: wrap; list-style: none; }
+.item-sec > summary::-webkit-details-marker, .fold-sec > summary::-webkit-details-marker { display: none; }
+.item-sec > summary::before, .fold-sec > summary::before { content: "▸"; color: var(--text-2); width: 10px; }
+.item-sec[open] > summary::before, .fold-sec[open] > summary::before { content: "▾"; }
+.item-sec > summary:hover, .fold-sec > summary:hover { background: var(--hover); }
+.item-sec > summary:focus-visible, .fold-sec > summary:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
+.item-sec-title, .fold-title { font-size: 10.5px; text-transform: uppercase; letter-spacing: .07em; font-weight: 600; color: var(--text); }
+.item-sec[open] > summary, .fold-sec[open] > summary { border-bottom: 1px solid var(--border); }
+.item-sec-body, .fold-sec > summary + * { padding: var(--sp-12); }
+.item-sec-body > .card { margin: 0; }
+.craft-tabs { margin: calc(-1 * var(--sp-12)) calc(-1 * var(--sp-12)) var(--sp-8); padding: 0 var(--sp-12); border-bottom: 1px solid var(--border); overflow-x: auto; }
+.craft-tabs .tabs { border-bottom: 0; margin: 0; flex-wrap: nowrap; }
 /* advisor chat */
 .chat { display: flex; flex-direction: column; gap: 10px; max-height: 60vh; overflow-y: auto; margin-bottom: 10px; }
 .msg { padding: 10px 12px; border-radius: var(--r-8); white-space: pre-wrap; line-height: 1.5; max-width: 900px; }
@@ -585,6 +631,7 @@ body.streamer .money:hover, body.streamer .pii:hover { filter: none; }
   .scanner, .scanner.has-side { grid-template-columns: minmax(0, 1fr) 320px; }
 }
 @media (max-width: 1100px) {
+  .item-main { grid-template-columns: minmax(0, 1fr); }
   /* laptop: the sidebar shows icons only (labels as tooltips); two-column pages stack */
   .shell { grid-template-columns: var(--nav-w-min) minmax(0, 1fr); }
   .shell .nav-label, .shell .brand-text, .shell .nav-foot { display: none; }
@@ -683,3 +730,9 @@ tr.detail .detail-box.farm-audit { width: min(960px, calc(100vw - 84px)); displa
 .realised-note { display: inline-block; max-width: 200px; white-space: normal; text-align: right; font-size: var(--fs-11); }
 .demand-note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px var(--sp-8); margin-top: 4px; }
 .demand-note .demand-explain { margin-top: 0; flex: 1 1 100%; }
+/* Posting overrides as one table (Stage 8, audit M6): blank = same as the default; the editor opens under its row */
+.ov-table th[scope=row] { font-weight: 500; text-transform: none; letter-spacing: 0; font-size: var(--fs-13); color: var(--text); background: transparent; position: static; cursor: pointer; }
+.ov-table td.ov-set { color: var(--text); font-weight: 600; }
+.ov-table tr.ov-edit > td { background: var(--bg-2); white-space: normal; }
+.ov-table tr.ov-edit .filter-bar { margin: 0; }
+.ov-wrap { max-height: none; }

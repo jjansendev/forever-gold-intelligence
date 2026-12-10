@@ -29,3 +29,20 @@ def test_dashboard_stage_u_js():
                        encoding="utf-8", errors="replace", timeout=120, cwd=ROOT)
     assert r.returncode == 0, r.stdout[-4000:] + r.stderr[-2000:]
     assert "\nFAIL " not in "\n" + r.stdout and " passed" in r.stdout
+
+
+def test_addon_palette_parity_covers_the_whole_palette():
+    """UI roadmap Stage 9 (audit L10): every ui.C colour with a dashboard token is compared, and a drift in any of
+    them (not only bad / dim) is a failure."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ui_contrast", ROOT / "tools" / "ui_contrast.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    css = (ROOT / "web" / "app.css").read_text("utf-8")
+    lua = (ROOT / "addon" / "GoldIntel" / "Style.lua").read_text("utf-8")
+    assert {"bg", "panel", "raised", "text", "muted", "dim", "gold", "good", "bad", "warn", "info", "btnHover"} <= set(mod.MIRROR)
+    _, fails, _ = mod.check(css, lua)
+    assert not [k for k in fails if k.startswith("addon ")], fails
+    drifted = lua.replace('btnHover = rgb("253040")', 'btnHover = rgb("263040")').replace('gold = rgb("D6AA55")', 'gold = rgb("D6AA56")')
+    _, fails, _ = mod.check(css, drifted)
+    assert {"addon btnHover != --raised-2", "addon gold != --gold"} <= set(fails), fails

@@ -330,7 +330,7 @@ test("best actions: nothing to rank shows the payload's reason (and why rows can
   const c = app();
   const none = { ...BEST, actions: [], eligible: 0, empty_reason: "every profitable row fails a gate (see ineligible)", capital: { copper: null, basis: "no gold snapshot yet: log in with the addon, or enter a bankroll", per_trade_cap: null } };
   const a = box(c, c.bestActionsView(none));
-  assert.ok(/Every profitable row fails a gate \(see ineligible\)\./.test(a.querySelector("[data-empty-reason]").textContent));
+  assert.ok(/Every profitable row fails a gate \(see Not recommended below\)\./.test(a.querySelector("[data-empty-reason]").textContent), "the list's on-screen name, not the payload's 'ineligible' (L4)");
   assert.ok(!a.querySelector("table[data-rec]"), "no empty ranked table");
   assert.ok(a.querySelector("details[data-list=ineligible]"), "the reasons are still offered");
   const cap = a.querySelector("[data-capital=unknown]");

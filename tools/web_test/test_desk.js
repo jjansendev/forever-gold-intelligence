@@ -356,6 +356,245 @@ test("R1 panel tabs switch the body and remember the tab", async () => {
   assert.strictEqual(c.run("store.get('ptab.t', null)"), "b");
 });
 
+// ── Stage 4 (UI roadmap; audit H3, M11): Desk "Open" lands on the row's page with that row selected ──
+const RECIPE = (id, name, over = {}) => ({ recipe_id: id, name, profession: "Alchemy", material_cost: 800, net_revenue: 1500, profit: 700, margin: 0.4, roi: 0.8,
+  break_even_unit_price: 900, liquidity_units_per_day: 3, complete: true, reagents: [], outputs: [], explain: "x", reasons: [], checks: [], conf: 0.5, age: 60, ...over });
+function craftStubs(c, crafting) {
+  c.run("state.market = 'forever.us.pvp.horde'; state.chars = [{ character_id: 1, name: 'Alt', level: 60 }]");
+  c.on("GET", "/api/settings", () => ({ json: {} }));
+  c.on("GET", "/api/craft-plan", () => ({ json: { plan: null } }));
+  c.on("GET", "/api/flip-tracker", () => ({ json: { flips: [] } }));
+  c.on("GET", "/api/craft-tracker", () => ({ json: { recipes: [] } }));
+  c.on("GET", "/api/crafting/cooldowns", () => ({ json: { rows: [] } }));
+  c.on("GET", "/api/crafting", () => ({ json: { item_names: {}, by_profession: [{ profession: "Alchemy", recipes: 3 }], missing_items: [], undervalued_materials: [],
+    best_immediate: [], best_bulk: [], best_low_capital: [], best_high_capital: [], unprofitable: [], incomplete: [], ...crafting } }));
+}
+
+test("Stage 4: a craft or shuffle row's Open carries its key in the address; other rows keep their page", () => {
+  const c = loadApp();
+  const href = c.run("oppPageHref");
+  assert.strictEqual(href({ kind: "craft", page: "crafting", recipe_id: 9100002, item_key: "9100002" }), "#/crafting/9100002");
+  assert.strictEqual(href({ kind: "craft", page: "crafting", id: "craft:9100001:a>a" }), "#/crafting/9100001", "Best actions rows: the key from the id");
+  assert.strictEqual(href({ kind: "shuffle", page: "shuffles", item_key: "9000003" }), "#/shuffles/9000003");
+  assert.strictEqual(href({ kind: "flip", page: "flipping", item_key: "9000003" }), "#/flipping");
+  assert.strictEqual(href({ kind: "craft", page: "crafting", id: "x" }), "#/crafting", "no key: the page itself");
+  // the address resolves to the page with its argument
+  assert.deepStrictEqual(plain(c.resolveRoute("#/crafting/9100002")), { name: "crafting", arg: "9100002", hash: "crafting/9100002", moved: false });
+});
+
+test("Stage 4: the board's Open and craft name link to the recipe; the method sits behind the info control", async () => {
+  const c = loadApp();
+  c.run("state.market = 'forever.us.pvp.horde'");
+  const row = (id, kind, page, key, extra) => ({ id, kind, label: kind, page, item_key: key, name: "N" + key, plan: "p", gpd: 10, profit: 9, p10: 8, days: 1, cost: 5, gpd_k: 1, conf: 0.5, cart: null, ...extra });
+  c.on("GET", "/api/opportunities", () => ({ json: { rows: [row("craft:9100002:h>h", "craft", "crafting", "9100002", { recipe_id: 9100002 }), row("shuffle:9000003:h>h", "shuffle", "shuffles", "9000003"),
+    row("flip:9000001:h>h", "flip", "flipping", "9000001", { cart: { group: "flip", item_key: "9000001", q: 1, max: 9, from: "forever.us.pvp.horde", to: "forever.us.pvp.horde", sell: 12 } })],
+    labels: { craft: "Craft", shuffle: "Shuffle", flip: "Flip" }, counts: { craft: 1, shuffle: 1, flip: 1 }, total: 3, measure: "gold per day: expected profit / days until sold", notes: ["Every figure comes from the strategy's own page."], built_at: Date.now() } }));
+  c.on("GET", "/api/track-record", () => ({ json: { strategies: [], notes: [], min_resolved: 10 } }));
+  const parts = await c.opportunitiesParts();
+  const board = mount(c, parts.board);
+  const opens = board.querySelectorAll("a.btn");
+  assert.deepStrictEqual(opens.map((a) => a.getAttribute("href")), ["#/crafting/9100002", "#/shuffles/9000003"], "Open goes to the row");
+  assert.ok(board.querySelectorAll("a[href='#/crafting/9100002']").some((a) => !a.classList.contains("btn")), "the recipe name links there too");
+  assert.strictEqual(board.querySelectorAll("button").filter((b) => /\+ Cart/.test(c.text(b))).length, 1, "the flip row still offers + Cart");
+  const m = board.querySelector("[data-board-method]");
+  assert.ok(/3 of 3 shown/.test(c.text(m)));
+  const tip = m.querySelector(".info").getAttribute("data-tip");
+  assert.ok(/^Gold per day: expected profit \/ days until sold\. Every figure comes from the strategy's own page\.$/.test(tip), tip);
+  assert.ok(!/Every figure comes/.test(c.text(board).replace(tip, "")), "no paragraph under the table");
+  assert.ok(board.querySelector(".table-wrap.opp-board.sticky-last"), "board layout class");
+});
+
+test("Stage 4: #/crafting/<recipe> selects that recipe on the first list that has it, without saving over your tab", async () => {
+  const c = loadApp();
+  craftStubs(c, { best_immediate: [RECIPE(1, "Other Potion")], best_bulk: [RECIPE(1, "Other Potion"), RECIPE(9100002, "Sample Healing Potion")] });
+  c.run("store.set('craft.tab', 'best_immediate')");
+  const page = mount(c, await c.run("routes.crafting.fn")("9100002"));
+  await c.flush(60);
+  const sel = page.querySelectorAll("tr[data-selected]");
+  assert.strictEqual(sel.length, 1);
+  assert.ok(/Sample Healing Potion/.test(c.text(sel[0])) && sel[0].classList.contains("selected") && sel[0].getAttribute("aria-current") === "true");
+  assert.ok(/Bulk/.test(c.text(page.querySelector(".tabs button.on"))), "the tab that holds it");
+  assert.strictEqual(c.run("store.get('craft.tab', null)"), "best_immediate", "your saved tab is kept");
+  assert.ok(!page.querySelector("[data-focus-missing]"));
+  assert.strictEqual(c.document.activeElement, sel[0], "focus on the selected row");
+});
+
+test("Stage 4: a recipe that is in no list says so instead of selecting nothing silently", async () => {
+  const c = loadApp();
+  craftStubs(c, { best_immediate: [RECIPE(1, "Other Potion")] });
+  const page = mount(c, await c.run("routes.crafting.fn")("424242"));
+  await c.flush(60);
+  assert.ok(!page.querySelector("tr[data-selected]"));
+  assert.ok(/not in these lists/.test(c.text(page.querySelector("[data-focus-missing]"))));
+  // no address argument: nothing selected, no note
+  const c2 = loadApp();
+  craftStubs(c2, { best_immediate: [RECIPE(1, "Other Potion")] });
+  const p2 = mount(c2, await c2.run("routes.crafting.fn")(""));
+  await c2.flush(60);
+  assert.ok(!p2.querySelector("tr[data-selected]") && !p2.querySelector("[data-focus-missing]"));
+});
+
+test("Stage 4: #/shuffles/<item> selects that shuffle; a filtered-out one is explained", async () => {
+  const SH = (item, profit) => ({ start_item: item, buy: { value: 843, kind: "ah" }, route: { kind: "sell", item, price: 1000, value: 950, basis: "live" }, professions: ["Alchemy"], steps: 1,
+    profit_per_run: profit, profit_per_unit: profit, roi: 0.5, demand: { level: "low", inputs_per_day: 3 }, sells: [], crafts: [], buys: [], conf: 0.5, age: 60 });
+  const c = loadApp();
+  c.run("state.market = 'forever.us.pvp.horde'; state.chars = []");
+  c.on("GET", "/api/shuffles", () => ({ json: { names: { 9000003: "Sample Vial", 9000007: "Sample Cloth" }, shuffles: [SH(9000007, 900), SH(9000003, 600)], notes: [], recipes_known: 2, starts_considered: 2, enchanters: [], disenchant_bands: 0, cut_rate: 0.05 } }));
+  const page = mount(c, await c.run("routes.shuffles.fn")("9000003"));
+  await c.flush(60);
+  const sel = page.querySelectorAll("tr[data-selected]");
+  assert.strictEqual(sel.length, 1);
+  assert.ok(/Sample Vial/.test(c.text(sel[0])));
+  const c2 = loadApp();
+  c2.run("state.market = 'forever.us.pvp.horde'; state.chars = []");
+  c2.on("GET", "/api/shuffles", () => ({ json: { names: {}, shuffles: [SH(9000007, 900)], notes: [], recipes_known: 2, starts_considered: 2, enchanters: [], disenchant_bands: 0, cut_rate: 0.05 } }));
+  const p2 = mount(c2, await c2.run("routes.shuffles.fn")("9000003"));
+  await c2.flush(60);
+  assert.ok(/not in this list/.test(c2.text(p2.querySelector("[data-focus-missing]"))));
+});
+
+// ── Stage 5 (UI roadmap; audit H4, M10, review L2): the item page and side panel, decision first ──
+const ITEM = (over = {}) => ({
+  analysis: { name: "Test Ore", live: true, market_value: 855, hist_median_30d: 896, hist_avg_30d: 900, current_min: 635, current_median: 664, observed_at: Date.now() - 600000,
+    source: "blizzard_api", days_of_history: 27, listings: 12, units: 140, trends: { "7d": -0.1, "14d": 0.02, "30d": 0.05, "60d": null }, volatility_30d: 0.079, deviation_from_avg: null,
+    confidence: 0.03, flags: [{ code: "thin", severity: "warn", detail: "few listings" }], demand: { units_per_day: 13.9, lo80: 10, hi80: 18, label: "rough", method: "lifecycle_v2", caveat: "" }, last_value: null },
+  meta: { quality: 1 }, signal: { signal: "WATCH", rule: "r", explanation: "Not enough current or historical data to act on.", confidence: 0.03 },
+  buy_quote: { value: 855, label: "live", confidence: 0.5 }, sell_quote: { value: 637, label: "live", confidence: 0.5 },
+  history: [], listings: [{ unit: 635, quantity: 10, listings: 1 }, { unit: 700, quantity: 20, listings: 2 }], snapshots: [{ observed_at: Date.now() - 600000, source: "blizzard_api", rows: 12, units: 140, min_unit: 635 }],
+  houses: [{ market_id: "forever.us.pvp.horde", here: true, cut_rate: 0.05 }], weekdays: null, depth: null, forecast: null, post_price: null, your_sales: null, ...over });
+
+test("Stage 5: the item page puts the verdict, key strip, price history, buy plan and ladder first; every card stays reachable", async () => {
+  const c = loadApp();
+  c.run("state.market = 'forever.us.pvp.horde'");
+  c.on("GET", "/api/items/9000001", () => ({ json: ITEM() }));
+  const page = mount(c, await c.run("routes.item.fn")("9000001"));
+  await c.flush(40);
+  const top = [...page.children].map((e) => e.getAttribute("data-sec") || e.getAttribute("data-item-strip") && "strip" || e.getAttribute("data-item-verdict") && "verdict" || e.className);
+  assert.deepStrictEqual(plain(top.slice(0, 4)), ["item-head", "verdict", "strip", "item-main"], JSON.stringify(top));
+  assert.deepStrictEqual(plain(top.slice(4)), ["prices", "demand", "supply", "sales", "observations"], "collapsible sections (no Houses: one house)");
+  const main = page.querySelector(".item-main");
+  assert.ok(main.querySelector(".buy-plan") && main.querySelector(".ladder"));
+  assert.ok(!main.querySelector(".buy-plan").textContent.includes("Watch"), "the header has Watch already");
+  for (const d of page.querySelectorAll("details.item-sec")) assert.ok(!d.hasAttribute("open"), "sections start collapsed");
+  // the six figures of the old tiles and quote cards are in the strip
+  const strip = c.text(page.querySelector("[data-item-strip]"));
+  for (const w of ["Buying it costs", "Selling it fetches", "Current market value", "30-day median / avg", "Current min / median", "Trend & risk", "8s 55c", "6s 37c", "8s 96c", "6s 35c", "6s 64c", "12 listings, 140 units", "27 days"])
+    assert.ok(strip.includes(w), w + " in " + strip);
+  // every card title of the page is still there
+  const titles = page.querySelectorAll(".card h3").map((h3) => c.text(h3).trim());
+  for (const t of ["Price history (daily)", "Buy plan", "AH depth", "Hourly candles", "Cost by quantity", "Best days to buy / sell", "Demand", "Your sales", "Best price to post", "Flags", "Current listings (latest snapshot)", "Individual observations"])
+    assert.ok(titles.some((x) => x.startsWith(t)), t + " missing from " + titles.join(" | "));
+  // L2: no post price says why; raw source keys are words (M9)
+  assert.ok(/No post price for this item here/.test(c.text(page)) && /no sales estimate|could be worked out|not current/.test(c.text(page)));
+  assert.ok(/Blizzard API/.test(c.text(page)) && !/blizzard_api/.test(c.text(page)));
+  // a section remembers that you opened it
+  const sec = page.querySelector("details[data-sec=demand]");
+  sec.setAttribute("open", ""); sec.open = true; sec.dispatchEvent(new c.Event("toggle"));
+  assert.strictEqual(c.run("store.get('item.sec.demand', false)"), true);
+});
+
+test("Stage 5: the side panel shows the price, the depth ladder and the buy plan before the charts", async () => {
+  const c = loadApp();
+  c.run("state.market = 'forever.us.pvp.horde'");
+  c.on("GET", "/api/items/9000001", () => ({ json: ITEM() }));
+  const el = mount(c, c.itemSidePanel("9000001", () => {}));
+  await c.flush(40);
+  const order = el.querySelectorAll(".price-now, .ladder, .buy-plan, .stat-strip, .side-sec h4").map((e) => e.classList.contains("price-now") ? "price" : e.classList.contains("ladder") ? "ladder" : e.classList.contains("buy-plan") ? "plan" : e.classList.contains("stat-strip") ? "strip" : c.text(e));
+  const at = (w) => order.findIndex((x) => x === w || String(x).startsWith(w));
+  assert.ok(at("price") < at("ladder") && at("ladder") < at("plan") && at("plan") < at("Price history") && at("plan") < at("Hourly candles"), JSON.stringify(order));
+  assert.ok(el.querySelector(".buy-plan").textContent.includes("Watch"), "the side panel keeps Watch");
+});
+
+test("Stage 5 (M10): confidence is one word everywhere, the number on hover and in the CSV; none is 'unrated', never 0.00", () => {
+  const c = loadApp();
+  const conf = c.run("conf");
+  const low = conf(0.03), high = conf(0.81), none = conf(null);
+  assert.strictEqual(c.text(low), "Low"); assert.strictEqual(low.getAttribute("data-csv"), "0.03"); assert.ok(/Confidence 0\.03/.test(low.getAttribute("title")));
+  assert.strictEqual(c.text(high), "High"); assert.strictEqual(c.text(conf(0.5)), "Medium");
+  assert.strictEqual(c.text(none), "unrated"); assert.ok(!/0\.00/.test(c.text(none) + none.getAttribute("title")));
+  assert.strictEqual(c.csvText(low), "0.03");
+});
+
+// ── Stage 6 (UI roadmap; audit M1, M2, M7, M9; review M6, M7, L8): one container, one filter bar, one empty state,
+// the compact trust badge, words for raw keys ──
+test("Stage 6: card() is a panel; empty states are the component (split after the first sentence) and keep the .empty hook", () => {
+  const c = loadApp();
+  const k = mount(c, c.card(["Title", c.run("info")("x")], c.h("p", {}, "body")));
+  assert.ok(k.classList.contains("card") && k.classList.contains("panel") && k.querySelector(".panel-head h3") && /Title/.test(c.text(k.querySelector(".panel-head h3"))));
+  assert.ok(k.querySelector(".panel-body p"), "the body sits in the panel body");
+  const e = mount(c, c.emptyState("No recipes yet. Open each profession window in game, then Save now."));
+  assert.ok(e.classList.contains("empty") && e.classList.contains("empty-state"));
+  assert.strictEqual(c.text(e.querySelector(".state-title")), "No recipes yet. ");
+  assert.strictEqual(c.text(e), "No recipes yet. Open each profession window in game, then Save now.", "the text reads as before");
+  assert.strictEqual(c.text(mount(c, c.emptyState("Use e.g. 5g")).querySelector(".state-title")), "Use e.g. 5g", "no split inside an abbreviation");
+  const pnl = mount(c, c.run("emptyPanel")("Your cart is empty. Use + Cart."));
+  assert.ok(pnl.classList.contains("card") && pnl.getAttribute("role") === "status");
+  const t = mount(c, c.table([{ key: "a", label: "A" }], [], { empty: "Nothing here. Scan first." }));
+  assert.ok(t.classList.contains("empty-state") && /Nothing here\. Scan first\./.test(c.text(t)));
+});
+
+test("Stage 6 (D8): tables show the compact trust badge; the full text stays in the tooltip, the name and the CSV", () => {
+  const c = loadApp();
+  const row = { name: "Ore", conf: 0.3, age: 7200, basis: "median", days_of_history: 27, flags: ["stale", "provisional", "estimate"] };
+  const box = mount(c, c.table([{ key: "name", label: "Item" }, { key: "x", label: "X" }], [row], { id: "t", trust: true }));
+  const b = box.querySelector(".trust");
+  assert.ok(b.classList.contains("t-compact") && b.querySelector(".t-conf") && b.querySelector(".t-age") && b.getAttribute("title"), "smoke hooks");
+  assert.ok(!b.querySelector(".t-basis") && b.querySelector(".t-flag-stale"), "basis behind +N, stale at full strength");
+  assert.strictEqual(c.text(b.querySelector(".t-more")), "+3", "27-day median, provisional history, estimate");
+  assert.ok(/provisional history/.test(b.getAttribute("title")) && /27-day median/.test(b.getAttribute("aria-label")));
+  assert.strictEqual(c.csvText(b), "Low; 2 h ago; 27-day median; stale; provisional history; estimate", "CSV as before");
+  assert.ok(box.querySelector("tr.t-deemph"), "the stale row is still marked");
+  const full = mount(c, c.trustBadge(row));
+  assert.ok(full.querySelector(".t-basis") && !full.querySelector(".t-more"), "side panels and tiles keep the full badge");
+});
+
+test("Stage 6: Crafting shows the profit panel before the coverage table, which is folded; no toolbar on the page", async () => {
+  const c = loadApp();
+  craftStubs(c, { best_immediate: [RECIPE(1, "Other Potion")] });
+  const page = mount(c, await c.run("routes.crafting.fn")(""));
+  await c.flush(60);
+  assert.strictEqual(page.querySelectorAll(".toolbar").length, 0);
+  assert.ok(page.querySelector(".filter-bar"));
+  const kids = [...page.children];
+  const lists = kids.findIndex((e) => e.classList.contains("craft-lists")), fold = kids.findIndex((e) => e.getAttribute("data-fold") === "craft-coverage");
+  assert.ok(lists >= 0 && fold > lists, "profits first");
+  assert.ok(!kids[fold].hasAttribute("open") && /Recipes by profession/.test(c.text(kids[fold])), "coverage folded");
+  assert.ok(/Recipe profits/.test(c.text(page.querySelector(".craft-lists .panel-head h3"))) && page.querySelector(".craft-lists table"));
+});
+
+test("Stage 6: Farming ranks zones in a titled panel with its tabs (kept under farm.tab); the loot type is in words", async () => {
+  const c = loadApp();
+  c.run("state.market = 'forever.us.pvp.horde'");
+  const zone = { zone: "Sample Peaks", median_net_gph: 13550, realized_gph: null, realised_note: "no sale mail", median_raw_gph: 13500, sessions: 1, hours: 2, category: "metal_stone",
+    levels: [32], data_as_of: Date.now() - 60000, conf: 0.33, age: null, basis: "sessions", flags: ["estimate"] };
+  c.on("GET", "/api/farming", () => ({ json: { rankings: { note: "Rankings use only your recorded sessions.", highest_gph: [zone], low_level: [], mid_level: [zone], level_60: [], cloth: [], profession_materials: [zone], raw_gold: [] }, sessions: [], realized_basis: "b" } }));
+  c.run("store.set('farm.tab', 'mid_level')");
+  const page = mount(c, await c.run("routes.farming.fn")());
+  await c.flush(30);
+  const pnl = page.querySelector(".panel");
+  assert.ok(/Zone rankings/.test(c.text(pnl.querySelector(".panel-head h3"))) && pnl.querySelector(".panel-head .tabs"));
+  assert.strictEqual(pnl.querySelector(".tabs button[aria-selected=true]").getAttribute("data-tab"), "mid_level", "the saved tab");
+  assert.ok(/Metal & stone/.test(c.text(pnl)) && !/metal_stone/.test(c.text(pnl)));
+  pnl.querySelectorAll(".tabs button")[0].click();
+  assert.strictEqual(c.run("store.get('farm.tab', null)"), "highest_gph", "same storage key as before");
+});
+
+// ── Stage 9 (UI roadmap; decision D2, audit M12): cyan market line, gold for your own series, every series named ──
+test("Stage 9: the market line is --c1 = cyan (--intel); Minimum is a neutral grey line; your balance total is gold; legends name each series", () => {
+  const css = require("fs").readFileSync(require("path").join(__dirname, "..", "..", "web", "app.css"), "utf8");
+  assert.ok(/--c1: var\(--intel\); --c2: var\(--gold\)/.test(css), "series order of the design system");
+  const c = loadApp();
+  const hist = [0, 1, 2].map((i) => ({ day: 20790 + i, market_value: 100 + i, min_unit: 90 + i, max_unit: 120, median_unit: 105, units_listed: 10 }));
+  const el = mount(c, c.priceHistoryChart({ history: hist, forecast: null }));
+  const legend = c.text(el);
+  for (const w of ["Market value", "Minimum", "Units listed"]) assert.ok(legend.includes(w), w + " in the legend");
+  const strokes = [...new Set(el.querySelectorAll("polyline").map((p) => p.getAttribute("style") || ""))];
+  assert.ok(strokes.some((x) => /var\(--c1\)/.test(x)) && strokes.some((x) => /var\(--text-2\)/.test(x)) && !strokes.some((x) => /var\(--c2\)/.test(x)), JSON.stringify(strokes));
+  const src = require("fs").readFileSync(require("path").join(__dirname, "..", "..", "web", "app.js"), "utf8");
+  assert.ok(/name: "All characters", color: "var\(--gold\)"/.test(src), "your own total balance in gold");
+  assert.ok(!/palette = \[[^\]]*var\(--c[35]\)/.test(src), "character lines never in the profit / loss colours");
+});
+
 let unhandled = [];
 process.on("unhandledRejection", (e) => unhandled.push(e));
 (async () => {

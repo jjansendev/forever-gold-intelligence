@@ -31,7 +31,7 @@ local C = {
   text = rgb("E8EDF4"), muted = rgb("9AA7B7"), dim = rgb("8290A2"),
   gold = rgb("D6AA55"), goldHover = rgb("E3BD6E"), onGold = rgb("14100A"),
   good = rgb("35C98B"), bad = rgb("F57878"), warn = rgb("E8B75A"), info = rgb("69A9E8"),
-  btn = rgb("1D2531"), btnHover = rgb("263040"),
+  btn = rgb("1D2531"), btnHover = rgb("253040"),
   -- overlays on whatever is underneath (white / black with alpha)
   hover = { 1, 1, 1, 0.06 }, ghostHover = { 1, 1, 1, 0.08 }, stripe = { 1, 1, 1, 0.022 }, thumb = { 1, 1, 1, 0.18 },
   track = { 1, 1, 1, 0.10 }, input = { 0, 0, 0, 0.35 }, shade = { 0, 0, 0, 0.45 }, clear = { 0, 0, 0, 0 },
@@ -52,6 +52,8 @@ function ui.hex(c)
   return string.format("|cff%02x%02x%02x", b(c[1]), b(c[2]), b(c[3]))
 end
 function ui.paint(t, c) t:SetColorTexture(c[1], c[2], c[3], c[4] or 1) end
+-- a font string in a palette colour (every text colour outside this file goes through here; audit L9)
+function ui.textColor(fs, c) fs:SetTextColor(c[1], c[2], c[3], c[4] or 1) end
 
 -- ── numbers ────────────────────────────────────────────────────────────────
 -- Profit and loss always carry a sign as well as a colour: "+1g 20s" (good), "-45s" (bad), "0c" (muted).

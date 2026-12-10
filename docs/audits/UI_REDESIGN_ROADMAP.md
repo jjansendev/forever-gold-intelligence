@@ -97,6 +97,7 @@ Each stage is one reviewable change. Stages 1 to 3 are CSS-only or near it and c
 - **Must not change:** the `/` shortcut, Escape handling, tab order inside pages.
 
 ### Stage 4: Desk to cart without a dead end (H3, M11)
+- **Status (2026-12-10): done.** "Open" on a craft row lands on `#/crafting/<recipe id>` (shuffle: `#/shuffles/<item>`) with that row selected, focused and scrolled into view (browser: top craft row → Sample Healing Potion selected at y 432 of 900 on Crafting → Profits, at 1440 and 390); a row in no list says so. Board at 1440: table 977 px in an 800 px box, Spend / Per 1,000g / Conf. under the sticky column → 800 in 800, 0 columns covered. Method paragraph → the board's info control. L4 ("see Not recommended below") and L5 (old gold count flagged) folded in. Checks: web tests 162 (5 new in `test_desk.js`), smoke / responsive / a11y / contrast 0 failures.
 - **Does:** "Open" on a craft or shuffle row lands on the target page with that recipe selected and scrolled into
   view (key carried in the address); the action column no longer covers Days and Spend at 1440; the method paragraph
   moves behind the panel's info control.
@@ -106,6 +107,7 @@ Each stage is one reviewable change. Stages 1 to 3 are CSS-only or near it and c
 - **Must not change:** the ranking, the figures, which rows offer "+ Cart" directly, the cart payload.
 
 ### Stage 5: item page and side panel hierarchy (H4, M10)
+- **Status (2026-12-10): done.** Item page (item/9000001, 1440 × 900): height 3,555 → 1,381 px with sections collapsed; ladder top 1,798 → 732 px; buy plan (none) → 440 px (the side panel's buy plan is now one component, `buyPlanBlock`, used in both places); 19 cards → 15 (the four tiles and the two quote cards are one stat strip, `itemKeyStrip`; a "Buy plan" card and a "no post price, because…" card (L2) are new). Six collapsible sections (Price detail, Demand, Supply and estimates, Houses and other players, Your sales and posting, Observations), open state remembered. Side panel: ladder top 1,058 → 375 px, buy plan 1,391 → 709 px (charts after them). Confidence is one word everywhere (`conf()`: High / Medium / Low, number on hover and in CSV, "unrated" instead of 0.00); snapshot sources in words. Checks: web tests 165 (3 new), smoke incl. "side panel on Enter" and "item page: chart ranges and depth ladder", responsive, a11y, contrast: 0 failures.
 - **Does:** reorder only. Header (name, signal, price now, trust) → price history beside depth ladder and buy plan →
   the remaining cards grouped under in-page tabs or collapsed sections (Demand, Supply and estimates, Houses,
   Your sales, Observations). Top four tiles become one stat strip. Side panel: price, ladder and buy plan before the
@@ -117,6 +119,7 @@ Each stage is one reviewable change. Stages 1 to 3 are CSS-only or near it and c
 - **Must not change:** any card's content or numbers; lazy loading; the range buttons (4) and candle buttons (8).
 
 ### Stage 6: component migration, trade pages (M1, M2, M7, M9, L7, L11)
+- **Status (2026-12-10): done.** `card()` is a wrapper over `panel()` (one container everywhere); 26 `.toolbar` rows → `filterBar` and 45 hand-built `.empty` blocks plus `table()`'s empty → `emptyState` / `emptyPanel` (app-wide sweep: the components are shared; the `.empty` class stays as a hook); compact trust badge in every table column (conf + age + stale/diverging + "+N"; full text in tooltip, name and CSV, which is unchanged); mini-KPI tiles → `metric()` on Swing, Neutral ⇄ Faction, Crafting budget, Planner, Routes, Disenchanting, Shopping, My Auctions. On the Stage 6 routes: `.toolbar` 1/1/0/1/0/1/1/1/1/1/0/3/0 → 0 everywhere; bare `.empty` → 0; untitled tables (Crafting, Shuffles, Farming, Flips, Swing) → 0. Farming rankings 1,757 px in 1,198 → 1,172 in 1,172 (no scroll); sessions 1,535 → 1,172. Crafting: profits panel first, first profit row bottom at 404 px of 900 (was below the coverage table), coverage folded. Flips: results in a titled panel, capital cards in a titled group. Farm "Type" in words; review M6 (no 560 px cap while a drill-down is open), M7 (right-edge fade on wider tables, narrow realised column), L8 (post-price table 720 px). Checks: web tests 169, smoke (trust checks on all recommendation routes) / responsive / a11y / contrast 0 failures.
 - **Does:** `card()` becomes a wrapper over `panel()`; Flips (four tabs), Cart, Crafting (five tabs), Farming and
   My Auctions move to `filterBar`, `metric`, `emptyState`; compact trust badge in tables; label maps for raw keys;
   Crafting shows profits first with coverage collapsed; capital cards get their own clearly titled panel group.
@@ -128,6 +131,7 @@ Each stage is one reviewable change. Stages 1 to 3 are CSS-only or near it and c
 - **Size note:** split into 6a (wrapper + Flips + Cart), 6b (Crafting), 6c (Farming + My Auctions) for review.
 
 ### Stage 7: component migration, portfolio and the rest
+- **Status (2026-12-10): done.** `.toolbar` 0 and bare `.empty` (`.empty:not(.empty-state)`) 0 on all 34 routes (measured in the browser); 34 more mini-KPI tiles → `metric()` (Ledger, Sales, Portfolio, Track Record ×3, Events, Trends, Holdings ×3, Characters, Scorecard); Ledger period tiles signed with `pnl()`, an empty period "no data" instead of a gold 0c (L7); `lineChart` needs one series with 2+ points, else a "needs two or more points" state (no single dots on empty axes); the last bare tables (Alerts, My Items, Scorecard) in titled panels. Left as is (deliberate): the Scanner's main table sits in the scanner layout, not a panel; 33 `.kpi` figures remain inside richer cards (item page sections, Characters, Scorecard, Trends). Checks: web tests 172, smoke / responsive / a11y / contrast 0 failures.
 - **Does:** Ledger, Portfolio, Holdings, Track Record, Characters, Trends, Signals, Events, Shared Sales, Alerts,
   Advisor and Guides move to the same components; one-point chart state.
 - **Files:** `web/app.js`, `web/app.css`.
@@ -135,6 +139,7 @@ Each stage is one reviewable change. Stages 1 to 3 are CSS-only or near it and c
 - **Must not change:** as Stage 6.
 
 ### Stage 8: Settings and Posting (M5, M6)
+- **Status (2026-12-10): done.** Settings: one page of 5,559 px → five tabs of the Settings entry through `NAV` (`settings` = Data, `settingssync`, `settingskeys`, `settingscosts`, `settingsmaint`): 1,491 / 1,359 / 1,403 / 928 / 1,079 px at 1440 (each under 1,500); only the open tab's cards are built; the four new routes are in the smoke, responsive and a11y route lists. Posting: 1,563 → 1,137 px; item-type and single-item overrides are one compact table (blank = same), a row opens its editor on click or Enter; saving unedited sends byte-for-byte the body the previous page sent (checked against the pre-change `app.js` and by a web test). Review M8 (error said once, "status worked out …", Integrity "no data" until the manifest is valid, reasons capitalised), L6 (house Undo as `danger-ghost`), data-source keys in words. Checks: web tests 176, smoke (database health, Refresh statistics, pipeline) / responsive / a11y (38 routes) / contrast 0 failures.
 - **Does:** Settings grouped into tabs through `NAV` (routes `settings` stays the first tab); Posting's item-type
   overrides as a compact table edited on click.
 - **Files:** `web/app.js` (`NAV`, Settings and Posting routes), `web/app.css`, `tools/ui_smoke.js` only if a selector
@@ -144,6 +149,7 @@ Each stage is one reviewable change. Stages 1 to 3 are CSS-only or near it and c
 - **Must not change:** the posting-rule data the addon reads; any setting's stored value.
 
 ### Stage 9: charts (M12, decision D2) and addon tidy-up (L9, L10)
+- **Status (2026-12-10): done (addon part needs the in-client check).** `--c1` is cyan `--intel` (market value line), `--c2` gold (your own series); the price chart's Minimum is a neutral grey line (`--info` was too close to the cyan to tell apart), the ledger's balance total is gold and each character a neutral series colour (no longer green or red). Legends still name every series; plotted data, axes and ranges unchanged. Palette parity: `tools/ui_contrast.py` now compares all 16 `ui.C` colours that have a token (was 2) and `core/tests/test_ui_checks.py` proves a drift fails; the one drift it found, `btnHover` `#263040` vs `--raised-2` `#253040`, is fixed in `Style.lua` and mirrored in `tools/addon_test/test_redesign.lua`. Addon: text colours outside `Style.lua` go through the new `ui.textColor` (Shell 3, Tabs 2, RouteMap 1); the game's coin colour codes are one table (`Data.lua` `D.COIN`, used by Data and Tabs). TOC order and saved variables unchanged. Checks: web tests 177, addon tests 514, `lua_lint.py` clean, smoke / responsive / a11y / contrast 0 failures.
 - **Does:** series colours per the design-system table; palette-parity test between `app.css` and `Style.lua`; route
   the few direct colour calls in `Shell.lua`, `Tabs.lua`, `RouteMap.lua` through `ui.C`.
 - **Files:** `web/app.css` (`--c1…--c6`), `web/app.js` (legend labels only if needed), `addon/GoldIntel/*.lua`, one new test.

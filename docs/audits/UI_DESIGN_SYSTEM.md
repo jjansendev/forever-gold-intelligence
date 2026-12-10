@@ -195,7 +195,7 @@ forms; minimum target 24 × 24 px (info dots and CSV buttons grow their hit area
 | Element | Rule |
 |---|---|
 | Market price / market value line | `--intel` (cyan). Today it is gold (`--c1`) |
-| Second market series (minimum, other house) | `--info`, then `--violet`, `--teal` |
+| Second market series (minimum, other house) | `--text-2` (neutral light grey), then `--violet`, `--teal`. Stage 9 tried `--info` and dropped it: next to the cyan market line the two blues could not be told apart in a screenshot |
 | The user's own series (balance, own price, buy limit, last value line) | `--gold` |
 | Profit / income, rise | `--up`; candles hollow |
 | Loss / expenses, fall | `--down`; candles filled |

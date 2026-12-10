@@ -20,7 +20,7 @@ const ITEM = "item/" + (process.env.ITEM || "9000001");
 const ALL_ROUTES = ["desk", "sharedsales", "auction", ITEM, "swing", "tracker", "crafttracker", "detracker", "events", "posting",
   "intel", "flips", "cross", "cart", "crafting", "planner", "farming", "routes", "ledger", "portfolio", "characters", "advisor",
   "shuffles", "alerts", "vendorflips", "myauctions", "disenchant", "upgrades", "shopping", "myitems", "stockhealth", "scorecard",
-  "guides", "settings"];
+  "guides", "settings", "settingssync", "settingskeys", "settingscosts", "settingsmaint"];
 const ROUTES = process.env.ROUTES ? process.env.ROUTES.split(",") : ALL_ROUTES;
 
 function loginUrl() {   // same ticket as core/goldintel/api/localauth.py: <exp>.<nonce>.<hmac-sha256 hex>

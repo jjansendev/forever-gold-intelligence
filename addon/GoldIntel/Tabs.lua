@@ -220,7 +220,7 @@ function T.header(parent)
     if D.ok() then text = text .. D.unverifiedNote(D.currentKind()) end    -- a Blizzard house not matched to yours
     if extra and extra ~= "" then text = text .. " · " .. extra end
     T.fitText(self.text, text, self:GetWidth())
-    self.text:SetTextColor(col[1], col[2], col[3])
+    ui.textColor(self.text, col)
     self.stale = stale and sec ~= nil
     self.banner:SetShown(self.stale)
     if self.stale then self.banner:SetText("These numbers are " .. T.old(T.age(sec)) .. " old: let the app update, then Save now (/reload).") end
@@ -332,12 +332,12 @@ function T.moneyShort(c, plainText)
   if c >= 9950 then
     local g = c / 10000
     local t = g >= 100 and tostring(math.floor(g + 0.5)) or (string.gsub(string.format("%.1f", g), "%.0$", ""))
-    return plainText and (sign .. t .. "g") or (sign .. "|cffffd700" .. t .. "g|r")      -- the game's coin colours
+    return plainText and (sign .. t .. "g") or (sign .. D.COIN.g .. t .. "g|r")      -- the game's coin colours (Data.lua)
   elseif c >= 100 then
     local s = math.floor(c / 100 + 0.5)
-    return plainText and (sign .. s .. "s") or (sign .. "|cffc7c7cf" .. s .. "s|r")
+    return plainText and (sign .. s .. "s") or (sign .. D.COIN.s .. s .. "s|r")
   end
-  return plainText and (sign .. c .. "c") or (sign .. "|cffeda55f" .. c .. "c|r")
+  return plainText and (sign .. c .. "c") or (sign .. D.COIN.c .. c .. "c|r")
 end
 
 function T.table(parent, opts)
@@ -666,7 +666,7 @@ function T.table(parent, opts)
             if L.shown[j] then
               fillCell(r, j, c, d, self.sec, L.w[j])
               local col = (c.color and c.color(d)) or (j == 1 and id and ui.qualityColor(ns.itemQuality and ns.itemQuality(id))) or C.text
-              r.cells[j]:SetTextColor(col[1], col[2], col[3])
+              ui.textColor(r.cells[j], col)
             else
               r.full[j] = nil
             end
