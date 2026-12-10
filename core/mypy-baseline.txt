@@ -3,7 +3,6 @@
 1 goldintel/api/server.py: [arg-type] Argument "lock" to "user_write" has incompatible type "UserLock"; expected "LockType | None"
 1 goldintel/api/server.py: [arg-type] Argument 1 to "SQLiteRepository" has incompatible type "None"; expected "str | Path"
 1 goldintel/api/server.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "str"
-1 goldintel/api/server.py: [arg-type] Argument 1 to "signals_flow" of "SignalsMixin" has incompatible type "str | None"; expected "str"
 2 goldintel/api/server.py: [arg-type] Argument 2 to "_hours_trust" of "App" has incompatible type "str | None"; expected "str"
 1 goldintel/api/server.py: [arg-type] Argument 2 to "house_profile" has incompatible type "str | None"; expected "str"
 1 goldintel/api/server.py: [arg-type] Argument 2 to "item_profile" has incompatible type "str | None"; expected "str"

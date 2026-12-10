@@ -2,7 +2,9 @@
 
 data/strategy_kb.json (versioned: {"format": 1, "updated": "YYYY-MM-DD", "strategies": [...]}) is a record of
 what was checked and when, with sources; it holds no prices. It is validated strictly when loaded: a malformed
-file raises StrategyKBError (every problem listed) and the advisor then runs without it and says so.
+file raises StrategyKBError (every problem listed) and the advisor then runs without it and says so. A source is a
+web page ({"url": "https://...", "accessed": date}) or a document of this repository ({"doc": "docs/NAME.md",
+"accessed": date}, an internal source such as the demand model's notes), never both.
 
 The advisor's evidence labels come from here (evidence_class), never from the model:
   verified on Forever        status `verified` (a Forever mechanic checked in the client or the data)
@@ -34,14 +36,24 @@ VERIFIED, DATA, PRINCIPLE, SPECULATIVE, INAPPLICABLE = (
     "verified on Forever", "supported by current data", "general principle", "speculative",
     "not applicable on Forever")
 EVIDENCE_CLASSES = (VERIFIED, DATA, PRINCIPLE, SPECULATIVE)       # the labels a recommendation may carry
-# the service function that detects a strategy -> the advisor tool that reads it
+# the service function that detects a strategy -> the advisor tool (and argument) that reads it
 DETECTOR_TOOL = {"flips": "list_flips", "cross_ah": "list_cross_ah_flips", "vendor_flips_both": "list_vendor_flips",
                  "signals_shortage": "get_market_signals", "disenchant_finder": "list_disenchants",
-                 "upcoming_events": "list_events"}
+                 "upcoming_events": "list_events", "cooldown_crafts": "list_crafts kind=cooldown",
+                 "signals_gaps": "get_market_signals kind=gaps",
+                 "signals_demand_jumps": "get_market_signals kind=demand_jumps"}
+# an internal source: a document of this repository (docs/*.md), cited by its path, never a web page
+_DOC_PATH = re.compile(r"docs/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.md")
 
 
 class StrategyKBError(ValueError):
     """data/strategy_kb.json is missing or malformed; the message lists what is wrong."""
+
+
+def source_text(src: dict) -> str:
+    """One source as the advisor cites it: the url, or the internal document's path, with the date it was read."""
+    where = src.get("url") or f"{src.get('doc')} (internal document)"
+    return f"{where} (accessed {src.get('accessed')})"
 
 
 def evidence_class(entry: dict) -> str:
@@ -116,9 +128,14 @@ def problems(doc: Any) -> list[str]:
             if not isinstance(src, dict):
                 out.append(f"{w}: sources[{j}] is not an object")
                 continue
-            url = src.get("url")
-            if not isinstance(url, str) or not re.match(r"https?://\S+$", url):
-                out.append(f"{w}: sources[{j}] needs an http(s) url")
+            url, doc_ = src.get("url"), src.get("doc")
+            if doc_ is not None:
+                if url is not None:
+                    out.append(f"{w}: sources[{j}] has both a url and a doc: give one")
+                elif not isinstance(doc_, str) or not _DOC_PATH.fullmatch(doc_) or ".." in doc_:
+                    out.append(f"{w}: sources[{j}].doc must be a repository path docs/<name>.md")
+            elif not isinstance(url, str) or not re.match(r"https?://\S+$", url):
+                out.append(f"{w}: sources[{j}] needs an http(s) url (or a doc: docs/<name>.md for an internal source)")
             if not _date_ok(src.get("accessed")):
                 out.append(f"{w}: sources[{j}] needs an accessed date (YYYY-MM-DD)")
         if "last_verified" in s and s["last_verified"] is not None and not _date_ok(s["last_verified"]):

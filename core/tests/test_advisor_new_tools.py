@@ -31,7 +31,7 @@ LABELS = {"verified on Forever", SUPPORTED, "general principle", SPECULATIVE, "n
 @pytest.fixture(scope="module")
 def env(tmp_path_factory):
     info = build_eval_db(str(tmp_path_factory.mktemp("advnew") / "e.db"))
-    s = Services(SQLiteRepository(info["path"]))
+    s = Services(SQLiteRepository(info["path"]), lambda: info["clock"])
     yield s, info["characters"]
     s.repo.close()
 
@@ -58,7 +58,7 @@ def _rows(o, acc=None):
 
 # ── the tools ───────────────────────────────────────────────────────────────────────────────────────
 def test_new_tools_exist_with_tight_specs(tools):
-    assert set(NEW) <= set(tools) and len(tools) == 29
+    assert set(NEW) <= set(tools) and len(tools) == 31
     for n in NEW:
         spec = tools[n].spec()
         assert len(spec["description"]) <= 130, (n, len(spec["description"]))
@@ -66,10 +66,14 @@ def test_new_tools_exist_with_tight_specs(tools):
 
 
 def test_prompt_and_tool_specs_stay_compact(tools):
-    """The system prompt plus every tool spec, as JSON: 6,660 characters with 18 tools before the 11 new ones."""
+    """The system prompt plus every tool spec, as JSON: 6,660 characters with 18 tools before the 11 new ones;
+    8,174 with 29 tools. The 0.21 services (cooldown crafts, catalogue scan, demand jumps, price gaps, structural
+    breaks, best actions and their explanation, realised farming, pipeline health, house mapping) and the gold plan
+    went into 4 existing tools (a `kind` / mode parameter) and 2 new ones: +1,297 characters for 10 services
+    (about 130 each, half wave 1's 267 per tool), measured 9,471: the cap moves from 8,200 to 9,500."""
     specs = json.dumps([t.spec() for t in tools.values()], separators=(",", ":"))
     assert len(SYSTEM_PROMPT) <= 1900, len(SYSTEM_PROMPT)
-    assert len(specs) <= 8200, len(specs)
+    assert len(specs) <= 9500, len(specs)
 
 
 def test_new_tools_are_read_only(env, tools):
@@ -185,7 +189,7 @@ def test_vendor_price_never_becomes_zero_when_missing(env, tools):
 def test_strategy_knowledge_by_id_category_and_status(tools):
     t = tools["get_strategy_knowledge"].fn
     idx = t()
-    assert idx["count"] == 25 and idx["strategies"]["bid_sniping"] == "inapplicable: not applicable on Forever"
+    assert idx["count"] == 26 and idx["strategies"]["bid_sniping"] == "inapplicable: not applicable on Forever"
     assert idx["strategies"]["neutral_house_arbitrage"] == "verified: verified on Forever"
     one = t(id="neutral_house_arbitrage")["strategies"][0]
     assert one["status"] == "verified" and one["evidence"] == "verified on Forever" and one["tool"] == "list_cross_ah_flips"

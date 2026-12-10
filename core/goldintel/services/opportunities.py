@@ -54,10 +54,18 @@ def _days_to_sell(units: float, demand: dict | None, share: float | None = None)
     if not demand or units <= 0:
         return None
     rate = demand.get("sizing_per_day") or demand.get("units_per_day")
-    rate = _num(rate)
-    if rate <= 0:
-        return None
-    return units / (rate * (share or SHARE))
+    return _days_detail(units, _num(rate), share or SHARE)[0]
+
+
+def _days_detail(units: float, rate: float, share: float) -> tuple[float | None, str | None]:
+    """units / (rate x share) through market/expiry.days_to_sell_detail (the one days-to-sell model; no cheaper
+    stock and no undercut flow given: the fixed queue, the same number the board always had) with its basis.
+    (None, None) without a rate, a share or units."""
+    if units <= 0 or rate <= 0 or share <= 0:
+        return None, None
+    from ..market.expiry import days_to_sell_detail
+    det = days_to_sell_detail(units, 0, rate, share)
+    return det["days"], det["days_basis"]
 
 
 def worst_case(profit: float, cost: float, conf: float, vol: float | None = None, days: float = 1.0) -> int:
@@ -163,7 +171,9 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
                             ev=_evidence(o, unit_buy=o.get("buy_below"), unit_sell=o.get("expected_resale_unit"),
                                          units_out=q, gross=_times(o.get("expected_resale_unit"), q),
                                          cheaper=o.get("cheaper_units"), days_model=o.get("est_days_to_sell"),
-                                         liquidity_label=o.get("liquidity"))))
+                                         liquidity_label=o.get("liquidity"),
+                                         days_basis=o.get("days_basis") or ("page" if o.get("est_days_to_sell") is not None
+                                                                            else "assumed"))))
         return out
 
     def cross() -> list:
@@ -176,6 +186,7 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
             sd: dict = o["sell_demand"] if isinstance(o.get("sell_demand"), dict) else {}
             h = _num(o.get("horizon_days"), 3)
             days = min(dts, h) if dts is not None else h
+            basis = "horizon" if dts is None or dts > h else "fixed_queue"
             out.append(_row("cross", o["item_key"], o.get("name"), cost=o.get("cost"), profit=o.get("profit"),
                             days=days, conf=o.get("conf", o.get("confidence")), qty=q,
                             buy_at=o.get("buy_market"), sell_at=o.get("sell_market"),
@@ -191,7 +202,7 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
                                          share=sd.get("share"), rate=sd.get("sizing_per_day"),
                                          days_model=sd.get("days_to_sell"), units_per_day=sd.get("units_per_day"),
                                          lo=sd.get("lo80"), hi=sd.get("hi80"), demand_trust=sd.get("trust"),
-                                         liquidity_label=sd.get("level"))))
+                                         liquidity_label=sd.get("level"), days_basis=basis)))
         return out
 
     def crafts() -> list:
@@ -208,7 +219,11 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
             # sells in hours would otherwise rank as if it could be repeated without limit
             per_day = _num(c.get("demand_sizing")) * _num(c.get("demand_share"), SHARE)
             n = max(1, int(per_day))
-            days = max(_num(c.get("est_days_to_sell")), (n / per_day) if per_day > 0 else 1.0)
+            queue = _days_detail(n, _num(c.get("demand_sizing")), _num(c.get("demand_share"), SHARE)) if per_day > 0 \
+                else (None, None)
+            q_days = queue[0] if queue[0] is not None else 1.0
+            days = max(_num(c.get("est_days_to_sell")), q_days)
+            days_basis = ("page" if _num(c.get("est_days_to_sell")) >= q_days else queue[1] or "assumed")
             gross = [o.get("gross") for o in outs if o.get("disposition", "auction") == "auction"]
             dr: dict = c["deposit_risk"] if isinstance(c.get("deposit_risk"), dict) else {}
             ev = _evidence(c, unit_buy=c.get("material_cost"), unit_sell=sell,
@@ -217,7 +232,7 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
                            cheaper=dr.get("cheaper"), share=c.get("demand_share"), rate=c.get("demand_sizing"),
                            units_per_day=c.get("liquidity_units_per_day"), lo=c.get("demand_lo80"),
                            hi=c.get("demand_hi80"), demand_trust=c.get("demand_trust"), known=c.get("known"),
-                           output_item=outs[0].get("item_id"), volatility=c.get("volatility"),
+                           output_item=outs[0].get("item_id"), volatility=c.get("volatility"), days_basis=days_basis,
                            reagents=[{"item_id": r.get("item_id"), "quantity": _times(r.get("quantity"), n)}
                                      for r in c.get("reagents") or []] or None)
             row = _row("craft", str(c["recipe_id"]), c.get("name"), cost=_num(c.get("material_cost")) * n,
@@ -244,7 +259,9 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
                             plan=f"Buy {int(q)} at ≤ {_money(r.get('buy_below') or 0)}, disenchant, sell the materials",
                             cart={"group": "disenchant", "item_key": key, "q": int(q), "max": r.get("buy_below"),
                                   "from": market_id, "to": "", "sell": r.get("de_net")},
-                            ev=_evidence(r, unit_buy=r.get("buy_below"))))
+                            ev=_evidence(r, unit_buy=r.get("buy_below"), days_basis="assumed",
+                                         mat_types=len(r["materials"]) if isinstance(r.get("materials"), list)
+                                         and r["materials"] else None)))
         return out
 
     def _share_of(keys) -> dict:
@@ -268,14 +285,17 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
         for r in v.get("vendor_to_ah", []):
             q = _num(r.get("suggest_units"), 1)
             per_day = _num(r.get("sold_per_day")) * shares.get(str(r.get("item_id")), SHARE)
+            vdays, vbasis = _days_detail(q, _num(r.get("sold_per_day")), shares.get(str(r.get("item_id")), SHARE)) \
+                if per_day > 0 else (None, None)
             out.append(_row("vendor_ah", str(r["item_id"]), r.get("name"), cost=_num(r.get("vendor_price")) * q,
-                            profit=_num(r.get("profit_per_unit")) * q, days=(q / per_day) if per_day > 0 else None,
+                            profit=_num(r.get("profit_per_unit")) * q, days=vdays,
                             conf=r.get("conf", 0.5), qty=q, buy_at="vendor", sell_at=market_id,
                             plan=f"Buy {int(q)} from a vendor at {_money(r.get('vendor_price') or 0)}, list at ~{_money(r.get('ah_value') or 0)}",
                             cart={"group": "vendor_ah", "item_key": str(r["item_id"]), "q": int(q), "max": r.get("vendor_price"),
                                   "from": "vendor", "to": market_id, "sell": r.get("ah_value")},
                             ev=_evidence(r, unit_buy=r.get("vendor_price"), unit_sell=r.get("ah_value"), units_out=q,
-                                         gross=_times(r.get("ah_value"), q), units_per_day=r.get("sold_per_day"))))
+                                         gross=_times(r.get("ah_value"), q), units_per_day=r.get("sold_per_day"),
+                                         days_basis=vbasis or "assumed")))
         if not v.get("scan_stale"):
             for r in v.get("ah_to_vendor", []):
                 q = _num(r.get("units"))
@@ -287,7 +307,7 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
                                       "max": math.ceil(_num(r.get("max_unit"))), "from": market_id, "to": "vendor",
                                       "sell": r.get("vendor_sell")},
                                 ev=_evidence(r, unit_buy=r.get("max_unit"), unit_sell=r.get("vendor_sell"),
-                                             units_out=q, gross=_times(r.get("vendor_sell"), q))))
+                                             units_out=q, gross=_times(r.get("vendor_sell"), q), days_basis="vendor")))
         return out
 
     def swing() -> list:
@@ -301,7 +321,8 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
                             cart={"group": "swing", "item_key": o["item_key"], "q": int(q), "max": o.get("buy_below"),
                                   "from": market_id, "to": market_id, "sell": o.get("expected_sell")},
                             ev=_evidence(o, unit_buy=o.get("buy_below"), unit_sell=o.get("expected_sell"), units_out=q,
-                                         gross=_times(o.get("expected_sell"), q), prob_profit=o.get("prob_profit"))))
+                                         gross=_times(o.get("expected_sell"), q), prob_profit=o.get("prob_profit"),
+                                         days_basis="horizon")))
         return out
 
     def shuffles() -> list:
@@ -313,12 +334,14 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
             start = s.get("start_item")
             nm = names.get(str(start)) or names.get(start) if isinstance(names, dict) else None
             dem = _num((s.get("demand") or {}).get("units_per_day") if isinstance(s.get("demand"), dict) else s.get("demand"))
+            sdays, sbasis = _days_detail(1, dem, shares.get(str(start), SHARE)) if dem > 0 else (None, None)
             out.append(_row("shuffle", str(start), nm, cost=s.get("spend_per_run"), profit=s.get("profit_per_run"),
-                            days=(1 / (dem * shares.get(str(start), SHARE))) if dem > 0 else None, conf=s.get("conf", 0.5), qty=1,
+                            days=sdays, conf=s.get("conf", 0.5), qty=1,
                             buy_at=market_id, sell_at=market_id,
                             plan=f"Shuffle from {nm or start}: {s.get('steps', 1)} step(s), {_money(s.get('spend_per_run') or 0)} in, "
                                  f"+{_money(s.get('profit_per_run') or 0)} a run",
                             cart=None, ev=_evidence(s, professions=s.get("professions"), steps=s.get("steps"),
+                                                    days_basis=sbasis or "assumed",
                                                     units_per_day=dem if dem > 0 else None,
                                                     liquidity_label="runs a day the slowest product's sales allow"
                                                     if dem > 0 else None)))
@@ -474,17 +497,23 @@ def apply_layer(svc, market_id: str, rows: list[dict], needs_recipe: list[dict] 
             if h not in cuts:
                 cuts[h] = cut_rate(svc.house_type(h))  # fees.CUT_RATES, the one table; unknown house: the highest
             ev["cut_rate"] = cuts[h]
+    model = _time_evidence(svc, everything)
+    for r in everything:
+        if r["_ev"].get("days_basis") is not None:
+            r["days_basis"] = r["_ev"]["days_basis"]      # what the days rest on (layer only: the plain board is unchanged)
     got = layer.evaluate(rows, prefs=prefs, ctx=ctx, record=record, needs_recipe=needs_recipe)
     by_id = {r["id"]: r for r in rows}
     return {"prefs": prefs,
             "capital": {"copper": ctx["gold"], "basis": ctx["gold_basis"], "observed_at": ctx["gold_observed_at"],
                         "per_trade_cap": (int(ctx["gold"] * prefs["max_trade_share"]) if ctx["gold"] is not None else None)},
-            "ranked": got["ranked"], "unranked": got["unranked"],
-            "ineligible": [{"id": i, "kind": by_id[i]["kind"], "name": by_id[i].get("name"), "cost": by_id[i]["cost"],
+            "ranked": got["ranked"], "unranked": got["unranked"], "unranked_reasons": got["unranked_reasons"],
+            "ineligible": [{"id": i, "kind": by_id[i]["kind"], "label": by_id[i].get("label"), "page": by_id[i].get("page"),
+                            "name": by_id[i].get("name"), "cost": by_id[i]["cost"],
                             "profit": by_id[i]["profit"], "failed": by_id[i]["eligibility"]["failed"],
                             "reasons": by_id[i]["eligibility"]["reasons"]} for i in got["ineligible"]],
             "needs_recipe": needs_recipe,
             "score_unit": layer.score.UNITS[prefs["objective"]],
+            "time_model": model.summary() if model is not None else None,
             "layer_notes": [
                 "Score = (expected profit - lambda x (expected - worst likely)) / time x data quality, in "
                 f"{layer.score.UNITS[prefs['objective']]}; lambda {prefs['lambda']:g} ({prefs['risk']}).",
@@ -492,7 +521,66 @@ def apply_layer(svc, market_id: str, rows: list[dict], needs_recipe: list[dict] 
                 "(when it has a track record).",
                 "A row that fails a gate is listed with its reasons and never ranked; a gate that cannot be "
                 "checked (no gold snapshot, no character data) is not applied and says so.",
+                "Time (objective time, gold per hour): measured from your own timed actions only "
+                "(docs/TIME_MODEL.md); a row whose steps are not measured is not ranked by time and says why.",
                 "Estimates, never guarantees."]}
+
+
+def _item_id(key) -> int | None:
+    try:
+        return int(str(key).split("|")[0].split(":")[0])
+    except (TypeError, ValueError):
+        return None
+
+
+def time_inputs(svc, rows: list[dict]):
+    """The time model (timing.measure: your own timed records) and, when it measured anything, whether the rows'
+    items are commodities (market/owned.commodity_status: one purchase / one post vs one press per unit)."""
+    from .. import timing
+    now = svc.clock()
+    try:
+        model = timing.measure(svc.repo, now)
+    except Exception:  # noqa: BLE001 - no records readable: every row's time is unknown, with the reason
+        return None, {}
+    measured = any(m.seconds is not None for m in model.actions.values()) or any(
+        m.seconds is not None for m in model.craft.values())
+    ids: set[int] = set()
+    if measured:
+        for r in rows:
+            ev = r.get("_ev") or {}
+            if r["kind"] in ("flip", "swing", "cross"):
+                ids.add(_item_id(r.get("item_key")) or 0)
+            elif r["kind"] == "craft":
+                ids.add(_item_id(ev.get("output_item")) or 0)
+                ids.update(_item_id(x.get("item_id")) or 0 for x in ev.get("reagents") or [] if isinstance(x, dict))
+        ids.discard(0)
+    com: dict = {}
+    if ids:
+        try:
+            from ..market.owned import commodity_status
+            com = commodity_status(svc.repo, ids, now)
+        except Exception:  # noqa: BLE001 - unknown: those rows' time is unknown, never a guessed press count
+            com = {}
+    return model, com
+
+
+def _time_evidence(svc, rows: list[dict]):
+    """Each row's minutes of your time (timing.active_minutes) into its evidence: `active_min` and `time`."""
+    from .. import timing
+    model, com = time_inputs(svc, rows)
+    for r in rows:
+        ev = r.setdefault("_ev", {})
+        if r["kind"] in ("flip", "swing", "cross"):
+            ev["commodity"] = com.get(_item_id(r.get("item_key")))
+        elif r["kind"] == "craft":
+            ev["out_commodity"] = com.get(_item_id(ev.get("output_item")))
+            ev["reagent_commodity"] = [com.get(_item_id(x.get("item_id"))) if isinstance(x, dict) else None
+                                       for x in ev.get("reagents") or []]
+        t = timing.active_minutes(r, model, ev)
+        ev["time"] = t
+        if t["minutes"] is not None:
+            ev["active_min"] = t["minutes"]
+    return model
 
 
 def best_actions(svc, market_id: str, n: int = 5, **prefs) -> dict:
@@ -516,6 +604,7 @@ def best_actions(svc, market_id: str, n: int = 5, **prefs) -> dict:
                         "note": "fits after the actions above" if fits else "not enough gold left after the actions above"}
     return {"market_id": market_id, "house": b["house"], "actions": actions, "prefs": b["prefs"], "capital": b["capital"],
             "score_unit": b["score_unit"], "eligible": len(b["ranked"]), "unranked": b["unranked"],
+            "unranked_reasons": b["unranked_reasons"],
             "ineligible": b["ineligible"], "needs_recipe": b["needs_recipe"], "errors": b["errors"],
             "track_record": b["track_record"],
             "empty_reason": (None if actions else

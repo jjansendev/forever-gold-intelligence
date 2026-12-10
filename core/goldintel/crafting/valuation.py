@@ -130,18 +130,48 @@ class UserCostProvider:
                           PriceQuote(self.costs[item_id], "user", "buy", None, None, 1.0, (), "user", self.note))
 
 
+# Vendor buy prices (GF-12). Confidence by where the price was seen, all ASSUMED weights (no measurement of how
+# often Forever hotfixes vendor prices exists): your client at the vendor (source 'addon') within
+# VENDOR_CLIENT_FRESH_DAYS keeps the old 0.95; an older client reading VENDOR_CLIENT_OLD_CONF; any other source
+# (the Everloot / data-repo catalogue, or unknown) VENDOR_CATALOG_CONF, because a catalogue price can be outdated
+# after a hotfix (market/vendor_check.py records one 5x off on 2026-12-07). Visiting the vendor with the addon
+# refreshes it. Ages are reported, never assumed.
+VENDOR_CLIENT_SOURCES = ("addon",)
+VENDOR_CLIENT_FRESH_DAYS = 30
+VENDOR_CLIENT_CONF = 0.95
+VENDOR_CLIENT_OLD_CONF = 0.85
+VENDOR_CATALOG_CONF = 0.75
+VENDOR_CATALOG_LABEL = "catalogue vendor price (may be outdated after hotfixes)"
+
+
+def vendor_trust(source: str | None, observed_at: int | None, now: int | None) -> dict:
+    """{confidence, age_s, client (bool), label, flags} for one vendor buy price. now None: age unknown."""
+    age_s = max(0, (now - observed_at) // 1000) if now is not None and observed_at is not None else None
+    if (source or "") in VENDOR_CLIENT_SOURCES:
+        days = age_s / 86_400 if age_s is not None else None
+        old = days is not None and days > VENDOR_CLIENT_FRESH_DAYS
+        when = f" {days:.0f} day(s) ago" if days is not None else ""
+        return {"confidence": VENDOR_CLIENT_OLD_CONF if old else VENDOR_CLIENT_CONF, "age_s": age_s, "client": True,
+                "label": f"vendor price seen in your client{when}", "flags": ("vendor_price_old",) if old else ()}
+    return {"confidence": VENDOR_CATALOG_CONF, "age_s": age_s, "client": False, "label": VENDOR_CATALOG_LABEL,
+            "flags": ("vendor_catalog",)}
+
+
 class VendorProvider:
-    """Vendor *purchase* prices (e.g. vials, thread, flux) from the vendor_price table."""
-    def __init__(self, prices: dict[int, tuple[int, str, int | None]]) -> None:
+    """Vendor *purchase* prices (e.g. vials, thread, flux) from the vendor_price table, with where each was seen
+    and its age (vendor_trust). `now` (ms) gives the ages; without it the age is unknown (None)."""
+    def __init__(self, prices: dict[int, tuple[int, str, int | None]], now: int | None = None) -> None:
         self.prices = prices   # item_id -> (copper per unit, source, observed_at)
+        self.now = now
 
     def price(self, item_id: int, variant: str | None = None) -> PricePoint | None:
         if item_id not in self.prices:
             return None
         v, src, ts = self.prices[item_id]
+        t = vendor_trust(src, ts, self.now)
         from ..market.quote import PriceQuote
-        return PricePoint(v, "vendor", src, ts, 0.95, ("unlimited vendor supply assumed",),
-                          PriceQuote(v, "vendor", "buy", None, None, 0.95, (), src, "vendor price"))
+        return PricePoint(v, "vendor", src, ts, t["confidence"], ("unlimited vendor supply assumed", t["label"]),
+                          PriceQuote(v, "vendor", "buy", ts, t["age_s"], t["confidence"], t["flags"], src, t["label"]))
 
 
 class FirstAvailable:

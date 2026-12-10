@@ -16,6 +16,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable
 
+from ..market.demand import DEFAULT_SHARE
+
 MAX_DEPTH = 3
 # What a disenchant step's yields rest on. The engine only gets (material, units per disenchant) pairs from its
 # caller, so it cannot tell "your rates" from the table: the label states the weakest case.
@@ -37,6 +39,7 @@ class Price:
     conf: float | None = None   # the shared trust model's confidence (market/quote.py)
     flags: tuple = ()           # stale, thin, lone_high, diverging, provisional, falling
     age: int | None = None      # seconds since the newest observation behind the price
+    share_basis: dict | None = None   # what `share` rests on (the demand estimate's share_basis), when known
 
 
 @dataclass
@@ -89,7 +92,7 @@ class ShuffleEngine:
             consider(Plan("sell", item, p.value * (1 - self.cut),
                           {"price": p.value, "basis": p.basis, "cut": self.cut, "observed_at": p.observed_at,
                            "demand_per_day": p.demand_per_day, "units_listed": p.units_listed, "share": p.share,
-                           "conf": p.conf, "flags": list(p.flags), "age": p.age}))
+                           "share_basis": p.share_basis, "conf": p.conf, "flags": list(p.flags), "age": p.age}))
         if self.vsell.get(item):
             consider(Plan("vendor", item, float(self.vsell[item]), {"price": self.vsell[item]}))
         if depth > 0 and item not in path:
@@ -222,13 +225,17 @@ class ShuffleEngine:
         return list(by_product.values())
 
 
-DEMAND_SHARE = 0.25          # share of a market's estimated sales you can expect to win
+# No share constant of its own (GF-03): each product's share is market/demand.share(estimate) (measured, else assumed
+# from the competing listings, else the default), carried on the Price; demand.DEFAULT_SHARE only when a caller
+# passed none. DEMAND_SHARE is kept as a name for that fallback.
+DEMAND_SHARE = DEFAULT_SHARE
 
 
 def demand_summary(sells: list[dict], buy: Plan) -> dict:
     """How much of this shuffle the markets can take per day. For each product sold on the AH: its
-    estimated demand (upper bound) x 25% you might capture, divided by how many units one input
-    yields -> inputs per day that product can absorb. The tightest product is the bottleneck.
+    estimated demand (upper bound) x your share of its sales (the product's own: measured / competing listings /
+    default; demand.DEFAULT_SHARE when none was given), divided by how many units one input yields -> inputs per
+    day that product can absorb. The tightest product is the bottleneck; `share` / `share_basis` are its own.
     Vendor sales have unlimited demand."""
     limits, unknown = [], []
     for s in sells:
@@ -238,16 +245,21 @@ def demand_summary(sells: list[dict], buy: Plan) -> dict:
         if d is None:
             unknown.append(s["item"])
         else:
-            limits.append((d * (s.get("share") or DEMAND_SHARE) / s["qty"], s["item"], d))
+            given = bool(s.get("share"))
+            sh = s["share"] if given else DEFAULT_SHARE
+            basis = s.get("share_basis") if given else {"source": "default", "label": f"default {DEFAULT_SHARE:.0%}"}
+            limits.append((d * sh / s["qty"], s["item"], d, sh, basis))
+    share, share_basis = None, None
     if unknown:
         level, per_day, bottleneck = "unknown", None, unknown[0]
     elif not limits:
         level, per_day, bottleneck = "unlimited (vendor)", None, None
     else:
-        per_day, bottleneck, d = min(limits)
+        per_day, bottleneck, d, share, share_basis = min(limits, key=lambda x: (x[0], x[1]))
         level = "high" if d >= 100 else "medium" if d >= 10 else "low" if d > 0 else "none seen"
         per_day = round(per_day, 1)
-    return {"level": level, "inputs_per_day": per_day, "bottleneck_item": bottleneck, "share": DEMAND_SHARE,
+    return {"level": level, "inputs_per_day": per_day, "bottleneck_item": bottleneck, "share": share,
+            "share_basis": share_basis,
             "input_listed": buy.detail.get("units_listed"), "input_demand_per_day": buy.detail.get("demand_per_day")}
 
 
@@ -301,8 +313,8 @@ def _final_sales(p: Plan, mult: float = 1.0) -> list[dict]:
     if p.kind in ("sell", "vendor"):
         return [{"item": p.item, "qty": round(mult, 6), "how": "AH" if p.kind == "sell" else "vendor",
                  "demand_per_day": p.detail.get("demand_per_day"), "units_listed": p.detail.get("units_listed"),
-                 "share": p.detail.get("share"), "conf": p.detail.get("conf"), "flags": p.detail.get("flags") or [],
-                 "age": p.detail.get("age")}]
+                 "share": p.detail.get("share"), "share_basis": p.detail.get("share_basis"),
+                 "conf": p.detail.get("conf"), "flags": p.detail.get("flags") or [], "age": p.detail.get("age")}]
     per = 1.0 / p.detail["uses"] if p.kind == "craft" else 1.0
     for c in p.children:
         out += _final_sales(c, mult * per * c.detail.get("qty", 1))

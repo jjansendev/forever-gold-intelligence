@@ -1047,3 +1047,17 @@ CREATE TABLE IF NOT EXISTS house_merge_backup (
     row_json  TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS ix_house_merge_backup_audit ON house_merge_backup (audit_id, tbl);
+
+-- Times of your own actions (timing.py, docs/TIME_MODEL.md): the addon's per-character `acts` (one entry per
+-- AH post, AH buy, mail take, AH window opened / closed; whole seconds) and the Craft Tracker's batches (first
+-- and last cast). The time model measures seconds per action from the gaps between consecutive actions of one
+-- sitting. Several actions of one kind in the same second are one row with n. STRICT.
+CREATE TABLE IF NOT EXISTS action_time (
+    character_id INTEGER NOT NULL REFERENCES character(character_id),
+    action       TEXT NOT NULL,       -- post | buy | mail | ah_open | ah_open_neutral | ah_open_faction | ah_close | craft
+    started_at   INTEGER NOT NULL,    -- ms
+    ended_at     INTEGER NOT NULL,    -- ms: a craft batch's last cast; = started_at for one action
+    n            INTEGER NOT NULL CHECK (n > 0),
+    ref          INTEGER,             -- craft: the recipe (spell) id; NULL otherwise
+    PRIMARY KEY (character_id, action, started_at)
+) STRICT;

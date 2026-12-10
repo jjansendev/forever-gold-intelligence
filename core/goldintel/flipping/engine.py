@@ -14,6 +14,8 @@ from ..fees import cut_rate as _cut_rate
 from ..market.analysis import ItemAnalysis, current_listings
 from ..market.history import MIN_MEDIAN_DAYS, HistoryService
 
+SLOW_DECLINE_CAP = True    # market/watch.slow_decline caps the resale like the -15% trend rule (0.22.0)
+
 
 @dataclass(frozen=True)
 class Strategy:
@@ -204,10 +206,20 @@ def strategy_gate(strategy: Strategy, *, volatility: float | None, confidence: f
     return why
 
 
+def needs_slow_decline(a: ItemAnalysis) -> bool:
+    """Whether evaluate_flip would use a slow-decline verdict for this item: a live price under the 30-day median
+    and no -15% trend already capping the resale. Lets a scan read market/watch.item_slow_decline for those rows
+    only (one query each) instead of for every item."""
+    falling = any(a.trends.get(k) is not None and a.trends[k] < -0.15 for k in ("14d", "30d"))
+    return bool(a.live and not falling and a.market_value and a.hist_median_30d
+                and a.market_value < a.hist_median_30d)
+
+
 def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *, house_type: str,
                   fee_model: FeeModel, short_history: bool = False,
                   impact: dict | None = None, undercut: dict | bool | None = None,   # dict | True | None
-                  capital_rate: dict | None = None) -> tuple[FlipOpportunity | None, list[str]]:
+                  capital_rate: dict | None = None,
+                  slow_decline: dict | None = None) -> tuple[FlipOpportunity | None, list[str]]:
     """Return (opportunity or None, reasons it was rejected). With short_history, items with at least
     SHORT_HISTORY_DAYS (but fewer than the strategy's) days pass as provisional, at reduced confidence.
     `impact`: a market-impact model (market/impact.calibrate): resale is discounted for selling that
@@ -224,7 +236,10 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
     "new stock below the old cheapest price": they are taken out of the measured inflow first (you remove them
     by buying), so a flip is not penalised for its own bargain.
     `capital_rate`: realised_capital_rate(...) (your own return per gold-day); without it opportunity_cost is
-    None with the reason. It is reported next to the profit, never taken off it."""
+    None with the reason. It is reported next to the profit, never taken off it.
+    `slow_decline`: market/watch.item_slow_decline(...) for the item (read by the caller only when
+    needs_slow_decline(a)). Declining: the resale is capped at today's market value, as by the -15% rule. None
+    (the default, or no verdict): the -15% rule alone, as before."""
     why: list[str] = []
     if not a.live or a.observed_at is None:
         return None, ["no current price"]
@@ -246,6 +261,12 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
     resale = a.hist_median_30d
     # falling market: don't assume recovery. Not the live price alone: a flip's cheap listings are the dip it buys
     falling = [k for k in ("14d", "30d") if a.trends.get(k) is not None and a.trends[k] < -0.15]
+    # a slow, steady fall (market/watch.slow_decline: Theil-Sen slope -0.4%/day or worse over 8-14 days) is not a
+    # dip either, even when the 30-day line is above -15%. The caller reads it (watch.item_slow_decline) only for
+    # rows where needs_slow_decline(a) is true: importing market.watch here would grow the import cycle.
+    slow = slow_decline if SLOW_DECLINE_CAP and not falling and needs_slow_decline(a) else None
+    if slow and slow.get("declining"):
+        falling.append("slow")
     capped = bool(falling and a.market_value and a.market_value < resale)
     if capped:
         resale = int(a.market_value or resale)
@@ -348,7 +369,7 @@ def evaluate_flip(repo: SQLiteRepository, a: ItemAnalysis, strategy: Strategy, *
     expl = [
         f"Current listings at or below {buy_below}c: {units} units for {cost}c total.",
         (f"Resale {resale}c: today's market value, not the 30-day median {a.hist_median_30d}c: the price is falling "
-         f"({', '.join(f'{k} trend {a.trends[k]:.0%}' for k in falling)}), so the median overstates what it sells for "
+         f"({', '.join(f'{k} trend {a.trends[k]:.0%}' if k != 'slow' else (slow or {}).get('why') or 'slow decline' for k in falling)}), so the median overstates what it sells for "
          "now." if capped else
          f"Resale anchored to the 30-day median {a.hist_median_30d}c ({a.days_of_history} days of data"
          + (f", {a.history_sources['auctionhouse.fyi']} from auctionhouse.fyi" if a.history_sources.get("auctionhouse.fyi") else "")

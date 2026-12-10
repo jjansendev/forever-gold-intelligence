@@ -58,7 +58,8 @@ class CraftingMixin(ServicesPart):
                 bcache[item] = Price(q.value, _words(q), q.observed_at, a.demand.get("units_per_day"), a.units,
                                      None, q.confidence, q.flags, q.age_s) if q.value else None
             return bcache[item]
-        vbuy = {i: v[0] for i, v in self.repo.vendor_buy_prices().items()}
+        vrec = self.repo.vendor_buy_prices()                      # item -> (price, source, observed_at)
+        vbuy = {i: v[0] for i, v in vrec.items()}
         eng = ShuffleEngine(recipes=[r for rid, r in all_recipes.items() if rid in owner], ah_price=ah,
                             vendor_buy=vbuy, vendor_sell={}, disenchant=lambda i: None, cut=cut,
                             can_disenchant=False, recipe_owner=owner, ah_buy=ah_buy)
@@ -125,7 +126,10 @@ class CraftingMixin(ServicesPart):
             line["listed_now"] = w["available"]
             ah_total = w["total"]
             if v is not None and (ah_total is None or v * qty <= ah_total):
-                line.update(source="vendor", total=v * qty, max_unit=v, basis="vendor", conf=0.95, age=None, flags=[],
+                from ..crafting.valuation import vendor_trust
+                vt = vendor_trust(vrec[item][1], vrec[item][2], now)    # where it was seen and how long ago (GF-12)
+                line.update(source="vendor", total=v * qty, max_unit=v, basis="vendor", conf=vt["confidence"],
+                            age=vt["age_s"], flags=list(vt["flags"]), vendor_basis=vt["label"],
                             quote=None)
             elif ah_total is not None:
                 line.update(source="AH", total=ah_total, max_unit=w["max_unit"], depth_ok=True, from_listings=True,
@@ -223,7 +227,7 @@ class CraftingMixin(ServicesPart):
         ranking); off (the Crafting page), making it counts only when it can't be bought."""
         now = self.clock()
         model = TrustModel(self.repo, self.h, market_id, now)      # one trust model: buy and sell sides (market/quote.py)
-        vendor = VendorProvider(self.repo.vendor_buy_prices())
+        vendor = VendorProvider(self.repo.vendor_buy_prices(), now=now)   # source and age per price (GF-12)
         hist = HistoricalProvider(self.h, market_id, now, model=model)
         # buying: live listings as they are; not current -> max(median, last seen), flagged (GI-002, GI-003)
         buyq = BuyQuoteProvider(self.h, market_id, now, model=model)
@@ -623,7 +627,7 @@ class CraftingMixin(ServicesPart):
         model = TrustModel(self.repo, self.h, market_id, now)
         # materials: live, else max(median, last seen <= 14 days), flagged (market/quote.py; GI-002/043)
         buyq = BuyQuoteProvider(self.h, market_id, now, model=model, last_seen_alone=True)
-        buy = Cheapest([VendorProvider(vend), buyq])
+        buy = Cheapest([VendorProvider(vend, now=now), buyq])
         all_cat = self.repo.query("SELECT recipe_id, name, profession, reagents, makes_item, makes_qty FROM recipe_catalog "
                                   "WHERE makes_item IS NOT NULL")
         as_recipes = [Recipe(r["recipe_id"], r["name"], r["profession"],

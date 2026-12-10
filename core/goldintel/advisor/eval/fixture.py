@@ -37,13 +37,44 @@ def _sample_builder():
     return build
 
 
+PIN_HOUR = 12      # the sample is built as if it were 12:00 UTC (see pinned_now)
+
+
+def pinned_now(real_ms: int | None = None) -> int:
+    """The most recent 12:00 UTC at or before now. The sample's history is laid out relative to its build time,
+    and which items pass the flip filters depended on the hour of day it was built (no flip at 20:00-01:00 UTC):
+    pinning the time of day makes the evaluation the same whenever it runs."""
+    from ...db.repository import now_ms
+    real = now_ms() if real_ms is None else real_ms
+    t = real // DAY * DAY + PIN_HOUR * HOUR
+    return t if t <= real else t - DAY
+
+
+def eval_clock(repo) -> int:
+    """The evaluation database's 'now' (one hour after its newest snapshot, as the build used): pass it as the
+    Services clock, so data ages are what the scenarios were written for whatever the wall-clock time."""
+    t = (repo.one("SELECT MAX(observed_at) t FROM ingest_batch") or {}).get("t") or 0
+    return int(t) + HOUR
+
+
 def build_eval_db(path: str) -> dict:
-    """Build the evaluation database at `path`; returns {"path", "characters": {name: id}, "market"}."""
+    """Build the evaluation database at `path`; returns {"path", "characters": {name: id}, "market", "clock"}
+    ("clock": the database's 'now' in ms, eval_clock)."""
     from ...db.repository import SQLiteRepository
     from ...ingest.service import IngestService
     from ...services import Services
 
-    _sample_builder()(path)
+    build = _sample_builder()
+    mod = sys.modules[build.__module__]
+    real = getattr(mod, "now_ms", None)
+    pin = pinned_now()
+    if real is not None:
+        mod.now_ms = lambda: pin                     # type: ignore[attr-defined]
+    try:
+        build(path)
+    finally:
+        if real is not None:
+            mod.now_ms = real                        # type: ignore[attr-defined]
     repo = SQLiteRepository(path)
     try:
         m = repo.get_setting("default_market")
@@ -86,4 +117,4 @@ def build_eval_db(path: str) -> dict:
         chars = {c["name"]: c["character_id"] for c in repo.characters()}
     finally:
         repo.close()
-    return {"path": path, "characters": chars, "market": m}
+    return {"path": path, "characters": chars, "market": m, "clock": now + HOUR}

@@ -60,17 +60,35 @@ _MEMO: dict = {}
 
 def calibrate(repo, market_id: str, now: int, demand: dict | None = None) -> dict:
     """{"k", "items", "source": "listing depth"|"default", "basis"}. `demand`: {item_key: estimate}
-    (demand.estimate_market) if you already have it. Memoised until new data arrives (or an hour)."""
+    (demand.estimate_market) if you already have it. Memoised until new data arrives.
+
+    The memo key is everything the result depends on (P-2, 2026-12): the data token (newest batch and rollup
+    version), the house, the day (rates_market's window) and the snapshot the book is read at (the newest complete
+    batch <= now, one indexed lookup). It used to include the clock hour, so the same k was recalibrated (~3 s on
+    a real house) every hour without new data."""
     from .analysis import data_token
-    key = (data_token(repo), market_id, now // 3_600_000)
-    if key not in _MEMO:
+    from .history import epoch_day
+    at = _book_time(repo, market_id, now)
+    key = (data_token(repo), market_id, epoch_day(now), at)
+    hit = _MEMO.get(key)
+    if hit is None:
         if len(_MEMO) > 64:
             _MEMO.clear()
-        _MEMO[key] = _calibrate(repo, market_id, now, demand)
-    return dict(_MEMO[key])
+        hit = _MEMO[key] = _calibrate(repo, market_id, now, demand, at)
+    return dict(hit)
 
 
-def _calibrate(repo, market_id: str, now: int, demand: dict | None) -> dict:
+def _book_time(repo, market_id: str, now: int):
+    """The newest complete batch of the house at or before `now`: the snapshot the listing depth is read at."""
+    batch = repo.one("SELECT MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND complete=1 AND observed_at<=?",
+                     (market_id, now))
+    return batch["t"] if batch else None
+
+
+_UNSET = object()
+
+
+def _calibrate(repo, market_id: str, now: int, demand: dict | None, at=_UNSET) -> dict:
     from .analysis import listings_at_many
     from . import demand as dm
     if demand is None:                   # only the rate ranks and sizes here: no 80% ranges needed (perf)
@@ -78,9 +96,8 @@ def _calibrate(repo, market_id: str, now: int, demand: dict | None) -> dict:
         demand = {k: {"units_per_day": v} for k, v in dm.rates_market(repo, market_id, now, days=7, min_rate=0.95).items()}
     cands = sorted(((k, e) for k, e in demand.items() if (e.get("units_per_day") or 0) >= 1),
                    key=lambda kv: -kv[1]["units_per_day"])[:SAMPLE]
-    batch = repo.one("SELECT MAX(observed_at) t FROM ingest_batch WHERE market_id=? AND complete=1 AND observed_at<=?",
-                     (market_id, now))
-    at = batch["t"] if batch else None
+    if at is _UNSET:
+        at = _book_time(repo, market_id, now)
     ks, items = [], 0
     if at:
         book = listings_at_many(repo, market_id, [k for k, _e in cands], at)   # one statement, not one per item

@@ -122,7 +122,9 @@ def cost_floor(cost: float | None, cut_rate: float, deposit: float | None = None
     """The lowest unit price that gets your cost back after the AH cut, plus the EXPECTED unrefunded deposit
     per unit (`deposit` = deposit x P(expire), decision 6): ceil(cost / (1 - cut) + deposit). The deposit is not
     grossed up by the cut (the AH doesn't take a cut of it) and a refunded deposit costs nothing (GB-057).
-    Inputs are unrounded per-unit amounts (GB-058). Same formula as the addon's ns.costFloor (Selling.lua)."""
+    Inputs are unrounded per-unit amounts (GB-058). Same formula as the addon's ns.costFloor (Selling.lua).
+    deposit None = unknown: the floor leaves it out (a labelled default, GF-13); price() then marks its result
+    `deposit_known` False with the floor's basis."""
     if not cost or cost <= 0:
         return None
     if not 0 <= cut_rate < 1:
@@ -164,6 +166,16 @@ def price(rule: dict, usual: int | None, lowest: int | None, vendor: int = 0, cr
         from .fees import DEFAULT_CUT
         cut_rate = DEFAULT_CUT
     cf = cost_floor(cost_basis, cut_rate, deposit) if rule.get("cost_floor") else None
+    out = _price(rule, usual, lowest, vendor, craft, lo, normal, hi, cf)
+    if cf is not None and deposit is None:
+        # the floor is cost / (1 - cut) without the deposit: the expected unrefunded deposit is unknown (GF-13)
+        out["deposit_known"] = False
+        out["floor_basis"] = "cost after the AH cut; the expected deposit loss is unknown and not included"
+    return out
+
+
+def _price(rule: dict, usual: int | None, lowest: int | None, vendor: int, craft: int | None, lo: int | None,
+           normal: int | None, hi: int | None, cf: int | None) -> dict:
     floor = max(vendor + 1, (craft or 0) if rule.get("craft_floor") else 0, lo or 0, cf or 0)
     if lowest is None:
         if normal is None:

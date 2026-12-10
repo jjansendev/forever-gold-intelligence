@@ -122,7 +122,8 @@ class FarmingMixin(ServicesPart):
                 if market_id else []
             if sessions:
                 gph = sorted(x["gph_net_estimated"] for x in sessions)
-                observed = {"zone": mn["name"], "sessions": len(sessions), "median_gph": round(gph[len(gph) // 2])}
+                observed = {"zone": mn["name"], "sessions": len(sessions), "median_gph": round(gph[len(gph) // 2]),
+                            **_value_fields(sessions)}
         ev["your_sessions_here"] = observed
         stops = route_stops(pts, route["order"], map_width_yards=w, map_height_yards=h)
         return {"points": pts, "route": route, "stops": stops, "raw_sightings": len(rows), "evaluation": ev,
@@ -166,6 +167,8 @@ class FarmingMixin(ServicesPart):
         from ..farming.realized import BASIS as REALIZED_BASIS, by_zone, realized_by_session
         real = realized_by_session(self.repo, unit_values=self._loot_unit_values(cur))
         for x in sessions:
+            # the same fields as a route's evaluation (route_value.evaluate): items with no AH AND no vendor price
+            x["unpriced_count"] = len(x.get("unvalued_items") or [])
             r = real.get(x["session_id"])
             x["realized"] = r
             x["realized_sales"] = r["ah_sales"] if r and r["units_sold"] else None
@@ -176,6 +179,8 @@ class FarmingMixin(ServicesPart):
             if isinstance(lst, list):
                 for z in lst:
                     z.update(zones.get(z.get("zone"), {"realized_gph": None, "sold_share": None}))
+                    z.update(_value_fields([x for x in sessions if (x.get("zone") or "unknown") == z.get("zone")],
+                                           incomplete=z.get("sessions_incomplete_value")))
                     z.update(farm_trust(z.get("sessions"), z.get("data_as_of"), self.clock()))
         for x in sessions:
             x.update(farm_trust(1, x.get("data_as_of"), self.clock()))
@@ -202,6 +207,7 @@ class FarmingMixin(ServicesPart):
         from ..farming.attribution import PROJECTED_LABEL, REALISED_LABEL, THEORETICAL_LABEL
         r = r or {}
         return {"gph_theoretical": x.get("gph_net_estimated"), "theoretical_label": THEORETICAL_LABEL,
+                "theoretical_value_complete": x.get("value_complete"),
                 "gph_realised_so_far": r.get("gph_realised_so_far"), "realised_label": REALISED_LABEL,
                 "realised_status": r.get("realised_status", "no_data"),
                 "realised_note": r.get("realised_note") if r else "no realised record for this session",
@@ -241,3 +247,18 @@ class FarmingMixin(ServicesPart):
                           VENDOR_RULE: {"weight": None, "meaning": "vendor money the farming character took during "
                                         "the session, capped at the vendor value of its unaccounted units"}},
                 "assumptions": assumptions(), "market": market_id}
+
+
+THEORETICAL_GPH_LABEL = "theoretical: loot at current market value as if all of it sold (not realised sales)"
+
+
+def _value_fields(sessions: list[dict], incomplete: int | None = None) -> dict:
+    """gph_label, value_complete, unvalued_items and unpriced_count for a group of sessions (a zone, or the
+    sessions on a route's map), named as a route's evaluation names them. `incomplete`: the ranking's own count
+    of sessions with unvalued loot (it covers every session; the list here holds the newest 200), which decides
+    value_complete when given. Unvalued = no AH and no vendor price: left out of the value, never 0."""
+    items = sorted({i for x in sessions for i in (x.get("unvalued_items") or [])})
+    complete = (incomplete == 0) if incomplete is not None else all(x.get("value_complete", True) for x in sessions)
+    return {"gph_label": (sessions[0].get("gph_label") if sessions else None) or THEORETICAL_GPH_LABEL,
+            "gph_basis": "theoretical", "value_complete": bool(complete) and not items,
+            "unvalued_items": items, "unpriced_count": len(items)}

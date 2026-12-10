@@ -61,6 +61,20 @@ The dashboard is laid out as a trading desk. Colour only means direction (green 
 
 The table below still uses each part's own name (the names the pages' notes use).
 
+**Keyboard and screen size.** The first Tab stop is **Skip to content** (Enter jumps into the page). After you change page, focus moves to the page title. The small **i** dots show their text on hover, on keyboard focus and on click or tap; Escape closes it. The dashboard fits a half-screen window (768 px) and a phone-width remote view (390 px) without sideways page scrolling: on a phone the account strip wraps into rows and a page's tabs scroll sideways inside their own row.
+
+**Stale rows** (data past its freshness window, or diverging from other sources) have an amber edge on the left, their figures in grey and the **stale** flag in full colour. They are never shown as live.
+
+**Best actions limits** (Trading Desk → Best actions): next to Risk and Rank by you can set **Min. conf.** (0 to 1: trades whose data confidence is lower are listed under *Not recommended*), **Max. days** (the longest you'll wait for the gold to come back) and **Max. per trade** (the largest share of your gold one trade may tie up; checked only when your gold is known). The line under the bar shows the value in force and whether it is the default of your risk setting; empty a box to go back to the default. Saved in your settings, like Risk.
+
+**Farming sessions** (Farming → Rankings → Recorded sessions) show three figures that are never mixed: **Estimated GPH** (estimate: the loot at today's price as if all of it sold), **Realised so far** (actual: coin + AH sales matched to the session after the cut + vendor money during the session − consumables, with the share of the loot sold; when there is no sales data you see why instead of a number) and **Projected** (estimate: realised so far plus what you still hold at your own past sale prices; a dash when it can't be projected, hover for why). **Loot** says how many units were sold, are still held, or have no record; **Match** says how sure the sales-to-session matching is. Click a session for its audit: each matched sale with its auction mail, the rule that matched it, units and proceeds, the vendor transactions counted and what was not attributed.
+
+**Best price to post** (item page): when Gold Intel doesn't know what the items cost you, the card shows **revenue** after the AH cut (labelled "not profit"); enter your cost in Settings → My acquisition costs to see profit. Under the table: what the days to sell rest on and the card's caveats.
+
+**Demand caveats:** the item page's Demand card and the Scanner side panel add the estimate in one sentence, a **relisting suspected** chip when listings seem to be cancelled and posted again (part of the "sales" may be relists), and a **Slow decline** warning when the daily value has been falling steadily.
+
+**Blizzard houses** (Settings): each Blizzard house with its status (provisional, collecting evidence, blocked, evidence complete, matched, confirmed by you, undone), the best and runner-up market and what evidence is still missing, plus the latest decisions. **Confirm…** and **Undo…** first show what would move (nothing changes yet); only the second click in that dialog applies it. Every change is recorded and can be undone. Nothing is confirmed automatically from this card.
+
 ## Sections
 | Section | What to use it for |
 |---|---|
@@ -117,6 +131,15 @@ Charts are drawn by the app itself (no outside library). Price history has **7d 
 **Shared data pipeline** (Settings, under Database health). Whether the shared data is reaching the app: status (healthy, degraded, failing, unknown or off) with the reasons, what is not known, the last successful fetch, how complete the last 24 hours of snapshots are, missing houses or scopes, files that failed a check and whether they were recovered. "Unknown" means not known: it is never shown as healthy.
 
 **Advisor.** The advisor labels every suggestion with its evidence (verified on Forever, supported by current data, general principle, speculative) and can answer what is short, what to dump, when to sell, upcoming events, your watchlist and alerts, vendor prices and whether a strategy is verified on Forever.
+
+**What changed in 0.22.0.**
+
+- *Ranking by your time.* Gold Intel times your own posts, buys, mail takes, crafts, disenchants and trips between houses (addon 0.22.0 and later; older money-log records count too) and can rank trades by gold per hour of your time. A trade whose steps you have not timed yet is listed with the reason, never given a typical time. See `docs/TIME_MODEL.md`.
+- *Advisor.* It can rank best actions with stop conditions and explain why one ranks first; scan cooldown crafts and the whole recipe catalogue; report sales-rate jumps, price gaps (speculative) and structural breaks; show realised against estimated farming gold per hour per session; report pipeline health and house-mapping status (read only: confirming a mapping stays your decision in Settings); and build a staged gold plan toward a target with checkpoints and a chance of falling short (an estimate, never a guarantee). Follow-ups such as "is this still profitable?" re-check the same rows.
+- *Vendor reagent prices* show where they came from. A price your client saw at the vendor keeps high confidence (lower after 30 days); a catalogue price is marked "may be outdated after hotfixes" and counts at lower confidence.
+- *Best price to post* shows profit when Gold Intel knows what you paid (held lots or your entered cost), otherwise revenue.
+- *Flipping* no longer treats a slow, steady price decline as a dip: the resale price is capped at today's value for those items.
+- *Total gold* is shown as unknown, not zero, when no balance has been read.
 
 **What changed in 0.21.0.**
 

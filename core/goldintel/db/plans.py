@@ -127,6 +127,10 @@ HOT_QUERIES: dict[str, tuple[str, tuple, str]] = {
     "demand of a house": (
         f"""SELECT item_key, day, source, {_DEMAND_FIELDS} FROM demand2_daily
                             WHERE market_id=? AND day BETWEEN ? AND ?""", ("m", 0, 1), "market/demand.py estimate_market"),
+    "sales rates of a house": (
+        "SELECT item_key, day, source, sales_est, partial, early, events, span_ms, pairs, rough_pairs "
+        "FROM demand2_daily WHERE market_id=? AND day BETWEEN ? AND ? ORDER BY item_key, day, source", ("m", 0, 1),
+        "market/demand.py rates_market (market/impact.py)"),
     "scorecard demand evidence": (
         "SELECT item_key, day, SUM(sales_est) s, SUM(span_ms) sp, SUM(pairs) n FROM demand2_daily "
         "WHERE market_id=? AND day>=? AND item_key IN (SELECT value FROM json_each(?)) "

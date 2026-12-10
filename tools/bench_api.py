@@ -1,16 +1,27 @@
-"""Time every dashboard GET request against a database, cold: before each page the response cache AND
-every in-process memo (services' heavy-result memo, the analysis cache, the Neutral/Faction, scorecard,
-replay and impact memos) are cleared, so a page never reuses what the page before it computed (GB-186).
---warm keeps them (the second visit's cost, what a dashboard user sees after warming).
+"""Time every dashboard GET request against a database, cold and warm, the way the running app serves them.
 
-Usage: python3 tools/bench_api.py perf.db [--market forever.us.pvp.horde] [--profile /api/overview] [--warm]
+The services memo is ON (as `serve()` switches it on: GF-15, the old --warm recomputed every page).
+- cold: before each run the response cache AND every in-process memo (services' heavy-result memo, the analysis
+  cache, the Neutral/Faction, scorecard, replay and impact memos, the reference cache) are cleared, so a
+  page never reuses what the page before it computed (GB-186). What the first visit after a start or after new
+  data costs when the warmer has not run.
+- warm: only the response cache is cleared (the memos stay): what a second visit to a page costs once the memo
+  holds what it needs.
+Each is the median of --repeat runs (default 3). Peak resident size (ru_maxrss) is printed after every page.
+
+Usage: python3 tools/bench_api.py perf.db [--market M] [--only SUBSTR] [--repeat 3] [--mode both|cold|warm]
+                                  [--profile PAGE] [--at-latest] [--json out.json] [--no-memo]
+--warm is --mode warm (kept for old scripts). The default market is the app's own default (Services.default_market).
 """
 from __future__ import annotations
 
 import argparse
 import cProfile
+import json
 import os
 import pstats
+import resource
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -28,12 +39,17 @@ from goldintel.market import impact as _impact  # noqa: E402
 
 PAGES = [
     "/api/status", "/api/markets", "/api/overview", "/api/briefing", "/api/items?q=", "/api/items/{item}",
-    "/api/flips", "/api/cross-ah", "/api/cross-ah&capital=5000000", "/api/vendor-flips", "/api/crafting",
+    "/api/flips", "/api/flips&strategy=balanced", "/api/cross-ah", "/api/cross-ah&min_roi=0.15",
+    "/api/cross-ah&capital=5000000", "/api/vendor-flips", "/api/crafting",
     "/api/leveling", "/api/shuffles", "/api/farming", "/api/world", "/api/deals", "/api/my-items",
     "/api/scorecard", "/api/shopping-list&items={recipe}:5", "/api/guides", "/api/ledger",
     "/api/characters", "/api/portfolio", "/api/watchlist", "/api/alerts", "/api/settings", "/api/meta",
     "/api/swing", "/api/events/1/plan", "/api/events/2/plan", "/api/events/3/plan", "/api/posting-rules",
     "/api/sales", "/api/hub", "/api/version", "/api/flips&short=1",
+    # GF-15: the pages the old list lacked
+    "/api/opportunities", "/api/opportunities&fresh=1", "/api/opportunities/best", "/api/crafting/cooldowns",
+    "/api/crafting/catalog", "/api/signals/demand-jumps", "/api/signals/gaps", "/api/signals/shortage",
+    "/api/signals/flow", "/api/pipeline/health", "/api/disenchant", "/api/inventory-health",
 ]
 
 
@@ -59,17 +75,65 @@ def first_recipe(app: App) -> str:
     return str(r["r"]) if r and r["r"] is not None else "1"
 
 
-def main() -> None:
+def page_request(page: str, market: str, item: str, recipe: str) -> tuple[str, dict]:
+    """(path, query) of one PAGES entry."""
+    path, _, extra = page.partition("&")
+    path = path.replace("{item}", item)
+    extra = extra.replace("{recipe}", recipe)
+    path, _, q = path.partition("?")
+    query = {"market": market}
+    for part in (q + "&" + extra).split("&"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            query[k] = v
+    return path, query
+
+
+def rss_mb() -> float:
+    """Peak resident size of this process so far, in MB (ru_maxrss: KB on Linux, bytes on macOS)."""
+    r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return r / (1024 * 1024) if sys.platform == "darwin" else r / 1024
+
+
+def _time(app: App, path: str, query: dict, prof: cProfile.Profile | None) -> tuple[float, str]:
+    """Wall-clock ms of one request (and its error, if any). CPU time is added to _CPU_MS (a loaded machine's wall
+    time is noisy: the CPU column is the steadier one)."""
+    t = time.perf_counter()
+    c = time.process_time()
+    try:
+        if prof:
+            prof.enable()
+        app.dispatch("GET", path, query, b"")
+        err = ""
+    except Exception as e:  # noqa: BLE001
+        err = f"ERROR {e}"[:80]
+    finally:
+        if prof:
+            prof.disable()
+    _CPU_MS.append((time.process_time() - c) * 1000)
+    return (time.perf_counter() - t) * 1000, err
+
+
+_CPU_MS: list[float] = []
+
+
+def main(argv: list[str] | None = None) -> list[dict]:
     ap = argparse.ArgumentParser()
     ap.add_argument("db")
-    ap.add_argument("--market", default="forever.us.pvp.horde")
+    ap.add_argument("--market", default=None, help="default: the app's default market")
     ap.add_argument("--item", default="9100010")
     ap.add_argument("--profile")
     ap.add_argument("--only")
-    ap.add_argument("--warm", action="store_true", help="keep the in-process memos between pages")
+    ap.add_argument("--repeat", type=int, default=3)
+    ap.add_argument("--mode", choices=("both", "cold", "warm"), default="both")
+    ap.add_argument("--warm", action="store_true", help="same as --mode warm")
+    ap.add_argument("--no-memo", action="store_true", help="services memo off (the old bench; not how the app runs)")
+    ap.add_argument("--json", help="write the results here")
     ap.add_argument("--at-latest", action="store_true",
                     help="run as if now were 30 min after the database's newest observation (an old copy behaves as live)")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
+    mode = "warm" if a.warm else a.mode
+    _services.MEMO_ENABLED[0] = not a.no_memo
     if a.at_latest:
         import sqlite3
         c = sqlite3.connect(a.db)
@@ -81,44 +145,51 @@ def main() -> None:
         print(f"clock moved {offset / 86400:+.1f} days", flush=True)
     t0 = time.perf_counter()
     app = App(a.db)
-    print(f"{(time.perf_counter() - t0) * 1000:9.0f} ms  (open the database and build the app)", flush=True)
+    market = a.market or app.services().default_market() or "forever.us.pvp.horde"
+    print(f"{(time.perf_counter() - t0) * 1000:9.0f} ms  (open the database and build the app); market {market}; "
+          f"memo {'on' if _services.MEMO_ENABLED[0] else 'off'}; load {os.getloadavg()[0]:.2f}", flush=True)
     recipe = first_recipe(app)
-    rows = []
+    rows: list[dict] = []
+    print(f"{'cold ms':>9} {'cold cpu':>9} {'warm ms':>9} {'rss MB':>7}  page", flush=True)
     for page in PAGES:
         if a.only and a.only not in page:
             continue
-        path, _, extra = page.partition("&")
-        path = path.replace("{item}", a.item)
-        extra = extra.replace("{recipe}", recipe)
-        path, _, q = path.partition("?")
-        query = {"market": a.market}
-        for part in (q + "&" + extra).split("&"):
-            if "=" in part:
-                k, v = part.split("=", 1)
-                query[k] = v
-        if a.warm:
-            app._cache.clear()                         # still no response cache: the page is computed
-        else:
+        path, query = page_request(page, market, a.item, recipe)
+        cold: list[float] = []
+        warm: list[float] = []
+        cold_cpu: list[float] = []
+        err = ""
+        for i in range(max(1, a.repeat) if mode in ("both", "cold") else 0):
             make_cold(app)
-        prof = cProfile.Profile() if a.profile and a.profile == page else None
-        t = time.perf_counter()
-        try:
+            prof = cProfile.Profile() if a.profile == page and i == 0 else None
+            ms, err = _time(app, path, query, prof)
+            cold.append(ms)
+            cold_cpu.append(_CPU_MS[-1])
             if prof:
-                prof.enable()
-            app.dispatch("GET", path, query, b"")
-            err = ""
-        except Exception as e:  # noqa: BLE001
-            err = f"  ERROR {e}"[:80]
-        finally:
-            if prof:
-                prof.disable()
-        ms = (time.perf_counter() - t) * 1000
-        rows.append((ms, page, err))
-        print(f"{ms:9.0f} ms  {page}{err}", flush=True)
-        if prof:
-            pstats.Stats(prof).sort_stats("cumulative").print_stats(25)
-    print(f"\ntotal {sum(r[0] for r in rows) / 1000:.1f}s; slowest: " +
-          ", ".join(f"{p} {ms:.0f}ms" for ms, p, _ in sorted(rows, reverse=True)[:6]))
+                pstats.Stats(prof).sort_stats("cumulative").print_stats(30)
+        if mode == "warm":
+            make_cold(app)
+            _time(app, path, query, None)              # fill the memos once
+        for _ in range(max(1, a.repeat) if mode in ("both", "warm") else 0):
+            app._cache.clear()                         # no response cache: the page is computed from the memos
+            ms, err2 = _time(app, path, query, None)
+            warm.append(ms)
+            err = err or err2
+        row = {"page": page, "cold_ms": round(statistics.median(cold)) if cold else None,
+               "warm_ms": round(statistics.median(warm)) if warm else None,
+               "cold_cpu_ms": round(statistics.median(cold_cpu)) if cold_cpu else None,
+               "rss_mb": round(rss_mb()), "error": err}
+        rows.append(row)
+        fmt = lambda v: f"{v:9.0f}" if v is not None else f"{'-':>9}"   # noqa: E731
+        print(f"{fmt(row['cold_ms'])} {fmt(row['cold_cpu_ms'])} {fmt(row['warm_ms'])} {row['rss_mb']:7d}  {page}  {err}",
+              flush=True)
+    key = "cold_ms" if mode != "warm" else "warm_ms"
+    print(f"\ntotal {key} {sum(r[key] or 0 for r in rows) / 1000:.1f}s; peak RSS {rss_mb():.0f} MB; slowest: " +
+          ", ".join(f"{r['page']} {r[key]}ms" for r in sorted(rows, key=lambda r: -(r[key] or 0))[:6]))
+    if a.json:
+        Path(a.json).write_text(json.dumps({"db": a.db, "market": market, "repeat": a.repeat, "mode": mode,
+                                            "peak_rss_mb": round(rss_mb()), "pages": rows}, indent=1))
+    return rows
 
 
 if __name__ == "__main__":

@@ -28,6 +28,23 @@ python3 tools/make_sample_db.py /tmp/s.db && (cd core && python3 -m goldintel.cl
 BASE=http://127.0.0.1:8765 AUTH_FILE=/tmp/local-auth.key node tools/ui_smoke.js   # needs Playwright; AUTH_FILE = local-auth.key beside the database
 ```
 
+### Dashboard checks (contrast, responsive layout, accessibility)
+Three permanent checks guard the design system (`docs/audits/UI_DESIGN_SYSTEM.md`). Each exits 1 when a failure is new
+or larger than the recorded baseline in `tools/ui_baseline.json` (one section per script), so a change can never make
+things worse unnoticed. The baseline is empty today: every failure is a regression.
+```bash
+python3 tools/ui_contrast.py        # token contrast from web/app.css (+ the addon's mirrored values); no browser needed
+                                    # also runs under pytest (core/tests/test_ui_checks.py)
+export BASE=http://127.0.0.1:8765 AUTH_FILE=/tmp/local-auth.key PLAYWRIGHT_PATH=$(npm root -g)/playwright   # [CHROME=/usr/bin/google-chrome]
+node tools/ui_responsive.js         # every route at 1440/1024/768/390: page overflow, top bar off-screen, strip overlap,
+                                    # sidebar scroll at 1440x900 (WIDTHS=, ROUTES=, SHOTS=<dir> for screenshots)
+node tools/ui_a11y.js               # every route at 1440: rendered-text contrast, unnamed controls and tables, skip link,
+                                    # focus after navigation, info-dot text on focus, side-panel role (VERBOSE=1 for detail)
+```
+Both browser checks need a running server with a sample database (`tools/make_sample_db.py`; `ITEM=<id>` names an item
+that exists in it, default 9000001). If you fix a failure, lower the baseline with `--record` and review the diff of
+`tools/ui_baseline.json`; never record a baseline to make a regression pass.
+
 ## Adding a data source
 Write a parser in `ingest/parsers.py` that returns a `ParsedBatch` and never touches the database. Register it in `PARSERS`, give the source a reliability in `models.SOURCE_RELIABILITY` and a freshness window in `market/history.STALE_AFTER_MS`, then add recorded-response tests in `tests/test_sources.py`.
 

@@ -80,8 +80,10 @@ def evaluate(rows: list[dict], *, prefs: dict, ctx: dict, record: dict | None = 
     def one(r: dict) -> None:
         ev = r.pop("_ev", None) or {}
         f = (record.get(r["kind"]) or {}).get("factor")
+        tm: dict = ev["time"] if isinstance(ev.get("time"), dict) else {}
         parts = score.score_row(r, objective=prefs["objective"], risk=prefs["risk"], delivered=f,
-                                active_min=ev.get("active_min"))
+                                active_min=ev.get("active_min"), time_reason=tm.get("reason"),
+                                time_basis=tm.get("basis"))
         st = stops.compute(r, ev, max_days=prefs["max_days"], now=now)
         o = schema.from_board_row(r, ev, now)
         o.stops = st
@@ -117,5 +119,10 @@ def evaluate(rows: list[dict], *, prefs: dict, ctx: dict, record: dict | None = 
         r["_o"].rank_reason = "not ranked: " + "; ".join(r["eligibility"]["reasons"])
     for r in rows + needs:
         r["opp"] = r.pop("_o").to_dict()
+    counts: dict[str, int] = {}
+    for r in unranked:
+        k = r["score_parts"].get("unranked") or "a term of the score is unknown"
+        counts[k] = counts.get(k, 0) + 1
     return {"ranked": [r["id"] for r in ranked], "unranked": [r["id"] for r in unranked],
+            "unranked_reasons": [{"reason": k, "n": v} for k, v in sorted(counts.items(), key=lambda x: (-x[1], x[0]))],
             "ineligible": [r["id"] for r in ineligible], "needs_recipe": [r["id"] for r in needs]}

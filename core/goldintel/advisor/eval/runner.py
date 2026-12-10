@@ -142,7 +142,9 @@ def run(db_path: str | None = None, *, scenarios: list[dict] | None = None, prov
             shutil.copy(db_path, path)
         repo = SQLiteRepository(path)
         chars = {c["name"]: c["character_id"] for c in repo.characters()}
-        svc = Services(repo)
+        from .fixture import eval_clock
+        clock = eval_clock(repo)
+        svc = Services(repo, lambda: clock)
         out = []
         for sc in scenarios or SCENARIOS:
             inp = sc["input"]

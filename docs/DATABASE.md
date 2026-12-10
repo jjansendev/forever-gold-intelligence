@@ -13,9 +13,11 @@ brought to; 7 `addon_diagnostic` one row per check; 8 `character.guid` + `realm`
 the table); 18 one `loot_table_entry` row per key: repeated rows of the same `(COALESCE(npc_id,-1), COALESCE(object_id,-1),
 item_id, source)` are removed (the newest rowid kept, each removed row logged) and `ux_loot_entry` makes a repeat
 impossible (its two writers, `sources/community.py` and `companion/importer.py`, delete before they insert);
-19 `house_audit` + `house_merge_backup` (the Blizzard house mapping's audit trail and undo rows, both STRICT; `docs/HOUSE_MAPPING.md`). Steps 12–17 and 19
+19 `house_audit` + `house_merge_backup` (the Blizzard house mapping's audit trail and undo rows, both STRICT; `docs/HOUSE_MAPPING.md`);
+20 `action_time` (STRICT: the times of your own posts, buys, mail takes, AH visits and craft batches, for the time model;
+`docs/TIME_MODEL.md`). Steps 12–17, 19 and 20
 only add tables and indexes (`ADDITIVE_STEPS`: they go ahead without a backup); every other step, 18 included, waits for
-the pre-migration backup (or your explicit choice to go on without one, GB-093). Rolling 17 back: `DROP INDEX
+the pre-migration backup (or your explicit choice to go on without one, GB-093). Rolling 20 back: `DROP TABLE action_time;` (older versions never read it). Rolling 17 back: `DROP INDEX
 ix_mail_market_time; DROP TABLE db_slow_query;` (nothing reads them in older versions). Rolling 18 back: `DROP INDEX
 ux_loot_entry;` (the removed repeats are in the pre-migration backup; they were copies of the kept row's key with older
 rates). A database older than the newest step gets a backup first (`goldintel/backup.py`, when present). Table

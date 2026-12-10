@@ -13,9 +13,11 @@ Design
   or a row's trust fields), never from the model: grounding downgrades a label the data doesn't back.
 - RETRIEVED TEXT IS DATA: text in a tool result that reads like an instruction is removed before the model sees it
   (tools.sanitize), and figures inside names, notes and guide text ground nothing.
-- Follow-ups (A9): each answer's recommendations (kind, id, name, numbers) are stored with the assistant message
-  and given to the next question as context; the router understands "which one is safer?", "cheaper
-  alternative?", "what if I have 500 gold?", "compare that with farming".
+- Follow-ups (A9): each answer's recommendations (kind, id, name, numbers) and its WORKING SET (workset.py: the
+  rows it showed, in one shape, with the tool and arguments that produced them) are stored with the assistant
+  message; the next question gets them as context, and the router re-checks or re-filters those same rows:
+  "is this still profitable?", "cheaper alternative?", "safer options?", "can I do this with my mage?", "what if
+  I only have 100 gold?", "compare that with farming".
 - Providers are pluggable (Ollama, Anthropic, OpenAI-compatible); streaming where the provider supports it
   (providers.py), with the grounded answer replacing the streamed draft at the end.
 - Conversation history and per-answer metrics are stored locally (advisor_message; metrics.py aggregates them
@@ -74,7 +76,8 @@ SYSTEM_PROMPT = f"""You are the gold-making advisor in Gold Intel, a personal ec
 5. Respect the character: level, gold, professions, known recipes. Rows marked over_your_gold, above_your_level or
    over_capital_limit don't fit as they are. If an attribute is missing, say so; never assume it.
 6. A flip resells the same item; crafting makes a different item; farming gold/hour is an estimate from recorded
-   sessions (realized_gph is what came in). Never claim a trade happened unless the ledger shows it.
+   sessions (realized_gph is what came in). Never claim a trade happened unless the ledger shows it. Size on
+   size_on_per_day (lower when relisting is suspected).
 7. Label each suggestion with its evidence, copied from the data (`evidence`, or get_strategy_knowledge): verified
    on Forever / supported by current data / general principle / speculative. Never upgrade a label; none in the
    data = speculative. An unverified vendor price supports no recommendation.
@@ -176,6 +179,19 @@ class Advisor:
         return self.svc.repo.query("SELECT role, content, tool_json, created_at FROM advisor_message "
                                    "WHERE conversation_id=? ORDER BY msg_id", (conv,))
 
+    def last_working_set(self, conv: str) -> dict | None:
+        """The previous answer's working set in this conversation (workset.py), or None."""
+        rows = self.svc.repo.query("SELECT tool_json FROM advisor_message WHERE conversation_id=? AND role='assistant' "
+                                   "AND tool_json IS NOT NULL ORDER BY msg_id DESC LIMIT 3", (conv,))
+        for r in rows:
+            try:
+                ws = (json.loads(r["tool_json"]) or {}).get("working_set")
+            except (ValueError, TypeError, AttributeError):
+                continue
+            if isinstance(ws, dict) and ws.get("rows"):
+                return ws
+        return None
+
     def last_recommendations(self, conv: str) -> list[dict]:
         """The previous answer's recommendations in this conversation (A9), newest assistant message first."""
         rows = self.svc.repo.query("SELECT tool_json FROM advisor_message WHERE conversation_id=? AND role='assistant' "
@@ -203,18 +219,23 @@ class Advisor:
         t0 = time.perf_counter()
         progress = on_progress or (lambda stage, info: None)
         last = self.last_recommendations(conv)
+        ws = self.last_working_set(conv)
         self._save(conv, "user", question)
         tools = build_tools(self.svc, market_id, character_id, profile)
         results: list[Any] = []
         calls_made: list[dict] = []
         usage: dict = {}
         removed, repaired, streamed = 0, False, False
-        p = plan(question, has_character=bool(character_id), last=last, names=find_names(self.svc, question))
+        p = plan(question, has_character=bool(character_id), last=last, names=find_names(self.svc, question), ws=ws)
         outputs: list[tuple[str, dict, Any]] = []
         progress("tools", {"tools": [n for n, _ in p.calls]})
         for name, args in p.calls:
             outputs.append((name, args, self._call(tools, name, args, results, calls_made)))
         draft, recs = compose(question, outputs, self.svc.clock(), p, last)
+        from .workset import build as build_ws
+        new_ws = build_ws(outputs, self.svc.clock())
+        if p.ws_rows and new_ws is not None:                   # a follow-up narrowed the rows: keep those
+            new_ws["rows"] = p.ws_rows
         if self.provider is None:
             text, mode = draft, "rule_based"
         else:
@@ -257,7 +278,8 @@ class Advisor:
                    "tokens": usage or None, "grounding_removed": removed, "unverified": len(unverified),
                    "evidence_relabelled": relabelled, "untrusted_text_removed": injected, "streamed": streamed}
         self._save(conv, "assistant", text, {"tool_calls": calls_made, "unverified": unverified,
-                                             "removed_suggestions": removed, "recs": recs, "metrics": metrics})
+                                             "removed_suggestions": removed, "recs": recs, "metrics": metrics,
+                                             "working_set": new_ws})
         out = {"conversation_id": conv, "answer": text, "mode": mode, "tool_calls": calls_made,
                "grounding": {"checked": True, "unverified": unverified, "removed_suggestions": removed,
                              "repaired": repaired, "evidence_relabelled": relabelled,

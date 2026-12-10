@@ -54,7 +54,7 @@ def test_unknown_fields_are_none_with_a_reason_never_zero(board):
                 assert f not in o["unknown"]
         # no strategy page measures the player's time: gold per hour is unknown everywhere, with the reason
         assert o["gold_per_hour"] is None and o["active_minutes"] is None
-        assert o["unknown"]["gold_per_hour"] == schema.NO_TIME
+        assert o["unknown"]["gold_per_hour"].startswith("no time model")
     de = next(r for r in board["rows"] if r["kind"] == "disenchant")["opp"]
     assert de["sale_likelihood"] is None and "Disenchant" in de["unknown"]["sale_likelihood"]
     assert de["revenue_gross"] is None and de["liquidity"] is None and de["unknown"]["liquidity"]

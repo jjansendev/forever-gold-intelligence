@@ -140,6 +140,42 @@ if hooksecurefunc and C_AuctionHouse then
   end
 end
 
+-- ── action times (the app's time model: core/goldintel/timing.py, docs/TIME_MODEL.md) ─────────────────
+-- One entry per AH post, AH buy, mail take, and AH window opened / closed, as "seconds,code" in the
+-- character's `acts` (newest ACTS_MAX kept). Codes: p post, b buy, m mail take, on / of / o AH opened at a
+-- neutral / faction / not yet known house, x AH closed. Recorded from post-hooks and events only: nothing is
+-- sent, no press is added or taken, and the app reads only the times (gaps within one sitting).
+local ACTS_MAX = 500
+ns.ACTS_MAX = ACTS_MAX
+function ns.act(code, t)
+  local c = ns.char()
+  if not c then return end
+  local list = c.acts
+  if type(list) ~= "table" then list = {}; c.acts = list end
+  list[#list + 1] = tostring(t or ns.now()) .. "," .. code
+  while #list > ACTS_MAX do table.remove(list, 1) end
+end
+local function act(code) return function() pcall(ns.act, code) end end
+if hooksecurefunc and C_AuctionHouse then
+  for fn, code in pairs({ PostItem = "p", PostCommodity = "p", PlaceBid = "b", ConfirmCommoditiesPurchase = "b" }) do
+    if C_AuctionHouse[fn] then hooksecurefunc(C_AuctionHouse, fn, act(code)) end
+  end
+end
+if hooksecurefunc then
+  for _, fn in ipairs({ "TakeInboxMoney", "TakeInboxItem", "AutoLootMailItem" }) do
+    if type(_G[fn]) == "function" then hooksecurefunc(fn, act("m")) end
+  end
+end
+ns.on("AUCTION_HOUSE_SHOW", function()
+  local t = ns.now()
+  -- the house is detected by Scanner.lua's handler of the same event (it loads later): read it a frame on
+  C_Timer.After(0, function()
+    local h = ns.scan and ns.scan.ahOpen and ns.scan.house
+    pcall(ns.act, h and (h.neutral and "on" or "of") or "o", t)
+  end)
+end)
+ns.on("AUCTION_HOUSE_CLOSED", act("x"))
+
 local lastMoney
 local function readMoney()
   local ok, m = ns.safe(GetMoney)

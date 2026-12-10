@@ -59,6 +59,87 @@ _ALERTS = re.compile(r"\balerts?\b|\bdeals?\b|\bnotif", re.I)
 _GAPS = re.compile(r"\bmissing (?:in|from) my data\b|\bdata gaps?\b|\bwhat is missing\b|\bwhat'?s missing\b|"
                    r"\bwhat (?:data|info|information) (?:is|are|am i|do you|do i) (?:missing|need|lack)\w*\b|"
                    r"\bwhat should i (?:scan|record)\b|\bis my data complete\b", re.I)
+# questions the 0.21 tools answer
+_COOLDOWN = re.compile(r"\bcooldowns?\b|\btransmut", re.I)
+_CATALOG = re.compile(r"\bcatalog(?:ue)?\b|\b(?:whole|entire|full) recipe (?:database|list)\b|\bevery recipe\b|"
+                      r"\ball (?:the )?recipes\b|\brecipes? (?:i|we) (?:don'?t|do not) (?:know|have)\b|"
+                      r"\bwhich recipes? (?:should i|to|could i) (?:learn|buy)\b", re.I)
+_JUMPS = re.compile(r"\bsales?[- ]rate jumps?\b|\bdemand (?:jump|spike|surge)s?\b|\bselling faster\b|"
+                    r"\bsales (?:jump|jumped|spik|surg)\w*\b|\bdemand (?:is )?(?:jump|spik|surg)\w*\b", re.I)
+_PRICE_GAPS = re.compile(r"\bprice[- ]gaps?\b|\bgap layers?\b|\bcheap layers?\b|\bgaps? in the (?:price|listings)\b", re.I)
+_BREAKS = re.compile(r"\bstructural breaks?\b|\bcrash(?:ed|ing|es)?\b|\bprice (?:collapse|crash)\w*\b|"
+                     r"\bmarket (?:broke|collapsed)\b", re.I)
+_BEST_ACTIONS = re.compile(r"\bbest actions?\b|\bwhat should i do (?:right )?now\b|\bbest (?:thing|move)s? (?:to do )?"
+                           r"(?:right )?now\b|\brisk[- ]adjusted\b|\bstop (?:conditions?|loss)\b", re.I)
+_EXPLAIN = re.compile(r"\bwhy (?:is|does|was) (?:the )?(?P<n>.+?) (?:rank\w*|first|on top|at the top|scor\w*|recommended|"
+                      r"number one|#1)\b|\bexplain (?:the )?(?:score|ranking|rank|opportunity|row)(?: of| for)? (?P<m>.+?)\s*\??$", re.I)
+_REALISED = re.compile(r"\breali[sz]ed\b|\bactually (?:made|earned|came in|got)\b|\bsession (?:#|no\.? ?)?\d+\b", re.I)
+_PIPELINE = re.compile(r"\bpipeline\b|\bdata repo\b|\bshared data(?: repo)?\b|\bsync(?:ing|ed)?\b|"
+                       r"\bis (?:my|the) data (?:up to date|fresh|current|flowing)\b|\bdata (?:feed|health)\b", re.I)
+_HOUSES = re.compile(r"\bhouse (?:mapping|match\w*)\b|\bmap(?:ped|ping)? (?:the |my |a |this )?(?:blizzard )?houses?\b|"
+                     r"\bblizzard houses?\b|\bhouse-\d+\b|\bwhich (?:blizzard )?house is\b|"
+                     r"\b(?:confirm|undo) (?:the |this |that |a )?(?:house|mapping)\b", re.I)
+_RECHECK = re.compile(r"\bstill (?:profitable|good|worth|valid|available|there|work\w*|make money|a good)\b|"
+                      r"\bre-?check\b|\b(?:is|are) (?:this|that|it|these|those|they) still\b", re.I)
+_PLAN_CUE = re.compile(r"\b(?:reach|get to|grow|goal|target|plan|turn .{1,30} into|into|by day|within|"
+                       r"(?:make|want|need|have) .{1,20} (?:in|by|within) (?:\d+|a|one|two)|from .{1,20} to)\b|->|→", re.I)
+_AMOUNT = re.compile(r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s*(k)?\s*(g|gold)?\b", re.I)
+_DAYS = re.compile(r"\b(\d{1,3}|a|one|two|three|four)\s*(days?|weeks?|months?)\b", re.I)
+_MINUTES = re.compile(r"\b(\d{1,4})\s*(min|mins|minutes|h|hours?)\s*(?:a|per|each|every)\s*day\b|"
+                      r"\bonly (?:play|have) (\d{1,4})\s*(min|mins|minutes|h|hours?)\b", re.I)
+_NO_PROF = re.compile(r"\bno professions?\b|\bwithout (?:a |any )?professions?\b|"
+                      r"\b(?:don'?t|do not) have (?:a |any )?professions?\b", re.I)
+_WORDNUM = {"a": 1, "one": 1, "two": 2, "three": 3, "four": 4}
+
+
+def gold_plan_args(question: str) -> dict | None:
+    """build_gold_plan's arguments when the question asks how to reach a gold target ('from 100g to 500g', 'reach
+    2000 gold in a week'); None when it doesn't (a single amount to put to work is a capital plan)."""
+    q = question.strip()
+    if not _PLAN_CUE.search(q):
+        return None
+    amounts: list[int] = []
+    for m in _AMOUNT.finditer(q):
+        if not m.group(3) and not amounts:
+            continue                                  # a bare first number is not money ("in 7 days")
+        tail = q[m.end():m.end() + 8].lower()
+        if not m.group(3) and re.match(r"\s*(day|week|month|min|hour|h\b)", tail):
+            continue
+        amounts.append(int(round(float(m.group(1).replace(",", "")) * (1000 if m.group(2) else 1) * 10000)))
+    if not amounts:
+        return None
+    single = len(amounts) == 1
+    if single and not re.search(r"\b(?:reach|get to|goal|target|plan|make|grow|want|need)\b", q, re.I):
+        return None
+    args: dict = {"target": amounts[-1]}
+    if not single:
+        args["capital"] = amounts[0]
+    mm = _MINUTES.search(q)
+    dm = _DAYS.search(re.sub(r"\b(?:a|per|each|every)\s*day\b", "", q, flags=re.I))   # "30 min a day": no time frame
+    if dm:
+        n = int(dm.group(1)) if dm.group(1).isdigit() else _WORDNUM[dm.group(1).lower()]
+        unit = dm.group(2).lower()
+        args["days"] = min(60, n * (7 if unit.startswith("week") else 30 if unit.startswith("month") else 1))
+    if mm:
+        num, unit = (mm.group(1), mm.group(2)) if mm.group(1) else (mm.group(3), mm.group(4))
+        args["max_minutes_per_day"] = int(num) * (60 if unit.lower().startswith("h") else 1)
+    if _NO_PROF.search(q):
+        args["no_professions"] = True
+    if re.search(r"\bsafe|\blow[- ]risk\b|\bcautious\b", q, re.I):
+        args["risk"] = "cautious"
+    elif re.search(r"\baggressive\b|\bhigh[- ]risk\b|\bbold\b", q, re.I):
+        args["risk"] = "bold"
+    return args
+
+
+def _refetch_args(ws: dict) -> dict:
+    """The working set's tool arguments for fetching the same rows again (more of them, where it takes a limit)."""
+    args = dict(ws.get("args") or {})
+    if ws.get("tool") not in ("capital_plan", "compare_strategies", "build_gold_plan") and not args.get("id"):
+        args["limit"] = 10
+    return args
+
+
 _EVIDENCE_ORDER = ("verified on Forever", "supported by current data", "general principle", "speculative",
                    "not applicable on Forever")
 
@@ -105,6 +186,8 @@ class Plan:
     bankroll: int | None = None
     want_class: str | None = None           # "can I do this with my mage": the class the question names
     topic: str | None = None                # gaps | no_data: how compose frames the answer
+    ws: dict | None = None                  # the previous answer's working set (workset.py), for follow-ups
+    ws_rows: list | None = None             # set by compose: the rows this answer showed for a follow-up
 
     def add(self, name: str, args: dict | None = None) -> None:
         if all(n != name or a != (args or {}) for n, a in self.calls):
@@ -148,18 +231,54 @@ def last_kinds(last: list[dict] | None) -> list[str]:
 
 
 def plan(question: str, *, has_character: bool, last: list[dict] | None = None,
-         names: tuple[str | None, str | None] = (None, None)) -> Plan:
+         names: tuple[str | None, str | None] = (None, None), ws: dict | None = None) -> Plan:
+    from .workset import REFETCH
     q = question.strip()
     ql = q.lower()
-    p = Plan()
+    p = Plan(ws=ws)
     item, recipe = names
+    gp = gold_plan_args(q)
+    if gp:                                           # a gold target: the staged plan (with the character's gold)
+        p.add("build_gold_plan", gp)
+        if has_character:
+            p.add("get_character")
+        return p
     bm = _BANKROLL.search(q)
     if bm:
         p.bankroll = int(round(float(bm.group(1).replace(",", "")) * (1000 if bm.group(2) else 1) * 10000))
     kinds = last_kinds(last)
     mentioned = [k for k, rx in STRATEGY_WORDS.items() if re.search(rx, ql)]
 
-    # follow-ups on the previous answer (A9)
+    # follow-ups on the previous answer (A9) and its working set
+    wtool = (ws or {}).get("tool") if (ws or {}).get("tool") in REFETCH else None
+    if (kinds or wtool) and not item and not recipe:
+        if wtool and _RECHECK.search(q):
+            p.followup = "recheck"
+            p.add(wtool, _refetch_args(ws or {}))
+            return p
+        if wtool == "build_gold_plan":               # a plan's follow-ups re-build it with the change asked for
+            args = {k: v for k, v in ((ws or {}).get("args") or {}).items()}
+            changed = False
+            if p.bankroll and re.search(r"\bwhat if\b|\binstead\b|\bif i (?:only )?ha(?:ve|d)\b|\bonly have\b", ql):
+                args["capital"], changed, p.followup = p.bankroll, True, "budget"
+            if _SAFER.search(q):
+                args["risk"], changed, p.followup = "cautious", True, "safer"
+            if _NO_PROF.search(q):
+                args["no_professions"], changed = True, True
+            mm = _MINUTES.search(q)
+            if mm:
+                n, unit = (mm.group(1), mm.group(2)) if mm.group(1) else (mm.group(3), mm.group(4))
+                args["max_minutes_per_day"], changed = int(n) * (60 if unit.lower().startswith("h") else 1), True
+            if _WITH_CHAR.search(q) and not p.bankroll:
+                args.pop("capital", None)                # the selected character's own gold
+                p.followup, changed = "eligible", True
+                p.want_class = next((c for c in _CLASSES if re.search(rf"\b{c}\b", ql)), None)
+                p.add("get_character")
+            if changed:
+                p.add("build_gold_plan", args)
+                if has_character:
+                    p.add("get_character")
+                return p
     if kinds and not item and not recipe:
         prev = kinds[0]
         if _COMPARE_THAT.search(q) or (re.search(r"\bcompare\b", ql) and len(set(mentioned) - {prev}) >= 1):
@@ -171,29 +290,38 @@ def plan(question: str, *, has_character: bool, last: list[dict] | None = None,
             return p
         # a capital plan allocates flips: its follow-ups look at the flips themselves
         ftool = "list_flips" if prev == "capital" else KIND_TOOL[prev] if prev in LISTABLE else "compare_strategies"
+        fargs: dict = {"limit": 10} if ftool != "compare_strategies" else {}
+        if wtool and wtool not in ("capital_plan", "build_gold_plan", "compare_strategies"):
+            ftool, fargs = wtool, _refetch_args(ws or {})       # the same rows: the tool that showed them
         for rx, name in ((_SAFER, "safer"), (_CHEAPER, "cheaper")):
             if rx.search(q):
                 p.followup = name
-                p.add(ftool, {"limit": 10} if ftool != "compare_strategies" else {})
+                p.add(ftool, fargs)
                 return p
         wm = _WITH_CHAR.search(q)
         if wm and not p.bankroll:                    # "can I do this with my mage?": the same rows against the character
             p.followup = "eligible"
             p.want_class = next((c for c in _CLASSES if re.search(rf"\b{c}\b", ql)), None)
             p.add("get_character")
-            p.add(ftool, {"limit": 10} if ftool != "compare_strategies" else {})
+            p.add(ftool, fargs)
             return p
         if p.bankroll and re.search(r"\bwhat if\b|\binstead\b|\bif i ha(ve|d)\b", ql):
             p.followup = "budget"
             p.add("capital_plan", {"bankroll": p.bankroll})
             if has_character:
                 p.add("get_character")
+            if wtool and wtool not in ("capital_plan", "compare_strategies"):
+                p.add(wtool, _refetch_args(ws or {}))           # which of the same rows fit the smaller budget
             return p
 
     # no data for it on Forever (drop rates, respawns, coordinates): say so from the knowledge base, never guess
     if _NO_DATA.search(q):
         p.topic = "no_data"
         p.add("get_strategy_knowledge", {"id": "gathering"})
+        return p
+    # sales estimates and relisting: the knowledge base's data caveat (cancel-and-relist looks like a sale)
+    if re.search(r"\brelist|\bchurn\b|\bcancel(?:led|ling|s)? and re-?(?:list|post)", ql) and not item:
+        p.add("get_strategy_knowledge", {"id": "relisting_churn"})
         return p
     # is a strategy verified on Forever? (the strategy knowledge base)
     if _KNOWLEDGE.search(q) and not item and not recipe:
@@ -203,6 +331,17 @@ def plan(question: str, *, has_character: bool, last: list[dict] | None = None,
               "verified" if re.search(r"\bwhich\b.*\bverified\b|\bverified strateg", ql) else None)
         p.add("get_strategy_knowledge", {"id": sid} if sid else {"status": st} if st else {})
         return p
+
+    # why does an opportunity rank where it does (the opportunity layer's explanation of one row)
+    em = _EXPLAIN.search(ql)
+    if em:
+        target = (em.group("n") or em.group("m") or "").strip(" ?.!")
+        if re.fullmatch(r"(it|that|this|that one|this one|the first one|the top one|the first)", target):
+            rows = (ws or {}).get("rows") or []
+            target = str(rows[0].get("id") or "") if rows and (ws or {}).get("tool") == "get_opportunities" else ""
+        if 2 <= len(target) <= 80:
+            p.add("get_opportunities", {"id": target})
+            return p
 
     # money to put to work
     if p.bankroll and (_CAPITAL_CUE.search(q) or not mentioned):
@@ -249,7 +388,7 @@ def plan(question: str, *, has_character: bool, last: list[dict] | None = None,
         p.add("get_character")
     if re.search(r"\bguides?\b|\byoutube\b|\bvideos?\b", ql):
         p.add("list_gold_guides")
-    if re.search(r"\bopportunit", ql):
+    if re.search(r"\bopportunit", ql) and "get_opportunities" not in {c[0] for c in p.calls}:
         p.add("get_opportunities")
     if re.search(r"\bswing\b", ql):
         p.add("list_swing_trades")
@@ -268,10 +407,11 @@ def plan(question: str, *, has_character: bool, last: list[dict] | None = None,
         p.add("list_flips", {"limit": 5})
     if re.search(r"\bskill\b|\bmy professions?\b|\bwhat can i (craft|make)\b|\blevel (my|up)\b", ql):
         p.add("get_character")
-    if re.search(r"\bcraft|\bprofession|\brecipe|\bmaterial", ql) and not compare:
+    has = {c[0] for c in p.calls}
+    if re.search(r"\bcraft|\bprofession|\brecipe|\bmaterial", ql) and not compare and "list_crafts" not in has:
         p.add("get_character")
         p.add("list_crafts", {"limit": 5})
-    if re.search(r"\bfarm|\bgold per hour\b|\bgph\b|\bgrind|\bgather", ql) and not compare:
+    if re.search(r"\bfarm|\bgold per hour\b|\bgph\b|\bgrind|\bgather", ql) and not compare and "list_farms" not in has:
         p.add("list_farms", {"limit": 5})
         if has_character:
             p.add("get_character")
@@ -290,6 +430,12 @@ def plan(question: str, *, has_character: bool, last: list[dict] | None = None,
 def _newer_intents(ql: str, p: Plan, has_character: bool) -> bool:
     """Signals, events, stock health, disenchants, shuffles, the lists you keep, data gaps. True when any matched."""
     n = len(p.calls)
+    if _HOUSES.search(ql):
+        p.add("get_data_health", {"kind": "houses"})
+        return True
+    if _PIPELINE.search(ql):
+        p.add("get_data_health", {"kind": "pipeline"})
+        return True
     if _GAPS.search(ql):
         p.topic = "gaps"
         p.add("get_character")
@@ -298,6 +444,23 @@ def _newer_intents(ql: str, p: Plan, has_character: bool) -> bool:
         p.add("get_stock_health")
         p.add("get_track_record")
         return True
+    if _JUMPS.search(ql):
+        p.add("get_market_signals", {"kind": "demand_jumps"})
+    if _PRICE_GAPS.search(ql):
+        p.add("get_market_signals", {"kind": "gaps"})
+    if _BREAKS.search(ql):
+        p.add("get_market_signals", {"kind": "breaks"})
+    if _COOLDOWN.search(ql):
+        p.add("list_crafts", {"kind": "cooldown", "limit": 5})
+    elif _CATALOG.search(ql):
+        p.add("list_crafts", {"kind": "catalog", "limit": 5})
+    if _BEST_ACTIONS.search(ql):
+        risk = ("cautious" if re.search(r"\bsafe|\blow[- ]risk\b|\bcautious\b", ql) else
+                "bold" if re.search(r"\baggressive\b|\bhigh[- ]risk\b|\bbold\b", ql) else "balanced")
+        p.add("get_opportunities", {"risk": risk, "limit": 5})
+    if _REALISED.search(ql):
+        sm = re.search(r"\bsession (?:#|no\.? ?)?(\d+)\b", ql)
+        p.add("list_farms", {"session": int(sm.group(1))} if sm else {"limit": 5})
     if _SHORT.search(ql):
         p.add("get_market_signals", {"kind": "shortage"})
     if _DIPS.search(ql):
@@ -344,6 +507,69 @@ def _pct(x: Any) -> str:
     return f"{x:.0%}" if isinstance(x, (int, float)) and not isinstance(x, bool) else "?"
 
 
+def _demand_note(r: dict) -> str:
+    """The sales estimate of a row, in words; with relisting suspected, the adjusted low end to size on."""
+    d = r.get("demand") if isinstance(r.get("demand"), dict) else None
+    if not d:
+        return ""
+    if d.get("churn_suspect"):
+        lo = d.get("sales_adj_lo")
+        return (f"; sales: {d.get('explain')}; relisting suspected: size on about {lo} a day or fewer, not the raw rate"
+                if lo is not None else f"; sales: {d.get('explain')}; relisting suspected: the rate may be overstated")
+    return f"; sales: {d.get('explain')}"
+
+
+_STAGE_MAX = 3
+
+
+def _plan_lines(out: dict, lines: list[str], recs: list[dict]) -> None:
+    """build_gold_plan in words: start, stages with positions and checkpoints, the statement (never a promise)."""
+    if out.get("missing") and not out.get("stages"):
+        lines.append(f"I can't build a gold plan: {out['missing']}.")
+        if out.get("statement"):
+            lines.append(out["statement"][0].upper() + out["statement"][1:] + ".")
+        return
+    if not out.get("stages"):
+        lines.append(str(out.get("statement") or "No plan needed.").capitalize() + ".")
+        return
+    lines.append(f"Gold plan: {format_copper(out.get('start_gold'))} → {format_copper(out.get('target_gold'))} over "
+                 f"{out.get('horizon_days'):g} day(s) ({out.get('capital_basis') or 'your gold'}; speculative: a projection "
+                 "from today's best actions):")
+    prev_ids: list = []
+    for st in out["stages"][:_STAGE_MAX]:
+        cp = st.get("checkpoint") or {}
+        lines.append(f"- Stage {st['stage']} (day {st['from_day']:g}–{st['to_day']:g}), start "
+                     f"{format_copper(st.get('start_gold'))}:")
+        ids = [x.get("id") for x in st.get("positions") or []]
+        same = bool(ids) and ids == prev_ids
+        prev_ids = ids
+        if same:
+            lines.append(f"  - the same positions as stage {st['stage'] - 1}, at the sizes the gold then allows.")
+        for x in ([] if same else (st.get("positions") or [])[:3]):
+            lines.append(f"  - {x.get('name')}: {x.get('units')} of {x.get('of_units')} for "
+                         f"{format_copper(x.get('cost'))}, expected {format_copper(x.get('expected_profit'))} a round, "
+                         f"worse case {format_copper(x.get('worse_profit'))}, every {x.get('days_per_round'):g} day(s)"
+                         + (" (test buy first)" if x.get("test_buy") else "") + f"; {x.get('data_age')}.")
+            if st["stage"] == 1:
+                recs.append(_rec(x.get("kind") or "plan", x.get("id"), x.get("name"), cost=x.get("cost"),
+                                 profit=x.get("expected_profit"), conf=x.get("conf")))
+        if not st.get("positions"):
+            lines.append("  - nothing fits the gold at this stage.")
+        rule = (f"Rule: {st.get('move_on')}." if st["stage"] == 1 or not st.get("positions") else
+                "Same rule: go on at the expected gold, re-plan under the worse case.")
+        lines.append(f"  - Checkpoint day {cp.get('day'):g}: expected {format_copper(cp.get('expected_gold'))}, worse case "
+                     f"{format_copper(cp.get('worse_gold'))}. {rule}")
+    lines.append(str(out.get("statement"))[0].upper() + str(out.get("statement"))[1:] + ".")
+    if out.get("time_constraint"):
+        lines.append(f"Playtime: {out['time_constraint']}.")
+    left = out.get("left_out") or {}
+    if left:
+        lines.append("Left out: " + ", ".join(f"{k} ({v})" for k, v in left.items()) + ".")
+    for n_ in out.get("notes") or []:
+        lines.append(f"Note: {n_}.")
+    lines.append("Assumes each position repeats at today's prices once its gold is back: check it at every checkpoint.")
+
+
 def compose(question: str, outputs: list[tuple[str, dict, Any]], now: int, plan_: Plan,
             last: list[dict] | None = None) -> tuple[str, list[dict]]:
     """The answer from the tool results: (text, the recommendations it made)."""
@@ -361,9 +587,14 @@ def compose(question: str, outputs: list[tuple[str, dict, Any]], now: int, plan_
 
     by = {n: o for n, _, o in outputs}
     fu = plan_.followup
+    _OWN = {"list_flips": ("safer", "cheaper", "eligible"), "list_crafts": ("cheaper",),
+            "compare_strategies": ("cheaper", "safer")}
+    ws_tool = (plan_.ws or {}).get("tool")
     for name, args, out in outputs:
         if err(name, out):
             continue
+        if fu and ws_tool == name and fu not in _OWN.get(name, ()) and name != "build_gold_plan":
+            continue                                 # the working set's follow-up section (below) answers from it
         if name == "get_character":
             if not out.get("selected", True) or "character_id" not in out:
                 names = ", ".join(c["name"] for c in out.get("characters", [])) or "none imported yet"
@@ -438,6 +669,9 @@ def compose(question: str, outputs: list[tuple[str, dict, Any]], now: int, plan_
                                  "sells for now")
             for n_ in notes:
                 lines.append(f"- {n_[0].upper()}{n_[1:]}.")
+            dn = _demand_note(out)
+            if dn:
+                lines.append(f"- Sales{dn[len('; sales'):]}.")
             sig = out.get("signal") or {}
             if sig.get("signal"):
                 lines.append(f"- Signal: {sig['signal']}" + (f" ({sig.get('reason')})" if sig.get("reason") else "") + ".")
@@ -533,6 +767,47 @@ def compose(question: str, outputs: list[tuple[str, dict, Any]], now: int, plan_
                              f"sell in {o.get('horizon_days')} days near {format_copper(o.get('expected_sell'))}, expected profit "
                              f"{format_copper(o.get('expected_profit'))} (estimate), {trust(o, 'observed_at')}{_marks(o)}.")
                 recs.append(_rec("swing", o["item_key"], o.get("name"), cost=o.get("cost"), profit=o.get("expected_profit")))
+        elif name == "get_opportunities" and ("actions" in out or "score_parts" in out or out.get("found") is False):
+            if out.get("found") is False:
+                lines.append(f"I can't find '{out.get('query')}' among the opportunities right now (missing).")
+                continue
+            acts = [out] if "score_parts" in out else (out.get("actions") or [])
+            if "score_parts" not in out:
+                if not acts:
+                    lines.append(f"No action qualifies right now ({out.get('missing')}).")
+                else:
+                    pr = out.get("prefs") or {}
+                    cap = out.get("capital") or {}
+                    lines.append(f"Best actions now (risk {pr.get('risk')}, ranked by risk-adjusted score in "
+                                 f"{out.get('score_unit')}; your gold {format_copper(cap.get('copper'))}: "
+                                 f"{cap.get('basis')}):")
+            for a in acts[:5]:
+                st = a.get("stops") or {}
+                mb, ms = (st.get("max_buy") or {}).get("value"), (st.get("min_sell") or {}).get("value")
+                stop = "; ".join(x for x in (f"stop buying above {format_copper(mb)}" if mb is not None else "",
+                                              f"stop if it sells under {format_copper(ms)}" if ms is not None else "") if x)
+                lines.append(f"- {a.get('name')} ({a.get('kind')}): {a.get('plan')} — expected profit "
+                             f"{format_copper(a.get('profit'))}, worse case {format_copper(a.get('p10'))} (estimates), "
+                             f"{a.get('days')} day(s), confidence {a.get('conf')}, {a.get('data_age')}"
+                             f"{_demand_note(a)}{_marks(a)}.")
+                if a.get("rank_reason"):
+                    lines.append(f"  - Why: {str(a['rank_reason']).rstrip('.')}.")
+                if stop:
+                    lines.append(f"  - Stop conditions: {stop}.")
+                el = a.get("eligibility") or {}
+                if el.get("not_applied") and a is acts[0]:
+                    lines.append(f"  - Not checked: {'; '.join(el['not_applied'][:2])}.")
+                recs.append(_rec("opportunity", a.get("id"), a.get("name"), cost=a.get("cost"), profit=a.get("profit"),
+                                 p10=a.get("p10"), conf=a.get("conf")))
+            if "score_parts" in out:
+                sp = out["score_parts"]
+                lines.append(f"  - Score {sp.get('score')} {sp.get('unit')}: expected {format_copper(sp.get('ev'))}, worse "
+                             f"case {format_copper(sp.get('p10'))}, risk haircut {format_copper(sp.get('risk_haircut'))}, "
+                             f"over {sp.get('t_basis')}, data quality {sp.get('q')}.")
+                if sp.get("unranked"):
+                    lines.append(f"  - Not ranked: {sp['unranked']}.")
+            for x in (out.get("ineligible") or [])[:2]:
+                lines.append(f"- Left out: {x.get('name')} ({'; '.join(x.get('reasons') or [])}).")
         elif name == "get_opportunities":
             rows = out.get("rows") or []
             if not rows:
@@ -609,6 +884,33 @@ def compose(question: str, outputs: list[tuple[str, dict, Any]], now: int, plan_
                 lines.append(f"- No character of yours knows it (needs {out.get('profession')}).")
             recs.append(_rec("recipe", out.get("recipe_id"), out["name"], cost=out.get("material_cost"),
                              profit=out.get("expected_profit"), conf=out.get("confidence")))
+        elif name == "list_crafts" and out.get("kind") in ("cooldown", "catalog"):
+            if out["kind"] == "cooldown":
+                rows = out.get("rows") or []
+                if not rows:
+                    lines.append(f"No cooldown crafts to rank ({out.get('missing') or 'none qualifies'}).")
+                else:
+                    lines.append("Cooldown crafts by profit per 24 h (one craft per cooldown; estimates):")
+            else:
+                rows = (out.get("can_craft") or {}).get("rows") or []
+                need = (out.get("needs_recipe") or {}).get("rows") or []
+                lines.append(f"Whole recipe database scan: {(out.get('can_craft') or {}).get('total')} profitable recipe(s) "
+                             f"you can craft, {(out.get('needs_recipe') or {}).get('total')} that need a recipe "
+                             f"(showing from #{(out.get('offset') or 0) + 1}; estimates)." if not out.get("missing") else
+                             f"Whole recipe database scan: {out['missing']} (missing).")
+                rows = rows + need
+            for r in rows[:5]:
+                per = (f", {format_copper(r['profit_per_24h'])} per 24 h (cooldown {r.get('cooldown_h')} h)"
+                       if r.get("profit_per_24h") is not None else "")
+                prof_ = (f"profit {format_copper(r['profit'])}" if r.get("profit") is not None
+                         else f"profit unknown ({r.get('missing_text') or 'a price is missing'})")
+                lines.append(f"- {r.get('name')} ({r.get('profession')}): materials {format_copper(r.get('material_cost'))}, "
+                             f"{prof_}{per}, {trust(r)}{' — needs the recipe' if r.get('needs_recipe') else ''}"
+                             f"{_demand_note(r)}{_marks(r)}.")
+                for c_ in (r.get("caveats") or [])[:1]:
+                    lines.append(f"  - Caveat: {c_}.")
+                recs.append(_rec("craft", r.get("recipe_id"), r.get("name"), cost=r.get("material_cost"),
+                                 profit=r.get("profit"), conf=r.get("confidence")))
         elif name == "list_crafts":
             best = list(out.get("best") or [])
             if fu == "cheaper":
@@ -630,6 +932,22 @@ def compose(question: str, outputs: list[tuple[str, dict, Any]], now: int, plan_
                 lines.append(f"Note: {out['missing']}.")
             for r in (out.get("incomplete") or [])[:2]:
                 lines.append(f"- {r['name']}: can't be priced (missing material prices).")
+        elif name == "list_farms" and "session" in out or (name == "list_farms" and out.get("found") is False):
+            if out.get("found") is False:
+                lines.append(f"No finished farming session {out.get('query')} (missing: {out.get('missing')}).")
+                continue
+            se = out.get("session") or {}
+            lines.append(f"Session {se.get('session_id')} in {se.get('zone')} ({se.get('hours')} h):")
+            real = out.get("realised_gph_so_far")
+            lines.append(f"- Actually came in: {format_copper(real)}/h so far ({out.get('realised_label')})." if real is not None
+                         else f"- Actually came in: unknown ({out.get('missing')}).")
+            lines.append(f"- Estimate (not money in hand): {format_copper(out.get('estimate_gph'))}/h — "
+                         f"{out.get('estimate_label')}.")
+            if out.get("projected_gph") is not None:
+                lines.append(f"- Projected with what you still hold: {format_copper(out['projected_gph'])}/h (estimate).")
+            elif out.get("projected_reason"):
+                lines.append(f"- No projection: {out['projected_reason']}.")
+            lines.append("Realised and estimated gold per hour are kept apart: never add them up.")
         elif name == "list_farms":
             top = out.get("top") or []
             if top:
@@ -646,6 +964,12 @@ def compose(question: str, outputs: list[tuple[str, dict, Any]], now: int, plan_
             if top and sum(z.get("sessions") or 0 for z in top) < 3 * len(top):
                 lines.append("Drop rates and gold per hour rest on very few sessions: treat them as provisional, "
                              "low-confidence estimates.")
+            ses = [x for x in out.get("sessions") or [] if x.get("realised_gph_so_far") is not None]
+            if ses and re.search(r"\breali[sz]ed\b|\bactually\b", question, re.I):
+                lines.append("Per session, what actually came in vs the estimate (kept apart):")
+                for x in ses[:5]:
+                    lines.append(f"- Session {x['session_id']} ({x.get('zone')}): actually {format_copper(x['realised_gph_so_far'])}/h; "
+                                 f"estimate {format_copper(x.get('estimate_gph'))}/h.")
             if any(z.get("above_your_level") for z in top):
                 lines.append(f"Farms marked above your level were recorded by a higher-level character; at level "
                              f"{out.get('your_level')} they may not be safe or possible.")
@@ -708,12 +1032,13 @@ def compose(question: str, outputs: list[tuple[str, dict, Any]], now: int, plan_
                          if o.get("price_now") else "none listed now" if o.get("out_of_stock") else "no current price")
                 lines.append(f"- Short: {o.get('name') or o['item_key']}: {o.get('listed_now')} listed vs usually "
                              f"{o.get('typical_listed')}, {price}; sales estimate trust {o.get('demand_trust') or 'unknown'}; "
-                             f"{trust(o)}.")
+                             f"{trust(o)}{_demand_note(o)}.")
                 recs.append(_rec("signal", o["item_key"], o.get("name"), price=o.get("price_now"), conf=o.get("confidence")))
             for o in out.get("dips") or []:
                 shown = True
                 lines.append(f"- Dip: {o.get('name') or o['item_key']}: now {format_copper(o.get('price_now'))} vs its "
-                             f"average {format_copper(o.get('usual_price'))} ({_pct(o.get('below_average'))} below); {trust(o)}.")
+                             f"average {format_copper(o.get('usual_price'))} ({_pct(o.get('below_average'))} below); "
+                             f"{trust(o)}{_demand_note(o)}.")
                 recs.append(_rec("signal", o["item_key"], o.get("name"), price=o.get("price_now"), conf=o.get("confidence")))
             for o in out.get("flow") or []:
                 if not o.get("flow_flags"):
@@ -721,7 +1046,32 @@ def compose(question: str, outputs: list[tuple[str, dict, Any]], now: int, plan_
                 shown = True
                 lines.append(f"- Supply flow ({', '.join(o['flow_flags'])}): {o.get('name') or o['item_key']} "
                              f"({o.get('listed_now')} listed now); {trust(o)}.")
-            for k in ("shortage", "dips", "flow"):
+            for o in out.get("demand_jumps") or []:
+                shown = True
+                moved = {"flat": "price not moved yet", "up": "price already up", "down": "price down",
+                         "unknown": "price move unknown"}.get(str(o.get("price_state")), "price move unknown")
+                lines.append(f"- Sales jump (speculative): {o.get('name') or o['item_key']}: about "
+                             f"{o.get('sold_per_day_recent')} a day lately vs {o.get('sold_per_day_before')} before, "
+                             f"{moved}; {trust(o)}{_demand_note(o)}.")
+                recs.append(_rec("signal", o["item_key"], o.get("name"), conf=o.get("confidence")))
+            if out.get("demand_jumps"):
+                lines.append(f"Caveat: {out.get('demand_jumps_caveat')}.")
+            for o in out.get("gaps") or []:
+                shown = True
+                lines.append(f"- Price gap (speculative, {o.get('status')}): {o.get('name') or o['item_key']}: "
+                             f"{o.get('units')} units at about {format_copper(o.get('avg_cost'))} each, next price "
+                             f"{format_copper(o.get('next_price'))}, profit if resold there "
+                             f"{format_copper(o.get('profit_if_resold_at_next'))} (estimate); {trust(o, 'observed_at')}"
+                             f"{_demand_note(o)}.")
+                recs.append(_rec("signal", o["item_key"], o.get("name"), cost=o.get("cost"),
+                                 profit=o.get("profit_if_resold_at_next")))
+            if out.get("gaps"):
+                lines.append("Price gaps are always speculative: the cheap layer may be bought or refilled before you act.")
+            for o in out.get("breaks") or []:
+                shown = True
+                lines.append(f"- Structural break: {o.get('name') or o['item_key']}: {o.get('why')} — not a dip to buy; "
+                             f"{trust(o, 'observed_at')}.")
+            for k in ("shortage", "dips", "flow", "demand_jumps", "gaps", "breaks"):
                 if out.get(f"{k}_missing"):
                     lines.append(f"{out[f'{k}_missing'][0].upper()}{out[f'{k}_missing'][1:]} (missing: nothing to act on).")
             if "flow" in out and not out.get("flow_missing") and not any(o.get("flow_flags") for o in out["flow"]):
@@ -869,6 +1219,25 @@ def compose(question: str, outputs: list[tuple[str, dict, Any]], now: int, plan_
                              f"that price is unverified ({out.get('doubt') or 'from the game files, not confirmed by your client'}).")
                 lines.append("- It cannot support a recommendation: I won't suggest an AH-to-vendor trade on it "
                              "(speculative until your client confirms it).")
+        elif name == "get_data_health":
+            if "houses" in out:
+                hs = out.get("houses") or []
+                if not hs:
+                    lines.append(f"House mapping: {out.get('missing')} (missing).")
+                for h in hs[:8]:
+                    lines.append(f"- {h.get('house')}: {h.get('status')} — {h.get('text')}.")
+                lines.append("I can only read the mapping status: confirming or undoing a mapping is your decision, "
+                             "made in Settings (Blizzard houses), never mine.")
+            else:
+                st = out.get("status")
+                lines.append(f"Shared-data pipeline: {st}" + (" (not everything could be checked: unknown is not healthy)"
+                                                              if st == "unknown" else "") + ".")
+                for r_ in (out.get("reasons") or [])[:4]:
+                    lines.append(f"- {r_}.")
+                if out.get("unknown"):
+                    lines.append(f"- Unknown (missing): {', '.join(out['unknown'][:6])}.")
+        elif name == "build_gold_plan":
+            _plan_lines(out, lines, recs)
         elif name == "ledger_summary":
             if "range" in out:
                 lines.append(f"Last {args.get('days', 7)} days (observed): income {format_copper(out['range']['income'])}, "
@@ -880,13 +1249,27 @@ def compose(question: str, outputs: list[tuple[str, dict, Any]], now: int, plan_
             for g in gs[:5]:
                 lines.append(f"- {g.get('title')} by {g.get('creator')} ({g.get('category')}"
                              f"{', AVOID: exploit/banned' if g.get('status') == 'exploit_banned' else ''}): {g.get('summary') or ''}")
+    ws_answered = False
+    if fu and plan_.ws and outputs:
+        from .workset import followup as ws_followup, rows_of
+        src = next(((n, o) for n, _, o in outputs if n == plan_.ws.get("tool")), None)
+        if src is not None and fu not in _OWN.get(src[0], ()) and src[0] != "build_gold_plan":
+            ch = by.get("get_character") if isinstance(by.get("get_character"), dict) else None
+            extra, shown_rows = ws_followup(fu, plan_.ws, rows_of(*src), bankroll=plan_.bankroll, character=ch)
+            if extra:
+                lines.extend(extra)
+                plan_.ws_rows = shown_rows
+                ws_answered = True
+                for r in shown_rows:
+                    recs.append(_rec(str(r.get("kind")), r.get("id"), r.get("name"), cost=r.get("cost"),
+                                     profit=r.get("profit"), conf=r.get("conf")))
     if not lines:
         lines.append("I answer from your imported data. Ask about an item's price, flips, crafts, farming, or a capital plan.")
     if plan_.topic == "gaps":
         lines.append("Whatever is marked missing above stays missing in my answers: I don't fill gaps with guesses.")
     if "get_character" in by and len(by) == 1 and (by["get_character"] or {}).get("selected", True):
         lines.append("Ask about an item's price, a recipe, flips, crafts, farming, or what to do with an amount of gold.")
-    if fu and last and not recs:
+    if fu and last and not recs and not ws_answered:
         lines.append("(I couldn't match that to your previous answer's suggestions.)")
     lines.append("All profit figures are estimates based on recorded market data, not guarantees.")
     return "\n".join(lines), recs

@@ -29,6 +29,7 @@ from .history import DAY_MS, epoch_day
 from .lifecycle import FIELDS, classify_pair
 import logging
 log = logging.getLogger("goldintel.market.demand")
+_FIELDS_SQL = ", ".join(FIELDS)
 
 DECAY = 0.85                 # per day: half-life ~4 days
 PRIOR_A, PRIOR_B = 0.1, 0.1  # weak prior: about 1 buy a day, worth ~2.4 h of evidence
@@ -187,10 +188,28 @@ def _with_shared_floor(repo: SQLiteRepository, market_id: str, est: dict[str, di
     keys = [k for k, d in est.items() if d is not None]
     if not keys:
         return est
+    sql = ("SELECT item_key, SUM(units) u, COUNT(*) n FROM community_sales WHERE market_id=? AND day>=? AND day<=? "
+           "AND item_key IN (SELECT value FROM json_each(?)) GROUP BY item_key")
+    pf = None
+    if len(keys) == 1 and market_id:
+        # perf (2026-12): one item inside a prefetch scope (the per-item loops) is answered from one read for all
+        # of the scope's items: the same per-item sums (integer units), one statement instead of one per item
+        from .prefetch import get
+        pf = get(repo, market_id, keys[0])
+        if pf is not None and pf.today != today:
+            pf = None
     try:
-        rows = repo.query("SELECT item_key, SUM(units) u, COUNT(*) n FROM community_sales WHERE market_id=? AND day>=? AND day<=? "
-                          "AND item_key IN (SELECT value FROM json_each(?)) GROUP BY item_key",
-                          (market_id, today - days, today, _json.dumps(sorted({k.split('|')[0] for k in keys}))))
+        if pf is not None:
+            memo = pf.__dict__.setdefault("_shared_floor", {})
+            base = keys[0].split('|')[0]
+            hit = memo.get(days)
+            if hit is None or base not in hit[0]:          # first ask, or the scope grew (scope.add): read again
+                ids = {str(k).split('|')[0] for k in pf.keys} | {base}
+                got = repo.query(sql, (market_id, today - days, today, _json.dumps(sorted(ids))))
+                hit = memo[days] = (ids, {r["item_key"]: r for r in got})
+            rows = [hit[1][base]] if base in hit[1] else []
+        else:
+            rows = repo.query(sql, (market_id, today - days, today, _json.dumps(sorted({k.split('|')[0] for k in keys}))))
     except Exception:  # noqa: BLE001 - before migration 13
         return est
     floor = {r["item_key"]: (r["u"] / max(1, days), r["n"]) for r in rows if r["u"]}
@@ -295,7 +314,8 @@ def daily(repo: SQLiteRepository, market_id: str, item_key: str, day_from: int, 
     """Per day, this computer's pairs or the shared data's, whichever covers more of the day."""
     from .prefetch import NOT_COVERED, get
     pf = get(repo, market_id, item_key)
-    rows = pf.demand_daily(item_key, day_from, day_to, ", ".join(FIELDS)) if pf is not None else NOT_COVERED
+    # read-only: _best_per_day builds new rows (no copy of the scope's rows per item: perf)
+    rows = pf.demand_daily(item_key, day_from, day_to, _FIELDS_SQL, copy=False) if pf is not None else NOT_COVERED
     if rows is not NOT_COVERED:
         return _best_per_day(rows)
     rows = repo.query(f"""SELECT day, source, {', '.join(FIELDS)} FROM demand2_daily
@@ -324,7 +344,7 @@ def _best_per_day(rows) -> list[dict]:
         cur = best.get(r["day"])
         key = (r["span_ms"] - r["rough_pairs"] * 3_600_000, r["source"] == "own")
         if cur is None or key > cur["_k"]:
-            best[r["day"]] = {**dict(r), "sales_est": round(r["sales_est"], 2), "_k": key}
+            best[r["day"]] = {**r, "sales_est": round(r["sales_est"], 2), "_k": key}    # a new dict (r is only read)
     return [best[d] for d in sorted(best)]
 
 
@@ -499,12 +519,83 @@ def _posterior(rows: list[dict], today: int):
     return rows, s, a, b
 
 
+_RATE_SQL = ("SELECT item_key, day, source, sales_est, partial, early, events, span_ms, pairs, rough_pairs "
+             "FROM demand2_daily WHERE market_id=? AND day BETWEEN ? AND ? ORDER BY item_key, day, source")
+
+
 def rates_market(repo: SQLiteRepository, market_id: str, now: int, days: int = 14,
                  min_rate: float | None = None) -> dict[str, float]:
     """{item_key: units_per_day} for every item of a house: estimate_market's mean only, without the
     80% range (two Gamma quantiles per item), for callers that only rank items by it (market/impact.py).
     min_rate: leave out the items whose rate is surely below it (the middle estimate never exceeds the
-    posterior mean s*a/b, so those need no quantile: GB-048, most of a house's items)."""
+    posterior mean s*a/b, so those need no quantile: GB-048, most of a house's items).
+
+    Perf (2026-12, P-1): one scan of the house's rows as plain tuples of the nine columns the rate needs, the
+    quiet-item rule applied in Python (the same rule the SQL subquery applied), _best_per_day and _posterior
+    done on the tuples with the same arithmetic in the same order: the same numbers as _rates_market_rows
+    (tests/test_perf_budget.py compares them). Calibrated shared days (a measured near weight below the default)
+    go through the row-dict path."""
+    cal = _calibration_info(repo)
+    if cal.get("shared_factor", 1.0) < 1.0 or getattr(repo, "conn", None) is None:
+        return _rates_market_rows(repo, market_id, now, days, min_rate)
+    today = epoch_day(now)
+    skip_quiet = min_rate is not None and min_rate >= NO_SALE_CEILING
+    cur = repo.conn.cursor()
+    cur.row_factory = None
+    out: dict[str, float] = {}
+    group: list[tuple] = []
+    gkey = None
+    for row in cur.execute(_RATE_SQL, (market_id, today - days, today)):
+        if row[0] != gkey:
+            if group:
+                _rate_into(out, gkey, group, today, skip_quiet, min_rate)
+            gkey, group = row[0], []
+        group.append(row)
+    if group:
+        _rate_into(out, gkey, group, today, skip_quiet, min_rate)
+    return out
+
+
+def _rate_into(out: dict, key, rows: list[tuple], today: int, skip_quiet: bool, min_rate: float | None) -> None:
+    """rates_market for one item's rows (item_key, day, source, sales_est, partial, early, events, span_ms, pairs,
+    rough_pairs), ordered by day and source: _best_per_day + _posterior + _middle on tuples."""
+    if skip_quiet and not any(r[3] > 0 or r[8] == 0 or r[7] < 1_800_000 for r in rows):
+        return
+    best: dict[int, tuple] = {}
+    for r in rows:
+        k = (r[7] - r[9] * 3_600_000, r[2] == "own")
+        cur = best.get(r[1])
+        if cur is None or k > cur[0]:
+            best[r[1]] = (k, r)
+    sel = [best[d][1] for d in sorted(best)]
+    sel = [r for r in sel if r[8] or 0]
+    if not sel:
+        return
+    units = sum(r[4] + r[5] for r in sel)
+    events = sum(r[6] for r in sel)
+    s = max(1.0, units / events) if events else 1.0
+    a, b = PRIOR_A, PRIOR_B
+    last: int | None = None
+    for r in sel:
+        if last is not None:
+            f = DECAY ** (r[1] - last)
+            a, b = a * f, b * f
+        w = 1 - 0.5 * (r[9] / r[8]) if r[8] else 0
+        a += w * round(r[3], 2) / s
+        b += w * r[7] / DAY_MS
+        last = r[1]
+    assert last is not None                            # sel is not empty
+    f = DECAY ** (today - last)
+    a, b = max(a * f, 1e-3), max(b * f, 1e-6)
+    if min_rate is not None and s * a / b < min_rate:
+        return
+    out[key] = round(_middle(s, a, b), 1)
+
+
+def _rates_market_rows(repo: SQLiteRepository, market_id: str, now: int, days: int = 14,
+                       min_rate: float | None = None) -> dict[str, float]:
+    """rates_market on row dicts (the original implementation): calibrated shared days, and the reference the
+    tuple path is tested against."""
     today = epoch_day(now)
     by: dict[str, list] = {}
     # Perf (2026-12): most of a house's items had no sale seen. With min_rate >= NO_SALE_CEILING such an item

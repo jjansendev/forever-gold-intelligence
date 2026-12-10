@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import contextlib
 
-from ..models import exact_row
+from ..models import exact_unit
 
 DAY_MS = 86_400_000
 ENABLED = [True]                  # tests compare every result with and without it
 CHUNK = 500                       # keys per statement (999 bound variables on older SQLite builds)
-_ROW_COLS = ("source", "observed_at", "quantity", "unit_buyout", "stack_buyout", "listing_count", "confidence", "batch_id")
+# the shape of a row repo.observations returns (models.exact_row: stack_buyout read for the exact unit, then dropped)
+_OUT_COLS = ("source", "observed_at", "quantity", "unit_buyout", "listing_count", "confidence", "batch_id")
+_BATCH = _OUT_COLS.index("batch_id")
 PAIR_CHUNK = 400                  # (key, time) pairs per statement
 HISTORY_DAYS = 60                 # HistoryService.summary's window
 DEMAND_DAYS = 14                  # demand.estimate's default window
@@ -85,7 +87,7 @@ class HousePrefetch:
         self._loaded: dict[str, set] = {}          # kind -> keys already read
         self._latest: dict[str, int | None] = {}   # newest observation <= now
         self._newest: dict[str, int | None] = {}   # newest observation, however far ahead
-        self._rows: dict[str, list[dict]] = {}     # the listings of the newest observation
+        self._rows: dict[str, list[tuple]] = {}    # the listings of the newest observation (_OUT_COLS)
         self._n24: dict[str, int] = {}
         self._daily: dict[str, list[tuple]] = {}
         self._ext: dict[str, list[tuple]] = {}
@@ -144,13 +146,18 @@ class HousePrefetch:
             # CROSS JOIN keeps the pairs as the outer loop (else SQLite may scan the whole house: 14 s)
             cur = c.cursor()
             cur.row_factory = None                     # plain tuples: ~2x faster than sqlite3.Row -> dict (perf)
-            for t in cur.execute(
+            rows = self._rows
+            for k, src, at, qty, unit, stack, n, conf, bid in cur.execute(
                     f"""SELECT o.item_key, o.source, o.observed_at, o.quantity, o.unit_buyout, o.stack_buyout,
                                o.listing_count, o.confidence, o.batch_id FROM (VALUES {vals}) v
                         CROSS JOIN auction_observation o ON o.market_id=? AND o.item_key=v.column1 AND o.observed_at=v.column2
                         ORDER BY o.item_key, o.obs_id""", (*flat, m)):
-                d = exact_row(dict(zip(_ROW_COLS, t[1:])))   # the exact unit of a stack total (GI-065)
-                self._rows.setdefault(t[0], []).append(d)
+                # kept as tuples of _OUT_COLS (perf, 2026-12: a dict per row here and another per answer cost ~1 s
+                # on a real house); unit_buyout is the exact unit of a stack total (GI-065, models.exact_row)
+                got = rows.get(k)
+                if got is None:
+                    got = rows[k] = []
+                got.append((src, at, qty, exact_unit(unit, stack, qty), n, conf, bid))
             for k, n in c.execute(
                     f"""SELECT v.column1, (SELECT COUNT(DISTINCT o.observed_at) FROM auction_observation o
                         WHERE o.market_id=? AND o.item_key=v.column1 AND o.observed_at>v.column2-? AND o.observed_at<=v.column2)
@@ -180,7 +187,7 @@ class HousePrefetch:
         t = self._latest.get(key)
         if t is None or since != t or until != t + 1:
             return NOT_COVERED
-        return [dict(r) for r in self._rows.get(key, [])]
+        return [dict(zip(_OUT_COLS, r)) for r in self._rows.get(key, ())]
 
     def snapshots_24h(self, key: str, until: int):
         self._ensure_rows(key)
@@ -211,7 +218,7 @@ class HousePrefetch:
         assert self._batch_by_id is not None and self._batches is not None
         first = None
         for r in self._rows.get(key, []):            # the first of its rows whose batch is on record
-            b = self._batch_by_id.get(r["batch_id"])
+            b = self._batch_by_id.get(r[_BATCH])
             if b is None:
                 return NOT_COVERED                   # a batch of another house: let the database answer
             first = b
@@ -251,8 +258,9 @@ class HousePrefetch:
                 self._ext.setdefault(r[0], []).append((r[1], r[2]))
         return self._ext.get(key, [])
 
-    def demand_daily(self, key: str, day_from: int, day_to: int, fields: str):
-        """demand2_daily rows of demand.daily (dicts, the same order), or NOT_COVERED."""
+    def demand_daily(self, key: str, day_from: int, day_to: int, fields: str, copy: bool = True):
+        """demand2_daily rows of demand.daily (dicts, the same order), or NOT_COVERED. copy=False hands out the
+        stored dicts themselves, for a caller that only reads them (demand.daily: _best_per_day makes new rows)."""
         if (day_from, day_to) != (self.today - DEMAND_DAYS, self.today):
             return NOT_COVERED
         todo = self._todo("demand", key)
@@ -263,7 +271,8 @@ class HousePrefetch:
                     (self.market_id, *ch, day_from, day_to)):
                 d = dict(r)
                 self._demand.setdefault(d.pop("item_key"), []).append(d)
-        return [dict(r) for r in self._demand.get(key, [])]
+        rows = self._demand.get(key, [])
+        return [dict(r) for r in rows] if copy else rows
 
     def share_row(self, key: str):
         """{key: demand_share row} or {} (calibration.share_rows for one key)."""

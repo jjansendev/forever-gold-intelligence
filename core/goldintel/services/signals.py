@@ -17,14 +17,24 @@ class SignalsMixin(ServicesPart):
         """Trust fields on Intel signal rows (P3-03): the item's price quote (conf, age, basis, flags) and
         `estimate` (a signal is a projection), `rough` where the signal's own data is rough. Rows past
         SIGNAL_TRUST_ROWS get `estimate` alone (the UI then says "Unrated")."""
-        tm = TrustModel(self.repo, self.h, market_id, self.clock())
-        for i, x in enumerate(rows):
-            if i < self.SIGNAL_TRUST_ROWS:
-                t = tm.sell_price(x["item_key"]).fields()
-                t["flags"] = t["flags"] + ["estimate"] + (["rough"] if rough(x) else [])
-                x.update(t)
-            else:
-                x.update(conf=None, age=None, basis=None, flags=list(x.get("flags") or []) + ["estimate"])
+        now = self.clock()
+        tm = TrustModel(self.repo, self.h, market_id, now)
+        with self._trust_scope(market_id, rows, now):
+            for i, x in enumerate(rows):
+                if i < self.SIGNAL_TRUST_ROWS:
+                    t = tm.sell_price(x["item_key"]).fields()
+                    t["flags"] = t["flags"] + ["estimate"] + (["rough"] if rough(x) else [])
+                    x.update(t)
+                else:
+                    x.update(conf=None, age=None, basis=None, flags=list(x.get("flags") or []) + ["estimate"])
+
+    def _trust_scope(self, market_id: str, rows: list[dict], now: int):
+        """A prefetch scope (market/prefetch.py) over the rows that get trust fields: their item analyses read in a
+        few bulk statements instead of ~9 per item (perf, 2026-12: /api/signals/flow ran ~900 statements on a
+        120-item house). The same answers: the scope serves the rows the per-item queries would read."""
+        from ..market.prefetch import scope
+        keys = list(dict.fromkeys(str(x["item_key"]) for x in rows[:self.SIGNAL_TRUST_ROWS]))
+        return scope(self.repo, market_id, keys, now)
 
     @shared                                   # GB-050: 1.5 s warm, it wasn't kept
     def signals_shortage(self, market_id: str) -> dict:
@@ -36,6 +46,7 @@ class SignalsMixin(ServicesPart):
         self._signal_trust(market_id, out["items"], lambda x: x.get("demand_trust") in ("rough", "poor"))
         return out
 
+    @shared                                   # perf (2026-12): 1.6 s warm on a real house, it wasn't kept
     def signals_flow(self, market_id: str, flag: str | None = None, days: int = 3) -> dict:
         from ..market.flow import summary
         out = summary(self.repo, market_id, self.clock(), days=days, flag=flag)
@@ -43,16 +54,19 @@ class SignalsMixin(ServicesPart):
         for x in out["items"]:
             x["name"] = nm.get(x["item_key"])
             x["flow_flags"] = list(x.get("flags") or [])       # dump / supply building / draining
-        tm = TrustModel(self.repo, self.h, market_id, self.clock())
-        for i, x in enumerate(out["items"]):                    # `flags` stays the flow flags (the UI reads both)
-            if i < self.SIGNAL_TRUST_ROWS:
-                q = tm.sell_price(x["item_key"])
-                x.update(quote=q.to_dict(), conf=q.confidence, age=q.age_s, basis=q.basis,
-                         trust_flags=list(q.flags) + ["estimate"] + (["rough"] if (x.get("pairs") or 0) < 3 else []))
-            else:
-                x.update(conf=None, age=None, basis=None, trust_flags=["estimate"])
+        now = self.clock()
+        tm = TrustModel(self.repo, self.h, market_id, now)
+        with self._trust_scope(market_id, out["items"], now):
+            for i, x in enumerate(out["items"]):                # `flags` stays the flow flags (the UI reads both)
+                if i < self.SIGNAL_TRUST_ROWS:
+                    q = tm.sell_price(x["item_key"])
+                    x.update(quote=q.to_dict(), conf=q.confidence, age=q.age_s, basis=q.basis,
+                             trust_flags=list(q.flags) + ["estimate"] + (["rough"] if (x.get("pairs") or 0) < 3 else []))
+                else:
+                    x.update(conf=None, age=None, basis=None, trust_flags=["estimate"])
         return out
 
+    @shared                                   # perf (2026-12): the page and the advisor share it
     def signals_dips(self, market_id: str, include_declining: bool = False) -> dict:
         from ..market.watch import dips
         cut = cut_rate(self.house_type(market_id))
@@ -87,7 +101,13 @@ class SignalsMixin(ServicesPart):
                      min_profit=max(0, int(min_profit or 0)))
         rows = out["items"] + out["unconfirmed"]
         nm = self.names({x["item_key"] for x in rows})
-        tm = TrustModel(self.repo, self.h, market_id, self.clock())
+        now = self.clock()
+        tm = TrustModel(self.repo, self.h, market_id, now)
+        with self._trust_scope(market_id, rows, now):
+            self._gap_trust(tm, rows, nm)
+        return out
+
+    def _gap_trust(self, tm, rows: list[dict], nm: dict) -> None:
         for i, x in enumerate(rows):
             x["name"] = nm.get(x["item_key"])
             extra = ["estimate", "speculative"] + ([] if x["persistent"] else ["provisional"])
@@ -99,7 +119,6 @@ class SignalsMixin(ServicesPart):
                 x.update(t)
             else:
                 x.update(conf=None, age=None, basis=None, flags=extra)
-        return out
 
     def item_signals(self, market_id: str, item_key: str) -> dict:
         """Item page: supply in/out, borrowed-strength price and demand, and what selling more costs."""

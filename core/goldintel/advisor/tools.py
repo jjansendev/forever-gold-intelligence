@@ -181,6 +181,38 @@ def _slim(r: dict, keys: tuple[str, ...]) -> dict:
     return {k: r[k] for k in keys if k in r}
 
 
+def slim_demand(d: dict | None) -> dict | None:
+    """A sales estimate as the advisor shows it: the rate, its 80% range and trust, demand.explain's sentence and
+    the caveat codes. When relisting is suspected (cancel-and-relist looks like a sale in Blizzard's data) it says
+    so and `size_on_per_day` is the adjusted low end (sales_adj_lo): size on that, never on the raw rate."""
+    if not d:
+        return None
+    from ..market import demand as dm
+    if "caveats" not in d:
+        d = dm.annotate(dict(d)) or d
+    out: dict = {"per_day": d.get("units_per_day"), "range80": d.get("range80"), "trust": d.get("trust") or d.get("label"),
+                 "explain": dm.explain(d), "caveats": [c["code"] for c in d.get("caveats") or []] or None}
+    if d.get("churn_suspect"):
+        out.update(churn_suspect=True, caveat="relisting suspected: part of these 'sales' may be cancel-and-relist",
+                   sales_adj=d.get("sales_adj"), sales_adj_lo=d.get("sales_adj_lo"),
+                   size_on_per_day=d.get("sales_adj_lo"))
+    else:
+        out["size_on_per_day"] = dm.sizing(d)
+    return out
+
+
+_STOP_KEYS = {"max_buy": ("value", "now", "basis"), "min_sell": ("value", "now", "notes", "basis"),
+              "expires": ("value", "expired", "basis"), "queue": ("value", "basis")}
+
+
+def _stops(st: dict | None) -> dict:
+    st = st or {}
+    out = {k: _slim(st[k], keys) for k, keys in _STOP_KEYS.items() if isinstance(st.get(k), dict)}
+    if st.get("unknown"):
+        out["unknown"] = st["unknown"]
+    return out
+
+
 def build_tools(svc, market_id: str | None, character_id: int | None, profile: str) -> dict[str, Tool]:
     prof = PROFILES.get(profile, PROFILES["balanced"])
     m = market_id or svc.default_market()
@@ -212,6 +244,28 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
             row["over_capital_limit"] = True
         return row
 
+    def demand_of(key: Any) -> dict | None:
+        """The sales estimate of one item at this house, as slim_demand shows it (memoised per turn)."""
+        if key is None or not m:
+            return None
+        k = str(key)
+        dm_memo = memo.setdefault("demand", {})
+        if k not in dm_memo:
+            from ..market import demand as dm
+            try:
+                dm_memo[k] = slim_demand(dm.estimate(svc.repo, m, k, now))
+            except Exception:  # noqa: BLE001 - no demand tables: unknown, never zero
+                dm_memo[k] = None
+        return dm_memo[k]
+
+    def with_demand(row: dict, key: Any) -> dict:
+        d = demand_of(key)
+        if d is not None:
+            row["demand"] = d
+            if d.get("churn_suspect"):
+                speculative(row)                     # a rate that may be relisting supports no recommendation
+        return row
+
     def resolve_item(item: str) -> tuple[str | None, str | None]:
         mk = need_market()
         if re.fullmatch(r"\d{1,10}(:[\w:]+)?", item):
@@ -239,7 +293,7 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
                "source": a["source"], "median_30d": a["hist_median_30d"],
                "avg_30d": a["hist_avg_30d"], "days_of_history": a["days_of_history"], "trends": a["trends"],
                "volatility_30d": a["volatility_30d"], "units_listed": a["units"],
-               "demand_estimate": a["demand"], "flags": [f.get("code") if isinstance(f, dict) else f for f in a["flags"]],
+               "demand": slim_demand(a["demand"]), "flags": [f.get("code") if isinstance(f, dict) else f for f in a["flags"]],
                "flag_details": [f.get("detail") for f in a["flags"] if isinstance(f, dict)], "signal": d["signal"]}
         conf = a["confidence"].get("score") if isinstance(a["confidence"], dict) else a["confidence"]
         out.update(trust(now, observed_at=a["observed_at"], conf=conf, basis=sq.get("basis") or a["source"],
@@ -319,8 +373,60 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
             out["missing"] = "no swing trade passes the filters right now (see skipped)"
         return out
 
-    def get_opportunities(kind: str | None = None, limit: int = 5):
+    def act_row(r: dict) -> dict:
+        """One opportunity-layer row: its numbers, why it ranks where it does, its stop conditions."""
+        o = r.get("opp") or {}
+        out = _slim(r, ("id", "kind", "name", "plan", "qty", "cost", "profit", "p10", "days", "gpd", "conf", "score",
+                        "score_rank", "profession", "recipe_id", "funding"))
+        out["rank_reason"] = o.get("rank_reason")
+        out["stops"] = _stops(r.get("stops"))
+        el = r.get("eligibility") or {}
+        out["eligibility"] = {k: el.get(k) for k in ("ok", "reasons", "not_applied") if el.get(k) not in (None, [])}
+        out.update(trust(now, observed_at=o.get("observed_at"), age_s=o.get("age_s"), conf=r.get("conf"),
+                         basis="Opportunities board (opportunity layer)", flags=o.get("flags")))
+        if r.get("kind") in ("swing", "disenchant"):
+            speculative(out)
+        sell = next((x.get("item_key") for x in o.get("items") or [] if x.get("role") == "sell"), None)
+        return eligibility(with_demand(out, sell), r.get("cost"))
+
+    def best_actions(kind, limit, risk, objective, capital, id):  # noqa: A002
         from ..services import opportunities as opp
+        mk = need_market()
+        if id:
+            b = opp.build(svc, mk, layer=True, rank="score", risk=risk, objective=objective, capital=capital)
+            rows = b["rows"] + list(b.get("needs_recipe") or [])
+            q = id.lower()
+            hit = next((r for r in rows if r["id"].lower() == q), None) or \
+                next((r for r in rows if q in (r.get("name") or "").lower() or q in r["id"].lower()), None)
+            if hit is None:
+                return {"found": False, "query": id, "missing": f"no opportunity '{id}' on the board right now"}
+            out = act_row(hit)
+            sp = hit.get("score_parts") or {}
+            out["score_parts"] = _slim(sp, ("objective", "unit", "risk", "ev", "p10", "risk_haircut", "ce", "t",
+                                            "t_basis", "conf", "delivered_basis", "q", "score", "unranked"))
+            out["opportunity_cost"] = hit.get("opportunity_cost")
+            if hit.get("needs_recipe") or "score_if_learned" in hit:
+                out["score_if_learned"] = hit.get("score_if_learned")
+            out["prefs"] = _slim(b.get("prefs") or {}, ("risk", "objective", "max_days", "min_conf"))
+            out["capital"] = b.get("capital")
+            return out
+        b = opp.best_actions(svc, mk, n=limit if not kind else 50, risk=risk, objective=objective, capital=capital)
+        acts = [a for a in b["actions"] if not kind or a.get("kind") == kind][:limit]
+        out = {"actions": [act_row(a) for a in acts], "eligible": b.get("eligible"), "score_unit": b.get("score_unit"),
+               "prefs": _slim(b.get("prefs") or {}, ("risk", "objective", "max_days", "min_conf")),
+               "capital": b.get("capital"),
+               "ineligible": [_slim(x, ("kind", "name", "cost", "profit", "reasons")) for x in (b.get("ineligible") or [])[:5]],
+               "needs_recipe": len(b.get("needs_recipe") or []), "errors": b.get("errors") or None,
+               "measure": "score = risk-adjusted expected profit per unit of time x data quality; p10 = a worse case"}
+        if not acts:
+            out["missing"] = b.get("empty_reason") or "no eligible opportunity right now"
+        return out
+
+    def get_opportunities(kind: str | None = None, limit: int = 5, risk: str | None = None,
+                          objective: str | None = None, capital: int | None = None, id: str | None = None):  # noqa: A002
+        from ..services import opportunities as opp
+        if id or risk or objective or capital is not None:
+            return best_actions(kind, limit, risk, objective, capital, id)
         mk = need_market()
         board = opp.load(svc.repo, mk)
         if not board or board.get("data_key") != opp.data_key(svc.repo):
@@ -340,7 +446,7 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
         scan = svc.newest_snapshot_at(mk) if hasattr(svc, "newest_snapshot_at") else None
         out_rows = []
         for r in rows[:limit]:
-            o = _slim(r, ("kind", "label", "name", "plan", "qty", "cost", "profit", "roi", "gpd", "days", "conf", "p10",
+            o = _slim(r, ("id", "kind", "label", "name", "plan", "qty", "cost", "profit", "roi", "gpd", "days", "conf", "p10",
                           "buy_at", "sell_at", "profession", "recipe_id"))
             o.update(trust(now, observed_at=r.get("observed_at") or scan, conf=r.get("conf"), basis="Opportunities board"))
             if r.get("kind") in ("swing", "disenchant"):          # a forecast / yields unconfirmed on Forever
@@ -387,7 +493,48 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
         return out
 
     # ── crafting ────────────────────────────────────────────────────────────────────────────────────
-    def list_crafts(limit: int = 5):
+    def craft_scan(kind: str, limit: int, offset: int, profession: str | None):
+        """Cooldown crafts (Services.cooldown_crafts) or the whole-catalogue scan (Services.catalog_scan, paged)."""
+        mk = need_market()
+        keys = ("recipe_id", "name", "profession", "material_cost", "net_revenue", "profit", "roi", "known", "known_by",
+                "needs_recipe", "caveats", "missing_text", "est_days_to_sell", "conf", "age", "basis", "flags",
+                "data_as_of", "confidence", "thin_market", "suspect_margin", "gear")
+
+        def row(r: dict, out_item: Any) -> dict:
+            o = _slim(r, keys)
+            if kind == "cooldown":
+                o.update(cooldown_h=r.get("cooldown_h"), profit_per_24h=r.get("profit_per_24h"))
+            o = eligibility(_add_trust(o, now), r.get("material_cost"))
+            if r.get("needs_recipe"):
+                o["needs_recipe"] = True
+            if (r.get("suspect_margin") or r.get("thin_market") or r.get("caveats") or r.get("profit") is None
+                    or r.get("complete") is False):
+                speculative(o)
+            return with_demand(o, out_item)
+        if kind == "cooldown":
+            d = svc.cooldown_crafts(mk)
+            rows = [r for r in d["rows"] if not profession or r.get("profession") == profession]
+            sel = rows[offset:offset + limit]
+            out: dict[str, Any] = {"kind": "cooldown", "rows": [row(r, (r.get("output") or {}).get("item_id")) for r in sel],
+                                   "total": len(rows), "counts": d.get("counts"), "notes": d.get("notes"),
+                                   "basis": d.get("basis"), "cut_rate": d.get("cut_rate")}
+            if not d["rows"]:
+                out["missing"] = ("no recipe with a cooldown of 1 h or more in the recipe database at this house "
+                                  "(the shared recipe database may not be imported)")
+            return out
+        d = svc.catalog_scan(mk, limit=limit, offset=offset, profession=profession)
+        out = {"kind": "catalog", "offset": offset, "basis": d.get("basis"), "filtered": d.get("filtered"),
+               "professions": d.get("professions"), "cut_rate": d.get("cut_rate")}
+        for part in ("can_craft", "needs_recipe"):
+            pg = d.get(part) or {}
+            out[part] = {"total": pg.get("total"), "rows": [row(r, r.get("output_item")) for r in pg.get("rows") or []]}
+        if not (out["can_craft"]["total"] or out["needs_recipe"]["total"]):
+            out["missing"] = "no profitable, fully priced recipe in the catalogue scan right now"
+        return out
+
+    def list_crafts(limit: int = 5, kind: str | None = None, offset: int = 0, profession: str | None = None):
+        if kind in ("cooldown", "catalog"):
+            return craft_scan(kind, limit, offset, profession)
         c = svc.crafting(need_market(), character_id=character_id)
         keys = ("recipe_id", "name", "profession", "material_cost", "net_revenue", "profit", "roi", "data_as_of",
                 "confidence", "est_days_to_sell", "basis", "age", "flags", "conf")
@@ -468,7 +615,31 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
         return out
 
     # ── farming, character, money ───────────────────────────────────────────────────────────────────
-    def list_farms(limit: int = 5):
+    def farm_session(session: int):
+        mk = need_market()
+        try:
+            r = svc.farming_realised(mk, session)
+        except ValueError as e:
+            return {"found": False, "query": session, "missing": str(e)}
+        s_ = r["session"]
+        g = r["gph"]
+        out = {"session": _slim(s_, ("session_id", "zone", "hours", "coin", "units_looted", "units_sold", "ah_sales",
+                                     "vendor_sales", "consumables", "unsold_units", "unknown_units", "realized_total")),
+               "estimate_gph": g.get("gph_theoretical"), "estimate_label": g.get("theoretical_label"),
+               "realised_gph_so_far": g.get("gph_realised_so_far"), "realised_label": g.get("realised_label"),
+               "realised_status": g.get("realised_status"), "realised_note": g.get("realised_note"),
+               "projected_gph": g.get("gph_realised_projected"), "projected_reason": g.get("projected_reason"),
+               "sold_share": g.get("sold_share"), "match_confidence": g.get("confidence_label"),
+               "sales": [_slim(a, ("name", "units", "proceeds", "rule")) for a in r.get("sales") or []][:5],
+               "items": [_slim(i, ("name", "looted", "sold", "unsold", "proceeds")) for i in r.get("items") or []][:5],
+               "note": "realised = what actually came in; estimate = loot at today's prices: never add them up"}
+        if g.get("gph_realised_so_far") is None:
+            out["missing"] = g.get("realised_note") or "no realised income recorded for this session"
+        return out
+
+    def list_farms(limit: int = 5, session: int | None = None):
+        if session is not None:
+            return farm_session(session)
         f = svc.farming(need_market())
         ch = char()
         lvl = ch.get("level") if ch else None
@@ -480,7 +651,11 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
                 r["above_your_level"] = True
                 r["recorded_at_level"] = min(levels)
             rows.append(r)
-        out = {"top": rows, "note": f["rankings"]["note"], "sessions_recorded": len(f["sessions"]),
+        sess = [{"session_id": x.get("session_id"), "zone": x.get("zone"),
+                 "estimate_gph": (x.get("gph") or {}).get("gph_theoretical"),
+                 "realised_gph_so_far": (x.get("gph") or {}).get("gph_realised_so_far"),
+                 "realised_status": (x.get("gph") or {}).get("realised_status")} for x in f["sessions"][:limit]]
+        out = {"top": rows, "note": f["rankings"]["note"], "sessions_recorded": len(f["sessions"]), "sessions": sess,
                "basis": "estimate: recorded sessions, loot valued at today's prices after the AH cut; "
                         "realized_gph = coin + your matched AH sales + vendor sales during the session - consumables (actual)"}
         if ch is not None:
@@ -667,6 +842,7 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
             for r in rows:                           # low supply alone is no shortage: it needs proven sales
                 if r.get("demand_trust") in ("rough", "poor", None):
                     speculative(r)
+                with_demand(r, r.get("item_key"))
             out["shortage"] = rows
             if not rows:
                 out["shortage_missing"] = "no item is short right now by the shortage watch (low supply AND proven sales)"
@@ -676,7 +852,11 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
                                                    "rebound_margin_after_cut", "sold_per_day", "demand_trust", "days",
                                                    "conf", "age", "basis", "flags")), "usual_price": x.get("average")},
                                       now) for x in d["items"][:limit]]
+            for r in out["dips"]:
+                with_demand(r, r.get("item_key"))
             out["dips_left_out_declining"] = d.get("excluded_declining")
+            if d.get("excluded_breaks"):
+                out["dips_left_out_breaks"] = d["excluded_breaks"]
             if d.get("rough"):
                 out["dips_note"] = "short history: the dips are rough"
             if not out["dips"]:
@@ -694,6 +874,41 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
             out["flow_counts"] = d.get("counts")
             if not rows:
                 out["flow_missing"] = "no supply flow measured (it needs consecutive snapshots of this house)"
+        if kind == "demand_jumps":
+            d = svc.signals_demand_jumps(mk)
+            rows = []
+            for x in d["items"][:limit]:
+                r = _add_trust(_slim(x, ("item_key", "name", "sold_per_day_recent", "sold_per_day_before", "ratio",
+                                         "price_recent", "price_before", "price_change", "price_state", "units_listed",
+                                         "demand_trust", "conf", "age", "basis", "flags")), now)
+                rows.append(with_demand(speculative(r), x["item_key"]))     # a sales signal is not a price forecast
+            out["demand_jumps"] = rows
+            out["demand_jumps_caveat"] = d.get("caveat")
+            out["demand_jumps_basis"] = d.get("basis")
+            if not rows:
+                out["demand_jumps_missing"] = "no item's estimated sales rate jumped (" + str(d.get("basis"))[:120] + ")"
+        if kind == "gaps":
+            d = svc.signals_gaps(mk)
+            rows = []
+            for x in (d["items"] + d["unconfirmed"])[:limit]:
+                r = _add_trust(_slim(x, ("item_key", "name", "units", "avg_cost", "cost", "next_price", "jump",
+                                         "profit_if_resold_at_next", "median", "status", "days_of_sales",
+                                         "demand_trust", "conf", "age", "basis", "flags", "observed_at")), now)
+                rows.append(with_demand(speculative(r), x["item_key"]))     # always speculative (market/gaps.py)
+            out["gaps"] = rows
+            out["gaps_label"] = d.get("label")
+            if not rows:
+                out["gaps_missing"] = "no price-gap layer right now (" + ", ".join(
+                    f"{k} {v}" for k, v in (d.get("skipped") or {}).items()) + ")"
+        if kind == "breaks":
+            d = svc.signals_dips(mk)
+            rows = [_add_trust(_slim(x, ("item_key", "name", "price_now", "prior_median", "fall", "units_now",
+                                         "usual_units", "supply_vs_usual", "why", "conf", "age", "basis", "flags",
+                                         "observed_at")), now) for x in (d.get("breaks") or [])[:limit]]
+            out["breaks"] = [speculative(r) for r in rows]
+            out["breaks_basis"] = d.get("breaks_basis")
+            if not rows:
+                out["breaks_missing"] = "no structural break (price halved with 3x the usual supply) right now"
         return out
 
     def get_listing_depth(item: str):
@@ -950,11 +1165,59 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
                          "risks": s["risks"], "data_required": s["data_required"], "capital": s["capital"],
                          "professions": s["professions"], "last_verified": s["last_verified"],
                          "verified_by": s["verified_by"], "tool": kb.DETECTOR_TOOL.get(s["detector"] or ""),
-                         "sources": [f"{x['url']} (accessed {x['accessed']})" for x in s["sources"]]})
+                         "sources": [kb.source_text(x) for x in s["sources"]]})
         out = {**base, "strategies": rows, "count": len(rows)}
         if not rows:
             out["missing"] = "no strategy matches that filter"
         return out
+
+    def get_data_health(kind: str = "pipeline"):
+        """Read-only reports: the shared-data pipeline (sources/pipeline_health) or the Blizzard house mapping
+        (sources/house_match.houses). The advisor never confirms or undoes a mapping."""
+        if kind == "houses":
+            from ..sources import house_match
+            hs = house_match.houses(svc.repo, now)
+            rows = [_slim(h, ("house", "status", "market", "candidate", "runner_up", "faction", "disputed", "text"))
+                    for h in hs[:20]]
+            out: dict[str, Any] = {"houses": rows, "read_only": True,
+                                   "note": "read only: the advisor cannot confirm or undo a mapping; that is your decision "
+                                           "(Settings, Blizzard houses)"}
+            if not rows:
+                out["missing"] = "no Blizzard house is recorded yet (the shared data repo lists none, or it was never synced)"
+            return out
+        from ..sources import pipeline_health
+        h = pipeline_health.health(svc.repo, now)
+        out = {"status": h.get("status"), "reasons": (h.get("reasons") or [])[:6], "unknown": h.get("unknown") or None,
+               "sync": _slim(h.get("sync") or {}, ("state", "at", "error")),
+               "freshness": _slim(h.get("freshness") or {}, ("state", "newest_snapshot_at")),
+               "import": (h.get("import") or {}).get("state"),
+               "parity": (h.get("parity") or {}).get("demand_classifier"),
+               "note": "unknown is never healthy: a check without an answer is reported as unknown"}
+        if h.get("status") in ("unknown", "off"):
+            out["missing"] = "; ".join((h.get("reasons") or [])[:3]) or "the pipeline's state is unknown"
+        return out
+
+    def build_gold_plan(target: int, days: int | None = None, capital: int | None = None,
+                        no_professions: bool = False, max_minutes_per_day: int | None = None, risk: str | None = None):
+        from ..planning import build_gold_plan as plan
+        mk = need_market()
+        basis = None
+        if capital is None:
+            c = char()
+            if c is not None and c.get("gold") is not None:
+                capital, basis = int(c["gold"]), f"{c['name']}'s gold"
+        p = plan(svc, mk, int(target), days, {"capital": capital, "no_professions": no_professions,
+                                             "max_minutes_per_day": max_minutes_per_day, "risk": risk or "balanced"})
+        if basis and p.get("capital_basis") == "the gold you entered":
+            p["capital_basis"] = basis
+        p.pop("constraints", None)
+        p["constraints"] = {k: v for k, v in (("no_professions", no_professions), ("max_minutes_per_day", max_minutes_per_day),
+                                              ("risk", risk)) if v}
+        for st in p.get("stages") or []:
+            for x in st.get("positions") or []:
+                x.update(trust(now, observed_at=x.pop("observed_at", None), conf=x.get("conf"), basis="best actions row"))
+                x.pop("evidence", None)
+        return p
 
     tools = (
         Tool("get_item_market", "Current price, 30-day median/average, trend, volatility, listings and signal for one "
@@ -969,20 +1232,26 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
              "house's cut; with each scan's age.", {"limit": LIMIT}, list_cross_ah_flips),
         Tool("list_vendor_flips", "Vendor -> AH and AH -> vendor flips.", {"limit": LIMIT}, list_vendor_flips),
         Tool("list_swing_trades", "Buy now, sell in a few days (forecast-checked).", {"limit": LIMIT}, list_swing_trades),
-        Tool("get_opportunities", "The Opportunities board: every strategy ranked by gold per day (gpd), with a "
-             "worse-case profit (p10).",
+        Tool("get_opportunities", "Opportunities by gold/day (p10 = worse case). risk/objective/capital: best "
+             "actions by score, gates, stops; id: explain one.",
              {"kind": {"type": "string", "enum": ["flip", "cross", "craft", "disenchant", "vendor_ah", "ah_vendor",
-                                                  "swing", "shuffle"]}, "limit": LIMIT}, get_opportunities),
-        Tool("compare_strategies", "One table across flips, Neutral/faction, crafts, farming and vendor flips: profit, "
-             "gold/hour where recorded, capital, requirements, risk, confidence, freshness.",
+                                                  "swing", "shuffle"]}, "limit": LIMIT,
+              "risk": {"type": "string", "enum": ["bold", "balanced", "cautious"]},
+              "objective": {"type": "string", "enum": ["gold_per_day", "capital", "time"]},
+              "capital": {"type": "integer", "minimum": 0}, "id": ITEM}, get_opportunities),
+        Tool("compare_strategies", "One table across flips, Neutral/faction, crafts, farming, vendor flips: profit, "
+             "gold/hour, capital, requirements, risk, confidence, age.",
              {"kinds": {"type": "array", "items": {"type": "string", "enum": list(COMPARE_KINDS)}},
               "per_kind": {"type": "integer", "minimum": 1, "maximum": 5}}, compare_strategies),
-        Tool("list_crafts", "Most profitable crafts the selected character knows; undervalued materials.",
-             {"limit": LIMIT}, list_crafts),
+        Tool("list_crafts", "Crafts: best the character knows; cooldown (profit/24h); catalog (whole recipe "
+             "database, paged by offset).",
+             {"limit": LIMIT, "kind": {"type": "string", "enum": ["best", "cooldown", "catalog"]},
+              "offset": {"type": "integer", "minimum": 0}, "profession": ITEM}, list_crafts),
         Tool("get_recipe", "One recipe: materials with prices, cost, output value after the cut, profit, and whether "
              "the selected character knows it.", {"recipe": ITEM}, get_recipe, ["recipe"]),
-        Tool("list_farms", "Farming zones by gold/hour from your recorded sessions (an ESTIMATE; realized_gph is what "
-             "actually came in).", {"limit": LIMIT}, list_farms),
+        Tool("list_farms", "Farming zones by gold/hour from your sessions (ESTIMATE; realized_gph = what came "
+             "in); session: one session's realised income.",
+             {"limit": LIMIT, "session": {"type": "integer", "minimum": 1, "maximum": 10**9}}, list_farms),
         Tool("list_gold_guides", "Gold-making guides by WoW: Forever creators; claims unverified; status "
              "'exploit_banned' means avoid.",
              {"topic": {"type": "string", "enum": ["farming", "dungeon", "gathering", "fishing", "crafting", "flipping",
@@ -1001,9 +1270,10 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
         Tool("capital_plan", "Split a bankroll (copper) across current flips with risk caps.",
              {"bankroll": {"type": "integer", "minimum": 0, "maximum": 10**12},
               "reserve": {"type": "integer", "minimum": 0, "maximum": 10**12}}, capital_plan, ["bankroll"]),
-        Tool("get_market_signals", "Shortages (low supply with proven sales), price dips, supply flow (dumps, "
-             "draining). Estimates.", {"kind": {"type": "string", "enum": ["shortage", "dips", "flow"]}, "limit": LIMIT},
-             get_market_signals),
+        Tool("get_market_signals", "Shortages, price dips, supply flow, sales-rate jumps, price gaps, structural "
+             "breaks. Estimates.",
+             {"kind": {"type": "string", "enum": ["shortage", "dips", "flow", "demand_jumps", "gaps", "breaks"]},
+              "limit": LIMIT}, get_market_signals),
         Tool("get_listing_depth", "One item's listings: cost of the cheapest 5/20/100 units, price levels.",
              {"item": ITEM}, get_listing_depth, ["item"]),
         Tool("get_timing", "Best hour and weekday to buy or sell one item, when its pattern is reliable.",
@@ -1022,5 +1292,13 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
              "risks, sources. No filter = index.",
              {"id": {"type": "string", "maxLength": 64}, "category": {"type": "string", "enum": list(_KB_CATEGORIES)},
               "status": {"type": "string", "enum": list(_KB_STATUSES)}}, get_strategy_knowledge),
+        Tool("get_data_health", "Shared-data pipeline health, or Blizzard house mapping status (read only).",
+             {"kind": {"type": "string", "enum": ["pipeline", "houses"]}}, get_data_health),
+        Tool("build_gold_plan", "Staged plan to a gold target (copper): positions, expected/worse gold per "
+             "checkpoint, shortfall chance.",
+             {"target": {"type": "integer", "minimum": 1}, "days": {"type": "integer", "minimum": 1, "maximum": 60},
+              "capital": {"type": "integer", "minimum": 0}, "no_professions": {"type": "boolean"},
+              "max_minutes_per_day": {"type": "integer", "minimum": 1, "maximum": 1440},
+              "risk": {"type": "string", "enum": ["bold", "balanced", "cautious"]}}, build_gold_plan, ["target"]),
     )
     return {t.name: t for t in tools}

@@ -55,7 +55,7 @@ One `Opportunity` per board row, returned on the row as `opp`:
 | `confidence`, `confidence_parts` | the row's confidence and its factors | `market/quote.score` parts |
 | `inventory` | what must be held or bought first (crafts: the reagents) | page |
 | `requirement` | profession, recipe, whether known, required level/skill | page + `recipe` table |
-| `gold_per_hour`, `active_minutes` | ONLY with a time basis | none of the pages has one today |
+| `gold_per_hour`, `active_minutes` | ONLY with a time basis | `timing.active_minutes` from your own timed records (`docs/TIME_MODEL.md`); `calculation.time` has the steps and samples |
 | `evidence`, `calculation` | where the numbers come from; the numbers as given | page + board |
 | `action` | the one-line plan | board `plan` |
 | `rank_reason` | why it is where it is | scoring pass |
@@ -67,7 +67,11 @@ optional field is None without an entry in `unknown`. Examples: a flip row carri
 sales-a-day figure (`liquidity.units_per_day` is None, with `range_note`); the Disenchant page gives no
 sell-through for the materials (`sale_likelihood: None`, reason given); a swing row's `prob_profit` is the
 chance of a profit, not of a sale, so it is kept under `calculation` and not passed off as a sell-through;
-`gold_per_hour` is None on every row with "no time model for this strategy".
+`gold_per_hour` is None, with the time model's reason, on every row whose steps your records do not time.
+`calculation.days_basis` (and the row's `days_basis`, layer only) says what the days rest on: `fixed_queue` /
+`undercut_adjusted` (market/expiry.days_to_sell_detail; the board's own days go through it with no cheaper stock
+and no undercut flow, the same numbers as before), `page` (the strategy page's own days), `horizon` (capped at
+the page's horizon), `vendor`, `assumed` (1 day).
 
 `from_board_row(row, ev, now)` has one adapter per board kind (`schema.ADAPTERS`). Nothing is recomputed.
 
@@ -107,9 +111,10 @@ Score = CE / max(T, T_min) × q
     copper a day.
   * `capital`: days × gold tied up / 1,000. Score in gold a day per 1,000 gold tied up; with λ = 0 and q = 1
     it is the board's `gpd_k`.
-  * `time`: hours of the player's own time, **only when the row has them**. No strategy page measures time
-    today, so under this objective every row is returned unranked with "no time model for this strategy".
-    The hook is the evidence key `active_min`.
+  * `time`: hours of the player's own time, **only when the row has them**: `timing.active_minutes`, measured
+    from the player's own timed actions (`docs/TIME_MODEL.md`), floor 1 minute. Score in copper an hour. A row
+    whose steps are not timed is unranked with the time model's reason (`no time model for this row: ...`), and
+    `unranked_reasons` counts them.
 * **q ≤ 1** is the data quality: the row's confidence × the share of its predictions the strategy delivered
   (`track_record.factors`, already capped at 1). A strategy without a track record is not scaled, and
   `score_parts.delivered_basis` says so.
@@ -126,7 +131,9 @@ parameters are the user's two preferences (risk and objective).
 **Breakdown.** `score_parts` carries every term: `ev`, `p10`, `lambda`, `risk_haircut`, `ce` (copper), `t`
 with `t_unit` and `t_basis`, `conf`, `delivered`, `q`, `raw`, `score`, `unit`, and `unranked` (the reason when
 a term is unknown). `opp.rank_reason` is one line naming the two terms that most set the row's place,
-measured against the typical (median) ranked row.
+measured against the typical (median) ranked row. The score in it is in gold / silver / copper
+(`money.format_copper`, 2 significant figures: "#1: 18s a day", "#1: 1g 20s an hour of your time"); the
+capital objective's score is a ratio and stays a number.
 
 **Opportunity cost.** `opportunity_cost.value` = the row's score less the best other ranked score that the
 same gold could fund (an alternative that costs no more). Negative: that gold has a better use
@@ -204,13 +211,14 @@ opp.preferences(repo, **given)                              # the preferences in
 Any optional argument (or `layer=True`) turns the layer on. Then each row gains `opp`, `eligibility`, `score`,
 `score_parts`, `stops`, `opportunity_cost` (and `score_rank` when ranked), and the board gains `prefs`,
 `capital` (`copper`, `basis`, `observed_at`, `per_trade_cap`), `ranked`, `unranked` (ids), `ineligible`
-(`id, kind, name, cost, profit, failed, reasons`), `needs_recipe` (full rows), `score_unit`, `layer_notes`,
-`rank`. No existing key changes value. `rank="gpd"` keeps the board's order; `rank="score"` puts ranked rows
+(`id, kind, label, page, name, cost, profit, failed, reasons`), `unranked_reasons` (`[{reason, n}]`, most
+first), `needs_recipe` (full rows), `score_unit`, `time_model` (the measured seconds per action, their samples
+and bases), `layer_notes`, `rank`. Rows also gain `days_basis`. No existing key changes value. `rank="gpd"` keeps the board's order; `rank="score"` puts ranked rows
 first (best first), then unranked, then ineligible. `eligible_only=True` leaves ineligible rows out of `rows`
 (they stay in `ineligible`).
 
 `best_actions` returns `actions` (the top n ranked rows, each with `funding`: whether it still fits the known
-gold after the actions above it), `eligible`, `unranked`, `ineligible`, `needs_recipe`, `prefs`, `capital`,
+gold after the actions above it), `eligible`, `unranked`, `unranked_reasons`, `ineligible`, `needs_recipe`, `prefs`, `capital`,
 `score_unit`, `empty_reason` (why there is no action, when there is none) and `notes`.
 
 ## HTTP API: changes for `api/server.py` (not made here)
@@ -306,6 +314,9 @@ Options, in order of cost:
    moment of posting. Display only.
 3. **Freshness**: export `expires` so the Home list greys out a row once the scan behind it is older than
    12 h, instead of acting on it.
+4. **Best actions in game** (display only): per row `sc` (score), `wy` (rank reason, already in g/s/c), `am`
+   (active minutes, or absent when unknown) and the board's `unranked_reasons` as one line ("N not ranked: ...").
+   The data file is per house, so the time model's figures (per account) are the same for every character.
 
 Constraints that stay as they are: no unattended auction-house action; every buy, post or cancel is one
 hardware press by the player; the addon only displays and pre-fills. Nothing in the layer needs a protected
@@ -313,8 +324,9 @@ call. The size of the data file grows by roughly 40 bytes a row for option 1 and
 
 ## Known limits
 
-* **No time model.** `objective="time"` ranks nothing until a page supplies `active_min` (candidates: recorded
-  farming sessions, craft counts × cast time once cast times are in the recipe data).
+* **Time model.** `objective="time"` ranks only rows whose every step your records time (`docs/TIME_MODEL.md`):
+  flips, swings, crafts, disenchants, and Neutral ⇄ Faction once a trip is timed. Vendor flips and shuffles stay
+  unranked (their press counts are not on the row). Without timed records nothing is ranked by time.
 * **Whole-lot rows.** A row is the page's full quantity. When it exceeds the per-trade share the gate fails
   and says how many units would fit, but the profit is not rescaled (impact and price tiers are not linear):
   the strategy's page sizes a smaller lot.

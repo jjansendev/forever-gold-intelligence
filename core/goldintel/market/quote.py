@@ -51,6 +51,7 @@ BASIS_FACTOR = {"live": 1.0, "median": 0.8, "last_seen": 0.7}
 DEMAND_FACTOR = {"good": 1.0, "rough": 0.92, "poor": 0.85}
 DEMAND_UNKNOWN = 0.85
 FLAG_PENALTY = {"diverging": 0.6, "lone_high": 0.6}
+BOOK_THIN = True              # under 3 distinct asks (analysis.book_proxies) also triggers the thin factor
 
 BASIS_WORDS = {"live": "live scan", "last_seen": "last seen", "median": "median", "vendor": "vendor price",
                "user": "your cost", "crafted": "crafted cost", "none": "no price"}
@@ -198,13 +199,29 @@ class TrustModel:
         return STALE_AFTER_MS.get(a.source or "", NEWEST_SCAN_MAX_MS)
 
     def _score(self, a, basis: str, observed_at: int | None, flags, *, thin: bool | None = None) -> tuple[float, dict]:
-        return score(source=a.source if basis != "median" else (a.source or "price_daily"),
-                     snapshots_24h=getattr(a, "snapshots_24h", 1) or 1,
-                     thin=bool(thin if thin is not None else any(f.code == "thin_market" for f in a.flags)),
-                     age_ms=None if observed_at is None else max(0, self.now - observed_at),
-                     window_ms=self._window(a), days=a.days_of_history,
-                     demand_label=(a.demand or {}).get("label"), volatility=a.volatility_30d,
-                     basis=basis, flags=flags)
+        # Demand caveats: a churn-suspect estimate (relisting suspected) already carries a label one step lower
+        # (demand.apply_churn), and that label is what flows in here as demand_label: no second penalty.
+        # Thin market: the existing factor (depth 0.5) is triggered by the snapshot's thin_market flag (few
+        # listings / units). The order-book proxies (analysis.book_proxies: few price points, or under half a day
+        # of estimated sales listed) can say thin when that flag does not. Only `few_price_points` (the price rests
+        # on under 3 distinct asks) triggers the same factor, once. `thin_vs_sales` does not: on real data
+        # (house-113) it fires on the deepest commodities (Runecloth 0.15 days, Linen 0.23 days of sales listed,
+        # because the sales estimate includes cancellations) and would halve their confidence below thin gear's.
+        thin_by = None
+        if thin is None:
+            thin = any(f.code == "thin_market" for f in a.flags)
+            thin_by = "listings" if thin else None
+            if not thin and BOOK_THIN and (getattr(a, "book", None) or {}).get("few_price_points"):
+                thin, thin_by = True, "book_few_price_points"
+        conf, parts = score(source=a.source if basis != "median" else (a.source or "price_daily"),
+                            snapshots_24h=getattr(a, "snapshots_24h", 1) or 1, thin=bool(thin),
+                            age_ms=None if observed_at is None else max(0, self.now - observed_at),
+                            window_ms=self._window(a), days=a.days_of_history,
+                            demand_label=(a.demand or {}).get("label"), volatility=a.volatility_30d,
+                            basis=basis, flags=flags)
+        if thin_by:
+            parts["thin_by"] = thin_by
+        return conf, parts
 
     def _last_seen(self, a) -> tuple[int | None, int | None]:
         last, at = getattr(a, "last_value", None), a.observed_at

@@ -58,7 +58,7 @@ end
 function T.palette_is_the_apps_tokens(ns)
   local C = ns.ui.C
   local want = { bg = "0B0E13", header = "11161E", panel = "171D27", raised = "1D2531", border = "2A3442", text = "E8EDF4",
-                 muted = "9AA7B7", dim = "657386", gold = "D6AA55", good = "35C98B", bad = "F06464", warn = "E8B75A", info = "69A9E8" }
+                 muted = "9AA7B7", dim = "8290A2", gold = "D6AA55", good = "35C98B", bad = "F57878", warn = "E8B75A", info = "69A9E8" }
   for k, hex in pairs(want) do
     expect(C[k] and same(C[k], hex), "ui.C." .. k .. " is #" .. hex)
     expectEq(C[k][4], 1, k .. " is opaque")

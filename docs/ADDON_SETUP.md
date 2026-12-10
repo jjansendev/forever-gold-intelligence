@@ -78,6 +78,7 @@ The app writes **GoldIntelData.lua** into this addon's folder whenever prices ch
 - **Undercuts:** after a full scan or a search, your listings that someone has undercut are listed under **Mine** (and mentioned in chat).
 - **Profession window:** a panel beside it lists your recipes by profit, with cost and profit; click one to open it.
 - **Mail:** sales, purchases and expired auctions are recorded when you open the mailbox and appear in the app (Gold Ledger → Auction sales, and on item pages).
+- **Action times (0.22.0):** the time of each post, purchase, mail take and auction-house open/close is kept per character (the newest 500, about 7 KB) so the app can rank trades by gold per hour of your own time. Recorded after the game's own calls; no extra press or action is added.
 - **Neutral reminder:** entering Gadgetzan, Booty Bay or Everlook with Neutral prices older than 6 hours prints a reminder to scan.
 - **Junk:** grey items are sold when you open a vendor (total in chat). If the client blocks this, it turns itself off and says so.
 - **Minimap button:** left-click opens the window, right-click opens the quick menu, drag to move.

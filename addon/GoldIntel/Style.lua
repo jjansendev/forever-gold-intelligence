@@ -28,9 +28,9 @@ end
 local C = {
   bg = rgb("0B0E13"), header = rgb("11161E"), panel = rgb("171D27"), raised = rgb("1D2531"),
   border = rgb("2A3442"), line = rgb("2A3442"),
-  text = rgb("E8EDF4"), muted = rgb("9AA7B7"), dim = rgb("657386"),
+  text = rgb("E8EDF4"), muted = rgb("9AA7B7"), dim = rgb("8290A2"),
   gold = rgb("D6AA55"), goldHover = rgb("E3BD6E"), onGold = rgb("14100A"),
-  good = rgb("35C98B"), bad = rgb("F06464"), warn = rgb("E8B75A"), info = rgb("69A9E8"),
+  good = rgb("35C98B"), bad = rgb("F57878"), warn = rgb("E8B75A"), info = rgb("69A9E8"),
   btn = rgb("1D2531"), btnHover = rgb("263040"),
   -- overlays on whatever is underneath (white / black with alpha)
   hover = { 1, 1, 1, 0.06 }, ghostHover = { 1, 1, 1, 0.08 }, stripe = { 1, 1, 1, 0.022 }, thumb = { 1, 1, 1, 0.18 },

@@ -71,7 +71,7 @@ def test_a_flip_and_a_craft_compete_on_the_same_score():
     for r in (flip, craft):
         p = r["score_parts"]
         assert p["raw"] == pytest.approx((p["ev"] - p["lambda"] * (p["ev"] - p["p10"])) / p["t"] * p["q"], rel=1e-3)
-    assert craft["opp"]["rank_reason"].startswith("#1: 1800 copper a day")
+    assert craft["opp"]["rank_reason"].startswith("#1: 18s a day")      # 1,800 copper a day, as gold/silver/copper
 
 
 def test_different_capital_needs_under_each_objective():

@@ -35,6 +35,7 @@ def reason_group(why: str) -> str:
     return w
 
 class FlipsMixin(ServicesPart):
+    @shared                                   # perf (2026-12): Opportunities, the advisor and the Swing page share it
     def swing(self, market_id: str, horizon: int = 3, limit: int = 150, min_prob: float = 0.6,
               min_roi: float = 0.10) -> dict:
         """Buy now, sell in `horizon` days: items whose forecast (and its backtest) say the price should
@@ -260,6 +261,7 @@ class FlipsMixin(ServicesPart):
             return "no disenchant table covers its item level"
         return "no price for its materials"
 
+    @shared                                   # perf (2026-12): Opportunities (1.3 s warm), the advisor and the page share it
     def disenchant_finder(self, market_id: str, min_roi: float = 0.10, limit: int = 200) -> dict:
         """Weapons and armour on the AH worth buying to disenchant: the cheapest listings vs the average
         value of what disenchanting gives (materials sold at their market value, after the cut)."""
@@ -389,7 +391,10 @@ class FlipsMixin(ServicesPart):
         if scan_all:
             # what the old scan covered (the LEGACY_SCAN_ROWS busiest keys, variants included: on a small house
             # that is everything) plus every item key: nothing that was scanned before is dropped
-            keys = list(dict.fromkeys(busiest(self.LEGACY_SCAN_ROWS, False) + busiest(-1, True)))
+            # one statement (perf, 2026-12): every key busiest first; the order is total (u DESC, item_key), so its
+            # first LEGACY_SCAN_ROWS and its plain item keys are exactly what the two filtered statements returned
+            every = busiest(-1, False)
+            keys = list(dict.fromkeys(every[:self.LEGACY_SCAN_ROWS] + [k for k in every if "|" not in k]))
             # the variants that could have a current price (a daily price today or yesterday) and aren't scanned
             r = self.repo.one("SELECT COUNT(DISTINCT item_key) n FROM price_daily WHERE market_id=? AND day>=? "
                               "AND instr(item_key,'|')>0", (market_id, today - 1))
@@ -408,13 +413,18 @@ class FlipsMixin(ServicesPart):
         risk = DepositRisk(self.repo, self.clock(), FEES)
         risk_in: dict = {}                               # item_key -> (demand, units listed cheaper than the resale)
         model = TrustModel(self.repo, self.h, market_id, self.clock())
+        from ..flipping.engine import needs_slow_decline
+        from ..market.watch import item_slow_decline
         from ..market.prefetch import scope as _prefetch
         with _prefetch(self.repo, market_id, keys, self.clock()):         # per-house bulk reads (GB-048)
             for k in keys:
                 a = analyse_item(self.repo, self.h, market_id, k, self.clock(), names.get(k))
                 model._a[k] = a
+                # the slow-decline verdict (market/watch.py), read once per item and only where evaluate_flip uses it
+                slow = item_slow_decline(self.repo, market_id, k, a.observed_at) \
+                    if a.observed_at and needs_slow_decline(a) else None
                 o, why = evaluate_flip(self.repo, a, st, house_type=ht, fee_model=FEES, short_history=short_history,
-                                       impact=impact)
+                                       impact=impact, slow_decline=slow)
                 if o:
                     od = o.to_dict()
                     # trust fields (market/quote.py): the buy leg is the live listings; conf is the row's own
@@ -526,7 +536,8 @@ class FlipsMixin(ServicesPart):
                     basis += " (thin)"            # one or two listings, little history: not a sell price
                 from ..market.demand import share as _share
                 cache[item] = Price(v, basis, q.observed_at, a.demand.get("units_per_day"), a.units,
-                                    _share(a.demand), q.confidence, q.flags, q.age_s) if v else None
+                                    _share(a.demand), q.confidence, q.flags, q.age_s,
+                                    share_basis=a.demand.get("share_basis")) if v else None
             return cache[item]
 
         def ah_buy(item: int) -> Price | None:
@@ -539,7 +550,8 @@ class FlipsMixin(ServicesPart):
                 quotes[("buy", item)] = q
                 from ..market.demand import share as _share
                 buy_cache[item] = Price(q.value, _words(q, a), q.observed_at, a.demand.get("units_per_day"), a.units,
-                                        _share(a.demand), q.confidence, q.flags, q.age_s) if q.value else None
+                                        _share(a.demand), q.confidence, q.flags, q.age_s,
+                                        share_basis=a.demand.get("share_basis")) if q.value else None
             return buy_cache[item]
 
         items_info: dict[int, dict] = {}

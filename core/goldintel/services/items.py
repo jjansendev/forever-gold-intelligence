@@ -1,6 +1,8 @@
 """Services: item search, detail, sales, history and forecasts (split out of services.py, GI-057). Part of the Services facade."""
 from __future__ import annotations
 
+import logging
+import math
 
 from ..fees import cut_rate
 from ..flipping.engine import signal_for
@@ -10,6 +12,8 @@ from ..market.quote import TrustModel, combine as combine_quotes
 from ..models import split_item_key
 
 from ._common import ServicesPart, _potential, shared
+
+log = logging.getLogger(__name__)
 
 
 class ItemsMixin(ServicesPart):
@@ -254,15 +258,43 @@ class ItemsMixin(ServicesPart):
                 return None
             rate = (a.demand or {}).get("sizing_per_day") or (a.demand or {}).get("units_per_day")
             ls = current_listings(self.repo, market_id, item_key, a.observed_at)
+            iid, _ = split_item_key(item_key)
+            cost, cost_source = self._post_cost(iid, held)
+            # undercut=None on purpose: the undercut model (market/selling.undercut_rate, EC-04) is opt-in and not
+            # yet validated against real days to sell; the card keeps the fixed-queue days and its caveat says so.
             out = best_post_price(ls, max(1, int(held or 0)), rate, cut_rate(self.house_type(market_id)),
-                                  market_value=a.hist_median_30d or a.market_value, share=demand_share(a.demand),
-                                  share_basis=(a.demand or {}).get("share_basis"))
+                                  cost=cost, market_value=a.hist_median_30d or a.market_value,
+                                  share=demand_share(a.demand), share_basis=(a.demand or {}).get("share_basis"),
+                                  undercut=None)
             if out:
                 out["units"] = max(1, int(held or 0))
+                out["cost_source"] = cost_source
                 out["timing"] = self._post_timing(market_id, item_key)
             return out
         except Exception:  # noqa: BLE001 - an extra card; the page goes without it
             return None
+
+    def _post_cost(self, item_id: int, held: int) -> tuple[int | None, str | None]:
+        """What one unit cost you, for the post-price card's profit (EC-02): the open lots you still hold from the
+        Flip / Crafting tracker (posting.cost_basis) when you hold some here, else the cost you entered in Settings
+        (user_costs), else unknown (None: the card shows revenue, never revenue as profit)."""
+        if held and held > 0:
+            try:
+                from ..posting import cost_basis
+                cb = cost_basis(self).get(int(item_id))
+                if cb and cb.get("cost") is not None:
+                    # whole copper, rounded UP: a profit is never overstated by the rounding
+                    return math.ceil(float(cb["cost"])), f"held_{cb.get('source') or 'lots'}"
+            except Exception as exc:  # noqa: BLE001 - no tracker data: fall back to the entered cost
+                log.warning("post price: cost basis unreadable: %s", exc)
+        costs = self.repo.get_setting("user_costs", {}) or {}
+        v = costs.get(str(item_id), costs.get(item_id)) if isinstance(costs, dict) else None
+        if v is not None:
+            try:
+                return math.ceil(float(v)), "user_costs"
+            except (TypeError, ValueError):
+                return None, None
+        return None, None
 
     def _post_timing(self, market_id: str, item_key: str) -> dict | None:
         """When to post (market/hours.py): the hour its price runs highest and the hour most of it sells, when the

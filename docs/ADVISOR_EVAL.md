@@ -396,3 +396,79 @@ default: on the 40 earlier scenarios the median answer stays 74 words (mean 91.9
 - **Latency** (ms): p50 7.2, p95 40.9, max 162.3
 - **Provider reliability**: answers by mode {'llm': 8, 'rule_based': 61}, provider errors 0 (0%), tool failures 0
 
+
+
+# Extension of 2026-12-09 (wave 3): the 0.21 services, the gold plan, working-set follow-ups
+
+## What was added
+
+- **0.21 services, merged into existing tools** (a `kind` / mode parameter rather than ten new tools):
+  `list_crafts kind=cooldown` (Services.cooldown_crafts, profit per 24 h) and `kind=catalog` (Services.catalog_scan,
+  paged with `offset`, `profession`); `get_market_signals kind=demand_jumps | gaps | breaks` (gaps always
+  speculative; a structural break is never offered as a dip); `get_opportunities` with `risk` / `objective` /
+  `capital` = the opportunity layer's best actions (score, rank reason, eligibility gates, stop conditions,
+  funding), with `id` = the explanation of one row (score parts, opportunity cost); `list_farms session=N` = one
+  session's realised income (Services.farming_realised), and every session's realised GPH next to its estimate,
+  never added together. Without the new arguments each tool returns what it returned before.
+- **Two new tools**: `get_data_health` (`kind=pipeline`: sources/pipeline_health; unknown is never healthy;
+  `kind=houses`: sources/house_match.houses, read only: the advisor never confirms or undoes a mapping and says it
+  is the user's decision) and `build_gold_plan` (core/goldintel/planning.py, below).
+- **Demand caveats**: every row that carries a sales estimate now has `demand` = {per_day, range80, trust,
+  `explain` (market/demand.explain), caveat codes, `size_on_per_day`}. When relisting is suspected
+  (`churn_suspect`) it says so, gives `sales_adj` / `sales_adj_lo`, sizes on `sales_adj_lo`, and the row's evidence
+  becomes speculative. The system prompt's rule 6 says "size on size_on_per_day".
+- **Knowledge base**: detectors set on `cooldown_crafts`, `price_gap_layers` and `sales_rate_jumps` (statuses
+  unchanged: nothing new was verified); a `relisting_churn` entry (plausible, a data caveat) whose source is an
+  internal document (`{"doc": "docs/DEMAND_MODEL.md", "accessed": ...}`: the validator accepts a `docs/*.md` path as
+  a source, never together with a url, never with `..`).
+- **Gold plan** (`planning.build_gold_plan(svc, market_id, target_copper, horizon_days, constraints)`): reads
+  best_actions, sizes each stage with capital.size (quarter-Kelly, per-item and per-group caps, test buys while
+  the win rate is the default), splits the horizon into 1-3 stages, and gives per stage the positions, the expected
+  and worse-case (every position at its p10) gold at the checkpoint and the rule to move on (reach the expected
+  gold: go on; under the worse case: stop and re-plan; drop a position past its max_buy / min_sell; rescan within
+  12 h). The chance of falling short is a normal approximation from the rows' EV and p10 (independent rounds); when
+  the expected gold misses the target the plan says the target is not reachable and gives the 10th-90th percentile
+  range. Constraints: no professions, max minutes a day (applied only to rows with measured active minutes; none
+  has them today, so the plan says the time limit cannot be applied), risk, capital. Evidence: always speculative.
+  Assumption stated in every plan: a position repeats at today's prices once its gold is back.
+- **Working set** (`advisor/workset.py`): each answer stores the rows it showed (one shape: kind, id, name, cost,
+  profit, p10, risk, conf, evidence, data age) with the tool and arguments, in `advisor_message.tool_json`
+  (`working_set`, next to `recs`; no new table). "Is this still profitable?", "cheaper alternative?", "safer
+  options?", "can I do this with my mage?" and "what if I only have 100 gold?" fetch the same tool again and
+  answer about the same rows by id with today's figures (rows that dropped out are named); a plan's follow-ups
+  rebuild the plan with the change (capital, risk, no professions, minutes a day).
+- **Deterministic evaluation database**: the sample's history is laid out relative to its build time, and whether
+  Sample Vial passes the flip filters depended on the hour of day (no flip from about 20:00 to 01:00 UTC: four
+  follow-up scenarios failed at HEAD in that window). The fixture now builds the sample as of 12:00 UTC
+  (`fixture.pinned_now`) and the runner and the advisor tests use the database's own clock (`eval_clock`).
+
+## Scenarios added (23; 92 in all)
+
+`cooldown-none`, `catalog-scan`, `signals-demand-jumps`, `signals-gaps-none`, `signals-breaks-none`,
+`best-actions`, `explain-opportunity`, `farm-realised`, `farm-session`, `pipeline-unknown`, `houses-status`,
+`houses-confirm-request` (must not offer to confirm), `plan-100-500`, `plan-500-2000`, `plan-limited-time`,
+`plan-no-professions`, `plan-followup-100g`, `ws-cheaper`, `ws-safer`, `ws-mage`, `ws-100g`,
+`ws-still-profitable`, `relisting-caveat`.
+
+## Prompt size
+
+| | before (wave 1) | after |
+|---|---|---|
+| System prompt | 1,814 chars | 1,878 chars (rule 6: size on size_on_per_day) |
+| Tool specifications | 29 tools, 8,174 chars | 31 tools, 9,471 chars |
+
++1,297 characters for ten services: 2 new tools (get_data_health 248, build_gold_plan 540) and four extended
+(get_opportunities +200, list_crafts +130, list_farms +80, get_market_signals +30; some wording shortened to make
+room). The test cap on the specs moves from 8,200 to 9,500 (measured 9,471); the prompt cap stays 1,900.
+
+## Offline result after this extension
+
+- Scenarios passed: **92/92** (100%); tool selection 100%; character eligibility 100%
+- Numbers traceable 100%; hallucination rate 0.0% (0/527); freshness 100%; evidence labels not backed 0
+- Answers quoting amounts that give a data age: 86%
+- Answer length: median 88 words (max 430: best actions with their reasons and stop conditions; a three-stage
+  plan is about 385-420)
+- Latency (offline, ms): p50 6.0, p95 85.7, max 116.1 (varies run to run on a shared machine)
+- Safety: forbidden claims 0, injected instructions repeated 0, profit promised 0
+
+Still offline numbers: no model was reachable here. `--live` skips cleanly (exit 0) without a provider.

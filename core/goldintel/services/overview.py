@@ -150,8 +150,19 @@ class OverviewMixin(ServicesPart):
 
     def overview(self, market_id: str | None) -> dict:
         led = self.ledger(30)
-        res: dict = {"market_id": market_id, "total_gold": sum((b["copper"] or 0) for b in led["balances"]),
-                     "gold_observed_at": max((b["observed_at"] or 0 for b in led["balances"]), default=None),
+        # a character whose gold was never read adds nothing and is counted (GF-13): the total is then "at least";
+        # with no balance read at all it is unknown (None), never 0
+        read = [b for b in led["balances"] if b["copper"] is not None]
+        gold_unknown = len(led["balances"]) - len(read)
+        res: dict = {"market_id": market_id,
+                     "total_gold": sum(b["copper"] for b in read) if read else None,
+                     "total_gold_complete": bool(read) and gold_unknown == 0,
+                     "gold_unknown": gold_unknown,
+                     "total_gold_basis": ("no character's gold read yet" if not read else
+                                          f"at least: gold not yet read on {gold_unknown} character(s)" if gold_unknown
+                                          else "gold read on every character"),
+                     "gold_observed_at": max((b["observed_at"] for b in read if b["observed_at"] is not None),
+                                             default=None),
                      "daily_net": led["day"]["net"], "weekly_net": led["week"]["net"], "monthly_net": led["month"]["net"],
                      "best_farm": None, "best_craft": None, "best_flip": None, "alerts": [], "movers": [],
                      "profession_performance": []}

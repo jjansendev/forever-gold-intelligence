@@ -58,6 +58,20 @@ def money(c: float) -> str:
     return ("-" if neg else "") + (f"{g}g " if g else "") + (f"{s}s " if s or g else "") + f"{cc}c"
 
 
+def score_text(raw: float | None, objective: str) -> str:
+    """A score as the player reads it: gold / silver / copper for the money objectives (money.format_copper, 2
+    significant figures), the plain ratio for capital (a rate, not an amount)."""
+    from ..money import format_copper
+    v = sig(raw)
+    if v is None:
+        return "n/a"
+    if objective == "gold_per_day":
+        return f"{format_copper(int(v))} a day"
+    if objective == "time":
+        return f"{format_copper(int(v))} an hour of your time"
+    return f"{v:g} {UNITS[objective]}"
+
+
 def _num(v) -> float | None:
     try:
         f = float(v)
@@ -67,9 +81,11 @@ def _num(v) -> float | None:
 
 
 def score_row(row: dict, *, objective: str = DEFAULT_OBJECTIVE, risk: str = DEFAULT_RISK,
-              delivered: float | None = None, active_min: float | None = None) -> dict:
+              delivered: float | None = None, active_min: float | None = None,
+              time_reason: str | None = None, time_basis: str | None = None) -> dict:
     """The score of one board row and every term behind it. `delivered`: the strategy's delivered share
-    (0..1) or None when it has no track record yet. `active_min`: minutes of your own time, when known."""
+    (0..1) or None when it has no track record yet. `active_min`: minutes of your own time, when known
+    (timing.active_minutes); `time_reason`: why they are not, `time_basis`: what they rest on."""
     if objective not in OBJECTIVES:
         raise ValueError(f"objective must be one of {OBJECTIVES}")
     if risk not in RISK:
@@ -99,12 +115,14 @@ def score_row(row: dict, *, objective: str = DEFAULT_OBJECTIVE, risk: str = DEFA
 
     if objective == "time":
         m = _num(active_min)
-        if m is None or m <= 0:
-            parts["unranked"] = NO_TIME
+        if m is None or m < 0:
+            parts["unranked"] = time_reason or NO_TIME
             return parts
         t = max(m, T_MIN_MINUTES) / 60.0
         parts["t"], parts["t_unit"] = round(t, 3), "hours of your time"
-        parts["t_basis"] = f"{m:g} active minutes"
+        parts["t_basis"] = f"{m:g} active minutes" + (" (the 1 minute floor)" if m < T_MIN_MINUTES else "")
+        if time_basis:
+            parts["t_detail"] = time_basis
     else:
         if days is None or days <= 0:
             parts["unranked"] = "the row has no days until the gold is back"
@@ -162,7 +180,7 @@ def explain(parts_list: list[dict]) -> list[str]:
     ref = {k: median(t[k] for t in terms) for k, _ in _TERMS}
     out = []
     for i, (p, t) in enumerate(zip(parts_list, terms)):
-        head = f"#{i + 1}: {sig(p['raw'])} {p['unit']}"
+        head = f"#{i + 1}: {score_text(p['raw'], p['objective'])}"
         if len(parts_list) == 1:
             out.append(f"{head}: {money(p['ev'])} expected, {money(p['risk_haircut'])} off for risk, over "
                        f"{p['t_basis']}, x {p['q']:.2f} for data quality (the only ranked row).")

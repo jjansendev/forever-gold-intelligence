@@ -45,7 +45,7 @@
    "status": "data-supported",
    "last_verified": "2026-12-09",
    "verified_by": "validation of 2026-12-09 (Forever client data)",
-   "detector": null,
+   "detector": "cooldown_crafts",
    "invalidated_by": [
     "a hotfix that changes or removes a recipe cooldown"
    ]
@@ -466,7 +466,7 @@
    "status": "plausible",
    "last_verified": null,
    "verified_by": null,
-   "detector": null,
+   "detector": "signals_gaps",
    "invalidated_by": []
   },
   {
@@ -523,7 +523,7 @@
    "status": "plausible",
    "last_verified": null,
    "verified_by": null,
-   "detector": null,
+   "detector": "signals_demand_jumps",
    "invalidated_by": []
   },
   {
@@ -884,6 +884,46 @@
    "verified_by": "validation of 2026-12-09",
    "detector": null,
    "invalidated_by": []
+  },
+  {
+   "id": "relisting_churn",
+   "name": "Relisting churn: cancel-and-relist looks like a sale",
+   "category": "intelligence",
+   "explanation": "A data caveat for every sales estimate, not a strategy: in Blizzard's snapshots a cancelled auction that is posted again looks the same as a sale (the old auction is gone, a new one appears). Sales estimates of single-unit items whose whole listed book seems to sell several times a day may be relisting; size purchases on the adjusted low end (sales_adj_lo), never on the raw rate.",
+   "mechanics": [
+    {
+     "name": "cancel-and-relist cannot be told apart from a sale in Blizzard data",
+     "status": "reported",
+     "evidence": "Gold Intel's demand model notes: matching a removed auction to a new listing at a similar price matches a time-shifted placebo as often as the real data, so the relist share cannot be measured; a stated plausibility rule marks estimates churn suspect instead"
+    }
+   ],
+   "items": [],
+   "professions": [],
+   "capital": "low",
+   "data_required": [
+    "consecutive snapshots of the house",
+    "the units usually listed",
+    "supply flow where recorded"
+   ],
+   "risks": [
+    "over-sizing a purchase or a craft batch on sales that were relists",
+    "the churn cap is an assumed ceiling, not a measurement"
+   ],
+   "sources": [
+    {
+     "doc": "docs/DEMAND_MODEL.md",
+     "title": "Gold Intel: demand model (relisting churn)",
+     "accessed": "2026-12-09",
+     "supports": "cancel-and-relist is not separable by matching; churn suspect rule and sales_adj_lo"
+    }
+   ],
+   "status": "plausible",
+   "last_verified": null,
+   "verified_by": null,
+   "detector": null,
+   "invalidated_by": [
+    "a Blizzard API field that says why an auction left (sold, cancelled or expired)"
+   ]
   }
  ]
 }

@@ -185,3 +185,59 @@ Each: what to change, how to measure before and after, and the guard test. None 
 P-5 first (so every later change is measured the same way), then P-1 and P-2 (largest share of Overview, Briefing
 and Flips), P-3 (Crafting first paint), P-4, P-6. P-7 and P-8 are measurements to take on a real personal database.
 The widened flip scan (GF-01) should not ship without P-1 or an agreed budget.
+
+## 5. Performance pass, 2026-12-09 (agent P)
+
+Measured with the fixed `tools/bench_api.py` (P-5 done: services memo ON as `serve()` has it; cold = every memo and
+the response cache cleared before each run, warm = response cache cleared only; median of 3; `cold cpu` = process
+CPU time, steadier than wall time on this shared 2-CPU machine; ru_maxrss; `--json`; the default market from
+`Services.default_market()`; new pages: `/api/opportunities` (stored and `fresh=1`), `/api/opportunities/best`,
+`/api/crafting/cooldowns`, `/api/crafting/catalog`, `/api/signals/{demand-jumps,gaps,shortage,flow}`,
+`/api/pipeline/health`, `/api/disenchant`, `/api/inventory-health`). Real-data copy of `/tmp/econ/econ.db`
+(`market.provisional=0`), house-113, `--at-latest --repeat 3`. **Before** = the integrated working tree with this
+pass's files at HEAD (it lacks the slow-decline check now wired into Flipping, ~0.12 s); **after** = this pass.
+Command: `python3 tools/bench_api.py <copy> --at-latest --repeat 3 --json out.json`, load average ~1.9.
+
+| Page | cold before (ms) | cold after | cold CPU before | after | warm before | after |
+|---|---|---|---|---|---|---|
+| `/api/overview` | 10,403 | 8,643 | 9,660 | 8,530 | 1 | 1 |
+| `/api/briefing` | 10,384 | 8,791 | 9,798 | 8,660 | 2 | 2 |
+| `/api/flips` (balanced) | 8,669 | 7,489 | 7,990 | 7,244 | 3 | 3 |
+| `/api/flips&short=1` | 9,181 | 7,197 | 8,452 | 7,110 | 3 | 3 |
+| `/api/opportunities&fresh=1` | 11,208 | 9,123 | 9,981 | 8,858 | 1,495 | 9 |
+| `/api/opportunities/best` | 10,262 | 9,107 | 9,869 | 8,971 | 1,451 | 15 |
+| `/api/crafting` | 2,353 | 2,474 | 2,283 | 2,383 | 18 | 19 |
+| `/api/signals/flow` | 1,847 | 1,820 | 1,806 | 1,777 | 1,474 | 1 |
+| `/api/swing` | 645 | 692 | 626 | 678 | 615 | 0 |
+| `/api/disenchant` | 827 | 811 | 827 | 804 | 660 | 0 |
+| `/api/signals/shortage` | 3,081 | 3,199 | 3,059 | 3,156 | 1 | 1 |
+| Peak RSS (all pages, 3 rounds) | 637 MB | 630 MB | | | | |
+
+Functions (single runs, same copy): `demand.rates_market(days=7, min_rate=0.95)` 3.26 s -> 1.46 s; `impact.calibrate`
+2.52 s -> 1.73 s cold, and now once per data version instead of once per clock hour; whole-house
+`demand.estimate_market` 11.7 s (11.0 s CPU), **unchanged** (gamma quantiles and the per-item estimate dicts
+dominate; every tuple-based variant tried gave no measurable gain, so none was kept).
+
+Outputs are identical: the JSON of 17 pages x 2 houses (flips, overview, briefing, opportunities fresh and best,
+crafting, signals flow/dips/shortage/gaps/demand-jumps, swing, disenchant, cross-ah, items) hashed the same before and
+after (sha256 of the sorted JSON, frozen clock).
+
+Changes: P-1 `rates_market` reads one plain-tuple scan of the 9 columns it needs (same arithmetic, same order; the
+row-dict code is kept as `_rates_market_rows` for calibrated shared days and as the test reference). P-2 the impact
+memo key is (data token, house, day, book snapshot) instead of the clock hour. Shared-sales floor read once per
+prefetch scope instead of once per item (5,942 statements per Flipping build). Prefetch keeps listing rows as tuples
+(one dict per answer instead of three). Flipping reads its key list in one statement instead of two. `swing`,
+`disenchant_finder`, `signals_flow`, `signals_dips` are memoised like the other heavy builders (Opportunities warm
+1.5 s -> 15 ms). The signal pages' trust fields are read inside a prefetch scope (`/api/signals/flow` on a 120-item
+synthetic house: 906 -> 23 statements). P-3 the warmer pre-builds `/api/opportunities/best?market=M&n=5` (the
+dashboard's own request) after each new snapshot, so the panel is a response-cache hit. Guard:
+`core/tests/test_perf_budget.py` (statement budgets per page and per-item growth on `make_perf_db.py` databases,
+plus same-answer tests for every changed path).
+
+Targets not met, and why: cold Flipping <= 4 s (now ~7.5 s) and Overview <= 3 s (~8.6 s): the whole-market scan
+analyses 5,947 items; ~60% of the remaining time is `market/analysis.py` / `market/history.py` per-item work
+(snapshot statistics, demand estimate, 60-day summary) outside this pass's files, and Overview includes a cold
+Flipping by construction. Best actions cold ~9 s (target 5 s), for the same reason; after the warmer it is a cached
+response. `estimate_market` whole house stays ~11-12 s (target 10 s). RSS did not grow (637 -> 630 MB).
+Next: per-item `_scan_churn` raw-row reads and `house_type` per row in `services/crossah.py _cross_evaluate`
+(72 + 144 statements on the 120-item synthetic house), and a bulk path for `history.snapshot_at` / `summary`.

@@ -208,13 +208,21 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
         r = p["r"]
         imp = _impact_line(p, impact, sell_days)
         dr = _deposit_line(p, deposit_risk, market_id)
-        st = _sell_line(p, deposit_risk, market_id, imp["cost"], sell_days)
+        st = _sell_line(p, deposit_risk, market_id, imp["taken_off"], sell_days)
         crafts.append({**({"theoretical": True} if st.get("sold_share") is None else {}), "sell_through": st,
                        "recipe_id": r["recipe_id"], "name": r["name"], "profession": r["profession"], "crafts": p["crafts"],
                        "cost": p["spent"], "net": round(p["net"] * p["crafts"]),
-                       "profit": round(p["net"] * p["crafts"] - imp["cost"] - p["spent"] - (dr["cost"] if dr.get("known") else 0)
+                       "profit": round(p["net"] * p["crafts"] - imp["taken_off"] - p["spent"] - (dr["cost"] if dr.get("known") else 0)
                                        - (st.get("lost") or 0)),
                        "deposit_risk": dr, "shrink": r.get("shrink"),
+                       # the recipe row's structured caveats (crafting/profit.py), passed through unchanged; the
+                       # line's own profit is "if_sold" only while its sell-through is not estimated
+                       "sell_probability": r.get("sell_probability"),
+                       "sell_probability_known": r.get("sell_probability_known"),
+                       "recipe_profit_basis": r.get("profit_basis"), "caveats": list(r.get("caveats") or []),
+                       "profit_basis": r.get("profit_basis") if st.get("sold_share") is None
+                       else "after_expected_sell_through",
+                       "impact_known": bool(imp.get("known")),
                        "profit_before_impact": round(p["net"] * p["crafts"] - p["spent"]), "impact": imp,
                        "value_factor": p["vf"], "demand_from_other_houses": p["shrunk_demand"],
                        "output_item": r["outputs"][0]["item_id"], "units": round(r["outputs"][0]["expected_qty"] * p["crafts"], 1),
@@ -273,7 +281,10 @@ def plan(repo, history, market_id: str, now: int, ranked: list[dict], budget: in
             "sell_days": sell_days, "max_share": max_share, "max_crafts": max_crafts, "skipped": skipped,
             "include_unverified": include_unverified, "include_unlisted": include_unlisted,
             "removed": removed, "alternatives": alternatives,
-            "impact_model": impact, "impact_cost": sum(c["impact"]["cost"] for c in crafts),
+            "impact_model": impact, "impact_cost": sum(c["impact"]["taken_off"] for c in crafts),
+            # lines whose impact was not estimated: impact_cost covers the others only (GF-13)
+            "impact_unknown_lines": sum(1 for c in crafts if not c["impact"].get("known")),
+            "impact_complete": all(c["impact"].get("known") for c in crafts),
             "deposit_cost": sum(c["deposit_risk"]["cost"] for c in crafts if c["deposit_risk"].get("known")),
             "limited": [{"recipe": k, "why": v} for k, v in limited.items() if not any(c["name"] == k for c in crafts)][:20],
             "step_capped": step_capped,
@@ -333,9 +344,15 @@ def _impact_net(p: dict, n: int, model: dict | None, sell_days: int) -> float:
 
 
 def _impact_line(p: dict, model: dict | None, sell_days: int) -> dict:
+    """impact.line for a plan line. Unknown impact (`known` False: no model or no sales rate) is "impact not
+    estimated", not "no impact" (GF-13 / EC-05): `cost` is None and `taken_off` 0 (nothing was subtracted from the
+    profit, which is then before impact: `label` says so). Known: `taken_off` == `cost`."""
     from ..market.impact import line
     units = p["crafts"] * p["out_qty"]
-    return line(p["net"] / p["out_qty"], units, model, p["v"], sell_days)
+    ln = line(p["net"] / p["out_qty"], units, model, p["v"], sell_days)
+    if not ln.get("known"):
+        return {**ln, "cost": None, "taken_off": 0, "label": "impact not estimated"}
+    return {**ln, "taken_off": ln["cost"], "label": "after impact"}
 
 
 def _demand(r: dict, units: float | None, cheaper: int = 0) -> dict:

@@ -1471,6 +1471,13 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
                 continue
             repo.conn.execute("INSERT INTO craft_log VALUES (?,?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET "
                               "crafts=MAX(crafts, excluded.crafts)", (cid, rid, n, _ms(t), f"{cid}|{rid}|{t}"))
+            t2 = _int(cr.get("t2"))
+            if t2 is not None and t2 >= t and _has_action_time(repo):     # the batch's span: the time model's casts
+                repo.conn.execute(
+                    "INSERT INTO action_time VALUES (?,?,?,?,?,?) ON CONFLICT(character_id, action, started_at) DO UPDATE "
+                    "SET n=MAX(n, excluded.n), ended_at=MAX(ended_at, excluded.ended_at)",
+                    (cid, "craft", _ms(t), _ms(t2), n, rid))
+    _import_acts(repo, cid, c)
     _import_disenchants(repo, cid, c, rep, missing)
     inv = _as_dict(c.get("inventory")) or {}
     inv_seen = None
@@ -1567,6 +1574,51 @@ def _import_character(repo: SQLiteRepository, cid: int, c: dict, rep: ImportRepo
             rep.transactions[res] += 1
             if _int(ev.get("bal")) is not None:
                 repo.conn.execute("INSERT OR IGNORE INTO gold_snapshot VALUES (?,?,?,?)", (cid, t, int(ev["bal"]), "addon"))
+
+
+# The addon's action codes (Collectors.lua ns.act; addon 0.22+, an additive per-character key `acts`):
+# "seconds,code". Unknown codes are skipped (a newer addon may add some).
+ACT_CODES = {"p": "post", "b": "buy", "m": "mail", "o": "ah_open", "on": "ah_open_neutral",
+             "of": "ah_open_faction", "x": "ah_close"}
+MAX_ACTS = 2000          # per character per import: the addon keeps 500; anything beyond is not an addon's list
+
+
+def _has_action_time(repo) -> bool:
+    """migration 20 ran (always, through SQLiteRepository; a bare test connection may lack it)."""
+    got = getattr(repo, "_gi_has_action_time", None)
+    if got is None:
+        got = bool(repo.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='action_time'").fetchone())
+        try:
+            repo._gi_has_action_time = got
+        except AttributeError:
+            pass
+    return got
+
+
+def parse_acts(v) -> dict[tuple[str, int], int]:
+    """The addon's `acts` list -> {(action, seconds): count}. Bad entries are skipped (never guessed)."""
+    out: dict[tuple[str, int], int] = {}
+    for e in _lst(v)[:MAX_ACTS]:
+        if not isinstance(e, str) or e.count(",") < 1:
+            continue
+        t_s, code = e.split(",", 2)[:2]
+        t, act = _int(t_s), ACT_CODES.get(code.strip())
+        if t is None or t <= 0 or act is None or _t_ms(t) is None:
+            continue
+        out[(act, t)] = out.get((act, t), 0) + 1
+    return out
+
+
+def _import_acts(repo: SQLiteRepository, cid: int, c: dict) -> None:
+    """The action times (time model, timing.py): one row per (action, second) with its count. A re-import (the
+    same list, or the same list with older entries gone) keeps the larger count: idempotent."""
+    acts = parse_acts(c.get("acts"))
+    if not acts or not _has_action_time(repo):
+        return
+    with _rec("acts"):
+        repo.conn.executemany(
+            "INSERT INTO action_time VALUES (?,?,?,?,?,NULL) ON CONFLICT(character_id, action, started_at) DO UPDATE "
+            "SET n=MAX(n, excluded.n)", [(cid, a, _ms(t), _ms(t), n) for (a, t), n in sorted(acts.items())])
 
 
 def _import_disenchants(repo: SQLiteRepository, cid: int, c: dict, rep: ImportReport, missing) -> None:

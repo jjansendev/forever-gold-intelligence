@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 
 import pytest
 
 from goldintel import strategy_kb as kb
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture()
@@ -19,13 +22,17 @@ def test_bundled_file_is_valid_and_versioned(doc):
     assert doc["format"] == 1 and doc["updated"] == "2026-12-09"
     assert kb.problems(doc) == []
     ids = [s["id"] for s in doc["strategies"]]
-    assert len(ids) == len(set(ids)) == 25
+    assert len(ids) == len(set(ids)) == 26
     for s in doc["strategies"]:
         assert set(kb.REQUIRED) <= set(s), s["id"]
         assert s["status"] in kb.STATUSES and s["category"] in kb.CATEGORIES
         assert 1 <= len(s["explanation"].split(". ")) <= 4, s["id"]              # 2-3 plain sentences
         for src in s["sources"]:
-            assert src["url"].startswith("https://") and src["accessed"] == "2026-12-09", s["id"]
+            assert src["accessed"] == "2026-12-09", s["id"]
+            if "doc" in src:                         # an internal source: a document of this repository
+                assert (ROOT / src["doc"]).is_file(), src["doc"]
+            else:
+                assert src["url"].startswith("https://"), s["id"]
 
 
 def test_seeded_statuses_match_the_validation_of_2026_12_09(doc):
@@ -39,10 +46,15 @@ def test_seeded_statuses_match_the_validation_of_2026_12_09(doc):
         "writs_crates_merchants_favor": "unverified", "fixed_price_reagent_ceiling": "unverified",
         "gathering": "unverified", "dungeon_farming": "unverified", "event_speculation": "hypothesis",
         "manipulation_awareness": "unverified", "bid_sniping": "inapplicable", "stack_size_arbitrage": "inapplicable",
-        "buy_limit_flipping": "inapplicable"}
+        "buy_limit_flipping": "inapplicable", "relisting_churn": "plausible"}
     assert {s["id"]: s["status"] for s in doc["strategies"]} == want
     cd = kb.get(doc, "cooldown_crafts")
-    assert cd["detector"] is None and "Mooncloth 95 h" in cd["mechanics"][0]["evidence"]
+    assert cd["detector"] == "cooldown_crafts" and "Mooncloth 95 h" in cd["mechanics"][0]["evidence"]
+    # detectors wired 2026-12-09 (0.21 services): statuses unchanged, nothing new was verified
+    assert kb.get(doc, "price_gap_layers")["detector"] == "signals_gaps"
+    assert kb.get(doc, "sales_rate_jumps")["detector"] == "signals_demand_jumps"
+    for s in doc["strategies"]:
+        assert s["detector"] is None or s["detector"] in kb.DETECTOR_TOOL, s["id"]
     assert kb.get(doc, "supply_shortage")["detector"] == "signals_shortage"
     assert kb.get(doc, "disenchanting")["detector"] == "disenchant_finder"
     dep = kb.get(doc, "deposit_aware_posting")["mechanics"][0]
@@ -96,7 +108,7 @@ def test_malformed_documents_are_refused_with_a_clear_error(doc, change, message
 def test_load_from_a_path_bad_json_and_missing_file(tmp_path, doc):
     good = tmp_path / "kb.json"
     good.write_text(json.dumps(doc), encoding="utf-8")
-    assert len(kb.load(str(good))["strategies"]) == 25
+    assert len(kb.load(str(good))["strategies"]) == 26
     bad = tmp_path / "bad.json"
     bad.write_text("{not json", encoding="utf-8")
     with pytest.raises(kb.StrategyKBError, match="not valid JSON"):
@@ -134,7 +146,7 @@ def test_advisor_runs_without_a_malformed_knowledge_base_and_says_so(tmp_path, b
     from goldintel.db.repository import SQLiteRepository
     from goldintel.services import Services
     info = build_eval_db(str(tmp_path / "e.db"))
-    s = Services(SQLiteRepository(info["path"]))
+    s = Services(SQLiteRepository(info["path"]), lambda: info["clock"])
     try:
         adv = Advisor(s)
         r = adv.ask("Is neutral house arbitrage verified on Forever?")
@@ -148,3 +160,35 @@ def test_advisor_runs_without_a_malformed_knowledge_base_and_says_so(tmp_path, b
         assert "Sample Vial: now" in r["answer"]
     finally:
         s.repo.close()
+
+
+# ── 2026-12-09, wave 3: internal sources and the relisting caveat ─────────────────────────────────────────
+def test_relisting_churn_is_a_plausible_data_caveat_with_an_internal_source(doc):
+    e = kb.get(doc, "relisting_churn")
+    assert e["status"] == "plausible" and kb.evidence_class(e) == kb.SPECULATIVE
+    assert e["sources"] == [{"doc": "docs/DEMAND_MODEL.md", "title": "Gold Intel: demand model (relisting churn)",
+                             "accessed": "2026-12-09",
+                             "supports": "cancel-and-relist is not separable by matching; churn suspect rule and "
+                                         "sales_adj_lo"}]
+    assert "sales_adj_lo" in e["explanation"] and e["mechanics"][0]["status"] == "reported"
+    assert kb.source_text(e["sources"][0]) == "docs/DEMAND_MODEL.md (internal document) (accessed 2026-12-09)"
+    assert kb.match(doc, "Does relisting churn distort the sales estimates?") == "relisting_churn"
+
+
+@pytest.mark.parametrize("src, message", [
+    ({"doc": "docs/DEMAND_MODEL.md"}, "needs an accessed date"),
+    ({"doc": "../secrets.md", "accessed": "2026-12-09"}, "must be a repository path"),
+    ({"doc": "docs/../x.md", "accessed": "2026-12-09"}, "must be a repository path"),
+    ({"doc": "core/goldintel/x.py", "accessed": "2026-12-09"}, "must be a repository path"),
+    ({"doc": "docs/A.md", "url": "https://x.org", "accessed": "2026-12-09"}, "both a url and a doc"),
+    ({"accessed": "2026-12-09"}, "needs an http(s) url"),
+])
+def test_internal_sources_are_validated(doc, src, message):
+    kb.get(doc, "relisting_churn")["sources"] = [src]
+    with pytest.raises(kb.StrategyKBError, match=message.replace("(", "\\(").replace(")", "\\)")):
+        kb.validate(doc)
+
+
+def test_internal_doc_source_is_accepted(doc):
+    kb.get(doc, "gathering")["sources"] = [{"doc": "docs/audits/QA_GAPS.md", "accessed": "2026-12-09"}]
+    assert kb.problems(doc) == []

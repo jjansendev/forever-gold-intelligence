@@ -25,7 +25,9 @@ Evidence (`ev`, all keys optional; the board gathers it from the strategy's row 
                 (the low end the page sizes on), and the page's own days to sell
   reagents      crafts: [{item_id, quantity}] for the whole row
   professions, known, known_by, required_level, required_skill   what the row needs
-  active_min    minutes of your own time, ONLY when the page measured or modelled it (none does today)
+  active_min    minutes of your own time, from YOUR timed records only (timing.active_minutes); `time` carries
+                its basis, steps and sample counts, or the reason it is not known
+  days_basis    what the row's days rest on: fixed_queue | undercut_adjusted | page | horizon | vendor | assumed
 """
 from __future__ import annotations
 
@@ -38,7 +40,7 @@ KINDS = ("flip", "cross", "craft", "disenchant", "vendor_ah", "ah_vendor", "swin
 OPTIONAL = ("revenue_gross", "sale_likelihood", "liquidity", "volatility", "age_s", "observed_at", "source",
             "confidence_parts", "inventory", "requirement", "gold_per_hour", "active_minutes")
 
-NO_TIME = "no time model for this strategy: none of its pages measures the minutes it takes"
+NO_TIME = "no time model for this row: the minutes it takes were not measured"
 
 
 @dataclass
@@ -265,12 +267,14 @@ def from_board_row(row: dict, ev: dict | None = None, now: int | None = None) ->
 
     minutes = _f(ev.get("active_min"))
     gph: int | None = None
-    if minutes is not None and minutes > 0:
-        gph = int(round(profit / (minutes / 60.0)))
+    tm = ev.get("time") if isinstance(ev.get("time"), dict) else None
+    if minutes is not None and minutes >= 0:
+        gph = int(round(profit / (max(minutes, 1.0) / 60.0)))        # the score's 1 minute floor (score.T_MIN_MINUTES)
     else:
         minutes = None
-        unknown["active_minutes"] = NO_TIME
-        unknown["gold_per_hour"] = NO_TIME
+        t_why = str((tm or {}).get("reason") or NO_TIME)
+        unknown["active_minutes"] = t_why
+        unknown["gold_per_hour"] = t_why
 
     calc: dict[str, Any] = {"cost": cost, "profit": profit, "revenue_net": cost + profit, "qty": row.get("qty"),
                             "days": row.get("days"), "gpd": row.get("gpd"), "gpd_k": row.get("gpd_k")}
@@ -278,6 +282,10 @@ def from_board_row(row: dict, ev: dict | None = None, now: int | None = None) ->
               "rate", "days_model", "prob_profit", "impact_cost"):
         if ev.get(k) is not None:
             calc[k] = ev[k]
+    if tm and tm.get("minutes") is not None:
+        calc["time"] = {k: tm.get(k) for k in ("minutes", "basis", "steps", "samples", "estimate", "assumptions")}
+    if ev.get("days_basis") is not None:
+        calc["days_basis"] = ev["days_basis"]
     for k in ("profit_at_market", "sell_ratio", "sell_ratio_basis", "sell_ratio_n", "rank_gpd"):
         if row.get(k) is not None:
             calc[k] = row[k]

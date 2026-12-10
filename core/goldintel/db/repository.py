@@ -235,6 +235,15 @@ def _m18_loot_entry_unique(repo, sql: str) -> None:
         raise
 
 
+def _m20_action_time(repo, sql: str) -> None:
+    """The time model (timing.py, docs/TIME_MODEL.md): action_time (STRICT), the times of your own posts, buys,
+    mail takes, AH visits and craft batches. Additive: a new table only."""
+    c = repo.conn
+    c.execute("BEGIN IMMEDIATE")
+    c.execute(_schema_ddl(sql, "action_time"))
+    c.commit()
+
+
 MIGRATIONS = [
     (7, "addon_diagnostic: one row per check", _m7_addon_diagnostic_unique),
     (8, "character: guid + realm identity", _m8_character_identity),
@@ -249,9 +258,10 @@ MIGRATIONS = [
     (17, "database health: db_slow_query, ix_mail_market_time", _m17_db_health),
     (18, "loot_table_entry: one row per source, item and npc/object", _m18_loot_entry_unique),
     (19, "house mapping audit trail: house_audit, house_merge_backup", _m19_house_audit),
+    (20, "time model: action_time", _m20_action_time),
 ]
 # Steps that only add tables / columns / indexes: they never block on a missing backup (GB-093)
-ADDITIVE_STEPS = frozenset({12, 13, 14, 15, 16, 17, 19})
+ADDITIVE_STEPS = frozenset({12, 13, 14, 15, 16, 17, 19, 20})
 LATEST_VERSION = max(v for v, *_ in MIGRATIONS)
 
 # Tables up to this many raw rows get the narrow dedup index during migration (a second or two).

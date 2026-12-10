@@ -30,7 +30,8 @@ class CacheWarmer:
     MAX_DELAY_S = 30.0
     QUIET_S = 0.2
     MAX_YIELD_S = 60.0                  # a page waits at most this long for a busy dashboard
-    MAX_PAGES = 6                       # the most recent pages only (GB-049: up to 12 were rebuilt per batch)
+    MAX_PAGES = 6                       # the most recent pages only (GB-049: up to 12 were rebuilt per batch), but
+    #                                     every page seeded on a fresh start (seed)
     RECENT_S = 30 * 60                  # ... that the dashboard asked for in the last half hour
     # New price data must have SETTLED before pages are rebuilt for it (GB-049: every batch of a catch-up
     # started a rebuild of every recent page, ~half a core after a restart): no new batch or rollup for
@@ -105,20 +106,31 @@ class CacheWarmer:
             return 0
         return state, handler
 
-    def seed(self, s) -> None:
+    def seed(self, s) -> int:
+        """On a fresh start (no page asked for yet): queue the default pages of the default market. Returns how many
+        were queued (run_once builds at least that many in that run, even past MAX_PAGES)."""
         m = s.default_market()
-        if m and not self.app._recent:
-            with self.app._lock:
-                for path, q in (("/api/opportunities", {"market": m}),
-                                ("/api/overview", {"market": m}), ("/api/flips", {"market": m, "strategy": "balanced"}),
-                                ("/api/briefing", {"market": m}), ("/api/cross-ah", {"market": m, "min_roi": "0.15"}),
-                                # Intel's shortage watch: ~11 s cold on a big house (TAB-APPA-016)
-                                ("/api/signals/shortage", {"market": m})):
-                    self.app._recent[(path, tuple(sorted(q.items())))] = (path, q)
+        if not m or self.app._recent:
+            return 0
+        # inserted oldest first; the newest is built first, so the Best actions panel comes last and reuses the
+        # memoised Flipping, Crafting and Neutral/Faction results the pages before it built (P-3)
+        pages = [
+            # Opportunities' Best actions panel with the default preferences, as the dashboard asks for it
+            # (web/app.js bestActionsPanel: market and n=5; a blank capital is not sent): 9-15 s cold on a real house
+            ("/api/opportunities/best", {"market": m, "n": "5"}),
+            ("/api/opportunities", {"market": m}),
+            ("/api/overview", {"market": m}), ("/api/flips", {"market": m, "strategy": "balanced"}),
+            ("/api/briefing", {"market": m}), ("/api/cross-ah", {"market": m, "min_roi": "0.15"}),
+            # Intel's shortage watch: ~11 s cold on a big house (TAB-APPA-016)
+            ("/api/signals/shortage", {"market": m})]
+        with self.app._lock:
+            for path, q in pages:
+                self.app._recent[(path, tuple(sorted(q.items())))] = (path, q)
+        return len(pages)
 
     def run_once(self) -> int:
         s = self.app.services()
-        self.seed(s)
+        seeded = self.seed(s)
         fp = self.app._fingerprint(s)
         n = 0
         with self.app._lock:
@@ -131,7 +143,8 @@ class CacheWarmer:
         if conn is not None and wp is None:
             conn.set_progress_handler(handler, 20_000)
         try:
-            for key, (path, q) in list(reversed(todo))[:self.MAX_PAGES]:          # the most recent
+            # the most recent; on a fresh start every seeded page (7, one more than MAX_PAGES)
+            for key, (path, q) in list(reversed(todo))[:max(self.MAX_PAGES, seeded)]:
                 if self.app.is_warm(key, fp):
                     continue
                 try:

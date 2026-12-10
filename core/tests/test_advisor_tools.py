@@ -52,17 +52,20 @@ EXPECTED = {
     "get_alerts": {"price_alerts", "deals", "deals_unseen"},
     "get_vendor_price": {"item_id", "name", "vendor_sell", "verification", "evidence", "note", "data_age"},
     "get_strategy_knowledge": {"strategies", "count", "updated"},
+    # 0.21 services (detailed checks: test_advisor_wave3.py)
+    "get_data_health": {"status", "reasons", "note"},
+    "build_gold_plan": {"target_gold", "start_gold", "stages", "statement", "evidence", "assumptions"},
 }
 ARGS = {"get_item_market": {"item": "Sample Herb"}, "get_item_history": {"item": "Sample Herb"},
         "get_recipe": {"recipe": "Sample Healing Potion"}, "capital_plan": {"bankroll": 1_000_000},
         "get_listing_depth": {"item": "Sample Herb"}, "get_timing": {"item": "Sample Herb"},
-        "get_vendor_price": {"item": "Sample Herb"}}
+        "get_vendor_price": {"item": "Sample Herb"}, "build_gold_plan": {"target": 5_000_000}}
 
 
 @pytest.fixture(scope="module")
 def env(tmp_path_factory):
     info = build_eval_db(str(tmp_path_factory.mktemp("adv") / "e.db"))
-    s = Services(SQLiteRepository(info["path"]))
+    s = Services(SQLiteRepository(info["path"]), lambda: info["clock"])
     yield s, info["characters"]
     s.repo.close()
 

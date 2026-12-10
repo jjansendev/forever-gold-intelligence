@@ -1,0 +1,6 @@
+{
+  "_about": "Known failures of tools/ui_contrast.py, ui_responsive.js and ui_a11y.js (key -> count). Empty: every failure is a regression. Lower with --record after a fix; never record to make a regression pass.",
+  "a11y": {},
+  "contrast": {},
+  "responsive": {}
+}

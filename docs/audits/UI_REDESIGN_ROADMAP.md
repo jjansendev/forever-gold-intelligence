@@ -59,6 +59,7 @@ Stage 0 moves the three audit scripts from `/tmp/uiaudit/scripts` into `tools/` 
 Each stage is one reviewable change. Stages 1 to 3 are CSS-only or near it and can ship without the later ones.
 
 ### Stage 0: make the checks permanent
+- **Status (2026-12-09): done.** `tools/ui_contrast.py`, `tools/ui_responsive.js`, `tools/ui_a11y.js`, baseline `tools/ui_baseline.json`; contrast also runs under pytest (`core/tests/test_ui_checks.py`). Before: 16 token failures, 157 rendered-text failures, 32 unnamed controls, 43 unnamed tables, overflows 0/0/34/6 at 1440/1024/768/390.
 - **Does:** add `tools/ui_contrast.py`, `tools/ui_responsive.js`, `tools/ui_a11y.js` (the audit scripts, parameterised
   by `BASE` and `AUTH_FILE`), each exiting non-zero on a failure, with a baseline of the known failures.
 - **Files:** `tools/` (new files), `docs/CONTRIBUTING.md` (how to run).
@@ -67,6 +68,7 @@ Each stage is one reviewable change. Stages 1 to 3 are CSS-only or near it and c
 - **Must not change:** anything under `web/`, `core/`, `addon/`.
 
 ### Stage 1: tokens and contrast (H2, H6, L1, L4)
+- **Status: done.** Token failures 16 → 0; rendered-text failures 157 → 0; `Style.lua` `bad`/`dim` mirrored (and `tools/addon_test/test_redesign.lua`).
 - **Does:** the value changes in the design-system document (`--text-3`, `--down` and tints, `--q3`, `--q4`, add
   `--intel*`, `--gold-soft-2`, fold the second `:root`); replace opacity de-emphasis with the stale-row rule; disabled
   controls without opacity; mirror `bad` and `dim` in `Style.lua`.
@@ -77,6 +79,7 @@ Each stage is one reviewable change. Stages 1 to 3 are CSS-only or near it and c
 - **Must not change:** token names; which rows are marked stale.
 
 ### Stage 2: responsive shell (H1, H5, M14)
+- **Status: done.** Page overflows 0/0/34/6 → 0/0/0/0; top bar off-screen at 768 on 34 routes → 0; strip overlap at 390 on 34 routes → 0; sidebar scroll at 1440 × 900 on 34 routes → 0.
 - **Does:** top bar wraps or shrinks between 761 and 1100 px; page tabs scroll inside their row at 390 px; strip cells
   do not overlap; sidebar list fits 900 px height.
 - **Files:** `web/app.css` (sections 3 and 9).
@@ -85,6 +88,7 @@ Each stage is one reviewable change. Stages 1 to 3 are CSS-only or near it and c
 - **Must not change:** the 1100 and 760 px behaviours that work (icon rail, drawer); desktop layout at 1440.
 
 ### Stage 3: keyboard and labels (M3, M4, M8, L5, L6)
+- **Status: done.** Unnamed controls 32 → 0; unnamed tables 43 → 0; skip link, focus on navigation, info popover on focus/click, side panel `role=complementary`.
 - **Does:** skip link; focus the page title on navigation; `aria-label` on the 32 unlabeled controls and on tables;
   side-panel role; info dot shows its text on focus and click.
 - **Files:** `web/index.html` (skip link), `web/app.js` (`render`, `table`, `info`, the listed inputs), `web/app.css`.
