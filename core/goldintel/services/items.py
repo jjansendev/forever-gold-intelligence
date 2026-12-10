@@ -270,9 +270,51 @@ class ItemsMixin(ServicesPart):
                 out["units"] = max(1, int(held or 0))
                 out["cost_source"] = cost_source
                 out["timing"] = self._post_timing(market_id, item_key)
+                out["deposit"] = self._post_deposit(market_id, iid, out["units"], a.demand, out.get("best"))
             return out
         except Exception:  # noqa: BLE001 - an extra card; the page goes without it
             return None
+
+    def _post_deposit(self, market_id: str, item_id: int, units: int, demand: dict | None, best: dict | None) -> dict:
+        """The deposit for posting `units` at the posting rules' listing length (0.24.1), and the expected deposit
+        cost the best price carries. best_post_price leaves the deposit out entirely (its profit is (price x (1 - cut)
+        - cost) x units), so nothing is counted twice. The deposit itself comes back on a sale: what a post costs is
+        the deposit lost on each expiry before the sale, the same expected deposit cost (market/expiry.DepositRisk:
+        learned in game > your sale mail > the reported formula only where it fits your own deposits) that Flips,
+        Crafting and the Desk take off their profit. It is subtracted from the best price's profit / revenue in new
+        keys (`profit_after_deposit`, `revenue_after_deposit` and their `..._per_day_after_deposit`); `profit`, `revenue`
+        and every candidate stay before it.
+        -> {"amount" (copper or None), "basis": "learned" | "mail" | "estimate" | None, "label", "duration",
+            "expected_cost" (None when not estimable, never 0 for unknown), "expected_cost_basis", ...}"""
+        basis_of = {"learned": "learned", "mail": "mail", "estimated": "estimate"}
+        try:
+            from ._common import _deposit_risk
+            ahead = int((best or {}).get("units_ahead") or 0)
+            r = _deposit_risk(self.repo, self.clock()).assess(market_id, int(item_id), int(units), demand, ahead)
+        except Exception as exc:  # noqa: BLE001 - the deposit is an extra line: unknown, said
+            log.warning("post price: deposit unreadable: %s", exc)
+            return {"amount": None, "basis": None, "label": "deposit could not be read", "expected_cost": None,
+                    "expected_cost_basis": None, "duration": None}
+        dep = r.get("deposit")
+        out = {"amount": dep, "basis": basis_of.get(r.get("deposit_source")) if dep is not None else None,
+               "label": r.get("deposit_basis"), "duration": r.get("duration"),
+               "refunded_on_sale": True, "refund_basis": "assumed (classic behaviour; unverified for Forever)",
+               "expected_cost": r["cost"] if r.get("known") else None, "expected_cost_basis": r.get("basis"),
+               "expiries": r.get("expiries"), "p_sell": r.get("p"), "p_basis": r.get("p_basis"),
+               "max_expires": r.get("max_expires"), "estimate": True}
+        if r.get("deposit_estimated"):
+            out["fit"] = r.get("deposit_fit")
+        if best and out["expected_cost"] is not None:
+            c = int(out["expected_cost"])
+            days = max(float(best.get("days") or 0), 0.25)          # the same floor as best_post_price's per day
+            if best.get("profit") is not None:
+                best["profit_after_deposit"] = best["profit"] - c
+                best["per_day_after_deposit"] = round(best["profit_after_deposit"] / days)
+            if best.get("revenue") is not None:
+                best["revenue_after_deposit"] = best["revenue"] - c
+                best["revenue_per_day_after_deposit"] = round(best["revenue_after_deposit"] / days)
+            out["note"] = "the price was chosen before the deposit; the expected deposit cost is then taken off it"
+        return out
 
     def _post_cost(self, item_id: int, held: int) -> tuple[int | None, str | None]:
         """What one unit cost you, for the post-price card's profit (EC-02): the open lots you still hold from the

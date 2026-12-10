@@ -598,6 +598,10 @@ main, #view, .grid > *, .card, .desk > *, .desk-col > * { min-width: 0; }   /* w
 /* the order ticket: a figure per line, its in-game note */
 .ticket-grid { display: grid; gap: 6px; }
 .ticket-post { display: grid; gap: var(--sp-8); }
+/* the Post side's deposit (0.24.1): the amount with its basis, the expected deposit cost under it */
+.post-dep { display: grid; gap: 2px; }
+.post-dep-cost { padding: 0 8px; }
+.post-dep-basis { margin-left: 4px; font-weight: 500; }
 .ticket-ingame { font-size: var(--fs-12); line-height: 1.45; padding: 6px 10px; border-left: 3px solid var(--info); background: var(--info-soft); border-radius: 0 var(--r-6) var(--r-6) 0; }
 .buy-plan .buy-out + .buy-out { margin-top: 6px; }
 .item-sec, .fold-sec { border: 1px solid var(--border); border-radius: var(--r-8); background: var(--panel); }
@@ -767,8 +771,13 @@ tr.detail .detail-why { grid-column: 1 / -1; margin-bottom: var(--sp-8); }
 /* the account strip (UI review H3): below about 1180 px its cells no longer fit one row, so it wraps into rows of whole
    cells instead of scrolling sideways (which hid "Realised 30 d" at 1024 and 768) or squeezing labels together */
 @media (max-width: 1180px) {
-  .desk-strip { flex-wrap: wrap; overflow-x: visible; }
-  .strip-cell { flex: 1 1 116px; border-bottom: 1px solid var(--border); margin-bottom: -1px; }
+  /* 0.24.1: whole rows of four cells (two on a phone), so no cell is left alone on a row of its own (the 8th cell
+     sat alone, stretched across the strip, at 1024 and 1180) */
+  .desk-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow-x: visible; }
+  .strip-cell { border-bottom: 1px solid var(--border); margin-bottom: -1px; min-width: 0; }
+}
+@media (max-width: 600px) {
+  .desk-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 1280px) {
   .desk { grid-template-columns: minmax(0, 1fr) 320px; }
@@ -883,6 +892,22 @@ tr.detail .detail-box.farm-audit { width: min(960px, calc(100vw - 84px)); displa
    the item (.board-narrow) and those columns are dropped (.narrow-hide) */
 @media (max-width: 1023px) {
   .opp-board td .trust { flex-wrap: wrap; white-space: normal; max-width: 120px; row-gap: 2px; }
+}
+/* Shuffles (0.24.1): from 1024 px the route and professions have columns; below it they stack under the main input
+   (.shuf-stack) and the columns drop, with narrower wrapping cells, so the table fits at 768 px without a sideways scroll */
+.shuf-table .shuf-stack { display: none; margin-top: 2px; white-space: normal; }
+@media (max-width: 1023px) {
+  .shuf-table .shuf-stack { display: block; }
+  .shuf-table th.shuf-wide, .shuf-table td.shuf-wide { display: none; }
+  .shuf-table th.wrap-col, .shuf-table td.wrap-col { min-width: 90px; }
+}
+.shuf-narrow .kpi-trust, .left-out .narrow-only { margin-top: 3px; }
+/* the Desk's "Not recommended" table on a phone: the trade and its reasons wrap instead of widening the table */
+@media (max-width: 600px) {
+  .left-out td { white-space: normal; }
+  .left-out td:first-child { min-width: 132px; }
+  .left-out .money { white-space: nowrap; }
+  .left-out .reason-list { padding-left: 14px; min-width: 0; }
 }
 .board-narrow { margin-top: 3px; }
 .board-narrow .pill { margin-right: 4px; }

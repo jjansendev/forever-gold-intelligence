@@ -1,3 +1,37 @@
+# 0.24.1
+
+## The item page's Post side now carries the deposit
+
+**Before:** the order ticket's Post side and the Best price to post card always said the deposit was "unknown, not
+included", because the post-price result (`services/items._post_price`) had no deposit at all.
+
+**Now:** the result has a `deposit` block (`services/items._post_deposit`): the deposit for posting what you hold at
+your posting rules' listing length (`amount`, copper or null), its `basis` (`learned` in game, `mail` from your sale
+mail, `estimate` from the community-reported formula only where it fits your own learned deposits, or null), the
+listing length, and the **expected deposit cost** with its basis. All of it comes from `market/expiry.DepositRisk`, the
+same source the Flips, Crafting and Desk rows use (learned via `market/deposits.learned` / `deposit_for`, then sale
+mail, then `deposit_estimate.estimate`).
+
+**Counted once:** `market/selling.best_post_price` contains no deposit (its profit is (price × (1 − cut) − cost) ×
+units), so nothing was double counted. What is taken off is not the deposit itself (it comes back on a sale, assumed
+for Forever) but the expected deposit cost: deposit × expected expiries before a sale (chance to sell per listing from
+your own auction outcomes, else the demand formula; capped by your posting rules' stop). It is put in new keys on the
+best price: `profit_after_deposit`, `per_day_after_deposit`, `revenue_after_deposit`, `revenue_per_day_after_deposit`.
+`profit`, `revenue`, `per_day` and every candidate stay as before (the price is still chosen before the deposit).
+When the deposit is unknown, or the chance to sell cannot be estimated, no after-deposit key is added and nothing is
+taken off: never a 0 for an unknown.
+
+**Displayed numbers that change:** only for items with a known deposit and a chance-to-sell estimate. Example
+(synthetic, test `core/tests/test_post_deposit.py`): 3 units, cost 300c, learned deposit 70c for 10 at 8 h (assumed
+length) → 21c for 3; best price 4s 99c, profit 5s 22c before; expected deposit cost 62c (2.95 expected expiries); the
+ticket's Profit now reads 4s 60c, profit a day 1s 64c → 1s 45c. For items without a learned deposit (every item in a
+database without addon deposits) nothing changes.
+
+**Not verified:** the deposit refund on sale and the 2/8/24 h listing lengths are assumptions (market/durations.py);
+the reported deposit formula is not confirmed by Blizzard.
+
+---
+
 # Economics changes (2026-12-09)
 
 Two assumptions made net profit and days-to-sell look better than they are. Both are now more cautious.

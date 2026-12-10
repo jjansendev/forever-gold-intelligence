@@ -52,7 +52,9 @@ test("H2 board: Profit and Worst likely are wide-screen columns, Days hides on p
 
 // ── H3: the account strip wraps below about 1180 px ──────────────────────────
 test("H3 strip: from 1180 px down the account strip wraps into rows instead of scrolling sideways", () => {
-  assert.ok(/@media \(max-width: 1180px\) \{\s*\.desk-strip \{ flex-wrap: wrap; overflow-x: visible; \}/.test(CSS));
+  // 0.24.1: whole rows of four cells (two on a phone), so the 8th cell is never alone on a row at 1024
+  assert.ok(/@media \(max-width: 1180px\) \{[^}]*\.desk-strip \{ display: grid; grid-template-columns: repeat\(4, minmax\(0, 1fr\)\); overflow-x: visible; \}/.test(CSS));
+  assert.ok(/@media \(max-width: 600px\) \{\s*\.desk-strip \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/.test(CSS));
 });
 
 // ── M2: stale money greys every unit ─────────────────────────────────────────

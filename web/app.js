@@ -189,8 +189,21 @@ const qname = (name, q, key) => {
   return name ? h("span", { class: "q" + (q ?? 1), "data-item": it, tabindex: it ? 0 : undefined }, name)
     : h("span", { class: "muted", "data-item": it, tabindex: it ? 0 : undefined, title: "Name not loaded yet. The addon loads names in the background after a scan; they appear after your next save." }, "Item " + String(key).split("|")[0]);
 };
+// The Scanner's market flags (market/analysis.py Flag codes) in words, as the trust flags are (TRUST_FLAG): the chip
+// says the word, the code stays in the tooltip, data-flag and the CSV. An unknown code shows as its code, unchanged.
+const MARKET_FLAG = { stale: "stale", thin_market: "thin market", short_history: "short history", few_price_points: "few prices listed",
+  thin_vs_sales: "sells out fast", single_price_wall: "price wall", price_point_concentration: "one price dominates",
+  lone_high_listing: "few listed, high", third_party_history: "third-party history", abnormally_low_listing: "very low listing left out",
+  abnormally_high_listing: "very high listing left out", price_spike: "price spike", price_crash: "price crash",
+  supply_shortage: "supply shortage", possible_manipulation: "possible manipulation" };
+const flagWord = (code) => MARKET_FLAG[code] || String(code);
 function flags(list) {
-  return (list || []).map((f) => typeof f === "string" ? h("span", { class: "flag" }, f) : h("span", { class: "flag sev-" + (f.severity || ""), title: f.detail }, f.code));
+  return (list || []).map((f) => {
+    const code = typeof f === "string" ? f : f && f.code;
+    const detail = typeof f === "string" ? null : f && f.detail;
+    const tip = (detail ? detail.replace(/^./, (x) => x.toUpperCase()) + "." : flagWord(code)) + (MARKET_FLAG[code] ? ` (${code})` : "");
+    return h("span", { class: "flag" + (typeof f === "string" ? "" : " sev-" + (f.severity || "")), title: tip, "data-flag": code, "data-csv": code }, flagWord(code));
+  });
 }
 
 // ── trust badge: confidence + freshness + basis + flags on every recommendation (P3-03, GI-041) ──
@@ -2530,19 +2543,47 @@ function postTicket(d, opts = {}) {
   if (!best) return h("div", { class: "ticket-post" }, emptyState("No price sells in time", pp.why ? pp.why.replace(/^./, (x) => x.toUpperCase()) + "." : null), inGame, planBtn);
   const losing = known && ((best.profit != null && best.profit <= 0) || (pp.caveats || []).some((c) => c && c.code === "no_profitable_price"));
   const row = (label, value, attrs = {}) => h("div", { class: "buy-out", ...attrs }, h("span", {}, ...[].concat(label)), h("b", {}, value));
+  // the expected deposit cost (0.24.1): only when the deposit and the chance to sell are both known; never 0 for unknown
+  const depCost = pp.deposit && pp.deposit.amount != null && pp.deposit.expected_cost != null ? pp.deposit.expected_cost : null;
   return h("div", { class: "ticket-post" },
     losing ? stateNote("loss", "Every price that sells in time loses money after the AH cut and your cost: this is the smallest loss, not a recommendation.", { tag: "Loses money", attrs: { "data-post-loses": "1" } }) : null,
     h("div", { class: "ticket-grid" },
       row(["Quantity", h("span", { class: "sub m-0", title: "What you hold of it here (at least 1): the suggestion is worked out for this many" }, " what you hold")], String(pp.units ?? 1), { "data-post-qty": "1" }),
       row([losing ? "Least loss at" : "Post at", estTag(), h("span", { class: "sub m-0" }, " each")], money(best.price), { "data-post-price": "1" }),
-      known ? row([losing ? "Loss" : "Profit", estTag()], pnl(best.profit), { "data-post-profit": "1", title: "After the AH cut and your cost" + (pp.cost_source ? ` (cost from ${String(pp.cost_source).replace(/_/g, " ")})` : "") })
-        : row(["Revenue (not profit)", estTag()], money(best.revenue), { "data-post-revenue": "1", title: "After the AH cut. Your cost is unknown: enter it in Settings → My acquisition costs to see profit" }),
-      row(["Deposit", info("The post price leaves the deposit out: Blizzard has not confirmed Forever's deposit rule, and this item has no deposit learned in game here. It comes back when the auction sells and is lost if it expires.")],
-        noData("Not known for this item: not included in the figures above", "unknown, not included"), { "data-post-deposit": "unknown" }),
+      known ? row([losing ? "Loss" : "Profit", estTag()], depCost !== null && best.profit_after_deposit != null ? pnl(best.profit_after_deposit) : pnl(best.profit),
+          { "data-post-profit": "1", "data-post-profit-deposit": depCost !== null && best.profit_after_deposit != null ? "after" : "before", title: "After the AH cut and your cost" + (pp.cost_source ? ` (cost from ${String(pp.cost_source).replace(/_/g, " ")})` : "")
+            + (depCost !== null && best.profit_after_deposit != null ? `, less the expected deposit cost ${moneyFull(depCost)}; before it ${moneyFull(best.profit)}` : "; before any deposit") })
+        : row(["Revenue (not profit)", estTag()], depCost !== null && best.revenue_after_deposit != null ? money(best.revenue_after_deposit) : money(best.revenue),
+          { "data-post-revenue": "1", title: "After the AH cut" + (depCost !== null && best.revenue_after_deposit != null ? `, less the expected deposit cost ${moneyFull(depCost)} (before it ${moneyFull(best.revenue)})` : "") + ". Your cost is unknown: enter it in Settings → My acquisition costs to see profit" }),
+      postDepositRow(pp.deposit, row),
       row(["Sells in about", estTag()], best.days + " d", { "data-post-days": "1" })),
     pp.days_basis ? h("div", { class: "sub", "data-days-basis": pp.days_basis }, "Days to sell: ", POST_DAYS_BASIS[pp.days_basis] || String(pp.days_basis).replace(/_/g, " "), ".") : null,
     known ? null : h("p", { class: "sub m-0", "data-cost-unknown": "1" }, "Your cost is unknown, so this is revenue after the AH cut, not profit."),
     inGame, planBtn);
+}
+// The Post side's deposit line (0.24.1), pure: the deposit for what you post at your posting rules' listing length and
+// what it rests on (learned in game, your sale mail, or the reported formula as a labelled estimate), and the expected
+// deposit cost (the deposit is back on a sale and lost on each expiry before it: deposit x expected expiries), which is
+// already taken off the Profit / Revenue above. No deposit known: "unknown, not included", never 0.
+const POST_DEPOSIT_BASIS = { learned: "learned in game", mail: "from your sale mail", estimate: "estimate" };
+function postDepositRow(dep, row) {
+  if (!dep || dep.amount === null || dep.amount === undefined) {
+    return row(["Deposit", info("The post price leaves the deposit out: Blizzard has not confirmed Forever's deposit rule, and this item has no deposit learned in game here" + (dep && dep.label ? ` (${dep.label})` : "") + ". It comes back when the auction sells and is lost if it expires.")],
+      noData("Not known for this item: not included in the figures above", "unknown, not included"), { "data-post-deposit": "unknown" });
+  }
+  const word = POST_DEPOSIT_BASIS[dep.basis] || "basis unknown";
+  const dur = dep.duration && dep.duration.hours ? ` for a ${dep.duration.hours} h listing${dep.duration.source === "assumed" ? " (length assumed)" : ""}` : "";
+  const cost = dep.expected_cost;
+  const tip = [`Deposit ${moneyFull(dep.amount)}${dur}: ${dep.label || word}.`, "It comes back when the auction sells (assumed for Forever) and is lost if it expires.",
+    cost != null ? `Expected deposit cost ${moneyFull(cost)}, taken off the figure above: ${dep.expected_cost_basis || ""}` : `Expected deposit cost not estimated${dep.expected_cost_basis ? ": " + dep.expected_cost_basis.replace(/^expected deposit cost not estimated: /, "") : ""}. Not taken off the figure above.`,
+    dep.note ? dep.note.replace(/^./, (x) => x.toUpperCase()) + "." : null].filter(Boolean).join("\n");
+  return h("div", { class: "post-dep" },
+    row(["Deposit", dep.basis === "estimate" ? estTag() : null, info(tip)],
+      [money(dep.amount), " ", h("span", { class: "pill post-dep-basis", "data-deposit-basis": dep.basis || "" }, word)],
+      { "data-post-deposit": dep.basis || "known" }),
+    h("div", { class: "sub m-0 post-dep-cost", "data-post-deposit-cost": cost != null ? "known" : "unknown" },
+      cost != null ? ["Expected deposit cost ", h("span", { class: "num" }, money(-cost)), dep.expiries != null ? ` (${dep.expiries} expected expiries before a sale)` : "", ": taken off the figure above."]
+        : "Expected deposit cost not estimated (no chance-to-sell estimate): not taken off the figure above."));
 }
 // The order ticket's default buy limit (UI review M4), pure: the lower of the ask (the cheapest listing of the latest
 // scan) and break-even (the sell quote after this house's AH cut, one copper under: the same rule as the ledger's
@@ -2872,7 +2913,7 @@ route("item", "Item market analysis", async (key) => {
           : a.demand.units_per_day === null ? "There is no sales estimate for it yet (see Demand): the price is chosen for gold a day, so it needs one."
           : "No price could be worked out from the current listings and the sales estimate."))),
     itemSection("observations", "Observations", `${a.flags.length} flag${a.flags.length === 1 ? "" : "s"}, ${d.listings.length} price level(s), ${(d.snapshots || []).length} snapshot(s)`,
-      card("Flags", a.flags.length ? h("div", {}, ...a.flags.map((f) => h("div", {}, h("span", { class: "flag sev-" + f.severity }, f.code), " ", f.detail))) : h("div", { class: "sub" }, "No flags.")),
+      card("Flags", a.flags.length ? h("div", {}, ...a.flags.map((f) => h("div", {}, h("span", { class: "flag sev-" + f.severity, title: f.code, "data-flag": f.code }, flagWord(f.code)), " ", f.detail))) : h("div", { class: "sub" }, "No flags.")),
       h("div", { class: "grid g2" },
         card(a.live ? "Current listings (latest snapshot)" : "Listings at the last scan (not current)", staleNote(a), table([{ key: "unit", label: "Unit price", num: true, render: (r) => money(r.unit) }, { key: "quantity", label: "Qty", num: true }, { key: "listings", label: "Listings", num: true }], d.listings, { id: "listings", sort: { key: "unit", asc: true } })),
         card("Individual observations", table([{ key: "observed_at", label: "When", render: (r) => new Date(r.observed_at).toLocaleString(), sortVal: (r) => r.observed_at },
@@ -3866,9 +3907,13 @@ function postPriceCard(pp, sellRatio) {
   const title = [losing ? "Posting loses money" : "Best price to post", estTag(), info((losing ? "No price that sells in time covers your cost after the AH cut. The figures show the smallest loss, not a recommendation. " : "") + "The price that brings in the most " + (known ? "profit" : "revenue") + " a day: buyers take the cheapest first, so the units listed below your price sell before yours, then yours sell at your share of the item's sales (the low end of its range). The days and their assumptions are listed under the table.")];
   if (!best) return card(title, h("div", { class: "sub" }, pp.why ? pp.why.replace(/^./, (x) => x.toUpperCase()) + "." : "No price found."), notes);
   const fig = (label, v, tip) => metric(label, v, null, { flat: true, title: tip || null });
+  // the expected deposit cost (0.24.1, services/items._post_deposit) is taken off the best price's figures when known;
+  // the candidates table stays before it (the price was chosen before the deposit)
+  const dep = pp.deposit, dk = !!dep && dep.amount != null && dep.expected_cost != null;
+  const depTip = (before) => dk ? `, less the expected deposit cost ${moneyFull(dep.expected_cost)} (before it ${moneyFull(before)})` : "; before any deposit";
   const perDayCol = known
-    ? { key: "per_day", label: "Profit/day*", num: true, tip: "Estimated profit a day after the AH cut and your cost", render: (r) => r.per_day == null ? noData("Not computed", "n/a") : pnl(r.per_day) }
-    : { key: "revenue_per_day", label: "Revenue/day*", num: true, tip: "Estimated money a day after the AH cut. Your cost is unknown, so this is revenue, not profit", render: (r) => money(r.revenue_per_day) };
+    ? { key: "per_day", label: "Profit/day*", num: true, tip: "Estimated profit a day after the AH cut and your cost, before any deposit", render: (r) => r.per_day == null ? noData("Not computed", "n/a") : pnl(r.per_day) }
+    : { key: "revenue_per_day", label: "Revenue/day*", num: true, tip: "Estimated money a day after the AH cut, before any deposit. Your cost is unknown, so this is revenue, not profit", render: (r) => money(r.revenue_per_day) };
   return card(title,
     losing ? stateNote("loss", "At every price below this loses money after the AH cut and your cost: no price that sells in time makes a profit. Consider not posting, vendoring it, or waiting for the price to recover.",
       { tag: "Loses money", attrs: { "data-post-loses": "1" } }) : null,
@@ -3876,9 +3921,12 @@ function postPriceCard(pp, sellRatio) {
       fig(losing ? `Least loss at (${pp.units ?? "?"})` : `Post ${pp.units ?? ""} at`.replace("  ", " "), money(best.price)),
       fig("Sells in about", best.days + " d", POST_DAYS_BASIS[pp.days_basis] || null),
       fig("Listed below it", String(best.units_ahead)),
-      known ? fig(losing ? "Loss" : "Profit", [pnl(best.profit), estTag()], "After the AH cut and your cost" + (pp.cost_source ? ` (cost from ${String(pp.cost_source).replace(/_/g, " ")})` : ""))
-        : fig("Revenue (not profit)", [money(best.revenue), estTag()], "After the AH cut. Your cost is unknown: enter it in Settings → My acquisition costs to see profit"),
-      known ? fig("Profit a day", best.per_day == null ? noData() : pnl(best.per_day)) : fig("Revenue a day", money(best.revenue_per_day)),
+      known ? fig(losing ? "Loss" : "Profit", [pnl(dk && best.profit_after_deposit != null ? best.profit_after_deposit : best.profit), estTag()], "After the AH cut and your cost" + (pp.cost_source ? ` (cost from ${String(pp.cost_source).replace(/_/g, " ")})` : "") + depTip(best.profit))
+        : fig("Revenue (not profit)", [money(dk && best.revenue_after_deposit != null ? best.revenue_after_deposit : best.revenue), estTag()], "After the AH cut" + depTip(best.revenue) + ". Your cost is unknown: enter it in Settings → My acquisition costs to see profit"),
+      known ? fig("Profit a day", best.per_day == null ? noData() : pnl(dk && best.per_day_after_deposit != null ? best.per_day_after_deposit : best.per_day))
+        : fig("Revenue a day", money(dk && best.revenue_per_day_after_deposit != null ? best.revenue_per_day_after_deposit : best.revenue_per_day)),
+      fig("Deposit", dep && dep.amount != null ? [money(dep.amount), " ", h("span", { class: "sub", "data-deposit-basis": dep.basis || "" }, POST_DEPOSIT_BASIS[dep.basis] || "")] : noData("No deposit learned in game for this item here: not included", "unknown"),
+        dep && dep.amount != null ? (dk ? `Expected deposit cost ${moneyFull(dep.expected_cost)} (lost on each expiry before a sale) is taken off the profit / revenue: ${dep.expected_cost_basis || ""}` : "The deposit comes back on a sale; its expected cost could not be estimated, so it is not taken off.") : null),
       pp.timing ? fig("Post", pp.timing.advice, `prices run highest around ${pp.timing.sell_hour ?? "?"}:00 (${pp.timing.tz})` + (pp.timing.busiest_hour != null ? `; most sales around ${pp.timing.busiest_hour}:00` : "")) : null,
       sellRatio ? fig("You usually sell at", Math.round(sellRatio.ratio * 100) + "% of market", `median of ${sellRatio.n} (${sellRatio.basis}) against that day's market value`) : null),
     known ? null : h("p", { class: "note", "data-cost-unknown": "1" }, "Your cost is unknown, so these are revenue figures after the AH cut, not profit."),
@@ -4228,26 +4276,31 @@ route("flips", "Flipping Opportunities", async () => {
       out.replaceChildren(h("p", { class: "note" }, `${d.evaluated} items evaluated, ${d.opportunities.length} pass the strategy${d.provisional ? ` (${d.provisional} provisional)` : ""}, ${rows.length} pass your filters. AH cut ${pct(d.fees.rate ?? d.fees.cut_rate[d.fees.house_type] ?? Math.max(...Object.values(d.fees.cut_rate)))} applied. Click a row for the calculation.`), demotedNote,
         table([
           // why not to act yet, as chips with the reason on hover and focus (Overhaul slice 3)
-          { key: "name", label: "Item", wrap: true, render: (r) => r.provisional || r.demoted
+          { key: "name", label: "Item", wrap: true, render: (r) => h("div", {}, r.provisional || r.demoted
               ? h("span", { class: "why-cell" }, qname(r.name, null, r.item_key), r.provisional ? whyChip("provisional", "Under the strategy's usual days of history: check the price chart before buying.", "warn") : null,
                   r.demoted ? whyChip("demoted", `The Scorecard demoted ${r.demoted.dimension} ${r.demoted.value}: it lost money after fees (${r.demoted.n} signals).`, "bad") : null)
-              : qname(r.name, null, r.item_key) },
+              : qname(r.name, null, r.item_key),
+            // phones (0.24.1, as the Desk's narrowFigures): Net profit, ROI, days and trust stack under the item, where
+            // those columns are dropped (.narrow-hide); not in the CSV (the columns are)
+            h("div", { class: "narrow-only sub", "data-narrow-figures": "1", "data-csv": "" },
+              "Net profit ", money(r.expected_net_profit), ` · ROI ${pct(r.roi)} · ${r.est_days_to_sell ?? "n/a"} d`,
+              h("div", { class: "kpi-trust" }, trustBadge(r, { compact: true })))) },
           { key: "buy_below", label: "Buy ≤", num: true, render: (r) => money(r.buy_below) },
           { key: "units_available", label: "Units", num: true, prio: 3 },
           { key: "acquisition_cost", label: "Cost", num: true, prio: 3, render: (r) => money(r.acquisition_cost, { compact: true }) },
           { key: "expected_resale_unit", label: "Resale", num: true, prio: 3, tip: "Expected resale price each", render: (r) => money(r.expected_resale_unit) },
           { key: "ah_cut_total", label: "AH cut", num: true, prio: 2, render: (r) => money(r.ah_cut_total, { compact: true }) },
-          { key: "expected_net_profit", label: "Net profit", num: true, render: (r) => money(r.expected_net_profit, { compact: true }) },
+          { key: "expected_net_profit", label: "Net profit", num: true, cls: "narrow-hide", render: (r) => money(r.expected_net_profit, { compact: true }) },
           { key: "impact_cost", label: "Impact*", num: true, prio: 2, tip: "Estimated resale drop from selling this many into the market (already taken off Net profit)", render: (r) => impactCell(r.impact_pct == null ? null : { pct: r.impact_pct, cost: r.impact_cost, basis: r.impact_basis }) },
           { key: "deposit_risk", label: "Deposit*", num: true, prio: 2, tip: "Expected deposit cost: lost on each expiry before a sale (already taken off Net profit)", sortVal: (r) => r.deposit_risk && r.deposit_risk.known ? r.deposit_risk.cost : -1, render: (r) => depositCell(r.deposit_risk) },
-          { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
-          { key: "est_days_to_sell", label: "Days*", num: true, tip: "Estimated days to sell", render: (r) => r.est_days_to_sell ?? "n/a" },
+          { key: "roi", label: "ROI", num: true, cls: "narrow-hide", render: (r) => pct(r.roi) },
+          { key: "est_days_to_sell", label: "Days*", num: true, cls: "narrow-hide", tip: "Estimated days to sell", render: (r) => r.est_days_to_sell ?? "n/a" },
           { key: "risk", label: "Risk", tip: "Risk / liquidity", prio: 3, sortVal: (r) => ({ low: 0, medium: 1, high: 2 })[r.risk] ?? 3, render: (r) => h("span", { "data-csv": `${r.risk} / ${r.liquidity}` }, r.risk, h("div", { class: "sub m-0" }, `${r.liquidity} liquidity`)) },
           // your own results only when you have some for a row here; otherwise one line under the table says so
           ...(realOf && rows.some(realOf) ? [realisedCol(realOf, "flip", { prio: 2 })] : []),
           { key: "cart", label: "", render: (r) => Cart.button({ group: "flip", ...cartId(r.item_key), name: r.name, q: r.units_available, max: r.buy_below, from: houseOf(state.market), to: houseOf(state.market), sell: r.expected_resale_unit,
             ...(r.units_available ? { price: r.acquisition_cost / r.units_available, profit: r.expected_net_profit / r.units_available, seen: r.data_as_of } : {}) }) }],
-          rows, { id: "flips", trust: true, sort: { key: "expected_net_profit", asc: false }, detail: (r) => r.explanation.join("\n") + "\n\nAssumptions:\n- " + r.assumptions.join("\n- "),
+          rows, { id: "flips", trust: { cls: "narrow-hide" }, sort: { key: "expected_net_profit", asc: false }, detail: (r) => r.explanation.join("\n") + "\n\nAssumptions:\n- " + r.assumptions.join("\n- "),
             empty: "No opportunities with current data. Strategies need several days of history and fresh scans." }),
         rows.length && !rows.some(realOf) ? h("p", { class: "sub m-0 mt-6", "data-no-realised": "1" }, "You realised: no matched results from your Flip Tracker for these items in the last 90 days (the column shows once one has some).") : null);
     } catch (e) { out.replaceChildren(errorBox(e)); }
@@ -5985,7 +6038,7 @@ function restockEntry(d, itemId, qty, market, name) {
   return { entry: { group: "item", ...cartId(String(itemId)), name: a.name || (d.meta || {}).name || name, q: Math.max(1, Math.round(qty || 1)), max,
     from: houseOf(market), to: "", sell: a.hist_median_30d || 0, ...(price ? { price, seen: a.observed_at } : {}),
     why: "restock: at most the sale value after the cut" },
-    basis: `Pays at most ${moneyText(max)} each: the sell quote ${moneyText(sell)} (${d.sell_quote.label || "sell quote"}) less the ${pct(cut)} AH cut at ${marketLabel(market)}, one copper under break-even. Deposits not included. An estimate, not a guaranteed resale.` };
+    basis: `Pays at most ${moneyFull(max)} each: the sell quote ${moneyFull(sell)} (${d.sell_quote.label || "sell quote"}) less the ${pct(cut)} AH cut at ${marketLabel(market)}, one copper under break-even. Deposits not included. An estimate, not a guaranteed resale.` };
 }
 function restockCell(itemId, qty, market, name) {
   if (!itemId) return h("span", { class: "muted", title: "No item on this row" }, "");
@@ -6288,6 +6341,12 @@ route("shuffles", "Profession Shuffles", async (arg) => {
     return `Demand: the markets can absorb about ${d.inputs_per_day} inputs per day (bottleneck: ${nm(d.bottleneck_item)}, assuming you win ${pct(d.share)} of its estimated sales). A batch of ${n} would take about ${Math.round(n / d.inputs_per_day * 10) / 10} day(s) to sell.${input}`;
   }
 
+  // phones: the figures the dropped columns carry, under the main input (not in the CSV: the columns are)
+  function shuffleNarrow(r, n) {
+    return h("div", { class: "narrow-only sub shuf-narrow", "data-narrow-figures": "1", "data-csv": "" },
+      "Profit / run ", money(Math.round(r.profit_per_run)), ` · ROI ${pct(r.roi)} · Profit / ${n} `, money(Math.round(r.profit_per_unit * n)), " · Cost each ", money(Math.round(r.buy.value)),
+      h("div", { class: "kpi-trust" }, trustBadge(r, { compact: true })));
+  }
   function chain(r) {               // one-line summary of the main path
     const parts = [];
     let p = r;
@@ -6367,15 +6426,21 @@ route("shuffles", "Profession Shuffles", async (arg) => {
           (d.enchanters.length ? `Disenchanting via ${d.enchanters.join(", ")} (${d.disenchant_bands} Everloot bands).` : "No enchanter among your characters: disenchant routes are off.") +
           ` AH cut ${pct(d.cut_rate)}. Click a row for every step. * One run = one craft of the first recipe (or one disenchant).`),
         table([
-          { key: "start_item", label: "Main input", render: (r) => h("a", { href: "#/item/" + r.start_item }, qname(names[String(r.start_item)], null, String(r.start_item))) },
-          { key: "buy", label: "Cost each", num: true, sortVal: (r) => r.buy.value, render: (r) => h("span", { title: KIND[r.buy.kind] }, money(Math.round(r.buy.value))) },
-          { key: "route", label: "Route", wrap: true, prio: 3, sortVal: (r) => r.steps, render: (r) => chain(r.route) },
-          { key: "professions", label: "Needs", prio: 3, render: (r) => r.professions.join(", ") },
+          // below 1024 px the route and the professions stack under the main input (.shuf-stack) and their columns are
+          // dropped, so the table fits at 768 without scrolling sideways; on a phone the key figures and the trust chip
+          // stack there too (.narrow-only, as the Desk's narrowFigures) and their columns are dropped (.narrow-hide)
+          { key: "start_item", label: "Main input", wrap: true, render: (r) => h("div", { class: "shuf-main" },
+              h("a", { href: "#/item/" + r.start_item }, qname(names[String(r.start_item)], null, String(r.start_item))),
+              h("div", { class: "shuf-stack sub", "data-shuffle-stack": "1", "data-csv": "" }, chain(r.route), r.professions.length ? h("div", {}, "Needs " + r.professions.join(", ")) : null),
+              shuffleNarrow(r, n)) },
+          { key: "buy", label: "Cost each", num: true, cls: "narrow-hide", sortVal: (r) => r.buy.value, render: (r) => h("span", { title: KIND[r.buy.kind] }, money(Math.round(r.buy.value))) },
+          { key: "route", label: "Route", wrap: true, prio: 3, cls: "shuf-wide", sortVal: (r) => r.steps, render: (r) => chain(r.route) },
+          { key: "professions", label: "Needs", prio: 3, cls: "shuf-wide", render: (r) => r.professions.join(", ") },
           { key: "steps", label: "Steps", num: true, prio: 2, tip: "Conversions in the chain (the route shows each)" },
-          { key: "profit_per_run", label: "Profit / run*", num: true, render: (r) => money(Math.round(r.profit_per_run), { compact: true }) },
+          { key: "profit_per_run", label: "Profit / run*", num: true, cls: "narrow-hide", render: (r) => money(Math.round(r.profit_per_run), { compact: true }) },
           { key: "deposit_risk", label: "Deposit*", num: true, prio: 2, tip: "Expected deposit cost of listing one run's output on the AH (already taken off Profit per run)", sortVal: (r) => r.deposit_risk && r.deposit_risk.known ? r.deposit_risk.cost : -1, render: (r) => depositCell(r.deposit_risk && r.deposit_risk.lines && r.deposit_risk.lines.length === 1 ? r.deposit_risk.lines[0] : r.deposit_risk) },
-          { key: "roi", label: "ROI", num: true, render: (r) => pct(r.roi) },
-          { key: "batch", label: `Profit / ${n}`, num: true, tip: `Profit for ${n} of the main input`, sortVal: (r) => r.profit_per_unit, render: (r) => money(Math.round(r.profit_per_unit * n), { compact: true }) },
+          { key: "roi", label: "ROI", num: true, cls: "narrow-hide", render: (r) => pct(r.roi) },
+          { key: "batch", label: `Profit / ${n}`, num: true, cls: "narrow-hide", tip: `Profit for ${n} of the main input`, sortVal: (r) => r.profit_per_unit, render: (r) => money(Math.round(r.profit_per_unit * n), { compact: true }) },
           { key: "demand", label: "Demand", wrap: true, prio: 3, sortVal: (r) => r.demand.inputs_per_day ?? (r.demand.level.startsWith("unlimited") ? 1e9 : -1), render: (r) => shuffleDemand(r.demand, n) },
           { key: "sells", label: "You end up selling", wrap: true, prio: 2, render: (r) => r.sells.map((x) => `${(Math.round(x.qty * n * 10) / 10).toLocaleString()} ${nm(x.item)}${x.demand_per_day ? ` (~${x.demand_per_day}/d)` : ""}`).join(", ") },
           { key: "cart", label: "", render: (r) => h("button", { class: "primary", style: { padding: "2px 8px" }, title: `Add what this shuffle buys for a batch of ${n}`, onclick: (e) => {
@@ -6383,7 +6448,7 @@ route("shuffles", "Profession Shuffles", async (arg) => {
               const took = cartAddMany(b); const inter = (r.crafts || []).filter((c) => c.intermediate).length;
               if (took) toast(`${addedOf(took, b.length)} for ${n} ${nm(r.start_item)}${inter ? `, incl. materials for ${inter} intermediate craft${inter === 1 ? "" : "s"}` : ""}`); } }, "+ Cart") }],
           shown,
-          { id: "shuffles", trust: { cls: "wrap-col" }, hide: ["steps"], prioWide: true, wrapClass: "fit-table", sort: { key: "profit_per_run", asc: false }, selected: focusItem === null ? null : isFocus,
+          { id: "shuffles", trust: { cls: "wrap-col narrow-hide" }, hide: ["steps"], prioWide: true, wrapClass: "fit-table shuf-table", sort: { key: "profit_per_run", asc: false }, selected: focusItem === null ? null : isFocus,
             detail: (r) => [`For ${n} ${nm(r.start_item)} bought at ${moneyText(r.buy.value)} each (${KIND[r.buy.kind]}${r.buy.basis ? ", " + r.buy.basis : ""}) = ${moneyText(r.buy.value * n)}:`,
               ...tree(r.route, n, 0, []), ...shoppingText(r, n), "", `Expected profit: ${moneyText(r.profit_per_unit * n)} (${pct(r.roi)} ROI). Estimates from current prices — check them before buying a large batch.`,
               demandText(r.demand, n),
@@ -6822,13 +6887,16 @@ function bestActionsView(d, unrankedWhy) {
   };
   const expired = acts.filter(isExpired).length;
   // "Why not" comes right after the trade: it is the point of this list, and stays on-screen on a phone (H5)
+  // phones (0.24.1): the profit and the spend stack under the trade (.narrow-only) and those columns are dropped; the
+  // trade and its reasons wrap (.left-out), so the table fits at 390 px without scrolling sideways
   const leftOut = (rows, id, caption) => table([
-    { key: "name", label: "Trade", render: (r) => h("span", { "data-opp-id": r.id || null }, r.page ? h("a", { href: oppPageHref(r) }, r.name || r.id) : (r.name || r.id), " ", h("span", { class: "sub" }, (r.label || String(r.kind || "").replace(/_/g, " ")))) },
+    { key: "name", label: "Trade", render: (r) => h("div", {}, h("span", { "data-opp-id": r.id || null }, r.page ? h("a", { href: oppPageHref(r) }, r.name || r.id) : (r.name || r.id), " ", h("span", { class: "sub" }, (r.label || String(r.kind || "").replace(/_/g, " ")))),
+      h("div", { class: "narrow-only sub", "data-narrow-figures": "1", "data-csv": "" }, "Expected ", money(r.profit), " · Spend ", money(r.cost))) },
     { key: "reasons", label: "Why not", sortVal: (r) => (r.reasons || []).length, render: (r) => (r.reasons || []).length
       ? h("ul", { class: "reason-list" }, r.reasons.map((x) => h("li", {}, x))) : h("span", { class: "muted" }, "no reason given") },
-    { key: "profit", label: "Expected profit*", num: true, render: (r) => money(r.profit) },
-    { key: "cost", label: "Spend", num: true, render: (r) => money(r.cost) }],
-    rows, { id, caption, limit: 100 });
+    { key: "profit", label: "Expected profit*", num: true, cls: "narrow-hide", render: (r) => money(r.profit) },
+    { key: "cost", label: "Spend", num: true, cls: "narrow-hide", render: (r) => money(r.cost) }],
+    rows, { id, caption, limit: 100, wrapClass: "left-out" });
   // nothing eligible: the reasons that block most rows, counted by check (the layer's own `failed` gates)
   const blockers = () => {
     const n = new Map();
