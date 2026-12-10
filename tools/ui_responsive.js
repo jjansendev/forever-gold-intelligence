@@ -1,7 +1,8 @@
 // Responsive check for the dashboard (UI roadmap Stage 0/2): loads every route at 1440, 1024, 768 and 390 px wide and
 // fails on a horizontal page overflow, a top-bar control pushed off-screen, overlapping account-strip cells and, at
-// 1440 x 900, a sidebar list that needs its own scroll. Inner scrollers (wide tables), small targets and page heights are
-// reported but are not failures (decisions D11, D12 in docs/audits/UI_REDESIGN_ROADMAP.md).
+// 1440 x 900, a sidebar list that needs its own scroll, a table that scrolls sideways at 1440 (listed by name) and a
+// priority-1 table column that is not drawn (Overhaul slice 3). Inner scrollers at narrower widths, small targets and
+// page heights are reported but are not failures (decisions D11, D12 in docs/audits/UI_REDESIGN_ROADMAP.md).
 // Usage: BASE=http://127.0.0.1:8765 AUTH_FILE=<folder of the database>/local-auth.key PLAYWRIGHT_PATH=$(npm root -g)/playwright \
 //        [CHROME=/usr/bin/google-chrome] [ITEM=9000001] [WIDTHS=1440,1024,768,390] [ROUTES=desk,auction] [SHOTS=/tmp/shots] \
 //        node tools/ui_responsive.js [--record]
@@ -55,11 +56,18 @@ const MEASURE = () => {
   const navScroll = nl && vis(nl) ? nl.scrollHeight > nl.clientHeight + 1 : false;
   const hs = [...document.querySelectorAll("#view .table-wrap, .desk-strip, .page-tabs")].filter((e) => e.scrollWidth > e.clientWidth + 1)
     .map((e) => String(e.className).split(" ")[0] + ":" + e.scrollWidth + ">" + e.clientWidth);
+  // Overhaul slice 3: a table inside #view that scrolls sideways (its scroller wider than its box), named by its label
+  const tableName = (w) => { const t = w.querySelector("table"); const c = w.closest(".card, .panel, details");
+    const h = c && c.querySelector(".panel-head h3, h3, summary"); return ((t && t.getAttribute("aria-label")) || (h && h.textContent) || "table").replace(/\s+/g, " ").trim().slice(0, 40); };
+  const wideTables = [...document.querySelectorAll("#view .table-wrap")].filter((e) => vis(e) && e.scrollWidth > e.clientWidth + 1)
+    .map((e) => `${tableName(e)} ${e.scrollWidth}>${e.clientWidth}`);
+  // priority-1 columns (no .col-lt1024 / .col-lt760) must stay visible: a header cell of one that is not drawn
+  const p1Hidden = [...document.querySelectorAll("#view .table-wrap th")].filter((th) => vis(th.closest(".table-wrap")) && !th.matches(".col-lt1024, .col-lt760, .narrow-hide") && getComputedStyle(th).display === "none").length;
   const small = [...document.querySelectorAll("a, button, input, select, [role=button]")]
     .filter((e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.height > 0 && (b.height < 24 || b.width < 24); }).length;
   const tabs = document.querySelector("#page-tabs");
   const tabsReach = tabs && vis(tabs) ? { scrollable: /(auto|scroll)/.test(getComputedStyle(tabs).overflowX), sw: tabs.scrollWidth, cw: tabs.clientWidth } : null;
-  return { pageOverflow: se.scrollWidth > se.clientWidth, sw: se.scrollWidth, cw: se.clientWidth, offTop, overlap, navScroll, hs, small, tabsReach, docH: se.scrollHeight };
+  return { pageOverflow: se.scrollWidth > se.clientWidth, sw: se.scrollWidth, cw: se.clientWidth, offTop, overlap, navScroll, hs, small, tabsReach, docH: se.scrollHeight, wideTables, p1Hidden };
 };
 
 (async () => {
@@ -79,6 +87,9 @@ const MEASURE = () => {
       if (x.overlap) add(`strip-overlap ${r} @${w}`);
       if (x.navScroll && w >= 1101) add(`nav-scroll ${r} @${w}`);
       if (x.tabsReach && x.tabsReach.sw > x.tabsReach.cw + 1 && !x.tabsReach.scrollable) add(`tabs-clipped ${r} @${w}`);
+      // no table scrolls sideways at 1440 (Overhaul slice 3); every priority-1 column is drawn at every width
+      if (w >= 1440) for (const t of x.wideTables) { add(`table-hscroll ${r} @${w}`); console.log("   table scrolls sideways:", t); }
+      if (x.p1Hidden) add(`p1-column-hidden ${r} @${w}`);
       console.log(r.padEnd(14), String(w).padStart(4), x.pageOverflow ? `PAGE-OVERFLOW ${x.sw}>${x.cw}` : "ok",
         x.offTop.length ? "TOPBAR-OFF[" + x.offTop.join(",") + "]" : "", x.overlap ? "STRIP-OVERLAP " + x.overlap : "",
         x.navScroll ? "nav-scroll" : "", "hscroll=" + (x.hs.join(",") || "-"), "small<24=" + x.small, "h=" + x.docH);

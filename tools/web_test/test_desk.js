@@ -473,9 +473,11 @@ test("Stage 5: the item page puts the verdict, key strip, price history, buy pla
   c.on("GET", "/api/items/9000001", () => ({ json: ITEM() }));
   const page = mount(c, await c.run("routes.item.fn")("9000001"));
   await c.flush(40);
-  const top = [...page.children].map((e) => e.getAttribute("data-sec") || e.getAttribute("data-item-strip") && "strip" || e.getAttribute("data-item-verdict") && "verdict" || e.className);
-  assert.deepStrictEqual(plain(top.slice(0, 4)), ["item-head", "verdict", "strip", "item-main"], JSON.stringify(top));
-  assert.deepStrictEqual(plain(top.slice(4)), ["prices", "demand", "supply", "sales", "observations"], "collapsible sections (no Houses: one house)");
+  // Overhaul slice 2: the quote (verdict inside it), the instrument (ticket, chart, depth), the key strip, the sections
+  const top = [...page.children].map((e) => e.getAttribute("data-sec") || e.getAttribute("data-item-strip") && "strip" || e.getAttribute("data-item-quote") && "quote" || e.className);
+  assert.deepStrictEqual(plain(top.slice(0, 3)), ["quote", "item-main", "strip"], JSON.stringify(top));
+  assert.ok(page.querySelector("[data-item-quote] [data-item-verdict]"), "the verdict sits in the quote");
+  assert.deepStrictEqual(plain(top.slice(3)), ["prices", "demand", "supply", "sales", "observations"], "collapsible sections (no Houses: one house)");
   const main = page.querySelector(".item-main");
   assert.ok(main.querySelector(".buy-plan") && main.querySelector(".ladder"));
   assert.ok(!main.querySelector(".buy-plan").textContent.includes("Watch"), "the header has Watch already");
@@ -486,7 +488,7 @@ test("Stage 5: the item page puts the verdict, key strip, price history, buy pla
     assert.ok(strip.includes(w), w + " in " + strip);
   // every card title of the page is still there
   const titles = page.querySelectorAll(".card h3").map((h3) => c.text(h3).trim());
-  for (const t of ["Price history (daily)", "Buy plan", "AH depth", "Hourly candles", "Cost by quantity", "Best days to buy / sell", "Demand", "Your sales", "Best price to post", "Flags", "Current listings (latest snapshot)", "Individual observations"])
+  for (const t of ["Price history", "Order ticket", "AH depth", "Cost by quantity", "Best days to buy / sell", "Demand", "Your sales", "Best price to post", "Flags", "Current listings (latest snapshot)", "Individual observations"])
     assert.ok(titles.some((x) => x.startsWith(t)), t + " missing from " + titles.join(" | "));
   // L2: no post price says why; raw source keys are words (M9)
   assert.ok(/No post price for this item here/.test(c.text(page)) && /no sales estimate|could be worked out|not current/.test(c.text(page)));
@@ -503,7 +505,7 @@ test("Stage 5: the side panel shows the price, the depth ladder and the buy plan
   c.on("GET", "/api/items/9000001", () => ({ json: ITEM() }));
   const el = mount(c, c.itemSidePanel("9000001", () => {}));
   await c.flush(40);
-  const order = el.querySelectorAll(".price-now, .ladder, .buy-plan, .stat-strip, .side-sec h4").map((e) => e.classList.contains("price-now") ? "price" : e.classList.contains("ladder") ? "ladder" : e.classList.contains("buy-plan") ? "plan" : e.classList.contains("stat-strip") ? "strip" : c.text(e));
+  const order = el.querySelectorAll(".quote, .ladder, .buy-plan, .stat-strip, .side-sec h4").map((e) => e.classList.contains("quote") ? "price" : e.classList.contains("ladder") ? "ladder" : e.classList.contains("buy-plan") ? "plan" : e.classList.contains("stat-strip") ? "strip" : c.text(e));
   const at = (w) => order.findIndex((x) => x === w || String(x).startsWith(w));
   assert.ok(at("price") < at("ladder") && at("ladder") < at("plan") && at("plan") < at("Price history") && at("plan") < at("Hourly candles"), JSON.stringify(order));
   assert.ok(el.querySelector(".buy-plan").textContent.includes("Watch"), "the side panel keeps Watch");
