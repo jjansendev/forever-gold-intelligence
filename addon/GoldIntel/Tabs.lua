@@ -90,6 +90,23 @@ function T.badge(row, sec)
   local text, plainText = ns.trustBadge(T.rowTrust(row, sec))
   return text, plainText
 end
+-- Is a row's data past the 12 h a scan stays current? The app's own mark (st = 1), else the row's age (ag plus the
+-- section's age). A stale row keeps its numbers but never looks live: an amber edge, and its badge says "Stale".
+function T.rowStale(row, sec)
+  if type(row) ~= "table" then return false end
+  if row.st == 1 then return true end
+  local t = T.rowTrust(row, sec)
+  return (t and t.age and t.age > T.STALE_AGE) and true or false
+end
+-- the trust cell when the whole badge doesn't fit: the dashboard's word, plus the age when stale ("Med", "Stale 3d"),
+-- in the badge's colour; the whole badge stays in the row tooltip
+function T.badgeShort(row, sec)
+  local t = T.rowTrust(row, sec)
+  if not t then return nil end
+  local _, _, col = ns.trustBadge(t)
+  local _, text = ui.confChip(t.conf, t.age, T.rowStale(row, sec), true)
+  return (col or "") .. text .. "|r"
+end
 local FLAG_WORD = { thin = "few listings", lone_high = "one high listing", stale = "old data", provisional = "provisional",
                     falling = "falling market", diverging = "far from its median", short_depth = "little stock",
                     not_listed = "not listed now", no_price = "no price", over_max = "over your max" }
@@ -223,7 +240,8 @@ function T.header(parent)
     ui.textColor(self.text, col)
     self.stale = stale and sec ~= nil
     self.banner:SetShown(self.stale)
-    if self.stale then self.banner:SetText("These numbers are " .. T.old(T.age(sec)) .. " old: let the app update, then Save now (/reload).") end
+    -- the dashboard's wording ("Stale · 3 d old"); the rows stay visible, each with the amber edge
+    if self.stale then self.banner:SetText("Stale · " .. ui.ageWords(T.age(sec)) .. ": let the app update, then Save now (/reload).") end
     self.plain = text
   end
   return h
@@ -349,7 +367,7 @@ function T.table(parent, opts)
     if type(a.run) ~= "function" then error("Gold Intel: table action '" .. tostring(a.label) .. "' needs run", 2) end
   end
   if #(opts.actions or {}) > 2 then error("Gold Intel: at most 2 actions per row (put more in the tooltip or the action bar)", 2) end
-  local rowH = opts.rowH or 22
+  local rowH = opts.rowH or ui.ROW_H or 22         -- one row height across the window (Style.lua ui.ROW_H)
   local cols = opts.columns or {}
   local acts = opts.actions or {}
   local tb = CreateFrame("Frame", nil, parent)
@@ -537,6 +555,12 @@ function T.table(parent, opts)
     r.hl = r:CreateTexture(nil, "HIGHLIGHT")
     r.hl:SetAllPoints()
     ui.paint(r.hl, C.hover)
+    r.edge = r:CreateTexture(nil, "ARTWORK")           -- stale data: an amber edge on the left (T.rowStale)
+    r.edge:SetPoint("TOPLEFT", 0, 0)
+    r.edge:SetPoint("BOTTOMLEFT", 0, 0)
+    r.edge:SetWidth(2)
+    ui.paint(r.edge, C.warn)
+    r.edge:Hide()
     if opts.item ~= false then
       r.icon = r:CreateTexture(nil, "ARTWORK")
       r.icon:SetSize(rowH - 6, rowH - 6)
@@ -662,6 +686,8 @@ function T.table(parent, opts)
             r.icon:SetTexture(ui.itemIcon(id))
             r.icon:SetShown(id ~= nil)
           end
+          r.stale = T.rowStale(d, self.sec)
+          r.edge:SetShown(r.stale)
           for j, c in ipairs(cols) do
             if L.shown[j] then
               fillCell(r, j, c, d, self.sec, L.w[j])
@@ -728,10 +754,12 @@ function T.table(parent, opts)
       snap.header[i] = c.label or c.key
       if not self.colLayout or self.colLayout.shown[i] then snap.columns[#snap.columns + 1] = c.label or c.key end
     end
+    snap.stale = {}
     for i, d in ipairs(self.view) do
       local cells = {}
       for j, c in ipairs(cols) do cells[j] = cellText(c, d, self.sec) end
       snap.rows[i] = cells
+      snap.stale[i] = T.rowStale(d, self.sec)
     end
     for i, a in ipairs(acts) do snap.actions[i] = a.label end
     snap.empty = self.empty:IsShown() and self.empty:GetText() or nil
@@ -777,7 +805,8 @@ function T.col.number(key, label, width, prio)
 end
 function T.col.trust(label, width, prio)
   return { key = "cf", label = label or "Trust", width = width or 86, min = 60, align = "RIGHT", prio = prio,
-           text = function(r, sec) return (T.badge(r, sec)) end, value = function(r) return tonumber(r.cf) end }
+           text = function(r, sec) return (T.badge(r, sec)) end, value = function(r) return tonumber(r.cf) end,
+           short = function(r, sec) return T.badgeShort(r, sec) end }
 end
 
 -- ── registering a tab ──────────────────────────────────────────────────────

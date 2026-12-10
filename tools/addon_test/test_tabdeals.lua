@@ -71,7 +71,7 @@ function T.flips_sorted_by_profit_with_the_trust_badge_and_top_n_of_m(ns)
   expectEq(s.rows[1][1], "Iron Ore", "profit, high first")
   expectEq(strip(s.rows[1][2]), "9s", "Buy <=")
   expectEq(s.rows[1][5], "42%", "ROI")
-  expect(strip(s.rows[1][6]):find("^40%% · median 35m"), strip(s.rows[1][6]))     -- ag 30 + the section's 5 min
+  expect(strip(s.rows[1][6]):find("^Medium 40%% · median 35m"), strip(s.rows[1][6]))     -- ag 30 + the section's 5 min
   expectEq(s.actions[1] .. "," .. s.actions[2], "Cart,Search")
 end
 

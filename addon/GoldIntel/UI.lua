@@ -137,7 +137,7 @@ P[1] = {
     p.skipBtn:SetScript("OnClick", function() ns.guideSkip(); ns.emit("AHPANEL") end)
     p.skipBtn:SetTip("Skip this step", "Moves the session to the next trade; the cart line stays.")
     p.dealsTitle:SetWordWrap(false)
-    p.deals = ui.list(p, 24, { empty = "No deals in the latest data. The app refreshes them as prices change.",
+    p.deals = ui.list(p, ui.ROW_H, { empty = "No deals in the latest data. The app refreshes them as prices change.",
                                hint = "Click: details here (and a search at the Auction House)", columns = true })
     p.deals:SetPoint("TOPLEFT", 0, -188)
     p.deals:SetPoint("BOTTOMRIGHT", 0, 0)
@@ -211,7 +211,7 @@ P[1] = {
     local here = D.currentKind()
     local m = D.market(here)
     if m and type(m.opp) == "table" and #m.opp > 0 then
-      p.dealsTitle:SetText("BEST TRADES HERE (gold per day, every strategy)")
+      p.dealsTitle:SetText("BEST TRADES HERE · the app's board, gold per day · estimates")
       local pr = ns.guideProgress and ns.guideProgress()
       if pr then
         local st, i = ns.guideCurrent()
@@ -285,11 +285,11 @@ function ns.oppDetail(o, here)
   local cost = limit and qty and o.b * qty or nil
   local lines = {}
   if limit then lines[#lines + 1] = { "Buy <=", ns.money(o.b) .. (qty and (" x" .. qty) or "") } end
-  lines[#lines + 1] = { "Profit", ui.signed(o.p or 0) }
-  if cost and cost > 0 then lines[#lines + 1] = { "ROI", ui.signedPct((o.p or 0) / cost) } end
-  lines[#lines + 1] = { "Per day", ui.signed(o.g or 0) }
-  lines[#lines + 1] = { "Sold in", "~" .. tostring(o.dy or "?") .. " d" }
-  lines[#lines + 1] = { "Worst likely", ui.signed(o.w or 0) }
+  lines[#lines + 1] = { "Expected profit (est.)", ns.signedOr(o.p) }
+  if cost and cost > 0 and tonumber(o.p) then lines[#lines + 1] = { "ROI", ui.signedPct(o.p / cost) } end
+  lines[#lines + 1] = { "Per day (est.)", ns.signedOr(o.g) }
+  lines[#lines + 1] = { "Sold in", o.dy and ("~" .. tostring(o.dy) .. " d") or "n/a" }
+  lines[#lines + 1] = { "Worst likely", ns.signedOr(o.w) }
   lines[#lines + 1] = { "Confidence", ns.oppConfText(o) }
   local spec = { page = "Home", id = (o.k ~= "c") and o.id or nil, title = (o.n ~= "" and o.n) or ns.itemName(o.id), tag = OPP_TAG[o.k] or "?",
                  lines = lines, plan = tostring(o.pl or "") }
@@ -305,57 +305,109 @@ function ns.oppDetail(o, here)
   return spec
 end
 
--- a board row's confidence as the app shows it (cf = conf_effective, aged to when the file was written); a row whose
--- prices are past the 12 h a scan stays current (st = 1) says "stale" with its age (ag, minutes), never a bare high %
-function ns.oppConfText(o)
-  local cf = tostring(tonumber(o.cf) or 0) .. "%"
-  if o.st == 1 then
-    local ag = tonumber(o.ag)
-    return cf .. " (stale" .. (ag and (", " .. (ag >= 2880 and (math.floor(ag / 1440) .. " d") or (math.floor(ag / 60) .. " h")) .. " old") or "") .. ")"
-  end
-  return cf
+-- a profit / loss with its sign and colour; a missing figure says so ("n/a"), never a made-up 0
+function ns.signedOr(c)
+  if tonumber(c) == nil then return ui.hex(C.muted) .. "n/a|r" end
+  return ui.signed(c)
 end
 
+-- how old a board row's data is now (s): its age when the file was written (ag, minutes) plus the file's age; nil when
+-- the app sent none. Stale: the app said so (st = 1) or the age is past the 12 h a scan stays current.
+function ns.oppAge(o) return tonumber(o.ag) and D.rowAge(tonumber(o.ag)) or nil end
+function ns.oppStale(o)
+  if o.st == 1 then return true end
+  local a = ns.oppAge(o)
+  return (a and a > D.LIVE_MAX) and true or false
+end
+
+-- A board row's confidence in the dashboard's words (cf = conf_effective, aged to when the file was written):
+-- "Medium 62% · 20 min ago"; stale data never reads as live: "Stale · 3 d old (40%)"
+function ns.oppConfText(o)
+  local cf = tonumber(o.cf)
+  local age = ns.oppAge(o)
+  local pct = cf and (cf .. "%") or "unrated"
+  if ns.oppStale(o) then return "Stale" .. (age and (" · " .. ui.ageWords(age)) or "") .. " (" .. pct .. ")" end
+  local word = ui.confLevel(cf and cf / 100 or nil, false)
+  return word .. (cf and (" " .. pct) or "") .. (age and (" · " .. ui.ageWords(age)) or "")
+end
+
+-- the limits a row fails (the app's eligibility gates, nx letters), in the dashboard's words (web Desk "Why not")
+local GATE_WORDS = { f = "prices are stale (rescan the house)", c = "confidence below your minimum", d = "takes longer to sell than your limit",
+                     g = "costs more than your gold", s = "needs too much of your gold in one trade",
+                     b = "bought where none of your characters trades", o = "sells where none of your characters trades",
+                     r = "needs a recipe you don't know", l = "needs a higher level", k = "loses money after your risk setting",
+                     p = "shows no profit" }
+function ns.oppLimits(o)
+  if type(o.nx) ~= "string" or o.nx == "" then return nil end
+  local out = {}
+  for ch in string.gmatch(o.nx, ".") do out[#out + 1] = GATE_WORDS[ch] or "fails one of your limits" end
+  return table.concat(out, "; ")
+end
+
+-- The Home board: the rows of the app's Opportunities board in its order (gold per day), the same rows and ids as the
+-- dashboard's Trading Desk. Per row: the board rank, the strategy tag (cyan: market intelligence), the item, and the
+-- columns Buy <=, Expected (estimate, signed), Worst likely (signed), Per day (signed), Days and the confidence chip
+-- (High / Med / Low, "Stale 3d"). The Desk's "Best actions now" carry "Best N" in gold; a row outside your limits says
+-- so (amber) with the reasons in its tooltip. Stale rows get the amber edge. Rows you can start here come first.
 function ns.homeOppRows(list, here)
-  local ui, C = ns.ui, ns.ui.C
   local mine = HOUSE_LETTER[here] or "?"
   local startHere, elsewhere = {}, {}
-  for _, o in ipairs(list) do
+  for i, o in ipairs(list) do
     if type(o) == "table" and type(o.id) == "number" then
-      if o.at == mine or o.at == "v" then startHere[#startHere + 1] = o else elsewhere[#elsewhere + 1] = o end
+      local e = { o = o, rank = tonumber(o.rk) or i }
+      if o.at == mine or o.at == "v" then startHere[#startHere + 1] = e else elsewhere[#elsewhere + 1] = e end
     end
   end
   local rows = {}
-  local function add(o, canStart)
+  local function add(e, canStart)
+    local o, rank = e.o, e.rank
     local tag = OPP_TAG[o.k] or "?"
-    local left = ui.hex(C.muted) .. tag .. "|r  " .. ((o.n ~= "" and o.n) or ns.itemName(o.id))
+    local stale = ns.oppStale(o)
+    local limits = ns.oppLimits(o)
+    local best = tonumber(o.ba)
+    local left = ui.hex(C.dim) .. rank .. "|r " .. (best and (ui.hex(C.gold) .. "Best " .. best .. "|r ") or "")
+      .. ui.hex(C.intel) .. tag .. "|r  " .. ((o.n ~= "" and o.n) or ns.itemName(o.id))
     if not canStart then left = left .. ui.hex(C.muted) .. " (buy at " .. (({ n = "Neutral", a = "Alliance", h = "Horde" })[o.at or ""] or "?") .. ")|r" end
-    local risky = (o.w or 0) < 0
-    local right = ui.signed(o.g or 0) .. ui.hex(C.good) .. "/day|r  " .. tostring(o.dy or "?") .. "d"
+    if limits then left = left .. ui.hex(C.warn) .. " · outside your limits|r" end
+    local risky = tonumber(o.w) ~= nil and o.w < 0
+    local right = ns.signedOr(o.g) .. ui.hex(C.muted) .. "/day|r  " .. tostring(o.dy or "?") .. "d"
       .. (risky and (ui.hex(C.warn) .. "  risky|r") or "")
-    local cf = tonumber(o.cf) or 0
-    local cells = { profit = { ui.signed(o.p or 0), ui.signed(o.p or 0, true) }, day = { ui.signed(o.g or 0), ui.signed(o.g or 0, true) },
-                    days = ui.hex(risky and C.warn or C.text) .. tostring(o.dy or "?") .. "d|r",
-                    conf = o.st == 1 and (ui.hex(C.warn) .. "stale|r") or (ui.hex(cf < 15 and C.bad or cf < 35 and C.warn or C.good) .. cf .. "%|r") }
+    local cf = tonumber(o.cf)
+    local age = ns.oppAge(o)
+    local chip = ui.confChip(cf and cf / 100 or nil, age, stale, true)
+    local function money2(v) if tonumber(v) == nil then return ns.signedOr(v) end; return { ui.signed(v), ui.signed(v, true) } end
+    local cells = { profit = money2(o.p), worst = money2(o.w), day = money2(o.g),
+                    days = ui.hex(risky and C.warn or C.text) .. tostring(o.dy or "?") .. "d|r", conf = chip }
     if type(o.b) == "number" and o.b > 0 then cells.buy = { ns.money(o.b), ns.tabs.moneyShort(o.b) } end
+    local card = { { "Plan", tostring(o.pl or "") }, { "Board rank", "#" .. rank .. " of the app's board (gold per day)" } }
+    if best then card[#card + 1] = { "Best actions now", "#" .. best .. " on the Trading Desk" } end
+    card[#card + 1] = { "Expected profit (est.)", ns.signedOr(o.p) }
+    card[#card + 1] = { "Worst likely", ns.signedOr(o.w) }
+    card[#card + 1] = { "Per day (est.)", ns.signedOr(o.g) }
+    card[#card + 1] = { "Days until sold", tostring(o.dy or "?") }
+    card[#card + 1] = { "Confidence", ns.oppConfText(o) }
+    local tip = {}
+    if limits then tip[#tip + 1] = ui.hex(C.warn) .. "Outside your limits: " .. limits .. ".|r" end
+    if stale then tip[#tip + 1] = ui.hex(C.warn) .. "Stale: the prices behind this row are past the 12 h a scan stays current. Rescan before acting.|r" end
+    if risky then tip[#tip + 1] = ui.hex(C.warn) .. "Risky: the worst likely outcome is a loss.|r" end
+    tip[#tip + 1] = "Estimates from the app's data, not a guarantee."
+    if type(o.ri) == "string" then tip[#tip + 1] = ui.hex(C.dim) .. "App id: " .. o.ri .. "|r" end
     rows[#rows + 1] = {
-      id = (o.k == "c") and nil or o.id, left = left, right = right, cells = cells,
-      card = { { "Plan", tostring(o.pl or "") }, { "Profit", ns.money(o.p or 0) },
-               { "Worst likely", ns.money(o.w or 0) }, { "Days until sold", tostring(o.dy or "?") },
-               { "Confidence", ns.oppConfText(o) } },
-      tip = risky and { ui.hex(C.warn) .. "Risky: the worst likely outcome is a loss.|r" } or nil,
+      id = (o.k == "c") and nil or o.id, left = left, right = right, cells = cells, rank = rank, best = best, ri = o.ri,
+      stale = stale, limits = limits, edge = (not stale and best) and C.gold or nil,
+      card = card, tip = tip,
       onClick = function()
         -- the details in the window; the search (one press, one request) as before when it can start here
         local shown = ns.shell.showDetail(ns.oppDetail(o, here))
         if canStart and o.b and o.b > 0 and o.at ~= "v" and ns.scan.ahOpen then
           return ns.ah.search(o.id, o.b, o.q)
         elseif not shown then
-          ns.print((OPP_TAG[o.k] or "") .. ": " .. tostring(o.pl or "") .. "  (+" .. ns.money(o.p or 0) .. ", ~" .. tostring(o.dy) .. " days, worst likely " .. ns.money(o.w or 0) .. ")")
+          ns.print((OPP_TAG[o.k] or "") .. ": " .. tostring(o.pl or "") .. "  (" .. ns.signedOr(o.p) .. ", ~" .. tostring(o.dy) .. " days, worst likely " .. ns.signedOr(o.w) .. ")")
         end
       end }
   end
-  for _, o in ipairs(startHere) do add(o, true) end
-  for _, o in ipairs(elsewhere) do add(o, false) end
+  for _, e in ipairs(startHere) do add(e, true) end
+  for _, e in ipairs(elsewhere) do add(e, false) end
   return rows
 end
 

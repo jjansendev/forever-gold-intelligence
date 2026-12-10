@@ -452,16 +452,29 @@ ns.shortAge = shortAge
 D.BADGE_GOOD, D.BADGE_WARN, D.BADGE_BAD = "|cffffffff", "|cffffffff", "|cffffffff"
 -- the game's own coin colours (gold, silver, copper): data, not the palette; one copy for Data.lua and Tabs.lua (audit L9)
 D.COIN = { g = "|cffffd700", s = "|cffc7c7cf", c = "|cffeda55f" }
--- t: { conf (0-1), age (s), basis, vd } -> text (with colour codes), plain text, colour code
+-- t: { conf (0-1), age (s), basis, vd } -> text (with colour codes), plain text, colour code.
+-- "High 80% · live 10m": the dashboard's word (High from 0.70, Medium from 0.40, else Low; Style.lua ui.confLevel),
+-- the figure, what the price is based on and how old it is. Data past the 12 h a scan stays current never reads as
+-- live: the word is "Stale" and a live basis says "last scan" (web/app.js trustBadge). The colour follows the word
+-- (High green, Medium amber, Low red), at most amber for a careful verdict, stale data or a price that isn't live,
+-- and red for "don't" or no price.
+local LEVEL_CODE = { High = "good", Medium = "warn", Low = "bad", Stale = "warn" }
 function ns.trustBadge(t)
   if not t then return "", "", nil end
   local stale = t.age and t.age > D.LIVE_MAX
-  local col = D.BADGE_GOOD
-  if t.vd == "no" or (t.conf and t.conf < 0.15) or t.basis == "none" then col = D.BADGE_BAD
-  elseif t.vd == "caution" or stale or (t.conf and t.conf < 0.35) or (t.basis and t.basis ~= "live") then col = D.BADGE_WARN end
+  local word
+  if ns.ui and ns.ui.confLevel then word = (t.conf or stale) and (ns.ui.confLevel(t.conf, stale)) or nil
+  elseif stale then word = "Stale" end
+  local lvl = LEVEL_CODE[word or ""] or "good"
+  if t.vd == "no" or t.basis == "none" then lvl = "bad"
+  elseif lvl == "good" and (t.vd == "caution" or stale or (t.basis and t.basis ~= "live")) then lvl = "warn" end
+  local col = lvl == "bad" and D.BADGE_BAD or lvl == "warn" and D.BADGE_WARN or D.BADGE_GOOD
   local parts = {}
-  if t.conf then parts[#parts + 1] = math.floor(t.conf * 100 + 0.5) .. "%" end
-  parts[#parts + 1] = (BASIS_WORD[t.basis or "live"] or t.basis or "") .. " " .. shortAge(t.age)
+  local head = word or ""
+  if t.conf then head = head .. (head ~= "" and " " or "") .. math.floor(t.conf * 100 + 0.5) .. "%" end
+  if head ~= "" then parts[#parts + 1] = head end
+  local basis = t.basis or "live"
+  parts[#parts + 1] = ((stale and basis == "live") and "last scan" or (BASIS_WORD[basis] or basis or "")) .. " " .. shortAge(t.age)
   local plain = table.concat(parts, " · ")
   return col .. plain .. "|r", plain, col
 end

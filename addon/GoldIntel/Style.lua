@@ -31,6 +31,7 @@ local C = {
   text = rgb("E8EDF4"), muted = rgb("9AA7B7"), dim = rgb("8290A2"),
   gold = rgb("D6AA55"), goldHover = rgb("E3BD6E"), onGold = rgb("14100A"),
   good = rgb("35C98B"), bad = rgb("F57878"), warn = rgb("E8B75A"), info = rgb("69A9E8"),
+  intel = rgb("55C8F2"),          -- cyan: market intelligence (strategy tags, analysis), as the dashboard's --intel
   btn = rgb("1D2531"), btnHover = rgb("253040"),
   -- overlays on whatever is underneath (white / black with alpha)
   hover = { 1, 1, 1, 0.06 }, ghostHover = { 1, 1, 1, 0.08 }, stripe = { 1, 1, 1, 0.022 }, thumb = { 1, 1, 1, 0.18 },
@@ -40,6 +41,9 @@ ui.C = C
 ui.rgb = rgb
 -- a palette colour at another opacity (a tinted background, a soft bar)
 function ui.tint(c, a) return { c[1], c[2], c[3], a } end
+-- One row height for every item list and table (Home, Buy, Cart, Sell, My auctions, Snipe, the added tabs), so the
+-- pages scan the same way; the item icon is ROW_H - 6 px.
+ui.ROW_H = 24
 -- the trust badge's colour codes (Data.lua ns.trustBadge, loaded before this file) come from here too
 if ns.data then
   local function code(c) return string.format("|cff%02x%02x%02x", math.floor(c[1] * 255 + 0.5), math.floor(c[2] * 255 + 0.5), math.floor(c[3] * 255 + 0.5)) end
@@ -69,6 +73,11 @@ function ui.signed(c, short)
   local col = c > 0 and C.good or c < 0 and C.bad or C.muted
   return ui.hex(col) .. (c > 0 and "+" or c < 0 and "-" or "") .. plainMoney(math.abs(c), short) .. "|r"
 end
+-- a profit / loss for a label or tooltip: signed and coloured, or "n/a" when the figure is missing (never a made-up 0)
+function ui.pnl(c, short)
+  if tonumber(c) == nil then return ui.hex(C.muted) .. "n/a|r" end
+  return ui.signed(c, short)
+end
 -- a return as a signed, coloured percentage: 0.153 -> "+15%"
 function ui.signedPct(r)
   r = tonumber(r)
@@ -77,6 +86,43 @@ function ui.signedPct(r)
   local col = (n == 0 and C.muted) or (r > 0 and C.good) or C.bad
   return ui.hex(col) .. ((n == 0 and "") or (r > 0 and "+") or "-") .. n .. "%|r"
 end
+-- ── confidence and age, in the dashboard's words (web/app.js conf / trustBadge / trustAgeWords) ─────────
+-- The word for a confidence (0-1): High from 0.70, Medium from 0.40, else Low; no figure: "Unrated". Data past the
+-- 12 h a scan stays current (D.LIVE_MAX) never reads as live: the word is "Stale" (amber) whatever the figure.
+-- Returns word, colour (High good, Medium warn, Low bad, Stale warn, Unrated muted).
+ui.CONF_HIGH, ui.CONF_MEDIUM = 0.70, 0.40
+function ui.confLevel(conf, stale)
+  conf = tonumber(conf)
+  if stale then return "Stale", C.warn end
+  if not conf then return "Unrated", C.muted end
+  if conf >= ui.CONF_HIGH then return "High", C.good end
+  if conf >= ui.CONF_MEDIUM then return "Medium", C.warn end
+  return "Low", C.bad
+end
+-- an age in the dashboard's words: "just now", "23 min ago", "5 h ago", "3 d old" (nil: "age unknown")
+function ui.ageWords(sec)
+  sec = tonumber(sec)
+  if not sec then return "age unknown" end
+  sec = math.max(0, sec)
+  if sec < 60 then return "just now" end
+  if sec < 3600 then return math.floor(sec / 60 + 0.5) .. " min ago" end
+  if sec < 48 * 3600 then return math.floor(sec / 3600 + 0.5) .. " h ago" end
+  return math.floor(sec / 86400 + 0.5) .. " d old"
+end
+-- the confidence chip of a row: "High · 23 min ago", "Stale · 3 d old" (coloured); short: "High", "Stale 3d".
+-- conf 0-1, age in seconds, stale: past the 12 h (the app's st = 1, or the age says so)
+function ui.confChip(conf, age, stale, short)
+  if stale == nil and tonumber(age) and ns.data and ns.data.LIVE_MAX then stale = tonumber(age) > ns.data.LIVE_MAX end
+  local word, col = ui.confLevel(conf, stale)
+  local text
+  if short then
+    text = (stale and age) and (word .. " " .. (ns.shortAge and ns.shortAge(age) or "")) or (word == "Medium" and "Med" or word)
+  else
+    text = word .. (age and (" · " .. ui.ageWords(age)) or "")
+  end
+  return ui.hex(col) .. text .. "|r", text, col
+end
+
 -- how fresh a house's prices are: colour and word. Under 6 h fresh, to 12 h ageing, past that (or no
 -- current scan) stale: the app values from medians then (Data.lua D.LIVE_MAX).
 function ui.freshness(age, notCurrent)
@@ -264,7 +310,7 @@ function ui.tabs(parent, names, onSelect, width)
   local x = 0
   for i, n in ipairs(names) do
     local b = CreateFrame("Button", nil, bar)
-    local w = width or (string.len(n) * 7 + 22)
+    local w = width or (string.len(n) * 6 + 16)        -- the small font is ~5.5 px a character: compact, never cut
     b:SetSize(w, 24)
     b:SetPoint("LEFT", x, 0)
     x = x + w + 2
@@ -491,6 +537,11 @@ function ui.list(parent, rowH, opts)
     r.bar:SetPoint("BOTTOMLEFT", 2, 1)
     r.bar:SetHeight(2)
     r.bar:Hide()
+    r.edge = r:CreateTexture(nil, "ARTWORK")          -- a stale / caution row: an amber edge on the left (never looks live)
+    r.edge:SetPoint("TOPLEFT", 0, 0)
+    r.edge:SetPoint("BOTTOMLEFT", 0, 0)
+    r.edge:SetWidth(2)
+    r.edge:Hide()
     r.flash = r:CreateTexture(nil, "OVERLAY")          -- a refused click: the row flashes (L:Flash)
     r.flash:SetAllPoints()
     ui.paint(r.flash, ui.tint(C.warn, 0.35))
@@ -539,6 +590,8 @@ function ui.list(parent, rowH, opts)
             r.bar:Hide()
           end
           if d.header then r.stripe:Hide() else r.stripe:Show() end
+          local edge = not d.header and (d.edge or (d.stale and C.warn)) or nil
+          if edge then ui.paint(r.edge, edge); r.edge:Show() else r.edge:Hide() end
           local cells = cols and type(d.cells) == "table" and d.cells or nil
           placeRow(r, cells)
           r.left:SetTextColor(c[1], c[2], c[3])

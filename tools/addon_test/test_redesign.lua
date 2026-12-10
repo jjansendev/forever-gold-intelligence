@@ -265,7 +265,7 @@ function T.trade_lists_have_the_apps_columns_with_signed_profit(ns)
   expectEq(strip(cell(good, "sell")), "1s 30c")
   expectEq(cell(good, "profit"), ns.ui.hex(C.good) .. "+4s|r", "a profit: a plus sign and the profit colour")
   expectEq(cell(good, "roi"), ns.ui.hex(C.good) .. "+20%|r", "400 on 20 x 100")
-  expectEq(strip(cell(good, "conf")), "72%")
+  expectEq(strip(cell(good, "conf")), "High")             -- the dashboard's word; 72% is in the tooltip
   expectEq(strip(cell(good, "age")), "10m")
   expectEq(cell(bad, "profit"), ns.ui.hex(C.bad) .. "-2s 50c|r", "a loss: a minus sign and the loss colour")
   expectEq(cell(bad, "roi"), ns.ui.hex(C.bad) .. "-8%|r")
@@ -308,14 +308,14 @@ function T.home_board_columns_and_signed_gold_per_day(ns)
   local C = ns.ui.C
   local p = open(ns, "Home")
   local L = p.deals
-  expectEq(table.concat(L:ShownColumns(), ","), "buy,profit,day,days,conf")
+  expectEq(table.concat(L:ShownColumns(), ","), "buy,profit,worst,day,conf")      -- at this width Days drops first
   local rows = L.data
   expectEq(#rows, 3)
   expect(rows[1].cells.buy == nil, "a craft has no buy limit")
   expectEq(rows[1].cells.day[1], ns.ui.hex(C.good) .. "+25s 22c|r")
   expectEq(rows[2].cells.profit[1], ns.ui.hex(C.good) .. "+22c|r")
   expect(strip(rows[2].right):find("^%+3c/day") and rows[2].right:find("risky"), rows[2].right)
-  expectEq(strip(rows[3].cells.conf), "37%")
+  expectEq(strip(rows[3].cells.conf), "Low")
   -- without a board: the house's deals in the trade columns
   GoldIntelData.markets.horde.opp = nil
   ns.shell.refresh()
@@ -364,8 +364,8 @@ function T.a_row_click_shows_the_plan_in_the_window_not_in_chat(ns)
   expect(strip(d.title:GetText()) == "Craft  Healing Potion", d.title:GetText())
   expectEq(d.plan:GetText(), "Craft 4x Healing Potion")
   local fig = strip(d.figures:GetText())
-  expect(fig:find("Profit +24s 16c", 1, true) and fig:find("Per day +25s 22c", 1, true) and fig:find("Worst likely +21s 67c", 1, true)
-    and fig:find("Confidence 73%", 1, true), fig)
+  expect(fig:find("Expected profit (est.) +24s 16c", 1, true) and fig:find("Per day (est.) +25s 22c", 1, true)
+    and fig:find("Worst likely +21s 67c", 1, true) and fig:find("Confidence High 73%", 1, true), fig)
   expect(not d.cart:IsShown() and not d.search:IsShown(), "a craft has nothing to add or search")
   expectEq(searches(), 0, "and makes no AH request")
   -- the page ends above the panel: nothing overlaps

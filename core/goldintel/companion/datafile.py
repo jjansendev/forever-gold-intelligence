@@ -420,21 +420,59 @@ def _house_letter(m: str | None) -> str:
     return "?"
 
 
+# the eligibility gates (opportunity/eligibility.GATES) as one letter each, for the in-game "outside your limits" marker
+_GATE_LETTER = {"profit": "p", "risk_adjusted": "k", "capital": "g", "trade_share": "s", "access_buy": "b",
+                "access_sell": "o", "recipe": "r", "level": "l", "days": "d", "confidence": "c", "fresh": "f"}
+BEST_N = 5                      # the Trading Desk's "Best actions now" (GET /api/opportunities/best, n = 5)
+
+
+def best_marks(svc, market_id: str) -> tuple[dict[str, int], dict[str, str], list[dict]]:
+    """The Trading Desk's "Best actions now" for this house (services/opportunities.best_actions with the saved
+    preferences, as the dashboard calls it with no query): {board id: rank 1..BEST_N}, {board id: failed gate
+    letters} for the rows that fail one of your limits, and the action rows themselves (full board rows)."""
+    from ..services import opportunities as opp
+    b = opp.best_actions(svc, market_id, BEST_N)
+    acts = list(b.get("actions") or [])
+    ranks = {a["id"]: i + 1 for i, a in enumerate(acts)}
+    failed = {}
+    for x in b.get("ineligible") or []:
+        letters = "".join(_GATE_LETTER[g] for g in (x.get("failed") or []) if g in _GATE_LETTER)
+        failed[x["id"]] = letters or "?"
+    return ranks, failed, acts
+
+
 def opportunity_rows(svc, market_id: str, kind: str) -> list[dict]:
     """The Opportunities board's best rows for the in-game Home list (services/opportunities.py): the stored
     build when it is current (opportunities.board_for), else built (and stored) here. Compact keys:
     k kind, id item (or recipe), n name, pl plan, p profit, g gold/day, dy days, w worst likely, cf confidence
     (percent: the row's conf_effective, the figure the dashboard shows), ag minutes old and st 1 when stale (past
-    12 h), at / to where to buy / sell (n/a/h house, v vendor), and for rows with a cart line q units, b price limit."""
+    12 h), at / to where to buy / sell (n/a/h house, v vendor), and for rows with a cart line q units, b price limit.
+    Overhaul slice 4 (additive; older addons ignore them): ri the board's recommendation id (the dashboard's row
+    id, "<kind>:<key>:<buy>><sell>"), ba the row's place in the Trading Desk's "Best actions now" (1..5), nx the
+    letters of the limits it fails (_GATE_LETTER: "f" stale prices, "c" confidence, ...), rk the board rank of a
+    best action appended after the first OPP_ROWS rows. The rows stay in the board's order (gold per day)."""
     from ..services import opportunities as opp
     board = opp.board_for(svc, market_id, svc.clock())     # the dashboard's board, aged to now (one confidence)
+    try:
+        ranks, failed, acts = best_marks(svc, market_id)
+    except Exception as e:  # noqa: BLE001 - the marks are extra; the board goes without them
+        log.warning("datafile best actions %s: %s", market_id, e)
+        ranks, failed, acts = {}, {}, []
+    all_rows = board.get("rows", [])
+    picked = list(all_rows[:OPP_ROWS])
+    shown = {r.get("id") for r in picked}
+    pos = {r.get("id"): i + 1 for i, r in enumerate(all_rows)}
+    for a in acts:                                          # a best action ranked below the first rows by gold/day
+        if a["id"] not in shown:
+            picked.append(next((r for r in all_rows if r.get("id") == a["id"]), a))
+            shown.add(a["id"])
     out = []
-    for r in board.get("rows", [])[:OPP_ROWS]:
+    for i, r in enumerate(picked):
         try:
             rid = int(str(r["item_key"]).split("|")[0])
         except (TypeError, ValueError):
             continue
-        row = {"k": _OPP_KIND.get(r["kind"], "?"), "id": rid, "n": r.get("name") or "", "pl": r.get("plan") or "",
+        row = {"k": _OPP_KIND.get(r["kind"], "?"), "id": rid, "ri": r["id"], "n": r.get("name") or "", "pl": r.get("plan") or "",
                "p": int(r["profit"]), "g": int(r["gpd"]), "dy": round(float(r["days"]), 1), "w": int(r["p10"]),
                # the confidence every surface shows: aged to now (opportunities.freshen), never the build's figure
                "cf": int(round((r.get("conf_effective", r.get("conf")) or 0) * 100)),
@@ -447,6 +485,14 @@ def opportunity_rows(svc, market_id: str, kind: str) -> list[dict]:
         c = r.get("cart")
         if c:
             row["q"], row["b"] = int(c.get("q") or 0), int(round(float(c.get("max") or 0)))
+        if r["id"] in ranks:
+            row["ba"] = ranks[r["id"]]
+        if r["id"] in failed:
+            row["nx"] = failed[r["id"]]
+        if i >= OPP_ROWS:
+            rk = pos.get(r["id"])
+            if rk:
+                row["rk"] = rk
         out.append(row)
     return out
 

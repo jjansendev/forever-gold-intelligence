@@ -4,6 +4,9 @@
 --   N <-> Faction  #/cross        buy at one house, sell at the other
 --   AH > vendor    #/vendorflips  listings under what a vendor pays
 --   Vendor > AH    #/vendorflips  unlimited vendor stock that sells on the AH for more
+--   Board          #/  (Trading Desk) the app's Opportunities board for the house: every strategy, ranked by gold per day,
+--                  with the Desk's "Best actions now" and the rows outside your limits (core data: markets[kind].opp,
+--                  the same rows and ids as Home and the dashboard; not this section)
 -- Same row ids and numbers as the app (the ids are the app's cart identity: "flip:2589", ...), with the
 -- shared trust badge (confidence, basis, age counted from the section's own build time).
 -- Actions: Cart (not a press: adds to the in-game cart for the row's buy house) and Search (kind "ah":
@@ -23,6 +26,8 @@ local VIEWS = {
     empty = "Nothing listed below vendor price in the app's latest full scan of this house." },
   { key = "fromvendor", label = "Vendor > AH", page = "vendorflips",
     empty = "No vendor item currently sells on the AH here for more than it costs." },
+  { key = "board", label = "Board", page = "", board = true,
+    empty = "The app sent no Opportunities board for this house: let the app update, then Save now." },
 }
 local HOUSE = { horde = "Horde", alliance = "Alliance", neutral = "Neutral" }
 local SHORT = { horde = "H", alliance = "A", neutral = "N" }
@@ -144,6 +149,48 @@ local function fromVendorTip(r)
   return out
 end
 
+-- ── the board (core data, markets[kind].opp: companion/datafile.py opportunity_rows) ─────────────────────
+-- One view row per board row, made once per data file (the file only changes at /reload): the board rank (its place,
+-- or rk), the strategy tag, the signed estimates and the chip. No cf / ag on the view row: the board's age counts from
+-- the data file (UI.lua ns.oppAge), not this section, so the chip and the stale mark (st) are set here.
+local OPP_TAG = { f = "Flip", x = "N<>F", c = "Craft", d = "DE", v = "Vendor", a = "To vendor", s = "Swing", u = "Shuffle" }
+local boardMemo = setmetatable({}, { __mode = "k" })
+function TD.boardRows(house)
+  local m = D.market(house)
+  local list = m and type(m.opp) == "table" and m.opp or nil
+  if not list then return nil end
+  local hit = boardMemo[list]
+  if hit then return hit end
+  local rows = {}
+  for i, o in ipairs(list) do
+    if type(o) == "table" and type(o.id) == "number" then
+      local stale = ns.oppStale(o)
+      rows[#rows + 1] = { o = o, item = o.k ~= "c" and o.id or nil, n = (o.n ~= "" and o.n) or ns.itemName(o.id),
+                          rank = tonumber(o.rk) or i, ba = tonumber(o.ba), tag = OPP_TAG[o.k] or "?", p = o.p, w = o.w, g = o.g,
+                          dy = o.dy, conf = tonumber(o.cf), st = stale and 1 or nil, ri = o.ri, b = o.b, q = o.q,
+                          limits = ns.oppLimits(o) }
+    end
+  end
+  boardMemo[list] = rows
+  return rows
+end
+local function boardChip(r, short)
+  return ui.confChip(r.conf and r.conf / 100 or nil, ns.oppAge(r.o), r.st == 1, short)
+end
+local function boardTip(r)
+  local out = { { "Plan", tostring(r.o.pl or "") }, { "Board rank", "#" .. r.rank .. " (gold per day)" } }
+  if r.ba then out[#out + 1] = { "Best actions now", "#" .. r.ba .. " on the Trading Desk" } end
+  out[#out + 1] = { "Expected profit (est.)", ui.pnl(r.p) }
+  out[#out + 1] = { "Worst likely", ui.pnl(r.w) }
+  out[#out + 1] = { "Per day (est.)", ui.pnl(r.g) }
+  out[#out + 1] = { "Confidence", ns.oppConfText(r.o) }
+  if r.limits then out[#out + 1] = ui.hex(C.warn) .. "Outside your limits: " .. r.limits .. ".|r" end
+  if r.st == 1 then out[#out + 1] = ui.hex(C.warn) .. "Stale: past the 12 h a scan stays current. Rescan before acting.|r" end
+  out[#out + 1] = "Estimates from the app's data, not a guarantee."
+  if r.ri then out[#out + 1] = ui.hex(C.dim) .. "App id: " .. r.ri .. "|r" end
+  return out
+end
+
 local function makeTable(pg, v)
   local house = function() return houseOf(pg.sec) end
   local cols, actions, tooltip, sort
@@ -183,6 +230,43 @@ local function makeTable(pg, v)
       { label = "Search", kind = "ah", width = 52, tip = "Search the AH for it (one search). Then Buy buys under the limit.",
         run = function(r) search(r, r.b, r.u) end, enabled = function(r) return canSearch(r, house()) end },
     }
+  elseif v.board then
+    sort = { key = "rank", desc = false }
+    local function signedCol(key, label, width, prio)
+      local c = T.col.profit(key, label, width, prio)
+      c.text = function(r) local x = tonumber(r[key]); return x and ns.money(x) or "n/a" end
+      return c
+    end
+    cols = { T.col.item("Item"), { key = "rank", label = "#", width = 26, keep = true, align = "RIGHT", text = function(r) return tostring(r.rank) end,
+               value = function(r) return r.rank end,
+               draw = function(r) return r.ba and (ui.hex(C.gold) .. r.rank .. "|r") or (ui.hex(C.dim) .. r.rank .. "|r") end },
+             { key = "tag", label = "Strategy", width = 54, prio = 45, color = function() return C.intel end,
+               text = function(r) return (r.ba and ("Best " .. r.ba .. " ") or "") .. r.tag end,
+               draw = function(r) return (r.ba and (ui.hex(C.gold) .. "B" .. r.ba .. "|r ") or "") .. ui.hex(C.intel) .. r.tag .. "|r" end },
+             signedCol("p", "Expected", 66, 85), signedCol("w", "Worst", 62, 55), signedCol("g", "Per day", 66, 90),
+             { key = "dy", label = "Days", width = 34, prio = 30, align = "RIGHT", text = function(r) return r.dy and (tostring(r.dy) .. "d") or "n/a" end,
+               value = function(r) return tonumber(r.dy) end },
+             { key = "conf", label = "Conf", width = 58, min = 40, prio = 80, align = "RIGHT",
+               text = function(r) local _, t = boardChip(r, false); return t end, value = function(r) return r.conf end,
+               draw = function(r) local full = boardChip(r, false); return full, (boardChip(r, true)) end,
+               color = function(r) return r.limits and C.warn or nil end } }
+    tooltip = boardTip
+    local function startHere(r)
+      local mine = ({ horde = "h", alliance = "a", neutral = "n" })[D.currentKind()]
+      return r.o.at == mine
+    end
+    actions = {
+      { label = "Cart", kind = "cart", width = 40, tip = "Add this trade's quantity and price limit to your cart for the house you buy it at",
+        run = function(r)
+          local sp = ns.oppDetail(r.o, D.currentKind())
+          local c = sp and sp.cart
+          if c then ns.cartAddLocal(c.id, c.q, c.max, c.at, c.group, nil, c.to) end
+        end,
+        enabled = function(r) local sp = ns.oppDetail(r.o, D.currentKind()); return sp and sp.cart ~= nil end },
+      { label = "Search", kind = "ah", width = 52, tip = "Search the AH for it (one search) with its price limit and quantity. Then Buy buys under the limit.",
+        run = function(r) search({ item = r.o.id }, r.o.b, r.o.q) end,
+        enabled = function(r) return ns.scan.ahOpen and r.item ~= nil and type(r.o.b) == "number" and r.o.b > 0 and startHere(r) end },
+    }
   else
     sort = { key = "pd", desc = true }
     cols = { T.col.item("Item"), T.col.money("vp", "Vendor", 62, 85), T.col.money("s", "Sells for", 66, 80),
@@ -192,6 +276,7 @@ local function makeTable(pg, v)
   end
   local tb = T.table(pg.body, {
     sortId = "tab:TabDeals:" .. v.key, sort = sort, empty = v.empty, columns = cols, tooltip = tooltip, actions = actions,
+    trust = not v.board,                 -- the board's own lines (its age counts from the data file, not this section)
     hint = "Click: the item in the app",
     onClick = function(r) if r.item then ns.shell.showURL(appURL("item/" .. tostring(r.item)), ns.itemName(r.item)) end end,
   })
@@ -255,8 +340,14 @@ T.register({
     for i, v in ipairs(VIEWS) do
       local tb = pg.lists[i]
       local L = listOf(sec, v.key, house)
+      if v.board then
+        local br = TD.boardRows(house)
+        L = br and { rows = br } or nil
+      end
       local rows = L and type(L.rows) == "table" and L.rows or {}
-      if not L then tb.opts.empty = "The app wrote no " .. v.label .. " list for the " .. (HOUSE[house] or house) .. " house."
+      if v.board then
+        tb.opts.empty = v.empty
+      elseif not L then tb.opts.empty = "The app wrote no " .. v.label .. " list for the " .. (HOUSE[house] or house) .. " house."
       elseif L.err then tb.opts.empty = "The app couldn't build this list (the app's log has the details)."
       elseif #rows == 0 and L.why and L.why ~= "" then tb.opts.empty = L.why
       else tb.opts.empty = v.empty end

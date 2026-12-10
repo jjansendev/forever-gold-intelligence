@@ -77,7 +77,7 @@ function T.case_C_stale_no_snipe_and_labels(ns)
   local s = tip(ns, 4306)
   expect(s:find("Market value=no current price", 1, true), s)
   expect(s:find("Resale value=~", 1, true) and s:find("Caution=no current price", 1, true), s)
-  expect(s:find("Confidence=20% · median 14h", 1, true), "per-row confidence and age: " .. s)
+  expect(s:find("Confidence=Stale 20% · median 14h", 1, true), "per-row confidence and age: " .. s)
 end
 
 -- the house's newest scan is always shown, with a warning when it isn't current (TRU-014)
@@ -136,7 +136,7 @@ function T.buy_lists_carry_confidence_and_age(ns)
   local deals = ns.ahRows("Deals")
   expect(deals[1].left:find("^~ ") and deals[1].right:find("31%", 1, true) and deals[1].note:find("short price history", 1, true),
          deals[1].left .. " | " .. deals[1].right .. " | " .. tostring(deals[1].note))
-  expect(not deals[2].left:find("^~") and deals[2].right:find("70% · live 31m", 1, true) and deals[2].note == nil, deals[2].right)
+  expect(not deals[2].left:find("^~") and deals[2].right:find("High 70% · live 31m", 1, true) and deals[2].note == nil, deals[2].right)
   local shop = ns.ahRows("Shopping")
   local cart, list
   for _, r in ipairs(shop) do
@@ -165,9 +165,15 @@ end
 function T.badge_colours(ns)
   local D = ns.data
   local _, plain, col = ns.trustBadge({ conf = 0.8, age = 600, basis = "live", vd = "ok" })
-  expect(plain == "80% · live 10m" and col == D.BADGE_GOOD, plain)
+  expect(plain == "High 80% · live 10m" and col == D.BADGE_GOOD, plain)
   _, plain, col = ns.trustBadge({ conf = 0.4, age = 13 * 3600, basis = "median", vd = "caution" })
-  expect(plain == "40% · median 13h" and col == D.BADGE_WARN, plain)
+  expect(plain == "Stale 40% · median 13h" and col == D.BADGE_WARN, plain)        -- past 12 h: never a live word
+  _, plain, col = ns.trustBadge({ conf = 0.9, age = 3 * 86400, basis = "live", vd = "ok" })
+  expect(plain == "Stale 90% · last scan 3d" and col == D.BADGE_WARN, plain)      -- stale live data: "last scan", amber
+  _, plain, col = ns.trustBadge({ conf = 0.5, age = 600, basis = "live", vd = "ok" })
+  expect(plain == "Medium 50% · live 10m" and col == D.BADGE_WARN, plain)         -- the dashboard's Medium (0.40-0.69)
+  _, plain, col = ns.trustBadge({ conf = 0.36, age = 600, basis = "live", vd = "ok" })
+  expect(plain == "Low 36% · live 10m" and col == D.BADGE_BAD, plain)             -- Low reads red, as on the web
   _, _, col = ns.trustBadge({ conf = 0.4, age = 60, basis = "live", vd = "no" })
   expectEq(col, D.BADGE_BAD)
 end

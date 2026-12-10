@@ -248,7 +248,8 @@ def test_the_tab_renders_every_list_with_the_apps_numbers(world, tmp_path):
     row = f["rows"][0]
     assert row[0] == top["n"] and plain(row[1]) == money(top["b"]) and row[2] == str(top["u"])
     assert plain(row[3]) == money(top["p"]) and row[4] == f"{math.floor(top['r'] * 100 + 0.5)}%"
-    assert plain(row[5]).startswith(f"{top['cf']}%")
+    word, rest = plain(row[5]).split(" ", 1)          # the dashboard's word, then the figure: "High 74% · live now"
+    assert word in ("High", "Medium", "Low", "Stale") and rest.startswith(f"{top['cf']}%")
     c = s["cross"]["snap"]
     assert c["header"][1] == "Route" and c["rows"][0][1] == "N > H"
     assert s["fromvendor"]["snap"]["actions"] == ["App"]                    # bought from a vendor: no AH action

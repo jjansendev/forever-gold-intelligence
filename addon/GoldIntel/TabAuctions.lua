@@ -349,7 +349,7 @@ local function tables(pg, sec)
       if r.ua then l[#l + 1] = { "Units cheaper (app)", tostring(r.ua) } end
       if r.net then l[#l + 1] = { r.st == "s" and "Paid (actual)" or "Pays after the cut (est.)", ns.money(r.net) } end
       if r.ce then l[#l + 1] = { "You paid each", ns.money(r.ce) } end
-      if r.ep then l[#l + 1] = { r.st == "s" and "Profit (actual)" or "Expected profit (est.)", ns.money(r.ep) } end
+      if r.ep then l[#l + 1] = { r.st == "s" and "Profit (actual)" or "Expected profit (est.)", ui.pnl(r.ep) } end
       if r.dc then l[#l + 1] = { "Expected deposit cost", ns.money(r.dc) } end
       if r.tl then l[#l + 1] = { "Time left (app)", r.tl .. " h" } end
       if r.ds then l[#l + 1] = { "Days to sell (est.)", tostring(r.ds) } end
@@ -500,8 +500,8 @@ local function tables(pg, sec)
                   .. "sell quote now after the cut (an estimate, not a guarantee)." }
       if r.c then l[#l + 1] = { "Cost" .. (r.ce and " (partly estimated)" or ""), ns.money(r.c) } end
       if r.cu then l[#l + 1] = { "Cost unknown", r.cu .. " disenchant" .. (r.cu == 1 and "" or "s") } end
-      if r.rp then l[#l + 1] = { "Profit, realised (actual)", ns.money(r.rp) } end
-      if r.pp then l[#l + 1] = { "Profit, projected (est.)", ns.money(r.pp) } end
+      if r.rp then l[#l + 1] = { "Profit, realised (actual)", ui.pnl(r.rp) } end
+      if r.pp then l[#l + 1] = { "Profit, projected (est.)", ui.pnl(r.pp) } end
       for _, m in ipairs(type(r.m) == "table" and r.m or {}) do
         if type(m) == "table" and m[1] then l[#l + 1] = { ns.itemName(m[1]), "x" .. tostring(m[2] or "?") } end
       end
@@ -529,7 +529,7 @@ function TA.summary(i, sec)
     elseif ns.scan.ahOpen then
       t[#t + 1] = "live: press Read my auctions"
     end
-    if s.ep and s.ep ~= 0 then t[#t + 1] = "expected profit (est.) " .. ns.money(s.ep) end
+    if s.ep and s.ep ~= 0 then t[#t + 1] = "expected profit (est.) " .. ui.pnl(s.ep) end
     if s.lv then t[#t + 1] = "would pay " .. ns.money(s.lv) end
     if s.sw and s.sw > 0 then t[#t + 1] = "sold, in the mailbox " .. ns.money(s.sw) end
     return table.concat(t, " · ")
@@ -541,8 +541,8 @@ function TA.summary(i, sec)
     return "Your auction mail, newest first" .. ((histMemo.extra or 0) > 0 and (" · " .. histMemo.extra .. " read in game since the app's data") or "")
   elseif i == 4 then
     local s, t = sec.tsum or {}, {}
-    if s.flip then t[#t + 1] = string.format("Flips: %s realised (%d), open %s expected", ns.money(s.flip.profit or 0), s.flip.units or 0, ns.money(s.flip.oe or 0)) end
-    if s.craft then t[#t + 1] = string.format("Crafts: %s realised (%d), open %s expected", ns.money(s.craft.profit or 0), s.craft.units or 0, ns.money(s.craft.oe or 0)) end
+    if s.flip then t[#t + 1] = string.format("Flips: %s realised (%d), open %s expected", ui.pnl(s.flip.profit), s.flip.units or 0, ui.pnl(s.flip.oe)) end
+    if s.craft then t[#t + 1] = string.format("Crafts: %s realised (%d), open %s expected", ui.pnl(s.craft.profit), s.craft.units or 0, ui.pnl(s.craft.oe)) end
     if #t == 0 then return "No tracker data yet." end
     return table.concat(t, " · ") .. " · " .. (s.days or 60) .. " days"
   elseif i == 6 then
@@ -554,7 +554,7 @@ function TA.summary(i, sec)
     if s.cost then t[#t + 1] = "cost " .. ns.money(s.cost) end
     t[#t + 1] = "sold " .. ns.money(s.rv or 0)
     if s.pv and s.pv > 0 then t[#t + 1] = "unsold ~" .. ns.money(s.pv) .. " (est.)" end
-    if s.pp then t[#t + 1] = "profit ~" .. ns.money(s.pp) .. " (est.)" end
+    if s.pp then t[#t + 1] = "profit ~" .. ui.pnl(s.pp) .. " (est.)" end
     if s.luck then t[#t + 1] = string.format("luck %.2fx typical", s.luck) end
     return table.concat(t, " · ")
   end

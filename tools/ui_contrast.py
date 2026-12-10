@@ -44,7 +44,7 @@ EXEMPT = {
 # palette. Overlays (hover, stripe …) and goldHover / onGold have no token and are not compared.
 MIRROR = {"bg": "--bg", "header": "--bg-2", "panel": "--panel", "raised": "--raised", "border": "--border", "line": "--border",
           "text": "--text", "muted": "--text-2", "dim": "--text-3", "gold": "--gold", "good": "--up", "bad": "--down",
-          "warn": "--warn", "info": "--info", "btn": "--raised", "btnHover": "--raised-2"}
+          "warn": "--warn", "info": "--info", "intel": "--intel", "btn": "--raised", "btnHover": "--raised-2"}
 AA_TEXT = 4.5
 
 

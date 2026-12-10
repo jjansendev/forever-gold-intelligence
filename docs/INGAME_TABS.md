@@ -276,3 +276,92 @@ After a resize or a scale change, a window is moved back on screen (`ns.keepOnSc
 unless a host places it (docked at the AH, the profession panel, the post helper). `/gi reset`
 and Settings > Reset all put every window back to its default size and scale. The main window's
 background is opaque by default; Settings > Background still makes it translucent.
+
+## 5. The trading-desk look (overhaul slice 4)
+
+The window and the dashboard are two views of the same instrument: the same palette, the same confidence words and
+the same ranked board.
+
+### Palette and meaning (`Style.lua` `ui.C`, mirrored from `web/app.css`)
+
+`tools/ui_contrast.py` checks that every `ui.C` colour with a dashboard token equals it (17 colours, including
+`intel` = `--intel`). Every colour in the addon comes from `ui.C` (`ui.hex`, `ui.textColor`, `ui.tint`) except the
+game's own: item quality, coin (`D.COIN`) and recipe difficulty.
+
+| Meaning | Colour | Where |
+|---|---|---|
+| Selection, key figure, best action | `gold` | the active tab / page marker, the primary button, "Best N" on the board |
+| Profit / loss | `good` / `bad`, **always with a sign** (`ui.signed`, `ui.pnl`) | P&L cells, tooltips, summaries; a missing figure is "n/a", never 0 |
+| Market intelligence | `intel` (cyan) | the board's strategy tags (Flip, Craft, N<>F, ...) |
+| Caution, stale | `warn` (amber) | the Stale chip, the amber left edge of a stale row, "outside your limits" |
+
+### Confidence and age in the dashboard's words
+
+- `ui.confLevel(conf, stale)`: **High** from 0.70, **Medium** from 0.40, else **Low**; no figure: "Unrated". Data past
+  the 12 h a scan stays current is **Stale** (amber) whatever the figure.
+- `ui.ageWords(s)`: "just now", "23 min ago", "5 h ago", "3 d old". `ui.confChip(conf, age, stale, short)`:
+  "High · 23 min ago", "Stale · 3 d old"; short (narrow cells) "High", "Med", "Low", "Stale 3d".
+- The shared trust badge (`ns.trustBadge`) leads with the word: "High 80% · live 10m", "Stale 40% · median 13h";
+  stale live data says "last scan", never "live". Its colour follows the word (High green, Medium amber, Low red), at
+  most amber for a careful verdict, stale data or a price that isn't live, and red for "don't" or no price.
+- In a `T.table` trust column that is too narrow, the cell shows the short chip; the whole badge is in the tooltip.
+
+### Rows
+
+- One row height: `ui.ROW_H` (24 px) for the Home board, the list pages (Buy, Cart, Sell, My auctions, Snipe), the
+  profession panel and every `T.table` (a tab may still pass `rowH`).
+- **Stale rows** keep their numbers but never look live: an amber 2 px left edge (`ui.list` rows with `stale`,
+  `T.table` rows where `T.rowStale(row, sec)`: the app's `st = 1` or the row's age past 12 h) and a "Stale" chip.
+  `tb:Snapshot().stale[i]` says which rows are marked.
+- Money columns are right-aligned in fixed-width columns; a value too wide shows its short form ("13.4g") and the
+  whole value is in the row tooltip.
+
+### The board on Home and in Deals & flips > Board
+
+`markets[kind].opp` (`companion/datafile.py opportunity_rows`) is the dashboard's Opportunities board for the house,
+in its order (gold per day). Keys, all additive (the file's format number is unchanged; older addons ignore them):
+
+| Key | Meaning |
+|---|---|
+| `ri` | the board's recommendation id, the dashboard's row id `"<kind>:<key>:<buy market>><sell market>"` (parity: `core/tests/test_ingame_board_parity.py`) |
+| `ba` | the row's place in the Trading Desk's **Best actions now** (1..5: `services.opportunities.best_actions` with the saved preferences, as `GET /api/opportunities/best` with no query) |
+| `nx` | the limits the row fails (the Desk's eligibility), one letter each: `f` stale prices, `c` confidence, `d` days, `g` capital, `s` trade share, `b`/`o` where you buy / sell, `r` recipe, `l` level, `k` risk-adjusted, `p` profit |
+| `rk` | the board rank of a best action that is below the first 30 rows (it is appended so every best action is in the file) |
+
+Byte cost: about 65 bytes a row for `ri` (market ids are long), under 10 for `ba` / `nx` / `rk`: about 2 KB per
+house for 30 rows, about 6 KB for three houses (the core file, not a section budget). The marks cost one more
+`crafting(m)` per house per full build (the layer's own board); a failure leaves the board without them.
+
+Why marks on the board, not a separate "Best actions" list: every best action is a board row (the same id), so a
+separate list would repeat the rows. The board shows each row once with "Best N" (gold) and, for a row outside your
+limits, "· outside your limits" (amber) with the reasons in its tooltip, the dashboard's wording.
+
+Per row (Home): rank, "Best N", strategy tag, item, then the columns Buy <=, **Expected** (estimate, signed),
+**Worst** likely (signed), Per day (signed), Days and Conf (the chip). A click shows the trade in the detail panel
+and, for a trade you can start at this house with a price limit, searches it (one press, one request). The Deals &
+flips tab's **Board** view is the same rows in a sortable table, with Cart (not a press) and Search (one press, one
+request, only at the house it is bought at).
+
+### In-client checklist (C-S4)
+
+Nothing below can be checked outside the game client. At UI scale 1, the window at its default size, then at its
+minimum width (600):
+
+1. **Home**: the board's title reads "BEST TRADES HERE · the app's board, gold per day · estimates". Each row starts
+   with a dim rank number; the top Desk actions show "Best 1", "Best 2" in gold and a 2 px gold left edge. The strategy
+   tag (Craft, Flip, ...) is cyan. Compare three rows with the dashboard's Trading Desk: same rank, same Expected,
+   Worst and Per day figures (the tooltip's "App id" is the dashboard's row id).
+2. **Signs**: Expected, Worst and Per day carry "+" or "-" and green / red; a Worst below 0 also says "risky".
+3. **Conf column**: "High" / "Med" / "Low"; after an old data file (or `/reload` with prices older than 12 h) the
+   rows read "Stale Nd" in amber with an amber left edge, never "High".
+4. **Outside your limits**: with Settings at the dashboard (e.g. a minimum confidence above a row's), the row says
+   "· outside your limits" in amber; hover: the reasons.
+5. **Deals & flips > Board**: five view tabs fit beside the house chip at the minimum width; the Board view lists the
+   same rows (# column, Strategy, Expected, Worst, Per day, Days, Conf); Search at the AH sends one search per press;
+   Cart adds the line for the house it is bought at.
+6. **Row height**: Home, Buy, Cart, Sell, My auctions, Snipe and the added tabs have the same row height (24 px);
+   icons are not clipped; money stays right-aligned and short values ("13.4g") show the full value on hover.
+7. **Trust badges** (item tooltips, Deals, Crafting, Intel): "High 80% · live 10m" style, and an old price reads
+   "Stale ... last scan" or "Stale ... median".
+8. **One press**: no button or row started an AH request on its own (no timers); Search / Buy / Post / Cancel each
+   send one request per press as before.

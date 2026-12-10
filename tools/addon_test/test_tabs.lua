@@ -166,7 +166,7 @@ function T.table_scrolls_and_row_tooltip_has_the_trust_badge(ns)
   GoldIntelDB.settings.ui = { guideDone = true }
   ns.toggleUI("Probe")
   local tb = ns.shell.page("Probe").tables[1]
-  tb.body.GetHeight = function() return 220 end                -- 10 rows of 22 px
+  tb.body.GetHeight = function() return 240 end                -- 10 rows of ui.ROW_H (24 px)
   tb:Refresh()
   expectEq(strip(tb.lines[1].cells[1]:GetText()), "Row 40", "the top row")
   tb.body:GetScript("OnMouseWheel")(tb.body, -1)
@@ -183,7 +183,7 @@ function T.table_scrolls_and_row_tooltip_has_the_trust_badge(ns)
   line = tb.lines[1]
   line:GetScript("OnEnter")(line)
   local tip = table.concat(GameTooltip._lines, "\n")
-  expect(strip(tip):find("Confidence = 30%% · median 53m"), tip)    -- ag 30 + the section's 23 min
+  expect(strip(tip):find("Confidence = Low 30%% · median 53m"), tip)    -- ag 30 + the section's 23 min
   expect(tip:find("Caution = few listings, 2 listing%(s%)"), tip)
   expect(tip:find("Verdict = careful"), tip)
 end
@@ -224,7 +224,7 @@ function T.row_age_counts_from_the_section_not_the_file(ns)
   expectEq(t.age, 10 * 60 + 3600)
   expectEq(t.conf, 0.8)
   local _, plain = ns.tabs.badge({ cf = 80, ag = 10, fl = "" }, sec)
-  expectEq(plain, "80% · live 70m")
+  expectEq(plain, "High 80% · live 70m")
   expectEq(ns.tabs.rowTrust({ n = "no trust fields" }, sec), nil)
 end
 

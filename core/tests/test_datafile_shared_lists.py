@@ -40,12 +40,14 @@ def test_each_list_is_computed_once_per_house_and_the_file_is_unchanged(tmp_path
     shared = datafile.build(Services(repo, clock=lambda: now), now)
     houses = len(shared["markets"])
     assert houses == 2
-    assert calls["flips"] == houses and calls["vendor_flips_both"] == houses and calls["crafting"] == houses, calls
+    # crafting: the file's own list (catalog=True, shared by the core file and ext.crafting) plus the Trading Desk's
+    # "Best actions now" (opportunity_rows -> best_actions: the layer's board asks for crafting(m), another list)
+    assert calls["flips"] == houses and calls["vendor_flips_both"] == houses and calls["crafting"] == 2 * houses, calls
     # the same file without sharing (every call computed)
     calls.clear()
     monkeypatch.setattr(datafile.BuildMemo, "SHARED", ())
     plain = datafile.build(Services(repo, clock=lambda: now), now)
-    assert calls["flips"] == 2 * houses and calls["crafting"] == 2 * houses, calls
+    assert calls["flips"] == 3 * houses and calls["crafting"] == 3 * houses, calls     # + the best actions' own
     assert datafile.render(shared) == datafile.render(plain)
     repo.close()
 

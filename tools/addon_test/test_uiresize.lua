@@ -184,7 +184,7 @@ function T.buttons_show_only_where_they_apply(ns)
       { label = "Check", kind = "mark", width = 46, run = function() end, enabled = function() return MOCK.ahOpenForTest == true end },
     } })
   tb:SetWidth(500)
-  tb.body:SetHeight(66)
+  tb.body:SetHeight(3 * ns.ui.ROW_H)
   MOCK.items[2589] = { name = "Linen Cloth", sell = 13, stack = 20 }
   tb:SetRows({ { item = 2589, n = "Linen Cloth", q = 1 }, { item = 2589, n = "Linen Cloth", q = 2, cancel = true }, { item = 2589, n = "Linen Cloth", q = 3 } })
   -- AH closed: no Check anywhere, Cancel on its one row only; no greyed-out buttons

@@ -49,9 +49,9 @@ local function refresh()
     local badge = r and r.conf and ns.trustBadge({ conf = r.conf, age = r.age, basis = r.basis, vd = r.vd }) or ""
     local why = r and r.flags and D.why(r.flags) or ""
     list[#list + 1] = { id = r and r.out ~= 0 and r.out or nil, left = ((r and r.vd and r.vd ~= "ok") and "~ " or "") .. d.name,
-      right = ns.ui.hex(d.profit >= 0 and C.good or C.bad) .. (d.profit >= 0 and "+" or "") .. ns.money(d.profit) .. "|r"
+      right = ns.ui.pnl(d.profit)
         .. (badge ~= "" and ("  " .. badge) or ""),
-      tip = { "Materials: " .. ns.money(d.cost), "Profit after the AH cut: " .. ns.money(d.profit),
+      tip = { "Materials: " .. ns.money(d.cost), "Profit after the AH cut: " .. ns.ui.pnl(d.profit),
               why ~= "" and ("Caution: " .. why) or nil },
       hint = "Click to open the recipe", recipe = d.id }
   end
@@ -60,7 +60,7 @@ local function refresh()
   local sel = selected and D.recipe(selected, D.playerKind())
   if sel then
     panel.selected:SetText("Selected recipe:  cost " .. ns.money(sel.cost) .. "   ·   profit " ..
-      ns.ui.hex(sel.profit >= 0 and C.good or C.bad) .. ns.money(sel.profit) .. "|r")
+      ns.ui.pnl(sel.profit))
   else
     local age = D.age(D.playerKind())
     panel.selected:SetText(age and ("Prices from " .. ns.ago(age) .. ", your faction's AH") or "")
@@ -75,7 +75,7 @@ local function build()
     win = { label = "Profession panel", minW = 240, minH = 240, maxW = 640, maxH = 1000, anchored = function() return true end,
             onSized = function() if panel and panel:IsShown() then ns.placeProfPanel() end end } })
   f:SetPoint("CENTER")
-  f.list = ui.list(f.body, 26, { onClick = function(d)
+  f.list = ui.list(f.body, ui.ROW_H, { onClick = function(d)
     selected = d.recipe
     if C_TradeSkillUI.OpenRecipe then pcall(C_TradeSkillUI.OpenRecipe, d.recipe) end
     refresh()

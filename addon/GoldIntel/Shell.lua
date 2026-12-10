@@ -238,6 +238,8 @@ local function decorate(rows)
     if r.header then r.icon = false end
     local tr = r.trade                   -- a trade row's number columns (AHPanel.lua tradeOf)
     if tr and not r.cells then r.cells = Sh.tradeCells(tr.buy, tr.sell, tr.profit, tr.cost, tr.t) end
+    -- data past the 12 h a scan stays current: the amber edge (never looks live)
+    if tr and tr.t and tr.t.age and tr.t.age > D.LIVE_MAX then r.stale = true end
     -- the clicked row's search: searching…, then what the AH answered (A.searchBadge)
     if r.id and not r.header and not r.pin and A.searchBadge then
       local sb = A.searchBadge(r.id)
@@ -252,7 +254,7 @@ local function decorate(rows)
     if r.id and not r.header then
       local e = D.item(r.id)
       local card = {}
-      if r.profit and r.profit > 0 then card[#card + 1] = { "Expected profit", ns.money(r.profit) } end
+      if r.profit and r.profit > 0 then card[#card + 1] = { "Expected profit", ui.signed(r.profit) } end
       if e and not itemLines then
         if e.mv then card[#card + 1] = { "Market value", ns.money(e.mv) } end
         if e.med then card[#card + 1] = { D.medianLabel(e), ns.money(e.med) } end
@@ -279,13 +281,15 @@ end
 Sh.TRADE_COLUMNS = {
   { key = "buy", label = "Buy", width = 68, prio = 50 }, { key = "sell", label = "Sell", width = 68, prio = 40 },
   { key = "profit", label = "Profit", width = 76, prio = 90 }, { key = "roi", label = "ROI", width = 42, prio = 30 },
-  { key = "conf", label = "Conf", width = 36, prio = 20 }, { key = "age", label = "Age", width = 30, prio = 10 },
+  { key = "conf", label = "Conf", width = 44, prio = 20 }, { key = "age", label = "Age", width = 30, prio = 10 },
 }
--- the Home board (every strategy): what it costs, what it makes, how fast, how sure
+-- the Home board (every strategy), as the dashboard's Trading Desk: what it costs, the expected profit (an estimate),
+-- the worst likely outcome, gold per day, how fast and how sure (the dashboard's High / Med / Low, "Stale 3d").
+-- Narrow windows drop Days, Buy, then Worst; Per day, Expected and Conf stay longest.
 Sh.BOARD_COLUMNS = {
-  { key = "buy", label = "Buy", width = 68, prio = 40 }, { key = "profit", label = "Profit", width = 76, prio = 80 },
-  { key = "day", label = "Per day", width = 76, prio = 90 }, { key = "days", label = "Days", width = 36, prio = 30 },
-  { key = "conf", label = "Conf", width = 36, prio = 20 },
+  { key = "buy", label = "Buy <=", width = 64, prio = 40 }, { key = "profit", label = "Expected", width = 70, prio = 80 },
+  { key = "worst", label = "Worst", width = 64, prio = 50 }, { key = "day", label = "Per day", width = 70, prio = 90 },
+  { key = "days", label = "Days", width = 34, prio = 30 }, { key = "conf", label = "Conf", width = 58, prio = 70 },
 }
 -- A row's cells for those columns. buy / sell: copper each; profit: copper for the whole trade; cost: what
 -- the trade ties up (for the return); t: the row's trust (D.rowTrust) for confidence and age.
@@ -296,8 +300,12 @@ function Sh.tradeCells(buy, sell, profit, cost, t)
   if profit then cells.profit = { ui.signed(profit), ui.signed(profit, true) } end
   if profit and cost and cost > 0 then cells.roi = ui.signedPct(profit / cost) end
   if t then
+    -- the dashboard's word (High / Med / Low, Stale), in the badge's colour; the figure is in the row tooltip
     local _, _, col = ns.trustBadge(t)
-    if t.conf then cells.conf = (col or "") .. math.floor(t.conf * 100 + 0.5) .. "%|r" end
+    if t.conf or (t.age and t.age > D.LIVE_MAX) then
+      local _, word = ui.confChip(t.conf, nil, t.age and t.age > D.LIVE_MAX or false, true)
+      cells.conf = (col or "") .. word .. "|r"
+    end
     if t.age then cells.age = ui.hex(ui.freshness(t.age)) .. ns.shortAge(t.age) .. "|r" end
   end
   return cells
@@ -394,7 +402,7 @@ local function buildListPage(p, nav)
   p.hint:SetPoint("TOPLEFT", 0, y - 29)
   p.hint:SetPoint("RIGHT", p.sort, "LEFT", -8, 0)
   p.hint:SetWordWrap(false)
-  p.list = ui.list(p, 26, { quality = true, hint = "Click: search the AH   Right-click: more",
+  p.list = ui.list(p, ui.ROW_H, { quality = true, hint = "Click: search the AH   Right-click: more",
     columns = (nav.key == "Buy") or nil,          -- Deals, Flips, Vendor: the app's number columns
     onClick = function(d, mouse, row)
       if d.hit then return ns.sniperTake(d.hit) end

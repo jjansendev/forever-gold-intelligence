@@ -309,16 +309,13 @@ T.register({
         { key = "pr", label = "Profession", width = 74, prio = 40 },
         T.col.money("c", "Mats", 66, 60),
         T.col.money("r", "Sells for", 66, 70),
-        { key = "p", label = "Profit", width = 70, min = 46, prio = 95, align = "RIGHT", text = function(r) return ns.money(r.p or 0) end,
-          short = function(r) return T.moneyShort(r.p or 0) end,
-          color = function(r) return (r.p or 0) > 0 and C.good or C.bad end,
-          draw = T.signedDraw(function(r) return r.p or 0 end) },
+        T.col.profit("p", "Profit", 70, 95),
         { key = "d", label = "Sells/d", width = 44, prio = 50, align = "RIGHT", text = function(r) return r.d and tostring(r.d) or "?" end },
         T.col.trust(nil, 80, 80),
       },
       tooltip = function(r)
         local out = { { "Materials", ns.money(r.c or 0) }, { "Sells for (after the cut)", ns.money(r.r or 0) },
-                      { "Profit", ns.money(r.p or 0) } }
+                      { "Profit", ui.pnl(r.p) } }
         if r.roi then out[#out + 1] = { "Return", r.roi .. "%" } end
         if r.d then out[#out + 1] = { "Sells a day (est.)", tostring(r.d) } end
         if r.dts then out[#out + 1] = { "Days to sell one", tostring(r.dts) } end

@@ -122,7 +122,7 @@ function ns.tooltipLines(itemID, stack, link)
     local c = D.craftFor(itemID, kind)
     if c then
       if #lines == 0 then table.insert(lines, { "Gold Intel", "", header = true }) end
-      table.insert(lines, { "Craft cost", ns.money(c.cost) .. "  (profit " .. ns.money(c.profit) .. ")" })
+      table.insert(lines, { "Craft cost", ns.money(c.cost) .. "  (profit " .. ns.ui.pnl(c.profit) .. ")" })
     end
   end
   local suffix = ns.variantOf(link)
