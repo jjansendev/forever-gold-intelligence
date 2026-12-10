@@ -205,7 +205,7 @@ a.card { color: inherit; text-decoration: none; } a.card:hover { border-color: v
 .metric-sub { color: var(--text-2); font-size: var(--fs-11); min-height: 15px; }
 .metric.key .metric-value .money .g, .metric.key .metric-value { color: var(--gold); }
 a.metric { color: inherit; text-decoration: none; } a.metric:hover { border-color: var(--gold-line); }
-.metric.t-deemph { box-shadow: inset 3px 0 0 var(--warn); } .metric.t-deemph .metric-value, .metric.t-deemph .metric-value .money .g { color: var(--text-2); }
+.metric.t-deemph { box-shadow: inset 3px 0 0 var(--warn); } .metric.t-deemph .metric-value, .metric.t-deemph .metric-value .money .g, .metric.t-deemph .metric-value .money .s, .metric.t-deemph .metric-value .money .c { color: var(--text-2); }
 .metric-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--sp-8); }
 /* a figure inside a card (metric opts.flat, figs()): no box of its own, the card is the box */
 .metric.flat { background: none; border: 0; border-radius: 0; padding: 0; }
@@ -266,20 +266,25 @@ button.pill { cursor: pointer; }
 .trust.t-medium .t-conf { color: var(--warn); border-color: var(--warn-line); }
 .trust.t-low .t-conf { color: var(--down); border-color: var(--down-line); }
 .trust.t-none .t-conf { color: var(--text-2); }
+/* stale or diverging (shared rule with the addon): the level word stays, its colour is capped at amber; Low stays red */
+.trust.t-capped .t-conf { color: var(--warn); border-color: var(--warn-line); }
 .trust .t-age, .trust .t-basis, .trust .t-more { color: var(--text-2); background: var(--raised); }
 .trust .t-flag { background: var(--warn-soft); color: var(--warn); }
 .trust .t-flag-stale, .trust .t-flag-diverging, .trust .t-flag-no_price, .trust .t-flag-falling { background: var(--down-soft); color: var(--down); }
 .trust .t-flag-estimate, .trust .t-flag-theoretical { background: var(--info-soft); color: var(--info); }
 .trust.t-stale .t-age { color: var(--down); }
+.trust.t-capped .t-flag-stale { background: var(--warn-soft); color: var(--warn); } .trust.t-capped.t-stale .t-age { color: var(--warn); }   /* capped at amber; Low stays red */
 .kpi-trust { margin-top: 6px; }
 .kpi-trust .trust, li .trust, .note .trust, .metric .trust, .side-panel .trust { flex-wrap: wrap; white-space: normal; }
 /* stale or diverging rows (decision D7): an amber edge and the flag at full contrast; figures step down to --text-2.
    No opacity: the warning itself must stay readable, and buttons and links keep their normal look. */
 tr.t-deemph > td:first-child { box-shadow: inset 2px 0 0 var(--warn); }
-tr.t-deemph > td.num, tr.t-deemph > td.num .money .g { color: var(--text-2); }
+tr.t-deemph > td.num, tr.t-deemph > td.num .money .g, tr.t-deemph > td.num .money .s, tr.t-deemph > td.num .money .c,
+tr.t-deemph > td.num .money.mc { color: var(--text-2); }
 /* an expired Best action (UI review M4): the same amber edge, its rank and figures step down, a "data expired" chip */
 tr.expired > td:first-child { box-shadow: inset 2px 0 0 var(--warn); }
-tr.expired > td.num, tr.expired > td.num .money .g, tr.expired .plan-cell > b { color: var(--text-2); }
+tr.expired > td.num, tr.expired > td.num .money .g, tr.expired > td.num .money .s, tr.expired > td.num .money .c,
+tr.expired > td.num .money.mc, tr.expired .plan-cell > b { color: var(--text-2); }
 tr.expired .up, tr.expired .down { color: var(--text-2); }
 /* the opportunity score is a ranking figure, never styled as money that will arrive (UI review M5) */
 .score-val { color: var(--text-2); font-weight: 400; }
@@ -400,6 +405,13 @@ td.wrap-cell { white-space: normal; min-width: 120px; max-width: 200px; }
    one anyway (the class is then left off) and the CSV always has it */
 @media (max-width: 1023px) { th.col-lt1024, td.col-lt1024 { display: none; } }
 @media (max-width: 759px) { th.col-lt760, td.col-lt760 { display: none; } }
+/* wide tables (table() opts.prioWide; UI review M8): prio 2 columns drop below 1180 px, headers wrap and the trust chip
+   folds onto two lines, so Crafting profits and Shuffles fit at 1024 without scrolling sideways */
+@media (max-width: 1180px) {
+  .prio-1180 th.col-lt1024, .prio-1180 td.col-lt1024 { display: none; }
+  .fit-table th { white-space: normal; line-height: 1.25; vertical-align: bottom; }
+  .fit-table td .trust { flex-wrap: wrap; white-space: normal; max-width: 120px; row-gap: 2px; }
+}
 /* a text column (col.wrap): wraps inside a bounded cell instead of widening the table */
 th.wrap-col, td.wrap-col { white-space: normal; min-width: 120px; max-width: var(--wrap-col-w); }
 td.wrap-col { line-height: 1.3; }
@@ -467,6 +479,7 @@ th.wrap-col.wide, td.wrap-col.wide { min-width: 200px; max-width: calc(2 * var(-
 .ladder-limit { display: flex; align-items: center; gap: 8px; padding: 0 8px; height: 18px; font-size: 10.5px; color: var(--gold); text-transform: uppercase; letter-spacing: .06em; border-top: 1px solid var(--border); white-space: nowrap; }
 .ladder-limit::before, .ladder-limit::after { content: ""; flex: 1; border-top: 1px dashed var(--gold); }
 .ladder-limit::before { flex: 0 0 8px; }
+.ladder-limit .money { text-transform: none; letter-spacing: 0; font-variant-numeric: tabular-nums; }   /* the standard money format (UI review L6) */
 .ladder-more { padding: 3px 8px; font-size: var(--fs-11); color: var(--text-2); border-top: 1px solid var(--border); background: var(--bg-2); }
 /* weekday and hour strips */
 .weekdays { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; align-items: end; height: 90px; }
@@ -535,6 +548,10 @@ main, #view, .grid > *, .card, .desk > *, .desk-col > * { min-width: 0; }   /* w
 .buy-plan label { display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-11); }
 .buy-plan input { width: 100%; }
 .buy-plan .full { grid-column: 1 / -1; }
+/* Add to cart and why it is not the suggested action, side by side (UI review M4) */
+.buy-plan .add-row { display: flex; align-items: center; gap: var(--sp-8); flex-wrap: wrap; }
+.buy-plan .add-why { flex: 1 1 160px; margin: 0; }
+.buy-plan .add-why:empty { display: none; }
 .buy-out { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; padding: 6px 8px; background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--r-6); }
 .item-head { display: flex; align-items: center; gap: var(--sp-8); flex-wrap: wrap; }
 /* Item page (Stage 5, H4): verdict strip, price history beside the buy plan and ladder, collapsible sections */
@@ -747,6 +764,12 @@ tr.detail .detail-why { grid-column: 1 / -1; margin-bottom: var(--sp-8); }
 }
 
 /* ── 9. responsive ─────────────────────────────────────────────────────────── */
+/* the account strip (UI review H3): below about 1180 px its cells no longer fit one row, so it wraps into rows of whole
+   cells instead of scrolling sideways (which hid "Realised 30 d" at 1024 and 768) or squeezing labels together */
+@media (max-width: 1180px) {
+  .desk-strip { flex-wrap: wrap; overflow-x: visible; }
+  .strip-cell { flex: 1 1 116px; border-bottom: 1px solid var(--border); margin-bottom: -1px; }
+}
 @media (max-width: 1280px) {
   .desk { grid-template-columns: minmax(0, 1fr) 320px; }
   .scanner, .scanner.has-side { grid-template-columns: minmax(0, 1fr) 320px; }
@@ -795,9 +818,6 @@ tr.detail .detail-why { grid-column: 1 / -1; margin-bottom: var(--sp-8); }
   .page-head h1 { margin-bottom: 4px; }
   /* the page tabs scroll inside their own row (H5): the column must not grow to the tabs' width */
   .page-head { flex-wrap: nowrap; min-width: 0; } .page-head > * { min-width: 0; max-width: 100%; }
-  /* the account strip wraps into rows of whole cells instead of squeezing labels over each other */
-  .desk-strip { flex-wrap: wrap; overflow-x: visible; }
-  .strip-cell { flex: 1 1 116px; border-bottom: 1px solid var(--border); margin-bottom: -1px; }
   #view select { max-width: 100%; min-width: 0; }
   .g2, .g4 { grid-template-columns: 1fr; }
   .strip-cell { padding: 5px var(--sp-12); }
@@ -857,3 +877,14 @@ tr.detail .detail-box.farm-audit { width: min(960px, calc(100vw - 84px)); displa
 .ov-table tr.ov-edit > td { background: var(--bg-2); white-space: normal; }
 .ov-table tr.ov-edit .filter-bar { margin: 0; }
 .ov-wrap { max-height: none; }
+
+/* Desk board below 1024 px (UI review H2): Profit and Worst likely are dropped (col.prio 2), the Trust chip wraps onto
+   two lines so the sticky action column never sits over it; on a phone the strategy, gold per day and trust stack under
+   the item (.board-narrow) and those columns are dropped (.narrow-hide) */
+@media (max-width: 1023px) {
+  .opp-board td .trust { flex-wrap: wrap; white-space: normal; max-width: 120px; row-gap: 2px; }
+}
+.board-narrow { margin-top: 3px; }
+.board-narrow .pill { margin-right: 4px; }
+.board-narrow .kpi-trust { margin-top: 3px; }
+.opp-board .board-narrow .trust { max-width: none; }

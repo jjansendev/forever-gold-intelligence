@@ -303,6 +303,22 @@ Tests: `core/tests/test_wiring_followups.py`.
 
 # 0.24.0
 
+## Item order ticket: default buy limit (review fix M4)
+
+The item page's ticket used to pre-fill the buy limit with `market_value || hist_median_30d`, which can sit
+above both the cheapest listing and break-even, so the default could be a guaranteed loss. The default is now
+`buyLimitDefault`: the lower of the cheapest ask and break-even, `ceil(sell_quote x (1 - AH cut)) - 1`, the
+same rule as the ledger's "+ Cart". With only one of the two known it uses that one and says so; with neither
+the field stays empty with a reason (no number is invented). Add to cart is the primary button only when the
+scan is live and the expected profit is above 0; otherwise it is a plain button with the reason beside it.
+Example (test item: ask 6s 35c, sell quote 10s, 5% cut): before 8s 55c (median), after 6s 35c (ask, under
+break-even 9s 49c). No ranking or stored figure changed.
+
+## Missing confidence in the addon data file (review fix L1)
+
+A board row without a confidence was exported as `cf = 0` and shown in game as "Low 0%". It is now left out,
+and the addon shows "Unrated". A real 0.0 is still exported as 0.
+
 ## One confidence per opportunity row (Trading Desk overhaul, slice 1)
 
 ### What was wrong

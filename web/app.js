@@ -65,8 +65,12 @@ function moneyShort(c) {
 // tooltip, its spoken text (sr-only) and its CSV (data-csv; the table export writes data-copper as gold).
 function moneyCompact(c) {
   const full = moneyFull(c), short = moneyShort(c);
+  // each unit coloured like the full figure (UI review M6): "1.2k g" and "350g" gold-text, "45s" silver, "8c" copper
+  const sign = short.startsWith("−") ? "−" : "", body = sign ? short.slice(1) : short;
+  const toks = body.match(/[\d.,]+(?:[kM] )?g|\d+s|\d+c/g) || [];
+  const shown = toks.join(" ") === body ? [sign, ...toks.flatMap((t, i) => [i ? " " : null, h("span", { class: t.slice(-1) }, t)])] : [short];
   const el = h("span", { class: "money mc", title: short === full ? null : full, "data-csv": full },
-    h("span", { "aria-hidden": short === full ? null : "true" }, short), short === full ? null : h("span", { class: "sr-only" }, full));
+    h("span", { "aria-hidden": short === full ? null : "true" }, ...shown), short === full ? null : h("span", { class: "sr-only" }, full));
   el.dataset.copper = String(Math.round(c));
   return el;
 }
@@ -255,9 +259,14 @@ function trustBasisWords(t) {
 function trustBadge(row, o = {}) {
   const t = trustOf(row, o);
   const lvl = trustLevel(t.conf);
-  // stale (or diverging) data never reads "High" (0.24.0): the word says why the number cannot be trusted as live;
-  // the figure itself stays in the tooltip and the data attribute
-  const lvlWord = lvl === "high" && trustDeemph(t) ? "Stale" : { high: "High", medium: "Medium", low: "Low", none: "Unrated" }[lvl];
+  // stale (or diverging) data (shared rule with the addon): the row keeps its level word (High / Medium / Low), shows
+  // a "stale" marker with its age, and its colour is capped at amber (High and Medium -> amber, Low stays red). The
+  // word is never "Stale" painted in a level colour. The class "t-capped" carries the cap (--warn in app.css).
+  const lvlWord = { high: "High", medium: "Medium", low: "Low", none: "Unrated" }[lvl];
+  const capped = trustDeemph(t) && lvl !== "low";      // stale Unrated is amber too; a fresh Unrated stays muted
+  const isStale = t.flags.includes("stale");
+  // the addon's order (1bbd0d6): the level word, then "stale", then the age ("High · stale · 3 d ago")
+  const flagsOrd = isStale ? ["stale", ...t.flags.filter((f) => f !== "stale")] : t.flags;
   const parts = t.parts ? Object.entries(t.parts).filter(([k]) => !["snapshots_24h", "days"].includes(k)).map(([k, v]) => `${k} ${v}`).join(" × ") : "";
   const confTip = t.conf === null ? "No confidence rating for this number." :
     `Confidence ${t.conf.toFixed(2)} (${lvl}). ` + (o.confTip || "Source reliability × snapshots × listing depth × age × history × demand × volatility × basis") + (parts ? `: ${parts}.` : ".");
@@ -271,13 +280,14 @@ function trustBadge(row, o = {}) {
   // "+N" for the basis and the other flags; the full text is in the tooltip, the accessible name and the CSV
   const loud = o.compact ? t.flags.filter((f) => f === "stale" || f === "diverging") : t.flags;
   const more = o.compact ? (basis ? 1 : 0) + t.flags.length - loud.length : 0;
-  const badge = h("span", { class: "trust t-" + lvl + (trustDeemph(t) ? " t-stale" : "") + (o.compact ? " t-compact" : ""), "data-trust": lvl, "data-conf": t.conf === null ? "" : t.conf,
-    "data-age": t.age === null ? "" : Math.round(t.age), tabindex: 0, role: "note", title: tip, "aria-label": `${lvlWord} confidence, ${ageWords}${basis ? ", " + basis : ""}${t.flags.length ? ", " + t.flags.map((f) => TRUST_FLAG[f][0]).join(", ") : ""}`,
-    "data-csv": o.compact ? [lvlWord, ageWords, basis, ...t.flags.map(flagText)].filter(Boolean).join("; ") : null },
+  const badge = h("span", { class: "trust t-" + lvl + (trustDeemph(t) ? " t-stale" : "") + (capped ? " t-capped" : "") + (o.compact ? " t-compact" : ""), "data-trust": lvl, "data-conf": t.conf === null ? "" : t.conf,
+    "data-age": t.age === null ? "" : Math.round(t.age), tabindex: 0, role: "note", title: tip, "aria-label": `${lvlWord} confidence${isStale ? ", stale" : ""}, ${ageWords}${basis ? ", " + basis : ""}${flagsOrd.filter((f) => f !== "stale").length ? ", " + flagsOrd.filter((f) => f !== "stale").map((f) => TRUST_FLAG[f][0]).join(", ") : ""}`,
+    "data-csv": o.compact ? [lvlWord, isStale ? "stale" : null, ageWords, basis, ...flagsOrd.filter((f) => f !== "stale").map(flagText)].filter(Boolean).join("; ") : null },
     h("span", { class: "t-conf", title: confTip }, lvlWord),
+    loud.includes("stale") ? h("span", { class: "t-flag t-flag-stale", title: TRUST_FLAG.stale[1] }, flagText("stale")) : null,
     h("span", { class: "t-age", title: ageTip }, ageWords),
     basis && !o.compact ? h("span", { class: "t-basis", title: "Basis: " + basis + (t.label && t.label !== basis ? " — " + t.label : "") }, basis) : null,
-    ...loud.map((f) => h("span", { class: "t-flag t-flag-" + f, title: TRUST_FLAG[f][1] }, flagText(f))),
+    ...loud.filter((f) => f !== "stale").map((f) => h("span", { class: "t-flag t-flag-" + f, title: TRUST_FLAG[f][1] }, flagText(f))),
     more ? h("span", { class: "t-more", "aria-hidden": "true" }, "+" + more) : null);
   return badge;
 }
@@ -450,6 +460,8 @@ function table(cols, rows, opts = {}) {
   // (CSS .col-lt1024 / .col-lt760). A hidden column stays in the CSV, and the Columns picker (on for every table with a
   // priority) can bring it back at any width. `wrap`: a text column that wraps in a bounded cell instead of widening
   // the table.
+  // opts.prioWide: a wide table (Crafting profits, Shuffles; UI review M8) drops its prio 2 columns below 1180 px
+  // instead (CSS .prio-1180), so it fits at 1024 without scrolling sideways
   const PRIO_CLS = { 2: "col-lt1024", 3: "col-lt760" };
   if (opts.pick === undefined && cols.some((c) => PRIO_CLS[c.prio])) opts = { ...opts, pick: true };
   // a table without an id still remembers its sort and columns under a key of its own (its column keys), never a key
@@ -457,7 +469,7 @@ function table(cols, rows, opts = {}) {
   const tid = opts.id || "auto." + cols.map((c) => c.key).join(",").slice(0, 120);
   const key = "sort." + tid;
   let sort = store.get(key, opts.sort || null);
-  const wrap = h("div", { class: "table-wrap" + (opts.stickyLast ? " sticky-last" : "") + (opts.wrapClass ? " " + opts.wrapClass : "") });
+  const wrap = h("div", { class: "table-wrap" + (opts.stickyLast ? " sticky-last" : "") + (opts.prioWide ? " prio-1180" : "") + (opts.wrapClass ? " " + opts.wrapClass : "") });
   // rows past the limit (and rows the server already left out: opts.total) are said, not silently cut
   // (TAB-APPB-021 / TAB-APPC-012)
   const capNote = h("span", { class: "sub table-cap", role: "status" });
@@ -471,7 +483,7 @@ function table(cols, rows, opts = {}) {
   let forced = new Set(store.get(onKey, []));
   const pickable = (c) => !c.fixed && c.key !== "_trust" && (typeof c.label === "string" ? c.label.trim() : c.label);
   const narrowNow = (c) => !!PRIO_CLS[c.prio] && typeof window !== "undefined" && typeof window.matchMedia === "function"
-    && window.matchMedia(c.prio === 2 ? "(max-width: 1023px)" : "(max-width: 759px)").matches;
+    && window.matchMedia(c.prio === 2 ? (opts.prioWide ? "(max-width: 1180px)" : "(max-width: 1023px)") : "(max-width: 759px)").matches;
   const cellCls = (c) => [c.num ? "num" : "", c.cls || "", c.wrap ? "wrap-col" + (c.wrap === "wide" ? " wide" : "") : "", PRIO_CLS[c.prio] && !forced.has(c.key) ? PRIO_CLS[c.prio] : ""].filter(Boolean).join(" ");
   // flags every row shares (a trust table): said once above the table, not repeated as a chip on each row; each row's
   // tooltip, accessible name and CSV still carry it, and its amber edge stays
@@ -2375,7 +2387,7 @@ function ladderView(listings, opts = {}) {
   const max = opts.max || 12;
   // show the cheapest levels; when the limit sits beyond them, keep the level right under it in view
   const shown = d.rows.slice(0, max);
-  const line = () => h("div", { class: "ladder-limit", role: "separator", title: "Levels above this line cost more than your buy limit" }, "buy limit " + moneyText(opts.limit));
+  const line = () => h("div", { class: "ladder-limit", role: "separator", title: "Levels above this line cost more than your buy limit" }, h("span", {}, "buy limit ", money(opts.limit)));
   const kids = [h("div", { class: "ladder-head" }, h("span", {}, "Unit price"), h("span", { class: "num" }, "Units"), h("span", { class: "num" }, "Running"))];
   shown.forEach((r, i) => {
     if (d.limitAt === i) kids.push(line());
@@ -2465,7 +2477,7 @@ function itemSidePanel(key, onClose) {
 // ── the instrument view (Overhaul slice 2): quote header, order ticket ─────────────────────────────────────────
 // The quote: what the item is, its last price with the 7-day trend and how old it is, the ask (the cheapest listing of
 // the latest scan and the units at it: the AH has no bids, so the sell quote stands for the other side), the 30-day
-// median and the confidence after staleness (trustBadge says "Stale", never "High", for an old scan). Pure: renders
+// median and the confidence after staleness (trustBadge keeps the word, adds a stale marker, caps the colour at amber). Pure: renders
 // the item payload (/api/items/<key>). opts.compact: the Scanner side panel (no name row, no actions); opts.actions:
 // the buttons at the end of the full header; opts.name: the item's name.
 function quoteHeader(d, key, opts = {}) {
@@ -2478,6 +2490,7 @@ function quoteHeader(d, key, opts = {}) {
     h("div", { class: "q-value" }, value === null || value === undefined ? noData() : value), sub ? h("div", { class: "q-sub" }, ...[].concat(sub)) : null);
   const trust = trustBadge(a, { basis: a.live ? "live" : (a.hist_median_30d ? "median" : "none"), flags: a.live ? [] : ["stale"], quote: null });
   const sq = d.sell_quote && d.sell_quote.value != null ? d.sell_quote : null;
+  const sqStale = !!sq && (sq.basis ? sq.basis !== "live" : stale);
   const qual = m.quality != null && QUALITY_NAME[m.quality] ? QUALITY_NAME[m.quality] : null;
   return h("section", { class: "quote" + (opts.compact ? " compact" : "") + (stale ? " is-stale" : ""), "aria-label": "Quote", "data-item-quote": "1" },
     opts.compact ? null : h("div", { class: "q-id" },
@@ -2492,7 +2505,9 @@ function quoteHeader(d, key, opts = {}) {
     cell(["Ask", info("The cheapest listing of the latest scan and the units listed at that price: what the first unit costs. The AH has no bids: the sell quote is what a sale is likely to fetch.")],
       ask ? money(ask.unit) : null, ask ? `${ask.quantity.toLocaleString()} at it · ${lad.total.toLocaleString()} listed` + (stale ? ` · scan ${scanAge}` : "") : "nothing listed in the latest scan",
       { "data-quote-ask": "1", class: "q-cell" + (stale ? " stale" : "") }),
-    cell(["Sell quote", estTag()], sq ? money(sq.value) : null, sq ? [(sq.label || "sell quote"), " · before the cut"] : "no sell quote here", { "data-quote-bid": "1" }),
+    // a sell quote not based on the live scan (last seen, a median) is styled stale like the ask (UI review M3)
+    cell(["Sell quote", estTag()], sq ? money(sq.value) : null, sq ? [(sq.label || "sell quote"), sqStale ? " · not live" : "", " · before the cut"] : "no sell quote here",
+      { "data-quote-bid": "1", class: "q-cell" + (sqStale ? " stale" : ""), "data-quote-basis": sq ? (sq.basis || "") : null }),
     cell("30-day median", a.hist_median_30d != null ? money(a.hist_median_30d) : null, a.days_of_history ? `${a.days_of_history} day${a.days_of_history === 1 ? "" : "s"} of history` : "no history yet"),
     cell("Confidence", trust, null, { "data-quote-conf": "1" }),
     opts.actions ? h("div", { class: "q-actions" }, ...opts.actions) : null,
@@ -2529,6 +2544,25 @@ function postTicket(d, opts = {}) {
     known ? null : h("p", { class: "sub m-0", "data-cost-unknown": "1" }, "Your cost is unknown, so this is revenue after the AH cut, not profit."),
     inGame, planBtn);
 }
+// The order ticket's default buy limit (UI review M4), pure: the lower of the ask (the cheapest listing of the latest
+// scan) and break-even (the sell quote after this house's AH cut, one copper under: the same rule as the ledger's
+// "+ Cart", restockEntry), so the pre-filled limit never builds in a loss at the quote. Only one known: that one, said.
+// Neither: no limit (null) and why; a number is never made up. -> { limit, ask, be, basis: "ask"|"break_even"|null, why }
+function buyLimitDefault(d) {
+  const sell = d && d.sell_quote && d.sell_quote.value;
+  const cut = (((d && d.houses) || []).find((x) => x.here) || {}).cut_rate;
+  const first = depthLadder(d && d.listings).rows[0];
+  const ask = first ? first.unit : null;
+  const raw = sell > 0 && cut !== null && cut !== undefined ? Math.ceil(sell * (1 - cut)) - 1 : null;
+  const be = raw > 0 ? raw : null;
+  const beWords = be ? `break-even ${moneyFull(be)} (the sell quote ${moneyFull(sell)} less the ${pct(cut)} AH cut, one copper under)` : null;
+  const noBe = !(sell > 0) ? "there is no sell quote here" : cut === null || cut === undefined ? "this house's AH cut isn't known" : "the sell quote after the AH cut leaves no price that could profit";
+  if (ask && be) return ask <= be ? { limit: ask, ask, be, basis: "ask", why: `Set to the ask ${moneyFull(ask)}, under ${beWords}.` }
+    : { limit: be, ask, be, basis: "break_even", why: `Set to ${beWords}: the ask ${moneyFull(ask)} is above it, so nothing listed now resells at a profit.` };
+  if (ask) return { limit: ask, ask, be: null, basis: "ask", why: `Set to the ask ${moneyFull(ask)}; no break-even because ${noBe}, so the profit can't be estimated.` };
+  if (be) return { limit: be, ask: null, be, basis: "break_even", why: `Set to ${beWords}; nothing is listed in the latest scan.` };
+  return { limit: null, ask: null, be: null, basis: null, why: `No limit filled in: nothing is listed in the latest scan and ${noBe}. Enter your own limit.` };
+}
 // The buy plan (quantity, buy limit, expected profit, Add to cart, Watch) over the depth ladder it draws: one
 // component for the side panel and the item page. -> { plan: .buy-plan node, ladder: the ladder's slot }
 function buyPlanBlock(d, key, name, opts = {}) {
@@ -2537,14 +2571,20 @@ function buyPlanBlock(d, key, name, opts = {}) {
   const cut = here.cut_rate ?? null;
   const sell = d.sell_quote && d.sell_quote.value;
   const qty = h("input", { type: "number", min: 1, step: 1, value: "10", "aria-label": "Quantity to buy" });
-  const lim = h("input", { type: "text", value: fmtGold(a.market_value || a.hist_median_30d || a.current_min || 0), "aria-label": "Buy limit, each" });
+  const def = buyLimitDefault(d);
+  const lim = h("input", { type: "text", value: def.limit ? fmtGold(def.limit) : "", "aria-label": "Buy limit, each" });
   const limErr = h("div", { class: "field-error full", role: "alert" });
+  const limBasis = h("div", { class: "sub full", "data-limit-basis": def.basis || "none" }, def.why);
+  // Add to cart is the primary action only when the estimate says profit on a current scan; otherwise it is a plain
+  // button and the reason sits beside it (UI review M4)
+  const addWhy = h("span", { class: "sub add-why", id: "add-why-" + String(key).replace(/\W/g, "_") + (opts.max ? "-p" : ""), "data-add-why": "" });
+  let addBtn = null;
   const ladderSlot = h("div"), out = h("div", { class: "full" });
   const plan = () => {
     const q = Math.round(+qty.value), limit = parseMoney(lim.value);
-    const okQ = q > 0, okL = limit > 0;
-    limErr.textContent = !okL ? "Couldn't read that price. Use e.g. 1g 20s or 12000 (copper)." : !okQ ? "Enter how many (1 or more)." : "";
-    lim.setAttribute("aria-invalid", okL ? "false" : "true"); qty.setAttribute("aria-invalid", okQ ? "false" : "true");
+    const okQ = q > 0, okL = limit > 0, blank = !lim.value.trim();
+    limErr.textContent = !okL && !blank ? "Couldn't read that price. Use e.g. 1g 20s or 12000 (copper)." : !okQ ? "Enter how many (1 or more)." : "";
+    lim.setAttribute("aria-invalid", okL || blank ? "false" : "true"); qty.setAttribute("aria-invalid", okQ ? "false" : "true");
     const lad = depthLadder(d.listings, okL ? limit : null, okQ ? q : 0);
     ladderSlot.replaceChildren(ladderView(d.listings, { limit: okL ? limit : null, qty: okQ ? q : 0, max: opts.max || 10 }));
     const p = okQ && okL ? buyPlanProfit({ qty: q, limit, sell, cut, ladder: a.live && d.listings.length ? lad : null }) : null;
@@ -2561,6 +2601,10 @@ function buyPlanBlock(d, key, name, opts = {}) {
         : p.basis === "listings" ? (p.units ? [`Fills ${p.units} of ${q} under your limit for `, money(p.cost), `, about ${moneyText(Math.round(p.cost / p.units))} each` + (lad.short ? `; ${lad.short} more aren't listed that cheap` : "") + "."] : "Nothing is listed at or under your limit right now.")
           : ["Scan is stale, so this assumes every unit costs your limit: ", money(p.cost), " in all."]),
       sell ? h("div", { class: "sub" }, "Sells at about ", money(sell), cut !== null ? ` less the ${pct(cut)} AH cut` : "", " (", (d.sell_quote.label || "sell quote"), "); deposits not included.") : null);
+    const why = buyAddWhy({ live: !!a.live, scanAge: a.observed_at ? age(a.observed_at) : null, okBoth, profit: p ? p.profit : null, sell, cut });
+    if (addBtn) { addBtn.className = why ? "" : "primary"; addBtn.setAttribute("data-add-primary", why ? "0" : "1"); }
+    addWhy.textContent = why || "";
+    addWhy.setAttribute("data-add-why", why ? (!a.live ? "stale" : !okBoth ? "input" : p && p.profit !== null ? "loss" : "unknown") : "");
   };
   qty.addEventListener("input", plan); lim.addEventListener("input", plan);
   const add = async () => {
@@ -2570,11 +2614,19 @@ function buyPlanBlock(d, key, name, opts = {}) {
     Cart.add({ group: "item", ...cartId(key), name, q, max: limit, from: houseOf(state.market), to: "", sell: a.hist_median_30d || 0, ...(price ? { price, seen: a.observed_at } : {}) });
     if (await Cart.lastAdd) toast("Added to the cart");
   };
-  const planEl = h("div", { class: "buy-plan" }, h("label", {}, "Quantity", qty), h("label", {}, "Buy limit (each)", lim), limErr, out,
-    h("button", { type: "button", class: "primary", title: "Add to the cart you send to the game", onclick: add }, "Add to cart"),
-    opts.noWatch ? null : h("button", { type: "button", onclick: () => watchItem(key) }, "Watch"));
+  addBtn = h("button", { type: "button", class: "primary", title: "Add to the cart you send to the game", "aria-describedby": addWhy.id, onclick: add }, "Add to cart");
+  const planEl = h("div", { class: "buy-plan" }, h("label", {}, "Quantity", qty), h("label", {}, "Buy limit (each)", lim), limBasis, limErr, out,
+    h("div", { class: "full add-row" }, addBtn, opts.noWatch ? null : h("button", { type: "button", onclick: () => watchItem(key) }, "Watch"), addWhy));
   plan();
   return { plan: planEl, ladder: ladderSlot };
+}
+// Why Add to cart is not the suggested action (pure; null = it is): a stale scan, no usable input, an expected profit
+// of zero or less, or no estimate at all. Never a guess: each reason says what is missing.
+function buyAddWhy({ live, scanAge, okBoth, profit, sell, cut }) {
+  if (!live) return `Not suggested: the scan is stale${scanAge ? ` (${scanAge})` : ""}, so these listings may be gone. Rescan before buying.`;
+  if (!okBoth) return "Enter a quantity and a buy limit first.";
+  if (profit !== null && profit !== undefined) return profit <= 0 ? "Not suggested: at this limit the expected profit after the AH cut is zero or less." : null;
+  return "Not suggested: no profit estimate (" + (!(sell > 0) ? "no sell quote here" : cut === null || cut === undefined ? "this house's AH cut isn't known" : "nothing listed under your limit") + ").";
 }
 const QUALITY_NAME = ["Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary"];
 // The scanner's client-side filters (pure): rows of /api/items -> the rows that pass.
@@ -5102,7 +5154,7 @@ route("crafting", "Crafting Profits", async (arg) => {
       { key: "name", label: "Recipe", wrap: true, render: (r) => h("span", { class: "why-cell" }, r.name, priceChecks(r.checks), craftEventPill(r),
         (r.reasons || []).length ? whyChip(r.reasons.length === 1 ? "market flag" : `${r.reasons.length} market flags`, "Market flags: " + r.reasons.join("; ") + ".", "warn", { "data-market-flags": String(r.reasons.length) }) : null,
         r.known === false ? whyChip("not known", "None of your characters knows this recipe (it comes from the shared recipe database). Learn it before crafting.", "warn") : null) },
-      { key: "profession", label: "Profession", prio: 3 },
+      { key: "profession", label: "Profession", prio: 2 },     // the Profession filter above says it (UI review M8)
       { key: "material_cost", label: "Materials", num: true, render: (r) => money(r.material_cost) },
       { key: "net_revenue", label: "Net revenue", num: true, prio: 2, render: (r) => money(r.net_revenue), tip: "Sale value minus AH cut (and deposit if known)" },
       { key: "profit", label: "Profit", num: true, tip: "After the AH cut and the expected deposit cost; thin outputs at the shrunk price (raw price and effective sample size below it)", render: craftProfitCell },
@@ -5112,7 +5164,7 @@ route("crafting", "Crafting Profits", async (arg) => {
       { key: "break_even_unit_price", label: "Break-even", num: true, prio: 2, render: (r) => money(r.break_even_unit_price) },
       { key: "liquidity_units_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day of what it makes", render: (r) => r.liquidity_units_per_day ?? "n/a" },
       realisedCol((r) => real.recipes[r.recipe_id], "unit sold", { prio: 2 }),
-      { key: "cart", label: "", render: craftButton }], ofProf(data[tab]), { id: "craft." + tab, trust: true, stickyLast: true, selected: focusId === null ? null : (r) => r.recipe_id === focusId, detail: (r) => r.explain.replace(/ x item (\d+) @/g, (_, id) => ` x ${nm(id)} @`) + (r.reasons.length ? "\n\nMarket flags: " + r.reasons.join("; ") : "")
+      { key: "cart", label: "", render: craftButton }], ofProf(data[tab]), { id: "craft." + tab, trust: true, stickyLast: true, prioWide: true, wrapClass: "fit-table", selected: focusId === null ? null : (r) => r.recipe_id === focusId, detail: (r) => r.explain.replace(/ x item (\d+) @/g, (_, id) => ` x ${nm(id)} @`) + (r.reasons.length ? "\n\nMarket flags: " + r.reasons.join("; ") : "")
           + ((r.checks || []).length ? "\n\nPrice checks: " + r.checks.map((c) => c.detail).join("; ") : ""),
         // a tab that is empty because every recipe lacks a price says so, not "open your profession windows"
         // (TAB-APPC-013)
@@ -6331,7 +6383,7 @@ route("shuffles", "Profession Shuffles", async (arg) => {
               const took = cartAddMany(b); const inter = (r.crafts || []).filter((c) => c.intermediate).length;
               if (took) toast(`${addedOf(took, b.length)} for ${n} ${nm(r.start_item)}${inter ? `, incl. materials for ${inter} intermediate craft${inter === 1 ? "" : "s"}` : ""}`); } }, "+ Cart") }],
           shown,
-          { id: "shuffles", trust: { cls: "wrap-col" }, hide: ["steps"], sort: { key: "profit_per_run", asc: false }, selected: focusItem === null ? null : isFocus,
+          { id: "shuffles", trust: { cls: "wrap-col" }, hide: ["steps"], prioWide: true, wrapClass: "fit-table", sort: { key: "profit_per_run", asc: false }, selected: focusItem === null ? null : isFocus,
             detail: (r) => [`For ${n} ${nm(r.start_item)} bought at ${moneyText(r.buy.value)} each (${KIND[r.buy.kind]}${r.buy.basis ? ", " + r.buy.basis : ""}) = ${moneyText(r.buy.value * n)}:`,
               ...tree(r.route, n, 0, []), ...shoppingText(r, n), "", `Expected profit: ${moneyText(r.profit_per_unit * n)} (${pct(r.roi)} ROI). Estimates from current prices — check them before buying a large batch.`,
               demandText(r.demand, n),
@@ -6585,6 +6637,11 @@ async function opportunitiesParts() {
       .map(([v, t]) => h("option", { value: v, selected: f.sort === v }, t)));
     sortSel.addEventListener("change", () => { f.sort = sortSel.value; draw(); });
     const failing = gates ? rows.filter((r) => gateOf(gates, r.id)).length : 0;
+    // phones (UI review H2, as Best actions' narrowFigures): the strategy, gold per day and the trust chip stack under
+    // the item, where the Strategy, Gold/day and Trust columns are dropped (.narrow-hide); not in the CSV (data-csv "")
+    const boardNarrow = (r) => h("div", { class: "narrow-only sub board-narrow", "data-narrow-figures": "1", "data-csv": "" },
+      h("a", { class: "pill", href: "#/" + r.page }, r.label), " Gold/day ", h("b", {}, money(r.gpd)),
+      h("div", { class: "kpi-trust" }, trustBadge(boardTrust(r), { compact: true, confTip: confBasisTip(r) })));
     // one line: what the order means and how it relates to Best actions; the method is behind the panel's info dot
     body.replaceChildren(
       h("p", { class: "sub m-0 mb-8", "data-board-basis": "1" }, "Ranked by gold per day, ", h("strong", {}, "without your limits"), ".",
@@ -6594,7 +6651,7 @@ async function opportunitiesParts() {
         field("Sort by", sortSel), field("Spend up to", costIn, "Rows that cost more than this are hidden (e.g. 50g)"),
         field("Back within (days)", daysIn), field("Confidence", confSel)),
       table([
-        { key: "label", label: "Strategy", cls: "strat-col", render: (r) => h("a", { class: "pill", href: "#/" + r.page }, r.label) },
+        { key: "label", label: "Strategy", cls: "strat-col narrow-hide", render: (r) => h("a", { class: "pill", href: "#/" + r.page }, r.label) },
         { key: "name", label: "Item and plan", render: (r) => h("div", { class: "plan-cell" },
           h("div", { class: "plan-name" }, r.kind === "craft" ? h("a", { href: oppPageHref(r) }, r.name || "recipe " + r.item_key) : h("a", { href: "#/item/" + r.item_key }, r.name || "item " + r.item_key),
             gateLine(gateOf(gates, r.id))),
@@ -6603,16 +6660,19 @@ async function opportunitiesParts() {
             `Track record: delivered ${Math.round(r.record.delivered * 100)}% of predicted over ${r.record.resolved} trades`) : null,
           r.pooled ? h("div", { class: "sub " + (r.pooled.above_limit ? "warn" : "ok"), title: "Other Gold Intel players' addon scan, taken after Blizzard's last update of the house: newer than your data. One player's scan can't be checked by anyone else." },
             `${r.pooled.players} player${r.pooled.players === 1 ? "" : "s"} saw `, money(r.pooled.unit), ` ${age(r.pooled.at)}` +
-            (r.pooled.above_limit ? ": above your buy limit, the deal may be gone" : ": still under your buy limit")) : null) },
-        { key: "gpd", label: "Gold/day", num: true, render: (r) => h("b", {}, money(r.gpd)) },
-        { key: "profit", label: "Profit", num: true, render: (r) => money(r.profit) },
-        { key: "p10", label: "Worst likely", num: true, tip: "If the sale price comes in at the low end of its usual swings (an estimate, not a floor)",
+            (r.pooled.above_limit ? ": above your buy limit, the deal may be gone" : ": still under your buy limit")) : null,
+          boardNarrow(r)) },
+        { key: "gpd", label: "Gold/day", num: true, cls: "narrow-hide", render: (r) => h("b", {}, money(r.gpd)) },
+        // column priority (UI review H2): Profit and Worst likely from 1024 px, Days from 760 px; Gold/day and Trust
+        // always show (on a phone they stack under the item, boardNarrow), so the sticky action never covers them
+        { key: "profit", label: "Profit", num: true, prio: 2, render: (r) => money(r.profit) },
+        { key: "p10", label: "Worst likely", num: true, prio: 2, tip: "If the sale price comes in at the low end of its usual swings (an estimate, not a floor)",
           render: (r) => h("span", { class: r.p10 < 0 ? "bad" : "" }, money(r.p10)) },
-        { key: "days", label: "Days", num: true, render: daysCell },
+        { key: "days", label: "Days", num: true, prio: 3, render: daysCell },
         { key: "cost", label: "Spend", num: true, render: (r) => money(r.cost) },
         { key: "gpd_k", label: "Per 1,000g", num: true, tip: "Gold per day for each 1,000g it ties up", render: (r) => money(Math.round(r.gpd_k * 10000)) },
         // the one confidence every surface shows: aged to now, with the data's age; stale never reads High (0.24.0)
-        { key: "conf", label: "Trust", tip: "Confidence of the row's data now (aged since the board was built) and how old the data is; the number (0 to 1) on hover",
+        { key: "conf", label: "Trust", cls: "narrow-hide", tip: "Confidence of the row's data now (aged since the board was built) and how old the data is; the number (0 to 1) on hover",
           sortVal: rowConf, render: (r) => trustBadge(boardTrust(r), { compact: true, confTip: confBasisTip(r) }) },
 
         { key: "cart", label: "", render: (r) => r.cart ? Cart.button(cartLine(r)) : h("a", { class: "btn", href: oppPageHref(r), title: `Open ${r.name || "this row"} on its page (selected there)` }, "Open") }],

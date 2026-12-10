@@ -548,7 +548,7 @@ test("Stage 6 (D8): tables show the compact trust badge; the full text stays in 
   assert.ok(!b.querySelector(".t-basis") && b.querySelector(".t-flag-stale"), "basis behind +N, stale at full strength");
   assert.strictEqual(c.text(b.querySelector(".t-more")), "+3", "27-day median, provisional history, estimate");
   assert.ok(/provisional history/.test(b.getAttribute("title")) && /27-day median/.test(b.getAttribute("aria-label")));
-  assert.strictEqual(c.csvText(b), "Low; 2 h ago; 27-day median; stale; provisional history; estimate", "CSV as before");
+  assert.strictEqual(c.csvText(b), "Low; stale; 2 h ago; 27-day median; provisional history; estimate", "CSV: the addon's order, 'stale' right after the level word");
   assert.ok(box.querySelector("tr.t-deemph"), "the stale row is still marked");
   const full = mount(c, c.trustBadge(row));
   assert.ok(full.querySelector(".t-basis") && !full.querySelector(".t-more"), "side panels and tiles keep the full badge");

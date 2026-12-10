@@ -53,12 +53,14 @@ test("item: the quote header has the item, quality, house, last price with its 7
   assert.ok(q.querySelector("[data-item-verdict]") && /Watch/.test(c.text(q.querySelector(".q-actions"))), "the verdict and the actions sit in the quote");
 });
 
-test("item: a stale scan reads 'Last seen', the badge says Stale (never High) and the ask says how old its scan is", async () => {
+test("item: a stale scan reads 'Last seen', the badge keeps its word capped at amber with a stale marker, and the ask says how old its scan is", async () => {
   const c = app();
   const page = await itemPage(c, ITEM({ analysis: { ...ITEM().analysis, live: false, market_value: null, last_value: 840, observed_at: Date.now() - 3 * 86400000 } }));
   const q = page.querySelector("[data-item-quote]");
   assert.ok(/Last seen/.test(c.text(q)) && /8s 40c/.test(c.text(q)) && !/Market value/.test(c.text(q.querySelector(".q-last"))));
-  assert.strictEqual(c.text(q.querySelector("[data-quote-conf] .t-conf")), "Stale");
+  const conf = q.querySelector("[data-quote-conf] .trust");
+  assert.ok(/^(High|Medium|Low)$/.test(c.text(conf.querySelector(".t-conf"))) && conf.querySelector(".t-flag-stale"), c.text(conf));
+  assert.ok(c.text(conf.querySelector(".t-conf")) === "Low" || conf.classList.contains("t-capped"), "never a level colour above amber");
   assert.ok(/scan 3 d ago/.test(c.text(q.querySelector("[data-quote-ask]"))) && q.querySelector("[data-quote-ask]").classList.contains("stale"));
   assert.ok(q.classList.contains("is-stale"));
 });

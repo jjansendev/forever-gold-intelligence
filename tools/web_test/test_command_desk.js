@@ -145,9 +145,30 @@ test("One confidence per row: the board shows conf_effective with its age; a sta
   assert.ok(/Built at 0\.73, aged ×0\.041/.test(badge.querySelector(".t-conf").getAttribute("title")), "the parts in the tip");
   // the client-side confidence filter uses the same figure
   assert.ok(!/High/.test(c.text(board.querySelector("tbody"))));
-  // the trust badge itself: stale data with a high figure reads "Stale", never "High"
+  // the trust badge itself (shared rule with the addon, UI review H1): stale data keeps its level word, carries a
+  // "stale" marker with its age, and its colour is capped at amber; the word is never "Stale" in a level colour
   const b = mount(c, c.trustBadge({ conf: 0.9, age: 90000, flags: ["stale"] }, { compact: true }));
-  assert.ok(/^Stale/.test(c.text(b)) && !/High/.test(c.text(b)), c.text(b));
+  assert.strictEqual(c.text(b.querySelector(".t-conf")), "High");
+  assert.ok(b.querySelector(".t-flag-stale") && /1 day|25 h|h ago|d ago/.test(c.text(b.querySelector(".t-age"))), c.text(b));
+  assert.ok(b.classList.contains("t-capped") && b.classList.contains("t-stale"), "a stale High badge is capped at amber");
+  const med = mount(c, c.trustBadge({ conf: 0.5, age: 90000, flags: ["stale"] }, { compact: true }));
+  assert.ok(c.text(med.querySelector(".t-conf")) === "Medium" && med.classList.contains("t-capped"));
+  const low = mount(c, c.trustBadge({ conf: 0.2, age: 90000, flags: ["stale"] }, { compact: true }));
+  assert.ok(c.text(low.querySelector(".t-conf")) === "Low" && !low.classList.contains("t-capped"), "Low stays red");
+  const css = require("fs").readFileSync(require("path").join(__dirname, "../../web/app.css"), "utf8");
+  // the addon's order: level word, "stale", the age ("High · stale · 25 h ago")
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(b.querySelectorAll("span").map((x) => x.className))).slice(0, 3), ["t-conf", "t-flag t-flag-stale", "t-age"]);
+  assert.ok(/^High confidence, stale, /.test(b.getAttribute("aria-label")) && /^High; stale; /.test(b.getAttribute("data-csv")), b.getAttribute("aria-label"));
+  const un = mount(c, c.trustBadge({ age: 90000, flags: ["stale"] }, { compact: true }));
+  assert.ok(c.text(un.querySelector(".t-conf")) === "Unrated" && un.classList.contains("t-capped"), "stale Unrated is amber");
+  assert.ok(!mount(c, c.trustBadge({ age: 60, flags: [] }, { compact: true })).classList.contains("t-capped"), "fresh Unrated stays muted");
+  assert.ok(/\.trust\.t-capped \.t-flag-stale \{[^}]*color: var\(--warn\)/.test(css), "the stale marker is amber when capped");
+  const fresh = mount(c, c.trustBadge({ conf: 0.9, age: 60, flags: [] }, { compact: true }));
+  assert.ok(!fresh.classList.contains("t-capped") && !c.text(fresh).includes("stale"));
+  // the colour: .t-capped paints the word --warn, and comes after the level colours (same specificity, so it wins)
+  const css2 = require("fs").readFileSync(require("path").join(__dirname, "../../web/app.css"), "utf8");
+  const cap = css2.search(/\.trust\.t-capped \.t-conf \{[^}]*color: var\(--warn\)/), hi = css2.indexOf(".trust.t-high .t-conf {"), lo = css2.indexOf(".trust.t-low .t-conf {");
+  assert.ok(cap > hi && hi >= 0 && cap > lo, "the cap rule paints --warn and follows the level rules");
 });
 
 test("Days: an assumed figure is spelled out ('1 d assumed', the note on focus), never '1*'", () => {
