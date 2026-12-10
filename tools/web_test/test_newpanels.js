@@ -182,8 +182,10 @@ test("price gaps: labelled SPECULATIVE first, persistent and 'new, unconfirmed' 
   const el = box(c, c.gapsView(GAPS));
   const banner = el.children[0];
   assert.strictEqual(banner.getAttribute("data-speculative"), "1", "the speculative banner comes first");
-  assert.ok(/^SPECULATIVE estimate: the listings are a snapshot/.test(banner.textContent) && /Never a guaranteed profit/.test(banner.textContent));
-  assert.strictEqual(banner.querySelector("strong").textContent, "SPECULATIVE");
+  // labelled in words (its own tag), not by colour alone, and not the stale box (UI review H3)
+  assert.ok(/^SpeculativeEstimate: the listings are a snapshot/.test(banner.textContent) && /Never a guaranteed profit/.test(banner.textContent), banner.textContent);
+  assert.strictEqual(banner.querySelector(".state-tag").textContent, "Speculative");
+  assert.ok(banner.classList.contains("speculative") && !banner.classList.contains("stale"));
   const heads = el.querySelectorAll("h4").map((x) => x.textContent);
   assert.ok(/^Persistent.*\(1\)/.test(heads[0]) && /^New, unconfirmed.*\(1\)/.test(heads[1]), heads.join(" | "));
   const tables = el.querySelectorAll("table");
@@ -199,12 +201,12 @@ test("price gaps: a stale snapshot and no data show their states, never an empty
   const el = box(c, c.gapsView({ items: [], unconfirmed: [], label: GAPS.label, stale: true, snapshot_at: NOW - 48 * 3600000, previous_at: null, scanned: 0, skipped: {},
     basis: "no data: the newest snapshot of commodities is 48 h old (over 12 h)" }));
   assert.ok(el.children[0].getAttribute("data-speculative") === "1");
-  const stale = el.querySelectorAll(".state.stale")[1];
-  assert.ok(stale && /Stale: the newest snapshot is from/.test(stale.textContent));
+  const stale = el.querySelector(".state.stale");
+  assert.ok(stale && stale !== el.children[0] && /^StaleThe newest snapshot is from/.test(stale.textContent), stale && stale.textContent);
   assert.ok(/no previous snapshot to confirm against/.test(el.textContent));
   assert.strictEqual(el.querySelectorAll(".empty").length, 2);
   // no label in the answer: the banner still says SPECULATIVE
-  assert.ok(/^SPECULATIVE/.test(box(c, c.gapsView({ items: [], unconfirmed: [] })).children[0].textContent));
+  assert.ok(/^Speculative/.test(box(c, c.gapsView({ items: [], unconfirmed: [] })).children[0].textContent));
 });
 
 const BREAK = { item_key: "9000050", name: "Sample Gourd", kind: "structural break", price_now: 42450, prior_median: 280000, fall: 0.848, units_now: 46, usual_units: 3.5, supply_vs_usual: 13.14, days: 8, estimate: true,
@@ -214,7 +216,9 @@ test("structural breaks: listed apart from the dips with the explanation that th
   const c = app();
   const el = box(c, c.breaksView({ breaks: [BREAK], excluded_breaks: 126, breaks_basis: "structural break = price 50%+ below the median of the earlier days with 3x the usual units listed or more: listed apart and never offered as a dip to buy" }));
   assert.ok(/Structural breaks \(126\): not dips, never offered as a buy/.test(el.querySelector("h4").textContent));
-  assert.ok(/never offered as a dip to buy/.test(el.querySelector(".state.stale").textContent));
+  const regime = el.querySelector(".state.regime");
+  assert.ok(regime && /^Regime change/.test(regime.textContent) && /never offered as a dip to buy/.test(regime.textContent));
+  assert.strictEqual(el.querySelector(".state.stale"), null, "a market regime is not a data-age warning");
   assert.ok(/Showing 1 of 126/.test(el.textContent));
   const row = el.querySelector("tbody tr");
   assert.ok(/Sample Gourd/.test(row.textContent) && /structural break/.test(row.textContent) && /-84\.8%/.test(row.textContent) && /×13\.14/.test(row.textContent), row.textContent);
@@ -230,7 +234,8 @@ test("item page: a structural break on the price signal shows a warning; without
   const a = mount(c, c.itemSignals("9000050")); await c.flush();
   const warn = a.querySelector("[data-break]");
   assert.ok(warn && warn.getAttribute("role") === "alert");
-  assert.ok(/Structural break: not a dip to buy/.test(warn.textContent) && /13\.1x the usual units/.test(warn.textContent));
+  assert.ok(/^Structural breakNot a dip to buy/.test(warn.textContent) && /13\.1x the usual units/.test(warn.textContent), warn.textContent);
+  assert.ok(warn.classList.contains("regime"));
   withBreak = false; c.run("clientCacheClear()");
   const b = mount(c, c.itemSignals("9000051")); await c.flush();
   assert.strictEqual(b.querySelector("[data-break]"), null);
@@ -287,8 +292,8 @@ test("best actions: the drill-down lists every score term in gold or days, and f
   assert.ok(/After risk47s 2c/.test(lines[2]), lines[2]);
   assert.ok(/÷ Time2/.test(lines[3]) && /days until the gold is back \(2 days\)/.test(lines[3]), lines[3]);
   assert.ok(/× Data quality0\.7/.test(lines[4]) && /no track record for this strategy yet/.test(lines[4]), lines[4]);
-  assert.ok(/= Score16s a day/.test(lines[5]), lines[5]);
-  assert.ok(/Opportunity cost−2s a day/.test(lines[6]) && /the best other score the same gold could fund/.test(lines[6]), lines[6]);
+  assert.ok(/= Score≈ 16s a day · risk-adjusted score/.test(lines[5]), lines[5]);
+  assert.ok(/Opportunity cost≈ −2s a day/.test(lines[6]) && /the best other score the same gold could fund/.test(lines[6]), lines[6]);
   const stops = d.querySelectorAll(".stop-list li");
   assert.deepStrictEqual(stops.map((li) => li.getAttribute("data-stop")), ["max_buy", "min_sell", "expires", "queue"]);
   assert.ok(/Walk away if you would pay more than 14s per unit \(now 10s, 40% headroom\)/.test(stops[0].textContent), stops[0].textContent);

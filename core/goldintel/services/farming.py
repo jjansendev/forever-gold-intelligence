@@ -178,7 +178,9 @@ class FarmingMixin(ServicesPart):
         for lst in rankings.values():
             if isinstance(lst, list):
                 for z in lst:
-                    z.update(zones.get(z.get("zone"), {"realized_gph": None, "sold_share": None}))
+                    z.update(zones.get(z.get("zone"), {"realized_gph": None, "sold_share": None, "realised_status": "none",
+                                                       "realised_note": "no session here has a duration to measure per hour",
+                                                       "realised_sessions": 0, "sessions_with_hours": 0}))
                     z.update(_value_fields([x for x in sessions if (x.get("zone") or "unknown") == z.get("zone")],
                                            incomplete=z.get("sessions_incomplete_value")))
                     z.update(farm_trust(z.get("sessions"), z.get("data_as_of"), self.clock()))

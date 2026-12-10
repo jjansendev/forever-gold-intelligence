@@ -42,20 +42,24 @@ def build(path: str, seed: int = 42) -> str:
     repo.upsert_market(m)
     repo.set_setting("default_market", m.market_id)
     now = now_ms()
+    if now - now // DAY * DAY < 2 * HOUR:     # first 2 h of a UTC day: build as of the end of the day before (below)
+        now = now // DAY * DAY - 1
     svc = IngestService(repo, clock=lambda: now + HOUR)
     for iid, (name, q, base, cls, sub) in ITEMS.items():
         repo.upsert_item(iid, name=name, quality=q, vendor_sell=max(1, base // 8), class_id=cls, subclass_id=sub,
                          source="sample", verification="unverified", updated_at=now)
     aid = 1
     live: dict[int, list[dict]] = {}
-    # Snapshot times: three per past UTC day (04:00, 12:00, 20:00 of that day) and three today in the 2 h before
-    # `now`, never before today's midnight. Daily rows are UTC days, so times taken relative to `now` alone put a
-    # past snapshot into the next day after 20:00 UTC and made the sample's numbers depend on the time of day
-    # (a borderline sample flip vanished between 20:00 and midnight UTC).
+    # Snapshot times: three per past UTC day (04:00, 12:00, 20:00 of that day) and "today" three snapshots 2 h,
+    # 1 h and 0 h before `now`. Daily rows are UTC days: a past snapshot placed relative to `now` fell into the
+    # next day after 20:00 UTC, and today's snapshots straddled midnight before 02:00 UTC; either made the
+    # sample's numbers depend on the time of day (the sample flip vanished between 20:00 and midnight UTC, the
+    # sample vendor flip just after midnight). So in the first 2 h of a UTC day the sample is built as of the end
+    # of the previous day (set above): its newest snapshot is then up to 2 h old, which every page treats as fresh.
     day0 = now // DAY * DAY
     for d in range(45, -1, -1):
         for hour in (0, 8, 16) if d else (0, 6, 12):
-            ts = day0 - d * DAY + (4 + hour) * HOUR if d else max(day0, now - (12 - hour) * HOUR // 6)
+            ts = day0 - d * DAY + (4 + hour) * HOUR if d else now - (12 - hour) * HOUR // 6
             auctions = []
             for iid, (_, _, base, _, _) in ITEMS.items():
                 drift = 1 + 0.15 * __import__("math").sin(d / 6 + iid % 7)

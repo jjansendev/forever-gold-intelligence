@@ -4,7 +4,9 @@
 //   - controls in #view without a programmatic name (aria-label, label, title; a placeholder is not a name);
 //   - tables in #view without an accessible name (caption, aria-label, aria-labelledby);
 // and once: a skip link, first Tab + Enter lands in #view, a visible focus ring on the first Tab stop, focus moved
-// into the page after an address change, an info dot shows its text when focused, the side panel has a role.
+// into the page after an address change, an info dot shows its text when focused, every info dot and focus tip on
+// #/settings and #/desk (TIP_ROUTES) shows its text after a real Tab press, also when Tab scrolls it into view (H4),
+// the side panel has a role.
 // Usage: BASE=http://127.0.0.1:8765 AUTH_FILE=<folder of the database>/local-auth.key PLAYWRIGHT_PATH=$(npm root -g)/playwright \
 //        [CHROME=/usr/bin/google-chrome] [ITEM=9000001] [ROUTES=desk,auction] [VERBOSE=1] node tools/ui_a11y.js [--record]
 // Exit 1 when a failure is new or larger than tools/ui_baseline.json (section "a11y"); --record writes the baseline.
@@ -130,6 +132,35 @@ const SCAN = () => {
     });
     if (!shown.shown) add("shell: focusing an info dot shows no text");
     console.log("info dot on focus:", JSON.stringify(shown));
+  }
+  // every info dot (and every chip with a focus tip, [data-tip]) reached with real Tab presses shows its text,
+  // including the ones the browser scrolls into view as they take the focus (UI review H4: the scroll hid it)
+  for (const r of (process.env.TIP_ROUTES || "settings,desk").split(",")) {
+    await fresh(r);
+    await page.evaluate(() => { window.scrollTo(0, 0); document.activeElement && document.activeElement.blur && document.activeElement.blur(); });
+    let reached = 0, shownN = 0, scrolled = 0, missed = [];
+    const seen = new Set();
+    for (let i = 0; i < Number(process.env.TIP_TABS || 600); i++) {
+      const y0 = await page.evaluate(() => window.scrollY);
+      await page.keyboard.press("Tab"); await page.waitForTimeout(60);
+      const st = await page.evaluate((y0) => {
+        const a = document.activeElement;
+        if (!a || a === document.body) return { end: true };
+        if (!a.matches("[data-tip]")) return { tip: false };
+        const pop = document.querySelector(".info-pop");
+        const vis = !!pop && !pop.hidden && pop.getBoundingClientRect().height > 0 && pop.textContent.trim() === (a.getAttribute("data-tip") || "").trim();
+        const id = a.getAttribute("data-tip").slice(0, 50) + "@" + Math.round(a.getBoundingClientRect().top + window.scrollY);
+        return { tip: true, vis, id, moved: window.scrollY !== y0 };
+      }, y0);
+      if (st.end) break;
+      if (!st.tip || seen.has(st.id)) continue;
+      seen.add(st.id); reached++;
+      if (st.moved) scrolled++;
+      if (st.vis) shownN++; else missed.push(st.id);
+    }
+    console.log(`focus tips on #/${r}: ${shownN} of ${reached} shown after Tab (${scrolled} needed a scroll)` + (missed.length ? "; missed: " + missed.slice(0, 5).join(" | ") : ""));
+    if (missed.length) add(`shell: focus tip hidden after Tab on ${r}`, missed.length);
+    if (!reached) add(`shell: no focus tip reached by Tab on ${r}`);
   }
   // side panel role
   await fresh("auction");

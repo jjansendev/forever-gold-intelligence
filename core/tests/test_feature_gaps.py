@@ -206,7 +206,13 @@ def test_farming_page_shows_realised_next_to_the_estimate(db):
     assert sess["realized"]["units_sold"] == 1 and sess["realized_sales"] == sess["realized"]["ah_sales"] > 0
     assert "gph_net_estimated" in sess and "realized_gph" in sess["realized"]
     zone = next(z for z in d["rankings"]["highest_gph"] if z["zone"] == s["zone"])
-    assert "realized_gph" in zone and zone["realized_gph"] is not None and "vendor" in d["realized_basis"].lower()
+    assert "realized_gph" in zone and "vendor" in d["realized_basis"].lower()
+    # the zone uses the session table's rule (UI review H2): a figure only from sessions whose own figure is shown
+    shown = [x for x in d["sessions"] if x["zone"] == s["zone"] and x["gph"]["gph_realised_so_far"] is not None]
+    assert (zone["realized_gph"] is None) == (not shown)
+    if not shown:
+        assert zone["realised_note"] in {x["gph"]["realised_note"] for x in d["sessions"] if x["zone"] == s["zone"]} \
+            or zone["realised_note"].startswith("no session here")
 
 
 # ── planner: bundled recipe snapshot for an offline first run (GI-053) ─────────

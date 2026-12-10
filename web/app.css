@@ -262,6 +262,18 @@ button.pill { cursor: pointer; }
    No opacity: the warning itself must stay readable, and buttons and links keep their normal look. */
 tr.t-deemph > td:first-child { box-shadow: inset 2px 0 0 var(--warn); }
 tr.t-deemph > td.num, tr.t-deemph > td.num .money .g { color: var(--text-2); }
+/* an expired Best action (UI review M4): the same amber edge, its rank and figures step down, a "data expired" chip */
+tr.expired > td:first-child { box-shadow: inset 2px 0 0 var(--warn); }
+tr.expired > td.num, tr.expired > td.num .money .g, tr.expired .plan-cell > b { color: var(--text-2); }
+tr.expired .up, tr.expired .down { color: var(--text-2); }
+/* the opportunity score is a ranking figure, never styled as money that will arrive (UI review M5) */
+.score-val { color: var(--text-2); font-weight: 400; }
+.score-val .money .g, .score-val .money .s, .score-val .money .c { color: inherit; }
+.score-what { color: var(--text-2); }
+/* a board row that Best actions rejects under your limits (UI review H6) */
+.gate-chip { margin-left: 4px; }
+.gate-why { color: var(--warn); }
+.modal-ack { color: var(--text); font-size: var(--fs-12); }
 
 /* states: empty, loading, error, stale */
 .empty, .loading, .error { padding: var(--sp-24); text-align: center; color: var(--text-2); }
@@ -269,7 +281,23 @@ tr.t-deemph > td.num, tr.t-deemph > td.num .money .g { color: var(--text-2); }
 .loading::before, .upd-wheel { content: ""; display: inline-block; width: 11px; height: 11px; border: 2px solid var(--gold-line); border-top-color: var(--gold); border-radius: 50%; animation: spin .8s linear infinite; margin-right: 8px; vertical-align: -2px; }
 .state { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: var(--sp-24) var(--sp-12); text-align: center; color: var(--text-2); }
 .state-title { color: var(--text); font-weight: 600; }
-.state.stale { align-items: flex-start; text-align: left; padding: 6px 10px; border-left: 3px solid var(--warn); background: var(--warn-soft); color: var(--warn); border-radius: 0 var(--r-6) var(--r-6) 0; }
+/* labelled notes (UI review H3): data age, an assumption about other players, a market regime and a loss never
+   share a look. Each leads with its word (.state-tag), so the meaning is not carried by colour alone. */
+.state.stale, .state.speculative, .state.regime, .state.loss { flex-direction: row; align-items: baseline; gap: 8px; text-align: left; padding: 6px 10px; border-left: 3px solid; border-radius: 0 var(--r-6) var(--r-6) 0; line-height: 1.45; }
+.state.stale { border-left-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
+.state.speculative { border-left-color: var(--intel); border-left-style: dashed; background: var(--intel-soft); color: var(--text); }
+.state.regime { border-left-color: var(--info); background: var(--info-soft); color: var(--text); }
+.state.loss { border-left-color: var(--down); background: var(--down-soft); color: var(--text); }
+.state-tag { flex: none; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; padding: 0 6px; border: 1px solid currentColor; border-radius: 999px; line-height: 16px; }
+.state.speculative .state-tag { color: var(--intel); } .state.regime .state-tag { color: var(--info); } .state.loss .state-tag { color: var(--down); }
+.state-body { min-width: 0; }
+.state[data-state-note] + .state[data-state-note] { margin-top: 6px; }
+/* a speculative or flagged profit (UI review M3): signed but never in the profit colour or with its arrow */
+.soft-val { color: var(--text-2); text-decoration: underline dotted; text-underline-offset: 3px; white-space: nowrap; }
+.soft-val .money .g, .soft-val .money .s, .soft-val .money .c { color: inherit; }
+/* chips and values that explain themselves on focus/tap too (InfoTip, UI review M9) */
+.has-tip { cursor: help; }
+.has-tip:not(.pill) { text-decoration: underline dotted; text-underline-offset: 3px; }
 .stale-note { margin-bottom: 6px; }
 .note { color: var(--text-2); font-size: var(--fs-12); margin: 6px 0 10px; line-height: 1.5; }
 .note.warn { color: var(--warn); }
@@ -429,6 +457,12 @@ main, #view, .grid > *, .card, .desk > *, .desk-col > * { min-width: 0; }   /* w
 .plan-fig .nodata { font-size: var(--fs-12); font-weight: 400; }
 .plan-what { font-size: var(--fs-12); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .plan-item .sub, .plan-item .kpi-trust { grid-column: 1 / -1; margin-top: 2px; }
+.plan-entry { border-bottom: 1px solid var(--border); padding-bottom: 8px; } .plan-entry:last-child { border-bottom: 0; padding-bottom: 0; }
+.plan-entry > .plan-item { border-bottom: 0; padding-bottom: 2px; padding-top: 8px; } .plan-list > .plan-entry:first-child > .plan-item { padding-top: 0; }
+.plan-gate:empty { display: none; }
+/* a button that reads as an inline link (an in-page jump, not a page change) */
+.link-btn { background: none; border: 0; padding: 0; min-height: 0; height: auto; color: var(--info); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.link-btn:hover:not(:disabled) { color: var(--text); background: none; }
 .feed { list-style: none; margin: 0; padding: 0; }
 .feed li { display: flex; justify-content: space-between; gap: var(--sp-12); align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--border); }
 .feed li:last-child { border-bottom: 0; }
@@ -602,6 +636,15 @@ body.streamer .money:hover, body.streamer .pii:hover { filter: none; }
   .modal { min-width: 0; width: calc(100vw - 24px); }
   .metric-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .finder-list, #view .finder-list { min-width: 0; }
+}
+
+/* phones (UI review H5, decision D11: no page scroll, no phone table redesign): decision tables move their key
+   figures and actions into the first cell (.narrow-only) and drop the duplicated columns (.narrow-hide) */
+.narrow-only { display: none; }
+@media (max-width: 600px) {
+  .narrow-only { display: block; }
+  th.narrow-hide, td.narrow-hide { display: none; }
+  .narrow-only select { max-width: 100%; }
 }
 
 /* ── 10. motion ────────────────────────────────────────────────────────────── */

@@ -174,8 +174,12 @@ async function settle(page, ms = 90000) {   // a big database: the first Overvie
     const cd = cardOf(title);
     check('signals: ' + title.toLowerCase(), await cd.count() === 1 && okPanel(await filled(cd)), JSON.stringify(await cd.count() ? await filled(cd) : {}));
   }
-  const spec = await page.evaluate(() => { const b = document.querySelector('#view [data-speculative]'); return b ? { first: b === b.parentElement.firstElementChild, text: b.textContent.slice(0, 11) } : null; });
-  check('signals: price gaps are labelled SPECULATIVE first', !!spec && spec.first && spec.text === 'SPECULATIVE', JSON.stringify(spec));
+  // labelled in words (its own tag) and drawn apart from the stale notice (UI review H3)
+  const spec = await page.evaluate(() => { const b = document.querySelector('#view [data-speculative]'); if (!b) return null;
+    const st = document.querySelector('#view .state.stale'), cs = getComputedStyle(b), ss = st ? getComputedStyle(st) : null;
+    return { first: b === b.parentElement.firstElementChild, text: (b.querySelector('.state-tag') || b).textContent.slice(0, 11),
+      distinct: !ss || (cs.borderLeftColor !== ss.borderLeftColor && cs.backgroundColor !== ss.backgroundColor) }; });
+  check('signals: price gaps are labelled Speculative first, unlike the stale notice', !!spec && spec.first && spec.text === 'Speculative' && spec.distinct, JSON.stringify(spec));
   const brk = await page.evaluate(async () => {
     const d = await (await fetch('/api/signals/dips?market=' + encodeURIComponent(state.market))).json();
     const h4 = document.querySelector('#view h4[data-breaks]');

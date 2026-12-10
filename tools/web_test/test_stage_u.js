@@ -95,7 +95,7 @@ test("farming sessions: estimated, realised and projected kept apart with their 
   assert.ok(row.querySelector(".tag-act"), "realised is tagged actual");
   assert.ok(/13% sold/.test(t), t);
   const proj = row.querySelector("[data-projected=none]");
-  assert.ok(proj && /fewer than 3/.test(proj.getAttribute("title")), "dash with the reason as tooltip");
+  assert.ok(proj && /fewer than 3/.test(proj.getAttribute("data-tip")) && proj.getAttribute("tabindex") === "0", "dash with the reason as a focus tip (M9)");
   assert.ok(/5 sold, 30 unsold, 5 unknown/.test(t), t);
   assert.ok(/high/.test(t), "match label");
 });
@@ -106,7 +106,7 @@ test("farming sessions: no realised figure shows the note muted and no number; u
   s.gph = { ...s.gph, gph_realised_so_far: null, realised_note: "no sales data: no auction sale mail has been recorded" };
   const el = mount(c, c.farmingSessionsTable([s]));
   const note = el.querySelector("[data-realised-note]");
-  assert.ok(note && /no sales data/.test(c.text(note)));
+  assert.ok(note && /none yet/.test(c.text(note)) && /no sales data/.test(note.querySelector(".info").getAttribute("data-tip")), "a short word, the note in an info dot");
   assert.ok(!note.querySelector(".money"), "no number");
   assert.ok(el.querySelector("[data-value-incomplete]"), "unvalued loot flagged");
 });
@@ -189,7 +189,11 @@ test("houses: status, evidence text and the audit; Confirm asks for the plan fir
   assert.strictEqual(posts.length, 1); assert.ok(!posts[0].body.yes, "first request is the plan only");
   const dlg = c.document.querySelector(".modal");
   assert.ok(dlg && /12 snapshot batch/.test(c.text(dlg)), "the plan is shown");
+  // Enter (a form submit) never applies it: the step has no Enter default (UI review H1)
   dlg.dispatchEvent(new c.Event("submit"));
+  await c.flush(60);
+  assert.strictEqual(c.requests.filter((r) => r.url === "/api/houses/confirm").length, 1, "submit sends nothing");
+  [...dlg.querySelectorAll("button")].find((b) => c.text(b) === "Confirm and move the data").click();
   await c.flush(60);
   posts = c.requests.filter((r) => r.url === "/api/houses/confirm");
   assert.strictEqual(posts.length, 2); assert.strictEqual(posts[1].body.yes, true);
