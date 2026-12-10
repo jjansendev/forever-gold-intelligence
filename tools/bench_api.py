@@ -20,7 +20,10 @@ import cProfile
 import json
 import os
 import pstats
-import resource
+try:
+    import resource                 # POSIX only: peak RSS is reported as unknown on Windows
+except ImportError:
+    resource = None  # type: ignore[assignment]
 import statistics
 import sys
 import time
@@ -89,10 +92,20 @@ def page_request(page: str, market: str, item: str, recipe: str) -> tuple[str, d
     return path, query
 
 
-def rss_mb() -> float:
-    """Peak resident size of this process so far, in MB (ru_maxrss: KB on Linux, bytes on macOS)."""
+def rss_mb() -> float | None:
+    """Peak resident size of this process so far, in MB (ru_maxrss: KB on Linux, bytes on macOS); None on Windows."""
+    if resource is None:
+        return None
     r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return r / (1024 * 1024) if sys.platform == "darwin" else r / 1024
+
+
+def _round(v: float | None) -> int | None:
+    return None if v is None else round(v)
+
+
+def _fmt_rss(v: float | None) -> str:
+    return "unknown (no resource module)" if v is None else f"{v:.0f} MB"
 
 
 def _time(app: App, path: str, query: dict, prof: cProfile.Profile | None) -> tuple[float, str]:
@@ -178,17 +191,17 @@ def main(argv: list[str] | None = None) -> list[dict]:
         row = {"page": page, "cold_ms": round(statistics.median(cold)) if cold else None,
                "warm_ms": round(statistics.median(warm)) if warm else None,
                "cold_cpu_ms": round(statistics.median(cold_cpu)) if cold_cpu else None,
-               "rss_mb": round(rss_mb()), "error": err}
+               "rss_mb": _round(rss_mb()), "error": err}
         rows.append(row)
         fmt = lambda v: f"{v:9.0f}" if v is not None else f"{'-':>9}"   # noqa: E731
         print(f"{fmt(row['cold_ms'])} {fmt(row['cold_cpu_ms'])} {fmt(row['warm_ms'])} {row['rss_mb']:7d}  {page}  {err}",
               flush=True)
     key = "cold_ms" if mode != "warm" else "warm_ms"
-    print(f"\ntotal {key} {sum(r[key] or 0 for r in rows) / 1000:.1f}s; peak RSS {rss_mb():.0f} MB; slowest: " +
+    print(f"\ntotal {key} {sum(r[key] or 0 for r in rows) / 1000:.1f}s; peak RSS {_fmt_rss(rss_mb())}; slowest: " +
           ", ".join(f"{r['page']} {r[key]}ms" for r in sorted(rows, key=lambda r: -(r[key] or 0))[:6]))
     if a.json:
         Path(a.json).write_text(json.dumps({"db": a.db, "market": market, "repeat": a.repeat, "mode": mode,
-                                            "peak_rss_mb": round(rss_mb()), "pages": rows}, indent=1))
+                                            "peak_rss_mb": _round(rss_mb()), "pages": rows}, indent=1))
     return rows
 
 
