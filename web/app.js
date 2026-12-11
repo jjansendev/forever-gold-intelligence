@@ -497,7 +497,16 @@ function table(cols, rows, opts = {}) {
   const pickable = (c) => !c.fixed && c.key !== "_trust" && (typeof c.label === "string" ? c.label.trim() : c.label);
   const narrowNow = (c) => !!PRIO_CLS[c.prio] && typeof window !== "undefined" && typeof window.matchMedia === "function"
     && window.matchMedia(c.prio === 2 ? (opts.prioWide ? "(max-width: 1180px)" : "(max-width: 1023px)") : "(max-width: 759px)").matches;
-  const cellCls = (c) => [c.num ? "num" : "", c.cls || "", c.wrap ? "wrap-col" + (c.wrap === "wide" ? " wide" : "") : "", PRIO_CLS[c.prio] && !forced.has(c.key) ? PRIO_CLS[c.prio] : ""].filter(Boolean).join(" ");
+  const cellCls = (c) => [c.num ? "num" : "", c.cls || "", c.wrap ? "wrap-col" + (c.wrap === "wide" ? " wide" : "") : "", c.clip ? "clip-col" : "", PRIO_CLS[c.prio] && !forced.has(c.key) ? PRIO_CLS[c.prio] : ""].filter(Boolean).join(" ");
+  // `clip`: a name column (an item) that must not push the figures out of view (UI review M6): it wraps to at most
+  // two lines in a bounded width; the whole name is in the tooltip and the accessible name, and shows in full while
+  // the keyboard focus is inside the cell
+  const cellBody = (c, r) => {
+    const v = c.render ? c.render(r) : (r[c.key] ?? "");
+    if (!c.clip) return v;
+    const full = (typeof v === "object" && v ? v.textContent : String(v)) || "";
+    return h("span", { class: "clip2", title: full.trim() || null }, v);
+  };
   // flags every row shares (a trust table): said once above the table, not repeated as a chip on each row; each row's
   // tooltip, accessible name and CSV still carry it, and its amber edge stays
   const sharedNote = h("div", { class: "table-shared" });
@@ -566,7 +575,7 @@ function table(cols, rows, opts = {}) {
       const sel = !!(opts.selected && opts.selected(r));
       const tr = h("tr", { class: (clickable ? "clickable" : "") + (opts.rowClass ? " " + (opts.rowClass(r) || "") : "") + (opts.trust ? " " + trustRowClass(typeof opts.trust === "object" && opts.trust.row ? opts.trust.row(r) : r) : "") + (sel ? " selected" : ""),
         tabindex: clickable || sel ? 0 : null, "aria-expanded": opts.detail && !opts.onRow ? "false" : null, "data-selected": sel ? "1" : null, "aria-current": sel ? "true" : null },
-        cols.map((c) => h("td", { class: cellCls(c) || null }, c.render ? c.render(r) : (r[c.key] ?? ""))));
+        cols.map((c) => h("td", { class: cellCls(c) || null }, cellBody(c, r))));
       tbody.append(tr);
       if (opts.onRow) { tr.addEventListener("click", () => opts.onRow(r, tr)); tr.addEventListener("keydown", keyed(() => opts.onRow(r, tr))); }
       else if (opts.detail) {
@@ -8805,6 +8814,10 @@ function weekHistory(hist, minWeeks) {
     ["Weeks needed", `${minWeeks || 3}+ per bucket`, "Each bucket (a weekday, or a block of hours) counts only with this many weeks behind it."]];
 }
 const bucketPick = (prof) => prof && (prof.pattern || null);
+// the buy and sell windows are picked on the same weeks the spread is then measured on (in-sample), so a reported
+// spread leans high (UI review M4); said wherever a pattern is shown. The evidence word is the payload's own.
+const weekInSample = () => h("p", { class: "note", "data-week-insample": "1" }, h("b", {}, "In-sample. "),
+  "The spread is measured on the same weeks it was chosen from, so it can overstate the effect.");
 const weekVerdict = (prof) => !prof || !prof.verdict ? "" : prof.verdict === "pattern" ? "A pattern that beats noise" : oneLine(prof.verdict);
 // one weekly profile in words, for the chart's accessible name
 function weekSummary(prof, label, minWeeks) {
@@ -8897,7 +8910,7 @@ function weeklyProfileView(d) {
   return h("div", { class: "wk-profile", "data-week-status": d.status },
     head,
     statStrip(weekHistory(d.history, minW)),
-    best ? h("div", { class: "wk-best", "data-week-best": "1" }, h("h4", {}, "Pattern: ", WEEK_VIEW[best.view] || best.view), weekPatternFigs(best, d.cut)) : null,
+    best ? h("div", { class: "wk-best", "data-week-best": "1" }, h("h4", {}, "Pattern: ", WEEK_VIEW[best.view] || best.view), weekPatternFigs(best, d.cut), weekInSample()) : null,
     d.status === "no_data" ? null : [
       h("h4", { class: "wk-h" }, "Day of week ", h("span", { class: "sub m-0" }, "(UTC days)")),
       weekBarsChart(dow, minW),
@@ -8933,16 +8946,16 @@ function patternsView(d) {
   } else {
     body = [h("div", { class: "mb-8" }, statStrip(weekHistory(d.history, minW))),
       table([
-        { key: "name", label: "Item", fixed: true, render: (r) => itemLink(r.item_key, r.name) },
+        { key: "name", label: "Item", fixed: true, clip: true, render: (r) => itemLink(r.item_key, r.name) },
         { key: "net_after_cut", label: "Net after cut", num: true, tip: `After the ${pct(d.cut)} AH cut, before the deposit (not included)`, render: (r) => h("span", {}, trend(r.net_after_cut), h("div", { class: "sub" }, r.net_ci90 ? `${signedPct(r.net_ci90[0])} to ${signedPct(r.net_ci90[1])}` : "no interval")) },
         { key: "buy_window", label: "Buy in", render: (r) => h("span", {}, r.buy_window, h("div", { class: "sub" }, r.view === "hour_of_week" ? `hour of week (${d.tz})` : "day of week (UTC)")) },
         { key: "sell_window", label: "Sell in", render: (r) => h("span", {}, r.sell_window, h("div", { class: "sub" }, r.hold_days != null ? `about ${r.hold_days} d later` : "")) },
         { key: "spread", label: "Spread", num: true, prio: 2, render: (r) => h("span", {}, signedPct(r.spread), h("div", { class: "sub" }, r.spread_ci90 ? `${signedPct(r.spread_ci90[0])} to ${signedPct(r.spread_ci90[1])}` : "")) },
         { key: "_typ", label: "Typical buy / sell", num: true, prio: 2, sortVal: (r) => (r.typical || {}).net_unit ?? null, render: (r) => { const t = r.typical || {}; return t.buy_unit == null ? noData("No recent daily value", "n/a") : h("span", { title: "Estimate: " + (t.basis || "") }, money(t.buy_unit), " / ", money(t.sell_unit)); } },
         { key: "evidence", label: "Evidence", sortVal: (r) => r.weeks, render: (r) => h("span", {}, evidenceTag(r.evidence), h("div", { class: "sub" }, `${r.weeks} week(s) · p = ${r.p}`)) }],
-      d.patterns, { id: "patterns", trust: true, label: "Weekly patterns at this house", sort: { key: "net_after_cut", asc: false },
+      d.patterns, { id: "patterns", trust: true, wrapClass: "fit-table fit-sub", label: "Weekly patterns at this house", sort: { key: "net_after_cut", asc: false },
         detail: (r) => `${WEEK_VIEW[r.view]}: buy in ${r.buy_window} (${signedPct(r.buy_rel)}), sell in ${r.sell_window} (${signedPct(r.sell_rel)}). Shuffle test p = ${r.p}; ${r.weeks} week(s). Deposit not included: ${r.deposit_note ? r.deposit_note.replace(/^not included: /, "") : WEEK_DEPOSIT}.` }),
-      h("p", { class: "sub" }, counts)];
+      h("p", { class: "sub" }, counts), weekInSample()];
   }
   return panel(["Weekly patterns", estTag(), info("Items that are regularly cheaper on some days (or hours) of the week and dearer on others, after the AH cut, only where the rhythm beats noise over 3+ weeks per bucket. Days are UTC days; hours are in your time zone. Click a row for the detail; each item's page shows its full weekly profile.")],
     { class: "wk-house", tools: [d.data_as_of ? h("span", { class: "sub nowrap" }, "Newest data ", age(d.data_as_of)) : null].filter(Boolean) },
@@ -8965,6 +8978,20 @@ const MISSED_DAYS = [[1, "1 day"], [7, "7 days"], [14, "14 days"], [30, "30 days
 const profitSum = (p) => !p ? noData("Not known: no record of when you looked", "not known")
   : p.sum == null ? noData(p.unknown ? `${p.unknown} deal(s) without a profit estimate` : "No deals", "n/a")
     : h("span", {}, money(p.sum), h("div", { class: "sub" }, `${p.known} priced` + (p.unknown ? `, ${p.unknown} not` : "")));
+// "Est. profit missed" sums only the missed deals that carry a profit estimate: when some have none the figure is
+// partial and says so ("· 2 of 3 priced"); when none has one it is not known, never 0 (UI review L6)
+function missedProfitMetric(d) {
+  const t = d.totals || {};
+  let priced = 0, unpriced = 0, counted = false;
+  for (const s of d.strategies || []) { const p = s.missed_profit; if (p) { counted = true; priced += p.known || 0; unpriced += p.unknown || 0; } }
+  if (!counted) for (const x of d.deals || []) if (x.status === "missed") { counted = true; if (x.profit == null) unpriced++; else priced++; }
+  const all = priced + unpriced;
+  const sub = "at the prices then, not today's; not what you could have made";
+  const value = t.missed_profit == null ? null : !t.missed ? "none"
+    : counted && !priced ? noData(`None of the ${t.missed} missed deal(s) has a profit estimate`, "not known") : money(t.missed_profit);
+  const part = counted && t.missed && priced && unpriced ? h("b", { "data-missed-priced": `${priced}/${all}` }, `partial: ${priced} of ${all} priced · `) : null;
+  return metric(["Est. profit missed", estTag()], value, [part, sub], { why: "Not known" });
+}
 function missedView(d, days, reload) {
   const known = !!(d.looks && d.looks.known);
   const gone = known ? "missed" : "vanished";
@@ -8974,7 +9001,7 @@ function missedView(d, days, reload) {
   const banner = known ? null : stateNote("info", [d.looks && d.looks.note ? oneLine(d.looks.note) + ". " : [h("b", {}, "No record of when you looked: "), "deals that vanished are listed as vanished, not as missed. "],
     "Opening this dashboard, opening an alert, an addon scan or opening the AH in game all count as a look."], { tag: "Vanished, not missed", attrs: { "data-looks": "unknown" } });
   const fastest = (d.fastest || []);
-  const fastPanel = panel(["Vanish fastest", info("Strategies whose deals disappear fastest, by median lifetime (from the first sighting to the snapshot that found the deal gone: an upper bound at snapshot resolution). Checking that often catches about half of them. Needs 3+ vanished deals per strategy.")],
+  const fastPanel = panel(["Vanish fastest", info("Strategies whose deals disappear fastest, by median lifetime (from the first sighting to the snapshot that found the deal gone: an upper bound at snapshot resolution). Checking that often catches every deal that lasts that long or longer (about half, by this upper-bound measure) and some of the shorter ones. Needs 3+ vanished deals per strategy.")],
     { class: "missed-fast" },
     fastest.length ? h("ol", { class: "fast-list" }, fastest.map((f) => h("li", { "data-fast": f.strategy },
       h("b", {}, f.strategy), `: half are gone within ${hoursText(f.median_lifetime_h)} (${f.lifetimes_measured} measured). `,
@@ -8993,15 +9020,17 @@ function missedView(d, days, reload) {
     { key: "median_lifetime_h", label: "Median life", num: true, render: (r) => r.median_lifetime_h == null ? noData("Needs 3+ vanished deals", "n/a") : "≤ " + hoursText(r.median_lifetime_h) },
     { key: "fastest_lifetime_h", label: "Fastest", num: true, prio: 2, render: (r) => r.fastest_lifetime_h == null ? "n/a" : "≤ " + hoursText(r.fastest_lifetime_h) },
     { key: "evidence", label: "Evidence", prio: 3, render: (r) => evidenceTag(r.evidence) }];
+  // Item, then what happened (Status, Lasted, Est. profit): those stay in view at 390 px; First seen, Buy at most and
+  // Why gone have the lowest priority and fold first (UI review M6). The table still sorts newest first.
   const dealCols = [
-    { key: "first_seen", label: "First seen", sortVal: (r) => r.first_seen, render: (r) => h("span", { title: new Date(r.first_seen).toLocaleString() }, age(r.first_seen)) },
-    { key: "name", label: "Item", fixed: true, render: (r) => itemLink(r.item_key, r.name) },
-    { key: "strategy_label", label: "Strategy", render: (r) => r.strategy_label || DEAL_FAMILY[r.family] || r.family },
+    { key: "name", label: "Item", fixed: true, clip: true, render: (r) => itemLink(r.item_key, r.name) },
     { key: "status", label: "Status", render: (r) => { const [k, w, tip] = DEAL_STATUS[r.status] || ["", r.status, ""]; return tipped(h("span", { class: "pill " + k, "data-deal-status": r.status }, w), tip); } },
     { key: "lifetime_h", label: "Lasted", num: true, tip: "From the first sighting to the snapshot that found it gone: an upper bound at snapshot resolution", render: (r) => r.lifetime_h == null ? (r.status === "live" ? "still listed" : "n/a") : h("span", { title: `at least ${hoursText(r.lifetime_min_h)} (to its last sighting)` }, "≤ " + hoursText(r.lifetime_h)) },
     { key: "profit", label: "Est. profit then", num: true, tip: "The source's own estimate at the prices when it was seen, not today's", render: (r) => r.profit == null ? noData(oneLine(r.profit_basis) || "No profit estimate", "unknown") : h("span", { title: oneLine(r.profit_basis) }, softPnl(r.profit, "estimate at the prices then")) },
+    { key: "strategy_label", label: "Strategy", render: (r) => r.strategy_label || DEAL_FAMILY[r.family] || r.family },
+    { key: "first_seen", label: "First seen", prio: 2, sortVal: (r) => r.first_seen, render: (r) => h("span", { title: new Date(r.first_seen).toLocaleString() }, age(r.first_seen)) },
     { key: "buy_max", label: "Buy at most", num: true, prio: 2, render: (r) => money(r.buy_max) },
-    { key: "gone_reason", label: "Why gone", wrap: true, prio: 3, render: (r) => r.gone_reason || "" }];
+    { key: "gone_reason", label: "Why gone", wrap: true, prio: 2, render: (r) => r.gone_reason || "" }];
   return h("div", { class: "grid", "data-missed": known ? "known" : "unknown" },
     h("div", { class: "row wrap gap-8 ai-c" }, seg, h("span", { class: "sub m-0" }, `${d.snapshots} complete snapshot(s) in the window` + (d.latest_snapshot ? ", newest " + age(d.latest_snapshot) : "")), trustBadge(d)),
     banner,
@@ -9010,13 +9039,13 @@ function missedView(d, days, reload) {
       metric(known ? "Gone" : "Vanished", t.vanished == null ? null : String(t.vanished), "bought, expired, cancelled or no longer eligible"),
       // without a record of your looks nothing is called missed: those two figures are left out, not shown as 0
       known ? metric("Missed", t.missed == null ? null : String(t.missed), `of ${t.vanished ?? 0} gone, no look of yours in time`) : null,
-      known ? metric(["Est. profit missed", estTag()], t.missed_profit == null ? null : t.missed ? money(t.missed_profit) : "none", "at the prices then, not today's; not what you could have made") : null),
+      known ? missedProfitMetric(d) : null),
     fastPanel,
     h("div", { class: "missed-top" },
       panel(["By strategy", info("Each deal counted once (one buy house, item and kind), however many snapshots, alerts or board rows saw it.")], { flush: true },
-        table(stratCols, d.strategies || [], { id: "missed-strat", label: "Deals by strategy", empty: "No deals in this window.", trust: { row: (r) => ({ conf: r.conf, age: d.age, flags: ["estimate"] }) } }))),
+        table(stratCols, d.strategies || [], { id: "missed-strat", wrapClass: "fit-table", label: "Deals by strategy", empty: "No deals in this window.", trust: { row: (r) => ({ conf: r.conf, age: d.age, flags: ["estimate"] }) } }))),
     panel([known ? "Deals" : "Deals that vanished", info("Newest first. Click a row for where each sighting came from and why it ended.")], {},
-      table(dealCols, d.deals || [], { id: "missed-deals", label: known ? "Deals" : "Deals that vanished", sort: { key: "first_seen", asc: false }, pageSize: 50,
+      table(dealCols, d.deals || [], { id: "missed-deals", wrapClass: "fit-table", label: known ? "Deals" : "Deals that vanished", sort: { key: "first_seen", asc: false }, pageSize: 50,
         empty: d.note ? oneLine(d.note) + "." : "No deals recorded in this window.",
         detail: (r) => `${r.sightings} sighting(s) from ${(r.sources || []).join(", ")}; first ${new Date(r.first_seen).toLocaleString()}, last alive ${new Date(r.last_alive).toLocaleString()}` + (r.gone_at ? `, found gone ${new Date(r.gone_at).toLocaleString()} (${r.gone_reason})` : "") + `. Profit: ${r.profit_basis || "n/a"}.` })),
     h("p", { class: "note", "data-missed-caveat": "1" }, h("b", {}, "Estimates at the prices then. "), d.caveat || "", " Summing them gives the gold the deals advertised, not what you could have made: your gold, demand and the other buyers limit that."));
@@ -9069,12 +9098,19 @@ function altDetail(r) {
         (r.assumptions || []).length ? [h("h4", {}, "Assumptions"), h("ul", { class: "note-list" }, r.assumptions.map((a) => h("li", {}, a)))] : null)));
 }
 const altTrust = (r) => ({ conf: r.conf, age: r.data_age_s, flags: r.flags || [] });
-function altsTable(rows) {
+// The "All" tab mixes profits with idle-stock proceeds, which are not a profit: profit rows sort among themselves by
+// net gain, and idle stock always follows them, largest proceeds first (UI review L7). The table's sort leaves rows
+// without a sort value (null) at the end, in the order given, in both directions; idle stock (and a profit row
+// without a figure) is put in that order here. A single-kind tab sorts on its own figure.
+const ALT_IDLE_LAST = (a, b) => (a.kind === "idle_stock") - (b.kind === "idle_stock") || (a.kind === "idle_stock"
+  ? (b.net_proceeds ?? -Infinity) - (a.net_proceeds ?? -Infinity) : (a.net_profit == null) - (b.net_profit == null) || (b.net_profit ?? 0) - (a.net_profit ?? 0));
+function altsTable(rows, kind = "all") {
+  if (kind === "all") rows = rows.slice().sort(ALT_IDLE_LAST);
   return table([
     { key: "label", label: "Opportunity", fixed: true, render: (r) => h("span", {}, r.item_id ? itemLink(r.item_id, r.name) : (r.name || ""), h("div", { class: "sub" }, ALT_KIND[r.kind] || r.label)) },
     { key: "_chars", label: "Characters", wrap: true, prio: 2, render: (r) => (r.characters || []).map((c) => c.name + (c.role ? ` (${c.role})` : "")).join(", ") },
-    { key: "net_profit", label: "Net gain / proceeds", num: true, tip: "Profit rows: the gain over the simple alternative, after cuts. Idle stock: what selling brings in after the cut (proceeds, not profit)",
-      sortVal: (r) => r.net_profit ?? r.net_proceeds ?? null,
+    { key: "net_profit", label: "Net gain / proceeds", num: true, tip: "Profit rows: the gain over the simple alternative, after cuts. Idle stock: what selling brings in after the cut (proceeds, not profit). Under All, idle stock is listed after the profit rows (largest proceeds first), never sorted in among them",
+      sortVal: (r) => r.kind === "idle_stock" ? (kind === "idle_stock" ? r.net_proceeds ?? null : null) : r.net_profit ?? null,
       render: (r) => r.kind === "idle_stock" ? h("span", { "data-idle": "1", title: oneLine(r.net_profit_reason) }, money(r.net_proceeds), estTag("proceeds"), h("div", { class: "sub" }, r.expected_gold_per_day == null ? "gold/day n/a" : [money(r.expected_gold_per_day), " a day"]))
         : r.net_profit == null ? noData(oneLine(r.net_profit_reason) || "Not computed", "n/a") : h("span", {}, r.evidence_class === "speculative" ? softPnl(r.net_profit) : pnl(r.net_profit), estTag()) },
     { key: "p10", label: "Worst likely", num: true, prio: 2, render: (r) => r.kind === "idle_stock" ? h("span", { class: "muted" }, "not a profit") : r.p10 == null ? noData("No worst case", "n/a") : pnl(r.p10) },
@@ -9103,7 +9139,7 @@ function altsView(d, f, reload) {
   return h("div", { class: "grid", "data-alts": "available" },
     filterBar(field("Character ", who), h("span", { class: "sub m-0" }, inv.newest_at ? ["Inventory recorded ", age(inv.newest_at), ` · ${inv.characters} character(s)`] : "")),
     any ? panel(["Gold you already hold", info("What you hold but aren't using: materials an alt's profession turns into more gold than selling them, stock that sells for more at another house you reach, and stock held 14+ days with no listing. Profits are the gain over the simple alternative (selling at home), after cuts; idle stock shows what selling brings in, not a profit. Click a row for the steps, the formula and the assumptions.")],
-      { tabs: kinds.map(([k, l]) => ({ key: k, label: l, render: () => altsTable((d.rows || []).filter((r) => k === "all" || r.kind === k)) })), storeKey: "alts.kind", class: "alts-panel" })
+      { tabs: kinds.map(([k, l]) => ({ key: k, label: l, render: () => altsTable((d.rows || []).filter((r) => k === "all" || r.kind === k), k) })), storeKey: "alts.kind", class: "alts-panel" })
       : emptyState(oneLine(d.empty_reason || "Nothing found in what your characters hold now") + ".", "This changes as your bags, bank and mail change (the addon records them).", { card: true, role: "status", attrs: { "data-alts-empty": "1" } }),
     sk.length ? h("p", { class: "note", "data-skipped": "1" }, "Left out: " + sk.join("; ") + ".") : null,
     h("ul", { class: "note-list" }, (d.notes || []).map((n) => h("li", {}, n))));
@@ -9124,21 +9160,37 @@ route("alts", "Alts & idle stock", async () => {
 // ── Session plan (services/session_plan.py; docs/SESSION_PLANNER.md) ─────────────────────────────────────────────
 const PLAN_CODE = { time: "time", gold: "gold", bag_space: "bag space", overlap: "same stock", untimed: "untimed", characters: "characters", no_profit: "no profit" };
 const PLAN_NO_AUTO = "No automation; one press per AH action.";
-// The checklist's ticks: yours, on this screen only (kept in this browser per board build). They never send,
-// buy, post or mail anything.
+// The checklist's ticks: yours, on this screen only (kept in this browser). They never send, buy, post or mail
+// anything. A tick belongs to the step itself (its action, phase, place, character and words: planStepId), not to its
+// number: a re-plan renumbers the steps, and a tick must not move to another step (UI review M5). Changing the
+// plan's inputs (minutes, gold, bag slots, characters, untimed, house) starts a fresh checklist.
+const fnv1a = (s) => { let x = 0x811c9dc5; for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 0x01000193) >>> 0; } return x.toString(16).padStart(8, "0"); };
+const planStepId = (s) => fnv1a([s.action_id ?? "", s.phase ?? "", s.where ?? "", s.character ?? "", s.text ?? ""].join("␟"));
 const PlanTicks = {
-  mem: new Map(),
-  key: (build) => "plan.ticks." + String(build || "none").slice(0, 40),
-  get(build) { if (!this.mem.has(build)) { let v = []; try { v = store.get(this.key(build), []); } catch { v = []; } this.mem.set(build, new Set(Array.isArray(v) ? v : [])); } return this.mem.get(build); },
-  set(build, n, on) { const s = this.get(build); if (on) s.add(n); else s.delete(n); try { store.set(this.key(build), [...s]); } catch { /* in memory only */ } },
+  KEY: "plan.ticks",
+  mem: null,
+  // ticks for these inputs (a signature string); other inputs' ticks are dropped
+  get(sig) {
+    if (this.mem && this.mem.sig === sig) return this.mem.ids;
+    let v = null; try { v = store.get(this.KEY, null); } catch { v = null; }
+    const same = v && typeof v === "object" && v.sig === sig && Array.isArray(v.ids);
+    this.mem = { sig, ids: new Set(same ? v.ids : []) };
+    if (!same) { try { store.set(this.KEY, { sig, ids: [] }); } catch { /* in memory only */ } }
+    return this.mem.ids;
+  },
+  set(sig, id, on) { const s = this.get(sig); if (on) s.add(id); else s.delete(id); try { store.set(this.KEY, { sig, ids: [...s] }); } catch { /* in memory only */ } },
 };
-function planChecklist(d) {
+// the inputs one plan was asked for, as one string (the ticks' scope)
+const planInputsSig = (x) => JSON.stringify([x.market || "", x.minutes || "", x.gold ?? "", x.bag_slots || "", (x.characters || []).slice().sort(), !!x.untimed]);
+function planChecklist(d, sig) {
   const acts = new Map((d.actions || []).map((a) => [a.id, a]));
-  const ticks = PlanTicks.get(d.build_id);
+  sig = sig || planInputsSig({ market: d.market_id, ...(d.inputs || {}) });
+  const ticks = PlanTicks.get(sig);
   const out = [];
   let group = null, list = null;
   const done = h("span", { class: "sub m-0", role: "status", "data-plan-done": "1" });
-  const count = () => { const n = (d.steps || []).filter((s) => s.phase !== "travel" && ticks.has(s.n)).length, all = (d.steps || []).filter((s) => s.phase !== "travel").length; done.textContent = `${n} of ${all} steps ticked`; };
+  const work = (d.steps || []).filter((s) => s.phase !== "travel");
+  const count = () => { done.textContent = `${work.filter((s) => ticks.has(planStepId(s))).length} of ${work.length} steps ticked`; };
   for (const s of d.steps || []) {
     if (s.phase === "travel") {
       out.push(h("div", { class: "plan-travel", role: "separator", "aria-label": houseWords(s.text), "data-plan-travel": "1" }, h("span", {}, houseWords(s.text)), s.minutes_note ? h("span", { class: "sub m-0" }, " · " + s.minutes_note) : null));
@@ -9147,9 +9199,9 @@ function planChecklist(d) {
     const g = (s.phase_label || PHASE_WORD[s.phase] || s.phase) + (s.where && /^forever\./.test(s.where) ? " · " + marketLabel(s.where) : "");
     if (g !== group) { group = g; list = h("ul", { class: "plan-list", "aria-label": g }); out.push(h("h4", { class: "plan-group" }, g), list); }
     const a = acts.get(s.action_id) || {};
-    const id = `plan-step-${s.n}`;
-    const box = h("input", { type: "checkbox", id, checked: ticks.has(s.n), onchange: (e) => { PlanTicks.set(d.build_id, s.n, e.target.checked); li.classList.toggle("ticked", e.target.checked); count(); } });
-    const li = h("li", { class: "plan-step" + (ticks.has(s.n) ? " ticked" : ""), "data-step": s.n },
+    const id = `plan-step-${s.n}`, sid = planStepId(s);
+    const box = h("input", { type: "checkbox", id, checked: ticks.has(sid), onchange: (e) => { PlanTicks.set(sig, sid, e.target.checked); li.classList.toggle("ticked", e.target.checked); count(); } });
+    const li = h("li", { class: "plan-step" + (ticks.has(sid) ? " ticked" : ""), "data-step": s.n, "data-step-id": sid },
       box, h("label", { for: id }, houseWords(s.text), s.character ? h("span", { class: "sub m-0" }, ` · ${s.character}`) : null),
       h("span", { class: "plan-meta" },
         s.one_press_each ? onePress() : null,
@@ -9164,13 +9216,17 @@ function planChecklist(d) {
 }
 function planTotals(d) {
   const t = d.totals || {}, ep = t.expected_profit || {}, b = t.basis || {};
+  // one "estimate" tag for the panel: every figure in it is one (UI review L8)
+  const slotsGiven = (d.inputs || {}).bag_slots != null;
   return panel(["Totals", estTag()], { class: "plan-totals" },
     h("div", { class: "metric-row flat" },
-      metric(["Expected profit (p50)", estTag()], pnl(ep.p50), oneLine(b.p50 || ""), { flat: true, key: true }),
-      metric(["Worst likely (p10)", estTag()], pnl(ep.p10), oneLine(b.p10 || ""), { flat: true }),
+      metric("Expected profit (p50)", pnl(ep.p50), oneLine(b.p50 || ""), { flat: true, key: true }),
+      metric("Worst likely (p10)", pnl(ep.p10), oneLine(b.p10 || ""), { flat: true }),
       metric("Minutes", t.minutes == null ? null : `${t.minutes} of ${t.minutes_available}`, t.untimed_actions ? `${t.untimed_actions} action(s) untimed: not in the total` : t.time_complete ? "every action timed (your pace)" : "", { flat: true }),
       metric("Gold tied up", money(t.capital), t.gold_left == null ? "no gold budget applied" : ["left: ", money(t.gold_left)], { flat: true }),
-      metric("Bag slots left", t.bag_slots_left == null ? null : String(t.bag_slots_left), t.bag_slots_left == null ? "not checked (no free slots given)" : "", { flat: true, why: "Free bag slots not given: not checked" }),
+      // free slots the user left blank read "not given", not "no data" (UI review L8)
+      metric("Bag slots left", t.bag_slots_left != null ? String(t.bag_slots_left) : !slotsGiven ? noData("You left Free bag slots blank, so bag space was not checked", "not given") : null,
+        t.bag_slots_left == null ? (slotsGiven ? "not worked out" : "bag space not checked") : "", { flat: true, why: "Bag slots left were not worked out" }),
       t.proceeds_from_held_stock ? metric(["From held stock", estTag("proceeds")], money(t.proceeds_from_held_stock), "selling what you own: proceeds, not profit", { flat: true }) : null),
     h("p", { class: "note", "data-p10-note": "1" }, h("b", {}, "p10: "), oneLine(ep.p10_note || "") + "."),
     t.minutes_route_note ? h("p", { class: "sub" }, oneLine(t.minutes_route_note) + ".") : null,
@@ -9186,7 +9242,7 @@ function planLeftOut(d) {
       { key: "capital", label: "Gold needed", num: true, prio: 3, render: (r) => money(r.capital) }],
     d.left_out || [], { id: "plan-left", label: "Actions left out of the plan", empty: "Nothing was left out." }));
 }
-function planView(d) {
+function planView(d, sig) {
   const srcs = d.sources || {}, ba = srcs.best_actions || {}, al = srcs.alts || {};
   const errs = Object.entries(d.errors || {});
   const empty = !(d.steps || []).length;
@@ -9194,7 +9250,7 @@ function planView(d) {
     errs.length ? stateNote("stale", errs.map(([k, v]) => `${k}: ${v}`).join("; ") + ". The plan is made from the other source.", { tag: "Partly read" }) : null,
     empty ? emptyState(oneLine(d.empty_reason || "Nothing fits right now") + ".",
       [ba.empty_reason ? `Best actions: ${ba.empty_reason}.` : null, al.available === false ? `Between your characters: ${al.unavailable_reason || "not available"}.` : null].filter(Boolean).join(" ") || "Try more minutes or more gold, or include untimed actions.", { card: true, role: "status" })
-      : h("div", { class: "plan-layout" }, panel(["Checklist", info("In order: buy at each auction house (yours first), then the mailbox, vendors, crafting, then post at each house. A line marks each change of house. Tick as you go.")], { class: "plan-panel" }, planChecklist(d)), planTotals(d)),
+      : h("div", { class: "plan-layout" }, panel(["Checklist", info("In order: buy at each auction house (yours first), then the mailbox, vendors, crafting, then post at each house. A line marks each change of house. Tick as you go.")], { class: "plan-panel" }, planChecklist(d, sig)), planTotals(d)),
     (d.left_out || []).length ? planLeftOut(d) : null,
     h("ul", { class: "note-list" }, (d.notes || []).map((n) => h("li", {}, n))),
     h("p", { class: "sub", "data-plan-build": d.build_id || "" }, "Board build ", h("code", {}, d.build_id || "none"), d.built_at ? [" · built ", age(d.built_at)] : " · no build yet",
@@ -9207,11 +9263,11 @@ route("sessionplan", "Session plan", async () => {
   const err = h("span", { class: "field-error", id: "plan-min-err", role: "alert" });
   const minutes = h("input", { type: "number", min: 1, max: 600, step: 1, required: true, value: saved.minutes || "", "aria-describedby": "plan-min-err", inputmode: "numeric", class: "w-num" });
   const gold = h("input", { type: "text", placeholder: "your gold (from the addon)", value: saved.gold || "", "aria-describedby": "plan-gold-hint", class: "w-gold" });
-  const goldHint = h("span", { class: "sub m-0", id: "plan-gold-hint" }, "Blank: the gold your characters carry (from the addon).");
+  const goldHint = h("span", { class: "sub m-0", id: "plan-gold-hint" }, "Blank: the gold all your characters carry (from the addon).");
   const slots = h("input", { type: "number", min: 0, step: 1, value: saved.bag_slots || "", placeholder: "optional", class: "w-num" });
   const untimed = h("input", { type: "checkbox", checked: !!saved.untimed });
   const chars = h("select", { multiple: true, size: 3, "aria-label": "Characters online (none chosen: all)" });
-  api("/api/characters").then((cs) => { state.chars = cs; chars.replaceChildren(...(cs || []).map((c) => h("option", { value: String(c.character_id), selected: (saved.characters || []).includes(String(c.character_id)) }, `${c.name} (${marketLabel(c.home_market_id)})`))); }).catch(() => {});
+  const charsReady = api("/api/characters").then((cs) => { state.chars = cs; chars.replaceChildren(...(cs || []).map((c) => h("option", { value: String(c.character_id), selected: (saved.characters || []).includes(String(c.character_id)) }, `${c.name} (${marketLabel(c.home_market_id)})`))); }).catch(() => {});
   const run = async (e) => {
     if (e) e.preventDefault();
     const m = String(minutes.value).trim();
@@ -9230,8 +9286,11 @@ route("sessionplan", "Session plan", async () => {
       const d = await api("/api/session-plan?" + mq(qs));
       const inp = d.inputs || {};
       if (!g && inp.gold != null) gold.placeholder = moneyText(inp.gold) + " (your gold)";
-      goldHint.textContent = inp.gold_basis ? oneLine(inp.gold_basis) + "." : "";
-      out.replaceChildren(planView(d));
+      // the gold read from the addon is every character's, even when only some are chosen as online (UI review L5)
+      goldHint.textContent = !g && inp.gold != null && sel.length
+        ? "All your characters' gold, not only the ones chosen" + (inp.gold_basis ? ": " + inp.gold_basis : "") + "."
+        : inp.gold_basis ? oneLine(inp.gold_basis) + "." : "";
+      out.replaceChildren(planView(d, planInputsSig({ market: state.market, minutes: m, gold: gc, bag_slots: String(slots.value).trim(), characters: sel, untimed: untimed.checked })));
     } catch (x) { out.replaceChildren(...retryBox(x, run)); }
   };
   const form = h("form", { class: "plan-form", onsubmit: run, "aria-label": "Plan a session" },
@@ -9241,7 +9300,8 @@ route("sessionplan", "Session plan", async () => {
     h("label", { class: "plan-chars" }, h("span", {}, "Characters online"), chars),
     h("label", { class: "plan-untimed" }, untimed, " Include untimed actions"),
     h("button", { class: "primary", type: "submit" }, "Plan my session"), err, goldHint);
-  if (saved.minutes) setTimeout(() => run(), 0);
+  // the saved plan runs again once the character list is in, so the characters you chose are asked for (not all)
+  if (saved.minutes) charsReady.then(() => run());
   else out.replaceChildren(emptyState("Enter the minutes you have.", "The plan picks what fits your time and gold, in an order that saves trips."));
   return h("div", { class: "grid" },
     stateNote("info", [h("b", {}, PLAN_NO_AUTO + " "), "The plan is a checklist you work through yourself; the app buys, posts and mails nothing."], { tag: "You do every step", attrs: { "data-no-auto": "1" } }),

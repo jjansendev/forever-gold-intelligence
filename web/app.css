@@ -40,7 +40,7 @@
   --r-6: 6px; --r-8: 8px; --t: 120ms;
   /* dense tables (Overhaul slice 3): a row is 13 px type at 1.35 leading + 2 x --row-py = 25.5 px, above the 24 px target
      size (decision D12); --cell-px is the side padding of every cell, --wrap-col-w the widest a wrapping text cell grows */
-  --row-py: 4px; --cell-px: 8px; --row-lh: 1.35; --th-h: 26px; --wrap-col-w: 260px;
+  --row-py: 4px; --cell-px: 8px; --row-lh: 1.35; --th-h: 26px; --wrap-col-w: 260px; --clip-col-w: 220px; --clip-col-w-md: 180px; --clip-col-w-sm: 128px;
   --nav-w: 208px; --nav-w-min: 52px; --top-h: 44px;
   /* names the older rules and inline styles use */
   --panel2: var(--raised); --line: var(--border); --muted: var(--text-2); --gold-dim: var(--gold-line);
@@ -411,6 +411,8 @@ td.wrap-cell { white-space: normal; min-width: 120px; max-width: 200px; }
   .prio-1180 th.col-lt1024, .prio-1180 td.col-lt1024 { display: none; }
   .fit-table th { white-space: normal; line-height: 1.25; vertical-align: bottom; }
   .fit-table td .trust { flex-wrap: wrap; white-space: normal; max-width: 120px; row-gap: 2px; }
+  /* a cell's second line (.sub) may wrap too (Weekly patterns at 768 px; UI review M6) */
+  .fit-sub td .sub { white-space: normal; }
 }
 /* a text column (col.wrap): wraps inside a bounded cell instead of widening the table */
 th.wrap-col, td.wrap-col { white-space: normal; min-width: 120px; max-width: var(--wrap-col-w); }
@@ -418,6 +420,14 @@ td.wrap-col { line-height: 1.3; }
 td.wrap-col .trust { flex-wrap: wrap; white-space: normal; }
 .pill.pill-wrap { white-space: normal; border-radius: var(--r-6); }
 th.wrap-col.wide, td.wrap-col.wide { min-width: 200px; max-width: calc(2 * var(--wrap-col-w)); }
+/* a name column (col.clip; UI review M6): at most two lines in a bounded width, so a long item name never pushes the
+   figures out of view; the whole name is the tooltip, and it shows in full while the keyboard focus is in the cell */
+td.clip-col { white-space: normal; line-height: 1.3; }
+td.clip-col .clip2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+  min-width: 96px; max-width: var(--clip-col-w); overflow-wrap: anywhere; }
+td.clip-col:focus-within .clip2 { display: block; -webkit-line-clamp: none; line-clamp: none; overflow: visible; }
+@media (max-width: 1023px) { td.clip-col .clip2 { max-width: var(--clip-col-w-md); } }
+@media (max-width: 759px) { td.clip-col .clip2 { max-width: var(--clip-col-w-sm); } }
 /* flags every row shares, said once above the table */
 .table-shared { margin-bottom: 6px; }
 /* a short money figure (money(c, { compact: true })): the exact amount is its tooltip */
@@ -978,8 +988,9 @@ tr.detail td .alt-detail { font-family: system-ui, -apple-system, "Segoe UI", Ro
 .plan-step > label { flex: 1; color: var(--text); cursor: pointer; }
 .plan-step.ticked > label { color: var(--text-2); text-decoration: line-through; text-decoration-color: var(--text-3); }
 .plan-meta { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
-.plan-travel { display: flex; align-items: center; gap: 8px; margin: 12px 0 2px; font-size: var(--fs-12); color: var(--info); }
-.plan-travel::before, .plan-travel::after { content: ""; flex: 1; border-top: 1px dashed var(--info-line); }
+/* a change of house: a neutral rule with words, not the link blue (UI review L8) */
+.plan-travel { display: flex; align-items: center; gap: 8px; margin: 12px 0 2px; font-size: var(--fs-12); color: var(--text-2); }
+.plan-travel::before, .plan-travel::after { content: ""; flex: 1; border-top: 1px dashed var(--border-2); }
 .plan-travel::before { flex: 0 0 12px; }
 /* data health */
 .scan-strip-box { margin: 4px 0 8px; }

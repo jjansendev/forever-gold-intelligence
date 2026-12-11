@@ -248,7 +248,153 @@ test("session plan: checklist by phase with travel separators, totals with p10 n
   box.checked = true; box.dispatchEvent(new c.Event("change"));
   assert.strictEqual(c.requests.length, n, "a tick sends nothing");
   assert.ok(steps[0].classList.contains("ticked") && /1 of 2 steps ticked/.test(el.querySelector("[data-plan-done]").textContent));
-  assert.deepStrictEqual(JSON.parse(c.localStorage.getItem("gi.plan.ticks.90f81e4bb0121005")), [2]);
+  // a tick is kept under the step's own identity (not its number), scoped to these inputs (UI review M5)
+  const kept = JSON.parse(c.localStorage.getItem("gi.plan.ticks"));
+  assert.deepStrictEqual(kept.ids, [steps[0].getAttribute("data-step-id")]);
+  assert.ok(/^[0-9a-f]{8}$/.test(kept.ids[0]) && /"30"/.test(kept.sig) && /250000/.test(kept.sig), kept.sig);
+});
+
+// ── review fixes (UI review M3-M6, L5-L8) ────────────────────────────────────────────────────────────────────
+const LONG = "Synthetic Greatsword of the Exceptionally Long Item Name That Never Seems to End";
+const planPage = async (c, plans) => {
+  let i = 0;
+  c.on("GET", "/api/characters", () => ({ json: [{ character_id: 1, name: "Holder", home_market_id: "forever.us.pvp.horde" }, { character_id: 2, name: "Crafter", home_market_id: "forever.us.pvp.horde" }] }));
+  c.on("GET", "/api/session-plan", () => ({ json: plans[Math.min(i++, plans.length - 1)] }));
+  const el = await page(c, "sessionplan");
+  await c.flush();
+  const submit = async (minutes, gold = "") => {
+    el.querySelector("input[type=number]").value = minutes; el.querySelector("input[type=text]").value = gold;
+    el.querySelector("form").dispatchEvent(new c.Event("submit")); await c.flush(40);
+  };
+  return { el, submit };
+};
+const tickedTexts = (el) => el.querySelectorAll(".plan-step").filter((li) => li.querySelector("input").checked).map((li) => li.querySelector("label").textContent);
+
+test("session plan ticks follow the step, not its number: a re-plan that renumbers keeps the tick on the same step; new inputs clear the ticks (M5)", async () => {
+  const c = app();
+  const p1 = PLAN();
+  // the same plan with one more step in front of the mailbox: "take the mail" moves from n 3 to n 4
+  const extra = { phase: "ah", phase_label: "Auction house: buy", where: "forever.us.pvp.horde", character: null, action_id: "flip:9", text: "Buy Synthetic Thread at forever.us.pvp.horde", one_press_each: true, minutes: 1, minutes_basis: "your pace" };
+  const p2 = PLAN({ build_id: "a1b2c3d4e5f60718", steps: [p1.steps[0], p1.steps[1], { ...extra, n: 3 }, { ...p1.steps[2], n: 4 }] });
+  const { el, submit } = await planPage(c, [p1, p2, p2]);
+  await submit("30");
+  const mail = el.querySelectorAll(".plan-step").find((li) => /take the mail/.test(li.textContent));
+  assert.strictEqual(mail.getAttribute("data-step"), "3");
+  const box = mail.querySelector("input"); box.checked = true; box.dispatchEvent(new c.Event("change"));
+  await submit("30");                                     // same inputs, renumbered steps (and a newer board build)
+  const mail2 = el.querySelectorAll(".plan-step").find((li) => /take the mail/.test(li.textContent));
+  assert.strictEqual(mail2.getAttribute("data-step"), "4");
+  assert.deepStrictEqual(tickedTexts(el).map((t) => /take the mail/.test(t)), [true], "only the mail step is ticked: " + tickedTexts(el).join(" | "));
+  assert.ok(!el.querySelectorAll(".plan-step").find((li) => li.getAttribute("data-step") === "3").querySelector("input").checked, "the step now numbered 3 did not inherit the tick");
+  assert.ok(/1 of 3 steps ticked/.test(el.querySelector("[data-plan-done]").textContent));
+  await submit("45");                                     // other minutes: a fresh checklist
+  assert.deepStrictEqual(tickedTexts(el), []);
+  assert.ok(/0 of 3 steps ticked/.test(el.querySelector("[data-plan-done]").textContent));
+  assert.deepStrictEqual(JSON.parse(c.localStorage.getItem("gi.plan.ticks")).ids, []);
+  // the step identity is its action, phase, place, character and words: the same for the same step, different otherwise
+  const sid = c.run("planStepId");
+  assert.strictEqual(sid(p1.steps[2]), sid({ ...p1.steps[2], n: 9, minutes: 7 }));
+  assert.notStrictEqual(sid(p1.steps[2]), sid({ ...p1.steps[2], text: "Holder: take the mail (2)" }));
+  assert.notStrictEqual(sid(p1.steps[1]), sid({ ...p1.steps[1], where: "forever.us.pvp.neutral" }));
+});
+
+test("session plan: one estimate tag on Totals, a neutral travel line, bag slots 'not given', the gold hint says all characters (L8, L5)", async () => {
+  const c = app();
+  c.localStorage.setItem("gi.plan.inputs", JSON.stringify({ minutes: "30", gold: "", bag_slots: "", untimed: false, characters: ["1"] }));
+  const { el } = await planPage(c, [PLAN({ inputs: { minutes: 30, gold: 1000000, gold_basis: "sum of the latest gold snapshot of 2 character(s)", bag_slots: null, characters: [1] } })]);
+  await c.flush(40);
+  const tot = el.querySelector(".plan-totals");
+  assert.strictEqual(tot.querySelectorAll(".tag-est").filter((t) => t.textContent === "estimate").length, 1, "the panel's tag only");
+  assert.ok(tot.querySelector(".panel-head .tag-est") || tot.querySelectorAll(".tag-est")[0].textContent === "estimate");
+  const bags = tot.querySelectorAll(".metric").find((m) => /Bag slots left/.test(m.textContent));
+  assert.ok(/not given/.test(bags.textContent) && !/no data/.test(bags.textContent), bags.textContent);
+  assert.ok(!el.querySelector("[data-plan-travel] a"), "the travel line is not a link");
+  const hint = el.querySelector("#plan-gold-hint").textContent;
+  assert.ok(/^All your characters' gold, not only the ones chosen: sum of the latest gold snapshot of 2 character\(s\)\.$/.test(hint), hint);
+  // free slots given but not worked out: no "not given"
+  const c2 = app();
+  c2.localStorage.setItem("gi.plan.inputs", JSON.stringify({ minutes: "30", gold: "", bag_slots: "12", untimed: false, characters: [] }));
+  const r2 = await planPage(c2, [PLAN({ inputs: { minutes: 30, gold: 1000000, gold_basis: "sum of the latest gold snapshot of 2 character(s)", bag_slots: 12 } })]);
+  await c2.flush(40);
+  const bags2 = r2.el.querySelectorAll(".plan-totals .metric").find((m) => /Bag slots left/.test(m.textContent));
+  assert.ok(!/not given/.test(bags2.textContent), bags2.textContent);
+  assert.ok(/^Sum of the latest gold snapshot/.test(r2.el.querySelector("#plan-gold-hint").textContent), "no characters chosen: the basis as given");
+});
+
+test("missed deals: Item then Status, Lasted, Est. profit; First seen, Buy at most, Why gone fold first; the long name is clipped with its full text (M6)", async () => {
+  const c = app();
+  c.on("GET", "/api/missed-deals", () => ({ json: MISSED(true, { deals: [DEAL({ status: "missed", name: LONG })] }) }));
+  const el = await page(c, "missed");
+  const deals = el.querySelectorAll("table").find((t) => t.getAttribute("aria-label") === "Deals");
+  const heads = deals.querySelectorAll("th").map((th) => th.textContent);
+  assert.deepStrictEqual(heads.slice(0, 5), ["Item", "Status", "Lasted", "Est. profit then", "Strategy"]);
+  for (const k of ["first_seen", "buy_max", "gone_reason"]) assert.ok(deals.querySelector(`th[data-key=${k}]`).classList.contains("col-lt1024"), k + " folds first");
+  for (const k of ["name", "status", "lifetime_h", "profit"]) assert.ok(!/col-lt/.test(deals.querySelector(`th[data-key=${k}]`).className), k + " always shows");
+  assert.strictEqual(deals.querySelector("th[data-key=first_seen]").getAttribute("aria-sort"), "descending", "still newest first");
+  const cell = deals.querySelector("tbody td.clip-col");
+  assert.ok(cell && cell.querySelector(".clip2").getAttribute("title") === LONG && cell.querySelector("a[href='#/item/2589']"));
+  const strat = el.querySelectorAll("table").find((t) => t.getAttribute("aria-label") === "Deals by strategy");
+  assert.ok(!/col-lt/.test(strat.querySelectorAll("th").find((th) => th.textContent === "Missed").className), "By strategy keeps Missed at every width");
+});
+
+test("missed deals: the headline profit says when it is partial, and is not known (never 0) when no missed deal is priced; the check-often text is honest (L6, M3)", async () => {
+  const c = app();
+  const strat = (mp) => [STRAT({ missed: mp.known + mp.unknown, missed_profit: mp })];
+  c.on("GET", "/api/missed-deals", () => ({ json: MISSED(true, { totals: { deals: 3, vanished: 3, missed: 3, missed_profit: 9000 }, strategies: strat({ sum: 9000, known: 2, unknown: 1 }),
+    fastest: [{ strategy: "Flip (aggressive)", median_lifetime_h: 1, check_every_h: 1, lifetimes_measured: 38 }] }) }));
+  let el = await page(c, "missed");
+  const m = el.querySelectorAll(".metric").find((x) => /Est\. profit missed/.test(x.textContent));
+  assert.ok(m.querySelector("[data-missed-priced='2/3']") && /partial: 2 of 3 priced/.test(m.textContent), m.textContent);
+  const tip = el.querySelector(".missed-fast .info").getAttribute("data-tip");
+  assert.ok(/catches every deal that lasts that long or longer/.test(tip) && /about half, by this upper-bound measure/.test(tip) && !/about half of them/.test(tip), tip);
+  // every missed deal priced: no "partial"
+  c.on("GET", "/api/missed-deals", () => ({ json: MISSED(true, { totals: { deals: 2, vanished: 2, missed: 2, missed_profit: 9000 }, strategies: strat({ sum: 9000, known: 2, unknown: 0 }) }) }));
+  el = await page(c, "missed");
+  assert.ok(!/partial/.test(el.querySelectorAll(".metric").find((x) => /Est\. profit missed/.test(x.textContent)).textContent));
+  // none priced: the backend's 0 is not shown as 0 gold
+  c.on("GET", "/api/missed-deals", () => ({ json: MISSED(true, { totals: { deals: 2, vanished: 2, missed: 2, missed_profit: 0 }, strategies: strat({ sum: null, known: 0, unknown: 2 }) }) }));
+  el = await page(c, "missed");
+  const m3 = el.querySelectorAll(".metric").find((x) => /Est\. profit missed/.test(x.textContent));
+  assert.ok(/not known/.test(m3.textContent) && !/\b0c\b|\b0g\b/.test(m3.querySelector(".metric-value").textContent), m3.textContent);
+});
+
+test("weekly patterns: the long item name is clipped (full name kept), the in-sample note shows on the house page and the item card, the payload's evidence word is rendered (M6, M4)", async () => {
+  const c = app();
+  const day = { ...ITEM_WEEKLY().patterns[0], item_key: "2589", name: LONG };
+  const hour = { ...day, item_key: "2590", name: "Linen Cloth", view: "hour_of_week", evidence: "estimate", buy_window: "Tue 06:00-12:00", sell_window: "Sat 18:00-24:00" };
+  c.on("GET", "/api/patterns", () => ({ json: { market_id: "forever.us.pvp.horde", cut: 0.05, status: "ok", history: HIST(46, 32), min_weeks: 3, tz: "UTC", block_hours: 6,
+    patterns: [day, hour], items: 180, tested: 212, permutation_tested: 96, significant: 4, unprofitable_after_cut: 1, expected_false_positives: 1.0, data_as_of: NOW - 5400000, caveat: "Not a promise." } }));
+  const el = await page(c, "patterns");
+  const rows = el.querySelectorAll("tbody tr");
+  const long = rows.find((r) => r.textContent.includes(LONG));
+  assert.ok(long.querySelector("td.clip-col .clip2").getAttribute("title") === LONG);
+  assert.ok(byAttr(rows.find((r) => /Linen Cloth/.test(r.textContent)), "data-evidence", "estimate"), "the hour-of-week row shows the payload's 'estimate'");
+  assert.ok(byAttr(long, "data-evidence", "observed pattern"));
+  assert.ok(/The spread is measured on the same weeks it was chosen from, so it can overstate the effect\./.test(el.querySelector("[data-week-insample]").textContent));
+  const p = ITEM_WEEKLY(); p.best = p.patterns[0];
+  c.on("GET", "/api/items/2589/weekly", () => ({ json: p }));
+  const card = mount(c, c.weeklyProfileCard("2589"));
+  await c.flush();
+  assert.ok(card.querySelector("[data-week-best] [data-week-insample]"), "on the item card, with the pattern");
+  const none = ITEM_WEEKLY({ status: "no_pattern", patterns: [], best: null });
+  c.on("GET", "/api/items/2591/weekly", () => ({ json: none }));
+  const card2 = mount(c, c.weeklyProfileCard("2591"));
+  await c.flush();
+  assert.ok(!card2.querySelector("[data-week-insample]"), "no pattern, no in-sample note");
+});
+
+test("alts All tab: profit rows sort by net gain and idle stock always follows by proceeds, in both directions (L7)", async () => {
+  const c = app();
+  const idle2 = { ...ALT_ROWS[2], id: "idle_stock:1:9400006", item_id: 9400006, name: "Synthetic Wool", net_proceeds: 50000 };
+  c.on("GET", "/api/alts", () => ({ json: ALTS({ rows: [ALT_ROWS[2], ALT_ROWS[1], idle2, ALT_ROWS[0]], counts: { mats_to_alt: 1, wrong_house: 1, idle_stock: 2 } }) }));
+  const el = await page(c, "alts");
+  const names = () => el.querySelectorAll("tbody tr").filter((r) => !r.classList.contains("detail")).map((r) => (r.textContent.match(/Synthetic (Vest|Draught|Wool|Cloth)/) || [""])[0]);
+  assert.deepStrictEqual(names(), ["Synthetic Vest", "Synthetic Draught", "Synthetic Wool", "Synthetic Cloth"], "profit 3500, 2280, then idle 50000, 19000");
+  const th = el.querySelector("th[data-key=net_profit]");
+  th.click();                                             // ascending
+  assert.deepStrictEqual(names(), ["Synthetic Draught", "Synthetic Vest", "Synthetic Wool", "Synthetic Cloth"], "idle stock stays after the profits");
+  el.querySelectorAll("[role=tab]").find((t) => /Idle stock/.test(t.textContent)).click();
+  assert.deepStrictEqual(names(), ["Synthetic Cloth", "Synthetic Wool"], "the Idle tab sorts on proceeds (ascending: the sort chosen above is kept)");
 });
 
 test("session plan: nothing fits is an empty state with the sources' reasons, never a 0 profit", async () => {
