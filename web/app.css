@@ -1020,3 +1020,19 @@ a.fresh-link:hover { color: var(--text); }
 .health-advice li.sev-failing { border-left-color: var(--down); background: var(--down-soft); color: var(--down); }
 .health-advice li.sev-info { border-left-color: var(--border-2); background: var(--raised); color: var(--text-2); }
 .health-advice li .why-chip { margin: 0 6px 0 0; }
+/* ── external sales (0.26.0): TSM via Umbral Market / TSM region. Credits are visible links on every surface; the
+   figures are a third-party sample (evidence chip), so nothing here uses a meaning colour of its own. */
+.xs-credits { margin: var(--sp-8) 0 0; font-size: var(--fs-12); color: var(--text-2); }
+.xs-credits.m-0 { margin: 0; }
+.xs-credits a { white-space: nowrap; }
+.xs-src { padding: var(--sp-8) 0; border-top: 1px solid var(--border); }
+.xs-src:first-of-type { border-top: 0; }
+.xs-src .note { margin: 4px 0 0; max-width: 72ch; }
+.xs-src .stat-strip { margin-top: var(--sp-8); }
+.xs-toggle b { color: var(--text); font-weight: 600; }
+.xs-demand { margin-top: var(--sp-8); }
+.xs-demand .why-chip { margin-left: 0; }
+.xs-name { font-weight: 600; overflow-wrap: anywhere; }
+.xs-mark { display: inline-block; margin-left: 4px; padding: 0 4px; font-size: 10.5px; line-height: 15px; color: var(--text); border: 1px dashed var(--border-2); border-radius: 3px; }
+.xs-trend h4 { margin: var(--sp-8) 0 4px; font-size: var(--fs-12); }
+.xs-item-body .metric-row { margin-bottom: var(--sp-4); }

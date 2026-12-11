@@ -2903,15 +2903,17 @@ route("item", "Item market analysis", async (key) => {
         card(["Best days to buy / sell", info("Average price per weekday compared with this item's average over the last 90 days (from daily market values).")], weekdayStrip(d.weekdays))),
       weeklyProfileCard(key),
       hoursCard("/api/items/" + encodeURIComponent(key) + "/hours", false)),
-    itemSection("demand", "Demand", a.demand.units_per_day === null ? "no estimate" : `~${perDay(a.demand.units_per_day)} a day (estimate)`,
+    itemSection("demand", "Demand", (a.demand.units_per_day === null ? "no estimate" : `~${perDay(a.demand.units_per_day)} a day (estimate)`) + ", external sales",
       card(["Demand", info("Estimated units sold per day on this house, from comparing Blizzard snapshots: units bought out of stacks, listings gone before they could have expired (weighted for cancels), and listings posted and bought between snapshots. The range is where the true rate most likely is (80%). Trust: good = hourly snapshots over 1.5+ days; rough = snapshots several hours apart; poor = very little data. Buy and craft quantities are sized on the low end.")],
         a.demand.units_per_day === null ? h("div", { class: "sub" }, "Unavailable: " + a.demand.caveat) : [
           metric("Sold a day (estimate)", `~${perDay(a.demand.units_per_day)}/day`, null, { flat: true }),
           h("div", { class: "sub" }, a.demand.lo80 != null ? `likely ${perDay(a.demand.lo80)}–${perDay(a.demand.hi80)} · ` : "", h("span", { class: "pill " + ({ good: "ok", rough: "warn", poor: "bad" }[a.demand.label] || "") }, a.demand.label || "?")),
           a.demand.coverage ? h("div", { class: "sub" }, `${a.demand.coverage.hours} h of snapshots (${a.demand.coverage.pairs} pairs, gaps ~${a.demand.coverage.avg_gap_h} h, longest ${a.demand.coverage.max_gap_h} h)`) : null,
           a.demand.certain_per_day != null ? h("div", { class: "sub" }, `certain (bought out of stacks) ${a.demand.certain_per_day}/day · cancels seen ${a.demand.cancels_per_day}/day${a.demand.cleared_price ? " · sold around " + moneyText(a.demand.cleared_price) : ""}`) : null,
-          a.demand.method !== "lifecycle_v2" ? h("div", { class: "sub" }, a.demand.caveat) : null],
-        demandNoteSlot(sigP, { slow: false }))),
+          a.demand.method !== "lifecycle_v2" ? h("div", { class: "sub" }, a.demand.caveat) : null,
+          xsDemandBits(a.demand, { before: true })],
+        demandNoteSlot(sigP, { slow: false, noXs: true })),
+      externalSalesCard(key, a.name || m.name)),
     itemSection("supply", "Supply and estimates", "supply in and out, borrowed-strength price, market impact" + (deCard ? ", disenchanting" : ""),
       itemSignals(key, sigP), deCard),
     n(housesCard, pooledCard, sharedCard) ? itemSection("houses", "Houses and other players", `${n(housesCard, pooledCard, sharedCard)} card${n(housesCard, pooledCard, sharedCard) === 1 ? "" : "s"}`,
@@ -3979,7 +3981,8 @@ function demandNote(dm, price, opts = {}) {
   const kids = [
     d.explain ? h("div", { class: "sub demand-explain", "data-demand-explain": "1" }, h("span", { class: "sr-only" }, "Demand estimate: "), d.explain.replace(/^./, (x) => x.toUpperCase()), ".") : null,
     churn ? tipped(h("span", { class: "pill warn", "data-chip": "churn_suspect" }, "relisting suspected"), churnText || "Listings seem to be cancelled and posted again: part of the estimated sales may be relisting, not buying") : null,
-    opts.slow ? slowDeclineNote(price && price.slow_decline) : null].filter(Boolean);
+    opts.slow ? slowDeclineNote(price && price.slow_decline) : null,
+    opts.noXs ? null : xsDemandBits(d)].filter(Boolean);
   return kids.length ? h("div", { class: "demand-note" + (opts.cls ? " " + opts.cls : "") }, ...kids) : null;
 }
 // A slow, steady fall of the daily value (market/watch.slow_decline): a short warning, its rule in the tooltip.
@@ -4405,8 +4408,10 @@ function demandPill(m, units) {
   const tip = m.units_per_day === null
     ? `No estimate: ${m.note || "not enough data"}.${m.units_listed ? ` ${m.units_listed} listed now` : ""}${m.typical_listed ? `, ~${m.typical_listed} typically` : ""}.`
     : `~${m.units_per_day} sold/day${m.lo80 != null ? ` (80% range ${m.lo80}–${m.hi80})` : ""}, trust: ${m.trust || "?"}. ${m.note || ""}${m.days_to_sell !== null ? ` Selling ${units} at ${pct(m.share ?? 0.25)}${m.share_basis && m.share_basis.source === "yours" ? " (your measured share)" : ""} of the low end: ~${m.days_to_sell} day(s).` : ""}${m.units_listed ? ` ${m.units_listed} listed now.` : ""}`;
-  return h("span", { title: tip }, h("span", { class: "pill " + cls }, m.level),
-    m.units_per_day !== null ? h("span", { class: "muted" }, ` ${perDay(m.units_per_day)}/d${m.trust && m.trust !== "good" ? ` (${m.trust})` : ""}${m.days_to_sell !== null ? ` · ${m.days_to_sell}d` : ""}`) : null);
+  const ext = xsMarkerExternal(m);
+  return h("span", { title: ext ? XS_HOUSE_LABEL + " (observed, third-party sample). " + tip : tip }, h("span", { class: "pill " + cls }, m.level),
+    m.units_per_day !== null ? h("span", { class: "muted" }, ` ${perDay(m.units_per_day)}/d${m.trust && m.trust !== "good" ? ` (${m.trust})` : ""}${m.days_to_sell !== null ? ` · ${m.days_to_sell}d` : ""}`) : null,
+    ext ? h("span", { class: "xs-mark", "data-xs-chip": "external_house", "aria-label": XS_HOUSE_LABEL }, "ext") : null);
 }
 
 // ── 4b. Neutral <-> faction auction house flips ─────────────────────────────
@@ -4551,9 +4556,12 @@ route("cross", "Neutral ⇄ Faction Flips", async () => {
               const [from, to] = o.direction.split(" -> "); return { group: "cross", ...cartId(o.item_key), name: o.name, q: r.units, max: r.max_buy, from, to, sell: o.sell_unit, ...crossPrice(o) }; }).filter(Boolean);
             const n = cartAddMany(adds); if (n) toast(addedOf(n, adds.length) + " to the cart");
           } }, "Add whole plan to cart")) : null) : null;
+      const xsRows = rows.filter((r) => xsMarkerExternal(r.sell_demand) || xsMarkerExternal(r.buy_demand));
       out.replaceChildren(houses, questNote, planCard,
         h("p", { class: "note" }, `${d.evaluated} items seen at both houses, ${d.opportunities.length} profitable at ${pct(d.min_roi)}+ ROI before market impact and the deposit (the ROI column is after them, so it can be lower), ${rows.length} pass your filters. Cut: ${pct(d.fees.cut_rate.faction)} when selling at a faction house, ${pct(d.fees.cut_rate.neutral)} at the Neutral house. Click a row for the calculation.`),
         why,
+        xsRows.length ? h("div", { class: "row wrap gap-8 ai-c", "data-xs-cross": "1" }, whyChip(`${xsRows.length} demand figure(s) marked ext`, XS_HOUSE_LABEL + ": TSM users' recorded sales at that house stand in where Gold Intel's own estimate is poor or missing.", "warn"),
+          evidenceTag("third_party"), xsCredits(XS_CREDITS.umbral, { cls: "m-0" })) : null,
         table([
           { key: "name", label: "Item", render: (r) => qname(r.name, null, r.item_key) },
           { key: "cart", label: "", render: (r) => cartButton(r, r.units, r.buy_below) },
@@ -7838,7 +7846,8 @@ route("scorecard", "Signal Scorecard", async () => {
       d.signals, { id: "scorecard", sort: { key: "at", asc: false }, empty: "No BUY signals recorded yet. They're recorded by the Alerts feature from now on." })),
     scorecardRulesCard(),
     confCalCard(),
-    undercutValidationCard());
+    undercutValidationCard(),
+    externalSalesCheckCard());
 });
 
 // "Does confidence predict results?" (services/calibration.py, GET /api/confidence-calibration): High / Medium / Low rows
@@ -8629,6 +8638,7 @@ function dataSourcesCard(st) {
   return card(["Data sources", info("Your houses (your own markets and the one selected at the top). Other Blizzard houses are shared data you don't trade on: kept for a while for history and house matching, folded into one line.")],
     used.length || !other.length ? table(cols, used, { id: "src", empty: "Nothing imported yet." }) : h("div", { class: "sub" }, "None of your own houses has data yet."),
     scheduledSyncLine(st.last_scheduled_sync),
+    h("p", { class: "sub", "data-xs-pointer": "1" }, "TSM's sales figures (via Umbral Market, and TSM's region file): opt-in in ", h("a", { href: "#/settingssync" }, "Settings → Sync & sharing"), "."),
     other.length ? h("details", { class: "unused" }, h("summary", {}, `${houses.size} other house${houses.size === 1 ? "" : "s"} you don't trade on (${other.length} source${other.length === 1 ? "" : "s"}, newest `, age(newest), ")"),
       table(cols, other, { id: "src-other" })) : null);
 }
@@ -8778,6 +8788,8 @@ const EVIDENCE = {
   calculated: ["ev-calc", "calculated", "Arithmetic on observed values; the inputs are estimates where they say so."],
   estimate: ["ev-est", "estimate", "A model's projection from current or past prices, not a recorded result."],
   speculative: ["ev-spec", "speculative", "Rests on an assumption about other players or an unverified game mechanic."],
+  // TSM users' recorded sales (Umbral Market / TSM's files): observed by someone else, never checked here
+  third_party: ["ev-obs", "observed (third-party sample)", "TradeSkillMaster users' recorded sales: a sample of the market (only TSM users, only what their addon saw), not every sale, and not checked in game."],
 };
 function evidenceTag(cls) {
   if (!cls) return noData("No evidence class given", "n/a");
@@ -9390,7 +9402,8 @@ function dataHealthView(d) {
           h("span", { class: "sub m-0" }, ad.last_import_at ? ["last import ", age(ad.last_import_at)] : "no addon file imported yet")),
         h("p", { class: "m-0" }, oneLine(ad.how || "") + "."),
         ad.error ? h("p", { class: "flag sev-warn ws-normal" }, ad.error) : null,
-        statStrip([["Characters", ad.characters == null ? null : String(ad.characters)], ...Object.entries(ad.newest_scan_by_house || {}).map(([m, x]) => ["Addon scan · " + marketLabel(m), age(x.at)])]))));
+        statStrip([["Characters", ad.characters == null ? null : String(ad.characters)], ...Object.entries(ad.newest_scan_by_house || {}).map(([m, x]) => ["Addon scan · " + marketLabel(m), age(x.at)])]))),
+    externalSalesHealthPanel((d.pipeline || {}).external_sales));
 }
 route("datahealth", "Data health", async () => dataHealthView(await api("/api/data/health")));
 
@@ -9445,6 +9458,283 @@ function undercutValidationCard() {
   return card(["Is the undercut model right?", info("The undercut model slows the predicted days to sell when new, cheaper stock keeps arriving below your price. It is off. This compares it with the fixed queue on your own auctions that sold or expired (tracked by the addon), as of each posting.")], body);
 }
 
+// ── External sales: TSM users' recorded sales, via Umbral Market (per house) and TSM's region file ─────────────────
+// (sources/external_sales.py, sources/external_sales_view.py; docs/EXTERNAL_SALES.md). Opt-in, both sources off by
+// default, and the figures stay on this computer. Pure renderers of the payloads: every figure is the payload's own
+// (missing stays missing, never 0). Wherever one of these numbers shows, the payload's `credits` show beside it as
+// visible links (xsCredits). Evidence class: "observed (third-party sample)", never "verified".
+// The fixed credits (sources/external_read.CREDITS): used only where a payload marks a number as external (a demand
+// caveat code or method label) but carries no `credits` of its own (list rows). Attribution text, never a figure.
+const XS_CREDITS = {
+  umbral: [{ text: "Data by Umbral Market", url: "https://umbralmarket.com/forever" }, { text: "Pricing data from TradeSkillMaster", url: "https://tradeskillmaster.com" }],
+  tsm: [{ text: "Pricing data from TradeSkillMaster", url: "https://tradeskillmaster.com" }] };
+const XS_STALE_H = 72;                    // the item card calls a figure stale past this (external_read attaches up to 3 days)
+const XS_STATE = { off: ["pill", "off"], ok: ["pill st ok", "working"], never: ["pill st", "not downloaded yet"], degraded: ["pill st warn", "degraded"],
+  failing: ["pill st bad", "failing"], rate_limited: ["pill st warn", "rate limited"] };
+const XS_SOURCE = { umbral: "Umbral Market: TSM sales per house, hourly", tsm: "TradeSkillMaster: region sales, daily" };
+const XS_SCOPE = { "umbral:house": "TSM via Umbral · this house", "tsm:region": "TradeSkillMaster · region", "tsm:realm": "TradeSkillMaster · realm" };
+const XS_METHOD = { lifecycle_v2: "Gold Intel: inferred from snapshots", removed_early_upper_bound: "Gold Intel: listings removed early (upper bound)",
+  scan_churn_upper_bound: "Gold Intel: your scans (upper bound)", external_house: "external: TSM via Umbral (house), assumed range" };
+const XS_HOUSE_LABEL = "external: TSM via Umbral (house), assumed range";
+const xsMethod = (m) => XS_METHOD[m] || (m ? String(m).replace(/_/g, " ") : "no estimate");
+const xsHours = (hrs) => hrs == null ? null : hrs < 48 ? `${Math.round(hrs)} h` : `${Math.round(hrs / 24)} d`;
+const xsRatio = (x) => x == null ? "n/a" : (+x).toFixed(2) + "×";
+// The credits as visible links ("Data by Umbral Market · Pricing data from TradeSkillMaster"); https only.
+function xsCredits(credits, opts = {}) {
+  const seen = new Set();
+  const list = (credits || []).filter((c) => c && c.text && /^https:\/\//.test(String(c.url || "")) && !seen.has(c.url) && seen.add(c.url));
+  if (!list.length) return null;
+  return h("p", { class: "xs-credits" + (opts.cls ? " " + opts.cls : ""), "data-credits": "1" }, opts.lead ? h("span", { class: "sub m-0" }, opts.lead, " ") : null,
+    ...list.map((c, i) => [i ? h("span", { class: "xs-sep", "aria-hidden": "true" }, " · ") : null,
+      h("a", { href: c.url, target: "_blank", rel: "noopener noreferrer", "data-credit": c.url }, c.text)]));
+}
+// Is a flips demand marker (flipping/crossah.demand_marker: `method` is the label text) TSM's per-house figure?
+const xsMarkerExternal = (m) => !!m && /^external:/.test(String(m.method || ""));
+// A demand estimate's external evidence (market/demand.annotate): the per-house substitute, the weak prior and the
+// region disagreement as why-chips, with the numbers from before the external layer. Works on the full estimate
+// (item page), the brief one (external-sales item payload) and on caveat codes alone (signals). null when none.
+function xsDemandBits(d, opts = {}) {
+  if (!d) return null;
+  const cav = d.caveats || [];
+  const cText = (code) => { const x = cav.find((y) => y && (typeof y === "string" ? y : y.code) === code); return x === undefined ? null : (typeof x === "string" ? "" : x.text || ""); };
+  const eu = d.external_use || {}, be = d.before_external, ec = d.external_check || {};
+  const house = d.method === "external_house" || eu.mode === "substitute" || cText("external_house") !== null;
+  const prior = eu.mode === "prior" || cText("external_prior") !== null;
+  const disagrees = !!ec.flag || cText("external_disagrees") !== null;
+  if (!house && !prior && !disagrees) return null;
+  const beText = be ? "Gold Intel's own estimate before it: " + (be.units_per_day == null ? "none"
+    : `~${perDay(be.units_per_day)} a day` + (be.lo80 != null && be.hi80 != null ? ` (80% range ${perDay(be.lo80)}–${perDay(be.hi80)})` : "")) + `, ${be.label || "unrated"}` : null;
+  const chips = [
+    house ? whyChip(XS_HOUSE_LABEL, [oneLine(cText("external_house") || d.caveat || (/^external:/.test(d.basis || "") ? d.basis : null) || "TSM users' recorded sales at this house (via Umbral Market) stand in for Gold Intel's own estimate") + ".",
+      "The 80% range is assumed (0.5× to 2× the figure), not measured.", beText ? beText + "." : "Gold Intel had no estimate of its own."], "warn", { "data-xs-chip": "external_house" }) : null,
+    prior ? whyChip("TSM prior blended in", [oneLine(cText("external_prior") || "blended with TSM users' recorded sales at this house as a weak prior") + ".",
+      eu.weight != null ? `Its share of the estimate: ${pct(eu.weight, 1)}.` : null, beText ? beText + "." : null], "plain", { "data-xs-chip": "external_prior" }) : null,
+    disagrees ? whyChip("disagrees with TSM region" + (ec.ratio != null ? ` (${ec.ratio}×)` : ""), oneLine(cText("external_disagrees") || ec.text || "this estimate is 5× or more away from TSM's region sold per day"),
+      "warn", { "data-xs-chip": "external_disagrees" }) : null,
+    opts.noEv ? null : evidenceTag("third_party")];
+  const credits = d.external && (d.external.credits || []).length ? d.external.credits : (house || prior) ? XS_CREDITS.umbral : XS_CREDITS.tsm;
+  return h("div", { class: "xs-demand", "data-xs-demand": "1" }, h("div", { class: "row wrap gap-6 ai-c" }, ...chips),
+    opts.before && beText && (house || prior) ? h("div", { class: "sub", "data-xs-before": "1" }, beText + ".") : null,
+    opts.noCredits ? null : xsCredits(credits));
+}
+
+// ── Settings → Sync & sharing: the two sources, the evidence switch and the realm slug (POST /api/settings) ──
+function externalSalesSettingsCard() {
+  const body = h("div", {}, loading());
+  async function load(note) {
+    let st;
+    try { st = await api("/api/external-sales/status"); } catch (e) { body.replaceChildren(...retryBox(e, () => load())); return; }
+    const src = st.sources || {};
+    const msg = h("span", { class: "note", role: "status", "data-xs-msg": "1" }, note || "");
+    const save = (payload, what) => saveControl(() => post("/api/settings", payload), { what,
+      ok: () => load(Object.values(payload).some((v) => v === true) && Object.keys(payload).some((k) => k.startsWith("external_sales."))
+        ? "Saved. Downloads start within a minute, in the background." : "Saved."),
+      set: () => load(), prev: null });
+    const any = Object.values(src).some((v) => v && v.enabled);
+    const row = (key) => {
+      const v = src[key] || {};
+      const box = h("input", { type: "checkbox", checked: !!v.enabled, "data-xs-toggle": key, "aria-describedby": "xs-terms-" + key });
+      box.addEventListener("change", () => { msg.textContent = "Saving…"; save({ ["external_sales." + key]: box.checked }, XS_SOURCE[key]); });
+      const [pc, pw] = XS_STATE[v.state] || ["pill st", v.state ? String(v.state).replace(/_/g, " ") : "unknown"];
+      const attr = v.attribution && typeof v.attribution === "object" ? (v.attribution.attribution || v.attribution.terms || null) : null;
+      const credits = key === "umbral" ? [v.credit, (src.tsm || {}).credit] : [v.credit];
+      return h("div", { class: "xs-src", "data-xs-source": key },
+        h("div", { class: "row wrap gap-8 ai-c" }, h("label", { class: "row gap-6 ai-c xs-toggle" }, box, h("b", {}, XS_SOURCE[key])),
+          h("span", { class: pc, "data-xs-state": v.state || "unknown" }, pw)),
+        h("p", { class: "note xs-terms", id: "xs-terms-" + key, "data-xs-terms": key }, h("b", {}, "Terms: "), v.terms || "not given"),
+        xsCredits(credits, { lead: "Credit:" }),
+        attr ? h("p", { class: "sub", "data-xs-attribution": key }, "The source's own notice: ", shortText(attr, 300)) : null,
+        v.enabled ? statStrip([["Last good", v.age_h == null ? null : `${xsHours(v.age_h)} ago`, v.last_ok ? "Last good download: " + new Date(v.last_ok).toLocaleString() : "No download has worked yet"],
+          ["Rows", v.rows == null ? null : Number(v.rows).toLocaleString(), "Rows stored (kept 35 days)"],
+          ["Failing", (v.failing || []).length ? v.failing.join(", ") : "none", "Houses or files whose last download failed"]]) : null,
+        v.enabled && v.cadence ? h("p", { class: "sub" }, "Cadence: " + v.cadence + ".") : null,
+        v.enabled && v.message ? h("p", { class: "flag sev-warn ws-normal" }, v.message) : null,
+        v.enabled && v.blocked_until && v.blocked_until > Date.now() ? h("p", { class: "sub" }, "Rate limited: no request until ", new Date(v.blocked_until).toLocaleTimeString(), ".") : null);
+    };
+    const dem = h("input", { type: "checkbox", checked: st.demand_external_setting !== false, "data-xs-toggle": "demand", "aria-describedby": "xs-demand-what" });
+    dem.addEventListener("change", () => { msg.textContent = "Saving…"; save({ "demand.external": dem.checked }, "Use as demand evidence"); });
+    const slug = h("input", { type: "text", value: st.realm_slug || "", placeholder: "empty = region file only", class: "w-220", "aria-label": "TSM realm slug",
+      "aria-describedby": "xs-slug-hint", autocomplete: "off", spellcheck: "false", "data-xs-slug": "1" });
+    const slugErr = h("span", { class: "note warn", role: "alert", id: "xs-slug-err" });
+    const saveSlug = async (e) => {
+      e.preventDefault();
+      slugErr.textContent = ""; slug.removeAttribute("aria-invalid");
+      try { await post("/api/settings", { "tsm.realm_slug": slug.value.trim() }); await load("Saved."); }
+      catch (err) { slug.setAttribute("aria-invalid", "true"); slug.setAttribute("aria-errormessage", "xs-slug-err"); slugErr.textContent = "Not saved: " + err.message; }
+    };
+    body.replaceChildren(
+      stateNote("info", [h("b", {}, "Stays on this computer; never shared. "), "The figures are never uploaded to the shared-sales collector, the shared data repo or the in-game data file."], { tag: "Local only", attrs: { "data-xs-local": "1" } }),
+      row("umbral"), row("tsm"),
+      any ? h("div", { class: "xs-src", "data-xs-demand-toggle": "1" },
+        h("label", { class: "row gap-6 ai-c" }, dem, h("b", {}, "Use as demand evidence")),
+        h("p", { class: "note", id: "xs-demand-what" }, "On: TSM's per-house sold per day stands in where Gold Intel's own estimate is poor or missing and is a weak prior otherwise; region figures only flag large gaps. Off: the figures are shown but change no number.")) : null,
+      h("form", { class: "xs-src", onsubmit: saveSlug },
+        h("label", { class: "row wrap gap-8 ai-c" }, h("b", {}, "TSM realm slug"), slug, h("button", { type: "submit" }, "Save")), slugErr,
+        h("p", { class: "note", id: "xs-slug-hint" }, "Only needed for TSM's per-realm files. Leave it empty to use the region file; Gold Intel never guesses it.")),
+      h("div", { class: "row wrap gap-8 ai-c" }, h("a", { href: "#/datahealth" }, "Download health: Data health"), msg));
+  }
+  load();
+  return card(["External sales data (TSM)", info("Optional, both off by default. TradeSkillMaster's sales figures come from what its users' addons recorded selling: a sample of the market, not every sale. Blizzard's data only shows what is listed, so Gold Intel otherwise infers sales from listings that disappear (sales, cancels and expiries look alike).")], body);
+}
+
+// ── Item page: the External sales card (GET /api/external-sales/item/{key}) ──
+function xsTrend(history) {
+  const keys = Object.keys(history || {}).filter((k) => (history[k] || []).length);
+  if (!keys.length) return null;
+  const cols = [{ key: "day", label: "Day (UTC)", sortVal: (r) => r.day, render: (r) => dayDate(r.day) },
+    { key: "sold_per_day", label: "Sold/day", num: true, render: (r) => r.sold_per_day == null ? noData("Not in this day's file", "n/a") : perDay(r.sold_per_day) },
+    { key: "sale_rate", label: "Sale rate", num: true, render: (r) => r.sale_rate == null ? noData("Not in this day's file", "n/a") : pct(r.sale_rate, 1) },
+    { key: "avg_sale", label: "Avg sale", num: true, render: (r) => money(r.avg_sale) },
+    { key: "market_value", label: "Market value", num: true, prio: 3, render: (r) => money(r.market_value) }];
+  return h("div", { class: "grid g2 xs-trend", "data-xs-trend": "1" }, keys.map((k) => {
+    const rows = history[k], name = (XS_SCOPE[k] || k) + ": sold a day";
+    const n = rows.filter((r) => r.sold_per_day != null).length;
+    return h("div", { "data-xs-series": k }, h("h4", { class: "mb-4" }, XS_SCOPE[k] || k, h("span", { class: "sub m-0" }, ` · ${rows.length} day(s) stored`)),
+      lineChart([{ name, color: k === "umbral:house" ? "var(--intel)" : "var(--text-2)", points: rows.map((r) => [r.day * DAY_MS, r.sold_per_day ?? null]) }],
+        { mini: true, fmt: perDay, xfmt: UTC_DAY, gap: 1.5 * DAY_MS, label: `${name}, last 35 days (${n} day(s) with a figure)`,
+          empty: "Not enough days to chart yet: a trend needs two or more stored days." }),
+      chartTable(`${XS_SCOPE[k] || k} by day, as a table (${rows.length})`, cols, rows.slice().reverse(), "xs-hist-" + k.replace(":", "-")));
+  }));
+}
+function xsEstimateFig(label, e, opts = {}) {
+  if (!e || e.units_per_day == null) return [label, null, e ? "no estimate" : "not computed", { why: "No sales estimate for this item here" }];
+  return [label, `~${perDay(e.units_per_day)}/day`,
+    [e.lo80 != null && e.hi80 != null ? `80% ${perDay(e.lo80)}–${perDay(e.hi80)}${e.method === "external_house" ? " (assumed)" : ""} · ` : "", h("span", { class: "pill " + ({ good: "ok", rough: "warn", poor: "bad" }[e.label] || "") }, e.label || "unrated"),
+      h("div", { class: "sub m-0", "data-xs-method": e.method || "" }, xsMethod(e.method)), opts.extra || null]];
+}
+function externalSalesItemView(d, name) {
+  const en = d.enabled || {};
+  const setLink = h("a", { href: "#/settingssync" }, "Settings → Sync & sharing");
+  if (!en.umbral && !en.tsm) return emptyState("External sales figures are off.", ["Turn on TSM's sales figures (via Umbral Market per house, or TSM's region file) in ", setLink, ". Off by default; the figures stay on this computer."], { attrs: { "data-xs-state": "off" } });
+  if (d.variant) {
+    const b = baseId(d.item_key);
+    return emptyState("No external figures for this variant.", ["TSM and Umbral publish figures for base items only, and Gold Intel never folds a variant into its base item. ",
+      b ? h("a", { href: "#/item/" + b }, "Open the base item") : null], { attrs: { "data-xs-state": "variant" } });
+  }
+  const hist = d.history || {};
+  const hasHist = Object.values(hist).some((x) => (x || []).length);
+  if (!d.house && !d.region && !hasHist) {
+    return emptyState("No external figures for this item yet.", [en.umbral && !d.house_ref ? "This market has no known Blizzard house, so Umbral's per-house figures can't be matched to it. " : "",
+      "TSM users may have recorded no sales of it, or the first download has not run yet. Download state: ", setLink, "."], { attrs: { "data-xs-state": "none" } });
+  }
+  const figsRows = [d.house ? { ...d.house, _k: "umbral:house" } : null, d.region ? { ...d.region, _k: "tsm:region" } : null].filter(Boolean);
+  const stale = figsRows.filter((f) => f.age_h != null && f.age_h > XS_STALE_H);
+  const lastHist = (k) => { const a = hist[k] || []; return a.length ? a[a.length - 1] : null; };
+  const oldHouse = !d.house && lastHist("umbral:house"), oldRegion = !d.region && lastHist("tsm:region");
+  const fs = (f, k) => (f.field_scope || {})[k] ? ` (${f.field_scope[k]})` : "";
+  const nameEl = d.umbral_item_url && /^https:\/\//.test(d.umbral_item_url)
+    ? h("a", { href: d.umbral_item_url, target: "_blank", rel: "noopener noreferrer", "data-xs-item-link": "1" }, name || "item " + d.item_key, " on Umbral Market")
+    : h("span", {}, name || "item " + d.item_key);
+  const used = d.estimate_in_use, own = d.own_estimate;
+  const credits = (d.credits || []).length ? d.credits : figsRows.flatMap((f) => f.credits || XS_CREDITS[f.source] || []);
+  return h("div", { class: "xs-item-body", "data-xs-state": stale.length || oldHouse || oldRegion ? "stale" : "ok" },
+    h("div", { class: "row wrap gap-8 ai-c mb-8" }, h("span", { class: "xs-name" }, nameEl), evidenceTag("third_party"),
+      d.external_in_use ? whyChip("in use", "With \"Use as demand evidence\" on, these figures change the estimate in use (see below).", "plain", { "data-xs-inuse": "1" })
+        : whyChip("shown only", "These figures change no number here: Gold Intel's own estimate is in use.", "plain", { "data-xs-inuse": "0" })),
+    stale.length ? staleState(`${stale.map((f) => XS_SCOPE[f._k]).join(" and ")}: older than ${XS_STALE_H} h (${stale.map((f) => xsHours(f.age_h)).join(", ")}). TSM may not have updated, or the download is failing (Data health).`) : null,
+    oldHouse || oldRegion ? staleState([oldHouse ? `The newest per-house figure is from ${dayDate(oldHouse.day)}` : null, oldRegion ? `the newest region figure is from ${dayDate(oldRegion.day)}` : null].filter(Boolean).join("; ")
+      + ": older than 3 days, so it is not shown as current or used. The trend below still has it.") : null,
+    figs([xsEstimateFig("Gold Intel's own estimate", own), xsEstimateFig("Estimate in use", used)]),
+    xsDemandBits(used, { noCredits: true, before: true, noEv: true }),
+    figsRows.length ? table([
+      { key: "_k", label: "Source", fixed: true, render: (f) => h("span", {}, XS_SCOPE[f._k] || f._k) },
+      { key: "sold_per_day", label: "Sold/day", num: true, tip: "Units a day TSM users recorded selling: a sample, not every sale", render: (f) => f.sold_per_day == null ? noData("Not in the source's file", "n/a") : h("span", {}, perDay(f.sold_per_day), h("span", { class: "sub m-0" }, fs(f, "sold_per_day"))) },
+      { key: "sale_rate", label: "Sale rate", num: true, tip: "Share of TSM users' auctions of it that sold, over all prices they posted at (region-wide)", render: (f) => f.sale_rate == null ? noData("Not in the source's file", "n/a") : h("span", {}, pct(f.sale_rate, 1), h("span", { class: "sub m-0" }, fs(f, "sale_rate"))) },
+      { key: "avg_sale", label: "Avg sale", num: true, prio: 2, tip: "Average price TSM users sold at: shown, not used in any calculation", render: (f) => h("span", {}, money(f.avg_sale), f.avg_sale != null ? h("span", { class: "sub m-0" }, fs(f, "avg_sale")) : null) },
+      { key: "age_h", label: "Age", num: true, render: (f) => f.age_h == null ? noData("The source gave no update time", "unknown") : f.age_h > XS_STALE_H ? h("span", { class: "flag sev-warn" }, xsHours(f.age_h) + " · stale") : xsHours(f.age_h) }],
+      figsRows, { id: "xs-figs", label: "External sales figures" }) : null,
+    xsTrend(hist),
+    d.note ? h("p", { class: "note" }, d.note) : null,
+    xsCredits(credits));
+}
+function externalSalesCard(key, name) {
+  const body = h("div", {}, loading("Loading external sales figures…"));
+  const load = async () => {
+    body.replaceChildren(loading("Loading external sales figures…"));
+    try { body.replaceChildren(externalSalesItemView(await api("/api/external-sales/item/" + encodeURIComponent(key) + "?" + mq()), name)); }
+    catch (e) { body.replaceChildren(...retryBox(e, load)); }
+  };
+  load();
+  return panel(["External sales", info("TradeSkillMaster's sales figures for this item (TSM users' recorded sales: a sample, not every sale) next to Gold Intel's own estimate, which is inferred from listings that disappeared. Per-house figures come via Umbral Market; region figures from TSM's public file. The trend is every day stored in the last 35 days.")],
+    { class: "xs-item" }, body);
+}
+
+// ── Data health: the downloads' own block (pipeline.external_sales; sources/external_sales.health_section) ──
+function externalSalesHealthPanel(xs) {
+  const st = xs && xs.status ? xs.status : "unknown";
+  const [cls, word] = PIPE_STATUS[st] || PIPE_STATUS.unknown;
+  const reasons = (xs && xs.reasons) || [];
+  const srcs = Object.entries((xs && xs.sources) || {});
+  const fails = ((xs && xs.failures) || []).slice().reverse();
+  return panel(["External sales downloads", info("TSM's sales figures via Umbral Market (per house, hourly) and TSM's region file (daily): opt-in, apart from the shared data pipeline. Off means nothing is downloaded and no number uses them. Unknown is never counted as healthy.")],
+    { class: "xs-health", tools: [h("span", { class: cls, "data-xs-health": st }, word)] },
+    !xs ? h("div", { class: "health-unknown" }, "Not reported by the server: unknown, not healthy.")
+      : st === "off" ? h("div", { class: "health-unknown" }, "Both sources are off: nothing is downloaded and no number uses third-party sales.")
+        : st === "healthy" ? h("div", { class: "health-ok" }, "Every source that is on downloaded recently.")
+          : h("ul", { class: "health-advice" + (st === "failing" ? " bad" : st === "unknown" ? " unknown" : ""), "aria-label": "External sales: reasons" },
+            (reasons.length ? reasons : [st === "unknown" ? "Not known yet: not counted as healthy" : "No reason given"]).map((r) => h("li", {}, oneLine(r)))),
+    srcs.length ? table([
+      { key: "_k", label: "Source", fixed: true, render: (r) => h("span", { title: XS_SOURCE[r._k] || null }, r._k === "umbral" ? "Umbral Market (house)" : r._k === "tsm" ? "TSM (region)" : r._k) },
+      { key: "state", label: "State", render: (r) => { const [c, w] = XS_STATE[r.state] || ["pill st", r.state || "unknown"]; return h("span", { class: c }, w); } },
+      { key: "age_h", label: "Last good download", num: true, render: (r) => !r.enabled ? "" : r.age_h == null ? noData("No download has worked yet", "never") : `${xsHours(r.age_h)} ago` },
+      { key: "rows", label: "Rows", num: true, prio: 3, render: (r) => r.rows == null ? noData() : Number(r.rows).toLocaleString() },
+      { key: "failing", label: "Failing", wrap: true, render: (r) => (r.failing || []).length ? h("span", { class: "flag sev-warn ws-normal" }, r.failing.join(", ")) : "none" }],
+      srcs.map(([k, v]) => ({ ...v, _k: k })), { id: "xs-health", label: "External sales sources" }) : null,
+    fails.length ? h("details", { "data-xs-failures": "1" }, h("summary", {}, `Recent failures (${fails.length})`),
+      table([{ key: "at", label: "When", sortVal: (r) => r.at, render: (r) => r.at ? age(r.at) : "unknown" },
+        { key: "source", label: "Source", render: (r) => r.source === "umbral" ? "Umbral Market" : r.source === "tsm" ? "TradeSkillMaster" : r.source || "" },
+        { key: "what", label: "What" }, { key: "cls", label: "Class", render: (r) => String(r.cls || "").replace(/_/g, " ") },
+        { key: "error", label: "Error", wrap: true }], fails, { id: "xs-fail", label: "External sales download failures" })) : null,
+    xsCredits(xs && xs.credits),
+    h("p", { class: "sub" }, "Turn sources on or off: ", h("a", { href: "#/settingssync" }, "Settings → Sync & sharing"), "."));
+}
+
+// ── Scorecard: is Gold Intel's inferred "sold a day" biased? (GET /api/external-sales/check) ──
+// On the Scorecard next to the other model checks (confidence calibration, undercut model): it judges a model
+// (demand inference) against an outside sample, not the freshness of a data feed (that is Data health).
+const XS_LABEL_ROW = { all: "All items", good: "Trust good", rough: "Trust rough", poor: "Trust poor" };
+function externalSalesCheckView(d) {
+  const set = h("a", { href: "#/settingssync" }, "Settings → Sync & sharing");
+  if (d.state === "off") return emptyState("Umbral Market is off.", ["The check compares Gold Intel's own estimates with TSM's per-house sales. Turn Umbral Market on in ", set, "."], { attrs: { "data-xs-check": "off" } });
+  if (d.state !== "ok") return h("div", { "data-xs-check": d.state || "unknown" }, emptyState(oneLine(d.why || (d.state === "no_overlap" ? "no item has both a Gold Intel estimate and a TSM per-house figure" : "nothing to compare")) + ".",
+    d.state === "no_data" ? ["Downloads run hourly once Umbral Market is on; their state is in ", set, "."] : null), xsCredits(d.credits));
+  const st = d.stats || {}, a = st.all || {}, minN = d.min_n_for_verdict || 30;
+  const enough = (a.n || 0) >= minN && !!d.verdict;
+  const sk = d.skipped || {};
+  return h("div", { "data-xs-check": "ok" },
+    h("div", { class: "row wrap gap-8 ai-c mb-8" },
+      enough ? whyChip(oneLine(d.verdict), d.meaning, "plain", { "data-xs-verdict": "1" })
+        : whyChip("insufficient", `${a.n || 0} of the ${minN} items needed for a verdict.`, "plain", { "data-xs-verdict": "insufficient" }),
+      evidenceTag("calculated"), h("span", { class: "sub m-0" }, `${d.house_ref ? d.house_ref + " · " : ""}${d.external_items ?? "?"} item(s) with a TSM figure · checked ${age(d.checked_at)}`)),
+    table([
+      { key: "_k", label: "Items", fixed: true, render: (r) => XS_LABEL_ROW[r._k] || r._k },
+      { key: "n", label: "n", num: true, render: (r) => r.n < minN ? h("span", { title: `${minN} needed for a verdict` }, String(r.n), h("span", { class: "sub m-0" }, ` of ${minN}`)) : String(r.n) },
+      { key: "median_ratio", label: "Median own / TSM", num: true, render: (r) => r.median_ratio == null ? noData("No item to compare", "n/a") : xsRatio(r.median_ratio) },
+      { key: "p25_ratio", label: "25–75% band", num: true, render: (r) => r.p25_ratio == null ? noData("No item to compare", "n/a") : `${xsRatio(r.p25_ratio)} – ${xsRatio(r.p75_ratio)}` },
+      { key: "spearman", label: "Spearman", num: true, tip: "Rank correlation: near 1, both order items alike", render: (r) => r.spearman == null ? noData("Needs 3+ items with some spread", "n/a") : (+r.spearman).toFixed(2) },
+      { key: "share_over_2x", label: "Over 2×", num: true, prio: 2, render: (r) => r.share_over_2x == null ? "n/a" : pct(r.share_over_2x) },
+      { key: "share_under_half", label: "Under 0.5×", num: true, prio: 2, render: (r) => r.share_under_half == null ? "n/a" : pct(r.share_under_half) }],
+      ["all", "good", "rough", "poor"].filter((k) => st[k]).map((k) => ({ ...st[k], _k: k })), { id: "xs-check", label: "Gold Intel's estimate against TSM's per-house sales" }),
+    h("p", { class: "sub", "data-xs-skipped": "1" }, "Left out: ", [["no_own_estimate", "no own estimate"], ["own_prior_only", "no sale seen by Gold Intel"], ["external_zero", "TSM figure is 0"], ["own_zero", "own estimate is 0"]]
+      .map(([k, l]) => `${l}: ${sk[k] ?? "n/a"}`).join(" · "), "."),
+    (d.largest_gaps || []).length ? h("details", { "data-xs-gaps": "1" }, h("summary", {}, `Largest gaps (${d.largest_gaps.length})`),
+      table([{ key: "item_key", label: "Item", clip: true, render: (r) => itemLink(r.item_key, null) },
+        { key: "own", label: "Gold Intel/day", num: true, render: (r) => perDay(r.own) }, { key: "external", label: "TSM/day", num: true, render: (r) => perDay(r.external) },
+        { key: "ratio", label: "Ratio", num: true, render: (r) => xsRatio(r.ratio) }, { key: "label", label: "Trust", render: (r) => r.label || "unrated" }],
+      d.largest_gaps, { id: "xs-gaps", label: "Largest gaps between Gold Intel and TSM" })) : null,
+    h("p", { class: "note" }, d.meaning || ""),
+    xsCredits(d.credits));
+}
+function externalSalesCheckCard() {
+  const body = h("div", {}, loading("Comparing with TSM's per-house sales…"));
+  const load = async () => {
+    body.replaceChildren(loading("Comparing with TSM's per-house sales…"));
+    try { body.replaceChildren(externalSalesCheckView(await api("/api/external-sales/check?" + mq()))); } catch (e) { body.replaceChildren(...retryBox(e, load)); }
+  };
+  load();
+  return card(["Is the sales inference biased?", info("Gold Intel's own sales estimate (third-party figures off) against TSM users' recorded sales at this house (via Umbral Market), over the items that have both. A gap is a question about both numbers: TSM's figure is a sample of its users' sales, not every sale. A verdict needs 30 items.")], body);
+}
+
 async function settingsView(group) {
   const [st, settings] = await Promise.all([api("/api/status"), api("/api/settings")]);
   const ruleset = h("select", {}, ["pvp", "normal", "rp", "rppvp"].map((r) => h("option", { value: r, selected: r === (settings.ruleset || "pvp") }, r)));
@@ -9495,7 +9785,7 @@ async function settingsView(group) {
       card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); tmsg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save"), tmsg),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),
     ],
-    "settingssync": () => [addonDataCard(), hubCard(), sharedSalesCard(), ownSyncCard(), houseCard(st)],
+    "settingssync": () => [addonDataCard(), hubCard(), sharedSalesCard(), externalSalesSettingsCard(), ownSyncCard(), houseCard(st)],
     "settingskeys": () => [keysCard(), notifyCard(), remoteCard(), streamerCard(), aiCard(settings)],
     "settingscosts": () => [userCostsCard(settings), deRatesCard(settings), calibrationCard()],
     "settingsmaint": () => [
