@@ -145,6 +145,8 @@ class App:
         r("GET", r"/api/opportunities", self.opportunities)
         r("GET", r"/api/opportunities/best", self.opportunities_best)
         r("GET", r"/api/pipeline/health", self.pipeline_health)
+        r("GET", r"/api/data/health", self.data_health)
+        r("GET", r"/api/undercut/validation", self.undercut_validation)
         r("GET", r"/api/farming/realised", self.farming_realised)
         r("GET", r"/api/houses", self.houses_list)
         r("POST", r"/api/houses/confirm", self.houses_confirm)
@@ -152,6 +154,11 @@ class App:
         r("GET", r"/api/track-record", self.track_record)
         r("GET", r"/api/confidence-calibration", lambda s, q, b: __import__("goldintel.services.calibration", fromlist=["summary"]).summary(
             s, self.market(s, q, True), s.clock(), max(1, min(30, _int(q, "days", 7) or 7))))
+        r("GET", r"/api/patterns", self.weekly_patterns)
+        r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/weekly", self.item_weekly)
+        r("GET", r"/api/missed-deals", self.missed_deals)
+        r("GET", r"/api/alts", self.alt_opportunities)
+        r("GET", r"/api/session-plan", self.session_plan)
         r("GET", r"/api/craft-plan", self.craft_plan)
         r("POST", r"/api/craft-plan", self.craft_plan_save)
         r("POST", r"/api/craft-plan/clear", self.craft_plan_clear)
@@ -363,6 +370,11 @@ class App:
         if not 7 <= days <= 30:
             raise ApiError(400, "days out of range (7-30)")
         return {"tz_name": tz, "tz_offset": _int(q, "tzoffset"), "days": days}
+
+    def _tz_args(self, q: dict) -> dict:
+        """The browser's zone only (the weekly patterns choose their own span with `weeks`)."""
+        a = self._hours_args({k: v for k, v in q.items() if k != "days"})
+        return {"tz_name": a["tz_name"], "tz_offset": a["tz_offset"]}
 
     def item_tip(self, s: Services, q: dict, b, key: str) -> dict:
         """The dashboard's hover card for one item (services/itemtip.py): light, kept for a minute or two."""
@@ -778,6 +790,19 @@ class App:
         Read-only. Anything that cannot be checked is reported as unknown, never as healthy."""
         from ..sources.pipeline_health import health
         return health(s.repo, s.clock())
+
+    def data_health(self, s, q, b):
+        """Per-house data health (services/data_health.py; docs/DATA_HEALTH.md): scan age and cadence over 7 days,
+        gaps, source disagreements, price jumps, import failures, addon import age, and how each affects the
+        recommendations. Read-only; unknown is never reported as healthy."""
+        from ..services.data_health import data_health
+        return data_health(s.repo, s.clock())
+
+    def undercut_validation(self, s, q, b):
+        """The undercut model checked against your realised postings (market/undercut_validation.py;
+        docs/UNDERCUT_VALIDATION.md). Read-only; the model stays off whatever it says."""
+        from ..market.undercut_validation import validate
+        return validate(s.repo, s.clock(), q.get("market") or None)
 
     OPP_PREFS = ("rank", "objective", "risk", "capital", "eligible", "max_trade_share", "max_days", "min_conf", "layer")
 
@@ -1618,9 +1643,91 @@ class App:
     def deals(self, s, q, b):
         # every unseen deal, not just those in the newest 200 (the badge was capped by the window, GB-116)
         out = s.deal_alerts(self.DEALS_SHOWN)
+        # the dashboard polls this while open: it is the record of when you looked, for Missed deals (services/missed.py;
+        # coalesced to one entry per 10 minutes, a volatile setting that no kept result depends on)
+        try:
+            from ..services.missed import record_visit
+            with self.write_lock:
+                record_visit(s.repo, s.clock())
+        except Exception as e:  # noqa: BLE001 - a visit not recorded never breaks the alerts
+            log.warning("missed deals: visit not recorded: %s", e)
         return {**out, "event_flags": _event_flags(s)}
 
     DEALS_SHOWN = 200
+
+    def _block(self, q: dict) -> int:
+        blk = _int(q, "block", 6) or 6
+        if blk <= 0 or 24 % blk:
+            raise bad("block", "block must divide 24 (1, 2, 3, 4, 6, 8, 12 or 24)")
+        return blk
+
+    def weekly_patterns(self, s, q, b):
+        """Recurring day-of-week / hour-of-week price patterns at a house, after the AH cut (docs/WEEKLY_PATTERNS.md)."""
+        from ..services.patterns import house_weekly_patterns
+        return house_weekly_patterns(s, self.market(s, q, True), weeks=max(1, min(52, _int(q, "weeks", 12) or 12)),
+                                     top=max(1, min(100, _int(q, "top", 20) or 20)), block_hours=self._block(q),
+                                     **self._tz_args(q))
+
+    def item_weekly(self, s, q, b, key):
+        """One item's weekly price profile (docs/WEEKLY_PATTERNS.md)."""
+        from ..services.patterns import item_weekly_profile
+        return item_weekly_profile(s, self.market(s, q, True), key, weeks=max(1, min(52, _int(q, "weeks", 12) or 12)),
+                                   block_hours=self._block(q), **self._tz_args(q))
+
+    @staticmethod
+    def _csv_ints(q: dict, k: str) -> list[int] | None:
+        raw = (q.get(k) or "").strip()
+        if not raw:
+            return None
+        try:
+            return [int(x) for x in raw.split(",") if x.strip()]
+        except ValueError:
+            raise bad(k, f"{k} must be a comma-separated list of ids") from None
+
+    def alt_opportunities(self, s, q, b):
+        """Gold you hold but aren't using: mats an alt can craft, stock on the wrong house, idle stock
+        (services/alts.py; docs/ALT_OPPORTUNITIES.md). Read-only."""
+        from ..services.alts import KINDS, alt_opportunities
+        kinds = tuple(k for k in (q.get("kinds") or "").split(",") if k) or KINDS
+        if any(k not in KINDS for k in kinds):
+            raise bad("kinds", "kinds must be among " + ", ".join(KINDS))
+        return alt_opportunities(s, kinds=kinds, character_ids=self._csv_ints(q, "characters"),
+                                 limit=max(1, min(500, _int(q, "limit", 100) or 100)))
+
+    def session_plan(self, s, q, b):
+        """An ordered checklist for one play session within your minutes and gold (services/session_plan.py;
+        docs/SESSION_PLANNER.md). Read-only; you do every step yourself, one press per AH action."""
+        from ..services.session_plan import session_plan
+        try:
+            minutes = float(q.get("minutes") or "")
+        except ValueError:
+            raise bad("minutes", "minutes is required (1-600)") from None
+        if not 1 <= minutes <= 600:
+            raise bad("minutes", "minutes must be 1-600")
+        prefs = {}
+        for k in ("objective", "risk"):
+            if q.get(k):
+                prefs[k] = q[k]
+        for k in ("min_conf", "max_days", "max_trade_share"):
+            if q.get(k):
+                try:
+                    prefs[k] = float(q[k])
+                except ValueError:
+                    raise bad(k, f"{k} must be a number") from None
+        gold, slots = _int(q, "gold"), _int(q, "bag_slots")
+        if (gold is not None and gold < 0) or (slots is not None and slots < 0):
+            raise bad("gold", "gold and bag_slots can't be negative")
+        try:
+            return session_plan(s, minutes=minutes, gold=gold, bag_slots=slots,
+                                characters=self._csv_ints(q, "characters"), market_id=self.market(s, q, True),
+                                allow_untimed=q.get("allow_untimed") in ("1", "true"), **prefs)
+        except ValueError as e:
+            raise bad("session-plan", str(e)) from None
+
+    def missed_deals(self, s, q, b):
+        """Deals that came and went while you weren't looking (docs/MISSED_DEALS.md). Never replays in a request."""
+        from ..services.missed import missed_deals
+        return missed_deals(s, self.market(s, q, True), days=max(1, min(30, _int(q, "days", 7) or 7)))
 
     def deals_seen(self, s, q, b):
         """Mark seen the deals the Alerts page showed (`keys`), never older ones it didn't (GB-116 /

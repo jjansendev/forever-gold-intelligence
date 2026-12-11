@@ -16,6 +16,14 @@ wins; ties go to the higher price. An estimate from the queue: it assumes listin
 relisted. Without an undercut measurement it also assumes nobody posts under you meanwhile (`days_basis`
 "fixed_queue", caveat `undercut_unmodelled`).
 
+Deposit-aware ranking (0.25.0): the deposit is refunded on a sale and lost on each expiry, and a price with more
+units ahead of it is less likely to sell within one listing, so each candidate carries its OWN expected deposit cost
+(market/expiry.DepositRisk.assess with that candidate's units ahead: deposit x expected expiries before a sale).
+Given a `deposit_cost` callable, every candidate gets `deposit_expected_cost` and the `..._after_deposit` keys, and
+the best price is the one with the most profit (or revenue) per day AFTER its expected deposit cost
+(`ranked_on` names the key). When the deposit or the chance to sell is unknown for any candidate, nothing is
+guessed: the ranking falls back to the before-deposit profit per day and `deposit_ranking` says why.
+
 Undercut pressure (GF-04; undercut_pressure, undercut_rate): market/flow.py records, per item, house and day, the
 units newly posted BELOW the previous snapshot's cheapest price (supply_flow_daily.new_low_units: observed from
 consecutive Blizzard snapshots). Those units are cheaper than any price at or above that floor, so buyers take
@@ -197,9 +205,48 @@ def sell_ratios(repo, market_id: str, keys: list[str], now: int) -> dict[str, di
     return out
 
 
+def _deposit_ranking(cands: list[dict], deposit_cost, raw: list[tuple] | None = None) -> dict:
+    """Attach each candidate's own expected deposit cost and say whether the ranking can use it."""
+    if deposit_cost is None:
+        return {"used": False, "reason": "no deposit model given: ranked before the deposit"}
+    cache: dict[int, dict | None] = {}
+    unknown: str | None = None
+    for i, c in enumerate(cands):
+        ahead = int(c["units_ahead"])
+        if ahead not in cache:
+            try:
+                cache[ahead] = deposit_cost(ahead)
+            except Exception as exc:  # noqa: BLE001 - an unreadable deposit is unknown, never 0
+                log.warning("best_post_price: expected deposit cost failed: %s", exc)
+                cache[ahead] = None
+        r = cache[ahead]
+        if not r or not r.get("known") or r.get("cost") is None:
+            c["deposit_expected_cost"] = None
+            if unknown is None:
+                unknown = (r or {}).get("basis") or "expected deposit cost not estimable"
+            continue
+        cost = int(r["cost"])
+        # the same unrounded days, profit and revenue (and the same 0.25-day floor) as the before-deposit per day,
+        # so a zero expected cost gives exactly the before-deposit figures
+        d_raw, p_raw, r_raw = raw[i] if raw else (c["days"], c["profit"], c["revenue"])
+        days = max(float(d_raw), 0.25)
+        c["deposit_expected_cost"] = cost
+        c["deposit_expiries"] = r.get("expiries")
+        c["deposit_p_sell"] = r.get("p")
+        if c["profit"] is not None:
+            c["profit_after_deposit"] = c["profit"] - cost
+            c["per_day_after_deposit"] = round((p_raw - cost) / days)
+        c["revenue_after_deposit"] = c["revenue"] - cost
+        c["revenue_per_day_after_deposit"] = round((r_raw - cost) / days)
+    if unknown is not None:
+        return {"used": False, "reason": f"fallback to before-deposit ranking: {unknown}"}
+    return {"used": True, "reason": "each price ranked after its own expected deposit cost (deposit x expected "
+                                    "expiries before a sale, which depend on the units listed below it)"}
+
+
 def best_post_price(listings: list, units: int, rate_per_day: float | None, cut: float, cost: int | None = None,
                     market_value: int | None = None, share: float = SHARE, share_basis: dict | None = None,
-                    undercut: dict | None = None) -> dict | None:
+                    undercut: dict | None = None, deposit_cost=None) -> dict | None:
     """listings: the current listings (unit, quantity), any order. units: how many you post. rate_per_day: the
     item's sales per day (the low end). share: your share of those sales (demand.share(estimate)); share_basis:
     what it rests on (the estimate's share_basis), passed through to the result so the page can label it.
@@ -208,7 +255,14 @@ def best_post_price(listings: list, units: int, rate_per_day: float | None, cut:
     derivable: the numbers are the fixed-queue ones and the result carries the caveat `undercut_unmodelled`.
     cost: what the units cost you. None = unknown: `profit` and `per_day` are then None (never the revenue shown
     as profit, GF-13), `cost_known` is False, and the price is chosen by revenue per day.
-    -> {"best", "candidates": [...], "days_basis", "caveats", "cost_known"} or None when there's no sales rate."""
+    deposit_cost: optional callable(units_ahead) -> an expiry.DepositRisk.assess result for posting `units` with that
+    many units listed cheaper. Given: each candidate gets `deposit_expected_cost` (None when not estimable, never 0
+    for unknown) and, when known, `profit_after_deposit`, `per_day_after_deposit`, `revenue_after_deposit`,
+    `revenue_per_day_after_deposit` (`profit` / `per_day` / `revenue` stay BEFORE the deposit). The price is then
+    ranked after its own expected deposit cost, unless any candidate's is unknown (fallback, said in
+    `deposit_ranking`).
+    -> {"best", "candidates": [...], "days_basis", "caveats", "cost_known", "ranked_on", "deposit_ranking"} or None
+    when there's no sales rate."""
     if not rate_per_day or rate_per_day <= 0 or units <= 0:
         return None
     ls = sorted((int(l.unit), int(l.quantity)) for l in listings if getattr(l, "unit", None) and l.quantity > 0)
@@ -229,6 +283,7 @@ def best_post_price(listings: list, units: int, rate_per_day: float | None, cut:
     if adjusted:
         meta["undercut"] = uc["undercut"]
     cands = []
+    raw: list[tuple] = []                                # unrounded (days, profit, revenue) per candidate
     for p in sorted(prices):
         ahead = sum(q for u, q in ls if u < p)          # sold before yours (cheapest first)
         days = (ahead + units) / mine
@@ -242,13 +297,38 @@ def best_post_price(listings: list, units: int, rate_per_day: float | None, cut:
         if adjusted:
             c["days_fixed_queue"] = round((ahead + units) / mine_fixed, 2)
         cands.append(c)
-    rank = "per_day" if cost_known else "revenue_per_day"
-    ok = ([c for c in cands if c["ok"] and c["profit"] > 0] if cost_known else []) or [c for c in cands if c["ok"]]
+        raw.append((days, profit, revenue))
+    dr = _deposit_ranking(cands, deposit_cost, raw)
+    meta["deposit_ranking"] = dr
+    after = dr["used"]
+    pkey = "profit_after_deposit" if after else "profit"
+    rank = ("per_day" if cost_known else "revenue_per_day") + ("_after_deposit" if after else "")
+    meta["ranked_on"] = rank
+    if deposit_cost is not None and not after:
+        meta["caveats"].append({"code": "deposit_not_ranked", "text": "the price is ranked before the deposit: "
+                                + dr["reason"]})
+    ok = ([c for c in cands if c["ok"] and c[pkey] > 0] if cost_known else []) or [c for c in cands if c["ok"]]
     if not ok:
         return {"best": None, "candidates": cands[:12], "why": f"no price sells {units} within {int(MAX_DAYS)} days",
                 **meta}
     best = max(ok, key=lambda c: (c[rank], c["price"]))
-    if cost_known and best["profit"] <= 0:
+    if after and cost_known and best[pkey] <= 0:
+        # every price loses money once its deposit risk is counted: the smallest TOTAL loss, not the smallest loss
+        # a day (a loss spread over more days would otherwise look smaller)
+        best = max(ok, key=lambda c: (c[pkey], c["price"]))
+    if after:
+        plain = max(ok if not cost_known else ([c for c in cands if c["ok"] and c["profit"] > 0] or ok),
+                    key=lambda c: (c["per_day" if cost_known else "revenue_per_day"], c["price"]))
+        if best["price"] > plain["price"]:
+            # the deposit risk only ever argues for a lower, faster price (more units ahead of a dearer price means
+            # more expiries). A dearer pick here is the one-off expected cost spread over more days looking smaller
+            # per day (0.25.0 review): keep the before-deposit price and say so.
+            dr["kept_before_deposit"] = ("a dearer price only looked better because its one-off expected deposit cost "
+                                         "is spread over more days; the deposit risk never raises the price")
+            best = plain
+        dr["best_before_deposit"] = plain["price"]
+        dr["changed_price"] = plain["price"] != best["price"]
+    if cost_known and best[pkey] <= 0:
         # every price that sells in time loses money against your cost: the least bad one, said so
         meta["caveats"].append({"code": "no_profitable_price", "text": "no price that sells in time covers your "
                                 "cost after the AH cut: this is the smallest loss, not a profit"})

@@ -1,5 +1,24 @@
 # 0.25.0
 
+## Post price ranked after each price's own expected deposit loss
+
+The Best price to post used to choose a price before the deposit and only then (0.24.1) take the expected deposit
+cost off that one price. Each candidate now carries its own expected deposit cost (deposit x expected expiries
+before a sale, which grow with the units listed below it), and the candidates are ranked on profit per day after
+it (`ranked_on`, `deposit_ranking`). Two guards: when every price loses money after the deposit, the smallest
+total loss wins (not the smallest loss a day); and the deposit risk never raises the price, because a one-off
+cost spread over more days only looks smaller per day (a dearer pick keeps the before-deposit price and says so).
+When the deposit or the chance to sell is unknown for any candidate, the ranking is the old one and says why.
+Example (synthetic: 5 units, cost 400c, learned deposit 100c a unit): before 1299c, after 999c (expected
+deposit cost 707c at 999c, 1500c at 1299c). On the real database no deposit is learned yet, so nothing changes.
+
+## Weekly patterns, missed deals, data health, undercut validation (new, read-only)
+
+New evidence pages; no existing number changes. Weekly patterns need 3+ weeks per bucket and beat a shuffle test
+(p <= 0.01) after the AH cut; with 14 days of history they say "not enough weeks". Missed deals are estimates at
+the prices then, with lifetimes as upper bounds at snapshot resolution. The undercut model stays off until the
+validation's decision rule is met on your realised postings (docs/UNDERCUT_VALIDATION.md).
+
 ## Scorecard replay scored the data repo's Blizzard days as an unknown source
 
 `price_daily` rows filled from the data repo carry the source `repo:blizzard_api` (sources/hub.REPO_SOURCE).

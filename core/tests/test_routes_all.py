@@ -228,6 +228,16 @@ CASES = [
      lambda r, e: r["horizon_days"] == 3 and set(r) >= {"replay", "realised", "calibration"}
      and [b["bucket"] for b in r["realised"]["buckets"]] == ["High", "Medium", "Low"]
      and r["calibration"]["enabled"] is False),
+    ("GET", "/api/patterns", M, None, 200, lambda r, e: r["status"] in ("ok", "no_pattern", "not_enough_weeks")),
+    ("GET", "/api/patterns", {**M, "block": 5}, None, 400, None),
+    ("GET", "/api/items/9000001/weekly", M, None, 200, lambda r, e: "day_of_week" in r),
+    ("GET", "/api/missed-deals", {**M, "days": 3}, None, 200, lambda r, e: "strategies" in r),
+    ("GET", "/api/alts", None, None, 200, lambda r, e: "available" in r),
+    ("GET", "/api/alts", {"kinds": "nonsense"}, None, 400, None),
+    ("GET", "/api/session-plan", {**M, "minutes": 30}, None, 200, lambda r, e: "steps" in r),
+    ("GET", "/api/session-plan", {**M, "minutes": 0}, None, 400, None),
+    ("GET", "/api/data/health", None, None, 200, lambda r, e: "houses" in r and "pipeline" in r),
+    ("GET", "/api/undercut/validation", M, None, 200, lambda r, e: r["model_switched_on"] is False),
     ("GET", "/api/craft-plan", {}, None, 200, None),
     ("GET", "/api/craft-tracker", {}, None, 200, None),
     ("GET", "/api/flip-tracker", {}, None, 200, None),

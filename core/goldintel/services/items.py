@@ -262,20 +262,31 @@ class ItemsMixin(ServicesPart):
             cost, cost_source = self._post_cost(iid, held)
             # undercut=None on purpose: the undercut model (market/selling.undercut_rate, EC-04) is opt-in and not
             # yet validated against real days to sell; the card keeps the fixed-queue days and its caveat says so.
-            out = best_post_price(ls, max(1, int(held or 0)), rate, cut_rate(self.house_type(market_id)),
+            units = max(1, int(held or 0))
+            # 0.25.0: each candidate price is ranked after its OWN expected deposit cost (its units ahead change
+            # its chance to sell per listing); one DepositRisk serves every candidate and the deposit card.
+            dr = None
+            try:
+                from ._common import _deposit_risk
+                dr = _deposit_risk(self.repo, self.clock())
+            except Exception as exc:  # noqa: BLE001 - no deposit model: ranked before the deposit, said
+                log.warning("post price: deposit model unavailable: %s", exc)
+            dcost = (lambda ahead: dr.assess(market_id, int(iid), units, a.demand, int(ahead))) if dr else None
+            out = best_post_price(ls, units, rate, cut_rate(self.house_type(market_id)),
                                   cost=cost, market_value=a.hist_median_30d or a.market_value,
                                   share=demand_share(a.demand), share_basis=(a.demand or {}).get("share_basis"),
-                                  undercut=None)
+                                  undercut=None, deposit_cost=dcost)
             if out:
-                out["units"] = max(1, int(held or 0))
+                out["units"] = units
                 out["cost_source"] = cost_source
                 out["timing"] = self._post_timing(market_id, item_key)
-                out["deposit"] = self._post_deposit(market_id, iid, out["units"], a.demand, out.get("best"))
+                out["deposit"] = self._post_deposit(market_id, iid, out["units"], a.demand, out.get("best"), dr=dr)
             return out
         except Exception:  # noqa: BLE001 - an extra card; the page goes without it
             return None
 
-    def _post_deposit(self, market_id: str, item_id: int, units: int, demand: dict | None, best: dict | None) -> dict:
+    def _post_deposit(self, market_id: str, item_id: int, units: int, demand: dict | None, best: dict | None,
+                      dr=None) -> dict:
         """The deposit for posting `units` at the posting rules' listing length (0.24.1), and the expected deposit
         cost the best price carries. best_post_price leaves the deposit out entirely (its profit is (price x (1 - cut)
         - cost) x units), so nothing is counted twice. The deposit itself comes back on a sale: what a post costs is
@@ -284,13 +295,19 @@ class ItemsMixin(ServicesPart):
         Crafting and the Desk take off their profit. It is subtracted from the best price's profit / revenue in new
         keys (`profit_after_deposit`, `revenue_after_deposit` and their `..._per_day_after_deposit`); `profit`, `revenue`
         and every candidate stay before it.
+        0.25.0: best_post_price now sets those keys itself on EVERY candidate (each with its own expected deposit
+        cost) and ranks on them; when `best` already carries them they are left as they are (never subtracted twice)
+        and `expected_cost` here is the same assess for the best price's units ahead, so the card and the best row
+        agree. Called without them (deposit ranking fell back, or called alone) it subtracts for the best price
+        only, as in 0.24.1.
         -> {"amount" (copper or None), "basis": "learned" | "mail" | "estimate" | None, "label", "duration",
             "expected_cost" (None when not estimable, never 0 for unknown), "expected_cost_basis", ...}"""
         basis_of = {"learned": "learned", "mail": "mail", "estimated": "estimate"}
         try:
             from ._common import _deposit_risk
             ahead = int((best or {}).get("units_ahead") or 0)
-            r = _deposit_risk(self.repo, self.clock()).assess(market_id, int(item_id), int(units), demand, ahead)
+            r = (dr or _deposit_risk(self.repo, self.clock())).assess(market_id, int(item_id), int(units), demand,
+                                                                      ahead)
         except Exception as exc:  # noqa: BLE001 - the deposit is an extra line: unknown, said
             log.warning("post price: deposit unreadable: %s", exc)
             return {"amount": None, "basis": None, "label": "deposit could not be read", "expected_cost": None,
@@ -304,7 +321,11 @@ class ItemsMixin(ServicesPart):
                "max_expires": r.get("max_expires"), "estimate": True}
         if r.get("deposit_estimated"):
             out["fit"] = r.get("deposit_fit")
-        if best and out["expected_cost"] is not None:
+        if best and out["expected_cost"] is not None and best.get("deposit_expected_cost") is not None:
+            # ranked after the deposit (best_post_price): the keys are already there, for this same cost
+            out["note"] = ("each price was ranked after its own expected deposit cost (more units listed below a "
+                           "price means more expiries before it sells)")
+        elif best and out["expected_cost"] is not None:
             c = int(out["expected_cost"])
             days = max(float(best.get("days") or 0), 0.25)          # the same floor as best_post_price's per day
             if best.get("profit") is not None:
