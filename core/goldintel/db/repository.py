@@ -505,6 +505,10 @@ class SQLiteRepository(AppRepoMixin):
         # Cache identity: the file for on-disk databases (shared by all threads), unique for in-memory ones.
         self.cache_id = self.path if self.path != ":memory:" else f"mem:{next(_MEM_IDS)}"
         new_file = self.path != ":memory:" and not self.path.startswith("file:") and not os.path.exists(self.path)
+        if new_file and os.path.basename(self.path).startswith("-"):
+            # A command-line flag passed where a database path was expected (`... --help`) would
+            # otherwise create a database file named after the flag (one was committed by accident).
+            raise ValueError(f"refusing to create a database named like a command-line option: {self.path!r}")
         # TimedConnection: every statement is timed for the slow-query log (db/health.py)
         self.conn = sqlite3.connect(str(path), timeout=60, factory=TimedConnection)
         if new_file:
