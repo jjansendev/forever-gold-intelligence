@@ -17,9 +17,14 @@ impossible (its two writers, `sources/community.py` and `companion/importer.py`,
 20 `action_time` (STRICT: the times of your own posts, buys, mail takes, AH visits and craft batches, for the time model;
 `docs/TIME_MODEL.md`); 21 `trade_prediction.conf` (REAL) + `conf_basis` (TEXT), both nullable: the confidence a cart
 line carried when its prediction was recorded and where it came from, NULL when the line carried none (never 0), for the
-confidence calibration (`services/calibration.py`, `docs/CONFIDENCE_CALIBRATION.md`). Steps 12–17, 19, 20 and 21
+confidence calibration (`services/calibration.py`, `docs/CONFIDENCE_CALIBRATION.md`); 22 `external_sales` (STRICT, with
+`ix_external_sales_item (item_key, day)`): third-party auction sales figures (TradeSkillMaster's, via Umbral Market per
+house and TSM's region file), opt-in and empty until a source is turned on, one row per source, scope, area, item and UTC
+day, integer copper, NULL for a missing figure, kept 35 days, never published (`docs/EXTERNAL_SALES.md`). Steps 12–17, 19,
+20, 21 and 22
 only add tables, columns and indexes (`ADDITIVE_STEPS`: they go ahead without a backup); every other step, 18 included, waits for
-the pre-migration backup (or your explicit choice to go on without one, GB-093). Rolling 21 back: `ALTER TABLE trade_prediction DROP COLUMN conf; ALTER TABLE trade_prediction DROP COLUMN conf_basis;`
+the pre-migration backup (or your explicit choice to go on without one, GB-093). Rolling 22 back: `DROP INDEX ix_external_sales_item; DROP TABLE external_sales;`
+(older versions never read it; their settings `external_sales.*`, `tsm.realm_slug`, `demand.external`, `xsales.*` are ignored). Rolling 21 back: `ALTER TABLE trade_prediction DROP COLUMN conf; ALTER TABLE trade_prediction DROP COLUMN conf_basis;`
 (SQLite 3.35+; older versions name their columns on insert and never read these). Rolling 20 back: `DROP TABLE action_time;` (older versions never read it). Rolling 17 back: `DROP INDEX
 ix_mail_market_time; DROP TABLE db_slow_query;` (nothing reads them in older versions). Rolling 18 back: `DROP INDEX
 ux_loot_entry;` (the removed repeats are in the pre-migration backup; they were copies of the kept row's key with older

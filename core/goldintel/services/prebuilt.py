@@ -43,7 +43,7 @@ LOCAL = threading.local()           # LOCAL.off: this thread builds from the dat
 _VOLATILE = ("addon_data", "autowatch", "last_", "db.", "sv_", "own_sync.", "hub.", "app_update", "alerts.",
              "guides.", "backup.", "ingest_log.", "advisor.", "cart", "craft_plan", "route.", "remote", "rollup_pending",
              "raw.changed_at", "own_auction.seen", "inventory.seen", "attribution.", "prebuild.",
-             "visits.")   # visits.dashboard: when you looked (services/missed.record_visit), not an input
+             "visits.", "xsales.")   # xsales.: third-party sales download status (sources/external_sales.py); visits.dashboard: when you looked (services/missed.record_visit), not an input
 # The tables your own data (addon imports, the dashboard, the shared feeds) lives in: their row count and highest
 # rowid are part of the stamp. Price data (observations, daily prices, demand) is covered by data_key.
 _COUNTED = ("character", "character_profession", "character_recipe", "recipe", "recipe_reagent", "recipe_output",
@@ -52,7 +52,7 @@ _COUNTED = ("character", "character_profession", "character_recipe", "recipe", "
             "gold_transaction", "farming_session", "price_alert", "market", "market_alias", "trainer_service",
             "action_time", "signal_tag", "demand_calibration", "recipe_catalog", "profession", "content_event",
             "loot_table_entry", "auction_mail", "community_scan")
-_ROWID_ONLY = ("item", "catalog_item", "community_sales", "deal_alert", "external_daily")   # big: newest rowid only
+_ROWID_ONLY = ("item", "catalog_item", "community_sales", "deal_alert", "external_daily", "external_sales")   # big: newest rowid only
 _STAMP_SQL: dict[str, str] = {}      # per database file: the statement (tables that exist there)
 
 

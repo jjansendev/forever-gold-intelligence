@@ -211,6 +211,9 @@ class App:
         r("GET", r"/api/shared-sales", self.shared_sales_status)
         r("GET", r"/api/shared-sales/preview", self.shared_sales_preview)
         r("GET", r"/api/shared-sales/items", self.shared_sales_items)
+        r("GET", r"/api/external-sales/status", self.external_sales_status)
+        r("GET", r"/api/external-sales/item/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", self.external_sales_item)
+        r("GET", r"/api/external-sales/check", self.external_sales_check)
         r("GET", r"/api/calibration", lambda s, q, b: s.calibration())
         r("POST", r"/api/calibration/refresh", lambda s, q, b: s.refresh_calibration())
         r("GET", r"/api/item-sales", lambda s, q, b: s.item_sales(self.market(s, q, True), _item_key(q), _int(q, "days", 30) or 30))
@@ -1363,7 +1366,11 @@ class App:
                 "opp.objective": ("gold_per_day", "capital", "time", None),
                 "opp.max_trade_share": None, "opp.max_days": None, "opp.min_conf": None,
                 # confidence calibration from your own trades (services/calibration.py); None/False = off
-                "opp.calibrate": (True, False, None)}
+                "opp.calibrate": (True, False, None),
+                # third-party sales (sources/external_sales.py, docs/EXTERNAL_SALES.md): each source off by default;
+                # demand.external None/True = use them as evidence once a source is on; tsm.realm_slug "" = region only
+                "external_sales.umbral": (True, False), "external_sales.tsm": (True, False),
+                "tsm.realm_slug": None, "demand.external": (True, False, None)}
     # GB-160: default_market (read by every page without ?market=) and markets.per_realm (read by the
     # importer and the data file) have no dashboard control on purpose: the market picker remembers your
     # choice per browser, and per-realm filing waits for in-client check C-22. Both are API-only.
@@ -1407,6 +1414,12 @@ class App:
                 lo, hi = {"opp.max_trade_share": (0.0001, 1), "opp.max_days": (0.01, 365), "opp.min_conf": (0, 1)}[k]
                 if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
                     raise ApiError(400, f"{k} must be a number {lo}-{hi}")
+            if k == "tsm.realm_slug":
+                from ..sources.external_sales import valid_slug
+                v = "" if v is None else (v.strip().lower() if isinstance(v, str) else v)
+                if not valid_slug(v):
+                    raise ApiError(400, "tsm.realm_slug must be TSM's realm slug (lower-case letters, digits and "
+                                        "dashes, up to 64) or empty for the region file only")
             if k == "de.min_n" and v is not None:
                 from ..disenchanting.rates import MIN_N_RANGE
                 if isinstance(v, bool) or not isinstance(v, int) or not MIN_N_RANGE[0] <= v <= MIN_N_RANGE[1]:
@@ -1430,6 +1443,9 @@ class App:
             from ..companion.datafile import GAME_SETTINGS
             if any(k in GAME_SETTINGS for k in clean):
                 self._game_file_soon()
+            if any(k.startswith(("external_sales.", "tsm.")) and clean[k] for k in clean) \
+                    and App.external_sales_worker is not None:
+                App.external_sales_worker.trigger()      # a source turned on: download now, on the worker's thread
         return self.get_settings(s, q, b)
 
     def _user_write(self, s, fn, what: str):
@@ -1567,6 +1583,7 @@ class App:
     backfill_worker = None
     everloot_worker = None
     shared_sales_worker: Any = None
+    external_sales_worker: Any = None
     hub_worker = None
     datafile_worker = None
     maintenance_worker = None
@@ -2408,6 +2425,25 @@ class App:
     def shared_sales_status(self, s, q, b):
         from ..sources import shared_sales as ss
         return {**ss.status(s.repo), "running": App.shared_sales_worker is not None}
+
+    def external_sales_status(self, s, q, b):
+        """Third-party sales (sources/external_sales.status): per source enabled, last fetch, rows, failures, the
+        terms and the credits to show. Read-only; no network request."""
+        from ..sources import external_sales as xs
+        return {**xs.status(s.repo, s.clock()), "running": App.external_sales_worker is not None}
+
+    def external_sales_item(self, s, q, b, key):
+        """One item at a house: Umbral (house) and TSM (region) figures with their stored days, and Gold Intel's own
+        estimate side by side (sources/external_sales_view.item_view). Carries `credits`."""
+        from ..sources import external_sales_view as xv
+        k = _item_key({"item": key}, "key")
+        return xv.item_view(s.repo, self.market(s, q, True), k, s.clock())
+
+    def external_sales_check(self, s, q, b):
+        """Is the listing-removal inference biased? Own estimate vs TSM's per-house sold per day across items
+        (sources/external_sales_view.check)."""
+        from ..sources import external_sales_view as xv
+        return xv.check(s.repo, self.market(s, q, True), s.clock())
 
     def shared_sales_items(self, s, q, b):
         """The Shared Sales page: other players' pooled sales at one house (sources/shared_sales.items_view)."""

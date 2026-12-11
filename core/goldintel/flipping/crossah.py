@@ -76,7 +76,8 @@ class CrossFlip:
 SUSPECT_ROI = 3.0
 DEMAND_LABELS = {"lifecycle_v2": "Blizzard snapshots: bought-out units and listings gone before they could expire",
                  "removed_early_upper_bound": "Blizzard API: listings removed early (sold or cancelled)",
-                 "scan_churn_upper_bound": "your scans: listings gone between scans (sold, cancelled or relisted)"}
+                 "scan_churn_upper_bound": "your scans: listings gone between scans (sold, cancelled or relisted)",
+                 "external_house": "external: TSM via Umbral (house): sales TSM users recorded at this house"}
 
 
 def demand_marker(a: ItemAnalysis, units: int | None = None, cheaper: int = 0, undercut: dict | None = None) -> dict:

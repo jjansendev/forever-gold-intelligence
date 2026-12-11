@@ -1,3 +1,31 @@
+# 0.26.0
+
+## Third-party sales figures (TSM via Umbral Market, TSM region file): opt-in, off by default
+
+Nothing changes unless you turn a source on (`external_sales.umbral`, `external_sales.tsm`; both off by default):
+no request is made, no table is read, every number, label and ranking is what it was (the golden board and the demand
+tests run with the sources off; `test_default_off_makes_no_request_and_changes_no_number`). With a source on and
+`demand.external` not off (its default), these change, all labelled (docs/EXTERNAL_SALES.md):
+
+- **Demand, own estimate missing or poor, per-house figure present:** the rate becomes TSM's per-house sold per day
+  (`method` `external_house`, label poor, assumed 0.5x-2x range, never below the sales seen for certain). Before /
+  after (synthetic): 2 h of snapshots, 4.0 a day (0.6-21.1), sizing 0.6 → 3.0 a day (1.5-6.0), sizing 1.5. An item
+  with no snapshot pair now has an estimate (2.0 a day, 1.0-4.0) where it had none: such items can now appear in
+  lists that need a sales rate, with the poor label and the `external_house` caveat.
+- **Demand, own estimate good or rough:** TSM's per-house figure is a weak prior worth 6 h of snapshots. A week of
+  hourly snapshots: 19.8 (17.2-22.6) → 19.1 (16.6-21.8) against a figure of 6; 14 h of snapshots: 17.6 (11.2-26.8) →
+  13.1 (8.4-19.8) against 2. Labels do not change. Sizing, days to sell, sell-through and the profit a day built on
+  them move with the new low end / middle.
+- **Region figures** change no number: an estimate 5x or more away from TSM's region sold per day gets the caveat
+  `external_disagrees`.
+- **Sell-through / expected deposit cost:** where demand is unknown (no formula possible) and you have under 10 own
+  auctions of the item with an outcome, TSM's region sale rate is the chance to sell per listing (`external_region`):
+  "not estimated" → e.g. p 0.5, 87.5% sold over 3 listings. Next to a formula result it is only attached
+  (`p_external`). Your own measured sell-through always wins.
+- Your own measured sales stay authoritative (the shared-sales floor is applied after the external layer).
+- Not changed: the impact model's fast ranking (`rates_market`), the in-game data file (Gold Intel's own estimates
+  only), prices and market values.
+
 # 0.25.0
 
 ## Post price ranked after each price's own expected deposit loss

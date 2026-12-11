@@ -23,7 +23,11 @@ time costs nothing, and one that needs relisting costs a deposit per expiry. Her
                   T = listing length in days, C = units listed cheaper than you, share = your share of
                   sales (demand.share: measured, else assumed from the competing listings, 25% at most);
                   your sales X ~ Poisson(lambda), and
-                  p = E[min(Q, X)] / Q for the Q units you list. Unknown demand: not estimated.
+                  p = E[min(Q, X)] / Q for the Q units you list. Unknown demand: not estimated, unless
+                external (opt-in, sources/external_sales.py, demand.external on): TSM's REGION sale rate (the share
+                  of TSM users' auctions of the item that sold, across the region) is p, labelled "external_region".
+                  It is also attached beside a formula p (`p_external`) without changing it. Never used once your
+                  own auctions measure p.
   expiries    each unit sells on a given listing with chance p, and you stop relisting after R expiries in
               a row (posting rules' max_expires, default 3): E = sum_{k=1..R} (1-p)^k  (= (1-p)/p when
               R is unlimited, and never more than R).
@@ -173,6 +177,23 @@ class DepositRisk:
         self._vendor: dict = {}
         self._dtab: dict | None = None
         self._fit: dict | None = None
+        self._ext: dict = {}
+
+    def external_sale_rate(self, market_id: str | None, item_id: int) -> dict | None:
+        """TSM's REGION sale rate for the item (sources/external_sales.region_sale_rate), only while a source and
+        demand.external are on; None otherwise (nothing changes)."""
+        if not market_id:
+            return None
+        k = (market_id, item_id)
+        if k not in self._ext:
+            try:
+                from ..sources import external_read as xs
+                self._ext[k] = (xs.region_sale_rate(self.repo, market_id, str(item_id), self.now)
+                                if xs.config(self.repo)["demand"] else None)
+            except Exception as exc:  # noqa: BLE001 - evidence must never break a page: none
+                log.debug("expiry: external sale rate unreadable: %s", exc)
+                self._ext[k] = None
+        return self._ext[k]
 
     def durations(self) -> dict:
         """The duration table (codes <-> hours, with its source), once per request."""
@@ -302,6 +323,14 @@ class DepositRisk:
                              f"measured from {MIN_OUTCOMES})"}
         from .demand import share, sizing
         v = sizing(demand)
+        ext = self.external_sale_rate(market_id, item_id)
+        if v is None and ext is not None:
+            sr = ext["sale_rate"]
+            return {"p": round(sr, 4), "source": "external_region", "n": s + e, "external": ext,
+                    "basis": (f"external: {sr:.0%} of TSM users' auctions of it sell, across the region "
+                              f"({ext['source_label']}; region, not this house, not your price; demand unknown here)"
+                              + (f" ({s + e} of your auctions with an outcome; {MIN_OUTCOMES} needed to use them)"
+                                 if s + e else ""))}
         if v is None:
             return {"p": None, "source": None, "n": s + e,
                     "basis": "demand unknown: chance of selling not estimated"
@@ -314,6 +343,7 @@ class DepositRisk:
         lam = sh * max(0.0, v * t - max(0, cheaper))
         p = expected_sold_fraction(lam, max(1, int(math.ceil(units))))
         return {"p": round(p, 4), "source": "formula", "n": s + e, "lambda": round(lam, 3),
+                **({"p_external": ext} if ext is not None else {}),
                 "basis": (f"formula: ~{v:g} sold/day (low end) x {t:.3g} day listing "
                           f"({duration_h} h, {tab['source']}), {max(0, cheaper)} listed cheaper, "
                           f"your share {_share_words(sh, demand)} -> ~{lam:.2g} buyers for your {units} -> p {p:.0%}"
@@ -363,6 +393,17 @@ class DepositRisk:
         if v is None:
             v = sizing(demand)
         if v is None:
+            ext = self.external_sale_rate(market_id, item_id)
+            if ext is not None:
+                sr = ext["sale_rate"]
+                f = sold_share_relists(sr, listings)
+                return {"fraction": round(f, 4), "source": "external_region", "horizon_days": round(h, 3),
+                        "external": ext,
+                        "basis": (f"external: {sr:.0%} of TSM users' auctions of it sell across the region "
+                                  f"({ext['source_label']}; region, not this house or your price): 1-(1-p)^{listings:.3g}"
+                                  f" = {f:.0%} of units sell over {listings:.3g} listing(s) of {tab['hours'][code]} h "
+                                  f"({tab['source']}); {cap_note}; demand here unknown")}
+        if v is None:
             return {"fraction": None, "source": None, "horizon_days": round(h, 3),
                     "basis": "demand unknown: sell-through not estimated (profit assumes every unit sells: theoretical)"}
         sh = share(demand)
@@ -392,6 +433,7 @@ class DepositRisk:
                "deposit": dep, "deposit_source": dinfo["source"], "deposit_basis": dinfo["label"],
                **({"deposit_estimated": True, "deposit_fit": dinfo.get("fit")} if dinfo["source"] == "estimated" else {}),
                "p": ps["p"], "p_source": ps["source"], "p_basis": ps["basis"], "max_expires": cap,
+               **({"p_external": ps["p_external"]} if ps.get("p_external") else {}),
                "units": units, "cheaper": max(0, cheaper), "estimate": True, "formula": FORMULA}
         if dep is None or ps["p"] is None:
             why = dinfo["label"] if dep is None else ps["basis"]

@@ -1061,3 +1061,30 @@ CREATE TABLE IF NOT EXISTS action_time (
     ref          INTEGER,             -- craft: the recipe (spell) id; NULL otherwise
     PRIMARY KEY (character_id, action, started_at)
 ) STRICT;
+
+-- Third-party AUCTION SALES figures (sources/external_sales.py, docs/EXTERNAL_SALES.md; migration 22), opt-in and
+-- off by default. TradeSkillMaster's measured sales (from its users' recorded sales), read from Umbral Market (per
+-- Blizzard house: source 'umbral') and from TSM's public region file (source 'tsm'). One row per source, scope,
+-- area, item and UTC day of the source's own update (the newest fetch of a day replaces the earlier one).
+--   scope  'house' (area = Blizzard house alias 'us:house:113': survives a house mapping merge),
+--          'region' (area = 'us' | 'eu'), 'realm' (area = 'us:realm:<slug>', TSM realm file)
+--   umbral rows: sold_per_day is TSM's figure for THAT house; sale_rate and avg_sale_copper are TSM REGION values;
+--                market_value is Umbral's market value at the house (mkt); historical is NULL (not published).
+-- NEVER published: not uploaded to the shared-sales collector, not written to the data repo, not in the addon
+-- data file (tests/test_external_sales.py guards it). Copper is integer; a missing figure is NULL, never 0.
+CREATE TABLE IF NOT EXISTS external_sales (
+    source            TEXT NOT NULL CHECK (source IN ('umbral','tsm')),
+    scope             TEXT NOT NULL CHECK (scope IN ('house','region','realm')),
+    area              TEXT NOT NULL,
+    item_key          TEXT NOT NULL,
+    day               INTEGER NOT NULL,          -- UTC epoch day of source_updated_at
+    sold_per_day      REAL,                      -- units a day (TSM soldPerDay)
+    sale_rate         REAL,                      -- 0..1: share of auctions that sold (TSM saleRate)
+    avg_sale_copper   INTEGER,                   -- average sale price per unit, copper
+    market_value      INTEGER,                   -- copper per unit
+    historical        INTEGER,                   -- copper per unit (TSM historical; NULL for umbral)
+    source_updated_at INTEGER NOT NULL,          -- ms: when the source says the figures were computed
+    fetched_at        INTEGER NOT NULL,          -- ms: when this app downloaded them
+    PRIMARY KEY (source, scope, area, item_key, day)
+) STRICT;
+CREATE INDEX IF NOT EXISTS ix_external_sales_item ON external_sales (item_key, day);

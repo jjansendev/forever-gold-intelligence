@@ -28,6 +28,7 @@ WORKER_SWITCHES = {
     "GOLDINTEL_QUESTDB": "QuestieDB quest data",
     "GOLDINTEL_HUB_WORKER": "shared data repo",
     "GOLDINTEL_SHARED_SALES": "shared sales (hourly upload if you share, download of pooled sales)",
+    "GOLDINTEL_EXTERNAL_SALES": "third-party sales downloads (Umbral Market / TSM; each also needs its Settings switch, off by default)",
     "GOLDINTEL_ADDON_DATA": "in-game data file",
     "GOLDINTEL_AHFYI_BACKFILL": "auctionhouse.fyi history backfill",
     "GOLDINTEL_GIT_UPDATES": "app updates (Mac git checkout)",

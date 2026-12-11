@@ -313,6 +313,8 @@ def _tail_prune_rows(repo: SQLiteRepository, today: int) -> None:
                       (today - 35,))
     repo.conn.execute("DELETE FROM demand2_daily WHERE day < ?", (today - 30,))
     repo.conn.execute("DELETE FROM supply_flow_daily WHERE day < ?", (today - 30,))      # market/flow.py
+    from .sources.external_sales import prune as prune_external
+    prune_external(repo, today)                                                          # sources/external_sales.py
     try:
         from .market.hours import prune as prune_hours
         prune_hours(repo, today)                                                         # market/hours.py

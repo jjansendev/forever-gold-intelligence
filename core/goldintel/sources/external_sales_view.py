@@ -1,0 +1,171 @@
+"""Third-party sales next to Gold Intel's own demand estimates (API payloads): one item's figures with both
+estimates side by side (item_view) and the per-house bias check (check). docs/EXTERNAL_SALES.md. Kept apart from
+sources/external_sales.py (downloads) and sources/external_read.py (the read side market/demand.py uses), because
+these read demand estimates: importing market/demand.py there would close an import cycle."""
+from __future__ import annotations
+
+import math
+
+from ..db.repository import SQLiteRepository, now_ms
+from .external_read import (_COLS, MAX_AGE_DAYS, config, credits_for, figures, house_area, market_house,
+                            market_region, realm_area)
+from .external_sales import KEEP_DAYS, item_link
+
+
+def item_view(repo: SQLiteRepository, market_id: str, item_key: str, now: int | None = None) -> dict:
+    """Both sources for one item at a house, with Gold Intel's own estimate side by side (own = external OFF), every
+    stored day of the last KEEP_DAYS days (for the trend), and credits."""
+    from ..market import demand as dm
+    now = now or now_ms()
+    key = str(item_key)
+    cfg = config(repo)
+    h = market_house(repo, market_id)
+    region = h[0] if h else market_region(repo, market_id)
+    hist: dict[str, list] = {}
+    if cfg["any"] and "|" not in key:
+        areas = []
+        if h:
+            areas.append(("umbral", "house", house_area(*h)))
+        if region:
+            areas.append(("tsm", "region", region))
+            if cfg["slug"]:
+                areas.append(("tsm", "realm", realm_area(region, cfg["slug"])))
+        for src, sc, area in areas:
+            if not cfg[src]:
+                continue
+            try:
+                rows = repo.query(f"SELECT {_COLS} FROM external_sales WHERE source=? AND scope=? AND area=? "
+                                  "AND item_key=? AND day>=? ORDER BY day", (src, sc, area, key, now // 86_400_000 - KEEP_DAYS))
+            except Exception:  # noqa: BLE001
+                rows = []
+            hist[f"{src}:{sc}"] = [{"day": r["day"], "sold_per_day": r["sold_per_day"], "sale_rate": r["sale_rate"],
+                                    "avg_sale": r["avg_sale_copper"], "market_value": r["market_value"],
+                                    "historical": r["historical"], "updated_at": r["source_updated_at"]} for r in rows]
+    figs = figures(repo, market_id, [key], now).get(key) or {}
+    own = dm.estimate(repo, market_id, key, now, external=False)
+    used = dm.estimate(repo, market_id, key, now) if cfg["demand"] else own
+    srcs = sorted({s.split(":")[0] for s, v in hist.items() if v})
+    try:
+        iid = int(key.split("|")[0])
+    except ValueError:
+        iid = None
+    return {"market_id": market_id, "item_key": key, "enabled": {"umbral": cfg["umbral"], "tsm": cfg["tsm"]},
+            "house": figs.get("house"), "region": figs.get("region"), "history": hist,
+            "house_ref": house_area(*h) if h else None, "region_ref": region,
+            "variant": "|" in key,
+            "own_estimate": _own_brief(own), "estimate_in_use": _own_brief(used),
+            "external_in_use": bool(cfg["demand"] and used is not None and used.get("external_use")),
+            "umbral_item_url": item_link(repo, iid) if iid and cfg["umbral"] else None,
+            "credits": credits_for(srcs or [s for s in ("umbral", "tsm") if cfg[s] and figs.get("house" if s == "umbral" else "region")]),
+            "note": ("TSM's sold per day comes from TSM users' recorded sales: a sample of the market, not a census. "
+                     "Gold Intel's own figure is inferred from listings that disappeared (sales, cancels and expiries "
+                     "can't be told apart).")}
+
+
+def _own_brief(d: dict | None) -> dict | None:
+    if not d:
+        return None
+    return {k: d.get(k) for k in ("units_per_day", "lo80", "hi80", "sizing_per_day", "label", "trust", "prior_only",
+                                  "method", "basis", "external_use", "before_external", "external_check")}
+
+
+def _spearman(xs: list[float], ys: list[float]) -> float | None:
+    n = len(xs)
+    if n < 3:
+        return None
+
+    def ranks(v: list[float]) -> list[float]:
+        order = sorted(range(n), key=lambda i: v[i])
+        r = [0.0] * n
+        i = 0
+        while i < n:
+            j = i
+            while j + 1 < n and v[order[j + 1]] == v[order[i]]:
+                j += 1
+            for k in range(i, j + 1):
+                r[order[k]] = (i + j) / 2 + 1
+            i = j + 1
+        return r
+    rx, ry = ranks(xs), ranks(ys)
+    mx, my = sum(rx) / n, sum(ry) / n
+    cov = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
+    vx = sum((a - mx) ** 2 for a in rx)
+    vy = sum((b - my) ** 2 for b in ry)
+    return round(cov / math.sqrt(vx * vy), 3) if vx > 0 and vy > 0 else None
+
+
+def _ratio_stats(pairs: list[tuple[float, float]]) -> dict:
+    """pairs (own, external), both > 0."""
+    from statistics import median
+    if not pairs:
+        return {"n": 0, "median_ratio": None, "p25_ratio": None, "p75_ratio": None, "spearman": None,
+                "share_over_2x": None, "share_under_half": None}
+    rs = sorted(o / e for o, e in pairs)
+    n = len(rs)
+    return {"n": n, "median_ratio": round(median(rs), 3), "p25_ratio": round(rs[int(0.25 * (n - 1))], 3),
+            "p75_ratio": round(rs[int(0.75 * (n - 1))], 3),
+            "spearman": _spearman([o for o, _ in pairs], [e for _, e in pairs]),
+            "share_over_2x": round(sum(1 for r in rs if r > 2) / n, 3),
+            "share_under_half": round(sum(1 for r in rs if r < 0.5) / n, 3)}
+
+
+def check(repo: SQLiteRepository, market_id: str, now: int | None = None) -> dict:
+    """Is Gold Intel's inferred "sold a day" biased? Per house: its OWN estimate (external evidence off) against
+    TSM's per-house sold_per_day (via Umbral) across the items that have both, overall and per trust label:
+    the median ratio own / external (1 = agree; above 1 = Gold Intel reads more sales), the 25-75% band, the rank
+    correlation (Spearman: do both order items the same way) and n. Items where either is 0, Gold Intel saw no sale
+    (prior only), or the item is a variant are left out and counted."""
+    from ..market import demand as dm
+    now = now or now_ms()
+    cfg = config(repo)
+    base = {"market_id": market_id, "checked_at": now, "credits": credits_for(["umbral"] if cfg["umbral"] else []),
+            "meaning": ("ratio = Gold Intel's own estimate / TSM's per-house sold per day. A median well above 1 means "
+                        "the listing-removal inference counts more 'sales' than TSM users record (cancels and relists "
+                        "read as sales, or TSM's sample misses non-TSM sellers); well below 1 means it misses sales "
+                        "(bought between snapshots). Spearman near 1: both rank items alike, so rankings are usable "
+                        "even when the level is off. TSM's figure is a sample, not the truth.")}
+    if not cfg["umbral"]:
+        return {**base, "state": "off", "why": "Umbral Market (per-house sales) is turned off in Settings"}
+    h = market_house(repo, market_id)
+    if not h:
+        return {**base, "state": "no_house", "why": "this market has no known Blizzard house id"}
+    ext = figures(repo, market_id, None, now)
+    ext = {k: f["house"] for k, f in ext.items() if f.get("house") and f["house"].get("sold_per_day") is not None}
+    if not ext:
+        return {**base, "state": "no_data", "why": "no per-house figures downloaded for this house in the last "
+                                                     f"{MAX_AGE_DAYS} days"}
+    own = dm.estimate_market(repo, market_id, now, keys=set(ext), external=False)
+    pairs: dict[str, list] = {"all": [], "good": [], "rough": [], "poor": []}
+    skipped = {"no_own_estimate": 0, "own_prior_only": 0, "external_zero": 0, "own_zero": 0}
+    worst: list[dict] = []
+    for k, f in ext.items():
+        d = own.get(k)
+        if d is None:
+            skipped["no_own_estimate"] += 1
+            continue
+        if d.get("prior_only"):
+            skipped["own_prior_only"] += 1
+            continue
+        e, o = f["sold_per_day"], d.get("units_per_day") or 0
+        if e <= 0:
+            skipped["external_zero"] += 1
+            continue
+        if o <= 0:
+            skipped["own_zero"] += 1
+            continue
+        pairs["all"].append((o, e))
+        lab = d.get("label_before_caveats") or d.get("label")
+        if lab in pairs:
+            pairs[lab].append((o, e))
+        worst.append({"item_key": k, "own": o, "external": e, "ratio": round(o / e, 2), "label": lab})
+    worst.sort(key=lambda w: -abs(math.log(w["ratio"])) if w["ratio"] > 0 else 0)
+    stats = {lab: _ratio_stats(p) for lab, p in pairs.items()}
+    a = stats["all"]
+    verdict = None
+    if a["n"] >= 30:
+        mr = a["median_ratio"]
+        verdict = ("Gold Intel reads MORE sales than TSM records" if mr > 1.5 else
+                   "Gold Intel reads FEWER sales than TSM records" if mr < 0.67 else "levels broadly agree")
+    return {**base, "state": "ok" if a["n"] else "no_overlap", "house_ref": house_area(*h),
+            "external_items": len(ext), "stats": stats, "skipped": skipped, "verdict": verdict,
+            "min_n_for_verdict": 30, "largest_gaps": worst[:20]}

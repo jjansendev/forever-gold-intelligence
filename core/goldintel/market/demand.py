@@ -64,6 +64,24 @@ CHURN_TURNOVER = 2.0
 CHURN_MIN_REPLACED = 0.5
 CHURN_MIN_GONE = 5           # removed whole auctions before the replaced share says anything
 LABEL_DOWN = {"good": "rough", "rough": "poor", "poor": "poor"}
+# Third-party sales figures (2026-12, sources/external_sales.py, docs/EXTERNAL_SALES.md), read-time and only while a
+# source is on and the setting demand.external is not off. TSM's sold_per_day counts sales TSM users recorded: a
+# sample (not a census) but sales, never cancels or expiries. How it enters an estimate:
+#   * per-HOUSE figure (Umbral) and Gold Intel's own estimate missing or labelled poor: the figure IS the rate
+#     (method "external_house", label poor), with an ASSUMED 80% range of EXTERNAL_RANGE x the figure (TSM publishes
+#     no range), never below the sales Gold Intel saw for certain (certain_per_day);
+#   * per-HOUSE figure and an own estimate labelled good / rough: a weak prior in the Gamma-Poisson filter, worth
+#     EXTERNAL_PRIOR_DAYS days of snapshot evidence at the external rate, added after the decay (as of today).
+#     0.25 day = 6 h: half of the least coverage a "rough" label needs (12 h in a week) and a sixth of a "good" one
+#     (36 h), so it can never outweigh Gold Intel's own evidence in an estimate that earned those labels; it moves a
+#     thinly covered estimate noticeably and a well covered one by a few percent (worked example in the doc);
+#   * REGION figures (TSM's region file) never set a house's rate: they only flag an estimate EXTERNAL_DISAGREE times
+#     above or below them (caveat external_disagrees).
+# Your own measured sales stay authoritative: the shared-sales floor is applied after this layer (it raises to what
+# sharing players certainly sold), and sell-through measured on your own auctions (expiry.py) is never replaced.
+EXTERNAL_PRIOR_DAYS = 0.25
+EXTERNAL_RANGE = (0.5, 2.0)
+EXTERNAL_DISAGREE = 5.0
 RELIST_PRICE_BAND = (0.7, 1.0)   # relist_evidence: a new listing at 70-100% of the old price, same quantity
 
 
@@ -325,8 +343,9 @@ def daily(repo: SQLiteRepository, market_id: str, item_key: str, day_from: int, 
 
 
 def estimate_market(repo: SQLiteRepository, market_id: str, now: int, days: int = 14,
-                    keys: set | None = None) -> dict[str, dict]:
-    """estimate() for every item of a house in one query (the in-game data file)."""
+                    keys: set | None = None, external: bool = True) -> dict[str, dict]:
+    """estimate() for every item of a house in one query (the in-game data file). external=False: Gold Intel's own
+    inference only, whatever the settings (the in-game data file, the external-sales check)."""
     today = epoch_day(now)
     by: dict[str, list] = {}
     for r in repo.query(f"""SELECT item_key, day, source, {', '.join(FIELDS)} FROM demand2_daily
@@ -334,8 +353,10 @@ def estimate_market(repo: SQLiteRepository, market_id: str, now: int, days: int 
         if keys is None or r["item_key"] in keys:
             by.setdefault(r["item_key"], []).append(r)
     cal = _calibration_info(repo)
-    est = {k: e for k, rows in by.items() if (e := _from_rows_cal(_best_per_day(rows), today, cal))}
-    return _finish(repo, market_id, est, today, days, cal)
+    ext = external and _external_on(repo)
+    est = {k: e for k, rows in by.items() if (e := _from_rows_cal(_best_per_day(rows), today, cal, ext))}
+    missing = None if keys is None else {str(k) for k in keys} - set(est)
+    return _finish(repo, market_id, est, today, days, cal, now=now, external=ext, missing=missing)
 
 
 def _best_per_day(rows) -> list[dict]:
@@ -487,12 +508,17 @@ def _gamma_q(a: float, z: float) -> float:
     return max(0.0, a * (1 - 1 / (9 * a) + z * math.sqrt(1 / (9 * a))) ** 3)
 
 
-def estimate(repo: SQLiteRepository, market_id: str, item_key: str, now: int, days: int = 14) -> dict | None:
+def estimate(repo: SQLiteRepository, market_id: str, item_key: str, now: int, days: int = 14,
+             external: bool = True) -> dict | None:
+    """external=False: Gold Intel's own inference only, whatever the external-sales settings."""
     today = epoch_day(now)
     cal = _calibration_info(repo)
-    d = _from_rows_cal(daily(repo, market_id, item_key, today - days, today), today, cal)
+    ext = external and _external_on(repo)
+    d = _from_rows_cal(daily(repo, market_id, item_key, today - days, today), today, cal, ext)
     if d is not None:
-        _finish(repo, market_id, {item_key: d}, today, days, cal)
+        _finish(repo, market_id, {item_key: d}, today, days, cal, now=now, external=ext)
+    elif ext:
+        d = _finish(repo, market_id, {}, today, days, cal, now=now, external=True, missing={str(item_key)}).get(str(item_key))
     return d
 
 
@@ -753,6 +779,9 @@ def annotate(d: dict | None) -> dict | None:
         add("unknown", d.get("caveat") or CAVEAT_TEXT["unknown"])
     elif method == "scan_churn_upper_bound":
         add("upper_bound")
+    elif method == "external_house":
+        add("external_house", d.get("caveat") or "TSM users' recorded sales at this house (via Umbral Market)")
+        _annotate_common(d, add)
     else:
         if d.get("prior_only"):
             add("prior_only")
@@ -770,16 +799,11 @@ def annotate(d: dict | None) -> dict | None:
         ch = d.get("churn") or {}
         if d.get("churn_suspect"):
             add("churn_suspect", ch.get("text") or "relisting suspected")
-        if d.get("shared_floor"):
-            sf = d["shared_floor"]
-            add("shared_floor", f"at least {sf['per_day']}/day: players who share their sales sold that much "
-                                f"({sf['days']} day(s))")
-        cal = d.get("calibration") or {}
-        if cal.get("note"):
-            add("calibration", cal["note"])
-        sb = d.get("share_basis") or {}
-        if sb and sb.get("source") != "yours":
-            add("share_assumed", f"your share of these sales is assumed ({sb.get('label')}), not measured")
+        eu = d.get("external_use") or {}
+        if eu.get("mode") == "prior":
+            add("external_prior", f"blended with TSM users' recorded sales at this house ({eu.get('rate'):g} a day, "
+                                  f"via Umbral Market) as a weak prior worth {EXTERNAL_PRIOR_DAYS * 24:g} h of snapshots")
+        _annotate_common(d, add)
     d["caveats"] = cav
     d["trust"] = d.get("label") or "unknown"
     lo, hi = d.get("lo80"), d.get("hi80")
@@ -789,6 +813,22 @@ def annotate(d: dict | None) -> dict | None:
     d["coverage_hours"] = cov.get("hours") if cov else (round(d["span_days"] * 24, 1) if d.get("span_days") else None)
     d.setdefault("calibrated", False)
     return d
+
+
+def _annotate_common(d: dict, add) -> None:
+    ec = d.get("external_check") or {}
+    if ec.get("flag"):
+        add("external_disagrees", ec.get("text"))
+    if d.get("shared_floor"):
+        sf = d["shared_floor"]
+        add("shared_floor", f"at least {sf['per_day']}/day: players who share their sales sold that much "
+                            f"({sf['days']} day(s))")
+    cal = d.get("calibration") or {}
+    if cal.get("note"):
+        add("calibration", cal["note"])
+    sb = d.get("share_basis") or {}
+    if sb and sb.get("source") != "yours":
+        add("share_assumed", f"your share of these sales is assumed ({sb.get('label')}), not measured")
 
 
 def _num(x: float) -> str:
@@ -808,6 +848,11 @@ def explain(d: dict | None) -> str:
     if d.get("method") == "scan_churn_upper_bound":
         return (f"at most about {_num(d['units_per_day'])} a day, {trust}: listings gone between your full scans "
                 "(sold, cancelled, expired or relisted)")
+    if d.get("method") == "external_house":
+        lo, hi = d.get("lo80"), d.get("hi80")
+        return (f"about {_num(d['units_per_day'])} a day from TSM users' recorded sales at this house (via Umbral "
+                f"Market; assumed range {_num(lo or 0)}-{_num(hi or 0)}), {trust}: Gold Intel's own estimate is "
+                + ("poor" if d.get("before_external") else "missing"))
     lo, hi = d.get("lo80"), d.get("hi80")
     rng = f" (80% range {_num(lo)}-{_num(hi)})" if lo is not None and hi is not None else ""
     if d.get("prior_only"):
@@ -826,6 +871,10 @@ def explain(d: dict | None) -> str:
         tail.append("includes cancellations")
     if d.get("calibrated"):
         tail.append("calibrated on your own auctions")
+    if (d.get("external_use") or {}).get("mode") == "prior":
+        tail.append("with TSM's per-house sales as a weak prior")
+    if "external_disagrees" in codes:
+        tail.append(f"{(d.get('external_check') or {}).get('ratio')}x TSM's region figure")
     return head + ", " + "; ".join(tail)
 
 
@@ -1081,9 +1130,17 @@ def _with_calibration(repo: SQLiteRepository, est: dict[str, dict], cal: dict) -
     return est
 
 
-def _finish(repo: SQLiteRepository, market_id: str, est: dict[str, dict], today: int, days: int, cal: dict) -> dict[str, dict]:
-    """The read-time layers, in order: shared-sales floor (raises), churn (lowers), share, calibration report,
-    then the confidence report over the result."""
+def _finish(repo: SQLiteRepository, market_id: str, est: dict[str, dict], today: int, days: int, cal: dict,
+            now: int | None = None, external: bool = False, missing: set | None = None) -> dict[str, dict]:
+    """The read-time layers, in order: third-party sales (only with `external`: attach, then use as labelled
+    evidence; `missing`: keys without an own estimate that may get one from a per-house figure, None = every item
+    with one), shared-sales floor (raises), churn (lowers), share, calibration report, then the confidence report
+    over the result."""
+    if external:
+        _with_external(repo, market_id, est, today, now if now is not None else today * DAY_MS + DAY_MS // 2, missing)
+    for d in est.values():
+        if d is not None:
+            d.pop("_post", None)
     _with_shared_floor(repo, market_id, est, today, days)
     _with_churn(repo, market_id, est, today, days)
     _with_share(repo, market_id, est, today)
@@ -1093,12 +1150,158 @@ def _finish(repo: SQLiteRepository, market_id: str, est: dict[str, dict], today:
     return est
 
 
-def _from_rows_cal(rows: list[dict], today: int, cal: dict) -> dict | None:
+def _from_rows_cal(rows: list[dict], today: int, cal: dict, keep_post: bool = False) -> dict | None:
     rows2 = _calibrate_rows(rows, cal)
     d = _from_rows(rows2, today)
     if d is not None and rows2 is not rows:
         d["_cal_days"] = sum(1 for r in rows2 if isinstance(r, dict) and r.get("_cal"))
+    if d is not None and keep_post:
+        # the posterior behind the numbers, for the external-sales prior (_with_external); popped in _finish
+        post = _posterior(rows2, today)
+        if post is not None:
+            prow, s_, a_, b_ = post
+            mean = s_ * a_ / b_
+            span_all = sum(r["span_ms"] for r in prow) / DAY_MS
+            hi_rate = sum(r["sales_hi"] for r in prow) / span_all if span_all else mean
+            hi_mid = max(mean, (mean + hi_rate) / 2)
+            d["_post"] = (s_, a_, b_, hi_mid / mean if mean > 0 else 1.0)
     return d
+
+
+# ── third-party sales (sources/external_sales.py) at read time ──────────────────────────────────────────────
+def _external_on(repo: SQLiteRepository) -> bool:
+    """A source is on (the layer attaches figures; it uses them as evidence only when demand.external is on too)."""
+    try:
+        from ..sources.external_read import config
+        return bool(config(repo)["any"])
+    except Exception:  # noqa: BLE001 - an older database / a stand-in repo: no third-party figures
+        return False
+
+
+def _external_brief(f: dict) -> dict:
+    figs = [x for x in (f.get("house"), f.get("region")) if x]
+    return {"figures": [{k: x.get(k) for k in ("source", "source_label", "scope", "sold_per_day", "sale_rate",
+                                                "avg_sale", "market_value", "age_h", "updated_at", "field_scope")}
+                        for x in figs],
+            "credits": f.get("credits") or []}
+
+
+def _external_only(hf: dict) -> dict:
+    """An estimate from TSM's per-house sold_per_day alone (no snapshot pair of the item here)."""
+    r = float(hf["sold_per_day"])
+    lo, hi = round(r * EXTERNAL_RANGE[0], 1), round(max(r * EXTERNAL_RANGE[1], r), 1)
+    d = {"units_per_day": round(r, 1), "lo80": lo, "hi80": hi, "prior_only": False, "mean_per_day": round(r, 1),
+         "sizing_per_day": lo, "certain_per_day": None, "turnover_per_day": None, "cancels_per_day": None,
+         "cleared_price": None, "label": "poor", "method": "external_house", "snapshots": 0, "span_days": 0.0,
+         "coverage": {"hours": 0.0, "pairs": 0, "rough_pairs": 0, "avg_gap_h": None, "max_gap_h": None},
+         "units_per_buy": None, "removed": {}, "range_ratio": round(hi / lo, 2) if lo > 0 else None,
+         "week_hours": 0.0, "sources": {"own_days": 0, "shared_days": 0},
+         "trust_why": ["no snapshot pairs of this item here: TSM users' recorded sales at this house stand in"]}
+    _external_use(d, hf, "substitute", None)
+    return d
+
+
+def _external_use(d: dict, hf: dict, mode: str, before: dict | None) -> None:
+    r = hf["sold_per_day"]
+    age = hf.get("age_h")
+    basis = "external: TSM via Umbral (house)"
+    d["external_use"] = {"mode": mode, "basis": basis, "source": hf.get("source"), "scope": "house", "rate": r,
+                         "age_h": age, "prior_days": EXTERNAL_PRIOR_DAYS if mode == "prior" else None,
+                         "range_assumed": list(EXTERNAL_RANGE) if mode == "substitute" else None}
+    if before is not None:
+        d["before_external"] = before
+    if mode == "substitute":
+        d["caveat"] = (f"{basis}: {r:g} sold a day recorded by TSM users at this house"
+                       + (f" ({age:.0f} h old)" if age is not None else "")
+                       + f"; Gold Intel's own estimate is {'poor' if before else 'missing'}; the 80% range is ASSUMED "
+                         f"({EXTERNAL_RANGE[0]:g}x-{EXTERNAL_RANGE[1]:g}x), not measured; TSM's figure is a sample of "
+                         "its users' sales, not every sale")
+
+
+def _with_external(repo: SQLiteRepository, market_id: str, est: dict[str, dict], today: int, now: int,
+                   missing: set | None) -> None:
+    """Attach TSM's figures (`external`) to every estimate that has one and, with demand.external on, use them (see
+    EXTERNAL_* above). Never raises: a failure leaves every number as it was."""
+    try:
+        from ..sources import external_read as xs
+        cfg = xs.config(repo)
+        if not cfg["any"]:
+            return
+        keys = [k for k, d in est.items() if d is not None]
+        figs = xs.figures(repo, market_id, None if missing is None else keys + sorted(missing), now)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("demand: external sales unreadable: %s", exc)
+        return
+    use = cfg["demand"]
+    for k, f in figs.items():
+        hf = f.get("house") if f.get("house") and f["house"].get("sold_per_day") is not None else None
+        d = est.get(k)
+        if d is None:
+            if use and hf is not None and (missing is None or k in missing):
+                est[k] = d = _external_only(hf)
+                d["external"] = _external_brief(f)
+            continue
+        d["external"] = _external_brief(f)
+        if not use:
+            continue
+        if hf is not None:
+            if d.get("label") == "poor" or d.get("units_per_day") is None:
+                _external_substitute(d, hf)
+            elif d.get("_post"):
+                _external_prior(d, hf)
+        rf = f.get("region")
+        if rf and rf.get("sold_per_day"):
+            _external_region_check(d, rf)
+
+
+_BEFORE_KEYS = ("units_per_day", "lo80", "hi80", "mean_per_day", "sizing_per_day", "label", "prior_only", "method",
+                "range_ratio")
+
+
+def _external_substitute(d: dict, hf: dict) -> None:
+    """Own estimate poor: TSM's per-house figure is the rate; never below the sales seen for certain."""
+    before = {k: d.get(k) for k in _BEFORE_KEYS}
+    r = float(hf["sold_per_day"])
+    certain = d.get("certain_per_day") or 0.0
+    mid = max(r, certain)
+    lo = max(round(r * EXTERNAL_RANGE[0], 1), round(certain, 1))
+    hi = round(max(r * EXTERNAL_RANGE[1], mid), 1)
+    d.update(units_per_day=round(mid, 1), lo80=lo, hi80=hi, mean_per_day=round(mid, 1), sizing_per_day=lo,
+             prior_only=False, method="external_house", range_ratio=round(hi / lo, 2) if lo > 0 else None)
+    d["trust_why"] = ["Gold Intel's own estimate is poor: TSM users' recorded sales at this house stand in"] + \
+        list(d.get("trust_why") or [])
+    _external_use(d, hf, "substitute", before)
+
+
+def _external_prior(d: dict, hf: dict) -> None:
+    """Own estimate good / rough: TSM's per-house figure as a prior worth EXTERNAL_PRIOR_DAYS days of evidence."""
+    s_, a_, b_, hi_f = d["_post"]
+    r = float(hf["sold_per_day"])
+    a2, b2 = a_ + EXTERNAL_PRIOR_DAYS * r / s_, b_ + EXTERNAL_PRIOR_DAYS
+    q_lo, q_hi = _gamma_q(a2, -Z80), _gamma_q(a2, Z80)
+    mid = _middle(s_, a2, b2)
+    lo, hi = s_ * q_lo / b2, s_ * q_hi / b2 * hi_f
+    before = {k: d.get(k) for k in _BEFORE_KEYS}
+    d.update(units_per_day=round(mid, 1), lo80=round(lo, 1), hi80=round(max(hi, mid), 1),
+             mean_per_day=round(s_ * a2 / b2, 1), sizing_per_day=round(lo, 1),
+             range_ratio=round(q_hi / q_lo, 2) if q_lo > 0 else None)
+    _external_use(d, hf, "prior", before)
+    d["external_use"]["weight"] = round(EXTERNAL_PRIOR_DAYS / b2, 3)
+
+
+def _external_region_check(d: dict, rf: dict) -> None:
+    """A REGION figure never sets a house's rate: it only flags an estimate EXTERNAL_DISAGREE x away from it."""
+    own = d.get("units_per_day")
+    reg = float(rf["sold_per_day"])
+    if own is None or d.get("prior_only") or reg <= 0 or own <= 0:
+        return
+    ratio = own / reg
+    flag = ratio >= EXTERNAL_DISAGREE or ratio <= 1 / EXTERNAL_DISAGREE
+    d["external_check"] = {
+        "region_sold_per_day": reg, "ratio": round(ratio, 2), "flag": flag, "threshold": EXTERNAL_DISAGREE,
+        "source": rf.get("source"), "scope": "region",
+        "text": (f"this estimate is {ratio:.1f}x TSM's region sold per day ({reg:g}); the region figure is a sample of "
+                 "TSM users' sales across the region, so only a large gap is flagged" if flag else None)}
 
 
 def level(d: dict | None) -> str:

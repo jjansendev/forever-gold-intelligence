@@ -196,6 +196,19 @@ snapshots not hourly, plus `unknown` entries for the fetch failures and the clas
 `GET /api/pipeline/health` → `pipeline_health.health(repo, now)`; see the hand-over note for the
 handler and the `test_routes_all` case.
 
+### Third-party sales (opt-in; `core/goldintel/sources/external_sales.py`, docs/EXTERNAL_SALES.md)
+
+A second, separate inbound pipeline, off by default: TradeSkillMaster's measured sales from Umbral Market (per
+Blizzard house, hourly at most once per house, only when Umbral's `/houses` index shows newer data) and from TSM's
+public region file (at most daily, conditional requests). It runs on its own worker (`ExternalSalesWorker`, switch
+`GOLDINTEL_EXTERNAL_SALES`), never on the import thread or in a request. Each document is validated before anything
+is stored (shape and named fields/columns, integer ids, ranges); a structural problem or more than 10% bad rows
+refuses the whole file, fewer are counted. Failures (refused, http_*, network, rate_limited) are kept in
+`xsales.failures` and shown in `pipeline_health.health(...)["external_sales"]` (and so in Data health) with their own
+status; they never change the data repo's status. A 429 stops requests to that source until `Retry-After`. The rows
+(`external_sales`, migration 22) never flow back out: not to the data repo, not to the shared-sales collector, not to
+the addon data file (`test_external_sales_never_reach_anything_published`).
+
 ## 7. Tests
 
 | where | what |

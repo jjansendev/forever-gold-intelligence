@@ -87,7 +87,7 @@ def env(sample, tmp_path_factory):
     mp = pytest.MonkeyPatch()
     workers = {k: FakeWorker() for k in ("hub_worker", "datafile_worker", "everloot_worker", "backfill_worker",
                                            "guide_worker", "update_checker", "autowatcher", "maintenance_worker",
-                                           "shared_sales_worker")}
+                                           "shared_sales_worker", "external_sales_worker")}
     for k, w in workers.items():
         mp.setattr(App, k, w)
     remote = FakeRemote()
@@ -282,6 +282,12 @@ CASES = [
     ("GET", "/api/shared-sales/items", {**M, "days": "7"}, None, 200,
      lambda r, e: isinstance(r["rows"], list) and r["days"] == 7 and "note" in r),
     ("GET", "/api/shared-sales/items", {**M, "days": "x"}, None, 400, None),
+    ("GET", "/api/external-sales/status", {}, None, 200,
+     lambda r, e: r["sources"]["umbral"]["enabled"] is False and r["sources"]["tsm"]["state"] == "off"
+     and r["stays_local"] is True and r["running"] is True),
+    ("GET", "/api/external-sales/item/9000001", M, None, 200,
+     lambda r, e: r["house"] is None and r["region"] is None and r["credits"] == [] and "own_estimate" in r),
+    ("GET", "/api/external-sales/check", M, None, 200, lambda r, e: r["state"] == "off" and "meaning" in r),
     ("GET", "/api/calibration", {}, None, 200, None),
     ("GET", "/api/item-sales", {**M, "item": "9000001"}, None, 200, None),
     ("GET", "/api/item-sales", {**M, "item": "x;drop"}, None, 400, None),
@@ -444,6 +450,12 @@ CASES = [
     ("POST", "/api/db/health", {}, {}, 400, None),
     ("POST", "/api/settings", {}, {"api_key": "x"}, 400, None),
     ("POST", "/api/settings", {}, {"ruleset": "pvp"}, 200, None),
+    ("POST", "/api/settings", {}, {"tsm.realm_slug": "Bad Slug!"}, 400, None),
+    ("POST", "/api/settings", {}, {"external_sales.umbral": "yes"}, 400, None),
+    ("POST", "/api/settings", {}, {"external_sales.tsm": True, "tsm.realm_slug": "", "demand.external": None}, 200,
+     lambda r, e: r["external_sales.tsm"] is True and r["tsm.realm_slug"] == ""
+     and e["workers"]["external_sales_worker"].calls == ["trigger"]),
+    ("POST", "/api/settings", {}, {"external_sales.tsm": False}, 200, lambda r, e: r["external_sales.tsm"] is False),
     ("POST", "/api/import/observations", {"format": "json", "market": HORDE},
      {"observed_at": 1_795_000_000_000, "observations": [{"item_id": 9000001, "quantity": 1, "unit_buyout": 900}]}, 200,
      lambda r, e: r["accepted"] == 1),

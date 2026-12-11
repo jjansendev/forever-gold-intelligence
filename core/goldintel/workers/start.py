@@ -90,6 +90,11 @@ def start_workers(app: "App", db_path: str, watch: bool = False) -> None:
         from ..sources.shared_sales import SharedSalesWorker
         App.shared_sales_worker = SharedSalesWorker(db_path)
         App.shared_sales_worker.start()
+    if worker_enabled("GOLDINTEL_EXTERNAL_SALES"):
+        # third-party sales (sources/external_sales.py): makes no request while both sources are off (the default)
+        from ..sources.external_sales import ExternalSalesWorker
+        App.external_sales_worker = ExternalSalesWorker(db_path)
+        App.external_sales_worker.start()
     if watch:
         from ..companion.autowatch import AutoWatcher
         w = AutoWatcher(db_path, os.environ.get("GOLDINTEL_SV") or None, os.environ.get("GOLDINTEL_WOW_DIR") or None)

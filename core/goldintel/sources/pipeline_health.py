@@ -12,6 +12,8 @@
   hub.failures        bounded list of files that failed (checksum, truncated, bad values, ...) and
                       whether they recovered
   ingest_batch        the app's own record of imported snapshots (newest per house and scope)
+  xsales.*            third-party sales downloads (sources/external_sales.py): the `external_sales` block,
+                      reported apart; it never changes the data repo's status
 
 Rules the report keeps (CLAUDE.md, data integrity):
   * Unknown is never zero and never healthy. A value the manifest or the app has no record of is None
@@ -97,6 +99,13 @@ def health(repo: SQLiteRepository, now: int) -> dict:
                                 "dead_after_ms": DEAD_MS, "window_ms": WINDOW_MS,
                                 "basis": "hourly publishing is the data repo workflow's schedule (assumed); "
                                          "the 12 h demand limit is market/lifecycle.MAX_GAP_MS (verified)"}}
+    try:
+        # third-party sales downloads (sources/external_sales.py; opt-in): their own block, never part of the data
+        # repo's status (a turned-off source is "off", never "healthy")
+        from .external_sales import health_section
+        out["external_sales"] = health_section(repo, now)
+    except Exception as xs_err:  # noqa: BLE001 - a report must never fail on an optional block
+        out["external_sales"] = {"status": "unknown", "reasons": [f"unreadable: {str(xs_err)[:120]}"]}
     if not cfg["enabled"]:
         out.update(status="off", reasons=["the shared data repo is turned off in Settings"])
         return out

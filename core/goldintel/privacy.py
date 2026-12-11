@@ -5,6 +5,9 @@ Outbound connections, all made by the app (the addon has no network access):
     downloads only, no account and no data of yours sent; GitHub sees your IP address;
   * auctionhouse.fyi, Everloot, Blizzard's API (with your own key), YouTube (guide search, with your own
     key): downloads of public data; each request names an item/region/channel, nothing about you;
+  * Umbral Market and TSM's public data (sources/external_sales.py; only when turned on, both off by default):
+    downloads of TSM's sales figures; each request names a region (and for Umbral a ruleset letter and faction),
+    nothing about you; the figures are never sent anywhere;
   * Discord (only if you set a webhook): the deal alerts you turned on;
   * the shared-sales collector (Gold Intel's own Cloudflare Worker by default; sources/shared_sales.py): downloads of pooled
     sales totals, and, only with "Share my sales" ticked, your own sale totals per house, item and UTC day

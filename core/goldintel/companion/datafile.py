@@ -299,7 +299,9 @@ def bulk_items(repo, svc, market_id: str, keys: list[str], sig: dict, now: int,
         add = [(d, v) for d, v in ev if d not in own]
         if add:
             hist[k] = sorted(hist.get(k, []) + add)
-    dem = estimate_market(repo, market_id, now, keys=want)
+    # Gold Intel's own inference only: third-party sales figures (sources/external_sales.py) are never written to
+    # the addon data file (terms: attribution wherever they appear; tests/test_external_sales.py guards it)
+    dem = estimate_market(repo, market_id, now, keys=want, external=False)
     model = TrustModel(repo, getattr(svc, "h", None), market_id, now)
     rows_t: dict[int, tuple[list, dict]] = {}
     latest = 0

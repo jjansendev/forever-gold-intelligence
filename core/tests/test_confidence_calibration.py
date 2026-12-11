@@ -48,7 +48,7 @@ def _signals(high, medium, low, days=10, per=3):
 
 # ── migration 21 ────────────────────────────────────────────────────────────────────────────────────────
 def test_migration_21_is_additive_and_adds_nullable_conf_columns(tmp_path):
-    assert R.LATEST_VERSION == 21 and 21 in R.ADDITIVE_STEPS
+    assert R.LATEST_VERSION >= 21 and 21 in R.ADDITIVE_STEPS        # 22 (external_sales) followed
     repo = R.SQLiteRepository(str(tmp_path / "f.db"))
     cols = {r[1]: r for r in repo.conn.execute("PRAGMA table_info(trade_prediction)")}
     assert cols["conf"][2] == "REAL" and cols["conf"][3] == 0 and cols["conf_basis"][2] == "TEXT"
