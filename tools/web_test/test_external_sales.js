@@ -143,7 +143,11 @@ test("Item card populated: house and region figures, own estimate and the one in
   assert.ok(el.querySelector("[data-xs-method=external_house]") && /external: TSM via Umbral \(house\), assumed range/.test(c.text(el.querySelector("[data-xs-method=external_house]"))));
   assert.ok(el.querySelector("[data-xs-method=lifecycle_v2]"));
   assert.ok(/\(assumed\)/.test(t), "the substituted range is said to be assumed");
-  assert.ok(el.querySelector("[data-xs-chip=external_house]") && el.querySelector("[data-xs-before]"), "chip and the before-external numbers");
+  // L3: the chip shows once on the item page (the Demand card); this card states the method in words, no second chip
+  assert.ok(!el.querySelector("[data-xs-chip]"), "no second external_house chip on the External sales card");
+  const words = el.querySelector("[data-xs-method-words]");
+  assert.ok(words && words.getAttribute("data-xs-method-words") === "external_house" && /^Method in use: external: TSM via Umbral \(house\), assumed range\./.test(c.text(words)), c.text(words));
+  assert.ok(el.querySelector("[data-xs-before]"), "the before-external numbers");
   assert.ok(/before it: ~4 a day \(80% range 0\.6–21\.1\), poor/.test(c.text(el.querySelector("[data-xs-before]"))));
   const ev = el.querySelectorAll("[data-evidence=third_party]");
   assert.ok(ev.length && ev.every((e) => c.text(e) === "observed (third-party sample)"), "evidence: observed (third-party sample)");

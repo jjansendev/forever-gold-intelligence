@@ -638,8 +638,16 @@ function table(cols, rows, opts = {}) {
     const goldCol = ccols.map((_, i) => cells.some((row) => row[i].gold !== undefined) && cells.every((row) => row[i].gold !== undefined || row[i].text === "" || row[i].text === "n/a"));
     const esc = (t) => /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
     const label = (c) => typeof c.label === "string" ? c.label : csvText(c.label);
-    const lines = [ccols.map((c, i) => esc(label(c) + (goldCol[i] ? " (gold)" : ""))).join(",")].concat(cells.map((row) =>
-      row.map((x, i) => esc(goldCol[i] ? (x.gold === undefined ? "" : String(Math.round(x.gold * 10000) / 10000)) : x.text)).join(",")));
+    // External sales (docs/EXTERNAL_SALES.md): a rate TSM's figures shaped keeps its number numeric (the "ext" mark is
+    // left out) and says so in an "External demand" column; the credits (the table's opts.credits, else from the rows'
+    // kinds) go in footer rows after a blank line, with exactly the texts and links shown on the page.
+    const kinds = data.map((r) => [...new Set(xsKindsOf(r))]);
+    const xsCol = kinds.some((k) => k.length);
+    const credits = ((opts.credits || []).length ? opts.credits : xsCreditsForRows(data)).filter((c) => c && c.text && /^https:\/\//.test(String(c.url || "")));
+    const lines = [ccols.map((c, i) => esc(label(c) + (goldCol[i] ? " (gold)" : ""))).concat(xsCol ? ["External demand"] : []).join(",")].concat(cells.map((row, j) =>
+      row.map((x, i) => esc(goldCol[i] ? (x.gold === undefined ? "" : String(Math.round(x.gold * 10000) / 10000)) : x.text))
+        .concat(xsCol ? [esc(kinds[j].map((k) => `${k}: ${XS_MARK[k][0]}`).join("; "))] : []).join(",")));
+    if (credits.length) lines.push("", ...credits.map((c) => ["Credit", esc(String(c.text)), esc(String(c.url))].join(",")));
     const a = h("a", { href: URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/csv" })), download: `gold-intel-${opts.id || "table"}-${new Date().toISOString().slice(0, 10)}.csv` });
     document.body.append(a); a.click(); a.remove();
   };
@@ -2489,7 +2497,7 @@ function itemSidePanel(key, onClose) {
         staleNote(a), bp.ladder),
       h("div", { class: "side-sec" }, h("h4", {}, "Buy plan"), bp.plan),
       statStrip([[a.live ? "Listed" : "Listed (stale)", a.units != null ? staleNum(a.units, a) : null, "Units listed in the latest scan"],
-        ["Sells/day", a.demand.units_per_day != null ? "~" + perDay(a.demand.units_per_day) : null, "Estimated units sold per day (the item's page shows the range)"],
+        ["Sells/day", a.demand.units_per_day != null ? rateCell(a.demand.units_per_day, { demand_external: xsKindOfEstimate(a.demand) }, null, { lead: "~" }) : null, "Estimated units sold per day (the item's page shows the range)"],
         ["Vendor", m.vendor_sell ? money(m.vendor_sell) : null, "What a vendor pays for it"]]),
       demandNoteSlot(itemSignalsReq(key), { slow: true, cls: "side-sec" }),
       h("div", { class: "side-sec" }, h("h4", {}, "Price history (90 days)"), priceHistoryChart(d, { mini: true })),
@@ -2757,7 +2765,7 @@ route("auction", "Market Scanner", async () => {
       { key: "buy20_avg", label: "Buy 20", num: true, prio: 2, tip: "Average price per unit if you bought 20 right now from the cheapest listings", render: (r) => r.buy20_avg ? money(r.buy20_avg) : "n/a" },
       { key: "trend_7d", label: "7d", num: true, render: (r) => trend(r.trend_7d) },
       { key: "units", label: "Supply", num: true, prio: 3, render: (r) => staleNum(r.units, r) },
-      { key: "demand_per_day", label: "Sells/day", num: true, prio: 2, tip: "Estimated units sold per day (see an item's page for the range and how sure it is)", render: (r) => r.demand_per_day ?? "n/a" },
+      { key: "demand_per_day", label: "Sells/day", num: true, prio: 2, tip: "Estimated units sold per day (see an item's page for the range and how sure it is)", render: (r) => rateCell(r.demand_per_day, r) },
       { key: "profit_potential", label: "Potential", prio: 2, render: (r) => r.profit_potential || "n/a" },
       { key: "confidence", label: "Conf.", num: true, render: (r) => conf(r.confidence) },
       { key: "observed_at", label: "Seen", prio: 3, render: (r) => fresh(r.observed_at) },
@@ -2766,6 +2774,8 @@ route("auction", "Market Scanner", async () => {
         rowClass: (r) => (String(r.item_key) === selected ? "selected" : ""),
         onRow: (r, tr) => { if (tr) tr.dataset.key = String(r.item_key); openSide(String(r.item_key), tr); },
         empty: rows.length ? "No loaded item passes these filters." : "No items match. Items appear after daily rollups of imported scans." }),
+      // /api/items is a bare list (no top-level credits): the credits from the shown rows' kinds, once
+      xsTableCredits(shown, null, { cls: "flush-pad" }),
       h("div", { class: "row between wrap flush-pad" },
         h("p", { class: "note m-0", role: "status" }, `${shown.length} of ${rows.length} loaded item(s) shown` + (more ? `; more at this house (most listed first)` : "") + ". Click a row for its depth and a buy plan."),
         more ? h("button", { type: "button", onclick: () => load(true) }, `Load ${SCAN_PAGE} more`) : null));
@@ -2859,9 +2869,9 @@ route("item", "Item market analysis", async (key) => {
       { key: "current_min", label: "Cheapest", num: true, render: (r) => money(r.current_min) },
       { key: "median_30d", label: "Usual", num: true, render: (r) => money(r.median_30d) },
       { key: "units", label: "Listed", num: true },
-      { key: "demand_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (the item's page shows the range and how sure it is)" },
+      { key: "demand_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (the item's page shows the range and how sure it is)", render: (r) => rateCell(r.demand_per_day, r) },
       { key: "flip_profit", label: "Flip from here", num: true, render: (r) => r.same_realm === false ? h("span", { class: "sub", title: "Another realm: items can't be moved there" }, "other realm") : r.flip_profit == null ? "" : h("span", { class: r.flip_profit > 0 ? "up" : "down" }, money(r.flip_profit), r.flip_roi != null ? ` (${pct(r.flip_roi)})` : "") },
-      { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], d.houses, { id: "houses", trust: true })) : null;
+      { key: "observed_at", label: "Seen", render: (r) => fresh(r.observed_at) }], d.houses, { id: "houses", trust: true }), xsTableCredits(d.houses, null)) : null;
   const n = (...xs) => xs.filter(Boolean).length;
   // Overhaul slice 2: one instrument. The quote (with the verdict), then the order ticket, the price chart (the main
   // stage) and the depth ladder; in the DOM in that order, so Tab goes quote -> ticket -> chart -> depth, while the grid
@@ -2904,10 +2914,10 @@ route("item", "Item market analysis", async (key) => {
         card(["Best days to buy / sell", info("Average price per weekday compared with this item's average over the last 90 days (from daily market values).")], weekdayStrip(d.weekdays))),
       weeklyProfileCard(key),
       hoursCard("/api/items/" + encodeURIComponent(key) + "/hours", false)),
-    itemSection("demand", "Demand", (a.demand.units_per_day === null ? "no estimate" : `~${perDay(a.demand.units_per_day)} a day (estimate)`) + ", external sales",
+    itemSection("demand", "Demand", (a.demand.units_per_day === null ? "no estimate" : `${xsRateText(a.demand.units_per_day, { demand_external: xsKindOfEstimate(a.demand) }, " a day")} (estimate)`) + ", external sales",
       card(["Demand", info("Estimated units sold per day on this house, from comparing Blizzard snapshots: units bought out of stacks, listings gone before they could have expired (weighted for cancels), and listings posted and bought between snapshots. The range is where the true rate most likely is (80%). Trust: good = hourly snapshots over 1.5+ days; rough = snapshots several hours apart; poor = very little data. Buy and craft quantities are sized on the low end.")],
         a.demand.units_per_day === null ? h("div", { class: "sub" }, "Unavailable: " + a.demand.caveat) : [
-          metric("Sold a day (estimate)", `~${perDay(a.demand.units_per_day)}/day`, null, { flat: true }),
+          metric("Sold a day (estimate)", rateCell(a.demand.units_per_day, { demand_external: xsKindOfEstimate(a.demand) }, null, { lead: "~", unit: "/day" }), null, { flat: true }),
           h("div", { class: "sub" }, a.demand.lo80 != null ? `likely ${perDay(a.demand.lo80)}–${perDay(a.demand.hi80)} · ` : "", h("span", { class: "pill " + ({ good: "ok", rough: "warn", poor: "bad" }[a.demand.label] || "") }, a.demand.label || "?")),
           a.demand.coverage ? h("div", { class: "sub" }, `${a.demand.coverage.hours} h of snapshots (${a.demand.coverage.pairs} pairs, gaps ~${a.demand.coverage.avg_gap_h} h, longest ${a.demand.coverage.max_gap_h} h)`) : null,
           a.demand.certain_per_day != null ? h("div", { class: "sub" }, `certain (bought out of stacks) ${a.demand.certain_per_day}/day · cancels seen ${a.demand.cancels_per_day}/day${a.demand.cleared_price ? " · sold around " + moneyText(a.demand.cleared_price) : ""}`) : null,
@@ -3007,7 +3017,7 @@ function swingMissDetail(r) {
   if (r.buy_below != null) p.push(`buy ≤ ${moneyText(r.buy_below)}` + (r.cheapest != null ? `, cheapest ${moneyText(r.cheapest)}` : ""));
   if (r.prob_profit != null) p.push(`${pct(r.prob_profit)} chance of a profit`);
   if (r.roi != null) p.push(`${pct(r.roi)} return after deposit risk`);
-  if (r.demand_per_day != null) p.push(`~${r.demand_per_day}/day`);
+  if (r.demand_per_day != null) p.push(xsRateText(r.demand_per_day, r));
   return p.join("; ");
 }
 
@@ -3056,9 +3066,10 @@ route("swing", "Swing Trades", async () => {
             detail: (r) => `Buy up to ${r.units} at or below ${moneyText(r.buy_below)} (avg ${moneyText(r.avg_cost)}), list in ${d.horizon_days} day(s) near ${moneyText(r.expected_sell)}.\n`
               + `Chance the price then beats your cost after the AH cut: ${pct(r.prob_profit)} (model's own estimate).\n`
               + `Backtest on this item: ${r.backtest.horizon_days}-day forecasts off by ${r.backtest.mae_pct}% vs ${r.backtest.naive_mae_pct}% for "price stays the same", ${r.backtest.points} checks; ${pct(r.backtest.coverage80)} inside the 80% range.\n`
-              + `Assumes you capture your share of sales (measured from your own auctions where known; otherwise assumed from the number of competing listings, 25% at most) of the low end of the estimated sales (~${r.demand_per_day} units/day in the middle).`,
+              + `Assumes you capture your share of sales (measured from your own auctions where known; otherwise assumed from the number of competing listings, 25% at most) of the low end of the estimated sales (${xsRateText(r.demand_per_day, r, " units/day")} in the middle).`,
             empty: d.history?.short ? `No swing trades yet: no item has ${d.history.required_days} days of daily prices (see above).`
               : "No swing trades right now. That's common: most items' prices are close to a random walk, and a trade only shows when the forecast has proven itself on that item. The checks above show where items dropped out." })),
+        xsTableCredits((d.opportunities || []).concat(d.near_misses || []), d.credits),
         h("p", { class: "note" }, "Forecasts are estimates from past prices, never guarantees. A patch, a new player wave or one big seller can break any pattern."));
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
@@ -3452,13 +3463,14 @@ route("events", "Content Events", async (eid) => {
         { key: "avg_cost", label: "Buy now (avg)", num: true, render: (r) => money(r.avg_cost) },
         { key: "median_30d", label: "Usual", num: true, render: (r) => money(r.median_30d) },
         { key: "now_vs_usual", label: "Now vs usual", num: true, render: (r) => trend(r.now_vs_usual) },
-        { key: "stock_units", label: "Stock", num: true, render: (r) => h("span", { title: r.stock_units < r.wanted_units ? `only ${r.stock_units} of ${r.wanted_units} listed` : `${r.demand_per_day}/day × 25% × ${d.stock_days} days` }, String(r.stock_units)) },
+        { key: "stock_units", label: "Stock", num: true, render: (r) => h("span", { title: r.stock_units < r.wanted_units ? `only ${r.stock_units} of ${r.wanted_units} listed` : `${xsRateText(r.demand_per_day, r)} × 25% × ${d.stock_days} days` }, String(r.stock_units)) },
         { key: "cost", label: "Cost", num: true, render: (r) => money(r.cost) },
         { key: "breakeven_rise", label: "Break-even", num: true, render: (r) => trend(r.breakeven_rise) },
         { key: "scenario_profit", label: "Profit (scenario)", num: true, render: (r) => money(r.scenario_profit) },
-        { key: "demand_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (the item's page shows the range and how sure it is)" },
+        { key: "demand_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (the item's page shows the range and how sure it is)", render: (r) => rateCell(r.demand_per_day, r) },
         { key: "cart", label: "", render: (r) => r.stock_units ? Cart.button({ group: "event", id: r.item_id, name: r.name, q: r.stock_units, max: Math.ceil(r.avg_cost * 1.1), from: houseOf(state.market), to: houseOf(state.market), sell: r.scenario_price, why: String(d.event.name || "event").slice(0, 40), price: r.avg_cost }) : "" }],
         d.items, { id: "evplan", trust: true, sort: { key: "scenario_profit", asc: false }, empty: "No items in these categories with prices and sales at this house yet." }),
+      xsTableCredits(d.items, d.credits),
       d.skipped.length ? h("div", { class: "sub" }, "Skipped: " + d.skipped.map((r) => `${r.reason} (${r.count})`).join(" · ")) : null,
       h("p", { class: "note" }, "Assumes: " + d.assumptions.join("; ") + "."));
   }
@@ -3490,7 +3502,7 @@ route("events", "Content Events", async (eid) => {
       { key: "market_value", label: "Now", num: true, render: (r) => money(r.market_value) },
       { key: "median_30d", label: "30-day median", num: true, render: (r) => money(r.median_30d) },
       { key: "now_vs_usual", label: "Now vs usual", num: true, sortVal: (r) => r.now_vs_usual ?? -9, render: (r) => r.now_vs_usual == null ? "n/a" : trend(r.now_vs_usual) },
-      { key: "units_listed", label: "Listed", num: true, tip: "Units listed at this house now (and days of supply at the estimated sales pace)", render: (r) => r.units_listed == null ? "" : h("span", { title: r.supply_days != null ? `${r.supply_days} days of supply at ${r.demand_per_day}/day` : "" }, String(r.units_listed)) },
+      { key: "units_listed", label: "Listed", num: true, tip: "Units listed at this house now (and days of supply at the estimated sales pace)", render: (r) => r.units_listed == null ? "" : h("span", { title: r.supply_days != null ? `${r.supply_days} days of supply at ${xsRateText(r.demand_per_day, r)}` : "" }, String(r.units_listed)) },
       { key: "held", label: "You hold", num: true, sortVal: (r) => r.held?.total ?? 0, render: held },
       { key: "craft", label: "Craft cost → sells for", num: true, tip: "Materials now (cheapest of vendor and AH) per item, and the sell price after the AH cut", sortVal: (r) => r.craft?.margin ?? -1e12,
         render: (r) => r.craft ? h("span", { title: r.craft.margin != null ? `margin ${moneyText(r.craft.margin)} per item` : "" }, money(r.craft.cost), " → ", money(r.craft.net)) : "" },
@@ -3510,6 +3522,7 @@ route("events", "Content Events", async (eid) => {
         card(p.started ? "Measured so far" : "Measured at earlier events", h("div", { class: "kpi" }, p.summary.median_price_x == null ? "n/a" : xs(p.summary.median_price_x)),
           h("div", { class: "sub" }, p.started ? `median price change of ${p.summary.measured_items} item(s), from this app's history` : "after the event, this shows what really happened"))),
       table(cols, p.items, { id: "evplaybook", trust: true, detail, empty: "The playbook lists no items." }),
+      xsTableCredits(p.items, p.credits),
       h("p", { class: "note" }, "Rules (estimates, not guarantees): " + (p.rules || []).join("; ") + "."));
   }
   function scheduleCard(sc) {
@@ -4014,7 +4027,7 @@ function itemSignals(key, req) {
           h("div", { class: "sub" }, "Estimate. Basis: ", p.basis.replace(/^estimate from /, ""))]),
       h("div", {}, h("h4", { class: "mb-4" }, "Demand, borrowing strength ", info("Estimated sales a day here blended with the same item on the other houses, each scaled by house size (a Gamma-Poisson prior). The own estimate weighs more the more snapshots back it.")),
         dm.units_per_day == null ? h("div", { class: "sub" }, dm.basis) : [
-          h("div", { class: "kpi" }, `~${perDay(dm.units_per_day)}/day`),
+          h("div", { class: "kpi" }, rateCell(dm.units_per_day, { demand_external: xsKindOfEstimate(dm) }, null, { lead: "~", unit: "/day" })),
           h("div", { class: "sub" }, `likely ${perDay(dm.lo80)}–${perDay(dm.hi80)} · own ${dm.own.units_per_day == null ? "n/a" : perDay(dm.own.units_per_day)}${dm.prior ? ` · other houses (scaled) ${perDay(dm.prior.units_per_day)}` : ""}`),
           h("div", { class: "sub" }, `own weight ${w(dm.weight_own)} · ~${dm.n_eff_events} effective sales · ${dm.houses_used} house(s) used`),
           h("div", { class: "sub" }, "Estimate. Basis: ", dm.basis.replace(/^estimate from /, ""))]),
@@ -5346,12 +5359,12 @@ route("crafting", "Crafting Profits", async (arg) => {
   // demand for a planned craft's output: estimated sales a day (upper bound) and how long your share takes
   function demandCell(c) {
     const cls = { high: "ok", medium: "", low: "warn", "none seen": "bad", unknown: "warn" }[c.demand_level] ?? "";
-    const per = c.demand_per_day != null ? `~${c.demand_per_day < 10 ? (+c.demand_per_day).toFixed(1) : Math.round(c.demand_per_day)}/day` : "";
+    const per = c.demand_per_day != null ? rateCell(c.demand_per_day, c, null, { lead: "~", unit: "/day" }) : null;
     const days = c.days_to_sell != null ? ` · ~${c.days_to_sell < 1 ? "<1" : Math.round(c.days_to_sell)} day${c.days_to_sell >= 1.5 ? "s" : ""}` : "";
     const tip = c.demand_per_day == null ? "No sales estimate for this item yet (too few scans of it). Planned at 3 crafts at most unless you swap it in."
-      : `Estimated ${c.demand_per_day} sold a day on this house${c.demand_lo80 != null ? ` (likely ${c.demand_lo80}–${c.demand_hi80}, trust: ${c.demand_trust})` : ""}. Planned on the low end. `
+      : `Estimated ${xsRateText(c.demand_per_day, c, " sold a day")} on this house${c.demand_lo80 != null ? ` (likely ${c.demand_lo80}–${c.demand_hi80}, trust: ${c.demand_trust})` : ""}. Planned on the low end. `
         + (c.days_to_sell != null ? `Selling ${c.units} at your share of that (measured, else assumed from the competing listings, 25% at most) takes about ${c.days_to_sell} days.` : "");
-    return h("span", { title: tip, class: "nowrap" }, h("span", { class: "pill " + cls }, c.demand_level), per ? " " + per : "", per ? xsMark(c.demand_external) : null, days);
+    return h("span", { title: tip, class: "nowrap" }, h("span", { class: "pill " + cls }, c.demand_level), per ? " " : "", per, days);
   }
   function swapControl(c, p) {
     const alts = (p.alternatives || []).filter((a) => a.recipe_id !== c.recipe_id);
@@ -5408,6 +5421,7 @@ route("crafting", "Crafting Profits", async (arg) => {
           { key: "crafter", label: "Crafted by", render: (c) => c.crafter ? h("span", { title: c.crafters.length > 1 ? "Also known by: " + c.crafters.slice(1).join(", ") : "" }, c.crafter + (c.crafters.length > 1 ? ` +${c.crafters.length - 1}` : "")) : h("span", { class: "sub" }, "no character knows it yet") },
           { key: "capped_by", label: "Stopped by", render: (c) => c.capped_by || "budget / price" },
           { key: "swap", label: "", render: (c) => swapControl(c, p) }], p.crafts, { id: "craftbudget", trust: true }),
+        xsTableCredits(p.crafts, p.credits),
         swapNotes(p), craftCapitalSection(p),
         h("h4", { class: "m-h4" }, "Shopping list"),
         table([{ key: "name", label: "Material", render: (s) => h("a", { href: "#/item/" + s.item_id }, s.name || nmb(s.item_id)) },
@@ -6285,16 +6299,20 @@ route("advisor", "AI Gold Advisor", async () => {
       stats.textContent = m.answers ? `Last ${m.answers} answer(s): median ${(m.latency_ms.p50 / 1000).toFixed(1)} s, ${m.tool_calls_per_answer} tool calls each, ${m.tool_failures} tool failure(s), ${m.grounding_removed} unsupported suggestion(s) removed${m.tokens ? `, ${m.tokens.input + m.tokens.output} tokens` : ""}.` : "";
     } catch { stats.textContent = ""; }
   };
-  const addMsg = (role, text, metaInfo) => {
+  // credits: the answer's top-level `credits` [{text, url}] (present only when a tool result it used carried
+  // TradeSkillMaster / Umbral Market figures; docs/EXTERNAL_SALES.md): visible links under the answer, nothing otherwise
+  const addMsg = (role, text, metaInfo, credits) => {
     const m = h("div", { class: "msg " + role + (role === "assistant" ? " md" : "") });
     if (role === "assistant") m.append(...renderMarkdown(text)); else m.append(String(text));
+    const cr = role === "assistant" ? xsCredits(credits, { lead: "Figures from:", cls: "adv-credits" }) : null;
+    if (cr) m.append(cr);
     if (metaInfo) m.append(h("div", { class: "meta" }, metaInfo));
     log.append(m); log.scrollTop = log.scrollHeight;
     return m;
   };
   const metaLine = (r) => `${r.mode === "llm" ? "AI model" : r.mode === "llm_context" ? "AI model (data fetched by Gold Intel)" : r.mode === "rule_based_fallback" ? `AI model unavailable${r.ai_note ? " (" + r.ai_note + ")" : ""} — answered from data (see Settings → AI model)` : "Rule-based (no AI model configured)"} · tools: ${r.tool_calls.map((t) => t.name).join(", ") || "none"}${r.grounding.unverified.length ? ` · ${r.grounding.unverified.length} unverified figure(s)` : " · all figures checked against your data"}${r.grounding.removed_suggestions ? ` · ${r.grounding.removed_suggestions} unsupported suggestion(s) removed` : ""}`;
   if (conv) {
-    try { for (const m of await api("/api/advisor/history?conversation_id=" + conv)) if (m.role !== "tool") addMsg(m.role, m.content); } catch { /* new conversation */ }
+    try { for (const m of await api("/api/advisor/history?conversation_id=" + conv)) if (m.role !== "tool") addMsg(m.role, m.content, null, m.credits); } catch { /* new conversation */ }
   }
   let asking = false;           // one question at a time: two in flight started two conversations (TAB-APPA-020)
   const askBtn = h("button", { class: "primary" }, "Ask");
@@ -6322,7 +6340,7 @@ route("advisor", "AI Gold Advisor", async () => {
         }
       }
       conv = r.conversation_id; store.set("adv.conv", conv); wait.remove(); draft.remove();
-      addMsg("assistant", r.answer, metaLine(r));
+      addMsg("assistant", r.answer, metaLine(r), r.credits);
     } catch (err) { wait.remove(); draft.remove(); addMsg("assistant", "Error: " + err.message); }
     finally { asking = false; askBtn.disabled = false; showStats(); }
   }
@@ -6377,7 +6395,7 @@ route("shuffles", "Profession Shuffles", async (arg) => {
     const days = d.inputs_per_day ? Math.round((n / d.inputs_per_day) * 10) / 10 : null;
     // the demand level is the shuffle's "why / why not" chip: the whole demand sentence on hover and focus
     return h("span", { class: "why-cell" }, whyChip(d.level, demandText(d, n), cls, { "data-shuffle-demand": d.level }),
-      d.inputs_per_day !== null ? h("span", { class: "muted" }, ` ~${d.inputs_per_day} inputs/d${days !== null ? ` · ${days}d for ${n}` : ""}`) : null);
+      d.inputs_per_day !== null ? h("span", { class: "muted" }, ` ~${d.inputs_per_day} inputs/d`, xsMark(d.demand_external), days !== null ? ` · ${days}d for ${n}` : "") : null);
   }
   function demandText(d, n) {
     const input = d.input_listed ? ` ${d.input_listed} of the input listed now${d.input_demand_per_day ? `, ~${d.input_demand_per_day} bought per day` : ""}.` : "";
@@ -6417,7 +6435,7 @@ route("shuffles", "Profession Shuffles", async (arg) => {
       lines.push(`${pad}• Disenchant ${q(mult)} ${nm(p.item)} (Everloot averages per disenchant)`);
       for (const c of p.children || []) tree(c, mult * (c.qty || 1), depth + 1, lines);
     } else if (p.kind === "sell") {
-      lines.push(`${pad}• Sell ${q(mult)} ${nm(p.item)} on the AH @ ${moneyText(p.price)} (${p.basis}) − ${pct(p.cut)} cut = ${moneyText(mult * p.value)}${p.demand_per_day ? ` · demand ~${p.demand_per_day}/day` : ""}`);
+      lines.push(`${pad}• Sell ${q(mult)} ${nm(p.item)} on the AH @ ${moneyText(p.price)} (${p.basis}) − ${pct(p.cut)} cut = ${moneyText(mult * p.value)}${p.demand_per_day ? ` · demand ${xsRateText(p.demand_per_day, p)}` : ""}`);
     } else if (p.kind === "vendor") {
       lines.push(`${pad}• Sell ${q(mult)} ${nm(p.item)} to a vendor @ ${moneyText(p.price)} = ${moneyText(mult * p.value)}`);
     }
@@ -6487,7 +6505,8 @@ route("shuffles", "Profession Shuffles", async (arg) => {
           { key: "roi", label: "ROI", num: true, cls: "narrow-hide", render: (r) => pct(r.roi) },
           { key: "batch", label: `Profit / ${n}`, num: true, cls: "narrow-hide", tip: `Profit for ${n} of the main input`, sortVal: (r) => r.profit_per_unit, render: (r) => money(Math.round(r.profit_per_unit * n), { compact: true }) },
           { key: "demand", label: "Demand", wrap: true, prio: 3, sortVal: (r) => r.demand.inputs_per_day ?? (r.demand.level.startsWith("unlimited") ? 1e9 : -1), render: (r) => shuffleDemand(r.demand, n) },
-          { key: "sells", label: "You end up selling", wrap: true, prio: 2, render: (r) => r.sells.map((x) => `${(Math.round(x.qty * n * 10) / 10).toLocaleString()} ${nm(x.item)}${x.demand_per_day ? ` (~${x.demand_per_day}/d)` : ""}`).join(", ") },
+          { key: "sells", label: "You end up selling", wrap: true, prio: 2, sortVal: (r) => r.sells.length, render: (r) => h("span", {}, ...r.sells.flatMap((x, i) => [i ? ", " : "",
+            `${(Math.round(x.qty * n * 10) / 10).toLocaleString()} ${nm(x.item)}`, x.demand_per_day ? [" (", rateCell(x.demand_per_day, x, null, { lead: "~", unit: "/d" }), ")"] : null])) },
           { key: "cart", label: "", render: (r) => h("button", { class: "primary", style: { padding: "2px 8px" }, title: `Add what this shuffle buys for a batch of ${n}`, onclick: (e) => {
               e.stopPropagation(); const b = shuffleBuys(r, n); if (!b.length) return toast("This result has no shopping list: refresh the page (the app may be older than this page)");
               const took = cartAddMany(b); const inter = (r.crafts || []).filter((c) => c.intermediate).length;
@@ -6498,7 +6517,8 @@ route("shuffles", "Profession Shuffles", async (arg) => {
               ...tree(r.route, n, 0, []), ...shoppingText(r, n), "", `Expected profit: ${moneyText(r.profit_per_unit * n)} (${pct(r.roi)} ROI). Estimates from current prices — check them before buying a large batch.`,
               demandText(r.demand, n),
               ...d.notes.map((x) => "- " + x)].join("\n"),
-            empty: "No profitable shuffles with current prices and your known recipes. Recipes come from the addon (open each profession window once); disenchant data downloads from Everloot in the background." }));
+            empty: "No profitable shuffles with current prices and your known recipes. Recipes come from the addon (open each profession window once); disenchant data downloads from Everloot in the background." }),
+        xsTableCredits(shown, d.credits));
       if (focusItem !== null) scrollToSelected(out);
     } catch (e) { out.replaceChildren(errorBox(e)); }
   }
@@ -7202,7 +7222,7 @@ route("vendorflips", "Vendor Flips", async () => {
         { key: "sold_per_day", label: "Sells/day", num: true, tip: "Estimated units sold per day (the item's page shows the range and how sure it is)", render: (r) => rateCell(r.sold_per_day, r) },
         { key: "profit_per_day", label: "Profit/day*", num: true, render: (r) => money(r.profit_per_day) },
         { key: "suggest_units", label: "Stock", num: true, render: (r) => h("span", { title: "about 3 days of sales at 25% of the pace" }, String(r.suggest_units)) },
-        { key: "supply_days", label: "Stock listed", num: true, render: (r) => r.supply_days == null ? "" : h("span", { title: `${r.units_listed ?? 0} listed ÷ ${r.sold_per_day}/day` }, r.supply_days + " d") },
+        { key: "supply_days", label: "Stock listed", num: true, render: (r) => r.supply_days == null ? "" : h("span", { title: `${r.units_listed ?? 0} listed ÷ ${xsRateText(r.sold_per_day, r)}` }, r.supply_days + " d") },
         { key: "cheapest_age_h", label: "Cheapest up for", num: true, render: (r) => r.cheapest_age_h == null ? "" : h("span", { class: r.cheapest_age_h >= 24 ? "warn" : "" }, Math.round(r.cheapest_age_h) + " h") },
         { key: "cart", label: "", render: (r) => Cart.button({ group: "vendor_ah", id: r.item_id, name: r.name, q: r.suggest_units || 1, max: r.vendor_price, from: "vendor", to: houseOf(state.market), sell: r.ah_value }) }],
         d.vendor_to_ah, { id: "fromvendor", trust: true, sort: { key: "profit_per_day", asc: false }, empty: "No vendor item currently sells on the AH for more than it costs." }),
@@ -7782,7 +7802,7 @@ route("stockhealth", "Inventory Health", async () => {
   const s = d.summary;
   const dayLabel = (day) => day === null || day === undefined ? "" : new Date(day * 86400000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
   const cover = (r) => r.days_of_cover_you === null ? h("span", { class: "muted", title: r.no_demand_seen ? "No sales seen on this house in the last two weeks" : "No demand estimate for this item on this house" }, r.no_demand_seen ? "no sales seen" : "n/a")
-    : h("span", { class: r.overstocked ? "down" : r.demand_label === "poor" ? "muted" : "", title: `${r.days_of_cover} days at the whole house's sizing demand (${r.sizing_per_day}/day, ${r.demand_label} estimate${r.demand_label === "poor" ? ": few or far-apart snapshots, treat as a rough guess" : ""})` },
+    : h("span", { class: r.overstocked ? "down" : r.demand_label === "poor" ? "muted" : "", title: `${r.days_of_cover} days at the whole house's sizing demand (${xsRateText(r.sizing_per_day, r)}, ${r.demand_label} estimate${r.demand_label === "poor" ? ": few or far-apart snapshots, treat as a rough guess" : ""})` },
         String(r.days_of_cover_you) + (r.demand_label === "poor" ? " ?" : ""));
   return h("div", { class: "grid" },
     h("div", { class: "grid g4" },
@@ -7824,9 +7844,10 @@ route("stockhealth", "Inventory Health", async () => {
         { key: "on_ah", label: "On AH", num: true },
         { key: "value", label: "Value", num: true, render: (r) => money(r.value) },
         { key: "value_basis", label: "Valued at", render: (r) => r.value_basis === "AH" ? `AH ${dayLabel(r.price_day)}` : (r.value_basis || h("span", { class: "muted" }, "no price")) },
-        { key: "sizing_per_day", label: "Sells/day (low)", num: true, render: (r) => r.sizing_per_day ?? "" },
+        { key: "sizing_per_day", label: "Sells/day (low)", num: true, render: (r) => rateCell(r.sizing_per_day, r) },
         { key: "days_of_cover_you", label: "Days of cover", num: true, sortVal: (r) => r.days_of_cover_you ?? -1, render: cover }],
-        d.items, { id: "health.cover", sort: { key: "value", asc: false }, limit: 200, empty: "Nothing recorded yet. The addon records bags at login/logout, the bank when you open it and your auctions when you open the AH." })),
+        d.items, { id: "health.cover", sort: { key: "value", asc: false }, limit: 200, empty: "Nothing recorded yet. The addon records bags at login/logout, the bank when you open it and your auctions when you open the AH." }),
+      xsTableCredits(d.items, d.credits)),
     h("p", { class: "note" }, d.notes.join(" · ")));
 });
 
@@ -8161,8 +8182,8 @@ route("guides", "Gold Guides", async () => {
         { key: "net_after_cut", label: `After ${pct(c.cut_rate)} cut`, num: true, render: (r) => r.net_after_cut ? money(r.net_after_cut) : "n/a" },
         { key: "vendor_sell", label: "Vendor pays", num: true, render: (r) => r.vendor_sell ? money(r.vendor_sell) : "n/a" },
         { key: "trend_7d", label: "7-day trend", num: true, render: (r) => r.trend_7d === null || r.trend_7d === undefined ? "n/a" : pct(r.trend_7d) },
-        { key: "demand_per_day", label: "Sells/day", num: true, render: (r) => r.demand_per_day ?? "n/a" },
-        { key: "observed_at", label: "Data", render: (r) => r.observed_at ? fresh(r.observed_at) : "" }], c.items, { id: "gcheck" }));
+        { key: "demand_per_day", label: "Sells/day", num: true, render: (r) => rateCell(r.demand_per_day, r) },
+        { key: "observed_at", label: "Data", render: (r) => r.observed_at ? fresh(r.observed_at) : "" }], c.items, { id: "gcheck" }), xsTableCredits(c.items, c.credits));
       if (c.zones.length) parts.push(h("p", { class: "note" }, "Zones: ", ...c.zones.flatMap((z, i) => [i ? ", " : "",
         z.map_id ? h("a", { href: "#/routes", onclick: () => store.set("route.map", String(z.map_id)) }, z.name + " (open in Farming Routes)") : z.name,
         z.your_sessions ? ` · ${z.your_sessions} of your sessions` : ""])));
@@ -8176,8 +8197,9 @@ route("guides", "Gold Guides", async () => {
         { key: "basis", label: "Basis" },
         { key: "profit_per_unit", label: "Profit/unit after cut", num: true, render: (r) => money(r.profit_per_unit) },
         { key: "roi", label: "ROI", num: true, render: (r) => r.roi === null ? "n/a" : pct(r.roi) },
-        { key: "demand_per_day", label: "Sells/day", num: true, render: (r) => r.demand_per_day ?? "n/a" }],
-        c.vendor_flips, { id: "vflips", sort: { key: "profit_per_unit", asc: false }, empty: "No vendor item currently sells on your AH for more than it costs (needs vendor prices from the addon or Everloot, and AH prices)." }));
+        { key: "demand_per_day", label: "Sells/day", num: true, render: (r) => rateCell(r.demand_per_day, r) }],
+        c.vendor_flips, { id: "vflips", sort: { key: "profit_per_unit", asc: false }, empty: "No vendor item currently sells on your AH for more than it costs (needs vendor prices from the addon or Everloot, and AH prices)." }),
+        xsTableCredits(c.vendor_flips, c.credits));
       if (!parts.length) parts.push(h("p", { class: "note" }, "Nothing in this guide can be checked automatically yet."));
       parts.push(h("p", { class: "note" }, "* Demand is an upper-bound estimate (see Reading the numbers)."));
       el.replaceChildren(h("div", { class: "card mt-8" }, ...parts));
@@ -8509,7 +8531,7 @@ function mySalesCard(key) {
         ["Last sale mail", d.last_at ? age(d.last_at) : null, null, { why: "No sale mail read yet" }]]),
       d.linked ? h("div", { class: "sub" }, `Linked to Blizzard snapshots: ${d.linked.exact_ids} by auction id, ${d.linked.matched_from_history} matched from history (no id; unambiguous matches only). Sell-through and the average use every mail above, linked or not.`) : null,
       h("div", { class: "sub" }, "Your share of this house's sales (sizing, days to sell): ", shareText(d.share_basis, d.share, d.thresholds),
-        d.estimate_per_day != null ? ` · estimated sales here ~${perDay(d.estimate_per_day)}/day (an estimate)` : ""),
+        d.estimate_per_day != null ? [" · estimated sales here ", rateCell(d.estimate_per_day, d, null, { lead: "~", unit: "/day" }), " (an estimate)"] : ""),
       h("p", { class: "note" }, d.note));
   }).catch((e) => body.replaceChildren(errorBox(e)));
   return card(["Your sales at this house (30 days)", info("From your auction mail at this house: like TSM's sale rate and average sale price. Your share = what you sold / the estimated sales here while you had it listed (from your auctions the addon recorded, 0.10.7+).")], body);
@@ -8812,8 +8834,8 @@ function svgEl(tag, attrs, text) {
   return e;
 }
 // A chart's numbers as a table, one click away (the chart's accessible alternative).
-const chartTable = (summary, cols, rows, id) => h("details", { class: "chart-alt", "data-chart-table": id },
-  h("summary", {}, summary), table(cols, rows, { id, label: summary }));
+const chartTable = (summary, cols, rows, id, opts = {}) => h("details", { class: "chart-alt", "data-chart-table": id },
+  h("summary", {}, summary), table(cols, rows, { id, label: summary, ...opts }));
 // "Not live": a page reading an older payload says so once, in the stale note.
 const oneLine = (s) => s ? String(s).replace(/^./, (x) => x.toUpperCase()) : "";
 // a payload sentence that names a market by its id ("house forever.us.pvp.horde stale 92 h") reads its label instead
@@ -9483,17 +9505,84 @@ const XS_MARK = {
 function xsMark(kind) {
   const m = XS_MARK[kind];
   if (!m) return null;
-  return h("span", { class: "xs-mark", role: "img", "aria-label": `ext: ${m[0]}. ${m[1]}`, title: m[1], "data-xs-mark": kind }, "ext");
+  // left out of a CSV (data-csv ""): the number stays numeric; the table's export adds an External column instead
+  return h("span", { class: "xs-mark", role: "img", "aria-label": `ext: ${m[0]}. ${m[1]}`, title: m[1], "data-xs-mark": kind, "data-csv": "" }, "ext");
 }
 // THE renderer of a demand rate in a list cell (core/tests/test_xs_marker_guard.py checks every sold_per_day goes through
 // it): the rate, its "ext" mark when the row's demand_external is set, n/a when unknown (never 0).
-function rateCell(v, r, tip) {
+// opts.lead / opts.unit: text before / after the number ("~", "/day"); the mark stays out of the CSV (data-csv "").
+function rateCell(v, r, tip, opts = {}) {
   if (v == null) return h("span", { class: "sub", title: "No sales estimate" }, "n/a");
   const k = r && r.demand_external;
-  return h("span", { class: "nowrap", title: tip || null, "data-xs-rate": k || null }, perDay(v), xsMark(k));
+  return h("span", { class: "nowrap" + (k ? " xs-rate" : ""), title: tip || null, "data-xs-rate": k || null }, (opts.lead || "") + perDay(v) + (opts.unit || ""), xsMark(k));
 }
 // A payload's top-level credits once per page or table (null when no row is external).
 const xsCreditsOf = (d, opts) => xsCredits(d && d.credits, opts);
+// The demand_external kinds a row carries: its own, its demand markers' (Neutral ⇄ Faction sell / buy side, alts'
+// demand) and its sell lines' (shuffles). Only known kinds count.
+function xsKindsOf(r) {
+  if (!r || typeof r !== "object") return [];
+  const out = [];
+  const add = (k) => { if (typeof k === "string" && XS_MARK[k]) out.push(k); };
+  add(r.demand_external);
+  for (const m of [r.sell_demand, r.buy_demand, r.demand]) if (m && typeof m === "object") add(m.demand_external);
+  for (const x of Array.isArray(r.sells) ? r.sells : []) add(x && x.demand_external);
+  return out;
+}
+// The kind of a full or brief demand estimate (item page, signals): its own demand_external, else read from its
+// method and external layer (market/demand.annotate): substitute → house, prior → prior, region gap → flag.
+function xsKindOfEstimate(e) {
+  if (!e || typeof e !== "object") return null;
+  if (XS_MARK[e.demand_external]) return e.demand_external;
+  const eu = e.external_use || {};
+  return e.method === "external_house" || eu.mode === "substitute" ? "house" : eu.mode === "prior" ? "prior" : (e.external_check || {}).flag ? "flag" : null;
+}
+// The provider credits as /api/external-sales/status states them, once read (null until then, or when it can't be
+// read): a keyed `credits` table ({umbral: {text, url}, tsm: {...}}) first, else each source's own `credit`, else a
+// `credits` list matched by its link. Only https links with a text are taken.
+let xsCreditTable = null, xsCreditLoad = null;
+function xsReadCreditTable(st) {
+  if (!st || typeof st !== "object") return null;
+  const ok = (c) => c && typeof c === "object" && c.text && /^https:\/\//.test(String(c.url || "")) ? { text: String(c.text), url: String(c.url) } : null;
+  const t = st.credits, src = st.sources || {};
+  const list = Array.isArray(t) ? t : [];
+  const byUrl = (re) => ok(list.find((c) => c && re.test(String(c.url || ""))));
+  const out = {
+    umbral: ok(t && !Array.isArray(t) ? t.umbral : null) || ok((src.umbral || {}).credit) || byUrl(/umbralmarket\./),
+    tsm: ok(t && !Array.isArray(t) ? t.tsm : null) || ok((src.tsm || {}).credit) || byUrl(/tradeskillmaster\./) };
+  return out.umbral || out.tsm ? out : null;
+}
+function xsLoadCreditTable() {
+  if (!xsCreditLoad) xsCreditLoad = api("/api/external-sales/status").then((st) => { xsCreditTable = xsReadCreditTable(st); return xsCreditTable; })
+    .catch(() => { xsCreditLoad = null; return null; });
+  return xsCreditLoad;
+}
+// THE credits of rows whose payload carries none (bare-array payloads such as /api/items, and pages whose payload has
+// no `credits`): from the rows' kinds. "house" / "prior" (Umbral's per-house figure, which is TSM's) → both credits;
+// "flag" (TSM's region figure) → TradeSkillMaster's only; no external row → []. Texts and links from the status
+// payload's table once read (xsLoadCreditTable), else these constants (docs/EXTERNAL_SALES.md "Credit shown").
+function xsCreditsForRows(rows) {
+  const kinds = new Set((rows || []).flatMap(xsKindsOf));
+  if (!kinds.size) return [];
+  const t = xsCreditTable || {};
+  const umbral = t.umbral || { text: "Data by Umbral Market", url: "https://umbralmarket.com/forever" };
+  const tsm = t.tsm || { text: "Pricing data from TradeSkillMaster", url: "https://tradeskillmaster.com" };
+  return kinds.has("house") || kinds.has("prior") ? [umbral, tsm] : [tsm];
+}
+// The credits under one table, only when one of ITS rows is external: the payload's own when it has them, else
+// xsCreditsForRows. Shown at once with what is known and redrawn when the status payload's texts arrive.
+function xsTableCredits(rows, payloadCredits, opts) {
+  if (!(rows || []).some((r) => xsKindsOf(r).length)) return null;
+  const own = (payloadCredits || []).length ? payloadCredits : null;
+  const first = own || xsCreditsForRows(rows);
+  if (!first.length) return null;
+  const slot = h("div", { class: "xs-credit-slot", "data-xs-row-credits": own ? "payload" : "rows" }, xsCredits(first, opts));
+  if (!own && !xsCreditTable) xsLoadCreditTable().then((t) => { if (t) slot.replaceChildren(xsCredits(xsCreditsForRows(rows), opts) || ""); });
+  return slot;
+}
+// A demand rate inside a sentence or tooltip (plain text, where no mark can show): "~2.5/day", with the mark's
+// short meaning when TSM's figures shaped it.
+const xsRateText = (v, r, unit = "/day") => v == null ? "n/a" : `~${perDay(v)}${unit}` + (r && XS_MARK[r.demand_external] ? ` (ext: ${XS_MARK[r.demand_external][0]})` : "");
 const XS_STALE_H = 72;                    // the item card calls a figure stale past this (external_read attaches up to 3 days)
 const XS_STATE = { off: ["pill", "off"], ok: ["pill st ok", "working"], never: ["pill st", "not downloaded yet"], degraded: ["pill st warn", "degraded"],
   failing: ["pill st bad", "failing"], rate_limited: ["pill st warn", "rate limited"] };
@@ -9528,6 +9617,16 @@ function xsDemandBits(d, opts = {}) {
   if (!house && !prior && !disagrees) return null;
   const beText = be ? "Gold Intel's own estimate before it: " + (be.units_per_day == null ? "none"
     : `~${perDay(be.units_per_day)} a day` + (be.lo80 != null && be.hi80 != null ? ` (80% range ${perDay(be.lo80)}–${perDay(be.hi80)})` : "")) + `, ${be.label || "unrated"}` : null;
+  // opts.words: the method in a sentence, no chip (the External sales card: the Demand card above already has the chip)
+  if (opts.words) {
+    const said = [
+      house ? `Method in use: ${XS_HOUSE_LABEL}. TSM users' recorded sales at this house (via Umbral Market) stand in for Gold Intel's own estimate; the 80% range is assumed (0.5× to 2× the figure), not measured.` : null,
+      prior ? `Method in use: Gold Intel's own estimate, with TSM users' recorded sales at this house blended in as a weak prior${eu.weight != null ? ` (${pct(eu.weight, 1)} of the estimate)` : ""}.` : null,
+      disagrees ? `Gold Intel's own estimate is 5× or more away from TSM's region sold per day${ec.ratio != null ? ` (${ec.ratio}×)` : ""}.` : null].filter(Boolean);
+    return h("div", { class: "xs-demand", "data-xs-demand": "1" },
+      h("p", { class: "sub m-0", "data-xs-method-words": [house ? "external_house" : null, prior ? "external_prior" : null, disagrees ? "external_disagrees" : null].filter(Boolean).join(" ") }, said.join(" ")),
+      opts.before && beText && (house || prior) ? h("div", { class: "sub", "data-xs-before": "1" }, beText + ".") : null);
+  }
   const chips = [
     house ? whyChip(XS_HOUSE_LABEL, [oneLine(cText("external_house") || d.caveat || (/^external:/.test(d.basis || "") ? d.basis : null) || "TSM users' recorded sales at this house (via Umbral Market) stand in for Gold Intel's own estimate") + ".",
       "The 80% range is assumed (0.5× to 2× the figure), not measured.", beText ? beText + "." : "Gold Intel had no estimate of its own."], "warn", { "data-xs-chip": "external_house" }) : null,
@@ -9602,7 +9701,8 @@ function externalSalesSettingsCard() {
 }
 
 // ── Item page: the External sales card (GET /api/external-sales/item/{key}) ──
-function xsTrend(history) {
+// credits: the card's (the payload's) credits; a TSM-only series' CSV carries TradeSkillMaster's alone
+function xsTrend(history, credits = []) {
   const keys = Object.keys(history || {}).filter((k) => (history[k] || []).length);
   if (!keys.length) return null;
   const cols = [{ key: "day", label: "Day (UTC)", sortVal: (r) => r.day, render: (r) => dayDate(r.day) },
@@ -9617,7 +9717,7 @@ function xsTrend(history) {
       lineChart([{ name, color: k === "umbral:house" ? "var(--intel)" : "var(--text-2)", points: rows.map((r) => [r.day * DAY_MS, r.sold_per_day ?? null]) }],
         { mini: true, fmt: perDay, xfmt: UTC_DAY, gap: 1.5 * DAY_MS, label: `${name}, last 35 days (${n} day(s) with a figure)`,
           empty: "Not enough days to chart yet: a trend needs two or more stored days." }),
-      chartTable(`${XS_SCOPE[k] || k} by day, as a table (${rows.length})`, cols, rows.slice().reverse(), "xs-hist-" + k.replace(":", "-")));
+      chartTable(`${XS_SCOPE[k] || k} by day, as a table (${rows.length})`, cols, rows.slice().reverse(), "xs-hist-" + k.replace(":", "-"), { credits: xsSeriesCredits(k, credits) }));
   }));
 }
 function xsEstimateFig(label, e, opts = {}) {
@@ -9626,6 +9726,12 @@ function xsEstimateFig(label, e, opts = {}) {
     [e.lo80 != null && e.hi80 != null ? `80% ${perDay(e.lo80)}–${perDay(e.hi80)}${e.method === "external_house" ? " (assumed)" : ""} · ` : "", h("span", { class: "pill " + ({ good: "ok", rough: "warn", poor: "bad" }[e.label] || "") }, e.label || "unrated"),
       h("div", { class: "sub m-0", "data-xs-method": e.method || "" }, xsMethod(e.method)), opts.extra || null]];
 }
+// The credits of one stored series: Umbral's per-house figures (TSM's) carry both; TSM's own files TradeSkillMaster's.
+const xsSeriesCredits = (k, credits) => {
+  const all = credits || [];
+  const tsm = all.filter((c) => c && /tradeskillmaster\./.test(String(c.url || "")));
+  return String(k).startsWith("umbral") || !tsm.length ? all : tsm;
+};
 function externalSalesItemView(d, name) {
   const en = d.enabled || {};
   const setLink = h("a", { href: "#/settingssync" }, "Settings → Sync & sharing");
@@ -9659,15 +9765,15 @@ function externalSalesItemView(d, name) {
     oldHouse || oldRegion ? staleState([oldHouse ? `The newest per-house figure is from ${dayDate(oldHouse.day)}` : null, oldRegion ? `the newest region figure is from ${dayDate(oldRegion.day)}` : null].filter(Boolean).join("; ")
       + ": older than 3 days, so it is not shown as current or used. The trend below still has it.") : null,
     figs([xsEstimateFig("Gold Intel's own estimate", own), xsEstimateFig("Estimate in use", used)]),
-    xsDemandBits(used, { noCredits: true, before: true, noEv: true }),
+    xsDemandBits(used, { noCredits: true, before: true, noEv: true, words: true }),
     figsRows.length ? table([
       { key: "_k", label: "Source", fixed: true, render: (f) => h("span", {}, XS_SCOPE[f._k] || f._k) },
       { key: "sold_per_day", label: "Sold/day", num: true, tip: "Units a day TSM users recorded selling: a sample, not every sale", render: (f) => f.sold_per_day == null ? noData("Not in the source's file", "n/a") : h("span", {}, perDay(f.sold_per_day), h("span", { class: "sub m-0" }, fs(f, "sold_per_day"))) },
       { key: "sale_rate", label: "Sale rate", num: true, tip: "Share of TSM users' auctions of it that sold, over all prices they posted at (region-wide)", render: (f) => f.sale_rate == null ? noData("Not in the source's file", "n/a") : h("span", {}, pct(f.sale_rate, 1), h("span", { class: "sub m-0" }, fs(f, "sale_rate"))) },
       { key: "avg_sale", label: "Avg sale", num: true, prio: 2, tip: "Average price TSM users sold at: shown, not used in any calculation", render: (f) => h("span", {}, money(f.avg_sale), f.avg_sale != null ? h("span", { class: "sub m-0" }, fs(f, "avg_sale")) : null) },
       { key: "age_h", label: "Age", num: true, render: (f) => f.age_h == null ? noData("The source gave no update time", "unknown") : f.age_h > XS_STALE_H ? h("span", { class: "flag sev-warn" }, xsHours(f.age_h) + " · stale") : xsHours(f.age_h) }],
-      figsRows, { id: "xs-figs", label: "External sales figures" }) : null,
-    xsTrend(hist),
+      figsRows, { id: "xs-figs", label: "External sales figures", credits }) : null,
+    xsTrend(hist, credits),
     d.note ? h("p", { class: "note" }, d.note) : null,
     xsCredits(credits));
 }

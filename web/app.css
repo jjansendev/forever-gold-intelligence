@@ -35,9 +35,9 @@
   /* game colours used as data: profession skill-up colours */
   --skill-orange: #ff8040; --skill-orange-line: rgba(255, 128, 64, .45); --skill-yellow: #ffd100; --skill-green: #40c040; --skill-grey: #9d9d9d;
   /* scale */
-  --fs-11: 11px; --fs-12: 12px; --fs-13: 13px; --fs-15: 15px; --fs-18: 18px; --fs-22: 22px;
+  --fs-10: 10.5px; --fs-11: 11px; --fs-12: 12px; --fs-13: 13px; --fs-15: 15px; --fs-18: 18px; --fs-22: 22px;
   --sp-4: 4px; --sp-8: 8px; --sp-12: 12px; --sp-16: 16px; --sp-24: 24px;
-  --r-6: 6px; --r-8: 8px; --t: 120ms;
+  --r-3: 3px; --r-6: 6px; --r-8: 8px; --t: 120ms;
   /* dense tables (Overhaul slice 3): a row is 13 px type at 1.35 leading + 2 x --row-py = 25.5 px, above the 24 px target
      size (decision D12); --cell-px is the side padding of every cell, --wrap-col-w the widest a wrapping text cell grows */
   --row-py: 4px; --cell-px: 8px; --row-lh: 1.35; --th-h: 26px; --wrap-col-w: 260px; --clip-col-w: 220px; --clip-col-w-md: 180px; --clip-col-w-sm: 128px;
@@ -1025,14 +1025,20 @@ a.fresh-link:hover { color: var(--text); }
 .xs-credits { margin: var(--sp-8) 0 0; font-size: var(--fs-12); color: var(--text-2); }
 .xs-credits.m-0 { margin: 0; }
 .xs-credits a { white-space: nowrap; }
-.xs-src { padding: var(--sp-8) 0; border-top: 1px solid var(--border); }
-.xs-src:first-of-type { border-top: 0; }
+.msg.md p.xs-credits { margin: var(--sp-8) 0 0; }
+/* a rule between source rows: the first .xs-src (whatever precedes it) has none */
+.xs-src { padding: var(--sp-8) 0; }
+.xs-src ~ .xs-src { border-top: 1px solid var(--border); }
 .xs-src .note { margin: 4px 0 0; max-width: 72ch; }
 .xs-src .stat-strip { margin-top: var(--sp-8); }
 .xs-toggle b { color: var(--text); font-weight: 600; }
 .xs-demand { margin-top: var(--sp-8); }
 .xs-demand .why-chip { margin-left: 0; }
 .xs-name { font-weight: 600; overflow-wrap: anywhere; }
-.xs-mark { display: inline-block; margin-left: 4px; padding: 0 4px; font-size: 10.5px; line-height: 15px; color: var(--text); border: 1px dashed var(--border-2); border-radius: 3px; }
+.xs-mark { display: inline-block; margin-left: var(--sp-4); padding: 0 var(--sp-4); font-size: var(--fs-10); line-height: 1.4; color: var(--text); border: 1px dashed var(--border-2); border-radius: var(--r-3); }
+/* in a right-aligned number column the mark sits before the number (the DOM order, number then mark, is what a screen
+   reader and the CSV read), so marked and unmarked figures keep one right edge */
+td.num .xs-rate { display: inline-flex; flex-direction: row-reverse; align-items: baseline; }
+td.num .xs-rate .xs-mark { margin: 0 var(--sp-4) 0 0; }
 .xs-trend h4 { margin: var(--sp-8) 0 4px; font-size: var(--fs-12); }
 .xs-item-body .metric-row { margin-bottom: var(--sp-4); }
