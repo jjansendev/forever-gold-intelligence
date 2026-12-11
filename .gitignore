@@ -11,3 +11,6 @@ __pycache__/
 /windows/_version.py
 /GoldIntel.spec
 /selftest.json
+
+# a database created by passing a flag as the path (see test_db_path_guard)
+/--*
