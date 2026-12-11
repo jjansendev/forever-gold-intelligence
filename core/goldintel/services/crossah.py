@@ -58,6 +58,9 @@ class CrossAhMixin(ServicesPart):
                 _CROSS_MEMO.clear()
                 _CROSS_MEMO[memo_key] = kept
         out = self._cross_finish(pairs_out, opps, reasons, evaluated, roi, capital, max_share, plan_filter)
+        from ..market.demand import add_credits          # the provider credit, once, when a marker is TSM's
+        rows = [o for o in out.get("opportunities") or [] if isinstance(o, dict)]
+        add_credits(out, [o.get("sell_demand") for o in rows], [o.get("buy_demand") for o in rows])
         if not out.get("pairs"):
             out["no_pair_reason"] = self.no_pair_reason(market_id)
         return out

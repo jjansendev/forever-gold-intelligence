@@ -201,7 +201,7 @@ def shortage(repo, history, market_id: str, now: int, *, max_ratio: float = SHOR
                         "ratio": round(cur / u, 3), "price_now": price_now, "price_typical": p,
                         "price_change": round(rise, 3) if rise is not None else None,
                         "sold_per_day": d["units_per_day"], "sold_lo80": d.get("lo80"), "sold_hi80": d.get("hi80"),
-                        "demand_trust": d.get("label"), "days_of_cover": cover,
+                        "demand_trust": d.get("label"), **dm.external_keys(d), "days_of_cover": cover,
                         "at_stake_per_day": round(d["units_per_day"] * p) if p else None,
                         "out_of_stock": cur == 0, "samples": n, "estimate": True})
     out.sort(key=lambda x: (-(x["at_stake_per_day"] or 0)))
@@ -211,9 +211,10 @@ def shortage(repo, history, market_id: str, now: int, *, max_ratio: float = SHOR
     else:
         basis = (f"usual supply = median of {basis_n} earlier snapshot(s) over {hours:.0f} h on this house (houses used: "
                  "this one); fewer than 3 days of daily history yet")
-    return {"items": out, "mode": mode, "samples": basis_n, "snapshot_at": snap_at, "estimate": True,
+    return dm.add_credits({"items": out, "mode": mode, "samples": basis_n, "snapshot_at": snap_at, "estimate": True,
             "basis": basis + f"; flagged when listed now is under {max_ratio:.0%} of usual, the price is up no more "
-                             f"than {max_rise:.0%}, and what's left covers under {MAX_COVER:g} days of estimated sales", "candidates": len(cands)}
+                             f"than {max_rise:.0%}, and what's left covers under {MAX_COVER:g} days of estimated sales", "candidates": len(cands)},
+        out)
 
 
 def _ewma(xs: list[float], span: int = EWMA_SPAN) -> float:
@@ -486,6 +487,7 @@ def dips(repo, history, market_id: str, now: int, *, cut: float | None = None, i
                    "trend_30d": round(trend30, 3) if trend30 is not None else None,
                    "sales_7d_vs_28d": ratio, "supply_vs_usual": round(shock, 2) if shock is not None else None,
                    "sold_per_day": (d7 or {}).get("units_per_day"), "demand_trust": (d7 or {}).get("label"),
+                   **dm.external_keys(d7),
                    "score": round(score, 2), "days": len(base), "structural_decline": bool(why), "decline_why": why, "slow_decline": slow,
                    "observed_at": a.observed_at, "estimate": True}
             (declining if why else good).append(row)
@@ -493,7 +495,7 @@ def dips(repo, history, market_id: str, now: int, *, cut: float | None = None, i
     declining.sort(key=lambda r: -r["score"])
     out = rows + (declining if include_declining else [])
     broke = sorted(breaks.values(), key=lambda r: -(r["prior_median"] - r["price_now"]) * min(r["units_now"], 20))
-    return {"items": out[:limit], "declining": declining[:limit] if not include_declining else [],
+    return dm.add_credits({"items": out[:limit], "declining": declining[:limit] if not include_declining else [],
             "excluded_declining": len(declining) if not include_declining else 0, "estimate": True,
             "breaks": broke[:limit], "excluded_breaks": len(broke),
             "breaks_basis": (f"structural break = price {BREAK_FALL:.0%}+ below the median of the earlier days "
@@ -505,7 +507,8 @@ def dips(repo, history, market_id: str, now: int, *, cut: float | None = None, i
                        "30-day trend filter needs " + str(DECLINE_MIN_DAYS) + "+ days; " if rough else "")
                       + f"daily market values on this house (houses used: this one), up to 30 days ({have} day(s) here); "
                       f"average = {EWMA_SPAN}-day EWMA; dip = more than {DIP_Z} x the usual daily move and "
-                      f"{DIP_DROP:.0%}+ below it")}
+                      f"{DIP_DROP:.0%}+ below it")},
+        out[:limit], declining[:limit] if not include_declining else [])
 
 
 def demand_jumps(repo, history, market_id: str, now: int, *, limit: int = 300, names: dict | None = None) -> dict:
@@ -592,14 +595,14 @@ def demand_jumps(repo, history, market_id: str, now: int, *, limit: int = 300, n
                     "price_state": state, "price_moved": None if change is None else state != "flat",
                     "units_listed": round(median(u_rec)) if u_rec else None,
                     "sold_per_day": d.get("units_per_day"), "sold_lo80": d.get("lo80"), "sold_hi80": d.get("hi80"),
-                    "demand_trust": d.get("label"),
+                    "demand_trust": d.get("label"), **dm.external_keys(d),
                     "extra_per_day_value": round((rate_r - rate_p) * median(p_rec)) if p_rec else None,
                     "estimate": True})
     # flat price first (the price has not reacted yet), then the most extra copper a day changing hands
     out.sort(key=lambda x: (x["price_state"] != "flat", -(x["extra_per_day_value"] or 0)))
-    return {"items": out[:limit], "estimate": True, "basis": basis, "caveat": caveat, "candidates": len(out),
+    return dm.add_credits({"items": out[:limit], "estimate": True, "basis": basis, "caveat": caveat, "candidates": len(out),
             "flat_price": sum(1 for x in out if x["price_state"] == "flat"),
             "price_moved": sum(1 for x in out if x["price_state"] in ("up", "down")),
             "price_unknown": sum(1 for x in out if x["price_state"] == "unknown"), "too_few_hours": short,
             "rules": {"recent_days": JUMP_RECENT_DAYS, "before_days": JUMP_PRIOR_DAYS, "ratio": JUMP_RATIO,
-                      "base_per_day": JUMP_BASE_RATE, "price_move": JUMP_PRICE_MOVE}}
+                      "base_per_day": JUMP_BASE_RATE, "price_move": JUMP_PRICE_MOVE}}, out[:limit])

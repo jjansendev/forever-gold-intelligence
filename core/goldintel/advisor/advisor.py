@@ -58,7 +58,7 @@ from .grounding import (  # noqa: F401 - the advisor's public names (tests, api/
 from .model import ModelTurn, ToolsUnsupported
 from .prefs import load_prefs
 from .router import compose, find_names, plan
-from .tools import PROFILES, Tool, ToolInputError, build_tools, sanitize, validate_args  # noqa: F401
+from .tools import PROFILES, Tool, ToolInputError, build_tools, credit_external, sanitize, validate_args  # noqa: F401
 
 
 def _pct(r: float) -> str:
@@ -333,6 +333,7 @@ class Advisor:
                 except Exception as e:  # noqa: BLE001 - tool errors are returned to the model as data
                     out = {"error": f"{type(e).__name__}: {e}" if not isinstance(e, ValueError) else str(e)}
                 out, _ = sanitize(out)               # retrieved text that reads like an instruction is removed
+                out = credit_external(out)           # TSM's figures in it: the credit and a note to credit them
         results.append(out)
         calls_made.append({"name": name, "input": args})
         return out

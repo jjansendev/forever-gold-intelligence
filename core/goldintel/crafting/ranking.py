@@ -48,6 +48,8 @@ class RankedCraft:
             "demand_lo80": (self.demand or {}).get("lo80"), "demand_hi80": (self.demand or {}).get("hi80"),
             "demand_sizing": (self.demand or {}).get("sizing_per_day"), "demand_trust": (self.demand or {}).get("label"),
             "demand_share": (self.demand or {}).get("share"),
+            # demand_method / demand_external only when TSM's figures shaped the rate (market/demand.external_keys)
+            **_xs_keys(self.demand),
             "shrink": self.shrink, "deposit_risk": self.deposit_risk, "profit_before_deposit": self.profit_before_deposit,
             "reagents": [{"item_id": x.item_id, "quantity": x.quantity, "unit_cost": x.unit_cost, "total": x.total,
                           "method": x.price.method if x.price else None, "source": x.price.source if x.price else None,
@@ -63,6 +65,11 @@ class RankedCraft:
             # weakest basis, every flag
             **_trust(r),
         }
+
+
+def _xs_keys(d: dict | None) -> dict:
+    from ..market.demand import external_keys
+    return external_keys(d)
 
 
 def _leg(pp) -> dict:

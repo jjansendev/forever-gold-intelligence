@@ -424,6 +424,7 @@ def _mats_to_alt(svc, chars, held, pricer, model, com, now, skipped) -> list[dic
                     "inventory_age_s": _age_s(*(have[g["item_id"]]["observed_at"] for g in mine), now=now),
                     "evidence_class": _evidence_class(speculative=rt["speculative"], estimate=theoretical),
                     "flags": sorted(set(row.get("flags") or []) | ({"theoretical"} if theoretical else set())),
+                    **{k: row[k] for k in ("demand_method", "demand_external") if row.get("demand_external")},
                     "time": _time(model, plan), "assumptions": assumptions})
     return rows
 
@@ -616,6 +617,7 @@ def _idle(svc, chars, held, pricer, model, com, now, skipped) -> list[dict]:
                 "conf": round(min(v.get("conf") or 0, a.confidence), 3),
                 "data_age_s": _age_s(v.get("observed_at"), now=now), "inventory_age_s": _age_s(h["observed_at"], now=now),
                 "evidence_class": "estimate", "flags": ["estimate"] + v.get("flags", []),
+                **_xs_keys(a.demand),
                 "time": _time(model, plan),
                 "assumptions": [f"held at least {days_held:.0f} days (records start when the addon did; a move between "
                                 "bags and bank restarts the count)",
@@ -678,9 +680,17 @@ def alt_opportunities(svc, *, kinds: tuple[str, ...] = KINDS, character_ids: lis
             r["name"] = names.get(str(r["item_id"]))
     rows.sort(key=lambda r: (r["net_profit"] is None, -(r["net_profit"] or 0), -(r.get("expected_gold_per_day") or 0)))
     counts = {k: sum(1 for r in rows if r["kind"] == k) for k in kinds}
-    return {**base, "available": True, "unavailable_reason": None, "rows": rows[:max(1, int(limit))],
+    shown = rows[:max(1, int(limit))]
+    from ..market.demand import payload_credits      # the provider credit, when a row's sales rate is TSM's
+    xs = payload_credits(shown, [r.get("demand") for r in shown])
+    return {**base, **({"credits": xs} if xs else {}), "available": True, "unavailable_reason": None, "rows": rows[:max(1, int(limit))],
             "total": len(rows), "counts": counts, "skipped": skipped,
             "characters": [{k: c[k] for k in ("id", "name", "faction", "realm", "home", "houses")} for c in chars.values()],
             "time_model": model.summary() if model is not None else None,
             "empty_reason": None if rows else "no opportunity between your characters found in what they hold now",
             "inventory_observed_at": inv["newest_at"]}
+
+
+def _xs_keys(d: dict | None) -> dict:
+    from ..market.demand import external_keys
+    return external_keys(d)

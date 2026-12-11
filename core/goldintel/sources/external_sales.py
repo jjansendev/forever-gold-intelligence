@@ -354,6 +354,13 @@ def store(repo: SQLiteRepository, source: str, scope: str, area: str, rows: dict
         c.rollback()
         raise
     _CACHE.clear()
+    # results memoised in this process were built on the previous figures: a new settings epoch keys them out, as
+    # a saved setting does (0.26.0: otherwise a page could show pre-import markers and rates for up to 15 min)
+    try:
+        from ..services import bump_settings_epoch
+        bump_settings_epoch()
+    except Exception as e:  # noqa: BLE001 - a stale memo is the worst case; the import itself succeeded
+        log.warning("external sales: memo not refreshed after import: %s", e)
     return len(rows)
 
 

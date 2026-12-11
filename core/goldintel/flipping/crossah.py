@@ -107,7 +107,20 @@ def demand_marker(a: ItemAnalysis, units: int | None = None, cheaper: int = 0, u
             "note": d.get("caveat"), "days_to_sell": days, "span_days": d.get("span_days"),
             "share": dshare(d), "share_basis": d.get("share_basis"),
             "days_basis": det["days_basis"] if det else None, "days_caveats": det["caveats"] if det else [],
-            "units_listed": a.units, "typical_listed": a.supply_units_typical}
+            "units_listed": a.units, "typical_listed": a.supply_units_typical, **_xs_marker(d)}
+
+
+def _xs_marker(d: dict) -> dict:
+    """With TSM's figures in the estimate (market/demand external layer): the compact marker, what the layer did
+    and its caveat codes, for the marker's "ext" tag and credit. {} otherwise (no key changes with sources off)."""
+    from ..market.demand import external_keys
+    out = external_keys(d)
+    if out:
+        ec = d.get("external_check") or {}
+        out.update(external_use=d.get("external_use"), before_external=d.get("before_external"),
+                   external_check={k: ec.get(k) for k in ("flag", "ratio", "region_sold_per_day", "text")} if ec else None,
+                   caveats=[c.get("code") for c in d.get("caveats") or [] if isinstance(c, dict)])
+    return out
 
 
 def evaluate_cross(repo: SQLiteRepository, buy: ItemAnalysis, sell: ItemAnalysis, *, buy_faction: str,

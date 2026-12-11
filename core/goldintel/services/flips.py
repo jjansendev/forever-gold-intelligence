@@ -737,6 +737,7 @@ class FlipsMixin(ServicesPart):
                         "supply_days": supply_days, "cheapest_age_h": stuck_h,
                         "suggest_units": suggest,
                         "demand_per_day": a.demand.get("units_per_day"), "units_listed": a.units,
+                        **_xs_keys(a.demand),
                         "warn": warn, "observed_at": a.observed_at})
         _trust_rows(TrustModel(self.repo, self.h, market_id, self.clock()), out, sell="item_id", keep_basis=True)
         out = sorted(out, key=lambda x: -x["profit_per_day"])[:limit]
@@ -797,7 +798,10 @@ class FlipsMixin(ServicesPart):
             doubtful = [a for a in ranked if a.get("vendor_doubt")][:limit]
             to_vendor = [a for a in ranked if not a.get("vendor_doubt")][:limit]
             _trust_rows(TrustModel(self.repo, self.h, market_id, self.clock()), to_vendor, buy="item_id")
-        return {"vendor_to_ah": to_ah, "vendor_to_ah_skipped": skipped, "ah_to_vendor": to_vendor,
+        from ..market.demand import payload_credits
+        xs = payload_credits(to_ah)                  # the provider credit, when a Sells/day is TSM's
+        return {**({"credits": xs} if xs else {}),
+                "vendor_to_ah": to_ah, "vendor_to_ah_skipped": skipped, "ah_to_vendor": to_vendor,
                 "ah_to_vendor_doubtful": doubtful,
                 "scan_at": last["observed_at"] if last else None, "scan_age_h": scan_age_h, "scan_stale": stale,
                 "ah_to_vendor_min": {"copper": AH_TO_VENDOR_MIN_C, "roi": AH_TO_VENDOR_MIN_ROI},
@@ -904,3 +908,8 @@ class FlipsMixin(ServicesPart):
         by_key = {(f"{o['item_key']}|{o['direction']}" if source == "cross" else o["item_key"]): o for o in opps}
         _copy_trust(res.get("rows") or [], by_key, lambda r: r.get("key"))
         return res
+
+
+def _xs_keys(d: dict | None) -> dict:
+    from ..market.demand import external_keys
+    return external_keys(d)

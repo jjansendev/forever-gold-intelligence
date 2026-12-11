@@ -227,35 +227,41 @@ test("Demand: per-house substitute, prior blend with before_external, region dis
   assert.strictEqual(c.xsDemandBits({ units_per_day: 5, method: "lifecycle_v2", caveats: [{ code: "includes_cancels", text: "x" }] }), null, "nothing external, nothing added");
 });
 
-test("Demand note (item side panel, signals payload): caveat codes alone give the chip and the credits", () => {
+test("Demand note (item side panel, signals payload): the caveat code gives the chip, the payload's external.credits the links", () => {
   const c = app();
   const el = mount(c, c.demandNote({ explain: "about 3 a day from TSM users' recorded sales at this house (via Umbral Market; assumed range 1.5-6), poor",
+    demand_external: "house", demand_method: "external_house", external: { figures: [], credits: [UMB, TSM] },
     caveats: [{ code: "external_house", text: "external: TSM via Umbral (house): 3 sold a day" }] }, null, {}));
   assert.ok(el.querySelector("[data-xs-chip=external_house]"));
   assertCredits(el, [UMB, TSM], "demand note");
+  // no fixed fallback: a payload without credits shows none (every payload that marks a figure carries them now)
+  const bare = mount(c, c.demandNote({ explain: "x", caveats: [{ code: "external_house", text: "x" }] }, null, {}));
+  assert.ok(noCredits(bare));
   const plain = mount(c, c.demandNote({ explain: "about 3 a day", caveats: [{ code: "external_house", text: "x" }] }, null, { noXs: true }));
   assert.ok(!plain.querySelector("[data-xs-demand]"), "the item page's own note leaves them to the Demand card");
 });
 
-test("Demand pill (Neutral ⇄ Faction): an external_house marker gets a visible 'ext' mark and the label in the tooltip", () => {
+test("Demand pill (Neutral ⇄ Faction): a marker with demand_external gets a visible 'ext' mark and its meaning in the tooltip", () => {
   const c = app();
   const m = { level: "low", units_per_day: 2, lo80: 1, hi80: 4, trust: "poor", method: "external: TSM via Umbral (house): sales TSM users recorded at this house",
-    note: "external: TSM via Umbral (house): 2 sold a day", days_to_sell: 3, share: 0.25, units_listed: 4 };
+    note: "external: TSM via Umbral (house): 2 sold a day", days_to_sell: 3, share: 0.25, units_listed: 4, demand_method: "external_house", demand_external: "house" };
   const el = mount(c, c.demandPill(m, 2));
-  assert.ok(el.querySelector("[data-xs-chip=external_house]") && c.text(el.querySelector(".xs-mark")) === "ext");
-  assert.ok(/^external: TSM via Umbral \(house\), assumed range/.test(el.getAttribute("title")));
-  const own = mount(c, c.demandPill({ ...m, method: "Blizzard snapshots: bought-out units" }, 2));
+  const mk = el.querySelector("[data-xs-mark=house]");
+  assert.ok(mk && c.text(mk) === "ext" && /^ext: TSM's figure used\./.test(mk.getAttribute("aria-label")));
+  assert.ok(/^External: this rate is TradeSkillMaster users' recorded sales at this house/.test(el.getAttribute("title")));
+  const own = mount(c, c.demandPill({ ...m, demand_external: undefined, demand_method: undefined, method: "Blizzard snapshots: bought-out units" }, 2));
   assert.ok(!own.querySelector(".xs-mark"));
 });
 
 test("Neutral ⇄ Faction page: rows whose demand is TSM's per-house figure get one note with both credits", async () => {
   const c = app();
   c.run("Cart.load()");
-  const dm = { level: "low", units_per_day: 2, lo80: 1, hi80: 4, trust: "poor", method: "external: TSM via Umbral (house): sales TSM users recorded at this house", note: "", days_to_sell: 2, share: 0.25 };
+  const dm = { level: "low", units_per_day: 2, lo80: 1, hi80: 4, trust: "poor", method: "external: TSM via Umbral (house): sales TSM users recorded at this house", note: "", days_to_sell: 2, share: 0.25,
+    demand_method: "external_house", demand_external: "house" };
   const o = { item_key: "2589", name: "Linen Cloth", direction: "neutral -> horde", units: 2, cost: 900, profit: 190, profit_per_unit: 95, buy_below: 2000, buy_top: 460,
     sell_unit: 700, roi: 0.2, sell_demand: dm, buy_demand: null, explanation: [], assumptions: [], conf: 0.8, risk: "low" };
   c.on("GET", /^\/api\/cross-ah/, () => ({ json: { pairs: [{ faction: "horde", faction_last_scan: null, neutral_last_scan: { observed_at: Date.now() } }],
-    opportunities: [o], evaluated: 1, min_roi: 0.15, plan: null, plan_cart: null, rejection_reasons: [], fees: { cut_rate: { faction: 0.05, neutral: 0.15 } } } }));
+    opportunities: [o], evaluated: 1, min_roi: 0.15, plan: null, plan_cart: null, rejection_reasons: [], fees: { cut_rate: { faction: 0.05, neutral: 0.15 } }, credits: [UMB, TSM] } }));
   c.on("GET", /^\/api\/realised/, () => ({ json: { items: {} } }));
   const p = await c.run("routes").cross.fn(); c.document.body.append(p); await c.flush(60);
   const note = p.querySelector("[data-xs-cross]");

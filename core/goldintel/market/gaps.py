@@ -106,7 +106,7 @@ def layers(repo, history, market_id: str, now: int, *, cut: float, limit: int = 
            names: dict | None = None) -> dict:
     """{"items": persistent layers, "unconfirmed": seen in the newest snapshot only, ...}; see the module text."""
     from .analysis import analyse_item
-    from .demand import sizing
+    from .demand import add_credits, external_keys, sizing
     from .prefetch import scope
     rules = {"min_gap": MIN_GAP, "median_ceiling": MEDIAN_CEILING, "min_median_days": MIN_MEDIAN_DAYS,
              "min_sales_per_day": MIN_SALES_PER_DAY, "cut": cut}
@@ -176,7 +176,7 @@ def layers(repo, history, market_id: str, now: int, *, cut: float, limit: int = 
             row = {"item_key": k, "name": (names or {}).get(k), **lay, "median": med, "median_days": a.days_of_history,
                    "next_vs_median": round(lay["next_price"] / med - 1, 3),
                    "sold_per_day": d.get("units_per_day"), "sold_lo80": d.get("lo80"), "sold_hi80": d.get("hi80"),
-                   "demand_trust": d.get("label"), "days_of_sales": round(lay["units"] / per_day, 2),
+                   "demand_trust": d.get("label"), **external_keys(d), "days_of_sales": round(lay["units"] / per_day, 2),
                    "units_listed": a.units, "persistent": before is not None,
                    "previous": ({"units": before["units"], "avg_cost": before["avg_cost"],
                                  "next_price": before["next_price"], "jump": before["jump"]} if before else None),
@@ -185,10 +185,10 @@ def layers(repo, history, market_id: str, now: int, *, cut: float, limit: int = 
             (found if before is not None else fresh).append(row)
     for lst in (found, fresh):
         lst.sort(key=lambda r: -r["profit_if_resold_at_next"])
-    return {"items": found[:limit], "unconfirmed": fresh[:limit], "estimate": True, "speculative": True,
+    return add_credits({"items": found[:limit], "unconfirmed": fresh[:limit], "estimate": True, "speculative": True,
             "label": SPECULATIVE, "basis": basis, "rules": rules, "snapshot_at": b["observed_at"],
             "previous_at": prev["observed_at"] if prev else None,
             "previous_note": None if prev else "no earlier complete snapshot within 12 h: nothing can be confirmed, "
                                                "every layer is listed as new",
             "scanned": len(ladders), "with_gap": len(cands), "persistent": len(found), "new_unconfirmed": len(fresh),
-            "skipped": {k: v for k, v in skipped.items() if v}}
+            "skipped": {k: v for k, v in skipped.items() if v}}, found[:limit], fresh[:limit])

@@ -365,4 +365,5 @@ def _demand(r: dict, units: float | None, cheaper: int = 0) -> dict:
     dts = days_to_sell(units, cheaper, sz, r.get("demand_share") or SHARE_OF_DEMAND) if units else None
     days = round(dts, 1) if dts is not None else None
     return {"demand_per_day": d, "demand_level": dlevel({"units_per_day": d}), "days_to_sell": days,
-            "demand_lo80": r.get("demand_lo80"), "demand_hi80": r.get("demand_hi80"), "demand_trust": r.get("demand_trust")}
+            "demand_lo80": r.get("demand_lo80"), "demand_hi80": r.get("demand_hi80"), "demand_trust": r.get("demand_trust"),
+            **{k: r[k] for k in ("demand_method", "demand_external") if r.get("demand_external")}}

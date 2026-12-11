@@ -44,7 +44,8 @@ class ItemsMixin(ServicesPart):
                             "current": a.market_value, "live": a.live, "observed_at": a.observed_at,
                             "avg_30d": a.hist_avg_30d, "trend_7d": a.trends["7d"], "units": a.units,
                             "days_of_history": a.days_of_history,
-                            "demand_per_day": a.demand.get("units_per_day"), "deviation": a.deviation_from_avg,
+                            "demand_per_day": a.demand.get("units_per_day"), **_xs_keys(a.demand),
+                            "deviation": a.deviation_from_avg,
                             "confidence": a.confidence, "flags": [f.code for f in a.flags],
                             "profit_potential": _potential(a), "last_rollup_day": r["day"], "today": today})
         return out
@@ -183,7 +184,8 @@ class ItemsMixin(ServicesPart):
             row = {"market_id": m, "house_type": self.house_type(m), "here": m == market_id,
                    "market_value": a.market_value if a.live else None, "median_30d": a.hist_median_30d,
                    "current_min": a.current_min if a.live else None, "units": a.units if a.live else None,
-                   "demand_per_day": a.demand.get("units_per_day"), "observed_at": a.observed_at, "cut_rate": cut}
+                   "demand_per_day": a.demand.get("units_per_day"), **_xs_keys(a.demand),
+                   "observed_at": a.observed_at, "cut_rate": cut}
             row["same_realm"] = m == market_id or same_realm(m)
             tm = TrustModel(self.repo, self.h, m, self.clock())     # trust fields of the row (P3-03)
             tm._a[str(item_key)] = a
@@ -506,3 +508,8 @@ class ItemsMixin(ServicesPart):
     def item_sales(self, market_id: str, item_key: str, days: int = 30) -> dict:
         from ..market.calibration import item_sales
         return item_sales(self.repo, market_id, item_key, self.clock(), days)
+
+
+def _xs_keys(d: dict | None) -> dict:
+    from ..market.demand import external_keys
+    return external_keys(d)

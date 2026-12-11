@@ -102,6 +102,19 @@ def _row(kind: str, key: str, name: str | None, *, cost: float, profit: float, d
             **({"_ev": ev} if ev is not None else {})}      # the page's evidence: the layer's, never in the board
 
 
+def _xs(src: dict | None) -> dict:
+    """The page row's external-demand marker (market/demand.external_keys), carried onto the board row only when
+    set: with the third-party sources off no board row gains a key (the golden board stays byte-equal)."""
+    src = src if isinstance(src, dict) else {}
+    return {k: src.get(k) for k in ("demand_method", "demand_external")} if src.get("demand_external") else {}
+
+
+def _xs_credits(*row_lists) -> dict:
+    from ..market.demand import payload_credits
+    cr = payload_credits(*row_lists)
+    return {"credits": cr} if cr else {}
+
+
 def _evidence(src: dict, **more) -> dict:
     """What the strategy's own row says about itself, for the opportunity layer (opportunity/schema.py lists
     the keys). Only what the row carries: a missing figure stays missing."""
@@ -207,6 +220,7 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
                             cart={"group": "cross", "item_key": o["item_key"], "q": int(q),
                                   "max": o.get("buy_top") or o.get("buy_below"), "from": o.get("buy_market"),
                                   "to": o.get("sell_market"), "sell": o.get("sell_unit")},
+                            extra=_xs(sd) or None,
                             ev=_evidence(o, observed_at=min([t for t in (o.get("buy_observed_at"), o.get("sell_observed_at")) if t],
                                                             default=None),
                                          unit_buy=o.get("buy_below"), unit_sell=o.get("sell_unit"), units_out=q,
@@ -252,7 +266,8 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
                             vol=c.get("volatility"), buy_at=market_id, sell_at=market_id,
                             plan=f"Craft {n}x {c.get('name')} ({c.get('profession')}), {_money(c.get('material_cost') or 0)} of materials "
                                  f"each, sell at ~{_money(sell or 0)}",
-                            cart=None, extra={"recipe_id": c["recipe_id"], "profession": c.get("profession")}, ev=ev)
+                            cart=None, extra={"recipe_id": c["recipe_id"], "profession": c.get("profession"), **_xs(c)},
+                            ev=ev)
             if unknown_recipe:
                 if row:
                     needs_recipe.append(row)
@@ -305,6 +320,7 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
                             plan=f"Buy {int(q)} from a vendor at {_money(r.get('vendor_price') or 0)}, list at ~{_money(r.get('ah_value') or 0)}",
                             cart={"group": "vendor_ah", "item_key": str(r["item_id"]), "q": int(q), "max": r.get("vendor_price"),
                                   "from": "vendor", "to": market_id, "sell": r.get("ah_value")},
+                            extra=_xs(r) or None,
                             ev=_evidence(r, unit_buy=r.get("vendor_price"), unit_sell=r.get("ah_value"), units_out=q,
                                          gross=_times(r.get("ah_value"), q), units_per_day=r.get("sold_per_day"),
                                          days_basis=vbasis or "assumed")))
@@ -397,8 +413,9 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
         rows, extra = _layer_tail(svc, market_id, rows, needs_recipe, rec, rank=rank, eligible_only=eligible_only,
                                   objective=objective, risk=risk, capital=capital, max_trade_share=max_trade_share,
                                   max_days=max_days, min_conf=min_conf)
+    xs = _xs_credits(rows[:MAX_ROWS], needs_recipe)    # the provider credit, only when a row's rate is TSM's
     return {"market_id": market_id, "house": house, "rows": rows[:MAX_ROWS], "total": total, "counts": counts,
-            "errors": errors, "labels": LABELS, "track_record": rec, **extra,
+            "errors": errors, "labels": LABELS, "track_record": rec, **extra, **xs,
             "measure": "gold per day: expected profit / days until sold (per 1,000g tied up: that / gold spent x 1000)",
             "notes": ["Every figure comes from the strategy's own page; the board only puts them side by side.",
                       "Days: until the gold is back (sold); at least 6 h. Disenchant rows assume 1 day to sell the materials.",
@@ -657,7 +674,7 @@ def _best_from_layered(svc, market_id: str, b: dict, n: int, *, aged: bool = Fal
                              "no row can be ranked under this objective (see unranked)" if b["unranked"] else
                              "every profitable row fails a gate (see ineligible)" if b["ineligible"] else
                              "no profitable trade found for this house right now"),
-            "notes": b["layer_notes"]}
+            "notes": b["layer_notes"], **_xs_credits(actions)}
 
 
 def _from_build(svc, market_id: str, kept: dict, *, rank: str = "gpd", eligible_only: bool = False, **prefs) -> dict:

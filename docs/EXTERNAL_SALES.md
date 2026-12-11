@@ -132,13 +132,47 @@ figure is a sample, not the truth: a gap is a question about both numbers. The c
 
 ## Turning it on
 
-Settings → Data sources: tick "Umbral Market" and/or "TradeSkillMaster (region)" (the dashboard controls are the next
-UI pass; until then use the API below). Downloads start within a minute on
+Settings → Sync & sharing → External sales data (TSM): tick "Umbral Market: TSM sales per house, hourly" and/or
+"TradeSkillMaster: region sales, daily". The same card has the TSM realm slug field and, once a source is on, "Use as
+demand evidence" (`demand.external`); Settings → Data's "Data sources" card points there. Downloads start within a minute on
 the background worker (never in a page request, never on the import thread) and repeat hourly (Umbral) / daily
 (TSM). `GOLDINTEL_EXTERNAL_SALES=0` in settings.env stops the worker altogether. API: `POST /api/settings`
 `{"external_sales.umbral": true}`, `{"external_sales.tsm": true}`, `{"tsm.realm_slug": "<slug>"}`,
 `{"demand.external": false}`. Status: `GET /api/external-sales/status`; Data health shows the `external_sales` block
 (off / healthy / degraded / failing with reasons), apart from the data repo's own status.
+
+## Where the credit shows (and the "ext" mark)
+
+The provider terms need a visible credit wherever their figures appear. Every list payload whose rows show a demand
+rate marks a row whose rate TSM's figures shaped (market/demand.py `external_kind` / `external_keys`), with two keys
+added only then (with the sources off no payload gains a key; the golden board is byte-equal):
+
+- `demand_method`: the estimate's method (`external_house`, or `lifecycle_v2` for a blended or flagged own estimate);
+- `demand_external`: `house` (TSM's per-house figure IS the rate), `prior` (blended in as the weak prior) or `flag`
+  (Gold Intel's own number, 5x+ away from TSM's region figure).
+
+and, once at the payload's top level, `credits` [{text, url}] (Umbral's figures are TSM's: both credits for `house` /
+`prior`; "Pricing data from TradeSkillMaster" for `flag`). The dashboard shows a small "ext" mark beside such a rate
+(its meaning in the tooltip and the accessible name) and the credits once per page or table as visible links.
+
+| Payload | Rows marked | Credits |
+|---|---|---|
+| `/api/crafting` (and its budget plan lines) | `all` and the named lists | top level |
+| `/api/crafting/catalog` | `can_craft.rows`, `needs_recipe.rows` | top level, for the page's rows |
+| `/api/crafting/cooldowns` | `rows` | top level |
+| `/api/signals/gaps`, `/shortage`, `/dips`, `/demand-jumps` | `items` (and `unconfirmed`, `declining`) | top level |
+| `/api/cross-ah` | each `sell_demand` / `buy_demand` marker, which also carries `external_use`, `before_external`, `external_check` and the caveat codes | top level |
+| `/api/vendor-flips` | `vendor_to_ah` | top level |
+| `/api/opportunities`, `/api/opportunities/best` | board rows from an external page row (cross, craft, vendor) | top level |
+| `/api/alts` | `idle_stock` / `mats_to_alt` rows, `wrong_house` rows' `demand` | top level |
+| `/api/items/<key>/signals` | `demand` | `demand.external.credits` |
+| `/api/item-tip/<key>` | the item | top level |
+| `/api/items` (search), the item's other-houses rows | rows | none: the search answer is a bare list (no top level); the dashboard shows no rate from it |
+| advisor tool results | any row or `demand` with `demand_external` | `credits` plus `external_note` ("figures from TradeSkillMaster via Umbral Market; credit them if quoted") |
+
+The bias check's `largest_gaps` rows carry the item's `name` (None when unknown), and the item view's `own_estimate` /
+`estimate_in_use` briefs carry their `caveats` ({code, text}) and `demand_external`. Session plan, briefing and missed
+deals show no demand rate (gold a day and days only) and are unchanged.
 
 ## Limits
 

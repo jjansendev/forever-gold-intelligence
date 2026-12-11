@@ -492,3 +492,14 @@ def test_migration_22_from_21_and_retention(tmp_path):
     repo.commit()
     assert [r["day"] for r in repo.query("SELECT day FROM external_sales")] == [TODAY]
     repo.close()
+
+
+def test_an_import_refreshes_results_memoised_in_this_process(tmp_path):
+    """0.26.0 review: a stored import bumps the settings epoch, so memoised pages are rebuilt on the new figures."""
+    from goldintel import services
+    from goldintel.db.repository import SQLiteRepository
+    from goldintel.sources import external_sales as xs
+    repo = SQLiteRepository(str(tmp_path / "x.db"))
+    before = services.SETTINGS_EPOCH[0]
+    xs.store(repo, "tsm", "region", "us", {"2589": (2.0, 0.4, 100, 120, 110)}, 1_765_000_000_000, 1_765_000_000_000)
+    assert services.SETTINGS_EPOCH[0] == before + 1

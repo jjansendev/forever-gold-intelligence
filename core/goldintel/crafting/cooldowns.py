@@ -122,7 +122,7 @@ def row_for(cat: dict, result, *, demand: dict | None, owners: list[str], known:
         "profit": profit, "roi": result.roi if result.complete else None,
         "profit_per_24h": round(profit * per_day) if profit is not None else None,
         "sold_per_day": d.get("units_per_day"), "sold_lo80": d.get("lo80"), "sold_hi80": d.get("hi80"),
-        "demand_trust": d.get("label"),
+        "demand_trust": d.get("label"), **_xs_keys(d),
         "known": bool(known), "known_by": owners, "needs_recipe": not known,
         "learn": learn_source(cat, names),
         "complete": result.complete, "missing": missing,
@@ -132,6 +132,11 @@ def row_for(cat: dict, result, *, demand: dict | None, owners: list[str], known:
         "estimate": True,
         **{k: trust.get(k) for k in ("quote", "conf", "age", "basis")}, "flags": flags,
     }
+
+
+def _xs_keys(d: dict | None) -> dict:
+    from ..market.demand import external_keys
+    return external_keys(d)
 
 
 def sort_rows(rows: list[dict]) -> list[dict]:

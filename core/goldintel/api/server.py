@@ -2443,7 +2443,7 @@ class App:
         """Is the listing-removal inference biased? Own estimate vs TSM's per-house sold per day across items
         (sources/external_sales_view.check)."""
         from ..sources import external_sales_view as xv
-        return xv.check(s.repo, self.market(s, q, True), s.clock())
+        return xv.check(s.repo, self.market(s, q, True), s.clock(), names=s.names)
 
     def shared_sales_items(self, s, q, b):
         """The Shared Sales page: other players' pooled sales at one house (sources/shared_sales.items_view)."""

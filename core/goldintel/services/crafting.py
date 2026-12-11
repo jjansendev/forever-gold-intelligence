@@ -294,6 +294,7 @@ class CraftingMixin(ServicesPart):
                           "yours": sum(1 for v in src.values() if v == "addon")}
         names = self.names({str(x["item_id"]) for r in res["all"] for x in r["reagents"] + r["outputs"]})
         res["item_names"] = names
+        _xs_credits(res, res["all"])          # once per payload, when some row's rate is TSM's (market/demand)
         res["method"] = method
         res["recipes_considered"] = len(recipes)
         if budget and budget > 0:
@@ -434,7 +435,7 @@ class CraftingMixin(ServicesPart):
             self._teach_prices(model, rows)
         rows = cd.sort_rows(rows)
         cut = cut_rate(ht)
-        return {"rows": rows, "estimate": True, "cut_rate": cut, "house_type": ht,
+        return _xs_credits({"rows": rows, "estimate": True, "cut_rate": cut, "house_type": ht,
                 "min_cooldown_h": cd.MIN_COOLDOWN_MS / 3_600_000, "notes": cd.NOTES, "skipped": skipped,
                 "counts": {"recipes": len(rows), "complete": sum(1 for r in rows if r["complete"]),
                            "incomplete": sum(1 for r in rows if not r["complete"]),
@@ -442,7 +443,7 @@ class CraftingMixin(ServicesPart):
                            "needs_recipe": sum(1 for r in rows if r["needs_recipe"]),
                            "profitable": sum(1 for r in rows if (r["profit"] or 0) > 0)},
                 "basis": (f"recipes of the recipe database with a cooldown of 1 h or more; profit per craft after the "
-                          f"{cut:.0%} AH cut, per 24 h at one craft per cooldown; estimates from AH snapshots")}
+                          f"{cut:.0%} AH cut, per 24 h at one craft per cooldown; estimates from AH snapshots")}, rows)
 
     @shared
     def _catalog_scan_all(self, market_id: str) -> dict:
@@ -499,9 +500,11 @@ class CraftingMixin(ServicesPart):
                     "suspect_margin": sum(1 for x in rows if x["suspect_margin"]),
                     "thin_market": sum(1 for x in rows if x["thin_market"]), "gear": sum(1 for x in rows if x["gear"])}
         # the memoised result is shared: this builds new outer dicts and never changes its rows
-        return {**full, "can_craft": page(full["can_craft"]), "needs_recipe": page(full["needs_recipe"]),
-                "limit": limit, "offset": offset, "profession": profession,
-                "professions": sorted({r["profession"] for k in ("can_craft", "needs_recipe") for r in full[k]["rows"]})}
+        out = {**full, "can_craft": page(full["can_craft"]), "needs_recipe": page(full["needs_recipe"]),
+               "limit": limit, "offset": offset, "profession": profession,
+               "professions": sorted({r["profession"] for k in ("can_craft", "needs_recipe") for r in full[k]["rows"]})}
+        out.pop("credits", None)
+        return _xs_credits(out, out["can_craft"]["rows"], out["needs_recipe"]["rows"])
 
     def _catalog_recipes(self) -> list:
         """The shared recipe database (recipe_catalog) as Recipes: those that make an item, of a
@@ -1016,3 +1019,9 @@ class CraftingMixin(ServicesPart):
                                "SET value=excluded.value", ("recipe_band_overrides", json.dumps(ov)))
         self.repo.conn.execute("UPDATE recipe SET skill_orange=?, skill_yellow=?, skill_green=?, skill_grey=? "
                                "WHERE recipe_id=?", (*vals, recipe_id))
+
+
+def _xs_credits(payload: dict, *row_lists) -> dict:
+    """payload["credits"] (the provider terms' visible credit) when a row's demand rate is external."""
+    from ..market.demand import add_credits
+    return add_credits(payload, *row_lists)

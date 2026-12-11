@@ -156,6 +156,11 @@ def item_tip(svc, market_id: str, item_key: str) -> dict:
         "sales_per_day": (a.demand or {}).get("units_per_day"), "sales_label": (a.demand or {}).get("label"),
         "days_of_history": a.days_of_history, "observed_at": a.observed_at,
     }
+    from ..market.demand import add_credits, external_keys
+    xs = external_keys(a.demand)        # the Sales / day line is TSM's (or blended with it): marker and credit
+    if xs:
+        out.update(xs)
+        add_credits(out, [xs])
     try:
         out.update({k: v for k, v in _stats(repo, iid, variant, item_key).items() if v is not None})
     except Exception as e:  # noqa: BLE001 - stats are extra: never a failed tooltip

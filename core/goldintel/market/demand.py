@@ -1304,6 +1304,58 @@ def _external_region_check(d: dict, rf: dict) -> None:
                  "TSM users' sales across the region, so only a large gap is flagged" if flag else None)}
 
 
+# ── the external marker of list rows (compact keys; the provider terms need a visible credit where a figure shows) ──
+# demand_external: "house" = TSM's per-house figure IS the rate (method external_house), "prior" = blended in as a
+# weak prior, "flag" = 5x+ away from TSM's region figure (the number is Gold Intel's own), None = no external effect.
+XS_KIND_SOURCE = {"house": "umbral", "prior": "umbral", "flag": "tsm"}
+
+
+def external_kind(d: dict | None) -> str | None:
+    """How third-party figures shaped this estimate: "house" | "prior" | "flag" | None (see XS_KIND_SOURCE)."""
+    if not isinstance(d, dict):
+        return None
+    eu = d.get("external_use") or {}
+    if d.get("method") == "external_house" or eu.get("mode") == "substitute":
+        return "house"
+    if eu.get("mode") == "prior":
+        return "prior"
+    if (d.get("external_check") or {}).get("flag"):
+        return "flag"
+    return None
+
+
+def external_keys(d: dict | None) -> dict:
+    """{demand_method, demand_external} for a list row whose rate came from `d`, ONLY when third-party figures
+    shaped it; {} otherwise, so with the sources off no payload gains a key (the golden board stays byte-equal)."""
+    k = external_kind(d)
+    return {"demand_method": (d or {}).get("method"), "demand_external": k} if k else {}
+
+
+def external_credits(kinds) -> list[dict]:
+    """[{text, url}] for the external kinds a payload shows (Umbral's figures are TSM's: both credits)."""
+    from ..sources.external_read import credits_for
+    src = []
+    for k in kinds:
+        s = XS_KIND_SOURCE.get(k) if k else None
+        if s and s not in src:
+            src.append(s)
+    return credits_for(src)
+
+
+def payload_credits(*row_lists, key: str = "demand_external") -> list[dict]:
+    """The credits of every row (in any of the lists) marked external; [] when none is."""
+    kinds = [r.get(key) for rows in row_lists for r in (rows or []) if isinstance(r, dict) and r.get(key)]
+    return external_credits(kinds) if kinds else []
+
+
+def add_credits(payload: dict, *row_lists, key: str = "demand_external") -> dict:
+    """Set payload["credits"] (top level, once) when some row is external; the payload is unchanged otherwise."""
+    cr = payload_credits(*row_lists, key=key)
+    if cr:
+        payload["credits"] = cr
+    return payload
+
+
 def level(d: dict | None) -> str:
     """One scale everywhere (flips, Neutral/Faction, crafting, swing)."""
     if not d or d.get("units_per_day") is None:

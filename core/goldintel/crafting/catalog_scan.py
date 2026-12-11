@@ -75,6 +75,7 @@ def scan_row(r: dict, *, known: bool, owners: list[str], learn: dict | None, lis
                           "unit_cost": x["unit_cost"], "total": x["total"], "basis": x.get("basis")} for x in r["reagents"]],
             "sold_per_day": r.get("liquidity_units_per_day"), "sold_lo80": r.get("demand_lo80"),
             "sold_hi80": r.get("demand_hi80"), "demand_trust": r.get("demand_trust"),
+            **{k: r[k] for k in ("demand_method", "demand_external") if r.get("demand_external")},
             "listings_now": n, "units_listed_now": (listed or {}).get("units"),
             "gear": gear, "thin_market": thin, "suspect_margin": suspect, "caveats": caveats,
             "known": known, "known_by": owners, "needs_recipe": not known, "learn": None if known else learn,

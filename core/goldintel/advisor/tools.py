@@ -198,6 +198,39 @@ def slim_demand(d: dict | None) -> dict | None:
                    size_on_per_day=d.get("sales_adj_lo"))
     else:
         out["size_on_per_day"] = dm.sizing(d)
+    out.update(dm.external_keys(d))          # demand_method / demand_external, only when TSM's figures shaped it
+    return out
+
+
+XS_NOTE = "figures from TradeSkillMaster via Umbral Market; credit them if quoted"
+
+
+def credit_external(out: Any) -> Any:
+    """A tool result that carries third-party figures (any dict in it with demand_external set) gets the
+    provider credits (`credits`) and a note the model sees (`external_note`), once, at its top level.
+    Anything else is returned unchanged."""
+    if not isinstance(out, dict):
+        return out
+    kinds: list[str] = []
+
+    def walk(o: Any) -> None:
+        if isinstance(o, dict):
+            k = o.get("demand_external")
+            if isinstance(k, str):
+                kinds.append(k)
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, (list, tuple)):
+            for v in o:
+                walk(v)
+    walk(out)
+    if not kinds:
+        return out
+    from ..market.demand import external_credits
+    cr = external_credits(kinds)
+    if cr:
+        out["credits"] = cr
+        out["external_note"] = XS_NOTE
     return out
 
 
@@ -346,7 +379,7 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
     def list_vendor_flips(limit: int = 5):
         v = svc.vendor_flips_both(need_market())
         to_ah = [eligibility(_add_trust(_slim(r, ("item_id", "name", "vendor_price", "ah_value", "profit_per_unit", "roi",
-                                                  "sold_per_day", "profit_per_day", "suggest_units", "warn",
+                                                  "sold_per_day", "demand_method", "demand_external", "profit_per_day", "suggest_units", "warn",
                                                   "observed_at", "basis", "conf")), now),
                              (r.get("vendor_price") or 0) * (r.get("suggest_units") or 1)) for r in v["vendor_to_ah"][:limit]]
         to_v = [eligibility(_add_trust(_slim(r, ("item_id", "name", "units", "cost", "cheapest", "max_unit", "vendor_sell",
@@ -841,7 +874,7 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
         if kind in (None, "shortage"):
             d = svc.signals_shortage(mk)
             rows = [_add_trust(_slim(x, ("item_key", "name", "listed_now", "typical_listed", "price_now", "price_typical",
-                                         "price_change", "sold_per_day", "demand_trust", "days_of_cover", "out_of_stock",
+                                         "price_change", "sold_per_day", "demand_trust", "demand_method", "demand_external", "days_of_cover", "out_of_stock",
                                          "conf", "age", "basis", "flags")), now) for x in d["items"][:limit]]
             for r in rows:                           # low supply alone is no shortage: it needs proven sales
                 if r.get("demand_trust") in ("rough", "poor", None):
@@ -853,7 +886,7 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
         if kind in (None, "dips"):
             d = svc.signals_dips(mk)
             out["dips"] = [_add_trust({**_slim(x, ("item_key", "name", "price_now", "below_average",
-                                                   "rebound_margin_after_cut", "sold_per_day", "demand_trust", "days",
+                                                   "rebound_margin_after_cut", "sold_per_day", "demand_trust", "demand_method", "demand_external", "days",
                                                    "conf", "age", "basis", "flags")), "usual_price": x.get("average")},
                                       now) for x in d["items"][:limit]]
             for r in out["dips"]:
@@ -884,7 +917,7 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
             for x in d["items"][:limit]:
                 r = _add_trust(_slim(x, ("item_key", "name", "sold_per_day_recent", "sold_per_day_before", "ratio",
                                          "price_recent", "price_before", "price_change", "price_state", "units_listed",
-                                         "demand_trust", "conf", "age", "basis", "flags")), now)
+                                         "demand_trust", "demand_method", "demand_external", "conf", "age", "basis", "flags")), now)
                 rows.append(with_demand(speculative(r), x["item_key"]))     # a sales signal is not a price forecast
             out["demand_jumps"] = rows
             out["demand_jumps_caveat"] = d.get("caveat")
@@ -897,7 +930,7 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
             for x in (d["items"] + d["unconfirmed"])[:limit]:
                 r = _add_trust(_slim(x, ("item_key", "name", "units", "avg_cost", "cost", "next_price", "jump",
                                          "profit_if_resold_at_next", "median", "status", "days_of_sales",
-                                         "demand_trust", "conf", "age", "basis", "flags", "observed_at")), now)
+                                         "demand_trust", "demand_method", "demand_external", "conf", "age", "basis", "flags", "observed_at")), now)
                 rows.append(with_demand(speculative(r), x["item_key"]))     # always speculative (market/gaps.py)
             out["gaps"] = rows
             out["gaps_label"] = d.get("label")

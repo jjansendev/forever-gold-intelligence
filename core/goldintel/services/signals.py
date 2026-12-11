@@ -155,6 +155,14 @@ class SignalsMixin(ServicesPart):
             price = {**price, "slow_decline": item_slow_decline(self.repo, market_id, item_key, now)}
             demand = {**demand, "explain": _dm.explain(a.demand) if a.demand else None,
                       "caveats": (a.demand or {}).get("caveats") or []}
+            kind = _dm.external_kind(a.demand)
+            if kind:     # TSM's figures shaped the estimate: the marker, what it did, and the credit to show
+                ad = a.demand or {}
+                demand = {**demand, **_dm.external_keys(ad),
+                          **{k: ad[k] for k in ("external_use", "before_external", "external_check") if ad.get(k)},
+                          "external": {"figures": (ad.get("external") or {}).get("figures") or [],
+                                       "credits": _dm.external_credits([kind] + (
+                                           ["flag"] if (ad.get("external_check") or {}).get("flag") else []))}}
         except Exception as e:  # noqa: BLE001 - extra context only
             import logging
             logging.getLogger(__name__).debug("item signals: slow decline / explain skipped (%s)", e)

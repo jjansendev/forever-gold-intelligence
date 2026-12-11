@@ -65,8 +65,13 @@ def item_view(repo: SQLiteRepository, market_id: str, item_key: str, now: int | 
 def _own_brief(d: dict | None) -> dict | None:
     if not d:
         return None
-    return {k: d.get(k) for k in ("units_per_day", "lo80", "hi80", "sizing_per_day", "label", "trust", "prior_only",
-                                  "method", "basis", "external_use", "before_external", "external_check")}
+    out = {k: d.get(k) for k in ("units_per_day", "lo80", "hi80", "sizing_per_day", "label", "trust", "prior_only",
+                                 "method", "basis", "external_use", "before_external", "external_check")}
+    # the confidence report's caveats ({code, text}: market/demand.annotate), the external ones included
+    out["caveats"] = [dict(c) for c in d.get("caveats") or [] if isinstance(c, dict)]
+    from ..market.demand import external_kind
+    out["demand_external"] = external_kind(d)
+    return out
 
 
 def _spearman(xs: list[float], ys: list[float]) -> float | None:
@@ -109,12 +114,13 @@ def _ratio_stats(pairs: list[tuple[float, float]]) -> dict:
             "share_under_half": round(sum(1 for r in rs if r < 0.5) / n, 3)}
 
 
-def check(repo: SQLiteRepository, market_id: str, now: int | None = None) -> dict:
+def check(repo: SQLiteRepository, market_id: str, now: int | None = None, names=None) -> dict:
     """Is Gold Intel's inferred "sold a day" biased? Per house: its OWN estimate (external evidence off) against
     TSM's per-house sold_per_day (via Umbral) across the items that have both, overall and per trust label:
     the median ratio own / external (1 = agree; above 1 = Gold Intel reads more sales), the 25-75% band, the rank
     correlation (Spearman: do both order items the same way) and n. Items where either is 0, Gold Intel saw no sale
-    (prior only), or the item is a variant are left out and counted."""
+    (prior only), or the item is a variant are left out and counted. names: keys -> {key: name} (Services.names)
+    for the largest gaps' item names; None = the item table's names."""
     from ..market import demand as dm
     now = now or now_ms()
     cfg = config(repo)
@@ -168,4 +174,21 @@ def check(repo: SQLiteRepository, market_id: str, now: int | None = None) -> dic
                    "Gold Intel reads FEWER sales than TSM records" if mr < 0.67 else "levels broadly agree")
     return {**base, "state": "ok" if a["n"] else "no_overlap", "house_ref": house_area(*h),
             "external_items": len(ext), "stats": stats, "skipped": skipped, "verdict": verdict,
-            "min_n_for_verdict": 30, "largest_gaps": worst[:20]}
+            "min_n_for_verdict": 30, "largest_gaps": _named(repo, worst[:20], names)}
+
+
+def _named(repo: SQLiteRepository, rows: list[dict], names=None) -> list[dict]:
+    """Each row with its item's `name` (None when unknown: never a made-up name). A failed lookup leaves None."""
+    keys = [r["item_key"] for r in rows]
+    nm: dict = {}
+    if keys:
+        try:
+            if names is not None:
+                nm = names(keys) or {}
+            else:
+                ids = {int(str(k).split("|")[0]) for k in keys}
+                info = repo.items(ids)
+                nm = {k: (info.get(int(str(k).split("|")[0])) or {}).get("name") for k in keys}
+        except Exception:  # noqa: BLE001 - names are labels: the numbers stand without them
+            nm = {}
+    return [{**r, "name": nm.get(r["item_key"])} for r in rows]
