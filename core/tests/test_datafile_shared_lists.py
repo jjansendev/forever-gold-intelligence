@@ -47,7 +47,9 @@ def test_each_list_is_computed_once_per_house_and_the_file_is_unchanged(tmp_path
     calls.clear()
     monkeypatch.setattr(datafile.BuildMemo, "SHARED", ())
     plain = datafile.build(Services(repo, clock=lambda: now), now)
-    assert calls["flips"] == 3 * houses and calls["crafting"] == 3 * houses, calls     # + the best actions' own
+    # the file's own list and the board's build; Best actions ranks that same build (opportunities.current_build,
+    # perf pass 2: one build per refresh), so it no longer builds Flipping and Crafting a third time
+    assert calls["flips"] == 2 * houses and calls["crafting"] == 2 * houses, calls
     assert datafile.render(shared) == datafile.render(plain)
     repo.close()
 

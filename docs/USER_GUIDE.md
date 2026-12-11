@@ -24,6 +24,8 @@ When a tool shows nothing, the Flipping page lists why (e.g. "needs 7+ days of h
 - **Current** prices exist only while data is fresh (Blizzard ≤ 2 h, addon or auctionhouse.fyi ≤ 6 h). Older prices show as **n/a**, never as stale numbers.
 - **Market value** is the average of the cheapest 15% of units after removing abnormal listings. One 1-copper listing can't move it.
 - **Confidence (0–1)** combines source, number of snapshots, market depth and age. Hover it for the formula.
+- **Does confidence predict results?** Scorecard → *Does confidence predict results?* shows whether High-confidence rows did better than Medium and Low, on a rough replay of past prices and on your own cart trades (the confidence a row showed is kept when you add it to the cart). Below 20 signals per level it shows the numbers but claims nothing. An optional setting, `opp.calibrate` (off by default), lowers a level's confidence to what your own trades delivered once each level has 20 results; it never raises one, and every adjusted row says so.
+- **Pages open at once after a scan.** About a minute after new data settles, Gold Intel pre-builds Overview, Flipping and the Opportunities board in the background, so they open at once, even after a restart. A visit before that builds them as before. The board and Best actions are one build, so every board row is one Best actions checked against your limits.
 - **Sells/day** is an *estimate* (see Demand above): the item page shows its range, trust label and coverage.
 - **Observed vs estimated:** farming "coin looted" is observed. "Item value" and "net GPH" assume your loot sells at today's market value.
 - **Price safeguards.** A sell price is only trusted when something backs it up:

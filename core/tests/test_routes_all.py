@@ -224,6 +224,10 @@ CASES = [
     ("GET", "/api/pipeline/health", None, None, 200,
      lambda r, e: r["status"] in ("healthy", "unknown", "degraded", "failing", "off") and "reasons" in r and "unknown" in r),
     ("GET", "/api/track-record", {}, None, 200, lambda r, e: isinstance(r["strategies"], list)),
+    ("GET", "/api/confidence-calibration", {**M, "days": 3}, None, 200,
+     lambda r, e: r["horizon_days"] == 3 and set(r) >= {"replay", "realised", "calibration"}
+     and [b["bucket"] for b in r["realised"]["buckets"]] == ["High", "Medium", "Low"]
+     and r["calibration"]["enabled"] is False),
     ("GET", "/api/craft-plan", {}, None, 200, None),
     ("GET", "/api/craft-tracker", {}, None, 200, None),
     ("GET", "/api/flip-tracker", {}, None, 200, None),

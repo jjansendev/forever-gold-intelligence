@@ -259,6 +259,10 @@ def replay_confidence(snap: tuple[int, str] | None, thin: bool, days: int, vol: 
     from ..market.quote import score
     n, source = snap or (1, "blizzard_api")
     source = source or "blizzard_api"
+    # price_daily rows filled from the data repo carry 'repo:blizzard_api' (sources/hub.REPO_SOURCE): the same
+    # Blizzard data, told apart only for import bookkeeping. Scored as what it is; unknown names stay unknown (0.3).
+    if source.startswith("repo:"):
+        source = source[len("repo:"):]
     conf, _ = score(source=source, snapshots_24h=n, thin=thin, age_ms=0,
                     window_ms=STALE_AFTER_MS.get(source, NEWEST_SCAN_MAX_MS), days=days,
                     demand_label=demand_label_at(cover, day), volatility=vol, basis="live")
@@ -319,7 +323,8 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
     from .engine import strategy_gate
     rules = {f"flip_{s.name}": s for s in STRATEGIES.values()}
     rules["below_long_run_median"] = None
-    hits: dict[str, list[tuple[int, str, float]]] = defaultdict(list)     # rule -> (day, item, entry)
+    # rule -> (day, item, entry, the confidence the live engine would have shown that day: replay_confidence)
+    hits: dict[str, list[tuple[int, str, float, float]]] = defaultdict(list)
     eligible: dict[tuple[str, int], set] = defaultdict(set)               # (rule, day) -> items in its pool
     returns: dict[tuple[int, str], float] = {}
     for key, s in series.items():
@@ -367,7 +372,7 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
                     hit = not gate and v <= resale * (1 - cut) / (1 + st.min_roi)
                 if hit and d >= last_hit.get(name, -10**9) + horizon:      # one signal per item per horizon
                     last_hit[name] = d
-                    hits[name].append((d, key, v))
+                    hits[name].append((d, key, v, conf))
     import bisect
     pools: dict[tuple[str, int], tuple[list, list]] = {}
 
@@ -382,9 +387,10 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
             pools[k] = ([x for x, _ in xs], pre)
         return pools[k]
     groups = {}
+    signals: list[dict] = []          # every replayed signal with its confidence (services/calibration.py)
     for name in rules:
         rets, base, hdays = [], [], []
-        for d, key, v in hits.get(name, []):
+        for d, key, v, conf in hits.get(name, []):
             r = _clip(returns[(d, key)])
             rets.append(r)
             hdays.append(d)
@@ -392,8 +398,24 @@ def replay(svc, market_id: str, horizon: int, cut: float) -> dict:
             lo, hi = bisect.bisect_left(prices, v / BAND), bisect.bisect_right(prices, v * BAND)
             n = hi - lo - 1                                    # without the signal's own item
             base.append((pre[hi] - pre[lo] - r) / n if n >= MIN_POOL else None)
+            signals.append({"rule": name, "day": d, "item_key": key, "entry": v, "conf": round(conf, 4),
+                            "net_return": r, "baseline": base[-1]})
         groups[("rule", name)] = (rets, base, hdays)
-    return {"groups": groups, "days": REPLAY_DAYS, "items": len(series)}
+    return {"groups": groups, "days": REPLAY_DAYS, "items": len(series), "signals": signals}
+
+
+def replay_cached(svc, market_id: str, horizon: int) -> dict:
+    """The walk-forward replay of `market_id` at `horizon`, from the same once-a-day memo evaluate() uses (one
+    replay serves the Scorecard and the confidence calibration, services/calibration.py)."""
+    from ..fees import cut_rate
+    rkey = (getattr(svc.repo, "path", id(svc.repo)), market_id, horizon, svc.clock() // DAY_MS)
+    rep = _REPLAY.get(rkey)
+    if rep is None:
+        rep = replay(svc, market_id, horizon, cut_rate(svc.house_type(market_id)))
+        if len(_REPLAY) > 16:
+            _REPLAY.clear()
+        _REPLAY[rkey] = rep
+    return rep
 
 
 def _table(groups: dict, source: str) -> list[dict]:

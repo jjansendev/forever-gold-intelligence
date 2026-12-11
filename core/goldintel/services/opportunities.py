@@ -16,9 +16,10 @@ plus a one-line plan, where to buy and sell, and a cart line (except crafts and 
 page: their carts are recipes' reagents). Each figure comes from the strategy's own page, unchanged; the board
 only puts them side by side. Estimates, never guarantees.
 
-The board is built once per new data (the cache warmer builds it with the other main pages) and the last
-build per house is kept in opportunity_snapshot, so it opens at once even right after the app starts, and
-the in-game data file reads it instead of computing it again.
+The board is built once per new data (the background pre-build, workers/prebuild.py, builds it after a scan) and
+the last build per house is kept in opportunity_snapshot, so it opens at once even right after the app starts, and
+the in-game data file reads it instead of computing it again. That build also keeps every row's evidence for the
+layer, so the board, Best actions and the layered board are one build with one `build_id` (current_build).
 
 The opportunity layer (goldintel/opportunity/, docs/OPPORTUNITY_LAYER.md) sits on top: asked for with any of
 build()'s optional arguments, it adds to each row the common schema (`opp`), the eligibility gates, a score in
@@ -27,10 +28,13 @@ the top eligible rows. Without those arguments the board is exactly what it was.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
 from typing import Any, Callable
+
+from . import prebuilt as _prebuilt
 
 log = logging.getLogger(__name__)
 
@@ -130,19 +134,24 @@ def _money(c: float) -> str:
 def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str | None = None,
           risk: str | None = None, capital: int | None = None, rank: str = "gpd", eligible_only: bool = False,
           max_trade_share: float | None = None, max_days: float | None = None, min_conf: float | None = None,
-          layer: bool | None = None) -> dict:
+          layer: bool | None = None, _keep: dict | None = None) -> dict:
     """The board for one house: every strategy's rows on the same measure, most gold per day first.
 
     With none of the optional arguments the board is what it always was. Any of them (or layer=True) asks for
     the opportunity layer (apply_layer): objective "gold_per_day" | "capital" | "time", risk "bold" | "balanced"
     | "cautious", capital (copper; instead of the gold snapshots), rank "gpd" (the board's order) | "score",
     eligible_only (leave rows that fail a gate out of `rows`), max_trade_share, max_days, min_conf. A preference
-    not given is read from its opp.* setting, else its default."""
+    not given is read from its opp.* setting, else its default.
+
+    _keep (internal: current_build): a dict that receives every row WITH the layer's evidence (`rows`, all of them,
+    not only the first MAX_ROWS) and the crafts that need a recipe (`needs_recipe`), so the layer can later run on
+    this very build (best_actions, layered_board). The board returned is unchanged by it."""
     if rank not in ("gpd", "score"):
         raise ValueError("rank must be 'gpd' or 'score'")
     if layer is None:
         layer = rank != "gpd" or bool(eligible_only) or any(
             v is not None for v in (objective, risk, capital, max_trade_share, max_days, min_conf))
+    full = bool(layer) or _keep is not None          # rows keep the layer's evidence; recipe-less crafts are kept apart
     rows: list[dict] = []
     needs_recipe: list[dict] = []          # crafts whose recipe nobody here knows: the layer lists them apart
     errors: dict[str, str] = {}
@@ -214,7 +223,7 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
             if not c.get("complete"):
                 continue
             unknown_recipe = c.get("known") is False
-            if unknown_recipe and not layer:
+            if unknown_recipe and not full:
                 continue
             outs = c.get("outputs") or [{}]
             sell = outs[0].get("unit_value")
@@ -360,7 +369,7 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
     adjust_measured(svc, rows)
     if needs_recipe:
         adjust_measured(svc, needs_recipe)
-    if not layer:
+    if not full:
         for r in rows:
             r.pop("_ev", None)
     counts = {k: sum(1 for r in rows if r["kind"] == k) for k in KINDS}    # vendor() fills two kinds
@@ -377,17 +386,17 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
     rows.sort(key=lambda r: (-r["rank_gpd"], -r["gpd_k"]))
     total = len(rows)
     extra: dict = {}
+    for r in needs_recipe:
+        r["rank_gpd"] = r["gpd"]
+    if _keep is not None:
+        _keep["rows"], _keep["needs_recipe"] = [dict(r) for r in rows], needs_recipe
+        if not layer:
+            for r in rows:
+                r.pop("_ev", None)
     if layer:
-        for r in needs_recipe:
-            r["rank_gpd"] = r["gpd"]
-        extra = apply_layer(svc, market_id, rows, needs_recipe, record=rec, objective=objective, risk=risk,
-                            capital=capital, max_trade_share=max_trade_share, max_days=max_days, min_conf=min_conf)
-        if rank == "score":             # ranked best first, then the rows a term is unknown for, then the ineligible
-            place = {i: n for n, i in enumerate(extra["ranked"] + extra["unranked"])}
-            rows.sort(key=lambda r: place.get(r["id"], len(place)))     # stable: the rest keep the gpd order
-        if eligible_only:
-            rows = [r for r in rows if r["eligibility"]["ok"]]
-        extra["rank"] = rank
+        rows, extra = _layer_tail(svc, market_id, rows, needs_recipe, rec, rank=rank, eligible_only=eligible_only,
+                                  objective=objective, risk=risk, capital=capital, max_trade_share=max_trade_share,
+                                  max_days=max_days, min_conf=min_conf)
     return {"market_id": market_id, "house": house, "rows": rows[:MAX_ROWS], "total": total, "counts": counts,
             "errors": errors, "labels": LABELS, "track_record": rec, **extra,
             "measure": "gold per day: expected profit / days until sold (per 1,000g tied up: that / gold spent x 1000)",
@@ -396,6 +405,20 @@ def build(svc, market_id: str, kinds: tuple[str, ...] = KINDS, *, objective: str
                       "Worst likely: the profit if the sale price comes in at the low end of its usual swings over the "
                       "holding time (wider when the row's confidence is low). An estimate, not a floor.",
                       "Crafts and shuffles open their page for the cart (their cart is the recipe's reagents)."]}
+
+
+def _layer_tail(svc, market_id: str, rows: list[dict], needs_recipe: list[dict], rec: dict, *, rank: str,
+                eligible_only: bool, **prefs) -> tuple[list[dict], dict]:
+    """The layer on a build's rows (in place): apply_layer, then the score order and the eligible filter. One code
+    path for build(layer=...) and for the layer on a kept build (_from_build)."""
+    extra = apply_layer(svc, market_id, rows, needs_recipe, record=rec, **prefs)
+    if rank == "score":             # ranked best first, then the rows a term is unknown for, then the ineligible
+        place = {i: n for n, i in enumerate(extra["ranked"] + extra["unranked"])}
+        rows.sort(key=lambda r: place.get(r["id"], len(place)))     # stable: the rest keep the gpd order
+    if eligible_only:
+        rows = [r for r in rows if r["eligibility"]["ok"]]
+    extra["rank"] = rank
+    return rows, extra
 
 
 # ── the opportunity layer (goldintel/opportunity/, docs/OPPORTUNITY_LAYER.md) ─
@@ -590,9 +613,26 @@ def best_actions(svc, market_id: str, n: int = 5, **prefs) -> dict:
     """The best things to do now at this house: the top n eligible rows by score, each with its explanation
     (opp.rank_reason, score_parts, stops, eligibility), plus what was left out and why. `prefs`: objective,
     risk, capital, max_trade_share, max_days, min_conf (as build). `funding` walks the list in order with the
-    known gold: whether each action still fits after the ones above it."""
+    known gold: whether each action still fits after the ones above it.
+
+    Ranked from the SAME build the board is served from (current_build): `build_id`, `data_key` and `built_at` are
+    the board's, so every board row is one Best actions evaluated. Your preferences, gold, characters and time
+    model are applied now (the layer runs on every call); confidences are aged from the build to now (freshen)."""
     n = max(1, min(int(n), 50))
-    b = build(svc, market_id, rank="score", eligible_only=True, layer=True, **prefs)
+    kept = current_build(svc, market_id, store=False)      # read-only (the advisor's plan uses it): the board stores it
+    b = _from_build(svc, market_id, kept, rank="score", eligible_only=True, **prefs)
+    for r in b.get("needs_recipe") or []:        # listed as before: Best actions ages only its actions
+        for k in ("conf_effective", "conf_basis", "stale"):
+            r.pop(k, None)
+    out = _best_from_layered(svc, market_id, b, n, aged=True)
+    out.update({"build_id": kept.get("build_id"), "data_key": kept.get("data_key"), "built_at": kept["built_at"],
+                "from_store": bool(kept.get("from_store"))})
+    return out
+
+
+def _best_from_layered(svc, market_id: str, b: dict, n: int, *, aged: bool = False) -> dict:
+    """best_actions' answer from a board with the layer (rank="score", eligible_only=True). aged: its rows already
+    carry conf_effective / conf_basis / stale (_from_build), else they are freshened as built now."""
     ranked = set(b["ranked"])
     actions = [r for r in b["rows"] if r["id"] in ranked][:n]
     left = b["capital"]["copper"]
@@ -605,7 +645,9 @@ def best_actions(svc, market_id: str, n: int = 5, **prefs) -> dict:
             left -= r["cost"]
         r["funding"] = {"fits": fits, "left_after": left,
                         "note": "fits after the actions above" if fits else "not enough gold left after the actions above"}
-    freshen(svc.repo, {"market_id": market_id, "rows": actions}, svc.clock())   # built now: conf_effective == conf
+    if not aged:
+        now = svc.clock()
+        freshen(svc.repo, {"market_id": market_id, "rows": actions, "built_at": now}, now)   # built now: decay 1
     return {"market_id": market_id, "house": b["house"], "actions": actions, "prefs": b["prefs"], "capital": b["capital"],
             "score_unit": b["score_unit"], "eligible": len(b["ranked"]), "unranked": b["unranked"],
             "unranked_reasons": b["unranked_reasons"],
@@ -616,6 +658,39 @@ def best_actions(svc, market_id: str, n: int = 5, **prefs) -> dict:
                              "every profitable row fails a gate (see ineligible)" if b["ineligible"] else
                              "no profitable trade found for this house right now"),
             "notes": b["layer_notes"]}
+
+
+def _from_build(svc, market_id: str, kept: dict, *, rank: str = "gpd", eligible_only: bool = False, **prefs) -> dict:
+    """The board with the opportunity layer, computed on a kept build (current_build) instead of building again:
+    exactly what build(..., layer=True) returns for the same data, plus the build's built_at / data_key / build_id."""
+    if rank not in ("gpd", "score"):
+        raise ValueError("rank must be 'gpd' or 'score'")
+    full = kept.get("_full") or {}
+    rows, needs = list(full.get("rows") or []), list(full.get("needs_recipe") or [])
+    # the layer ranks and gates on the confidence NOW: each row's `conf` aged from the build (freshen: the trust
+    # model's age factor, never above the built figure; conf_basis keeps the built one), as a build now would rate it
+    now = int(svc.clock())
+    freshen(svc.repo, {"market_id": market_id, "rows": rows, "needs_recipe": needs,
+                       "built_at": kept.get("built_at") or now}, now)
+    for r in rows + needs:
+        if r.get("conf_effective") is not None:
+            r["conf"] = r["conf_effective"]
+    rows, extra = _layer_tail(svc, market_id, rows, needs, kept.get("track_record") or {}, rank=rank,
+                              eligible_only=eligible_only, **prefs)
+    out = {k: v for k, v in kept.items() if k not in ("_full", "input_stamp", "from_store")}
+    out.update(rows=rows[:MAX_ROWS], **extra)
+    return out
+
+
+def layered_board(svc, market_id: str, *, rank: str = "gpd", eligible_only: bool = False, now: int | None = None,
+                  store: bool = True, **prefs) -> dict:
+    """GET /api/opportunities with layer parameters: the layer on the board's own build (current_build), aged to now."""
+    now = int(now if now is not None else svc.clock())
+    b = _from_build(svc, market_id, current_build(svc, market_id, now, store=store), rank=rank, eligible_only=eligible_only, **prefs)
+    # the rows are aged already (_from_build); the board-level freshness only
+    b["freshness"] = freshen(svc.repo, {"market_id": market_id, "built_at": b.get("built_at"), "rows": []},
+                             now)["freshness"]
+    return b
 
 
 def adjust_measured(svc, rows: list[dict]) -> None:
@@ -673,7 +748,9 @@ def save(repo, market_id: str, board: dict, data_key: Any, now: int) -> None:
         raise
 
 
-def load(repo, market_id: str) -> dict | None:
+def load(repo, market_id: str, *, full: bool = False) -> dict | None:
+    """The stored board of this house (its built_at and data_key from the row). full=True also returns what only
+    the layer reads (`_full`: every row with its evidence, the crafts that need a recipe; and `input_stamp`)."""
     try:
         r = repo.one("SELECT built_at, data_key, body FROM opportunity_snapshot WHERE market_id=?", (market_id,))
     except Exception:  # noqa: BLE001 - before migration 14
@@ -684,6 +761,11 @@ def load(repo, market_id: str) -> dict | None:
         body = json.loads(r["body"])
     except ValueError:
         return None
+    if not isinstance(body, dict):
+        return None
+    if not full:
+        body.pop("_full", None)
+        body.pop("input_stamp", None)
     body["built_at"], body["data_key"] = r["built_at"], json.loads(r["data_key"] or "null")
     return body
 
@@ -705,16 +787,8 @@ STORE_MAX_AGE_MS = 3_600_000
 
 def _newest_scans(repo, houses) -> dict:
     """house -> (newest observed_at ms, its source) of the house's own scans (shared AH.fyi rows excluded, as
-    data_key), or (None, None) when it has none or the table cannot be read."""
-    out: dict = {}
-    for h in houses:
-        try:
-            r = repo.one("SELECT observed_at t, source s FROM ingest_batch WHERE market_id=? AND source!='ahfyi' "
-                         "ORDER BY observed_at DESC LIMIT 1", (h,))
-        except Exception:  # noqa: BLE001 - no table: the age is unknown, said so
-            r = None
-        out[h] = (int(r["t"]), r["s"]) if r and r["t"] else (None, None)
-    return out
+    data_key), or (None, None) when it has none or the table cannot be read (services/prebuilt.newest_scans)."""
+    return _prebuilt.newest_scans(repo, houses)
 
 
 def freshen(repo, board: dict, now: int) -> dict:
@@ -735,7 +809,9 @@ def freshen(repo, board: dict, now: int) -> dict:
     scans = _newest_scans(repo, houses)
     built = int(board.get("built_at") or now)
     for r in rows:
-        o = r.get("opp") if isinstance(r.get("opp"), dict) else {}
+        # the row's own data time: the layer's `opp`, else (a kept build's rows before the layer) its evidence, which
+        # `opp` is made from (schema.from_board_row: the same observed_at and source)
+        o = r["opp"] if isinstance(r.get("opp"), dict) else r["_ev"] if isinstance(r.get("_ev"), dict) else {}
         obs, src, origin = o.get("observed_at"), o.get("source"), "row"
         if not obs:
             legs = [scans.get(h) for h in (r.get("buy_at"), r.get("sell_at")) if h and h != "vendor"]
@@ -772,6 +848,10 @@ def freshen(repo, board: dict, now: int) -> dict:
     board["freshness"] = {"newest_scan_at": t, "source": src, "age_s": None if t is None else max(0, now - t) // 1000,
                           "stale": None if t is None else now - t > NEWEST_SCAN_MAX_MS,
                           "board_age_s": max(0, now - built) // 1000}
+    # opt-in (opp.calibrate, default off): scale conf_effective by what your own trades showed each confidence
+    # level delivered, once there is enough realised evidence (services/calibration.py); off = no change
+    from .calibration import apply_board
+    apply_board(repo, board, now)
     return board
 
 
@@ -794,31 +874,153 @@ def stored_current(board: dict | None, key: Any, now: int, scan: tuple | None = 
     return True
 
 
-def board_for(svc, market_id: str, now: int | None = None, *, store: bool = True) -> dict:
-    """The plain board as the dashboard, the in-game file and the advisor read it: the stored build when it is
-    current (stored_current), else built now (and stored unless store=False); freshened to `now`."""
+def board_for(svc, market_id: str, now: int | None = None, *, store: bool = True, force: bool = False) -> dict:
+    """The plain board as the dashboard, the in-game file and the advisor read it: the board of the house's current
+    build (current_build: the stored one while current, else built now and stored unless store=False), freshened to
+    `now`. It carries `build_id`, the id Best actions of the same build carries. force=True: always build anew.
+    A reader that never stores (store=False: the advisor) also accepts a board stored before 0.25 without the
+    layer's evidence, while it is current, as before."""
     now = int(now if now is not None else svc.clock())
-    key = data_key(svc.repo)
-    got = load(svc.repo, market_id)
-    if stored_current(got, key, now, _newest_scans(svc.repo, [market_id])[market_id]):
-        assert got is not None
-        got["from_store"] = True
-        return freshen(svc.repo, got, now)
-    board = build(svc, market_id)
-    board["built_at"], board["data_key"] = now, key
-    if store:
+    if not store and not force:
         try:
-            save(svc.repo, market_id, board, key, now)
-        except Exception as e:  # noqa: BLE001 - a busy database: the board is still served, stored next time
-            log.info("opportunities: board not stored (%s)", e)
+            got = load(svc.repo, market_id, full=True)
+            if got and "_full" not in got and stored_current(got, data_key(svc.repo), now,
+                                                            _newest_scans(svc.repo, [market_id])[market_id]):
+                got.pop("input_stamp", None)
+                got["from_store"] = True
+                return freshen(svc.repo, got, now)
+        except Exception as e:  # noqa: BLE001 - no table: built below
+            log.debug("opportunities: no stored board to read (%s)", e)
+    kept = current_build(svc, market_id, now, store=store, force=force)
+    board = {k: v for k, v in kept.items() if k not in ("_full", "input_stamp")}
+    if not board.get("from_store"):
+        board.pop("from_store", None)
     return freshen(svc.repo, board, now)
 
 
+# ── one build per refresh (perf pass 2): the board and Best actions come from the same build ─────────────────
+# current_build is the only place a board is built for serving: it returns the stored build while it is current
+# (stored_current: this data_key, under STORE_MAX_AGE_MS, no live-window crossed; plus the same input stamp as
+# services/prebuilt.input_stamp, so a change to your settings or own data builds it again), else builds once, stores
+# it and returns it. The stored body holds the plain board (what build() returns, unchanged) and, under `_full`,
+# every row with the layer's evidence and the crafts that need a recipe: Best actions and the layered board run the
+# layer on those rows (_from_build) instead of building again, so every surface shows one build (`build_id`).
+# One build at a time per house in this process (_build_lock); a build stored meanwhile by another process (the
+# background pre-build) wins over ours when it is current, so both processes serve the same build_id.
+import threading as _threading  # noqa: E402
+
+_BUILD_LOCKS: dict = {}
+_BUILD_LOCKS_GUARD = _threading.Lock()
+_RECENT: dict = {}           # (database, house) -> the last build made here as JSON text (served if it could not be stored)
+
+
+def _rkey(repo, market_id: str) -> tuple:
+    return (str(getattr(repo, "cache_id", id(repo))), market_id)
+
+
+def _build_lock(repo, market_id: str):
+    with _BUILD_LOCKS_GUARD:
+        if len(_BUILD_LOCKS) > 256:          # bounded: databases x houses; a lock in use is never dropped (held refs)
+            for k in [k for k, v in _BUILD_LOCKS.items() if not v.locked()]:
+                del _BUILD_LOCKS[k]
+        return _BUILD_LOCKS.setdefault(_rkey(repo, market_id), _threading.Lock())
+
+
+def _full_current(got: dict | None, key: Any, stamp: str | None, now: int, scan: tuple | None) -> bool:
+    return bool(got and isinstance(got.get("_full"), dict) and got.get("build_id") and stamp is not None
+                and got.get("input_stamp") == stamp and stored_current(got, key, now, scan))
+
+
+def _save_build(repo, market_id: str, text: str, key: Any, now: int, stamp: str | None, *,
+                force: bool = False, built_at: int | None = None) -> dict | None:
+    """Store our build unless another process stored a current one since we looked: then that one is returned
+    (and ours dropped), so the two processes serve one build. One IMMEDIATE transaction: check and write are atomic."""
+    c = repo.conn
+    c.execute("BEGIN IMMEDIATE")
+    try:
+        r = c.execute("SELECT built_at, data_key, body FROM opportunity_snapshot WHERE market_id=?", (market_id,)).fetchone()
+        if r is not None and not force:      # force (fresh=1): ours replaces it
+            try:
+                other = json.loads(r[2])
+                other["built_at"], other["data_key"] = r[0], json.loads(r[1] or "null")
+            except (ValueError, TypeError):
+                other = None
+            if other and _full_current(other, key, stamp, now, _newest_scans(repo, [market_id])[market_id]):
+                c.rollback()
+                return other
+        c.execute("INSERT OR REPLACE INTO opportunity_snapshot (market_id, built_at, data_key, body) VALUES (?,?,?,?)",
+                  (market_id, now if built_at is None else built_at, json.dumps(key), text))
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    return None
+
+
+def current_build(svc, market_id: str, now: int | None = None, *, store: bool = True, force: bool = False) -> dict:
+    """The house's current board build: the stored body (the plain board + built_at, data_key, build_id,
+    input_stamp, `_full`), `from_store` when it was not built by this call. Built and stored when none is current
+    (store=False: not stored). Callers treat it as their own copy (it is parsed fresh on every call)."""
+    now = int(now if now is not None else svc.clock())
+    repo = svc.repo
+    try:
+        key: Any = data_key(repo)
+    except Exception:  # noqa: BLE001 - no tables (a stub): built every time, never stored
+        key = None
+    stamp = _prebuilt.input_stamp(repo) if key is not None else None
+    rk = _rkey(repo, market_id)
+    with _build_lock(repo, market_id):
+        scan = None
+        if key is not None and not force:
+            scan = _newest_scans(repo, [market_id])[market_id]
+            got = load(repo, market_id, full=True)
+            if _full_current(got, key, stamp, now, scan):
+                assert got is not None
+                got["from_store"] = True
+                return got
+            mine = _RECENT.get(rk)
+            if mine is not None:
+                got = json.loads(mine)
+                if _full_current(got, key, stamp, now, scan):
+                    if store:                            # a build a read-only caller made here: kept now
+                        try:
+                            other = _save_build(repo, market_id, mine, key, now, stamp, built_at=got["built_at"])
+                            _RECENT.pop(rk, None)
+                            got = other or got
+                        except Exception as e:  # noqa: BLE001
+                            log.info("opportunities: board not stored (%s)", e)
+                    got["from_store"] = True
+                    return got
+        keep: dict = {}
+        board = build(svc, market_id, _keep=keep)
+        # the id of this build: the house, the data, your inputs and the moment (two builds of the same inputs at the
+        # same moment are the same build)
+        bid = hashlib.sha1(json.dumps([market_id, key, stamp, now], default=str).encode()).hexdigest()[:16]
+        body = {**board, "built_at": now, "data_key": key, "build_id": bid, "input_stamp": stamp, "_full": keep}
+        text = json.dumps(body, separators=(",", ":"), default=str)
+        stored = False
+        if store and key is not None:
+            try:
+                other = _save_build(repo, market_id, text, key, now, stamp, force=force)
+                if other is not None:
+                    other["from_store"] = True
+                    return other
+                stored = True
+            except Exception as e:  # noqa: BLE001 - a busy database: served from this process, stored next time
+                log.info("opportunities: board not stored (%s)", e)
+        if stored or key is None:
+            _RECENT.pop(rk, None)
+        else:                                            # not stored: the next caller here gets this same build
+            _RECENT[rk] = text
+            while len(_RECENT) > 8:
+                _RECENT.pop(next(iter(_RECENT)))
+        return json.loads(text)
+
+
 def data_key(repo) -> list:
-    """What the board was built from: the newest batch and the rollup version (the cache warmer's key)."""
-    r = repo.one("SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b, "
-                 "(SELECT value FROM user_setting WHERE key='rollup_version') v")
-    return [r["b"], r["v"]] if r else [0, None]
+    """What the board was built from: the newest batch and the rollup version (the cache warmer's key;
+    services/prebuilt.data_key, shared with the kept results)."""
+    return _prebuilt.data_key(repo)
 
 
 def annotate_pooled(repo, board: dict, now: int) -> dict:

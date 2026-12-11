@@ -150,6 +150,8 @@ class App:
         r("POST", r"/api/houses/confirm", self.houses_confirm)
         r("POST", r"/api/houses/undo", self.houses_undo)
         r("GET", r"/api/track-record", self.track_record)
+        r("GET", r"/api/confidence-calibration", lambda s, q, b: __import__("goldintel.services.calibration", fromlist=["summary"]).summary(
+            s, self.market(s, q, True), s.clock(), max(1, min(30, _int(q, "days", 7) or 7))))
         r("GET", r"/api/craft-plan", self.craft_plan)
         r("POST", r"/api/craft-plan", self.craft_plan_save)
         r("POST", r"/api/craft-plan/clear", self.craft_plan_clear)
@@ -807,27 +809,20 @@ class App:
         the current data and is under an hour old (right after a restart: no rebuild wait); otherwise it is built
         and stored. Every row carries conf_effective / conf_basis / stale (opportunities.freshen). With any
         opportunity-layer parameter (rank, objective, risk, capital, eligible, max_trade_share, max_days, min_conf,
-        layer=1) the board is built with the layer (score, eligibility, stop conditions) and not stored."""
+        layer=1) the layer (score, eligibility, stop conditions) runs on that same build. `build_id` is the one
+        /api/opportunities/best carries for the same build."""
         from ..services import opportunities as opp
         m = self.market(s, q, True)
+        now = s.clock()
         if any(q.get(k) not in (None, "") for k in self.OPP_PREFS):
-            try:
-                board = opp.build(s, m, rank=choice(q.get("rank"), "rank", ("gpd", "score"), default="gpd"),
-                                  eligible_only=q.get("eligible") == "1", layer=True, **self._opp_prefs(q))
+            try:      # the layer on the board's own build (same build_id as the plain board and Best actions)
+                board = opp.layered_board(s, m, rank=choice(q.get("rank"), "rank", ("gpd", "score"), default="gpd"),
+                                          eligible_only=q.get("eligible") == "1", now=now, **self._opp_prefs(q))
             except ValueError as e:
                 raise ApiError(400, str(e)) from None
-            board["built_at"] = s.clock()
-            opp.freshen(s.repo, board, board["built_at"])
-            return opp.annotate_pooled(s.repo, board, board["built_at"])
-        now = s.clock()
+            return opp.annotate_pooled(s.repo, board, now)
         if q.get("fresh") == "1":
-            board = opp.build(s, m)
-            board["built_at"], board["data_key"] = now, opp.data_key(s.repo)
-            try:
-                opp.save(s.repo, m, board, board["data_key"], now)
-            except Exception as e:  # noqa: BLE001 - a busy database: the board is still shown, stored next time
-                log.info("opportunities: not stored (%s)", e)
-            opp.freshen(s.repo, board, now)
+            board = opp.board_for(s, m, now, force=True)        # built anew and stored (Best actions follows it)
         else:
             # the stored build while it is current (built from this data, under an hour old), else built and stored;
             # every row carries conf_effective (services/opportunities.freshen): one confidence on every surface
@@ -1341,7 +1336,9 @@ class App:
                 # the opportunity layer's preferences (docs/OPPORTUNITY_LAYER.md); None = the default
                 "opp.risk": ("bold", "balanced", "cautious", None),
                 "opp.objective": ("gold_per_day", "capital", "time", None),
-                "opp.max_trade_share": None, "opp.max_days": None, "opp.min_conf": None}
+                "opp.max_trade_share": None, "opp.max_days": None, "opp.min_conf": None,
+                # confidence calibration from your own trades (services/calibration.py); None/False = off
+                "opp.calibrate": (True, False, None)}
     # GB-160: default_market (read by every page without ?market=) and markets.per_realm (read by the
     # importer and the data file) have no dashboard control on purpose: the market picker remembers your
     # choice per browser, and per-realm filing waits for in-client check C-22. Both are API-only.

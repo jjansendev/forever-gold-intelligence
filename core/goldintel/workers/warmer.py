@@ -95,9 +95,12 @@ class CacheWarmer:
     def _yield_handler(self):
         """sqlite progress handler for the warmer's connection: while a dashboard request runs, sleep in
         short steps (the request gets the CPU and the GIL), for at most MAX_YIELD_S per page."""
-        state = {"t0": time.monotonic()}
+        state: dict = {"t0": time.monotonic()}
 
         def handler() -> int:
+            c = state.get("conn")
+            if c is not None and c.in_transaction:
+                return 0                 # never sleep holding SQLite's write lock (a save of yours may wait for it)
             if self.app.busy() and time.monotonic() - state["t0"] < self.MAX_YIELD_S:
                 t = time.monotonic()
                 while self.app.busy() and time.monotonic() - t < 1.0:
@@ -128,21 +131,55 @@ class CacheWarmer:
                 self.app._recent[(path, tuple(sorted(q.items())))] = (path, q)
         return len(pages)
 
+    def prebuild(self, s, state: dict | None = None) -> dict | None:
+        """The background pre-build after new data (workers/prebuild.py): the board build that Opportunities and
+        Best actions share, and the kept Flipping / movers / Crafting / Neutral ⇄ Faction results Overview and
+        Flipping read on a cold visit. In its own low-priority process when the app runs a warm process, else here
+        (yielding to requests). A result only past its hour (no new data) is rebuilt only when the dashboard was used
+        in the last RECENT_S (or on the first run after a start). Never raises: a failure leaves the pages building
+        as before, and shows in the warmer's status."""
+        from . import prebuild
+        try:
+            recent = not getattr(self, "_prebuilt_once", False) or self.app.quiet_for() < self.RECENT_S
+            houses = prebuild.due(s, refresh_expired=recent)
+            if not houses:
+                return None
+            self._prebuilt_once = True
+            path = getattr(self.app, "db_path", None)
+            if self.app.warm_process is not None and path and path != ":memory:":
+                out = prebuild.run_child(path, houses, refresh_expired=recent)
+            else:
+                self._wait_quiet()
+                if state is not None:
+                    state["t0"] = time.monotonic()
+                out = prebuild.run(s, houses, refresh_expired=recent)
+            log.info("pre-built %s", out)
+            return out
+        except Exception as e:  # noqa: BLE001 - the pages still build on a visit
+            self.failures = getattr(self, "failures", 0) + 1
+            log.warning("pre-build failed: %s", e)
+            w = supervisor.get("warmer")
+            if w is not None:
+                w.soft_error(f"pre-building after new data failed ({self.failures} so far): {e}")
+            return None
+
     def run_once(self) -> int:
         s = self.app.services()
         seeded = self.seed(s)
-        fp = self.app._fingerprint(s)
         n = 0
-        with self.app._lock:
-            t_now = time.monotonic()                     # pages asked for recently (seeded ones count as now)
-            todo = [(k, v) for k, v in self.app._recent.items()
-                    if t_now - self.app._recent_at.get(k, t_now) <= self.RECENT_S]
         wp = self.app.warm_process
         state, handler = self._yield_handler()
         conn = getattr(s.repo, "conn", None)
+        state["conn"] = conn
         if conn is not None and wp is None:
             conn.set_progress_handler(handler, 20_000)
         try:
+            self.prebuild(s, state)                      # first: the pages below then read what it kept
+            fp = self.app._fingerprint(s)
+            with self.app._lock:
+                t_now = time.monotonic()                 # pages asked for recently (seeded ones count as now)
+                todo = [(k, v) for k, v in self.app._recent.items()
+                        if t_now - self.app._recent_at.get(k, t_now) <= self.RECENT_S]
             # the most recent; on a fresh start every seeded page (7, one more than MAX_PAGES)
             for key, (path, q) in list(reversed(todo))[:max(self.MAX_PAGES, seeded)]:
                 if self.app.is_warm(key, fp):

@@ -29,9 +29,34 @@ STRATEGY = {"flip": "flip", "cross": "cross", "swing": "swing", "vendor_ah": "ve
 TRACKED = ("flip", "cross", "swing", "vendor_ah", "event", "item")      # outcomes from purchase + sale mail
 
 
+def conf_of(it: dict) -> tuple[float | None, str | None]:
+    """(confidence, where it came from) of a cart line, for the calibration of confidence against outcomes
+    (services/calibration.py). The recommendation's own confidence when the page sent it (rconf: the
+    conf_effective it showed), else the buy-price quote's confidence the cart priced the line with (conf,
+    cartcheck.fill_prices), else (None, None): a line with no confidence stays unknown, never 0."""
+    def ok(v) -> float | None:
+        if v is None or isinstance(v, bool):
+            return None
+        try:
+            x = float(v)
+        except (TypeError, ValueError):
+            return None
+        return round(x, 3) if 0.0 <= x <= 1.0 else None
+    rc = ok(it.get("rconf"))
+    if rc is not None:
+        return rc, "recommendation confidence shown by the page that added it (conf_effective)"
+    c = ok(it.get("conf"))
+    if c is not None:
+        return c, f"buy-price quote when added ({it.get('basis') or 'basis unknown'})"
+    return None, None
+
+
 def record(repo, items: list[dict]) -> int:
-    """Record the expected profit of cart lines just added (or added again), at their `added` time. Returns how
-    many. Called inside the cart's own write turn (api save_cart), so it is saved with the cart or not at all."""
+    """Record the expected profit of cart lines just added (or added again), at their `added` time, with the
+    confidence the line carried (conf_of; NULL when none). Returns how many. Called inside the cart's own write
+    turn (api save_cart), so it is saved with the cart or not at all."""
+    import sqlite3
+
     from ..cartcheck import profit_of
     n = 0
     for it in items:
@@ -40,12 +65,22 @@ def record(repo, items: list[dict]) -> int:
         unit, basis = profit_of(it)
         if unit is None:
             continue
-        repo.conn.execute(
-            """INSERT OR IGNORE INTO trade_prediction (k, created_at, strategy, item_id, buy_house, sell_house, qty,
-                   buy_price, sell_unit, profit_unit, basis) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-            (str(it.get("k")), int(it["added"]), STRATEGY.get(str(it.get("group")), str(it.get("group"))), int(it["id"]),
-             str(it.get("from") or ""), str(it.get("to") or ""), int(it.get("q") or 0),
-             int(it.get("price") or it.get("max") or 0), int(it.get("sell") or 0), int(unit), basis))
+        conf, conf_basis = conf_of(it)
+        vals = (str(it.get("k")), int(it["added"]), STRATEGY.get(str(it.get("group")), str(it.get("group"))), int(it["id"]),
+                str(it.get("from") or ""), str(it.get("to") or ""), int(it.get("q") or 0),
+                int(it.get("price") or it.get("max") or 0), int(it.get("sell") or 0), int(unit), basis)
+        try:
+            repo.conn.execute(
+                """INSERT OR IGNORE INTO trade_prediction (k, created_at, strategy, item_id, buy_house, sell_house, qty,
+                       buy_price, sell_unit, profit_unit, basis, conf, conf_basis) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                vals + (conf, conf_basis))
+        except sqlite3.OperationalError as e:
+            if "conf" not in str(e):
+                raise
+            # a database before migration 21 (no conf columns): the prediction is still worth keeping
+            repo.conn.execute(
+                """INSERT OR IGNORE INTO trade_prediction (k, created_at, strategy, item_id, buy_house, sell_house, qty,
+                       buy_price, sell_unit, profit_unit, basis) VALUES (?,?,?,?,?,?,?,?,?,?,?)""", vals)
         n += 1
     return n
 

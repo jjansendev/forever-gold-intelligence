@@ -9,8 +9,14 @@ The services memo is ON (as `serve()` switches it on: GF-15, the old --warm reco
   holds what it needs.
 Each is the median of --repeat runs (default 3). Peak resident size (ru_maxrss) is printed after every page.
 
-Usage: python3 tools/bench_api.py perf.db [--market M] [--only SUBSTR] [--repeat 3] [--mode both|cold|warm]
+Kept results (services/prebuilt.py, the stored board build) live in the database, not in the process, so "cold"
+reads them when they are current, as the app does after a restart. --prebuild first runs the background pre-build
+the cache warmer runs after a scan (workers/prebuild.run, timed and printed) so the cold column is "the first visit
+after a scan"; --no-prebuilt never reads kept results (every cold page builds, as before perf pass 2).
+
+Usage: python3 tools/bench_api.py perf.db [--market M] [--only SUBSTR ...] [--repeat 3] [--mode both|cold|warm]
                                   [--profile PAGE] [--at-latest] [--json out.json] [--no-memo]
+                                  [--prebuild] [--no-prebuilt]
 --warm is --mode warm (kept for old scripts). The default market is the app's own default (Services.default_market).
 """
 from __future__ import annotations
@@ -39,6 +45,7 @@ from goldintel.api.server import App  # noqa: E402
 from goldintel.flipping import scorecard as _scorecard  # noqa: E402
 from goldintel.market import analysis as _analysis  # noqa: E402
 from goldintel.market import impact as _impact  # noqa: E402
+from goldintel.services import prebuilt as _prebuilt  # noqa: E402
 
 PAGES = [
     "/api/status", "/api/markets", "/api/overview", "/api/briefing", "/api/items?q=", "/api/items/{item}",
@@ -65,6 +72,8 @@ def make_cold(app: App) -> None:
     _scorecard._MEMO.clear()
     _scorecard._REPLAY.clear()
     _impact._MEMO.clear()
+    from goldintel.services import opportunities as _opp
+    _opp._RECENT.clear()                               # a board build not stored (kept in the process)
     try:                                               # static reference cache (db/refcache.py)
         from goldintel.db import refcache as _refcache
         _refcache.invalidate()
@@ -136,12 +145,15 @@ def main(argv: list[str] | None = None) -> list[dict]:
     ap.add_argument("--market", default=None, help="default: the app's default market")
     ap.add_argument("--item", default="9100010")
     ap.add_argument("--profile")
-    ap.add_argument("--only")
+    ap.add_argument("--only", action="append", help="pages containing this text (repeatable)")
     ap.add_argument("--repeat", type=int, default=3)
     ap.add_argument("--mode", choices=("both", "cold", "warm"), default="both")
     ap.add_argument("--warm", action="store_true", help="same as --mode warm")
     ap.add_argument("--no-memo", action="store_true", help="services memo off (the old bench; not how the app runs)")
     ap.add_argument("--json", help="write the results here")
+    ap.add_argument("--prebuild", action="store_true",
+                    help="run the pre-build the warmer runs after a scan (workers/prebuild.run) before the pages")
+    ap.add_argument("--no-prebuilt", action="store_true", help="never read kept results: every cold page builds")
     ap.add_argument("--at-latest", action="store_true",
                     help="run as if now were 30 min after the database's newest observation (an old copy behaves as live)")
     a = ap.parse_args(argv)
@@ -162,10 +174,21 @@ def main(argv: list[str] | None = None) -> list[dict]:
     print(f"{(time.perf_counter() - t0) * 1000:9.0f} ms  (open the database and build the app); market {market}; "
           f"memo {'on' if _services.MEMO_ENABLED[0] else 'off'}; load {os.getloadavg()[0]:.2f}", flush=True)
     recipe = first_recipe(app)
+    _prebuilt.ENABLED[0] = not a.no_prebuilt
+    pre = None
+    if a.prebuild:
+        from goldintel.workers import prebuild as _prebuild
+        make_cold(app)
+        t1, c1 = time.perf_counter(), time.process_time()
+        rep = _prebuild.run(app.services(), [market])
+        pre = {"ms": round((time.perf_counter() - t1) * 1000), "cpu_ms": round((time.process_time() - c1) * 1000),
+               "rss_mb": _round(rss_mb()), "report": rep}
+        print(f"{pre['ms']:9d} ms  pre-build after a scan (cpu {pre['cpu_ms']} ms, rss {_fmt_rss(rss_mb())}): {rep}",
+              flush=True)
     rows: list[dict] = []
     print(f"{'cold ms':>9} {'cold cpu':>9} {'warm ms':>9} {'rss MB':>7}  page", flush=True)
     for page in PAGES:
-        if a.only and a.only not in page:
+        if a.only and not any(o in page for o in a.only):
             continue
         path, query = page_request(page, market, a.item, recipe)
         cold: list[float] = []
@@ -201,7 +224,8 @@ def main(argv: list[str] | None = None) -> list[dict]:
           ", ".join(f"{r['page']} {r[key]}ms" for r in sorted(rows, key=lambda r: -(r[key] or 0))[:6]))
     if a.json:
         Path(a.json).write_text(json.dumps({"db": a.db, "market": market, "repeat": a.repeat, "mode": mode,
-                                            "peak_rss_mb": _round(rss_mb()), "pages": rows}, indent=1))
+                                            "peak_rss_mb": _round(rss_mb()), "prebuild": pre,
+                                            "kept_served": dict(_prebuilt.SERVED), "pages": rows}, indent=1))
     return rows
 
 

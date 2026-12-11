@@ -913,3 +913,11 @@ tr.detail .detail-box.farm-audit { width: min(960px, calc(100vw - 84px)); displa
 .board-narrow .pill { margin-right: 4px; }
 .board-narrow .kpi-trust { margin-top: 3px; }
 .opp-board .board-narrow .trust { max-width: none; }
+/* Scorecard: "Does confidence predict results?" (calibrationCard): replay and realised side by side (one column on a
+   phone via .g2), each with its ordering chips over the bucket table */
+.cal-grid { align-items: start; gap: var(--sp-16); }
+.cal-side { min-width: 0; }
+.cal-side .chip-row { display: flex; flex-wrap: wrap; gap: var(--sp-4); margin-bottom: var(--sp-8); }
+.cal-side .chip-row .why-chip { margin-left: 0; }
+.cal-side details { margin-top: var(--sp-8); }
+.cal-side details > summary { cursor: pointer; color: var(--text-2); }

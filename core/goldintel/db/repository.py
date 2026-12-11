@@ -244,6 +244,20 @@ def _m20_action_time(repo, sql: str) -> None:
     c.commit()
 
 
+def _m21_prediction_confidence(repo, sql: str) -> None:
+    """Confidence calibration (services/calibration.py, docs/CONFIDENCE_CALIBRATION.md): trade_prediction.conf
+    (the confidence the cart line carried when it was added; NULL when it carried none, never 0) and
+    trade_prediction.conf_basis (where that figure came from). Additive: two nullable columns."""
+    c = repo.conn
+    c.execute("BEGIN IMMEDIATE")
+    have = {r[1] for r in c.execute("PRAGMA table_info(trade_prediction)")}
+    if "conf" not in have:
+        c.execute("ALTER TABLE trade_prediction ADD COLUMN conf REAL")
+    if "conf_basis" not in have:
+        c.execute("ALTER TABLE trade_prediction ADD COLUMN conf_basis TEXT")
+    c.commit()
+
+
 MIGRATIONS = [
     (7, "addon_diagnostic: one row per check", _m7_addon_diagnostic_unique),
     (8, "character: guid + realm identity", _m8_character_identity),
@@ -259,9 +273,10 @@ MIGRATIONS = [
     (18, "loot_table_entry: one row per source, item and npc/object", _m18_loot_entry_unique),
     (19, "house mapping audit trail: house_audit, house_merge_backup", _m19_house_audit),
     (20, "time model: action_time", _m20_action_time),
+    (21, "confidence calibration: trade_prediction.conf, conf_basis", _m21_prediction_confidence),
 ]
 # Steps that only add tables / columns / indexes: they never block on a missing backup (GB-093)
-ADDITIVE_STEPS = frozenset({12, 13, 14, 15, 16, 17, 19, 20})
+ADDITIVE_STEPS = frozenset({12, 13, 14, 15, 16, 17, 19, 20, 21})
 LATEST_VERSION = max(v for v, *_ in MIGRATIONS)
 
 # Tables up to this many raw rows get the narrow dedup index during migration (a second or two).

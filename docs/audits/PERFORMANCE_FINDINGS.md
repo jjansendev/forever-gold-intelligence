@@ -241,3 +241,74 @@ Flipping by construction. Best actions cold ~9 s (target 5 s), for the same reas
 response. `estimate_market` whole house stays ~11-12 s (target 10 s). RSS did not grow (637 -> 630 MB).
 Next: per-item `_scan_churn` raw-row reads and `house_type` per row in `services/crossah.py _cross_evaluate`
 (72 + 144 statements on the 120-item synthetic house), and a bulk path for `history.snapshot_at` / `summary`.
+
+## 6. Perf pass 2, 2026-12-11: pre-build after new data, one build per refresh
+
+**What the first request computed (profile).** `python3 tools/bench_api.py <copy> --at-latest --mode cold --only
+/api/overview --profile /api/overview` on a copy of `/tmp/econ/econ.db` (`market.provisional=0`, house-113, 5,947 item
+keys): Overview 14.9 s under the profiler, of which `services/flips.py flips` 13.6 s (cumulative), and inside it
+`market/analysis.py _analyse_item` 9.1 s for 5,947 items (`history.live_price` 3.6 s, `snapshot_at` 3.3 s,
+`demand.estimate` 2.8 s), `impact.calibrate` 1.9 s; then `search_items(limit=200)` 1.1-1.4 s (the movers). Crafting
+and Neutral ⇄ Faction are ~0 here (no recipes known, no Neutral data) but 2-3 s on a personal database (§2.1). Every
+cold Overview, Flipping, briefing and Best actions paid the whole-house Flipping build; Best actions also rebuilt the
+board (1.4 s after Flipping) separately from the stored board.
+
+**Why it was paid on a visit.** The results lived only in process memory (services memo, 15 min; response cache,
+30 min), so a restart, the memo's quarter hour or the first visit after new data built them in the foreground. The
+stored Opportunities board was the only result kept in the database.
+
+**Change (no algorithm changed, no number changed).**
+* `workers/prebuild.py`: after new data has settled, the cache warmer (`workers/warmer.py`, its own low-priority
+  process when the app runs a warm process) builds per house, once: the Opportunities board build and the kept
+  results of `flips(m, "balanced")` (+ the saved strategy), `search_items(m, limit=200|300)`, `crafting(m)`,
+  `cross_ah(m)`. One run at a time; writes are short background write turns; never on the import's thread.
+* `services/prebuilt.py`: the kept results, in `opportunity_snapshot` rows keyed `prebuilt|<call>` (no migration;
+  one row per call, replaced on each build). The services memo reads one on a miss only while it is current: same
+  `data_key`, same input stamp (your settings minus status keys, plus count / newest row of the tables your own data
+  lives in), under 1 h, no live-window or 12 h limit crossed; and only results that read back from JSON unchanged are
+  kept. Ages are moved on by the time since the build (`api/ages.shift_ages`), as the response cache does.
+* `services/opportunities.current_build`: one build per house and refresh; the board, Best actions and the layered
+  board come from it and carry the same `build_id` (docs/OPPORTUNITY_LAYER.md, "One build per refresh").
+
+**Measured** (`python3 tools/bench_api.py /tmp/perf2/econ.db --at-latest --mode both --repeat 3 [--json]`, medians
+of 3, load average 0.7-1.0, Python 3.13, 2 CPUs). *Before* = commit 298ca04 (exported with `git archive`); *after,
+no pre-build* = this pass with `--no-prebuilt` (what a visit costs when nothing is kept yet); *after a scan* = this
+pass with `--prebuild` (the warmer's pre-build ran first: 11.7 s, 11.5 s CPU, once per new data). Cold = every
+in-process memo and the response cache cleared before each run (as after a restart).
+
+| Page | cold before (ms) | after, no pre-build | after a scan | warm before / after |
+|---|---|---|---|---|
+| `/api/overview` | 9,123 | 8,964 | **29** | 1 / 1 |
+| `/api/flips` | 7,645 | 7,644 | **32** | 5 / 4 |
+| `/api/flips&strategy=balanced` | 8,092 | 7,931 | **23** | 5 / 3 |
+| `/api/briefing` | 9,038 | 9,425 | **33** | 2 / 1 |
+| `/api/opportunities/best` | 10,489 | 11 (reads the board's stored build) | **7** | 15 / 7 |
+| `/api/opportunities&fresh=1` | 9,451 | 9,265 | 1,518 (board from kept results) | 12 / 12 |
+| `/api/opportunities` | 4 | 4 | 4 | 3 / 3 |
+| `/api/flips&short=1` (not kept) | 7,415 | 7,593 | 7,444 | 3 / 3 |
+| `/api/crafting` (page's own arguments, not kept) | 3,093 | 2,305 | 2,606 | 25 / 17 |
+| all 50 pages, cold total | 81.4 s | 68.2 s | 26.4 s | |
+| Peak RSS (ru_maxrss, all pages x 3) | 639 MB | 637 MB | 635 MB (516 MB after the pre-build) | |
+
+Over HTTP after a restart (`serve` on the copy, warmer off, kept results from the warmer's run before the restart):
+first `GET /api/overview` 20 ms, `/api/flips?strategy=balanced` 8 ms, `/api/opportunities` 6 ms,
+`/api/opportunities/best?n=5` 9 ms, `/api/briefing` 9 ms; control `/api/flips&short=1` 7.3 s. With the warmer on, its
+pre-build ran in the child process in 10.8 s and then the 7 seeded pages in 2.9 s.
+
+Targets: cold Overview and Flipping under 1.5 s after a scan: **met** (29 ms, 23-32 ms). Before the pre-build has
+run (the first ~minute after new data settles: SETTLE_S 60 s + the build), or for calls not kept (other strategies,
+`short=1`, the Crafting page's own arguments, item search), a cold page still builds as before (7-9 s on this
+house): making that build itself fast needs the per-item analysis (`market/analysis.py`, `market/history.py`:
+bulk `snapshot_at` / `live_price` / demand estimate) to work on the whole house at once, which was outside this
+pass's files.
+
+**Memory.** Kept results are in the database, not the process; the pre-build runs in a child process when the app has
+one. In the process: the last unstored board build per house (`opportunities._RECENT`, at most 8) and one lock per
+house. Peak RSS unchanged (above).
+
+**Guards.** `core/tests/test_prebuild.py`: kept result == a build at the same moment (Flipping, movers, Crafting,
+Neutral ⇄ Faction, Overview, briefing); ages moved on when served later; not served after new data, a settings
+change, an hour, or a live window crossed (served after a status-key change); one store row per kept call; board,
+Best actions and the layered board share `build_id` whichever is asked first, after new data and after `fresh=1`;
+Best actions and the layered board on the kept build equal a fresh layered build; the plain board unchanged; the
+warmer pre-builds after new data and not again.

@@ -1,3 +1,31 @@
+# 0.25.0
+
+## Scorecard replay scored the data repo's Blizzard days as an unknown source
+
+`price_daily` rows filled from the data repo carry the source `repo:blizzard_api` (sources/hub.REPO_SOURCE).
+The replay's confidence (`flipping/scorecard.replay_confidence`) looked that name up in SOURCE_RELIABILITY,
+did not find it, and used the unknown-source value 0.3 instead of 0.95. Every replayed price came out Low, and
+the balanced, commodity and conservative rules rejected them on confidence: on the real database the replay
+produced 0 signals at both houses. The name is now read as the Blizzard data it is. Live quotes were not
+affected (snapshot batches keep the source `blizzard_api`). **Effect:** Scorecard replay rows, verdicts and
+demotions can change, because those rules now see the replay's prices at their real confidence.
+
+## Confidence calibration (new, measured; adjustment opt-in)
+
+Scorecard → *Does confidence predict results?* (GET /api/confidence-calibration; docs/CONFIDENCE_CALIBRATION.md):
+per confidence level, the number of signals, hit rate and mean net return with a 90% by-day interval, from the
+replay and from your realised cart trades, kept separate, plus ordering tests and a verdict. The confidence a row
+showed is now kept with each cart prediction (`trade_prediction.conf`, migration 21; never 0 when unknown).
+`opp.calibrate` (default off) lowers conf_effective to the hit rate your own trades delivered per level, once
+each level has 20 realised outcomes; it never raises a confidence. No live number changes while it is off.
+
+## One build for the board and Best actions; Best actions ranks on the confidence now
+
+The board, Best actions, the layered board and the advisor now read one build (`build_id`). Before ranking, the
+layer sets each row's `conf` to its aged value (`conf_effective`), so a build served up to 1 h after it was made
+ranks on today's confidence, as one built now would. Example (sample data, build served 50 min later): a craft
+built at confidence 0.731 is ranked at 0.654. Board figures are unchanged (golden fixture unchanged).
+
 # 0.24.1
 
 ## The item page's Post side now carries the deposit

@@ -15,9 +15,12 @@ item_id, source)` are removed (the newest rowid kept, each removed row logged) a
 impossible (its two writers, `sources/community.py` and `companion/importer.py`, delete before they insert);
 19 `house_audit` + `house_merge_backup` (the Blizzard house mapping's audit trail and undo rows, both STRICT; `docs/HOUSE_MAPPING.md`);
 20 `action_time` (STRICT: the times of your own posts, buys, mail takes, AH visits and craft batches, for the time model;
-`docs/TIME_MODEL.md`). Steps 12–17, 19 and 20
-only add tables and indexes (`ADDITIVE_STEPS`: they go ahead without a backup); every other step, 18 included, waits for
-the pre-migration backup (or your explicit choice to go on without one, GB-093). Rolling 20 back: `DROP TABLE action_time;` (older versions never read it). Rolling 17 back: `DROP INDEX
+`docs/TIME_MODEL.md`); 21 `trade_prediction.conf` (REAL) + `conf_basis` (TEXT), both nullable: the confidence a cart
+line carried when its prediction was recorded and where it came from, NULL when the line carried none (never 0), for the
+confidence calibration (`services/calibration.py`, `docs/CONFIDENCE_CALIBRATION.md`). Steps 12–17, 19, 20 and 21
+only add tables, columns and indexes (`ADDITIVE_STEPS`: they go ahead without a backup); every other step, 18 included, waits for
+the pre-migration backup (or your explicit choice to go on without one, GB-093). Rolling 21 back: `ALTER TABLE trade_prediction DROP COLUMN conf; ALTER TABLE trade_prediction DROP COLUMN conf_basis;`
+(SQLite 3.35+; older versions name their columns on insert and never read these). Rolling 20 back: `DROP TABLE action_time;` (older versions never read it). Rolling 17 back: `DROP INDEX
 ix_mail_market_time; DROP TABLE db_slow_query;` (nothing reads them in older versions). Rolling 18 back: `DROP INDEX
 ux_loot_entry;` (the removed repeats are in the pre-migration backup; they were copies of the kept row's key with older
 rates). A database older than the newest step gets a backup first (`goldintel/backup.py`, when present). Table

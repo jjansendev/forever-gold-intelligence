@@ -394,8 +394,8 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
         from ..services import opportunities as opp
         mk = need_market()
         if id:
-            b = opp.freshen(svc.repo, opp.build(svc, mk, layer=True, rank="score", risk=risk, objective=objective,
-                                                capital=capital), now)
+            b = opp.layered_board(svc, mk, rank="score", risk=risk, objective=objective, capital=capital, now=now,
+                                  store=False)     # read-only: the same build the board serves, never stored here
             rows = b["rows"] + list(b.get("needs_recipe") or [])
             q = id.lower()
             hit = next((r for r in rows if r["id"].lower() == q), None) or \

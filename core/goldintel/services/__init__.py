@@ -124,6 +124,30 @@ def _memo_key(fn, sig, self, args, kwargs):
     return key
 
 
+def bound_args(name: str, market_id, *args, **kwargs) -> dict:
+    """The bound arguments of a call to Services.<name> (defaults applied, no self), as the memo and the kept
+    results (services/prebuilt.py) key it: flips(m) and flips(m, "balanced") are the same call."""
+    fn = getattr(getattr(Services, name), "__wrapped__", getattr(Services, name))
+    b = _inspect.signature(fn).bind(None, market_id, *args, **kwargs)
+    b.apply_defaults()
+    return dict(list(b.arguments.items())[1:])
+
+
+def _kept(fn, sig, self, args, kwargs):
+    """A pre-built result of this call (services/prebuilt.py: kept by the background pre-build after new data),
+    when it is current; else None. Only for the prebuilt.NAMES builders, only with the memo on (the running app)."""
+    from . import prebuilt
+    if (fn.__name__ not in prebuilt.NAMES or not prebuilt.ENABLED[0] or getattr(prebuilt.LOCAL, "off", False)
+            or not hasattr(self.repo, "conn")):
+        return None
+    try:
+        b = sig.bind(self, *args, **kwargs)
+        b.apply_defaults()
+        return prebuilt.load(self.repo, fn.__name__, dict(list(b.arguments.items())[1:]), int(self.clock()))
+    except Exception:  # noqa: BLE001 - a kept result is a shortcut, never a reason to fail the page
+        return None
+
+
 def _shared(fn):
     sig = _inspect.signature(fn)
 
@@ -141,7 +165,9 @@ def _shared(fn):
             if hit and now - hit[0] < _MEMO_TTL_S:
                 _MEMO.move_to_end(key)
                 return hit[1]
-        out = fn(self, *args, **kwargs)
+        out = _kept(fn, sig, self, args, kwargs)
+        if out is None:
+            out = fn(self, *args, **kwargs)
         from ..memsize import approx_size
         size = approx_size(out)
         if size > _MEMO_ITEM_MAX_BYTES:

@@ -29,11 +29,48 @@ strategy pages (unchanged)          services/opportunities.py                 go
   requirements (the `recipe` table), the house cut (`fees.cut_rate`), the track record
   (`services/track_record.factors`) and the preferences (`repo.get_setting`).
 * **No new tables.** Preferences are ordinary `user_setting` rows. The stored board (`opportunity_snapshot`)
-  is unchanged: the layer is computed when asked for and cached by the API's response cache like the board.
+  also keeps, under `_full`, every row with the layer's evidence and the crafts that need a recipe: the layer runs
+  on that stored build when asked for (see "One build per refresh" below) and is cached by the API's response
+  cache like the board.
 * **The default board is untouched.** `build(svc, market_id)` with no new argument returns exactly what it
   returned before (`tests/test_opportunity_scenarios.py::test_default_board_output_is_unchanged` compares
   it with a golden file captured from the code before the layer existed). The stored snapshot, the in-game
   data file and the advisor's `get_opportunities` tool therefore see the same board as before.
+
+## One build per refresh (0.25, perf pass 2)
+
+The board and Best actions used to come from two builds: the board from the stored snapshot (served while under an
+hour old), Best actions built at request time. When the two differed (new data in between, the hour boundary), board
+rows Best actions never saw were marked "not checked". Now there is one build per house and refresh:
+
+* `current_build(svc, market_id, now, store=True, force=False)` is the only place a board is built for serving.
+  It returns the stored build while it is current (`stored_current`: the same `data_key`, under
+  `STORE_MAX_AGE_MS` = 1 h, no live-window or 12 h limit of the house's newest scan crossed since the build) **and**
+  built from the same inputs (`input_stamp`, `services/prebuilt.input_stamp`: your settings and the count / newest
+  row of the tables your own data lives in), else builds once, stores it (one IMMEDIATE transaction; a current
+  build another process stored meanwhile wins, so both processes serve the same build) and returns it. One build
+  at a time per house in a process. A caller that never stores (Best actions, the advisor) keeps its build in the
+  process, and the next storing caller stores that same build.
+* The stored body is the plain board (exactly `build(svc, m)`: the golden board is unchanged), plus `built_at`,
+  `data_key`, `build_id` (a digest of house, data key, input stamp and build time), `input_stamp` and `_full`.
+  `load()` and every served board leave `_full` and `input_stamp` out.
+* `board_for` (dashboard, in-game file, advisor), `best_actions` and `layered_board` (`GET /api/opportunities` with
+  layer parameters) all read `current_build`; the layer runs on the build's own rows (`_from_build`, the same
+  `_layer_tail` that `build(layer=True)` uses). Every payload carries the build's `build_id`, `data_key` and
+  `built_at`, so the dashboard can see they are one build (`tests/test_prebuild.py::
+  test_the_board_and_best_actions_always_share_one_build`, whichever is asked first).
+* What is applied when served, never stored: your preferences, gold, characters and time model (the layer runs on
+  every call); `conf_effective`, `conf_basis` and `stale` (freshen ages every row from the build to now); the
+  `fresh` gate (the observation time against now). Before the layer runs on a kept build, each row's `conf` is set
+  to its aged figure (`conf_effective`; `conf_basis.built` keeps the build's), so the confidence gate and the
+  score's data quality use the confidence now, as a build now would. Example (synthetic sample, a build served 50
+  minutes later): a craft built at confidence 0.731 is ranked at 0.654, score 520 copper a day, the same as a build
+  at that moment (520); before this, Best actions was always built at request time. The worst likely profit (`p10`)
+  keeps the build's figure (here 455c against 452c built now, at most an hour old).
+* After new data the background pre-build (`workers/prebuild.py`, run by the cache warmer once the data settled)
+  builds and stores it, so the first visit reads it.
+* Compatibility: a board stored before 0.25 (no `_full`) is still served to readers that never store
+  (`board_for(..., store=False)`) while current; the dashboard and the in-game file build a full one.
 
 ## The schema (`opportunity/schema.py`)
 
@@ -205,6 +242,9 @@ opp.build(svc, market_id)                                   # the board, exactly
 opp.build(svc, market_id, objective=None, risk=None, capital=None, rank="gpd", eligible_only=False,
           max_trade_share=None, max_days=None, min_conf=None, layer=None)
 opp.best_actions(svc, market_id, n=5, **prefs)              # objective, risk, capital, max_trade_share, ...
+opp.current_build(svc, market_id, now=None, store=True, force=False)   # the house's one build (see above)
+opp.board_for(svc, market_id, now=None, store=True, force=False)       # its plain board, freshened (served)
+opp.layered_board(svc, market_id, rank="gpd", eligible_only=False, now=None, **prefs)  # the layer on that build
 opp.preferences(repo, **given)                              # the preferences in force, with their basis
 ```
 
@@ -219,12 +259,14 @@ first (best first), then unranked, then ineligible. `eligible_only=True` leaves 
 
 `best_actions` returns `actions` (the top n ranked rows, each with `funding`: whether it still fits the known
 gold after the actions above it), `eligible`, `unranked`, `unranked_reasons`, `ineligible`, `needs_recipe`, `prefs`, `capital`,
-`score_unit`, `empty_reason` (why there is no action, when there is none) and `notes`.
+`score_unit`, `empty_reason` (why there is no action, when there is none), `notes`, and the build it ranked:
+`build_id`, `data_key`, `built_at`, `from_store`.
 
-## HTTP API: changes for `api/server.py` (not made here)
+## HTTP API
 
-`GET /api/opportunities`: new optional query parameters. Without any of them the handler is unchanged (stored
-board, `annotate_pooled`).
+`GET /api/opportunities`: optional query parameters. Without any of them: the board of the current build
+(`board_for`), `annotate_pooled`; `fresh=1` builds anew (`board_for(..., force=True)`) and Best actions follows that
+build. With any of them: `layered_board` (the layer on the same build). Every answer carries `build_id`.
 
 | Parameter | Values |
 |---|---|
@@ -258,12 +300,13 @@ def _opp_prefs(self, q) -> dict:
 def opportunities(self, s, q, b):
     from ..services import opportunities as opp
     m = self.market(s, q, True)
-    if any(q.get(k) not in (None, "") for k in self.OPP_PREFS):            # the layer: built, not stored
-        board = opp.build(s, m, rank=choice(q.get("rank"), "rank", ("gpd", "score"), default="gpd"),
-                          eligible_only=q.get("eligible") == "1", layer=True, **self._opp_prefs(q))
-        board["built_at"] = int(time.time() * 1000)
-        return opp.annotate_pooled(s.repo, board, board["built_at"])
-    ...                                                                    # the existing body, unchanged
+    now = s.clock()
+    if any(q.get(k) not in (None, "") for k in self.OPP_PREFS):            # the layer on the board's own build
+        board = opp.layered_board(s, m, rank=choice(q.get("rank"), "rank", ("gpd", "score"), default="gpd"),
+                                  eligible_only=q.get("eligible") == "1", now=now, **self._opp_prefs(q))
+        return opp.annotate_pooled(s.repo, board, now)
+    board = opp.board_for(s, m, now, force=q.get("fresh") == "1")
+    return opp.annotate_pooled(s.repo, board, now)
 
 def opportunities_best(self, s, q, b):
     """The best actions now (services/opportunities.best_actions): top eligible rows by score, explained."""
@@ -295,6 +338,10 @@ key includes the query, and a settings write or new addon data (gold, characters
   show `prefs.notes` when a stored value was not valid.
 * **Unknown fields**: render None as "unknown" with `opp.unknown[field]` as the tooltip, never as 0.
 * Keep the existing sort (`gpd`) as the default; `rank=score` is an added sort option.
+* **One build** (0.25): the board and Best actions carry the same `build_id` whenever both come from the same data.
+  A board row Best actions did not list is then one it evaluated and left out (ineligible, unranked, or below the
+  top n), never an unchecked row. Only when the ids differ (one of the two requests failed, or new data landed
+  between them) say so once ("Best actions is from another build: refresh") instead of marking rows.
 
 ## Addon integration (evaluated, not made)
 
@@ -337,6 +384,7 @@ call. The size of the data file grows by roughly 40 bytes a row for option 1 and
   and `sale_likelihood` are unknown for them, with reasons.
 * **Flip rows** carry a liquidity label, not a sales rate; their queue headroom uses the rate implied by the
   page's own days to sell and the pages' default 25% share (stated in the stop's `note`).
-* The stored snapshot holds the plain board. The layer rebuilds from the strategy pages (cached by the
-  services and the response cache); storing the evidence in the snapshot would let it run on the stored
-  board.
+* The stored build keeps the layer's evidence (`_full`), so the layer runs on it without building again. A change
+  to a table outside `input_stamp`'s list, or an UPDATE that keeps a table's row count and newest row (a
+  recalculated calibration without new data), is picked up at the next data change or within the hour
+  (`STORE_MAX_AGE_MS`), as the stored board always was.

@@ -68,7 +68,23 @@ def clean_extra(w: dict) -> dict:
     m = w.get("market")
     if isinstance(m, str) and m and len(m) <= 60:
         out["market"] = m
+    rc = _conf_or_none(w.get("rconf"))
+    if rc is not None:
+        # the recommendation's own confidence as the page showed it (conf_effective), for the calibration of
+        # confidence against realised trades (services/calibration.py); absent stays absent, never 0
+        out["rconf"] = rc
     return out
+
+
+def _conf_or_none(v) -> float | None:
+    """A confidence in [0, 1] (rounded to 3 places), else None."""
+    if v is None or v == "" or isinstance(v, bool):
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    return round(x, 3) if 0.0 <= x <= 1.0 else None
 
 
 def buy_market(svc, it: dict, fallback: str | None = None) -> str | None:

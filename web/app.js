@@ -4706,6 +4706,9 @@ const Cart = {
     if (e.var) clean.var = String(e.var).slice(0, 80);
     // optional: the unit price the page planned on, when it was observed, and the expected profit per unit
     for (const k of ["price", "seen", "profit"]) if (e[k] !== undefined && e[k] !== null && Number.isFinite(+e[k])) clean[k] = Math.round(+e[k]);
+    // optional: the confidence the page showed (conf_effective, 0..1), kept with the prediction for the
+    // confidence calibration (services/calibration.py); left out when the page had none, never sent as 0
+    if (e.rconf !== undefined && e.rconf !== null && Number.isFinite(+e.rconf) && +e.rconf >= 0 && +e.rconf <= 1) clean.rconf = +e.rconf;
     clean.added = Date.now();          // a fresh (re-)add: the server keeps nothing from an older copy of the line
     if (have) {
       if (clean.price === undefined) { delete have.price; delete have.seen; }      // re-added: the server prices it again
@@ -6603,7 +6606,7 @@ route("sharedsales", "Shared Sales", async () => {
 // applies them. A row the layer rejects (its `ineligible` list) or that needs a recipe is marked on the board and
 // in Your plan with the layer's own reasons, so the two panels never give opposite instructions (UI review H6).
 // The board's order is not changed. gateIndex(best) -> Map(id -> { why, reasons }).
-function gateIndex(best) {
+function gateIndex(best, boardId) {
   const m = new Map();
   for (const r of (best && best.ineligible) || []) m.set(r.id, { why: "fails your limits", reasons: r.reasons || [] });
   for (const r of (best && best.needs_recipe) || []) if (r && r.id && !m.has(r.id)) m.set(r.id, { why: "needs a recipe", reasons: ["none of your characters knows the recipe"] });
@@ -6612,6 +6615,9 @@ function gateIndex(best) {
   const acts = (best && best.actions) || [];
   const complete = !!best && (best.eligible == null || best.eligible <= acts.length);
   m.seen = complete ? new Set([...acts.map((r) => r.id), ...m.keys(), ...((best && best.unranked) || [])]) : null;
+  // the same build as the board (0.25.0: one build, one build_id): the layer evaluated every board row, so a row
+  // missing from its lists passed; only a different build keeps the "not checked" verdict
+  if (boardId && best && best.build_id === boardId) m.seen = null;
   return m;
 }
 // The verdict for one board row: rejected (with reasons), not evaluated, or null (passes / unknown).
@@ -6766,7 +6772,7 @@ async function opportunitiesParts() {
       : h("p", { class: "muted" }, "Nothing yet: add trades to the cart, buy and sell them, and their outcome shows here."),
       h("p", { class: "note" }, ...t.notes.map((n) => n + " ")));
   }).catch((e) => record.replaceChildren(errorBox(e)));
-  const setGates = (best, err) => { gates = best ? gateIndex(best) : null; gateErr = best ? null : (err || "no answer"); draw(); };
+  const setGates = (best, err) => { gates = best ? gateIndex(best, d.build_id) : null; gateErr = best ? null : (err || "no answer"); draw(); };
   return { board: h("div", { id: "opp-board" }, body, h("p", { class: "sub" }, d.from_store ? "Ready from the last build " : "Built ", age(d.built_at), ".")), record, setGates, data: d };
 }
 
@@ -6852,7 +6858,9 @@ const oppCartLine = (r) => {
   return { group: c.group, ...cartId(c.item_key), name: r.name, q: c.q, max: Math.ceil(+c.max || 0),
            from: c.from === "vendor" ? "vendor" : houseOf(c.from), to, sell: c.sell || 0, why: r.label + ": " + String(r.plan || "").slice(0, 60),
            // the board's expected profit per unit: what the track record compares the outcome with
-           ...(c.q > 0 ? { profit: Math.round(r.profit / c.q) } : {}) };
+           ...(c.q > 0 ? { profit: Math.round(r.profit / c.q) } : {}),
+           // the confidence shown on the row, kept with the prediction for the confidence calibration
+           ...(rowConf(r) != null ? { rconf: rowConf(r) } : {}) };
 };
 // Pure renderer of the route's payload. `unrankedWhy`: [{ reason, n }] for rows the objective can't rank.
 function bestActionsView(d, unrankedWhy) {
@@ -7795,8 +7803,78 @@ route("scorecard", "Signal Scorecard", async () => {
       { key: "return_at_horizon", label: "Return", num: true, render: (r) => r.return_at_horizon === undefined ? "" : trend(r.return_at_horizon) },
       { key: "status", label: "Result", render: (r) => h("span", { class: "pill " + (st[r.status] || "") }, r.status) }],
       d.signals, { id: "scorecard", sort: { key: "at", asc: false }, empty: "No BUY signals recorded yet. They're recorded by the Alerts feature from now on." })),
-    scorecardRulesCard());
+    scorecardRulesCard(),
+    confCalCard());
 });
+
+// "Does confidence predict results?" (services/calibration.py, GET /api/confidence-calibration): High / Medium / Low rows
+// scored on the replay and on your realised trades, side by side, with per-bucket verdicts. Read-only: nothing here
+// changes a ranking (the opt-in adjustment is the setting opp.calibrate, realised evidence only).
+const CAL_VERDICT = { well_ordered: "ok", overconfident: "bad", underconfident: "warn", not_enough: "plain" };
+const CAL_ORDER = { yes: ["ok", "clearly in order"], in_order: ["plain", "in order (overlapping)"], no: ["bad", "out of order"],
+  unclear: ["warn", "unclear"], not_enough: ["plain", "not enough data"] };
+const CAL_LEVEL = { High: "ok", Medium: "warn", Low: "bad" };
+function confCalTable(side, realised, minN) {
+  const ci = (c) => c ? `${pct(c[0], 1)} to ${pct(c[1], 1)}` : "n/a";
+  const range = (b) => b.lo === null ? `below ${b.hi.toFixed(2)}` : b.hi === null ? `${b.lo.toFixed(2)}+` : `${b.lo.toFixed(2)} to ${b.hi.toFixed(2)}`;
+  const cols = [
+    { key: "bucket", label: "Confidence", fixed: true, render: (b) => h("span", {}, h("span", { class: "pill " + (CAL_LEVEL[b.bucket] || "") }, b.bucket), h("div", { class: "sub" }, range(b))) },
+    { key: "n", label: realised ? "Trades" : "Signals", num: true, render: (b) => b.n < minN ? h("span", { title: `${minN} needed for a verdict` }, `${b.n}`, h("span", { class: "sub" }, ` of ${minN}`)) : String(b.n) },
+    { key: "hit_rate", label: "Made money", num: true, render: (b) => b.n ? pct(b.hit_rate) : "n/a" },
+    // the mean and its 90% range in one cell (two lines), so both sides fit next to each other at 1440 px
+    { key: "mean_net", label: "Mean net return (90% range)", num: true, render: (b) => h("span", {}, trend(b.mean_net),
+      h("div", { class: "sub" }, b.n < 5 ? "too few for a range" : ci(b.net_ci90))) },
+    ...(realised ? [{ key: "delivered", label: "Delivered", num: true, prio: 2, render: (b) => b.delivered == null ? "n/a" : h("span", { title: "realised profit ÷ predicted profit of the units sold" }, pct(b.delivered)) }] : []),
+    { key: "verdict", label: "Verdict", wrap: true, render: (b) => { const v = side.verdicts[b.bucket] || {}; return whyChip(v.verdict || "n/a", v.reason || "", CAL_VERDICT[v.code] || "plain"); } }];
+  return table(cols, side.buckets, { id: realised ? "calreal" : "calreplay" });
+}
+function confCalSide(side, realised, minN) {
+  const sum = side.summary || {};
+  const chip = (m, label) => { const s = sum[m]; if (!s) return null; const [k, t] = CAL_ORDER[s.code] || ["plain", s.code];
+    return whyChip(`${label}: ${t}`, s.text + (s.steps && s.steps.length ? ` (${s.steps.join(", ")})` : ""), k); };
+  const meta = realised
+    ? `${side.predictions} cart prediction(s), ${side.resolved} with an outcome; ${side.without_conf} of those recorded no confidence (left out, not counted as Low).`
+    : side.available ? `${side.signals} signal(s) (one per item and day; ${side.raw_signals} rule firings) over the last ${side.days} days, ${side.items} item(s).` : side.error;
+  let body;
+  if (!side.available) body = emptyState("The replay couldn't run.", side.error || "");
+  else if (!side.signals) body = emptyState(realised ? "No realised trades with a confidence yet." : "No replayed signals.",
+    realised ? "Lines added to the cart from now on record their confidence; outcomes come from your purchase and sale mail."
+      : "Not enough daily history at this house for the rules to fire: the replay needs the rules' history plus the horizon.");
+  else body = confCalTable(side, realised, minN);
+  const dec = side.deciles_shown ? h("details", {}, h("summary", {}, "Finer bins (0.1 wide)"),
+    table([{ key: "bucket", label: "Confidence" }, { key: "n", label: "n", num: true },
+      { key: "hit_rate", label: "Made money", num: true, render: (b) => pct(b.hit_rate) },
+      { key: "mean_net", label: "Mean net return", num: true, render: (b) => trend(b.mean_net) },
+      { key: "net_ci90", label: "90% range", num: true, render: (b) => b.net_ci90 ? `${pct(b.net_ci90[0], 1)} to ${pct(b.net_ci90[1], 1)}` : "n/a" }],
+    side.deciles, { id: realised ? "calrealdec" : "calreplaydec" })) : null;
+  return h("section", { class: "cal-side", "aria-label": side.label, "data-cal": realised ? "realised" : "replay" },
+    h("h4", { class: "mb-4" }, side.label),
+    side.signals ? h("div", { class: "chip-row" }, chip("hit_rate", "Hit rate"), chip("mean_net", "Return")) : null,
+    body, h("p", { class: "note" }, meta), dec);
+}
+function confCalCard() {
+  const body = h("div", {}, loading("Checking confidence against results…"));
+  const load = async () => {
+    body.replaceChildren(loading("Checking confidence against results…"));
+    try {
+      const d = await api("/api/confidence-calibration?" + mq());
+      const c = d.calibration || {};
+      body.replaceChildren(
+        h("p", { class: "note" }, `Do rows the app rates High do better than Medium and Low? Scored ${d.horizon_days} day(s) after the signal, after the AH cut. `
+          + `A verdict needs ${d.min_replay} replayed signals or ${d.min_realised} realised trades per bucket; below that the numbers show and nothing is claimed.`),
+        h("div", { class: "grid g2 cal-grid" }, confCalSide(d.replay, false, d.min_replay), confCalSide(d.realised, true, d.min_realised)),
+        h("p", { class: "note", "data-cal-adjust": c.enabled ? "on" : "off" },
+          `Adjusting confidence from these results is opt-in (setting ${c.setting}): ${c.enabled ? "on" : "off"}. `
+          + (c.eligible ? `Your realised trades are enough to adjust: ${c.reason}.` : `Not enough realised trades to adjust: ${c.reason}.`)
+          + " It never uses the replay, never raises a confidence, and every adjusted row says so."),
+        h("p", { class: "note" }, ...(d.notes || []).map((n) => h("span", {}, "· " + n + " "))));
+    } catch (e) {
+      body.replaceChildren(errorBox(e), h("button", { onclick: load }, "Try again"));
+    }
+  };
+  load();
+  return card(["Does confidence predict results?", info("Each recommendation carries a confidence (High 0.70+, Medium 0.40+, Low below). This checks whether higher-confidence rows actually made more money: on a replay of past daily prices (rough) and on your own trades from the cart. Confidence rates the data behind a price; it never promises a profit.")], body);
+}
 
 // Scorecard v2: per rule, after fees, against a random pick from the same pool (flipping/scorecard.py)
 function scorecardRulesCard() {

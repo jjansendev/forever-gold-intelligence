@@ -53,7 +53,7 @@ def test_a_cart_line_records_its_prediction_once(app):
 def test_outcomes_come_from_purchase_and_sale_mail(app):
     s = app.services()
     now = s.clock()
-    s.repo.conn.execute("INSERT INTO trade_prediction VALUES ('p1', ?, 'cross', 9000005, 'neutral', 'horde', 4, 342, 415, 120, 'x')",
+    s.repo.conn.execute("INSERT INTO trade_prediction (k, created_at, strategy, item_id, buy_house, sell_house, qty, buy_price, sell_unit, profit_unit, basis) VALUES ('p1', ?, 'cross', 9000005, 'neutral', 'horde', 4, 342, 415, 120, 'x')",
                         (now - 3 * DAY,))
     s.repo.commit()
     _mail(s.repo, "purchase", N, 9000005, 4, 4 * 300, now - 3 * DAY + 3_600_000, 1)
@@ -80,7 +80,7 @@ def test_a_strategy_that_over_promises_ranks_on_what_it_delivered(app, monkeypat
 def test_a_trade_never_bought_is_not_an_outcome(app):
     s = app.services()
     now = s.clock()
-    s.repo.conn.execute("INSERT INTO trade_prediction VALUES ('p9', ?, 'flip', 9000003, 'horde', 'horde', 7, 14, 18, 3, 'x')",
+    s.repo.conn.execute("INSERT INTO trade_prediction (k, created_at, strategy, item_id, buy_house, sell_house, qty, buy_price, sell_unit, profit_unit, basis) VALUES ('p9', ?, 'flip', 9000003, 'horde', 'horde', 7, 14, 18, 3, 'x')",
                         (now - 20 * DAY,))
     s.repo.commit()
     out = tr.outcomes(s.repo, now)[0]
@@ -90,7 +90,7 @@ def test_a_trade_never_bought_is_not_an_outcome(app):
 
 def test_the_api_names_the_items(app):
     s = app.services()
-    s.repo.conn.execute("INSERT INTO trade_prediction VALUES ('p2', ?, 'flip', 9000003, 'horde', 'horde', 7, 14, 18, 3, 'x')", (s.clock(),))
+    s.repo.conn.execute("INSERT INTO trade_prediction (k, created_at, strategy, item_id, buy_house, sell_house, qty, buy_price, sell_unit, profit_unit, basis) VALUES ('p2', ?, 'flip', 9000003, 'horde', 'horde', 7, 14, 18, 3, 'x')", (s.clock(),))
     s.repo.commit()
     out = app.dispatch("GET", "/api/track-record", {}, b"")
     assert out["recent"][0]["name"] == "Sample Vial" and out["strategies"][0]["strategy"] == "flip"
