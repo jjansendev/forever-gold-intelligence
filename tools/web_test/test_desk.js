@@ -49,7 +49,13 @@ test("R2 old addresses still open: merged pages land on the desk, each old page 
   assert.deepStrictEqual(at("detracker"), ["Track Record", "Disenchants"]);
   assert.deepStrictEqual(at("guides"), ["AI Advisor", "Gold guides"]);
   assert.deepStrictEqual(at("item"), ["Market Scanner", null]);
-  assert.deepStrictEqual(at("opportunities"), ["Trading Desk", null]);
+  assert.deepStrictEqual(at("opportunities"), ["Trading Desk", "Desk"]);
+  // 0.25.0 wave B pages are tabs of existing entries (no new sidebar entry)
+  assert.deepStrictEqual(at("sessionplan"), ["Trading Desk", "Session plan"]);
+  assert.deepStrictEqual(at("missed"), ["Alerts", "Missed deals"]);
+  assert.deepStrictEqual(at("patterns"), ["Market Trends", "Weekly patterns"]);
+  assert.deepStrictEqual(at("alts"), ["Holdings", "Alts & idle stock"]);
+  assert.deepStrictEqual(at("datahealth"), ["Settings", "Data health"]);
 });
 
 test("R2 render marks the active entry and tab, sets the title and follows a merged address", async () => {
@@ -76,6 +82,10 @@ test("R2 render marks the active entry and tab, sets the title and follows a mer
   assert.strictEqual(c.text(el.view), "DESK");
   assert.strictEqual(replaced, "#/desk");
   assert.strictEqual(c.text(el["page-title"]), "Trading Desk");
+  assert.deepStrictEqual(el["page-tabs"].querySelectorAll("a").map((a) => a.getAttribute("href")), ["#/desk", "#/sessionplan"], "the desk's tabs: Desk, Session plan");
+  c.run("routes.myauctions.fn = async () => h('div', {}, 'MINE');");
+  c.location.hash = "#/myauctions";
+  await c.render();
   assert.strictEqual(el["page-tabs"].querySelectorAll("a").length, 0, "a single page has no tabs");
 });
 

@@ -832,10 +832,10 @@ test("Stage 8: an edit made in a folded-out editor reaches its table row and the
   await flush(c, 30);
   assert.deepStrictEqual(JSON.parse(JSON.stringify(c.posted.classes["2"])), { min: 70 });
 });
-test("Stage 8: Settings is five tabs of one entry; #/settings stays the first; each tab builds only its own cards", async () => {
+test("Stage 8: Settings is six tabs of one entry (Data health since 0.25.0); #/settings stays the first; each tab builds only its own cards", async () => {
   const c = fresh();
   const tabs = c.run("navEntries()").find((e) => e.label === "Settings").tabs;
-  assert.deepStrictEqual(JSON.parse(JSON.stringify(tabs.map((t) => t[0]))), ["settings", "settingssync", "settingskeys", "settingscosts", "settingsmaint"]);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(tabs.map((t) => t[0]))), ["settings", "datahealth", "settingssync", "settingskeys", "settingscosts", "settingsmaint"]);
   for (const p of ["/api/status", "/api/settings"]) c.on("GET", p, () => ({ json: { sources: [], diagnostics: [], quality_issues: [], recent_rejections: [] } }));
   const pg = mount(c, await c.run("routes")["settingscosts"].fn());
   await flush(c, 30);

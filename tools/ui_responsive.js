@@ -16,8 +16,8 @@ const BASELINE = path.join(__dirname, "ui_baseline.json");
 const ITEM = "item/" + (process.env.ITEM || "9000001");
 const ALL_ROUTES = ["desk", "sharedsales", "auction", ITEM, "swing", "tracker", "crafttracker", "detracker", "events", "posting",
   "intel", "flips", "cross", "cart", "crafting", "planner", "farming", "routes", "ledger", "portfolio", "characters", "advisor",
-  "shuffles", "alerts", "vendorflips", "myauctions", "disenchant", "upgrades", "shopping", "myitems", "stockhealth", "scorecard",
-  "guides", "settings", "settingssync", "settingskeys", "settingscosts", "settingsmaint"];
+  "shuffles", "alerts", "vendorflips", "myauctions", "disenchant", "upgrades", "shopping", "myitems", "stockhealth", "scorecard", "patterns", "missed", "alts", "sessionplan",
+  "guides", "settings", "datahealth", "settingssync", "settingskeys", "settingscosts", "settingsmaint"];
 const ROUTES = process.env.ROUTES ? process.env.ROUTES.split(",") : ALL_ROUTES;
 const WIDTHS = (process.env.WIDTHS || "1440,1024,768,390").split(",").map(Number);
 

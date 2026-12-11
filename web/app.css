@@ -56,7 +56,7 @@ h1, h2, h3, h4 { font-weight: 600; }
 h2 { font-size: var(--fs-18); margin: 0; }
 p { margin: 0 0 var(--sp-8); }
 code { font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--bg-2); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
-main a:not(.pill):not(.button):not(.btn):not(.tab):not(.icon-btn) { color: var(--info); text-decoration: none; }
+main a:not(.pill):not(.button):not(.btn):not(.tab):not(.icon-btn):not(.fresh-link) { color: var(--info); text-decoration: none; }
 main a:not(.pill):not(.button):not(.btn):not(.tab):not(.icon-btn):hover { text-decoration: underline; }
 select, input, button, textarea { background: var(--bg-2); color: var(--text); border: 1px solid var(--border); border-radius: var(--r-6); padding: 5px 8px; font: inherit; font-variant-numeric: tabular-nums;
   transition: border-color var(--t), background-color var(--t), color var(--t); }
@@ -921,3 +921,91 @@ tr.detail .detail-box.farm-audit { width: min(960px, calc(100vw - 84px)); displa
 .cal-side .chip-row .why-chip { margin-left: 0; }
 .cal-side details { margin-top: var(--sp-8); }
 .cal-side details > summary { cursor: pointer; color: var(--text-2); }
+/* ── wave B pages (0.25.0): weekly patterns, missed deals, alts & idle stock, session plan, data health, undercut
+   model check. Token colours only; values are written in the charts, so no meaning rests on colour alone. */
+/* evidence class chips: observed / calculated neutral, estimate blue (as tag-est), speculative cyan with a dashed edge */
+.pill.ev { font-size: 10.5px; }
+.pill.ev-obs { color: var(--text); border-color: var(--border-2); }
+.pill.ev-calc { color: var(--text-2); }
+.pill.ev-est { color: var(--info); border-color: var(--info-line); background: var(--info-soft); }
+.pill.ev-spec { color: var(--intel); border-color: var(--intel-line); border-style: dashed; background: var(--intel-soft); }
+.pill.one-press { gap: 3px; color: var(--text-2); }
+.pill.one-press .ico { width: 11px; height: 11px; }
+/* weekly profile charts: cheaper = --up, dearer = --orange (the item page's weekday strip), fewer than 3 weeks greyed */
+.wk-chart { margin: 4px 0 2px; }
+.chart .wk-bar.low, .chart .wk-cell.low { fill: var(--up); }
+.chart .wk-bar.high, .chart .wk-cell.high { fill: var(--orange); }
+.chart .wk-bar.thin { fill: var(--border-2); }
+.chart .wk-bar.none, .chart .wk-bar.zero { fill: var(--border-2); }
+.chart .wk-cell.zero { fill: var(--raised); }
+.chart .wk-cell.thin { fill: var(--raised); stroke: var(--border); stroke-dasharray: 3 2; }
+.chart .wk-cell.none { fill: transparent; stroke: var(--border); }
+.chart .wk-cell.wk-pick { stroke: var(--text); stroke-width: 2; }
+.chart text.wk-val { fill: var(--text); font-weight: 600; }
+.chart text.wk-val.thin, .chart text.wk-weeks.thin { fill: var(--text-2); font-weight: 400; }
+.chart text.wk-mark { fill: var(--gold); font-weight: 700; }
+.wk-h { margin: 12px 0 2px; }
+.wk-best h4 { margin: 8px 0 4px; }
+.wk-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: var(--fs-11); color: var(--text-2); margin: 4px 0; }
+.wk-key, .ss-key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+.wk-key.low { background: var(--up); } .wk-key.high { background: var(--orange); }
+.wk-key.thin { background: var(--raised); border: 1px dashed var(--border-2); } .wk-key.pick { border: 2px solid var(--text); }
+.chart-alt { margin: 2px 0 8px; }
+.chart-alt > summary, .dh-count > summary, [data-uv-weeks] > summary, [data-uv-rule] > summary { cursor: pointer; color: var(--text-2); font-size: var(--fs-12); }
+.chart-alt[open] > summary { margin-bottom: 4px; }
+/* missed deals */
+.missed-top { align-items: start; }
+.fast-list { margin: 0 0 6px; padding-left: 20px; line-height: 1.55; }
+/* alts: a row's drill-down is normal text, not the monospace detail */
+tr.detail td .alt-detail { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: var(--fs-12); color: var(--text); white-space: normal; }
+.alt-detail h4 { margin: 4px 0; }
+.alt-steps { margin: 0 0 6px; padding-left: 20px; line-height: 1.6; }
+/* session plan */
+.plan-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-8) var(--sp-16); }
+.plan-form > label { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-12); }
+.plan-form > label.plan-untimed { flex-direction: row; align-items: center; gap: 6px; padding-bottom: 6px; }
+.plan-form .req { color: var(--warn); }
+.plan-form select[multiple] { min-width: 180px; }
+.plan-form .field-error { flex-basis: 100%; margin: 0; }
+.plan-form #plan-gold-hint { flex-basis: 100%; }
+.w-num { width: 96px; } .w-gold { width: 200px; }
+.plan-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: var(--sp-12); align-items: start; }
+.plan-totals .metric-row.flat { grid-template-columns: 1fr 1fr; }
+.plan-group { margin: 12px 0 4px; font-size: var(--fs-12); color: var(--text-2); text-transform: uppercase; letter-spacing: .06em; }
+.plan-list { list-style: none; margin: 0; padding: 0; }
+.plan-step { display: flex; align-items: flex-start; gap: 8px; padding: 5px 4px; border-bottom: 1px solid var(--border); }
+.plan-step > input { margin-top: 3px; }
+.plan-step > label { flex: 1; color: var(--text); cursor: pointer; }
+.plan-step.ticked > label { color: var(--text-2); text-decoration: line-through; text-decoration-color: var(--text-3); }
+.plan-meta { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.plan-travel { display: flex; align-items: center; gap: 8px; margin: 12px 0 2px; font-size: var(--fs-12); color: var(--info); }
+.plan-travel::before, .plan-travel::after { content: ""; flex: 1; border-top: 1px dashed var(--info-line); }
+.plan-travel::before { flex: 0 0 12px; }
+/* data health */
+.scan-strip-box { margin: 4px 0 8px; }
+.scan-strip { display: block; width: 100%; height: 20px; }
+.ss-cell.scan { fill: var(--intel); } .ss-cell.gap { fill: var(--warn); } .ss-cell.unlisted { fill: var(--raised); }
+.ss-key.scan { background: var(--intel); } .ss-key.gap { background: var(--warn); height: 3px; vertical-align: bottom; } .ss-key.unlisted { background: var(--raised); border: 1px solid var(--border-2); }
+.dh-counts { display: grid; gap: 4px; margin: 8px 0; font-size: var(--fs-12); }
+.dh-effects { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; font-size: var(--fs-12); color: var(--text-2); }
+.dh-effects .why-chip { margin-left: 0; }
+.dh-house .panel-head h3 { white-space: normal; }
+a.fresh-link { color: var(--text-2); text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
+a.fresh-link:hover { color: var(--text); }
+.ranked-on { margin: 6px 0 2px; }
+@media (max-width: 1100px) { .plan-layout { grid-template-columns: 1fr; } }
+@media (max-width: 600px) {
+  .plan-step { flex-wrap: wrap; } .plan-meta { flex-basis: 100%; justify-content: flex-start; padding-left: 22px; }
+  .w-gold { width: 160px; }
+}
+.scan-strip-box .hours-x span { transform: none; }
+/* stateNote("info", …) shares the class name of the info dot (.info, 15 px circle): undo the dot's box here so the note
+   keeps its own layout (the Crafting and Shuffles "not in this list" notes had the same collapse) */
+.state.info { width: auto; height: auto; border: 0; border-left: 3px solid var(--info); border-radius: 0 var(--r-6) var(--r-6) 0; font-size: inherit; font-weight: inherit; line-height: 1.45; text-align: left; cursor: auto; margin-left: 0; color: var(--text); }
+.state.info::after { content: none; }
+.state.info:hover { color: var(--text); border-color: var(--info); }
+.uv { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-8); }
+.uv .table-box, .uv .stat-strip, .uv details { margin: 0; }
+.health-advice li.sev-failing { border-left-color: var(--down); background: var(--down-soft); color: var(--down); }
+.health-advice li.sev-info { border-left-color: var(--border-2); background: var(--raised); color: var(--text-2); }
+.health-advice li .why-chip { margin: 0 6px 0 0; }

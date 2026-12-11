@@ -212,7 +212,7 @@ function flags(list) {
 // vendor flips: quote_basis), and falls back to confidence / observed_at where a row predates them.
 const TRUST_BASIS = { live: "live scan", last_seen: "last seen", median: "median", vendor: "vendor price", user: "your cost",
   crafted: "crafted cost", none: "no price", sessions: "your recorded sessions", model: "model estimate", mixed: "mixed sources",
-  listings: "your listings", history: "price history", snapshots: "AH snapshots", sales: "your sales" };
+  listings: "your listings", history: "price history", snapshots: "AH snapshots", sales: "your sales", weekly_pattern: "weekly pattern", missed_deals: "deal sightings" };
 // Where a price observation came from, in words (raw keys like "blizzard_api" are not shown: audit M9)
 const SOURCE_LABEL = { blizzard_api: "Blizzard API", addon: "addon scan", pooled: "other players' scans", import: "imported file", tsm: "TSM export", manual: "entered by hand" };
 const TRUST_FLAG = {
@@ -1520,11 +1520,11 @@ function mq(extra = "") { return "market=" + encodeURIComponent(state.market || 
 // open the right entry with the right tab. `also`: routes shown under the entry without a tab (an item's page).
 const NAV = [
   ["Desk", [
-    { label: "Trading Desk", icon: "desk", tabs: [["desk"]] },
-    { label: "Alerts", icon: "bell", tabs: [["alerts"]] }]],
+    { label: "Trading Desk", icon: "desk", tabs: [["desk", "Desk"], ["sessionplan", "Session plan"]] },
+    { label: "Alerts", icon: "bell", tabs: [["alerts", "Alerts"], ["missed", "Missed deals"]] }]],
   ["Market", [
     { label: "Market Scanner", icon: "scan", tabs: [["auction"]], also: ["item"] },
-    { label: "Market Trends", icon: "trend", tabs: [["intel", "Trends"], ["scorecard", "Signals"]] },
+    { label: "Market Trends", icon: "trend", tabs: [["intel", "Trends"], ["scorecard", "Signals"], ["patterns", "Weekly patterns"]] },
     { label: "Shared Sales", icon: "share", tabs: [["sharedsales"]] }]],
   ["Trade", [
     { label: "Flips", icon: "flip", tabs: [["flips", "Same house"], ["cross", "Neutral ⇄ Faction"], ["vendorflips", "Vendor"], ["swing", "Swing"]] },
@@ -1536,14 +1536,14 @@ const NAV = [
     { label: "Farming", icon: "leaf", tabs: [["farming", "Rankings"], ["routes", "Routes"]] }]],
   ["Portfolio", [
     { label: "Gold & P&L", icon: "coins", tabs: [["ledger", "Ledger"], ["portfolio", "Portfolio"]] },
-    { label: "Holdings", icon: "box", tabs: [["myitems", "Items"], ["stockhealth", "Inventory health"], ["upgrades", "Upgrades"]] },
+    { label: "Holdings", icon: "box", tabs: [["myitems", "Items"], ["stockhealth", "Inventory health"], ["alts", "Alts & idle stock"], ["upgrades", "Upgrades"]] },
     { label: "My Auctions", icon: "gavel", tabs: [["myauctions"]] },
     { label: "Track Record", icon: "target", tabs: [["tracker", "Flips"], ["crafttracker", "Crafts"], ["detracker", "Disenchants"]] },
     { label: "Characters", icon: "users", tabs: [["characters"]] }]],
   ["Assistant", [
     { label: "AI Advisor", icon: "bot", tabs: [["advisor", "Advisor"], ["guides", "Gold guides"]] }]],
   ["System", [
-    { label: "Settings", icon: "gear", tabs: [["settings", "Data"], ["settingssync", "Sync & sharing"], ["settingskeys", "Keys, AI & alerts"], ["settingscosts", "Costs & rates"], ["settingsmaint", "Maintenance"]] }]],
+    { label: "Settings", icon: "gear", tabs: [["settings", "Data"], ["datahealth", "Data health"], ["settingssync", "Sync & sharing"], ["settingskeys", "Keys, AI & alerts"], ["settingscosts", "Costs & rates"], ["settingsmaint", "Maintenance"]] }]],
 ];
 // Addresses of pages that were merged into another one: they open that page (and the address bar follows).
 const ROUTE_ALIAS = { overview: "desk", opportunities: "desk" };
@@ -1805,7 +1805,9 @@ function paintFreshness() {
           refreshAll();
         } catch (e) { toast(e.message); }
       } }, "Import error") : null;
-  $("#freshness").replaceChildren(...(live ? [live, " "] : []), full || !last ? "Latest scan: " : "Latest data (partial): ", fresh(last || null, 2));
+  // the age links to Data health (per-house gaps, stale houses and what they do to recommendations)
+  $("#freshness").replaceChildren(...(live ? [live, " "] : []), h("a", { class: "fresh-link", href: "#/datahealth", title: "Data health: scan gaps, stale houses and how they affect recommendations" },
+    full || !last ? "Latest scan: " : "Latest data (partial): ", fresh(last || null, 2)));
 }
 
 // ── live updates ─────────────────────────────────────────────────────────────
@@ -2310,7 +2312,7 @@ route("desk", "Trading Desk", async () => {
   return h("div", { class: "grid desk-page" },
     h("div", { class: "desk" },
       h("div", { class: "desk-col" },
-        bestActionsPanel({ onData: onBest, freshness: lastScan ? h("span", { class: "sub nowrap", "data-desk-fresh": "1" }, "Latest scan ", fresh(lastScan, 2)) : null }),
+        bestActionsPanel({ onData: onBest, freshness: lastScan ? h("a", { class: "sub nowrap fresh-link", href: "#/datahealth", title: "Data health: scan gaps and stale houses", "data-desk-fresh": "1" }, "Latest scan ", fresh(lastScan, 2)) : null }),
         panel(["Opportunity board", info("Every strategy's trades on one list, ranked by gold per day without your limits. Each figure comes from the strategy's own page; this only puts them side by side on the same measure. Best actions above applies your limits and a risk haircut; a row it does not recommend is marked beside its item (the reasons on hover or focus).")], { class: "opp-panel" }, boardBody),
         activity,
         panel(["Track record: predicted against actual", info("What each strategy said a trade would make when you added it to the cart, against what those units made once sold (your mail).")], {}, recordBody)),
@@ -2879,7 +2881,7 @@ route("item", "Item market analysis", async (key) => {
       verdict: h("p", { class: "note m-0 q-verdict", "data-item-verdict": "1" }, d.signal.explanation, " ", trustBadge(d.signal, { conf: d.signal.confidence, quote: d.sell_quote || null })) }),
     h("div", { class: "item-main" }, ticket, chart, depth),
     itemKeyStrip(d),
-    itemSection("prices", "Price detail", "cost by quantity, best days and hours",
+    itemSection("prices", "Price detail", "cost by quantity, best days and hours, weekly pattern",
       h("div", { class: "grid g2" },
         card([a.live ? "Cost by quantity" : "Cost by quantity at the last scan", info("What buying N units costs right now, walking the cheapest listings of the latest full scan. When that scan is older than the freshness window, it is what they cost then, not now.")],
           staleNote(a),
@@ -2890,6 +2892,7 @@ route("item", "Item market analysis", async (key) => {
             ["5", "20", "100"].map((n) => ({ n, c: d.depth[n] })), { id: "depth" }) : emptyState("Needs a current full scan."),
           d.depth ? h("div", { class: "sub" }, `${d.depth.available} units listed in total`) : null),
         card(["Best days to buy / sell", info("Average price per weekday compared with this item's average over the last 90 days (from daily market values).")], weekdayStrip(d.weekdays))),
+      weeklyProfileCard(key),
       hoursCard("/api/items/" + encodeURIComponent(key) + "/hours", false)),
     itemSection("demand", "Demand", a.demand.units_per_day === null ? "no estimate" : `~${perDay(a.demand.units_per_day)} a day (estimate)`,
       card(["Demand", info("Estimated units sold per day on this house, from comparing Blizzard snapshots: units bought out of stacks, listings gone before they could have expired (weighted for cancels), and listings posted and bought between snapshots. The range is where the true rate most likely is (80%). Trust: good = hourly snapshots over 1.5+ days; rough = snapshots several hours apart; poor = very little data. Buy and craft quantities are sized on the low end.")],
@@ -3895,11 +3898,28 @@ function marketSignals() {
 // `days_basis`, and the payload's own caveats are listed instead of any fixed assumption text.
 const POST_DAYS_BASIS = { fixed_queue: "fixed queue: the listings below yours sell first, nobody new undercuts (assumed)",
   undercut_adjusted: "adjusted for sellers who post under you" };
+// What the best price was ranked on (0.25.0, market/selling.best_post_price `ranked_on`, `deposit_ranking`): after each
+// price's own expected deposit cost when the deposit and the chance to sell are known for every price, else before the
+// deposit with the reason; and when the deposit risk would have picked a dearer price, that the before-deposit price was
+// kept (the deposit risk never raises the price). Pure.
+const RANKED_ON = { per_day: "profit a day, before the deposit", revenue_per_day: "revenue a day, before the deposit",
+  per_day_after_deposit: "profit a day after each price's own expected deposit cost", revenue_per_day_after_deposit: "revenue a day after each price's own expected deposit cost" };
+function rankedOnNote(pp) {
+  if (!pp || !pp.ranked_on) return null;
+  const dr = pp.deposit_ranking || {};
+  const up = (t) => String(t || "").replace(/^./, (x) => x.toUpperCase());
+  return h("div", { class: "sub ranked-on", "data-ranked-on": pp.ranked_on }, "Ranked on: ", h("b", {}, RANKED_ON[pp.ranked_on] || String(pp.ranked_on).replace(/_/g, " ")), ".",
+    dr.used === false && dr.reason ? [" ", h("span", { "data-deposit-ranking": "fallback" }, up(dr.reason) + ".")] : null,
+    dr.kept_before_deposit ? [" ", h("span", { "data-deposit-ranking": "kept" }, "Kept the before-deposit price", dr.best_before_deposit != null ? [" ", money(dr.best_before_deposit)] : null, ": " + dr.kept_before_deposit + ".")] : null,
+    dr.used && dr.changed_price && !dr.kept_before_deposit && dr.best_before_deposit != null ? [" ", h("span", { "data-deposit-ranking": "changed" }, "Counting the deposit risk lowered the pick from ", money(dr.best_before_deposit), ".")] : null);
+}
 function postPriceCard(pp, sellRatio) {
   const best = pp.best, known = pp.cost_known !== false;
-  const caveats = (pp.caveats || []).map((c) => (typeof c === "string" ? c : c.text || c.code)).filter(Boolean);
+  // the ranking's own reason is said once, in the "Ranked on" line, not again as a caveat
+  const rankedShown = !!(pp.ranked_on && pp.deposit_ranking && pp.deposit_ranking.used === false && pp.deposit_ranking.reason);
+  const caveats = (pp.caveats || []).filter((c) => !(rankedShown && c && c.code === "deposit_not_ranked")).map((c) => (typeof c === "string" ? c : c.text || c.code)).filter(Boolean);
   const basis = pp.days_basis ? h("div", { class: "sub", "data-days-basis": pp.days_basis }, "Days to sell: ", POST_DAYS_BASIS[pp.days_basis] || String(pp.days_basis).replace(/_/g, " "), ".") : null;
-  const notes = h("div", {}, basis, caveats.length ? h("ul", { class: "note-list", "data-caveats": "1" }, caveats.map((t) => h("li", {}, t))) : null);
+  const notes = h("div", {}, rankedOnNote(pp), basis, caveats.length ? h("ul", { class: "note-list", "data-caveats": "1" }, caveats.map((t) => h("li", {}, t))) : null);
   // every price that sells in time loses money against your cost (selling.best_post_price's no_profitable_price):
   // never titled or framed as a recommendation (UI review M2)
   const losing = !!best && known && ((best.profit != null && best.profit <= 0)
@@ -3908,12 +3928,15 @@ function postPriceCard(pp, sellRatio) {
   if (!best) return card(title, h("div", { class: "sub" }, pp.why ? pp.why.replace(/^./, (x) => x.toUpperCase()) + "." : "No price found."), notes);
   const fig = (label, v, tip) => metric(label, v, null, { flat: true, title: tip || null });
   // the expected deposit cost (0.24.1, services/items._post_deposit) is taken off the best price's figures when known;
-  // the candidates table stays before it (the price was chosen before the deposit)
+  // since 0.25.0 each candidate carries its own (ranked_on ..._after_deposit): the table shows what the ranking used
   const dep = pp.deposit, dk = !!dep && dep.amount != null && dep.expected_cost != null;
   const depTip = (before) => dk ? `, less the expected deposit cost ${moneyFull(dep.expected_cost)} (before it ${moneyFull(before)})` : "; before any deposit";
+  const after = /_after_deposit$/.test(pp.ranked_on || "");
   const perDayCol = known
-    ? { key: "per_day", label: "Profit/day*", num: true, tip: "Estimated profit a day after the AH cut and your cost, before any deposit", render: (r) => r.per_day == null ? noData("Not computed", "n/a") : pnl(r.per_day) }
-    : { key: "revenue_per_day", label: "Revenue/day*", num: true, tip: "Estimated money a day after the AH cut, before any deposit. Your cost is unknown, so this is revenue, not profit", render: (r) => money(r.revenue_per_day) };
+    ? (after ? { key: "per_day_after_deposit", label: "Profit/day after deposit*", num: true, tip: "Estimated profit a day after the AH cut, your cost and this price's own expected deposit cost (what the ranking used)", render: (r) => r.per_day_after_deposit == null ? noData("Not computed", "n/a") : pnl(r.per_day_after_deposit) }
+      : { key: "per_day", label: "Profit/day*", num: true, tip: "Estimated profit a day after the AH cut and your cost, before any deposit", render: (r) => r.per_day == null ? noData("Not computed", "n/a") : pnl(r.per_day) })
+    : (after ? { key: "revenue_per_day_after_deposit", label: "Revenue/day after deposit*", num: true, tip: "Estimated money a day after the AH cut and this price's own expected deposit cost. Your cost is unknown, so this is revenue, not profit", render: (r) => money(r.revenue_per_day_after_deposit) }
+      : { key: "revenue_per_day", label: "Revenue/day*", num: true, tip: "Estimated money a day after the AH cut, before any deposit. Your cost is unknown, so this is revenue, not profit", render: (r) => money(r.revenue_per_day) });
   return card(title,
     losing ? stateNote("loss", "At every price below this loses money after the AH cut and your cost: no price that sells in time makes a profit. Consider not posting, vendoring it, or waiting for the price to recover.",
       { tag: "Loses money", attrs: { "data-post-loses": "1" } }) : null,
@@ -7317,7 +7340,8 @@ function pipelineHealthCard() {
   const load = async () => {
     body.replaceChildren(loading("Checking the shared data pipeline…"));
     try { body.replaceChildren(...pipelineHealthView(await apiFetch("/api/pipeline/health?" + mq())),
-      h("div", { class: "row gap-8 mt-10" }, h("button", { type: "button", onclick: load, title: "Read the pipeline's state again" }, "Check again"))); }
+      h("div", { class: "row gap-8 mt-10 ai-c" }, h("button", { type: "button", onclick: load, title: "Read the pipeline's state again" }, "Check again"),
+        h("a", { href: "#/datahealth", "data-health-link": "1" }, "Data health: gaps per house and what they affect"))); }
     catch (e) { body.replaceChildren(...retryBox(e, load)); }
   };
   load();
@@ -7804,7 +7828,8 @@ route("scorecard", "Signal Scorecard", async () => {
       { key: "status", label: "Result", render: (r) => h("span", { class: "pill " + (st[r.status] || "") }, r.status) }],
       d.signals, { id: "scorecard", sort: { key: "at", asc: false }, empty: "No BUY signals recorded yet. They're recorded by the Alerts feature from now on." })),
     scorecardRulesCard(),
-    confCalCard());
+    confCalCard(),
+    undercutValidationCard());
 });
 
 // "Does confidence predict results?" (services/calibration.py, GET /api/confidence-calibration): High / Medium / Low rows
@@ -7822,7 +7847,7 @@ function confCalTable(side, realised, minN) {
     { key: "n", label: realised ? "Trades" : "Signals", num: true, render: (b) => b.n < minN ? h("span", { title: `${minN} needed for a verdict` }, `${b.n}`, h("span", { class: "sub" }, ` of ${minN}`)) : String(b.n) },
     { key: "hit_rate", label: "Made money", num: true, render: (b) => b.n ? pct(b.hit_rate) : "n/a" },
     // the mean and its 90% range in one cell (two lines), so both sides fit next to each other at 1440 px
-    { key: "mean_net", label: "Mean net return (90% range)", num: true, render: (b) => h("span", {}, trend(b.mean_net),
+    { key: "mean_net", label: "Mean net return (90% range)", num: true, wrap: true, render: (b) => h("span", {}, trend(b.mean_net),
       h("div", { class: "sub" }, b.n < 5 ? "too few for a range" : ci(b.net_ci90))) },
     ...(realised ? [{ key: "delivered", label: "Delivered", num: true, prio: 2, render: (b) => b.delivered == null ? "n/a" : h("span", { title: "realised profit ÷ predicted profit of the units sold" }, pct(b.delivered)) }] : []),
     { key: "verdict", label: "Verdict", wrap: true, render: (b) => { const v = side.verdicts[b.bucket] || {}; return whyChip(v.verdict || "n/a", v.reason || "", CAL_VERDICT[v.code] || "plain"); } }];
@@ -8732,6 +8757,634 @@ function deRatesCard(settings) {
 }
 // Settings in five groups, each a tab of the Settings entry in NAV (Stage 8, audit M5); #/settings stays the first one.
 // Every card is the same as before, only grouped; no stored value changes.
+// ── 0.25.0 wave B pages: weekly patterns, missed deals, alts & idle stock, session plan, data health, undercut model
+// validation. Read-only evidence pages: every figure is the payload's own (never a 0 for a missing value), every
+// economic figure carries its evidence class, confidence and data age where the payload has them, and nothing here
+// acts in game. Shared pieces first. ─────────────────────────────────────────────────────────────────────────────
+// Evidence class (verified / observed / calculated / estimate / speculative): a word chip, the meaning in its tip.
+const EVIDENCE = {
+  verified: ["ev-obs", "verified", "Checked in the game client."],
+  observed: ["ev-obs", "observed", "Read from Blizzard's auction data or your own addon data."],
+  "observed pattern": ["ev-obs", "observed pattern", "A rhythm seen in 4 or more weeks of this house's prices."],
+  calculated: ["ev-calc", "calculated", "Arithmetic on observed values; the inputs are estimates where they say so."],
+  estimate: ["ev-est", "estimate", "A model's projection from current or past prices, not a recorded result."],
+  speculative: ["ev-spec", "speculative", "Rests on an assumption about other players or an unverified game mechanic."],
+};
+function evidenceTag(cls) {
+  if (!cls) return noData("No evidence class given", "n/a");
+  const [c, word, tip] = EVIDENCE[cls] || ["ev-calc", String(cls), ""];
+  return tipped(h("span", { class: "pill ev " + c, "data-evidence": String(cls), role: "note", "aria-label": `Evidence: ${word}. ${tip}` }, word), "Evidence: " + word + ". " + tip);
+}
+const hoursText = (x) => x == null ? "n/a" : x < 1 ? Math.max(1, Math.round(x * 60)) + " min" : (Math.round(x * 10) / 10) + " h";
+const msHours = (ms) => ms == null ? null : ms / 3600000;
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svgEl(tag, attrs, text) {
+  const e = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v !== null && v !== undefined && v !== false) e.setAttribute(k, v);
+  if (text !== undefined && text !== null) e.textContent = String(text);
+  return e;
+}
+// A chart's numbers as a table, one click away (the chart's accessible alternative).
+const chartTable = (summary, cols, rows, id) => h("details", { class: "chart-alt", "data-chart-table": id },
+  h("summary", {}, summary), table(cols, rows, { id, label: summary }));
+// "Not live": a page reading an older payload says so once, in the stale note.
+const oneLine = (s) => s ? String(s).replace(/^./, (x) => x.toUpperCase()) : "";
+// a payload sentence that names a market by its id ("house forever.us.pvp.horde stale 92 h") reads its label instead
+const houseWords = (s) => oneLine(String(s || "").replace(/\bforever\.[a-z]+\.[\w-]+(\.(alliance|horde|neutral))?\b/g, (m) => marketLabel(m)));
+
+// ── Weekly patterns (services/patterns.py; docs/WEEKLY_PATTERNS.md) ─────────────────────────────────────────────
+const WEEK_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const WEEK_VIEW = { day_of_week: "Day of week", hour_of_week: "Hour of week" };
+const WEEK_DEPOSIT = "The deposit depends on the item's vendor price and the listing length, and Forever's deposit formula is not confirmed.";
+// what history there is against what a pattern needs: "14 of 21 days"
+function weekHistory(hist, minWeeks) {
+  const need = (minWeeks || 3) * 7, x = hist || {};
+  const of = (n) => n == null ? null : n >= need ? `${n} days` : `${n} of ${need} days`;
+  return [["Daily history", of(x.daily_days), `Days with a daily market value (UTC days). A weekday pattern needs ${minWeeks || 3}+ weeks behind every weekday.`],
+    ["Hourly history", of(x.hourly_days), "Days with hourly values from complete Blizzard snapshots (kept 31 days, so hour-of-week patterns reach 4 weeks at most)."],
+    ["Weeks needed", `${minWeeks || 3}+ per bucket`, "Each bucket (a weekday, or a block of hours) counts only with this many weeks behind it."]];
+}
+const bucketPick = (prof) => prof && (prof.pattern || null);
+const weekVerdict = (prof) => !prof || !prof.verdict ? "" : prof.verdict === "pattern" ? "A pattern that beats noise" : oneLine(prof.verdict);
+// one weekly profile in words, for the chart's accessible name
+function weekSummary(prof, label, minWeeks) {
+  const b = (prof && prof.buckets) || [];
+  const ok = b.filter((x) => x.rel !== null && x.weeks >= minWeeks);
+  if (!ok.length) return `${label}: not enough weeks in any bucket (${minWeeks} needed; the best-covered has ${prof ? prof.max_bucket_weeks ?? 0 : 0}).`;
+  const lo = ok.reduce((a, x) => (x.rel < a.rel ? x : a)), hi = ok.reduce((a, x) => (x.rel > a.rel ? x : a));
+  return `${label}, price against the centred 7-day median: cheapest ${lo.label} ${signedPct(lo.rel)} (${lo.weeks} weeks), dearest ${hi.label} ${signedPct(hi.rel)} (${hi.weeks} weeks). `
+    + `${ok.length} of ${b.length} buckets have ${minWeeks}+ weeks; the others are greyed. ${prof.verdict ? weekVerdict(prof) + "." : ""}`;
+}
+// 7 bars around a zero line: dearer up, cheaper down, the value written on each bar; a bucket with fewer than
+// minWeeks weeks is greyed and says its weeks. The buy and sell days of a reported pattern are marked in words.
+function weekBarsChart(prof, minWeeks) {
+  const b = (prof && prof.buckets) || [], pat = bucketPick(prof);
+  const max = Math.max(0.01, ...b.filter((x) => x.rel !== null).map((x) => Math.abs(x.rel)));
+  const step = 56, W = step * b.length, mid = 76, half = 46, H = 172;
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart wk-chart", style: `max-width:${W}px`, role: "img", "aria-label": weekSummary(prof, "Day of week", minWeeks), "data-week-chart": "day" });
+  svg.append(svgEl("line", { class: "axis", x1: 0, x2: W, y1: mid, y2: mid }));
+  b.forEach((x, i) => {
+    const cx = i * step + step / 2, v = x.rel, ok = v !== null && x.weeks >= minWeeks;
+    const g = svgEl("g", { "data-bucket": x.bucket, "data-thin": ok ? null : "1" });
+    g.append(svgEl("title", {}, `${x.label}: ${v === null ? "no value" : signedPct(v) + " vs the 7-day median"} · ${x.weeks} week(s)` + (ok ? "" : ` (fewer than ${minWeeks}: not used)`)));
+    if (v === null) g.append(svgEl("rect", { class: "wk-bar none", x: cx - 16, y: mid - 1, width: 32, height: 2 }));
+    else {
+      const hh = Math.max(2, Math.round(half * Math.abs(v) / max)), y = v < 0 ? mid : mid - hh;
+      g.append(svgEl("rect", { class: "wk-bar " + (ok ? (v < 0 ? "low" : v > 0 ? "high" : "zero") : "thin"), x: cx - 16, y, width: 32, height: hh, rx: 2 }));
+      g.append(svgEl("text", { class: "wk-val" + (ok ? "" : " thin"), x: cx, y: v < 0 ? y + hh + 12 : y - 4, "text-anchor": "middle" }, signedPct(v)));
+    }
+    if (pat && (x.bucket === pat.buy_bucket || x.bucket === pat.sell_bucket)) g.append(svgEl("text", { class: "wk-mark", x: cx, y: 12, "text-anchor": "middle" }, x.bucket === pat.buy_bucket ? "buy" : "sell"));
+    g.append(svgEl("text", { x: cx, y: H - 20, "text-anchor": "middle", class: "wk-lab" }, x.label));
+    g.append(svgEl("text", { x: cx, y: H - 6, "text-anchor": "middle", class: "wk-weeks" + (ok ? "" : " thin") }, `${x.weeks} wk`));
+    svg.append(g);
+  });
+  return svg;
+}
+// Hour of week: 7 rows (days) by 24 / block columns; each cell tinted by its level (cheaper / dearer), its value
+// written in the cell when there is room, greyed under minWeeks, the buy and sell windows outlined and lettered.
+function weekHeatmap(prof, blockHours, minWeeks) {
+  const b = (prof && prof.buckets) || [], pat = bucketPick(prof);
+  const cols = Math.max(1, Math.round(24 / (blockHours || 6))), roomy = cols <= 8;
+  const cw = roomy ? 70 : Math.max(14, Math.floor(588 / cols)), ch = 26, left = 40, top = 18;
+  const W = left + cols * cw, H = top + 7 * ch + 2;
+  const max = Math.max(0.01, ...b.filter((x) => x.rel !== null && x.weeks >= minWeeks).map((x) => Math.abs(x.rel)));
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart wk-chart wk-heat", style: `max-width:${W}px`, role: "img", "aria-label": weekSummary(prof, "Hour of week", minWeeks), "data-week-chart": "hour" });
+  for (let c = 0; c < cols; c++) {
+    if (!roomy && (c * blockHours) % 6) continue;
+    svg.append(svgEl("text", { x: left + c * cw + (roomy ? cw / 2 : 0), y: 12, "text-anchor": roomy ? "middle" : "start", class: "wk-lab" }, String(c * blockHours).padStart(2, "0") + ":00"));
+  }
+  for (let d = 0; d < 7; d++) svg.append(svgEl("text", { x: 0, y: top + d * ch + ch / 2 + 4, class: "wk-lab" }, WEEK_DAYS[d]));
+  for (const x of b) {
+    const d = Math.floor(x.bucket / cols), c = x.bucket % cols, v = x.rel, ok = v !== null && x.weeks >= minWeeks;
+    const pick = pat && (x.bucket === pat.buy_bucket ? "buy" : x.bucket === pat.sell_bucket ? "sell" : null);
+    const cls = v === null ? "none" : !ok ? "thin" : v < 0 ? "low" : v > 0 ? "high" : "zero";
+    const g = svgEl("g", { "data-bucket": x.bucket, "data-thin": ok ? null : "1" });
+    g.append(svgEl("title", {}, `${x.label}: ${v === null ? "no value" : signedPct(v) + " vs the 7-day median"} · ${x.weeks} week(s)` + (ok ? "" : ` (fewer than ${minWeeks}: not used)`) + (pick ? ` · ${pick} window` : "")));
+    g.append(svgEl("rect", { class: "wk-cell " + cls + (pick ? " wk-pick" : ""), x: left + c * cw + 1, y: top + d * ch + 1, width: cw - 2, height: ch - 2, rx: 2,
+      "fill-opacity": ok ? (0.12 + 0.3 * Math.abs(v) / max).toFixed(2) : null }));
+    if (roomy) g.append(svgEl("text", { x: left + c * cw + cw / 2, y: top + d * ch + ch / 2 + 4, "text-anchor": "middle", class: "wk-val" + (ok ? "" : " thin") },
+      (pick ? (pick === "buy" ? "B " : "S ") : "") + (v === null ? "–" : ok ? signedPct(v) : `${x.weeks} wk`)));
+    svg.append(g);
+  }
+  return svg;
+}
+const weekBucketCols = (minWeeks, pat) => [
+  { key: "label", label: "Bucket" },
+  { key: "rel", label: "Vs 7-day median", num: true, render: (x) => x.rel === null ? noData("No value in this bucket", "n/a") : signedPct(x.rel) },
+  { key: "weeks", label: "Weeks", num: true },
+  { key: "_use", label: "Used", render: (x) => x.rel === null || x.weeks < minWeeks ? h("span", { class: "muted" }, `no: fewer than ${minWeeks} weeks`)
+    : pat && x.bucket === pat.buy_bucket ? "buy window" : pat && x.bucket === pat.sell_bucket ? "sell window" : "yes" }];
+// a reported pattern in figures: when to buy and sell, the spread, the net after the cut (90% intervals), weeks
+function weekPatternFigs(p, cut) {
+  const ci = (x) => x ? `90%: ${signedPct(x[0])} to ${signedPct(x[1])}` : "no interval";
+  const t = p.typical || {};
+  return figs([["Buy in", p.buy_window, WEEK_VIEW[p.view] || p.view],
+    ["Sell in", p.sell_window, p.hold_days != null ? `about ${p.hold_days} day(s) later` : null],
+    ["Spread", [signedPct(p.spread), estTag()], ci(p.spread_ci90)],
+    ["Net after the cut", [signedPct(p.net_after_cut), estTag()], `${ci(p.net_ci90)} · after the ${pct(cut)} AH cut · deposit not included`],
+    t.buy_unit != null ? ["Typical buy / sell", h("span", {}, money(t.buy_unit), " / ", money(t.sell_unit)), "estimate: " + (t.basis || "")] : null,
+    ["Evidence", evidenceTag(p.evidence), `${p.weeks} week(s) behind the pair · shuffle test p = ${p.p}`, { trust: p }]]);
+}
+function weeklyProfileView(d) {
+  const minW = d.min_weeks || 3;
+  const dow = d.day_of_week || {}, how = d.hour_of_week || {};
+  const head = d.status === "not_enough_weeks"
+    ? stateNote("info", [oneLine(d.note || "not enough weeks yet") + "."], { tag: "Too early", attrs: { "data-week-status": "not_enough_weeks" } })
+    : d.status === "no_pattern" ? stateNote("info", [h("b", {}, "No weekly pattern. "), "Tested: no rhythm in this item's prices beats noise (or it is under 2% best to worst). Buy or sell on any day."], { tag: "Tested", attrs: { "data-week-status": "no_pattern" } })
+      : d.status === "no_data" ? emptyState("No price history for this item at this house.", "Weekly patterns need daily and hourly prices; they build up as scans arrive.")
+        : null;
+  const best = d.best;
+  return h("div", { class: "wk-profile", "data-week-status": d.status },
+    head,
+    statStrip(weekHistory(d.history, minW)),
+    best ? h("div", { class: "wk-best", "data-week-best": "1" }, h("h4", {}, "Pattern: ", WEEK_VIEW[best.view] || best.view), weekPatternFigs(best, d.cut)) : null,
+    d.status === "no_data" ? null : [
+      h("h4", { class: "wk-h" }, "Day of week ", h("span", { class: "sub m-0" }, "(UTC days)")),
+      weekBarsChart(dow, minW),
+      h("div", { class: "sub" }, weekVerdict(dow) + (dow.p != null ? ` · shuffle test p = ${dow.p}` : "")),
+      chartTable("Day of week as a table", weekBucketCols(minW, bucketPick(dow)), dow.buckets || [], "wk-dow"),
+      h("h4", { class: "wk-h" }, "Hour of week ", h("span", { class: "sub m-0" }, `(${d.block_hours} h blocks, ${d.tz || "your zone"})`)),
+      weekHeatmap(how, d.block_hours || 6, minW),
+      h("div", { class: "sub" }, weekVerdict(how) + (how.p != null ? ` · shuffle test p = ${how.p}` : "")),
+      chartTable("Hour of week as a table", weekBucketCols(minW, bucketPick(how)), how.buckets || [], "wk-how"),
+      h("div", { class: "wk-legend", "aria-hidden": "true" }, h("span", { class: "wk-key low" }), " cheaper than usual ", h("span", { class: "wk-key high" }), " dearer ",
+        h("span", { class: "wk-key thin" }), ` fewer than ${minW} weeks (not used)`, best ? [" ", h("span", { class: "wk-key pick" }), " buy (B) / sell (S) window"] : null)],
+    h("p", { class: "note", "data-week-deposit": "1" }, h("b", {}, "Deposit not included. "), `Spreads are after the ${pct(d.cut)} AH cut. ` + WEEK_DEPOSIT),
+    h("p", { class: "note", "data-week-fp": "1" }, "Each view is a shuffle test at p ≤ 0.01: about 1 test in 100 passes by chance, so a pattern on one item can be luck. "
+      + "The 90% interval and the 2% minimum cut such hits further but do not remove them. " + (d.caveat || "")),
+    d.data_as_of ? h("div", { class: "sub" }, "Newest data ", age(d.data_as_of), " · ", d.method || "") : null);
+}
+function weeklyProfileCard(key) {
+  const title = ["Weekly pattern", estTag(), info("Is this item regularly cheaper on some days or hours of the week and dearer on others? Each day or block of hours is compared with the median of the 7 days around it, week by week; a pattern is reported only when it beats shuffling the labels within each week (p ≤ 0.01), clears 2% and its 90% interval stays above 0, over 3+ weeks per bucket. After the AH cut; the deposit is not included.")];
+  return lazyCard(title, async () => weeklyProfileView(await api("/api/items/" + encodeURIComponent(key) + "/weekly?" + mq(tzQuery()))));
+}
+function patternsView(d) {
+  const minW = d.min_weeks || 3;
+  const counts = `${d.items ?? 0} item(s) checked, ${d.tested} profile(s) tested, ${d.permutation_tested} through the shuffle test, ${d.significant} beat noise, ${d.unprofitable_after_cut} did not survive the ${pct(d.cut)} AH cut.`;
+  const fp = h("p", { class: "note", "data-week-fp": "1" }, h("b", {}, "Expected false positives: about " + d.expected_false_positives + ". "),
+    `${d.permutation_tested} shuffle test(s) at p ≤ 0.01 means about 1 in 100 passes by chance; the 90% interval and the 2% minimum cut such hits further but do not remove them.`);
+  const dep = h("p", { class: "note", "data-week-deposit": "1" }, h("b", {}, "Deposit not included. "), `Net is after the ${pct(d.cut)} AH cut. ` + WEEK_DEPOSIT);
+  let body;
+  if (d.status === "not_enough_weeks") {
+    body = [stateNote("info", [oneLine(d.note || "not enough weeks yet") + ". Nothing is invented from a week or two of data: patterns appear here once every bucket has " + minW + "+ weeks."], { tag: "Too early", attrs: { "data-week-status": "not_enough_weeks" } }),
+      statStrip(weekHistory(d.history, minW))];
+  } else if (d.status === "no_pattern") {
+    body = [emptyState("No weekly pattern at this house that beats noise and survives the AH cut.", counts, { attrs: { "data-week-status": "no_pattern" } }), statStrip(weekHistory(d.history, minW))];
+  } else {
+    body = [h("div", { class: "mb-8" }, statStrip(weekHistory(d.history, minW))),
+      table([
+        { key: "name", label: "Item", fixed: true, render: (r) => itemLink(r.item_key, r.name) },
+        { key: "net_after_cut", label: "Net after cut", num: true, tip: `After the ${pct(d.cut)} AH cut, before the deposit (not included)`, render: (r) => h("span", {}, trend(r.net_after_cut), h("div", { class: "sub" }, r.net_ci90 ? `${signedPct(r.net_ci90[0])} to ${signedPct(r.net_ci90[1])}` : "no interval")) },
+        { key: "buy_window", label: "Buy in", render: (r) => h("span", {}, r.buy_window, h("div", { class: "sub" }, r.view === "hour_of_week" ? `hour of week (${d.tz})` : "day of week (UTC)")) },
+        { key: "sell_window", label: "Sell in", render: (r) => h("span", {}, r.sell_window, h("div", { class: "sub" }, r.hold_days != null ? `about ${r.hold_days} d later` : "")) },
+        { key: "spread", label: "Spread", num: true, prio: 2, render: (r) => h("span", {}, signedPct(r.spread), h("div", { class: "sub" }, r.spread_ci90 ? `${signedPct(r.spread_ci90[0])} to ${signedPct(r.spread_ci90[1])}` : "")) },
+        { key: "_typ", label: "Typical buy / sell", num: true, prio: 2, sortVal: (r) => (r.typical || {}).net_unit ?? null, render: (r) => { const t = r.typical || {}; return t.buy_unit == null ? noData("No recent daily value", "n/a") : h("span", { title: "Estimate: " + (t.basis || "") }, money(t.buy_unit), " / ", money(t.sell_unit)); } },
+        { key: "evidence", label: "Evidence", sortVal: (r) => r.weeks, render: (r) => h("span", {}, evidenceTag(r.evidence), h("div", { class: "sub" }, `${r.weeks} week(s) · p = ${r.p}`)) }],
+      d.patterns, { id: "patterns", trust: true, label: "Weekly patterns at this house", sort: { key: "net_after_cut", asc: false },
+        detail: (r) => `${WEEK_VIEW[r.view]}: buy in ${r.buy_window} (${signedPct(r.buy_rel)}), sell in ${r.sell_window} (${signedPct(r.sell_rel)}). Shuffle test p = ${r.p}; ${r.weeks} week(s). Deposit not included: ${r.deposit_note ? r.deposit_note.replace(/^not included: /, "") : WEEK_DEPOSIT}.` }),
+      h("p", { class: "sub" }, counts)];
+  }
+  return panel(["Weekly patterns", estTag(), info("Items that are regularly cheaper on some days (or hours) of the week and dearer on others, after the AH cut, only where the rhythm beats noise over 3+ weeks per bucket. Days are UTC days; hours are in your time zone. Click a row for the detail; each item's page shows its full weekly profile.")],
+    { class: "wk-house", tools: [d.data_as_of ? h("span", { class: "sub nowrap" }, "Newest data ", age(d.data_as_of)) : null].filter(Boolean) },
+    ...body, fp, dep, h("p", { class: "note" }, d.caveat || ""));
+}
+route("patterns", "Weekly patterns", async () => {
+  if (!state.market) return noMarket();
+  return h("div", { class: "grid" }, patternsView(await api("/api/patterns?" + mq(tzQuery()))));
+});
+
+// ── Missed deals (services/missed.py; docs/MISSED_DEALS.md) ──────────────────────────────────────────────────────
+const DEAL_STATUS = { missed: ["bad", "missed", "Gone, and no look of yours fell between its first sighting and the snapshot that found it gone."],
+  vanished: ["warn", "vanished", "Gone. There is no record of when you looked, so it is not called missed."],
+  seen: ["ok", "seen", "A look of yours fell while it was there, or you opened its alert in time."],
+  unclear: ["", "unclear", "Your only look came after its last sighting but before it was found gone."],
+  live: ["ok", "still listed", "Still there at the latest snapshot."],
+  unknown: ["", "unknown", "No later evidence either way."] };
+const DEAL_FAMILY = { flip: "Flip", ah_vendor: "AH → vendor", vendor_ah: "Vendor → AH", cross: "Neutral ⇄ Faction", disenchant: "Disenchant", swing: "Swing" };
+const MISSED_DAYS = [[1, "1 day"], [7, "7 days"], [14, "14 days"], [30, "30 days"]];
+const profitSum = (p) => !p ? noData("Not known: no record of when you looked", "not known")
+  : p.sum == null ? noData(p.unknown ? `${p.unknown} deal(s) without a profit estimate` : "No deals", "n/a")
+    : h("span", {}, money(p.sum), h("div", { class: "sub" }, `${p.known} priced` + (p.unknown ? `, ${p.unknown} not` : "")));
+function missedView(d, days, reload) {
+  const known = !!(d.looks && d.looks.known);
+  const gone = known ? "missed" : "vanished";
+  const seg = h("div", { class: "seg", role: "group", "aria-label": "Window" }, MISSED_DAYS.map(([v, l]) =>
+    h("button", { type: "button", class: v === days ? "on" : "", "aria-pressed": v === days ? "true" : "false", onclick: () => reload(v) }, l)));
+  const t = d.totals || {};
+  const banner = known ? null : stateNote("info", [d.looks && d.looks.note ? oneLine(d.looks.note) + ". " : [h("b", {}, "No record of when you looked: "), "deals that vanished are listed as vanished, not as missed. "],
+    "Opening this dashboard, opening an alert, an addon scan or opening the AH in game all count as a look."], { tag: "Vanished, not missed", attrs: { "data-looks": "unknown" } });
+  const fastest = (d.fastest || []);
+  const fastPanel = panel(["Vanish fastest", info("Strategies whose deals disappear fastest, by median lifetime (from the first sighting to the snapshot that found the deal gone: an upper bound at snapshot resolution). Checking that often catches about half of them. Needs 3+ vanished deals per strategy.")],
+    { class: "missed-fast" },
+    fastest.length ? h("ol", { class: "fast-list" }, fastest.map((f) => h("li", { "data-fast": f.strategy },
+      h("b", {}, f.strategy), `: half are gone within ${hoursText(f.median_lifetime_h)} (${f.lifetimes_measured} measured). `,
+      `Check about every ${hoursText(f.check_every_h)}, or let an alert tell you: `, h("a", { href: "#/settingskeys" }, "set up alerts")))) :
+      emptyState("Not enough vanished deals to measure how fast they go.", "A strategy needs 3+ vanished deals in the window; try a longer window."),
+    h("p", { class: "note" }, "Alerts are pushed when new data lands (desktop or Discord, Settings → Keys, AI & alerts): faster than visiting the dashboard more often."));
+  const stratCols = [
+    { key: "strategy", label: "Strategy", fixed: true },
+    { key: "deals", label: "Deals", num: true },
+    { key: "live", label: "Still listed", num: true, prio: 3 },
+    ...(known ? [{ key: "seen", label: "Seen", num: true, prio: 2 }, { key: "unclear", label: "Unclear", num: true, prio: 3 }] : []),
+    { key: "vanished", label: known ? "Gone" : "Vanished", num: true },
+    ...(known ? [{ key: "missed", label: "Missed", num: true, render: (r) => r.missed == null ? noData("Not known", "not known") : String(r.missed) }] : []),
+    { key: known ? "_mp" : "_vp", label: known ? "Est. profit missed" : "Est. profit vanished", num: true, tip: "Estimated at the prices when each deal was seen, not today's; the gold the deals advertised, not what you could have made",
+      sortVal: (r) => ((known ? r.missed_profit : r.vanished_profit) || {}).sum ?? null, render: (r) => profitSum(known ? r.missed_profit : r.vanished_profit) },
+    { key: "median_lifetime_h", label: "Median life", num: true, render: (r) => r.median_lifetime_h == null ? noData("Needs 3+ vanished deals", "n/a") : "≤ " + hoursText(r.median_lifetime_h) },
+    { key: "fastest_lifetime_h", label: "Fastest", num: true, prio: 2, render: (r) => r.fastest_lifetime_h == null ? "n/a" : "≤ " + hoursText(r.fastest_lifetime_h) },
+    { key: "evidence", label: "Evidence", prio: 3, render: (r) => evidenceTag(r.evidence) }];
+  const dealCols = [
+    { key: "first_seen", label: "First seen", sortVal: (r) => r.first_seen, render: (r) => h("span", { title: new Date(r.first_seen).toLocaleString() }, age(r.first_seen)) },
+    { key: "name", label: "Item", fixed: true, render: (r) => itemLink(r.item_key, r.name) },
+    { key: "strategy_label", label: "Strategy", render: (r) => r.strategy_label || DEAL_FAMILY[r.family] || r.family },
+    { key: "status", label: "Status", render: (r) => { const [k, w, tip] = DEAL_STATUS[r.status] || ["", r.status, ""]; return tipped(h("span", { class: "pill " + k, "data-deal-status": r.status }, w), tip); } },
+    { key: "lifetime_h", label: "Lasted", num: true, tip: "From the first sighting to the snapshot that found it gone: an upper bound at snapshot resolution", render: (r) => r.lifetime_h == null ? (r.status === "live" ? "still listed" : "n/a") : h("span", { title: `at least ${hoursText(r.lifetime_min_h)} (to its last sighting)` }, "≤ " + hoursText(r.lifetime_h)) },
+    { key: "profit", label: "Est. profit then", num: true, tip: "The source's own estimate at the prices when it was seen, not today's", render: (r) => r.profit == null ? noData(oneLine(r.profit_basis) || "No profit estimate", "unknown") : h("span", { title: oneLine(r.profit_basis) }, softPnl(r.profit, "estimate at the prices then")) },
+    { key: "buy_max", label: "Buy at most", num: true, prio: 2, render: (r) => money(r.buy_max) },
+    { key: "gone_reason", label: "Why gone", wrap: true, prio: 3, render: (r) => r.gone_reason || "" }];
+  return h("div", { class: "grid", "data-missed": known ? "known" : "unknown" },
+    h("div", { class: "row wrap gap-8 ai-c" }, seg, h("span", { class: "sub m-0" }, `${d.snapshots} complete snapshot(s) in the window` + (d.latest_snapshot ? ", newest " + age(d.latest_snapshot) : "")), trustBadge(d)),
+    banner,
+    h("div", { class: "metric-row" },
+      metric("Deals in the window", String(t.deals ?? 0), `from ${Object.entries(d.sources || {}).filter(([k, v]) => k !== "replayed" && v).map(([k, v]) => `${v} ${k}`).join(", ") || "no source"}`),
+      metric(known ? "Gone" : "Vanished", t.vanished == null ? null : String(t.vanished), "bought, expired, cancelled or no longer eligible"),
+      // without a record of your looks nothing is called missed: those two figures are left out, not shown as 0
+      known ? metric("Missed", t.missed == null ? null : String(t.missed), `of ${t.vanished ?? 0} gone, no look of yours in time`) : null,
+      known ? metric(["Est. profit missed", estTag()], t.missed_profit == null ? null : t.missed ? money(t.missed_profit) : "none", "at the prices then, not today's; not what you could have made") : null),
+    fastPanel,
+    h("div", { class: "missed-top" },
+      panel(["By strategy", info("Each deal counted once (one buy house, item and kind), however many snapshots, alerts or board rows saw it.")], { flush: true },
+        table(stratCols, d.strategies || [], { id: "missed-strat", label: "Deals by strategy", empty: "No deals in this window.", trust: { row: (r) => ({ conf: r.conf, age: d.age, flags: ["estimate"] }) } }))),
+    panel([known ? "Deals" : "Deals that vanished", info("Newest first. Click a row for where each sighting came from and why it ended.")], {},
+      table(dealCols, d.deals || [], { id: "missed-deals", label: known ? "Deals" : "Deals that vanished", sort: { key: "first_seen", asc: false }, pageSize: 50,
+        empty: d.note ? oneLine(d.note) + "." : "No deals recorded in this window.",
+        detail: (r) => `${r.sightings} sighting(s) from ${(r.sources || []).join(", ")}; first ${new Date(r.first_seen).toLocaleString()}, last alive ${new Date(r.last_alive).toLocaleString()}` + (r.gone_at ? `, found gone ${new Date(r.gone_at).toLocaleString()} (${r.gone_reason})` : "") + `. Profit: ${r.profit_basis || "n/a"}.` })),
+    h("p", { class: "note", "data-missed-caveat": "1" }, h("b", {}, "Estimates at the prices then. "), d.caveat || "", " Summing them gives the gold the deals advertised, not what you could have made: your gold, demand and the other buyers limit that."));
+}
+route("missed", "Missed deals", async () => {
+  if (!state.market) return noMarket();
+  const host = h("div", {});
+  const load = async (days) => {
+    store.set("missed.days", days);
+    host.replaceChildren(loading("Reading the deals…"));
+    try {
+      const d = await api("/api/missed-deals?" + mq("&days=" + days));
+      host.replaceChildren(d.status === "no_data" ? emptyPanel(oneLine(d.note || "No house with data yet") + ".", "Deals are recorded from alerts, the Opportunities board and replays as scans arrive.") : missedView(d, days, load));
+    } catch (e) { host.replaceChildren(...retryBox(e, () => load(days))); }
+  };
+  const days0 = store.get("missed.days", 7);
+  const d = await api("/api/missed-deals?" + mq("&days=" + days0));
+  host.replaceChildren(d.status === "no_data" ? emptyPanel(oneLine(d.note || "No house with data yet") + ".", "Deals are recorded from alerts, the Opportunities board and replays as scans arrive.") : missedView(d, days0, load));
+  return host;
+});
+
+// ── Alts & idle stock (services/alts.py; docs/ALT_OPPORTUNITIES.md) ─────────────────────────────────────────────
+const ALT_KIND = { mats_to_alt: "Materials to an alt", wrong_house: "Wrong house", idle_stock: "Idle stock" };
+const PHASE_WORD = { ah: "Auction house", post: "Auction house: post", mailbox: "Mailbox", vendor: "Vendor", craft: "Craft", travel: "Travel" };
+// one press per AH action: the marker on every step that touches the auction house (never automated)
+const onePress = () => tipped(h("span", { class: "pill one-press", "data-one-press": "1", role: "note", "aria-label": "One press per action: you press once in game for each auction" }, icon("tag"), " 1 press each"),
+  "One hardware press per auction, by you in game. Nothing is bought, posted or mailed by the app.");
+const stepWhere = (w) => /^forever\./.test(String(w || "")) ? marketLabel(w) : PHASE_WORD[w] || w || "";
+function altSteps(steps) {
+  return h("ol", { class: "alt-steps" }, (steps || []).map((s) => h("li", { "data-phase": s.phase },
+    h("span", { class: "sub m-0" }, (PHASE_WORD[s.phase] || s.phase) + (s.where && s.where !== s.phase ? " · " + stepWhere(s.where) : "") + " · "),
+    houseWords(s.text), s.presses ? h("span", { class: "sub m-0" }, ` (${s.presses} press${s.presses === 1 ? "" : "es"})`) : null, s.one_press_each ? [" ", onePress()] : null)));
+}
+function altCalc(r) {
+  const c = r.calculation || {};
+  const rows = Object.entries(c).filter(([k, v]) => k !== "formula" && (typeof v === "number" || typeof v === "string")).map(([k, v]) =>
+    h("li", {}, k.replace(/_/g, " ") + ": ", /unit|cut|cost|revenue|value|proceeds/.test(k) && typeof v === "number" && !/rate/.test(k) ? money(v) : /rate/.test(k) && typeof v === "number" ? pct(v, 1) : String(v)));
+  const held = (c.held_at_opportunity_cost || []).map((m) => h("li", {}, `held: ${m.quantity} × item ${m.item_id} at `, money(m.unit), ` (${m.basis}${m.house ? ", " + marketLabel(m.house) : ""})`));
+  const bought = (c.bought || []).map((m) => h("li", {}, `bought: ${m.quantity ?? "?"} × ${m.name || "item " + m.item_id} at `, money(m.unit)));
+  return [c.formula ? h("p", { class: "m-0" }, h("b", {}, "Formula: "), c.formula) : null, h("ul", { class: "note-list" }, ...rows, ...held, ...bought)];
+}
+function altDetail(r) {
+  const tr = r.transfer || {};
+  return h("div", { class: "alt-detail", "data-alt-detail": r.id },
+    h("div", { class: "grid g2" },
+      h("div", {}, h("h4", {}, "Steps"), altSteps(r.steps),
+        r.time && r.time.minutes == null ? h("p", { class: "sub" }, "Time not measured: " + (r.time.reason || "no timing of yours yet") + ".") : null),
+      h("div", {}, h("h4", {}, "How it is worked out"), ...altCalc(r),
+        h("p", { class: "m-0", "data-transfer": tr.method || "" }, h("b", {}, "Transfer: "), tr.cost == null ? "cost not known, not taken off. " : ["", money(tr.cost), " taken off. "], tr.cost_note || tr.note || ""),
+        (r.assumptions || []).length ? [h("h4", {}, "Assumptions"), h("ul", { class: "note-list" }, r.assumptions.map((a) => h("li", {}, a)))] : null)));
+}
+const altTrust = (r) => ({ conf: r.conf, age: r.data_age_s, flags: r.flags || [] });
+function altsTable(rows) {
+  return table([
+    { key: "label", label: "Opportunity", fixed: true, render: (r) => h("span", {}, r.item_id ? itemLink(r.item_id, r.name) : (r.name || ""), h("div", { class: "sub" }, ALT_KIND[r.kind] || r.label)) },
+    { key: "_chars", label: "Characters", wrap: true, prio: 2, render: (r) => (r.characters || []).map((c) => c.name + (c.role ? ` (${c.role})` : "")).join(", ") },
+    { key: "net_profit", label: "Net gain / proceeds", num: true, tip: "Profit rows: the gain over the simple alternative, after cuts. Idle stock: what selling brings in after the cut (proceeds, not profit)",
+      sortVal: (r) => r.net_profit ?? r.net_proceeds ?? null,
+      render: (r) => r.kind === "idle_stock" ? h("span", { "data-idle": "1", title: oneLine(r.net_profit_reason) }, money(r.net_proceeds), estTag("proceeds"), h("div", { class: "sub" }, r.expected_gold_per_day == null ? "gold/day n/a" : [money(r.expected_gold_per_day), " a day"]))
+        : r.net_profit == null ? noData(oneLine(r.net_profit_reason) || "Not computed", "n/a") : h("span", {}, r.evidence_class === "speculative" ? softPnl(r.net_profit) : pnl(r.net_profit), estTag()) },
+    { key: "p10", label: "Worst likely", num: true, prio: 2, render: (r) => r.kind === "idle_stock" ? h("span", { class: "muted" }, "not a profit") : r.p10 == null ? noData("No worst case", "n/a") : pnl(r.p10) },
+    { key: "capital", label: "Gold tied up", num: true, prio: 3, render: (r) => money(r.capital) },
+    { key: "days", label: "Days", num: true, prio: 3, render: (r) => r.days == null ? "n/a" : String(r.days) },
+    { key: "_time", label: "Time", num: true, prio: 3, render: (r) => r.time && r.time.minutes != null ? `${r.time.minutes} min` : h("span", { class: "muted", title: (r.time && r.time.reason) || "Not measured" }, "untimed") },
+    { key: "evidence_class", label: "Evidence", render: (r) => evidenceTag(r.evidence_class) }],
+  rows, { id: "alts", trust: { row: altTrust }, label: "Gold you hold but aren't using", sort: { key: "net_profit", asc: false }, detail: altDetail, arrows: true, empty: "Nothing of this kind right now." });
+}
+function altsView(d, f, reload) {
+  if (!d.available) {
+    return h("div", { class: "grid" }, emptyState("Needs what your characters hold: no inventory from the addon yet.", oneLine(d.unavailable_reason || "") + (d.unavailable_reason ? ". " : ""), { card: true, role: "status", attrs: { "data-alts": "unavailable" } }),
+      panel("Set up the addon", {}, h("ol", { class: "note-list", "data-addon-help": "1" },
+        h("li", {}, "Install the GoldIntel addon (", h("a", { href: "#/settingssync" }, "Settings → Sync & sharing"), " shows where the data file is read from)."),
+        h("li", {}, "Log in on each character and open the bags, the bank and the mailbox once; open the auction house for your auctions."),
+        h("li", {}, "Type /gi save (or log out); the dashboard imports the file by itself."),
+        h("li", {}, "Come back here: materials an alt can craft, stock that sells better at another house and stock you have not listed show up.")),
+        h("p", { class: "note" }, "Until then nothing is counted: this page shows no 0 for what it cannot see.")));
+  }
+  const kinds = [["all", "All"], ...(d.kinds || Object.keys(ALT_KIND)).map((k) => [k, ALT_KIND[k] + (d.counts && d.counts[k] != null ? ` (${d.counts[k]})` : "")])];
+  const who = h("select", { "aria-label": "Character", onchange: (e) => reload({ ...f, character: e.target.value }) },
+    h("option", { value: "" }, "All characters"), (d.characters || []).map((c) => h("option", { value: String(c.id), selected: String(c.id) === String(f.character || "") }, c.name + (c.home ? ` (${marketLabel(c.home)})` : ""))));
+  const sk = Object.entries(d.skipped || {}).flatMap(([k, m]) => Object.entries(m || {}).map(([why, n]) => `${ALT_KIND[k] || k}: ${n} skipped (${why})`));
+  const inv = d.inventory || {};
+  const any = (d.rows || []).length > 0;
+  return h("div", { class: "grid", "data-alts": "available" },
+    filterBar(field("Character ", who), h("span", { class: "sub m-0" }, inv.newest_at ? ["Inventory recorded ", age(inv.newest_at), ` · ${inv.characters} character(s)`] : "")),
+    any ? panel(["Gold you already hold", info("What you hold but aren't using: materials an alt's profession turns into more gold than selling them, stock that sells for more at another house you reach, and stock held 14+ days with no listing. Profits are the gain over the simple alternative (selling at home), after cuts; idle stock shows what selling brings in, not a profit. Click a row for the steps, the formula and the assumptions.")],
+      { tabs: kinds.map(([k, l]) => ({ key: k, label: l, render: () => altsTable((d.rows || []).filter((r) => k === "all" || r.kind === k)) })), storeKey: "alts.kind", class: "alts-panel" })
+      : emptyState(oneLine(d.empty_reason || "Nothing found in what your characters hold now") + ".", "This changes as your bags, bank and mail change (the addon records them).", { card: true, role: "status", attrs: { "data-alts-empty": "1" } }),
+    sk.length ? h("p", { class: "note", "data-skipped": "1" }, "Left out: " + sk.join("; ") + ".") : null,
+    h("ul", { class: "note-list" }, (d.notes || []).map((n) => h("li", {}, n))));
+}
+route("alts", "Alts & idle stock", async () => {
+  const f = { character: store.get("alts.char", "") };
+  const host = h("div", {});
+  const q = (x) => "/api/alts" + (x.character ? "?characters=" + encodeURIComponent(x.character) : "");
+  const reload = async (x) => {
+    store.set("alts.char", x.character || "");
+    host.replaceChildren(loading("Reading what your characters hold…"));
+    try { host.replaceChildren(altsView(await api(q(x)), x, reload)); } catch (e) { host.replaceChildren(...retryBox(e, () => reload(x))); }
+  };
+  host.replaceChildren(altsView(await api(q(f)), f, reload));
+  return host;
+});
+
+// ── Session plan (services/session_plan.py; docs/SESSION_PLANNER.md) ─────────────────────────────────────────────
+const PLAN_CODE = { time: "time", gold: "gold", bag_space: "bag space", overlap: "same stock", untimed: "untimed", characters: "characters", no_profit: "no profit" };
+const PLAN_NO_AUTO = "No automation; one press per AH action.";
+// The checklist's ticks: yours, on this screen only (kept in this browser per board build). They never send,
+// buy, post or mail anything.
+const PlanTicks = {
+  mem: new Map(),
+  key: (build) => "plan.ticks." + String(build || "none").slice(0, 40),
+  get(build) { if (!this.mem.has(build)) { let v = []; try { v = store.get(this.key(build), []); } catch { v = []; } this.mem.set(build, new Set(Array.isArray(v) ? v : [])); } return this.mem.get(build); },
+  set(build, n, on) { const s = this.get(build); if (on) s.add(n); else s.delete(n); try { store.set(this.key(build), [...s]); } catch { /* in memory only */ } },
+};
+function planChecklist(d) {
+  const acts = new Map((d.actions || []).map((a) => [a.id, a]));
+  const ticks = PlanTicks.get(d.build_id);
+  const out = [];
+  let group = null, list = null;
+  const done = h("span", { class: "sub m-0", role: "status", "data-plan-done": "1" });
+  const count = () => { const n = (d.steps || []).filter((s) => s.phase !== "travel" && ticks.has(s.n)).length, all = (d.steps || []).filter((s) => s.phase !== "travel").length; done.textContent = `${n} of ${all} steps ticked`; };
+  for (const s of d.steps || []) {
+    if (s.phase === "travel") {
+      out.push(h("div", { class: "plan-travel", role: "separator", "aria-label": houseWords(s.text), "data-plan-travel": "1" }, h("span", {}, houseWords(s.text)), s.minutes_note ? h("span", { class: "sub m-0" }, " · " + s.minutes_note) : null));
+      group = null; continue;
+    }
+    const g = (s.phase_label || PHASE_WORD[s.phase] || s.phase) + (s.where && /^forever\./.test(s.where) ? " · " + marketLabel(s.where) : "");
+    if (g !== group) { group = g; list = h("ul", { class: "plan-list", "aria-label": g }); out.push(h("h4", { class: "plan-group" }, g), list); }
+    const a = acts.get(s.action_id) || {};
+    const id = `plan-step-${s.n}`;
+    const box = h("input", { type: "checkbox", id, checked: ticks.has(s.n), onchange: (e) => { PlanTicks.set(d.build_id, s.n, e.target.checked); li.classList.toggle("ticked", e.target.checked); count(); } });
+    const li = h("li", { class: "plan-step" + (ticks.has(s.n) ? " ticked" : ""), "data-step": s.n },
+      box, h("label", { for: id }, houseWords(s.text), s.character ? h("span", { class: "sub m-0" }, ` · ${s.character}`) : null),
+      h("span", { class: "plan-meta" },
+        s.one_press_each ? onePress() : null,
+        s.minutes != null ? h("span", { class: "pill", title: s.minutes_basis || "" }, `~${s.minutes} min`, estTag()) : h("span", { class: "pill", title: s.minutes_basis || "Not measured" }, "untimed"),
+        a.evidence_class ? evidenceTag(a.evidence_class) : null,
+        a.conf !== undefined ? trustBadge({ conf: a.conf, age: a.data_age_s, flags: a.flags || [] }, { compact: true }) : null));
+    list.append(li);
+  }
+  count();
+  return h("div", { class: "plan-check", "data-plan-checklist": "1" }, h("div", { class: "row wrap gap-8 ai-c mb-8" }, done,
+    h("span", { class: "sub m-0" }, "Ticks are yours: kept in this browser only; they don't buy, post or mail anything.")), ...out);
+}
+function planTotals(d) {
+  const t = d.totals || {}, ep = t.expected_profit || {}, b = t.basis || {};
+  return panel(["Totals", estTag()], { class: "plan-totals" },
+    h("div", { class: "metric-row flat" },
+      metric(["Expected profit (p50)", estTag()], pnl(ep.p50), oneLine(b.p50 || ""), { flat: true, key: true }),
+      metric(["Worst likely (p10)", estTag()], pnl(ep.p10), oneLine(b.p10 || ""), { flat: true }),
+      metric("Minutes", t.minutes == null ? null : `${t.minutes} of ${t.minutes_available}`, t.untimed_actions ? `${t.untimed_actions} action(s) untimed: not in the total` : t.time_complete ? "every action timed (your pace)" : "", { flat: true }),
+      metric("Gold tied up", money(t.capital), t.gold_left == null ? "no gold budget applied" : ["left: ", money(t.gold_left)], { flat: true }),
+      metric("Bag slots left", t.bag_slots_left == null ? null : String(t.bag_slots_left), t.bag_slots_left == null ? "not checked (no free slots given)" : "", { flat: true, why: "Free bag slots not given: not checked" }),
+      t.proceeds_from_held_stock ? metric(["From held stock", estTag("proceeds")], money(t.proceeds_from_held_stock), "selling what you own: proceeds, not profit", { flat: true }) : null),
+    h("p", { class: "note", "data-p10-note": "1" }, h("b", {}, "p10: "), oneLine(ep.p10_note || "") + "."),
+    t.minutes_route_note ? h("p", { class: "sub" }, oneLine(t.minutes_route_note) + ".") : null,
+    (t.bag_space_unchecked || []).length ? h("p", { class: "sub" }, `Bag space not checked for ${t.bag_space_unchecked.length} action(s).`) : null);
+}
+function planLeftOut(d) {
+  return panel(["Left out", info("Actions the plan did not take, and why. Each code says which budget or rule kept it out.")], { flush: true },
+    table([
+      { key: "name", label: "Action", fixed: true, render: (r) => h("span", {}, r.item_key ? itemLink(r.item_key, r.name) : r.name || r.id, h("div", { class: "sub" }, ALT_KIND[r.kind] || CART_GROUPS[r.kind] || STRATEGY_LABEL[r.kind] || r.kind || "")) },
+      { key: "code", label: "Why", render: (r) => whyChip(PLAN_CODE[r.code] || r.code, oneLine(r.reason || ""), r.code === "no_profit" ? "bad" : "warn", { "data-code": r.code }) },
+      { key: "p50", label: "Expected profit", num: true, render: (r) => r.p50 == null ? noData("No profit figure", "n/a") : h("span", {}, pnl(r.p50), estTag()) },
+      { key: "minutes", label: "Minutes", num: true, prio: 2, render: (r) => r.minutes == null ? h("span", { class: "muted" }, "untimed") : String(r.minutes) },
+      { key: "capital", label: "Gold needed", num: true, prio: 3, render: (r) => money(r.capital) }],
+    d.left_out || [], { id: "plan-left", label: "Actions left out of the plan", empty: "Nothing was left out." }));
+}
+function planView(d) {
+  const srcs = d.sources || {}, ba = srcs.best_actions || {}, al = srcs.alts || {};
+  const errs = Object.entries(d.errors || {});
+  const empty = !(d.steps || []).length;
+  return h("div", { class: "grid", "data-plan": empty ? "empty" : "ok" },
+    errs.length ? stateNote("stale", errs.map(([k, v]) => `${k}: ${v}`).join("; ") + ". The plan is made from the other source.", { tag: "Partly read" }) : null,
+    empty ? emptyState(oneLine(d.empty_reason || "Nothing fits right now") + ".",
+      [ba.empty_reason ? `Best actions: ${ba.empty_reason}.` : null, al.available === false ? `Between your characters: ${al.unavailable_reason || "not available"}.` : null].filter(Boolean).join(" ") || "Try more minutes or more gold, or include untimed actions.", { card: true, role: "status" })
+      : h("div", { class: "plan-layout" }, panel(["Checklist", info("In order: buy at each auction house (yours first), then the mailbox, vendors, crafting, then post at each house. A line marks each change of house. Tick as you go.")], { class: "plan-panel" }, planChecklist(d)), planTotals(d)),
+    (d.left_out || []).length ? planLeftOut(d) : null,
+    h("ul", { class: "note-list" }, (d.notes || []).map((n) => h("li", {}, n))),
+    h("p", { class: "sub", "data-plan-build": d.build_id || "" }, "Board build ", h("code", {}, d.build_id || "none"), d.built_at ? [" · built ", age(d.built_at)] : " · no build yet",
+      ` · ${ba.eligible ?? 0} eligible Best action(s), ${al.rows ?? 0} between-characters row(s)`));
+}
+route("sessionplan", "Session plan", async () => {
+  if (!state.market) return noMarket();
+  const saved = store.get("plan.inputs", {}) || {};
+  const out = h("div", { "aria-live": "polite" });
+  const err = h("span", { class: "field-error", id: "plan-min-err", role: "alert" });
+  const minutes = h("input", { type: "number", min: 1, max: 600, step: 1, required: true, value: saved.minutes || "", "aria-describedby": "plan-min-err", inputmode: "numeric", class: "w-num" });
+  const gold = h("input", { type: "text", placeholder: "your gold (from the addon)", value: saved.gold || "", "aria-describedby": "plan-gold-hint", class: "w-gold" });
+  const goldHint = h("span", { class: "sub m-0", id: "plan-gold-hint" }, "Blank: the gold your characters carry (from the addon).");
+  const slots = h("input", { type: "number", min: 0, step: 1, value: saved.bag_slots || "", placeholder: "optional", class: "w-num" });
+  const untimed = h("input", { type: "checkbox", checked: !!saved.untimed });
+  const chars = h("select", { multiple: true, size: 3, "aria-label": "Characters online (none chosen: all)" });
+  api("/api/characters").then((cs) => { state.chars = cs; chars.replaceChildren(...(cs || []).map((c) => h("option", { value: String(c.character_id), selected: (saved.characters || []).includes(String(c.character_id)) }, `${c.name} (${marketLabel(c.home_market_id)})`))); }).catch(() => {});
+  const run = async (e) => {
+    if (e) e.preventDefault();
+    const m = String(minutes.value).trim();
+    if (!m || !(+m >= 1 && +m <= 600)) { minutes.setAttribute("aria-invalid", "true"); err.textContent = "Enter the minutes you have (1 to 600)."; minutes.focus(); return; }
+    minutes.removeAttribute("aria-invalid"); err.textContent = "";
+    const g = String(gold.value).trim();
+    const gc = g ? parseMoney(g) : null;
+    if (g && !gc && gc !== 0) { gold.setAttribute("aria-invalid", "true"); err.textContent = "Couldn't read the gold. Use e.g. 250g or 12g 50s."; gold.focus(); return; }
+    gold.removeAttribute("aria-invalid");
+    const sel = [...chars.querySelectorAll("option")].filter((o) => o.selected).map((o) => o.value);
+    store.set("plan.inputs", { minutes: m, gold: g, bag_slots: String(slots.value).trim(), untimed: untimed.checked, characters: sel });
+    const qs = "&minutes=" + encodeURIComponent(m) + (gc != null ? "&gold=" + gc : "") + (String(slots.value).trim() ? "&bag_slots=" + encodeURIComponent(String(slots.value).trim()) : "")
+      + (sel.length ? "&characters=" + sel.join(",") : "") + (untimed.checked ? "&allow_untimed=1" : "");
+    out.replaceChildren(loading("Building your plan…"));
+    try {
+      const d = await api("/api/session-plan?" + mq(qs));
+      const inp = d.inputs || {};
+      if (!g && inp.gold != null) gold.placeholder = moneyText(inp.gold) + " (your gold)";
+      goldHint.textContent = inp.gold_basis ? oneLine(inp.gold_basis) + "." : "";
+      out.replaceChildren(planView(d));
+    } catch (x) { out.replaceChildren(...retryBox(x, run)); }
+  };
+  const form = h("form", { class: "plan-form", onsubmit: run, "aria-label": "Plan a session" },
+    h("label", {}, h("span", {}, "Minutes ", h("span", { class: "req", "aria-hidden": "true" }, "*")), minutes),
+    h("label", {}, h("span", {}, "Gold"), gold),
+    h("label", {}, h("span", {}, "Free bag slots"), slots),
+    h("label", { class: "plan-chars" }, h("span", {}, "Characters online"), chars),
+    h("label", { class: "plan-untimed" }, untimed, " Include untimed actions"),
+    h("button", { class: "primary", type: "submit" }, "Plan my session"), err, goldHint);
+  if (saved.minutes) setTimeout(() => run(), 0);
+  else out.replaceChildren(emptyState("Enter the minutes you have.", "The plan picks what fits your time and gold, in an order that saves trips."));
+  return h("div", { class: "grid" },
+    stateNote("info", [h("b", {}, PLAN_NO_AUTO + " "), "The plan is a checklist you work through yourself; the app buys, posts and mails nothing."], { tag: "You do every step", attrs: { "data-no-auto": "1" } }),
+    panel(["Plan a session", info("For the minutes and gold you have: the best actions that fit, between-characters moves, and held stock to sell, in an order with fewer trips. Times are your own measured pace; actions the addon has not timed are left out unless you include them.")], {}, form),
+    out);
+});
+
+// ── Data health (services/data_health.py; docs/DATA_HEALTH.md) ───────────────────────────────────────────────────
+const HEALTH_STATUS = { healthy: ["pill st ok", "healthy"], degraded: ["pill st warn", "degraded"], failing: ["pill st bad", "failing"], unknown: ["pill st", "unknown"] };
+const FRESH_STATE = { live: ["pill st ok", "live"], aging: ["pill st warn", "aging"], stale: ["pill st bad", "stale"], unknown: ["pill st", "unknown"] };
+const SEV_KIND = { failing: "bad", degraded: "warn", info: "plain" };
+const healthPill = (s) => { const [c, w] = HEALTH_STATUS[s] || HEALTH_STATUS.unknown; return h("span", { class: c, "data-health": s || "unknown" }, w); };
+// 7 days of clock hours in one strip: a filled cell = a complete scan that hour, an outlined cell = none; cells in
+// missing ranges the payload did not list (it lists the 20 largest) are hatched "not listed", never drawn as scanned.
+function scanStrip(cad, checkedAt) {
+  const H = 3600000, total = cad.hours_in_window || 168, last = Math.floor((checkedAt - 1) / H), first = last - total + 1;
+  const miss = new Set();
+  for (const r of cad.missing_ranges || []) for (let t = Math.floor(r.from / H); t < Math.floor(r.to / H); t++) miss.add(t);
+  const partial = (cad.missing_ranges_total || 0) > (cad.missing_ranges || []).length;
+  const svg = svgEl("svg", { viewBox: `0 0 ${total * 4} 20`, class: "scan-strip", role: "img", preserveAspectRatio: "none", "data-scan-strip": "1",
+    "aria-label": `Last ${total} hours: ${cad.hours_with_scan} with a scan, ${cad.hours_missing} without, in ${cad.missing_ranges_total} gap(s); largest gap ${hoursText(msHours(cad.largest_gap_ms))}.` + (partial ? ` Only the ${(cad.missing_ranges || []).length} largest gaps are listed; the rest are drawn as not listed.` : "") });
+  const ticks = [];
+  for (let i = 0; i < total; i++) {
+    const t = first + i, cls = miss.has(t) ? "gap" : partial ? "unlisted" : "scan";
+    svg.append(svgEl("rect", { class: "ss-cell " + cls, x: i * 4 + 0.5, y: cls === "gap" ? 16 : cls === "unlisted" ? 8 : 0, width: 3, height: cls === "gap" ? 4 : cls === "unlisted" ? 12 : 20, "data-h": cls === "gap" ? "gap" : null }));
+    const dt = new Date(t * H);
+    if (dt.getHours() === 0) ticks.push(h("span", { style: { left: (i / total * 100) + "%" } }, dt.toLocaleDateString(undefined, { weekday: "short" })));
+  }
+  return h("div", { class: "scan-strip-box" }, svg, h("div", { class: "hours-x", "aria-hidden": "true" }, ...ticks),
+    h("div", { class: "wk-legend", "aria-hidden": "true" }, h("span", { class: "ss-key scan" }), " scan ", h("span", { class: "ss-key gap" }), " no scan",
+      partial ? [" ", h("span", { class: "ss-key unlisted" }), " smaller gaps (not listed)"] : null),
+    (cad.missing_ranges || []).length ? chartTable(`Gaps as a table (${(cad.missing_ranges || []).length} of ${cad.missing_ranges_total})`, [
+      { key: "from", label: "From", sortVal: (r) => r.from, render: (r) => new Date(r.from).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" }) },
+      { key: "to", label: "To", render: (r) => new Date(r.to).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" }) },
+      { key: "hours", label: "Hours", num: true }], cad.missing_ranges, "dh-gaps") : null);
+}
+function healthCount(label, n, items, render, why) {
+  if (n == null) return h("div", { class: "dh-count", "data-count": label }, h("b", {}, label + ": "), noData(why || "The check could not run: unknown, not none", "unknown"));
+  if (!n) return h("div", { class: "dh-count", "data-count": label }, h("b", {}, label + ": "), "none");
+  return h("details", { class: "dh-count", "data-count": label }, h("summary", {}, h("b", {}, label + ": "), String(n) + (items.length < n ? ` (${items.length} listed)` : "")),
+    h("ul", { class: "note-list" }, items.map((x) => h("li", {}, ...[].concat(render(x))))));
+}
+function houseHealthCard(hs, checkedAt) {
+  const ns = hs.newest_scan, fr = hs.freshness || {}, cad = hs.cadence_7d || {};
+  const [fc, fw] = FRESH_STATE[fr.state] || FRESH_STATE.unknown;
+  return panel([marketLabel(hs.market_id), hs.provisional ? h("span", { class: "pill warn" }, "provisional") : null], { class: "dh-house", tools: [healthPill(hs.status)] },
+    h("div", { class: "row wrap gap-8 ai-c mb-8" }, h("span", { class: fc, "data-fresh": fr.state || "unknown", title: fr.rule || "" }, fw),
+      ns ? h("span", { class: "sub m-0" }, "newest scan ", age(ns.at), ns.source ? ` (${SOURCE_LABEL[ns.source] || ns.source})` : "") : h("span", { class: "sub m-0" }, "no complete scan in 7 days")),
+    scanStrip(cad, checkedAt),
+    statStrip([["Hours with a scan", cad.hours_with_scan == null ? null : `${cad.hours_with_scan} of ${cad.hours_in_window}`],
+      ["Largest gap", cad.largest_gap_ms == null ? null : hoursText(msHours(cad.largest_gap_ms))],
+      ["Usual interval", cad.median_interval_ms == null ? null : hoursText(msHours(cad.median_interval_ms))],
+      ["Gaps over " + hoursText(msHours(cad.demand_gap_limit_ms)), cad.gaps_over_demand_limit == null ? null : String(cad.gaps_over_demand_limit), "No sales are measured across a gap this long"]]),
+    h("div", { class: "dh-counts" },
+      healthCount("Source disagreements", (hs.source_disagreement || {}).count, (hs.source_disagreement || {}).recent || [], (x) => [itemLink(x.item_key, null), ` ${dayDate(x.day)}: ${x.detail}`]),
+      healthCount("Price jumps", (hs.price_jumps || {}).count, (hs.price_jumps || {}).items || [], (x) => [itemLink(x.item_key, x.name), ` ${x.kind === "price_spike" ? "spike" : "crash"} ${signedPct(x.change, 0)}: `, money(x.value), " vs 30-day median ", money(x.median_30d)]),
+      healthCount("Structural breaks", (hs.structural_breaks || {}).count, (hs.structural_breaks || {}).items || [], (x) => [itemLink(x.item_key, x.name), x.day != null ? ` on ${dayDate(x.day)}` : ""])),
+    (hs.effects || []).length ? h("ul", { class: "dh-effects" }, hs.effects.map((e) => h("li", { "data-effect": e.code }, whyChip(e.severity, e.affects_recommendations ? "Affects recommendations" : "Recorded only: does not change recommendations", SEV_KIND[e.severity] || "plain"), " ", houseWords(e.how)))) : null);
+}
+function dataHealthView(d) {
+  const st = d.status || "unknown";
+  const eff = d.affecting_recommendations || [];
+  const imp = d.import_failures || {}, ad = d.addon || {};
+  const banner = st === "healthy" ? h("div", { class: "health-ok", "data-health-banner": "healthy" }, "Every check passed: nothing here changes a recommendation.")
+    : h("div", { "data-health-banner": st },
+      h("ul", { class: "health-advice" + (st === "failing" ? " bad" : st === "unknown" ? " unknown" : ""), "aria-label": "What affects recommendations now" },
+        (eff.length ? eff : [{ code: "unknown", how: st === "unknown" ? "not every check has an answer, so this is not called healthy" : "no finding listed" }]).map((e) => h("li", { "data-effect": e.code, class: "sev-" + (e.severity || "unknown") }, e.severity ? whyChip(e.severity, e.affects_recommendations === false ? "Recorded only" : "Affects recommendations", SEV_KIND[e.severity] || "plain") : null, houseWords(e.how)))));
+  return h("div", { class: "grid", "data-data-health": st },
+    h("div", { class: "row wrap gap-8 ai-c" }, healthPill(st), h("span", { class: "sub m-0" }, `Data health over ${d.window_days} days · checked ${age(d.checked_at)}`),
+      (d.stale_houses || []).length ? h("span", { class: "pill st bad" }, `${d.stale_houses.length} stale house(s)`) : null),
+    banner,
+    (d.unknown || []).length ? h("p", { class: "sub", "data-unknown": "1" }, "Not known: " + d.unknown.map((u) => String(u).replace(/_/g, " ")).join(", ") + ". Unknown is not counted as healthy.") : null,
+    (d.houses || []).length ? h("div", { class: "grid g2 dh-houses" }, d.houses.map((x) => houseHealthCard(x, d.checked_at))) : emptyPanel("No house has a complete scan in the last 7 days.", "Scan the auction house in game, then /gi save, or turn on shared data (Settings → Sync & sharing)."),
+    h("div", { class: "grid g2" },
+      panel(["Import failures", info("Shared-data files that failed to import: integrity (the file itself is bad; the same bytes fail again) or transport (download or network; retried on every sync).")], {},
+        h("div", { class: "row wrap gap-8 ai-c mb-8" }, h("span", { class: "pill" + (imp.state === "failed" ? " bad" : imp.state === "ok" ? " ok" : ""), "data-import-state": imp.state || "unknown" }, imp.state ? String(imp.state).replace(/_/g, " ") : "unknown"),
+          h("span", { class: "sub m-0" }, imp.last_import_at ? ["last import ", age(imp.last_import_at)] : "no import recorded")),
+        h("p", { class: "m-0" }, oneLine(imp.how || "") + "."),
+        [...(imp.integrity || []).map((x) => ({ ...x, _cls: "integrity" })), ...(imp.transport || []).map((x) => ({ ...x, _cls: "transport" }))].length
+          ? table([{ key: "path", label: "File", render: (r) => h("span", { class: "sql", title: r.path }, shortText(r.path, 48)) }, { key: "_cls", label: "Class" }, { key: "reason", label: "Reason", wrap: true }, { key: "count", label: "Times", num: true }],
+            [...(imp.integrity || []).map((x) => ({ ...x, _cls: "integrity" })), ...(imp.transport || []).map((x) => ({ ...x, _cls: "transport" }))], { id: "dh-imp", label: "Import failures" }) : null,
+        h("p", { class: "sub" }, `Recovery: ${String(imp.recovery || "unknown").replace(/_/g, " ")}` + (imp.recovered != null ? ` · ${imp.recovered} recovered, ${imp.lost ?? 0} lost` : "") + "."),
+        h("p", { class: "sub" }, "Pipeline detail: ", h("a", { href: "#/settings" }, "Settings → Data → Shared data pipeline"), ".")),
+      panel(["Addon", info("Your own data from the GoldIntel addon: characters, bags, recipes, vendor prices, learned deposits and your sales. The file's path is never shown here.")], {},
+        h("div", { class: "row wrap gap-8 ai-c mb-8" }, h("span", { class: "pill" + (ad.watch_state === "error" ? " bad" : ad.last_import_at ? " ok" : ""), "data-addon-state": ad.watch_state || (ad.last_import_at ? "ok" : "none") }, ad.watch_state === "error" ? "import error" : ad.last_import_at ? "imported" : "not imported"),
+          h("span", { class: "sub m-0" }, ad.last_import_at ? ["last import ", age(ad.last_import_at)] : "no addon file imported yet")),
+        h("p", { class: "m-0" }, oneLine(ad.how || "") + "."),
+        ad.error ? h("p", { class: "flag sev-warn ws-normal" }, ad.error) : null,
+        statStrip([["Characters", ad.characters == null ? null : String(ad.characters)], ...Object.entries(ad.newest_scan_by_house || {}).map(([m, x]) => ["Addon scan · " + marketLabel(m), age(x.at)])]))));
+}
+route("datahealth", "Data health", async () => dataHealthView(await api("/api/data/health")));
+
+// ── Undercut model validation (market/undercut_validation.py; docs/UNDERCUT_VALIDATION.md) on the Scorecard,
+// next to "Does confidence predict results?": both check a model against what really happened. ────────────────
+const UV_STATUS = { supported: ["ok", "supported"], not_supported: ["bad", "not supported"], insufficient: ["warn", "not enough evidence"],
+  no_realised_postings: ["plain", "no realised postings"], no_comparable_postings: ["plain", "nothing comparable"] };
+function undercutValidationView(d) {
+  const [k, w] = UV_STATUS[d.status] || ["plain", String(d.status || "unknown").replace(/_/g, " ")];
+  const c = d.counts || {}, ds = d.days_to_sell, ex = d.expiry;
+  const ci = (x, f) => x ? `${f(x[0])} to ${f(x[1])}` : "n/a";
+  const num = (v, dp = 2) => v == null ? "n/a" : (+v).toFixed(dp);
+  const sgn = (v, dp = 2) => v == null ? "n/a" : (v > 0 ? "+" : "") + (+v).toFixed(dp);
+  const rule = String(d.decision_rule || "").replace(/^switch on only if:\s*/, "").split(/;\s*(?:and\s+)?/).filter(Boolean);
+  const why = Object.entries(c.why_not || {});
+  return h("div", { class: "uv", "data-uv-status": d.status || "unknown" },
+    stateNote("info", [h("b", {}, "Model is off. "), `The undercut model is ${d.model_switched_on ? "on" : "off"}: post prices and days to sell use the fixed queue. This check never switches it on; the decision rule below must hold first.`], { tag: "Off", attrs: { "data-uv-off": "1" } }),
+    h("div", { class: "row wrap gap-8 ai-c mb-8" }, whyChip(w, oneLine(d.verdict || ""), k, { "data-uv-verdict": d.status || "" }), d.estimate ? estTag() : null,
+      d.weeks != null ? h("span", { class: "sub m-0" }, `${d.weeks} week(s), ${d.weeks_improved} improved`) : null),
+    h("p", { class: "m-0" }, oneLine(d.verdict || "") + "."),
+    d.needs ? h("p", { class: "sub" }, "Needs: " + d.needs + ".") : null,
+    statStrip([["Realised postings", c.realised == null ? null : String(c.realised)], ["Comparable", c.comparable == null ? null : String(c.comparable)],
+      ["Cancelled (not used)", c.cancelled == null ? null : String(c.cancelled)], ["Not comparable", c.not_comparable == null ? null : String(c.not_comparable)]]),
+    why.length ? h("p", { class: "sub", "data-uv-why-not": "1" }, "Not comparable because: ", why.map(([r, n]) => `${String(r).replace(/_/g, " ")} (${n})`).join(", "), ".") : null,
+    ds || ex ? table([
+      { key: "m", label: "Measure", fixed: true },
+      { key: "fixed", label: "Fixed queue", num: true },
+      { key: "undercut", label: "Undercut model", num: true },
+      { key: "actual", label: "Actual", num: true },
+      { key: "imp", label: "Improvement (90% range)", num: true, wrap: true }], [
+      ds ? { m: `Days to sell, mean (${ds.n_sold} sold)`, fixed: num(ds.predicted_mean_fixed), undercut: num(ds.predicted_mean_undercut), actual: num(ds.actual_mean), imp: "" } : null,
+      ds ? { m: "Days to sell, mean absolute error", fixed: num(ds.mae_fixed), undercut: num(ds.mae_undercut), actual: "", imp: `${sgn(ds.improvement_mean)} d (${ci(ds.improvement_interval, (x) => sgn(x))})` } : null,
+      ex ? { m: `Expiry rate (${ex.expired} of ${ex.n})`, fixed: pct(ex.predicted_rate_fixed, 1), undercut: pct(ex.predicted_rate_undercut, 1), actual: `${pct(ex.actual_rate, 1)} (${ci(ex.actual_interval, (x) => pct(x, 1))})`, imp: "" } : null,
+      ex ? { m: "Expiry Brier score", fixed: "", undercut: "", actual: "", imp: `${sgn(ex.brier_improvement_mean, 3)} (${ci(ex.brier_improvement_interval, (x) => sgn(x, 3))})` } : null].filter(Boolean),
+    { id: "uv-compare", label: "Fixed queue against the undercut model" }) : null,
+    (d.per_week || []).length ? h("details", { "data-uv-weeks": "1" }, h("summary", {}, `Per week (${d.per_week.length}; each a held-out test: nothing is fitted)`),
+      table([{ key: "week_start_day", label: "Week of", sortVal: (r) => r.week_start_day, render: (r) => dayDate(r.week_start_day) },
+        { key: "sold", label: "Sold", num: true }, { key: "done", label: "Sold or expired", num: true },
+        { key: "days_improvement", label: "Days error better by", num: true, render: (r) => r.days_improvement == null ? "n/a" : h("span", { class: r.days_improvement > 0 ? "up" : r.days_improvement < 0 ? "down" : "" }, sgn(r.days_improvement) + " d") },
+        { key: "brier_improvement", label: "Brier better by", num: true, render: (r) => r.brier_improvement == null ? "n/a" : sgn(r.brier_improvement, 3) }],
+      d.per_week, { id: "uv-weeks", label: "Undercut model per week" })) : null,
+    h("details", { "data-uv-rule": "1" }, h("summary", {}, "Decision rule"), h("ol", { class: "note-list" }, rule.map((r) => h("li", {}, oneLine(r))))),
+    h("p", { class: "note" }, "Improvement = fixed-queue error minus undercut-model error: above 0 means the undercut model was closer. Intervals: 90%, block bootstrap over weeks. An estimate from your own postings, never a guarantee."));
+}
+function undercutValidationCard() {
+  const body = h("div", {}, loading("Checking the undercut model against your postings…"));
+  const load = async () => {
+    body.replaceChildren(loading("Checking the undercut model against your postings…"));
+    try { body.replaceChildren(undercutValidationView(await api("/api/undercut/validation?" + mq()))); } catch (e) { body.replaceChildren(...retryBox(e, load)); }
+  };
+  load();
+  return card(["Is the undercut model right?", info("The undercut model slows the predicted days to sell when new, cheaper stock keeps arriving below your price. It is off. This compares it with the fixed queue on your own auctions that sold or expired (tracked by the addon), as of each posting.")], body);
+}
+
 async function settingsView(group) {
   const [st, settings] = await Promise.all([api("/api/status"), api("/api/settings")]);
   const ruleset = h("select", {}, ["pvp", "normal", "rp", "rppvp"].map((r) => h("option", { value: r, selected: r === (settings.ruleset || "pvp") }, r)));
