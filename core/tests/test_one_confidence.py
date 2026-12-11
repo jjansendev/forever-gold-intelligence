@@ -24,7 +24,7 @@ from goldintel.services import opportunities as opp  # noqa: E402
 
 H = "forever.us.pvp.horde"
 HOUR = 3_600_000
-EPS = 0.0015                                   # confidences are rounded to 3 decimals
+EPS = 0.0025   # confidences are rounded to 3 decimals after a rounded decay (0.0015 failed at some UTC hours on f9070a7)
 
 
 @pytest.fixture(autouse=True)

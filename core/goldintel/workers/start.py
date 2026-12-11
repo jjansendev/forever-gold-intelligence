@@ -67,6 +67,9 @@ def start_workers(app: "App", db_path: str, watch: bool = False) -> None:
             app.warm_process = warmproc.WarmProcess(db_path)
         app.warmer = CacheWarmer(app)
         app.warmer.start()
+    from ..services import fusion_shadow
+    # the Scorecard's sales-rate fusion (shadow) runs: on the warmer's pre-build, else on a thread of their own
+    fusion_shadow.KICK[:] = [app.warmer.poke if app.warmer is not None else fusion_shadow.ThreadBuilder(db_path).kick]
     if worker_enabled("GOLDINTEL_ALERTS"):
         from ..alerts import DealWatcher
         DealWatcher(db_path).start()

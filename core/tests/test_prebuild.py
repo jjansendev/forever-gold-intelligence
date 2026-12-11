@@ -249,7 +249,9 @@ def test_best_actions_on_an_older_build_rank_on_the_confidence_now(path):
     for a in got["actions"]:
         assert a["conf"] == a["conf_effective"] <= a["conf_basis"]["built"]
         if a["id"] in now_conf:
-            assert abs(a["conf"] - now_conf[a["id"]]) <= 0.0015, (a["id"], a["conf"], now_conf[a["id"]])
+            # both sides are rounded to 3 decimals after a decay that is itself rounded: within 0.0025 (a 0.0015
+            # bound failed at some times of day on f9070a7 and earlier, before any 0.26.0 change)
+            assert abs(a["conf"] - now_conf[a["id"]]) <= 0.0025, (a["id"], a["conf"], now_conf[a["id"]])
     assert any(a["conf_basis"]["decay"] < 1 for a in got["actions"]), "the build is older: aged"
 
 
@@ -290,12 +292,17 @@ def test_a_kept_result_stands_in_while_new_data_is_rebuilt(path):
     def stood_in(svc) -> bool:
         services.bump_settings_epoch()
         n = prebuilt.SERVED["stale"]
-        out = svc.flips(H, "balanced")
+        with prebuilt.stand_ins():                              # a display-only page request
+            out = svc.flips(H, "balanced")
         return prebuilt.SERVED["stale"] == n + 1 and "kept_stale" in out
 
     s.repo.set_setting("rollup_version", t + 1)                 # new price data: not current any more
     assert stood_in(s)
     assert stood_in(s), "not memoised: looked up again, so the rebuilt result replaces it at once"
+    services.bump_settings_epoch()
+    n = prebuilt.SERVED["stale"]
+    assert "kept_stale" not in s.flips(H, "balanced") and prebuilt.SERVED["stale"] == n, \
+        "outside a display-only request (a board build that is stored): always built from current data"
     s.repo.set_setting("opp.risk", "cautious")                 # one of your settings: never stands in
     assert not stood_in(s)
 
@@ -309,5 +316,21 @@ def test_a_stale_stand_in_never_crosses_a_live_window(path):
     later = _svc(path, t0 + 20 * MIN)                           # past the live window since the build
     services.bump_settings_epoch()
     n = prebuilt.SERVED["stale"]
-    later.flips(H, "balanced")
+    with prebuilt.stand_ins():
+        later.flips(H, "balanced")
     assert prebuilt.SERVED["stale"] == n
+
+
+def test_overview_never_writes_and_its_farm_panel_is_kept(path):
+    """0.26.0: Overview re-checked price alerts with an UPDATE + commit on every page view, which waits for every
+    background writer, so the Trading Desk timed out behind imports. A page view now only reads; and Overview's
+    farming panel is a kept call like the others."""
+    t = _newest(path) + 10 * MIN
+    s = _svc(path, t)
+    assert "farming" in prebuilt.NAMES and any(n == "farming" for n, _ in prebuild.specs(s, H))
+    s.repo.conn.execute("INSERT INTO price_alert (market_id, item_key, direction, threshold, active, created_at) "
+                        "VALUES (?, ?, 'above', 1, 1, ?)", (H, "2589", t))
+    s.repo.commit()
+    before = s.repo.conn.total_changes
+    s.overview(H)
+    assert s.repo.conn.total_changes == before

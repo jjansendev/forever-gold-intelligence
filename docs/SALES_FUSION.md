@@ -4,8 +4,29 @@ Code: `core/goldintel/market/fusion.py`. Tests: `core/tests/test_fusion.py`. Bac
 `tools/fusion_backtest.py`.
 
 **Status: SHADOW.** The model is computed beside the current demand model (`market/demand.py`, docs/DEMAND_MODEL.md)
-and changes no live number. Nothing in the app imports it yet (`test_fusion_changes_no_live_number`). It may replace the
-current estimate only under the switch rule below. Every number it gives is an **estimate**, never a guarantee.
+and changes no live number. Only the shadow wiring (`services/fusion_shadow.py`) imports it
+(`test_fusion_changes_no_live_number`); `tests/test_fusion_shadow.py` checks that every page with a demand rate and the
+in-game data file are the same with it on. It may replace the current estimate only under the switch rule below. Every
+number it gives is an **estimate**, never a guarantee.
+
+**Where it shows (shadow wiring).**
+
+- `GET /api/demand/fused?market=&days=14&limit=` (days 7-30, limit 1-5000; unknown market 404): current vs fused per
+  item, the house sentences, the switch rule's verdict, the TSM credits when TSM figures were used. Never computed in
+  the request: the background pre-build (cache warmer, `workers/prebuild.run(fusion=...)`, in its child process when
+  the app runs one; a thread of its own when the warmer is off) builds it and keeps it in `opportunity_snapshot`
+  (key `fusion_shadow|{days, market_id}`), keyed on the demand data stamp (UTC day, newest paired snapshot, newest
+  demand row, sale mails, shared sales) and the external stamp (last TSM import, house area). The route serves the kept
+  run with its age (`stale` and `rebuilding` once the key moved on), `{status: "building"}` while none is kept, or
+  `{status: "error"}`. At most 5,000 items (top by estimated sales) are fused per market. The house area is read only
+  with a source on and never inside `own_only()`.
+- Scorecard → **Sales-rate fusion (shadow)**: the panel of that payload (building, empty, insufficient, stale and error
+  states).
+- Setting `demand.fusion_shadow` (default off; Settings → Sync & sharing, the card under External sales data): the item
+  page's `analysis.demand` and the item signals' `demand` carry a separate `fused` {units_per_day, lo80, hi80, label,
+  label_ranking, weights, constraints, notes, shadow: true} from the kept 14-day run, added to a copy after everything
+  else is built. Nothing reads it.
+- The switch rule shown is `stay_shadow`: the held-out evaluation on your own weekly sales is not run in the app.
 
 ## Why
 

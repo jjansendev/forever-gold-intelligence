@@ -56,9 +56,9 @@ test("xsCreditsForRows reads the texts and links from the status payload's credi
   c.on("GET", "/api/external-sales/status", () => ({ json: { credits: { umbral: U2, tsm: TSM }, sources: {} } }));
   await c.xsLoadCreditTable();
   assert.deepStrictEqual(JSON.parse(JSON.stringify(c.xsCreditsForRows([{ demand_external: "house" }]))), [U2, TSM]);
-  // a non-https link in the table is ignored for that source (the constant stays)
+  // a non-https link in the table is ignored for that source (the constant stays); the old per-source `credit` is not read
   const c2 = app();
-  c2.on("GET", "/api/external-sales/status", () => ({ json: { credits: { umbral: { text: "x", url: "http://bad" } }, sources: { tsm: { credit: TSM } } } }));
+  c2.on("GET", "/api/external-sales/status", () => ({ json: { credits: { umbral: { text: "x", url: "http://bad" }, tsm: TSM }, sources: { umbral: { credit: { text: "old", url: "https://old.example" } } } } }));
   await c2.xsLoadCreditTable();
   assert.deepStrictEqual(JSON.parse(JSON.stringify(c2.xsCreditsForRows([{ demand_external: "house" }]))), [UMB, TSM]);
 });
@@ -98,7 +98,9 @@ test("H5 Market Scanner: a flag row credits TSM only; no external row, no credit
 test("H5 Market Scanner: the credits use the status payload's texts once they arrive", async () => {
   const c = app();
   const U2 = { text: "Data by Umbral Market", url: "https://umbralmarket.com/forever/" };
-  scannerStubs(c, [itemRow({ demand_external: "prior" })], { json: { sources: { umbral: { credit: U2 }, tsm: { credit: TSM } } } });
+  // exactly the status payload's keys: `credits` {umbral, tsm} and `credits_table` {sources, by_kind}
+  scannerStubs(c, [itemRow({ demand_external: "prior" })], { json: { credits: { umbral: U2, tsm: TSM },
+    credits_table: { sources: { umbral: U2, tsm: TSM }, by_kind: { house: [U2, TSM], prior: [U2, TSM], flag_house: [U2, TSM], flag: [TSM] } } } });
   const p = await scanner(c);
   assert.deepStrictEqual(creditLinks(p), [[U2.text, U2.url], [TSM.text, TSM.url]]);
 });

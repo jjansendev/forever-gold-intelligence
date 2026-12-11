@@ -153,7 +153,7 @@ def _kept(fn, sig, self, args, kwargs):
         b = sig.bind(self, *args, **kwargs)
         b.apply_defaults()
         return prebuilt.load(self.repo, fn.__name__, dict(list(b.arguments.items())[1:]), int(self.clock()),
-                             allow_stale=True, with_flag=True)
+                             allow_stale=bool(getattr(prebuilt.LOCAL, "stand_ins", False)), with_flag=True)
     except Exception:  # noqa: BLE001 - a kept result is a shortcut, never a reason to fail the page
         return None
 

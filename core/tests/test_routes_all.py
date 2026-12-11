@@ -288,6 +288,15 @@ CASES = [
     ("GET", "/api/external-sales/item/9000001", M, None, 200,
      lambda r, e: r["house"] is None and r["region"] is None and r["credits"] == [] and "own_estimate" in r),
     ("GET", "/api/external-sales/check", M, None, 200, lambda r, e: r["state"] == "off" and "meaning" in r),
+    # the sales-rate fusion in shadow mode: never computed in the request (building, or the kept run); validated
+    ("GET", "/api/demand/fused", M, None, 200, lambda r, e: r["status"] in ("building", "ready") and r["shadow"] is True
+     and r["evidence_class"] == "estimate" and r["days"] == 14 and r["limit"] == 500),
+    ("GET", "/api/demand/fused", {**M, "days": 7, "limit": 1}, None, 200, lambda r, e: r["days"] == 7 and r["limit"] == 1),
+    ("GET", "/api/demand/fused", {**M, "days": 6}, None, 400, None),
+    ("GET", "/api/demand/fused", {**M, "days": 31}, None, 400, None),
+    ("GET", "/api/demand/fused", {**M, "limit": 0}, None, 400, None),
+    ("GET", "/api/demand/fused", {**M, "limit": 5001}, None, 400, None),
+    ("GET", "/api/demand/fused", {"market": "forever.us.pvp.nowhere"}, None, 404, None),
     ("GET", "/api/calibration", {}, None, 200, None),
     ("GET", "/api/item-sales", {**M, "item": "9000001"}, None, 200, None),
     ("GET", "/api/item-sales", {**M, "item": "x;drop"}, None, 400, None),
@@ -456,6 +465,9 @@ CASES = [
      lambda r, e: r["external_sales.tsm"] is True and r["tsm.realm_slug"] == ""
      and e["workers"]["external_sales_worker"].calls == ["trigger"]),
     ("POST", "/api/settings", {}, {"external_sales.tsm": False}, 200, lambda r, e: r["external_sales.tsm"] is False),
+    ("POST", "/api/settings", {}, {"demand.fusion_shadow": "on"}, 400, None),
+    ("POST", "/api/settings", {}, {"demand.fusion_shadow": True}, 200, lambda r, e: r["demand.fusion_shadow"] is True),
+    ("POST", "/api/settings", {}, {"demand.fusion_shadow": None}, 200, lambda r, e: r["demand.fusion_shadow"] is None),
     ("POST", "/api/import/observations", {"format": "json", "market": HORDE},
      {"observed_at": 1_795_000_000_000, "observations": [{"item_id": 9000001, "quantity": 1, "unit_buyout": 900}]}, 200,
      lambda r, e: r["accepted"] == 1),

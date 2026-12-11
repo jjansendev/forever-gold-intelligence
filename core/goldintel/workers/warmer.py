@@ -138,21 +138,27 @@ class CacheWarmer:
         (yielding to requests). A result only past its hour (no new data) is rebuilt only when the dashboard was used
         in the last RECENT_S (or on the first run after a start). Never raises: a failure leaves the pages building
         as before, and shows in the warmer's status."""
-        from . import prebuild
+        from ..services import fusion_shadow
+        from . import cache_changed, prebuild
         try:
             recent = not getattr(self, "_prebuilt_once", False) or self.app.quiet_for() < self.RECENT_S
             houses = prebuild.due(s, refresh_expired=recent)
-            if not houses:
+            # the sales-rate fusion SHADOW runs the Scorecard asked for (or every pre-built house with the
+            # demand.fusion_shadow setting on): services/fusion_shadow.py; they change no live number
+            fusion = fusion_shadow.due(s, int(s.clock()), markets=prebuild.markets)
+            if not houses and not fusion:
                 return None
             self._prebuilt_once = True
             path = getattr(self.app, "db_path", None)
             if self.app.warm_process is not None and path and path != ":memory:":
-                out = prebuild.run_child(path, houses, refresh_expired=recent)
+                out = prebuild.run_child(path, houses, refresh_expired=recent, fusion=fusion)
             else:
                 self._wait_quiet()
                 if state is not None:
                     state["t0"] = time.monotonic()
-                out = prebuild.run(s, houses, refresh_expired=recent)
+                out = prebuild.run(s, houses, refresh_expired=recent, fusion=fusion)
+            if fusion_shadow.after_build((out or {}).get("fusion")) and fusion_shadow.enabled(s.repo):
+                cache_changed()        # the item pages' attached `fused` (setting on) is rebuilt from the new run
             log.info("pre-built %s", out)
             return out
         except Exception as e:  # noqa: BLE001 - the pages still build on a visit

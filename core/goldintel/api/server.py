@@ -104,6 +104,13 @@ def _item_key(q: dict, field: str = "item") -> str:
     return k
 
 
+
+def _shown(fn):
+    """Run a display-only page build that may use stale stand-ins of kept calls (services/prebuilt.stand_ins)."""
+    from ..services.prebuilt import stand_ins
+    with stand_ins():
+        return fn()
+
 class App:
     """Routes -> handlers. One SQLite connection per request thread."""
 
@@ -126,11 +133,11 @@ class App:
         r("GET", r"/api/status", self.status)
         r("GET", r"/api/version", self.version)
         r("GET", r"/api/markets", lambda s, q, b: s.markets())
-        r("GET", r"/api/overview", lambda s, q, b: s.overview(self.market(s, q)))
+        r("GET", r"/api/overview", lambda s, q, b: _shown(lambda: s.overview(self.market(s, q))))
         r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), self._limit(q),
                                                              max(0, _int(q, "offset", 0) or 0)))
-        r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", lambda s, q, b, key: s.item_detail(self.market(s, q, True), key, _int(q, "days", 60)))
-        r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/signals", lambda s, q, b, key: s.item_signals(self.market(s, q, True), key))
+        r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", self.item_detail)
+        r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/signals", self.item_signals)
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/hours", self.item_hours)
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)/hourly", self.item_hourly)
         r("GET", r"/api/item-tip/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", self.item_tip)
@@ -214,6 +221,7 @@ class App:
         r("GET", r"/api/external-sales/status", self.external_sales_status)
         r("GET", r"/api/external-sales/item/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", self.external_sales_item)
         r("GET", r"/api/external-sales/check", self.external_sales_check)
+        r("GET", r"/api/demand/fused", self.demand_fused)
         r("GET", r"/api/calibration", lambda s, q, b: s.calibration())
         r("POST", r"/api/calibration/refresh", lambda s, q, b: s.refresh_calibration())
         r("GET", r"/api/item-sales", lambda s, q, b: s.item_sales(self.market(s, q, True), _item_key(q), _int(q, "days", 30) or 30))
@@ -446,7 +454,7 @@ class App:
 
     def _fingerprint(self, s) -> str:
         r = s.page_fingerprint()
-        return "|".join(str(r[k]) for k in ("b", "p", "t", "f", "r", "g", "k", "tr")) + f"|{App._cache_epoch}"
+        return "|".join(str(r[k]) for k in ("b", "p", "t", "f", "r", "g", "k", "tr", "xs")) + f"|{App._cache_epoch}"
 
     _active = 0                         # dashboard requests in progress (the warmer yields to them, GI-052)
     _waiting = 0                        # ... of which waiting for a page someone else is building
@@ -873,7 +881,7 @@ class App:
         short = None
         if q.get("short") in ("0", "1"):
             short = q["short"] == "1"       # (viewing never saves it: the page saves it when you tick the box)
-        return s.flips(self.market(s, q, True), st, short_history=short)
+        return _shown(lambda: s.flips(self.market(s, q, True), st, short_history=short))
 
     def capital_plan(self, s, q, b):
         d = _json(b)
@@ -1370,7 +1378,10 @@ class App:
                 # third-party sales (sources/external_sales.py, docs/EXTERNAL_SALES.md): each source off by default;
                 # demand.external None/True = use them as evidence once a source is on; tsm.realm_slug "" = region only
                 "external_sales.umbral": (True, False), "external_sales.tsm": (True, False),
-                "tsm.realm_slug": None, "demand.external": (True, False, None)}
+                "tsm.realm_slug": None, "demand.external": (True, False, None),
+                # the sales-rate fusion in SHADOW mode (services/fusion_shadow.py, docs/SALES_FUSION.md): on = the
+                # item page's and the item signals' demand carry a separate `fused` key; no number reads it
+                "demand.fusion_shadow": (True, False, None)}
     # GB-160: default_market (read by every page without ?market=) and markets.per_realm (read by the
     # importer and the data file) have no dashboard control on purpose: the market picker remembers your
     # choice per browser, and per-realm filing waits for in-client check C-22. Both are API-only.
@@ -2438,6 +2449,43 @@ class App:
         terms and the credits to show. Read-only; no network request."""
         from ..sources import external_sales as xs
         return {**xs.status(s.repo, s.clock()), "running": App.external_sales_worker is not None}
+
+    def item_detail(self, s, q, b, key):
+        """The item page. With demand.fusion_shadow on, its demand estimate carries the shadow `fused` (a copy: the
+        analysis itself, and everything built from it, never sees the key)."""
+        from ..services import fusion_shadow
+        m = self.market(s, q, True)
+        out = s.item_detail(m, key, _int(q, "days", 60))
+        a = out.get("analysis") if isinstance(out, dict) else None
+        if isinstance(a, dict) and isinstance(a.get("demand"), dict) and fusion_shadow.enabled(s.repo):
+            out = {**out, "analysis": {**a, "demand": fusion_shadow.attach_fused(s.repo, m, key, a["demand"])}}
+        return out
+
+    def item_signals(self, s, q, b, key):
+        """The item's signals; with demand.fusion_shadow on, `demand` carries the shadow `fused` (a copy)."""
+        from ..services import fusion_shadow
+        m = self.market(s, q, True)
+        out = s.item_signals(m, key)
+        if isinstance(out, dict) and isinstance(out.get("demand"), dict) and fusion_shadow.enabled(s.repo):
+            out = {**out, "demand": fusion_shadow.attach_fused(s.repo, m, key, out["demand"])}
+        return out
+
+    def demand_fused(self, s, q, b):
+        """The sales-rate fusion in SHADOW mode for a market (services/fusion_shadow.view; docs/SALES_FUSION.md):
+        current vs fused per item, the house biases in words and the switch rule's verdict. Never computed in the
+        request: the kept run with its age, or {"status": "building"} while the background pre-build makes it.
+        days 7-30 (default 14), limit 1-5000 (default 500). Changes no live number."""
+        from ..services import fusion_shadow as fz
+        m = self.market(s, q, True)
+        days = _int(q, "days", fz.DAYS)
+        days = fz.DAYS if days is None else days
+        if not fz.DAYS_RANGE[0] <= days <= fz.DAYS_RANGE[1]:
+            raise ApiError(400, f"days must be {fz.DAYS_RANGE[0]}-{fz.DAYS_RANGE[1]}", "days")
+        limit = _int(q, "limit", fz.LIMIT_DEFAULT)
+        limit = fz.LIMIT_DEFAULT if limit is None else limit
+        if not 1 <= limit <= fz.LIMIT_MAX:
+            raise ApiError(400, f"limit must be 1-{fz.LIMIT_MAX}", "limit")
+        return fz.view(s.repo, m, days, limit, s.clock(), names=s.names)
 
     def external_sales_item(self, s, q, b, key):
         """One item at a house: Umbral (house) and TSM (region) figures with their stored days, and Gold Intel's own

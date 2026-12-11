@@ -67,16 +67,6 @@
 1 goldintel/db/repository.py: [var-annotated] Need type annotation for "_OPEN"
 1 goldintel/events.py: [arg-type] Argument "key" to "max" has incompatible type overloaded function; expected "Callable[[int], SupportsDunderLT[Any] | SupportsDunderGT[Any]]"
 1 goldintel/events.py: [arg-type] Argument "key" to "min" has incompatible type overloaded function; expected "Callable[[int], SupportsDunderLT[Any] | SupportsDunderGT[Any]]"
-1 goldintel/events.py: [arg-type] Argument 1 to "round" has incompatible type "str | Any"; expected "_SupportsRound2[Any]"
-1 goldintel/events.py: [index] Invalid index type "str" for "str"; expected type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]"
-1 goldintel/events.py: [index] Value of type "str | int | Any | None" is not indexable
-1 goldintel/events.py: [operator] Unsupported operand type for unary - ("str | int | Any | dict[Any, Any] | None")
-1 goldintel/events.py: [operator] Unsupported operand type for unary - ("str | int | Any | float")
-1 goldintel/events.py: [operator] Unsupported operand types for < ("int" and "None")
-1 goldintel/events.py: [operator] Unsupported operand types for > ("str" and "int")
-1 goldintel/events.py: [type-var] Value of type variable "_NumberT" of "median" cannot be "str | Any"
-1 goldintel/events.py: [union-attr] Item "int" of "str | int | Any | dict[Any, Any]" has no attribute "get"
-1 goldintel/events.py: [union-attr] Item "str" of "str | int | Any | dict[Any, Any]" has no attribute "get"
 1 goldintel/events.py: [var-annotated] Need type annotation for "skipped" (hint: "skipped: dict[<type>, <type>] = ...")
 1 goldintel/farming/engine.py: [arg-type] Argument "key" to "max" has incompatible type overloaded function; expected "Callable[[str], SupportsDunderLT[Any] | SupportsDunderGT[Any]]"
 1 goldintel/farming/engine.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "int"

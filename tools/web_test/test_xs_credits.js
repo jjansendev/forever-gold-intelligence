@@ -47,7 +47,8 @@ const noMarks = (el, where) => assert.strictEqual(el.querySelectorAll("[data-xs-
 // ── the helpers ──
 test("rateCell / xsMark: each kind's meaning; an own rate gets no mark; unknown stays n/a, never 0", () => {
   const c = app();
-  for (const [k, re] of [["house", /used because Gold Intel's own estimate is missing or poor/], ["prior", /blended into Gold Intel's own estimate/], ["flag", /5× or more away from TradeSkillMaster's region/]]) {
+  for (const [k, re] of [["house", /used because your own estimate was missing, no sale was seen, or its range was too wide/], ["prior", /blended into Gold Intel's own estimate/],
+    ["flag_house", /recorded sales at this house \(via Umbral Market\) are 5× or more away from its range\. No number was changed/], ["flag", /5× or more away from TradeSkillMaster's region/]]) {
     const el = mount(c, c.rateCell(12.34, { demand_external: k }, "Estimate."));
     assertMark(el, k, k);
     assert.ok(re.test(el.querySelector(".xs-mark").getAttribute("title")) && re.test(el.querySelector(".xs-mark").getAttribute("aria-label")), k);

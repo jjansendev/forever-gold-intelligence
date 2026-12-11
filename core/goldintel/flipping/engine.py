@@ -548,8 +548,10 @@ def _fill(o: FlipOpportunity, budget: float) -> tuple[int, int]:
 
 
 # ── alerts ─────────────────────────────────────────────────────────────────
-def check_alerts(repo: SQLiteRepository, history: HistoryService, now: int) -> list[dict]:
-    """Trigger alerts only on *live* prices; stale data never fires an alert."""
+def check_alerts(repo: SQLiteRepository, history: HistoryService, now: int, *, record: bool = True) -> list[dict]:
+    """Trigger alerts only on *live* prices; stale data never fires an alert. record=False: only read (no
+    last_triggered_at update): a page view must never write, because a write waits for every background writer
+    (0.26.0: the Trading Desk timed out behind imports). The alert workers record."""
     fired = []
     for al in repo.query("SELECT * FROM price_alert WHERE active=1"):
         pv = history.live_price(al["market_id"], al["item_key"], now)
@@ -571,8 +573,10 @@ def check_alerts(repo: SQLiteRepository, history: HistoryService, now: int) -> l
         else:
             continue
         if hit:
-            repo.conn.execute("UPDATE price_alert SET last_triggered_at=?, last_value=? WHERE alert_id=?",
-                              (now, value, al["alert_id"]))
+            if record:
+                repo.conn.execute("UPDATE price_alert SET last_triggered_at=?, last_value=? WHERE alert_id=?",
+                                  (now, value, al["alert_id"]))
             fired.append({**al, "value": value, "observed_at": pv.observed_at, "source": pv.source, **extra})
-    repo.commit()
+    if record:
+        repo.commit()
     return fired

@@ -31,11 +31,26 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 PREFIX = "prebuilt|"
-NAMES = frozenset({"flips", "search_items", "crafting", "cross_ah"})   # Services methods whose results are kept
+NAMES = frozenset({"flips", "search_items", "crafting", "cross_ah", "farming"})   # Services methods whose results are kept
 ENABLED = [True]                    # read kept results (only where the services memo is on: the running app)
 MAX_AGE_MS = 3_600_000              # = opportunities.STORE_MAX_AGE_MS
 SERVED = {"hits": 0, "misses": 0, "stale": 0}   # this process: kept results served / not current / stood in
 LOCAL = threading.local()           # LOCAL.off: this thread builds from the data (the pre-build itself)
+#                                     LOCAL.stand_ins: this thread may be served stale stand-ins (stand_ins())
+
+
+class stand_ins:
+    """`with stand_ins():` a page request that only DISPLAYS kept calls (Overview, Flipping, Crafting, Cross-AH) may be
+    served a result only newer data has overtaken, marked kept_stale, while the background rebuilds it. Never set
+    around anything that stores what it builds (a board, the pre-build): a stored build must rest on current data."""
+
+    def __enter__(self):
+        self._prev = getattr(LOCAL, "stand_ins", False)
+        LOCAL.stand_ins = True
+        return self
+
+    def __exit__(self, *exc) -> None:
+        LOCAL.stand_ins = self._prev
 
 # user_setting keys that are status, logs or UI state, never an input of a computed result: a change to them does not
 # make a kept result stale. Anything else (your strategy, fees, preferences, ...) is part of the stamp, so a key

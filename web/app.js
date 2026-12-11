@@ -4424,7 +4424,8 @@ function demandPill(m, units) {
     ? `No estimate: ${m.note || "not enough data"}.${m.units_listed ? ` ${m.units_listed} listed now` : ""}${m.typical_listed ? `, ~${m.typical_listed} typically` : ""}.`
     : `~${m.units_per_day} sold/day${m.lo80 != null ? ` (80% range ${m.lo80}–${m.hi80})` : ""}, trust: ${m.trust || "?"}. ${m.note || ""}${m.days_to_sell !== null ? ` Selling ${units} at ${pct(m.share ?? 0.25)}${m.share_basis && m.share_basis.source === "yours" ? " (your measured share)" : ""} of the low end: ~${m.days_to_sell} day(s).` : ""}${m.units_listed ? ` ${m.units_listed} listed now.` : ""}`;
   const k = m.units_per_day !== null ? m.demand_external : null;          // flipping/crossah.demand_marker
-  return h("span", { title: k ? XS_MARK[k][1] + " " + tip : tip }, h("span", { class: "pill " + cls }, m.level),
+  const cav = xsCaveats(m).map((x) => " " + x[2]).join("");                   // TSM recorded none, your own sales floor
+  return h("span", { title: (k ? XS_MARK[k][1] + " " + tip : tip) + cav }, h("span", { class: "pill " + cls }, m.level),
     m.units_per_day !== null ? h("span", { class: "muted" }, ` ${perDay(m.units_per_day)}/d${m.trust && m.trust !== "good" ? ` (${m.trust})` : ""}${m.days_to_sell !== null ? ` · ${m.days_to_sell}d` : ""}`) : null,
     xsMark(k));
 }
@@ -7874,7 +7875,8 @@ route("scorecard", "Signal Scorecard", async () => {
     scorecardRulesCard(),
     confCalCard(),
     undercutValidationCard(),
-    externalSalesCheckCard());
+    externalSalesCheckCard(),
+    fusionShadowCard());
 });
 
 // "Does confidence predict results?" (services/calibration.py, GET /api/confidence-calibration): High / Medium / Low rows
@@ -8532,6 +8534,8 @@ function mySalesCard(key) {
       d.linked ? h("div", { class: "sub" }, `Linked to Blizzard snapshots: ${d.linked.exact_ids} by auction id, ${d.linked.matched_from_history} matched from history (no id; unambiguous matches only). Sell-through and the average use every mail above, linked or not.`) : null,
       h("div", { class: "sub" }, "Your share of this house's sales (sizing, days to sell): ", shareText(d.share_basis, d.share, d.thresholds),
         d.estimate_per_day != null ? [" · estimated sales here ", rateCell(d.estimate_per_day, d, null, { lead: "~", unit: "/day" }), " (an estimate)"] : ""),
+      // the payload's top-level credits when TSM's figures shaped "estimated sales here" (visible links)
+      d.estimate_per_day != null ? xsCreditsOf(d, { lead: "Estimated sales here use figures from:" }) : null,
       h("p", { class: "note" }, d.note));
   }).catch((e) => body.replaceChildren(errorBox(e)));
   return card(["Your sales at this house (30 days)", info("From your auction mail at this house: like TSM's sale rate and average sale price. Your share = what you sold / the estimated sales here while you had it listed (from your auctions the addon recorded, 0.10.7+).")], body);
@@ -9498,9 +9502,26 @@ function undercutValidationCard() {
 // A list row's demand rate (market/demand.external_keys): `demand_external` says how TSM's figures shaped it.
 // [short meaning, the whole meaning] of each kind; the mark is "ext" with the meaning in its tooltip and accessible name.
 const XS_MARK = {
-  house: ["TSM's figure used", "External: this rate is TradeSkillMaster users' recorded sales at this house (via Umbral Market), used because Gold Intel's own estimate is missing or poor. Its 80% range is assumed (0.5× to 2×), not measured."],
+  house: ["TSM's figure used", "External: this rate is TradeSkillMaster users' recorded sales at this house (via Umbral Market), used because your own estimate was missing, no sale was seen, or its range was too wide. Its 80% range is assumed (0.5× to 2×), not measured."],
   prior: ["TSM blended in", "External: TradeSkillMaster users' recorded sales at this house (via Umbral Market) are blended into Gold Intel's own estimate as a weak prior."],
+  flag_house: ["disagrees with TSM house", "Gold Intel's own estimate, flagged: TradeSkillMaster users' recorded sales at this house (via Umbral Market) are 5× or more away from its range. No number was changed."],
   flag: ["disagrees with TSM region", "Gold Intel's own estimate, flagged: it is 5× or more away from TradeSkillMaster's region sold per day (a sample of TSM users' sales)."] };
+// Readable text of the external caveat codes that change no number on their own (market/demand.annotate): shown
+// wherever an estimate's caveats render (xsDemandBits, the Neutral ⇄ Faction demand pill). [chip, whole meaning].
+const XS_CAVEAT = {
+  external_none_recorded: ["TSM users recorded no sales", "TSM users recorded no sales: evidence only, not used as the rate"],
+  own_floor: ["raised to your own sales", "raised to your own recorded sales"] };
+// The XS_CAVEAT codes an estimate carries, as [code, chip, sentence] (the payload's own text after the meaning).
+function xsCaveats(d) {
+  const out = [];
+  for (const c of (d && d.caveats) || []) {
+    const code = typeof c === "string" ? c : c && c.code;
+    if (!XS_CAVEAT[code] || out.some((x) => x[0] === code)) continue;
+    const own = typeof c === "string" ? "" : oneLine(c.text || "");
+    out.push([code, XS_CAVEAT[code][0], XS_CAVEAT[code][1] + (own ? ` (${own})` : "") + "."]);
+  }
+  return out;
+}
 // The "ext" mark of a rate (null when the rate is Gold Intel's own and unflagged).
 function xsMark(kind) {
   const m = XS_MARK[kind];
@@ -9530,27 +9551,35 @@ function xsKindsOf(r) {
   return out;
 }
 // The kind of a full or brief demand estimate (item page, signals): its own demand_external, else read from its
-// method and external layer (market/demand.annotate): substitute → house, prior → prior, region gap → flag.
+// method and external layer (market/demand.external_kind): substitute → house, prior → prior, a 5×+ gap to TSM's
+// per-house figure → flag_house, a 5×+ gap to TSM's region figure → flag.
 function xsKindOfEstimate(e) {
   if (!e || typeof e !== "object") return null;
   if (XS_MARK[e.demand_external]) return e.demand_external;
   const eu = e.external_use || {};
-  return e.method === "external_house" || eu.mode === "substitute" ? "house" : eu.mode === "prior" ? "prior" : (e.external_check || {}).flag ? "flag" : null;
+  return e.method === "external_house" || eu.mode === "substitute" ? "house" : eu.mode === "prior" ? "prior"
+    : (e.external_house_check || {}).flag ? "flag_house" : (e.external_check || {}).flag ? "flag" : null;
 }
 // The provider credits as /api/external-sales/status states them, once read (null until then, or when it can't be
-// read): a keyed `credits` table ({umbral: {text, url}, tsm: {...}}) first, else each source's own `credit`, else a
-// `credits` list matched by its link. Only https links with a text are taken.
+// read). Exactly two keys are read: `credits` {umbral: {text, url}, tsm: {text, url}} (both providers, whatever is
+// on) and `credits_table` {sources: {umbral, tsm}, by_kind: {house, prior, flag_house, flag: [{text, url}]}}, the
+// kind → credits mapping (sources/external_read.KIND_SOURCE). (`credits_enabled`, the sources that are on, is not a
+// mapping and is not read here.) Only https links with a text are taken; a kind whose list has none is left out.
 let xsCreditTable = null, xsCreditLoad = null;
 function xsReadCreditTable(st) {
   if (!st || typeof st !== "object") return null;
-  const ok = (c) => c && typeof c === "object" && c.text && /^https:\/\//.test(String(c.url || "")) ? { text: String(c.text), url: String(c.url) } : null;
-  const t = st.credits, src = st.sources || {};
-  const list = Array.isArray(t) ? t : [];
-  const byUrl = (re) => ok(list.find((c) => c && re.test(String(c.url || ""))));
-  const out = {
-    umbral: ok(t && !Array.isArray(t) ? t.umbral : null) || ok((src.umbral || {}).credit) || byUrl(/umbralmarket\./),
-    tsm: ok(t && !Array.isArray(t) ? t.tsm : null) || ok((src.tsm || {}).credit) || byUrl(/tradeskillmaster\./) };
-  return out.umbral || out.tsm ? out : null;
+  const ok = (c) => c && typeof c === "object" && !Array.isArray(c) && c.text && /^https:\/\//.test(String(c.url || "")) ? { text: String(c.text), url: String(c.url) } : null;
+  const t = st.credits && typeof st.credits === "object" && !Array.isArray(st.credits) ? st.credits : {};
+  const ct = st.credits_table && typeof st.credits_table === "object" ? st.credits_table : {};
+  const srcs = ct.sources && typeof ct.sources === "object" ? ct.sources : {};
+  const bk = ct.by_kind && typeof ct.by_kind === "object" ? ct.by_kind : {};
+  const byKind = {};
+  for (const k of Object.keys(XS_MARK)) {
+    const list = (Array.isArray(bk[k]) ? bk[k] : []).map(ok).filter(Boolean);
+    if (list.length) byKind[k] = list;
+  }
+  const out = { umbral: ok(t.umbral) || ok(srcs.umbral), tsm: ok(t.tsm) || ok(srcs.tsm), byKind };
+  return out.umbral || out.tsm || Object.keys(byKind).length ? out : null;
 }
 function xsLoadCreditTable() {
   if (!xsCreditLoad) xsCreditLoad = api("/api/external-sales/status").then((st) => { xsCreditTable = xsReadCreditTable(st); return xsCreditTable; })
@@ -9558,16 +9587,24 @@ function xsLoadCreditTable() {
   return xsCreditLoad;
 }
 // THE credits of rows whose payload carries none (bare-array payloads such as /api/items, and pages whose payload has
-// no `credits`): from the rows' kinds. "house" / "prior" (Umbral's per-house figure, which is TSM's) → both credits;
-// "flag" (TSM's region figure) → TradeSkillMaster's only; no external row → []. Texts and links from the status
-// payload's table once read (xsLoadCreditTable), else these constants (docs/EXTERNAL_SALES.md "Credit shown").
+// no `credits`): from the rows' kinds. Once the status payload is read (xsLoadCreditTable), its `credits_table.by_kind`
+// says which credits each kind needs. Offline fallback (the status payload not read yet, or a kind it does not list):
+// "house" / "prior" / "flag_house" (Umbral's per-house figure, which is TSM's) → both credits; "flag" (TSM's region
+// figure) → TradeSkillMaster's only, with the texts of its keyed `credits`, else these constants (docs/EXTERNAL_SALES.md
+// "Credit shown"). No external row → []. Umbral's credit first, each link once.
 function xsCreditsForRows(rows) {
   const kinds = new Set((rows || []).flatMap(xsKindsOf));
   if (!kinds.size) return [];
-  const t = xsCreditTable || {};
+  const t = xsCreditTable || {}, bk = t.byKind || {};
   const umbral = t.umbral || { text: "Data by Umbral Market", url: "https://umbralmarket.com/forever" };
   const tsm = t.tsm || { text: "Pricing data from TradeSkillMaster", url: "https://tradeskillmaster.com" };
-  return kinds.has("house") || kinds.has("prior") ? [umbral, tsm] : [tsm];
+  const all = [];
+  for (const k of ["house", "prior", "flag_house", "flag"]) {
+    if (!kinds.has(k)) continue;
+    all.push(...(bk[k] || (k === "flag" ? [tsm] : [umbral, tsm])));
+  }
+  const seen = new Set(), out = all.filter((c) => !seen.has(c.url) && seen.add(c.url));
+  return out.sort((a, b) => (/umbralmarket\./.test(b.url) ? 1 : 0) - (/umbralmarket\./.test(a.url) ? 1 : 0));
 }
 // The credits under one table, only when one of ITS rows is external: the payload's own when it has them, else
 // xsCreditsForRows. Shown at once with what is known and redrawn when the status payload's texts arrive.
@@ -9610,11 +9647,13 @@ function xsDemandBits(d, opts = {}) {
   if (!d) return null;
   const cav = d.caveats || [];
   const cText = (code) => { const x = cav.find((y) => y && (typeof y === "string" ? y : y.code) === code); return x === undefined ? null : (typeof x === "string" ? "" : x.text || ""); };
-  const eu = d.external_use || {}, be = d.before_external, ec = d.external_check || {};
+  const eu = d.external_use || {}, be = d.before_external, ec = d.external_check || {}, hc = d.external_house_check || {};
   const house = d.method === "external_house" || eu.mode === "substitute" || cText("external_house") !== null;
   const prior = eu.mode === "prior" || cText("external_prior") !== null;
-  const disagrees = !!ec.flag || cText("external_disagrees") !== null;
-  if (!house && !prior && !disagrees) return null;
+  const disagrees = !!ec.flag || !!hc.flag || cText("external_disagrees") !== null;
+  const vsHouse = !!hc.flag && !ec.flag;           // the gap is to TSM's per-house figure (flag_house), not the region's
+  const extra = xsCaveats(d);                       // external_none_recorded, own_floor: no number of their own
+  if (!house && !prior && !disagrees && !extra.length) return null;
   const beText = be ? "Gold Intel's own estimate before it: " + (be.units_per_day == null ? "none"
     : `~${perDay(be.units_per_day)} a day` + (be.lo80 != null && be.hi80 != null ? ` (80% range ${perDay(be.lo80)}–${perDay(be.hi80)})` : "")) + `, ${be.label || "unrated"}` : null;
   // opts.words: the method in a sentence, no chip (the External sales card: the Demand card above already has the chip)
@@ -9622,9 +9661,11 @@ function xsDemandBits(d, opts = {}) {
     const said = [
       house ? `Method in use: ${XS_HOUSE_LABEL}. TSM users' recorded sales at this house (via Umbral Market) stand in for Gold Intel's own estimate; the 80% range is assumed (0.5× to 2× the figure), not measured.` : null,
       prior ? `Method in use: Gold Intel's own estimate, with TSM users' recorded sales at this house blended in as a weak prior${eu.weight != null ? ` (${pct(eu.weight, 1)} of the estimate)` : ""}.` : null,
-      disagrees ? `Gold Intel's own estimate is 5× or more away from TSM's region sold per day${ec.ratio != null ? ` (${ec.ratio}×)` : ""}.` : null].filter(Boolean);
+      disagrees ? (vsHouse ? `Gold Intel's own estimate is flagged: TSM users' recorded sales at this house are 5× or more away from its range${hc.ratio != null ? ` (${hc.ratio}×)` : ""}; no number was changed.`
+        : `Gold Intel's own estimate is 5× or more away from TSM's region sold per day${ec.ratio != null ? ` (${ec.ratio}×)` : ""}.`) : null,
+      ...extra.map((x) => x[2].replace(/^./, (c) => c.toUpperCase()))].filter(Boolean);
     return h("div", { class: "xs-demand", "data-xs-demand": "1" },
-      h("p", { class: "sub m-0", "data-xs-method-words": [house ? "external_house" : null, prior ? "external_prior" : null, disagrees ? "external_disagrees" : null].filter(Boolean).join(" ") }, said.join(" ")),
+      h("p", { class: "sub m-0", "data-xs-method-words": [house ? "external_house" : null, prior ? "external_prior" : null, disagrees ? "external_disagrees" : null, ...extra.map((x) => x[0])].filter(Boolean).join(" ") }, said.join(" ")),
       opts.before && beText && (house || prior) ? h("div", { class: "sub", "data-xs-before": "1" }, beText + ".") : null);
   }
   const chips = [
@@ -9632,8 +9673,10 @@ function xsDemandBits(d, opts = {}) {
       "The 80% range is assumed (0.5× to 2× the figure), not measured.", beText ? beText + "." : "Gold Intel had no estimate of its own."], "warn", { "data-xs-chip": "external_house" }) : null,
     prior ? whyChip("TSM prior blended in", [oneLine(cText("external_prior") || "blended with TSM users' recorded sales at this house as a weak prior") + ".",
       eu.weight != null ? `Its share of the estimate: ${pct(eu.weight, 1)}.` : null, beText ? beText + "." : null], "plain", { "data-xs-chip": "external_prior" }) : null,
-    disagrees ? whyChip("disagrees with TSM region" + (ec.ratio != null ? ` (${ec.ratio}×)` : ""), oneLine(cText("external_disagrees") || ec.text || "this estimate is 5× or more away from TSM's region sold per day"),
+    disagrees ? whyChip((vsHouse ? "disagrees with TSM house" : "disagrees with TSM region") + ((vsHouse ? hc.ratio : ec.ratio) != null ? ` (${vsHouse ? hc.ratio : ec.ratio}×)` : ""),
+      oneLine(cText("external_disagrees") || (vsHouse ? hc.text : ec.text) || (vsHouse ? "TSM users' recorded sales at this house are 5× or more away from this estimate's range" : "this estimate is 5× or more away from TSM's region sold per day")),
       "warn", { "data-xs-chip": "external_disagrees" }) : null,
+    ...extra.map(([code, chip, said]) => whyChip(chip, said, "plain", { "data-xs-chip": code })),
     opts.noEv ? null : evidenceTag("third_party")];
   const credits = (d.external && d.external.credits) || [];       // the payload's own (estimate / signals demand)
   return h("div", { class: "xs-demand", "data-xs-demand": "1" }, h("div", { class: "row wrap gap-6 ai-c" }, ...chips),
@@ -9865,6 +9908,123 @@ function externalSalesCheckCard() {
   return card(["Is the sales inference biased?", info("Gold Intel's own sales estimate (third-party figures off) against TSM users' recorded sales at this house (via Umbral Market), over the items that have both. A gap is a question about both numbers: TSM's figure is a sample of its users' sales, not every sale. A verdict needs 30 items.")], body);
 }
 
+// ── Scorecard: the sales-rate fusion filter in SHADOW mode (GET /api/demand/fused; services/fusion_shadow.py,
+// docs/SALES_FUSION.md). Beside the other model checks. A pure renderer of the payload: every number is the payload's
+// own (missing stays n/a, never 0), the evidence class is "estimate", and nothing here feeds any other number.
+// States: building (the background pre-build is making it; the card polls), error, empty (no demand rows),
+// insufficient (house biases not learned), stale (built from older data, or the newest snapshot is old), ready.
+const FZ_SOURCE = { inference: "listing inference", tsm_house: "TSM (house, via Umbral)", own_share: "your sales ÷ share", own_floor: "your sales (floor)",
+  shared_floor: "shared sales (floor)", certain: "certain sales (floor)", tsm_zero: "TSM recorded none", prior: "prior" };
+const FZ_LABEL_CLS = { good: "ok", rough: "warn", poor: "bad" };
+const FZ_MEANING = "Shadow: computed beside the current estimate for comparison only. No number Gold Intel uses (sizing, rankings, days to sell, the in-game file) reads it.";
+const fzLabel = (l, pre = "") => l ? h("span", { class: "pill " + (FZ_LABEL_CLS[l] || ""), "data-fz-label": l }, pre + l) : null;
+// a rate with its 80% range under it; n/a when the model gave none
+function fzRate(e, which) {
+  if (!e || e.units_per_day == null) return noData(which === "current" ? "The current model has no estimate from these rows" : "No fused estimate", "n/a");
+  // stacked (the figure, its range under it) so two rate columns fit a phone without scrolling sideways
+  return h("div", { class: "fz-rate", "data-fz-rate": which }, h("div", { class: "nowrap" }, perDay(e.units_per_day) + "/day"),
+    e.lo80 != null && e.hi80 != null ? h("div", { class: "sub m-0 nowrap fz-range" }, `80% ${perDay(e.lo80)}–${perDay(e.hi80)}`) : null);
+}
+// the top sources by their share of the evidence (weights), named in words
+const fzSources = (w) => Object.entries(w || {}).filter(([, v]) => v != null && v >= 0.005).sort((a, b) => b[1] - a[1]).slice(0, 3)
+  .map(([k, v]) => `${FZ_SOURCE[k] || String(k).replace(/_/g, " ")} ${pct(v)}`).join(" · ") || "n/a";
+// the constraints that bound the estimate (a floor it was raised to, or one that pushed the filter)
+function fzConstraints(cs) {
+  const b = (cs || []).filter((c) => c && (c.clamped || (c.binding_days || 0) > 0));
+  if (!b.length) return h("span", { class: "sub m-0" }, "none binding");
+  return b.map((c) => `${FZ_SOURCE[c.code] || String(c.code).replace(/_/g, " ")}${c.per_day != null ? ` ≥ ${perDay(c.per_day)}/day` : ""}${c.clamped ? " (raised to it)" : ""}${c.binding_days ? ` · ${c.binding_days} d binding` : ""}`).join("; ");
+}
+function fusionShadowView(d, retry) {
+  const when = (ms) => ms ? age(ms) : "unknown";
+  const meaning = h("p", { class: "note", "data-fz-meaning": "1" }, oneLine(d.meaning || FZ_MEANING));
+  if (d.status === "building") return h("div", { "data-fz-state": "building" },
+    loading("Building the fused estimates in the background (about 10 s on a big house). This card updates on its own."), meaning);
+  if (d.status === "error") return h("div", { "data-fz-state": "error" },
+    h("div", { class: "error", role: "alert" }, "The fusion run failed: " + oneLine(d.error || "unknown error") + ". No number changed: it is a shadow model."),
+    retry ? h("button", { type: "button", onclick: retry }, "Try again") : null, meaning);
+  if (d.status !== "ready") return h("div", { "data-fz-state": "unknown" }, emptyState("Unknown state: " + String(d.status || "none") + "."), meaning);
+  const items = d.items || [], hs = d.house || {}, sw = d.switch_rule || {}, sm = d.summary || {};
+  const inf = hs.inf || {}, tsm = hs.tsm || {}, both = (hs.n_with_inference_and_tsm || 0) > 0;
+  const learned = !!inf.learned || !!tsm.learned;
+  const stay = sw.verdict !== "switch_allowed";
+  const head = h("div", { class: "row wrap gap-8 ai-c mb-8" },
+    whyChip("shadow", FZ_MEANING, "plain", { "data-fz-shadow": "1" }), evidenceTag("estimate"),
+    whyChip(stay ? "stay in shadow" : "switch allowed", (sw.reasons || []).join(" ") || sw.rule || "", stay ? "plain" : "warn", { "data-fz-verdict": sw.verdict || "stay_shadow" }),
+    h("span", { class: "sub m-0" }, `${d.items_total ?? items.length} item(s), last ${d.days} days · built ${when(d.built_at)}${d.house_area ? " · " + d.house_area : ""}`));
+  const states = [
+    d.stale ? staleState(`Built ${when(d.built_at)} from older data${d.rebuilding ? "; a rebuild is running in the background" : ""}.`) : null,
+    d.data_stale ? staleState(`The newest snapshot behind these estimates was taken ${when(d.data_as_of)}.`) : null,
+    d.stale && d.error ? h("div", { class: "error", role: "alert" }, "The last rebuild failed: " + oneLine(d.error) + ". Showing the previous run.") : null];
+  if (!items.length) return h("div", { "data-fz-state": "empty" }, head, ...states,
+    emptyState("No demand rows.", `Fusion needs paired Blizzard snapshots of this house (demand rows) in the last ${d.days} days. Import or sync snapshots a few hours apart.`), meaning);
+  const sentence = (key, b) => h("li", { "data-fz-bias": key }, h("span", { class: "pill " + (b.learned ? "ok" : "warn"), "data-fz-learned": b.learned ? "1" : "0" }, b.learned ? "learned" : "not learned"), " ", oneLine(b.text || "no estimate") + ".");
+  const house = h("ul", { class: "note-list fz-house", "aria-label": "House biases" },
+    inf.text ? sentence("inf", inf) : null,
+    d.tsm_used || both ? sentence("tsm", tsm) : h("li", { "data-fz-bias": "tsm" }, h("span", { class: "pill", "data-fz-learned": "na" }, "no data"), " TSM: no per-house figures in this run, so TSM's share of sales here is not estimated."),
+    both && hs.inf_over_tsm ? sentence("inf_over_tsm", hs.inf_over_tsm) : null);
+  const notesAll = items.map((it) => ((it.fused || {}).notes || []).join(" "));
+  const sharedNote = notesAll.length && notesAll.every((n) => n === notesAll[0]) ? notesAll[0] : null;
+  const cols = [
+    { key: "item_key", label: "Item", clip: true, fixed: true, sortVal: (r) => r.name || r.item_key, render: (r) => itemLink(r.item_key, r.name || null) },
+    { key: "current", label: "Current", num: true, tip: "The current model (Gamma-Poisson on the listing inference) on the same rows: units a day and its 80% range", sortVal: (r) => (r.current || {}).units_per_day ?? -1,
+      render: (r) => h("div", {}, fzRate(r.current, "current"), r.current ? h("div", { class: "sub m-0" }, fzLabel(r.current.label)) : null) },
+    { key: "fused", label: "Fused", num: true, tip: "The fusion filter: units a day, its 80% range, the label of the level and (rank) of the ranking against other items here", sortVal: (r) => (r.fused || {}).units_per_day ?? -1,
+      render: (r) => h("div", {}, fzRate(r.fused, "fused"), h("div", { class: "sub m-0" }, fzLabel((r.fused || {}).label)),
+        (r.fused || {}).label_ranking ? h("div", { class: "sub m-0" }, fzLabel(r.fused.label_ranking, "rank ")) : null) },
+    { key: "ratio", label: "Fused ÷ current", num: true, prio: 3, sortVal: (r) => r.current && r.current.units_per_day ? (r.fused || {}).units_per_day / r.current.units_per_day : null,
+      render: (r) => r.current && r.current.units_per_day && (r.fused || {}).units_per_day != null ? (r.fused.units_per_day / r.current.units_per_day).toFixed(2) + "×" : noData("No current estimate to compare", "n/a") },
+    { key: "weights", label: "Top sources", wrap: true, prio: 2, tip: "Each source's share of the evidence behind the fused number", sortVal: (r) => ((r.fused || {}).weights || {}).inference ?? -1, render: (r) => fzSources((r.fused || {}).weights) },
+    { key: "constraints", label: "Binding constraints", wrap: true, prio: 3, sortVal: (r) => ((r.fused || {}).constraints || []).length, render: (r) => fzConstraints((r.fused || {}).constraints) }];
+  if (!sharedNote) cols.push({ key: "notes", label: "Notes", wrap: true, prio: 3, render: (r) => ((r.fused || {}).notes || []).join(" ") || "" });
+  return h("div", { "data-fz-state": learned ? (d.stale || d.data_stale ? "stale" : "ready") : "insufficient" }, head, ...states, meaning,
+    learned ? null : h("p", { class: "note warn", "data-fz-insufficient": "1" }, h("b", {}, "Insufficient: "),
+      "biases not learned: no own sales with a known share. The level rests on the priors, so the fused ranges stay wide; the ranking label can still be useful."),
+    h("h4", { class: "mb-4" }, "What the filter learned about this house"), house,
+    sm.median_fused_over_current != null ? h("p", { class: "sub", "data-fz-summary": "1" }, `Median fused ÷ current ${(+sm.median_fused_over_current).toFixed(2)}×; ${sm.current_inside_fused80 == null ? "n/a" : pct(sm.current_inside_fused80)} of the current estimates fall inside the fused 80% range.`) : null,
+    sm.honesty ? h("p", { class: "sub", "data-fz-honesty": "1" }, oneLine(sm.honesty) + ".") : null,
+    // a note every row shares is said once (not when it only repeats the Insufficient line above)
+    sharedNote && !(!learned && /^biases not learned/.test(sharedNote)) ? h("p", { class: "sub", "data-fz-shared-note": "1" }, "Every row: " + sharedNote.replace(/\.$/, "") + ".") : null,
+    table(cols, items, { id: "fz-items", label: "Current against fused sales a day", sort: { key: "fused", asc: false }, credits: d.tsm_used ? d.credits : null,
+      total: d.items_total, limit: 200 }),
+    d.tsm_used ? xsCredits(d.credits, { lead: "TSM figures used in the fusion:" }) : null,
+    h("details", { "data-fz-switch": "1" }, h("summary", {}, `Switch rule: ${stay ? "stay in shadow" : "switch allowed"}`),
+      (sw.reasons || []).length ? h("ul", { class: "note-list" }, sw.reasons.map((r) => h("li", {}, oneLine(r)))) : null,
+      h("p", { class: "note" }, "The fused model may replace the current one only when: " + String(sw.rule || "it does better on held-out weeks of your own sales").replace(/\.$/, "") + ".")));
+}
+function fusionShadowCard() {
+  const body = h("div", {}, loading("Loading the sales-rate fusion…"));
+  const req = () => api("/api/demand/fused?" + mq("&days=14&limit=200"));
+  const show = (d) => body.replaceChildren(fusionShadowView(d, load));
+  async function load() {
+    body.replaceChildren(loading("Loading the sales-rate fusion…"));
+    let d;
+    try { d = await req(); } catch (e) { body.replaceChildren(...retryBox(e, load)); return; }
+    show(d);
+    if (d.status === "building" || (d.status === "ready" && d.rebuilding)) pollWhile(body, req, show, (x) => x.status === "building" || (x.status === "ready" && x.rebuilding), 4000);
+  }
+  load();
+  return card(["Sales-rate fusion (shadow)", info("A second model of units sold a day: one filter that weighs the listing inference, TSM's per-house figures, your own sales and the shared sales by how noisy each is, and learns each source's bias at this house. It runs in shadow: shown here next to the current estimate, never used for any number. Details: docs/SALES_FUSION.md.")], body);
+}
+
+// ── Settings → Sync & sharing: the shadow fusion's opt-in key on the item payloads (demand.fusion_shadow) ──
+function fusionShadowSettingsCard(settings) {
+  const msg = h("span", { class: "note", role: "status", "data-fz-msg": "1" });
+  const box = h("input", { type: "checkbox", checked: (settings || {})["demand.fusion_shadow"] === true, "data-fz-toggle": "1", "aria-describedby": "fz-what" });
+  box.addEventListener("change", () => {
+    msg.textContent = "Saving…";
+    const want = box.checked;
+    saveControl(() => post("/api/settings", { "demand.fusion_shadow": want }), { what: "sales-rate fusion (shadow)",
+      ok: (x) => { box.checked = (x || {})["demand.fusion_shadow"] === true; msg.textContent = "Saved."; },
+      set: (v) => { box.checked = v === true; msg.textContent = "Not saved."; }, prev: !want,
+      reload: async () => (await api("/api/settings"))["demand.fusion_shadow"] });
+  });
+  return card(["Sales-rate fusion (shadow)", info("An experimental second model of units sold a day (docs/SALES_FUSION.md). It changes no number whatever this setting says.")],
+    h("label", { class: "row gap-6 ai-c" }, box, h("b", {}, "Add the shadow fused estimate to item data")),
+    h("p", { class: "note", id: "fz-what" }, "Off by default. On: the item page's and the item signals' demand data (API) also carry a separate ", h("code", {}, "fused"),
+      " estimate. Sizing, rankings, days to sell and the in-game file never read it. The comparison itself is always on the ", h("a", { href: "#/scorecard" }, "Signal Scorecard"), "."),
+    msg);
+}
+
 async function settingsView(group) {
   const [st, settings] = await Promise.all([api("/api/status"), api("/api/settings")]);
   const ruleset = h("select", {}, ["pvp", "normal", "rp", "rppvp"].map((r) => h("option", { value: r, selected: r === (settings.ruleset || "pvp") }, r)));
@@ -9915,7 +10075,7 @@ async function settingsView(group) {
       card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); tmsg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save"), tmsg),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),
     ],
-    "settingssync": () => [addonDataCard(), hubCard(), sharedSalesCard(), externalSalesSettingsCard(), ownSyncCard(), houseCard(st)],
+    "settingssync": () => [addonDataCard(), hubCard(), sharedSalesCard(), externalSalesSettingsCard(), fusionShadowSettingsCard(settings), ownSyncCard(), houseCard(st)],
     "settingskeys": () => [keysCard(), notifyCard(), remoteCard(), streamerCard(), aiCard(settings)],
     "settingscosts": () => [userCostsCard(settings), deRatesCard(settings), calibrationCard()],
     "settingsmaint": () => [

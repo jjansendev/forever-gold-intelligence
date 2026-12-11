@@ -168,7 +168,7 @@ class OverviewMixin(ServicesPart):
                      "profession_performance": []}
         if not market_id:
             return res
-        res["alerts"] = check_alerts(self.repo, self.h, self.clock())
+        res["alerts"] = check_alerts(self.repo, self.h, self.clock(), record=False)   # a page view never writes
         an = self.names({a["item_key"] for a in res["alerts"]})
         for a in res["alerts"]:
             a["name"] = an.get(a["item_key"])

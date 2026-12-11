@@ -47,7 +47,8 @@ def specs(svc, market_id: str) -> list[tuple[str, dict]]:
            ("search_items", bound_args("search_items", market_id, limit=200)),      # Overview's movers
            ("search_items", bound_args("search_items", market_id, limit=300)),      # the briefing
            ("crafting", bound_args("crafting", market_id)),
-           ("cross_ah", bound_args("cross_ah", market_id))]
+           ("cross_ah", bound_args("cross_ah", market_id)),
+           ("farming", bound_args("farming", market_id))]                         # Overview's best farm
     st = saved_strategy(svc.repo)
     if st != "balanced":
         out.insert(1, ("flips", bound_args("flips", market_id, st)))              # the board's and the briefing's
@@ -116,9 +117,12 @@ def due(svc, *, refresh_expired: bool = True, now: int | None = None) -> list[st
     return [m for m in markets(svc, now) if _todo(state(svc, m, now), refresh_expired)]
 
 
-def run(svc, market_ids: list[str] | None = None, *, refresh_expired: bool = True, now: int | None = None) -> dict:
+def run(svc, market_ids: list[str] | None = None, *, refresh_expired: bool = True, now: int | None = None,
+        fusion: list[tuple[str, int]] | None = None) -> dict:
     """Build and keep what is not current for each house (all of `markets()` when none are given). One run at a time:
-    a second caller gets {"busy": True} at once. Returns a report: per house, what was built and how long it took."""
+    a second caller gets {"busy": True} at once. Returns a report: per house, what was built and how long it took.
+    `fusion`: (market, days) of the sales-rate fusion SHADOW runs to build and keep too (services/fusion_shadow.py;
+    report["fusion"]); they change no live number."""
     if not _RUN_LOCK.acquire(blocking=False):
         return {"busy": True}
     from .. import writer
@@ -147,6 +151,9 @@ def run(svc, market_ids: list[str] | None = None, *, refresh_expired: bool = Tru
                                      build_id=build_id):
                         kept.append(name)
             report["houses"][m] = {"build_id": build_id, "kept": kept, "s": round(time.monotonic() - t0, 2)}
+        if fusion:
+            from ..services import fusion_shadow
+            report["fusion"] = fusion_shadow.build_many(svc.repo, [(m, int(d)) for m, d in fusion], now)
     finally:
         prebuilt.LOCAL.off = False
         _RUN_LOCK.release()
@@ -156,13 +163,15 @@ def run(svc, market_ids: list[str] | None = None, *, refresh_expired: bool = Tru
 
 
 def run_child(db_path: str, market_ids: list[str], *, refresh_expired: bool = True,
-              timeout_s: float = CHILD_TIMEOUT_S) -> dict:
+              timeout_s: float = CHILD_TIMEOUT_S, fusion: list[tuple[str, int]] | None = None) -> dict:
     """run() in a separate Python process at a lower CPU priority (as api/warmproc.py builds pages): the server keeps
-    its interpreter lock. Waits for it (the warmer runs one at a time)."""
+    its interpreter lock. Waits for it (the warmer runs one at a time). With no house but fusion runs, only those."""
     core = str(Path(__file__).resolve().parents[2])
     env = {**os.environ, "PYTHONPATH": core + os.pathsep + os.environ.get("PYTHONPATH", "")}
     args = [sys.executable, "-c", "import sys; from goldintel.workers.prebuild import main; main(sys.argv[1:])",
-            db_path, *(["--expired"] if refresh_expired else []), *market_ids]
+            db_path, *(["--expired"] if refresh_expired else []),
+            *(["--no-houses"] if fusion and not market_ids else []),
+            *[f"--fusion={m}@{int(d)}" for m, d in (fusion or [])], *market_ids]
     p = subprocess.run(args, capture_output=True, timeout=timeout_s, cwd=core, env=env,
                        preexec_fn=(lambda: os.nice(10)) if os.name == "posix" else None)
     if p.returncode != 0:
@@ -175,16 +184,18 @@ def run_child(db_path: str, market_ids: list[str], *, refresh_expired: bool = Tr
 
 
 def main(argv: list[str]) -> None:
-    """The child: python -c '...main(sys.argv[1:])' <db> [--expired] [house ...]. Prints its report as one JSON line."""
+    """The child: python -c '...main(sys.argv[1:])' <db> [--expired] [--no-houses] [--fusion=<market>@<days> ...]
+    [house ...]. Prints its report as one JSON line."""
     from .. import services
     from ..db.repository import SQLiteRepository
     services.MEMO_ENABLED[0] = True              # the board's build and the kept calls share one Flipping build
     db, rest = argv[0], argv[1:]
     expired = "--expired" in rest
-    houses = [x for x in rest if x != "--expired"] or None
+    fusion = [(x[9:].rpartition("@")[0], int(x[9:].rpartition("@")[2])) for x in rest if x.startswith("--fusion=")]
+    houses = [x for x in rest if not x.startswith("--")] or ([] if "--no-houses" in rest else None)
     repo = SQLiteRepository(db)
     try:
-        out = run(services.Services(repo), houses, refresh_expired=expired)
+        out = run(services.Services(repo), houses, refresh_expired=expired, fusion=fusion or None)
     finally:
         repo.close()
     sys.stdout.write(json.dumps(out, default=str) + "\n")

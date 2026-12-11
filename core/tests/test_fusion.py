@@ -215,9 +215,12 @@ def test_shadow_run_reads_a_database_and_reports_sensors():
 
 
 def test_fusion_changes_no_live_number():
-    """Shadow: nothing in the app imports the fusion module (the lead wires it read-only, behind its own key)."""
+    """Shadow: only the shadow wiring (services/fusion_shadow.py: the Scorecard route and the opt-in `fused` key)
+    imports the fusion module; no calculation does. tests/test_fusion_shadow.py checks every live number is the
+    same with it on."""
     pkg = ROOT / "core" / "goldintel"
     import re
     pat = re.compile(r"(from\s+[.\w]*\s+import\s+[^\n]*\bfusion\b|from\s+[.\w]*\bfusion\b|import\s+[.\w]*\bfusion\b)")
-    users = [p for p in pkg.rglob("*.py") if p.name != "fusion.py" and pat.search(p.read_text(encoding="utf-8"))]
-    assert users == []
+    users = [p.relative_to(pkg).as_posix() for p in pkg.rglob("*.py")
+             if p.name != "fusion.py" and pat.search(p.read_text(encoding="utf-8"))]
+    assert users == ["services/fusion_shadow.py"]
