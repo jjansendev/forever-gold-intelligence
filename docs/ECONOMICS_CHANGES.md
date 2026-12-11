@@ -7,24 +7,49 @@ no request is made, no table is read, every number, label and ranking is what it
 tests run with the sources off; `test_default_off_makes_no_request_and_changes_no_number`). With a source on and
 `demand.external` not off (its default), these change, all labelled (docs/EXTERNAL_SALES.md):
 
-- **Demand, own estimate missing or poor, per-house figure present:** the rate becomes TSM's per-house sold per day
-  (`method` `external_house`, label poor, assumed 0.5x-2x range, never below the sales seen for certain). Before /
-  after (synthetic): 2 h of snapshots, 4.0 a day (0.6-21.1), sizing 0.6 → 3.0 a day (1.5-6.0), sizing 1.5. An item
-  with no snapshot pair now has an estimate (2.0 a day, 1.0-4.0) where it had none: such items can now appear in
-  lists that need a sales rate, with the poor label and the `external_house` caveat.
-- **Demand, own estimate good or rough:** TSM's per-house figure is a weak prior worth 6 h of snapshots. A week of
-  hourly snapshots: 19.8 (17.2-22.6) → 19.1 (16.6-21.8) against a figure of 6; 14 h of snapshots: 17.6 (11.2-26.8) →
-  13.1 (8.4-19.8) against 2. Labels do not change. Sizing, days to sell, sell-through and the profit a day built on
-  them move with the new low end / middle.
-- **Region figures** change no number: an estimate 5x or more away from TSM's region sold per day gets the caveat
-  `external_disagrees`.
+- **Demand, per-house figure present** (rules as revised by the 0.26.0 independent review; docs/EXTERNAL_SALES.md
+  "How the figures enter the numbers"):
+  - a figure under 0.05 a day ("TSM users recorded no sales") is evidence only: no number changes, caveat
+    `external_none_recorded`; an item with no own estimate stays unknown. Before the review (synthetic): 2 h of
+    snapshots, 4.0 a day (0.6-21.1) → 0.0 a day (0-0); an item with no snapshot pair → 0.0 a day, sell-through 0.
+    Now: 4.0 (0.6-21.1) unchanged; the other stays unknown.
+  - own range and figure 5x or more apart: flagged (`external_disagrees`, marker `flag_house`), never overridden.
+    A week of 8-hourly snapshots measuring 48.2 a day (42.5-54.6), labelled poor for its spacing, against a figure of
+    2.0: before the review 2.0 a day; now 48.2 unchanged and flagged. 21 h of hourly snapshots with no sale against
+    12.0: before 3.6 a day (1.3-6.3) still marked prior-only; now unchanged (no sale seen) and flagged.
+  - own estimate missing, prior-only, or with a sampling range ratio above 3: the figure is the rate (`method`
+    `external_house`, label poor, assumed 0.5x-2x range, never below the sales seen for certain). 2 h of snapshots,
+    4.0 a day (0.6-21.1, ratio 25.3), sizing 0.6 → 3.0 a day (1.5-6.0), sizing 1.5. An item with no snapshot pair now
+    has an estimate (2.0 a day, 1.0-4.0) where it had none: such items can now appear in lists that need a sales
+    rate, with the poor label and the `external_house` caveat. A prior-only estimate the figure does not contradict
+    (21 h, no sale, upper guide 0.3, figure 0.6) → 0.6 a day (0.3-1.2), prior-only cleared, "no sale seen in 21 h".
+  - otherwise (a measured estimate with a usable range, any label): a weak prior worth 6 h of snapshots. A week of
+    hourly snapshots: 19.8 (17.2-22.6) → 19.1 (16.6-21.8) against a figure of 6; 14 h of hourly snapshots: 14.8
+    (8.8-23.2) → 10.9 (6.6-17.0) against 2; the 8-hourly week: 48.2 (42.5-54.6) → 47.4 (42.0-53.4) against 40 (before
+    the review: replaced by 40). Labels do not change; the range ratio (and the `wide_range` caveat) stay Gold
+    Intel's own. Sizing, days to sell, sell-through and the profit a day built on them move with the new low end /
+    middle.
+  - every estimate the figure changed is floored at your own sold units a day at that house (sale mails over the
+    14-day window, `own_floor`): 2 h of snapshots with 70 sold by you in the last 7 days and a figure of 3.0 → 5.0 a
+    day (5.0-6.0), sizing 5.0 (before the review: 3.0, sizing 1.5).
+- **Region figures** change no number: an own estimate 5x or more away from TSM's region sold per day gets the caveat
+  `external_disagrees`. A substituted estimate is no longer compared with the region figure.
 - **Sell-through / expected deposit cost:** where demand is unknown (no formula possible) and you have under 10 own
   auctions of the item with an outcome, TSM's region sale rate is the chance to sell per listing (`external_region`):
   "not estimated" → e.g. p 0.5, 87.5% sold over 3 listings. Next to a formula result it is only attached
   (`p_external`). Your own measured sell-through always wins.
-- Your own measured sales stay authoritative (the shared-sales floor is applied after the external layer).
-- Not changed: the impact model's fast ranking (`rates_market`), the in-game data file (Gold Intel's own estimates
-  only), prices and market values.
+- Your own measured sales stay authoritative (the own-sales floor inside the layer; the shared-sales floor after it).
+- **Not changed:** the impact model's fast ranking (`rates_market`), prices and market values, and the **in-game data
+  file**: it is now built entirely with the figures off (`external_read.own_only`), so its rates, days, sell-through,
+  "no demand evidence" marks and Home-list rankings are Gold Intel's own even with a source on (before the review the
+  in-game intel / deals / crafting rates and the Home list could reflect the figures).
+- **Bias check:** the zero cases are counted (`zeros`) and a smoothed ratio (own + 0.1) / (external + 0.1) keeps them;
+  the verdict rests on it (`ratio_basis`).
+- **Credits:** advisor answers carry top-level `credits`; the item payload carries them when its "At every house"
+  rows or its own estimate were shaped by the figures; so do swing trades, content-event plans and playbooks, guide
+  checks, inventory health, shuffles (sell lines and route nodes) and My sales' "estimated sales here", with the row
+  marker; `/api/external-sales/status` serves the keyed `credits` {umbral, tsm} (and `credits_table` per marker kind,
+  incl. the new `flag_house`) for the bare-list item search. No number changes from these markers.
 
 # 0.25.0
 

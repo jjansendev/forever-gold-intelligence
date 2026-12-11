@@ -35,7 +35,7 @@ TSM_CREDITS = [CREDITS["tsm"]]
 def _force(monkeypatch, kind: str = "house") -> None:
     """Every estimate with a rate gets the external layer's marks (SYNTHETIC figures: twice the own rate, so no
     row drops out of a list for a lower low end)."""
-    def fake(repo, market_id, est, today, now, missing):
+    def fake(repo, market_id, est, today, now, missing, days=14):
         for d in est.values():
             if not d or d.get("units_per_day") is None:
                 continue
@@ -341,3 +341,61 @@ def test_item_view_briefs_carry_their_caveats(monkeypatch):
     assert {c["code"] for c in own["caveats"]} >= {"includes_cancels"}
     assert used["demand_external"] == "house" and used["caveats"][0]["code"] == "external_house"
     assert all(set(c) == {"code", "text"} for c in own["caveats"] + used["caveats"])
+
+
+# ── 0.26.0 review follow-up: the other payloads that show a demand rate ─────────────────────────────────────────────
+def _kinds(o) -> list:
+    out: list = []
+
+    def w(x):
+        if isinstance(x, dict):
+            if x.get("demand_external"):
+                out.append(x["demand_external"])
+            for v in x.values():
+                w(v)
+        elif isinstance(x, list):
+            for v in x:
+                w(v)
+    w(o)
+    return out
+
+
+def test_shuffles_mark_sells_and_route_nodes(sample, monkeypatch):
+    plain = sample().shuffles(HORDE)
+    assert plain["shuffles"] and not _kinds(plain) and "credits" not in plain
+    _force(monkeypatch, "house")
+    d = sample().shuffles(HORDE)
+    assert any(x.get("demand_external") == "house" for f in d["shuffles"] for x in f["sells"])
+    assert any(_kinds(f["route"]) for f in d["shuffles"]) and d["credits"] == UMBRAL_CREDITS
+
+
+def test_content_event_plan_rows(sample, monkeypatch):
+    from goldintel import events
+    plain = events.plan(sample(), HORDE, 3)
+    assert plain["items"] and not _kinds(plain) and "credits" not in plain
+    _force(monkeypatch, "prior")
+    p = events.plan(sample(), HORDE, 3)
+    assert all(r.get("demand_external") == "prior" for r in p["items"] if r.get("demand_per_day"))
+    assert p["credits"] == UMBRAL_CREDITS
+
+
+def test_my_sales_estimate_here(sample, monkeypatch):
+    from goldintel.market.calibration import item_sales
+    svc = sample()
+    plain = item_sales(svc.repo, HORDE, "9000006", svc.clock())
+    assert "demand_external" not in plain and "credits" not in plain
+    _force(monkeypatch, "house")
+    svc = sample()
+    d = item_sales(svc.repo, HORDE, "9000006", svc.clock())
+    assert d["demand_external"] == "house" and d["credits"] == UMBRAL_CREDITS
+
+
+def test_swing_inventory_guides_playbook_carry_the_marker():
+    """These need a forecast history, stock, guides or playbook items the sample has none of: their rows take the
+    marker from the same estimate the rate comes from (external_keys) and the payload its credits (add_credits)."""
+    for rel, marks in (("core/goldintel/services/flips.py", ("**_xs_keys(a.demand)", "add_credits({\"horizon_days\"")),
+                       ("core/goldintel/inventory_health.py", ("**external_keys(d)", "return add_credits({")),
+                       ("core/goldintel/services/guides.py", ("**(_xs(a.demand) if a else {})", "add_credits(out, items")),
+                       ("core/goldintel/eventplaybook.py", ("r.update(external_keys(a.demand))", "add_credits(base, rows)"))):
+        src = (ROOT / rel).read_text(encoding="utf-8")
+        assert all(m in src for m in marks), rel

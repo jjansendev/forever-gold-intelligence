@@ -31,7 +31,8 @@ class SettingsMixin(ServicesPart):
         return last["t"] if last else None
 
     def page_fingerprint(self) -> dict | None:
-        """What the API's page cache keys on: new batches, rollups, gold, farming, recipes, trainers."""
+        """What the API's page cache keys on: new batches, rollups, gold, farming, recipes, trainers, and the stamp
+        of the last third-party sales import (sources/external_read.STAMP), also when another process imported."""
         return self.repo.one("""SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b,
                                  (SELECT value FROM user_setting WHERE key='rollup_version') p,
                                  (SELECT IFNULL(MAX(tx_id),0) FROM gold_transaction) t,
@@ -39,7 +40,8 @@ class SettingsMixin(ServicesPart):
                                  (SELECT COUNT(*) FROM recipe) r,
                                  (SELECT IFNULL(MAX(observed_at),0) FROM gold_snapshot) g,
                                  (SELECT value FROM user_setting WHERE key='hub.recipes_sha') k,
-                                 (SELECT IFNULL(MAX(observed_at),0) FROM trainer_service) tr""")
+                                 (SELECT IFNULL(MAX(observed_at),0) FROM trainer_service) tr,
+                                 (SELECT value FROM user_setting WHERE key='external_sales.stamp') xs""")
 
     def version_counters(self) -> dict | None:
         """The cheap counters /api/version derives the dashboard's `game` and `market` fingerprints from."""

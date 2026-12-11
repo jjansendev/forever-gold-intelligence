@@ -57,7 +57,7 @@ from .grounding import (  # noqa: F401 - the advisor's public names (tests, api/
 )
 from .model import ModelTurn, ToolsUnsupported
 from .prefs import load_prefs
-from .router import compose, find_names, plan
+from .router import answer_credits, compose, find_names, plan
 from .tools import PROFILES, Tool, ToolInputError, build_tools, credit_external, sanitize, validate_args  # noqa: F401
 
 
@@ -176,8 +176,19 @@ class Advisor:
         user_write(self.svc.repo, write, what="advisor message", lock=self.write_lock)
 
     def history(self, conv: str) -> list[dict]:
-        return self.svc.repo.query("SELECT role, content, tool_json, created_at FROM advisor_message "
+        """The conversation's messages; an assistant answer that quoted third-party sales figures carries its provider
+        `credits` [{text, url}] (kept with the message), as the live answer does (0.26.0 review H6)."""
+        rows = self.svc.repo.query("SELECT role, content, tool_json, created_at FROM advisor_message "
                                    "WHERE conversation_id=? ORDER BY msg_id", (conv,))
+        for r in rows:
+            if r.get("role") == "assistant" and r.get("tool_json"):
+                try:
+                    cr = (json.loads(r["tool_json"]) or {}).get("credits")
+                except (ValueError, TypeError, AttributeError):
+                    cr = None
+                if isinstance(cr, list) and cr:
+                    r["credits"] = cr
+        return rows
 
     def last_working_set(self, conv: str) -> dict | None:
         """The previous answer's working set in this conversation (workset.py), or None."""
@@ -277,14 +288,21 @@ class Advisor:
                    "tool_failures": sum(1 for r in results if isinstance(r, dict) and r.get("error")),
                    "tokens": usage or None, "grounding_removed": removed, "unverified": len(unverified),
                    "evidence_relabelled": relabelled, "untrusted_text_removed": injected, "streamed": streamed}
-        self._save(conv, "assistant", text, {"tool_calls": calls_made, "unverified": unverified,
-                                             "removed_suggestions": removed, "recs": recs, "metrics": metrics,
-                                             "working_set": new_ws})
+        # the provider credits of the third-party sales figures the tools returned (rule-based and model answers
+        # alike): payload, not model text, so grounding repair can never drop them (0.26.0 review H6)
+        credits = answer_credits(results)
+        meta = {"tool_calls": calls_made, "unverified": unverified, "removed_suggestions": removed, "recs": recs,
+                "metrics": metrics, "working_set": new_ws}
+        if credits:
+            meta["credits"] = credits
+        self._save(conv, "assistant", text, meta)
         out = {"conversation_id": conv, "answer": text, "mode": mode, "tool_calls": calls_made,
                "grounding": {"checked": True, "unverified": unverified, "removed_suggestions": removed,
                              "repaired": repaired, "evidence_relabelled": relabelled,
                              "untrusted_text_removed": injected},
                "recommendations": recs, "metrics": metrics}
+        if credits:
+            out["credits"] = credits
         progress("done", {"result": out})
         return out
 

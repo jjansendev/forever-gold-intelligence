@@ -84,6 +84,18 @@ def classify(repo, item_ids: list[int], wanted: set[str]) -> dict[int, str]:
     return out
 
 
+def _xk(d) -> dict:
+    """demand_method / demand_external of a row whose demand rate TSM's figures shaped ({} otherwise)."""
+    from .market.demand import external_keys
+    return external_keys(d)
+
+
+def _credited(payload: dict) -> dict:
+    """Top-level provider credits when some item row's rate was shaped by third-party figures (docs/EXTERNAL_SALES.md)."""
+    from .market.demand import add_credits
+    return add_credits(payload, payload.get("items"))
+
+
 def walk(listings, units: int) -> tuple[int, int]:
     """(units bought, cost) taking the cheapest listings first."""
     got = cost = 0
@@ -134,7 +146,7 @@ def plan(svc, market_id: str, event_id: int, rise: float = 0.2, stock_days: floa
         a = analyse_item(repo, svc.h, market_id, k, now, names.get(k))
         row = {"item_id": iid, "name": a.name, "category": cat, "market_value": a.market_value if a.live else None,
                "median_30d": a.hist_median_30d, "units_listed": a.units, "demand_per_day": a.demand.get("units_per_day"),
-               "days_of_history": a.days_of_history, "data_as_of": a.observed_at}
+               "days_of_history": a.days_of_history, "data_as_of": a.observed_at, **_xk(a.demand)}
         res = measured(repo, market_id, k, ev["day"], today) if started else None
         if res:
             row["measured"] = res
@@ -184,7 +196,7 @@ def plan(svc, market_id: str, event_id: int, rise: float = 0.2, stock_days: floa
         by_cat[c] = {"label": CATEGORIES[c]["label"], "items": sum(1 for r in rows if r["category"] == c),
                      "measured_items": len(ch), "median_change": round(median(ch), 4) if ch else None}
     stock = [r for r in rows if r.get("scenario_profit") is not None and r["scenario_profit"] > 0]
-    return {"event": dict(ev), "days_until": ev["day"] - today, "started": started, "cut_rate": cut,
+    return _credited({"event": dict(ev), "days_until": ev["day"] - today, "started": started, "cut_rate": cut,
             "rise": rise, "stock_days": stock_days, "items": rows, "categories": by_cat,
             "skipped": [{"reason": r, "count": n} for r, n in sorted(skipped.items(), key=lambda x: -x[1])],
             "totals": {"cost": sum(r["cost"] for r in stock), "profit": sum(r["scenario_profit"] for r in stock),
@@ -192,7 +204,7 @@ def plan(svc, market_id: str, event_id: int, rise: float = 0.2, stock_days: floa
             "assumptions": [f"after the event the item trades {rise:.0%} above its 30-day median (your scenario, not a forecast)",
                             f"you can sell {stock_days:g} days of stock at 25% of today's sales pace (sales usually rise with raids; "
                             "this doesn't assume they do)",
-                            f"the {cut:.0%} AH cut; deposits excluded", "others stockpile too: prices may rise before the event and fall after"]}
+                            f"the {cut:.0%} AH cut; deposits excluded", "others stockpile too: prices may rise before the event and fall after"]})
 
 
 # ── recurring events ─────────────────────────────────────────────────────────
@@ -292,19 +304,20 @@ def recurring_plan(svc, market_id: str, ev: dict, limit: int = 400) -> dict:
         k = str(iid)
         a = analyse_item(repo, svc.h, market_id, k, now, names.get(k))
         prof = cycle_profile(repo, market_id, k, ev, today, before, after)
-        row = {"item_id": iid, "name": a.name, "category": cat, "market_value": a.market_value if a.live else None,
-               "median_30d": a.hist_median_30d, "units_listed": a.units, "demand_per_day": a.demand.get("units_per_day"),
-               "profile": prof, "data_as_of": a.observed_at}
+        row: dict = {"item_id": iid, "name": a.name, "category": cat,
+                     "market_value": a.market_value if a.live else None, "median_30d": a.hist_median_30d,
+                     "units_listed": a.units, "demand_per_day": a.demand.get("units_per_day"), "profile": prof,
+                     "data_as_of": a.observed_at, **_xk(a.demand)}
         if prof and prof.get("spread") is not None:
             row["net_spread"] = round((1 + prof["spread"]) * (1 - cut) - 1, 4)
             if nxt is not None:
                 row["buy_on"] = nxt + prof["buy_offset"] if nxt + prof["buy_offset"] >= today else None
                 row["sell_on"] = nxt + prof["sell_offset"]
         rows.append(row)
-    rows.sort(key=lambda r: -(r.get("net_spread") if r.get("net_spread") is not None else -9))
-    return {"event": dict(ev), "recurring": True, "next_day": nxt, "days_until": (nxt - today) if nxt is not None else None,
+    rows.sort(key=lambda r: -(r["net_spread"] if r.get("net_spread") is not None else -9))
+    return _credited({"event": dict(ev), "recurring": True, "next_day": nxt, "days_until": (nxt - today) if nxt is not None else None,
             "window": {"before": before, "after": after}, "cut_rate": cut, "items": rows,
             "assumptions": ["the pattern is measured from past occurrences at your house; a new pattern can form once "
                             "players expect it", "offsets are whole days (UTC); the fishing tournament itself is "
                             "2 pm-4 pm realm time on the day", f"the {cut:.0%} AH cut; deposits excluded",
-                            "needs at least 2 past occurrences with prices: early on, most items show 'not enough cycles'"]}
+                            "needs at least 2 past occurrences with prices: early on, most items show 'not enough cycles'"]})

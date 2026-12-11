@@ -61,6 +61,7 @@ class GuidesMixin(ServicesPart):
                           "median_30d": a.hist_median_30d if a else None, "trend_7d": a.trends.get("7d") if a else None,
                           "observed_at": a.observed_at if a else None,
                           "demand_per_day": a.demand.get("units_per_day") if a else None,
+                          **(_xs(a.demand) if a else {}),
                           "net_after_cut": int((a.market_value or a.hist_median_30d) * (1 - cut))
                           if a and (a.market_value or a.hist_median_30d) else None})
         zones = []
@@ -81,7 +82,9 @@ class GuidesMixin(ServicesPart):
                "cut_rate": cut, "market": market_id}
         if d.get("check") == "vendor_flips" and market_id:
             out["vendor_flips"] = self.vendor_flips(market_id)
-        return out
+        from ..market.demand import add_credits
+        vf: dict = out["vendor_flips"] if isinstance(out.get("vendor_flips"), dict) else {}
+        return add_credits(out, items, vf.get("vendor_to_ah"))
 
     def set_guide_state(self, guide_id: str, *, state: str | None = None, notes: str | None = None,
                         user_gph: int | None = None, status: str | None = None) -> dict:
@@ -132,3 +135,8 @@ class GuidesMixin(ServicesPart):
 
     def follow_guide_source(self, source_key: str, follow: bool) -> None:
         self.repo.conn.execute("UPDATE guide_source SET follow=? WHERE source_key=?", (1 if follow else 0, source_key))
+
+
+def _xs(d: dict | None) -> dict:
+    from ..market.demand import external_keys
+    return external_keys(d)

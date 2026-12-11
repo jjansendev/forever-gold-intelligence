@@ -383,6 +383,8 @@ def view(svc, market_id: str, event_id: int) -> dict:
                  units_listed=a.units if a.live else None, demand_per_day=a.demand.get("units_per_day"),
                  days_of_history=a.days_of_history, data_as_of=a.observed_at, held=held.get(iid),
                  provisional=a.days_of_history < 7)
+        from .market.demand import external_keys
+        r.update(external_keys(a.demand))      # TSM's figures shaped the stock rate: the marker (no key otherwise)
         if r["market_value"] and r["median_30d"]:
             r["now_vs_usual"] = round(r["market_value"] / r["median_30d"] - 1, 4)
         dpd = r.get("demand_per_day")
@@ -430,7 +432,8 @@ def view(svc, market_id: str, event_id: int) -> dict:
                      f"already up: {DEAR - 1:.0%}+ over it", f"sell into the spike: {SPIKE - 1:.0%}+ over it after launch",
                      f"craft: materials (cheapest of vendor and AH now) under the sell price after the {cut:.0%} AH cut",
                      f"measured: medians of the {WINDOW} days from the event vs the {WINDOW} days before (this app's history)"]
-    return base
+    from .market.demand import add_credits
+    return add_credits(base, rows)
 
 
 # ── flags for other pages ────────────────────────────────────────────────────

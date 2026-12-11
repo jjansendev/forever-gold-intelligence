@@ -159,7 +159,8 @@ class SignalsMixin(ServicesPart):
             if kind:     # TSM's figures shaped the estimate: the marker, what it did, and the credit to show
                 ad = a.demand or {}
                 demand = {**demand, **_dm.external_keys(ad),
-                          **{k: ad[k] for k in ("external_use", "before_external", "external_check") if ad.get(k)},
+                          **{k: ad[k] for k in ("external_use", "before_external", "external_check",
+                                                "external_house_check", "external_zero", "own_floor") if ad.get(k)},
                           "external": {"figures": (ad.get("external") or {}).get("figures") or [],
                                        "credits": _dm.external_credits([kind] + (
                                            ["flag"] if (ad.get("external_check") or {}).get("flag") else []))}}

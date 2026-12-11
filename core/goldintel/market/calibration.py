@@ -567,7 +567,10 @@ def item_sales(repo: SQLiteRepository, market_id: str, item_key: str, now: int, 
         linked = item_counts(repo, market_id, iid, since)
     except Exception:  # noqa: BLE001 - extra detail only
         linked = None
-    return {"market_id": market_id, "item_key": str(iid), "days": days, "auctions_ended": ended,
+    from .demand import external_credits, external_keys
+    xk = external_keys(d)        # TSM's figures shaped "estimated sales here": the marker and the credit (no key otherwise)
+    return {**xk, **({"credits": external_credits([xk["demand_external"]])} if xk else {}),
+            "market_id": market_id, "item_key": str(iid), "days": days, "auctions_ended": ended,
             "linked": linked,
             "sales": sales, "sold_units": r["sold_units"] or 0, "expired": exp_, "cancelled": canc,
             "sell_through": round(sales / ended, 3) if ended else None,

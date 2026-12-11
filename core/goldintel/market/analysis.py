@@ -308,6 +308,19 @@ def data_token(repo: SQLiteRepository, now: int | None = None) -> tuple:
     return t[1]
 
 
+def _external_key(repo: SQLiteRepository) -> tuple:
+    """What third-party sales figures the demand inside an analysis was built with: (own_only, a source on, the
+    evidence switch, the last import's stamp); sources/external_read.config is memoised, so no statement per item."""
+    try:
+        from ..sources.external_read import config, suppressed
+        if suppressed():
+            return (True,)
+        c = config(repo)
+        return (False, c["any"], c["demand"], c["stamp"]) if c["any"] else (False,)
+    except Exception:  # noqa: BLE001 - a stand-in repo: no figures
+        return (False,)
+
+
 def invalidate() -> None:
     with _LOCK:
         _CACHE.clear()
@@ -323,8 +336,8 @@ class _Entry:
         self.latest: tuple | None = None      # (newest observation at or before t0, t0, the house's batch version)
         self.snaps: dict = {}                 # (observation time, floor fraction) -> snapshot_at's answer
         self.summaries: dict = {}             # day -> HistoryService.summary
-        self.demand: dict = {}                # minute -> estimate_demand
-        self.last: tuple | None = None        # (minute, name, house version, analysis): calls in the same minute
+        self.demand: dict = {}                # (minute, _external_key) -> estimate_demand
+        self.last: tuple | None = None        # (minute, name, house version, analysis, _external_key): calls in the same minute
         self.book: tuple | None = None        # ((observation time, source), its listings): book_proxies' input
 
 
@@ -450,10 +463,11 @@ def analyse_item(repo: SQLiteRepository, history: HistoryService, market_id: str
     # (pages that ask for the same items many times stay as quick); a new minute recomputes only the clock part
     minute = now // 60_000
     last = e.last
-    if last is not None and last[0] == minute and last[1] == name and last[2] == house.version:
+    xoff = _external_key(repo)           # own_only() (the in-game file) / the sources' state: never mixed
+    if last is not None and last[0] == minute and last[1] == name and last[2] == house.version and last[4] == xoff:
         return last[3]
     a = _analyse_item(repo, history, market_id, item_key, now, name, cached=(e, house))
-    e.last = (minute, name, house.version, a)
+    e.last = (minute, name, house.version, a, xoff)
     return a
 
 
@@ -490,13 +504,13 @@ def _analyse_item(repo: SQLiteRepository, history: HistoryService, market_id: st
     avg30 = s["avg_30d"]
     dev = (mv - avg30) / avg30 if (mv and avg30) else None
     if cached:
-        minute = now // 60_000
-        demand = cached[0].demand.get(minute)
+        dkey = (now // 60_000, _external_key(repo))     # own_only() (the in-game file) keeps its own estimate
+        demand = cached[0].demand.get(dkey)
         if demand is None:
             demand = estimate_demand(repo, market_id, item_key, now)
             if len(cached[0].demand) >= 2:
                 cached[0].demand.clear()
-            cached[0].demand[minute] = demand
+            cached[0].demand[dkey] = demand
     else:
         demand = estimate_demand(repo, market_id, item_key, now)
     a = ItemAnalysis(

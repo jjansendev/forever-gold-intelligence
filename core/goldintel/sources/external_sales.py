@@ -42,7 +42,7 @@ from typing import Any
 
 from ..db.repository import SQLiteRepository, now_ms
 from .external_read import (_CACHE, CREDITS, DEMAND, MAX_AGE_DAYS, REALM_SLUG, REGIONS, SOURCE_LABEL, STAMP,  # noqa: F401
-                            TSM, TSM_HOME, UMBRAL, UMBRAL_HOME, config, credits_for, figures, house_area,
+                            TSM, TSM_HOME, UMBRAL, UMBRAL_HOME, config, credits_for, credits_table, figures, house_area,
                             market_house, market_region, realm_area, region_sale_rate)
 from .http import HttpClient, HttpError, RateLimited
 
@@ -354,11 +354,12 @@ def store(repo: SQLiteRepository, source: str, scope: str, area: str, rows: dict
         c.rollback()
         raise
     _CACHE.clear()
-    # results memoised in this process were built on the previous figures: a new settings epoch keys them out, as
-    # a saved setting does (0.26.0: otherwise a page could show pre-import markers and rates for up to 15 min)
+    # results memoised in this process and the API's page cache were built on the previous figures: the registered
+    # hooks (workers.MEMO_CHANGED: services' settings-epoch bump; workers.CACHE_CHANGED: App._cache_epoch) drop them,
+    # as a saved setting does (0.26.0 review H7/M3: a registry, so this module does not import services)
     try:
-        from ..services import bump_settings_epoch
-        bump_settings_epoch()
+        from ..workers import inputs_changed
+        inputs_changed()
     except Exception as e:  # noqa: BLE001 - a stale memo is the worst case; the import itself succeeded
         log.warning("external sales: memo not refreshed after import: %s", e)
     return len(rows)
@@ -568,7 +569,9 @@ def run_once(repo: SQLiteRepository, http: HttpClient | None = None, now: int | 
     out: dict[str, Any] = {"umbral": {"state": "off"}, "tsm": {"state": "off"}}
     if not cfg["any"]:
         return out
-    http = http or HttpClient(timeout=90, retries=1, max_wait_s=30)
+    # retries=0 (0.26.0 review M4): one attempt per request. A 429 sets blocked_until and an error is recorded; the
+    # worker's hourly cadence is the retry, so a house is never asked twice within the hour (Umbral's terms)
+    http = http or HttpClient(timeout=90, retries=0, max_wait_s=30)
     with _lock:
         if cfg["umbral"]:
             out["umbral"] = sync_umbral(repo, http, now, force)
@@ -648,7 +651,13 @@ def status(repo: SQLiteRepository, now: int | None = None) -> dict:
     fails = [f for f in (repo.get_setting(FAILURES, None) or []) if isinstance(f, dict)]
     out: dict[str, Any] = {"sources": {}, "demand_external": cfg["demand"], "demand_external_setting": cfg["demand_setting"],
                            "realm_slug": cfg["slug"], "stays_local": True,
-                           "credits": credits_for([s for s in ("umbral", "tsm") if cfg[s]]),
+                           # the keyed credit table {umbral: {text, url}, tsm: {text, url}} the dashboard reads for
+                           # payloads that cannot carry credits (the bare-list /api/items; 0.26.0 review H5), always
+                           # both providers; `credits_enabled`: the list of the sources that are on; `credits_table`:
+                           # the same per source and per demand_external kind
+                           "credits": {s: dict(CREDITS[s]) for s in ("umbral", "tsm")},
+                           "credits_enabled": credits_for([s for s in ("umbral", "tsm") if cfg[s]]),
+                           "credits_table": credits_table(),
                            "failures": fails[-10:], "checked_at": now}
     for s in ("umbral", "tsm"):
         sst = st[s]
@@ -698,4 +707,4 @@ def health_section(repo: SQLiteRepository, now: int) -> dict:
             "reasons": reasons, "sources": {k: {x: v[x] for x in ("enabled", "state", "last_ok", "age_h", "rows",
                                                                   "failing")}
                                             for k, v in s["sources"].items()},
-            "failures": s["failures"], "credits": s["credits"]}
+            "failures": s["failures"], "credits": s["credits_enabled"]}

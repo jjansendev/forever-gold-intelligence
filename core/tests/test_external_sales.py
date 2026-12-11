@@ -441,14 +441,15 @@ def test_check_compares_own_with_house_figures(monkeypatch):
 
 
 # ── never published ────────────────────────────────────────────────────────────────────────────────────────
+# The in-game data file is guarded by behaviour, not by grep (0.26.0 review H4): test_external_sales_review.py builds
+# it with figures stored and both sources on and compares it with the build with them off.
 OUTBOUND = ["core/goldintel/sources/shared_sales.py", "core/goldintel/sources/hub.py",
-            "core/goldintel/sources/hub_validate.py", "core/goldintel/companion/datafile.py",
-            "core/goldintel/companion/trustexport.py", "data-repo/fetch.py", "data-repo/publish.sh",
-            "data-repo/recipes.py", "collector/src", "collector/schema.sql"]
+            "core/goldintel/sources/hub_validate.py", "core/goldintel/companion/trustexport.py", "data-repo/fetch.py",
+            "data-repo/publish.sh", "data-repo/recipes.py", "collector/src", "collector/schema.sql"]
 
 
 def test_external_sales_never_reach_anything_published(monkeypatch):
-    # 1. no outbound code path reads the table (the shared-sales upload, the data repo, the addon data file)
+    # 1. no outbound code path reads the table (the shared-sales upload, the data repo, the trust export)
     for rel in OUTBOUND:
         p = ROOT / rel
         files = [p] if p.is_file() else sorted(x for x in p.rglob("*") if x.is_file())
@@ -463,9 +464,8 @@ def test_external_sales_never_reach_anything_published(monkeypatch):
     before = ss.upload_rows(repo, NOW), ss.preview(repo, NOW)["rows"]
     _on(repo, tsm=True)
     assert (ss.upload_rows(repo, NOW), ss.preview(repo, NOW)["rows"]) == before
-    # 3. the addon data file asks for Gold Intel's own estimates only
-    src = (ROOT / "core/goldintel/companion/datafile.py").read_text()
-    assert "estimate_market(repo, market_id, now, keys=want, external=False)" in src
+    # 3. Gold Intel's own estimates (what the addon data file is built from: datafile.build runs in own_only(); the
+    #    behaviour test is test_external_sales_review.test_the_data_file_is_the_same_with_external_figures_on)
     own = dm.estimate_market(repo, M, NOW, keys={GOOD, POOR, NONE}, external=False)
     assert NONE not in own and all("external" not in d and "external_use" not in d for d in own.values())
 

@@ -66,7 +66,8 @@ def _own_brief(d: dict | None) -> dict | None:
     if not d:
         return None
     out = {k: d.get(k) for k in ("units_per_day", "lo80", "hi80", "sizing_per_day", "label", "trust", "prior_only",
-                                 "method", "basis", "external_use", "before_external", "external_check")}
+                                 "method", "basis", "external_use", "before_external", "external_check",
+                                 "external_house_check", "external_zero", "own_floor")}
     # the confidence report's caveats ({code, text}: market/demand.annotate), the external ones included
     out["caveats"] = [dict(c) for c in d.get("caveats") or [] if isinstance(c, dict)]
     from ..market.demand import external_kind
@@ -114,12 +115,29 @@ def _ratio_stats(pairs: list[tuple[float, float]]) -> dict:
             "share_under_half": round(sum(1 for r in rs if r < 0.5) / n, 3)}
 
 
+SMOOTH = 0.1          # units a day added to both sides of the smoothed ratio (M5): keeps the zero cases in it
+
+
+def _smoothed_stats(rs: list[float]) -> dict:
+    from statistics import median
+    if not rs:
+        return {"n": 0, "median_ratio": None, "p25_ratio": None, "p75_ratio": None, "share_over_2x": None,
+                "share_under_half": None}
+    rs = sorted(rs)
+    n = len(rs)
+    return {"n": n, "median_ratio": round(median(rs), 3), "p25_ratio": round(rs[int(0.25 * (n - 1))], 3),
+            "p75_ratio": round(rs[int(0.75 * (n - 1))], 3),
+            "share_over_2x": round(sum(1 for r in rs if r > 2) / n, 3),
+            "share_under_half": round(sum(1 for r in rs if r < 0.5) / n, 3)}
+
+
 def check(repo: SQLiteRepository, market_id: str, now: int | None = None, names=None) -> dict:
     """Is Gold Intel's inferred "sold a day" biased? Per house: its OWN estimate (external evidence off) against
     TSM's per-house sold_per_day (via Umbral) across the items that have both, overall and per trust label:
     the median ratio own / external (1 = agree; above 1 = Gold Intel reads more sales), the 25-75% band, the rank
     correlation (Spearman: do both order items the same way) and n. Items where either is 0, Gold Intel saw no sale
-    (prior only), or the item is a variant are left out and counted. names: keys -> {key: name} (Services.names)
+    (prior only), or the item is a variant are left out of `stats` and counted (`skipped`, `zeros`); `stats_smoothed`
+    keeps them with (own + SMOOTH) / (external + SMOOTH), and the verdict rests on it (`ratio_basis`). names: keys -> {key: name} (Services.names)
     for the largest gaps' item names; None = the item table's names."""
     from ..market import demand as dm
     now = now or now_ms()
@@ -142,38 +160,60 @@ def check(repo: SQLiteRepository, market_id: str, now: int | None = None, names=
                                                      f"{MAX_AGE_DAYS} days"}
     own = dm.estimate_market(repo, market_id, now, keys=set(ext), external=False)
     pairs: dict[str, list] = {"all": [], "good": [], "rough": [], "poor": []}
+    smooth: dict[str, list] = {"all": [], "good": [], "rough": [], "poor": []}
     skipped = {"no_own_estimate": 0, "own_prior_only": 0, "external_zero": 0, "own_zero": 0}
+    # M5 (0.26.0 review): leaving the zeros out biases the median ratio down (an item Gold Intel sees selling that TSM
+    # users never recorded would be a very large ratio): they are counted here, and the smoothed ratio keeps them
+    zeros = {"gi_pos_tsm_zero": 0, "both_zero": 0, "gi_zero_tsm_pos": 0}
     worst: list[dict] = []
     for k, f in ext.items():
         d = own.get(k)
         if d is None:
             skipped["no_own_estimate"] += 1
             continue
+        lab = d.get("label_before_caveats") or d.get("label")
+        e = float(f["sold_per_day"])
+        o = 0.0 if d.get("prior_only") else float(d.get("units_per_day") or 0)   # no sale seen: none measured
+        e_zero, o_zero = e < dm.EXTERNAL_ZERO, o <= 0
+        zk = ("both_zero" if e_zero and o_zero else "gi_pos_tsm_zero" if e_zero else
+              "gi_zero_tsm_pos" if o_zero else None)
+        if zk:
+            zeros[zk] += 1
+        sm = (o + SMOOTH) / (e + SMOOTH)
+        smooth["all"].append(sm)
+        if lab in smooth:
+            smooth[lab].append(sm)
         if d.get("prior_only"):
             skipped["own_prior_only"] += 1
             continue
-        e, o = f["sold_per_day"], d.get("units_per_day") or 0
-        if e <= 0:
+        if e_zero:
             skipped["external_zero"] += 1
             continue
-        if o <= 0:
+        if o_zero:
             skipped["own_zero"] += 1
             continue
         pairs["all"].append((o, e))
-        lab = d.get("label_before_caveats") or d.get("label")
         if lab in pairs:
             pairs[lab].append((o, e))
         worst.append({"item_key": k, "own": o, "external": e, "ratio": round(o / e, 2), "label": lab})
     worst.sort(key=lambda w: -abs(math.log(w["ratio"])) if w["ratio"] > 0 else 0)
     stats = {lab: _ratio_stats(p) for lab, p in pairs.items()}
+    stats_smoothed = {lab: _smoothed_stats(v) for lab, v in smooth.items()}
     a = stats["all"]
+    sa = stats_smoothed["all"]
     verdict = None
-    if a["n"] >= 30:
-        mr = a["median_ratio"]
+    if sa["n"] >= 30:
+        mr = sa["median_ratio"]
         verdict = ("Gold Intel reads MORE sales than TSM records" if mr > 1.5 else
                    "Gold Intel reads FEWER sales than TSM records" if mr < 0.67 else "levels broadly agree")
-    return {**base, "state": "ok" if a["n"] else "no_overlap", "house_ref": house_area(*h),
-            "external_items": len(ext), "stats": stats, "skipped": skipped, "verdict": verdict,
+    base["ratio_basis"] = {
+        "stats": "own / external over the items where both are above 0 (zeros left out and counted in `zeros`)",
+        "stats_smoothed": f"(own + {SMOOTH:g}) / (external + {SMOOTH:g}) over every item with an own estimate, zeros "
+                          f"included (no sale seen = 0; TSM under {dm.EXTERNAL_ZERO:g} a day = none recorded)",
+        "verdict_on": "stats_smoothed"}
+    return {**base, "state": "ok" if a["n"] or sa["n"] else "no_overlap", "house_ref": house_area(*h),
+            "external_items": len(ext), "stats": stats, "stats_smoothed": stats_smoothed, "zeros": zeros,
+            "skipped": skipped, "verdict": verdict,
             "min_n_for_verdict": 30, "largest_gaps": _named(repo, worst[:20], names)}
 
 

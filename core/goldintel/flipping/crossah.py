@@ -119,6 +119,7 @@ def _xs_marker(d: dict) -> dict:
         ec = d.get("external_check") or {}
         out.update(external_use=d.get("external_use"), before_external=d.get("before_external"),
                    external_check={k: ec.get(k) for k in ("flag", "ratio", "region_sold_per_day", "text")} if ec else None,
+                   external_house_check=d.get("external_house_check"), own_floor=d.get("own_floor"),
                    caveats=[c.get("code") for c in d.get("caveats") or [] if isinstance(c, dict)])
     return out
 

@@ -28,3 +28,16 @@ CACHE_CHANGED: list[Callable[[], None]] = []
 def cache_changed() -> None:
     for fn in CACHE_CHANGED:
         fn()
+
+
+# "Inputs changed" (0.26.0): an input of computed results changed outside a settings save (a third-party sales import,
+# sources/external_sales.store). services registers its settings-epoch bump here (it drops the results memoised in
+# this process); inputs_changed() runs those and then the page-cache hooks above. A registry rather than an import,
+# so the sync code does not import services (tests/test_import_graph.py).
+MEMO_CHANGED: list[Callable[[], None]] = []
+
+
+def inputs_changed() -> None:
+    for fn in MEMO_CHANGED:
+        fn()
+    cache_changed()

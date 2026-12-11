@@ -45,8 +45,9 @@ class CrossAhMixin(ServicesPart):
         import copy
         from ..market.analysis import data_token
         # GB-192: and your settings (bump_settings_epoch clears it too)
+        from ..sources.external_read import suppressed
         memo_key = (self.repo.path, market_id, roi, capital, limit_items, data_token(self.repo), now // 300_000,
-                    SETTINGS_EPOCH[0])
+                    suppressed(), SETTINGS_EPOCH[0])        # suppressed: own_only (the in-game file), its own entry
         with _MEMO_LOCK:
             hit = _CROSS_MEMO.get(memo_key)
         if hit is not None:                       # _cross_finish changes the rows: it gets its own copy

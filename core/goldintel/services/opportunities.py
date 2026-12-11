@@ -977,15 +977,23 @@ def _save_build(repo, market_id: str, text: str, key: Any, now: int, stamp: str 
 def current_build(svc, market_id: str, now: int | None = None, *, store: bool = True, force: bool = False) -> dict:
     """The house's current board build: the stored body (the plain board + built_at, data_key, build_id,
     input_stamp, `_full`), `from_store` when it was not built by this call. Built and stored when none is current
-    (store=False: not stored). Callers treat it as their own copy (it is parsed fresh on every call)."""
+    (store=False: not stored). Callers treat it as their own copy (it is parsed fresh on every call).
+    Inside external_read.own_only() (the in-game data file) the build is never stored, and is kept in its own _RECENT
+    slot: it is built without third-party figures, and its input stamp (prebuilt.input_stamp) never matches the
+    dashboard's."""
     now = int(now if now is not None else svc.clock())
     repo = svc.repo
+    from ..sources.external_read import suppressed
+    own_only = suppressed()
+    if own_only:
+        store = False
     try:
         key: Any = data_key(repo)
     except Exception:  # noqa: BLE001 - no tables (a stub): built every time, never stored
         key = None
     stamp = _prebuilt.input_stamp(repo) if key is not None else None
-    rk = _rkey(repo, market_id)
+    # own_only: its own _RECENT slot (the file's board and Best actions share one build; nobody else reads it)
+    rk = _rkey(repo, market_id) + (("own_only",) if own_only else ())
     with _build_lock(repo, market_id):
         scan = None
         if key is not None and not force:

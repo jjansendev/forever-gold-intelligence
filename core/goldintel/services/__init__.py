@@ -86,6 +86,12 @@ def bump_settings_epoch() -> None:
         _CROSS_MEMO.clear()                  # GB-192: the Neutral/Faction evaluation follows your settings too
 
 
+from ..workers import MEMO_CHANGED as _MEMO_CHANGED  # noqa: E402
+
+if bump_settings_epoch not in _MEMO_CHANGED:      # workers.inputs_changed(): e.g. a third-party sales import
+    _MEMO_CHANGED.append(bump_settings_epoch)
+
+
 def _digest(o) -> str:
     return _hashlib.sha256(_pickle.dumps(o, _pickle.HIGHEST_PROTOCOL)).hexdigest()
 
@@ -118,8 +124,11 @@ def _memo_key(fn, sig, self, args, kwargs):
     bound = tuple((k, _freeze(v)) for k, v in list(b.arguments.items())[1:])
     r = self.repo.one("SELECT (SELECT IFNULL(MAX(batch_id),0) FROM ingest_batch WHERE source!='ahfyi') b, "
                       "(SELECT value FROM user_setting WHERE key='rollup_version') v")
+    from ..sources.external_read import suppressed
+    # suppressed(): a result built inside external_read.own_only() (the in-game data file) is its own entry, so the
+    # file never reuses one built with third-party figures on, and the dashboard never gets one built without
     key = (fn.__name__, getattr(self.repo, "cache_id", id(self.repo)), bound,
-           (r["b"], r["v"]) if r else None, SETTINGS_EPOCH[0])
+           (r["b"], r["v"]) if r else None, suppressed(), SETTINGS_EPOCH[0])
     hash(key)
     return key
 

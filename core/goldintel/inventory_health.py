@@ -15,7 +15,7 @@ neither are counted but not valued. Nothing is estimated where the data is missi
 """
 from __future__ import annotations
 
-from .market.demand import SHARE_FLOOR, estimate_market, share, share_label, sizing
+from .market.demand import SHARE_FLOOR, add_credits, estimate_market, external_keys, share, share_label, sizing
 from .market.history import epoch_day
 
 DAY_MS = 86_400_000
@@ -113,7 +113,7 @@ def inventory_health(svc, market_id: str | None, days: int = 90) -> dict:
                       "days_of_cover": cover, "days_of_cover_you": cover_you,
                       "share": share(d) if d else None, "share_basis": share_label(d) if d else None,
                       "overstocked": cover_you is not None and cover_you > OVERSTOCK_DAYS,
-                      "no_demand_seen": basis == "AH" and d is not None and not dpd})
+                      "no_demand_seen": basis == "AH" and d is not None and not dpd, **external_keys(d)})
     items.sort(key=lambda e: -(e["value"] or 0))
 
     try:
@@ -156,7 +156,7 @@ def inventory_health(svc, market_id: str | None, days: int = 90) -> dict:
         _strategy("disenchant", "Disenchanted", removals("disenchanted")),
     ]
     stuck = [e for e in items if e["overstocked"] and e["value"]]
-    return {
+    return add_credits({
         "market": market_id, "days": days, "share": SHARE, "share_floor": SHARE_FLOOR, "overstock_days": OVERSTOCK_DAYS, "aged_days": AGED_DAYS,
         "items": items, "aged": aged, "strategies": strategies,
         "summary": {"items": len(items), "value": sum(e["value"] or 0 for e in items), "unvalued_items": unvalued,
@@ -176,4 +176,4 @@ def inventory_health(svc, market_id: str | None, days: int = 90) -> dict:
                   f"aged stock: Flip and Craft Tracker positions not sold yet; over {AGED_DAYS} days = aged",
                   f"returns: realised over the last {days} days from your auction mail and the removals you entered "
                   "in the trackers (vendored, disenchanted: what you got back minus what the units cost)"],
-    }
+    }, items)

@@ -430,7 +430,7 @@ class ItemsMixin(ServicesPart):
         tm = TrustModel(self.repo, self.h, market_id, now)          # the shared quotes (P3-03): what buying /
         tm._a[str(item_key)] = a                                     # selling it costs / fetches, with trust
         bq, sq = tm.buy_price(item_key), tm.sell_price(item_key)
-        return {"forecast": fcast, "houses": houses, "analysis": a.to_dict(), "meta": meta, "variant": variant, "history": hist, "disenchant": de,
+        out = {"forecast": fcast, "houses": houses, "analysis": a.to_dict(), "meta": meta, "variant": variant, "history": hist, "disenchant": de,
                 "disenchant_note": None if de else self.disenchant_none_reason(iid),
                 "buy_quote": bq.to_dict(), "sell_quote": sq.to_dict(),
                 "your_sales": your_sales[0] if your_sales else None,
@@ -440,6 +440,10 @@ class ItemsMixin(ServicesPart):
                 "sell_ratio": self._sell_ratio(market_id, item_key),
                 "listings": listings, "snapshots": obs, "held_units": held, "signal": sig.__dict__, "depth": depth,
                 "weekdays": self.weekday_profile(market_id, item_key)}
+        # third-party sales figures shaped a rate shown here (the "At every house" rows, the item's own estimate):
+        # the provider credits once at the top level (0.26.0 review H5); no key at all otherwise
+        from ..market.demand import add_credits
+        return add_credits(out, houses, [_xs_keys(a.demand)])
 
     def cleared(self, market_id: str, item_key: str, days: int = 7) -> dict | None:
         """What actually left the AH, between Blizzard snapshots up to 12 h apart, counted by the same

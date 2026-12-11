@@ -40,6 +40,7 @@ class Price:
     flags: tuple = ()           # stale, thin, lone_high, diverging, provisional, falling
     age: int | None = None      # seconds since the newest observation behind the price
     share_basis: dict | None = None   # what `share` rests on (the demand estimate's share_basis), when known
+    demand_external: str | None = None   # market/demand.external_kind of the rate (None: Gold Intel's own, no key)
 
 
 @dataclass
@@ -92,7 +93,8 @@ class ShuffleEngine:
             consider(Plan("sell", item, p.value * (1 - self.cut),
                           {"price": p.value, "basis": p.basis, "cut": self.cut, "observed_at": p.observed_at,
                            "demand_per_day": p.demand_per_day, "units_listed": p.units_listed, "share": p.share,
-                           "share_basis": p.share_basis, "conf": p.conf, "flags": list(p.flags), "age": p.age}))
+                           "share_basis": p.share_basis, "conf": p.conf, "flags": list(p.flags), "age": p.age,
+                           **_xs(p)}))
         if self.vsell.get(item):
             consider(Plan("vendor", item, float(self.vsell[item]), {"price": self.vsell[item]}))
         if depth > 0 and item not in path:
@@ -150,7 +152,7 @@ class ShuffleEngine:
         if p:
             best = Plan("ah", item, float(p.value), {"price": p.value, "basis": p.basis, "observed_at": p.observed_at,
                                                      "units_listed": p.units_listed, "demand_per_day": p.demand_per_day,
-                                                     "conf": p.conf, "flags": list(p.flags), "age": p.age})
+                                                     "conf": p.conf, "flags": list(p.flags), "age": p.age, **_xs(p)})
         if self.vbuy.get(item) and (best is None or self.vbuy[item] < best.value):
             best = Plan("vendor_buy", item, float(self.vbuy[item]), {"price": self.vbuy[item]})
         if depth > 0 and item not in path:
@@ -274,6 +276,12 @@ def _signature(d: dict) -> tuple:
     return tuple(out)
 
 
+def _xs(p: Price) -> dict:
+    """The external marker of a price's demand rate, only when TSM's figures shaped it (no key otherwise)."""
+    return {"demand_method": "external_house" if p.demand_external == "house" else "lifecycle_v2",
+            "demand_external": p.demand_external} if p.demand_external else {}
+
+
 def _plan_dict(p: Plan) -> dict:
     d = {"kind": p.kind, "item": p.item, "value": round(p.value, 2), **{k: v for k, v in p.detail.items()
                                                                        if k != "other_reagents"}}
@@ -314,7 +322,8 @@ def _final_sales(p: Plan, mult: float = 1.0) -> list[dict]:
         return [{"item": p.item, "qty": round(mult, 6), "how": "AH" if p.kind == "sell" else "vendor",
                  "demand_per_day": p.detail.get("demand_per_day"), "units_listed": p.detail.get("units_listed"),
                  "share": p.detail.get("share"), "share_basis": p.detail.get("share_basis"),
-                 "conf": p.detail.get("conf"), "flags": p.detail.get("flags") or [], "age": p.detail.get("age")}]
+                 "conf": p.detail.get("conf"), "flags": p.detail.get("flags") or [], "age": p.detail.get("age"),
+                 **{k: p.detail[k] for k in ("demand_method", "demand_external") if p.detail.get(k)}}]
     per = 1.0 / p.detail["uses"] if p.kind == "craft" else 1.0
     for c in p.children:
         out += _final_sales(c, mult * per * c.detail.get("qty", 1))

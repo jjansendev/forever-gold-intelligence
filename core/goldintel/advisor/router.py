@@ -507,6 +507,37 @@ def _pct(x: Any) -> str:
     return f"{x:.0%}" if isinstance(x, (int, float)) and not isinstance(x, bool) else "?"
 
 
+def answer_credits(results) -> list[dict]:
+    """The provider credits an answer needs (0.26.0 review H6): [{text, url}] for every tool result that carried
+    third-party sales figures (a row or `demand` with `demand_external`, or the `credits` advisor.tools.credit_external
+    set beside its `external_note`), each credit once; [] when none did. The answer payload carries it at its top level
+    (`credits`), so it holds whatever the model wrote or grounding removed: _demand_note quotes those rates."""
+    kinds: list[str] = []
+    out: list[dict] = []
+
+    def walk(o) -> None:
+        if isinstance(o, dict):
+            k = o.get("demand_external")
+            if isinstance(k, str):
+                kinds.append(k)
+            if o.get("external_note") and isinstance(o.get("credits"), list):
+                for c in o["credits"]:
+                    if isinstance(c, dict) and c.get("text") and c.get("url") and c not in out:
+                        out.append({"text": c["text"], "url": c["url"]})
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, (list, tuple)):
+            for v in o:
+                walk(v)
+    walk(list(results or []))
+    if kinds:
+        from ..market.demand import external_credits
+        for c in external_credits(kinds):
+            if c not in out:
+                out.append(c)
+    return out
+
+
 def _demand_note(r: dict) -> str:
     """The sales estimate of a row, in words; with relisting suspected, the adjusted low end to size on."""
     d = r.get("demand") if isinstance(r.get("demand"), dict) else None

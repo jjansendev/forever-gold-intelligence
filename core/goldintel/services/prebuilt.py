@@ -81,6 +81,9 @@ def input_stamp(repo) -> str | None:
                 h.update(f"{r['key']}={r['value']}\x00".encode())
         row = repo.one(_stamp_sql(repo))
         h.update(json.dumps(dict(row) if row else {}, sort_keys=True, default=str).encode())
+        from ..sources.external_read import suppressed
+        if suppressed():          # inside own_only() (the in-game file): never matches a result built with figures on
+            h.update(b"\x00external:own_only")
         return h.hexdigest()[:20]
     except Exception:  # noqa: BLE001 - unknown: nothing kept is served
         return None

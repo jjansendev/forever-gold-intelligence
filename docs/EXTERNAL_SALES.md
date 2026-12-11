@@ -64,11 +64,19 @@ Download state: settings `xsales.state`, `xsales.failures` (last 20); the source
 `attribution.umbral` / `attribution.tsm`.
 
 The figures **stay on your computer**. They are never uploaded to the shared-sales collector, never written to the
-shared data repo, and never written to the in-game data file (`companion/datafile.py` asks for Gold Intel's own
-estimates only, `external=False`). `test_external_sales_never_reach_anything_published` fails if any of those code
-paths starts reading the table. The in-game Home list comes from the stored Opportunities board, which ranks with
-the dashboard's estimates: with a source on, those rankings can reflect the external evidence, but no TSM or Umbral
-figure is written to the file.
+shared data repo, and never written to the in-game data file. `test_external_sales_never_reach_anything_published`
+fails if the shared-sales upload, the data repo or the trust export starts reading the table.
+
+The in-game data file is built **entirely with the figures off** (0.26.0 review H4): `companion/datafile.build` runs
+inside `sources/external_read.own_only()`, a per-thread switch under which every source reads as off, so every
+demand rate, days to sell, sell-through, "no demand evidence" (`th`) mark, ranking and Home-list row in the file
+(intel `d` / `dl` / `dq`, deals `dd` / `sd`, crafting `d`, the cross rows, the Opportunities rows) is Gold Intel's
+own inference. Results memoised while the figures were on are never reused inside the build: the services memo,
+the Neutral ⇄ Faction memo, the item-analysis cache and the kept / stored builds (`services/prebuilt.input_stamp`,
+`opportunities.current_build`, which also never stores the file's own-only board) carry the switch in their keys.
+The guard is a behaviour test (`test_external_sales_review.py`): with figures stored and both sources on, the file
+equals the file built with them off, also after the dashboard's lists were memoised with the figures on. The
+in-game Home list therefore no longer reflects the external evidence even when the dashboard's board does.
 
 ## How the figures enter the numbers (only with a source on and `demand.external` not off)
 
@@ -76,27 +84,55 @@ figure is written to the file.
 figures without letting them change anything. With every source off, no request is made and **no number changes**
 (the golden board and every demand test run with sources off).
 
-Demand (`market/demand.py`, read time, before the shared-sales floor, churn and share layers):
+Demand (`market/demand.py`, read time, before the shared-sales floor, churn and share layers). The rules below
+are the 0.26.0 review's (H1-H3, M1, M6); a per-house figure is checked in this order:
 
 1. Every estimate with a figure carries `external` `{figures: [{source, source_label, scope, sold_per_day,
    sale_rate, avg_sale, market_value, age_h, updated_at, field_scope}], credits: [{text, url}]}`. Figures older than
    3 days are not attached.
-2. **Own estimate missing or labelled poor, per-house figure present:** the figure is the rate. `method`
-   `external_house`, label stays **poor** (lower trust than anything Gold Intel measured), `units_per_day` = the
-   figure, never below the sales Gold Intel saw for certain (`certain_per_day`); the 80% range is **assumed**
-   0.5x-2x the figure (`EXTERNAL_RANGE`; TSM publishes no range); sizing uses its low end. The own numbers are kept in
-   `before_external`; caveat `external_house`; `basis` "external: TSM via Umbral (house) ...".
-3. **Own estimate good or rough, per-house figure present:** a weak prior in the Gamma-Poisson filter worth
+2. **A per-house figure under `EXTERNAL_ZERO` = 0.05 a day means "TSM users recorded no sales"**: evidence only. It
+   is never the rate, never creates an estimate (an item with no own estimate stays unknown), and is never a prior
+   (it would drag a measured estimate toward 0). The estimate keeps its own numbers and gets `external_zero` and the
+   caveat `external_none_recorded`. Why 0.05: under one recorded sale in 20 days, and TSM's figure is a sample that
+   misses every seller without TSM, so a near-zero says "too few TSM sellers", not "no demand". A missing (NULL)
+   figure is no figure.
+3. **Own range and figure 5x or more apart** (`EXTERNAL_DISAGREE`: the figure at or above 5x the own 80% high end, or
+   at or below a fifth of its low end, a prior-only estimate's upper guide included): flagged, never overridden.
+   The numbers stay Gold Intel's own; `external_house_check` {house_sold_per_day, own_range, ratio, side, text};
+   caveat `external_disagrees`; row marker `demand_external` `flag_house`.
+4. **Own estimate missing, prior-only (no sale seen), or with a sampling range ratio (q90/q10) above
+   `EXTERNAL_SUBSTITUTE_RATIO` = 3:** the figure is the rate. `method` `external_house`, label **poor** (lower trust
+   than anything Gold Intel measured), `units_per_day` = the figure, never below the sales Gold Intel saw for certain
+   (`certain_per_day`); the 80% range is **assumed** 0.5x-2x the figure (`EXTERNAL_RANGE`; TSM publishes no range);
+   sizing uses its low end; `prior_only` is cleared and the reason says what the own estimate was ("no sale seen in
+   21 h of snapshots", "poor with a wide range (25.27x)", "missing"). The own numbers are kept in `before_external`;
+   caveat `external_house`; `basis` "external: TSM via Umbral (house) ...". Why 3: past the 2.5 a "good" label
+   allows, i.e. a range too wide to place the middle; a narrower range is measured evidence whatever label the
+   snapshot spacing gave it (a week of 8-hourly snapshots is "poor" by spacing yet measures 48 a day within 42-55).
+5. **Otherwise** (a measured estimate with a usable range, any label): a weak prior in the Gamma-Poisson filter worth
    `EXTERNAL_PRIOR_DAYS` = 0.25 day (6 h) of snapshot evidence at the external rate, added as of today.
    Why 0.25: it is half of the least coverage a rough label needs (12 h a week) and a sixth of a good one (36 h), so
    the prior can never carry as much weight as the evidence that earned the label; `external_use.weight` reports
    its actual share (about 5% for a week of hourly snapshots, about 30% for 14 hours). Label and method unchanged;
-   caveat `external_prior`; old numbers in `before_external`.
-4. **Region figures** (TSM region file) never set a house's rate. They only flag: `external_check` with the ratio
-   own / region and `flag` when it is 5x or more either way (`EXTERNAL_DISAGREE`); caveat `external_disagrees`.
-5. Your own measured sales stay authoritative: the shared-sales floor (sales other Gold Intel users certainly made)
-   is applied after this layer and raises any estimate below it; churn, share and calibration layers run as before.
-6. `rates_market` (the impact model's fast ranking path) is unchanged: it ranks on Gold Intel's own inference.
+   caveat `external_prior`; old numbers in `before_external`. `range_ratio` stays the **own** sampling ratio (the
+   blended one is `external_use.range_ratio`), so the `wide_range` caveat is judged on Gold Intel's own evidence and
+   never removed by the prior. A prior-only estimate never gets the prior (rule 3 or 4 applies).
+6. **Your own sales floor it (`own_floor`):** every estimate the figure changed (rules 4 and 5, and estimates created
+   from a figure) is raised to your own sold units a day of the item at this house: `auction_mail` sales (kind
+   `sale`, this market), over the estimate's window (the last 14 days), divided by the window's days (as the
+   shared-sales floor counts). `units_per_day`, `lo80`, `sizing_per_day` (and `hi80` if needed) are never below it;
+   `own_floor` {per_day, units, days, raised}; caveat `own_floor`. Never lowers anything; with every source off the
+   mails are not read here (no number changes).
+7. **Region figures** (TSM region file) never set a house's rate. They only flag an own estimate: `external_check`
+   with the ratio own / region and `flag` when it is 5x or more either way; caveat `external_disagrees`; marker
+   `flag`. A substituted (`external_house`) estimate is not checked: it is TSM's own per-house figure, and comparing
+   it with TSM's region figure would only measure how the house differs from the region (M6). Whether the region
+   `soldPerDay` is a region total or a per-realm average is not stated in TSM's file, so the 5x threshold may fire
+   for every item of a multi-realm region; watch the flag rate (the share of estimates with `external_disagrees`)
+   once the source is on.
+8. The shared-sales floor (sales other Gold Intel users certainly made) is applied after this layer and raises any
+   estimate below it; churn, share and calibration layers run as before.
+9. `rates_market` (the impact model's fast ranking path) is unchanged: it ranks on Gold Intel's own inference.
 
 Sell-through and expected deposit cost (`market/expiry.py`): the queue formula is used when you have fewer than 10
 own auctions of the item with an outcome. With a source on, TSM's **region** `sale_rate` (TSM's own file first,
@@ -110,19 +146,35 @@ Once your own auctions measure p (10+ outcomes), it is used and the external rat
 
 | Item | Gold Intel own | Figure | With the source on |
 |---|---|---|---|
-| a week of hourly snapshots (good) | 19.8 a day (17.2-22.6), sizing 17.2 | Umbral house 6.0 | 19.1 a day (16.6-21.8), sizing 16.6; prior weight 5.2% |
-| 14 h of snapshots (rough) | 17.6 a day (11.2-26.8), sizing 11.2 | Umbral house 2.0 | 13.1 a day (8.4-19.8), sizing 8.4; prior weight 28.8% |
-| 2 h of snapshots (poor) | 4.0 a day (0.6-21.1), sizing 0.6 | Umbral house 3.0 | 3.0 a day (assumed 1.5-6.0), sizing 1.5, `external_house` |
+| a week of hourly snapshots (good, range ratio 1.31) | 19.8 a day (17.2-22.6), sizing 17.2 | Umbral house 6.0 | 19.1 a day (16.6-21.8), sizing 16.6; prior weight 5.2% |
+| 14 h of hourly snapshots, 10 seen (rough, ratio 2.44) | 14.8 a day (8.8-23.2), sizing 8.8 | Umbral house 2.0 | 10.9 a day (6.6-17.0), sizing 6.6; prior weight 30.1%; range ratio stays 2.44 |
+| a week of snapshots 8 h apart (poor by spacing, ratio 1.28) | 48.2 a day (42.5-54.6), sizing 42.5 | Umbral house 40.0 | 47.4 a day (42.0-53.4), sizing 42.0; prior weight 9.8% (before 0.26.0 review: replaced by the figure) |
+| the same | 48.2 a day (42.5-54.6) | Umbral house 2.0 | unchanged; `external_disagrees` (figure 21x below the own low end), marker `flag_house` (before: 2.0 a day) |
+| 2 h of snapshots (poor, ratio 25.3) | 4.0 a day (0.6-21.1), sizing 0.6 | Umbral house 3.0 | 3.0 a day (assumed 1.5-6.0), sizing 1.5, `external_house` |
+| the same, you sold 70 at this house in the last 7 days | 4.0 a day (0.6-21.1) | Umbral house 3.0 | 5.0 a day (5.0-6.0), sizing 5.0: floored at your own 70 / 14 days (`own_floor`; before: 3.0, sizing 1.5) |
+| the same | 4.0 a day (0.6-21.1) | Umbral house 0.0 | unchanged; caveat `external_none_recorded` (before: 0.0 a day, range 0-0) |
+| 21 h of hourly snapshots, no sale (prior-only, upper guide 0.3) | no sale seen (0.0-0.3) | Umbral house 12.0 | unchanged, still prior-only; `external_disagrees`, `flag_house` (before: 3.6 a day (1.3-6.3) still marked prior-only) |
+| the same | no sale seen (0.0-0.3) | Umbral house 0.6 | 0.6 a day (assumed 0.3-1.2), `external_house`, prior-only cleared, "no sale seen in 21 h" in the reason |
 | no snapshot pair | none | Umbral house 2.0 | 2.0 a day (assumed 1.0-4.0), `external_house`, poor |
+| no snapshot pair | none | Umbral house 0.0 | none (unknown; before: 0.0 a day, sell-through 0) |
 | good, 39.7 a day | 39.7 (36.0-43.7) | TSM region 4.0 | unchanged; flagged 9.9x the region figure |
 | demand unknown | p not estimated | TSM region sale rate 0.5 | p 0.5 per listing (`external_region`); 87.5% sells over 3 listings |
 
 ## The bias check (`GET /api/external-sales/check?market=`)
 
-Per house: Gold Intel's **own** estimate (external off) against TSM's per-house sold per day, across items that have
-both (items with no own sale seen, a 0 on either side, or variants are left out and counted). It reports, overall and
-per trust label, the median of own / external, its 25-75% band, the share of items over 2x and under 0.5x, the
-Spearman rank correlation and n; a verdict only from 30 items.
+Per house: Gold Intel's **own** estimate (external off) against TSM's per-house sold per day. Two views (0.26.0
+review M5; `ratio_basis` in the payload says which is which):
+
+- `stats`: own / external across items where both are above 0 (items with no own sale seen, a TSM figure under
+  0.05 a day, a 0 own rate, or variants are left out and counted in `skipped`);
+- `stats_smoothed`: (own + 0.1) / (external + 0.1) across every item with an own estimate, zeros included (no sale
+  seen counts as 0). Leaving the zeros out biased the median down: an item Gold Intel sees selling that TSM users
+  never recorded is a very large ratio. The zero cases are also counted: `zeros` {gi_pos_tsm_zero, both_zero,
+  gi_zero_tsm_pos}.
+
+Each reports, overall and per trust label, the median ratio, its 25-75% band, the share of items over 2x and under
+0.5x and n (`stats` also the Spearman rank correlation); the verdict rests on `stats_smoothed` and only from 30
+items.
 
 Reading it: a median well above 1 means the removal inference reads more "sales" than TSM users record (cancels and
 relists counted as sales, or TSM's sample missing non-TSM sellers); well below 1 means it misses sales (bought between
@@ -148,11 +200,16 @@ rate marks a row whose rate TSM's figures shaped (market/demand.py `external_kin
 added only then (with the sources off no payload gains a key; the golden board is byte-equal):
 
 - `demand_method`: the estimate's method (`external_house`, or `lifecycle_v2` for a blended or flagged own estimate);
-- `demand_external`: `house` (TSM's per-house figure IS the rate), `prior` (blended in as the weak prior) or `flag`
-  (Gold Intel's own number, 5x+ away from TSM's region figure).
+- `demand_external`: `house` (TSM's per-house figure IS the rate), `prior` (blended in as the weak prior),
+  `flag_house` (Gold Intel's own number, 5x+ away from TSM's per-house figure) or `flag` (Gold Intel's own number,
+  5x+ away from TSM's region figure). A "TSM users recorded no sales" caveat changes no number and sets no marker.
 
 and, once at the payload's top level, `credits` [{text, url}] (Umbral's figures are TSM's: both credits for `house` /
-`prior`; "Pricing data from TradeSkillMaster" for `flag`). The dashboard shows a small "ext" mark beside such a rate
+`prior` / `flag_house`; "Pricing data from TradeSkillMaster" for `flag`). The kind-to-credit table is
+`sources/external_read.KIND_SOURCE`. For pages whose payload cannot carry credits, `GET /api/external-sales/status`
+serves the keyed table `credits` `{umbral: {text, url}, tsm: {text, url}}` (both providers, whatever is on; the list
+of the sources that are on is `credits_enabled`, which Data health's `external_sales.credits` shows) and
+`credits_table` `{sources: {...}, by_kind: {house: [...], prior: [...], flag_house: [...], flag: [...]}}`. The dashboard shows a small "ext" mark beside such a rate
 (its meaning in the tooltip and the accessible name) and the credits once per page or table as visible links.
 
 | Payload | Rows marked | Credits |
@@ -167,8 +224,16 @@ and, once at the payload's top level, `credits` [{text, url}] (Umbral's figures 
 | `/api/alts` | `idle_stock` / `mats_to_alt` rows, `wrong_house` rows' `demand` | top level |
 | `/api/items/<key>/signals` | `demand` | `demand.external.credits` |
 | `/api/item-tip/<key>` | the item | top level |
-| `/api/items` (search), the item's other-houses rows | rows | none: the search answer is a bare list (no top level); the dashboard shows no rate from it |
+| `/api/items` (search) | rows | none in the payload (a bare list, kept for its callers): the page takes the texts from `/api/external-sales/status` `credits` (keyed) for the rows' kinds |
+| `/api/items/<key>` | "At every house" rows (`houses`) and the item's own estimate | top level, when one of them is external |
+| `/api/swing` | `opportunities` | top level |
+| content events: `/api/events/<id>/plan` (one-off and recurring) and `/api/events/<id>/playbook` | `items` | top level |
+| `/api/guides/check` | `items` (and its `vendor_flips.vendor_to_ah`) | top level |
+| `/api/inventory-health` | `items` (`sizing_per_day`) | top level |
+| `/api/shuffles` | each `sells[]` line and every AH sell / buy node of `route` | top level |
+| `/api/item-sales` (My sales, "estimated sales here") | the payload itself (`demand_external`, `demand_method`) | top level |
 | advisor tool results | any row or `demand` with `demand_external` | `credits` plus `external_note` ("figures from TradeSkillMaster via Umbral Market; credit them if quoted") |
+| advisor answers (`POST /api/advisor/ask` and its stream's result) | the answer | top level `credits` [{text, url}]: every credit of the tool results that carried figures, rule-based and model answers alike; payload, not model text, so the grounding repair never removes it; also kept with the stored message (`credits` in its meta) |
 
 The bias check's `largest_gaps` rows carry the item's `name` (None when unknown), and the item view's `own_estimate` /
 `estimate_in_use` briefs carry their `caveats` ({code, text}) and `demand_external`. Session plan, briefing and missed
@@ -179,6 +244,14 @@ deals show no demand rate (gold a day and days only) and are unchanged.
 - Both hosts were unreachable from the build machine; parsing is tested on TSM's real sample rows and synthetic Umbral
   payloads in the documented shape. A real field Umbral sends differently (for example `sfx` for plain items) shows up
   as skipped or bad rows in `xsales.state`.
-- TSM's averaging window and whether the region `soldPerDay` is per realm or total are not documented in the files.
+- TSM's averaging window and whether the region `soldPerDay` is per realm or total are not documented in the files;
+  the region flag rate should be watched (rule 7).
+- The 0.05 a day "no recorded sales" threshold, the range ratio 3 for substitution and the own-sales floor over the
+  14-day window are stated choices, not fits.
+- Downloads make one attempt per request (`retries=0`, 0.26.0 review M4): a 429 sets `blocked_until` (at least a
+  minute, or `Retry-After`), any failure is recorded, and the worker's hourly cadence is the retry, so a house is
+  never asked twice within an hour.
+- An import drops results memoised in this process and the API's page cache through the `workers.MEMO_CHANGED` /
+  `workers.CACHE_CHANGED` registries (H7/M3); a page built from the old figures is not served after an import.
 - The 0.5x-2x range of a substituted estimate and the 6 h prior weight are stated assumptions, not fits; the bias
   check is how to revisit them.

@@ -162,7 +162,7 @@ class FlipsMixin(ServicesPart):
                          "prob_profit": round(p, 3), "horizon_days": horizon, "model": f["model"],
                          "half_life_days": f["half_life_days"], "fair_value": f["fair_value"],
                          "market_value": a.market_value, "demand_per_day": dpd, "backtest": bt,
-                         "data_as_of": a.observed_at})
+                         "data_as_of": a.observed_at, **_xs_keys(a.demand)})
         opps.sort(key=lambda o: -o["expected_profit"])
         # trust fields (P3-03): the buy leg is today's listings (the shared buy quote); the sale is a model
         # forecast, so the row is an estimate and its confidence is the lower of the price's and the
@@ -191,12 +191,14 @@ class FlipsMixin(ServicesPart):
             for m in misses:
                 m[2]["name"] = nm.get(m[2]["item_key"])
         misses.sort(key=lambda m: (-m[0], -m[1]))
-        return {"horizon_days": horizon, "cut_rate": cut, "evaluated": len(keys), "opportunities": opps,
-                "deposit_note": DEPOSIT_NOTE,
-                "skipped": [{"reason": r, "count": n} for r, n in skipped.most_common()], "backtest": summary,
-                "funnel": funnel, "near_misses": [m[2] for m in misses[:10]],
-                "history": self._swing_history(market_id, today, need),
-                "rules": {"min_prob": min_prob, "min_roi": min_roi, "capture": 0.25, "min_days": need}}
+        from ..market.demand import add_credits
+        return add_credits({"horizon_days": horizon, "cut_rate": cut, "evaluated": len(keys), "opportunities": opps,
+                            "deposit_note": DEPOSIT_NOTE,
+                            "skipped": [{"reason": r, "count": n} for r, n in skipped.most_common()], "backtest": summary,
+                            "funnel": funnel, "near_misses": [m[2] for m in misses[:10]],
+                            "history": self._swing_history(market_id, today, need),
+                            "rules": {"min_prob": min_prob, "min_roi": min_roi, "capture": 0.25, "min_days": need}},
+                           opps)
 
     def _swing_history(self, market_id: str, today: int, need: int) -> dict:
         """Days of daily prices this house has (last 60 days), the most any one item has, and, while no
@@ -537,7 +539,8 @@ class FlipsMixin(ServicesPart):
                 from ..market.demand import share as _share
                 cache[item] = Price(v, basis, q.observed_at, a.demand.get("units_per_day"), a.units,
                                     _share(a.demand), q.confidence, q.flags, q.age_s,
-                                    share_basis=a.demand.get("share_basis")) if v else None
+                                    share_basis=a.demand.get("share_basis"),
+                                    demand_external=_xs_keys(a.demand).get("demand_external")) if v else None
             return cache[item]
 
         def ah_buy(item: int) -> Price | None:
@@ -551,7 +554,8 @@ class FlipsMixin(ServicesPart):
                 from ..market.demand import share as _share
                 buy_cache[item] = Price(q.value, _words(q, a), q.observed_at, a.demand.get("units_per_day"), a.units,
                                         _share(a.demand), q.confidence, q.flags, q.age_s,
-                                        share_basis=a.demand.get("share_basis")) if q.value else None
+                                        share_basis=a.demand.get("share_basis"),
+                                        demand_external=_xs_keys(a.demand).get("demand_external")) if q.value else None
             return buy_cache[item]
 
         items_info: dict[int, dict] = {}
@@ -613,7 +617,7 @@ class FlipsMixin(ServicesPart):
             collect(f["route"])
         nm = self.names({str(i) for i in ids})          # Forever's catalog names where the item table has none
         names = {i: nm.get(str(i)) for i in ids}
-        return {"shuffles": found[:200], "names": {str(k): v for k, v in names.items()}, "cut_rate": cut,
+        out = {"shuffles": found[:200], "names": {str(k): v for k, v in names.items()}, "cut_rate": cut,
                 "recipes_known": len(recipes), "enchanters": enchanters, "starts_considered": len(starts),
                 "disenchant_bands": len(bands), "depth": depth,
                 "notes": ["what you buy is priced at what is listed now (not current: the higher of the median and "
@@ -623,6 +627,23 @@ class FlipsMixin(ServicesPart):
                           "crafted outputs use the recipe's expected yield",
                           "disenchant results are Everloot's player-reported averages per item band",
                           "skill requirements for disenchanting aren't checked"]}
+        # TSM's figures shaped a sell (or buy) rate somewhere in a route: the credits once at the top level
+        kinds: list = []
+
+        def marks(d):
+            if isinstance(d, dict):
+                if d.get("demand_external"):
+                    kinds.append(d["demand_external"])
+                for v in d.values():
+                    marks(v)
+            elif isinstance(d, list):
+                for v in d:
+                    marks(v)
+        marks(out["shuffles"])
+        if kinds:
+            from ..market.demand import external_credits
+            out["credits"] = external_credits(kinds)
+        return out
 
     def _shuffle_deposits(self, market_id: str, now: int, found: list[dict], prices: dict, seen: dict) -> None:
         """Expected deposit cost (market/expiry.py) of what one run of each shuffle lists on the AH,

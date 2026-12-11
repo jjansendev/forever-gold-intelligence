@@ -6,9 +6,11 @@ stored figures of a house's items, cached until the next import.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
-from typing import TYPE_CHECKING, Any
+import threading
+from typing import TYPE_CHECKING, Any, Iterator
 
 if TYPE_CHECKING:                       # annotations only: a runtime import would close an import cycle
     from ..db.repository import SQLiteRepository
@@ -28,17 +30,53 @@ CREDITS = {
     "tsm": {"text": "Pricing data from TradeSkillMaster", "url": TSM_HOME},
 }
 SOURCE_LABEL = {"umbral": "TSM via Umbral Market", "tsm": "TradeSkillMaster"}
+# demand_external kinds (market/demand.external_kind) -> the source whose figures shaped the row, so a payload credits
+# exactly the providers it shows: "house" = TSM's per-house figure IS the rate, "prior" = blended in as a weak prior,
+# "flag_house" = Gold Intel's own number, 5x+ away from TSM's per-house figure (both via Umbral: both credits),
+# "flag" = Gold Intel's own number, 5x+ away from TSM's REGION figure (TradeSkillMaster's credit only).
+KIND_SOURCE = {"house": "umbral", "prior": "umbral", "flag_house": "umbral", "flag": "tsm"}
 MAX_AGE_DAYS = 3                            # older figures are not attached to an estimate (shown on the item page)
 REGIONS = ("us", "eu")
 
 
 CONFIG_MEMO_S = 5.0                         # like demand._calibration_info: another connection's change is seen within 5 s
 
+# ── own-only scope (0.26.0 review H4) ───────────────────────────────────────────────────────────────────────
+# Inside `own_only()` (this thread only) every source reads as off: config() says so, so demand.estimate /
+# estimate_market, expiry and every builder that reads them see Gold Intel's own inference only, whatever the
+# settings. The in-game data file is built inside it (companion/datafile.build), so no TSM / Umbral figure, and no
+# number derived from one, reaches the file. The memoised results a build could reuse are keyed on suppressed()
+# (services._memo_key, services/crossah, market/analysis, services/prebuilt.input_stamp, opportunities.current_build).
+_LOCAL = threading.local()
+
+
+@contextlib.contextmanager
+def own_only() -> Iterator[None]:
+    """Third-party figures off for this thread while the block runs (nests)."""
+    _LOCAL.depth = getattr(_LOCAL, "depth", 0) + 1
+    try:
+        yield
+    finally:
+        _LOCAL.depth -= 1
+
+
+def suppressed() -> bool:
+    """True inside own_only() on this thread."""
+    return getattr(_LOCAL, "depth", 0) > 0
+
+
+def _off(cfg: dict | None = None) -> dict:
+    return {"umbral": False, "tsm": False, "any": False, "demand": False,
+            "demand_setting": (cfg or {}).get("demand_setting"), "slug": (cfg or {}).get("slug", ""),
+            "stamp": (cfg or {}).get("stamp", 0), "_where": {}, "suppressed": True}
+
 
 def config(repo: SQLiteRepository) -> dict:
     """{umbral, tsm, any, demand (the evidence switch in effect), slug, stamp}: one read, memoised on the connection for
     CONFIG_MEMO_S seconds and until this connection writes (total_changes), so per-item loops issue no statement (the
-    statement budgets of tests/test_perf_budget.py hold with the sources off)."""
+    statement budgets of tests/test_perf_budget.py hold with the sources off). Inside own_only(): everything off."""
+    if suppressed():
+        return _off()
     import time
     conn = getattr(repo, "conn", None)
     mono = time.monotonic()
@@ -143,6 +181,23 @@ def _fig(source: str, scope: str, r: tuple | None, now: int) -> dict | None:
                              "market_value": "house"} if source == "umbral" else
                             {k: scope for k in ("sold_per_day", "sale_rate", "avg_sale", "market_value", "historical")}),
             "credits": credits_for([source])}
+
+
+def credits_for_kinds(kinds) -> list[dict]:
+    """[{text, url}] for the demand_external kinds a payload shows (KIND_SOURCE)."""
+    src: list[str] = []
+    for k in kinds:
+        s = KIND_SOURCE.get(k) if k else None
+        if s and s not in src:
+            src.append(s)
+    return credits_for(src)
+
+
+def credits_table() -> dict:
+    """The credits per source and per demand_external kind (GET /api/external-sales/status `credits_table`), for pages
+    whose payload cannot carry top-level credits (the bare-list /api/items)."""
+    return {"sources": {s: dict(c) for s, c in CREDITS.items()},
+            "by_kind": {k: credits_for_kinds([k]) for k in KIND_SOURCE}}
 
 
 def credits_for(sources) -> list[dict]:

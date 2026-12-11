@@ -300,7 +300,8 @@ def bulk_items(repo, svc, market_id: str, keys: list[str], sig: dict, now: int,
         if add:
             hist[k] = sorted(hist.get(k, []) + add)
     # Gold Intel's own inference only: third-party sales figures (sources/external_sales.py) are never written to
-    # the addon data file (terms: attribution wherever they appear; tests/test_external_sales.py guards it)
+    # the addon data file (terms: attribution wherever they appear; build() runs in own_only() as well, and
+    # tests/test_external_sales.py guards it)
     dem = estimate_market(repo, market_id, now, keys=want, external=False)
     model = TrustModel(repo, getattr(svc, "h", None), market_id, now)
     rows_t: dict[int, tuple[list, dict]] = {}
@@ -502,6 +503,18 @@ def opportunity_rows(svc, market_id: str, kind: str) -> list[dict]:
     return out
 
 def build(svc, now: int | None = None) -> dict:
+    """The in-game data file. Built entirely with third-party sales figures off (sources/external_read.own_only, this
+    thread): every demand rate, days to sell, sell-through, ranking and "theoretical" mark in it is Gold Intel's own
+    inference, whatever the external-sales settings (the provider terms need a visible credit wherever their figures
+    appear; the game shows none). Memoised results built with the figures on are not reused inside (their keys carry
+    the flag). tests/test_external_sales.py: the file with figures stored and both sources on equals the file with
+    them off."""
+    from ..sources.external_read import own_only
+    with own_only():
+        return _build(svc, now)
+
+
+def _build(svc, now: int | None = None) -> dict:
     if not isinstance(svc, BuildMemo):
         svc = BuildMemo(svc)                  # one computation per list and house for the whole build
     now = now or svc.clock()
