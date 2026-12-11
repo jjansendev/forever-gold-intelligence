@@ -34,7 +34,7 @@ PREFIX = "prebuilt|"
 NAMES = frozenset({"flips", "search_items", "crafting", "cross_ah"})   # Services methods whose results are kept
 ENABLED = [True]                    # read kept results (only where the services memo is on: the running app)
 MAX_AGE_MS = 3_600_000              # = opportunities.STORE_MAX_AGE_MS
-SERVED = {"hits": 0, "misses": 0}   # this process: kept results served / looked up and not current
+SERVED = {"hits": 0, "misses": 0, "stale": 0}   # this process: kept results served / not current / stood in
 LOCAL = threading.local()           # LOCAL.off: this thread builds from the data (the pre-build itself)
 
 # user_setting keys that are status, logs or UI state, never an input of a computed result: a change to them does not
@@ -86,6 +86,23 @@ def input_stamp(repo) -> str | None:
             h.update(b"\x00external:own_only")
         return h.hexdigest()[:20]
     except Exception:  # noqa: BLE001 - unknown: nothing kept is served
+        return None
+
+
+def settings_stamp(repo) -> str | None:
+    """A digest of your settings alone (minus the _VOLATILE status keys): what may NOT differ for a kept result to be
+    served while it is being refreshed (serve_stale). New data may; a changed setting never."""
+    try:
+        h = hashlib.sha1()
+        for r in repo.query("SELECT key, value FROM user_setting ORDER BY key"):
+            # rollup_version is data (part of data_key), not one of your settings
+            if not str(r["key"]).startswith(_VOLATILE) and r["key"] != "rollup_version":
+                h.update(f"{r['key']}={r['value']}\x00".encode())
+        from ..sources.external_read import suppressed
+        if suppressed():
+            h.update(b"\x00external:own_only")
+        return h.hexdigest()[:20]
+    except Exception:  # noqa: BLE001 - unknown: nothing stale is served
         return None
 
 
@@ -147,7 +164,8 @@ def save(repo, name: str, args: dict, result: Any, *, data_key: Any, stamp: str 
     if key is None or body is None or stamp is None:
         log.info("prebuilt: %s not kept (%s)", name, "arguments" if key is None else "result" if body is None else "stamp")
         return False
-    meta = json.dumps({"data_key": data_key, "stamp": stamp, "build_id": build_id, "market_id": args.get("market_id")})
+    meta = json.dumps({"data_key": data_key, "stamp": stamp, "build_id": build_id, "market_id": args.get("market_id"),
+                       "sstamp": settings_stamp(repo)})
     c = repo.conn
     c.execute("BEGIN IMMEDIATE")
     try:
@@ -209,8 +227,37 @@ def newest_scans(repo, houses) -> dict:
     return out
 
 
-def load(repo, name: str, args: dict, now: int) -> Any:
-    """The kept result of this call, aged to `now`, when it is current; else None (build it)."""
+STALE_SERVE_MS = 3 * 3_600_000      # a kept result may stand in while it is rebuilt, up to this old (serve_stale)
+
+
+def stale_ok(repo, m: dict, *, now: int, scan: tuple | None) -> bool:
+    """Whether a kept call that is no longer current may still stand in while the background rebuilds it: your
+    settings are the same (only data moved on), it is under STALE_SERVE_MS old, and the house's newest scan has
+    not crossed its live window or the 12 h limit since it was built (so stale data is never shown as live; ages
+    are shifted and the result says `kept_stale`)."""
+    if not m or not m.get("sstamp") or m.get("sstamp") != settings_stamp(repo):
+        return False
+    built = int(m["built_at"])
+    if not 0 <= now - built < STALE_SERVE_MS:
+        return False
+    # the house's prices must not have stopped being live (or crossed 12 h) since the build: its confidence and
+    # stale flags were computed then (window_ok's scan rule without its one-hour limit)
+    return _no_crossing(built, now, scan)
+
+
+def _no_crossing(built: int, now: int, scan: tuple | None) -> bool:
+    if not (scan and scan[0]):
+        return True
+    from ..market.history import NEWEST_SCAN_MAX_MS, STALE_AFTER_MS
+    a0, a1 = built - scan[0], now - scan[0]
+    return not any(a0 <= limit < a1 for limit in {STALE_AFTER_MS.get(scan[1] or "", NEWEST_SCAN_MAX_MS),
+                                                    NEWEST_SCAN_MAX_MS})
+
+
+def load(repo, name: str, args: dict, now: int, *, allow_stale: bool = False, with_flag: bool = False) -> Any:
+    """The kept result of this call, aged to `now`, when it is current; else None (build it). With allow_stale, a
+    result that only newer data has overtaken (stale_ok) is returned too, marked `kept_stale` (0.26.0: on a busy
+    database the foreground rebuild timed the Trading Desk out). with_flag: return (result, stale) instead."""
     _newest_scans, _data_key = newest_scans, data_key
     key = row_key(name, args)
     if key is None:
@@ -227,13 +274,20 @@ def load(repo, name: str, args: dict, now: int) -> Any:
         m["built_at"] = int(r["built_at"])
         mk = args.get("market_id")
         scan = _newest_scans(repo, [mk])[mk] if mk else None
+        stale = False
         if not current(m, data_key=_data_key(repo), stamp=input_stamp(repo), now=now, scan=scan):
-            SERVED["misses"] += 1
-            return None
+            if not (allow_stale and stale_ok(repo, m, now=now, scan=scan)):
+                SERVED["misses"] += 1
+                return None
+            stale = True
         out = json.loads(r["body"])
     except (ValueError, TypeError, KeyError):
         SERVED["misses"] += 1
         return None
-    SERVED["hits"] += 1
+    SERVED["stale" if stale else "hits"] += 1
     from ..api.ages import shift_ages
-    return shift_ages(out, max(0, now - m["built_at"]) // 1000)
+    out = shift_ages(out, max(0, now - m["built_at"]) // 1000)
+    if stale and isinstance(out, dict):
+        out["kept_stale"] = {"built_at": m["built_at"], "age_s": max(0, now - m["built_at"]) // 1000,
+                             "note": "newer data arrived since this was built: it is being rebuilt in the background"}
+    return (out, True) if with_flag else out

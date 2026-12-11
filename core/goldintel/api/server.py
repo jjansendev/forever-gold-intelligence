@@ -1662,10 +1662,17 @@ class App:
         out = s.deal_alerts(self.DEALS_SHOWN)
         # the dashboard polls this while open: it is the record of when you looked, for Missed deals (services/missed.py;
         # coalesced to one entry per 10 minutes, a volatile setting that no kept result depends on)
+        # Never wait for the write lock here: it also waits for background writers (imports, pre-builds), and this
+        # poll feeds the Trading Desk, which timed out behind them (0.26.0). The coalescing check needs no lock;
+        # a busy lock just skips this visit (the next poll, a minute later, records it).
         try:
-            from ..services.missed import record_visit
-            with self.write_lock:
-                record_visit(s.repo, s.clock())
+            from ..services.missed import record_visit, visit_due
+            now = s.clock()
+            if visit_due(s.repo, now) and self.write_lock.acquire(timeout=0.05):
+                try:
+                    record_visit(s.repo, now)
+                finally:
+                    self.write_lock.release()
         except Exception as e:  # noqa: BLE001 - a visit not recorded never breaks the alerts
             log.warning("missed deals: visit not recorded: %s", e)
         return {**out, "event_flags": _event_flags(s)}

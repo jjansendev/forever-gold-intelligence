@@ -152,7 +152,8 @@ def _kept(fn, sig, self, args, kwargs):
     try:
         b = sig.bind(self, *args, **kwargs)
         b.apply_defaults()
-        return prebuilt.load(self.repo, fn.__name__, dict(list(b.arguments.items())[1:]), int(self.clock()))
+        return prebuilt.load(self.repo, fn.__name__, dict(list(b.arguments.items())[1:]), int(self.clock()),
+                             allow_stale=True, with_flag=True)
     except Exception:  # noqa: BLE001 - a kept result is a shortcut, never a reason to fail the page
         return None
 
@@ -174,8 +175,14 @@ def _shared(fn):
             if hit and now - hit[0] < _MEMO_TTL_S:
                 _MEMO.move_to_end(key)
                 return hit[1]
-        out = _kept(fn, sig, self, args, kwargs)
-        if out is None:
+        kept = _kept(fn, sig, self, args, kwargs)
+        if kept is not None:
+            out, stale = kept
+            if stale:
+                # stands in while the background pre-build (which runs after new data settles) rebuilds it: never
+                # memoised, so the rebuilt result is served as soon as it is kept
+                return out
+        else:
             out = fn(self, *args, **kwargs)
         from ..memsize import approx_size
         size = approx_size(out)

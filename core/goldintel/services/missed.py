@@ -54,6 +54,13 @@ FAMILY_LABEL = {"flip": "Flip", "ah_vendor": "AH → vendor", "vendor_ah": "Vend
 
 
 # ── when you were looking ─────────────────────────────────────────────────────
+def visit_due(repo, now: int) -> bool:
+    """True when a visit at `now` would be recorded (none within VISIT_COALESCE_MS). A read: no lock needed."""
+    v = repo.get_setting(VISITS_KEY) or []
+    last = next((int(x) for x in reversed(v) if isinstance(x, (int, float))), None)
+    return last is None or not 0 <= now - last < VISIT_COALESCE_MS
+
+
 def record_visit(repo, now: int) -> bool:
     """Add a dashboard visit (ms) to the setting visits.dashboard (the newest VISITS_MAX, loads within 10 minutes
     coalesced). For the server to call when the dashboard loads. Returns True when a visit was added."""

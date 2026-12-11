@@ -277,3 +277,37 @@ def test_the_warmer_prebuilds_after_new_data_and_not_again(path):
     assert w.prebuild(s) is None, "nothing new: nothing rebuilt"
     s.repo.set_setting("rollup_version", t + 1)
     assert w.prebuild(s)["houses"][H]["build_id"]
+
+
+def test_a_kept_result_stands_in_while_new_data_is_rebuilt(path):
+    """0.26.0: on a busy database new data arrives every few minutes, so the kept result was never current and the
+    Trading Desk rebuilt in the foreground and timed out. A result only newer data has overtaken now stands in,
+    marked kept_stale and never memoised; a changed setting, a crossed live window or 3 h of age still rebuild."""
+    t = _newest(path) + 10 * MIN
+    s = _svc(path, t)
+    prebuild.run(s, [H])
+
+    def stood_in(svc) -> bool:
+        services.bump_settings_epoch()
+        n = prebuilt.SERVED["stale"]
+        out = svc.flips(H, "balanced")
+        return prebuilt.SERVED["stale"] == n + 1 and "kept_stale" in out
+
+    s.repo.set_setting("rollup_version", t + 1)                 # new price data: not current any more
+    assert stood_in(s)
+    assert stood_in(s), "not memoised: looked up again, so the rebuilt result replaces it at once"
+    s.repo.set_setting("opp.risk", "cautious")                 # one of your settings: never stands in
+    assert not stood_in(s)
+
+
+def test_a_stale_stand_in_never_crosses_a_live_window(path):
+    newest = _newest(path)
+    t0 = newest + 60 * MIN + 50 * MIN                          # blizzard_api prices live for 2 h (sample: a sync)
+    s0 = _svc(path, t0)
+    prebuild.run(s0, [H])
+    s0.repo.set_setting("rollup_version", t0 + 1)
+    later = _svc(path, t0 + 20 * MIN)                           # past the live window since the build
+    services.bump_settings_epoch()
+    n = prebuilt.SERVED["stale"]
+    later.flips(H, "balanced")
+    assert prebuilt.SERVED["stale"] == n

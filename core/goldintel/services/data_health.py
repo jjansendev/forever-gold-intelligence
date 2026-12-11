@@ -36,6 +36,8 @@ from __future__ import annotations
 import logging
 import math
 import statistics
+import threading
+import time
 from typing import Any
 
 log = logging.getLogger("goldintel.services.data_health")
@@ -108,8 +110,34 @@ def _freshness(age: int | None, source: str | None) -> dict:
                     "still counts as current up to 12 h (lower confidence); older: not live"}
 
 
+# The jump and break checks read 30 days of every item's daily values: on a large house that is tens of seconds,
+# and a second request ran them again in parallel (0.26.0: Data health took 108 s and slowed the Trading Desk).
+# One computation per (database, house, day) at a time, kept CHECK_TTL_S; others wait for it rather than repeat it.
+CHECK_TTL_S = 1800
+_CHECKS: dict[tuple, tuple[float, Any]] = {}
+_CHECK_LOCK = threading.Lock()
+
+
+def _checked(repo, kind: str, market_id: str, day_now: int, fn):
+    key = (str(getattr(repo, "cache_id", id(repo))), kind, market_id, day_now)
+    with _CHECK_LOCK:                              # one at a time: a second request waits and reuses the first
+        hit = _CHECKS.get(key)
+        if hit and time.monotonic() - hit[0] < CHECK_TTL_S:
+            return hit[1]
+        out = fn()
+        if len(_CHECKS) > 64:
+            _CHECKS.clear()
+        _CHECKS[key] = (time.monotonic(), out)
+        return out
+
+
 def price_jumps(repo, market_id: str, day_now: int) -> list[dict[str, Any]]:
-    """Items whose market value on `day_now` is a spike / crash by market/analysis's rule over the 30 days up to it."""
+    """Items whose market value on `day_now` is a spike / crash by market/analysis's rule over the 30 days up to it
+    (kept CHECK_TTL_S per house and day)."""
+    return _checked(repo, "jumps", market_id, day_now, lambda: _price_jumps(repo, market_id, day_now))
+
+
+def _price_jumps(repo, market_id: str, day_now: int) -> list[dict[str, Any]]:
     from ..market.analysis import SPIKE_MIN_DEVIATION, SPIKE_SIGMA
     from ..market.stats import median_value, volatility
     lo = day_now - 29
@@ -228,7 +256,9 @@ def _houses(repo, now: int, pipeline: dict | None) -> list[dict]:
             log.warning("data health: price jumps failed for %s: %s", mid, exc)
             jumps = None
         try:
-            brk = list(house_breaks(repo, mid, now // DAY_MS, day_now).values()) if day_now is not None else None
+            brk = (_checked(repo, "breaks", mid, day_now,
+                            lambda: list(house_breaks(repo, mid, now // DAY_MS, day_now).values()))
+                   if day_now is not None else None)
         except Exception as exc:  # noqa: BLE001
             log.warning("data health: structural breaks failed for %s: %s", mid, exc)
             brk = None

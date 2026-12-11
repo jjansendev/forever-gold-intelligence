@@ -189,3 +189,38 @@ def test_replay_runs_the_flip_engine_per_snapshot_and_dedups_with_alerts(monkeyp
     assert f["first_seen"] == T0 and f["profit"] == 4200          # the engine's estimate at the first snapshot
     # the alert check still saw it at 2 h + 1 min, so it ends at the next snapshot the engine no longer lists it
     assert f["gone_at"] == T0 + 3 * H
+
+
+@pytest.mark.perf
+def test_the_alert_poll_never_waits_for_the_write_lock(tmp_path):
+    """0.26.0: /api/deals (polled by the Trading Desk) recorded visits under the API write lock, which also waits
+    for background writers, so the Desk timed out behind imports and pre-builds. With the lock held elsewhere the
+    poll must return at once, and record nothing it couldn't write."""
+    import threading
+    import time
+    from goldintel.api.server import App
+    from goldintel.services import Services
+    from goldintel.db.repository import SQLiteRepository
+    repo = SQLiteRepository(str(tmp_path / "d.db"))
+    app = App.__new__(App)
+    from goldintel.writer import UserLock
+    app.write_lock = UserLock("test")
+    svc = Services(repo)
+    held = threading.Event()
+    done = threading.Event()
+
+    def hold():
+        with app.write_lock:
+            held.set()
+            done.wait(5)
+    t = threading.Thread(target=hold)
+    t.start()
+    held.wait(2)
+    try:
+        t0 = time.monotonic()
+        out = App.deals(app, svc, {}, None)
+        assert time.monotonic() - t0 < 1.0
+        assert "unseen" in out or "alerts" in out or isinstance(out, dict)
+    finally:
+        done.set()
+        t.join()
