@@ -235,7 +235,11 @@ def profile_stats(cells: list[tuple[int, int, float]], *, cut: float, block_hour
         out["verdict"] = "no reliable weekly pattern (the by-week interval of the spread includes 0)"
         out["candidate"] = pat
         return out
-    pat["evidence"] = "observed pattern" if w_pair >= strong_weeks else "estimate"
+    # hour-of-week (block_hours set): many buckets over few weeks, and the spread is measured on the weeks the pair
+    # was chosen from, so it is always an estimate (0.25.0 review M4: winner's curse); day-of-week can be observed
+    pat["evidence"] = "observed pattern" if (w_pair >= strong_weeks and not block_hours) else "estimate"
+    pat["selection_note"] = ("the spread is measured on the same weeks the buy and sell windows were chosen from, "
+                             "so it can overstate the effect")
     pat["profitable_after_cut"] = bool(ci_net is not None and ci_net[0] > 0)
     pat["confidence"] = round(min(0.85, w_pair / (w_pair + 3)), 3)
     out.update(reliable=True, pattern=pat, verdict="pattern")

@@ -802,7 +802,7 @@ class App:
         """The undercut model checked against your realised postings (market/undercut_validation.py;
         docs/UNDERCUT_VALIDATION.md). Read-only; the model stays off whatever it says."""
         from ..market.undercut_validation import validate
-        return validate(s.repo, s.clock(), q.get("market") or None)
+        return validate(s.repo, s.clock(), self.market(s, q, True) if q.get("market") else None)
 
     OPP_PREFS = ("rank", "objective", "risk", "capital", "eligible", "max_trade_share", "max_days", "min_conf", "layer")
 
@@ -1704,16 +1704,8 @@ class App:
             raise bad("minutes", "minutes is required (1-600)") from None
         if not 1 <= minutes <= 600:
             raise bad("minutes", "minutes must be 1-600")
-        prefs = {}
-        for k in ("objective", "risk"):
-            if q.get(k):
-                prefs[k] = q[k]
-        for k in ("min_conf", "max_days", "max_trade_share"):
-            if q.get(k):
-                try:
-                    prefs[k] = float(q[k])
-                except ValueError:
-                    raise bad(k, f"{k} must be a number") from None
+        # the same validated preferences as Best actions (a bad one is a 400, never a plan quietly without them)
+        prefs = {k: v for k, v in self._opp_prefs(q).items() if k != "capital"}
         gold, slots = _int(q, "gold"), _int(q, "bag_slots")
         if (gold is not None and gold < 0) or (slots is not None and slots < 0):
             raise bad("gold", "gold and bag_slots can't be negative")

@@ -8,7 +8,10 @@ before a sale, which grow with the units listed below it), and the candidates ar
 it (`ranked_on`, `deposit_ranking`). Two guards: when every price loses money after the deposit, the smallest
 total loss wins (not the smallest loss a day); and the deposit risk never raises the price, because a one-off
 cost spread over more days only looks smaller per day (a dearer pick keeps the before-deposit price and says so).
-When the deposit or the chance to sell is unknown for any candidate, the ranking is the old one and says why.
+The never-raise guard only compares with prices that still make money after their own deposit, so it never swaps
+to a price that loses once its deposit is counted, and "no profitable price" is said only when none is (0.25.0
+review H1). When the deposit or the chance to sell is unknown for any candidate, the ranking is the old one and
+says why.
 Example (synthetic: 5 units, cost 400c, learned deposit 100c a unit): before 1299c, after 999c (expected
 deposit cost 707c at 999c, 1500c at 1299c). On the real database no deposit is learned yet, so nothing changes.
 
@@ -16,7 +19,10 @@ deposit cost 707c at 999c, 1500c at 1299c). On the real database no deposit is l
 
 New evidence pages; no existing number changes. Weekly patterns need 3+ weeks per bucket and beat a shuffle test
 (p <= 0.01) after the AH cut; with 14 days of history they say "not enough weeks". Missed deals are estimates at
-the prices then, with lifetimes as upper bounds at snapshot resolution. The undercut model stays off until the
+the prices then, with lifetimes as upper bounds at snapshot resolution; a buy alert's announced market value is
+not used as the deal's price limit (it stretched lifetimes). Hour-of-week patterns are always labelled estimates,
+and every pattern notes that its spread is measured on the weeks it was chosen from. Data health reports the jump
+and break checks as unknown when the house has no daily prices yet or only days-old ones. The undercut model stays off until the
 validation's decision rule is met on your realised postings (docs/UNDERCUT_VALIDATION.md).
 
 ## Scorecard replay scored the data repo's Blizzard days as an unknown source

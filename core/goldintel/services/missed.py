@@ -150,7 +150,9 @@ def sightings_from_alerts(repo, market_id: str, t0: int, t1: int) -> list[dict]:
         common = {"seen_at": r["seen_at"], "alert_key": key}
         if r["kind"] in ("buy_signal", "flip"):
             # a BUY signal's value is the price it announced (the market value then), not a profit
-            s = _sighting("alert", "flip", market_id, item, r["created_at"], buy_max=r["value"],
+            # its value is the market value it announced, not the deal's buy-below price: no price limit, so the
+            # listings-gone check doesn't stretch the deal's life over the whole sub-market-value book (0.25.0 M3)
+            s = _sighting("alert", "flip", market_id, item, r["created_at"], buy_max=None,
                           strategy=tags.get((key, r["created_at"])), profit=None,
                           profit_basis="the alert stored the price, not the profit", **common)
         elif key.startswith("tovendor:"):
@@ -297,6 +299,8 @@ def _merge(ep: dict, s: dict) -> None:
     ep["strategy"] = ep["strategy"] or s["strategy"]
     ep["name"] = ep["name"] or s["name"]
     # the estimate at the first sighting that had one (the prices then); a price limit likewise
+    if s["buy_max"] is not None and ep["buy_max"] is not None and s["buy_max"] < ep["buy_max"]:
+        ep["buy_max"] = s["buy_max"]          # the tightest price limit any sighting gave (a deal is alive below it)
     for k in ("profit", "profit_unit", "buy_max", "qty"):
         if ep[k] is None and s[k] is not None:
             ep[k] = s[k]

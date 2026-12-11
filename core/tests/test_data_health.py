@@ -106,3 +106,18 @@ def test_unknown_is_never_healthy():
     repo = _repo()
     d = dh.data_health(repo, NOW)
     assert d["houses"] == [] and d["status"] == "unknown" and "houses" in d["unknown"]
+
+
+def test_checks_without_daily_prices_are_unknown_not_none():
+    """0.25.0 review M2: fresh scans but no daily rollup yet: jumps and breaks can't be checked, so their counts are
+    unknown (None) and the house is not healthy; a rollup days old makes them unknown too."""
+    repo = _repo()
+    for h in range(0, 24, 2):
+        _scan(repo, FRESH, NOW - h * H)
+    d = dh.data_health(repo, NOW)
+    house = next(x for x in d["houses"] if x["market_id"] == FRESH)
+    assert house["price_jumps"]["count"] is None and house["structural_breaks"]["count"] is None
+    assert house["status"] != "healthy" and "can't be checked" in house["checks_note"]
+    _day(repo, FRESH, "2589", NOW // DAY - 4, 100)
+    house = next(x for x in dh.data_health(repo, NOW)["houses"] if x["market_id"] == FRESH)
+    assert house["checks_day_lag"] == 4 and house["status"] != "healthy"

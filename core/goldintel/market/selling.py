@@ -317,18 +317,23 @@ def best_post_price(listings: list, units: int, rate_per_day: float | None, cut:
         # a day (a loss spread over more days would otherwise look smaller)
         best = max(ok, key=lambda c: (c[pkey], c["price"]))
     if after:
+        pd_key = "per_day" if cost_known else "revenue_per_day"
         plain = max(ok if not cost_known else ([c for c in cands if c["ok"] and c["profit"] > 0] or ok),
-                    key=lambda c: (c["per_day" if cost_known else "revenue_per_day"], c["price"]))
-        if best["price"] > plain["price"]:
-            # the deposit risk only ever argues for a lower, faster price (more units ahead of a dearer price means
-            # more expiries). A dearer pick here is the one-off expected cost spread over more days looking smaller
-            # per day (0.25.0 review): keep the before-deposit price and say so.
-            dr["kept_before_deposit"] = ("a dearer price only looked better because its one-off expected deposit cost "
-                                         "is spread over more days; the deposit risk never raises the price")
-            best = plain
+                    key=lambda c: (c[pd_key], c["price"]))
+        # The deposit risk only ever argues for a lower, faster price (more units ahead of a dearer price means more
+        # expiries); a dearer pick can be the one-off expected cost spread over more days looking smaller per day.
+        # The guard compares with the best before-deposit price among those that still make money AFTER their own
+        # deposit (0.25.0 review H1: never swap to a price that loses money once its deposit is counted).
+        pool = [c for c in ok if c[pkey] > 0] if cost_known else ok
+        if pool:
+            guard = max(pool, key=lambda c: (c[pd_key], c["price"]))
+            if best["price"] > guard["price"]:
+                dr["kept_before_deposit"] = ("a dearer price only looked better because its one-off expected deposit "
+                                             "cost is spread over more days; the deposit risk never raises the price")
+                best = guard
         dr["best_before_deposit"] = plain["price"]
         dr["changed_price"] = plain["price"] != best["price"]
-    if cost_known and best[pkey] <= 0:
+    if cost_known and best[pkey] <= 0 and not any(c[pkey] > 0 for c in ok):
         # every price that sells in time loses money against your cost: the least bad one, said so
         meta["caveats"].append({"code": "no_profitable_price", "text": "no price that sells in time covers your "
                                 "cost after the AH cut: this is the smallest loss, not a profit"})

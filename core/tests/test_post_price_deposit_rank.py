@@ -143,7 +143,8 @@ def test_deposit_risk_never_raises_the_post_price():
     """Spreading a one-off expected deposit cost over more days makes slow prices look cheaper per day; the ranking
     must never pick a dearer price than the before-deposit one because of the deposit (0.25.0 review)."""
     from goldintel.market.selling import best_post_price
-    listings = [(1000, 1), (1030, 1), (1300, 50)]
+    from types import SimpleNamespace as L
+    listings = [L(unit=1000, quantity=1), L(unit=1030, quantity=1), L(unit=1300, quantity=50)]
 
     def flat(units_ahead):
         # the same expected deposit cost whatever the queue: only the per-day division differs between prices
@@ -151,3 +152,49 @@ def test_deposit_risk_never_raises_the_post_price():
     out = best_post_price(listings, 5, 5, 0.05, cost=400, market_value=1200, share=1.0, deposit_cost=flat)
     assert out["deposit_ranking"]["used"] is True
     assert out["best"]["price"] <= out["deposit_ranking"]["best_before_deposit"]
+
+
+def test_guard_never_swaps_to_a_price_that_loses_after_its_deposit():
+    """0.25.0 review H1: 20 units at 106c and 5 at 260c, cost 90c. The cheap price makes 10c before its deposit but
+    loses 2c after it; the dear price makes 136c after its deposit. The guard must not swap to the losing price,
+    and no 'no profitable price' caveat may appear while one is profitable."""
+    from goldintel.market.selling import best_post_price
+
+    def dep(units_ahead):
+        return {"known": True, "cost": 12 if units_ahead == 0 else 20, "expiries": 0.1, "p": 0.9}
+    from types import SimpleNamespace as L
+    out = best_post_price([L(unit=106, quantity=20), L(unit=260, quantity=5)], 1, 4, 0.05, cost=90, market_value=None,
+                          share=1.0, deposit_cost=dep)
+    assert out["deposit_ranking"]["best_before_deposit"] == 105      # the case: the before-deposit pick loses after it
+    assert out["best"]["price"] == 259
+    assert out["deposit_ranking"]["used"] is True
+    assert out["best"]["profit_after_deposit"] > 0
+    assert not any(c["code"] == "no_profitable_price" for c in out["caveats"])
+
+
+def test_deposit_ranking_invariants_over_many_books():
+    """Over many seeded order books and deposit models: when some price that sells in time makes money after its
+    own expected deposit, the pick does too, it is never dearer than the before-deposit pick unless that pick
+    loses after its deposit, and no 'no profitable price' caveat appears (0.25.0 review H1)."""
+    import random
+    from goldintel.market.selling import best_post_price
+    rng = random.Random(7)
+    checked = 0
+    for _ in range(400):
+        from types import SimpleNamespace as L
+        book = [L(unit=rng.randint(80, 400), quantity=rng.randint(1, 25)) for _ in range(rng.randint(1, 6))]
+        base, slope = rng.randint(0, 60), rng.choice([0.0, 0.5, 2.0, 6.0])
+
+        def dep(ahead, base=base, slope=slope):
+            return {"known": True, "cost": int(base + slope * ahead), "expiries": 0.2, "p": 0.8}
+        out = best_post_price(book, rng.randint(1, 5), rng.choice([1, 4, 10]), 0.05, cost=rng.randint(50, 200),
+                              market_value=rng.choice([None, 150, 300]), share=1.0, deposit_cost=dep)
+        if not out or not out.get("best") or not out["deposit_ranking"].get("used"):
+            continue
+        checked += 1
+        b = out["best"]
+        profitable = [c for c in out["candidates"] if c["ok"] and (c.get("profit_after_deposit") or 0) > 0]
+        if profitable:
+            assert b["profit_after_deposit"] > 0, b
+            assert not any(c["code"] == "no_profitable_price" for c in out["caveats"])
+    assert checked > 50

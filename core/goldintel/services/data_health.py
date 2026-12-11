@@ -223,12 +223,12 @@ def _houses(repo, now: int, pipeline: dict | None) -> list[dict]:
         dis = repo.query("SELECT item_key, day, detail FROM data_quality_issue WHERE kind='source_disagreement' "
                          "AND market_id=? AND day>=? ORDER BY day DESC", (mid, now // DAY_MS - WINDOW_DAYS))
         try:
-            jumps = price_jumps(repo, mid, day_now) if day_now is not None else []
+            jumps = price_jumps(repo, mid, day_now) if day_now is not None else None
         except Exception as exc:  # noqa: BLE001 - a check that fails is unknown, said
             log.warning("data health: price jumps failed for %s: %s", mid, exc)
             jumps = None
         try:
-            brk = list(house_breaks(repo, mid, now // DAY_MS, day_now).values()) if day_now is not None else []
+            brk = list(house_breaks(repo, mid, now // DAY_MS, day_now).values()) if day_now is not None else None
         except Exception as exc:  # noqa: BLE001
             log.warning("data health: structural breaks failed for %s: %s", mid, exc)
             brk = None
@@ -254,6 +254,15 @@ def _houses(repo, now: int, pipeline: dict | None) -> list[dict]:
             if e["severity"] in RANK:
                 status = _worse(status, e["severity"])
         if jumps is None or brk is None:
+            status = _worse(status, "unknown")
+        # the daily rollup behind the jump and break checks: none yet, or older than yesterday, means those checks
+        # say nothing about today (0.25.0 review M2: an unrunnable check is unknown, never "none")
+        lag = None if day_now is None else now // DAY_MS - day_now
+        h["checks_day_lag"] = lag
+        if day_now is None:
+            h["checks_note"] = "no daily prices yet for this house: price jumps and breaks can't be checked"
+        elif lag is not None and lag > 1:
+            h["checks_note"] = f"the newest daily prices are {lag} days old: price jumps and breaks are from that day"
             status = _worse(status, "unknown")
         h["status"] = status
         out.append(h)
