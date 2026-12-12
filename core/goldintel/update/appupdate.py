@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import threading
+import time
 
 from .. import atomicfile
 from ..sources.hub import DEFAULT_REPO
@@ -493,6 +494,25 @@ def _on_install_phase(phase: str, **kv) -> None:
         STATE.phase(phase, **kv)
 
 
+PRE_UPDATE_REUSE_S = 12 * 3600      # a big database: a backup this recent stands for the pre-update one
+
+
+def _pre_update_backup(db_path: str, reason: str = "pre-update") -> dict:
+    """The pre-update backup. For a database of backup.BIG_DB_BYTES or more, a complete backup from the last
+    PRE_UPDATE_REUSE_S is reused instead of copying the whole database again (0.26.0: at 8.4 GB every update read
+    and wrote 8.4 GB while the app ran, and the backups folder reached 22 GB). An update that brings a schema
+    change still gets its own fresh backup before the migration (backup.PRE_MIGRATE_SKIP_S, 10 min)."""
+    from .. import backup
+    size = backup._db_bytes(db_path) or 0
+    if size >= backup.BIG_DB_BYTES:
+        recent = backup.recent_backup(db_path, PRE_UPDATE_REUSE_S)
+        if recent:
+            log.info("pre-update backup: reusing %s (%.1f h old; database %.1f GB)", recent["name"],
+                     (time.time() * 1000 - recent["created_at"]) / 3_600_000, size / 1024 ** 3)
+            return {"state": "ok", "reused": True, "name": recent["name"]}
+    return backup.create_backup(db_path, reason)
+
+
 def safe_update(db_path: str, target: str | None, *, auto: bool = False, selftest=run_selftest,
                 make_backup=None) -> dict:
     """Steps 3-5 above. Returns {"from", "to", "addon", "backup"}; the caller restarts. Raises
@@ -508,7 +528,7 @@ def safe_update(db_path: str, target: str | None, *, auto: bool = False, selftes
             raise RuntimeError("files in your Gold Intel folder were changed by hand; undo those changes (or ask for help), then update again")
         _step("backing_up")
         from .. import backup
-        b = (make_backup or backup.create_backup)(db_path, "pre-update")
+        b = (make_backup or _pre_update_backup)(db_path, "pre-update")
         if b.get("state") != "ok":
             why = b.get("detail") or b.get("reason") or b.get("state")
             if auto:
