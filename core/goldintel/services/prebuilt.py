@@ -243,6 +243,7 @@ def newest_scans(repo, houses) -> dict:
 
 
 STALE_SERVE_MS = 3 * 3_600_000      # a kept result may stand in while it is rebuilt, up to this old (serve_stale)
+CATCH_UP_SERVE_MS = 36 * 3_600_000  # ...and during a catch-up (writer.catching_up), up to this old
 
 
 def stale_ok(repo, m: dict, *, now: int, scan: tuple | None) -> bool:
@@ -253,6 +254,11 @@ def stale_ok(repo, m: dict, *, now: int, scan: tuple | None) -> bool:
     if not m or not m.get("sstamp") or m.get("sstamp") != settings_stamp(repo):
         return False
     built = int(m["built_at"])
+    from ..writer import catching_up
+    if catching_up():
+        # during a catch-up a rebuild can take hours: the last build stands in up to CATCH_UP_SERVE_MS old,
+        # whatever windows it crossed; the page says "as of" its build (overview_stale) and ages are shifted
+        return 0 <= now - built < CATCH_UP_SERVE_MS
     if not 0 <= now - built < STALE_SERVE_MS:
         return False
     # the house's prices must not have stopped being live (or crossed 12 h) since the build: its confidence and
@@ -302,6 +308,8 @@ def load(repo, name: str, args: dict, now: int, *, allow_stale: bool = False, wi
     SERVED["stale" if stale else "hits"] += 1
     from ..api.ages import shift_ages
     out = shift_ages(out, max(0, now - m["built_at"]) // 1000)
+    if stale:
+        LOCAL.stood_in = min(int(m["built_at"]), getattr(LOCAL, "stood_in", None) or int(m["built_at"]))
     if stale and isinstance(out, dict):
         out["kept_stale"] = {"built_at": m["built_at"], "age_s": max(0, now - m["built_at"]) // 1000,
                              "note": "newer data arrived since this was built: it is being rebuilt in the background"}

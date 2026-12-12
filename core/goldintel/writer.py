@@ -241,6 +241,18 @@ class WriterQueue:
 
 WRITER = WriterQueue()
 
+CATCH_UP_WRITERS = 3          # writers queued at once: the app is catching up (e.g. after it was off overnight)
+
+
+def catching_up() -> bool:
+    """Whether a catch-up is running: CATCH_UP_WRITERS or more writers queued for the database. Optional feeds
+    (extra price history, other players' shared scans) wait meanwhile, and the Desk may show its last build
+    (0.26.0: after a night off they competed with your own imports for hours and the Desk never built)."""
+    try:
+        return len(WRITER.waiting_threads()) >= CATCH_UP_WRITERS
+    except Exception:  # noqa: BLE001 - unknown: not catching up
+        return False
+
 
 @contextlib.contextmanager
 def background(what: str, prio: int = BACKGROUND, conn=None):

@@ -183,6 +183,12 @@ def _check_share(rep: dict) -> None:
                       + "; ".join(rep["bad_examples"][:3]))
 
 
+def _per_faction(v: Any, faction: str) -> Any:
+    """Umbral gives some times per set and some per faction ({"alliance": ..., "horde": ..., "neutral": ...}, seen
+    on the first live run): this house's own value, or missing."""
+    return v.get(faction) if isinstance(v, dict) else v
+
+
 def _when(v: Any) -> tuple[bool, float | None]:
     """(valid, unix seconds) from Umbral's updated / scanned. The live /houses was refused (0.26.0, first real run:
     "not unix seconds"), so besides unix seconds this accepts unix milliseconds and ISO-8601 text (with Z or an
@@ -225,8 +231,8 @@ def parse_houses(doc: Any, region: str) -> dict[int, dict]:
             h = _item_id(hid)
             if h is None:
                 raise Refused(f"houses: house id {hid!r} is not a positive integer")
-            okt, upd = _when(s.get("updated"))
-            oks, scn = _when(s.get("scanned"))
+            okt, upd = _when(_per_faction(s.get("updated"), fac))
+            oks, scn = _when(_per_faction(s.get("scanned"), fac))
             if not (okt and oks):
                 raise Refused(f"houses: updated / scanned are not a time ({str(s.get('updated'))[:40]!r}, "
                               f"{str(s.get('scanned'))[:40]!r})")

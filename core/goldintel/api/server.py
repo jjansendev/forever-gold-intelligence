@@ -380,9 +380,19 @@ class App:
 
     def _ov_build(self, ent: dict, market_id: str | None) -> None:
         try:
+            from ..services import prebuilt
             s = self.services()
+            prebuilt.LOCAL.stood_in = None
             with _stand_ins():
-                ent["result"] = (int(self.clock()), s.overview(market_id))
+                out = s.overview(market_id)
+            oldest = getattr(prebuilt.LOCAL, "stood_in", None)
+            prebuilt.LOCAL.stood_in = None
+            if oldest is not None and isinstance(out, dict):
+                # some of it is an earlier build standing in (services/prebuilt.stand_ins): say as of when
+                out = {**out, "overview_stale": {
+                    "built_at": oldest, "age_s": max(0, int(self.clock()) - oldest) // 1000, "rebuilding": True,
+                    "note": "the app is catching up on new data, so parts of the Desk are from an earlier build"}}
+            ent["result"] = (int(self.clock()), out)
         except Exception as e:  # noqa: BLE001 - reported to the next request
             log.warning("overview build for %s failed: %s", market_id, e)
             ent["error"] = e

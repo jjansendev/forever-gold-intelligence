@@ -516,3 +516,13 @@ def test_umbral_house_times_in_seconds_milliseconds_or_iso_text():
     assert _when("1797100000") == (True, 1797100000)
     assert _when(None) == (True, None)
     assert _when("soon")[0] is False and _when(12)[0] is False and _when(True)[0] is False
+
+
+def test_umbral_house_times_per_faction():
+    """The live /houses gave `scanned` per faction ({'alliance': ..., 'horde': ...}): each house takes its own."""
+    from goldintel.sources.external_sales import parse_houses
+    doc = {"sets": [{"set": "A", "label": "PvP", "ruleset": "pvp", "houses": {"alliance": 113, "horde": 116},
+                     "updated": "1797102000", "scanned": {"alliance": 1797102100, "horde": 1797102200}}]}
+    out = parse_houses(doc, "us")
+    assert out[113]["scanned_ms"] == 1797102100000 and out[116]["scanned_ms"] == 1797102200000
+    assert out[113]["updated_ms"] == 1797102000000

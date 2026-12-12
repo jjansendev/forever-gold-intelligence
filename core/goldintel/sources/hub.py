@@ -797,6 +797,11 @@ class HubWorker:
             self._wake.wait(self.first_delay_s)
             while True:
                 self._wake.clear()
+                from ..writer import catching_up
+                if catching_up():                        # other players' scans: after your own catch-up
+                    log.info("data repo: waiting, the app is catching up on new data")
+                    w.sleep(600.0, self._wake)
+                    continue
                 ok, r = w.run(self.run_now)
                 r = r or {"state": "error"}
                 if r.get("state") == "ok":

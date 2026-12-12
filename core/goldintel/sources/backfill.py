@@ -118,6 +118,10 @@ class BackfillWorker:
         from .. import supervisor
 
         def once() -> float:
+            from ..writer import catching_up
+            if catching_up():                            # optional: your own data first
+                log.info("backfill: waiting, the app is catching up on new data")
+                return 600.0
             with self._lock:
                 st = run_backfill(self.db_path)
             log.info("backfill: %s/%s items, %s days", st["done"], st["total"], st["days"])

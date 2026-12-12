@@ -91,3 +91,20 @@ def test_the_pre_build_waits_while_imports_are_queued(monkeypatch):
     warm.app = type("A", (), {"quiet_for": lambda self: 0.0})()
     warm.prebuild(type("S", (), {"clock": lambda self: 0})())
     assert called == [1], "past the longest deferral it runs even with a queue"
+
+
+def test_catch_up_pauses_optional_feeds_and_lets_older_builds_stand_in(monkeypatch):
+    """0.26.0: during a catch-up (3+ writers queued) the extra price history and shared scans wait, and a kept
+    build up to 36 h old may stand in (the Desk then says 'as of')."""
+    from goldintel import writer
+    from goldintel.services import prebuilt
+    monkeypatch.setattr(writer.WRITER, "waiting_threads", lambda: {1, 2, 3})
+    assert writer.catching_up()
+    monkeypatch.setattr(prebuilt, "settings_stamp", lambda repo: "s")
+    now = 1_800_000_000_000
+    m = {"sstamp": "s", "built_at": now - 13 * 3_600_000}
+    assert prebuilt.stale_ok(None, m, now=now, scan=(now - 14 * 3_600_000, "blizzard_api"))
+    assert not prebuilt.stale_ok(None, {**m, "built_at": now - 40 * 3_600_000}, now=now, scan=None)
+    monkeypatch.setattr(writer.WRITER, "waiting_threads", lambda: set())
+    assert not writer.catching_up()
+    assert not prebuilt.stale_ok(None, m, now=now, scan=(now - 14 * 3_600_000, "blizzard_api"))
