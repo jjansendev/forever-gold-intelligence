@@ -183,6 +183,31 @@ def _check_share(rep: dict) -> None:
                       + "; ".join(rep["bad_examples"][:3]))
 
 
+def _when(v: Any) -> tuple[bool, float | None]:
+    """(valid, unix seconds) from Umbral's updated / scanned. The live /houses was refused (0.26.0, first real run:
+    "not unix seconds"), so besides unix seconds this accepts unix milliseconds and ISO-8601 text (with Z or an
+    offset). Missing is valid (None); anything else, or a time before 2020 or after 2100, is invalid."""
+    if v is None or v == "":
+        return True, None
+    if isinstance(v, bool):
+        return False, None
+    if isinstance(v, str) and not v.strip().replace(".", "", 1).isdigit():
+        try:
+            from datetime import datetime, timezone
+            d = datetime.fromisoformat(v.strip().replace("Z", "+00:00"))
+            if d.tzinfo is None:
+                d = d.replace(tzinfo=timezone.utc)
+            sec = d.timestamp()
+        except ValueError:
+            return False, None
+    else:
+        ok, num = _number(v, 0, 1e14)
+        if not ok or num is None:
+            return ok, None
+        sec = num / 1000 if num > 1e11 else num            # milliseconds
+    return (True, sec) if 1_577_836_800 <= sec <= 4_102_444_800 else (False, None)
+
+
 def parse_houses(doc: Any, region: str) -> dict[int, dict]:
     """Umbral's /houses index -> {Blizzard house id: {set, faction, label, ruleset, empty, updated_ms, scanned_ms}}.
     Refused (whole document) when it isn't the documented shape."""
@@ -200,10 +225,11 @@ def parse_houses(doc: Any, region: str) -> dict[int, dict]:
             h = _item_id(hid)
             if h is None:
                 raise Refused(f"houses: house id {hid!r} is not a positive integer")
-            okt, upd = _number(s.get("updated"), 0, 4e9)
-            oks, scn = _number(s.get("scanned"), 0, 4e9)
+            okt, upd = _when(s.get("updated"))
+            oks, scn = _when(s.get("scanned"))
             if not (okt and oks):
-                raise Refused("houses: updated / scanned are not unix seconds")
+                raise Refused(f"houses: updated / scanned are not a time ({str(s.get('updated'))[:40]!r}, "
+                              f"{str(s.get('scanned'))[:40]!r})")
             out[h] = {"set": s["set"], "faction": fac, "label": str(s.get("label") or "")[:60],
                       "ruleset": str(s.get("ruleset") or "")[:20] or None, "empty": bool(s.get("empty")),
                       "updated_ms": int(upd * 1000) if upd else None, "scanned_ms": int(scn * 1000) if scn else None,

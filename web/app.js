@@ -2180,8 +2180,34 @@ function noMarket() {
 // ── 1. Trading Desk (R3): the default screen. It holds everything the Overview and the Opportunities pages
 // showed (#/overview and #/opportunities open it): key metrics, the opportunities board with its filters,
 // track record and notes, the market briefing, price moves, deals, alerts, recent trades and your plan. ──
+// The server answers the Desk within its time budget even while it catches up on new data (0.26.0): either
+// {status: "building"} (no finished Desk yet) or the last finished Desk marked overview_stale. Both refresh by
+// themselves, quietly, while this page is still the one shown.
+function deskRetryLater(seconds) {
+  const seq = renderSeq;
+  setTimeout(() => { if (seq === renderSeq && resolveRoute(location.hash).name === "desk") render({ quiet: true }); },
+             Math.max(5, seconds || 15) * 1000);
+}
+
+function deskBuilding(o) {
+  deskRetryLater(o.retry_s);
+  return h("div", { "data-desk-building": "" },
+    stateNote("info", [h("strong", {}, "Building the Desk… "),
+      (o.note || "the app is busy catching up on new data") + ". This page refreshes by itself."],
+      { role: "status" }),
+    loading("Building the Desk…"));
+}
+
+function deskStaleNote(st) {
+  deskRetryLater(20);
+  return stateNote("stale", [h("strong", {}, "As of " + age(st.built_at) + ". "),
+    (st.note || "a newer Desk is being built") + ". Figures, ages and confidence are as of then; this page refreshes by itself."],
+    { role: "status", attrs: { "data-desk-stale": "" } });
+}
+
 route("desk", "Trading Desk", async () => {
   const [o, led] = await Promise.all([api("/api/overview?" + mq()), api("/api/ledger?days=30").catch(() => null)]);
+  if (o && o.status === "building") return deskBuilding(o);
   const mine = ((state.status && state.status.sources) || []).filter((s) => !state.market || s.market_id === state.market);
   const lastScan = Math.max(0, ...mine.map((s) => s.full_at || 0)) || Math.max(0, ...mine.map((s) => s.at || 0));
   const EST = "Expected after the AH cut, sell-through and deposits: an estimate, not a guaranteed sale.";
@@ -2328,6 +2354,7 @@ route("desk", "Trading Desk", async () => {
     .catch((e) => moversSide.querySelector("[data-side-movers]").replaceChildren(errorBox(e)));
 
   return h("div", { class: "grid desk-page" },
+    o && o.overview_stale ? deskStaleNote(o.overview_stale) : null,
     h("div", { class: "desk" },
       h("div", { class: "desk-col" },
         bestActionsPanel({ onData: onBest, freshness: lastScan ? h("a", { class: "sub nowrap fresh-link", href: "#/datahealth", title: "Data health: scan gaps and stale houses", "data-desk-fresh": "1" }, "Latest scan ", fresh(lastScan, 2)) : null }),

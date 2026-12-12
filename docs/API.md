@@ -115,7 +115,7 @@ interrupted after 10 minutes; `result.started` is false when one is already runn
 | GET | `/api/status` | status |  |
 | GET | `/api/version` | version | Cheap fingerprints the dashboard polls. |
 | GET | `/api/markets` | lambda | `s.markets()` |
-| GET | `/api/overview` | lambda | `_shown(lambda: s.overview(self.market(s, q)))` |
+| GET | `/api/overview` | lambda | `self.overview_budgeted(s, self.market(s, q))` |
 | GET | `/api/items` | lambda | `s.search_items(self.market(s, q, True), q.get("q", ""), self._limit(q), max(0, _int(q, "offset", 0) or 0))` |
 | GET | `/api/items/{key}` | item_detail | The item page. |
 | GET | `/api/items/{key}/signals` | item_signals | The item's signals; with demand.fusion_shadow on, `demand` carries the shadow `fused` (a copy). |

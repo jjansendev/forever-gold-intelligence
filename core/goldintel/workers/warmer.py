@@ -38,6 +38,8 @@ class CacheWarmer:
     # SETTLE_S, or MAX_SETTLE_S after the first unsettled change at the latest. A save of yours changes no
     # data, so it is rebuilt as soon as the dashboard is quiet.
     SETTLE_S = 60.0
+    BACKLOG_DEFER = 2                  # writers queued at once: a catch-up is running, so the pre-build waits...
+    BACKLOG_MAX_DEFER_S = 2 * 3600.0   # ...but never longer than this since its last run
     MAX_SETTLE_S = 600.0
 
     def __init__(self, app: "App", every_s: float = 10.0) -> None:
@@ -141,6 +143,16 @@ class CacheWarmer:
         from ..services import fusion_shadow
         from . import cache_changed, prebuild
         try:
+            # Not while imports are queued for the database (a catch-up after the app was off): the pre-build reads
+            # every item of a house and competed with them (0.26.0: one run took 99 min and slowed every import).
+            # The Desk answers meanwhile from its time budget; once the queue drains, the next pass builds.
+            from ..writer import WRITER
+            backlog = len(WRITER.waiting_threads())
+            last = getattr(self, "_prebuild_at", 0.0)
+            if backlog >= self.BACKLOG_DEFER and time.monotonic() - last < self.BACKLOG_MAX_DEFER_S:
+                log.info("pre-build deferred: %d writers queued for the database", backlog)
+                return None
+            self._prebuild_at = time.monotonic()
             recent = not getattr(self, "_prebuilt_once", False) or self.app.quiet_for() < self.RECENT_S
             houses = prebuild.due(s, refresh_expired=recent)
             # the sales-rate fusion SHADOW runs the Scorecard asked for (or every pre-built house with the

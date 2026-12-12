@@ -105,6 +105,11 @@ def _item_key(q: dict, field: str = "item") -> str:
 
 
 
+def _stand_ins():
+    from ..services.prebuilt import stand_ins
+    return stand_ins()
+
+
 def _shown(fn):
     """Run a display-only page build that may use stale stand-ins of kept calls (services/prebuilt.stand_ins)."""
     from ..services.prebuilt import stand_ins
@@ -133,7 +138,7 @@ class App:
         r("GET", r"/api/status", self.status)
         r("GET", r"/api/version", self.version)
         r("GET", r"/api/markets", lambda s, q, b: s.markets())
-        r("GET", r"/api/overview", lambda s, q, b: _shown(lambda: s.overview(self.market(s, q))))
+        r("GET", r"/api/overview", lambda s, q, b: self.overview_budgeted(s, self.market(s, q)))
         r("GET", r"/api/items", lambda s, q, b: s.search_items(self.market(s, q, True), q.get("q", ""), self._limit(q),
                                                              max(0, _int(q, "offset", 0) or 0)))
         r("GET", r"/api/items/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", self.item_detail)
@@ -332,6 +337,69 @@ class App:
         self.routes.append((method, re.compile(f"^{pattern}$"), fn))
 
     REQUEST_CACHE_KB = 16384            # page cache of a request connection (the default 64 MB is per connection)
+
+    # The Trading Desk's Overview must answer inside the browser's 120 s even while the app catches up on hours of
+    # scans (0.26.0: after a night off, imports held the database 50-160 s each and the Desk never loaded). The
+    # build runs on its own thread; a request waits OVERVIEW_BUDGET_S for it, then answers with the last finished
+    # Overview of that house, marked overview_stale with its age, or {status: building} if there is none yet.
+    OVERVIEW_BUDGET_S = 25.0
+    OVERVIEW_LAST_MAX_S = 48 * 3600          # an older last Overview is not shown: "building" instead
+
+    def overview_budgeted(self, s: Services, market_id: str | None) -> dict:
+        reg = self.__dict__.setdefault("_ov_builds", {})
+        lock = self.__dict__.setdefault("_ov_lock", threading.Lock())
+        with lock:
+            ent = reg.setdefault(market_id, {"thread": None, "result": None, "error": None, "last": None})
+            t = ent["thread"]
+            if t is not None and not t.is_alive() and (ent.get("result") is not None or ent.get("error") is not None):
+                done = self._ov_collect(ent)             # a build finished since the last request: serve it
+                if done is not None:
+                    return done
+            if t is None or not t.is_alive():
+                ent["result"] = ent["error"] = None
+                t = ent["thread"] = threading.Thread(target=self._ov_build, args=(ent, market_id),
+                                                     name=f"goldintel-overview-{market_id}", daemon=True)
+                t.start()
+        t.join(self.OVERVIEW_BUDGET_S)
+        with lock:
+            if not t.is_alive():
+                out = self._ov_collect(ent)
+                if out is not None:
+                    return out
+            last = ent["last"]
+        now = int(self.clock())
+        if last and 0 <= now - last[0] <= self.OVERVIEW_LAST_MAX_S * 1000:
+            out = dict(last[1])
+            age = max(0, now - last[0]) // 1000
+            out["overview_stale"] = {"built_at": last[0], "age_s": age, "rebuilding": True,
+                                     "note": "the app is busy catching up on new data: this is the Desk as of "
+                                             "its last finished build, and a new one is on its way"}
+            return out
+        return {"status": "building", "market_id": market_id, "retry_s": 15,
+                "note": "the app is busy catching up on new data and is building the Desk: it updates by itself"}
+
+    def _ov_build(self, ent: dict, market_id: str | None) -> None:
+        try:
+            s = self.services()
+            with _stand_ins():
+                ent["result"] = (int(self.clock()), s.overview(market_id))
+        except Exception as e:  # noqa: BLE001 - reported to the next request
+            log.warning("overview build for %s failed: %s", market_id, e)
+            ent["error"] = e
+        finally:
+            self.release_thread()
+
+    @staticmethod
+    def _ov_collect(ent: dict) -> dict | None:
+        """The finished build's Overview (kept as `last`), or None; a failed build re-raises to the request."""
+        if ent.get("result") is not None:
+            ent["last"] = ent["result"]
+            ent["result"] = None
+            return ent["last"][1]
+        err, ent["error"] = ent.get("error"), None
+        if err is not None:
+            raise err
+        return None
 
     def services(self) -> Services:
         svc = getattr(self.local, "svc", None)
@@ -670,7 +738,10 @@ class App:
         started = time.time()
         out = compute()
         size = _approx_size(out)
-        if size > self.CACHE_ITEM_MAX_BYTES:              # too big to keep: computed, served, not cached
+        # a stand-in answer (still building, or the last finished Overview while a new one builds) is never cached:
+        # the next request must see the build as soon as it finishes
+        if size > self.CACHE_ITEM_MAX_BYTES or (isinstance(out, dict) and (out.get("status") == "building"
+                                                                          or "overview_stale" in out)):
             with self._lock:
                 self._cache.pop(key, None)
             return out

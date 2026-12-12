@@ -503,3 +503,16 @@ def test_an_import_refreshes_results_memoised_in_this_process(tmp_path):
     before = services.SETTINGS_EPOCH[0]
     xs.store(repo, "tsm", "region", "us", {"2589": (2.0, 0.4, 100, 120, 110)}, 1_765_000_000_000, 1_765_000_000_000)
     assert services.SETTINGS_EPOCH[0] == before + 1
+
+
+def test_umbral_house_times_in_seconds_milliseconds_or_iso_text():
+    """0.26.0 first live run: /houses was refused ("not unix seconds"). Seconds, milliseconds and ISO text are all
+    times; text that isn't one, or a time outside 2020-2100, is still refused."""
+    from goldintel.sources.external_sales import _when
+    assert _when(1797100000) == (True, 1797100000)
+    assert _when(1797100000123) == (True, 1797100000.123)
+    assert _when("2026-12-12T18:00:00Z")[1] == 1797098400
+    assert _when("2026-12-12T13:00:00-05:00")[1] == 1797098400
+    assert _when("1797100000") == (True, 1797100000)
+    assert _when(None) == (True, None)
+    assert _when("soon")[0] is False and _when(12)[0] is False and _when(True)[0] is False
