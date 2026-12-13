@@ -268,7 +268,10 @@ def _scan_churn(repo: SQLiteRepository, market_id: str, item_key: str, now: int,
     by_batch: dict[int, dict[tuple, int]] | None
     if pf is not None and CHURN_IN_BULK[0]:
         # every key of the scope from one read per scan (prefetch.churn_removed): no statement per item
-        removed = pf.churn_removed(now, days, batches, MAX_SCAN_GAP_MS).get(item_key, 0)
+        bulk = pf.churn_removed(now, days, batches, MAX_SCAN_GAP_MS)
+        if bulk is None:                                # read ran past its time budget: no estimate this build
+            return None
+        removed = bulk.get(item_key, 0)
         by_batch = None
     else:
         rows = repo.query(

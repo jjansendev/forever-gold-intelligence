@@ -15,6 +15,8 @@ instant; a scope never writes and never outlives the loop that opened it.
 from __future__ import annotations
 
 import contextlib
+import sqlite3
+import threading
 import time
 from array import array
 from bisect import bisect_right
@@ -107,6 +109,7 @@ class HousePrefetch:
         self._batch_by_id: dict | None = None
         self._churn_batches: dict = {}
         self._churn: dict = {}                     # (now, days) -> {key: units removed} (analysis._scan_churn)
+        self._churn_deadline = float("inf")       # set by churn_removed (CHURN_BUDGET_S)
         self.times_from = (self.today - TIMES_FROM_DAYS) * DAY_MS
         self._times: dict[str, array] = {}         # distinct observation times >= times_from, ascending
         self.add(keys)
@@ -404,15 +407,41 @@ class HousePrefetch:
             self._churn_batches[k] = self.repo.query(sql, params)
         return [dict(b) for b in self._churn_batches[k]]
 
-    def churn_removed(self, now: int, days: int, batches: list[dict], max_gap_ms: int) -> dict:
+    def churn_removed(self, now: int, days: int, batches: list[dict], max_gap_ms: int) -> dict | None:
         """analysis._scan_churn's units removed between consecutive full scans, for every key of the scope at once:
         {key: units}. Read batch by batch through the batch index (ux_obs_batch_ref), one statement per scan, with
         only two scans' (quantity, unit price) counts in memory at a time; the same rows the per-item query reads
         (the item's rows observed between the first and the last scan, of those scans), the same integer sums."""
         k = (now, days)
-        got = self._churn.get(k)
-        if got is not None:
-            return got
+        if k in self._churn:
+            return self._churn[k]
+        # A time budget for the whole read (CHURN_BUDGET_S): on a big database with a busy disk these reads ran for
+        # hours and starved every other job (0.26.0). Past the budget the statement is interrupted and the proxy is
+        # unavailable for this build (None: no estimate, never zero) rather than late.
+        # (a timer and conn.interrupt(), not a progress handler: the warmer keeps its own handler on this connection)
+        conn = self.repo.conn
+        done = threading.Event()
+        def stop() -> None:
+            if not done.is_set():
+                conn.interrupt()
+        self._churn_deadline = time.monotonic() + CHURN_BUDGET_S[0]   # between statements (interrupt() needs one)
+        timer = threading.Timer(CHURN_BUDGET_S[0], stop)
+        timer.daemon = True
+        timer.start()
+        try:
+            removed: dict | None = self._churn_read(batches, max_gap_ms)
+        except sqlite3.OperationalError as e:
+            if "interrupt" not in str(e).lower():
+                raise
+            CHURN_GAVE_UP[0] += 1
+            removed = None
+        finally:
+            done.set()
+            timer.cancel()
+        self._churn[k] = removed
+        return removed
+
+    def _churn_read(self, batches: list[dict], max_gap_ms: int) -> dict:
         lo, hi = batches[0]["observed_at"], batches[-1]["observed_at"]
         want = self.want
         cur = self.repo.conn.cursor()
@@ -421,6 +450,8 @@ class HousePrefetch:
         prev: dict | None = None
         prev_at = None
         for b in batches:
+            if time.monotonic() > self._churn_deadline:
+                raise sqlite3.OperationalError("interrupted: scan-churn time budget")
             agg: dict[str, dict] = {}
             for key, q, unit, n in self._timed(
                     # the unary + keeps market_id / observed_at out of index choice: one scan's rows through the batch
@@ -443,8 +474,11 @@ class HousePrefetch:
                         removed[key] = removed.get(key, 0) + sum(max(0, n - after.get(pk, 0)) * pk[0]
                                                                  for pk, n in before.items())
             prev, prev_at = agg, b["observed_at"]
-        self._churn[k] = removed
         return removed
+
+
+CHURN_BUDGET_S = [20.0]       # seconds for one house's scan-churn read (tests change it)
+CHURN_GAVE_UP = [0]           # times the budget ran out (diagnostics)
 
 
 class _NotCovered:

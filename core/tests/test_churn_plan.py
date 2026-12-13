@@ -31,5 +31,5 @@ def test_the_per_scan_read_uses_the_batch_index_even_with_misleading_statistics(
 def test_prefetch_uses_that_exact_read():
     import inspect
     from goldintel.market import prefetch
-    src = inspect.getsource(prefetch.HousePrefetch.churn_removed)
+    src = inspect.getsource(prefetch.HousePrefetch._churn_read)
     assert "WHERE batch_id=? AND +market_id=? AND +observed_at BETWEEN ? AND ?" in src
