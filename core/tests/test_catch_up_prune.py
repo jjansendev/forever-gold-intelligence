@@ -124,3 +124,31 @@ def test_the_command_shows_a_plan_without_yes_and_refuses_while_running(tmp_path
     monkeypatch.setattr(cli, "other_server", lambda db: None)
     assert cli.main(["--db", str(tmp_path / "gi.db"), "catch-up-prune", "--yes"]) == 0
     assert "Done in" in capsys.readouterr().out
+
+
+def test_the_default_is_the_installed_app_database_never_a_new_file_here(tmp_path, monkeypatch, capsys):
+    now = int(time.time() * 1000)
+    app = tmp_path / "app" / "goldintel.db"
+    app.parent.mkdir()
+    _sample(app, now).close()
+    here = tmp_path / "here"
+    here.mkdir()
+    monkeypatch.chdir(here)
+    monkeypatch.delenv("GOLDINTEL_DB", raising=False)
+    monkeypatch.setattr(cli, "other_server", lambda db: None)
+    monkeypatch.setattr(cli, "_installed_db", lambda: str(app))
+    (here / "goldintel.db").write_bytes(b"")          # a stray empty file in the working folder is ignored
+    assert cli.main(["catch-up-prune"]) == 0
+    out = capsys.readouterr().out
+    assert str(app) in out and "scans to remove" in out
+    monkeypatch.setattr(cli, "_installed_db", lambda: None)
+    (here / "goldintel.db").unlink()
+    assert cli.main(["catch-up-prune", "--yes"]) == 2
+    assert "No Gold Intel database" in capsys.readouterr().out and not (here / "goldintel.db").exists()
+
+
+def test_a_database_without_listings_is_refused(tmp_path, monkeypatch, capsys):
+    SQLiteRepository(str(tmp_path / "empty.db")).close()
+    monkeypatch.setattr(cli, "other_server", lambda db: None)
+    assert cli.main(["--db", str(tmp_path / "empty.db"), "catch-up-prune", "--yes"]) == 2
+    assert "no raw listings" in capsys.readouterr().out

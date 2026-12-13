@@ -382,6 +382,12 @@ def open_check(db: str) -> dict | None:
 
 def catch_up_prune_cmd(db: str, yes: bool) -> int:
     """maintenance.catch_up_prune from the command line, only while no Gold Intel server uses the database."""
+    if db == "goldintel.db" and "GOLDINTEL_DB" not in os.environ:
+        db = _installed_db() or db                    # the Mac/Windows app's database, not one in this folder
+    if db == ":memory:" or not os.path.exists(db):
+        print(f"No Gold Intel database at {db}. Pass the one to clean with --db.")
+        return 2
+    print(f"Database: {os.path.abspath(db)} ({os.path.getsize(db) / 1e9:,.1f} GB)")
     pid = other_server(db)
     if pid is not None:
         print(f"Gold Intel is running (pid {pid or 'unknown'}): quit it first, then run this again.")
@@ -390,6 +396,9 @@ def catch_up_prune_cmd(db: str, yes: bool) -> int:
     from .db.repository import SQLiteRepository
     repo = SQLiteRepository(db)
     plan = maintenance.catch_up_plan(repo)
+    if plan["remove_scans"] + plan["keep_scans"] == 0:
+        print("This database holds no raw listings: nothing to clean. Is it the right one? (--db)")
+        return 2
     mrows = lambda n: f"{n / 1e6:,.1f} M"       # noqa: E731
     print(f"Raw listings past the window (your scans {plan['retention_days']} days, Blizzard snapshots "
           f"{plan['blizzard_retention_days']} days): about {mrows(plan['remove_rows_about'])} rows in "
