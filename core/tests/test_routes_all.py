@@ -288,6 +288,11 @@ CASES = [
     ("GET", "/api/external-sales/item/9000001", M, None, 200,
      lambda r, e: r["house"] is None and r["region"] is None and r["credits"] == [] and "own_estimate" in r),
     ("GET", "/api/external-sales/check", M, None, 200, lambda r, e: r["state"] == "off" and "meaning" in r),
+    # the Umbral Market page: empty and labelled until Umbral is on; a filter that is not a number is refused
+    ("GET", "/api/umbral/market", M, None, 200,
+     lambda r, e: r["rows"] == [] and r["house_items"] == 0 and r["enabled"] is False and r["mode"] == "blizzard"
+     and r["credits"][0]["text"] == "Data by Umbral Market"),
+    ("GET", "/api/umbral/market", {**M, "chg_min": "abc"}, None, 400, None),
     # the sales-rate fusion in shadow mode: never computed in the request (building, or the kept run); validated
     ("GET", "/api/demand/fused", M, None, 200, lambda r, e: r["status"] in ("building", "ready") and r["shadow"] is True
      and r["evidence_class"] == "estimate" and r["days"] == 14 and r["limit"] == 500),
@@ -630,14 +635,14 @@ def test_every_api_path_the_dashboard_calls_exists(sample):
 
 def test_ui_smoke_visits_every_dashboard_section():
     """tools/ui_smoke.js (Playwright, TST-007) visits every section of the dashboard. The sidebar is built by
-    web/app.js from NAV (18 entries; each entry's tabs are routes), so the sections are the routes app.js
+    web/app.js from NAV (19 entries; each entry's tabs are routes), so the sections are the routes app.js
     registers, plus the old addresses that now open the Trading Desk."""
     js = (WEB / "app.js").read_text(encoding="utf-8")
     registered = set(re.findall(r'^route\("([a-z]+)"', js, re.M)) - {"item"}       # an item's page needs a key (ITEM)
     nav_block = re.search(r"const NAV = \[(.*?)\n\];", js, re.S).group(1)
     nav = set(re.findall(r'\["([a-z]+)"', nav_block)) - {"item"}                   # every tab's route (item: `also`)
     aliases = set(re.findall(r"(\w+): \"desk\"", re.search(r"const ROUTE_ALIAS = \{(.*?)\};", js).group(1)))
-    assert len(re.findall(r"\{ label: ", nav_block)) == 18, "the sidebar has 18 entries"
+    assert len(re.findall(r"\{ label: ", nav_block)) == 19, "the sidebar has 19 entries"
     assert nav == registered, f"routes without a sidebar entry or tab: {sorted(registered ^ nav)}"
     assert aliases == {"overview", "opportunities"}
     # index.html carries no page list of its own any more: only the brand, the bell and the gear link somewhere

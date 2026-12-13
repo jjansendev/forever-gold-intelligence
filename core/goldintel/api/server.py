@@ -2564,7 +2564,10 @@ class App:
         m = self.market(s, q, True)
         mk = s.repo.get_market(m)
         cut = cut_rate(getattr(mk, "house_type", None))
-        out = um.list_items(s.repo, m, q, cut, s.clock())
+        try:
+            out = um.list_items(s.repo, m, q, cut, s.clock())
+        except um.BadFilter as e:
+            raise ApiError(400, str(e)) from None
         cfg = config(s.repo)
         out["enabled"] = bool(cfg["umbral"])
         out["mode"] = um.SOURCE if um.is_on(s.repo) else "blizzard"

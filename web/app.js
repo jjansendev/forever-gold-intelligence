@@ -2866,59 +2866,107 @@ const UMB_BLANK = { q: "", cls: "", sub: "", quality_min: "", price_min: "", pri
 const UMB_PAGE = 250;
 function umbQuery(f, offset) {
   const p = new URLSearchParams({ market: state.market || "", limit: String(UMB_PAGE), offset: String(offset), sort: f.sort, dir: f.dir });
-  for (const k of ["q", "cls", "sub", "quality_min", "qty_min", "n_min", "chg_min", "chg_max", "sold_min", "spread_min", "supply_days_max"]) if (f[k] !== "" && f[k] != null) p.set(k, f[k]);
-  if (f.rate_min !== "" && !Number.isNaN(+f.rate_min)) p.set("rate_min", String(+f.rate_min / 100));      // shown as %
+  const num = (v) => /^-?\d+(\.\d+)?$/.test(String(v));
+  for (const k of ["q", "cls", "sub", "quality_min"]) if (f[k] !== "" && f[k] != null) p.set(k, f[k]);
+  for (const k of ["qty_min", "n_min", "chg_min", "chg_max", "sold_min", "spread_min", "supply_days_max"]) if (num(f[k])) p.set(k, f[k]);
+  if (num(f.rate_min)) p.set("rate_min", String(+f.rate_min / 100));      // shown as %
   for (const k of ["price_min", "price_max", "flip_min"]) if (f[k]) { const c = parseMoney(f[k]); if (c) p.set(k, String(c)); }
   for (const k of ["has_sales", "below_vendor", "variants"]) if (f[k]) p.set(k, "1");
   return p.toString();
 }
 const umbEst = (node, what) => h("span", { title: `Estimate: ${what}. From TradeSkillMaster users' recorded sales, relayed by Umbral Market: a sample, not every sale.` }, node);
 const umbNum = (v, d = 0) => v == null ? h("span", { class: "muted", "data-csv": "" }, "n/a") : (+v).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d });
+// gains and losses read apart (colour and the ▲ / ▼ of .up / .down)
+const umbSigned = (v) => v == null ? umbNum(null) : h("span", { class: v < 0 ? "down" : v > 0 ? "up" : "" }, money(v));
+// an estimate is not shown to the copper or to a tenth of a day at the extremes
+const umbDays = (v) => v == null ? umbNum(null) : v < 0.1 ? h("span", { "data-csv": String(v) }, "<0.1") : v > 999 ? h("span", { "data-csv": String(v) }, ">999") : umbNum(v, 1);
+const UMB_NUMERIC = ["qty_min", "n_min", "chg_min", "chg_max", "rate_min", "sold_min", "spread_min", "supply_days_max"];
+const UMB_MONEY = ["price_min", "price_max", "flip_min"];
+const umbBad = (k, v) => v !== "" && v != null && (UMB_NUMERIC.includes(k) ? !/^-?\d+(\.\d+)?$/.test(v) : UMB_MONEY.includes(k) ? !/^(\d+|\d+\.\d+\s*[gs]|(\d+\s*g)?\s*(\d+\s*s)?\s*(\d+\s*c)?)$/i.test(v) : false);
 route("umbral", "Umbral Market", async () => {
   if (!state.market) return noMarket();
   const f = { ...UMB_BLANK, ...store.get("umb.filters", {}) };
   const out = h("div", {}, loading());
   const head = h("div", {});
-  const bar = h("div", {});
+  const more = h("div", {});
   let rows = [], total = 0, meta = null, seq = 0, timer = null;
+  const inputs = {};
   const later = () => { clearTimeout(timer); timer = setTimeout(() => load(false), 350); };
-  const txt = (k, ph, label, cls = "w-80", tip) => { const i = h("input", { type: "text", inputmode: /price|flip/.test(k) ? "text" : "decimal", value: f[k] ?? "", placeholder: ph, class: cls, "aria-label": label, title: tip || label });
-    i.addEventListener("input", () => { f[k] = i.value.trim(); later(); }); return i; };
-  const chk = (k, label, tip) => { const b = h("input", { type: "checkbox", checked: !!f[k] }); b.addEventListener("change", () => { f[k] = b.checked; load(false); }); return h("label", { title: tip }, b, " " + label); };
-  const sel = (k, opts, label) => { const x = h("select", { "aria-label": label }, opts.map(([v, t]) => h("option", { value: v, selected: String(v) === String(f[k] ?? "") }, t)));
-    x.addEventListener("change", () => { f[k] = x.value; if (k === "cls") f.sub = ""; load(false); }); return x; };
-  const drawBar = () => {
-    const classes = (meta && meta.classes) || [];
-    const clsList = [...new Set(classes.map((c) => c.cls))];
-    const subList = classes.filter((c) => !f.cls || c.cls === f.cls).map((c) => c.sub).filter((v, i, a) => v && a.indexOf(v) === i);
-    const active = UMB_PRESETS.find(([, , p]) => Object.keys(UMB_BLANK).every((k) => String((k in p ? p[k] : UMB_BLANK[k])) === String(f[k]))) || [];
-    const dirBtn = h("button", { type: "button", "aria-label": f.dir === "asc" ? "Order: lowest first. Switch to highest first" : "Order: highest first. Switch to lowest first",
-      title: "Switch between highest first and lowest first", onclick: () => { f.dir = f.dir === "asc" ? "desc" : "asc"; load(false); } }, f.dir === "asc" ? "↑ lowest first" : "↓ highest first");
-    bar.replaceChildren(
-      h("div", { class: "row gap-6 wrap", role: "group", "aria-label": "Filter presets" }, UMB_PRESETS.map(([key, label, p]) =>
-        h("button", { type: "button", class: "chip" + (active[0] === key ? " on" : ""), "aria-pressed": active[0] === key ? "true" : "false", "data-preset": key,
-          onclick: () => { Object.assign(f, UMB_BLANK, p); load(false); } }, label))),
-      filterBar(txt("q", "Search name or item id", "Search name or item id", "w-220"),
-        field("Class", sel("cls", [["", "any"]].concat(clsList.map((c) => [c, c])), "Item class")),
-        subList.length ? field("Type", sel("sub", [["", "any"]].concat(subList.map((c) => [c, c])), "Item type")) : null,
-        field("Quality", sel("quality_min", [["", "any"]].concat(QUALITY_NAME.map((n, i) => [i, n + (i < 5 ? "+" : "")])), "Minimum quality")),
-        field("Lowest price", h("span", { class: "row gap-4" }, txt("price_min", "min", "Lowest price at least, e.g. 50s"), "–", txt("price_max", "max", "Lowest price at most, e.g. 2g")), "The lowest buyout, e.g. 50s or 2g"),
-        field("Units ≥", txt("qty_min", "any", "Units listed at least", "w-60")),
-        field("Auctions ≥", txt("n_min", "any", "Number of auctions at least", "w-60"))),
-      filterBar(
-        field("24 h change %", h("span", { class: "row gap-4" }, txt("chg_min", "min", "24 hour change of the market value at least, percent", "w-60"), "–", txt("chg_max", "max", "24 hour change at most, percent", "w-60"))),
-        field("Sale rate ≥ %", txt("rate_min", "any", "TSM sale rate at least, percent (estimate)", "w-60"), "Estimate: share of posted auctions that sold (TradeSkillMaster, region)"),
-        field("Sold a day ≥", txt("sold_min", "any", "TSM units sold a day at least (estimate)", "w-60"), "Estimate: units sold a day at this house (TradeSkillMaster, via Umbral Market)"),
-        field("Floor under market ≥ %", txt("spread_min", "any", "Lowest price at least this far under the market value, percent", "w-60"), "How far the lowest price sits under the market value"),
-        field("Flip ≥", txt("flip_min", "any", "Flip of one unit at least, e.g. 1g"), "Market value after the auction house cut, less the lowest price, for ONE unit"),
-        field("Days of supply ≤", txt("supply_days_max", "any", "Days of supply at most (estimate)", "w-60"), "Estimate: units listed divided by units sold a day"),
-        chk("has_sales", "with sales figures", "Only items TradeSkillMaster reports sales for"),
-        chk("below_vendor", "below vendor price", "Lowest price under what a vendor pays (needs the item's vendor price from your game data)"),
-        chk("variants", "include variants", "Random-suffix and bonus variants are separate rows, never merged into the base item"),
-        h("span", { class: "spacer" }),
-        field("Sort", sel("sort", UMB_SORTS, "Sort the whole house by")), dirBtn,
-        h("button", { type: "button", onclick: () => { Object.assign(f, UMB_BLANK); load(false); } }, "Clear filters")));
+  // The filter bar is built ONCE: a reload never replaces a control, so focus and what is being typed stay put.
+  const txt = (k, ph, label, cls = "w-80", tip) => {
+    const i = h("input", { type: k === "q" ? "search" : "text", inputmode: UMB_NUMERIC.includes(k) ? "decimal" : "text", value: f[k] ?? "", placeholder: ph, class: cls, "aria-label": label, title: tip || label });
+    const check = () => { const bad = umbBad(k, i.value.trim()); i.setAttribute("aria-invalid", bad ? "true" : "false"); i.title = bad ? `Not understood: ${UMB_MONEY.includes(k) ? "write an amount like 50s or 2g" : "write a number"}. This filter is not applied.` : (tip || label); return !bad; };
+    i.addEventListener("input", () => { f[k] = i.value.trim(); if (check()) later(); });
+    check();
+    inputs[k] = i;
+    return i;
   };
+  const chk = (k, label, tip) => { const b = h("input", { type: "checkbox", checked: !!f[k] }); b.addEventListener("change", () => { f[k] = b.checked; load(false); }); inputs[k] = b; return h("label", { title: tip }, b, " " + label); };
+  const sel = (k, opts, label) => { const x = h("select", { "aria-label": label });
+    const fill = (list) => x.replaceChildren(...list.map(([v, t]) => h("option", { value: v, selected: String(v) === String(f[k] ?? "") }, t)));
+    fill(opts);
+    x.fill = fill;
+    x.addEventListener("change", () => { f[k] = x.value; if (k === "cls") { f.sub = ""; fillSub(); } load(false); });
+    inputs[k] = x;
+    return x; };
+  const clsSel = sel("cls", [["", "any"]], "Item class");
+  const subSel = sel("sub", [["", "any"]], "Item type");
+  const subField = field("Type", subSel);
+  let classesFilled = false;
+  const fillSub = () => {
+    const classes = (meta && meta.classes) || [];
+    const subs = classes.filter((c) => !f.cls || c.cls === f.cls).map((c) => c.sub).filter((v, i, a) => v && a.indexOf(v) === i);
+    subSel.fill([["", "any"]].concat(subs.map((c) => [c, c])));
+    subField.hidden = !subs.length;
+  };
+  const fillClasses = () => {
+    if (classesFilled || !meta) return;
+    classesFilled = true;
+    clsSel.fill([["", "any"]].concat([...new Set((meta.classes || []).map((c) => c.cls))].map((c) => [c, c])));
+    fillSub();
+  };
+  const dirBtn = h("button", { type: "button", title: "Switch between highest first and lowest first", onclick: () => { f.dir = f.dir === "asc" ? "desc" : "asc"; syncBar(); load(false); } });
+  const chips = UMB_PRESETS.map(([key, label, p]) => h("button", { type: "button", class: "chip", "data-preset": key, onclick: () => setAll({ ...UMB_BLANK, ...p }) }, label));
+  // the controls take the filter values (a preset or Clear); focus stays where it is
+  function setAll(next) {
+    Object.assign(f, next);
+    for (const [k, el] of Object.entries(inputs)) {
+      if (el.type === "checkbox") el.checked = !!f[k];
+      else if (el.tagName === "SELECT") { if (k === "sub") fillSub(); el.value = String(f[k] ?? ""); }
+      else { el.value = f[k] ?? ""; el.setAttribute("aria-invalid", "false"); }
+    }
+    syncBar();
+    load(false);
+  }
+  function syncBar() {
+    const active = (UMB_PRESETS.find(([, , p]) => Object.keys(UMB_BLANK).every((k) => String((k in p ? p[k] : UMB_BLANK[k])) === String(f[k]))) || [])[0];
+    for (const c of chips) { const on = c.dataset.preset === active; c.classList.toggle("on", on); c.setAttribute("aria-pressed", on ? "true" : "false"); }
+    dirBtn.textContent = f.dir === "asc" ? "↑ lowest first" : "↓ highest first";
+    dirBtn.setAttribute("aria-label", f.dir === "asc" ? "Order: lowest first. Switch to highest first" : "Order: highest first. Switch to lowest first");
+  }
+  const clearBtn = () => h("button", { type: "button", onclick: () => setAll({ ...UMB_BLANK }) }, "Clear filters");
+  const bar = h("div", {},
+    h("div", { class: "row gap-6 wrap", role: "group", "aria-label": "Filter presets" }, chips),
+    filterBar(txt("q", "Search name or item id", "Search name or item id", "w-220"),
+      field("Class", clsSel), subField,
+      field("Quality", sel("quality_min", [["", "any"]].concat(QUALITY_NAME.map((n, i) => [i, n + (i < 5 ? "+" : "")])), "Minimum quality")),
+      field("Lowest price", h("span", { class: "row gap-4" }, txt("price_min", "min", "Lowest price at least, e.g. 50s"), "–", txt("price_max", "max", "Lowest price at most, e.g. 2g")), "The lowest buyout, e.g. 50s or 2g"),
+      field("Units ≥", txt("qty_min", "any", "Units listed at least", "w-60")),
+      field("Auctions ≥", txt("n_min", "any", "Number of auctions at least", "w-60"))),
+    filterBar(
+      field("24 h change %", h("span", { class: "row gap-4" }, txt("chg_min", "min", "24 hour change of the market value at least, percent", "w-60"), "–", txt("chg_max", "max", "24 hour change at most, percent", "w-60"))),
+      field("Sale rate ≥ %", txt("rate_min", "any", "TSM sale rate at least, percent (estimate)", "w-60"), "Estimate: share of posted auctions that sold (TradeSkillMaster, region)"),
+      field("Sold a day ≥", txt("sold_min", "any", "TSM units sold a day at least (estimate)", "w-60"), "Estimate: units sold a day at this house (TradeSkillMaster, via Umbral Market)"),
+      field("Floor under market ≥ %", txt("spread_min", "any", "Lowest price at least this far under the market value, percent", "w-60"), "How far the lowest price sits under the market value"),
+      field("Flip ≥", txt("flip_min", "any", "Flip of one unit at least, e.g. 1g"), "Market value after the auction house cut, less the lowest price, for ONE unit"),
+      field("Days of supply ≤", txt("supply_days_max", "any", "Days of supply at most (estimate)", "w-60"), "Estimate: units listed divided by units sold a day"),
+      chk("has_sales", "with sales figures", "Only items TradeSkillMaster reports sales for"),
+      chk("below_vendor", "below vendor price", "Lowest price under what a vendor pays (needs the item's vendor price from your game data)"),
+      chk("variants", "include variants", "Random-suffix and bonus variants are separate rows, never merged into the base item"),
+      h("span", { class: "spacer" }),
+      field("Sort", sel("sort", UMB_SORTS, "Sort the whole house by")), dirBtn, clearBtn()));
+  subField.hidden = true;
+  const EST = "Estimate from TradeSkillMaster users' recorded sales, relayed by Umbral Market: a sample, not every sale. ";
   const cols = [
     { key: "name", label: "Item", fixed: true, render: (r) => h("span", {}, h("a", { href: "#/item/" + r.item_key }, qname(r.name, r.quality, r.item_key)), r.variant ? h("span", { class: "sub", title: "A variant of the item, listed apart from the base item" }, " " + (r.sfx || "variant")) : null,
       // this page is Umbral Market's data whatever the price source: its item link is always there (in Umbral mode
@@ -2926,59 +2974,70 @@ route("umbral", "Umbral Market", async () => {
       !umbralMode() && /^https:\/\/umbralmarket\.com\//.test(r.url || "") ? h("a", { class: "umbral-item", href: r.url, target: "_blank", rel: "noopener noreferrer",
         title: "This item on Umbral Market (opens in a new tab)", "aria-label": `${r.name || "Item " + r.item_key} on Umbral Market` }) : null) },
     { key: "minp", label: "Lowest", num: true, tip: "Observed: the lowest buyout per unit in the latest scan", render: (r) => money(r.minp) },
-    { key: "mkt", label: "Market value", num: true, tip: "Calculated by Umbral Market: the average price of the cheapest 15% of units listed", render: (r) => money(r.mkt) },
+    { key: "mkt", label: "Market", num: true, tip: "Calculated by Umbral Market: the average price of the cheapest 15% of units listed", render: (r) => money(r.mkt) },
     { key: "med", label: "Median", num: true, prio: 3, tip: "Calculated by Umbral Market: the median unit price", render: (r) => money(r.med) },
     { key: "spread_pct", label: "Under mkt", num: true, prio: 2, tip: "Calculated: how far the lowest price sits under the market value", render: (r) => r.spread_pct == null ? umbNum(null) : umbNum(r.spread_pct, 1) + "%" },
-    { key: "flip_net", label: "Flip ×1", num: true, tip: "Calculated: the market value after the auction house cut, less the lowest price, for ONE unit. No deposit and no chance of sale in it: open the item for those.", render: (r) => r.flip_net == null ? umbNum(null) : money(r.flip_net) },
+    { key: "flip_net", label: "Flip ×1", num: true, tip: "Calculated: the market value after the auction house cut, less the lowest price, for ONE unit. No deposit and no chance of sale in it: open the item for those.", render: (r) => umbSigned(r.flip_net) },
     { key: "qty", label: "Units", num: true, tip: "Observed: units listed", render: (r) => umbNum(r.qty) },
     { key: "n", label: "Auctions", num: true, prio: 3, tip: "Observed: number of auctions", render: (r) => umbNum(r.n) },
     { key: "chg24", label: "24 h", num: true, tip: "Calculated by Umbral Market: change of the market value over 24 hours", render: (r) => r.chg24 == null ? umbNum(null) : trend(r.chg24 / 100) },
-    { key: "sold_per_day", label: "Sold/day*", num: true, render: (r) => umbEst(umbNum(r.sold_per_day, r.sold_per_day != null && r.sold_per_day < 10 ? 1 : 0), "units sold a day at this house") },
-    { key: "sale_rate", label: "Sale rate*", num: true, prio: 2, render: (r) => umbEst(r.sale_rate == null ? umbNum(null) : pct(r.sale_rate), "share of posted auctions that sold, region-wide") },
-    { key: "avg_sale", label: "Avg sale*", num: true, prio: 3, render: (r) => umbEst(money(r.avg_sale), "average sale price, region-wide") },
-    { key: "turnover", label: "Turnover/day*", num: true, prio: 2, render: (r) => umbEst(money(r.turnover), "sold a day × average sale price") },
-    { key: "days_of_supply", label: "Supply days*", num: true, prio: 2, render: (r) => umbEst(umbNum(r.days_of_supply, 1), "units listed ÷ units sold a day") },
-    { key: "vendor_profit", label: "Vendor +", num: true, prio: 3, tip: "Calculated: what a vendor pays, less the lowest price (shown only when the vendor pays more)", render: (r) => r.vendor_profit > 0 ? money(r.vendor_profit) : umbNum(null) },
+    { key: "sold_per_day", label: "Sold/day*", num: true, tip: EST + "Units sold a day at this house.", render: (r) => rateCell(r.sold_per_day, r, EST + "Units sold a day at this house.") },
+    { key: "sale_rate", label: "Sale rate*", num: true, prio: 2, tip: EST + "Share of posted auctions that sold, region-wide.", render: (r) => umbEst(r.sale_rate == null ? umbNum(null) : pct(r.sale_rate), "share of posted auctions that sold, region-wide") },
+    { key: "avg_sale", label: "Avg sale*", num: true, prio: 3, tip: EST + "Average sale price, region-wide.", render: (r) => umbEst(money(r.avg_sale), "average sale price, region-wide") },
+    { key: "turnover", label: "Turnover*", num: true, prio: 2, tip: EST + "Sold a day × average sale price, rounded.", render: (r) => umbEst(r.turnover == null ? umbNum(null) : money(r.turnover, { compact: true }), "sold a day × average sale price") },
+    { key: "days_of_supply", label: "Supply d*", num: true, prio: 2, tip: EST + "Units listed ÷ units sold a day.", render: (r) => umbEst(umbDays(r.days_of_supply), "units listed ÷ units sold a day") },
+    { key: "vendor_profit", label: "Vendor +", num: true, prio: 3, tip: "Calculated: what a vendor pays, less the lowest price (shown only when the vendor pays more)", render: (r) => r.vendor_profit > 0 ? umbSigned(r.vendor_profit) : umbNum(null) },
     { key: "ilvl", label: "iLvl", num: true, prio: 3, render: (r) => umbNum(r.ilvl) },
     { key: "req", label: "Req", num: true, prio: 3, render: (r) => umbNum(r.req) }];
-  const draw = () => {
+  const draw = (moreError) => {
     if (meta && !meta.house_items) {
       out.replaceChildren(emptyState(meta.enabled ? "No list from Umbral Market for this house yet." : "Umbral Market is off.", [meta.enabled
         ? "The list arrives with the next hourly download (at most one request per house an hour). Umbral Market covers Blizzard houses in the EU and US regions; a house not matched to one stays empty."
         : h("span", {}, "Turn on Umbral Market under ", h("a", { href: "#/settingssync" }, "Settings → Sync & sharing"), ", or make it the price source. Nothing is downloaded until then.")]));
-      head.replaceChildren();
+      head.replaceChildren(); more.replaceChildren();
       return;
     }
     head.replaceChildren(meta && meta.stale ? staleState(`Stale: Umbral Market's newest scan of this house is from ${age(meta.scanned_at)}. Check the auction house before acting on these prices.`) : null);
+    store.set("sort.umb", null);          // the Sort control orders the list: a header sort of the last view is not carried over
+    const y = window.scrollY;
     out.replaceChildren(
-      table(cols, rows, { id: "umb", pick: true, pageSize: UMB_PAGE, hide: ["med", "n", "avg_sale", "ilvl", "req"], empty: "No item at this house passes these filters." }),
-      xsCredits(meta && meta.credits, { cls: "flush-pad" }),
+      // no pager of its own: "Load more" adds rows under the ones shown
+      table(cols, rows, { id: "umb", pick: true, limit: 100000, hide: ["med", "n", "avg_sale", "ilvl", "req"].concat(f.below_vendor ? [] : ["vendor_profit"]), empty: "No item at this house passes these filters." }),
+      !rows.length ? h("div", { class: "row end flush-pad" }, clearBtn()) : null,
+      xsCredits(meta && meta.credits, { cls: "flush-pad" }));
+    more.replaceChildren(
       h("div", { class: "row between wrap flush-pad" },
         h("p", { class: "note m-0", role: "status", "aria-live": "polite" }, `${rows.length.toLocaleString()} of ${total.toLocaleString()} matching item(s) shown, of ${(meta ? meta.house_items : 0).toLocaleString()} at this house. `,
-          "Scan: ", fresh(meta && meta.scanned_at, 2), ". The Sort control orders the whole house; clicking a column header re-orders only the rows shown."),
-        rows.length < total ? h("button", { type: "button", onclick: () => load(true) }, `Load ${Math.min(UMB_PAGE, total - rows.length)} more`) : null),
+          "Scan: ", fresh(meta && meta.scanned_at, 2), ". The Sort control orders the whole house; clicking a column header re-orders only the rows shown, until the next load."),
+        rows.length < total ? h("button", { type: "button", "data-umb-more": "1", onclick: () => load(true) }, `Load ${Math.min(UMB_PAGE, total - rows.length)} more`) : null),
+      moreError ? h("div", { class: "flush-pad", role: "alert" }, errorBox(moreError)) : null,
       h("p", { class: "note flush-pad" }, "* Estimates from TradeSkillMaster users' recorded sales, relayed by Umbral Market: a sample of the market, not every sale. ",
         "Lowest price, units and auctions are observed in the scan; market value, median and 24 h change are calculated by Umbral Market. ",
         `Flip ×1 applies the ${meta ? Math.round(meta.cut * 100) : 5}% auction house cut and assumes a sale at the market value: it is not a promise of profit.`));
+    window.scrollTo(0, y);
   };
   async function load(append) {
     const my = ++seq;
     store.set("umb.filters", f);
-    if (!append) { rows = []; out.replaceChildren(loading()); }
+    if (!append) { rows = []; out.replaceChildren(loading()); more.replaceChildren(); }
     try {
       const got = await api("/api/umbral/market?" + umbQuery(f, append ? rows.length : 0));
       if (my !== seq) return;
-      const first = !meta;
       meta = got; total = got.total;
       rows = append ? rows.concat(got.rows) : got.rows;
-      if (first || !append) drawBar();
+      fillClasses();
       draw();
-    } catch (e) { if (my === seq) out.replaceChildren(errorBox(e), h("div", { class: "row end" }, h("button", { type: "button", onclick: () => load(false) }, "Try again"))); }
+      if (append) { const b = more.querySelector("[data-umb-more]"); if (b) b.focus({ preventScroll: true }); }
+    } catch (e) {
+      if (my !== seq) return;
+      if (append && rows.length) draw(e);        // the rows already shown stay; the button retries the same page
+      else out.replaceChildren(errorBox(e), h("div", { class: "row end" }, h("button", { type: "button", onclick: () => load(false) }, "Try again")));
+    }
   }
-  drawBar();
+  syncBar();
   load(false);
   return h("div", { class: "grid" }, bar, head,
-    panel(["Umbral Market: this house", info("Every item of this auction house from Umbral Market's hourly scan, with the fields it publishes. Use the presets as starting points, then tighten the filters. Each row's name opens Gold Intel's item page; the arrow beside it opens the item on Umbral Market.")], { flush: true }, out));
+    panel(["Umbral Market: this house", info("Every item of this auction house from Umbral Market's hourly scan, with the fields it publishes. Use the presets as starting points, then tighten the filters. Each row's name opens Gold Intel's item page; the arrow beside it opens the item on Umbral Market.")], { flush: true }, out, more));
 });
 
 route("item", "Item market analysis", async (key) => {

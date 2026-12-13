@@ -1047,6 +1047,8 @@ td.num .xs-rate .xs-mark { margin: 0 var(--sp-4) 0 0; }
 .pill.umbral-credit { text-decoration: none; border: 1px solid var(--border-2, currentColor); white-space: nowrap; }
 .pill.umbral-credit:hover, .pill.umbral-credit:focus-visible { text-decoration: underline; }
 .item-with-source { white-space: nowrap; }
-a.umbral-item { font-size: var(--fs-12); color: var(--text-2); text-decoration: none; padding: 0 2px; margin-left: 2px; }
+main a.umbral-item:not(.pill):not(.button):not(.btn):not(.tab):not(.icon-btn):not(.fresh-link), a.umbral-item.umbral-item { display: inline-block; min-width: 24px; min-height: 24px; line-height: 24px; text-align: center; vertical-align: middle;
+  font-size: var(--fs-12); color: var(--text-2); text-decoration: none; }
 a.umbral-item::after { content: "\2197"; }            /* the arrow is not text: copying a table copies names only */
-a.umbral-item:hover, a.umbral-item:focus-visible { color: var(--text-1, inherit); text-decoration: underline; }
+main a.umbral-item:not(.pill):not(.button):not(.btn):not(.tab):not(.icon-btn):not(.fresh-link):hover, a.umbral-item.umbral-item:hover, a.umbral-item.umbral-item:focus-visible { color: var(--text); text-decoration: underline; }
+.filter-bar input[aria-invalid="true"] { border-color: var(--down); }

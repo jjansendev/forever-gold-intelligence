@@ -316,3 +316,12 @@ def test_migration_23_adds_the_table():
     repo = R.SQLiteRepository()
     assert repo.one("SELECT 1 FROM schema_migrations WHERE version=23")
     assert repo.one("SELECT COUNT(*) n FROM umbral_item")["n"] == 0
+
+
+def test_a_filter_that_is_not_a_number_is_refused_and_sales_rows_carry_the_external_mark(monkeypatch):
+    repo = _listed(monkeypatch)
+    for bad in ({"chg_min": "abc"}, {"price_min": "1g"}, {"rate_min": "nan"}, {"qty_min": "inf"}):
+        with pytest.raises(um.BadFilter):
+            um.list_items(repo, M, bad, 0.05, NOW)
+    rows = {r["item_id"]: r for r in um.list_items(repo, M, {}, 0.05, NOW)["rows"]}
+    assert rows[SILK]["demand_external"] == "house" and "demand_external" not in rows[ONE]

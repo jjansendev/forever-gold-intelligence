@@ -299,12 +299,21 @@ def store_list(repo: SQLiteRepository, doc: Any, market_id: str, scanned_at: int
     return {"stored": len(rows), "bad": bad}
 
 
+class BadFilter(ValueError):
+    """A filter value that is not a number (the API answers 400: a filter is never silently dropped)."""
+
+
 def _f(q: dict, key: str) -> float | None:
-    try:
-        v = q.get(key)
-        return None if v in (None, "") else float(v)
-    except (TypeError, ValueError):
+    v = q.get(key)
+    if v in (None, ""):
         return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        raise BadFilter(f"{key} must be a number, got {str(v)[:40]!r}") from None
+    if not math.isfinite(x):
+        raise BadFilter(f"{key} must be a finite number")
+    return x
 
 
 def list_items(repo: SQLiteRepository, market_id: str, q: dict, cut: float, now: int) -> dict:
@@ -379,6 +388,8 @@ def list_items(repo: SQLiteRepository, market_id: str, q: dict, cut: float, now:
         "SELECT cls, sub, COUNT(*) n FROM umbral_item WHERE market_id=? AND cls IS NOT NULL GROUP BY cls, sub "
         "ORDER BY cls, sub", (market_id,))]
     for r in rows:
+        if r["sold_per_day"] is not None:
+            r["demand_external"] = "house"             # TSM's per-house figure via Umbral: the dashboard marks it
         r["item_key"] = str(r["item_id"])
         r["variant"] = bool(r["bkey"] or r["sfx"])
         r["url"] = f"https://umbralmarket.com/forever/item/{r['item_id']}"
