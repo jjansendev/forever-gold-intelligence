@@ -32,6 +32,14 @@ def _umbral(raw: bytes) -> ParsedBatch:
 PARSERS["umbral"] = _umbral
 
 
+def _foreverah(raw: bytes) -> ParsedBatch:
+    from ..sources.foreverah_summary import parse_summary   # its own module: no import cycle
+    return parse_summary(raw)
+
+
+PARSERS["foreverah"] = _foreverah
+
+
 def validate(o: ObservationIn, max_unit: int = DEFAULT_MAX_UNIT_COPPER) -> str | None:
     if o.item_id <= 0:
         return "item_id must be positive"

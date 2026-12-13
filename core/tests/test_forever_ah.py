@@ -210,8 +210,10 @@ def test_history_is_fetched_on_demand_cached_and_kept_apart(monkeypatch):
     # the price-history fill (your own missing days) never reads this source
     import inspect
     from goldintel.market import history, prefetch
-    for mod in (history, prefetch):
-        assert "foreverah" not in inspect.getsource(mod)
+    for mod in (history, prefetch):                             # no external_daily read takes this source
+        for line in inspect.getsource(mod).splitlines():
+            if "external_daily" in line:
+                assert "foreverah" not in line, line
 
 
 def test_compare_with_umbral():

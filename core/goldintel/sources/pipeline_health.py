@@ -107,9 +107,10 @@ def health(repo: SQLiteRepository, now: int) -> dict:
     except Exception as xs_err:  # noqa: BLE001 - a report must never fail on an optional block
         out["external_sales"] = {"status": "unknown", "reasons": [f"unreadable: {str(xs_err)[:120]}"]}
     try:
-        from . import umbral_market
-        dv = umbral_market.delivery(repo, now)
-        out["umbral_delivery"] = dv
+        from . import forever_ah, umbral_market
+        dv = forever_ah.delivery(repo, now) if forever_ah.mode_on(repo) else umbral_market.delivery(repo, now)
+        out["umbral_delivery"] = dv                    # (the active price source's delivery, either provider)
+        out["price_source_delivery"] = dv
     except Exception:  # noqa: BLE001 - optional block
         dv = {"on": False}
     if not cfg["enabled"]:

@@ -14,7 +14,24 @@ single-unit removals on a real house are ambiguous (docs/DEMAND_MODEL.md). TSM's
 users' addons recorded, so they are sales, not removals. They are a **sample** (only TSM users, and only what their
 addon saw), not a census of the market.
 
-## Sources
+## Where market prices come from (`market.source`)
+
+Set it with `python -m goldintel.cli market-source <blizzard|umbral|foreverah>`, then restart Gold Intel.
+
+- **blizzard** (default): Gold Intel's own Blizzard snapshots, and the shared data repo.
+- **umbral**: Umbral Market's hourly house summary. If Umbral stops delivering for 3 hours, Blizzard and the data
+  repo resume as a fallback.
+- **foreverah**: Forever AH (https://forever-ah.com/api/) only. Every house you follow, once an hour: its market list
+  (about 15 requests per house, one a second, as its page asks) is the price snapshot, a three-level book modelled
+  from its lowest, 10th-percentile and median prices and its unit and auction counts. Its deals and movers feed the
+  Forever AH views. The past 62 days of **hourly** history are fetched per item (Forever AH has no whole-house
+  history) for your watchlist, cart, the reagents and outputs of your known recipes, and the current top
+  opportunities, at most once a day each, plus any item whose Forever AH tab you open. There is **no fallback**:
+  when Forever AH stops delivering, prices show their age and Data health turns red with the reason. Sales speed
+  keeps TradeSkillMaster's recorded sales relayed by Umbral Market. Credit: "Auction data from Forever AH ·
+  Blizzard Battle.net API", in the app and in game.
+
+
 
 | | Umbral Market (primary) | TSM public data (fallback) |
 |---|---|---|

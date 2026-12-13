@@ -410,6 +410,38 @@ def _f(q: dict, key: str) -> float | None:
     return x
 
 
+# The same page over Forever AH's rows when it is the price source (forever_ah.MODE): its lowest, 10th percentile,
+# median, units and auctions in the list's columns; sales speed from TSM via Umbral where held (the owner's choice).
+FAH_MODE = "foreverah"                  # forever_ah.MODE
+FAH_LIST = """(SELECT f.market_id, f.item_id, '' AS bkey, '' AS sfx, f.name, f.quality, f.cls, f.sub, f.ilvl, f.req,
+    f.min_unit AS minp, f.p10_unit AS mkt, f.median_unit AS med, f.quantity AS qty, f.listings AS n,
+    f.median_chg AS chg24, t.sold_per_day, t.sale_rate, t.avg_sale, f.sold_per_day AS gone_per_day,
+    f.market_value AS fah_value, f.snapshot_at AS scanned_at, f.fetched_at
+  FROM foreverah_item f LEFT JOIN umbral_item t ON t.market_id = f.market_id AND t.item_id = f.item_id
+    AND t.bkey = '' AND t.sfx = '')"""
+
+
+def daily_history_fah(repo: SQLiteRepository, market_id: str, keys: list[str], day0: int) -> dict[str, list[list]]:
+    """Forever AH mode: [[day, lowest, 10th percentile, units]] per item from the app's daily rollup of the hourly
+    snapshots (price_daily), and before the switch from Forever AH's hourly history where it was fetched (daily
+    lowest, average of the hours' 10th percentile, average units). A day with neither is absent: a gap."""
+    out: dict[str, dict[int, list]] = {}
+    for i in range(0, len(keys), 400):
+        part = keys[i:i + 400]
+        ints = [int(k) for k in part if k.isdigit()]
+        if ints:
+            for r in repo.query(
+                    f"SELECT item_id, hour / 86400000 AS day, MIN(min_unit) lo, CAST(AVG(p10_unit) AS INTEGER) p10, "
+                    f"CAST(AVG(quantity) AS INTEGER) q FROM foreverah_hourly WHERE market_id=? AND item_id IN "
+                    f"({','.join('?' * len(ints))}) AND hour >= ? GROUP BY item_id, day", (market_id, *ints, day0 * 86_400_000)):
+                out.setdefault(str(r["item_id"]), {})[r["day"]] = [r["day"], r["lo"], r["p10"], r["q"]]
+        for r in repo.query(
+                f"SELECT item_key, day, min_unit, p10_unit, units_listed FROM price_daily WHERE market_id=? AND item_key "
+                f"IN ({','.join('?' * len(part))}) AND day >= ? AND instr(sources, 'foreverah') > 0", (market_id, *part, day0)):
+            out.setdefault(r["item_key"], {})[r["day"]] = [r["day"], r["min_unit"], r["p10_unit"], r["units_listed"]]
+    return {k: [v[d] for d in sorted(v)] for k, v in out.items()}
+
+
 def list_items(repo: SQLiteRepository, market_id: str, q: dict, cut: float, now: int) -> dict:
     """The Umbral Market page: one house's latest list, filtered and sorted in SQL.
     Calculated per row (from Umbral's numbers; nothing estimated here beyond what Umbral / TSM estimate):
@@ -423,6 +455,8 @@ def list_items(repo: SQLiteRepository, market_id: str, q: dict, cut: float, now:
       floor_value     minp x qty: what the whole listed supply would cost AT the floor (an upper bound on nothing: a
                       size indicator only)."""
     keep = 1.0 - cut
+    fah_mode = repo.get_setting("market.source", "blizzard") == FAH_MODE   # forever_ah.mode_on (no import: cycles)
+    src = FAH_LIST if fah_mode else "umbral_item"
     where: list[str] = ["u.market_id=?"]
     args: list[Any] = [market_id]
     text = str(q.get("q") or "").strip()[:80]
@@ -486,41 +520,47 @@ def list_items(repo: SQLiteRepository, market_id: str, q: dict, cut: float, now:
                  CASE WHEN u.minp IS NOT NULL AND u.qty IS NOT NULL THEN u.minp * u.qty END AS floor_value
                  , f.min_unit AS fah_min, f.p10_unit AS fah_p10, f.median_unit AS fah_median, f.snapshot_at AS fah_snapshot
                  , a.price AS my_scan, a.scanned_at AS my_scan_at
-               FROM umbral_item u LEFT JOIN item i ON i.item_id = u.item_id
+               FROM {src} u LEFT JOIN item i ON i.item_id = u.item_id
                LEFT JOIN auctionator_price a ON a.market_id = u.market_id AND a.item_id = u.item_id
                  AND u.bkey = '' AND u.sfx = ''
                LEFT JOIN foreverah_item f ON f.market_id = u.market_id AND f.item_id = u.item_id
-                 AND u.bkey = '' AND u.sfx = ''"""
+                 AND u.bkey = '' AND u.sfx = '' AND {0 if fah_mode else 1}"""
     sql = f"SELECT * FROM ({base}) u WHERE {' AND '.join(where)}"
     total = (repo.one(f"SELECT COUNT(*) n FROM ({sql})", tuple(args)) or {"n": 0})["n"]
     rows = [dict(r) for r in repo.query(
         f"{sql} ORDER BY ({sort} IS NULL), {sort} {direction}, u.item_id LIMIT ? OFFSET ?", (*args, limit, offset))]
-    meta = repo.one("SELECT COUNT(*) n, MAX(scanned_at) scanned_at, MAX(fetched_at) fetched_at FROM umbral_item "
+    meta = repo.one(f"SELECT COUNT(*) n, MAX(scanned_at) scanned_at, MAX(fetched_at) fetched_at FROM {src} u "
                     "WHERE market_id=?", (market_id,)) or {"n": 0, "scanned_at": None, "fetched_at": None}
     classes = [dict(r) for r in repo.query(
-        "SELECT cls, sub, COUNT(*) n FROM umbral_item WHERE market_id=? AND cls IS NOT NULL GROUP BY cls, sub "
+        f"SELECT cls, sub, COUNT(*) n FROM {src} u WHERE market_id=? AND cls IS NOT NULL GROUP BY cls, sub "
         "ORDER BY cls, sub", (market_id,))]
     for r in rows:
         if r["sold_per_day"] is not None:
             r["demand_external"] = "house"             # TSM's per-house figure via Umbral: the dashboard marks it
         r["item_key"] = str(r["item_id"])
         r["variant"] = bool(r["bkey"] or r["sfx"])
-        r["url"] = f"https://umbralmarket.com/forever/item/{r['item_id']}"
+        r["url"] = None if fah_mode else f"https://umbralmarket.com/forever/item/{r['item_id']}"
         if r["fah_snapshot"] is not None:          # Forever AH's numbers for the same item and house: a cross-check
             from .crosscheck import compare
             c = compare(r, {"min_unit": r["fah_min"], "p10_unit": r["fah_p10"], "snapshot_at": r["fah_snapshot"]})
             r["fah_low_gap_pct"], r["fah_agree"] = c["low_gap_pct"], c["agree"]
     if str(q.get("history") or "0") == "1" and rows:
-        hist = daily_history(repo, market_id, [r["item_key"] for r in rows if not r["variant"]], now // 86_400_000 - 30)
+        reader = daily_history_fah if fah_mode else daily_history
+        hist = reader(repo, market_id, [r["item_key"] for r in rows if not r["variant"]], now // 86_400_000 - 30)
         for r in rows:
             pts = [] if r["variant"] else hist.get(r["item_key"], [])
             r["hist"] = pts                            # [[epoch day, lowest buyout, market value, units]], oldest first
             r["chg7"], r["chg30"] = _change(pts, r["mkt"], now, 7), _change(pts, r["mkt"], now, 30)
     age = None if not meta["scanned_at"] else now - meta["scanned_at"]
+    if fah_mode:
+        for r in rows:                                 # TSM's sales where held; Forever AH's own stays its own column
+            r["demand_external"] = "house" if r["sold_per_day"] is not None else None
     return {"market_id": market_id, "rows": rows, "total": total, "house_items": meta["n"], "limit": limit,
             "offset": offset, "sort": sort, "dir": direction.lower(), "scanned_at": meta["scanned_at"],
             "fetched_at": meta["fetched_at"], "stale": age is not None and age > 3 * 3_600_000,
-            "cut": cut, "classes": classes,
+            "cut": cut, "classes": classes, "source": FAH_MODE if fah_mode else SOURCE,
+            "labels": ({"mkt": "10th percentile (Forever AH)", "med": "median (Forever AH)", "minp": "lowest (Forever AH)",
+                        "chg24": "median change over 24 h (Forever AH)"} if fah_mode else {}),
             "foreverah": (repo.one("SELECT COUNT(*) n, MAX(snapshot_at) s FROM foreverah_item WHERE market_id=?",
                                    (market_id,)) or {"n": 0, "s": None}),
             "auctionator": (repo.one("SELECT COUNT(*) n, MAX(scanned_at) s FROM auctionator_price WHERE market_id=?",

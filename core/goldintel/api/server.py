@@ -858,7 +858,12 @@ class App:
                                # Umbral's lists are downloaded (as the price source, or beside your own prices)
                                "lists": bool(on or _xs_config(s.repo)["umbral"])}
         from ..sources import forever_ah as _fa
-        st["foreverah"] = {"on": _fa.is_on(s.repo), "credit": dict(_fa.CREDIT)}
+        st["foreverah"] = {"on": _fa.active(s.repo), "credit": dict(_fa.CREDIT)}
+        if _fa.mode_on(s.repo):
+            # Forever AH is the price source: its credit on every page; item names stay Gold Intel's own pages
+            st["market_source"] = {"source": _fa.MODE, "credit": dict(_fa.CREDIT), "item_url": None,
+                                   "depth_note": _fa.DEPTH_NOTE, "lists": bool(_xs_config(s.repo)["umbral"]),
+                                   "delivery": _fa.delivery(s.repo, s.clock())}
         return st
 
     def version(self, s, q, b):
@@ -2712,10 +2717,13 @@ class App:
             out = um.list_items(s.repo, m, q, cut, s.clock())
         except um.BadFilter as e:
             raise ApiError(400, str(e)) from None
+        from ..sources import forever_ah as fa
         cfg = config(s.repo)
-        out["enabled"] = bool(cfg["umbral"])
-        out["mode"] = um.SOURCE if um.is_on(s.repo) else "blizzard"
-        out["credits"] = [dict(CREDITS["umbral"]), dict(CREDITS["tsm"])]
+        fah = fa.mode_on(s.repo)
+        out["enabled"] = True if fah else bool(cfg["umbral"])
+        out["mode"] = fa.MODE if fah else (um.SOURCE if um.is_on(s.repo) else "blizzard")
+        # in the Forever AH mode its credit leads; sales speed is still TSM's via Umbral (both credited where shown)
+        out["credits"] = ([dict(CREDITS["foreverah"])] if fah else []) + [dict(CREDITS["umbral"]), dict(CREDITS["tsm"])]
         return out
 
     def external_sales_status(self, s, q, b):

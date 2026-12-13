@@ -23,6 +23,12 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
     try:
         repo = SQLiteRepository(db_path)        # inside the try: a busy database must not escape (GI-012)
         from ..sources import umbral_market
+        from ..sources import forever_ah
+        if forever_ah.mode_on(repo):
+            # market.source = "foreverah": Forever AH is the only price source, with no fallback (the owner's choice)
+            out = {"skipped": "market prices come from Forever AH (market.source = foreverah)", "at": now()}
+            repo.set_setting("last_scheduled_sync", out)
+            return out
         dv = umbral_market.delivery(repo, now())
         if dv["delivering"]:
             # market.source = "umbral" and Umbral is delivering: no Blizzard snapshots (sources/umbral_market.py)

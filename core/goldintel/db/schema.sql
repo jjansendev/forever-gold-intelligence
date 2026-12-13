@@ -1200,3 +1200,15 @@ CREATE TABLE IF NOT EXISTS auctionator_price (
     imported_at INTEGER NOT NULL,
     PRIMARY KEY (market_id, item_id)
 ) STRICT;
+
+-- Forever AH's 62 days of HOURLY history for the items that matter (forever_ah.backfill), in the price-source mode
+CREATE TABLE IF NOT EXISTS foreverah_hourly (
+    market_id   TEXT NOT NULL,
+    item_id     INTEGER NOT NULL,
+    hour        INTEGER NOT NULL,                -- ms, the hour's start (UTC)
+    min_unit    INTEGER,
+    p10_unit    INTEGER,
+    median_unit INTEGER,
+    quantity    INTEGER,
+    PRIMARY KEY (market_id, item_id, hour)
+) STRICT;

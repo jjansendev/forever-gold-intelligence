@@ -1630,7 +1630,7 @@ const NAV = [
     { label: "Alerts", icon: "bell", tabs: [["alerts", "Alerts"], ["missed", "Missed deals"]] }]],
   ["Market", [
     { label: "Market Scanner", icon: "scan", tabs: [["auction"]], also: ["item"] },
-    { label: "Umbral Market", icon: "grid", tabs: [["umbral"]] },
+    { label: "Market list", icon: "grid", tabs: [["umbral"]] },
     { label: "Market Trends", icon: "trend", tabs: [["intel", "Trends"], ["scorecard", "Signals"], ["patterns", "Weekly patterns"]] },
     { label: "Shared Sales", icon: "share", tabs: [["sharedsales"]] }]],
   ["Trade", [
@@ -3000,7 +3000,7 @@ function umbSpark(pts, name, live) {
 }
 const UMB_MONEY = ["price_min", "price_max", "flip_min"];
 const umbBad = (k, v) => v !== "" && v != null && (UMB_NUMERIC.includes(k) ? !/^-?\d+(\.\d+)?$/.test(v) : UMB_MONEY.includes(k) ? !/^(\d+|\d+\.\d+\s*[gs]|(\d+\s*g)?\s*(\d+\s*s)?\s*(\d+\s*c)?)$/i.test(v) : false);
-route("umbral", "Umbral Market", async () => {
+route("umbral", "Market list", async () => {
   if (!state.market) return noMarket();
   const f = { ...UMB_BLANK, ...store.get("umb.filters", {}) };
   const out = h("div", {}, loading());
@@ -3105,15 +3105,15 @@ route("umbral", "Umbral Market", async () => {
       r.ilvl != null || r.req ? h("span", { class: "sub umb-lv" }, [r.ilvl != null ? "Item level " + r.ilvl : null, r.req ? "Requires level " + r.req : null].filter(Boolean).join(" · ")) : null) },
     { key: "minp", label: "Buyout", num: true, tip: "Observed: the lowest buyout per unit in the latest scan. Under it: the buyout as a share of the market value (calculated).", render: (r) => { const m = money(r.minp); return h("span", { "data-csv": m && m.dataset && m.dataset.csv !== undefined ? m.dataset.csv : csvText(m) }, m,
       r.minp != null && r.mkt > 0 ? h("span", { class: "sub umb-lv" }, (100 * r.minp / r.mkt).toFixed(1) + "% of market") : null); } },
-    { key: "mkt", label: "Market", num: true, tip: "Calculated by Umbral Market: the average price of the cheapest 15% of units listed", render: (r) => money(r.mkt) },
+    { key: "mkt", label: fahMode() ? "10th pct" : "Market", num: true, tip: fahMode() ? "Observed by Forever AH: the 10th-percentile unit price of the house's listings (Flip ×1 resells at it)" : "Calculated by Umbral Market: the average price of the cheapest 15% of units listed", render: (r) => money(r.mkt) },
     { key: "my_scan", label: "Your scan", num: true, tip: "Observed: the lowest buyout in your own Auctionator scan (kept by the Gold Intel addon, imported on your save), with its age. Auctionator gives no quantity.",
       render: (r) => r.my_scan == null ? umbNum(null) : h("span", { "data-csv": csvText(money(r.my_scan)), title: "Your Auctionator scan, " + age(r.my_scan_at) }, money(r.my_scan), h("span", { class: "sub umb-lv" }, age(r.my_scan_at))) },
-    { key: "med", label: "Median", num: true, prio: 3, tip: "Calculated by Umbral Market: the median unit price", render: (r) => money(r.med) },
+    { key: "med", label: "Median", num: true, prio: 3, tip: `${fahMode() ? "Observed by Forever AH" : "Calculated by Umbral Market"}: the median unit price`, render: (r) => money(r.med) },
     { key: "spread_pct", label: "Under mkt", num: true, prio: 2, tip: "Calculated: how far the lowest price sits under the market value", render: (r) => r.spread_pct == null ? umbNum(null) : umbNum(r.spread_pct, 1) + "%" },
     { key: "flip_net", label: "Flip ×1", num: true, tip: "Calculated: the market value after the auction house cut, less the lowest price, for ONE unit. No deposit and no chance of sale in it: open the item for those.", render: (r) => umbSigned(r.flip_net) },
     { key: "qty", label: "Units", num: true, tip: "Observed: units listed", render: (r) => umbNum(r.qty) },
     { key: "n", label: "Auctions", num: true, prio: 3, tip: "Observed: number of auctions", render: (r) => umbNum(r.n) },
-    { key: "chg24", label: "24 h", num: true, tip: "Calculated by Umbral Market: change of the market value over 24 hours", render: (r) => r.chg24 == null ? umbNum(null) : trend(r.chg24 / 100) },
+    { key: "chg24", label: "24 h", num: true, tip: fahMode() ? "Calculated by Forever AH: change of the median over 24 hours" : "Calculated by Umbral Market: change of the market value over 24 hours", render: (r) => r.chg24 == null ? umbNum(null) : trend(r.chg24 / 100) },
     { key: "fah_low_gap_pct", label: "vs FAH", num: true, prio: 3, tip: "Cross-check (calculated): Umbral's lowest buyout against Forever AH's for the same house, + = Umbral higher. Marked when the lowest prices, or Umbral's market value against Forever AH's 10th-percentile price, differ by more than 15%.",
       render: (r) => r.fah_low_gap_pct == null ? umbNum(null) : h("span", { class: r.fah_agree === false ? "warn" : "", title: r.fah_agree === false ? "Umbral Market and Forever AH differ: check the auction house" : "Within 15% of Forever AH" }, (r.fah_low_gap_pct > 0 ? "+" : "") + r.fah_low_gap_pct + "%") },
     { key: "hist", label: "30 days", sortVal: (r) => { const ok = (r.hist || []).filter((p) => p[2] != null); return ok.length < 2 || !ok[0][2] ? null : ok[ok.length - 1][2] / ok[0][2]; }, tip: "Umbral Market's stored daily market value for the last 30 days at this house. A missing day is a gap.", render: (r) => umbSpark(r.hist, r.name, r.mkt) },
@@ -3129,18 +3129,18 @@ route("umbral", "Umbral Market", async () => {
     { key: "req", label: "Req", num: true, prio: 3, render: (r) => umbNum(r.req) }];
   const draw = (moreError) => {
     if (meta && !meta.house_items) {
-      out.replaceChildren(emptyState(meta.enabled ? "No list from Umbral Market for this house yet." : "Umbral Market is off.", [meta.enabled
+      out.replaceChildren(fahMode() ? emptyState("No list from Forever AH for this house yet.", ["Forever AH is the price source: the list arrives with the next hourly download (about 15 requests per house, one a second). A house Forever AH doesn't list stays empty: Settings → Sync & sharing → Forever AH shows why."]) : emptyState(meta.enabled ? "No list from Umbral Market for this house yet." : "Umbral Market is off.", [meta.enabled
         ? "The list arrives with the next hourly download (at most one request per house an hour). Umbral Market covers Blizzard houses in the EU and US regions; a house not matched to one stays empty."
         : h("span", {}, "Turn on Umbral Market under ", h("a", { href: "#/settingssync" }, "Settings → Sync & sharing"), ", or make it the price source. Nothing is downloaded until then.")]));
       head.replaceChildren(); more.replaceChildren();
       return;
     }
-    head.replaceChildren(meta && meta.stale ? staleState(`Stale: Umbral Market's newest scan of this house is from ${age(meta.scanned_at)}. Check the auction house before acting on these prices.`) : null);
+    head.replaceChildren(meta && meta.stale ? staleState(`Stale: ${PROV()}'s newest scan of this house is from ${age(meta.scanned_at)}. Check the auction house before acting on these prices.`) : null);
     store.set("sort.umb", null);          // the Sort control orders the list: a header sort of the last view is not carried over
     const y = window.scrollY;
     out.replaceChildren(
       // no pager of its own: "Load more" adds rows under the ones shown
-      table(cols, rows, { id: "umb", pick: true, limit: 100000, prioWide: true, hide: ["med", "n", "spread_pct", "avg_sale", "days_of_supply", "ilvl", "req"].concat(meta && meta.foreverah && meta.foreverah.n ? [] : ["fah_low_gap_pct"]).concat(meta && meta.auctionator && meta.auctionator.n ? ["turnover"] : ["my_scan"]).concat(f.below_vendor ? [] : ["vendor_profit"]), empty: f.watch ? "Nothing from your watchlist at this house here. Add items with Watch on their page (search box, top)." : "No item at this house passes these filters." }),
+      table(cols, rows, { id: "umb", pick: true, limit: 100000, prioWide: true, hide: ["med", "n", "spread_pct", "avg_sale", "days_of_supply", "ilvl", "req"].concat(meta && meta.foreverah && meta.foreverah.n && !fahMode() ? [] : ["fah_low_gap_pct"]).concat(meta && meta.auctionator && meta.auctionator.n ? ["turnover"] : ["my_scan"]).concat(f.below_vendor ? [] : ["vendor_profit"]), empty: f.watch ? "Nothing from your watchlist at this house here. Add items with Watch on their page (search box, top)." : "No item at this house passes these filters." }),
       !rows.length ? h("div", { class: "row end flush-pad" }, clearBtn()) : null,
       xsCredits((meta && meta.credits || []).concat(meta && meta.foreverah && meta.foreverah.n ? [FAH_CREDIT] : []), { cls: "flush-pad" }));
     more.replaceChildren(
@@ -3150,7 +3150,8 @@ route("umbral", "Umbral Market", async () => {
         rows.length < total ? h("button", { type: "button", "data-umb-more": "1", onclick: () => load(true) }, `Load ${Math.min(UMB_PAGE, total - rows.length)} more`) : null),
       moreError ? h("div", { class: "flush-pad", role: "alert" }, errorBox(moreError)) : null,
       h("p", { class: "note flush-pad" }, "* Estimates from TradeSkillMaster users' recorded sales, relayed by Umbral Market: a sample of the market, not every sale. ",
-        "Lowest price, units and auctions are observed in the scan; market value, median and 24 h change are calculated by Umbral Market. ",
+        fahMode() ? "Lowest price, 10th percentile, median, units and auctions are observed in Forever AH's hourly snapshot; the 24 h change is calculated by Forever AH. "
+          : "Lowest price, units and auctions are observed in the scan; market value, median and 24 h change are calculated by Umbral Market. ",
         `Flip ×1 applies the ${meta ? Math.round(meta.cut * 100) : 5}% auction house cut and assumes a sale at the market value: it is not a promise of profit.`));
     window.scrollTo(0, y);
   };
@@ -3175,7 +3176,7 @@ route("umbral", "Umbral Market", async () => {
   syncBar();
   load(false);
   return h("div", { class: "grid" }, bar, head,
-    panel(["Umbral Market: this house", info("Every item of this auction house from Umbral Market's hourly scan, with the fields it publishes. Use the presets as starting points, then tighten the filters. Each row's name opens Gold Intel's item page; the arrow beside it opens the item on Umbral Market.")], { flush: true }, out, more));
+    panel([fahMode() ? "Forever AH: this house" : "Umbral Market: this house", info(fahMode() ? "Every item of this auction house from Forever AH's hourly snapshot (the price source). Use the presets as starting points, then tighten the filters. Each row's name opens Gold Intel's item page." : "Every item of this auction house from Umbral Market's hourly scan, with the fields it publishes. Use the presets as starting points, then tighten the filters. Each row's name opens Gold Intel's item page; the arrow beside it opens the item on Umbral Market.")], { flush: true }, out, more));
 });
 
 route("item", "Item market analysis", async (key) => {
@@ -4491,6 +4492,9 @@ const soldCell = (r) => rateCell(r.sold_per_day, r, `Estimate. Likely ${r.sold_l
 // and for item names to link to its item pages. The name keeps its link to Gold Intel's item page; an explicit
 // Umbral Market link sits beside it.
 const umbralMode = () => ((state.status || {}).market_source || {}).source === "umbral";
+// market.source = "foreverah" (sources/forever_ah.py): Forever AH is the price source; its credit on every page
+const fahMode = () => ((state.status || {}).market_source || {}).source === "foreverah";
+const PROV = () => fahMode() ? "Forever AH" : "Umbral Market";
 function umbralItemUrl(key) {
   const id = parseInt(String(key).split("|")[0], 10);
   return Number.isFinite(id) && id > 0 ? "https://umbralmarket.com/forever/item/" + id : null;
@@ -4501,7 +4505,7 @@ function umbralItemLink(key, name) {
     title: "This item on Umbral Market (opens in a new tab)", "aria-label": `${name || "Item " + key} on Umbral Market` }) : null;
 }
 function umbralCredit() {
-  if (!umbralMode()) return null;
+  if (!umbralMode() && !fahMode()) return null;
   const c = state.status.market_source.credit;         // sent by /api/status in this mode (the one credits table)
   if (!c || !/^https:\/\//.test(c.url || "")) return null;
   return h("a", { class: "pill umbral-credit", href: c.url, target: "_blank",

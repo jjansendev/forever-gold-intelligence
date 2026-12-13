@@ -97,7 +97,9 @@ def config(repo: SQLiteRepository) -> dict:
         vals = {}
     # market.source = "umbral" (sources/umbral_market.py): Umbral is then the price source, so its download is on
     # and its TSM sales figures are the sell-speed evidence (there are no listings to infer sales from)
-    as_market = vals.get(MARKET_SOURCE) == "umbral"
+    # "foreverah": Forever AH is the price source and sales speed keeps TSM's recorded sales relayed by Umbral (the
+    # owner's choice, 2026-12-13), so Umbral's download stays on for those figures
+    as_market = vals.get(MARKET_SOURCE) in ("umbral", "foreverah")
     um, ts = vals.get(UMBRAL) is True or as_market, vals.get(TSM) is True
     dem = True if as_market else vals.get(DEMAND)
     out: dict[str, Any] = {"umbral": um, "tsm": ts, "any": um or ts, "demand": (um or ts) and dem is not False,

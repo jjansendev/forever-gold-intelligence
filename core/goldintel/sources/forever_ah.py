@@ -343,7 +343,7 @@ def fetch_item_history(repo: SQLiteRepository, market_id: str, item_id: int, now
     """One item's daily history at one house, at most once an hour per item and house (one request). Returns what
     happened; the stored points are read with daily_history()."""
     from .external_read import market_house
-    if not is_on(repo):
+    if not active(repo):
         return {"state": "off"}
     st = _state(repo)
     tag = f"{market_id}|{int(item_id)}"
@@ -363,6 +363,9 @@ def fetch_item_history(repo: SQLiteRepository, market_id: str, item_id: int, now
         frm = datetime.fromtimestamp((now - HISTORY_DAYS * 86_400_000) / 1000, timezone.utc).strftime("%Y-%m-%dT00:00:00Z")
         pts = parse_history(client.get(f"/houses/{key}/items/{int(item_id)}/history", {"from": frm, "resolution": "day"}))
         n = store_history(repo, market_id, int(item_id), pts, now)
+        if mode_on(repo):                              # the price source: the 62 hourly days too (one more request)
+            fetch_hourly(repo, client, key, market_id, int(item_id), now)
+            st.setdefault("hourly", {})[f"{market_id}|{int(item_id)}"] = now
         st["items"][tag] = {"at": now, "points": n}
         _save_state(repo, st)
         return {"state": "ok", "at": now, "points": n}
@@ -384,7 +387,7 @@ def sync(repo: SQLiteRepository, http: HttpClient | None = None, now: int | None
     a 429 ends the cycle."""
     from .external_sales import wanted_houses
     now = now or int(time.time() * 1000)
-    if not is_on(repo):
+    if not active(repo):
         return {"state": "off"}
     client = client or Client(http)
     st = _state(repo)
@@ -408,6 +411,10 @@ def sync(repo: SQLiteRepository, http: HttpClient | None = None, now: int | None
         try:
             got = fetch_market(client, key)
             n = store_market(repo, market_id, got, now)
+            if mode_on(repo):
+                # the price source: this list is the house's snapshot (a partial read is a partial snapshot)
+                imp = import_snapshot(repo, market_id, got, now)
+                hs["import"] = {k: imp.get(k) for k in ("batch_id", "accepted", "rejected", "duplicate")}
             deals = {}
             for mode in ("market", "vendor"):
                 snap, rows, _bad = parse_deals(client.get(f"/houses/{key}/deals", {"mode": mode}))
@@ -423,6 +430,12 @@ def sync(repo: SQLiteRepository, http: HttpClient | None = None, now: int | None
         except Exception as e:  # noqa: BLE001
             hs["error"] = str(e)[:200]
             out["failed"].append(market_id)
+    if mode_on(repo) and out["state"] == "ok":
+        # 62-day hourly histories of the items that matter, in what is left of the cycle
+        try:
+            out["hourly"] = backfill(repo, client, houses, now, st=st)
+        except Exception as e:  # noqa: BLE001
+            out["hourly"] = {"error": str(e)[:200]}
     out["requests"] = client.requests
     _save_state(repo, st)
     return out
@@ -433,7 +446,7 @@ def status(repo: SQLiteRepository, now: int) -> dict:
     """What the dashboard shows about the source: on/off, per house when it was read and what came back."""
     st = _state(repo)
     hs = {m: {k: v for k, v in h.items() if k != "key"} | {"key": h.get("key")} for m, h in st["houses"].items()}
-    return {"on": is_on(repo), "credit": dict(CREDIT), "houses": hs, "index_error": st.get("index_error"),
+    return {"on": active(repo), "mode": mode_on(repo), "credit": dict(CREDIT), "houses": hs, "index_error": st.get("index_error"),
             "every_ms": HOUSE_EVERY_MS, "now": now}
 
 
@@ -487,9 +500,10 @@ def deals(repo: SQLiteRepository, market_id: str, mode: str, now: int, cut: floa
 
 
 def install() -> None:
-    """Hook the hourly sync into the external-sources worker (workers/start.py)."""
+    """Hook the hourly sync into the external-sources worker (workers/start.py), and the price import."""
     from . import external_sales
     external_sales.EXTRA_SYNC = lambda repo, http, now, force: sync(repo, http, now, force)
+    # the price import (workers/foreverah_import.install) is registered by workers/start.py: no import from here
 
 
 def item_view(repo: SQLiteRepository, item_id: int, market_id: str, now: int) -> dict:
@@ -508,3 +522,226 @@ def item_view(repo: SQLiteRepository, item_id: int, market_id: str, now: int) ->
             "natures": NATURES,
             "basis": "history: one point a day (lowest unit buyout, median unit price, units) as Forever AH publishes "
                      "it; a missing day is a gap."}
+
+
+# ═════════════════════════════════════════════════════════════════════════════════════════════════
+# Forever AH as THE price source (market.source = "foreverah"; the owner's decision, 2026-12-13)
+# ═════════════════════════════════════════════════════════════════════════════════════════════════
+# Each house's hourly market list becomes Gold Intel's price snapshot (ingest source 'foreverah', a modelled
+# three-level book from lowest / 10th percentile / median / units / auctions: umbral_market.summary_book), so every
+# page and the game file run on it. The Blizzard sync, the shared data repo and Umbral's price import stand down, with
+# NO fallback (the owner's choice): when Forever AH stops delivering, prices show their age and Data health says
+# why. Sales speed keeps TradeSkillMaster's recorded sales relayed by Umbral Market (the owner's choice), credited.
+# History: the hourly snapshots roll up into the app's daily history; the past 62 days of HOURLY history come from
+# Forever AH per item (it has no whole-house history), for the items that matter (backfill_candidates) and for any
+# item you open, within the same one-request-a-second pace.
+MODE = "foreverah"                              # value of market.source
+MODE_SETTING = "market.source"
+MODE_SINCE = "market.source.since"
+STALE_AFTER_MS = 3 * 3_600_000
+DEPTH_NOTE = ("Depth modelled from Forever AH's lowest, 10th-percentile and median unit prices and its unit and "
+              "auction counts: the first unit at the lowest price, the cheapest 15% around the 10th percentile, the "
+              "rest at the median. Individual auctions are on the item's Auctions view.")
+KEEP_BATCHES = 3                                # raw snapshot rows kept per house (each day is rolled up first)
+HOURLY_DAYS = 62
+BACKFILL_EVERY_MS = 24 * 3_600_000              # an item's hourly history is refreshed at most once a day
+BACKFILL_PER_CYCLE = 600                        # requests a cycle (10 min at one a second), after the market lists
+
+
+def mode_on(repo: SQLiteRepository) -> bool:
+    try:
+        return repo.get_setting(MODE_SETTING, "blizzard") == MODE
+    except Exception:  # noqa: BLE001 - no settings table yet
+        return False
+
+
+def active(repo: SQLiteRepository) -> bool:
+    """Requests are made: the second-source switch, or the price-source mode (which needs it)."""
+    return is_on(repo) or mode_on(repo)
+
+
+from .foreverah_summary import parse_summary, summary_doc  # noqa: E402,F401 - the snapshot format lives there
+
+
+# the import needs the ingest and rollup services: workers/foreverah_import.py registers it here (import cycles)
+IMPORTER: list = []
+
+
+def import_snapshot(repo: SQLiteRepository, market_id: str, got: dict, now: int) -> dict:
+    if not IMPORTER:
+        raise RuntimeError("the Forever AH price import is not installed (workers.foreverah_import.install())")
+    return IMPORTER[0](repo, market_id, got, now)
+
+
+def drop_old(repo: SQLiteRepository, market_id: str) -> int:
+    """Raw rows of snapshots older than the newest KEEP_BATCHES of this market (their day is rolled up first)."""
+    old = [r["batch_id"] for r in repo.query(
+        "SELECT batch_id FROM ingest_batch WHERE market_id=? AND source=? AND status IN ('ok','partial') "
+        "ORDER BY observed_at DESC LIMIT -1 OFFSET ?", (market_id, SOURCE, KEEP_BATCHES))]
+    n = 0
+    for b in old:
+        n += repo.conn.execute("DELETE FROM auction_observation WHERE batch_id=?", (b,)).rowcount
+    if n:
+        repo.commit()
+    return n
+
+
+def delivery(repo: SQLiteRepository, now: int) -> dict:
+    """In the Forever AH mode: is it delivering? {on, delivering, newest_at, age_ms, why}. No fallback: a stale
+    source is reported (Data health, the header), never replaced."""
+    from ..config import worker_enabled
+    on = mode_on(repo)
+    r = repo.one("SELECT MAX(observed_at) t FROM ingest_batch WHERE source=? AND status IN ('ok','partial')",
+                 (SOURCE,)) or {}
+    newest = r["t"] if r else None
+    since = repo.get_setting(MODE_SINCE, None)
+    ref = newest if newest else (since if isinstance(since, int) else None)
+    age = None if ref is None else max(0, now - int(ref))
+    delivering = bool(on and age is not None and age <= STALE_AFTER_MS)
+    worker_off = not worker_enabled("GOLDINTEL_EXTERNAL_SALES")
+    why = None
+    if on and not delivering:
+        why = ("Forever AH has not delivered prices for " + (f"{age / 3_600_000:.1f} h" if age is not None else "a while")
+               + (": its download is switched off (GOLDINTEL_EXTERNAL_SALES=0 in settings.env; remove that line and "
+                  "restart)" if worker_off else ": see Settings → Sync & sharing → Forever AH")
+               + ". Prices are shown with their age; no other source stands in (your choice).")
+    return {"on": on, "delivering": delivering, "newest_at": newest, "age_ms": age, "worker_off": worker_off, "why": why}
+
+
+# ── hourly history (62 days) ────────────────────────────────────────────────────────────────────
+def parse_hourly(doc: Any) -> list[tuple[int, int | None, int | None, int | None, int | None]]:
+    """/history?resolution=hour -> [(hour ms, lowest, p10, median, units)], one per hour, oldest first."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("points"), list):
+        raise ParseError("forever ah history: not an object with points")
+    out: dict[int, tuple] = {}
+    for p in doc["points"]:
+        if not isinstance(p, dict):
+            continue
+        try:
+            hour = _ms(p.get("ts")) // 3_600_000 * 3_600_000
+        except ParseError:
+            continue
+        out[hour] = (hour, _int(p.get("min_unit"), 1), _int(p.get("p10_unit"), 1), _int(p.get("median_unit"), 1),
+                     _int(p.get("quantity")))
+    return [out[h] for h in sorted(out)]
+
+
+def store_hourly(repo: SQLiteRepository, market_id: str, item_id: int, points: list, now: int) -> int:
+    repo.conn.executemany(
+        """INSERT INTO foreverah_hourly (market_id, item_id, hour, min_unit, p10_unit, median_unit, quantity)
+           VALUES (?,?,?,?,?,?,?) ON CONFLICT(market_id, item_id, hour) DO UPDATE SET min_unit=excluded.min_unit,
+             p10_unit=excluded.p10_unit, median_unit=excluded.median_unit, quantity=excluded.quantity""",
+        [(market_id, int(item_id), h, lo, p10, med, q) for h, lo, p10, med, q in points])
+    repo.conn.execute("DELETE FROM foreverah_hourly WHERE market_id=? AND item_id=? AND hour < ?",
+                      (market_id, int(item_id), now - HOURLY_DAYS * 86_400_000))
+    repo.commit()
+    return len(points)
+
+
+def fetch_hourly(repo: SQLiteRepository, client: Client, key: int, market_id: str, item_id: int, now: int) -> int:
+    frm = datetime.fromtimestamp((now - HOURLY_DAYS * 86_400_000) / 1000, timezone.utc).strftime("%Y-%m-%dT%H:00:00Z")
+    pts = parse_hourly(client.get(f"/houses/{key}/items/{int(item_id)}/history", {"from": frm, "resolution": "hour"}))
+    n = store_hourly(repo, market_id, item_id, pts, now)
+    # the days too, so daily charts and the 7 / 30 day changes have the full 62 days
+    days: dict[int, list] = {}
+    for h, lo, _p10, med, q in pts:
+        days.setdefault(h // 86_400_000, []).append((lo, med, q))
+    store_history(repo, market_id, int(item_id), [
+        (d, min((x[0] for x in v if x[0]), default=None),
+         sorted(x[1] for x in v if x[1])[len([x for x in v if x[1]]) // 2] if any(x[1] for x in v) else None,
+         v[-1][2]) for d, v in sorted(days.items())], now)
+    return n
+
+
+def hourly(repo: SQLiteRepository, market_id: str, item_id: int, now: int, days: int = HOURLY_DAYS) -> list[list]:
+    return [[r["hour"], r["min_unit"], r["p10_unit"], r["median_unit"], r["quantity"]] for r in repo.query(
+        "SELECT hour, min_unit, p10_unit, median_unit, quantity FROM foreverah_hourly WHERE market_id=? AND item_id=? "
+        "AND hour >= ? ORDER BY hour", (market_id, int(item_id), now - days * 86_400_000))]
+
+
+def backfill_candidates(repo: SQLiteRepository, markets: list[str], limit: int = 2000) -> list[tuple[str, int, str]]:
+    """(market, item, why) whose 62-day hourly history is worth keeping, most useful first (the owner's choice):
+    your watchlist and cart, the reagents and outputs of recipes your characters know, then the current top
+    opportunities (the Trading Desk's stored build, and Forever AH's deals)."""
+    import json as _json
+    out: list[tuple[str, int, str]] = []
+    seen: set[tuple[str, int]] = set()
+
+    def add(m: str, k: Any, why: str) -> None:
+        try:
+            iid = int(str(k).split("|")[0])
+        except (TypeError, ValueError):
+            return
+        if iid > 0 and m in markets and (m, iid) not in seen and len(out) < limit:
+            seen.add((m, iid))
+            out.append((m, iid, why))
+    for r in repo.query("SELECT market_id, item_key FROM watchlist ORDER BY created_at DESC"):
+        add(r["market_id"], r["item_key"], "watchlist")
+    cart = repo.get_setting("cart") or []
+    for c in cart if isinstance(cart, list) else []:
+        if isinstance(c, dict):
+            for m in markets:                                   # a cart line names houses by faction: every followed one
+                add(m, c.get("id"), "cart")
+    known = [r["item_id"] for r in repo.query(
+        """SELECT DISTINCT x.item_id FROM character_recipe cr
+             JOIN (SELECT recipe_id, item_id FROM recipe_reagent UNION SELECT recipe_id, item_id FROM recipe_output) x
+             ON x.recipe_id = cr.recipe_id LIMIT 1500""")]
+    for m in markets:
+        for iid in known:
+            add(m, iid, "crafting")
+    for r in repo.query("SELECT market_id, body FROM opportunity_snapshot"):
+        try:
+            body = _json.loads(r["body"])
+        except (ValueError, TypeError):
+            continue
+        keys: list = []
+
+        def walk(x: Any) -> None:
+            if len(keys) >= 60:
+                return
+            if isinstance(x, dict):
+                if "item_key" in x:
+                    keys.append(x["item_key"])
+                for v in x.values():
+                    walk(v)
+            elif isinstance(x, list):
+                for v in x:
+                    walk(v)
+        walk(body)
+        for k in keys:
+            add(r["market_id"], k, "top opportunity")
+    for r in repo.query("SELECT market_id, item_id FROM foreverah_deal ORDER BY seq LIMIT 200"):
+        add(r["market_id"], r["item_id"], "top opportunity")
+    return out
+
+
+def backfill(repo: SQLiteRepository, client: Client, houses: list[dict], now: int, budget: int = BACKFILL_PER_CYCLE,
+             st: dict | None = None) -> dict:
+    """Spend up to `budget` requests on 62-day hourly histories of backfill_candidates not refreshed in a day.
+    A 429 stops the cycle; each item's last fetch is remembered (no item twice a day)."""
+    from .external_read import market_house
+    st = st if st is not None else _state(repo)
+    done = st.setdefault("hourly", {})
+    markets = [m for m in st["houses"] if st["houses"][m].get("key")]
+    got: dict[str, Any] = {"fetched": 0, "skipped_recent": 0, "failed": 0, "queue": 0}
+    queue = [c for c in backfill_candidates(repo, markets)
+             if now - (done.get(f"{c[0]}|{c[1]}") or 0) >= BACKFILL_EVERY_MS]
+    got["queue"] = len(queue)
+    for m, iid, _why in queue[:budget]:
+        key = st["houses"][m].get("key")
+        h = market_house(repo, m)
+        if not key or h is None:
+            continue
+        try:
+            fetch_hourly(repo, client, key, m, iid, now)
+            done[f"{m}|{iid}"] = now
+            got["fetched"] += 1
+        except RateLimited:
+            got["stopped"] = "rate limited"
+            break
+        except Exception:  # noqa: BLE001 - one item's failure never stops the queue
+            got["failed"] += 1
+            done[f"{m}|{iid}"] = now                     # don't retry it until tomorrow
+    if len(done) > 20000:
+        st["hourly"] = dict(sorted(done.items(), key=lambda kv: kv[1])[-20000:])
+    return got

@@ -266,6 +266,10 @@ def _undeclared(e: dict, declared: set[int] | None) -> bool:
 def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, now=now_ms) -> dict:
     """Download snapshots not imported yet. Returns a summary; raises on an unusable manifest."""
     from . import umbral_market
+    from . import forever_ah
+    if forever_ah.mode_on(repo):
+        # market.source = "foreverah": the only price source, no fallback (the owner's choice)
+        return {"skipped": "market prices come from Forever AH (market.source = foreverah)", "at": now()}
     if umbral_market.delivery(repo, now())["delivering"]:
         # market.source = "umbral" and Umbral is delivering: no Blizzard snapshots or shared daily rows are imported
         # (sources/umbral_market.py); when it stops delivering, the data repo is the fallback

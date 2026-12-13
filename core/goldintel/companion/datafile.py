@@ -551,6 +551,10 @@ def _build(svc, now: int | None = None) -> dict:
         # the credit the addon prints wherever these prices show (Data.lua D.sourceCredit); in game a link
         # cannot be clicked, so the site is spelled out
         out["src"] = {"id": _um.SOURCE, "t": "Data by Umbral Market", "u": "umbralmarket.com/forever"}
+    from ..sources import forever_ah as _fa
+    if _fa.mode_on(repo):
+        # Forever AH is the price source: its credit (its API page asks for "Forever AH" and Blizzard's Battle.net API)
+        out["src"] = {"id": _fa.SOURCE, "t": "Auction data from Forever AH · Blizzard Battle.net API", "u": "forever-ah.com"}
     for kind, m, uv in file_markets(repo, today):
         keys = [r["item_key"] for r in repo.query(
             "SELECT item_key, MAX(units_listed) u FROM price_daily WHERE market_id=? AND day>=? GROUP BY item_key "

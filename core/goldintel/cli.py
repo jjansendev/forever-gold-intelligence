@@ -105,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("backup"); p.add_argument("--reason", default="manual")
     p = sub.add_parser("market-source", help="where market prices come from: blizzard (own snapshots, the default) "
                                              "or umbral (Umbral Market's hourly summary; no listings are stored)")
-    p.add_argument("source", nargs="?", choices=["blizzard", "umbral"])
+    p.add_argument("source", nargs="?", choices=["blizzard", "umbral", "foreverah"])
     p = sub.add_parser("mcp", help="run Gold Intel as a read-only MCP server on stdin/stdout, for an AI assistant on "
                                    "this computer (Claude Desktop, an IDE): the AI Advisor's tools, no writes, no "
                                    "auction-house actions")
@@ -436,7 +436,14 @@ def market_source_cmd(db: str, source: str | None) -> int:
         repo.commit()
     finally:
         repo.close()
-    if source == "umbral":
+    if source == "foreverah":
+        print("Market prices now come from Forever AH only: every house you follow, once an hour (its market list), "
+              "plus 62 days of hourly history for your watchlist, cart, crafting items and top opportunities. No "
+              "Blizzard snapshots or shared data are imported, and nothing stands in if Forever AH stops: prices "
+              "then show their age and Data health says why.")
+        print("Sales speed keeps TradeSkillMaster's recorded sales relayed by Umbral Market.")
+        print("Check that GOLDINTEL_EXTERNAL_SALES is not set to 0 in settings.env, then restart Gold Intel.")
+    elif source == "umbral":
         print("Market prices now come from Umbral Market: one summary per house an hour; no Blizzard snapshots are "
               "downloaded or stored. Sell speed uses TradeSkillMaster's figures relayed by Umbral.")
         print("Not available in this mode: sales inferred from disappearing auctions, supply flow, hour-of-day "

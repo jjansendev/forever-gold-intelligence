@@ -18,6 +18,7 @@ DAY_MS = 86_400_000
 STALE_AFTER_MS: dict[str, int] = {
     "blizzard_api": 2 * 3_600_000,
     "umbral": 3 * 3_600_000,          # hourly at Umbral; one missed hour is not stale
+    "foreverah": 3 * 3_600_000,       # hourly at Forever AH; one missed hour is not stale
     "addon": 6 * 3_600_000,
     "ahfyi": 6 * 3_600_000,
     "csv": 24 * 3_600_000,

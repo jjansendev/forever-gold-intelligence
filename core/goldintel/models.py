@@ -10,6 +10,7 @@ SOURCE_RELIABILITY: dict[str, float] = {
     "blizzard_api": 0.95,   # official snapshot of the whole house
     "addon": 0.90,          # our own in-game scan
     "umbral": 0.85,         # Umbral Market's hourly house summary (from Blizzard's data; depth is modelled)
+    "foreverah": 0.85,      # Forever AH's hourly market list (from Blizzard's data; depth is modelled)
     "ahfyi": 0.80,          # third-party player-contributed scans
     "everloot": 0.75,
     "csv": 0.60,

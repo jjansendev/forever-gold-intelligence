@@ -303,6 +303,14 @@ def _m26_auctionator_price(repo, sql: str) -> None:
     c.commit()
 
 
+def _m27_foreverah_hourly(repo, sql: str) -> None:
+    """Forever AH's hourly history for the items that matter (forever_ah.backfill). Additive."""
+    c = repo.conn
+    c.execute("BEGIN IMMEDIATE")
+    c.execute(_schema_ddl(sql, "foreverah_hourly"))
+    c.commit()
+
+
 MIGRATIONS = [
     (7, "addon_diagnostic: one row per check", _m7_addon_diagnostic_unique),
     (8, "character: guid + realm identity", _m8_character_identity),
@@ -324,9 +332,10 @@ MIGRATIONS = [
     (24, "Forever AH market list and deals: foreverah_item, foreverah_deal", _m24_foreverah),
     (25, "margin alerts: margin_alert", _m25_margin_alert),
     (26, "your Auctionator scans: auctionator_price", _m26_auctionator_price),
+    (27, "Forever AH hourly history: foreverah_hourly", _m27_foreverah_hourly),
 ]
 # Steps that only add tables / columns / indexes: they never block on a missing backup (GB-093)
-ADDITIVE_STEPS = frozenset({12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 24, 25, 26})
+ADDITIVE_STEPS = frozenset({12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 24, 25, 26, 27})
 LATEST_VERSION = max(v for v, *_ in MIGRATIONS)
 
 # Tables up to this many raw rows get the narrow dedup index during migration (a second or two).

@@ -99,7 +99,9 @@ def start_workers(app: "App", db_path: str, watch: bool = False) -> None:
         from . import umbral_import
         umbral_import.install()
         from ..sources import forever_ah
-        forever_ah.install()                       # Forever AH, a second source: its hourly sync (opt-in)                    # market.source = "umbral": the price import (sources/umbral_market.py)
+        forever_ah.install()                       # Forever AH, a second source: its hourly sync (opt-in)
+        from . import foreverah_import
+        foreverah_import.install()                 # market.source = "foreverah": the price import                    # market.source = "umbral": the price import (sources/umbral_market.py)
         App.external_sales_worker = ExternalSalesWorker(db_path)
         App.external_sales_worker.start()
     if watch:
