@@ -274,6 +274,8 @@ def serve_safely(db: str, host: str, port: int, watch: bool = False) -> int:
     that the database opens and migrates (else the recovery page, not a crash and a restart loop),
     then the app. Every entry point (`cli serve`, `python -m goldintel.api.server`) comes here."""
     from . import instance
+    from .priority import normal_priority
+    normal_priority()                                 # macOS: not a throttled background job (0.26.x)
     before = instance.read_pid(db)                    # read before the lock rewrites the file
     other = instance.acquire(db)
     if other is None and before is not None and _alive_goldintel(before):

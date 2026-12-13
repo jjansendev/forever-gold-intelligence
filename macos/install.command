@@ -106,7 +106,9 @@ with open(plist, "wb") as f:
         "RunAtLoad": True,
         "KeepAlive": True,
         "ThrottleInterval": 10,
-        "ProcessType": "Background",
+        # Interactive: no CPU or disk throttling. Background made macOS throttle the server's disk I/O, and every
+        # query crawled on a big database (0.26.x; goldintel/priority.py also undoes it for older installs)
+        "ProcessType": "Interactive",
         "StandardOutPath": f"{logs}/console.log",       # crashes before logging starts, prints
         "StandardErrorPath": f"{logs}/console.log",
     }, f)
