@@ -1046,10 +1046,10 @@ async function umbralItemBody(key) {
     { key: "mkt", label: "Market value", num: true, tip: "Calculated by Umbral Market: average of the cheapest 15% of units", render: (r) => money(r.mkt) },
     { key: "med", label: "Median", num: true, prio: 2, tip: "Calculated by Umbral Market", render: (r) => money(r.med) },
     { key: "qty", label: "Units", num: true, tip: "Observed", render: (r) => umbNum(r.qty) },
-    { key: "n", label: "Auctions", num: true, tip: "Observed", render: (r) => umbNum(r.n) },
+    { key: "n", label: "Auctions", num: true, prio: 3, tip: "Observed", render: (r) => umbNum(r.n) },
     { key: "chg24", label: "24 h", num: true, render: (r) => r.chg24 == null ? umbNum(null) : trend(r.chg24 / 100) },
-    { key: "chg7", label: "7 d", num: true, tip: "Calculated from the stored daily history", render: (r) => r.chg7 == null ? umbNum(null) : trend(r.chg7 / 100) },
-    { key: "chg30", label: "30 d", num: true, tip: "Calculated from the stored daily history", render: (r) => r.chg30 == null ? umbNum(null) : trend(r.chg30 / 100) },
+    { key: "chg7", label: "7 d", num: true, prio: 2, tip: "Calculated from the stored daily history", render: (r) => r.chg7 == null ? umbNum(null) : trend(r.chg7 / 100) },
+    { key: "chg30", label: "30 d", num: true, prio: 2, tip: "Calculated from the stored daily history", render: (r) => r.chg30 == null ? umbNum(null) : trend(r.chg30 / 100) },
     { key: "sold_per_day", label: "Sold/day*", num: true, tip: "Estimate from TradeSkillMaster users' recorded sales, relayed by Umbral Market", render: (r) => rateCell(r.sold_per_day, r, "Estimate from TradeSkillMaster users' recorded sales, relayed by Umbral Market: units sold a day at this house.") },
     { key: "scanned_at", label: "Scan", render: (r) => fresh(r.scanned_at, 2) }];
   const mine = d.history.find((x) => x.market_id === state.market) || d.history[0];
@@ -1078,25 +1078,29 @@ async function foreverAhItemBody(key) {
   const draw = async (note) => {
     const d = await api("/api/foreverah/item?" + mq("&item=" + encodeURIComponent(key)).replace(/^&/, ""));
     if (!d.on) { slot.replaceChildren(emptyState("Forever AH is off.", [h("span", {}, "Turn it on under ", h("a", { href: "#/settingssync" }, "Settings → Sync & sharing"), ". Nothing is requested until then.")])); return; }
+    // low_gap_pct = (Umbral − Forever AH) / Forever AH: said from this row's side, in words
     const cmp = (r) => { const c = r.vs_umbral; if (!c) return h("span", { class: "muted", title: "Umbral Market has no row for this item at this house" }, "n/a");
-      return h("span", { class: c.agree === false ? "warn" : "", title: c.basis }, c.agree == null ? "unknown" : c.agree ? "agrees" : "differs",
-        c.low_gap_pct != null ? ` (lowest ${c.low_gap_pct > 0 ? "+" : ""}${c.low_gap_pct}%)` : ""); };
+      const g = c.low_gap_pct, m = c.mid_gap_pct;
+      const word = g == null ? "" : g === 0 ? " · same lowest" : ` · Umbral's lowest ${Math.abs(g)}% ${g < 0 ? "under" : "over"} this`;
+      return h("span", { class: c.agree === false ? "warn" : "", title: c.basis + (m != null ? ` Mid prices: Umbral's market value ${Math.abs(m)}% ${m < 0 ? "under" : "over"} this 10th percentile.` : "") },
+        (c.agree == null ? "unknown" : c.agree ? "agrees" : "differs") + word); };
     const cols = [
       { key: "market_id", label: "Auction house", fixed: true, render: (r) => h("span", {}, r.market_id === state.market ? h("strong", {}, marketLabel(r.market_id)) : marketLabel(r.market_id), r.stale ? h("span", { class: "badge warn" }, "stale") : null) },
       { key: "min_unit", label: "Lowest", num: true, tip: "Observed: lowest unit buyout in Forever AH's snapshot", render: (r) => money(r.min_unit) },
-      { key: "p10_unit", label: "10th pct", num: true, tip: "Observed: 10th-percentile unit price", render: (r) => money(r.p10_unit) },
-      { key: "median_unit", label: "Median", num: true, tip: "Observed: median unit price", render: (r) => money(r.median_unit) },
+      { key: "p10_unit", label: "10th pct", num: true, prio: 2, tip: "Observed: 10th-percentile unit price", render: (r) => money(r.p10_unit) },
+      { key: "median_unit", label: "Median", num: true, prio: 3, tip: "Observed: median unit price", render: (r) => money(r.median_unit) },
       { key: "market_value", label: "Market value*", num: true, tip: "Forever AH's estimate: 14-day weighted average of each day's 10th-percentile price", render: (r) => money(r.market_value) },
       { key: "quantity", label: "Units", num: true, render: (r) => umbNum(r.quantity) },
       { key: "median_chg", label: "24 h", num: true, render: (r) => r.median_chg == null ? umbNum(null) : trend(r.median_chg / 100) },
-      { key: "gone_per_day", sortVal: (r) => r.sold_per_day, label: "Gone/day*", num: true, tip: "Forever AH's estimate: auctions that vanished between snapshots with 2+ h left. Cancellations count too, so it overstates sales.", render: (r) => r.sold_per_day == null ? umbNum(null) : umbNum(r.sold_per_day, 1) },
+      { key: "gone_per_day", sortVal: (r) => r.sold_per_day, label: "Gone/day*", num: true, prio: 2, tip: "Forever AH's estimate: auctions that vanished between snapshots with 2+ h left. Cancellations count too, so it overstates sales.", render: (r) => r.sold_per_day == null ? umbNum(null) : umbNum(r.sold_per_day, 1) },
       { key: "vs", label: "vs Umbral", render: cmp },
       { key: "snapshot_at", label: "Snapshot", render: (r) => fresh(r.snapshot_at, 2) }];
     const fetchBtn = h("button", { type: "button" }, d.history.length ? "Refresh history" : "Load daily history");
     fetchBtn.addEventListener("click", async () => {
       fetchBtn.disabled = true; fetchBtn.textContent = "Loading…";
       try { const r = await post("/api/foreverah/item/fetch", { item: key, market: state.market });
-        await draw(r.state === "cached" ? "Already loaded within the hour: shown as stored." : r.state === "ok" ? `${r.points} day(s) loaded.` : (r.error || r.why || r.state)); }
+        if (r.state === "ok" || r.state === "cached") await draw(r.state === "cached" ? "Already loaded within the hour: shown as stored." : `${r.points} day(s) loaded.`);
+        else { await draw(); toast("Couldn't load the history: " + (r.state === "no_house" ? "Forever AH's house for this market isn't known (the market needs its Blizzard house id: Settings → Sync & sharing → Blizzard houses)." : (r.error || r.why || r.state))); } }
       catch (e) { fetchBtn.disabled = false; fetchBtn.textContent = "Try again"; toast("Couldn't load: " + e.message); }
     });
     const series = [{ name: "Median unit", color: "var(--c4)", points: d.history.map((p) => [p[0] * DAY_MS, p[2]]) },
@@ -2966,20 +2970,32 @@ const umbDays = (v) => v == null ? umbNum(null) : v < 0.1 ? h("span", { "data-cs
 const UMB_NUMERIC = ["qty_min", "n_min", "chg_min", "chg_max", "rate_min", "sold_min", "spread_min", "supply_days_max", "req_min", "req_max", "ilvl_min", "ilvl_max"];
 // Stored daily market values as a small line: [[epoch day, lowest buyout, market value, units]]. A missing day breaks
 // the line (a gap is never drawn through). Read with the row's 7 d and 30 d changes beside it.
-function umbSpark(pts, name) {
+function umbSpark(pts, name, live) {
+  // the live market value as the line's last point (today), so its direction agrees with the 7 d / 30 d columns
+  if (live != null && (pts || []).length) {
+    const today = Math.floor(Date.now() / DAY_MS);
+    pts = pts.filter((p) => p[0] < today).concat([[today, null, live, null]]);
+  }
   const NS = "http://www.w3.org/2000/svg";
   const el = (t, a) => { const e = document.createElementNS(NS, t); for (const [k, v] of Object.entries(a || {})) if (v !== null && v !== undefined) e.setAttribute(k, v); return e; };
   const ok = (pts || []).filter((p) => p[2] != null);
   if (ok.length < 2) return h("span", { class: "muted", "data-csv": "", title: "Fewer than two stored days of history for this item at this house" }, "n/a");
-  const W = 84, H = 22, x0 = ok[0][0], x1 = ok[ok.length - 1][0], lo = Math.min(...ok.map((p) => p[2])), hi = Math.max(...ok.map((p) => p[2]));
+  const W = 64, H = 22, x0 = ok[0][0], x1 = ok[ok.length - 1][0], lo = Math.min(...ok.map((p) => p[2])), hi = Math.max(...ok.map((p) => p[2]));
   const X = (d) => 1 + (W - 2) * (x1 === x0 ? 0.5 : (d - x0) / (x1 - x0)), Y = (v) => H - 2 - (H - 4) * (hi === lo ? 0.5 : (v - lo) / (hi - lo));
   let path = "", prev = null;
-  for (const p of ok) { path += (prev != null && p[0] - prev <= 2 ? "L" : "M") + X(p[0]).toFixed(1) + " " + Y(p[2]).toFixed(1); prev = p[0]; }
+  const dots = [];
+  ok.forEach((p, i) => {
+    const joined = prev != null && p[0] - prev <= 1;               // a missing day is a gap, as on the item chart
+    const next = ok[i + 1];
+    if (!joined && !(next && next[0] - p[0] <= 1)) dots.push(p);   // a point with no neighbour: a dot
+    path += (joined ? "L" : "M") + X(p[0]).toFixed(1) + " " + Y(p[2]).toFixed(1); prev = p[0];
+  });
   const first = ok[0][2], last = ok[ok.length - 1][2];
   const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: "umb-spark " + (last > first ? "up" : last < first ? "down" : ""), role: "img",
     "aria-label": `${name || "Item"}: market value over ${ok.length} stored day(s), from ${moneyText(first)} to ${moneyText(last)}, lowest ${moneyText(lo)}, highest ${moneyText(hi)}` });
   svg.append(el("path", { d: path, fill: "none", "stroke-width": "1.5", stroke: "currentColor", "stroke-linejoin": "round", "stroke-linecap": "round" }));
-  return h("span", { "data-csv": ok.map((p) => p[2]).join(" "), title: `Market value, ${ok.length} stored day(s): ${moneyText(first)} → ${moneyText(last)} (low ${moneyText(lo)}, high ${moneyText(hi)}). Umbral Market's daily history.` }, svg);
+  for (const p of dots) svg.append(el("circle", { cx: X(p[0]).toFixed(1), cy: Y(p[2]).toFixed(1), r: "1.6", fill: "currentColor" }));
+  return h("span", { "data-csv": "", title: `Market value, ${ok.length} stored day(s): ${moneyText(first)} → ${moneyText(last)} (low ${moneyText(lo)}, high ${moneyText(hi)}). Umbral Market's daily history; the last point is today's live market value.` }, svg);
 }
 const UMB_MONEY = ["price_min", "price_max", "flip_min"];
 const umbBad = (k, v) => v !== "" && v != null && (UMB_NUMERIC.includes(k) ? !/^-?\d+(\.\d+)?$/.test(v) : UMB_MONEY.includes(k) ? !/^(\d+|\d+\.\d+\s*[gs]|(\d+\s*g)?\s*(\d+\s*s)?\s*(\d+\s*c)?)$/i.test(v) : false);
@@ -3014,7 +3030,9 @@ route("umbral", "Umbral Market", async () => {
     b.addEventListener("change", () => { f.quality = qBox.filter((x) => x.b.checked).map((x) => x.i).join(","); load(false); });
     return { b, i, n }; });
   const syncQual = () => { const on = String(f.quality || "").split(",").filter(Boolean); for (const x of qBox) x.b.checked = on.includes(String(x.i)); };
-  const qualBoxes = h("span", { class: "row gap-6 wrap", role: "group", "aria-label": "Quality" }, qBox.map((x) => h("label", { class: "q" + x.i }, x.b, " " + x.n)));
+  // not inside field()'s <label> (a label in a label ticked "Poor" when the caption was clicked): a named group
+  const qualBoxes = h("div", { class: "row gap-6 wrap ai-c", role: "group", "aria-labelledby": "umb-qual-cap", title: "Any of the ticked qualities; none ticked = all" },
+    h("span", { id: "umb-qual-cap", class: "sub m-0" }, "Quality"), qBox.map((x) => h("label", { class: "q" + x.i }, x.b, " " + x.n)));
   const clsSel = sel("cls", [["", "any"]], "Item class");
   const subSel = sel("sub", [["", "any"]], "Item type");
   const subField = field("Type", subSel);
@@ -3056,7 +3074,7 @@ route("umbral", "Umbral Market", async () => {
     h("div", { class: "row gap-6 wrap", role: "group", "aria-label": "Filter presets" }, chips),
     filterBar(txt("q", "Search name or item id", "Search name or item id", "w-220"),
       field("Class", clsSel), subField,
-      field("Quality", qualBoxes, "Any of the ticked qualities; none ticked = all"),
+      qualBoxes,
       field("Required level", h("span", { class: "row gap-4" }, txt("req_min", "from", "Required level from", "w-60"), "–", txt("req_max", "to", "Required level to", "w-60"))),
       field("Item level", h("span", { class: "row gap-4" }, txt("ilvl_min", "from", "Item level from", "w-60"), "–", txt("ilvl_max", "to", "Item level to", "w-60"))),
       field("Lowest price", h("span", { class: "row gap-4" }, txt("price_min", "min", "Lowest price at least, e.g. 50s"), "–", txt("price_max", "max", "Lowest price at most, e.g. 2g")), "The lowest buyout, e.g. 50s or 2g"),
@@ -3078,14 +3096,14 @@ route("umbral", "Umbral Market", async () => {
   subField.hidden = true;
   const EST = "Estimate from TradeSkillMaster users' recorded sales, relayed by Umbral Market: a sample, not every sale. ";
   const cols = [
-    { key: "name", label: "Item", fixed: true, render: (r) => h("span", {}, h("a", { href: "#/item/" + r.item_key }, qname(r.name, r.quality, r.item_key)), r.variant ? h("span", { class: "sub", title: "A variant of the item, listed apart from the base item" }, " " + (r.sfx || "variant")) : null,
+    { key: "name", label: "Item", fixed: true, render: (r) => h("span", { "data-csv": (r.name || "Item " + r.item_key) + (r.variant ? " " + (r.sfx || "variant") : "") }, h("a", { href: "#/item/" + r.item_key }, qname(r.name, r.quality, r.item_key)), r.variant ? h("span", { class: "sub", title: "A variant of the item, listed apart from the base item" }, " " + (r.sfx || "variant")) : null,
       // this page is Umbral Market's data whatever the price source: its item link is always there (in Umbral mode
       // the page-wide observer adds it)
       !umbralMode() && /^https:\/\/umbralmarket\.com\//.test(r.url || "") ? h("a", { class: "umbral-item", href: r.url, target: "_blank", rel: "noopener noreferrer",
         title: "This item on Umbral Market (opens in a new tab)", "aria-label": `${r.name || "Item " + r.item_key} on Umbral Market` }) : null,
       r.ilvl != null || r.req ? h("span", { class: "sub umb-lv" }, [r.ilvl != null ? "Item level " + r.ilvl : null, r.req ? "Requires level " + r.req : null].filter(Boolean).join(" · ")) : null) },
-    { key: "minp", label: "Buyout", num: true, tip: "Observed: the lowest buyout per unit in the latest scan. Under it: the buyout as a share of the market value (calculated).", render: (r) => h("span", { "data-csv": r.minp == null ? "" : String(r.minp) }, money(r.minp),
-      r.minp != null && r.mkt > 0 ? h("span", { class: "sub umb-lv" }, (100 * r.minp / r.mkt).toFixed(1) + "% of market") : null) },
+    { key: "minp", label: "Buyout", num: true, tip: "Observed: the lowest buyout per unit in the latest scan. Under it: the buyout as a share of the market value (calculated).", render: (r) => { const m = money(r.minp); return h("span", { "data-csv": m && m.dataset && m.dataset.csv !== undefined ? m.dataset.csv : csvText(m) }, m,
+      r.minp != null && r.mkt > 0 ? h("span", { class: "sub umb-lv" }, (100 * r.minp / r.mkt).toFixed(1) + "% of market") : null); } },
     { key: "mkt", label: "Market", num: true, tip: "Calculated by Umbral Market: the average price of the cheapest 15% of units listed", render: (r) => money(r.mkt) },
     { key: "med", label: "Median", num: true, prio: 3, tip: "Calculated by Umbral Market: the median unit price", render: (r) => money(r.med) },
     { key: "spread_pct", label: "Under mkt", num: true, prio: 2, tip: "Calculated: how far the lowest price sits under the market value", render: (r) => r.spread_pct == null ? umbNum(null) : umbNum(r.spread_pct, 1) + "%" },
@@ -3093,9 +3111,9 @@ route("umbral", "Umbral Market", async () => {
     { key: "qty", label: "Units", num: true, tip: "Observed: units listed", render: (r) => umbNum(r.qty) },
     { key: "n", label: "Auctions", num: true, prio: 3, tip: "Observed: number of auctions", render: (r) => umbNum(r.n) },
     { key: "chg24", label: "24 h", num: true, tip: "Calculated by Umbral Market: change of the market value over 24 hours", render: (r) => r.chg24 == null ? umbNum(null) : trend(r.chg24 / 100) },
-    { key: "fah_low_gap_pct", label: "vs FAH", num: true, prio: 3, tip: "Cross-check: this lowest buyout against Forever AH's for the same house (calculated). Marked when the two sources differ by more than 15%.",
+    { key: "fah_low_gap_pct", label: "vs FAH", num: true, prio: 3, tip: "Cross-check (calculated): Umbral's lowest buyout against Forever AH's for the same house, + = Umbral higher. Marked when the lowest prices, or Umbral's market value against Forever AH's 10th-percentile price, differ by more than 15%.",
       render: (r) => r.fah_low_gap_pct == null ? umbNum(null) : h("span", { class: r.fah_agree === false ? "warn" : "", title: r.fah_agree === false ? "Umbral Market and Forever AH differ: check the auction house" : "Within 15% of Forever AH" }, (r.fah_low_gap_pct > 0 ? "+" : "") + r.fah_low_gap_pct + "%") },
-    { key: "hist", label: "30 days", sortVal: (r) => { const ok = (r.hist || []).filter((p) => p[2] != null); return ok.length < 2 || !ok[0][2] ? null : ok[ok.length - 1][2] / ok[0][2]; }, tip: "Umbral Market's stored daily market value for the last 30 days at this house. A missing day is a gap.", render: (r) => umbSpark(r.hist, r.name) },
+    { key: "hist", label: "30 days", sortVal: (r) => { const ok = (r.hist || []).filter((p) => p[2] != null); return ok.length < 2 || !ok[0][2] ? null : ok[ok.length - 1][2] / ok[0][2]; }, tip: "Umbral Market's stored daily market value for the last 30 days at this house. A missing day is a gap.", render: (r) => umbSpark(r.hist, r.name, r.mkt) },
     { key: "chg7", label: "7 d", num: true, prio: 2, tip: "Calculated: the latest market value against the stored market value 7 days ago", render: (r) => r.chg7 == null ? umbNum(null) : trend(r.chg7 / 100) },
     { key: "chg30", label: "30 d", num: true, prio: 2, tip: "Calculated: the latest market value against the stored market value 30 days ago", render: (r) => r.chg30 == null ? umbNum(null) : trend(r.chg30 / 100) },
     { key: "sold_per_day", label: "Sold/day*", num: true, tip: EST + "Units sold a day at this house.", render: (r) => rateCell(r.sold_per_day, r, EST + "Units sold a day at this house.") },
@@ -3119,7 +3137,7 @@ route("umbral", "Umbral Market", async () => {
     const y = window.scrollY;
     out.replaceChildren(
       // no pager of its own: "Load more" adds rows under the ones shown
-      table(cols, rows, { id: "umb", pick: true, limit: 100000, hide: ["med", "avg_sale", "ilvl", "req"].concat(meta && meta.foreverah && meta.foreverah.n ? [] : ["fah_low_gap_pct"]).concat(f.below_vendor ? [] : ["vendor_profit"]), empty: "No item at this house passes these filters." }),
+      table(cols, rows, { id: "umb", pick: true, limit: 100000, prioWide: true, hide: ["med", "n", "spread_pct", "avg_sale", "days_of_supply", "ilvl", "req"].concat(meta && meta.foreverah && meta.foreverah.n ? [] : ["fah_low_gap_pct"]).concat(f.below_vendor ? [] : ["vendor_profit"]), empty: f.watch ? "Nothing from your watchlist at this house here. Add items with Watch on their page (search box, top)." : "No item at this house passes these filters." }),
       !rows.length ? h("div", { class: "row end flush-pad" }, clearBtn()) : null,
       xsCredits((meta && meta.credits || []).concat(meta && meta.foreverah && meta.foreverah.n ? [FAH_CREDIT] : []), { cls: "flush-pad" }));
     more.replaceChildren(
@@ -4171,13 +4189,14 @@ route("intel", "Market Intelligence", async () => {
           onclick: async (e) => { e.stopPropagation(); try { await post("/api/watchlist/delete", { market_id: r.market_id, item_key: r.item_key }); toast("Removed from your watchlist"); render({ quiet: true }); } catch (err) { toast("Couldn't remove: " + err.message); } } }, "Remove") }],
         watch, { id: "watch", onRow: (r) => { location.hash = "#/item/" + r.item_key; }, empty: "Nothing watched yet. Open an item (search box, top) and press Watch." })),
       card("Price alerts", table([{ key: "name", label: "Item", render: (r) => qname(r.name, r.quality, r.item_key) },
-        { key: "market_id", label: "House", render: (r) => r.market_id === state.market ? "" : marketLabel(r.market_id) },
+        { key: "market_id", label: "House", prio: 2, render: (r) => r.market_id === state.market ? "" : marketLabel(r.market_id) },
         { key: "direction", label: "When", render: (r) => ({ below: "price below", above: "price above", pct_under_median: "under 30-day median by", supply_below: "fewer listed than" })[r.direction] || r.direction },
         { key: "threshold", label: "Threshold", num: true, render: (r) => r.direction === "pct_under_median" ? r.threshold + "%" : r.direction === "supply_below" ? String(r.threshold) : money(r.threshold) },
         { key: "data_live", label: "Data", tip: "An alert only fires on a current price. Waiting = the newest price here is too old to act on.",
-          render: (r) => r.data_live ? h("span", { title: r.data_observed_at ? "Price from " + new Date(r.data_observed_at).toLocaleString() : "" }, "current") : h("span", { class: "warn", title: r.data_observed_at ? "Newest price: " + new Date(r.data_observed_at).toLocaleString() : "No price here yet" }, "waiting: no current price") },
+          render: (r) => r.data_live ? h("span", { title: r.data_observed_at ? "Gold Intel's price from " + new Date(r.data_observed_at).toLocaleString() : "" }, "current")
+            : h("span", { class: "warn", title: "Waiting: Gold Intel's own price for it here is not current" + (r.data_observed_at ? " (newest: " + new Date(r.data_observed_at).toLocaleString() + ")" : " (none yet)") + ". It fires once a current price arrives." }, "waiting") },
         { key: "last_triggered_at", label: "Last fired", render: (r) => r.last_triggered_at ? age(r.last_triggered_at) : "never" },
-        { key: "alert_id", label: "", render: (r) => h("button", { "aria-label": "Delete this alert", onclick: async (e) => { e.stopPropagation(); try { await post(`/api/alerts/${r.alert_id}/delete`, {}); render({ quiet: true }); } catch (err) { toast("Couldn't delete: " + err.message); } } }, "Delete") }], alerts, { id: "alertlist", empty: "No alerts. Create one from an item page." }))),
+        { key: "alert_id", label: "", render: (r) => h("button", { "aria-label": "Delete this alert", onclick: async (e) => { e.stopPropagation(); try { await post(`/api/alerts/${r.alert_id}/delete`, {}); render({ quiet: true }); } catch (err) { toast("Couldn't delete: " + err.message); } } }, "Delete") }], alerts, { stickyLast: true, id: "alertlist", empty: "No alerts. Create one from an item page." }))),
     marginAlertsCard(),
     marketSignals(),
     hoursCard("/api/hours", true));
@@ -4198,8 +4217,9 @@ async function copyPriceCard(key) {
 const MARGIN_STATE = { fired: ["good", "fired"], under: ["", "under the floor"], stale: ["warn", "waiting: prices too old"], missing: ["warn", "nothing to price now"] };
 function marginAlertsCard() {
   const body = h("div", {}, loading());
+  let recipes = null;
   const load = async (note) => {
-    let d, recipes = null;
+    let d;
     try { d = await api("/api/margin-alerts"); } catch (e) { body.replaceChildren(...retryBox(e, () => load())); return; }
     const cols = [
       { key: "name", label: "Alert", fixed: true, render: (r) => h("span", {}, r.kind === "cross" ? h("a", { href: "#/item/" + r.target }, r.name || "Item " + r.target) : (r.name || "Recipe " + r.target),
@@ -4209,8 +4229,8 @@ function marginAlertsCard() {
       { key: "last_state", label: "State", render: (r) => { const [c, t] = MARGIN_STATE[r.last_state] || ["muted", "not checked yet"]; return h("span", { class: c }, t); } },
       { key: "last_age_s", label: "Prices", tip: "Age of the oldest price behind the last check; the limit is the alert's maximum age", render: (r) => r.last_age_s == null ? umbNum(null) : h("span", { class: r.last_age_s > r.max_age_s ? "warn" : "" }, `${Math.round(r.last_age_s / 60)} min old (limit ${Math.round(r.max_age_s / 3600 * 10) / 10} h)`) },
       { key: "last_triggered_at", label: "Last fired", render: (r) => r.last_triggered_at ? age(r.last_triggered_at) : "never" },
-      { key: "alert_id", label: "", render: (r) => h("button", { "aria-label": "Delete this margin alert", onclick: async (e) => { e.stopPropagation(); try { await post("/api/margin-alerts/delete", { alert_id: r.alert_id }); load("Deleted."); } catch (err) { toast("Couldn't delete: " + err.message); } } }, "Delete") }];
-    const add = h("button", { type: "button" }, "Add a craft alert…");
+      { key: "alert_id", label: "", render: (r) => h("button", { "aria-label": "Delete this margin alert", onclick: async (e) => { e.stopPropagation(); try { await post("/api/margin-alerts/delete", { alert_id: r.alert_id }); await load("Deleted."); const b = body.querySelector("[data-margin-add]"); if (b) b.focus(); } catch (err) { toast("Couldn't delete: " + err.message); } } }, "Delete") }];
+    const add = h("button", { type: "button", "data-margin-add": "1" }, "Add a craft alert…");
     add.addEventListener("click", async () => {
       try { recipes = recipes || await api("/api/recipe-names"); } catch (e) { toast("Couldn't load your recipes: " + e.message); return; }
       const list = (Array.isArray(recipes) ? recipes : recipes.recipes || []).slice(0, 2000);
@@ -10164,12 +10184,13 @@ function foreverAhSettingsCard() {
     const box = h("input", { type: "checkbox", checked: !!st.on, "data-fah-toggle": "1", "aria-describedby": "fah-terms" });
     box.addEventListener("change", async () => {
       msg.textContent = "Saving…"; box.disabled = true;
-      try { await post("/api/foreverah/settings", { on: box.checked }); await load(box.checked ? "Saved. The first download starts within a minute, in the background." : "Saved. Nothing more is requested."); }
+      try { await post("/api/foreverah/settings", { on: box.checked }); await load(box.checked ? "Saved. The first download starts within a minute, in the background." : "Saved. Nothing more is requested.");
+        const nb = body.querySelector("[data-fah-toggle]"); if (nb) nb.focus(); }
       catch (e) { box.checked = !box.checked; box.disabled = false; msg.textContent = "Couldn't save: " + e.message; }
     });
     const houses = Object.entries(st.houses || {});
     body.replaceChildren(
-      h("div", { class: "row wrap gap-8 ai-c" }, h("label", { class: "row gap-6 ai-c" }, box, h("b", {}, "Forever AH")), msg),
+      h("div", { class: "row wrap gap-8 ai-c" }, h("label", { class: "row gap-6 ai-c" }, box, h("b", {}, "Use Forever AH")), msg),
       h("p", { class: "note", id: "fah-terms" }, h("b", {}, "What it does: "), "once an hour per house you follow, Forever AH's market list and its deals (under market value, under vendor price); an item's daily history when you open its Forever AH tab. ",
         "Requests are spaced a second apart, as Forever AH asks. Its numbers are shown beside Umbral Market's as a cross-check and never uploaded or shared."),
       xsCredits([st.credit || FAH_CREDIT], { lead: "Credit:" }),
