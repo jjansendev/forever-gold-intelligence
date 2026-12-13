@@ -224,6 +224,7 @@ class App:
         r("GET", r"/api/shared-sales/preview", self.shared_sales_preview)
         r("GET", r"/api/shared-sales/items", self.shared_sales_items)
         r("GET", r"/api/external-sales/status", self.external_sales_status)
+        r("GET", r"/api/umbral/market", self.umbral_market_list)
         r("GET", r"/api/external-sales/item/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", self.external_sales_item)
         r("GET", r"/api/external-sales/check", self.external_sales_check)
         r("GET", r"/api/demand/fused", self.demand_fused)
@@ -2553,6 +2554,22 @@ class App:
     def shared_sales_status(self, s, q, b):
         from ..sources import shared_sales as ss
         return {**ss.status(s.repo), "running": App.shared_sales_worker is not None}
+
+    def umbral_market_list(self, s, q, b):
+        """The Umbral Market page (sources/umbral_market.list_items): one house's latest whole-house list from Umbral
+        Market with every published field, filtered and sorted. Read-only; no network request."""
+        from ..fees import cut_rate
+        from ..sources import umbral_market as um
+        from ..sources.external_read import CREDITS, config
+        m = self.market(s, q, True)
+        mk = s.repo.get_market(m)
+        cut = cut_rate(getattr(mk, "house_type", None))
+        out = um.list_items(s.repo, m, q, cut, s.clock())
+        cfg = config(s.repo)
+        out["enabled"] = bool(cfg["umbral"])
+        out["mode"] = um.SOURCE if um.is_on(s.repo) else "blizzard"
+        out["credits"] = [dict(CREDITS["umbral"]), dict(CREDITS["tsm"])]
+        return out
 
     def external_sales_status(self, s, q, b):
         """Third-party sales (sources/external_sales.status): per source enabled, last fetch, rows, failures, the

@@ -58,7 +58,7 @@ STATE = "xsales.state"
 FAILURES = "xsales.failures"
 ATTR = {"umbral": "attribution.umbral", "tsm": "attribution.tsm"}
 
-NEVER_PUBLISH = ("external_sales",)         # tables never sent anywhere (shared sales, data repo, addon file)
+NEVER_PUBLISH = ("external_sales", "umbral_item")         # tables never sent anywhere (shared sales, data repo, addon file)
 
 
 UMBRAL_HOUSE_EVERY_MS = 3_600_000           # terms: at most one request per house per hour
@@ -507,6 +507,10 @@ def sync_umbral(repo: SQLiteRepository, http: HttpClient, now: int, force: bool 
                     raise Refused("the /houses index gave no updated/scanned time for this house")
                 n = store(repo, "umbral", "house", area, rows, int(src_at), now)
                 _save_attribution(repo, "umbral", doc, now)
+                try:                                   # the same download is also the Umbral Market page's list
+                    hs["list"] = umbral_market.store_list(repo, doc, market_id, int(src_at), now)
+                except Exception as e:  # noqa: BLE001 - recorded; the sales figures above are kept
+                    hs["list"] = {"error": str(e)[:300]}
                 if umbral_market.is_on(repo):          # the same download is also the house's price snapshot
                     try:
                         hs["market"] = umbral_market.import_house(repo, doc, market_id, int(src_at), now)

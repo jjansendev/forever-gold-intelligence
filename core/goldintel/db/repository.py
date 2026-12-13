@@ -268,6 +268,15 @@ def _m22_external_sales(repo, sql: str) -> None:
     c.commit()
 
 
+def _m23_umbral_item(repo, sql: str) -> None:
+    """Umbral Market's latest whole-house item list (sources/umbral_market.py): umbral_item (STRICT). Empty until the
+    Umbral source is on. Additive: a new table."""
+    c = repo.conn
+    c.execute("BEGIN IMMEDIATE")
+    c.execute(_schema_ddl(sql, "umbral_item"))
+    c.commit()
+
+
 MIGRATIONS = [
     (7, "addon_diagnostic: one row per check", _m7_addon_diagnostic_unique),
     (8, "character: guid + realm identity", _m8_character_identity),
@@ -285,9 +294,10 @@ MIGRATIONS = [
     (20, "time model: action_time", _m20_action_time),
     (21, "confidence calibration: trade_prediction.conf, conf_basis", _m21_prediction_confidence),
     (22, "third-party auction sales: external_sales", _m22_external_sales),
+    (23, "Umbral Market house list: umbral_item", _m23_umbral_item),
 ]
 # Steps that only add tables / columns / indexes: they never block on a missing backup (GB-093)
-ADDITIVE_STEPS = frozenset({12, 13, 14, 15, 16, 17, 19, 20, 21, 22})
+ADDITIVE_STEPS = frozenset({12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23})
 LATEST_VERSION = max(v for v, *_ in MIGRATIONS)
 
 # Tables up to this many raw rows get the narrow dedup index during migration (a second or two).

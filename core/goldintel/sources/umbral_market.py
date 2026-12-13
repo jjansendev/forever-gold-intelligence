@@ -239,3 +239,154 @@ def store_history(repo: SQLiteRepository, market_id: str, points: list[tuple], n
         [(SOURCE, market_id, k, d, lo, mv, q, now) for k, d, lo, mv, q in points])
     repo.commit()
     return len(points)
+
+
+# ── the whole-house list behind the Umbral Market page ─────────────────────────────────────────────────────
+LIST_FIELDS = ("name", "q", "cls", "sub", "ilvl", "req", "minp", "mkt", "med", "qty", "n", "chg24",
+               "sold_per_day", "sale_rate", "avg_sale")
+SORTS = {"name": "name", "minp": "minp", "mkt": "mkt", "med": "med", "qty": "qty", "n": "n", "chg24": "chg24",
+         "sold_per_day": "sold_per_day", "sale_rate": "sale_rate", "avg_sale": "avg_sale", "ilvl": "ilvl", "req": "req",
+         "quality": "quality", "spread_pct": "spread_pct", "turnover": "turnover", "days_of_supply": "days_of_supply",
+         "flip_net": "flip_net", "vendor_profit": "vendor_profit", "floor_value": "floor_value"}
+
+
+def _text(v: Any, n: int = 120) -> str | None:
+    return None if v is None or isinstance(v, (list, dict)) else str(v)[:n]
+
+
+def _num(v: Any, lo: float, hi: float) -> float | None:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not lo <= v <= hi:
+        return None
+    return float(v)
+
+
+def store_list(repo: SQLiteRepository, doc: Any, market_id: str, scanned_at: int, now: int) -> dict:
+    """Replace the market's umbral_item rows with this download (every row, variants included; by field NAME).
+    A malformed document changes nothing."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("fields"), list) or not isinstance(doc.get("rows"), list):
+        raise ParseError("umbral items: not an object with fields and rows lists")
+    ix = {f: i for i, f in enumerate(doc["fields"]) if isinstance(f, str)}
+    if "id" not in ix or "minp" not in ix:
+        raise ParseError("umbral items: id / minp columns missing")
+    rows: dict[tuple, tuple] = {}
+    bad = 0
+    for r in doc["rows"]:
+        if not isinstance(r, list) or len(r) != len(doc["fields"]):
+            bad += 1
+            continue
+        g = lambda f: r[ix[f]] if f in ix else None                    # noqa: E731
+        iid = _pos_int(g("id"), 10 ** 7)
+        if iid is None:
+            bad += 1
+            continue
+        bkey, sfx = g("bkey"), g("sfx")
+        bkey = "" if bkey in (None, "", iid, str(iid)) else str(bkey)[:80]
+        sfx = "" if sfx in (None, "", 0, "0") else str(sfx)[:80]
+        q, ilvl, req = _num(g("q"), 0, 10), _num(g("ilvl"), 0, 10 ** 4), _num(g("req"), 0, 10 ** 3)
+        rate = _num(g("sale_rate"), 0, 1)
+        rows[(iid, bkey, sfx)] = (
+            market_id, iid, bkey, sfx, _text(g("name")), None if q is None else int(q), _text(g("cls"), 60),
+            _text(g("sub"), 60), None if ilvl is None else int(ilvl), None if req is None else int(req),
+            _pos_int(g("minp")), _pos_int(g("mkt")), _pos_int(g("med")), _pos_int(g("qty"), 10 ** 9),
+            _pos_int(g("n"), 10 ** 9), _num(g("chg24"), -10 ** 6, 10 ** 6), _num(g("sold_per_day"), 0, 10 ** 7), rate,
+            _pos_int(g("avg_sale")), scanned_at, now)
+    if doc["rows"] and bad > 0.10 * len(doc["rows"]):
+        raise ParseError(f"umbral items: {bad} of {len(doc['rows'])} rows malformed: refused")
+    c = repo.conn
+    c.execute("DELETE FROM umbral_item WHERE market_id=?", (market_id,))
+    c.executemany("INSERT INTO umbral_item VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", list(rows.values()))
+    repo.commit()
+    return {"stored": len(rows), "bad": bad}
+
+
+def _f(q: dict, key: str) -> float | None:
+    try:
+        v = q.get(key)
+        return None if v in (None, "") else float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def list_items(repo: SQLiteRepository, market_id: str, q: dict, cut: float, now: int) -> dict:
+    """The Umbral Market page: one house's latest list, filtered and sorted in SQL.
+    Calculated per row (from Umbral's numbers; nothing estimated here beyond what Umbral / TSM estimate):
+      spread_pct      how far the lowest price sits under the market value: (mkt - minp) / mkt
+      flip_net        mkt after the auction house cut, less minp: buying ONE unit at the floor and reselling at the
+                      market value (no deposit, no chance of sale: see the item's page for those)
+      turnover        sold_per_day x avg_sale: TSM's estimated copper traded a day
+      days_of_supply  qty / sold_per_day
+      vendor_profit   the vendor's price less minp, when a vendor pays more than the floor (needs the item's vendor
+                      price from your own game data)
+      floor_value     minp x qty: what the whole listed supply would cost AT the floor (an upper bound on nothing: a
+                      size indicator only)."""
+    keep = 1.0 - cut
+    where: list[str] = ["u.market_id=?"]
+    args: list[Any] = [market_id]
+    text = str(q.get("q") or "").strip()[:80]
+    if text:
+        if text.isdigit():
+            where.append("(u.item_id=? OR u.name LIKE ? ESCAPE '\\')")
+            args += [int(text), "%" + text + "%"]
+        else:
+            where.append("u.name LIKE ? ESCAPE '\\'")
+            args.append("%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+    for key, col, op in (("quality_min", "u.quality", ">="), ("quality_max", "u.quality", "<="),
+                         ("ilvl_min", "u.ilvl", ">="), ("ilvl_max", "u.ilvl", "<="),
+                         ("req_min", "u.req", ">="), ("req_max", "u.req", "<="),
+                         ("price_min", "u.minp", ">="), ("price_max", "u.minp", "<="),
+                         ("qty_min", "u.qty", ">="), ("qty_max", "u.qty", "<="), ("n_min", "u.n", ">="),
+                         ("chg_min", "u.chg24", ">="), ("chg_max", "u.chg24", "<="),
+                         ("rate_min", "u.sale_rate", ">="), ("sold_min", "u.sold_per_day", ">="),
+                         ("spread_min", "spread_pct", ">="), ("flip_min", "flip_net", ">="),
+                         ("supply_days_max", "days_of_supply", "<="), ("turnover_min", "turnover", ">=")):
+        v = _f(q, key)
+        if v is not None:
+            where.append(f"{col} {op} ?")              # a NULL (unknown) value never passes a filter on it
+            args.append(v)
+    for key, col in (("cls", "u.cls"), ("sub", "u.sub")):
+        v = q.get(key)
+        if v not in (None, ""):
+            where.append(f"{col}=?")
+            args.append(str(v)[:60])
+    if str(q.get("variants") or "0") != "1":
+        where.append("u.bkey='' AND u.sfx=''")
+    if str(q.get("below_vendor") or "0") == "1":
+        where.append("vendor_profit > 0")
+    if str(q.get("has_sales") or "0") == "1":
+        where.append("u.sold_per_day > 0")
+    sort = SORTS.get(str(q.get("sort") or ""), "turnover")
+    direction = "ASC" if str(q.get("dir") or "").lower() == "asc" else "DESC"
+    try:
+        limit = max(1, min(1000, int(q.get("limit") or 250)))
+        offset = max(0, int(q.get("offset") or 0))
+    except (TypeError, ValueError):
+        limit, offset = 250, 0
+    base = f"""SELECT u.*, i.vendor_sell,
+                 CASE WHEN u.mkt > 0 AND u.minp IS NOT NULL THEN ROUND(100.0 * (u.mkt - u.minp) / u.mkt, 1) END AS spread_pct,
+                 CASE WHEN u.mkt IS NOT NULL AND u.minp IS NOT NULL THEN CAST(u.mkt * {keep!r} AS INTEGER) - u.minp END AS flip_net,
+                 CASE WHEN u.sold_per_day IS NOT NULL AND u.avg_sale IS NOT NULL THEN CAST(u.sold_per_day * u.avg_sale AS INTEGER) END AS turnover,
+                 CASE WHEN u.sold_per_day > 0 AND u.qty IS NOT NULL THEN ROUND(u.qty / u.sold_per_day, 1) END AS days_of_supply,
+                 CASE WHEN i.vendor_sell > 0 AND u.minp IS NOT NULL THEN i.vendor_sell - u.minp END AS vendor_profit,
+                 CASE WHEN u.minp IS NOT NULL AND u.qty IS NOT NULL THEN u.minp * u.qty END AS floor_value
+               FROM umbral_item u LEFT JOIN item i ON i.item_id = u.item_id"""
+    sql = f"SELECT * FROM ({base}) u WHERE {' AND '.join(where)}"
+    total = (repo.one(f"SELECT COUNT(*) n FROM ({sql})", tuple(args)) or {"n": 0})["n"]
+    rows = [dict(r) for r in repo.query(
+        f"{sql} ORDER BY ({sort} IS NULL), {sort} {direction}, u.item_id LIMIT ? OFFSET ?", (*args, limit, offset))]
+    meta = repo.one("SELECT COUNT(*) n, MAX(scanned_at) scanned_at, MAX(fetched_at) fetched_at FROM umbral_item "
+                    "WHERE market_id=?", (market_id,)) or {"n": 0, "scanned_at": None, "fetched_at": None}
+    classes = [dict(r) for r in repo.query(
+        "SELECT cls, sub, COUNT(*) n FROM umbral_item WHERE market_id=? AND cls IS NOT NULL GROUP BY cls, sub "
+        "ORDER BY cls, sub", (market_id,))]
+    for r in rows:
+        r["item_key"] = str(r["item_id"])
+        r["variant"] = bool(r["bkey"] or r["sfx"])
+        r["url"] = f"https://umbralmarket.com/forever/item/{r['item_id']}"
+    age = None if not meta["scanned_at"] else now - meta["scanned_at"]
+    return {"market_id": market_id, "rows": rows, "total": total, "house_items": meta["n"], "limit": limit,
+            "offset": offset, "sort": sort, "dir": direction.lower(), "scanned_at": meta["scanned_at"],
+            "fetched_at": meta["fetched_at"], "stale": age is not None and age > 3 * 3_600_000,
+            "cut": cut, "classes": classes,
+            "natures": {"observed": ["minp", "qty", "n"], "calculated": ["mkt", "med", "chg24", "spread_pct", "flip_net",
+                                                                        "vendor_profit", "floor_value"],
+                        "estimate": ["sold_per_day", "sale_rate", "avg_sale", "turnover", "days_of_supply"]}}

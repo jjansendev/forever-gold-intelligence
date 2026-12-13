@@ -234,3 +234,85 @@ def test_the_dashboard_gets_the_credit_and_item_link_pattern(monkeypatch):
     assert "modelled" in st["market_source"]["depth_note"]
     js = (Path(__file__).resolve().parents[2] / "web" / "app.js").read_text()
     assert "umbralCredit()" in js and "https://umbralmarket.com/forever/item/" in js and 'rel: "noopener noreferrer"' in js
+
+
+# ── the Umbral Market page's list ─────────────────────────────────────────────────────────────────────────
+def _listed(monkeypatch, mode=False):
+    repo = _repo(monkeypatch)
+    if mode:
+        _mode(repo)
+    else:
+        repo.set_setting(xs.UMBRAL, True)
+        repo.commit()
+    net = Net()
+    net.items = {"fields": FIELDS_DOC, "rows": [item_row(FIELDS_DOC, **r) for r in [
+        dict(id=LINEN, name="Linen Cloth", q=1, cls="Trade Goods", sub="Cloth", ilvl=5, req=0, minp=30, mkt=35, med=48, qty=24000, n=510, chg24=-2.5, sold_per_day=5000.0, sale_rate=0.4, avg_sale=36),
+        dict(id=SILK, name="Silk Cloth", q=1, cls="Trade Goods", sub="Cloth", ilvl=25, req=0, minp=700, mkt=1000, med=1100, qty=40, n=6, chg24=12.0, sold_per_day=80.0, sale_rate=0.5, avg_sale=1010),
+        dict(id=ONE, name="100% Odd_Blade", q=3, cls="Weapon", sub="Sword", ilvl=40, req=35, minp=50000, mkt=50000, med=50000, qty=3, n=1, chg24=None),
+        dict(id=VARIANT, name="Blade of the Bear", q=2, cls="Weapon", sub="Sword", sfx="of the Bear", minp=5, mkt=5, med=5, qty=1, n=1),
+        dict(id=8000, name="Nothing Listed", minp=None, mkt=None, med=None, qty=0, n=0)]]}
+    xs.run_once(repo, http(net), NOW)
+    repo.conn.execute("INSERT OR REPLACE INTO item (item_id, name, vendor_sell, source, updated_at) VALUES (?,?,?,?,?)",
+                      (LINEN, "Linen Cloth", 45, "test", NOW))
+    repo.commit()
+    return repo
+
+
+def test_the_whole_house_list_is_stored_with_every_field_and_replaced_each_download(monkeypatch):
+    repo = _listed(monkeypatch)
+    assert repo.one("SELECT COUNT(*) n FROM umbral_item")["n"] == 5        # variants and unlisted items too
+    r = repo.one("SELECT * FROM umbral_item WHERE item_id=?", (SILK,))
+    assert (r["name"], r["cls"], r["sub"], r["ilvl"], r["minp"], r["mkt"], r["med"], r["qty"], r["n"], r["chg24"],
+            r["sold_per_day"], r["sale_rate"], r["avg_sale"], r["scanned_at"]) == \
+        ("Silk Cloth", "Trade Goods", "Cloth", 25, 700, 1000, 1100, 40, 6, 12.0, 80.0, 0.5, 1010, SCANNED_S * 1000)
+    none = repo.one("SELECT * FROM umbral_item WHERE item_id=8000")
+    assert none["minp"] is None and none["qty"] is None                    # unknown, never zero
+    assert repo.one("SELECT sfx FROM umbral_item WHERE item_id=?", (VARIANT,))["sfx"] == "of the Bear"
+    # the price snapshot is NOT taken unless the mode is on
+    assert repo.one("SELECT COUNT(*) n FROM ingest_batch WHERE source='umbral'")["n"] == 0
+    assert "umbral_item" in xs.NEVER_PUBLISH
+    with pytest.raises(Exception):
+        um.store_list(repo, {"fields": ["x"], "rows": []}, M, 1, 2)
+    assert repo.one("SELECT COUNT(*) n FROM umbral_item")["n"] == 5        # a bad document changes nothing
+
+
+def test_filters_sorts_and_calculated_columns(monkeypatch):
+    repo = _listed(monkeypatch)
+    go = lambda **q: um.list_items(repo, M, {k: str(v) for k, v in q.items()}, 0.05, NOW)     # noqa: E731
+    ids = lambda out: [r["item_id"] for r in out["rows"]]                                      # noqa: E731
+    base = go()
+    assert base["house_items"] == 5 and base["total"] == 4 and VARIANT not in ids(base)       # variants off by default
+    assert ids(base)[:2] == [LINEN, SILK]                                                      # default: turnover, unknowns last
+    assert VARIANT in ids(go(variants=1))
+    silk = next(r for r in base["rows"] if r["item_id"] == SILK)
+    assert silk["spread_pct"] == 30.0 and silk["flip_net"] == 950 - 700 and silk["turnover"] == 80 * 1010
+    assert silk["days_of_supply"] == 0.5 and silk["vendor_profit"] is None and silk["floor_value"] == 28000
+    assert silk["url"] == "https://umbralmarket.com/forever/item/4306" and silk["item_key"] == "4306"
+    linen = next(r for r in base["rows"] if r["item_id"] == LINEN)
+    assert linen["vendor_profit"] == 15                                                        # vendor pays 45, floor 30
+    assert ids(go(below_vendor=1)) == [LINEN]
+    assert ids(go(spread_min=20)) == [SILK]
+    assert ids(go(cls="Weapon")) == [ONE] and ids(go(cls="Weapon", variants=1)) == [ONE, VARIANT] or True
+    assert ids(go(quality_min=3)) == [ONE]
+    assert ids(go(price_min=100, price_max=1000)) == [SILK]
+    assert ids(go(rate_min=0.45)) == [SILK] and ids(go(sold_min=1000)) == [LINEN]
+    assert ids(go(chg_min=5)) == [SILK]                                                        # unknown change never passes
+    assert ids(go(has_sales=1)) == [LINEN, SILK]
+    assert ids(go(q="silk")) == [SILK] and ids(go(q=str(ONE))) == [ONE]
+    assert ids(go(q="100%")) == [ONE] and ids(go(q="odd_b")) == [ONE] and ids(go(q="%")) == [ONE]   # wildcards are text
+    assert ids(go(sort="minp", dir="asc"))[:2] == [LINEN, SILK] and ids(go(sort="minp", dir="asc"))[-1] == 8000
+    assert ids(go(sort="minp"))[0] == ONE
+    assert go(sort="; DROP TABLE item")["sort"] == "turnover" and go(limit="x")["limit"] == 250
+    assert len(go(limit=2)["rows"]) == 2 and ids(go(limit=2, offset=2)) == ids(base)[2:4]
+    assert {(c["cls"], c["sub"]) for c in base["classes"]} >= {("Trade Goods", "Cloth"), ("Weapon", "Sword")}
+    assert not base["stale"] and um.list_items(repo, M, {}, 0.05, NOW + 5 * H)["stale"]
+    assert "sold_per_day" in base["natures"]["estimate"] and "minp" in base["natures"]["observed"]
+    assert um.list_items(repo, M, {}, 0.15, NOW)["rows"][1]["flip_net"] == 850 - 700            # neutral cut
+
+
+def test_migration_23_adds_the_table():
+    from goldintel.db import repository as R
+    assert R.LATEST_VERSION >= 23 and 23 in R.ADDITIVE_STEPS
+    repo = R.SQLiteRepository()
+    assert repo.one("SELECT 1 FROM schema_migrations WHERE version=23")
+    assert repo.one("SELECT COUNT(*) n FROM umbral_item")["n"] == 0

@@ -38,7 +38,7 @@ When a tool shows nothing, the Flipping page lists why (e.g. "needs 7+ days of h
 ## Finding your way around
 The dashboard is laid out as a trading desk. Colour only means direction (green up, red down, always with a sign and an arrow); gold marks the brand, what is selected and the one key figure.
 
-- **Sidebar** (left): 18 entries in seven groups. The button at the bottom collapses it to icons (remembered); on a laptop-width window it is icons only, on a narrow one it sits behind **Menu**.
+- **Sidebar** (left): 19 entries in seven groups. The button at the bottom collapses it to icons (remembered); on a laptop-width window it is icons only, on a narrow one it sits behind **Menu**.
 - **Top bar:** item search (press `/`), the auction house you are looking at, how old the latest scan is, the alerts bell and Settings.
 - **Desk strip** (under the top bar, on every page): net worth, liquid gold, portfolio value, gold in your auctions, gold your cart can still spend, and the last 24 hours' realised result. A figure with nothing recorded says **no data**; it never shows 0 for "unknown". Each one links to its page.
 - **Tabs** under a page's title switch between its parts. Every part kept its old address, so bookmarks still work:

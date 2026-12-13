@@ -20,10 +20,10 @@ function shell(c) {
   return ids;
 }
 
-test("R2 the sidebar has 18 entries and every route lives under exactly one of them", () => {
+test("R2 the sidebar has 19 entries and every route lives under exactly one of them", () => {
   const c = loadApp();
   const entries = c.run("navEntries()");
-  assert.strictEqual(entries.length, 18);
+  assert.strictEqual(entries.length, 19);          // 19 since Umbral Market (0.27)
   const routes = c.run("Object.keys(routes)");
   const placed = entries.flatMap((e) => e.tabs.map((t) => t[0]).concat(e.also || []));
   assert.deepStrictEqual(plain(placed.filter((r, i) => placed.indexOf(r) !== i)), [], "no route is listed twice");
@@ -63,7 +63,7 @@ test("R2 render marks the active entry and tab, sets the title and follows a mer
   const el = shell(c);
   c.run("routes.cross.fn = async () => h('div', {}, 'CROSS'); routes.desk.fn = async () => h('div', {}, 'DESK');");
   c.paintNav();
-  assert.strictEqual(el["nav-list"].querySelectorAll("a").length, 18);
+  assert.strictEqual(el["nav-list"].querySelectorAll("a").length, 19);
   c.location.hash = "#/cross";
   await c.render();
   assert.strictEqual(c.text(el.view), "CROSS");

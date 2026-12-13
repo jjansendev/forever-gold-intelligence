@@ -1088,3 +1088,33 @@ CREATE TABLE IF NOT EXISTS external_sales (
     PRIMARY KEY (source, scope, area, item_key, day)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS ix_external_sales_item ON external_sales (item_key, day);
+
+-- Umbral Market's latest whole-house item list (sources/umbral_market.py; migration 23): every item and variant of
+-- one house's newest scan with all the fields Umbral publishes, replaced on each hourly download (latest only: this
+-- is not a history). Behind the Umbral Market page. Copper per unit; a missing value is NULL, never 0.
+-- sold_per_day / sale_rate / avg_sale are TradeSkillMaster's figures relayed by Umbral (estimates).
+-- NEVER published: not uploaded, not written to the data repo or the addon data file.
+CREATE TABLE IF NOT EXISTS umbral_item (
+    market_id    TEXT NOT NULL,
+    item_id      INTEGER NOT NULL,
+    bkey         TEXT NOT NULL DEFAULT '',     -- variant keys; both '' for the plain item
+    sfx          TEXT NOT NULL DEFAULT '',
+    name         TEXT,
+    quality      INTEGER,
+    cls          TEXT,                          -- item class / subclass as Umbral sends them
+    sub          TEXT,
+    ilvl         INTEGER,
+    req          INTEGER,
+    minp         INTEGER,                       -- lowest buyout (observed)
+    mkt          INTEGER,                       -- market value: average of the cheapest 15% of units
+    med          INTEGER,                       -- median unit price
+    qty          INTEGER,                       -- units listed
+    n            INTEGER,                       -- auctions
+    chg24        REAL,                          -- % change of mkt over 24 h
+    sold_per_day REAL,
+    sale_rate    REAL,
+    avg_sale     INTEGER,
+    scanned_at   INTEGER NOT NULL,              -- ms: Umbral's scan time of the house
+    fetched_at   INTEGER NOT NULL,
+    PRIMARY KEY (market_id, item_id, bkey, sfx)
+) STRICT;
