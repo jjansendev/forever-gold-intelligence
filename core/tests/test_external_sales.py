@@ -526,3 +526,25 @@ def test_umbral_house_times_per_faction():
     out = parse_houses(doc, "us")
     assert out[113]["scanned_ms"] == 1797102100000 and out[116]["scanned_ms"] == 1797102200000
     assert out[113]["updated_ms"] == 1797102000000
+
+
+def test_a_single_item_estimate_reads_external_figures_for_that_item_only(monkeypatch):
+    """0.26.x: with external sales on, estimate() of one item asked for every item's figures and estimated each
+    (missing=None), then ran the share and own-sales reads over all of them: per item. The Desk build on a big
+    house never finished. Now only the item itself; its numbers are unchanged."""
+    repo = _layer_repo(monkeypatch)
+    _on(repo, tsm=True)
+    from goldintel.sources import external_read as xr
+    asked = []
+    real = xr.figures
+
+    def spy(repo_, market_id, keys, now, *a, **kw):
+        asked.append(None if keys is None else list(keys))
+        return real(repo_, market_id, keys, now, *a, **kw)
+    monkeypatch.setattr(xr, "figures", spy)
+    got = {k: dm.estimate(repo, M, k, NOW) for k in (GOOD, POOR, NONE, REGION_ONLY)}
+    assert asked and None not in asked and all(len(a) == 1 for a in asked)
+    monkeypatch.setattr(xr, "figures", real)
+    whole = dm.estimate_market(repo, M, NOW, keys={GOOD, POOR, NONE, REGION_ONLY})
+    for k, d in got.items():
+        assert _numbers(d) == _numbers(whole.get(k)), k

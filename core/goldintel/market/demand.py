@@ -528,7 +528,11 @@ def estimate(repo: SQLiteRepository, market_id: str, item_key: str, now: int, da
     ext = external and _external_on(repo)
     d = _from_rows_cal(daily(repo, market_id, item_key, today - days, today), today, cal, ext)
     if d is not None:
-        _finish(repo, market_id, {item_key: d}, today, days, cal, now=now, external=ext)
+        # missing=set(): only this item. The default (None) means "every item with an external figure", which turned
+        # each single-item estimate into a whole-house one (thousands of estimates, two bulk reads per 500 keys, per
+        # item): with external sales on, the Desk build never finished on a big house (0.26.x). The item's own
+        # numbers are the same either way: the other estimates were computed and thrown away.
+        _finish(repo, market_id, {item_key: d}, today, days, cal, now=now, external=ext, missing=set())
     elif ext:
         d = _finish(repo, market_id, {}, today, days, cal, now=now, external=True, missing={str(item_key)}).get(str(item_key))
     return d
