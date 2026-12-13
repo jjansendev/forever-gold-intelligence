@@ -242,6 +242,11 @@ def estimate_demand(repo: SQLiteRepository, market_id: str, item_key: str, now: 
 
 
 MAX_SCAN_GAP_MS = 48 * 3_600_000
+# Only the newest full scans of the window are compared. Each scan is a whole house of listings, and the addon
+# saves one on every logout or reload, so a week can hold well over a hundred: on an 8.4 GB database reading
+# them all kept the Trading Desk building for hours and starved every other job of the database (0.26.0).
+# 24 consecutive scans are 23 pairs: enough for this poor-label, upper-bound proxy.
+CHURN_MAX_SCANS = 24
 CHURN_IN_BULK = [True]        # inside a prefetch scope: every item's churn from one read per scan (tests compare both)
 
 
@@ -257,6 +262,7 @@ def _scan_churn(repo: SQLiteRepository, market_id: str, item_key: str, now: int,
     pf = get(repo, market_id, item_key)                 # the same list for every item of the house
     batches = (pf.churn_batches(now, days, sql, (market_id, now - days * DAY_MS, now)) if pf is not None
                else repo.query(sql, (market_id, now - days * DAY_MS, now)))
+    batches = batches[-CHURN_MAX_SCANS:]
     if len(batches) < 2:
         return None
     by_batch: dict[int, dict[tuple, int]] | None
