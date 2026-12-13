@@ -236,7 +236,7 @@ ns.on("ADDON_LOADED", function(_, name)
   T("diagnostics")
   T("settings", {})
   -- other account-wide tables the modules read with `or {}` / `if db.x then`: a scalar there is damage
-  for _, k in ipairs({ "durations", "cartBought", "cartAdd", "cartGone", "positions", "deposits", "errors", "tabReq" }) do
+  for _, k in ipairs({ "durations", "cartBought", "cartAdd", "cartGone", "positions", "deposits", "errors", "tabReq", "atr" }) do
     if db[k] ~= nil then T(k) end
   end
   -- the lists' elements too (TAB-GAMEB-006): an entry that isn't a table (or a scan / session without its

@@ -316,7 +316,11 @@ def item_view(repo: SQLiteRepository, item_id: int, now: int, days: int = 400) -
         pts = daily_history(repo, mid, [key], day0).get(key, [])
         history.append({"market_id": mid, "points": pts,
                         "first_day": pts[0][0] if pts else None, "last_day": pts[-1][0] if pts else None})
+    mine = {r["market_id"]: dict(r) for r in repo.query(
+        "SELECT market_id, price, scanned_at FROM auctionator_price WHERE item_id=?", (int(item_id),))}
     for h in houses:
+        a = mine.get(h["market_id"])
+        h["my_scan"], h["my_scan_at"] = (a["price"], a["scanned_at"]) if a else (None, None)
         pts = next((x["points"] for x in history if x["market_id"] == h["market_id"]), [])
         h["chg7"], h["chg30"] = _change(pts, h["mkt"], now, 7), _change(pts, h["mkt"], now, 30)
         h["stale"] = bool(h["scanned_at"]) and now - h["scanned_at"] > 3 * 3_600_000
@@ -481,7 +485,10 @@ def list_items(repo: SQLiteRepository, market_id: str, q: dict, cut: float, now:
                  CASE WHEN i.vendor_sell > 0 AND u.minp IS NOT NULL THEN i.vendor_sell - u.minp END AS vendor_profit,
                  CASE WHEN u.minp IS NOT NULL AND u.qty IS NOT NULL THEN u.minp * u.qty END AS floor_value
                  , f.min_unit AS fah_min, f.p10_unit AS fah_p10, f.median_unit AS fah_median, f.snapshot_at AS fah_snapshot
+                 , a.price AS my_scan, a.scanned_at AS my_scan_at
                FROM umbral_item u LEFT JOIN item i ON i.item_id = u.item_id
+               LEFT JOIN auctionator_price a ON a.market_id = u.market_id AND a.item_id = u.item_id
+                 AND u.bkey = '' AND u.sfx = ''
                LEFT JOIN foreverah_item f ON f.market_id = u.market_id AND f.item_id = u.item_id
                  AND u.bkey = '' AND u.sfx = ''"""
     sql = f"SELECT * FROM ({base}) u WHERE {' AND '.join(where)}"
@@ -516,6 +523,8 @@ def list_items(repo: SQLiteRepository, market_id: str, q: dict, cut: float, now:
             "cut": cut, "classes": classes,
             "foreverah": (repo.one("SELECT COUNT(*) n, MAX(snapshot_at) s FROM foreverah_item WHERE market_id=?",
                                    (market_id,)) or {"n": 0, "s": None}),
+            "auctionator": (repo.one("SELECT COUNT(*) n, MAX(scanned_at) s FROM auctionator_price WHERE market_id=?",
+                                     (market_id,)) or {"n": 0, "s": None}),
             "natures": {"observed": ["minp", "qty", "n"], "calculated": ["mkt", "med", "chg24", "spread_pct", "flip_net",
                                                                         "vendor_profit", "floor_value"],
                         "estimate": ["sold_per_day", "sale_rate", "avg_sale", "turnover", "days_of_supply"]}}

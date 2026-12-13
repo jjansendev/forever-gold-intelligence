@@ -93,6 +93,13 @@ The app writes **GoldIntelData.lua** into this addon's folder whenever prices ch
   that house are checked against Auctionator's lowest price. Only a price strictly under yours counts: Auctionator
   gives one lowest price, which may be your own auction, so a matching price is not flagged. A search at the AH
   gives the live picture.
+- **Your Auctionator scans reach the app:** when Auctionator's scan finishes, Gold Intel asks Auctionator's API for
+  the price of every item it knows (the app's items for that house and the items your account has seen), a few
+  hundred per frame, and keeps those Auctionator scanned that day, per house (a scan at Gadgetzan / Booty Bay /
+  Everlook is kept as Neutral). Where that scan is newer than the app's prices, tooltips ("Your Auctionator scan")
+  and profession profits use it. Your next save sends it to the app: the Umbral Market page and an item's Umbral tab
+  show it as **Your scan**, with its age. Auctionator's own save file is never read (its price database is stored in
+  a private packed format).
 - **Auctionator's cancel scan** (its Cancelling tab) searches each item you have listed. The game shares those
   search results with every addon, so Gold Intel reads them too: your undercut auctions are listed under **Mine**,
   with your own listings told apart from other sellers', and announced in chat once per item per AH visit. The

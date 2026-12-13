@@ -19,6 +19,8 @@ function ns.reagentPrice(itemID, kind)
   local e = D.item(itemID, kind)
   local ah = e and (e.min or e.mv)
   if ah then best, src = ah, "AH" end
+  local atr = ns.auctionatorNewer and ns.auctionatorNewer(itemID, kind)
+  if atr then best, src = atr, "your Auctionator scan" end      -- newer than the app's prices
   if not best then
     local p = D.auctionator(itemID)
     if p then best, src = p, "Auctionator" end
@@ -51,6 +53,8 @@ function ns.recipeBreakdown(rid, kind)
   local qty = ((tonumber(rec.qmin) or 1) + (tonumber(rec.qmax) or tonumber(rec.qmin) or 1)) / 2
   local e = out and D.item(out, kind)
   local value, vsrc = e and e.mv, "AH"
+  local atrOut = out and ns.auctionatorNewer and ns.auctionatorNewer(out, kind)
+  if atrOut then value, vsrc = atrOut, "your Auctionator scan" end
   if not value and out then
     local p = D.auctionator(out)
     if p then value, vsrc = p, "Auctionator" end
@@ -89,6 +93,14 @@ end
 function ns.recipeProfit(rid, kind)
   kind = kind or D.playerKind()
   local r = D.recipe(rid, kind)
+  -- your Auctionator scan is newer than the app's prices: the in-game breakdown (it uses that scan) comes first
+  local kept = type(GoldIntelDB.atr) == "table" and GoldIntelDB.atr[kind]
+  local appAge = D.age(kind)
+  local newer = type(kept) == "table" and type(kept.t) == "number" and (not appAge or ns.now() - kept.t < appAge)
+  if newer then
+    local b = ns.recipeBreakdown(rid, kind)
+    if b and b.profit then return b.profit, true, b.cost end
+  end
   if r then return r.profit, false, r.cost end
   local b = ns.recipeBreakdown(rid, kind)
   if b and b.profit then return b.profit, true, b.cost end

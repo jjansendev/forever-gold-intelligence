@@ -1044,6 +1044,7 @@ async function umbralItemBody(key) {
     { key: "market_id", label: "Auction house", fixed: true, render: (r) => h("span", {}, r.market_id === state.market ? h("strong", {}, marketLabel(r.market_id)) : marketLabel(r.market_id), r.stale ? h("span", { class: "badge warn", title: "Scan older than 3 hours: check the auction house before acting" }, "stale") : null) },
     { key: "minp", label: "Buyout", num: true, tip: "Observed: lowest buyout per unit", render: (r) => money(r.minp) },
     { key: "mkt", label: "Market value", num: true, tip: "Calculated by Umbral Market: average of the cheapest 15% of units", render: (r) => money(r.mkt) },
+    { key: "my_scan", label: "Your scan", num: true, tip: "Observed: the lowest buyout in your own Auctionator scan at this house, with its age", render: (r) => r.my_scan == null ? umbNum(null) : h("span", { title: "Your Auctionator scan, " + age(r.my_scan_at) }, money(r.my_scan), h("span", { class: "sub umb-lv" }, age(r.my_scan_at))) },
     { key: "med", label: "Median", num: true, prio: 2, tip: "Calculated by Umbral Market", render: (r) => money(r.med) },
     { key: "qty", label: "Units", num: true, tip: "Observed", render: (r) => umbNum(r.qty) },
     { key: "n", label: "Auctions", num: true, prio: 3, tip: "Observed", render: (r) => umbNum(r.n) },
@@ -3105,6 +3106,8 @@ route("umbral", "Umbral Market", async () => {
     { key: "minp", label: "Buyout", num: true, tip: "Observed: the lowest buyout per unit in the latest scan. Under it: the buyout as a share of the market value (calculated).", render: (r) => { const m = money(r.minp); return h("span", { "data-csv": m && m.dataset && m.dataset.csv !== undefined ? m.dataset.csv : csvText(m) }, m,
       r.minp != null && r.mkt > 0 ? h("span", { class: "sub umb-lv" }, (100 * r.minp / r.mkt).toFixed(1) + "% of market") : null); } },
     { key: "mkt", label: "Market", num: true, tip: "Calculated by Umbral Market: the average price of the cheapest 15% of units listed", render: (r) => money(r.mkt) },
+    { key: "my_scan", label: "Your scan", num: true, tip: "Observed: the lowest buyout in your own Auctionator scan (kept by the Gold Intel addon, imported on your save), with its age. Auctionator gives no quantity.",
+      render: (r) => r.my_scan == null ? umbNum(null) : h("span", { "data-csv": csvText(money(r.my_scan)), title: "Your Auctionator scan, " + age(r.my_scan_at) }, money(r.my_scan), h("span", { class: "sub umb-lv" }, age(r.my_scan_at))) },
     { key: "med", label: "Median", num: true, prio: 3, tip: "Calculated by Umbral Market: the median unit price", render: (r) => money(r.med) },
     { key: "spread_pct", label: "Under mkt", num: true, prio: 2, tip: "Calculated: how far the lowest price sits under the market value", render: (r) => r.spread_pct == null ? umbNum(null) : umbNum(r.spread_pct, 1) + "%" },
     { key: "flip_net", label: "Flip ×1", num: true, tip: "Calculated: the market value after the auction house cut, less the lowest price, for ONE unit. No deposit and no chance of sale in it: open the item for those.", render: (r) => umbSigned(r.flip_net) },
@@ -3137,7 +3140,7 @@ route("umbral", "Umbral Market", async () => {
     const y = window.scrollY;
     out.replaceChildren(
       // no pager of its own: "Load more" adds rows under the ones shown
-      table(cols, rows, { id: "umb", pick: true, limit: 100000, prioWide: true, hide: ["med", "n", "spread_pct", "avg_sale", "days_of_supply", "ilvl", "req"].concat(meta && meta.foreverah && meta.foreverah.n ? [] : ["fah_low_gap_pct"]).concat(f.below_vendor ? [] : ["vendor_profit"]), empty: f.watch ? "Nothing from your watchlist at this house here. Add items with Watch on their page (search box, top)." : "No item at this house passes these filters." }),
+      table(cols, rows, { id: "umb", pick: true, limit: 100000, prioWide: true, hide: ["med", "n", "spread_pct", "avg_sale", "days_of_supply", "ilvl", "req"].concat(meta && meta.foreverah && meta.foreverah.n ? [] : ["fah_low_gap_pct"]).concat(meta && meta.auctionator && meta.auctionator.n ? ["turnover"] : ["my_scan"]).concat(f.below_vendor ? [] : ["vendor_profit"]), empty: f.watch ? "Nothing from your watchlist at this house here. Add items with Watch on their page (search box, top)." : "No item at this house passes these filters." }),
       !rows.length ? h("div", { class: "row end flush-pad" }, clearBtn()) : null,
       xsCredits((meta && meta.credits || []).concat(meta && meta.foreverah && meta.foreverah.n ? [FAH_CREDIT] : []), { cls: "flush-pad" }));
     more.replaceChildren(

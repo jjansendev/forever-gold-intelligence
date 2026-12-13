@@ -82,6 +82,7 @@ class ImportReport:
     positions: int = 0
     drop_rates: int = 0
     deposits: int = 0                                         # learned AH deposits (addon 0.10.8+)
+    auctionator: int = 0                                      # Auctionator scan prices the addon kept (0.27)
     durations: int = 0                                        # auction duration codes seen in game (GI-015)
     item_stats: int = 0                                       # in-game item stats per variant (GoldIntelDB.itemStats)
     disenchants: int = 0                                      # disenchant records (Disenchant Tracker, addon 0.14+)
@@ -666,6 +667,8 @@ def _import_all(tx: _Atomic, ctx: _Ctx, db: dict) -> None:
         tx.section("durations", _import_durations, ctx, db)
     if db.get("deposits"):
         tx.section("deposits", _import_deposits, ctx, db)
+    if isinstance(db.get("atr"), dict) and db["atr"]:
+        tx.section("auctionator", _import_auctionator, ctx, db)
     tx.section("vendors", _import_vendors, ctx, db)
     tx.section("positions", _import_positions, ctx, db)
     tx.section("cart", _import_cart, ctx, db)
@@ -1022,6 +1025,41 @@ def _import_deposits(ctx: _Ctx, db: dict) -> None:
             repo.upsert_market(m)
         return m.market_id
     ctx.rep.deposits = import_saved(repo, db.get("deposits"), _dep_market)
+
+
+def _import_auctionator(ctx: _Ctx, db: dict) -> None:
+    """Your Auctionator scans as the addon kept them (Auctionator.lua: GoldIntelDB.atr[house kind] = {t, n, p =
+    {item: copper}}), into auctionator_price: per house, per item, the newest scan wins; an older scan never
+    replaces a newer one. Malformed entries are skipped and counted."""
+    repo = ctx.repo
+    region = ctx.file_region()
+    now = int(__import__("time").time() * 1000)
+    n = 0
+    for house, r in db["atr"].items():
+        if house not in ("alliance", "horde", "neutral") or not isinstance(r, dict):
+            ctx.missing("auctionator")
+            continue
+        t = _t_ms(r.get("t"))
+        prices = r.get("p")
+        if t is None or not isinstance(prices, dict):
+            ctx.missing("auctionator")
+            continue
+        m = canonical_market(region, ctx.ruleset, house, ctx.file_realm())
+        if repo.get_market(m.market_id) is None:
+            repo.upsert_market(m)
+        rows = []
+        for k, v in prices.items():
+            iid = _int(k)
+            if iid is None or iid <= 0 or isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < 10**12:
+                ctx.missing("auctionator")
+                continue
+            rows.append((m.market_id, iid, int(v), t, now))
+        repo.conn.executemany(
+            """INSERT INTO auctionator_price (market_id, item_id, price, scanned_at, imported_at) VALUES (?,?,?,?,?)
+               ON CONFLICT(market_id, item_id) DO UPDATE SET price=excluded.price, scanned_at=excluded.scanned_at,
+                 imported_at=excluded.imported_at WHERE excluded.scanned_at > auctionator_price.scanned_at""", rows)
+        n += len(rows)
+    ctx.rep.auctionator = n
 
 
 def _import_vendors(ctx: _Ctx, db: dict) -> None:

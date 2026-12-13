@@ -60,7 +60,7 @@ ATTR = {"umbral": "attribution.umbral", "tsm": "attribution.tsm"}
 
 # Forever AH's hourly sync (forever_ah.install sets it): a hook, so this module never imports that one (import cycles)
 EXTRA_SYNC: Any = None
-NEVER_PUBLISH = ("external_sales", "umbral_item", "foreverah_item", "foreverah_deal")         # tables never sent anywhere (shared sales, data repo, addon file)
+NEVER_PUBLISH = ("external_sales", "umbral_item", "foreverah_item", "foreverah_deal", "auctionator_price")         # tables never sent anywhere (shared sales, data repo, addon file)
 
 
 UMBRAL_HOUSE_EVERY_MS = 3_600_000           # terms: at most one request per house per hour

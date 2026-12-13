@@ -55,11 +55,79 @@ function ns.checkWithAuctionator()
   return ns.applyAuctionatorLowest(mine, lowest)
 end
 
+-- ── Auctionator's scan, kept for the app and for "newer than the app's prices" ─────────────────────────
+-- When Auctionator's database updates (its scan finished), Gold Intel asks Auctionator's published API for the price
+-- of every item it knows (the app's items for this house, and the items this account has seen), a few hundred per
+-- frame, and keeps those Auctionator scanned TODAY (age 0 days) in GoldIntelDB.atr[house kind] = { t = when, n, p =
+-- { [itemID] = copper } }. The app imports them on your next save (labelled as Auctionator's), and in game they are
+-- used wherever they are newer than the app's prices (ns.auctionatorNewer). Auctionator's own save file is never read.
+-- A scan at a Neutral (Blackwater) AH is kept as neutral: Auctionator files it under your faction, Gold Intel by
+-- where you stood.
+local PER_FRAME, MAX_ROWS = 400, 40000
+local harvesting
+
+local function candidates(kind)
+  local ids, seen = {}, {}
+  local function add(k)
+    local id = tonumber(k)
+    if id and id > 0 and not seen[id] then seen[id] = true; ids[#ids + 1] = id end
+  end
+  local m = D.market(kind)
+  for k in pairs(m and type(m.items) == "table" and m.items or {}) do add(k) end
+  for k in pairs(type(GoldIntelDB.items) == "table" and GoldIntelDB.items or {}) do add(k) end
+  return ids
+end
+
+function ns.auctionatorHarvest(kind, now, done)
+  local a = api()
+  if not a or type(a.GetAuctionPriceByItemID) ~= "function" then return false end
+  kind = kind or D.currentKind()
+  local t = now or ns.now()
+  local ids, i, p, n = candidates(kind), 1, {}, 0
+  harvesting = { kind = kind, t = t }
+  local function step()
+    local stop = math.min(#ids, i + PER_FRAME - 1)
+    for j = i, stop do
+      local id = ids[j]
+      local price, age = D.auctionator(id)
+      if price and age == 0 and n < MAX_ROWS then p[id] = price; n = n + 1 end
+    end
+    i = stop + 1
+    if i <= #ids then return C_Timer.After(0, step) end
+    GoldIntelDB.atr = type(GoldIntelDB.atr) == "table" and GoldIntelDB.atr or {}
+    GoldIntelDB.atr[kind] = { t = t, n = n, p = p }
+    harvesting = nil
+    B.harvested = { kind = kind, n = n, t = t, of = #ids }
+    if n > 0 and ns.markDirty then ns.markDirty("auctionator", n) end
+    ns.emit("AHPANEL")
+    if done then done(n) end
+  end
+  step()
+  return true
+end
+
+-- Auctionator's price for an item when its kept scan for this house is newer than the app's prices: (copper,
+-- seconds since that scan) or nil. Also when the app has no prices for this house at all.
+function ns.auctionatorNewer(itemID, kind)
+  kind = kind or D.currentKind()
+  local r = type(GoldIntelDB.atr) == "table" and GoldIntelDB.atr[kind]
+  if type(r) ~= "table" or type(r.p) ~= "table" or type(r.t) ~= "number" then return nil end
+  local price = r.p[itemID] or r.p[tostring(itemID)]
+  if type(price) ~= "number" or price <= 0 then return nil end
+  local scanAge = math.max(0, ns.now() - r.t)
+  local appAge = D.age(kind)
+  if appAge and appAge <= scanAge then return nil end           -- the app's prices are at least as new
+  return price, scanAge
+end
+
 -- ask Auctionator to tell us when its database updates (a scan finished); once
 function ns.auctionatorRegister()
   local a = api()
   if a and type(a.RegisterForDBUpdate) == "function" and not B.registered then
-    local ok = pcall(a.RegisterForDBUpdate, ns.ADDON or "GoldIntel", function() pcall(ns.checkWithAuctionator) end)
+    local ok = pcall(a.RegisterForDBUpdate, ns.ADDON or "GoldIntel", function()
+      pcall(ns.checkWithAuctionator)
+      if not harvesting then pcall(ns.auctionatorHarvest, D.currentKind()) end
+    end)
     B.registered = ok and true or false
   end
   return B.registered

@@ -42,6 +42,9 @@ function ns.fallbackLines(itemID, stack, kind, headed)
   local live = r and r.t and (ns.now() - r.t) < 3600 and ns.ah.others and ns.ah.others[itemID] or nil
   local p, ageDays
   if s.tooltipAuctionator then p, ageDays = D.auctionator(itemID) end
+  local kept, keptAge
+  if s.tooltipAuctionator and ns.auctionatorNewer then kept, keptAge = ns.auctionatorNewer(itemID, kind) end
+  if kept and (not p or keptAge < (ageDays or 99) * 86400) then p, ageDays = kept, 0 end
   if not live and not p then return lines end
   if not headed then
     table.insert(lines, { "Gold Intel" .. (mult > 1 and (" (x" .. mult .. ")") or ""),
@@ -100,9 +103,13 @@ function ns.tooltipLines(itemID, stack, link)
       table.insert(lines, { e.minLive and "Lowest (search here)" or "Lowest listed", amt(e.min) })
     end
     if e.med and e.med ~= e.mv then table.insert(lines, { D.medianLabel(e), amt(e.med) }) end
+    -- your Auctionator scan, when it is newer than the app's prices here: shown, and used for the net below
+    local atr, atrAge
+    if s.tooltipAuctionator and ns.auctionatorNewer then atr, atrAge = ns.auctionatorNewer(itemID, kind) end
+    if atr then table.insert(lines, { "Your Auctionator scan", amt(atr) .. "  " .. ns.ago(atrAge) }) end
     -- selling it here: what a sale at the market value leaves after this house's cut, and the deposit at risk
-    if s.tooltipNet and (e.mv or e.min) then
-      ns.netLines(lines, itemID, kind, e.mv or e.min, mult, e.mv and "market value" or "lowest listed")
+    if s.tooltipNet and (atr or e.mv or e.min) then
+      ns.netLines(lines, itemID, kind, atr or e.mv or e.min, mult, atr and "your Auctionator scan" or (e.mv and "market value" or "lowest listed"))
     end
     local r = D.resale(e, kind)
     if r and (r.value ~= e.mv or (r.trust and r.vd ~= "ok")) then
