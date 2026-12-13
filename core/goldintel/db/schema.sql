@@ -1118,3 +1118,56 @@ CREATE TABLE IF NOT EXISTS umbral_item (
     fetched_at   INTEGER NOT NULL,
     PRIMARY KEY (market_id, item_id, bkey, sfx)
 ) STRICT;
+
+-- ── Forever AH (sources/forever_ah.py): a second auction source, opt-in, never republished ──────────────────
+-- The latest whole-house market list from Forever AH's /v1/houses/{key}/market (one row per item, per house).
+CREATE TABLE IF NOT EXISTS foreverah_item (
+    market_id        TEXT NOT NULL,
+    item_id          INTEGER NOT NULL,
+    name             TEXT,
+    quality          INTEGER,                    -- 0 Poor .. 5 Legendary (Forever AH sends the name; mapped)
+    cls              TEXT,
+    sub              TEXT,
+    ilvl             INTEGER,
+    req              INTEGER,
+    vendor_sell      INTEGER,                    -- what a vendor pays for one unit (Blizzard item data)
+    min_unit         INTEGER,                    -- observed: lowest unit buyout in Forever AH's latest snapshot
+    p10_unit         INTEGER,                    -- observed: 10th-percentile unit price of the snapshot
+    median_unit      INTEGER,                    -- observed: median unit price of the snapshot
+    mean_unit        INTEGER,
+    quantity         INTEGER,                    -- observed: units listed
+    listings         INTEGER,                    -- observed: auctions
+    prev_median_unit INTEGER,                    -- the median change_window_hours ago
+    median_chg       REAL,                       -- % change of the median over that window
+    min_chg          REAL,
+    market_value     INTEGER,                    -- Forever AH's estimate: 14-day weighted average of daily p10
+    historical_value INTEGER,                    -- Forever AH's estimate: 60-day value
+    trend_pct        REAL,
+    days_seen        INTEGER,
+    sold_per_day     REAL,                       -- Forever AH's estimate: auctions gone between snapshots (cancels too)
+    snapshot_at      INTEGER NOT NULL,           -- ms: Forever AH's snapshot of the house (its as_of)
+    fetched_at       INTEGER NOT NULL,
+    PRIMARY KEY (market_id, item_id)
+) STRICT;
+
+-- Forever AH's deals: single auctions under market value (mode market) or vendor price (mode vendor), latest set.
+CREATE TABLE IF NOT EXISTS foreverah_deal (
+    market_id     TEXT NOT NULL,
+    mode          TEXT NOT NULL CHECK (mode IN ('market','vendor')),
+    item_id       INTEGER NOT NULL,
+    name          TEXT,
+    quantity      INTEGER,
+    unit_buyout   INTEGER,
+    buyout        INTEGER,
+    time_left     TEXT,
+    market_value  INTEGER,
+    vendor_sell   INTEGER,
+    sold_per_day  REAL,
+    discount_pct  REAL,
+    profit        INTEGER,                       -- Forever AH's calculation, as sent (its own fee assumptions)
+    days_to_sell  REAL,
+    seq           INTEGER NOT NULL,              -- order Forever AH sent them in
+    snapshot_at   INTEGER NOT NULL,
+    fetched_at    INTEGER NOT NULL,
+    PRIMARY KEY (market_id, mode, seq)
+) STRICT;

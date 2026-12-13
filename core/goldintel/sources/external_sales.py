@@ -58,7 +58,9 @@ STATE = "xsales.state"
 FAILURES = "xsales.failures"
 ATTR = {"umbral": "attribution.umbral", "tsm": "attribution.tsm"}
 
-NEVER_PUBLISH = ("external_sales", "umbral_item")         # tables never sent anywhere (shared sales, data repo, addon file)
+# Forever AH's hourly sync (forever_ah.install sets it): a hook, so this module never imports that one (import cycles)
+EXTRA_SYNC: Any = None
+NEVER_PUBLISH = ("external_sales", "umbral_item", "foreverah_item", "foreverah_deal")         # tables never sent anywhere (shared sales, data repo, addon file)
 
 
 UMBRAL_HOUSE_EVERY_MS = 3_600_000           # terms: at most one request per house per hour
@@ -642,7 +644,15 @@ def run_once(repo: SQLiteRepository, http: HttpClient | None = None, now: int | 
     """One worker cycle. A source that is off makes no request at all."""
     now = now or now_ms()
     cfg = config(repo)
-    out: dict[str, Any] = {"umbral": {"state": "off"}, "tsm": {"state": "off"}}
+    out: dict[str, Any] = {"umbral": {"state": "off"}, "tsm": {"state": "off"}, "foreverah": {"state": "off"}}
+    if EXTRA_SYNC is not None:
+        # Forever AH (a second source, sources/forever_ah.py, installed by workers/start): its own pace (one request
+        # a second) and its own hourly limit per house; it answers {"state": "off"} without a request when off
+        with _lock:
+            try:
+                out["foreverah"] = EXTRA_SYNC(repo, http, now, force)
+            except Exception as e:  # noqa: BLE001 - one source failing never stops the others
+                out["foreverah"] = {"state": "error", "error": str(e)[:200]}
     if not cfg["any"]:
         return out
     # retries=0 (0.26.0 review M4): one attempt per request. A 429 sets blocked_until and an error is recorded; the
@@ -676,8 +686,9 @@ class ExternalSalesWorker:
             try:
                 force, self._force = self._force, False
                 r = run_once(repo, force=force)
-                if r["umbral"].get("state") != "off" or r["tsm"].get("state") != "off":
-                    log.info("external sales: umbral %s, tsm %s", r["umbral"].get("state"), r["tsm"].get("state"))
+                if any(r[k].get("state") != "off" for k in ("umbral", "tsm", "foreverah")):
+                    log.info("external sales: umbral %s, tsm %s, forever ah %s", r["umbral"].get("state"),
+                             r["tsm"].get("state"), r["foreverah"].get("state"))
             finally:
                 repo.close()
 

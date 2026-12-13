@@ -226,6 +226,12 @@ class App:
         r("GET", r"/api/external-sales/status", self.external_sales_status)
         r("GET", r"/api/umbral/market", self.umbral_market_list)
         r("GET", r"/api/umbral/item", self.umbral_item)
+        r("GET", r"/api/foreverah/status", self.foreverah_status)
+        r("POST", r"/api/foreverah/settings", self.foreverah_settings)
+        r("GET", r"/api/foreverah/item", self.foreverah_item)
+        r("POST", r"/api/foreverah/item/fetch", self.foreverah_item_fetch)
+        r("GET", r"/api/foreverah/movers", self.foreverah_movers)
+        r("GET", r"/api/foreverah/deals", self.foreverah_deals)
         r("GET", r"/api/external-sales/item/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", self.external_sales_item)
         r("GET", r"/api/external-sales/check", self.external_sales_check)
         r("GET", r"/api/demand/fused", self.demand_fused)
@@ -846,6 +852,8 @@ class App:
                                "depth_note": _um.DEPTH_NOTE if on else None,
                                # Umbral's lists are downloaded (as the price source, or beside your own prices)
                                "lists": bool(on or _xs_config(s.repo)["umbral"])}
+        from ..sources import forever_ah as _fa
+        st["foreverah"] = {"on": _fa.is_on(s.repo), "credit": dict(_fa.CREDIT)}
         return st
 
     def version(self, s, q, b):
@@ -2558,6 +2566,64 @@ class App:
     def shared_sales_status(self, s, q, b):
         from ..sources import shared_sales as ss
         return {**ss.status(s.repo), "running": App.shared_sales_worker is not None}
+
+    # ── Forever AH (sources/forever_ah.py): a second source, opt-in ──
+    @staticmethod
+    def _item_id(q) -> int:
+        raw = str(q.get("item") or "")
+        if not re.fullmatch(r"[0-9]{1,9}", raw) or int(raw) <= 0:
+            raise ApiError(400, "item must be an item id")
+        return int(raw)
+
+    def foreverah_status(self, s, q, b):
+        """Forever AH: on/off, and per house when it was last read, what came back and any error. No request."""
+        from ..sources import forever_ah as fa
+        return fa.status(s.repo, s.clock())
+
+    def foreverah_settings(self, s, q, b):
+        """Turn Forever AH on or off ({"on": true|false}). On wakes the hourly worker."""
+        from ..sources import forever_ah as fa
+        on = _json(b).get("on")
+        if not isinstance(on, bool):
+            raise ApiError(400, "on must be true or false")
+        with self.write_lock:
+            s.repo.set_setting(fa.SETTING, on)
+            s.repo.commit()
+        w = getattr(App, "external_sales_worker", None)
+        if on and w is not None:
+            w.trigger()
+        return fa.status(s.repo, s.clock())
+
+    def foreverah_item(self, s, q, b):
+        """One item from Forever AH as stored: its row at each house, its daily history at this market, and a
+        cross-check against Umbral Market's numbers at the same houses. No request (POST …/fetch loads history)."""
+        from ..sources import forever_ah as fa
+        return fa.item_view(s.repo, self._item_id(q), self.market(s, q, True), s.clock())
+
+    def foreverah_item_fetch(self, s, q, b):
+        """Load one item's daily history at this market from Forever AH (one request; at most once an hour)."""
+        from ..sources import forever_ah as fa
+        d = {**q, **{k: str(v) for k, v in _json(b).items() if k in ("item", "market")}}
+        iid = self._item_id(d)
+        m = self.market(s, d, True)
+        out = fa.fetch_item_history(s.repo, m, iid, s.clock())
+        if out["state"] == "off":
+            raise ApiError(409, "Forever AH is off: turn it on under Settings → Sync & sharing")
+        return out
+
+    def foreverah_movers(self, s, q, b):
+        from ..sources import forever_ah as fa
+        return fa.movers(s.repo, self.market(s, q, True), s.clock())
+
+    def foreverah_deals(self, s, q, b):
+        from ..fees import cut_rate
+        from ..sources import forever_ah as fa
+        m = self.market(s, q, True)
+        mode = str(q.get("mode") or "market")
+        if mode not in ("market", "vendor"):
+            raise ApiError(400, "mode must be market or vendor")
+        mk = s.repo.get_market(m)
+        return fa.deals(s.repo, m, mode, s.clock(), cut_rate(getattr(mk, "house_type", None)))
 
     def umbral_item(self, s, q, b):
         """One item on Umbral Market's lists (sources/umbral_market.item_view): its latest numbers at every house you

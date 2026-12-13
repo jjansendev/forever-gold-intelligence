@@ -277,6 +277,16 @@ def _m23_umbral_item(repo, sql: str) -> None:
     c.commit()
 
 
+def _m24_foreverah(repo, sql: str) -> None:
+    """Forever AH, a second auction source (sources/forever_ah.py): foreverah_item and foreverah_deal (STRICT). Empty
+    until the source is on. Additive: new tables."""
+    c = repo.conn
+    c.execute("BEGIN IMMEDIATE")
+    c.execute(_schema_ddl(sql, "foreverah_item"))
+    c.execute(_schema_ddl(sql, "foreverah_deal"))
+    c.commit()
+
+
 MIGRATIONS = [
     (7, "addon_diagnostic: one row per check", _m7_addon_diagnostic_unique),
     (8, "character: guid + realm identity", _m8_character_identity),
@@ -295,9 +305,10 @@ MIGRATIONS = [
     (21, "confidence calibration: trade_prediction.conf, conf_basis", _m21_prediction_confidence),
     (22, "third-party auction sales: external_sales", _m22_external_sales),
     (23, "Umbral Market house list: umbral_item", _m23_umbral_item),
+    (24, "Forever AH market list and deals: foreverah_item, foreverah_deal", _m24_foreverah),
 ]
 # Steps that only add tables / columns / indexes: they never block on a missing backup (GB-093)
-ADDITIVE_STEPS = frozenset({12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23})
+ADDITIVE_STEPS = frozenset({12, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23, 24})
 LATEST_VERSION = max(v for v, *_ in MIGRATIONS)
 
 # Tables up to this many raw rows get the narrow dedup index during migration (a second or two).

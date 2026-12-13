@@ -28,6 +28,7 @@ TSM_HOME = "https://tradeskillmaster.com"
 CREDITS = {
     "umbral": {"text": "Data by Umbral Market", "url": UMBRAL_HOME},
     "tsm": {"text": "Pricing data from TradeSkillMaster", "url": TSM_HOME},
+    "foreverah": {"text": "Auction data from Forever AH · Blizzard Battle.net API", "url": "https://forever-ah.com"},
 }
 SOURCE_LABEL = {"umbral": "TSM via Umbral Market", "tsm": "TradeSkillMaster"}
 # demand_external kinds (market/demand.external_kind) -> the source whose figures shaped the row, so a payload credits

@@ -227,7 +227,7 @@ def test_default_off_makes_no_request_and_changes_no_number(monkeypatch):
                                                    NONE: (2.0, .2, 1, 1, None)})
     net = FakeNet(fail=True)
     out = xs.run_once(repo, http(net), NOW)
-    assert out == {"umbral": {"state": "off"}, "tsm": {"state": "off"}} and net.calls == []
+    assert out == {"umbral": {"state": "off"}, "tsm": {"state": "off"}, "foreverah": {"state": "off"}} and net.calls == []
     after = {k: dm.estimate(repo, M, k, NOW) for k in (GOOD, POOR, NONE)}
     assert {k: _numbers(v) for k, v in after.items()} == before
     assert all("external" not in (v or {}) for v in after.values())

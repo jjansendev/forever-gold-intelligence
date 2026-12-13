@@ -233,7 +233,7 @@ def test_status_carries_the_credits_table(monkeypatch):
     assert st["credits"] == {"umbral": xs.CREDITS["umbral"], "tsm": xs.CREDITS["tsm"]}   # keyed, what the web reads
     assert st["credits_enabled"] == []                    # sources off
     t = st["credits_table"]
-    assert t["sources"] == {"umbral": xs.CREDITS["umbral"], "tsm": xs.CREDITS["tsm"]}
+    assert t["sources"] == {"umbral": xs.CREDITS["umbral"], "tsm": xs.CREDITS["tsm"], "foreverah": xs.CREDITS["foreverah"]}
     both = [xs.CREDITS["umbral"], xs.CREDITS["tsm"]]
     assert t["by_kind"] == {"house": both, "prior": both, "flag_house": both, "flag": [xs.CREDITS["tsm"]]}
     assert set(t["by_kind"]) == set(xr.KIND_SOURCE)

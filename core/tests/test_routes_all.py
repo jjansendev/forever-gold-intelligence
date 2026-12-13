@@ -295,6 +295,16 @@ CASES = [
     ("GET", "/api/umbral/market", {**M, "chg_min": "abc"}, None, 400, None),
     ("GET", "/api/umbral/item", {"item": "2589"}, None, 200, lambda r, e: r["houses"] == [] and r["history"] == [] and bool(r["credits"])),
     ("GET", "/api/umbral/item", {"item": "abc"}, None, 400, None),
+    # Forever AH: off by default, nothing stored; turning it on validates its body; fetching while off is refused
+    ("GET", "/api/foreverah/status", M, None, 200, lambda r, e: r["on"] is False and r["credit"]["url"] == "https://forever-ah.com"),
+    ("POST", "/api/foreverah/settings", M, {"on": "yes"}, 400, None),
+    ("POST", "/api/foreverah/settings", M, {"on": False}, 200, lambda r, e: r["on"] is False),
+    ("GET", "/api/foreverah/item", {**M, "item": "2589"}, None, 200, lambda r, e: r["houses"] == [] and r["history"] == []),
+    ("GET", "/api/foreverah/item", {**M, "item": "x"}, None, 400, None),
+    ("POST", "/api/foreverah/item/fetch", M, {"item": 2589}, 409, None),
+    ("GET", "/api/foreverah/movers", M, None, 200, lambda r, e: r["risers"] == [] and r["fallers"] == []),
+    ("GET", "/api/foreverah/deals", {**M, "mode": "vendor"}, None, 200, lambda r, e: r["rows"] == [] and r["mode"] == "vendor"),
+    ("GET", "/api/foreverah/deals", {**M, "mode": "x"}, None, 400, None),
     # the sales-rate fusion in shadow mode: never computed in the request (building, or the kept run); validated
     ("GET", "/api/demand/fused", M, None, 200, lambda r, e: r["status"] in ("building", "ready") and r["shadow"] is True
      and r["evidence_class"] == "estimate" and r["days"] == 14 and r["limit"] == 500),
@@ -561,7 +571,9 @@ def test_every_route_has_a_case(sample):
                "GET ^/api/advisor/stream$",       # needs a job a POST started: test_api_advisor covers it
                # success needs a recorded farming session / a real house with evidence: covered by
                # test_gph_attribution*.py and test_house_merge.py at the service level
-               "GET ^/api/farming/realised$", "POST ^/api/houses/confirm$"}
+               "GET ^/api/farming/realised$", "POST ^/api/houses/confirm$",
+               # success needs Forever AH turned on and its network answer: test_forever_ah.py covers the fetch
+               "POST ^/api/foreverah/item/fetch$"}
     assert not [r for r in no_success if r not in allowed], no_success
 
 

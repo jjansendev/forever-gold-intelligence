@@ -452,7 +452,10 @@ def list_items(repo: SQLiteRepository, market_id: str, q: dict, cut: float, now:
                  CASE WHEN u.sold_per_day > 0 AND u.qty IS NOT NULL THEN ROUND(u.qty / u.sold_per_day, 1) END AS days_of_supply,
                  CASE WHEN i.vendor_sell > 0 AND u.minp IS NOT NULL THEN i.vendor_sell - u.minp END AS vendor_profit,
                  CASE WHEN u.minp IS NOT NULL AND u.qty IS NOT NULL THEN u.minp * u.qty END AS floor_value
-               FROM umbral_item u LEFT JOIN item i ON i.item_id = u.item_id"""
+                 , f.min_unit AS fah_min, f.p10_unit AS fah_p10, f.median_unit AS fah_median, f.snapshot_at AS fah_snapshot
+               FROM umbral_item u LEFT JOIN item i ON i.item_id = u.item_id
+               LEFT JOIN foreverah_item f ON f.market_id = u.market_id AND f.item_id = u.item_id
+                 AND u.bkey = '' AND u.sfx = ''"""
     sql = f"SELECT * FROM ({base}) u WHERE {' AND '.join(where)}"
     total = (repo.one(f"SELECT COUNT(*) n FROM ({sql})", tuple(args)) or {"n": 0})["n"]
     rows = [dict(r) for r in repo.query(
@@ -468,6 +471,10 @@ def list_items(repo: SQLiteRepository, market_id: str, q: dict, cut: float, now:
         r["item_key"] = str(r["item_id"])
         r["variant"] = bool(r["bkey"] or r["sfx"])
         r["url"] = f"https://umbralmarket.com/forever/item/{r['item_id']}"
+        if r["fah_snapshot"] is not None:          # Forever AH's numbers for the same item and house: a cross-check
+            from .crosscheck import compare
+            c = compare(r, {"min_unit": r["fah_min"], "p10_unit": r["fah_p10"], "snapshot_at": r["fah_snapshot"]})
+            r["fah_low_gap_pct"], r["fah_agree"] = c["low_gap_pct"], c["agree"]
     if str(q.get("history") or "0") == "1" and rows:
         hist = daily_history(repo, market_id, [r["item_key"] for r in rows if not r["variant"]], now // 86_400_000 - 30)
         for r in rows:
@@ -479,6 +486,8 @@ def list_items(repo: SQLiteRepository, market_id: str, q: dict, cut: float, now:
             "offset": offset, "sort": sort, "dir": direction.lower(), "scanned_at": meta["scanned_at"],
             "fetched_at": meta["fetched_at"], "stale": age is not None and age > 3 * 3_600_000,
             "cut": cut, "classes": classes,
+            "foreverah": (repo.one("SELECT COUNT(*) n, MAX(snapshot_at) s FROM foreverah_item WHERE market_id=?",
+                                   (market_id,)) or {"n": 0, "s": None}),
             "natures": {"observed": ["minp", "qty", "n"], "calculated": ["mkt", "med", "chg24", "spread_pct", "flip_net",
                                                                         "vendor_profit", "floor_value"],
                         "estimate": ["sold_per_day", "sale_rate", "avg_sale", "turnover", "days_of_supply"]}}

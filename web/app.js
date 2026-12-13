@@ -1071,6 +1071,49 @@ async function umbralItemBody(key) {
     xsCredits(d.credits)].filter(Boolean);
 }
 
+// Forever AH for one item (/api/foreverah/item): its row at each house with a cross-check against Umbral Market, and
+// its daily history at this house (loaded on request: one request, kept an hour).
+async function foreverAhItemBody(key) {
+  const slot = h("div", {});
+  const draw = async (note) => {
+    const d = await api("/api/foreverah/item?" + mq("&item=" + encodeURIComponent(key)).replace(/^&/, ""));
+    if (!d.on) { slot.replaceChildren(emptyState("Forever AH is off.", [h("span", {}, "Turn it on under ", h("a", { href: "#/settingssync" }, "Settings → Sync & sharing"), ". Nothing is requested until then.")])); return; }
+    const cmp = (r) => { const c = r.vs_umbral; if (!c) return h("span", { class: "muted", title: "Umbral Market has no row for this item at this house" }, "n/a");
+      return h("span", { class: c.agree === false ? "warn" : "", title: c.basis }, c.agree == null ? "unknown" : c.agree ? "agrees" : "differs",
+        c.low_gap_pct != null ? ` (lowest ${c.low_gap_pct > 0 ? "+" : ""}${c.low_gap_pct}%)` : ""); };
+    const cols = [
+      { key: "market_id", label: "Auction house", fixed: true, render: (r) => h("span", {}, r.market_id === state.market ? h("strong", {}, marketLabel(r.market_id)) : marketLabel(r.market_id), r.stale ? h("span", { class: "badge warn" }, "stale") : null) },
+      { key: "min_unit", label: "Lowest", num: true, tip: "Observed: lowest unit buyout in Forever AH's snapshot", render: (r) => money(r.min_unit) },
+      { key: "p10_unit", label: "10th pct", num: true, tip: "Observed: 10th-percentile unit price", render: (r) => money(r.p10_unit) },
+      { key: "median_unit", label: "Median", num: true, tip: "Observed: median unit price", render: (r) => money(r.median_unit) },
+      { key: "market_value", label: "Market value*", num: true, tip: "Forever AH's estimate: 14-day weighted average of each day's 10th-percentile price", render: (r) => money(r.market_value) },
+      { key: "quantity", label: "Units", num: true, render: (r) => umbNum(r.quantity) },
+      { key: "median_chg", label: "24 h", num: true, render: (r) => r.median_chg == null ? umbNum(null) : trend(r.median_chg / 100) },
+      { key: "gone_per_day", sortVal: (r) => r.sold_per_day, label: "Gone/day*", num: true, tip: "Forever AH's estimate: auctions that vanished between snapshots with 2+ h left. Cancellations count too, so it overstates sales.", render: (r) => r.sold_per_day == null ? umbNum(null) : umbNum(r.sold_per_day, 1) },
+      { key: "vs", label: "vs Umbral", render: cmp },
+      { key: "snapshot_at", label: "Snapshot", render: (r) => fresh(r.snapshot_at, 2) }];
+    const fetchBtn = h("button", { type: "button" }, d.history.length ? "Refresh history" : "Load daily history");
+    fetchBtn.addEventListener("click", async () => {
+      fetchBtn.disabled = true; fetchBtn.textContent = "Loading…";
+      try { const r = await post("/api/foreverah/item/fetch", { item: key, market: state.market });
+        await draw(r.state === "cached" ? "Already loaded within the hour: shown as stored." : r.state === "ok" ? `${r.points} day(s) loaded.` : (r.error || r.why || r.state)); }
+      catch (e) { fetchBtn.disabled = false; fetchBtn.textContent = "Try again"; toast("Couldn't load: " + e.message); }
+    });
+    const series = [{ name: "Median unit", color: "var(--c4)", points: d.history.map((p) => [p[0] * DAY_MS, p[2]]) },
+      { name: "Lowest buyout", color: "var(--text-2)", points: d.history.map((p) => [p[0] * DAY_MS, p[1]]) }];
+    slot.replaceChildren(
+      d.houses.length ? table(cols, d.houses, { id: "fah-houses-item", limit: 50 }) : emptyState("Forever AH's lists hold nothing for this item at your houses yet.", ["Lists arrive with the hourly download."]),
+      h("div", { class: "row between wrap ai-c" }, h("h4", { class: "m-0" }, "Daily history at " + marketLabel(d.market_id)), h("span", { class: "row gap-6 ai-c" }, note ? h("span", { class: "note", role: "status" }, note) : null, fetchBtn)),
+      d.history.length ? lineChart(series, { days: true, gap: 1.5 * DAY_MS, ranges: true, range: 90, id: "fah-item", label: "Forever AH daily history",
+        bars: { name: "Units listed", points: d.history.map((p) => [p[0] * DAY_MS, p[3]]) } })
+        : h("p", { class: "sub" }, "No history stored for this item here yet. Load it (one request to Forever AH)."),
+      h("p", { class: "note" }, d.basis, " * Estimates by Forever AH."),
+      xsCredits([d.credit || FAH_CREDIT]));
+  };
+  await draw();
+  return [slot];
+}
+
 // The item's hourly candles as a lazy card body: /api/items/{key}/hourly (31 days kept, read once).
 async function hourlyCandleBody(key, opts = {}) {
   const d = await api("/api/items/" + encodeURIComponent(key) + "/hourly?" + mq("&days=31"));
@@ -3049,6 +3092,8 @@ route("umbral", "Umbral Market", async () => {
     { key: "qty", label: "Units", num: true, tip: "Observed: units listed", render: (r) => umbNum(r.qty) },
     { key: "n", label: "Auctions", num: true, prio: 3, tip: "Observed: number of auctions", render: (r) => umbNum(r.n) },
     { key: "chg24", label: "24 h", num: true, tip: "Calculated by Umbral Market: change of the market value over 24 hours", render: (r) => r.chg24 == null ? umbNum(null) : trend(r.chg24 / 100) },
+    { key: "fah_low_gap_pct", label: "vs FAH", num: true, prio: 3, tip: "Cross-check: this lowest buyout against Forever AH's for the same house (calculated). Marked when the two sources differ by more than 15%.",
+      render: (r) => r.fah_low_gap_pct == null ? umbNum(null) : h("span", { class: r.fah_agree === false ? "warn" : "", title: r.fah_agree === false ? "Umbral Market and Forever AH differ: check the auction house" : "Within 15% of Forever AH" }, (r.fah_low_gap_pct > 0 ? "+" : "") + r.fah_low_gap_pct + "%") },
     { key: "hist", label: "30 days", sortVal: (r) => { const ok = (r.hist || []).filter((p) => p[2] != null); return ok.length < 2 || !ok[0][2] ? null : ok[ok.length - 1][2] / ok[0][2]; }, tip: "Umbral Market's stored daily market value for the last 30 days at this house. A missing day is a gap.", render: (r) => umbSpark(r.hist, r.name) },
     { key: "chg7", label: "7 d", num: true, prio: 2, tip: "Calculated: the latest market value against the stored market value 7 days ago", render: (r) => r.chg7 == null ? umbNum(null) : trend(r.chg7 / 100) },
     { key: "chg30", label: "30 d", num: true, prio: 2, tip: "Calculated: the latest market value against the stored market value 30 days ago", render: (r) => r.chg30 == null ? umbNum(null) : trend(r.chg30 / 100) },
@@ -3073,9 +3118,9 @@ route("umbral", "Umbral Market", async () => {
     const y = window.scrollY;
     out.replaceChildren(
       // no pager of its own: "Load more" adds rows under the ones shown
-      table(cols, rows, { id: "umb", pick: true, limit: 100000, hide: ["med", "avg_sale", "ilvl", "req"].concat(f.below_vendor ? [] : ["vendor_profit"]), empty: "No item at this house passes these filters." }),
+      table(cols, rows, { id: "umb", pick: true, limit: 100000, hide: ["med", "avg_sale", "ilvl", "req"].concat(meta && meta.foreverah && meta.foreverah.n ? [] : ["fah_low_gap_pct"]).concat(f.below_vendor ? [] : ["vendor_profit"]), empty: "No item at this house passes these filters." }),
       !rows.length ? h("div", { class: "row end flush-pad" }, clearBtn()) : null,
-      xsCredits(meta && meta.credits, { cls: "flush-pad" }));
+      xsCredits((meta && meta.credits || []).concat(meta && meta.foreverah && meta.foreverah.n ? [FAH_CREDIT] : []), { cls: "flush-pad" }));
     more.replaceChildren(
       h("div", { class: "row between wrap flush-pad" },
         h("p", { class: "note m-0", role: "status", "aria-live": "polite" }, `${rows.length.toLocaleString()} of ${total.toLocaleString()} matching item(s) shown, of ${(meta ? meta.house_items : 0).toLocaleString()} at this house. `,
@@ -3189,7 +3234,8 @@ route("item", "Item market analysis", async (key) => {
     { id: "item-chart", class: "item-chart", tabs: [
       { key: "daily", label: "Daily", render: () => [priceHistoryChart(d), d.forecast ? forecastNote(d.forecast) : null].filter(Boolean) },
       { key: "hourly", label: "Hourly candles", render: () => hourlyCandleBody(key) }]
-        .concat(/^\d+$/.test(key) && ((state.status || {}).market_source || {}).lists ? [{ key: "umbral", label: "Umbral: houses & history", render: () => umbralItemBody(key) }] : []) });
+        .concat(/^\d+$/.test(key) && ((state.status || {}).market_source || {}).lists ? [{ key: "umbral", label: "Umbral: houses & history", render: () => umbralItemBody(key) }] : [])
+        .concat(/^\d+$/.test(key) && ((state.status || {}).foreverah || {}).on ? [{ key: "fah", label: "Forever AH", render: () => foreverAhItemBody(key) }] : []) });
   const depth = panel([a.live ? "AH depth" : "AH depth at the last scan", info("Each price level of the latest scan with the units listed at it, cheapest first, and the running total. The dashed line is your buy limit (set in the ticket): everything under it is what a buy at that limit can take.")],
     { class: "item-depth" }, staleNote(a), bp.ladder, d.listings.length ? h("div", { class: "sub" }, `${d.listings.length} price level(s) in the latest scan`) : null);
   page.append(...[
@@ -10023,6 +10069,39 @@ function xsDemandBits(d, opts = {}) {
 }
 
 // ── Settings → Sync & sharing: the two sources, the evidence switch and the realm slug (POST /api/settings) ──
+// Forever AH (sources/forever_ah.py): a second auction source, opt-in. Its status per house, and the switch.
+const FAH_CREDIT = { text: "Auction data from Forever AH · Blizzard Battle.net API", url: "https://forever-ah.com" };
+function foreverAhSettingsCard() {
+  const body = h("div", {}, loading());
+  async function load(note) {
+    let st;
+    try { st = await api("/api/foreverah/status"); } catch (e) { body.replaceChildren(...retryBox(e, () => load())); return; }
+    const msg = h("span", { class: "note", role: "status" }, note || "");
+    const box = h("input", { type: "checkbox", checked: !!st.on, "data-fah-toggle": "1", "aria-describedby": "fah-terms" });
+    box.addEventListener("change", async () => {
+      msg.textContent = "Saving…"; box.disabled = true;
+      try { await post("/api/foreverah/settings", { on: box.checked }); await load(box.checked ? "Saved. The first download starts within a minute, in the background." : "Saved. Nothing more is requested."); }
+      catch (e) { box.checked = !box.checked; box.disabled = false; msg.textContent = "Couldn't save: " + e.message; }
+    });
+    const houses = Object.entries(st.houses || {});
+    body.replaceChildren(
+      h("div", { class: "row wrap gap-8 ai-c" }, h("label", { class: "row gap-6 ai-c" }, box, h("b", {}, "Forever AH")), msg),
+      h("p", { class: "note", id: "fah-terms" }, h("b", {}, "What it does: "), "once an hour per house you follow, Forever AH's market list and its deals (under market value, under vendor price); an item's daily history when you open its Forever AH tab. ",
+        "Requests are spaced a second apart, as Forever AH asks. Its numbers are shown beside Umbral Market's as a cross-check and never uploaded or shared."),
+      xsCredits([st.credit || FAH_CREDIT], { lead: "Credit:" }),
+      st.index_error ? h("p", { class: "flag sev-warn ws-normal" }, "Couldn't read Forever AH's house list: " + st.index_error.error) : null,
+      st.on && houses.length ? table([
+        { key: "m", label: "House", fixed: true, render: (r) => marketLabel(r[0]) },
+        { key: "at", label: "Last read", render: (r) => r[1].ok_at ? fresh(r[1].ok_at, 2) : umbNum(null) },
+        { key: "items", label: "Items", num: true, render: (r) => r[1].items == null ? umbNum(null) : umbNum(r[1].items) },
+        { key: "c", label: "Complete", render: (r) => r[1].complete === false ? h("span", { class: "warn", title: r[1].reason || "" }, "partial") : r[1].complete ? "yes" : umbNum(null) },
+        { key: "e", label: "Problem", render: (r) => r[1].error || r[1].why || r[1].reason || "" }], houses, { id: "fah-houses", limit: 50 })
+        : st.on ? h("p", { class: "sub" }, "No house read yet.") : null);
+  }
+  load();
+  return panel(["Forever AH (second source)", info("A second view of the same auction houses, from forever-ah.com. Opt-in. Used to cross-check Umbral Market, for deals and movers, and for daily price history.")], {}, body);
+}
+
 function externalSalesSettingsCard() {
   const body = h("div", {}, loading());
   async function load(note) {
@@ -10413,7 +10492,7 @@ async function settingsView(group) {
       card("Access token", h("form", { class: "inline", onsubmit: (e) => { e.preventDefault(); store.set("token", tok.value); tmsg.textContent = "Token saved in this browser."; } }, tok, h("button", {}, "Save"), tmsg),
         h("p", { class: "note" }, "Needed only when the server is bound to a non-local address with GOLDINTEL_API_TOKEN."))),
     ],
-    "settingssync": () => [addonDataCard(), hubCard(), sharedSalesCard(), externalSalesSettingsCard(), fusionShadowSettingsCard(settings), ownSyncCard(), houseCard(st)],
+    "settingssync": () => [addonDataCard(), hubCard(), sharedSalesCard(), externalSalesSettingsCard(), foreverAhSettingsCard(), fusionShadowSettingsCard(settings), ownSyncCard(), houseCard(st)],
     "settingskeys": () => [keysCard(), notifyCard(), remoteCard(), streamerCard(), aiCard(settings)],
     "settingscosts": () => [userCostsCard(settings), deRatesCard(settings), calibrationCard()],
     "settingsmaint": () => [
