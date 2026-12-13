@@ -72,6 +72,18 @@ rows Best actions never saw were marked "not checked". Now there is one build pe
 * Compatibility: a board stored before 0.25 (no `_full`) is still served to readers that never store
   (`board_for(..., store=False)`) while current; the dashboard and the in-game file build a full one.
 
+## Whole-house reads per house (perf pass 3)
+
+A board build analyses every item of the house through Flipping, Crafting, Neutral ⇄ Faction and the other sources.
+Those loops now read what they need per house in a few bulk statements (`market/prefetch.py` scopes: every distinct
+observation time of every key since the start of yesterday, the newest snapshot's listings, 60 days of daily rows,
+14 days of demand rows, the scan churn read once per full scan; `services/flips.busiest_keys`; `demand.rates_market`
+in pages), instead of one query per item. A scope lives for one call and reads the data as it is then: nothing is
+kept between builds, so a build after new data never sees old rows. The board's rows, numbers and order are
+unchanged (`tests/test_house_context_equivalence.py`; the golden board is unchanged). On the real-data copy a fresh
+board build (`/api/opportunities?fresh=1`, house-113, 5,947 keys) went from 7,277 to about 600 SQL statements; its
+time is now mostly Python work (docs/audits/PERFORMANCE_FINDINGS.md §7).
+
 ## The schema (`opportunity/schema.py`)
 
 One `Opportunity` per board row, returned on the row as `opp`:

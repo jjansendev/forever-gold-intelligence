@@ -552,8 +552,24 @@ def check_alerts(repo: SQLiteRepository, history: HistoryService, now: int, *, r
     """Trigger alerts only on *live* prices; stale data never fires an alert. record=False: only read (no
     last_triggered_at update): a page view must never write, because a write waits for every background writer
     (0.26.0: the Trading Desk timed out behind imports). The alert workers record."""
-    fired = []
-    for al in repo.query("SELECT * FROM price_alert WHERE active=1"):
+    import contextlib
+    from ..market.prefetch import scope
+    fired: list[dict] = []
+    alerts = repo.query("SELECT * FROM price_alert WHERE active=1")
+    by_house: dict = {}
+    for al in alerts:
+        by_house.setdefault(al["market_id"], []).append(al["item_key"])
+    with contextlib.ExitStack() as houses:
+        for m, keys in by_house.items():         # each house's alert items in a few bulk reads (market/prefetch.py)
+            houses.enter_context(scope(repo, m, keys, now))
+        _check(repo, history, now, alerts, record, fired)
+    if record:
+        repo.commit()
+    return fired
+
+
+def _check(repo: SQLiteRepository, history: HistoryService, now: int, alerts: list, record: bool, fired: list) -> None:
+    for al in alerts:
         pv = history.live_price(al["market_id"], al["item_key"], now)
         if not pv.is_live:
             continue
@@ -577,6 +593,3 @@ def check_alerts(repo: SQLiteRepository, history: HistoryService, now: int, *, r
                 repo.conn.execute("UPDATE price_alert SET last_triggered_at=?, last_value=? WHERE alert_id=?",
                                   (now, value, al["alert_id"]))
             fired.append({**al, "value": value, "observed_at": pv.observed_at, "source": pv.source, **extra})
-    if record:
-        repo.commit()
-    return fired

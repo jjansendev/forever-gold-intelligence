@@ -34,6 +34,44 @@ def reason_group(why: str) -> str:
             return rx.sub(repl, w)
     return w
 
+BUSIEST_DAYS_PER_READ = 6        # busiest_keys: days of daily rows per statement (each fetched whole)
+
+
+def busiest_keys(repo, market_id: str, since: int, today: int, n: int, only_items: bool) -> list[str]:
+    """The house's item keys by their most units listed on any day since `since` (own daily rows and auctionhouse.fyi
+    days), most first, ties by item key; the first `n` (n < 0: all). The answer of the one statement
+
+        SELECT item_key, MAX(u) u FROM (SELECT item_key, units_listed u FROM price_daily WHERE market_id=? AND day>=?
+          UNION ALL SELECT item_key, quantity u FROM external_daily WHERE market_id=? AND day>=?)
+        GROUP BY item_key ORDER BY u DESC, item_key LIMIT ?
+
+    read BUSIEST_DAYS_PER_READ days per statement and merged here (perf pass 3: the one statement held a read for
+    ~0.5 s on a 127k-key house, keeping the WAL from being checkpointed meanwhile). MAX ignores NULL; NULL sorts last
+    under DESC, ties by key in byte order (Python's str order for UTF-8 text)."""
+    where = "AND instr(item_key,'|')=0" if only_items else ""
+    best: dict[str, object] = {}
+
+    def merge(rows) -> None:
+        for k, u in rows:
+            if k not in best:
+                best[k] = u
+            elif u is not None and (best[k] is None or u > best[k]):  # type: ignore[operator]
+                best[k] = u
+    last = max(today, since)
+    for d in range(since, last + 1, BUSIEST_DAYS_PER_READ):        # price_daily along its (market_id, day) index
+        hi = d + BUSIEST_DAYS_PER_READ - 1 if d + BUSIEST_DAYS_PER_READ <= last else None   # the last chunk: no bound
+        merge(repo.conn.execute(
+            f"SELECT item_key, MAX(units_listed) FROM price_daily WHERE market_id=? AND day>=? "
+            f"{'AND day<=?' if hi is not None else ''} {where} GROUP BY item_key",
+            (market_id, d, hi) if hi is not None else (market_id, d)).fetchall())
+    # auctionhouse.fyi days in one statement (its key starts with the source: a day range would rescan it)
+    merge(repo.conn.execute(f"SELECT item_key, MAX(quantity) FROM external_daily WHERE market_id=? AND day>=? {where} "
+                            f"GROUP BY item_key", (market_id, since)).fetchall())
+    order = sorted(best.items(), key=lambda kv: (1, 0, kv[0]) if kv[1] is None else (0, -kv[1], kv[0]))  # type: ignore[operator]
+    keys = [k for k, _u in order]
+    return keys if n < 0 else keys[:n]
+
+
 class FlipsMixin(ServicesPart):
     @shared                                   # perf (2026-12): Opportunities, the advisor and the Swing page share it
     def swing(self, market_id: str, horizon: int = 3, limit: int = 150, min_prob: float = 0.6,
@@ -382,13 +420,7 @@ class FlipsMixin(ServicesPart):
         since = today - 30
 
         def busiest(n: int, only_items: bool) -> list[str]:
-            where = "AND instr(item_key,'|')=0" if only_items else ""
-            return [r["item_key"] for r in self.repo.query(
-                f"""SELECT item_key, MAX(u) u FROM (
-                     SELECT item_key, units_listed u FROM price_daily WHERE market_id=? AND day>=? {where}
-                     UNION ALL
-                     SELECT item_key, quantity u FROM external_daily WHERE market_id=? AND day>=? {where})
-                   GROUP BY item_key ORDER BY u DESC, item_key LIMIT ?""", (market_id, since, market_id, since, n))]
+            return busiest_keys(self.repo, market_id, since, today, n, only_items)
         variants_skipped = 0
         if scan_all:
             # what the old scan covered (the LEGACY_SCAN_ROWS busiest keys, variants included: on a small house
@@ -701,17 +733,25 @@ class FlipsMixin(ServicesPart):
         out = []
         from ..market.expiry import DepositRisk
         risk = DepositRisk(self.repo, self.clock(), FEES)   # expected deposit loss per unit (GB-174, decision 6)
-        for iid, (price, source, _) in vend.items():
-            if iid not in have:
-                continue
-            a = analyse_item(self.repo, self.h, market_id, str(iid), self.clock(), (names.get(iid) or {}).get("name"))
-            asks = [v for v in (a.market_value if a.live else None, a.hist_median_30d) if v]
-            if not asks:
-                continue
-            ask = min(asks)
-            if int(ask * (1 - cut)) <= price:
-                continue                                   # not even the asking price pays
-            cl = self.cleared(market_id, str(iid))
+        # pass 1: every vendor item's analysis inside one per-house scope (market/prefetch.py), and the asking-price
+        # test; pass 2 reads what cleared for the survivors in bulk (cleared_many), then decides as before, in order
+        from ..market.prefetch import scope as _prefetch
+        cands = []
+        with _prefetch(self.repo, market_id, [str(i) for i in vend if i in have], self.clock()):
+            for iid, (price, source, _) in vend.items():
+                if iid not in have:
+                    continue
+                a = analyse_item(self.repo, self.h, market_id, str(iid), self.clock(), (names.get(iid) or {}).get("name"))
+                asks = [v for v in (a.market_value if a.live else None, a.hist_median_30d) if v]
+                if not asks:
+                    continue
+                ask = min(asks)
+                if int(ask * (1 - cut)) <= price:
+                    continue                               # not even the asking price pays
+                cands.append((iid, price, source, a, ask))
+        cleared = self.cleared_many(market_id, [str(c[0]) for c in cands])
+        for iid, price, source, a, ask in cands:
+            cl = cleared[str(iid)]
             if cl is not None:
                 if not cl["units"]:
                     skipped["listed above vendor price, but none sold in 7 days"] += 1

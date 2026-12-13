@@ -23,14 +23,17 @@ class ItemsMixin(ServicesPart):
         """Items of a house, most listed first. `offset` pages through them (the Market Scanner loads the next
         `limit` rows on request): same order every time (ties by item key)."""
         today = epoch_day(self.clock())
+        # each item's newest daily row: one grouped pass over the house's primary-key index, then one lookup per
+        # item (perf, 2026-12: a correlated MAX(day) per row of the house read every day of every item, 0.66 s ->
+        # 0.21 s on a 723k-row house). The same rows: one per item, at its newest day; the order is total.
         rows = self.repo.query(
             """SELECT p.item_key, p.market_value, p.units_listed, p.day, p.confidence, i.name, i.quality
-               FROM price_daily p LEFT JOIN item i ON i.item_id = CAST(p.item_key AS INTEGER)
-               WHERE p.market_id=? AND p.day=(SELECT MAX(day) FROM price_daily x WHERE x.market_id=p.market_id
-                                               AND x.item_key=p.item_key)
-                 AND (?='' OR i.name LIKE ? OR p.item_key=?)
+               FROM (SELECT item_key k, MAX(day) d FROM price_daily WHERE market_id=? GROUP BY item_key) l
+               CROSS JOIN price_daily p ON p.market_id=? AND p.item_key=l.k AND p.day=l.d
+               LEFT JOIN item i ON i.item_id = CAST(p.item_key AS INTEGER)
+               WHERE (?='' OR i.name LIKE ? OR p.item_key=?)
                ORDER BY p.units_listed DESC, p.item_key LIMIT ? OFFSET ?""",
-            (market_id, q, f"%{q}%", q, int(limit), max(0, int(offset or 0))))
+            (market_id, market_id, q, f"%{q}%", q, int(limit), max(0, int(offset or 0))))
         out = []
         from ..market.prefetch import scope as _prefetch
         with _prefetch(self.repo, market_id, [r["item_key"] for r in rows], self.clock()):     # GB-050
@@ -454,26 +457,60 @@ class ItemsMixin(ServicesPart):
         {units (expected sales), certain_units, per_day, sold_unit (the price they sold around:
         sold value / expected units, as demand's cleared_price), pairs, span_days} or None without
         Blizzard snapshot pairs."""
-        from ..market.demand import _weights
-        from ..market.lifecycle import FIELDS, MAX_GAP_MS, classify_pair
         now = self.clock()
         since = now - days * DAY_MS
         rows = self.repo.query(
             """SELECT o.observed_at, o.auction_ref, o.quantity, o.unit_buyout, o.time_left, b.scope
                FROM auction_observation o JOIN ingest_batch b USING (batch_id)
                WHERE o.market_id=? AND o.item_key=? AND o.source='blizzard_api' AND o.observed_at>=?
-               ORDER BY o.observed_at""",
+               ORDER BY o.observed_at, o.obs_id""",
             (market_id, item_key, since))
+        return self._cleared_from(market_id, item_key, [(r["observed_at"], r["auction_ref"], r["quantity"],
+                                                         r["unit_buyout"], r["time_left"], r["scope"]) for r in rows],
+                                  since, {})
+
+    CLEARED_CHUNK = 16       # items per statement in cleared_many: 7 days of their Blizzard rows, fetched whole
+
+    def cleared_many(self, market_id: str, item_keys: list[str], days: int = 7) -> dict[str, dict | None]:
+        """cleared() for many items of a house: their Blizzard rows CLEARED_CHUNK items per statement (each fetched
+        whole, so no read stays open while the pairs are classified) and the snapshot times once per scope. The same
+        rows in the same order per item (observed_at, then obs_id) and the same numbers as one cleared() each."""
+        now = self.clock()
+        since = now - days * DAY_MS
+        out: dict[str, dict | None] = {}
+        times_memo: dict = {}
+        keys = list(dict.fromkeys(str(k) for k in item_keys))
+        for i in range(0, len(keys), self.CLEARED_CHUNK):
+            ch = keys[i:i + self.CLEARED_CHUNK]
+            per: dict[str, list] = {k: [] for k in ch}
+            cur = self.repo.conn.cursor()
+            cur.row_factory = None
+            for k, *row in cur.execute(
+                    f"""SELECT o.item_key, o.observed_at, o.auction_ref, o.quantity, o.unit_buyout, o.time_left, b.scope
+                        FROM auction_observation o JOIN ingest_batch b USING (batch_id)
+                        WHERE o.market_id=? AND o.item_key IN ({','.join('?' * len(ch))}) AND o.source='blizzard_api'
+                          AND o.observed_at>=? ORDER BY o.item_key, o.observed_at, o.obs_id""",
+                    (market_id, *ch, since)).fetchall():
+                per[k].append(tuple(row))
+            for k in ch:
+                out[k] = self._cleared_from(market_id, k, per[k], since, times_memo)
+        return out
+
+    def _cleared_from(self, market_id: str, item_key: str, rows: list[tuple], since: int, times_memo: dict) -> dict | None:
+        """cleared() from the item's rows (observed_at, auction_ref, quantity, unit_buyout, time_left, scope)."""
+        from ..market.demand import _weights
+        from ..market.lifecycle import FIELDS, MAX_GAP_MS, classify_pair
         if not rows:
             return None
-        scope = rows[-1]["scope"]
+        scope = rows[-1][5]
         snaps: dict[int, dict] = {}
-        for r in rows:
-            snaps.setdefault(r["observed_at"], {})[r["auction_ref"]] = (item_key, r["quantity"], r["unit_buyout"],
-                                                                         r["time_left"])
-        times = [t["observed_at"] for t in self.repo.query(
-            "SELECT observed_at FROM ingest_batch WHERE market_id=? AND source='blizzard_api' AND complete=1 "
-            "AND status='ok' AND scope=? AND observed_at>=? ORDER BY observed_at", (market_id, scope, since))]
+        for at, ref, q, unit, tl, _sc in rows:
+            snaps.setdefault(at, {})[ref] = (item_key, q, unit, tl)
+        times = times_memo.get(scope)
+        if times is None:
+            times = times_memo[scope] = [t["observed_at"] for t in self.repo.query(
+                "SELECT observed_at FROM ingest_batch WHERE market_id=? AND source='blizzard_api' AND complete=1 "
+                "AND status='ok' AND scope=? AND observed_at>=? ORDER BY observed_at", (market_id, scope, since))]
         w_near, w_high = _weights(self.repo)
         i_est, i_part, i_val = FIELDS.index("sales_est"), FIELDS.index("partial"), FIELDS.index("sold_value")
         est = certain = value = 0.0

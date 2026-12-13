@@ -1,3 +1,23 @@
+# Unreleased: whole-house reads per house (perf pass 3)
+
+## No number changes
+
+Flipping, Crafting, Neutral ⇄ Faction, item search, Farming, vendor flips, the price alerts and the scorecard's
+recorded signals now read what a whole-house build needs per house in a few bulk statements instead of one query
+per item (docs/audits/PERFORMANCE_FINDINGS.md §7). **No price, profit, estimate, confidence, ranking or label
+changes**: the same rows are read and the same arithmetic is done on them.
+
+Evidence: `core/tests/test_house_context_equivalence.py` runs every one of those builders on the synthetic sample
+database with the per-house context on and off and asserts deep equality of the Python results;
+`core/tests/fixtures/opportunity_board_golden.json` is unchanged (its tests pass); on the real-data copy of
+`/tmp/econ/econ.db` the JSON of 17 pages x 2 houses (Overview, Flipping x3, Crafting, crafting catalogue,
+Neutral ⇄ Faction, item search x2, Farming, vendor flips, Opportunities fresh and Best actions, alerts, briefing,
+shortage, flow) hashed the same before and after (frozen clock, cold, no kept results).
+
+One ordering was made explicit rather than left to the query plan: an item's sold-units evidence
+(`services/items.cleared`, used by vendor flips) now orders its Blizzard rows by observation time **then row id**.
+Rows observed at the same moment came in that order already (the index's order); the change only pins it.
+
 # 0.26.0
 
 ## Third-party sales figures (TSM via Umbral Market, TSM region file): opt-in, off by default

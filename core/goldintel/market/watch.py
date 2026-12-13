@@ -306,11 +306,27 @@ def item_slow_decline(repo, market_id: str, item_key: str, now: int) -> dict | N
     """slow_decline for one item (Item page signals): its daily values of the days BEFORE the newest daily row,
     up to 30 days back. None when the history is too short for a verdict."""
     today = epoch_day(now)
+    got = _scope_daily(repo, market_id, item_key, today - 30, today)
+    if got is not None:
+        if len(got) < 2:
+            return None
+        return slow_decline([(d, math.log(mv)) for d, mv, _u in got[:-1]])
     rows = repo.query("SELECT day, market_value FROM price_daily WHERE market_id=? AND item_key=? "
                       "AND day BETWEEN ? AND ? AND market_value>0 ORDER BY day", (market_id, item_key, today - 30, today))
     if len(rows) < 2:
         return None
     return slow_decline([(r["day"], math.log(r["market_value"])) for r in rows[:-1]])
+
+
+def _scope_daily(repo, market_id: str, item_key: str, day_from: int, day_to: int):
+    """[(day, market_value, units_listed)] with a value, by day, from an open prefetch scope of the house (one read
+    for all its keys), or None: ask the database."""
+    from .prefetch import NOT_COVERED, get
+    pf = get(repo, market_id, item_key)
+    if pf is None:
+        return None
+    got = pf.daily_priced(item_key, day_from, day_to)
+    return None if got is NOT_COVERED else got
 
 
 def structural_break(price_now, prior_median, units_now, usual_units, *, days: int | None = None) -> dict | None:
@@ -337,8 +353,10 @@ def item_break(repo, market_id: str, item_key: str, now: int, *, price_now=None,
     """structural_break for one item (Item page): the newest day of daily prices (or the live price and
     units given) against the median price and units of the up to 30 days before it."""
     today = epoch_day(now)
-    rows = repo.query("SELECT day, market_value, units_listed FROM price_daily WHERE market_id=? AND item_key=? "
-                      "AND day BETWEEN ? AND ? AND market_value>0 ORDER BY day", (market_id, item_key, today - 30, today))
+    got = _scope_daily(repo, market_id, item_key, today - 30, today)
+    rows = ([{"day": d, "market_value": mv, "units_listed": u} for d, mv, u in got] if got is not None else
+            repo.query("SELECT day, market_value, units_listed FROM price_daily WHERE market_id=? AND item_key=? "
+                       "AND day BETWEEN ? AND ? AND market_value>0 ORDER BY day", (market_id, item_key, today - 30, today)))
     if not rows:
         return None
     cur = rows[-1]

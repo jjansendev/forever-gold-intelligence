@@ -86,6 +86,16 @@ class HistoryService:
                    first_batch: list | None = None) -> dict[tuple[int, str], list[Listing]]:
         """Listings per (time, source). `first_batch`: gets the batch id of the first row (index order)."""
         snaps: dict[tuple[int, str], list[Listing]] = defaultdict(list)
+        pf = _prefetch_get(self.repo, market_id, item_key)
+        if pf is not None:
+            got = pf.rows_at(item_key, since, until)          # the same rows as stored tuples (no dict per row)
+            if got is not NOT_COVERED:
+                if first_batch is not None and got:
+                    first_batch.append(got[0][6])
+                for src, at, qty, unit, n, _conf, _bid in got:
+                    if unit is not None:
+                        snaps[(at, src)].append(Listing(unit, qty, n))
+                return snaps
         rows = self.repo.observations(market_id, item_key, since, until)
         if first_batch is not None and rows:
             first_batch.append(rows[0].get("batch_id"))
@@ -199,6 +209,11 @@ class HistoryService:
         lo, hi = last_day * DAY_MS, min(now, (last_day + 1) * DAY_MS - 1)
         if hi < lo:
             return None
+        pf = _prefetch_get(self.repo, market_id, item_key)
+        if pf is not None:                    # the newest observation in [lo, hi] from the scope's times (no query)
+            got = pf.latest_between(item_key, lo, hi)
+            if got is not NOT_COVERED:
+                return got if got is not None else lo
         t = (steps if steps is not None else self).latest_at(market_id, item_key, hi)
         if t is not None and t >= lo:
             return t

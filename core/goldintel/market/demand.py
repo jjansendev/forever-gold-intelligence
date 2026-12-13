@@ -583,7 +583,7 @@ def rates_market(repo: SQLiteRepository, market_id: str, now: int, days: int = 1
     out: dict[str, float] = {}
     group: list[tuple] = []
     gkey = None
-    for row in cur.execute(_RATE_SQL, (market_id, today - days, today)):
+    for row in _rate_pages(cur, market_id, today - days, today):
         if row[0] != gkey:
             if group:
                 _rate_into(out, gkey, group, today, skip_quiet, min_rate)
@@ -592,6 +592,35 @@ def rates_market(repo: SQLiteRepository, market_id: str, now: int, days: int = 1
     if group:
         _rate_into(out, gkey, group, today, skip_quiet, min_rate)
     return out
+
+
+RATE_PAGE = 50_000            # rows per statement of rates_market's scan (each page fetched whole: perf pass 3)
+_RATE_PAGE_SQL = ("SELECT item_key, day, source, sales_est, partial, early, events, span_ms, pairs, rough_pairs "
+                  "FROM demand2_daily WHERE market_id=? AND item_key>? AND day BETWEEN ? AND ? "
+                  "ORDER BY item_key, day, source LIMIT ?")
+
+
+def _rate_pages(cur, market_id: str, day_from: int, day_to: int):
+    """_RATE_SQL's rows, in its order, read RATE_PAGE rows per statement along the primary key (market_id, item_key,
+    day, source) and fetched whole, each page ending at a whole item: no read stays open while the rates are worked
+    out (the scan of a large house held one read ~1 s and kept the WAL from being checkpointed meanwhile)."""
+    after = None
+    while True:
+        rows = (cur.execute(_RATE_SQL + " LIMIT ?", (market_id, day_from, day_to, RATE_PAGE)) if after is None else
+                cur.execute(_RATE_PAGE_SQL, (market_id, after, day_from, day_to, RATE_PAGE))).fetchall()
+        if len(rows) < RATE_PAGE:
+            yield from rows
+            return
+        last = rows[-1][0]
+        cut = len(rows)
+        while cut and rows[cut - 1][0] == last:
+            cut -= 1                               # the last item may go on in the next page: read it there whole
+        if cut == 0:                               # one item fills a page: read that item alone
+            rows = cur.execute(_RATE_SQL.replace("day BETWEEN", "item_key=? AND day BETWEEN"),
+                               (market_id, last, day_from, day_to)).fetchall()
+            cut = len(rows)
+        yield from rows[:cut]
+        after = rows[cut - 1][0]
 
 
 def _rate_into(out: dict, key, rows: list[tuple], today: int, skip_quiet: bool, min_rate: float | None) -> None:

@@ -170,8 +170,59 @@ def deposit_losses(repo) -> dict[str, dict]:
     return {k: {"loss": d * odds.get(k, 0.5), "deposit": d, "p_expire": odds.get(k, 0.5)} for k, d in deps.items()}
 
 
+BULK = [True]            # recorded(): the signals' daily values per house in a few reads (tests compare both)
+DAY_CHUNK = 8            # days per statement when reading a house's values on the signal days
+
+
+def _signal_values(repo, market_id: str, due: list, horizon: int) -> dict[str, tuple[list, list]]:
+    """{item_key: (days ascending, values)} with market_value > 0, for the items of `due`, over the days any of
+    their signals looks at ((d0, d0 + horizon]); one statement per 500 items."""
+    if not due:
+        return {}
+    keys = sorted({r["item_key"] for r in due})
+    lo = min(r["created_at"] // DAY_MS for r in due)
+    hi = max(r["created_at"] // DAY_MS for r in due) + horizon
+    out: dict[str, tuple[list, list]] = {}
+    for i in range(0, len(keys), 500):
+        ch = keys[i:i + 500]
+        for r in repo.query(f"SELECT item_key, day, market_value FROM price_daily WHERE market_id=? AND item_key IN "
+                            f"({','.join('?' * len(ch))}) AND day>? AND day<=? AND market_value>0 "
+                            f"ORDER BY item_key, day", (market_id, *ch, lo, hi)):
+            got = out.get(r["item_key"])
+            if got is None:
+                got = out[r["item_key"]] = ([], [])
+            got[0].append(r["day"])
+            got[1].append(r["market_value"])
+    return out
+
+
+def _newest_in(series: tuple[list, list] | None, d0: int, dh: int):
+    """The value of the newest day in (d0, dh] (the per-signal query's ORDER BY day DESC LIMIT 1), or None."""
+    from bisect import bisect_right
+    if not series:
+        return None
+    i = bisect_right(series[0], dh)
+    return series[1][i - 1] if i and series[0][i - 1] > d0 else None
+
+
+def _house_days(repo, market_id: str, days: set) -> dict[int, dict[str, int]]:
+    """{day: {item_key: market_value > 0}} of the house on `days`, DAY_CHUNK days per statement."""
+    out: dict[int, dict[str, int]] = {d: {} for d in days}
+    ds = sorted(days)
+    for i in range(0, len(ds), DAY_CHUNK):
+        ch = ds[i:i + DAY_CHUNK]
+        for r in repo.query(f"SELECT item_key, day, market_value FROM price_daily WHERE market_id=? AND day IN "
+                            f"({','.join('?' * len(ch))}) AND market_value>0", (market_id, *ch)):
+            out[r["day"]][r["item_key"]] = r["market_value"]
+    return out
+
+
 def _day_pairs(repo, market_id: str, d0: int, dh: int, cache: dict) -> dict[str, tuple[int, int]]:
     k = (d0, dh)
+    days = cache.get("days")
+    if k not in cache and days is not None and d0 in days and dh in days:
+        a, b = days[d0], days[dh]
+        cache[k] = {key: (v0, b[key]) for key, v0 in a.items() if key in b}
     if k not in cache:
         rows = repo.query("""SELECT a.item_key, a.market_value v0, b.market_value vh FROM price_daily a
                              JOIN price_daily b ON b.market_id=a.market_id AND b.item_key=a.item_key AND b.day=?
@@ -197,8 +248,17 @@ def recorded(svc, market_id: str, horizon: int, cut: float) -> dict:
     cache: dict = {}
     groups: dict[tuple[str, str], tuple[list, list, list]] = defaultdict(lambda: ([], [], []))
     signals, dep_known, pending = [], 0, 0
-    for r in repo.query("SELECT * FROM deal_alert WHERE kind='buy_signal' AND market_id=? ORDER BY created_at DESC "
-                        "LIMIT 2000", (market_id,)):
+    alerts = repo.query("SELECT * FROM deal_alert WHERE kind='buy_signal' AND market_id=? ORDER BY created_at DESC "
+                        "LIMIT 2000", (market_id,))
+    # the daily values every signal needs, read per house in a few statements (perf, 2026-12: a query per signal
+    # and a two-day self-join per signal day): its item's newest value in (d0, d0 + horizon], and the house's values
+    # on d0 and d0 + horizon for the baseline. The same rows and the same numbers (_baseline's mean is an fsum).
+    due = [r for r in alerts if r["value"] and (now - r["created_at"]) / DAY_MS >= horizon]
+    later = _signal_values(repo, market_id, due, horizon) if BULK[0] else None
+    if later is not None:
+        cache["days"] = _house_days(repo, market_id, {d for r in due for d in (r["created_at"] // DAY_MS,
+                                                                                 r["created_at"] // DAY_MS + horizon)})
+    for r in alerts:
         entry = r["value"]
         if not entry:
             continue
@@ -206,8 +266,12 @@ def recorded(svc, market_id: str, horizon: int, cut: float) -> dict:
             pending += 1
             continue
         d0 = r["created_at"] // DAY_MS
-        h = repo.one("SELECT market_value v FROM price_daily WHERE market_id=? AND item_key=? AND day>? AND day<=? "
-                     "AND market_value>0 ORDER BY day DESC LIMIT 1", (market_id, r["item_key"], d0, d0 + horizon))
+        if later is not None:
+            v = _newest_in(later.get(r["item_key"]), d0, d0 + horizon)
+            h = {"v": v} if v is not None else None
+        else:
+            h = repo.one("SELECT market_value v FROM price_daily WHERE market_id=? AND item_key=? AND day>? AND day<=? "
+                         "AND market_value>0 ORDER BY day DESC LIMIT 1", (market_id, r["item_key"], d0, d0 + horizon))
         if not h:
             continue
         dep = deps.get(str(r["item_key"]).split("|")[0])

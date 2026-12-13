@@ -15,6 +15,9 @@ instant; a scope never writes and never outlives the loop that opened it.
 from __future__ import annotations
 
 import contextlib
+import time
+from array import array
+from bisect import bisect_right
 
 from ..models import exact_unit
 
@@ -27,6 +30,13 @@ _BATCH = _OUT_COLS.index("batch_id")
 PAIR_CHUNK = 400                  # (key, time) pairs per statement
 HISTORY_DAYS = 60                 # HistoryService.summary's window
 DEMAND_DAYS = 14                  # demand.estimate's default window
+# Observation times are read per key from the start of yesterday (UTC) on: that answers the newest observation at or
+# before any moment since then (history.median_observed_at asks for the end of the median's last day, which is
+# yesterday or today), and the 24 h snapshot count of an item seen today, without a statement per item.
+TIMES_FROM_DAYS = 1
+# The longest single bulk statement of a scope (execute + full fetch), in ms: no read transaction a scope opens may
+# pin the WAL for long (docs/audits/PERFORMANCE_FINDINGS.md §7). Kept per process for tools/bench_api.py.
+READ_MAX_MS = [0.0]
 
 
 def get(repo, market_id: str, item_key: str | None = None):
@@ -96,6 +106,9 @@ class HousePrefetch:
         self._batches: list | None = None
         self._batch_by_id: dict | None = None
         self._churn_batches: dict = {}
+        self._churn: dict = {}                     # (now, days) -> {key: units removed} (analysis._scan_churn)
+        self.times_from = (self.today - TIMES_FROM_DAYS) * DAY_MS
+        self._times: dict[str, array] = {}         # distinct observation times >= times_from, ascending
         self.add(keys)
 
     def add(self, keys) -> None:
@@ -119,16 +132,56 @@ class HousePrefetch:
         for i in range(0, len(keys), CHUNK):
             yield keys[i:i + CHUNK]
 
+    def _timed(self, cur, sql: str, params) -> list:
+        """One bulk statement, fetched whole (its read transaction ends here), timed for READ_MAX_MS."""
+        t = time.perf_counter()
+        rows = cur.execute(sql, params).fetchall()
+        ms = (time.perf_counter() - t) * 1000
+        if ms > READ_MAX_MS[0]:
+            READ_MAX_MS[0] = ms
+        return rows
+
     def _load_latest(self, todo: list[str]) -> None:
         c, m = self.repo.conn, self.market_id
+        cur = c.cursor()
+        cur.row_factory = None
+        times = self._times
+        # every distinct observation time since times_from, per key, in index order (covering index
+        # ix_obs_item_time): the newest observation at or before any moment since then, without a statement per item
         for ch in self._chunks(todo):
+            for k, t in self._timed(
+                    cur, f"SELECT item_key, observed_at FROM auction_observation WHERE market_id=? AND item_key IN "
+                         f"({','.join('?' * len(ch))}) AND observed_at>=? GROUP BY item_key, observed_at "
+                         f"ORDER BY item_key, observed_at", (m, *ch, self.times_from)):
+                a = times.get(k)
+                if a is None:
+                    a = times[k] = array("q")
+                a.append(t)
+        rest = []
+        for k in todo:
+            a = times.get(k)
+            i = bisect_right(a, self.now) if a is not None else 0
+            if a is not None and i:
+                self._latest[k], self._newest[k] = a[i - 1], a[-1]
+            else:
+                rest.append(k)                 # nothing since times_from at or before now: ask the index
+        for ch in self._chunks(rest):
             # one index probe per key, as latest_snapshot_time does (a GROUP BY would read every row)
-            for k, t, newest in c.execute(
-                    f"SELECT v.column1, (SELECT MAX(o.observed_at) FROM auction_observation o WHERE o.market_id=? "
+            for k, t, newest in self._timed(
+                    cur, f"SELECT v.column1, (SELECT MAX(o.observed_at) FROM auction_observation o WHERE o.market_id=? "
                     f"AND o.item_key=v.column1 AND o.observed_at<=?), (SELECT MAX(o.observed_at) FROM "
                     f"auction_observation o WHERE o.market_id=? AND o.item_key=v.column1) "
                     f"FROM (VALUES {','.join('(?)' for _ in ch)}) v", (m, self.now, m, *ch)):
                 self._latest[k], self._newest[k] = t, newest
+
+    def _times_upto(self, key: str, until: int):
+        """MAX(observed_at) <= until from the times read since times_from: the time, or None when the key has
+        nothing in [times_from, until] (it may have older observations: not answered here)."""
+        a = self._times.get(key)
+        if a is None:
+            return None
+        i = bisect_right(a, until)
+        return a[i - 1] if i else None
 
     def _ensure_latest(self, key: str) -> None:
         todo = self._todo("latest", key)
@@ -136,7 +189,7 @@ class HousePrefetch:
             self._load_latest(todo)
 
     def _load_rows(self, todo: list[str]) -> None:
-        pairs = [(k, self._latest[k]) for k in todo if self._latest.get(k) is not None]
+        pairs: list[tuple[str, int]] = [(k, t) for k in todo if (t := self._latest.get(k)) is not None]
         c, m = self.repo.conn, self.market_id
         for i in range(0, len(pairs), PAIR_CHUNK):
             ch = pairs[i:i + PAIR_CHUNK]
@@ -147,8 +200,8 @@ class HousePrefetch:
             cur = c.cursor()
             cur.row_factory = None                     # plain tuples: ~2x faster than sqlite3.Row -> dict (perf)
             rows = self._rows
-            for k, src, at, qty, unit, stack, n, conf, bid in cur.execute(
-                    f"""SELECT o.item_key, o.source, o.observed_at, o.quantity, o.unit_buyout, o.stack_buyout,
+            for k, src, at, qty, unit, stack, n, conf, bid in self._timed(
+                    cur, f"""SELECT o.item_key, o.source, o.observed_at, o.quantity, o.unit_buyout, o.stack_buyout,
                                o.listing_count, o.confidence, o.batch_id FROM (VALUES {vals}) v
                         CROSS JOIN auction_observation o ON o.market_id=? AND o.item_key=v.column1 AND o.observed_at=v.column2
                         ORDER BY o.item_key, o.obs_id""", (*flat, m)):
@@ -158,8 +211,24 @@ class HousePrefetch:
                 if got is None:
                     got = rows[k] = []
                 got.append((src, at, qty, exact_unit(unit, stack, qty), n, conf, bid))
-            for k, n in c.execute(
-                    f"""SELECT v.column1, (SELECT COUNT(DISTINCT o.observed_at) FROM auction_observation o
+        # the 24 h snapshot count: from the times read since times_from when (t - 24 h, t] lies inside them (an item
+        # seen today), else one correlated count per key as before
+        far = []
+        for k, t in pairs:
+            if t - DAY_MS + 1 >= self.times_from:
+                a = self._times.get(k)
+                n = (bisect_right(a, t) - bisect_right(a, t - DAY_MS)) if a is not None else 0
+                self._n24[k] = max(1, n)
+            else:
+                far.append((k, t))
+        cur = c.cursor()
+        cur.row_factory = None
+        for i in range(0, len(far), PAIR_CHUNK):
+            ch = far[i:i + PAIR_CHUNK]
+            vals = ",".join("(?,?)" for _ in ch)
+            flat = [x for p in ch for x in p]
+            for k, n in self._timed(
+                    cur, f"""SELECT v.column1, (SELECT COUNT(DISTINCT o.observed_at) FROM auction_observation o
                         WHERE o.market_id=? AND o.item_key=v.column1 AND o.observed_at>v.column2-? AND o.observed_at<=v.column2)
                         FROM (VALUES {vals}) v""", (m, DAY_MS, *flat)):
                 self._n24[k] = max(1, n or 0)
@@ -179,7 +248,41 @@ class HousePrefetch:
             return t                       # nothing of this item after `now`: the same for any later `until`
         if until < self.now and (t is None or t <= until):
             return t                       # the newest <= now is already <= until (or there is none at all)
+        if until >= self.times_from:
+            got = self._times_upto(key, until)
+            if got is not None:
+                return got                 # every observation since times_from was read: the newest <= until
         return NOT_COVERED
+
+    def latest_between(self, key: str, lo: int, hi: int):
+        """The newest observation in [lo, hi], None when there is none, or NOT_COVERED when lo is before the
+        times read (history.median_observed_at: the newest raw observation behind a median's last day)."""
+        self._ensure_latest(key)
+        if lo >= self.times_from:
+            got = self._times_upto(key, hi)
+            return got if got is not None and got >= lo else None
+        if hi <= self.now:
+            # an older window (a median whose last day is before yesterday): the newest observation <= now decides
+            # when it is before lo (nothing in the window) or inside it; else the times since times_from do
+            t = self._latest.get(key)
+            if t is None or t < lo:
+                return None
+            if t <= hi:
+                return t
+            if hi >= self.times_from:
+                got = self._times_upto(key, hi)
+                if got is not None:
+                    return got                 # >= times_from > lo
+        return NOT_COVERED
+
+    def rows_at(self, key: str, since: int, until: int):
+        """observations_at's rows as the stored tuples (_OUT_COLS, exact units), not copied: for callers that only
+        read them (history._snapshots, analysis._book_listings / current_listings). NOT_COVERED as observations_at."""
+        self._ensure_rows(key)
+        t = self._latest.get(key)
+        if t is None or since != t or until != t + 1:
+            return NOT_COVERED
+        return self._rows.get(key, ())
 
     def observations_at(self, key: str, since: int, until: int):
         """The rows of the newest observation (observations(since=t, until=t+1)), or NOT_COVERED."""
@@ -236,14 +339,26 @@ class HousePrefetch:
         """[(day, market_value, units_listed)] for summary()'s window, or NOT_COVERED."""
         if (day_from, day_to) != (self.today - HISTORY_DAYS, self.today):
             return NOT_COVERED
+        self._ensure_daily(key)
+        return self._daily.get(key, [])
+
+    def _ensure_daily(self, key: str) -> None:
         todo = self._todo("daily", key)
+        day_from, day_to = self.today - HISTORY_DAYS, self.today
         for ch in self._chunks(todo):
-            for r in self.repo.conn.execute(
-                    f"SELECT item_key, day, market_value, units_listed FROM price_daily WHERE market_id=? AND item_key IN "
+            for r in self._timed(
+                    self.repo.conn, f"SELECT item_key, day, market_value, units_listed FROM price_daily WHERE market_id=? AND item_key IN "
                     f"({','.join('?' * len(ch))}) AND day BETWEEN ? AND ? ORDER BY item_key, day",
                     (self.market_id, *ch, day_from, day_to)):
                 self._daily.setdefault(r[0], []).append((r[1], r[2], r[3]))
-        return self._daily.get(key, [])
+
+    def daily_priced(self, key: str, day_from: int, day_to: int):
+        """[(day, market_value, units_listed)] with market_value > 0 for day_from..day_to, by day (the per-item
+        queries of market/watch.item_slow_decline and item_break), or NOT_COVERED outside the 60 days read."""
+        if day_from < self.today - HISTORY_DAYS or day_to > self.today:
+            return NOT_COVERED
+        self._ensure_daily(key)
+        return [r for r in self._daily.get(key, ()) if day_from <= r[0] <= day_to and r[1] is not None and r[1] > 0]
 
     def external_daily(self, key: str, day_from: int, day_to: int):
         """[(day, last)] of auctionhouse.fyi for summary()'s window, or NOT_COVERED."""
@@ -251,8 +366,8 @@ class HousePrefetch:
             return NOT_COVERED
         todo = self._todo("ext", key)
         for ch in self._chunks(todo):
-            for r in self.repo.conn.execute(
-                    f"SELECT item_key, day, last FROM external_daily WHERE source='ahfyi' AND market_id=? AND item_key IN "
+            for r in self._timed(
+                    self.repo.conn, f"SELECT item_key, day, last FROM external_daily WHERE source='ahfyi' AND market_id=? AND item_key IN "
                     f"({','.join('?' * len(ch))}) AND day BETWEEN ? AND ? AND last IS NOT NULL",
                     (self.market_id, *ch, day_from, day_to)):
                 self._ext.setdefault(r[0], []).append((r[1], r[2]))
@@ -265,8 +380,8 @@ class HousePrefetch:
             return NOT_COVERED
         todo = self._todo("demand", key)
         for ch in self._chunks(todo):
-            for r in self.repo.conn.execute(
-                    f"SELECT item_key, day, source, {fields} FROM demand2_daily WHERE market_id=? AND item_key IN "
+            for r in self._timed(
+                    self.repo.conn, f"SELECT item_key, day, source, {fields} FROM demand2_daily WHERE market_id=? AND item_key IN "
                     f"({','.join('?' * len(ch))}) AND day BETWEEN ? AND ? ORDER BY item_key, day, source",
                     (self.market_id, *ch, day_from, day_to)):
                 d = dict(r)
@@ -288,6 +403,45 @@ class HousePrefetch:
         if k not in self._churn_batches:
             self._churn_batches[k] = self.repo.query(sql, params)
         return [dict(b) for b in self._churn_batches[k]]
+
+    def churn_removed(self, now: int, days: int, batches: list[dict], max_gap_ms: int) -> dict:
+        """analysis._scan_churn's units removed between consecutive full scans, for every key of the scope at once:
+        {key: units}. Read batch by batch through the batch index (ux_obs_batch_ref), one statement per scan, with
+        only two scans' (quantity, unit price) counts in memory at a time; the same rows the per-item query reads
+        (the item's rows observed between the first and the last scan, of those scans), the same integer sums."""
+        k = (now, days)
+        got = self._churn.get(k)
+        if got is not None:
+            return got
+        lo, hi = batches[0]["observed_at"], batches[-1]["observed_at"]
+        want = self.want
+        cur = self.repo.conn.cursor()
+        cur.row_factory = None
+        removed: dict[str, int] = {}
+        prev: dict | None = None
+        prev_at = None
+        for b in batches:
+            agg: dict[str, dict] = {}
+            for key, q, unit, n in self._timed(
+                    cur, "SELECT item_key, quantity, unit_buyout, listing_count FROM auction_observation "
+                         "WHERE batch_id=? AND market_id=? AND observed_at BETWEEN ? AND ?",
+                    (b["batch_id"], self.market_id, lo, hi)):
+                if key in want:
+                    d = agg.get(key)
+                    if d is None:
+                        d = agg[key] = {}
+                    pk = (q, unit)
+                    d[pk] = d.get(pk, 0) + (n or 1)
+            if prev is not None:
+                gap = b["observed_at"] - prev_at
+                if 0 < gap <= max_gap_ms:
+                    for key, before in prev.items():
+                        after = agg.get(key, {})
+                        removed[key] = removed.get(key, 0) + sum(max(0, n - after.get(pk, 0)) * pk[0]
+                                                                 for pk, n in before.items())
+            prev, prev_at = agg, b["observed_at"]
+        self._churn[k] = removed
+        return removed
 
 
 class _NotCovered:

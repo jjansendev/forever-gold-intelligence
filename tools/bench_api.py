@@ -26,6 +26,7 @@ import cProfile
 import json
 import os
 import pstats
+import re
 try:
     import resource                 # POSIX only: peak RSS is reported as unknown on Windows
 except ImportError:
@@ -117,6 +118,43 @@ def _fmt_rss(v: float | None) -> str:
     return "unknown (no resource module)" if v is None else f"{v:.0f} MB"
 
 
+_STMTS: list[int] = [0]
+_SHAPES: dict[str, list] = {}           # statement shape -> [count, first page]; filled only with --sql-top
+_SQL_TOP = [0]
+
+
+def _count_statements() -> None:
+    """Count every SQL statement the app's connections run (the repository's trace callback, which also sees cursor
+    executes): the 'stmts' column. With --sql-top, statements are also grouped by shape (numbers and strings
+    folded) to show which queries a page repeats."""
+    from goldintel.db import repository as _repo
+
+    orig = _repo._watch
+
+    def watch(repo) -> None:
+        orig(repo)
+        inner = getattr(repo, "_trace_cb", None)
+
+        def cb(sql: str) -> None:
+            _STMTS[0] += 1
+            if _SQL_TOP[0]:
+                shape = re.sub(r"\s+", " ", re.sub(r"'[^']*'|\b\d+\b", "?", sql))[:220]
+                e = _SHAPES.get(shape)
+                if e is None:
+                    _SHAPES[shape] = [1]
+                else:
+                    e[0] += 1
+            if inner is not None:
+                inner(sql)
+        try:
+            repo.conn.set_trace_callback(cb)
+        except Exception:  # noqa: BLE001
+            return
+        repo._trace_cb = cb
+
+    _repo._watch = watch
+
+
 def _time(app: App, path: str, query: dict, prof: cProfile.Profile | None) -> tuple[float, str]:
     """Wall-clock ms of one request (and its error, if any). CPU time is added to _CPU_MS (a loaded machine's wall
     time is noisy: the CPU column is the steadier one)."""
@@ -138,6 +176,69 @@ def _time(app: App, path: str, query: dict, prof: cProfile.Profile | None) -> tu
 
 _CPU_MS: list[float] = []
 
+CONTENTION_MARKET = "bench.contention"     # rows written under a market no page reads, deleted at the end
+CONTENTION_ROWS = 20_000                   # rows per write transaction (a Blizzard snapshot is 70k-170k rows)
+CONTENTION_KEEP = 5                        # each transaction also deletes the rows of the one this many before it
+CONTENTION_PAUSE_S = 0.5                   # between transactions
+
+
+def contention_writer(db: str) -> None:
+    """The second process of --contention: until SIGTERM, in one write transaction each (BEGIN IMMEDIATE ... COMMIT):
+    INSERT CONTENTION_ROWS rows into auction_observation and DELETE the rows written CONTENTION_KEEP transactions
+    before (as an import followed by retention pruning: the table stays the same size, the WAL keeps churning); then
+    a PASSIVE checkpoint, as SQLite's auto-checkpoint runs, whose result shows how many WAL frames the readers kept
+    it from copying back. The rows belong to a market no page reads, so no page's answer changes (foreign keys are
+    off on this connection). On SIGTERM it deletes its rows, checkpoints and prints one JSON line."""
+    import signal
+    import sqlite3
+    stop = [False]
+    signal.signal(signal.SIGTERM, lambda *_: stop.__setitem__(0, True))
+    c = sqlite3.connect(db, timeout=60, isolation_level=None)
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("PRAGMA synchronous=NORMAL")
+    c.execute("PRAGMA busy_timeout=60000")
+    c.execute("PRAGMA wal_autocheckpoint=0")          # checkpoints are run (and measured) below
+    txn_ms: list[float] = []
+    wait_ms: list[float] = []
+    pinned: list[int] = []
+    wal_max = 0
+    n = 0
+    t_start = time.time()
+    while not stop[0]:
+        rows = [(-1 - n, "blizzard_api", CONTENTION_MARKET, str(10_000 + i % 5000), 10_000 + i % 5000, None,
+                 f"b{n}:{i}", 1 + i % 20, 100 + i, None, None, "LONG", 1, 1_700_000_000_000 + n * 60_000, 0.9)
+                for i in range(CONTENTION_ROWS)]
+        t0 = time.perf_counter()
+        c.execute("BEGIN IMMEDIATE")
+        t1 = time.perf_counter()
+        c.executemany("""INSERT INTO auction_observation (batch_id, source, market_id, item_key, item_id, item_level,
+                 auction_ref, quantity, unit_buyout, stack_buyout, bid, time_left, listing_count, observed_at, confidence)
+                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", rows)
+        if n >= CONTENTION_KEEP:
+            c.execute("DELETE FROM auction_observation WHERE batch_id=?", (-1 - (n - CONTENTION_KEEP),))
+        c.execute("COMMIT")
+        t2 = time.perf_counter()
+        wait_ms.append((t1 - t0) * 1000)
+        txn_ms.append((t2 - t1) * 1000)
+        _busy, log, done = c.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+        pinned.append(max(0, (log or 0) - (done or 0)))
+        try:
+            wal_max = max(wal_max, os.path.getsize(db + "-wal"))
+        except OSError:
+            pass
+        n += 1
+        time.sleep(CONTENTION_PAUSE_S)
+    for b in range(max(0, n - CONTENTION_KEEP), n):
+        c.execute("DELETE FROM auction_observation WHERE batch_id=?", (-1 - b,))
+    c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    c.close()
+    q = lambda v, p: round(sorted(v)[min(len(v) - 1, int(p * len(v)))], 1) if v else None   # noqa: E731
+    print(json.dumps({"transactions": n, "rows_each": CONTENTION_ROWS, "seconds": round(time.time() - t_start, 1),
+                      "txn_ms_p50": q(txn_ms, 0.5), "txn_ms_max": q(txn_ms, 1.0),
+                      "lock_wait_ms_max": q(wait_ms, 1.0), "wal_mb_max": round(wal_max / 1e6, 1),
+                      "frames_not_checkpointed_p50": q(pinned, 0.5), "frames_not_checkpointed_max": q(pinned, 1.0)}),
+          flush=True)
+
 
 def main(argv: list[str] | None = None) -> list[dict]:
     ap = argparse.ArgumentParser()
@@ -154,9 +255,18 @@ def main(argv: list[str] | None = None) -> list[dict]:
     ap.add_argument("--prebuild", action="store_true",
                     help="run the pre-build the warmer runs after a scan (workers/prebuild.run) before the pages")
     ap.add_argument("--no-prebuilt", action="store_true", help="never read kept results: every cold page builds")
+    ap.add_argument("--sql-top", type=int, default=0,
+                    help="after each page, print its N most repeated statement shapes (cold run)")
+    ap.add_argument("--contention", action="store_true",
+                    help="while measuring, a second process repeatedly INSERTs batches into auction_observation "
+                         "inside write transactions (contention_writer); its transaction and checkpoint figures are printed")
+    ap.add_argument("--writer-only", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--at-latest", action="store_true",
                     help="run as if now were 30 min after the database's newest observation (an old copy behaves as live)")
     a = ap.parse_args(argv)
+    if a.writer_only:
+        contention_writer(a.db)
+        return []
     mode = "warm" if a.warm else a.mode
     _services.MEMO_ENABLED[0] = not a.no_memo
     if a.at_latest:
@@ -168,6 +278,14 @@ def main(argv: list[str] | None = None) -> list[dict]:
         real = time.time
         time.time = lambda: real() + offset            # type: ignore[assignment]
         print(f"clock moved {offset / 86400:+.1f} days", flush=True)
+    _count_statements()
+    _SQL_TOP[0] = a.sql_top
+    writer = None
+    if a.contention:
+        import subprocess
+        writer = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), a.db, "--writer-only"],
+                                  stdout=subprocess.PIPE, text=True)
+        time.sleep(2.0)                                  # let it start writing
     t0 = time.perf_counter()
     app = App(a.db)
     market = a.market or app.services().default_market() or "forever.us.pvp.horde"
@@ -186,7 +304,7 @@ def main(argv: list[str] | None = None) -> list[dict]:
         print(f"{pre['ms']:9d} ms  pre-build after a scan (cpu {pre['cpu_ms']} ms, rss {_fmt_rss(rss_mb())}): {rep}",
               flush=True)
     rows: list[dict] = []
-    print(f"{'cold ms':>9} {'cold cpu':>9} {'warm ms':>9} {'rss MB':>7}  page", flush=True)
+    print(f"{'cold ms':>9} {'cold cpu':>9} {'warm ms':>9} {'stmts':>7} {'rss MB':>7}  page", flush=True)
     for page in PAGES:
         if a.only and not any(o in page for o in a.only):
             continue
@@ -194,13 +312,20 @@ def main(argv: list[str] | None = None) -> list[dict]:
         cold: list[float] = []
         warm: list[float] = []
         cold_cpu: list[float] = []
+        stmts: list[int] = []
         err = ""
         for i in range(max(1, a.repeat) if mode in ("both", "cold") else 0):
             make_cold(app)
             prof = cProfile.Profile() if a.profile == page and i == 0 else None
+            _SHAPES.clear()
+            s0 = _STMTS[0]
             ms, err = _time(app, path, query, prof)
+            stmts.append(_STMTS[0] - s0)
             cold.append(ms)
             cold_cpu.append(_CPU_MS[-1])
+            if a.sql_top and i == 0:
+                for shape, (n,) in sorted(_SHAPES.items(), key=lambda kv: -kv[1][0])[:a.sql_top]:
+                    print(f"      {n:7d}  {shape}", flush=True)
             if prof:
                 pstats.Stats(prof).sort_stats("cumulative").print_stats(30)
         if mode == "warm":
@@ -214,18 +339,38 @@ def main(argv: list[str] | None = None) -> list[dict]:
         row = {"page": page, "cold_ms": round(statistics.median(cold)) if cold else None,
                "warm_ms": round(statistics.median(warm)) if warm else None,
                "cold_cpu_ms": round(statistics.median(cold_cpu)) if cold_cpu else None,
+               "statements": round(statistics.median(stmts)) if stmts else None,
                "rss_mb": _round(rss_mb()), "error": err}
         rows.append(row)
         fmt = lambda v: f"{v:9.0f}" if v is not None else f"{'-':>9}"   # noqa: E731
-        print(f"{fmt(row['cold_ms'])} {fmt(row['cold_cpu_ms'])} {fmt(row['warm_ms'])} {row['rss_mb']:7d}  {page}  {err}",
+        st = f"{row['statements']:7d}" if row["statements"] is not None else f"{'-':>7}"
+        print(f"{fmt(row['cold_ms'])} {fmt(row['cold_cpu_ms'])} {fmt(row['warm_ms'])} {st} {row['rss_mb']:7d}  {page}  {err}",
               flush=True)
     key = "cold_ms" if mode != "warm" else "warm_ms"
     print(f"\ntotal {key} {sum(r[key] or 0 for r in rows) / 1000:.1f}s; peak RSS {_fmt_rss(rss_mb())}; slowest: " +
           ", ".join(f"{r['page']} {r[key]}ms" for r in sorted(rows, key=lambda r: -(r[key] or 0))[:6]))
+    try:                                               # the longest single statement of a per-house bulk read
+        from goldintel.market import prefetch as _pf
+        longest = round(_pf.READ_MAX_MS[0], 1)
+        print(f"longest single per-house bulk read: {longest} ms", flush=True)
+    except (ImportError, AttributeError):
+        longest = None
+    contention = None
+    if writer is not None:
+        writer.terminate()
+        try:
+            out, _ = writer.communicate(timeout=300)     # it deletes its rows first
+            contention = json.loads(out.strip().splitlines()[-1]) if out.strip() else None
+        except Exception as e:  # noqa: BLE001
+            writer.kill()
+            contention = {"error": str(e)}
+        print(f"contention writer: {contention}", flush=True)
     if a.json:
         Path(a.json).write_text(json.dumps({"db": a.db, "market": market, "repeat": a.repeat, "mode": mode,
                                             "peak_rss_mb": _round(rss_mb()), "prebuild": pre,
-                                            "kept_served": dict(_prebuilt.SERVED), "pages": rows}, indent=1))
+                                            "kept_served": dict(_prebuilt.SERVED), "contention": contention,
+                                            "longest_bulk_read_ms": longest,
+                                            "pages": rows}, indent=1))
     return rows
 
 

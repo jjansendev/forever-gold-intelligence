@@ -12,7 +12,6 @@ import logging
 import os
 import re
 import threading
-import time
 
 from .. import atomicfile
 from ..sources.hub import DEFAULT_REPO
@@ -527,7 +526,6 @@ def safe_update(db_path: str, target: str | None, *, auto: bool = False, selftes
         if _git("status", "--porcelain", "--untracked-files=no"):
             raise RuntimeError("files in your Gold Intel folder were changed by hand; undo those changes (or ask for help), then update again")
         _step("backing_up")
-        from .. import backup
         b = (make_backup or _pre_update_backup)(db_path, "pre-update")
         if b.get("state") != "ok":
             why = b.get("detail") or b.get("reason") or b.get("state")

@@ -154,6 +154,14 @@ class FarmingMixin(ServicesPart):
     # ── farming ─────────────────────────────────────────────────────────────
     @shared
     def farming(self, market_id: str) -> dict:
+        # every looted item's price from one per-house scope (market/prefetch.py): a few bulk reads, not ~10 per item
+        from ..market.prefetch import scope as _prefetch
+        looted = [str(r["item_id"]) for r in self.repo.query("SELECT DISTINCT item_id FROM farming_session_item")
+                  if r["item_id"] is not None]
+        with _prefetch(self.repo, market_id, looted, self.clock()):
+            return self._farming(market_id)
+
+    def _farming(self, market_id: str) -> dict:
         cur = CurrentMarketProvider(self.h, market_id, self.clock(), selling=True)
         sessions = []
         for s in self.repo.query("SELECT session_id FROM farming_session WHERE ended_at IS NOT NULL ORDER BY started_at DESC LIMIT 200"):

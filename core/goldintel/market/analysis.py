@@ -89,7 +89,18 @@ class ItemAnalysis:
         return d
 
 
+def _scope_rows(repo, market_id: str, item_key: str, at: int):
+    """The stored row tuples of the item's observation at `at` from an open prefetch scope, or NOT_COVERED."""
+    from .prefetch import NOT_COVERED, get
+    pf = get(repo, market_id, item_key)
+    return pf.rows_at(item_key, at, at + 1) if pf is not None else NOT_COVERED
+
+
 def current_listings(repo: SQLiteRepository, market_id: str, item_key: str, at: int) -> list[Listing]:
+    from .prefetch import NOT_COVERED
+    got = _scope_rows(repo, market_id, item_key, at)
+    if got is not NOT_COVERED:                 # (source, observed_at, quantity, unit, listing_count, confidence, batch)
+        return [Listing(r[3], r[2], r[4]) for r in got if r[3]]
     return [Listing(r["unit_buyout"], r["quantity"], r["listing_count"])
             for r in repo.observations(market_id, item_key, at, at + 1) if r["unit_buyout"]]
 
@@ -231,6 +242,7 @@ def estimate_demand(repo: SQLiteRepository, market_id: str, item_key: str, now: 
 
 
 MAX_SCAN_GAP_MS = 48 * 3_600_000
+CHURN_IN_BULK = [True]        # inside a prefetch scope: every item's churn from one read per scan (tests compare both)
 
 
 def _scan_churn(repo: SQLiteRepository, market_id: str, item_key: str, now: int, days: int) -> dict | None:
@@ -247,20 +259,29 @@ def _scan_churn(repo: SQLiteRepository, market_id: str, item_key: str, now: int,
                else repo.query(sql, (market_id, now - days * DAY_MS, now)))
     if len(batches) < 2:
         return None
-    rows = repo.query(
-        """SELECT batch_id, quantity, unit_buyout, listing_count FROM auction_observation
-           WHERE market_id=? AND item_key=? AND observed_at BETWEEN ? AND ?""",
-        (market_id, item_key, batches[0]["observed_at"], batches[-1]["observed_at"]))
-    by_batch: dict[int, dict[tuple, int]] = defaultdict(lambda: defaultdict(int))
-    for r in rows:
-        by_batch[r["batch_id"]][(r["quantity"], r["unit_buyout"])] += r["listing_count"] or 1
-    removed, span, pairs = 0, 0, 0
+    by_batch: dict[int, dict[tuple, int]] | None
+    if pf is not None and CHURN_IN_BULK[0]:
+        # every key of the scope from one read per scan (prefetch.churn_removed): no statement per item
+        removed = pf.churn_removed(now, days, batches, MAX_SCAN_GAP_MS).get(item_key, 0)
+        by_batch = None
+    else:
+        rows = repo.query(
+            """SELECT batch_id, quantity, unit_buyout, listing_count FROM auction_observation
+               WHERE market_id=? AND item_key=? AND observed_at BETWEEN ? AND ?""",
+            (market_id, item_key, batches[0]["observed_at"], batches[-1]["observed_at"]))
+        by_batch = defaultdict(lambda: defaultdict(int))
+        for r in rows:
+            by_batch[r["batch_id"]][(r["quantity"], r["unit_buyout"])] += r["listing_count"] or 1
+        removed = 0
+    span, pairs = 0, 0
     for a, b in zip(batches, batches[1:]):
         gap = b["observed_at"] - a["observed_at"]
         if gap <= 0 or gap > MAX_SCAN_GAP_MS:
             continue
-        before, after = by_batch.get(a["batch_id"], {}), by_batch.get(b["batch_id"], {})
-        removed += sum(max(0, n - after.get(k, 0)) * k[0] for k, n in before.items())
+        if by_batch is not None:
+            before: dict[tuple, int] = by_batch.get(a["batch_id"], {})
+            after: dict[tuple, int] = by_batch.get(b["batch_id"], {})
+            removed += sum(max(0, n - after.get(k, 0)) * k[0] for k, n in before.items())
         span += gap
         pairs += 1
     if not pairs or span < 0.04 * DAY_MS:
@@ -567,9 +588,14 @@ def _book_listings(repo: SQLiteRepository, market_id: str, item_key: str, at: in
     k = (at, source)
     if entry is not None and entry.book is not None and entry.book[0] == k:
         return entry.book[1]
-    ls = [Listing(r["unit_buyout"], r["quantity"], r["listing_count"])
-          for r in repo.observations(market_id, item_key, at, at + 1)
-          if r["unit_buyout"] and (source is None or r["source"] == source)]
+    from .prefetch import NOT_COVERED
+    got = _scope_rows(repo, market_id, item_key, at)
+    if got is not NOT_COVERED:
+        ls = [Listing(r[3], r[2], r[4]) for r in got if r[3] and (source is None or r[0] == source)]
+    else:
+        ls = [Listing(r["unit_buyout"], r["quantity"], r["listing_count"])
+              for r in repo.observations(market_id, item_key, at, at + 1)
+              if r["unit_buyout"] and (source is None or r["source"] == source)]
     if entry is not None:
         entry.book = (k, ls)
     return ls

@@ -312,3 +312,130 @@ change, an hour, or a live window crossed (served after a status-key change); on
 Best actions and the layered board share `build_id` whichever is asked first, after new data and after `fresh=1`;
 Best actions and the layered board on the kept build equal a fresh layered build; the plain board unchanged; the
 warmer pre-builds after new data and not again.
+
+## 7. Perf pass 3, 2026-12-12: whole-house reads per house
+
+**The production report.** On a personal database of 8.4 GB whose WAL reached 3 GB while Blizzard snapshots were
+imported every few minutes, each per-item query took 2-9 s instead of milliseconds, so a Trading Desk build that runs
+thousands of them took tens of minutes to hours. **Not reproduced here**: the copy fits in this machine's page cache,
+so the same queries stay sub-millisecond (§7.4). What was measured is how many statements a build issues and how long
+a reader holds a snapshot; the change cuts the first by 7-28x per page.
+
+### 7.1 Where the repeated queries came from (measured with `tools/bench_api.py --sql-top`, house-113, before)
+
+| Query (as logged) | Source | Per cold build |
+|---|---|---|
+| `SELECT MAX(observed_at) FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at<=?` | `market/history.median_observed_at` (the newest raw observation behind a median's last day: `until` is the end of that day, which the scope's "latest <= now" did not answer) | 5,637 (Overview), 5,720 (fresh board), 1,595 (Crafting) |
+| `SELECT day, market_value FROM price_daily WHERE market_id=? AND item_key=? ... market_value>0` | `market/watch.item_slow_decline` in the Flipping loop | 1,072 |
+| `SELECT batch_id, quantity, unit_buyout, listing_count FROM auction_observation WHERE market_id=? AND item_key=? AND observed_at BETWEEN ? AND ?` (the one in the user's log) | `market/analysis._scan_churn`, per item whose sales estimate is missing, on a house with 2+ complete non-Blizzard full scans (your addon scans, the Neutral house) | 0 on this copy (no such scans); one per item on the user's database |
+| `SELECT item_key, MAX(u) u FROM (... price_daily ... UNION ALL ... external_daily ...)` | `services/flips.flips` (`busiest`: the keys to scan) | 1 per Flipping build, 0.48 s read on 127k keys |
+| `SELECT a.item_key, a.market_value v0, b.market_value vh FROM price_daily a JOIN price_daily b ...` | `flipping/scorecard._day_pairs` via `recorded()` (plus one `price_daily` query per recorded buy signal) | one per signal day (0 here: no recorded signals) |
+| `SELECT o.observed_at, o.auction_ref, ... b.scope FROM auction_observation o JOIN ingest_batch b ...` | `services/items.cleared`, per candidate in `vendor_flips` | one per candidate (0 here: no vendor prices) |
+| `SELECT p.item_key ... WHERE p.day=(SELECT MAX(day) ... correlated)` | `services/items.search_items` (the movers) | 1, 0.66 s |
+
+The wall time of a cold build on this copy is **Python work, not SQL** (profile of a cold Flipping build after the
+change: item analyses 3.7 s, of which live price and snapshot statistics 1.5 s, demand estimate 1.2 s, 60-day summary
+0.5 s; impact calibration 1.0 s; scorecard replay 0.7 s; SQL about 1.2 s in all).
+
+### 7.2 Change (no number changed)
+
+* `market/prefetch.py` (the per-house scope every whole-house loop already opened): per key it now reads every
+  distinct observation time since the start of yesterday (one `GROUP BY item_key, observed_at` per 500 keys on the
+  covering index `ix_obs_item_time`) and answers from it the newest observation at or before any moment since then
+  (`latest_snapshot_time` for any `until`, `latest_between` for `median_observed_at`, also for an older median day
+  when the newest observation decides) and the 24 h snapshot count of an item seen today; the old per-key probes run
+  only for keys with nothing in that window. `rows_at` hands the newest snapshot's rows to `history._snapshots`,
+  `analysis._book_listings` and `current_listings` as stored tuples (no dict per row). `daily_priced` serves
+  `watch.item_slow_decline` / `item_break` from the 60 days already read. `churn_removed` computes
+  `_scan_churn` for every key of the scope from one read per full scan through `ux_obs_batch_ref`, keeping two
+  scans' (quantity, price) counts in memory at a time. Every bulk statement is fetched whole and timed
+  (`prefetch.READ_MAX_MS`).
+* Scopes added where a whole-house loop ran without one: `services/farming.farming` (looted items),
+  `services/flips.vendor_flips` (now two passes: analyses in a scope, then `cleared_many`, 16 items per statement),
+  `flipping/engine.check_alerts` (one scope per house of the active alerts).
+* `services/flips.busiest_keys`: the UNION statement's answer from `price_daily` 6 days per statement plus one
+  `external_daily` statement, merged in Python (same order: MAX ignores NULL, NULL last, ties by key).
+* `services/items.search_items`: each item's newest daily row from one grouped pass on the primary-key index
+  (0.66 s -> 0.21 s), the same rows and total order.
+* `market/demand.rates_market`: the house scan read 50,000 rows per statement along the primary key, each page
+  ending at a whole item and fetched whole, so no read stays open while the rates are computed.
+* `flipping/scorecard.recorded`: the signals' later values in one statement per 500 items and the house's values on
+  the signal days 8 days per statement; `_baseline`'s mean is an `fsum`, so the row order does not matter.
+* The context is built per call (a scope lives for one loop and reads the data as it is then); nothing new is
+  memoised across calls, so a build after new data never sees old rows.
+
+### 7.3 Measured (cold, no kept results: `python3 tools/bench_api.py <copy> --at-latest --mode cold --no-prebuilt --repeat 3`)
+
+Copy of `/tmp/econ/econ.db` (`market.provisional=0`), Python 3.13, 2 CPUs, load 0.3-1.3. *Before* = HEAD `7bc332f`
+exported with `git archive` and run with the same `bench_api.py`. ms (median of 3) / SQL statements of one cold build.
+
+| Page (house-113, 5,947 keys) | before | after | before, contention | after, contention |
+|---|---|---|---|---|
+| `/api/overview` | 8,839 / 6,997 | 7,848 / 317 | 8,744 / 7,018 | 8,006 / 338 |
+| `/api/flips&strategy=balanced` | 7,629 / 6,931 | 7,187 / 251 | 7,568 / 6,952 | 7,478 / 271 |
+| `/api/crafting` | 2,475 / 1,737 | 2,196 / 142 | 2,328 / 1,742 | 2,248 / 148 |
+| `/api/crafting/catalog` | 2,676 / 1,912 | 2,433 / 170 | 2,659 / 1,921 | 2,449 / 178 |
+| `/api/items?q=` (search) | 1,073 / 117 | 419 / 16 | 1,025 / 117 | 416 / 16 |
+| `/api/opportunities&fresh=1` (board build) | 9,135 / 7,277 | 8,686 / 597 | 8,918 / 7,307 | 8,795 / 627 |
+| `/api/cross-ah` (no Neutral data here) | 0 / 8 | 0 / 8 | 0 / 8 | 0 / 8 |
+| `/api/farming`, `/api/vendor-flips`, `/api/alerts` (no addon data) | 0 / 17, 8, 1 | 0 / 18, 8, 1 | | |
+
+House-116 (5.5k keys, repeat 1): Overview 3,682 ms / 4,402 -> 3,622 / 546; Flipping 3,279 / 4,335 -> 3,142 / 481;
+search 254 / 120 -> 165 / 19. All 50 pages once (house-113): 64.5 s -> 61.9 s; the signal pages also read less
+(gaps 932 -> 43 statements, shortage 610 -> 37, flow 326 -> 27, demand jumps 230 -> 30). Not changed: `/api/events/3/plan`
+(5,818 statements) and `/api/disenchant` (777), outside this pass.
+
+**Contention setup** (`--contention`): a second process repeats, until stopped, BEGIN IMMEDIATE; INSERT 20,000 rows
+into `auction_observation`; DELETE the rows it wrote five transactions earlier; COMMIT; PASSIVE checkpoint; 0.5 s
+pause (the rows belong to a market no page reads, so no answer changes; it deletes them at the end). Before: 152
+transactions in 98 s, 116 ms each (p50), WAL up to 94 MB, frames left behind by a checkpoint p50 0 / max 4,522;
+after: 143 in 92 s, 116 ms, WAL up to 83 MB, p50 0 / max 2,410. With the copy in the page cache, the pages' times
+moved by under 5% under this load, before and after.
+
+**Read transactions.** A monitor process wrote one row every 20 ms and ran a PASSIVE checkpoint, timing how long
+some reader kept frames from being copied back, while Overview, Flipping, Crafting, search and a board build ran
+cold: before, the longest pinned span was **1,795 ms** (then 1,597, 1,552; pinned 60% of the time); after, **636 ms**
+(596, 556; 45%). The longest single statement of a per-house bulk read was **158 ms** (house-113; 42 ms on
+house-116). The before spans are consistent with the house's demand scan being read row by row while the rates were computed
+(0.57 s of SQL plus the Python work per row; now paged) and the 0.5-0.7 s `busiest` and search statements (now split
+or rewritten); which reader the remaining ~0.6 s spans belong to was not isolated.
+
+**Memory** (`ru_maxrss`): peak 601 MB before -> 457 MB after for the pages above (house-113, 3 rounds); all 50 pages
+556 -> 557 MB; house-116 258 -> 259 MB. Under 1 GB. The new per-scope data is the observation times since yesterday
+(an `array('q')` per key: 66k times for house-113) and, for scan churn, two scans' counts at a time.
+
+### 7.4 Targets
+
+* Statements: **met**, 12-28x fewer on the whole-house pages (Overview 22x, Flipping 28x, board build 12x, Crafting
+  12x, search 7x).
+* Cold Overview under 3 s on this copy without kept results: **not met** (7.8 s). The remaining time is Python work
+  per item (§7.1); reaching 3 s needs the per-item analysis itself (snapshot statistics, demand estimate, summary)
+  vectorised per house, the impact calibration and scorecard replay kept per data version, or fewer items analysed.
+  The pre-build of perf pass 2 (§6) still serves the first visit after new data from kept results (~30 ms).
+* Whether the statement cut removes the production slowdown is **not measured**: it needs the user's 8.4 GB
+  database with a 3 GB WAL on its own disk. Each statement removed was one random index walk on that disk.
+
+### 7.5 Indexes: none added
+
+* `ix_obs_item_time (market_id, item_key, observed_at)` (183 MB here) covers the observation-time read;
+  `ux_obs_batch_ref (batch_id, auction_ref)` (97 MB) already serves "the rows of one scan" for the churn read, so an
+  index on `(market_id, batch_id)` would add nothing (a batch belongs to one house). It would cost about 25-30 bytes
+  per listing (~100 MB here, ~1 GB at 8.4 GB) and one more B-tree insert per listing on every import, the step that
+  is already the bottleneck.
+* A covering index for the snapshot rows (the newest snapshot's listings) would copy most of `auction_observation`
+  (380 MB here): not justified.
+* Open question, not measured: `demand2_daily`'s 7-day scan reads every retained day of the house along its primary
+  key; an index on `(market_id, day)` would shorten it but needs a sort by item and adds a write per demand row.
+
+### 7.6 Guards
+
+`core/tests/test_house_context_equivalence.py`: Flipping (two modes), Crafting, Neutral ⇄ Faction (two), item search
+(two), Farming, vendor flips, price alerts and the scorecard's recorded signals on the synthetic sample (extended with
+an item last seen yesterday, one last seen days ago, a future observation, addon full scans with listings gone, price
+alerts on both houses, recorded buy signals, vendor prices) are deeply equal with the per-house context on and off;
+every new scope answer equals the query it replaces (latest at 11 moments, newest in 7 windows, 24 h count, priced
+daily rows); scan churn per scan == per item on both houses; `cleared_many` == `cleared`; `busiest_keys` == the UNION
+statement (with NULL quantities, variants, future days, every limit); paged `rates_market` == the row reference at
+page sizes 1, 3, 7, 50,000; a whole-house build issues no per-item `auction_observation` query beyond the keys outside
+the window, and never the per-item churn query. Real data: the JSON of 17 pages x 2 houses hashed the same before
+and after (frozen clock).
