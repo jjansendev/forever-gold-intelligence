@@ -48,17 +48,13 @@ end
 local function step() return 1 end          -- undercut by 1 copper
 local function silver(p) return math.max(1, math.floor(p)) end
 
--- Seconds since this item's price was last read at this house (a search, or a full scan this visit).
+-- Seconds since this item's price was last read at this house (a search this visit).
 function ns.priceAge(itemID)
   local best
   local r = A.results[itemID]
   if r and r.t then best = ns.now() - r.t end
   local b = A.browseAt and A.browseAt[itemID]
   if b and (not best or ns.now() - b < best) then best = ns.now() - b end
-  if A.fullAt then
-    local a = ns.now() - A.fullAt
-    if not best or a < best then best = a end
-  end
   return best
 end
 

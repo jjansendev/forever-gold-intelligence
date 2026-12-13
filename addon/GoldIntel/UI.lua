@@ -188,9 +188,8 @@ P[1] = {
 
     local c = ns.char() or {}
     local ls = lastScan()
-    local cd = ns.scanCooldown()
     p.tile.scan:Set(ls and ns.ago(ns.now() - (ls.tEnd or ls.t)) or "never",
-      cd > 0 and string.format("next in %dm %ds", math.floor(cd / 60), cd % 60) or "full scan available")
+      ns.hasAuctionator and ns.hasAuctionator() and "full scans: Auctionator" or "full scans: install Auctionator")
     local sold, net = 0, 0
     for _, s in ipairs(c.sales or {}) do
       if ns.now() - (s.t or 0) < 7 * 86400 then sold, net = sold + 1, net + (s.net or 0) end
@@ -423,16 +422,11 @@ P[2] = {
     p.state = ui.text(p, "small", C.muted)
     p.state:SetPoint("TOPLEFT", 0, -20)
     p.state:SetPoint("RIGHT", 0, 0)
-    p.bar = ui.progress(p, W - 20, 6)
-    p.bar:SetPoint("TOPLEFT", 0, -42)
-    -- Start full scan and Quick scan are on the window's action bar
-    p.auto = ui.button(p, "", 150, 22, "ghost")
-    p.auto:SetPoint("TOPLEFT", -6, -54)
-    p.auto:SetScript("OnClick", function() GoldIntelDB.settings.autoScan = not GoldIntelDB.settings.autoScan; ns.emit("SCAN") end)
+    -- Quick scan is on the window's action bar; full scans are Auctionator's
     p.title = ui.text(p, "small", C.muted)
     p.title:SetPoint("TOPLEFT", 0, -86)
     p.title:SetText("STORED SCANS (sent to the app on your next save)")
-    p.list = ui.list(p, 22, { empty = "No scans stored. Open the Auction House to scan." })
+    p.list = ui.list(p, 22, { empty = "No searches stored. Your searches at the Auction House are kept here for the app." })
     p.list:SetPoint("TOPLEFT", 0, -102)
     p.list:SetPoint("BOTTOMRIGHT", 0, 0)
   end,
@@ -445,10 +439,7 @@ P[2] = {
     else
       p.house:SetText(ui.hex(C.muted) .. "Auction House closed|r")
     end
-    local busy = s.state == "requesting" or s.state == "receiving"
-    p.state:SetText(ns.scanStatus())
-    p.bar:SetProgress(busy and (s.total or 0) > 0 and (s.progress or 0) / s.total or (s.state == "complete" and 1 or 0))
-    p.auto:SetText("Scan reminder: " .. (GoldIntelDB.settings.autoScan and (ui.hex(C.good) .. "on|r") or (ui.hex(C.muted) .. "off|r")))
+    p.state:SetText(ns.scanSourceText())
     local rows = {}
     local scans = GoldIntelDB.scans or {}
     for i = #scans, 1, -1 do

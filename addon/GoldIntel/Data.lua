@@ -13,6 +13,7 @@ D.SIGNALS = SIGNALS
 
 local DEFAULTS = {
   tooltip = true, tooltipDemand = true, tooltipNeutral = true, tooltipCraft = true, tooltipVendor = true,
+  tooltipNet = true, tooltipAuctionator = true,
   sellJunk = true, neutralReminder = true, neutralStaleHours = 6, undercutWarning = true,
   tooltipVerdict = true, tooltipBuyNow = true, tooltipDisenchant = true, tooltipDrops = true, undercut1c = false, buyConfirmPct = 10,
   sniperPct = 40, sniperRoi = 20, sniperMinProfit = 2000, sniperSound = true,
@@ -48,7 +49,7 @@ local ROW_NUM = { id = true, b = true, u = true, s = true, p = true, c = true, q
                   cf = true, ag = true, ob = true, pv = true, th = true, rs = true, q0 = true }
 local ROW_STR = { n = true, v = true, src = true, from = true, to = true, fl = true, vd = true, k = true, at = true, w = true }
 local MARKET_ROWS = { "deals", "cross", "vendorFlips", "toVendor", "shopping" }
-local TOP_TABLES = { "recipes", "receipt", "cartDone", "cartFit", "fees", "post", "cb", "xs", "snipe", "route", "de", "drops", "addon" }
+local TOP_TABLES = { "recipes", "receipt", "cartDone", "cartFit", "fees", "post", "cb", "xs", "snipe", "route", "de", "drops", "addon", "dep" }
 
 function D.sanitize(data)
   local bad, first = 0, nil
@@ -541,6 +542,58 @@ function D.cutRate(kind)
 end
 -- "15%" for the house kind, for labels
 function D.cutLabel(kind) return string.format("%d%%", math.floor(D.cutRate(kind) * 100 + 0.5)) end
+
+-- The deposit of one posting of `qty` here, and how it is known: (copper, hours, "quote" | "estimate") or
+-- (nil, nil, why). The deposit is refunded when the auction sells and lost when it expires.
+--   1. "quote": what the game quoted or charged you for this item, quantity and kind of house (Deposits.lua), the
+--      longest listing length you have one for (the costliest risk);
+--   2. "estimate": the reported formula (rate x vendor price x units, x5 at the neutral house, at least 1c), ONLY
+--      for a kind of house and listing length where the app found it fits YOUR learned deposits (GoldIntelData.dep:
+--      market/deposit_estimate.py), with the vendor price your client reports;
+--   3. otherwise nil: "unverified" (a vendor price is known but the formula is not confirmed) or "no vendor price".
+function D.depositFor(itemID, kind, qty)
+  qty = (type(qty) == "number" and qty > 0) and qty or 1
+  local saved = GoldIntelDB.deposits
+  if type(saved) == "table" then
+    for code = 3, 1, -1 do
+      local v = saved[string.format("%d:%d:%d:%s", itemID, qty, code, kind)]
+      local d = type(v) == "string" and tonumber(string.match(v, "^(%d+),"))
+      if d then return d, ns.durationHours and (ns.durationHours(code)) or nil, "quote" end
+    end
+  end
+  local cat = GoldIntelDB.items and GoldIntelDB.items[itemID]
+  local vendor = type(cat) == "table" and tonumber(cat.sell) or nil
+  if not vendor or vendor <= 0 then return nil, nil, "no vendor price" end
+  local dep = D.ok() and type(GoldIntelData.dep) == "table" and GoldIntelData.dep or nil
+  local ht = kind == "neutral" and "neutral" or "faction"
+  local fits = dep and type(dep.fit) == "table" and dep.fit[ht]
+  if type(fits) == "table" and type(dep.r) == "table" then
+    local h = 0
+    for _, x in ipairs(fits) do if type(x) == "number" and x > h then h = x end end
+    local rate = h > 0 and tonumber(dep.r[tostring(h)] or dep.r[h]) or nil
+    if rate and rate > 0 and rate < 10 then
+      local raw = rate * vendor * qty * (ht == "neutral" and (tonumber(dep.nx) or 5) or 1)
+      return math.max(tonumber(dep.min) or 1, math.ceil(raw - 1e-9)), h, "estimate"
+    end
+  end
+  return nil, nil, "unverified"
+end
+
+-- Auctionator's last scanned price for an item (its public API, Auctionator.API.v1), for items the app's file has
+-- no price for: (copper, age in days or nil) or nil. Feature-detected and pcall-guarded: an Auctionator without
+-- that API (or none at all) gives nil, never an error. NOT verified on the Forever client.
+function D.auctionator(itemID)
+  local api = type(Auctionator) == "table" and type(Auctionator.API) == "table" and Auctionator.API.v1 or nil
+  if type(api) ~= "table" or type(api.GetAuctionPriceByItemID) ~= "function" then return nil end
+  local ok, p = pcall(api.GetAuctionPriceByItemID, ns.ADDON or "GoldIntel", itemID)
+  if not ok or type(p) ~= "number" or (ns.isSecret and ns.isSecret(p)) or p <= 0 then return nil end
+  local age
+  if type(api.GetAuctionAgeByItemID) == "function" then
+    local ok2, a = pcall(api.GetAuctionAgeByItemID, ns.ADDON or "GoldIntel", itemID)
+    if ok2 and type(a) == "number" and a >= 0 and not (ns.isSecret and ns.isSecret(a)) then age = a end
+  end
+  return math.floor(p), age
+end
 function D.disenchant(itemID, kind)
   local bs = bands()
   if not bs then return nil end

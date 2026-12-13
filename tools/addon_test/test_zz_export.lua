@@ -11,14 +11,7 @@ function T.full_session_export(ns)
   MOCK.items[2589] = { name = "Linen Cloth", sell = 13, quality = 1 }
   MOCK.items[2772] = { name = "Iron Ore", sell = 50, quality = 1 }
   ns.catalogItem(2589); ns.catalogItem(2772)
-  -- full scan with own + others' listings
-  MOCK.replicate = {
-    { itemID = 2589, name = "Linen Cloth", count = 20, buyout = 2000, owner = "Rival" },
-    { itemID = 2589, name = "Linen Cloth", count = 5, buyout = 600, owner = "Tester" },
-  }
-  GoldIntelDB.settings.autoScan = false
   fire("AUCTION_HOUSE_SHOW")
-  press(ns.startScan); fire("REPLICATE_ITEM_LIST_UPDATE"); advance(3)
   -- searches (commodity + item) then close: partial scan
   MOCK.commodity[2772] = { { unitPrice = 95, quantity = 10 }, { unitPrice = 100.5, quantity = 3 } }
   fire("COMMODITY_SEARCH_RESULTS_UPDATED", 2772)

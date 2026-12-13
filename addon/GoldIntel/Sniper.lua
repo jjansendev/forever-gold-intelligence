@@ -229,11 +229,6 @@ end
 -- one press: a new round (browse query)
 function ns.sniperRound()
   if not ns.scan.ahOpen or not ns.features.sniper then return false end
-  if ns.scan.state == "requesting" or ns.scan.state == "receiving" then
-    if ns.sell then ns.sell.message = "A full scan is running: press again when it's done." end
-    ns.emit("AHPANEL")
-    return false
-  end
   return query()
 end
 

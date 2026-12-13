@@ -375,3 +375,14 @@ def test_stored_history_is_read_per_row_and_per_item_with_gaps_kept(monkeypatch)
     assert view["url"].endswith(f"/item/{LINEN}") and view["history"][0]["first_day"] == today - 30
     none = um.item_view(repo, 424242, NOW)
     assert none["houses"] == [] and none["history"] == []
+
+
+def test_the_game_file_carries_the_deposit_formulas_standing(monkeypatch):
+    from goldintel.companion import datafile
+    from goldintel.market import deposit_estimate as de
+    from goldintel.services import Services
+    repo = _repo(monkeypatch)
+    data = datafile.build(Services(repo, lambda: NOW), NOW)
+    assert data["dep"]["r"] == {"2": 0.05, "8": 0.2, "24": 0.6} and data["dep"]["nx"] == de.REPORTED_NEUTRAL_FACTOR
+    assert data["dep"]["fit"] == {"faction": [], "neutral": []}          # no learned deposits: no estimate in game
+    assert datafile.check_shape(dict(data)) == []

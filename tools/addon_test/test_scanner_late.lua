@@ -1,53 +1,27 @@
--- GB-083 (ADD-008, repro t07 b): a ReplicateItems answer after the 90 s timeout records the server
--- throttle and, within a few minutes at the same open AH, is read as the scan that timed out.
+-- Gold Intel no longer runs a full scan (2026-12-13, "Auctionator only"): what used to be tested here (a late
+-- ReplicateItems answer after a timeout, GB-083) can no longer happen. What is tested instead: an answer to someone
+-- else's full scan (another addon's ReplicateItems) is never read or stored, and the house is still detected.
 local T = {}
 
-local function start(ns)
+function T.another_addons_scan_answer_is_not_read(ns)
   MOCK.items[2589] = { name = "Linen Cloth", sell = 13 }
-  MOCK.replicate = { { itemID = 2589, name = "Linen Cloth", count = 20, buyout = 400, owner = "Bob" } }
+  MOCK.replicate = { { itemID = 2589, name = "Linen Cloth", count = 20, buyout = 2000, owner = "Someone" } }
   fire("AUCTION_HOUSE_SHOW")
-  GoldIntelDB.settings.autoScan = false
-  GoldIntelDB.account.lastReplicateT = nil
-  press(ns.startScan)
-  advance(95)
-  expectEq(ns.scan.state, "failed", "timed out")
-end
-
-function T.late_answer_is_read_and_replaces_the_empty_failed_record(ns)
-  start(ns)
   local before = #GoldIntelDB.scans
-  fire("REPLICATE_ITEM_LIST_UPDATE")
-  advance(5)
-  expect(ns.scanCooldown() > 0, "the throttle the server used is recorded")
-  local sc = GoldIntelDB.scans[#GoldIntelDB.scans]
-  expectEq(sc.status, "complete", "the late answer became the scan")
-  expectEq(#sc.entries, 1)
-  expect(sc.late, "marked late")
-  expectEq(#GoldIntelDB.scans, before, "the empty failed record was replaced, not kept beside it")
-end
-
-function T.too_late_answer_only_records_the_throttle(ns)
-  start(ns)
-  local before = #GoldIntelDB.scans
-  advance(6 * 60)
-  fire("REPLICATE_ITEM_LIST_UPDATE")
-  advance(5)
-  expect(ns.scanCooldown() > 0, "throttle recorded")
-  expectEq(#GoldIntelDB.scans, before, "no scan read from an answer that is too late")
-  expectEq(ns.scan.state, "failed")
-end
-
-function T.answer_after_a_complete_scan_does_not_extend_the_cooldown(ns)
-  MOCK.items[2589] = { name = "Linen Cloth", sell = 13 }
-  MOCK.replicate = { { itemID = 2589, name = "Linen Cloth", count = 20, buyout = 400, owner = "Bob" } }
-  fire("AUCTION_HOUSE_SHOW")
-  GoldIntelDB.settings.autoScan = false
-  press(ns.startScan)
   fire("REPLICATE_ITEM_LIST_UPDATE"); advance(5)
-  local t = GoldIntelDB.account.lastReplicateT
-  advance(60)
-  fire("REPLICATE_ITEM_LIST_UPDATE"); advance(1)
-  expectEq(GoldIntelDB.account.lastReplicateT, t, "unchanged")
+  expectEq(#GoldIntelDB.scans, before, "nothing stored")
+  expectEq(ns.scan.state, "idle", "no scan state")
+  fire("AUCTION_HOUSE_CLOSED")
+  expectEq(#GoldIntelDB.scans, before, "nothing stored on close either")
+end
+
+function T.the_house_is_still_detected(ns)
+  MOCK.subzone = "Gadgetzan"
+  fire("AUCTION_HOUSE_SHOW")
+  expect(ns.scan.ahOpen and ns.scan.house and ns.scan.house.neutral, "neutral house at Gadgetzan")
+  MOCK.subzone = ""
+  fire("AUCTION_HOUSE_CLOSED")
+  expect(not ns.scan.ahOpen, "closed")
 end
 
 return T

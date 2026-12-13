@@ -178,19 +178,13 @@ function T.closing_the_ah_drops_an_unconfirmed_quote(ns)
   expect(contains(MOCK.calls, "CancelCommoditiesPurchase") and ns.sell.buy == nil, "no purchase left pending")
 end
 
-function T.full_scan_only_on_a_press_with_a_scan_available_prompt(ns)
-  GoldIntelDB.settings.autoScan = true                  -- the reminder
-  GoldIntelDB.account.lastReplicateT = ns.now() - 16 * 60
+function T.no_full_scan_button_or_reminder(ns)
+  GoldIntelDB.settings.autoScan = true                  -- an old save's reminder setting: ignored now
   setup()
-  local function scans() local n = 0; for _, c in ipairs(MOCK.calls) do if c == "ReplicateItems" then n = n + 1 end end; return n end
   advance(20 * 60)
-  expectEq(scans(), 0, "never on its own, even with the cooldown over and the reminder on")
-  expect(contains(MOCK.printed, "full scan is available"), "the reminder says a scan is available")
-  expectEq(GoldIntelAHScanButton:GetText(), "Scan available")
-  ns.startScan()
-  expectEq(scans(), 0, "a call outside a press is refused")
-  GoldIntelAHScanButton:Click()
-  expectEq(scans(), 1, "one press, one scan")
+  for _, c in ipairs(MOCK.calls) do expect(c ~= "ReplicateItems", "never a full scan") end
+  expect(not contains(MOCK.printed, "full scan is available"), "no scan reminder")
+  expect(GoldIntelAHScanButton == nil, "no scan button on the AH")
 end
 
 function T.mine_lists_every_auction_and_checks_one_per_press(ns)

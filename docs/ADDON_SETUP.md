@@ -32,7 +32,7 @@
 | Bags (login/logout); bank (when opened) | — | `C_Container.*` (modern tabbed bank or classic containers, detected) |
 | Vendor prices | when a merchant opens | `GetMerchantItemID` + `C_MerchantFrame.GetItemInfo` |
 | Item names, quality, vendor price, class | whenever an item is seen | `C_Item.GetItemInfo` / `GetItemInfo` |
-| AH scan | when you click Scan / Start scan, or on opening the AH if auto-scan is on | `C_AuctionHouse.ReplicateItems` + `GetReplicateItemInfo` |
+| AH prices (full scans) | Auctionator's scan; read through `Auctionator.API.v1` (no full scan of Gold Intel's own since 0.27) | `GetAuctionPriceByItemID`, `GetAuctionAgeByItemID`, `RegisterForDBUpdate` |
 | Your active auctions (0.6.0+) | when the AH opens | `C_AuctionHouse.QueryOwnedAuctions` + `OWNED_AUCTIONS_UPDATED` |
 | Auction mail (0.7.0+): sales with price, AH cut and buyer; purchases; expired/cancelled auctions | when you open the mailbox (nothing is taken or deleted) | `GetInboxHeaderInfo`, `GetInboxInvoiceInfo`, `GetInboxItem` |
 | Listings from any AH search (0.7.0+), saved as a partial scan | when search results arrive (yours, Blizzard's, quick scan) | `COMMODITY_SEARCH_RESULTS_UPDATED`, `ITEM_SEARCH_RESULTS_UPDATED` |
@@ -73,9 +73,9 @@ The app writes **GoldIntelData.lua** into this addon's folder whenever prices ch
 
 - **Tooltips:** market value, the cheapest listing (from the app or your own search this session), the 30-day median, demand (units/day, an upper bound), the signal, the Neutral AH price, craft cost/profit for items you can make, and vendor prices. Hold **Shift** for a full stack. At a Neutral AH the tooltip switches to Neutral prices.
 - **At the AH** the Gold Intel window docks beside it (see above). Click a row: the AH searches for it and shows how many are listed at or below the target price and what they'd cost.
-- **Quick scan** (button in the panel, or `/gi quick`): searches your important items one after another, when the full scan is on its 15-minute cooldown. If this client only allows one search per click, the quick scan stops and says so; click the rows instead.
+- **Quick scan** (button in the panel, or `/gi quick`): searches your important items one after another, one search per press. If this client only allows one search per click, the quick scan stops and says so; click the rows instead.
 - **Posting helper:** put an item in Blizzard's sell form and a box next to the AH suggests a price (1c under the cheapest other seller, but never chasing a dump far below the usual price) with **Use** to fill it in. You click Post.
-- **Undercuts:** after a full scan or a search, your listings that someone has undercut are listed under **Mine** (and mentioned in chat).
+- **Undercuts:** after a search, or Auctionator's scan, your listings that someone has undercut are listed under **Mine** (and mentioned in chat).
 - **Profession window:** a panel beside it lists your recipes by profit, with cost and profit; click one to open it.
 - **Mail:** sales, purchases and expired auctions are recorded when you open the mailbox and appear in the app (Gold Ledger → Auction sales, and on item pages).
 - **Action times (0.22.0):** the time of each post, purchase, mail take and auction-house open/close is kept per character (the newest 500, about 7 KB) so the app can rank trades by gold per hour of your own time. Recorded after the game's own calls; no extra press or action is added.
@@ -83,16 +83,20 @@ The app writes **GoldIntelData.lua** into this addon's folder whenever prices ch
 - **Junk:** grey items are sold when you open a vendor (total in chat). If the client blocks this, it turns itself off and says so.
 - **Minimap button:** left-click opens the window, right-click opens the quick menu, drag to move.
 
-## Scanner
-- **From 0.6.0:** a **Scan** button sits next to the Auction House window. Left-click scans; right-click turns **auto-scan** on or off (on by default: a scan starts by itself when you open the AH and the 15-minute cooldown has passed). Hover it for the cooldown.
-- Or open the **Scan** tab in the addon window and press the scan button (one scan per press).
-- The full scan uses `ReplicateItems`. On Mainline that call allows one scan per 15 minutes per account, so the addon tracks your last successful scan and shows a countdown. The Forever throttle hasn't been verified; diagnostics will reveal it.
-- Results are read in small chunks (up to 500 rows and about 8 ms per frame) so the game stays smooth. The progress bar shows rows read out of the total.
-- A row that can't be read (unexpected or hidden "secret" value) is skipped and counted, never fatal. When the scan ends, chat shows how many rows were skipped and the first error, so it can be reported.
-- If reading stops advancing for 15 seconds, the scan is saved as `partial` with the row it stopped at. It never hangs.
-- **States:** `requesting` → `receiving` → `complete`; `partial` if you close the AH while it's reading or reading stalls; `failed` if the server doesn't respond within 90 s.
-- Partial scans are imported as partial. They never count as evidence that an item sold out.
-- **Neutral house:** scans taken at the Neutral auction house (Gadgetzan, Booty Bay, Everlook; 15% cut) are stored as a separate market, e.g. `forever.us.pvp.neutral`. The addon detects it two ways: the town you're in, and whether the auctioneer has no Alliance/Horde faction. The Scan tab shows **"Neutral house"** when it's detected — check it before scanning. The import note records which signal was used. Neutral prices only come from your own scans; auctionhouse.fyi and the Blizzard API don't cover that house.
+## Scanning (Auctionator)
+- **From 0.27:** Gold Intel no longer scans the whole Auction House itself. Full scans are **Auctionator's**:
+  install Auctionator and use its Full Scan. Gold Intel reads Auctionator's prices through Auctionator's public API
+  (`Auctionator.API.v1`), feature-detected; it is not yet verified on the Forever client.
+- **Tooltips:** for an item the app's file has no price for, Gold Intel shows Auctionator's price with its age,
+  labelled as Auctionator's (option: *...including Auctionator's price*).
+- **Undercuts:** when the AH opens and whenever Auctionator's database updates (its scan finished), your auctions at
+  that house are checked against Auctionator's lowest price. Only a price strictly under yours counts: Auctionator
+  gives one lowest price, which may be your own auction, so a matching price is not flagged. A search at the AH
+  gives the live picture.
+- **Quick scan** (action bar on the Scan page, or `/gi quick`) still searches your important items, one search per
+  press. What your searches show is stored and sent to the app with your next save, as before.
+- The app's market prices come from its own sources (Umbral Market, Blizzard snapshots, Forever AH), not from the
+  addon.
 
 ## Positions for farming routes
 - From 0.4.0 the addon notes where you are when you loot a gathering node or a mob (node/mob id, map, your x/y), merged per ~1% map cell, up to 6,000 spots. It also records the names of maps you visit. Positions are skipped inside instances.

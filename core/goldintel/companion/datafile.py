@@ -776,6 +776,16 @@ def user_state(svc, now: int) -> dict:
     out["fees"] = fees_for_addon()               # the AH cut table (fees.py is the one source, GI-061)
     from ..market import durations
     out["durations"] = durations.for_addon(repo)  # duration codes -> hours, and whether that's assumed (GI-015)
+    try:                         # the deposit: where the reported formula fits YOUR learned deposits (estimate only)
+        from ..market import deposit_estimate as dep_est
+        tab = durations.table(repo)
+        fitd = dep_est.fit(repo, tab["hours"], tab["source"])
+        ok_h = {ht: sorted(int(h) for h, d in (v.get("durations") or {}).items() if d.get("checked"))
+                for ht, v in fitd["houses"].items() if v.get("verdict") == dep_est.FITS}
+        out["dep"] = {"r": {str(h): r for h, r in dep_est.REPORTED_RATES.items()}, "nx": dep_est.REPORTED_NEUTRAL_FACTOR,
+                      "min": dep_est.REPORTED_MIN_COPPER, "fit": {ht: ok_h.get(ht, []) for ht in dep_est.HOUSE_TYPES}}
+    except Exception:  # noqa: BLE001 - no estimate is a valid answer: the addon shows the deposit as unknown
+        log.warning("deposit fit for the game file failed", exc_info=True)
     out["post"] = posting.for_addon(posting.load(repo), saved=repo.get_setting(posting.SETTING) is not None)
     try:                         # posting v2: cost basis (floor) and expiries in a row (stop reposting)
         out.update(posting.for_addon_v2(svc, now))
@@ -1026,7 +1036,7 @@ def to_lua(v, indent: int = 0) -> str:
 # out (logged), never written.
 SHAPE = {"v": int, "t": int, "src": dict, "markets": dict, "vendor": dict, "recipes": dict, "drops": dict, "de": dict,
          "addon": dict, "app": str, "ext": dict, "ack": dict, "receipt": dict, "mailPlan": dict, "cart": list,
-         "cartDone": list, "cartFit": dict, "cartRev": int, "cap": dict, "fees": dict, "durations": dict, "post": dict, "snipe": dict, "route": dict}
+         "cartDone": list, "cartFit": dict, "cartRev": int, "cap": dict, "fees": dict, "durations": dict, "dep": dict, "post": dict, "snipe": dict, "route": dict}
 
 
 def check_shape(data: dict) -> list[str]:

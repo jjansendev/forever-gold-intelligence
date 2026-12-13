@@ -22,7 +22,7 @@ The bug-hunt final verification (`docs/audits/full-system-bug-hunt/17_REMEDIATIO
 | # | Check | Why it matters |
 |---|---|---|
 | A1 | Addon loads on 1.60.1 with no Lua errors; `/gi diag` all green, or the failures understood | **Partly done 2026-11-24:** loads in the client; diag showed only `GetItemInfo`, `GetSkillLineInfo` and `GetMerchantItemInfo` absent, all fallbacks (now marked optional in v0.1.1) |
-| A2 | `ReplicateItems` works on Forever; real throttle; `buyoutPrice` is the **whole-auction** total (the addon divides by count) | Unit price correctness |
+| A2 | `ReplicateItems` works on Forever; real throttle; `buyoutPrice` is the **whole-auction** total (the addon divides by count) | Unit price correctness (retired in 0.27: the addon no longer runs a full scan) |
 | A3 | `GetRecipeSchematic` returns `outputItemID`, `quantityMin/Max`, `reagentSlotSchematics[].quantityRequired` on Forever | Recipe database correctness |
 | A4 | First Aid appears in the Professions tab via `C_TradeSkillUI.GetProfessionInfoBySkillLineID` (v0.1.1; `GetSkillLineInfo` is absent on Forever), and skill-line IDs match the classic IDs | Profession mapping |
 | A5 | ✅ API present in the client; field names (`price`, `stackCount`, `numAvailable`, `hasExtendedCost`) match the wiki's MerchantItemInfo. Still to see: a vendor's prices appearing after an import | Vendor prices |
@@ -36,7 +36,7 @@ One-press rule and server confirmations (addon; audit §6.3). The addon gates ev
 |---|---|---|
 | C-02 | Which event (FORBIDDEN, BLOCKED or none) a debug build gets calling SendBrowseQuery / SendSearchQuery / ReplicateItems / RequestMoreBrowseResults from a timer; `/gi diag` lists what Gold Intel saw | Fallback messages |
 | C-03 | Each AH call from a press works: scan, search, sniper page, Read my auctions, post, confirm, cancel, buy | One-press flows |
-| C-04 | ReplicateItems throttle on Forever (15 min on Retail?) | Scan cooldown |
+| C-04 | ReplicateItems throttle on Forever (15 min on Retail?) | Scan cooldown (retired in 0.27: the addon no longer runs a full scan) |
 | C-05 | A post far below market: `needsConfirmation` / `AUCTION_HOUSE_POST_WARNING`, then Post next confirms (ConfirmPostItem/Commodity) | Confirm press |
 | C-06 | `GetOwnedAuctionInfo().buyoutAmount` for a 20x commodity: per unit or total. Seen per unit on 2026-11-28 (326 Aquadynamic Fish Attractors, 454 = 4s 54c each); still check: after a /reload at the AH, My auctions shows each auction once (source "live"), with the same "Each" in the app's My Auctions page after the next save | Own-auction unit price, merge |
 | C-07 | `GetCancelCost` read before `CancelAuction` shows the cost in the Cancel message | Cancel cost |
@@ -54,7 +54,7 @@ One-press rule and server confirmations (addon; audit §6.3). The addon gates ev
 | C-25 | Open a profession link from chat (and a guild member's window, if Forever has one): `/gi recipe <name>` shows none of its recipes saved as yours; `C_TradeSkillUI.IsTradeSkillLinked` / `IsTradeSkillGuild` / `IsNPCCrafting` present (GB-035) | My recipes |
 | C-25b | Unlearn a profession at its trainer, wait a minute, then gain a skill point elsewhere or `/reload`: `/gi recipe <a recipe of it>` shows nothing saved, and after the app imports, its recipes are gone for this character only. `C_TradeSkillUI.GetAllProfessionTradeSkillLines` / `GetProfessions` no longer list it after the unlearn (GB-035) | My recipes |
 | C-26 | `/dump C_Item.GetItemInfoInstant(5240)` works and the bare `GetItemInfoInstant` is absent: a wand shows no disenchant value (GB-088) | Disenchant |
-| C-27 | A ReplicateItems answer later than 90 s (big house): the scan is read as "late", and the cooldown shows (GB-083, with C-04) | Scan |
+| C-27 | A ReplicateItems answer later than 90 s (big house): the scan is read as "late", and the cooldown shows (GB-083, with C-04) | Scan (retired in 0.27: the addon no longer runs a full scan) |
 | C-28 | `/reload` (Save now) at the AH after a search: the search is in the save (`/gi size`, or the app's next import shows a search batch) (GB-033) | Searches |
 | C-29 | A sale mail's money is gross − cut + the deposit (the deposit is refunded on a sale on Forever). The app counts a refunded deposit as neither cost nor income, and only the expected unrefunded deposit (deposit × P(expire)) in the posting cost floor (decision 6; GB-029, GB-057) | Realised income, cost floor |
 | C-30 | Cost floor in game equals the app's preview for an item with a fractional cost basis (`cb` now carries decimals, e.g. `1000.4,2.5,c`: GB-058); Selling.lua holds only below ceil(cost/(1−cut) + expected deposit loss) | Posting |
@@ -109,7 +109,7 @@ Cart row clicks and the AH throttle (fix/cartfix, 2026-11-29: "clicking a cart r
 | C-65 | Computer clock set hours off: Deals, Trackers, Item intel ages match Home; no false stale banner | Clock skew in tabs (TAB-GAMEB-001) |
 | C-66 | Add to cart from Deals, watch an item, disenchant something: Home says "Not saved yet: …" listing them | Unsaved count (TAB-GAMEB-002) |
 | C-67 | Read-only mode (saved data from a newer schema, see S8): no save prompt after farming or a scan; Home, the window badge and Settings say read-only | Read-only (TAB-GAMEB-003) |
-| C-68 | Full scan, then Scan page / action bar: "Scan complete · Next full scan in …" counts down. Sniper: after the first page the bar shows the round line; confirming a commodity says "Buying …" | Status lines (TAB-GAMEA-004/005) |
+| C-68 | Full scan, then Scan page / action bar: "Scan complete · Next full scan in …" counts down. Sniper: after the first page the bar shows the round line; confirming a commodity says "Buying …" | Status lines (TAB-GAMEA-004/005) (retired in 0.27: the addon no longer runs a full scan) |
 | C-69 | Read your auctions at Horde, then open the Gadgetzan AH: My auctions empty, Listed badge 0, no Horde search badges; Home deals and the shopping list are the Neutral house's | House switch (TAB-GAMEA-001/006) |
 | C-70 | Item in the AH sell frame, searched with no other sellers: helper price = Sell page price; before any search it says "not searched this visit" | Suggested price (TAB-GAMEA-002) |
 | C-71 | No Posting Rules saved: "1c under" undercuts by 1c. Save rules in the app, `/reload`: the rules win | 1c under (TAB-GAMEA-003) |
@@ -191,3 +191,12 @@ Cart row clicks and the AH throttle (fix/cartfix, 2026-11-29: "clicking a cart r
 - Item icons aren't shown (quality-coloured names instead).
 - The dashboard is plain JS and the API is stdlib, chosen deliberately for zero dependencies (see ARCHITECTURE §3).
 - The remote (LAN) view is plain HTTP (no TLS): trusted home networks only.
+
+### 0.27: Auctionator as the scan source, tooltip net and deposit
+
+| ID | Check in the Forever client | Covers |
+|---|---|---|
+| C-101 | With Auctionator installed: `/dump Auctionator.API.v1.GetAuctionPriceByItemID("GoldIntel", 2589)` returns a number after an Auctionator scan; `GetAuctionAgeByItemID` returns days | The Auctionator bridge |
+| C-102 | After Auctionator's Full Scan with one of your auctions undercut: chat says "Auctionator's scan shows you undercut…", Mine lists it | Undercuts from Auctionator |
+| C-103 | Tooltip of an item the app prices: "Net if sold here" = market value less the house's cut; "Deposit (24 h)" shows your quote or "est." only after the app found the formula fits your deposits | Tooltip net and deposit |
+| C-104 | Options panel shows "Data by Umbral Market (umbralmarket.com/forever)" when the app uses Umbral; the AddOns list description mentions it | Credits |

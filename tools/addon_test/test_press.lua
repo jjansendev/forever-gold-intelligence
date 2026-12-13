@@ -73,8 +73,6 @@ function T.every_flow_is_one_request_per_press(ns)
     expectEq(ns.press.perPress[ns.press.id], 1, what .. ": counted once for this press")
     expect(ns.press.id == id + 1, what .. ": was a press")
   end
-  one("scan button", function() GoldIntelAHScanButton:Click() end)
-  fire("REPLICATE_ITEM_LIST_UPDATE"); advance(1)
   one("search next (key)", GoldIntel_SearchNext)
   one("row click", function()
     local list = ns.shell.page and ns.shell.page().list

@@ -7,20 +7,16 @@ function T.login_creates_character(ns)
   expectEq(c.info.faction, "horde")
 end
 
-function T.full_scan_records_rows(ns)
+function T.no_full_scan_is_ever_requested(ns)
+  -- "Auctionator only" (2026-12-13): opening, using and closing the AH never asks for a full scan
   MOCK.items[2589] = { name = "Linen Cloth", sell = 13 }
-  MOCK.replicate = {
-    { itemID = 2589, name = "Linen Cloth", count = 20, buyout = 2000, owner = "Someone" },
-    { itemID = 2589, name = "Linen Cloth", count = 5, buyout = 600, owner = "Tester" },
-  }
   fire("AUCTION_HOUSE_SHOW")
-  GoldIntelDB.settings.autoScan = false
-  press(ns.startScan)
-  fire("REPLICATE_ITEM_LIST_UPDATE")
-  advance(5)
-  local sc = GoldIntelDB.scans[#GoldIntelDB.scans]
-  expect(sc and sc.status == "complete", "scan complete")
-  expectEq(#sc.entries, 2, "rows")
+  advance(20 * 60)
+  fire("REPLICATE_ITEM_LIST_UPDATE")              -- another addon's scan answer: not read, not stored
+  fire("AUCTION_HOUSE_CLOSED")
+  for _, c in ipairs(MOCK.calls) do expect(c ~= "ReplicateItems", "no ReplicateItems call") end
+  for _, sc in ipairs(GoldIntelDB.scans) do expect(sc.mode ~= "replicate", "no full scan stored") end
+  expect(ns.startScan == nil and ns.scanCooldown == nil, "no full-scan entry point left")
 end
 
 return T

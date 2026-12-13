@@ -1,4 +1,4 @@
--- Gear.lua item stats cache: weapon/armour links from AH scans, bags and gear -> GetItemStats, a few per
+-- Gear.lua item stats cache: weapon/armour links from AH searches, bags and gear -> GetItemStats, a few per
 -- frame, kept per variant (suffix / bonus ids) with an LRU cap. All ids and stats are synthetic.
 local T = {}
 
@@ -26,24 +26,18 @@ function T.key_keeps_suffix_and_bonus_ids_and_drops_the_rest(ns)
   expect(ns.itemStatKey("Linen Cloth") == nil and ns.itemStatKey(nil) == nil, "not a link")
 end
 
-function T.full_scan_queues_distinct_gear_and_reads_50_per_frame(ns)
+function T.links_seen_queue_distinct_gear_and_reads_50_per_frame(ns)
+  -- (full scans are Auctionator's now: gear links reach the cache from searches, bags, gear and tooltips)
   ns_ref = ns
   MOCK.statsByString = {}
-  MOCK.replicate = {}
   for i = 1, 120 do
     local id = 5000 + i
     gearItem(id)
     MOCK.statsByString["item:" .. id] = { ITEM_MOD_STAMINA_SHORT = i % 7 + 1, RESISTANCE0_NAME = 20 }
-    -- every gear item listed twice: read once
-    MOCK.replicate[#MOCK.replicate + 1] = { itemID = id, name = "Gear " .. id, count = 1, buyout = 100 * i, owner = "X" }
-    MOCK.replicate[#MOCK.replicate + 1] = { itemID = id, name = "Gear " .. id, count = 1, buyout = 120 * i, owner = "Y" }
+    ns.noteItemLink("item:" .. id); ns.noteItemLink("item:" .. id)          -- seen twice: read once
   end
   MOCK.items[2589] = { name = "Linen Cloth", sell = 13, classID = 7 }
-  MOCK.replicate[#MOCK.replicate + 1] = { itemID = 2589, name = "Linen Cloth", count = 20, buyout = 2000, owner = "Z" }
-  fire("AUCTION_HOUSE_SHOW")
-  GoldIntelDB.settings.autoScan = false
-  press(ns.startScan); fire("REPLICATE_ITEM_LIST_UPDATE"); advance(5)
-  expect(GoldIntelDB.scans[#GoldIntelDB.scans].status == "complete", "scan complete")
+  ns.noteItemLink("item:2589")
   expectEq(ns.itemStatsPending(), 120, "distinct gear queued, cloth not")
   MOCK.statsCalls = 0
   expectEq(ns.itemStatsStep(50), 50, "one frame's worth")
@@ -57,10 +51,10 @@ function T.full_scan_queues_distinct_gear_and_reads_50_per_frame(ns)
   expectEq(e.a, 20, "armour from RESISTANCE0_NAME")
   expectEq(e.e, "INVTYPE_WRIST"); expectEq(e.c, 4); expectEq(e.sc, 2); expectEq(e.r, 12)
   expect(GoldIntelDB.itemStats["2589::"] == nil, "trade goods not read")
-  -- a second scan of the same items doesn't read them again (fresh), only marks them seen
+  -- the same items seen again: not read again (fresh)
   MOCK.statsCalls = 0
   advance(16 * 60)
-  press(ns.startScan); fire("REPLICATE_ITEM_LIST_UPDATE"); advance(5)
+  for i = 1, 120 do ns.noteItemLink("item:" .. (5000 + i)) end
   ns.itemStatsStep(50)
   expectEq(MOCK.statsCalls, 0, "cached -> not read again")
 end

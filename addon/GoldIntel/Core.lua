@@ -321,15 +321,11 @@ end)
 -- WoW writes SavedVariables right after PLAYER_LOGOUT (logout, exit or reload): stamp the save so the
 -- app can say "imported everything up to here" and the addon can drop what the app already has.
 -- First keep what is only in memory (GB-033): searches made at the AH (stored on AH close, which a
--- /reload or logout at the AH may never fire) and the rows read so far of a running full scan.
+-- /reload or logout at the AH may never fire).
 ns.on("PLAYER_LOGOUT", function()
   if ns.ah and ns.ah.flushSearches then
     local ok, err = pcall(ns.ah.flushSearches)
     if not ok then ns.logError("logout searches", err) end
-  end
-  if ns.scanSavePartial then
-    local ok, err = pcall(ns.scanSavePartial, "Logout or reload while reading")
-    if not ok then ns.logError("logout scan", err) end
   end
   GoldIntelDB.savedAt = ns.now()
 end)

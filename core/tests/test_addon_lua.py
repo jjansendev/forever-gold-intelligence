@@ -34,7 +34,8 @@ def test_addon_save_file_imports_cleanly(tmp_path):
     assert luarun.run_addon_tests(str(sv)) is None
     repo = SQLiteRepository(str(tmp_path / "gi.db"))
     rep = import_export(repo, sv.read_bytes())
-    assert rep.characters == 1 and rep.scans_imported == 2 and rep.mail == 2 and rep.sessions == 1, rep.__dict__
+    # one scan: the visit's searches (no full scan of the addon's own since 0.27: Auctionator's)
+    assert rep.characters == 1 and rep.scans_imported == 1 and rep.mail == 2 and rep.sessions == 1, rep.__dict__
     assert repo.get_setting("sv_ack")
     kinds = {r["kind"] for r in repo.query("SELECT kind FROM auction_mail")}
     assert kinds == {"sale", "expired"}

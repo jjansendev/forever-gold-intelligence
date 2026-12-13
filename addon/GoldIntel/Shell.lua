@@ -573,14 +573,9 @@ local ACTIONS = {
         (D.ok() and ns.ago(D.age(D.playerKind()) or 0) or "not loaded yet") .. D.creditSuffix() .. "."
   end,
   Scan = function()
-    local s = ns.scan
-    local cd = ns.scanCooldown()
-    local busy = s.state == "requesting" or s.state == "receiving"
-    local l2, e2, r2 = quickAlt()
-    return busy and "Scanning..." or "Start full scan", s.ahOpen and cd == 0 and not busy, function() ns.startScan() end,
-      l2, e2, r2,
-      not s.ahOpen and "Open the Auction House to scan." or ns.scanStatus("."),
-      busy and (s.total or 0) > 0 and (s.progress or 0) / s.total or nil
+    -- full scans are Auctionator's (Auctionator.lua); here: Gold Intel's quick scan, one search per press
+    local l, e, r = quickAlt()
+    return l, e, r, nil, nil, nil, ns.scanSourceText()
   end,
   Farm = function()
     local s = ns.session

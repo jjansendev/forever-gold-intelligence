@@ -32,8 +32,8 @@ function ns.checkNeutralReminder()
   local stale = (s.neutralStaleHours or 6) * 3600
   if age and age < stale then return false end
   lastNudge = ns.now()
-  local msg = age and ("Neutral AH prices are " .. ns.ago(age):gsub(" ago", " old") .. ": scan here to refresh Neutral/faction flips.")
-              or "No Neutral AH prices yet: scan here so Gold Intel can find Neutral/faction flips."
+  local msg = age and ("Neutral AH prices are " .. ns.ago(age):gsub(" ago", " old") .. ": check prices here (Auctionator's scan or a search) before a Neutral/faction flip.")
+              or "No Neutral AH prices yet: check prices here (Auctionator's scan or a search) before a Neutral/faction flip."
   ns.print(msg)
   if UIErrorsFrame then UIErrorsFrame:AddMessage("Gold Intel: " .. msg, ns.ui.C.gold[1], ns.ui.C.gold[2], ns.ui.C.gold[3]) end
   return true

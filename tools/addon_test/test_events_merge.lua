@@ -1,26 +1,6 @@
 -- Merged scan rows, event-driven window refresh, learned AH deposits.
 local T = {}
 
-function T.identical_listings_are_merged_with_a_count(ns)
-  MOCK.items[2589] = { name = "Linen Cloth", sell = 13 }
-  local same = { itemID = 2589, name = "Linen Cloth", count = 20, buyout = 2000, owner = "Someone" }
-  MOCK.replicate = { same, same, { itemID = 2589, name = "Linen Cloth", count = 20, buyout = 2000, owner = "Other" },
-                     { itemID = 2589, name = "Linen Cloth", count = 5, buyout = 600, owner = "Tester" } }
-  fire("AUCTION_HOUSE_SHOW")
-  GoldIntelDB.settings.autoScan = false
-  press(ns.startScan)
-  fire("REPLICATE_ITEM_LIST_UPDATE")
-  advance(5)
-  local sc = GoldIntelDB.scans[#GoldIntelDB.scans]
-  expect(sc and sc.status == "complete", "scan complete")
-  expectEq(#sc.entries, 2, "distinct rows")
-  expectEq(sc.count, 4, "listings")
-  expectEq(sc.merged, 1, "format marker")
-  expect(sc.entries[1]:match(",3$"), "count on the repeated row: " .. sc.entries[1])
-  expectEq(select(2, sc.entries[2]:gsub(",", ",")), 6, "no count field on a single listing")
-  expect(sc.seen == nil and sc.mult == nil, "work tables not saved")
-end
-
 function T.list_pages_refresh_on_events_not_every_second(ns)
   local Sh = ns.shell
   fire("AUCTION_HOUSE_SHOW")

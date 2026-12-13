@@ -1,6 +1,8 @@
 ## Interface: 16001
 ## Title: Gold Intel
-## Notes: Gold Intel companion: records AH scans, prices, sales mail, professions and inventory, and shows the Gold Intel app's prices in tooltips, at the AH and in profession windows. Searches, scans, buys, posts and cancels only on your press, one per press; a Sell junk button at vendors.
+## OptionalDeps: Auctionator
+## X-Credits: Data by Umbral Market - https://umbralmarket.com/forever
+## Notes: Gold Intel companion: market prices, cross-house flips, deals, crafting profit and your cart from the Gold Intel app in tooltips, at the AH and in profession windows. Data by Umbral Market (umbralmarket.com/forever) when the app uses it; Auctionator's scans fill in. Buys, posts and cancels only on your press, one per press.
 ## Author: (you)
 ## Version: 0.26.0
 ## SavedVariables: GoldIntelDB
@@ -23,6 +25,7 @@ AHButton.lua
 AHPanel.lua
 CartFit.lua
 Selling.lua
+Auctionator.lua
 Deposits.lua
 Sniper.lua
 Farming.lua

@@ -102,22 +102,20 @@ function T.gameb003_read_only_never_offers_a_save_and_says_so(ns)
 end
 
 -- ── TAB-GAMEA-004 ──────────────────────────────────────────────────────────
-function T.gamea004_cooldown_shows_after_a_full_scan(ns)
+function T.gamea004_scan_page_says_where_full_scans_come_from(ns)
   fire("AUCTION_HOUSE_SHOW")
-  GoldIntelDB.account.lastReplicateT = ns.now() - 120
-  ns.scan.state, ns.scan.message = "complete", "Scan complete: 3000 listings (0 skipped, 0 unreadable)"
-  local s = ns.scanStatus()
-  expect(s:find("Scan complete", 1, true) and s:find("Next full scan in 13m", 1, true), s)
   ns.shell.go("Scan")
   GoldIntelFrame:Show()
   ns.shell.refresh()
   local st = GoldIntelFrame.bar.status:GetText()
-  expect(st:find("Next full scan in", 1, true), st)
-  GoldIntelDB.account.lastReplicateT = ns.now() - 1000
-  expect(not ns.scanStatus():find("Next full scan", 1, true), "no cooldown left: " .. ns.scanStatus())
+  expect(st:find("Install Auctionator", 1, true), st)
+  Auctionator = { API = { v1 = { GetAuctionPriceByItemID = function() return nil end } } }
+  ns.shell.refresh()
+  st = GoldIntelFrame.bar.status:GetText()
+  Auctionator = nil
+  expect(st:find("use Auctionator's Full Scan", 1, true), st)
 end
 
--- ── TAB-GAMEA-005 ──────────────────────────────────────────────────────────
 function T.gamea005_answered_search_clears_the_in_flight_refusal(ns)
   items()
   fire("AUCTION_HOUSE_SHOW")

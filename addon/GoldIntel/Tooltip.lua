@@ -28,6 +28,21 @@ function D.variant(itemID, suffix, kind)
   return { mv = tonumber(mv), med = tonumber(med), days = tonumber(days), age = tonumber(age) }
 end
 
+-- "Net if sold here" and "Deposit" lines for a sale at `price` (per unit) at house `kind`: after the house's cut;
+-- the deposit from D.depositFor (your quote, an estimate where the formula fits your deposits, or unknown).
+function ns.netLines(lines, itemID, kind, price, mult, basis)
+  mult = mult or 1
+  local net = math.floor(price * (1 - D.cutRate(kind))) * mult
+  table.insert(lines, { "Net if sold here", ns.money(net) .. " (" .. basis .. " less " .. D.cutLabel(kind) .. " cut)" })
+  local dep, h, how = D.depositFor(itemID, kind, mult)
+  if dep then
+    table.insert(lines, { "Deposit" .. (h and (" (" .. h .. " h)") or ""),
+      ns.money(dep) .. (how == "estimate" and " est." or " (your quote)") .. ", lost if unsold" })
+  elseif how == "unverified" then
+    table.insert(lines, { "Deposit", D.BADGE_WARN .. "not known yet|r (learned when you visit the AH)" })
+  end
+end
+
 function ns.tooltipLines(itemID, stack, link)
   local s = GoldIntelDB.settings
   if not s.tooltip or not D.ok() then return {} end
@@ -56,6 +71,10 @@ function ns.tooltipLines(itemID, stack, link)
       table.insert(lines, { e.minLive and "Lowest (your search)" or "Lowest listed", amt(e.min) })
     end
     if e.med and e.med ~= e.mv then table.insert(lines, { D.medianLabel(e), amt(e.med) }) end
+    -- selling it here: what a sale at the market value leaves after this house's cut, and the deposit at risk
+    if s.tooltipNet and (e.mv or e.min) then
+      ns.netLines(lines, itemID, kind, e.mv or e.min, mult, e.mv and "market value" or "lowest listed")
+    end
     local r = D.resale(e, kind)
     if r and (r.value ~= e.mv or (r.trust and r.vd ~= "ok")) then
       table.insert(lines, { "Resale value", ((r.trust and r.vd ~= "ok") and "~" or "") .. amt(r.value) })
@@ -76,6 +95,16 @@ function ns.tooltipLines(itemID, stack, link)
       end
     end
     if e.sig and D.SIGNALS[e.sig] then table.insert(lines, { "Signal", D.SIGNALS[e.sig] }) end
+  end
+  if not e and s.tooltipAuctionator then
+    -- no app price for it: Auctionator's last scan of it, labelled as Auctionator's (D.auctionator)
+    local p, ageDays = D.auctionator(itemID)
+    if p then
+      table.insert(lines, { "Gold Intel" .. (mult > 1 and (" (x" .. mult .. ")") or ""),
+        (KIND[kind] or kind) .. ", Auctionator scan" .. (ageDays and (ageDays == 0 and ", today" or (", " .. ageDays .. "d old")) or ", age unknown"), header = true })
+      table.insert(lines, { "Auctionator price", amt(p) .. ((ageDays or 99) > 3 and (" " .. D.BADGE_WARN .. "old|r") or "") })
+      if s.tooltipNet then ns.netLines(lines, itemID, kind, p, mult, "Auctionator's price") end
+    end
   end
   if s.tooltipDisenchant then
     -- what it disenchants into: "DE: 1-2 Strange Dust 75% · Lesser Magic Essence 20%" and the expected value

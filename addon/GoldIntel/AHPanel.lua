@@ -4,30 +4,15 @@
 --   Prices from every AH search (yours or Blizzard's) count as this session's freshest data and are
 --   saved with your next save as a partial scan, so the app learns them too.
 --   Quick scan: your important items (watchlist, shopping list, deals, flips, undercuts), one search
---   per press, when the full scan is on its 15-minute cooldown.
+--   per press (full scans are Auctionator's).
 --   Posting helper: a suggested price next to Blizzard's sell form; "Use" fills it in. You post.
---   Undercuts: after a full scan or search, your listings that are no longer the cheapest.
+--   Undercuts: after a search, or Auctionator's scan, your listings that are no longer the cheapest.
 -- Posting, cancelling and buying happen only on your press (Selling.lua: Post next, Cancel next, Buy).
 local _, ns = ...
 local D = ns.data
 
 ns.ah = { results = {}, mine = {}, others = {}, undercuts = {}, quick = nil, othersLong = {}, othersShort = {} }
 local A = ns.ah
-
--- ── listings seen (full scans and searches) ────────────────────────────────
-local scanMine, scanOthers = {}, {}
-
-function ns.beforeFullScan() wipe(scanMine); wipe(scanOthers) end
-
-function ns.noteListing(itemID, unit, mine, kind)
-  kind = kind or D.currentKind()
-  if mine then
-    if not scanMine[itemID] or unit < scanMine[itemID] then scanMine[itemID] = unit end
-  else
-    if not scanOthers[itemID] or unit < scanOthers[itemID] then scanOthers[itemID] = unit end
-    D.seen(itemID, unit, kind)
-  end
-end
 
 -- your listings priced above someone else's cheapest: { id, mine, lowest }
 -- Undercut: someone lists below you. Tied: someone lists at your price; on Forever the newest listing
@@ -47,21 +32,25 @@ local function computeUndercuts(mine, others)
 end
 ns.computeUndercuts = computeUndercuts
 
-function ns.afterFullScan()
-  A.mine, A.others, A.othersLong, A.othersShort = {}, {}, {}, {}   -- a full scan has no time left per auction
-  A.fullAt = ns.now()
-  for k, v in pairs(scanMine) do A.mine[k] = v end
-  for k, v in pairs(scanOthers) do A.others[k] = v end
+-- Auctionator's last scan (Auctionator.lua): `lowest` = { [itemID] = its lowest price } for items of yours listed
+-- here, `mine` = your cheapest unit price of each. Only a price strictly UNDER yours is an undercut: Auctionator gives
+-- one lowest price, which may be your own auction, so a match can't be told from your own listing and isn't flagged.
+-- A search at the AH (summarise, below) gives the live picture and replaces this per item.
+function ns.applyAuctionatorLowest(mine, lowest)
+  local n = 0
+  for id, m in pairs(mine) do
+    local o = lowest[id]
+    if A.mine[id] == nil then A.mine[id] = m end
+    if o and o < m and (A.results[id] == nil) then A.others[id] = o; n = n + 1 end
+  end
   A.undercuts = computeUndercuts(A.mine, A.others)
-  if #A.undercuts > 0 and GoldIntelDB.settings.undercutWarning then
-    local ties = 0
-    for _, u in ipairs(A.undercuts) do if u.tie then ties = ties + 1 end end
-    local under = #A.undercuts - ties
-    ns.print((under > 0 and string.format("You've been undercut on %d item(s)", under) or "Someone matched your price")
-      .. (under > 0 and ties > 0 and string.format(" and matched on %d", ties) or (under == 0 and string.format(" on %d item(s)", ties) or ""))
-      .. ": see Mine in the Gold Intel panel.")
+  local under = 0
+  for _, u in ipairs(A.undercuts) do if not u.tie then under = under + 1 end end
+  if under > 0 and n > 0 and GoldIntelDB.settings.undercutWarning then
+    ns.print(string.format("Auctionator's scan shows you undercut on %d item(s): see Mine in the Gold Intel panel.", under))
   end
   ns.emit("AHPANEL")
+  return n
 end
 
 -- ── search results (any search, ours or Blizzard's) ────────────────────────
@@ -1168,12 +1157,12 @@ local function rowsFor(which)
     local C = ns.ui.C
     local listed = {}
     for _, g in ipairs(ns.mineRows()) do listed[g.id] = true end
-    -- undercuts a full scan found (by your name) before the AH sent your auction list
+    -- undercuts found (a search, or Auctionator's scan) before the AH sent your auction list
     for _, u in ipairs(A.undercuts) do
       if not listed[u.id] then
         out[#out + 1] = { id = u.id, left = ns.itemName(u.id), warn = true,
                           right = u.tie and ("matched at " .. ns.money(u.mine)) or ("yours " .. ns.money(u.mine) .. ", lowest " .. ns.money(u.lowest)),
-                          note = "Found by the full scan." }
+                          note = "Found by a search or Auctionator's scan." }
       end
     end
     for _, g in ipairs(ns.mineRows()) do

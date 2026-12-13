@@ -106,22 +106,41 @@ function T.blocked_search_stops_quick_scan(ns)
   expect(not GoldIntelDB.settings.quickScanBlocked, "cleared by a search that went")
 end
 
-function T.undercuts_from_full_scan(ns)
+function T.undercuts_from_auctionators_scan(ns)
   MOCK.items[2589] = { name = "Linen Cloth", sell = 13 }
-  MOCK.replicate = {
-    { itemID = 2589, name = "Linen Cloth", count = 10, buyout = 1000, owner = "Tester" },   -- mine: 100c
-    { itemID = 2589, name = "Linen Cloth", count = 10, buyout = 900, owner = "Rival" },    -- 90c
-    { itemID = 2772, name = "Iron Ore", count = 1, buyout = 500, owner = "Tester" },
-  }
-  GoldIntelDB.settings.autoScan = false
+  MOCK.items[2772] = { name = "Iron Ore", sell = 50 }
+  local prices, cb = { [2589] = 90, [2772] = 50 }, nil
+  Auctionator = { API = { v1 = {
+    GetAuctionPriceByItemID = function(_, id) return prices[id] end,
+    GetAuctionAgeByItemID = function() return 0 end,
+    RegisterForDBUpdate = function(_, fn) cb = fn end } } }
+  expect(ns.auctionatorRegister(), "registered for Auctionator's updates")
   fire("AUCTION_HOUSE_SHOW")
-  press(ns.startScan)
-  fire("REPLICATE_ITEM_LIST_UPDATE")
-  advance(3)
+  -- mine: linen 100c a unit (under: 90c), ore 50c a unit (Auctionator's lowest IS mine: not flagged)
+  MOCK.owned = { { auctionID = 1, itemKey = { itemID = 2589 }, quantity = 10, buyoutAmount = 1000, status = 0 },
+                 { auctionID = 2, itemKey = { itemID = 2772 }, quantity = 1, buyoutAmount = 50, status = 0 } }
+  fire("OWNED_AUCTIONS_UPDATED"); advance(2)
   expectEq(#ns.ah.undercuts, 1)
   expect(ns.ah.undercuts[1].id == 2589 and ns.ah.undercuts[1].lowest == 90, "undercut on linen")
   expect(contains(MOCK.printed, "undercut on 1 item"), "warned")
-  expectEq(#ns.ahRows("Mine"), 1)
+  -- Auctionator's next scan: linen is back above mine; ore now under
+  MOCK.printed = {}
+  prices[2772] = 40
+  cb()
+  local ids = {}
+  for _, u in ipairs(ns.ah.undercuts) do ids[u.id] = u.lowest end
+  expectEq(ids[2772], 40, "ore undercut after Auctionator's update")
+  Auctionator = nil
+  for _, c in ipairs(MOCK.calls) do expect(c ~= "ReplicateItems", "no full scan of our own") end
+end
+
+function T.without_auctionator_nothing_runs(ns)
+  Auctionator = nil
+  fire("AUCTION_HOUSE_SHOW")
+  expect(ns.checkWithAuctionator() == nil and not ns.hasAuctionator(), "nothing without Auctionator")
+  Auctionator = { API = { v1 = { GetAuctionPriceByItemID = function() error("boom") end } } }
+  expectEq(ns.data.auctionator(2589), nil, "an error in Auctionator is not ours")
+  Auctionator = nil
 end
 
 function T.matched_price_counts_as_undercut(ns)

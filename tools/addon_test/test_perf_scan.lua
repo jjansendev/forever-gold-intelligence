@@ -1,42 +1,30 @@
--- Full-scan speed (performance pass, 2026-12): a house-sized replicate list read the way the client does,
--- a frame-budgeted batch per frame. Measures the CPU per row (the mock's Lua, relative to the client) and the
--- number of frames the scan needs, and checks the rows are the same as the plain reading.
+-- Speed of the in-game checks that replaced the full scan (performance pass): Auctionator's prices for every
+-- auction you have at the house (ns.checkWithAuctionator, run when the AH opens and after Auctionator's scan).
+-- The full scan these tests used to time is gone (2026-12-13, "Auctionator only").
 local T = {}
 
-local N, ITEMS = 60000, 4000
-
-local function houseRows()
-  math.randomseed(11)
-  local rows = {}
+function T.auctionator_check_over_many_auctions(ns)
+  local N = 400
+  local owned = {}
   for i = 1, N do
-    local id = 1000 + math.random(ITEMS)
-    local q = (id % 7 == 0) and 3 or ((id % 3 == 0) and 2 or 1)
-    rows[i] = { itemID = id, name = "I" .. id, count = 1 + (i % 20), buyout = (1 + (i % 20)) * (100 + id % 900),
-                quality = q, owner = (i % 997 == 0) and "Tester" or "Someone" }
+    local id = 3000 + i
+    MOCK.items[id] = { name = "I" .. id, sell = 10 }
+    owned[i] = { auctionID = i, itemKey = { itemID = id }, quantity = 5, buyoutAmount = 500 + i, status = 0 }
   end
-  return rows
-end
-
-function T.full_scan_cpu_and_frames(ns)
-  for id = 1001, 1000 + ITEMS do MOCK.items[id] = { name = "I" .. id, sell = 10 } end
-  MOCK.replicate = houseRows()
+  local calls = 0
+  Auctionator = { API = { v1 = {
+    GetAuctionPriceByItemID = function(_, id) calls = calls + 1; return (id % 2 == 0) and 50 or 1000000 end } } }
   fire("AUCTION_HOUSE_SHOW")
-  GoldIntelDB.settings.autoScan = false
-  press(ns.startScan)
-  local frames = 0
-  local realAfter = C_Timer.After
-  C_Timer.After = function(s, fn) if s == 0 then frames = frames + 1 end; return realAfter(s, fn) end
+  MOCK.owned = owned
+  fire("OWNED_AUCTIONS_UPDATED")
   local t0 = os.clock()
-  fire("REPLICATE_ITEM_LIST_UPDATE")
-  advance(3000)
+  local n = ns.checkWithAuctionator()
   local ms = (os.clock() - t0) * 1000
-  C_Timer.After = realAfter
-  local sc = GoldIntelDB.scans[#GoldIntelDB.scans]
-  expect(sc and sc.status == "complete", "scan complete: " .. tostring(sc and sc.status))
-  local rows = 0
-  for _, m in ipairs(sc.entries) do rows = rows + 1 end
-  print(string.format("  perf: full scan %d rows: %.0f ms CPU (%.1f us/row), %d frames", N, ms, ms * 1000 / N, frames + 1))
-  expect(ms * 1000 / N < 60, string.format("%.1f us per row (target < 60)", ms * 1000 / N))
+  Auctionator = nil
+  print(string.format("  perf: Auctionator check %d auctions: %.1f ms CPU", N, ms))
+  expectEq(n, N / 2, "the even half under (50c is below any of mine)")
+  expectEq(calls, N, "one price lookup per item")
+  expect(ms < 200, string.format("%.1f ms (target < 200)", ms))
 end
 
 return T
