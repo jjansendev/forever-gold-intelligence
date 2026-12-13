@@ -361,6 +361,8 @@ class App:
                                                      name=f"goldintel-overview-{market_id}", daemon=True)
                 t.start()
         t.join(self.OVERVIEW_BUDGET_S)
+        if t.is_alive():
+            self._ov_report_stuck(ent, t, market_id)
         with lock:
             if not t.is_alive():
                 out = self._ov_collect(ent)
@@ -378,7 +380,24 @@ class App:
         return {"status": "building", "market_id": market_id, "retry_s": 15,
                 "note": "the app is busy catching up on new data and is building the Desk: it updates by itself"}
 
+    OVERVIEW_STACK_AFTER_S = 120.0       # a build running longer: log where it is (once a minute at most)
+
+    def _ov_report_stuck(self, ent: dict, t: threading.Thread, market_id: str | None) -> None:
+        """Diagnostics (0.26.0: on one large database the Desk build never finished, with nothing in the log). Logs
+        how long the build has run and, past OVERVIEW_STACK_AFTER_S, the stack it is in, at most once a minute."""
+        import sys
+        import traceback
+        started = ent.get("started") or time.monotonic()
+        ran = time.monotonic() - started
+        if ran < self.OVERVIEW_STACK_AFTER_S or time.monotonic() - (ent.get("stack_logged") or 0) < 60:
+            return
+        ent["stack_logged"] = time.monotonic()
+        frame = sys._current_frames().get(t.ident or -1)
+        where = "".join(traceback.format_stack(frame)[-14:]) if frame is not None else "(no frame)"
+        log.warning("Desk build for %s still running after %.0f s; it is at:\n%s", market_id, ran, where)
+
     def _ov_build(self, ent: dict, market_id: str | None) -> None:
+        ent["started"] = time.monotonic()
         try:
             from ..services import prebuilt
             s = self.services()
@@ -393,6 +412,7 @@ class App:
                     "built_at": oldest, "age_s": max(0, int(self.clock()) - oldest) // 1000, "rebuilding": True,
                     "note": "the app is catching up on new data, so parts of the Desk are from an earlier build"}}
             ent["result"] = (int(self.clock()), out)
+            log.info("Desk build for %s took %.1f s", market_id, time.monotonic() - ent["started"])
         except Exception as e:  # noqa: BLE001 - reported to the next request
             log.warning("overview build for %s failed: %s", market_id, e)
             ent["error"] = e
