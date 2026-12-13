@@ -106,6 +106,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("market-source", help="where market prices come from: blizzard (own snapshots, the default) "
                                              "or umbral (Umbral Market's hourly summary; no listings are stored)")
     p.add_argument("source", nargs="?", choices=["blizzard", "umbral"])
+    p = sub.add_parser("mcp", help="run Gold Intel as a read-only MCP server on stdin/stdout, for an AI assistant on "
+                                   "this computer (Claude Desktop, an IDE): the AI Advisor's tools, no writes, no "
+                                   "auction-house actions")
+    p.add_argument("--market", default=None, help="market id the tools answer for (default: your default market)")
+    p.add_argument("--character", type=int, default=None, help="character id for character-aware tools")
     p = sub.add_parser("fresh-db", help="start again with a small database: everything of yours is copied, raw "
                                         "listings are not; the old file is kept (shows the plan; --yes applies)")
     p.add_argument("--yes", action="store_true")
@@ -140,6 +145,8 @@ def main(argv: list[str] | None = None) -> int:
         r = create_backup(a.db, a.reason)
         print(json.dumps(r, indent=2))
         return 0 if r.get("state") == "ok" else 1
+    if a.cmd == "mcp":
+        return mcp_cmd(a.db, a.market, a.character)
     if a.cmd == "market-source":
         return market_source_cmd(a.db, a.source)
     if a.cmd == "fresh-db":
@@ -391,6 +398,22 @@ def open_check(db: str) -> dict | None:
             return None                                # another process is writing: not a damaged database
         return {"error": f"the database could not be updated to this version: {e}", "kind": "migration_failed"}
     return None
+
+
+def mcp_cmd(db: str, market: str | None, character: int | None) -> int:
+    """Gold Intel as a read-only MCP server on stdin/stdout (mcp_server.py). Messages go to stderr: stdout is the
+    protocol."""
+    if db == "goldintel.db" and "GOLDINTEL_DB" not in os.environ:
+        db = _installed_db() or db
+    from . import mcp_server
+    try:
+        svc = mcp_server.open_read_only(os.path.abspath(db))
+    except FileNotFoundError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    print(f"Gold Intel MCP server (read-only) on {db}", file=sys.stderr)
+    mcp_server.serve(svc, market, character)
+    return 0
 
 
 def market_source_cmd(db: str, source: str | None) -> int:

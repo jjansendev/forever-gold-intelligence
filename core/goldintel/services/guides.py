@@ -16,7 +16,13 @@ class GuidesMixin(ServicesPart):
                level: int | None = None, q: str = "", include_hidden: bool = False) -> dict:
         from ..guides.service import load_library
         if not self.repo.one("SELECT 1 FROM guide WHERE origin='curated' LIMIT 1"):
-            load_library(self.repo)
+            import sqlite3
+            try:
+                load_library(self.repo)
+            except sqlite3.OperationalError as e:      # a read-only connection (the MCP server): list what is there
+                if "readonly" not in str(e) and "read-only" not in str(e):
+                    raise
+                self.repo.conn.rollback()
         cond, params = ["1=1"], []
         if category:
             cond.append("g.category=?"); params.append(category)

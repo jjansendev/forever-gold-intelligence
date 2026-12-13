@@ -58,7 +58,7 @@ def _rows(o, acc=None):
 
 # ── the tools ───────────────────────────────────────────────────────────────────────────────────────
 def test_new_tools_exist_with_tight_specs(tools):
-    assert set(NEW) <= set(tools) and len(tools) == 31
+    assert set(NEW) <= set(tools) and len(tools) == 34
     for n in NEW:
         spec = tools[n].spec()
         assert len(spec["description"]) <= 130, (n, len(spec["description"]))
@@ -70,10 +70,13 @@ def test_prompt_and_tool_specs_stay_compact(tools):
     8,174 with 29 tools. The 0.21 services (cooldown crafts, catalogue scan, demand jumps, price gaps, structural
     breaks, best actions and their explanation, realised farming, pipeline health, house mapping) and the gold plan
     went into 4 existing tools (a `kind` / mode parameter) and 2 new ones: +1,297 characters for 10 services
-    (about 130 each, half wave 1's 267 per tool), measured 9,471: the cap moves from 8,200 to 9,500."""
+    (about 130 each, half wave 1's 267 per tool), measured 9,471: the cap moves from 8,200 to 9,500.
+    0.27 (2026-12-13): 3 tools over the third-party sources and the listings (get_item_across_houses,
+    get_deals_and_movers, price_shopping_list), descriptions cut to one line each: +1,048 characters (about 350 each:
+    two carry a parameter schema), measured 10,519: the cap moves to 10,600."""
     specs = json.dumps([t.spec() for t in tools.values()], separators=(",", ":"))
     assert len(SYSTEM_PROMPT) <= 1900, len(SYSTEM_PROMPT)
-    assert len(specs) <= 9500, len(specs)
+    assert len(specs) <= 10600, len(specs)
 
 
 def test_new_tools_are_read_only(env, tools):

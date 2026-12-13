@@ -96,6 +96,23 @@ def validate_args(tool: Tool, args: Any) -> dict:
                 continue
             if "enum" in sch and v not in sch["enum"]:
                 raise ToolInputError(f"{tool.name}: {k} must be one of: {', '.join(sch['enum'])}")
+        elif t == "array" and (sch.get("items") or {}).get("type") == "object":
+            # a list of {item, qty}: "Linen Cloth:20, Silk Cloth:5" is read the same way
+            if isinstance(v, str):
+                v = [dict(zip(("item", "qty"), (x.rsplit(":", 1) + ["1"])[:2])) for x in v.split(",") if x.strip()]
+            if not isinstance(v, list) or not all(isinstance(x, dict) for x in v):
+                raise ToolInputError(f"{tool.name}: {k} must be a list of objects like {{item, qty}}")
+            rows = []
+            for x in v[:int(sch.get("maxItems", 25))]:
+                name, qty = x.get("item"), x.get("qty")
+                if isinstance(qty, str) and re.fullmatch(r"\s*\d{1,9}\s*", qty):
+                    qty = int(qty)
+                if not isinstance(name, (str, int)) or isinstance(name, bool) or not str(name).strip():
+                    raise ToolInputError(f"{tool.name}: every {k} entry needs an item")
+                if isinstance(qty, bool) or not isinstance(qty, int) or not 1 <= qty <= 100000:
+                    raise ToolInputError(f"{tool.name}: every {k} entry needs a qty from 1 to 100000")
+                rows.append({"item": str(name).strip()[:100], "qty": qty})
+            v = rows
         elif t == "array":
             if isinstance(v, str):
                 v = [x.strip() for x in v.split(",") if x.strip()]
@@ -1176,6 +1193,114 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
                            "your game client confirms it")
         return out
 
+    # ── Umbral Market and Forever AH (stored by the hourly downloads; nothing is requested here unless named) ──
+    def _credits(umb: bool, fah: bool) -> list[dict]:
+        from ..sources.external_read import CREDITS
+        return ([dict(CREDITS["umbral"])] if umb else []) + ([dict(CREDITS["foreverah"])] if fah else [])
+
+    def get_item_across_houses(item: str, days: int = 30):
+        """Umbral Market's (and Forever AH's, when on) latest numbers for one item at every house you follow, a
+        cross-check of the two, and the stored daily market value at this house."""
+        from ..sources import forever_ah as fa
+        from ..sources import umbral_market as um
+        key, _ = resolve_item(item)
+        if key is None or not key.isdigit():
+            return {"found": False, "query": item, "missing": f"no item named '{item}'"}
+        iid = int(key)
+        uv = um.item_view(svc.repo, iid, now, days)
+        fv = fa.item_view(svc.repo, iid, m or "", now) if fa.is_on(svc.repo) else None
+        fah = {r["market_id"]: r for r in (fv["houses"] if fv else [])}
+        houses = []
+        for h in uv["houses"]:
+            f = fah.get(h["market_id"])
+            houses.append({"market_id": h["market_id"], "lowest": h["minp"], "market_value": h["mkt"], "median": h["med"],
+                           "units": h["qty"], "auctions": h["n"], "change_24h_pct": h["chg24"], "change_7d_pct": h["chg7"],
+                           "change_30d_pct": h["chg30"], "sold_per_day_est": h["sold_per_day"],
+                           "scanned_at": h["scanned_at"], "stale": h["stale"],
+                           "forever_ah": None if f is None else {"lowest": f["min_unit"], "p10": f["p10_unit"],
+                                                                  "median": f["median_unit"], "units": f["quantity"],
+                                                                  "snapshot_at": f["snapshot_at"],
+                                                                  "vs_umbral": f.get("vs_umbral")}})
+        for mid, f in fah.items():
+            if not any(x["market_id"] == mid for x in houses):
+                houses.append({"market_id": mid, "forever_ah": {"lowest": f["min_unit"], "p10": f["p10_unit"],
+                               "median": f["median_unit"], "units": f["quantity"], "snapshot_at": f["snapshot_at"]}})
+        here: list = next((x["points"] for x in uv["history"] if x["market_id"] == m), [])
+        out = {"item_id": iid, "name": svc.names([key]).get(key), "houses": houses,
+               "history_here": [{"day": p[0], "lowest": p[1], "market_value": p[2], "units": p[3]} for p in here[-days:]],
+               "natures": {"observed": "lowest, units, auctions", "calculated": "market_value, median, changes",
+                           "estimate": "sold_per_day_est (TradeSkillMaster via Umbral Market)"},
+               "credits": _credits(bool(uv["houses"] or uv["history"]), bool(fah)),
+               "basis": uv["basis"]}
+        if not houses and not here:
+            out["missing"] = ("no Umbral Market or Forever AH row for it at your houses: the source is off, or the item "
+                              "isn't listed")
+        return out
+
+    def get_deals_and_movers(kind: str = "deals_market", limit: int = 10):
+        """Forever AH's deals at this house (under market value / under vendor price) with Gold Intel's own net after
+        the cut, or the biggest 24 h movers. From the stored hourly download."""
+        from ..fees import cut_rate
+        from ..sources import forever_ah as fa
+        mk = need_market()
+        if not fa.is_on(svc.repo):
+            return {"found": False, "missing": "Forever AH is off (Settings → Sync & sharing)"}
+        if kind == "movers":
+            mv = fa.movers(svc.repo, mk, now, limit=limit)
+            keep: tuple[str, ...] = ("item_id", "name", "median_unit", "prev_median_unit", "median_chg", "quantity",
+                                     "sold_per_day")
+            out = {"risers": [_slim(r, keep) for r in mv["risers"]], "fallers": [_slim(r, keep) for r in mv["fallers"]],
+                   "snapshot_at": mv["snapshot_at"], "stale": mv["stale"], "basis": mv["basis"]}
+        else:
+            d = fa.deals(svc.repo, mk, "vendor" if kind == "deals_vendor" else "market", now,
+                         cut_rate(svc.house_type(mk)), limit=limit)
+            keep = ("item_id", "name", "quantity", "unit_buyout", "market_value", "vendor_sell", "net_unit", "net_total",
+                    "sold_per_day", "days_to_sell", "time_left")
+            out = {"deals": [_slim(r, keep) for r in d["rows"]], "snapshot_at": d["snapshot_at"], "stale": d["stale"],
+                   "cut": d["cut"], "basis": d["basis"]}
+        out["credits"] = _credits(False, True)
+        if out.get("stale"):
+            out["missing"] = "Forever AH's snapshot is over 3 hours old: check the auction house before acting"
+        return out
+
+    def price_shopping_list(items: list):
+        """What buying each item in the quantity asked costs from the cheapest listings of the latest scan at this
+        house: total, average and dearest unit, and any shortfall (fewer listed than asked: that part has no price)."""
+        mk = need_market()
+        lines, total, short = [], 0, False
+        for want in items[:25]:
+            name, qty = str(want.get("item") or "")[:100], int(want.get("qty") or 0)
+            if qty <= 0:
+                lines.append({"query": name, "missing": "quantity must be at least 1"})
+                continue
+            key, _ = resolve_item(name)
+            if key is None:
+                lines.append({"query": name, "missing": f"no item named '{name}'"})
+                short = True
+                continue
+            d = svc.item_detail(mk, key, days=1)
+            left, cost, dearest = qty, 0, None
+            for lv in d.get("listings") or []:
+                take = min(left, int(lv["quantity"] or 0))
+                if take <= 0:
+                    continue
+                cost += take * int(lv["unit"])
+                dearest = int(lv["unit"])
+                left -= take
+                if left == 0:
+                    break
+            got = qty - left
+            row = {"item_key": key, "name": d["analysis"]["name"], "qty": qty, "priced_units": got,
+                   "cost": cost if got else None, "avg_unit": round(cost / got) if got else None, "dearest_unit": dearest}
+            if left:
+                row["missing"] = f"only {got} of {qty} listed in the latest scan: the other {left} have no price"
+                short = True
+            row.update(trust(now, observed_at=d["analysis"]["observed_at"], basis="latest scan's listings"))
+            total += cost
+            lines.append(row)
+        return {"lines": lines, "total_priced": total, "complete": not short,
+                "note": "total_priced covers only the units with a listing; an incomplete list is not the full cost"}
+
     def get_strategy_knowledge(id: str | None = None, category: str | None = None, status: str | None = None):  # noqa: A002
         from .. import strategy_kb as kb
         try:
@@ -1329,6 +1454,16 @@ def build_tools(svc, market_id: str | None, character_id: int | None, profile: s
              "risks, sources. No filter = index.",
              {"id": {"type": "string", "maxLength": 64}, "category": {"type": "string", "enum": list(_KB_CATEGORIES)},
               "status": {"type": "string", "enum": list(_KB_STATUSES)}}, get_strategy_knowledge),
+        Tool("get_item_across_houses", "One item at each of your houses (Umbral Market, Forever AH): prices, "
+             "changes, cross-check, daily history. Credit sources.",
+             {"item": ITEM, "days": {"type": "integer", "minimum": 1, "maximum": 90}}, get_item_across_houses, ["item"]),
+        Tool("get_deals_and_movers", "Forever AH deals under market/vendor price (net after cut) or 24h movers.",
+             {"kind": {"type": "string", "enum": ["deals_market", "deals_vendor", "movers"]}, "limit": LIMIT},
+             get_deals_and_movers),
+        Tool("price_shopping_list", "Cost to buy items from current listings; shortfalls unpriced.",
+             {"items": {"type": "array", "maxItems": 25, "items": {"type": "object", "required": ["item", "qty"],
+              "properties": {"item": {"type": "string"}, "qty": {"type": "integer"}}}}},
+             price_shopping_list, ["items"]),
         Tool("get_data_health", "Shared-data pipeline health, or Blizzard house mapping status (read only).",
              {"kind": {"type": "string", "enum": ["pipeline", "houses"]}}, get_data_health),
         Tool("build_gold_plan", "Staged plan to a gold target (copper): positions, expected/worse gold per "

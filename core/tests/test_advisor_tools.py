@@ -21,6 +21,10 @@ from goldintel.db.repository import SQLiteRepository  # noqa: E402
 from goldintel.services import Services  # noqa: E402
 
 EXPECTED = {
+    # 0.27: the third-party sources (off in the fixture: an answer that says so) and the listings
+    "get_item_across_houses": {"houses", "credits", "basis"},
+    "get_deals_and_movers": {"found", "missing"},
+    "price_shopping_list": {"lines", "total_priced", "complete", "note"},
     "get_item_market": {"item_key", "name", "market_value", "observed_at", "confidence", "buy_quote", "sell_quote",
                         "data_age", "basis"},
     "get_item_history": {"item_key", "name", "rows", "days_with_data", "data_age"},
@@ -59,7 +63,8 @@ EXPECTED = {
 ARGS = {"get_item_market": {"item": "Sample Herb"}, "get_item_history": {"item": "Sample Herb"},
         "get_recipe": {"recipe": "Sample Healing Potion"}, "capital_plan": {"bankroll": 1_000_000},
         "get_listing_depth": {"item": "Sample Herb"}, "get_timing": {"item": "Sample Herb"},
-        "get_vendor_price": {"item": "Sample Herb"}, "build_gold_plan": {"target": 5_000_000}}
+        "get_vendor_price": {"item": "Sample Herb"}, "build_gold_plan": {"target": 5_000_000},
+        "get_item_across_houses": {"item": "Sample Herb"}, "price_shopping_list": {"items": [{"item": "Sample Herb", "qty": 3}]}}
 
 
 @pytest.fixture(scope="module")
