@@ -106,8 +106,17 @@ def health(repo: SQLiteRepository, now: int) -> dict:
         out["external_sales"] = health_section(repo, now)
     except Exception as xs_err:  # noqa: BLE001 - a report must never fail on an optional block
         out["external_sales"] = {"status": "unknown", "reasons": [f"unreadable: {str(xs_err)[:120]}"]}
+    try:
+        from . import umbral_market
+        dv = umbral_market.delivery(repo, now)
+        out["umbral_delivery"] = dv
+    except Exception:  # noqa: BLE001 - optional block
+        dv = {"on": False}
     if not cfg["enabled"]:
         out.update(status="off", reasons=["the shared data repo is turned off in Settings"])
+        if dv.get("on") and not dv.get("delivering"):
+            out["status"] = "failing"
+            out["reasons"].insert(0, dv["why"])
         return out
 
     status = "healthy"
@@ -119,6 +128,9 @@ def health(repo: SQLiteRepository, now: int) -> dict:
         status = _worse(status, level)
         if len(reasons) < LIST_MAX:
             reasons.append(why)
+
+    if dv.get("on") and not dv.get("delivering"):
+        flag("failing", dv["why"])
 
     # ── last sync ────────────────────────────────────────────────────────────
     last = repo.get_setting("hub.last") or {}

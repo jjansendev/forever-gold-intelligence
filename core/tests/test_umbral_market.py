@@ -8,6 +8,7 @@ import random
 
 import pytest
 
+from goldintel.db.repository import now_ms
 from goldintel.market.history import HistoryService, epoch_day
 from goldintel.market.stats import Listing, snapshot_stats
 from goldintel.sources import external_read, external_sales as xs
@@ -152,13 +153,15 @@ def test_off_by_default_nothing_changes(monkeypatch):
     assert repo.one("SELECT COUNT(*) n FROM external_daily WHERE source='umbral'")["n"] == 0
 
 
-def test_in_umbral_mode_no_blizzard_snapshot_is_downloaded(tmp_path, monkeypatch):
+def test_in_umbral_mode_no_blizzard_snapshot_is_downloaded_while_umbral_delivers(tmp_path, monkeypatch):
     from goldintel.db.repository import SQLiteRepository
     from goldintel.sources import hub
     from goldintel.workers import sync
     db = str(tmp_path / "g.db")
     repo = SQLiteRepository(db)
     _mode(repo)
+    repo.set_setting(um.SETTING + ".since", now_ms())          # just switched on: Umbral's grace period
+    repo.commit()
     repo.close()
 
     class Boom:
@@ -170,6 +173,41 @@ def test_in_umbral_mode_no_blizzard_snapshot_is_downloaded(tmp_path, monkeypatch
     assert "Umbral Market" in out["skipped"]
     repo = SQLiteRepository(db)
     assert "Umbral Market" in hub.sync_hub(repo, "owner/repo", http=http(FakeNet(fail=True)))["skipped"]
+
+
+def test_when_umbral_stops_delivering_blizzard_snapshots_resume(tmp_path, monkeypatch):
+    from goldintel.db.repository import SQLiteRepository
+    from goldintel.sources import pipeline_health
+    from goldintel.workers import sync
+    db = str(tmp_path / "g.db")
+    repo = SQLiteRepository(db)
+    _mode(repo)
+    now = now_ms()
+    repo.set_setting(um.SETTING + ".since", now - 5 * 3_600_000)   # on for 5 h, nothing delivered
+    repo.commit()
+    monkeypatch.setenv("GOLDINTEL_EXTERNAL_SALES", "0")
+    dv = um.delivery(repo, now)
+    assert dv["on"] and not dv["delivering"] and dv["worker_off"] and "GOLDINTEL_EXTERNAL_SALES=0" in dv["why"]
+    h = pipeline_health.health(repo, now)
+    assert h["status"] == "failing" and any("has not delivered" in r for r in h["reasons"])
+    # a fresh Umbral snapshot: delivering again
+    repo.conn.execute("INSERT INTO ingest_batch (source, content_sha256, market_id, observed_at, ingested_at, status) "
+                      "VALUES ('umbral', 'x1', NULL, ?, ?, 'ok')", (now - 600_000, now))
+    repo.commit()
+    assert um.delivery(repo, now)["delivering"] is True
+    repo.conn.execute("UPDATE ingest_batch SET observed_at=? WHERE content_sha256='x1'", (now - 4 * 3_600_000,))
+    repo.commit()
+    repo.close()
+    used: list = []
+
+    class Client:
+        region = "us"
+
+        def __getattr__(self, name):
+            used.append(name)
+            raise RuntimeError("stop here")
+    out = sync.sync_once(db, client=Client())
+    assert "skipped" not in out and used                        # the Blizzard path ran (it is the fallback)
 
 
 def test_publishable_marks_everything_built_from_umbral():

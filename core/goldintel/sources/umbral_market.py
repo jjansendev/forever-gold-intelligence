@@ -184,6 +184,34 @@ def import_house(repo: SQLiteRepository, doc: Any, market_id: str, observed_at: 
     return IMPORTER[0](repo, doc, market_id, observed_at, now)
 
 
+FALLBACK_AFTER_MS = 3 * 3_600_000       # Umbral silent this long: Blizzard snapshots are imported again
+
+
+def delivery(repo: SQLiteRepository, now: int) -> dict:
+    """Is Umbral Market actually feeding prices? {on, delivering, newest_at, age_ms, worker_off, why}.
+    In Umbral mode the Blizzard sync and the data repo stand down only while Umbral delivers: when its newest
+    snapshot is older than FALLBACK_AFTER_MS (or there is none, past the same grace after the mode was turned on),
+    they run again as a fallback, so prices never go silently stale. worker_off: the download worker is switched
+    off (GOLDINTEL_EXTERNAL_SALES=0 in settings.env), the usual reason it stops."""
+    from ..config import worker_enabled
+    on = is_on(repo)
+    r = repo.one("SELECT MAX(observed_at) t FROM ingest_batch WHERE source=? AND status='ok'", (SOURCE,)) or {}
+    newest = r.get("t") if isinstance(r, dict) else r["t"]
+    since = repo.get_setting(SETTING + ".since", None)
+    ref = newest if newest else (since if isinstance(since, int) else None)
+    age = None if ref is None else max(0, now - int(ref))
+    delivering = bool(on and age is not None and age <= FALLBACK_AFTER_MS)
+    worker_off = not worker_enabled("GOLDINTEL_EXTERNAL_SALES")
+    why = None
+    if on and not delivering:
+        why = ("Umbral Market has not delivered prices for "
+               + (f"{age / 3_600_000:.1f} h" if age is not None else "a while")
+               + (": its download is switched off (GOLDINTEL_EXTERNAL_SALES=0 in settings.env; remove that line and "
+                  "restart)" if worker_off else ": see External sales downloads")
+               + ". Blizzard snapshots are imported meanwhile so prices stay current.")
+    return {"on": on, "delivering": delivering, "newest_at": newest, "age_ms": age, "worker_off": worker_off, "why": why}
+
+
 def drop_old(repo: SQLiteRepository, market_id: str) -> int:
     """Raw rows of summary snapshots older than the newest KEEP_BATCHES of this market (their day is rolled up)."""
     old = [r["batch_id"] for r in repo.query(

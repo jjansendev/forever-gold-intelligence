@@ -23,11 +23,14 @@ def sync_once(db_path: str, client=None, now=now_ms) -> dict:
     try:
         repo = SQLiteRepository(db_path)        # inside the try: a busy database must not escape (GI-012)
         from ..sources import umbral_market
-        if umbral_market.is_on(repo):
-            # market.source = "umbral": no Blizzard snapshots are downloaded or stored (sources/umbral_market.py)
+        dv = umbral_market.delivery(repo, now())
+        if dv["delivering"]:
+            # market.source = "umbral" and Umbral is delivering: no Blizzard snapshots (sources/umbral_market.py)
             out = {"skipped": "market prices come from Umbral Market (market.source = umbral)", "at": now()}
             repo.set_setting("last_scheduled_sync", out)
             return out
+        if dv["on"]:
+            log.warning("scheduled sync: %s", dv["why"])
         from ..sources.hub import hub_is_fresh
         if hub_is_fresh(repo, now()) and (client is None or own_sync_enabled(repo)):
             # the shared repo is delivering: fetch only your own houses, and only those it left behind

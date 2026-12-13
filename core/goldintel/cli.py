@@ -431,6 +431,8 @@ def market_source_cmd(db: str, source: str | None) -> int:
             print(f"market.source = {repo.get_setting(umbral_market.SETTING, 'blizzard')}")
             return 0
         repo.set_setting(umbral_market.SETTING, source)
+        # when the mode started: Umbral gets FALLBACK_AFTER_MS to deliver before Blizzard snapshots resume
+        repo.set_setting(umbral_market.SETTING + ".since", int(__import__("time").time() * 1000))
         repo.commit()
     finally:
         repo.close()
