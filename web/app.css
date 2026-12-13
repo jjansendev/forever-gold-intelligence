@@ -1052,3 +1052,9 @@ main a.umbral-item:not(.pill):not(.button):not(.btn):not(.tab):not(.icon-btn):no
 a.umbral-item::after { content: "\2197"; }            /* the arrow is not text: copying a table copies names only */
 main a.umbral-item:not(.pill):not(.button):not(.btn):not(.tab):not(.icon-btn):not(.fresh-link):hover, a.umbral-item.umbral-item:hover, a.umbral-item.umbral-item:focus-visible { color: var(--text); text-decoration: underline; }
 .filter-bar input[aria-invalid="true"] { border-color: var(--down); }
+
+/* Umbral Market page: the level line under a name, the share under a buyout, the 30-day line */
+.umb-lv { display: block; font-size: var(--fs-11); color: var(--text-2); font-variant-numeric: tabular-nums; }
+.umb-spark { display: block; color: var(--text-2); }
+.umb-spark.up { color: var(--up); }
+.umb-spark.down { color: var(--down); }

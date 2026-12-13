@@ -293,6 +293,8 @@ CASES = [
      lambda r, e: r["rows"] == [] and r["house_items"] == 0 and r["enabled"] is False and r["mode"] == "blizzard"
      and r["credits"][0]["text"] == "Data by Umbral Market"),
     ("GET", "/api/umbral/market", {**M, "chg_min": "abc"}, None, 400, None),
+    ("GET", "/api/umbral/item", {"item": "2589"}, None, 200, lambda r, e: r["houses"] == [] and r["history"] == [] and bool(r["credits"])),
+    ("GET", "/api/umbral/item", {"item": "abc"}, None, 400, None),
     # the sales-rate fusion in shadow mode: never computed in the request (building, or the kept run); validated
     ("GET", "/api/demand/fused", M, None, 200, lambda r, e: r["status"] in ("building", "ready") and r["shadow"] is True
      and r["evidence_class"] == "estimate" and r["days"] == 14 and r["limit"] == 500),

@@ -225,6 +225,7 @@ class App:
         r("GET", r"/api/shared-sales/items", self.shared_sales_items)
         r("GET", r"/api/external-sales/status", self.external_sales_status)
         r("GET", r"/api/umbral/market", self.umbral_market_list)
+        r("GET", r"/api/umbral/item", self.umbral_item)
         r("GET", r"/api/external-sales/item/(?P<key>[0-9]+(?:\|[\w:.;=,-]+)?)", self.external_sales_item)
         r("GET", r"/api/external-sales/check", self.external_sales_check)
         r("GET", r"/api/demand/fused", self.demand_fused)
@@ -837,11 +838,14 @@ class App:
         # credit on every page and links item names to its item pages (its terms)
         from ..sources import umbral_market as _um
         from ..sources.external_read import CREDITS as _credits
+        from ..sources.external_read import config as _xs_config
         on = _um.is_on(s.repo)
         st["market_source"] = {"source": _um.SOURCE if on else "blizzard",
                                "credit": dict(_credits["umbral"]) if on else None,
                                "item_url": "https://umbralmarket.com/forever/item/{id}" if on else None,
-                               "depth_note": _um.DEPTH_NOTE if on else None}
+                               "depth_note": _um.DEPTH_NOTE if on else None,
+                               # Umbral's lists are downloaded (as the price source, or beside your own prices)
+                               "lists": bool(on or _xs_config(s.repo)["umbral"])}
         return st
 
     def version(self, s, q, b):
@@ -2554,6 +2558,21 @@ class App:
     def shared_sales_status(self, s, q, b):
         from ..sources import shared_sales as ss
         return {**ss.status(s.repo), "running": App.shared_sales_worker is not None}
+
+    def umbral_item(self, s, q, b):
+        """One item on Umbral Market's lists (sources/umbral_market.item_view): its latest numbers at every house you
+        follow and each house's stored daily history. Read-only; no network request."""
+        from ..sources import umbral_market as um
+        from ..sources.external_read import CREDITS, config
+        raw = str(q.get("item") or "")
+        if not re.fullmatch(r"[0-9]{1,9}", raw) or int(raw) <= 0:
+            raise ApiError(400, "item must be an item id")
+        d_raw = str(q.get("days") or "400")
+        days = int(d_raw) if re.fullmatch(r"[0-9]{1,4}", d_raw) else 400
+        out = um.item_view(s.repo, int(raw), s.clock(), days)
+        out["enabled"] = bool(config(s.repo)["umbral"])
+        out["credits"] = [dict(CREDITS["umbral"]), dict(CREDITS["tsm"])]
+        return out
 
     def umbral_market_list(self, s, q, b):
         """The Umbral Market page (sources/umbral_market.list_items): one house's latest whole-house list from Umbral

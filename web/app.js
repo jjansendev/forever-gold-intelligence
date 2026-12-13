@@ -1033,6 +1033,44 @@ function candleChart(points, opts = {}) {
     h("div", { class: "chart-head" }, seg(CANDLE_STEPS, every, "step", "Candle size", (v) => { every = v; }), seg(CANDLE_RANGES, range, "range", "Time range", (v) => { range = v; })),
     h("div", { class: "chart-area" }, plot, tip), legend);
 }
+// Umbral Market's numbers for one item (/api/umbral/item): every house you follow side by side, and each house's stored
+// daily history as lines (lowest buyout and market value, units as bars). Nothing is requested from Umbral here.
+const UMB_HOUSE_COLORS = ["var(--c1)", "var(--c4)", "var(--c6)", "var(--c3)", "var(--c5)", "var(--c2)"];
+async function umbralItemBody(key) {
+  const d = await api("/api/umbral/item?item=" + encodeURIComponent(key));
+  if (!d.houses.length && !d.history.length) return [emptyState(d.enabled ? "Umbral Market's lists hold nothing for this item at your houses yet." : "Umbral Market is off.",
+    [d.enabled ? "Lists and histories arrive with the hourly whole-house downloads." : h("span", {}, "Turn it on under ", h("a", { href: "#/settingssync" }, "Settings → Sync & sharing"), ".")])];
+  const cols = [
+    { key: "market_id", label: "Auction house", fixed: true, render: (r) => h("span", {}, r.market_id === state.market ? h("strong", {}, marketLabel(r.market_id)) : marketLabel(r.market_id), r.stale ? h("span", { class: "badge warn", title: "Scan older than 3 hours: check the auction house before acting" }, "stale") : null) },
+    { key: "minp", label: "Buyout", num: true, tip: "Observed: lowest buyout per unit", render: (r) => money(r.minp) },
+    { key: "mkt", label: "Market value", num: true, tip: "Calculated by Umbral Market: average of the cheapest 15% of units", render: (r) => money(r.mkt) },
+    { key: "med", label: "Median", num: true, prio: 2, tip: "Calculated by Umbral Market", render: (r) => money(r.med) },
+    { key: "qty", label: "Units", num: true, tip: "Observed", render: (r) => umbNum(r.qty) },
+    { key: "n", label: "Auctions", num: true, tip: "Observed", render: (r) => umbNum(r.n) },
+    { key: "chg24", label: "24 h", num: true, render: (r) => r.chg24 == null ? umbNum(null) : trend(r.chg24 / 100) },
+    { key: "chg7", label: "7 d", num: true, tip: "Calculated from the stored daily history", render: (r) => r.chg7 == null ? umbNum(null) : trend(r.chg7 / 100) },
+    { key: "chg30", label: "30 d", num: true, tip: "Calculated from the stored daily history", render: (r) => r.chg30 == null ? umbNum(null) : trend(r.chg30 / 100) },
+    { key: "sold_per_day", label: "Sold/day*", num: true, tip: "Estimate from TradeSkillMaster users' recorded sales, relayed by Umbral Market", render: (r) => rateCell(r.sold_per_day, r, "Estimate from TradeSkillMaster users' recorded sales, relayed by Umbral Market: units sold a day at this house.") },
+    { key: "scanned_at", label: "Scan", render: (r) => fresh(r.scanned_at, 2) }];
+  const mine = d.history.find((x) => x.market_id === state.market) || d.history[0];
+  const others = d.history.filter((x) => x !== mine);
+  const series = [];
+  if (mine) {
+    series.push({ name: "Market value · " + marketLabel(mine.market_id), color: UMB_HOUSE_COLORS[0], points: mine.points.map((p) => [p[0] * DAY_MS, p[2]]) });
+    series.push({ name: "Lowest buyout · " + marketLabel(mine.market_id), color: "var(--text-2)", points: mine.points.map((p) => [p[0] * DAY_MS, p[1]]) });
+  }
+  others.forEach((x, i) => series.push({ name: "Market value · " + marketLabel(x.market_id), color: UMB_HOUSE_COLORS[1 + i % (UMB_HOUSE_COLORS.length - 1)], dash: true, points: x.points.map((p) => [p[0] * DAY_MS, p[2]]) }));
+  const days = mine ? mine.points.length : 0;
+  return [
+    d.houses.length ? table(cols, d.houses, { id: "umb-houses", limit: 50, empty: "No house holds this item." }) : null,
+    lineChart(series, { days: true, gap: 1.5 * DAY_MS, ranges: true, range: 30, id: "umb-item", label: "Umbral Market daily history",
+      bars: mine ? { name: "Units listed", points: mine.points.map((p) => [p[0] * DAY_MS, p[3]]) } : null,
+      empty: "No stored daily history for this item yet: it arrives with the next history download (one request per house, a few times a day)." }),
+    h("p", { class: "note" }, mine && days ? `${days} stored day(s) at ${marketLabel(mine.market_id)}, ${UTC_DAY(mine.first_day * DAY_MS)} to ${UTC_DAY(mine.last_day * DAY_MS)}. ` : "", d.basis, " ",
+      h("a", { href: d.url, target: "_blank", rel: "noopener noreferrer" }, "This item on Umbral Market")),
+    xsCredits(d.credits)].filter(Boolean);
+}
+
 // The item's hourly candles as a lazy card body: /api/items/{key}/hourly (31 days kept, read once).
 async function hourlyCandleBody(key, opts = {}) {
   const d = await api("/api/items/" + encodeURIComponent(key) + "/hourly?" + mq("&days=31"));
@@ -2856,22 +2894,23 @@ const UMB_SORTS = [["turnover", "Turnover a day (est.)"], ["sold_per_day", "Sold
 const UMB_PRESETS = [
   ["all", "All items", {}],
   ["liquid", "Liquid", { has_sales: true, rate_min: "30", sold_min: "20", sort: "turnover", dir: "desc" }],
-  ["discount", "Floor under market", { spread_min: "20", has_sales: true, sort: "flip_net", dir: "desc" }],
+  ["discount", "Sniper", { spread_min: "20", has_sales: true, sort: "flip_net", dir: "desc" }],
+  ["fav", "Favorites", { watch: true, sort: "name", dir: "asc" }],
   ["up", "Rising 24 h", { chg_min: "10", sort: "chg24", dir: "desc" }],
   ["down", "Falling 24 h", { chg_max: "-10", sort: "chg24", dir: "asc" }],
   ["scarce", "Under a day of supply", { supply_days_max: "1", has_sales: true, sort: "days_of_supply", dir: "asc" }],
   ["vendor", "Below vendor price", { below_vendor: true, sort: "vendor_profit", dir: "desc" }]];
-const UMB_BLANK = { q: "", cls: "", sub: "", quality_min: "", price_min: "", price_max: "", qty_min: "", n_min: "", chg_min: "", chg_max: "", rate_min: "",
+const UMB_BLANK = { q: "", cls: "", sub: "", quality: "", req_min: "", req_max: "", ilvl_min: "", ilvl_max: "", watch: false, price_min: "", price_max: "", qty_min: "", n_min: "", chg_min: "", chg_max: "", rate_min: "",
   sold_min: "", spread_min: "", flip_min: "", supply_days_max: "", has_sales: false, below_vendor: false, variants: false, sort: "turnover", dir: "desc" };
 const UMB_PAGE = 250;
 function umbQuery(f, offset) {
-  const p = new URLSearchParams({ market: state.market || "", limit: String(UMB_PAGE), offset: String(offset), sort: f.sort, dir: f.dir });
+  const p = new URLSearchParams({ market: state.market || "", limit: String(UMB_PAGE), offset: String(offset), sort: f.sort, dir: f.dir, history: "1" });
   const num = (v) => /^-?\d+(\.\d+)?$/.test(String(v));
-  for (const k of ["q", "cls", "sub", "quality_min"]) if (f[k] !== "" && f[k] != null) p.set(k, f[k]);
-  for (const k of ["qty_min", "n_min", "chg_min", "chg_max", "sold_min", "spread_min", "supply_days_max"]) if (num(f[k])) p.set(k, f[k]);
+  for (const k of ["q", "cls", "sub", "quality"]) if (f[k] !== "" && f[k] != null) p.set(k, f[k]);
+  for (const k of ["qty_min", "n_min", "chg_min", "chg_max", "sold_min", "spread_min", "supply_days_max", "req_min", "req_max", "ilvl_min", "ilvl_max"]) if (num(f[k])) p.set(k, f[k]);
   if (num(f.rate_min)) p.set("rate_min", String(+f.rate_min / 100));      // shown as %
   for (const k of ["price_min", "price_max", "flip_min"]) if (f[k]) { const c = parseMoney(f[k]); if (c) p.set(k, String(c)); }
-  for (const k of ["has_sales", "below_vendor", "variants"]) if (f[k]) p.set(k, "1");
+  for (const k of ["has_sales", "below_vendor", "variants", "watch"]) if (f[k]) p.set(k, "1");
   return p.toString();
 }
 const umbEst = (node, what) => h("span", { title: `Estimate: ${what}. From TradeSkillMaster users' recorded sales, relayed by Umbral Market: a sample, not every sale.` }, node);
@@ -2880,7 +2919,24 @@ const umbNum = (v, d = 0) => v == null ? h("span", { class: "muted", "data-csv":
 const umbSigned = (v) => v == null ? umbNum(null) : h("span", { class: v < 0 ? "down" : v > 0 ? "up" : "" }, money(v));
 // an estimate is not shown to the copper or to a tenth of a day at the extremes
 const umbDays = (v) => v == null ? umbNum(null) : v < 0.1 ? h("span", { "data-csv": String(v) }, "<0.1") : v > 999 ? h("span", { "data-csv": String(v) }, ">999") : umbNum(v, 1);
-const UMB_NUMERIC = ["qty_min", "n_min", "chg_min", "chg_max", "rate_min", "sold_min", "spread_min", "supply_days_max"];
+const UMB_NUMERIC = ["qty_min", "n_min", "chg_min", "chg_max", "rate_min", "sold_min", "spread_min", "supply_days_max", "req_min", "req_max", "ilvl_min", "ilvl_max"];
+// Stored daily market values as a small line: [[epoch day, lowest buyout, market value, units]]. A missing day breaks
+// the line (a gap is never drawn through). Read with the row's 7 d and 30 d changes beside it.
+function umbSpark(pts, name) {
+  const NS = "http://www.w3.org/2000/svg";
+  const el = (t, a) => { const e = document.createElementNS(NS, t); for (const [k, v] of Object.entries(a || {})) if (v !== null && v !== undefined) e.setAttribute(k, v); return e; };
+  const ok = (pts || []).filter((p) => p[2] != null);
+  if (ok.length < 2) return h("span", { class: "muted", "data-csv": "", title: "Fewer than two stored days of history for this item at this house" }, "n/a");
+  const W = 84, H = 22, x0 = ok[0][0], x1 = ok[ok.length - 1][0], lo = Math.min(...ok.map((p) => p[2])), hi = Math.max(...ok.map((p) => p[2]));
+  const X = (d) => 1 + (W - 2) * (x1 === x0 ? 0.5 : (d - x0) / (x1 - x0)), Y = (v) => H - 2 - (H - 4) * (hi === lo ? 0.5 : (v - lo) / (hi - lo));
+  let path = "", prev = null;
+  for (const p of ok) { path += (prev != null && p[0] - prev <= 2 ? "L" : "M") + X(p[0]).toFixed(1) + " " + Y(p[2]).toFixed(1); prev = p[0]; }
+  const first = ok[0][2], last = ok[ok.length - 1][2];
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: "umb-spark " + (last > first ? "up" : last < first ? "down" : ""), role: "img",
+    "aria-label": `${name || "Item"}: market value over ${ok.length} stored day(s), from ${moneyText(first)} to ${moneyText(last)}, lowest ${moneyText(lo)}, highest ${moneyText(hi)}` });
+  svg.append(el("path", { d: path, fill: "none", "stroke-width": "1.5", stroke: "currentColor", "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  return h("span", { "data-csv": ok.map((p) => p[2]).join(" "), title: `Market value, ${ok.length} stored day(s): ${moneyText(first)} → ${moneyText(last)} (low ${moneyText(lo)}, high ${moneyText(hi)}). Umbral Market's daily history.` }, svg);
+}
 const UMB_MONEY = ["price_min", "price_max", "flip_min"];
 const umbBad = (k, v) => v !== "" && v != null && (UMB_NUMERIC.includes(k) ? !/^-?\d+(\.\d+)?$/.test(v) : UMB_MONEY.includes(k) ? !/^(\d+|\d+\.\d+\s*[gs]|(\d+\s*g)?\s*(\d+\s*s)?\s*(\d+\s*c)?)$/i.test(v) : false);
 route("umbral", "Umbral Market", async () => {
@@ -2909,6 +2965,12 @@ route("umbral", "Umbral Market", async () => {
     x.addEventListener("change", () => { f[k] = x.value; if (k === "cls") { f.sub = ""; fillSub(); } load(false); });
     inputs[k] = x;
     return x; };
+  // Umbral Market's quality boxes: f.quality is the ticked numbers, comma-separated ("" = all)
+  const qBox = QUALITY_NAME.map((n, i) => { const b = h("input", { type: "checkbox", "data-q": String(i) });
+    b.addEventListener("change", () => { f.quality = qBox.filter((x) => x.b.checked).map((x) => x.i).join(","); load(false); });
+    return { b, i, n }; });
+  const syncQual = () => { const on = String(f.quality || "").split(",").filter(Boolean); for (const x of qBox) x.b.checked = on.includes(String(x.i)); };
+  const qualBoxes = h("span", { class: "row gap-6 wrap", role: "group", "aria-label": "Quality" }, qBox.map((x) => h("label", { class: "q" + x.i }, x.b, " " + x.n)));
   const clsSel = sel("cls", [["", "any"]], "Item class");
   const subSel = sel("sub", [["", "any"]], "Item type");
   const subField = field("Type", subSel);
@@ -2939,6 +3001,7 @@ route("umbral", "Umbral Market", async () => {
     load(false);
   }
   function syncBar() {
+    syncQual();
     const active = (UMB_PRESETS.find(([, , p]) => Object.keys(UMB_BLANK).every((k) => String((k in p ? p[k] : UMB_BLANK[k])) === String(f[k]))) || [])[0];
     for (const c of chips) { const on = c.dataset.preset === active; c.classList.toggle("on", on); c.setAttribute("aria-pressed", on ? "true" : "false"); }
     dirBtn.textContent = f.dir === "asc" ? "↑ lowest first" : "↓ highest first";
@@ -2949,7 +3012,9 @@ route("umbral", "Umbral Market", async () => {
     h("div", { class: "row gap-6 wrap", role: "group", "aria-label": "Filter presets" }, chips),
     filterBar(txt("q", "Search name or item id", "Search name or item id", "w-220"),
       field("Class", clsSel), subField,
-      field("Quality", sel("quality_min", [["", "any"]].concat(QUALITY_NAME.map((n, i) => [i, n + (i < 5 ? "+" : "")])), "Minimum quality")),
+      field("Quality", qualBoxes, "Any of the ticked qualities; none ticked = all"),
+      field("Required level", h("span", { class: "row gap-4" }, txt("req_min", "from", "Required level from", "w-60"), "–", txt("req_max", "to", "Required level to", "w-60"))),
+      field("Item level", h("span", { class: "row gap-4" }, txt("ilvl_min", "from", "Item level from", "w-60"), "–", txt("ilvl_max", "to", "Item level to", "w-60"))),
       field("Lowest price", h("span", { class: "row gap-4" }, txt("price_min", "min", "Lowest price at least, e.g. 50s"), "–", txt("price_max", "max", "Lowest price at most, e.g. 2g")), "The lowest buyout, e.g. 50s or 2g"),
       field("Units ≥", txt("qty_min", "any", "Units listed at least", "w-60")),
       field("Auctions ≥", txt("n_min", "any", "Number of auctions at least", "w-60"))),
@@ -2962,6 +3027,7 @@ route("umbral", "Umbral Market", async () => {
       field("Days of supply ≤", txt("supply_days_max", "any", "Days of supply at most (estimate)", "w-60"), "Estimate: units listed divided by units sold a day"),
       chk("has_sales", "with sales figures", "Only items TradeSkillMaster reports sales for"),
       chk("below_vendor", "below vendor price", "Lowest price under what a vendor pays (needs the item's vendor price from your game data)"),
+      chk("watch", "favorites only", "Only the items on your watchlist at this house (add one with Watch on its page)"),
       chk("variants", "include variants", "Random-suffix and bonus variants are separate rows, never merged into the base item"),
       h("span", { class: "spacer" }),
       field("Sort", sel("sort", UMB_SORTS, "Sort the whole house by")), dirBtn, clearBtn()));
@@ -2972,8 +3038,10 @@ route("umbral", "Umbral Market", async () => {
       // this page is Umbral Market's data whatever the price source: its item link is always there (in Umbral mode
       // the page-wide observer adds it)
       !umbralMode() && /^https:\/\/umbralmarket\.com\//.test(r.url || "") ? h("a", { class: "umbral-item", href: r.url, target: "_blank", rel: "noopener noreferrer",
-        title: "This item on Umbral Market (opens in a new tab)", "aria-label": `${r.name || "Item " + r.item_key} on Umbral Market` }) : null) },
-    { key: "minp", label: "Lowest", num: true, tip: "Observed: the lowest buyout per unit in the latest scan", render: (r) => money(r.minp) },
+        title: "This item on Umbral Market (opens in a new tab)", "aria-label": `${r.name || "Item " + r.item_key} on Umbral Market` }) : null,
+      r.ilvl != null || r.req ? h("span", { class: "sub umb-lv" }, [r.ilvl != null ? "Item level " + r.ilvl : null, r.req ? "Requires level " + r.req : null].filter(Boolean).join(" · ")) : null) },
+    { key: "minp", label: "Buyout", num: true, tip: "Observed: the lowest buyout per unit in the latest scan. Under it: the buyout as a share of the market value (calculated).", render: (r) => h("span", { "data-csv": r.minp == null ? "" : String(r.minp) }, money(r.minp),
+      r.minp != null && r.mkt > 0 ? h("span", { class: "sub umb-lv" }, (100 * r.minp / r.mkt).toFixed(1) + "% of market") : null) },
     { key: "mkt", label: "Market", num: true, tip: "Calculated by Umbral Market: the average price of the cheapest 15% of units listed", render: (r) => money(r.mkt) },
     { key: "med", label: "Median", num: true, prio: 3, tip: "Calculated by Umbral Market: the median unit price", render: (r) => money(r.med) },
     { key: "spread_pct", label: "Under mkt", num: true, prio: 2, tip: "Calculated: how far the lowest price sits under the market value", render: (r) => r.spread_pct == null ? umbNum(null) : umbNum(r.spread_pct, 1) + "%" },
@@ -2981,6 +3049,9 @@ route("umbral", "Umbral Market", async () => {
     { key: "qty", label: "Units", num: true, tip: "Observed: units listed", render: (r) => umbNum(r.qty) },
     { key: "n", label: "Auctions", num: true, prio: 3, tip: "Observed: number of auctions", render: (r) => umbNum(r.n) },
     { key: "chg24", label: "24 h", num: true, tip: "Calculated by Umbral Market: change of the market value over 24 hours", render: (r) => r.chg24 == null ? umbNum(null) : trend(r.chg24 / 100) },
+    { key: "hist", label: "30 days", sortVal: (r) => { const ok = (r.hist || []).filter((p) => p[2] != null); return ok.length < 2 || !ok[0][2] ? null : ok[ok.length - 1][2] / ok[0][2]; }, tip: "Umbral Market's stored daily market value for the last 30 days at this house. A missing day is a gap.", render: (r) => umbSpark(r.hist, r.name) },
+    { key: "chg7", label: "7 d", num: true, prio: 2, tip: "Calculated: the latest market value against the stored market value 7 days ago", render: (r) => r.chg7 == null ? umbNum(null) : trend(r.chg7 / 100) },
+    { key: "chg30", label: "30 d", num: true, prio: 2, tip: "Calculated: the latest market value against the stored market value 30 days ago", render: (r) => r.chg30 == null ? umbNum(null) : trend(r.chg30 / 100) },
     { key: "sold_per_day", label: "Sold/day*", num: true, tip: EST + "Units sold a day at this house.", render: (r) => rateCell(r.sold_per_day, r, EST + "Units sold a day at this house.") },
     { key: "sale_rate", label: "Sale rate*", num: true, prio: 2, tip: EST + "Share of posted auctions that sold, region-wide.", render: (r) => umbEst(r.sale_rate == null ? umbNum(null) : pct(r.sale_rate), "share of posted auctions that sold, region-wide") },
     { key: "avg_sale", label: "Avg sale*", num: true, prio: 3, tip: EST + "Average sale price, region-wide.", render: (r) => umbEst(money(r.avg_sale), "average sale price, region-wide") },
@@ -3002,7 +3073,7 @@ route("umbral", "Umbral Market", async () => {
     const y = window.scrollY;
     out.replaceChildren(
       // no pager of its own: "Load more" adds rows under the ones shown
-      table(cols, rows, { id: "umb", pick: true, limit: 100000, hide: ["med", "n", "avg_sale", "ilvl", "req"].concat(f.below_vendor ? [] : ["vendor_profit"]), empty: "No item at this house passes these filters." }),
+      table(cols, rows, { id: "umb", pick: true, limit: 100000, hide: ["med", "avg_sale", "ilvl", "req"].concat(f.below_vendor ? [] : ["vendor_profit"]), empty: "No item at this house passes these filters." }),
       !rows.length ? h("div", { class: "row end flush-pad" }, clearBtn()) : null,
       xsCredits(meta && meta.credits, { cls: "flush-pad" }));
     more.replaceChildren(
@@ -3117,7 +3188,8 @@ route("item", "Item market analysis", async (key) => {
   const chart = panel([d.forecast ? "Price history and forecast" : "Price history", info("Daily: each day's market value as a line (a day without data is a gap, not a zero); thin bars are that day's lowest to highest listing, grey bars the units listed. Forecast: a Kalman filter fitted to this item's daily market values (model chosen per item); dashed = expected, shaded = 80% range, an estimate. Hourly: candles from complete Blizzard snapshots of this house (last 31 days); hollow = the price rose over the candle, filled = it fell. Measured values.")],
     { id: "item-chart", class: "item-chart", tabs: [
       { key: "daily", label: "Daily", render: () => [priceHistoryChart(d), d.forecast ? forecastNote(d.forecast) : null].filter(Boolean) },
-      { key: "hourly", label: "Hourly candles", render: () => hourlyCandleBody(key) }] });
+      { key: "hourly", label: "Hourly candles", render: () => hourlyCandleBody(key) }]
+        .concat(/^\d+$/.test(key) && ((state.status || {}).market_source || {}).lists ? [{ key: "umbral", label: "Umbral: houses & history", render: () => umbralItemBody(key) }] : []) });
   const depth = panel([a.live ? "AH depth" : "AH depth at the last scan", info("Each price level of the latest scan with the units listed at it, cheapest first, and the running total. The dashed line is your buy limit (set in the ticket): everything under it is what a buy at that limit can take.")],
     { class: "item-depth" }, staleNote(a), bp.ladder, d.listings.length ? h("div", { class: "sub" }, `${d.listings.length} price level(s) in the latest scan`) : null);
   page.append(...[

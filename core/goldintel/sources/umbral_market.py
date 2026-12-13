@@ -244,6 +244,65 @@ def store_history(repo: SQLiteRepository, market_id: str, points: list[tuple], n
     return len(points)
 
 
+# ── reading the stored history ────────────────────────────────────────────────────────
+def daily_history(repo: SQLiteRepository, market_id: str, keys: list[str], day0: int) -> dict[str, list[list]]:
+    """Umbral Market's daily history as stored (external_daily, source 'umbral') for these items from epoch day
+    `day0`: {item_key: [[day, lowest buyout, market value, units listed], …]} oldest first. A day Umbral has nothing
+    for is absent: a gap, never a zero. Read only; no request."""
+    out: dict[str, list[list]] = {}
+    for i in range(0, len(keys), 400):
+        part = keys[i:i + 400]
+        for r in repo.query(
+                f"SELECT item_key, day, low, last, quantity FROM external_daily WHERE source=? AND market_id=? "
+                f"AND item_key IN ({','.join('?' * len(part))}) AND day>=? ORDER BY item_key, day",
+                (SOURCE, market_id, *part, day0)):
+            out.setdefault(r["item_key"], []).append([r["day"], r["low"], r["last"], r["quantity"]])
+    return out
+
+
+def _change(pts: list[list], mkt: int | None, now: int, days: int) -> float | None:
+    """Calculated: the latest market value against the stored daily market value `days` ago, in percent. The day
+    itself or, when it is missing, the nearest stored day up to 2 days older; nothing older stands in for it (None)."""
+    if not mkt or not pts:
+        return None
+    want = now // 86_400_000 - days
+    old = next((p[2] for p in reversed(pts) if want - 2 <= p[0] <= want and p[2]), None)
+    return None if not old else round(100.0 * (mkt - old) / old, 1)
+
+
+def item_view(repo: SQLiteRepository, item_id: int, now: int, days: int = 400) -> dict:
+    """One item across every house Umbral Market's list is held for (the houses you follow): the latest numbers per
+    house, and each house's stored daily history. Read only; no request (the lists and histories arrive with the
+    hourly whole-house downloads)."""
+    key = str(int(item_id))
+    houses = [dict(r) for r in repo.query(
+        """SELECT u.market_id, m.region, m.ruleset, m.faction, m.realm, m.house_type, u.name, u.quality, u.minp, u.mkt, u.med, u.qty, u.n,
+                  u.chg24, u.sold_per_day, u.sale_rate, u.avg_sale, u.scanned_at, u.fetched_at
+           FROM umbral_item u LEFT JOIN market m ON m.market_id = u.market_id
+           WHERE u.item_id=? AND u.bkey='' AND u.sfx='' ORDER BY u.market_id""", (int(item_id),))]
+    day0 = now // 86_400_000 - max(1, min(400, int(days)))
+    held = [r["market_id"] for r in repo.query(
+        "SELECT DISTINCT market_id FROM external_daily WHERE source=? AND item_key=? AND day>=?", (SOURCE, key, day0))]
+    history = []
+    for mid in held:
+        pts = daily_history(repo, mid, [key], day0).get(key, [])
+        history.append({"market_id": mid, "points": pts,
+                        "first_day": pts[0][0] if pts else None, "last_day": pts[-1][0] if pts else None})
+    for h in houses:
+        pts = next((x["points"] for x in history if x["market_id"] == h["market_id"]), [])
+        h["chg7"], h["chg30"] = _change(pts, h["mkt"], now, 7), _change(pts, h["mkt"], now, 30)
+        h["stale"] = bool(h["scanned_at"]) and now - h["scanned_at"] > 3 * 3_600_000
+        if h["sold_per_day"] is not None:
+            h["demand_external"] = "house"             # TSM's per-house figure via Umbral: the dashboard marks it
+    return {"item_id": int(item_id), "item_key": key, "url": f"https://umbralmarket.com/forever/item/{int(item_id)}",
+            "houses": houses, "history": history,
+            "basis": ("Per house: lowest buyout, units and auctions are observed in Umbral Market's latest hourly scan; "
+                      "market value (average of the cheapest 15% of units), median and 24 h change are calculated by "
+                      "Umbral Market. History: one stored value a day per house (lowest buyout, market value, units), "
+                      "as Umbral Market publishes it; a missing day is a gap. 7 and 30 day changes are calculated "
+                      "here from those stored days.")}
+
+
 # ── the whole-house list behind the Umbral Market page ─────────────────────────────────────────────────────
 LIST_FIELDS = ("name", "q", "cls", "sub", "ilvl", "req", "minp", "mkt", "med", "qty", "n", "chg24",
                "sold_per_day", "sale_rate", "avg_sale")
@@ -355,6 +414,19 @@ def list_items(repo: SQLiteRepository, market_id: str, q: dict, cut: float, now:
         if v is not None:
             where.append(f"{col} {op} ?")              # a NULL (unknown) value never passes a filter on it
             args.append(v)
+    quals = str(q.get("quality") or "").strip()
+    if quals:                                          # the quality checkboxes: any of these (0 Poor .. 5 Legendary)
+        try:
+            picked = sorted({int(x) for x in quals.split(",") if x.strip() != ""})
+        except ValueError:
+            raise BadFilter("quality must be a comma-separated list of numbers 0 to 5") from None
+        if not picked or picked[0] < 0 or picked[-1] > 7:
+            raise BadFilter("quality must be a comma-separated list of numbers 0 to 5")
+        where.append(f"u.quality IN ({','.join('?' * len(picked))})")
+        args += picked
+    if str(q.get("watch") or "0") == "1":              # Favorites: the items on your watchlist at this house
+        where.append("CAST(u.item_id AS TEXT) IN (SELECT item_key FROM watchlist WHERE market_id=?)")
+        args.append(market_id)
     for key, col in (("cls", "u.cls"), ("sub", "u.sub")):
         v = q.get(key)
         if v not in (None, ""):
@@ -396,6 +468,12 @@ def list_items(repo: SQLiteRepository, market_id: str, q: dict, cut: float, now:
         r["item_key"] = str(r["item_id"])
         r["variant"] = bool(r["bkey"] or r["sfx"])
         r["url"] = f"https://umbralmarket.com/forever/item/{r['item_id']}"
+    if str(q.get("history") or "0") == "1" and rows:
+        hist = daily_history(repo, market_id, [r["item_key"] for r in rows if not r["variant"]], now // 86_400_000 - 30)
+        for r in rows:
+            pts = [] if r["variant"] else hist.get(r["item_key"], [])
+            r["hist"] = pts                            # [[epoch day, lowest buyout, market value, units]], oldest first
+            r["chg7"], r["chg30"] = _change(pts, r["mkt"], now, 7), _change(pts, r["mkt"], now, 30)
     age = None if not meta["scanned_at"] else now - meta["scanned_at"]
     return {"market_id": market_id, "rows": rows, "total": total, "house_items": meta["n"], "limit": limit,
             "offset": offset, "sort": sort, "dir": direction.lower(), "scanned_at": meta["scanned_at"],

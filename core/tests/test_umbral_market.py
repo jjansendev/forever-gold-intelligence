@@ -232,7 +232,8 @@ def test_the_dashboard_gets_the_credit_and_item_link_pattern(monkeypatch):
     app = App.__new__(App)
     app.warm_process = None
     st = App.status(app, Services(repo, lambda: NOW), {"full": "0"}, None)
-    assert st["market_source"] == {"source": "blizzard", "credit": None, "item_url": None, "depth_note": None}
+    assert st["market_source"] == {"source": "blizzard", "credit": None, "item_url": None, "depth_note": None,
+                                   "lists": False}
     _mode(repo)
     st = App.status(app, Services(repo, lambda: NOW), {"full": "0"}, None)
     assert st["market_source"]["source"] == "umbral"
@@ -331,3 +332,46 @@ def test_a_filter_that_is_not_a_number_is_refused_and_sales_rows_carry_the_exter
             um.list_items(repo, M, bad, 0.05, NOW)
     rows = {r["item_id"]: r for r in um.list_items(repo, M, {}, 0.05, NOW)["rows"]}
     assert rows[SILK]["demand_external"] == "house" and "demand_external" not in rows[ONE]
+
+
+def test_quality_boxes_level_ranges_and_favorites(monkeypatch):
+    repo = _listed(monkeypatch)
+    m = repo.one("SELECT market_id FROM umbral_item LIMIT 1")["market_id"]
+    ids = lambda **q: [r["item_id"] for r in um.list_items(repo, m, {"sort": "name", "dir": "asc", **q}, 0.05, NOW)["rows"]]  # noqa: E731
+    assert ids(quality="3") == [ONE] and set(ids(quality="1,3")) == {LINEN, SILK, ONE, 8000}
+    assert ids(req_min="30", req_max="40") == [ONE] and ids(ilvl_min="20", ilvl_max="30") == [SILK]
+    for bad in ("x", "1,,y", "-1", "9"):
+        with pytest.raises(um.BadFilter):
+            ids(quality=bad)
+    assert ids(watch="1") == []                        # nothing on the watchlist: an empty Favorites tab, not everything
+    repo.conn.execute("INSERT INTO watchlist (market_id, item_key, created_at) VALUES (?,?,?)", (m, str(SILK), NOW))
+    repo.conn.execute("INSERT INTO watchlist (market_id, item_key, created_at) VALUES (?,?,?)", ("other", str(LINEN), NOW))
+    repo.commit()
+    assert ids(watch="1") == [SILK]                    # this house's watchlist only
+
+
+def test_stored_history_is_read_per_row_and_per_item_with_gaps_kept(monkeypatch):
+    repo = _listed(monkeypatch, mode=True)
+    m = repo.one("SELECT market_id FROM umbral_item LIMIT 1")["market_id"]
+    today = epoch_day(NOW)
+    repo.conn.execute("DELETE FROM external_daily WHERE source='umbral'")
+    rows = [(today - 30, 20, 25, 100), (today - 7, 28, 28, 90), (today - 1, 30, 34, None)]     # day -3 absent: a gap
+    repo.conn.executemany("INSERT INTO external_daily (source, market_id, item_key, day, low, last, quantity, fetched_at) "
+                          "VALUES ('umbral',?,?,?,?,?,?,?)", [(m, str(LINEN), d, lo, mv, q, NOW) for d, lo, mv, q in rows])
+    repo.commit()
+    plain = um.list_items(repo, m, {"q": "Linen"}, 0.05, NOW)["rows"][0]
+    assert "hist" not in plain                         # only when asked for
+    row = um.list_items(repo, m, {"q": "Linen", "history": "1"}, 0.05, NOW)["rows"][0]
+    assert row["hist"] == [[today - 30, 20, 25, 100], [today - 7, 28, 28, 90], [today - 1, 30, 34, None]]
+    assert row["chg7"] == 25.0 and row["chg30"] == 40.0          # mkt 35 against 28 and 25
+    silk = um.list_items(repo, m, {"q": "Silk", "history": "1"}, 0.05, NOW)["rows"][0]
+    assert silk["hist"] == [] and silk["chg7"] is None and silk["chg30"] is None    # no history: unknown, not 0
+    # a stored day too far from the wanted one never stands in for it
+    assert um._change([[today - 12, 1, 10, 1]], 35, NOW, 7) is None
+    assert um._change([[today - 9, 1, 10, 1]], 35, NOW, 7) == 250.0
+    view = um.item_view(repo, LINEN, NOW)
+    assert [h["market_id"] for h in view["houses"]] == [m] and view["houses"][0]["mkt"] == 35
+    assert view["houses"][0]["chg7"] == 25.0 and view["history"][0]["points"][0] == [today - 30, 20, 25, 100]
+    assert view["url"].endswith(f"/item/{LINEN}") and view["history"][0]["first_day"] == today - 30
+    none = um.item_view(repo, 424242, NOW)
+    assert none["houses"] == [] and none["history"] == []
