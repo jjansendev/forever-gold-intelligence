@@ -998,6 +998,10 @@ class SQLiteRepository(AppRepoMixin):
                     f"SELECT auction_ref FROM auction_observation WHERE batch_id IN ({q})", same)}
                 if seen:
                     rows = [r for r in rows if r[6] not in seen]
+            # in item order (stable: each item's rows keep their order, so their obs_id order is unchanged): the
+            # (market, item, time) index is then updated in one pass over its pages instead of at random, which
+            # is most of a big snapshot's write time once that index outgrows the cache (0.26.x)
+            rows.sort(key=lambda r: r[3])
             before = self.conn.total_changes
             self._insert_ignore(rows)
             accepted = self.conn.total_changes - before
