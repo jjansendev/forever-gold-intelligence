@@ -22,6 +22,7 @@ import argparse
 import json
 import logging
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -102,6 +103,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=int(os.environ.get("GOLDINTEL_PORT", "8765")))
     p.add_argument("--print", dest="print_only", action="store_true", help="print the link instead of opening it")
     p = sub.add_parser("backup"); p.add_argument("--reason", default="manual")
+    p = sub.add_parser("fresh-db", help="start again with a small database: everything of yours is copied, raw "
+                                        "listings are not; the old file is kept (shows the plan; --yes applies)")
+    p.add_argument("--yes", action="store_true")
     p = sub.add_parser("catch-up-prune", help="remove raw listings past the retention window in one go, with Gold "
                                               "Intel closed (shows the plan; --yes applies)")
     p.add_argument("--yes", action="store_true", help="apply it (without: only show what would happen)")
@@ -133,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
         r = create_backup(a.db, a.reason)
         print(json.dumps(r, indent=2))
         return 0 if r.get("state") == "ok" else 1
+    if a.cmd == "fresh-db":
+        return fresh_db_cmd(a.db, a.yes)
     if a.cmd == "catch-up-prune":
         return catch_up_prune_cmd(a.db, a.yes)
     if a.cmd == "archive-restore":
@@ -380,6 +386,45 @@ def open_check(db: str) -> dict | None:
             return None                                # another process is writing: not a damaged database
         return {"error": f"the database could not be updated to this version: {e}", "kind": "migration_failed"}
     return None
+
+
+def fresh_db_cmd(db: str, yes: bool) -> int:
+    """freshdb from the command line, only while no Gold Intel server uses the database."""
+    if db == "goldintel.db" and "GOLDINTEL_DB" not in os.environ:
+        db = _installed_db() or db
+    if db == ":memory:" or not os.path.exists(db):
+        print(f"No Gold Intel database at {db}. Pass the one to renew with --db.")
+        return 2
+    pid = other_server(db)
+    if pid is not None:
+        print(f"Gold Intel is running (pid {pid or 'unknown'}): quit it first, then run this again.")
+        return 2
+    from . import freshdb
+    pl = freshdb.plan(db)
+    gb = lambda n: "size unknown" if n is None else f"{n / 1e9:,.2f} GB"      # noqa: E731
+    print(f"Database: {pl['db']} ({gb(pl['bytes'])})")
+    print(f"Copied to the new database: {pl['copied_tables']} tables (ledger, sales, auctions of yours, characters, "
+          "settings, daily price and demand history, import log).")
+    print("Not copied: " + "; ".join(f"{t} ({gb(v['bytes'])})" for t, v in pl["skipped"].items())
+          + ". These are raw scan listings and caches.")
+    print("The old file is kept beside the new one, renamed; nothing is deleted.")
+    if not yes:
+        print("Nothing changed. Run again with --yes to apply.")
+        return 0
+    free = shutil.disk_usage(os.path.dirname(os.path.abspath(db))).free
+    if free < 2 * 1024 ** 3:
+        print(f"Only {free / 1e9:.1f} GB free on this disk: not enough room to build the new database safely.")
+        return 2
+    print("Working: copying your data into a new database. Don't start Gold Intel until it says done.")
+    new = db + ".fresh-new"
+    out = freshdb.build(db, new)
+    kept = freshdb.swap(db, new)
+    print(f"Done in {out['seconds']:,.0f} s: the new database is {gb(out['bytes'])} with {out['rows']:,} rows in "
+          f"{len(out['tables'])} tables.")
+    print(f"Your previous database is kept as: {kept}")
+    if out["not_in_this_version"]:
+        print("Tables this version does not use were left in the old file: " + ", ".join(out["not_in_this_version"]))
+    return 0
 
 
 def catch_up_prune_cmd(db: str, yes: bool) -> int:
