@@ -1042,3 +1042,11 @@ td.num .xs-rate { display: inline-flex; flex-direction: row-reverse; align-items
 td.num .xs-rate .xs-mark { margin: 0 var(--sp-4) 0 0; }
 .xs-trend h4 { margin: var(--sp-8) 0 4px; font-size: var(--fs-12); }
 .xs-item-body .metric-row { margin-bottom: var(--sp-4); }
+
+/* market.source = "umbral": the provider's credit (header, every page) and the item-page link beside item names */
+.pill.umbral-credit { text-decoration: none; border: 1px solid var(--border-2, currentColor); white-space: nowrap; }
+.pill.umbral-credit:hover, .pill.umbral-credit:focus-visible { text-decoration: underline; }
+.item-with-source { white-space: nowrap; }
+a.umbral-item { font-size: var(--fs-12); color: var(--text-2); text-decoration: none; padding: 0 2px; margin-left: 2px; }
+a.umbral-item::after { content: "\2197"; }            /* the arrow is not text: copying a table copies names only */
+a.umbral-item:hover, a.umbral-item:focus-visible { color: var(--text-1, inherit); text-decoration: underline; }

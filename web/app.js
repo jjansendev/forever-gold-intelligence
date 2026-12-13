@@ -1824,7 +1824,9 @@ function paintFreshness() {
         } catch (e) { toast(e.message); }
       } }, "Import error") : null;
   // the age links to Data health (per-house gaps, stale houses and what they do to recommendations)
-  $("#freshness").replaceChildren(...(live ? [live, " "] : []), h("a", { class: "fresh-link", href: "#/datahealth", title: "Data health: scan gaps, stale houses and how they affect recommendations" },
+  const credit = umbralCredit();
+  decorateUmbral(document.body);                      // names painted before the status arrived
+  $("#freshness").replaceChildren(...(credit ? [credit, " "] : []), ...(live ? [live, " "] : []), h("a", { class: "fresh-link", href: "#/datahealth", title: "Data health: scan gaps, stale houses and how they affect recommendations" },
     full || !last ? "Latest scan: " : "Latest data (partial): ", fresh(last || null, 2)));
 }
 
@@ -4088,6 +4090,46 @@ function stalePanelNote(at) {
   return staleState(`Stale: the newest prices behind this list are from ${age(at)}. Check the AH, or wait for the next scan, before acting on it.`);
 }
 const soldCell = (r) => rateCell(r.sold_per_day, r, `Estimate. Likely ${r.sold_lo80 ?? "?"}–${r.sold_hi80 ?? "?"} a day; demand trust: ${r.demand_trust || "unknown"}`);
+// market.source = "umbral" (sources/umbral_market.py): the provider's terms ask for its credit wherever prices show
+// and for item names to link to its item pages. The name keeps its link to Gold Intel's item page; an explicit
+// Umbral Market link sits beside it.
+const umbralMode = () => ((state.status || {}).market_source || {}).source === "umbral";
+function umbralItemUrl(key) {
+  const id = parseInt(String(key).split("|")[0], 10);
+  return Number.isFinite(id) && id > 0 ? "https://umbralmarket.com/forever/item/" + id : null;
+}
+function umbralItemLink(key, name) {
+  const url = umbralMode() ? umbralItemUrl(key) : null;
+  return url ? h("a", { class: "umbral-item", href: url, target: "_blank", rel: "noopener noreferrer",
+    title: "This item on Umbral Market (opens in a new tab)", "aria-label": `${name || "Item " + key} on Umbral Market` }) : null;
+}
+function umbralCredit() {
+  if (!umbralMode()) return null;
+  const c = state.status.market_source.credit;         // sent by /api/status in this mode (the one credits table)
+  if (!c || !/^https:\/\//.test(c.url || "")) return null;
+  return h("a", { class: "pill umbral-credit", href: c.url, target: "_blank",
+    rel: "noopener noreferrer", title: state.status.market_source.depth_note || "" }, c.text);
+}
+// Every item name on every page is a qname() element ([data-item]). One observer adds the Umbral Market link after
+// each of them (after the enclosing link when the name is itself a link), so no list can be missed.
+function decorateUmbral(root) {
+  if (!umbralMode() || !root || !root.querySelectorAll) return;
+  const names = root.matches && root.matches("[data-item]") ? [root] : [...root.querySelectorAll("[data-item]")];
+  for (const el of names) {
+    if (el.closest(".umbral-item")) continue;
+    const host = el.closest("a") || el;
+    const next = host.nextElementSibling;
+    if (next && next.classList.contains("umbral-item")) continue;
+    const link = umbralItemLink(el.dataset.item, el.textContent);
+    if (link) host.after(link);
+  }
+}
+if (typeof MutationObserver !== "undefined" && typeof document !== "undefined" && document.documentElement) {
+  new MutationObserver((muts) => {
+    if (!umbralMode()) return;
+    for (const m of muts) for (const node of m.addedNodes) if (node.nodeType === 1 && !node.classList.contains("umbral-item")) decorateUmbral(node);
+  }).observe(document.documentElement, { childList: true, subtree: true });
+}
 const itemLink = (key, name) => key == null ? (name || "") : h("a", { href: "#/item/" + key }, qname(name, null, key));
 const retryBox = (e, again) => [errorBox(e), h("div", { class: "row end" }, h("button", { type: "button", onclick: again }, "Try again"))];
 // Who knows the recipe, or how it is learned (learn.text and the recipe item's price with its basis).

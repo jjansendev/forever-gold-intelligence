@@ -216,3 +216,21 @@ def test_the_command_shows_and_sets_the_source(tmp_path, capsys):
     assert cli.main(["--db", db, "market-source", "blizzard"]) == 0
     repo = SQLiteRepository(db)
     assert not um.is_on(repo)
+
+
+def test_the_dashboard_gets_the_credit_and_item_link_pattern(monkeypatch):
+    from pathlib import Path
+    from goldintel.api.server import App
+    from goldintel.services import Services
+    repo = _repo(monkeypatch)
+    app = App.__new__(App)
+    app.warm_process = None
+    st = App.status(app, Services(repo, lambda: NOW), {"full": "0"}, None)
+    assert st["market_source"] == {"source": "blizzard", "credit": None, "item_url": None, "depth_note": None}
+    _mode(repo)
+    st = App.status(app, Services(repo, lambda: NOW), {"full": "0"}, None)
+    assert st["market_source"]["source"] == "umbral"
+    assert st["market_source"]["credit"] == {"text": "Data by Umbral Market", "url": "https://umbralmarket.com/forever"}
+    assert "modelled" in st["market_source"]["depth_note"]
+    js = (Path(__file__).resolve().parents[2] / "web" / "app.js").read_text()
+    assert "umbralCredit()" in js and "https://umbralmarket.com/forever/item/" in js and 'rel: "noopener noreferrer"' in js

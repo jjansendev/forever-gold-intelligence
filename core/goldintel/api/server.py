@@ -832,6 +832,15 @@ class App:
         st["warm_process"] = self.warm_process.status() if self.warm_process else None
         # the scheduled Blizzard sync (GOLDINTEL_SYNC_MINUTES): its last result or error, shown on Settings (GB-124)
         st["last_scheduled_sync"] = s.repo.get_setting("last_scheduled_sync")
+        # where market prices come from (sources/umbral_market.py). With "umbral" the dashboard shows the provider's
+        # credit on every page and links item names to its item pages (its terms)
+        from ..sources import umbral_market as _um
+        from ..sources.external_read import CREDITS as _credits
+        on = _um.is_on(s.repo)
+        st["market_source"] = {"source": _um.SOURCE if on else "blizzard",
+                               "credit": dict(_credits["umbral"]) if on else None,
+                               "item_url": "https://umbralmarket.com/forever/item/{id}" if on else None,
+                               "depth_note": _um.DEPTH_NOTE if on else None}
         return st
 
     def version(self, s, q, b):
