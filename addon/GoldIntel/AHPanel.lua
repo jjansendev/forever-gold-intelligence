@@ -36,6 +36,28 @@ ns.computeUndercuts = computeUndercuts
 -- here, `mine` = your cheapest unit price of each. Only a price strictly UNDER yours is an undercut: Auctionator gives
 -- one lowest price, which may be your own auction, so a match can't be told from your own listing and isn't flagged.
 -- A search at the AH (summarise, below) gives the live picture and replaces this per item.
+-- Undercuts found by searches Gold Intel didn't start, announced once per item per AH visit, a few seconds
+-- after the last one (a cancel scan searches item after item)
+local outside, outsideTimer, told = {}, nil, {}
+function ns.noteOutsideUndercut(itemID, mine, lowest)
+  if told[itemID] then return end
+  told[itemID] = true
+  outside[#outside + 1] = { id = itemID, mine = mine, lowest = lowest }
+  if outsideTimer then outsideTimer:Cancel() end
+  outsideTimer = C_Timer.NewTimer(3, function()
+    outsideTimer = nil
+    if #outside > 0 and GoldIntelDB.settings.undercutWarning then
+      local names = {}
+      for i = 1, math.min(3, #outside) do names[i] = ns.itemName(outside[i].id) or ("item " .. outside[i].id) end
+      ns.print(string.format("Undercut on %d item(s) in the last search%s (%s%s): see Mine in the Gold Intel panel.",
+        #outside, #outside > 1 and "es" or "", table.concat(names, ", "), #outside > 3 and ", ..." or ""))
+    end
+    wipe(outside)
+    ns.emit("AHPANEL")
+  end)
+end
+ns.on("AUCTION_HOUSE_CLOSED", function() wipe(told) end)
+
 function ns.applyAuctionatorLowest(mine, lowest)
   local n = 0
   for id, m in pairs(mine) do
@@ -102,6 +124,11 @@ local function summarise(itemID, listings)
   A.othersShort[itemID] = shortN
   if A.browseOnly then A.browseOnly[itemID] = nil end
   A.undercuts = computeUndercuts(A.mine, A.others)
+  -- a search Gold Intel didn't start (Blizzard's window, or another addon such as Auctionator's cancel scan,
+  -- which searches each item you have listed): a newly undercut auction of yours is announced, batched
+  if mineMin and otherMin and otherMin < mineMin and not (ls and ls.id == itemID) and ns.noteOutsideUndercut then
+    ns.noteOutsideUndercut(itemID, mineMin, otherMin)
+  end
   local rows = {}
   for _, l in ipairs(listings) do
     rows[#rows + 1] = string.format("%d,%d,%d,0,,,", itemID, l.qty, math.floor(l.unit * l.qty + 0.5))

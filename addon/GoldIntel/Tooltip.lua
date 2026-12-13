@@ -28,6 +28,31 @@ function D.variant(itemID, suffix, kind)
   return { mv = tonumber(mv), med = tonumber(med), days = tonumber(days), age = tonumber(age) }
 end
 
+-- In-game prices for an item the app's file has no current price for, labelled by where they come from:
+--   * "Lowest (search)": the cheapest other seller in a search at this AH this visit (Gold Intel's, Blizzard's, or
+--     another addon's such as Auctionator's cancel scan: AHPanel.lua summarise), with its age;
+--   * "Auctionator price": Auctionator's last scan (its public API), with its age in days.
+-- `headed`: a Gold Intel header is already there. Credits stay with the app's block: these are not its prices.
+function ns.fallbackLines(itemID, stack, kind, headed)
+  local s = GoldIntelDB.settings
+  local lines = {}
+  local mult = (stack and stack > 1) and stack or 1
+  local function amt(c) return ns.money(c * mult) end
+  local r = ns.ah and ns.ah.results and ns.ah.results[itemID]
+  local live = r and r.t and (ns.now() - r.t) < 3600 and ns.ah.others and ns.ah.others[itemID] or nil
+  local p, ageDays
+  if s.tooltipAuctionator then p, ageDays = D.auctionator(itemID) end
+  if not live and not p then return lines end
+  if not headed then
+    table.insert(lines, { "Gold Intel" .. (mult > 1 and (" (x" .. mult .. ")") or ""),
+      (KIND[kind] or kind) .. (live and ", search this visit" or (", Auctionator scan" .. (ageDays and (ageDays == 0 and ", today" or (", " .. ageDays .. "d old")) or ", age unknown"))), header = true })
+  end
+  if live then table.insert(lines, { "Lowest (search here)", amt(live) .. "  " .. ns.ago(ns.now() - r.t) }) end
+  if p then table.insert(lines, { "Auctionator price", amt(p) .. ((ageDays or 99) > 3 and (" " .. D.BADGE_WARN .. "old|r") or "") }) end
+  if s.tooltipNet then ns.netLines(lines, itemID, kind, live or p, mult, live and "lowest in your search" or "Auctionator's price") end
+  return lines
+end
+
 -- "Net if sold here" and "Deposit" lines for a sale at `price` (per unit) at house `kind`: after the house's cut;
 -- the deposit from D.depositFor (your quote, an estimate where the formula fits your deposits, or unknown).
 function ns.netLines(lines, itemID, kind, price, mult, basis)
@@ -45,8 +70,12 @@ end
 
 function ns.tooltipLines(itemID, stack, link)
   local s = GoldIntelDB.settings
-  if not s.tooltip or not D.ok() then return {} end
+  if not s.tooltip then return {} end
   local kind = D.currentKind()
+  -- without the app's file (not written yet, or an old format) the tooltip still shows what is known in game:
+  -- a search at the AH this visit (yours, or another addon's such as Auctionator's cancel scan) and Auctionator's
+  -- price (ns.fallbackLines, below)
+  if not D.ok() then return ns.fallbackLines(itemID, stack, kind) end
   local e = D.item(itemID, kind)
   local lines = {}
   local mult = (stack and stack > 1) and stack or 1
@@ -68,7 +97,7 @@ function ns.tooltipLines(itemID, stack, link)
       table.insert(lines, { "Market value", D.BADGE_WARN .. "no current price|r" })
     end
     if e.min then
-      table.insert(lines, { e.minLive and "Lowest (your search)" or "Lowest listed", amt(e.min) })
+      table.insert(lines, { e.minLive and "Lowest (search here)" or "Lowest listed", amt(e.min) })
     end
     if e.med and e.med ~= e.mv then table.insert(lines, { D.medianLabel(e), amt(e.med) }) end
     -- selling it here: what a sale at the market value leaves after this house's cut, and the deposit at risk
@@ -96,15 +125,10 @@ function ns.tooltipLines(itemID, stack, link)
     end
     if e.sig and D.SIGNALS[e.sig] then table.insert(lines, { "Signal", D.SIGNALS[e.sig] }) end
   end
-  if not e and s.tooltipAuctionator then
-    -- no app price for it: Auctionator's last scan of it, labelled as Auctionator's (D.auctionator)
-    local p, ageDays = D.auctionator(itemID)
-    if p then
-      table.insert(lines, { "Gold Intel" .. (mult > 1 and (" (x" .. mult .. ")") or ""),
-        (KIND[kind] or kind) .. ", Auctionator scan" .. (ageDays and (ageDays == 0 and ", today" or (", " .. ageDays .. "d old")) or ", age unknown"), header = true })
-      table.insert(lines, { "Auctionator price", amt(p) .. ((ageDays or 99) > 3 and (" " .. D.BADGE_WARN .. "old|r") or "") })
-      if s.tooltipNet then ns.netLines(lines, itemID, kind, p, mult, "Auctionator's price") end
-    end
+  if not e or not (e.mv or e.min) then
+    -- no current app price for it: what is known in game (a search this visit, Auctionator's last scan)
+    local add = ns.fallbackLines(itemID, stack, kind, #lines > 0)
+    for _, l in ipairs(add) do table.insert(lines, l) end
   end
   if s.tooltipDisenchant then
     -- what it disenchants into: "DE: 1-2 Strange Dust 75% · Lesser Magic Essence 20%" and the expected value
@@ -497,3 +521,49 @@ function ns.itemTipEvent(event, a)
   end
 end
 ns.itemTipState = TIP          -- tests
+
+
+-- /gi price <item link or id>: why the tooltip shows what it shows, for one item (prints to chat only)
+function ns.debugPrice(arg)
+  local id = tonumber(string.match(arg or "", "item:(%d+)") or string.match(arg or "", "^%s*(%d+)%s*$") or "")
+  if not id then return ns.print("Use /gi price followed by an item link (shift-click an item) or an item id.") end
+  local out = {}
+  local function say(t) out[#out + 1] = t end
+  local kind = D.currentKind()
+  say(string.format("Item %d at the %s house (%s).", id, kind, ns.scan and ns.scan.ahOpen and "AH open" or "AH closed"))
+  local s = GoldIntelDB.settings
+  say(string.format("Tooltips %s; Auctionator price %s; net and deposit %s.", s.tooltip and "on" or "OFF",
+    s.tooltipAuctionator and "on" or "OFF", s.tooltipNet and "on" or "OFF"))
+  if type(GoldIntelData) ~= "table" then
+    say("App file: not loaded (GoldIntelData.lua is missing or WoW hasn't read it: let the app write it, then /reload).")
+  elseif not D.ok() then
+    say("App file: loaded but not usable (format " .. tostring(GoldIntelData.v) .. "; this addon reads " ..
+      tostring(D.MAX_FORMAT) .. "): update the addon or the app.")
+  else
+    local m = GoldIntelData.markets[kind]
+    local kinds = {}
+    for k in pairs(GoldIntelData.markets) do kinds[#kinds + 1] = k end
+    if not m then
+      say("App file: no prices for the " .. kind .. " house (it has: " .. (#kinds > 0 and table.concat(kinds, ", ") or "none") .. ").")
+    else
+      local age = D.age(kind)
+      local e = D.item(id, kind)
+      say("App file: " .. kind .. " prices from " .. (age and ns.ago(age) or "an unknown time") .. D.creditSuffix() .. ".")
+      say(e and string.format("App price: market value %s, lowest %s.", e.mv and ns.money(e.mv) or "none",
+        e.min and ns.money(e.min) or "none") or "App price: none for this item (not listed in the app's data for this house).")
+    end
+  end
+  if type(Auctionator) ~= "table" then
+    say("Auctionator: not loaded.")
+  elseif not ns.hasAuctionator() then
+    say("Auctionator: loaded, but its price API (Auctionator.API.v1.GetAuctionPriceByItemID) isn't there.")
+  else
+    local p, a = D.auctionator(id)
+    say(p and ("Auctionator: " .. ns.money(p) .. (a and (", " .. a .. " day(s) old") or "")) or
+      "Auctionator: no price for it (not in its scans yet: run its Full Scan at the AH).")
+  end
+  local r = ns.ah and ns.ah.results and ns.ah.results[id]
+  if r and r.t then say("Last search here: lowest " .. (r.lowest and ns.money(r.lowest) or "none") .. ", " .. ns.ago(ns.now() - r.t) .. ".") end
+  for _, l in ipairs(out) do ns.print(l) end
+  return out
+end

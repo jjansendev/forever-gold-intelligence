@@ -337,6 +337,7 @@ SlashCmdList.GOLDINTEL = function(msg)
   msg = msg or ""
   local cmd, rest = msg:match("^(%S*)%s*(.-)$")
   if string.lower(cmd or "") == "recipe" then return ns.debugRecipe(rest) end
+  if string.lower(cmd or "") == "price" then return ns.debugPrice(rest) end
   msg = string.lower(msg)
   if msg == "diag" then
     ns.runDiagnostics(true)

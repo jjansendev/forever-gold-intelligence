@@ -93,6 +93,13 @@ The app writes **GoldIntelData.lua** into this addon's folder whenever prices ch
   that house are checked against Auctionator's lowest price. Only a price strictly under yours counts: Auctionator
   gives one lowest price, which may be your own auction, so a matching price is not flagged. A search at the AH
   gives the live picture.
+- **Auctionator's cancel scan** (its Cancelling tab) searches each item you have listed. The game shares those
+  search results with every addon, so Gold Intel reads them too: your undercut auctions are listed under **Mine**,
+  with your own listings told apart from other sellers', and announced in chat once per item per AH visit. The
+  tooltip shows the lowest other seller from that search ("Lowest (search here)").
+- **Tooltip not showing a price?** `/gi price` followed by an item link (shift-click the item) or an item id says
+  what Gold Intel knows about it: whether the app's file is loaded and for which houses, the app's price, Auctionator's
+  price and age, and the last search here.
 - **Quick scan** (action bar on the Scan page, or `/gi quick`) still searches your important items, one search per
   press. What your searches show is stored and sent to the app with your next save, as before.
 - The app's market prices come from its own sources (Umbral Market, Blizzard snapshots, Forever AH), not from the
