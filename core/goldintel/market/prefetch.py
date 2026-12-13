@@ -423,8 +423,11 @@ class HousePrefetch:
         for b in batches:
             agg: dict[str, dict] = {}
             for key, q, unit, n in self._timed(
+                    # the unary + keeps market_id / observed_at out of index choice: one scan's rows through the batch
+                    # index (ux_obs_batch_ref), never the house's whole time range through ix_obs_item_time (0.26.0: on
+                    # an 8.4 GB database the planner chose the latter and the Desk build ran for hours)
                     cur, "SELECT item_key, quantity, unit_buyout, listing_count FROM auction_observation "
-                         "WHERE batch_id=? AND market_id=? AND observed_at BETWEEN ? AND ?",
+                         "WHERE batch_id=? AND +market_id=? AND +observed_at BETWEEN ? AND ?",
                     (b["batch_id"], self.market_id, lo, hi)):
                 if key in want:
                     d = agg.get(key)
