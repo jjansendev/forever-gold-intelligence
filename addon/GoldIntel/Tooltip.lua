@@ -151,6 +151,11 @@ function ns.tooltipLines(itemID, stack, link)
       table.insert(lines, { "Vendor sells for", amt(vb) })
     end
   end
+  -- prices built from a third party's data carry its credit (D.sourceCredit): the last line of the block
+  local credit, site = D.sourceCredit()
+  if credit and #lines > 0 then
+    table.insert(lines, { credit, site or "", credit = true })
+  end
   return lines
 end
 

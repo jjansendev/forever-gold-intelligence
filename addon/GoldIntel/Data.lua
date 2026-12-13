@@ -175,6 +175,21 @@ function D.market(kind)
   return GoldIntelData.markets[kind or D.currentKind()]
 end
 
+-- GoldIntelData.src: set by the app when the file's market prices were built from a third party's data
+-- (market.source = "umbral": Umbral Market). Its terms ask for a visible credit wherever those prices show, so
+-- every tooltip block and price window prints this line. Returns the credit text and the site, or nil.
+function D.sourceCredit()
+  local s = type(GoldIntelData) == "table" and GoldIntelData.src or nil
+  if type(s) ~= "table" or type(s.t) ~= "string" or s.t == "" then return nil end
+  return s.t, (type(s.u) == "string" and s.u ~= "") and s.u or nil
+end
+-- " · Data by Umbral Market (umbralmarket.com/forever)" to append to a line that states where prices are from; "" otherwise
+function D.creditSuffix()
+  local t, u = D.sourceCredit()
+  if not t then return "" end
+  return " · " .. t .. (u and (" (" .. u .. ")") or "")
+end
+
 -- seconds since the market's newest scan in the file (nil if no file/market). The app writes the
 -- newest scan time however old it is (TRU-014); older files wrote 0 when no scan was current.
 function D.age(kind)

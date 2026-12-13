@@ -173,10 +173,11 @@ def file_markets(repo, today: int) -> list[tuple[str, str, dict | None]]:
     house kind. Verified markets (your addon's, or Blizzard houses matched to them) first
     (export_markets); a kind with none gets an unverified provisional house (unverified_houses)."""
     from ..sources import umbral_market
-    if umbral_market.is_on(repo) and not repo.get_setting(umbral_market.ADDON_FILE, False):
-        # market.source = "umbral": prices built from Umbral Market's data stay in the app, where its credit and
-        # item links are shown; the game file then carries your own state only (in game, prices come from
-        # Auctionator). umbral.addon_file = true is the owner's explicit choice to include them.
+    if umbral_market.is_on(repo) and not repo.get_setting(umbral_market.ADDON_FILE, True):
+        # market.source = "umbral": the game file carries prices built from Umbral Market's data (the owner's
+        # decision, 2026-12-13: third-party data throughout the app and the addon), with out["src"] so the addon
+        # prints "Data by Umbral Market" wherever they show. umbral.addon_file = false keeps them out: the file
+        # then carries your own state only.
         return []
     markets = [r["market_id"] for r in repo.query(
         "SELECT DISTINCT market_id FROM price_daily WHERE day>=? AND market_id NOT LIKE '%.provisional%'", (today - 14,))]
@@ -545,6 +546,11 @@ def _build(svc, now: int | None = None) -> dict:
         out["addon"] = {"v": av, "restart": bool((last.get("addon") or {}).get("restart_wow"))}
     out["app"] = f"http://127.0.0.1:{int(os.environ.get('GOLDINTEL_PORT') or 8765)}"     # for "Show in the app"
     out.update(user_state(svc, now))
+    from ..sources import umbral_market as _um
+    if _um.is_on(repo) and repo.get_setting(_um.ADDON_FILE, True):
+        # the credit the addon prints wherever these prices show (Data.lua D.sourceCredit); in game a link
+        # cannot be clicked, so the site is spelled out
+        out["src"] = {"id": _um.SOURCE, "t": "Data by Umbral Market", "u": "umbralmarket.com/forever"}
     for kind, m, uv in file_markets(repo, today):
         keys = [r["item_key"] for r in repo.query(
             "SELECT item_key, MAX(units_listed) u FROM price_daily WHERE market_id=? AND day>=? GROUP BY item_key "
@@ -1018,7 +1024,7 @@ def to_lua(v, indent: int = 0) -> str:
 # The shape the addon reads the top level in (GB-148: Data.lua checks only `v` and `markets`; one
 # wrong-typed field broke pages and tooltips). Checked before every write: a wrong-typed key is left
 # out (logged), never written.
-SHAPE = {"v": int, "t": int, "markets": dict, "vendor": dict, "recipes": dict, "drops": dict, "de": dict,
+SHAPE = {"v": int, "t": int, "src": dict, "markets": dict, "vendor": dict, "recipes": dict, "drops": dict, "de": dict,
          "addon": dict, "app": str, "ext": dict, "ack": dict, "receipt": dict, "mailPlan": dict, "cart": list,
          "cartDone": list, "cartFit": dict, "cartRev": int, "cap": dict, "fees": dict, "durations": dict, "post": dict, "snipe": dict, "route": dict}
 

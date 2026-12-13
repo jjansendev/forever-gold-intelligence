@@ -22,9 +22,11 @@ auctions, supply flow, hour-of-day patterns, scan-based calibration, matching yo
 replay. Sell speed comes from TradeSkillMaster's figures relayed by Umbral (sources/external_sales.py), labelled.
 
 Terms kept: whole-house requests only, at most one per house per hour (the same request external_sales makes), a
-User-Agent naming the tool, "Data by Umbral Market" wherever these prices show, item names linked to Umbral's item
-page, and nothing derived from this source is published: not to the data repo, the shared-sales service or the addon
-data file (publishable() below; tests guard it).
+User-Agent naming the tool, "Data by Umbral Market" wherever these prices show (the dashboard header; in game the
+addon prints the credit from the data file's `src`), item names linked to Umbral's item page, and nothing derived from
+this source is published: not to the data repo or the shared-sales service (publishable() below; tests guard it).
+The in-game data file is this computer's own game folder, read only by your own addon: it carries these prices by
+the owner's decision (2026-12-13), with the credit; umbral.addon_file = false keeps them out.
 """
 from __future__ import annotations
 
@@ -41,7 +43,8 @@ log = logging.getLogger("goldintel.umbral_market")
 
 SOURCE = "umbral"
 SETTING = "market.source"                    # "blizzard" (default) | "umbral"
-ADDON_FILE = "umbral.addon_file"             # default false: nothing built from Umbral's data enters the game file
+ADDON_FILE = "umbral.addon_file"             # default true: the game file carries these prices WITH the credit the
+#                                              addon prints (datafile out["src"]); false keeps them out of the file
 KEEP_BATCHES = 3                             # newest summary snapshots kept per market
 FLOOR_FRACTION = 0.15                        # Umbral's mkt and Gold Intel's market value: cheapest 15% of units
 HISTORY_EVERY_MS = 6 * 3_600_000             # daily values change once a day: every 6 h is plenty (terms allow 1/h)

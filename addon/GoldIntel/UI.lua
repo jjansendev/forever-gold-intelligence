@@ -81,6 +81,7 @@ function ns.houseFreshness()
         .. (age and noCur and (ui.hex(C.muted) .. " · no current prices (valued from medians)|r") or "")
         .. (uv and (ui.hex(C.warn) .. " · unverified house " .. uv .. "|r") or "")
         .. (where and (ui.hex(C.dim) .. " · " .. where .. "|r") or "")
+        .. (D.creditSuffix() ~= "" and (ui.hex(C.dim) .. D.creditSuffix() .. "|r") or "")
       out[#out + 1] = { kind = kind, name = HOUSE_NAME[kind], age = age, color = col, word = word, here = kind == here,
                         notCurrent = noCur, unverified = uv, text = text }
     end

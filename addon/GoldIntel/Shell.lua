@@ -570,7 +570,7 @@ local ACTIONS = {
       ns.session and "Stop farming" or "Start farming", true, function() if ns.session then ns.stopSession() else ns.startSession() end end,
       ns.readOnly and "Read-only (newer saved data): nothing from this session is saved. Update the addon."
       or n > 0 and ("Not saved yet: " .. what .. ". Saving reloads your UI for a moment.") or "Everything is saved. Prices: " ..
-        (D.ok() and ns.ago(D.age(D.playerKind()) or 0) or "not loaded yet") .. "."
+        (D.ok() and ns.ago(D.age(D.playerKind()) or 0) or "not loaded yet") .. D.creditSuffix() .. "."
   end,
   Scan = function()
     local s = ns.scan

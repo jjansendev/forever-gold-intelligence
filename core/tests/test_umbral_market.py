@@ -178,7 +178,7 @@ def test_publishable_marks_everything_built_from_umbral():
     assert um.publishable("repo:blizzard_api")
 
 
-def test_nothing_built_from_umbral_leaves_this_computer_or_enters_the_game_file(monkeypatch):
+def test_nothing_built_from_umbral_is_uploaded_and_the_game_file_carries_the_credit(monkeypatch):
     from goldintel.companion import datafile
     from goldintel.services import Services
     from goldintel.sources import shared_sales as ss
@@ -189,17 +189,23 @@ def test_nothing_built_from_umbral_leaves_this_computer_or_enters_the_game_file(
     # uploads: own sales and own addon scans only
     assert ss.upload_rows(repo, NOW) == []
     assert ss.scans_to_send(repo, NOW) == []
-    # the game file: no market section at all
+    # the game file (this computer's own game folder): prices WITH the credit the addon prints
+    data = datafile.build(Services(repo, lambda: NOW), NOW)
+    assert data["src"] == {"id": "umbral", "t": "Data by Umbral Market", "u": "umbralmarket.com/forever"}
+    assert data["markets"] and datafile.check_shape(dict(data)) == []
+    assert "Data by Umbral Market" in datafile.render(data)
+    # the owner's switch keeps them out: no market section, no credit needed
+    repo.set_setting(um.ADDON_FILE, False)
+    repo.commit()
     assert datafile.file_markets(repo, epoch_day(NOW)) == []
     data = datafile.build(Services(repo, lambda: NOW), NOW)
-    assert data["markets"] == {}
+    assert data["markets"] == {} and "src" not in data
     text = datafile.render(data)
     for needle in ("24000", str(LINEN)):
         assert needle not in text, needle
-    # the owner's explicit switch
-    repo.set_setting(um.ADDON_FILE, True)
-    repo.commit()
-    assert datafile.file_markets(repo, epoch_day(NOW)) != []
+    # with Gold Intel's own Blizzard snapshots the file never carries a credit
+    _mode(repo, False)
+    assert "src" not in datafile.build(Services(repo, lambda: NOW), NOW)
 
 
 def test_the_command_shows_and_sets_the_source(tmp_path, capsys):

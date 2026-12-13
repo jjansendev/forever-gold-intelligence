@@ -63,7 +63,7 @@ local function refresh()
       ns.ui.pnl(sel.profit))
   else
     local age = D.age(D.playerKind())
-    panel.selected:SetText(age and ("Prices from " .. ns.ago(age) .. ", your faction's AH") or "")
+    panel.selected:SetText(age and ("Prices from " .. ns.ago(age) .. ", your faction's AH" .. D.creditSuffix()) or "")
   end
 end
 ns.refreshProfPanel = refresh
