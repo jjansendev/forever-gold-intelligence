@@ -291,6 +291,18 @@ def main(argv: list[str] | None = None) -> list[dict]:
     # measure the whole Desk build: the live route answers 'building' after its 25 s budget, which made a longer
     # build read as exactly 25.0 s here
     app.OVERVIEW_BUDGET_S = 3600.0
+    if a.profile == "overview":                     # the build runs on its own thread: profile it there
+        real_build = app._ov_build
+
+        def profiled(ent, market_id):
+            prof = cProfile.Profile()
+            try:
+                prof.runcall(real_build, ent, market_id)
+            finally:
+                print("--- Desk build thread ---", flush=True)
+                pstats.Stats(prof).sort_stats("cumulative").print_stats(45)
+                pstats.Stats(prof).sort_stats("tottime").print_stats(25)
+        app._ov_build = profiled
     market = a.market or app.services().default_market() or "forever.us.pvp.horde"
     print(f"{(time.perf_counter() - t0) * 1000:9.0f} ms  (open the database and build the app); market {market}; "
           f"memo {'on' if _services.MEMO_ENABLED[0] else 'off'}; load {os.getloadavg()[0]:.2f}", flush=True)
