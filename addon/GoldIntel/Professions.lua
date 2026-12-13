@@ -1,24 +1,113 @@
 -- Profit in the profession window: a panel beside it listing your recipes by profit (cost and
 -- profit from the Gold Intel app at your faction's house), plus the selected recipe's numbers.
 -- Click a row to open that recipe.
+-- CraftProfit-style (0.27): a recipe the app hasn't priced is worked out in game from your saved recipe data
+-- (reagents, output) and the prices known here (ns.recipeBreakdown); hovering a row shows the breakdown (each
+-- reagent's price and where it comes from, craft cost, sale value, net after the cut, vendor value, sales a day);
+-- and each recipe row of Blizzard's profession list gets a profit tag (modern profession window only;
+-- feature-detected, NOT verified on the Forever client).
 local _, ns = ...
 local D = ns.data
 
 local panel, selected = nil, nil
 
--- Pure: profitable-first rows for the given recipe ids (only those the app has prices for).
+-- A reagent's unit price here and where it comes from: the cheapest of a vendor that sells it (D.vendorBuy), the
+-- app's price at this house (lowest listed, else market value) and, when the app has none, Auctionator's.
+-- nil when nothing is known: never 0.
+function ns.reagentPrice(itemID, kind)
+  local best, src
+  local e = D.item(itemID, kind)
+  local ah = e and (e.min or e.mv)
+  if ah then best, src = ah, "AH" end
+  if not best then
+    local p = D.auctionator(itemID)
+    if p then best, src = p, "Auctionator" end
+  end
+  local vb = D.vendorBuy(itemID)
+  if vb and vb > 0 and (not best or vb < best) then best, src = vb, "vendor" end
+  return best, src
+end
+
+-- One recipe worked out in game at house `kind`, from your saved recipe (reagents, output, quantity made) and the
+-- prices above: { lines = { {id, q, unit, total, src} }, cost (nil when a reagent has no price), out, qty, value
+-- (one output, the app's market value, else Auctionator's), valueSrc, net (all outputs after the cut), vendor (what a
+-- vendor pays for them), profit (net - cost; nil when incomplete), dpd (estimated sales a day) }. nil without the
+-- recipe's data (open the profession window once, then save).
+function ns.recipeBreakdown(rid, kind)
+  kind = kind or D.playerKind()
+  local c = ns.char and ns.char()
+  local rec = c and type(c.recipes) == "table" and (c.recipes[rid] or c.recipes[tostring(rid)])
+  if type(rec) ~= "table" or type(rec.reagents) ~= "table" or #rec.reagents == 0 then return nil end
+  local lines, cost, complete = {}, 0, true
+  for _, rg in ipairs(rec.reagents) do
+    local id, q = tonumber(rg[1]), tonumber(rg[2])
+    if id and q and q > 0 then
+      local u, src = ns.reagentPrice(id, kind)
+      lines[#lines + 1] = { id = id, q = q, unit = u, total = u and u * q or nil, src = src }
+      if u then cost = cost + u * q else complete = false end
+    end
+  end
+  local out = tonumber(rec.out)
+  local qty = ((tonumber(rec.qmin) or 1) + (tonumber(rec.qmax) or tonumber(rec.qmin) or 1)) / 2
+  local e = out and D.item(out, kind)
+  local value, vsrc = e and e.mv, "AH"
+  if not value and out then
+    local p = D.auctionator(out)
+    if p then value, vsrc = p, "Auctionator" end
+  end
+  local net = value and math.floor(value * qty * (1 - D.cutRate(kind))) or nil
+  local cat = out and GoldIntelDB.items and GoldIntelDB.items[out]
+  local vend = cat and tonumber(cat.sell)
+  return { lines = lines, cost = complete and cost or nil, partial = cost, complete = complete, out = out, qty = qty,
+           value = value, valueSrc = vsrc, net = net, vendor = (vend and vend > 0) and math.floor(vend * qty) or nil,
+           profit = (complete and net) and (net - cost) or nil, dpd = e and e.dpd or nil }
+end
+
+-- The breakdown as tooltip lines (plain strings)
+function ns.breakdownText(b, kind)
+  if not b then return {} end
+  local t = {}
+  for _, l in ipairs(b.lines) do
+    t[#t + 1] = string.format("%dx %s: %s", l.q, ns.itemName and ns.itemName(l.id) or ("item " .. l.id),
+      l.unit and (ns.money(l.total) .. " (" .. ns.money(l.unit) .. " each, " .. l.src .. ")") or "no price")
+  end
+  t[#t + 1] = "Craft cost: " .. (b.cost and ns.money(b.cost) or "unknown (a reagent has no price)")
+  if b.value then
+    t[#t + 1] = string.format("Sells for: %s%s (%s)", ns.money(math.floor(b.value * b.qty)), b.qty ~= 1 and (" for " .. b.qty) or "", b.valueSrc)
+    t[#t + 1] = "Net after the " .. D.cutLabel(kind or D.playerKind()) .. " cut: " .. ns.money(b.net)
+  else
+    t[#t + 1] = "Sells for: no price for the output here"
+  end
+  if b.vendor then t[#t + 1] = "Vendor pays: " .. ns.money(b.vendor) end
+  if b.dpd then t[#t + 1] = string.format("Est. sales: ~%s/day (estimate)", b.dpd >= 10 and math.floor(b.dpd + 0.5) or b.dpd) end
+  if b.profit then t[#t + 1] = "Profit if it sells: " .. ns.ui.pnl(b.profit) end
+  return t
+end
+
+-- The profit to show for a recipe: the app's (crafting/profit.py: deposit risk and sell chance included) when the
+-- file has it, else the in-game breakdown's (est = true). nil when neither knows.
+function ns.recipeProfit(rid, kind)
+  kind = kind or D.playerKind()
+  local r = D.recipe(rid, kind)
+  if r then return r.profit, false, r.cost end
+  local b = ns.recipeBreakdown(rid, kind)
+  if b and b.profit then return b.profit, true, b.cost end
+  return nil
+end
+
+-- Pure: profitable-first rows for the given recipe ids (the app's price, else the in-game breakdown's).
 -- names: optional recipeID -> name already read (saves a second GetRecipeInfo pass).
 function ns.profRows(recipeIDs, names)
   local rows = {}
   for _, rid in ipairs(recipeIDs or {}) do
-    local r = D.recipe(rid, D.playerKind())
-    if r then
+    local profit, est, cost = ns.recipeProfit(rid)
+    if profit then
       local name = names and names[rid]
       if not name then
         local ok, info = pcall(C_TradeSkillUI.GetRecipeInfo, rid)
         name = ok and type(info) == "table" and info.name or ("recipe " .. rid)
       end
-      rows[#rows + 1] = { id = rid, name = name, cost = r.cost, profit = r.profit }
+      rows[#rows + 1] = { id = rid, name = name, cost = cost, profit = profit, est = est }
     end
   end
   table.sort(rows, function(a, b) return a.profit > b.profit end)
@@ -48,19 +137,21 @@ local function refresh()
     -- the app's confidence in the craft (its weakest price leg), when the file has it
     local badge = r and r.conf and ns.trustBadge({ conf = r.conf, age = r.age, basis = r.basis, vd = r.vd }) or ""
     local why = r and r.flags and D.why(r.flags) or ""
-    list[#list + 1] = { id = r and r.out ~= 0 and r.out or nil, left = ((r and r.vd and r.vd ~= "ok") and "~ " or "") .. d.name,
+    local tip = r and { "Materials: " .. ns.money(d.cost), "Profit after the AH cut: " .. ns.ui.pnl(d.profit),
+              why ~= "" and ("Caution: " .. why) or nil } or { "Worked out in game (the app hasn't priced it):" }
+    for _, line in ipairs(ns.breakdownText(ns.recipeBreakdown(d.id), D.playerKind())) do tip[#tip + 1] = line end
+    list[#list + 1] = { id = r and r.out ~= 0 and r.out or nil, left = (((r and r.vd and r.vd ~= "ok") or d.est) and "~ " or "") .. d.name,
       right = ns.ui.pnl(d.profit)
-        .. (badge ~= "" and ("  " .. badge) or ""),
-      tip = { "Materials: " .. ns.money(d.cost), "Profit after the AH cut: " .. ns.ui.pnl(d.profit),
-              why ~= "" and ("Caution: " .. why) or nil },
-      hint = "Click to open the recipe", recipe = d.id }
+        .. (badge ~= "" and ("  " .. badge) or "") .. (d.est and ("  " .. ns.ui.hex(C.muted) .. "est.|r") or ""),
+      tip = tip, hint = "Click to open the recipe", recipe = d.id }
   end
   panel.list:SetRows(list, true)
   panel.list:SetEmptyText(D.ok() and "No priced recipes for this profession yet." or "No price data yet: let the app run, then Save now.")
-  local sel = selected and D.recipe(selected, D.playerKind())
-  if sel then
-    panel.selected:SetText("Selected recipe:  cost " .. ns.money(sel.cost) .. "   ·   profit " ..
-      ns.ui.pnl(sel.profit))
+  local selProfit, selEst, selCost = nil, nil, nil
+  if selected then selProfit, selEst, selCost = ns.recipeProfit(selected) end
+  if selProfit then
+    panel.selected:SetText("Selected recipe:  cost " .. (selCost and ns.money(selCost) or "?") .. "   ·   profit " ..
+      ns.ui.pnl(selProfit) .. (selEst and " (est. in game)" or ""))
   else
     local age = D.age(D.playerKind())
     panel.selected:SetText(age and ("Prices from " .. ns.ago(age) .. ", your faction's AH" .. D.creditSuffix()) or "")
@@ -110,7 +201,37 @@ function ns.placeProfPanel()
   f.side = side or "right"
 end
 
-ns.on("TRADE_SKILL_SHOW", function() C_Timer.After(0.3, show) end)
+-- ── profit tags on Blizzard's recipe rows (modern profession window; feature-detected) ──
+local tagged = setmetatable({}, { __mode = "k" })
+function ns.tagRecipeRow(row, node)
+  if type(row) ~= "table" or type(row.CreateFontString) ~= "function" then return end
+  local tag = tagged[row]
+  if not GoldIntelDB.settings.profTags then if tag then tag:SetText("") end return tag end
+  local data = node and type(node.GetData) == "function" and node:GetData() or nil
+  local info = type(data) == "table" and (data.recipeInfo or data) or nil
+  local rid = type(info) == "table" and tonumber(info.recipeID) or nil
+  local profit, est = nil, nil
+  if rid then profit, est = ns.recipeProfit(rid) end
+  if not tag then
+    tag = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    tag:SetPoint("RIGHT", row, "RIGHT", -20, 0)
+    tagged[row] = tag
+  end
+  tag:SetText(profit and ((est and "~" or "") .. ns.ui.pnl(profit)) or "")
+  return tag
+end
+local hooked = false
+function ns.hookRecipeRows()
+  if hooked then return true end
+  local mixin = _G.ProfessionsRecipeListRecipeMixin
+  if type(mixin) == "table" and type(mixin.Init) == "function" and hooksecurefunc then
+    hooked = pcall(hooksecurefunc, mixin, "Init", function(row, node) pcall(ns.tagRecipeRow, row, node) end) and true or false
+  end
+  return hooked
+end
+ns.on("ADDON_LOADED", function(_, name) if name == "Blizzard_Professions" then ns.hookRecipeRows() end end)
+
+ns.on("TRADE_SKILL_SHOW", function() ns.hookRecipeRows(); C_Timer.After(0.3, show) end)
 -- TRADE_SKILL_LIST_UPDATE comes in bursts: one refresh 0.3 s after the first (GI-074)
 local refreshSoon = ns.coalesce(function() if panel and panel:IsShown() then refresh() end end, 0.3)
 ns.on("TRADE_SKILL_LIST_UPDATE", refreshSoon)

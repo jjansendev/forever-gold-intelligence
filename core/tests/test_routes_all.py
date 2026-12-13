@@ -297,6 +297,7 @@ CASES = [
     ("GET", "/api/umbral/item", {"item": "abc"}, None, 400, None),
     # Forever AH: off by default, nothing stored; turning it on validates its body; fetching while off is refused
     # margin alerts: listed with their last check; added only with a valid kind, house, target and floor
+    ("GET", "/api/crafting/trainer-payback", M, None, 200, lambda r, e: isinstance(r["rows"], list)),
     ("GET", "/api/embed/item", {**M, "item": "9000001"}, None, 200,
      lambda r, e: r["json"]["credits"][0]["text"].startswith("Source data: Blizzard") and "Observed" in r["text"]),
     ("GET", "/api/embed/item", {**M, "item": "x"}, None, 400, None),

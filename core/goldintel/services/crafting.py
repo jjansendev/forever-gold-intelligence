@@ -975,6 +975,46 @@ class CraftingMixin(ServicesPart):
         return {r["recipe_id"]: r["n"] for r in self.repo.query(
             "SELECT recipe_id, SUM(crafts) n FROM craft_log WHERE occurred_at>=? GROUP BY recipe_id", (since,))}
 
+    def trainer_payback(self, market_id: str, profession: str | None = None) -> dict:
+        """CraftProfit-style trainer view: recipes a trainer sells (trainer_service, seen in game) that none of your
+        characters at this house knows yet, matched by name to the recipe database, with the craft's expected profit
+        here and how many crafts (and, from estimated sales, about how many days) the training fee takes to pay back.
+        A recipe without a complete price, or that loses money, has no payback (None), never zero."""
+        import math
+        q = "SELECT profession, name, cost, req_skill, req_level, observed_at FROM trainer_service WHERE cost > 0"
+        args: tuple = ()
+        if profession:
+            q += " AND lower(profession)=lower(?)"
+            args = (profession,)
+        trainers = [dict(r) for r in self.repo.query(q, args)]
+        if not trainers:
+            return {"rows": [], "note": "No trainer recipes seen yet: open a profession trainer in game, then save."}
+        res = self.crafting(market_id, catalog=True)
+        by_name: dict[str, dict] = {}
+        for r in res.get("all", []):
+            nm = (r.get("name") or "").lower()
+            if nm and (nm not in by_name or (r.get("profit") or -10**15) > (by_name[nm].get("profit") or -10**15)):
+                by_name[nm] = r
+        rows = []
+        for t in trainers:
+            r = by_name.get((t["name"] or "").lower())
+            if r is not None and r.get("known"):
+                continue                                   # a character of yours at this house already knows it
+            profit = r.get("profit") if r and r.get("complete") else None
+            crafts = math.ceil(t["cost"] / profit) if profit and profit > 0 else None
+            per_day = r.get("demand_sizing") or r.get("liquidity_units_per_day") if r else None
+            days = round(crafts / per_day, 1) if crafts and per_day else None
+            rows.append({"profession": t["profession"], "name": t["name"], "train_cost": t["cost"],
+                         "req_skill": t["req_skill"], "seen_at": t["observed_at"],
+                         "recipe_id": r.get("recipe_id") if r else None, "profit": profit,
+                         "payback_crafts": crafts, "payback_days_est": days, "sales_per_day_est": per_day,
+                         "age": r.get("age") if r else None, "conf": r.get("conf") if r else None,
+                         "why": _payback_why(r, profit)})
+        rows.sort(key=lambda x: (x["payback_crafts"] is None, x["payback_crafts"] or 0, -(x["profit"] or 0)))
+        return {"rows": rows, "cut_rate": res.get("fees", {}).get("cut_rate") if isinstance(res.get("fees"), dict) else None,
+                "basis": "profit per craft here after the cut, materials and expected deposit loss (an estimate, if it "
+                         "sells); payback = training fee / profit, rounded up; days from estimated sales a day"}
+
     def recipe_names(self) -> list[dict]:
         return [{"recipe_id": r["recipe_id"], "name": r["name"], "profession": r["profession"]} for r in self.repo.query(
             """SELECT r.recipe_id, r.name, p.name profession FROM recipe r LEFT JOIN profession p USING (profession_id)
@@ -1025,3 +1065,12 @@ def _xs_credits(payload: dict, *row_lists) -> dict:
     """payload["credits"] (the provider terms' visible credit) when a row's demand rate is external."""
     from ..market.demand import add_credits
     return add_credits(payload, *row_lists)
+
+
+def _payback_why(row: dict | None, profit: int | None) -> str | None:
+    """Why a trainer recipe has no profit to pay back with (None when it has one)."""
+    if row is None:
+        return "not in the recipe database"
+    if profit is not None:
+        return None
+    return row.get("incomplete_reason") or "not fully priced"

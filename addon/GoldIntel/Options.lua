@@ -21,6 +21,7 @@ local OPTIONS = {
   { key = "undercutWarning", label = "Warn when you've been undercut (after a search, or Auctionator's scan)" },
   { key = "undercut1c", label = "Price 1c under the cheapest listing (off: match it). Your Posting Rules in the app take over once set" },
   { key = "profPanel", label = "Show the profit panel next to the profession window" },
+  { key = "profTags", label = "  ...and a profit tag on each recipe in the profession list (est. = worked out in game)", indent = true },
   { key = "routeOnMap", label = "Show your farming route on the world map" },
   { key = "neutralReminder", label = "Remind me when Neutral (Gadgetzan / Booty Bay / Everlook) prices are stale" },
   { key = "sellJunk", label = "Show a Sell junk button at vendors (each press sells up to 10 grey items)" },

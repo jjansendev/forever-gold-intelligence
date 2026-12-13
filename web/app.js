@@ -5901,8 +5901,33 @@ route("crafting", "Crafting Profits", async (arg) => {
     h("details", { class: "fold-sec", "data-fold": "craft-coverage", open: store.get("craft.coverage", false) ? true : null,
       ontoggle: (e) => store.set("craft.coverage", !!e.currentTarget.open) },
       h("summary", {}, h("span", { class: "fold-title" }, "Coverage by profession"), h("span", { class: "sub" }, "recipes priced, profitable and missing prices per profession")), summary),
+    trainerPaybackCard(),
     craftMorePanel());
 });
+
+// Trainer recipes you don't know yet (/api/crafting/trainer-payback): what one craft makes here, and how many crafts
+// (and about how many days of sales) pay back the training fee. Loaded when opened.
+function trainerPaybackCard() {
+  const body = h("div", {});
+  let loaded = false;
+  const load = async () => {
+    body.replaceChildren(loading());
+    try {
+      const d = await api("/api/crafting/trainer-payback?" + mq());
+      body.replaceChildren(
+        d.rows.length ? table([
+          { key: "name", label: "Recipe", fixed: true, render: (r) => h("span", {}, r.name, h("span", { class: "sub" }, r.profession + (r.req_skill ? ` · skill ${r.req_skill}` : ""))) },
+          { key: "train_cost", label: "Training", num: true, render: (r) => money(r.train_cost) },
+          { key: "profit", label: "Profit/craft*", num: true, tip: "Estimate here, if it sells: after the cut, materials and expected deposit loss", render: (r) => r.profit == null ? h("span", { class: "muted", title: r.why || "" }, "n/a") : pnl(r.profit) },
+          { key: "payback_crafts", label: "Pays back in", num: true, render: (r) => r.payback_crafts == null ? h("span", { class: "muted" }, r.profit != null && r.profit <= 0 ? "never (loses money)" : "n/a") : `${r.payback_crafts} craft${r.payback_crafts === 1 ? "" : "s"}` },
+          { key: "payback_days_est", label: "≈ days*", num: true, tip: "Crafts to pay back ÷ estimated sales a day here", render: (r) => r.payback_days_est == null ? umbNum(null) : umbNum(r.payback_days_est, 1) }],
+          d.rows, { id: "trainer-payback", limit: 50, trust: true }) : emptyState(d.note || "Nothing to learn that the recipe database can price."),
+        h("p", { class: "note" }, "* ", d.basis || "", ". Not a guaranteed return."));
+    } catch (e) { body.replaceChildren(errorBox(e)); }
+  };
+  return h("details", { class: "fold-sec", "data-fold": "trainer-payback", ontoggle: (e) => { if (e.currentTarget.open && !loaded) { loaded = true; load(); } } },
+    h("summary", {}, h("span", { class: "fold-title" }, "Trainer recipes: payback"), h("span", { class: "sub" }, "what learning a recipe you don't know yet would earn back, at this house")), body);
+}
 
 // ── 6. Profession planner ────────────────────────────────────────────────────
 route("planner", "Profession Planner", async () => {

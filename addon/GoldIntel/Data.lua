@@ -13,7 +13,7 @@ D.SIGNALS = SIGNALS
 
 local DEFAULTS = {
   tooltip = true, tooltipDemand = true, tooltipNeutral = true, tooltipCraft = true, tooltipVendor = true,
-  tooltipNet = true, tooltipAuctionator = true,
+  tooltipNet = true, tooltipAuctionator = true, profTags = true,
   sellJunk = true, neutralReminder = true, neutralStaleHours = 6, undercutWarning = true,
   tooltipVerdict = true, tooltipBuyNow = true, tooltipDisenchant = true, tooltipDrops = true, undercut1c = false, buyConfirmPct = 10,
   sniperPct = 40, sniperRoi = 20, sniperMinProfit = 2000, sniperSound = true,

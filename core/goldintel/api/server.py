@@ -203,6 +203,7 @@ class App:
         r("POST", r"/api/upgrades/weights", self.upgrade_weights)
         r("GET", r"/api/my-auctions", lambda s, q, b: s.my_auctions())
         r("GET", r"/api/recipe-names", self.recipe_names)
+        r("GET", r"/api/crafting/trainer-payback", self.trainer_payback)
         r("GET", r"/api/crafting", self.crafting)
         r("GET", r"/api/crafting/cooldowns", lambda s, q, b: s.cooldown_crafts(self.market(s, q, True)))
         r("GET", r"/api/crafting/catalog", self.crafting_catalog)
@@ -1216,6 +1217,11 @@ class App:
         if not n:
             raise ApiError(404, "no such removal")
         return {"ok": True}
+
+    def trainer_payback(self, s, q, b):
+        """Trainer recipes you don't know yet: profit here and crafts to pay back the training fee (read-only)."""
+        prof = str(q.get("profession") or "")[:40] or None
+        return s.trainer_payback(self.market(s, q, True), prof)
 
     def recipe_names(self, s, q, b):
         """Recipe picker (Shopping List): id, name, profession of your characters' recipes. The page used
