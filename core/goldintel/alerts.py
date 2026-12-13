@@ -88,6 +88,16 @@ def find_deals(svc, now: int | None = None) -> list[dict]:
                 body = f"now {format_copper(a['value'])} ({a['source']})"
             _add(repo, now, new, f"price:{a['alert_id']}:{now // DAY_MS}", "price_alert", a["market_id"], a["item_key"],
                  title, body, a["value"] if a["direction"] != "supply_below" else a.get("price"))
+    if cfg["price_alerts"]:
+        # margin alerts (alerts_margin.py): a cross-house flip or a craft clearing your floor, on fresh prices only
+        from . import alerts_margin
+        for a in alerts_margin.evaluate(svc, now):
+            what = "cross-house flip" if a["kind"] == "cross" else "craft"
+            title = f"{a.get('name') or a['target']}: {what} nets {format_copper(a['value'])}"
+            body = (f"floor {format_copper(a['floor'])}; prices {a['age_s'] // 60} min old "
+                    f"(estimate after the cut; not a guaranteed profit)")
+            _add(repo, now, new, f"margin:{a['alert_id']}:{now // DAY_MS}", "margin_alert", a["market_id"],
+                 a["target"] if a["kind"] == "cross" else f"recipe:{a['target']}", title, body, a["value"])
     if cfg.get("undercuts", True):
         undercut_alerts(svc, now, new)
     if cfg["vendor_flips"]:

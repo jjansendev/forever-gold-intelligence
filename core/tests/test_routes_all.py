@@ -296,6 +296,14 @@ CASES = [
     ("GET", "/api/umbral/item", {"item": "2589"}, None, 200, lambda r, e: r["houses"] == [] and r["history"] == [] and bool(r["credits"])),
     ("GET", "/api/umbral/item", {"item": "abc"}, None, 400, None),
     # Forever AH: off by default, nothing stored; turning it on validates its body; fetching while off is refused
+    # margin alerts: listed with their last check; added only with a valid kind, house, target and floor
+    ("GET", "/api/margin-alerts", M, None, 200, lambda r, e: r["alerts"] == [] and r["default_max_age_s"] == 10800),
+    ("POST", "/api/margin-alerts", M, {"kind": "cross", "market_id": "nope", "target": "2589", "floor": "2g"}, 400, None),
+    ("POST", "/api/margin-alerts", M, {"kind": "cross", "market_id": HORDE, "target": "2589", "floor": "x"}, 400, None),
+    ("POST", "/api/margin-alerts", M, {"kind": "cross", "market_id": HORDE, "target": "2589", "floor": "2g", "max_age_h": 2}, 200,
+     lambda r, e: r["ok"] is True and r["alert_id"] > 0),
+    ("POST", "/api/margin-alerts/delete", M, {"alert_id": "x"}, 400, None),
+    ("POST", "/api/margin-alerts/delete", M, {"alert_id": 999}, 200, lambda r, e: r["ok"] is True),
     ("GET", "/api/foreverah/status", M, None, 200, lambda r, e: r["on"] is False and r["credit"]["url"] == "https://forever-ah.com"),
     ("POST", "/api/foreverah/settings", M, {"on": "yes"}, 400, None),
     ("POST", "/api/foreverah/settings", M, {"on": False}, 200, lambda r, e: r["on"] is False),

@@ -1171,3 +1171,20 @@ CREATE TABLE IF NOT EXISTS foreverah_deal (
     fetched_at    INTEGER NOT NULL,
     PRIMARY KEY (market_id, mode, seq)
 ) STRICT;
+
+-- ── margin alerts (alerts_margin.py): a cross-house flip or a craft whose net clears your floor ─────────────────
+CREATE TABLE IF NOT EXISTS margin_alert (
+    alert_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind              TEXT NOT NULL CHECK (kind IN ('cross','craft')),
+    market_id         TEXT NOT NULL,              -- the house you buy at (cross) or sell the craft at (craft)
+    target            TEXT NOT NULL,              -- cross: item key; craft: recipe id
+    floor             INTEGER NOT NULL CHECK (floor > 0),   -- copper: net per unit (cross) or profit per craft (craft)
+    max_age_s         INTEGER NOT NULL DEFAULT 10800 CHECK (max_age_s > 0),   -- older prices never fire it
+    active            INTEGER NOT NULL DEFAULT 1,
+    created_at        INTEGER NOT NULL,
+    last_check_at     INTEGER,
+    last_state        TEXT,                       -- fired | under | stale | missing
+    last_value        INTEGER,                    -- the net / profit at the last check (None when unknown)
+    last_age_s        INTEGER,                    -- age of the oldest price behind it at the last check
+    last_triggered_at INTEGER
+) STRICT;

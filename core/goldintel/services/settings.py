@@ -20,9 +20,18 @@ class SettingsMixin(ServicesPart):
 
     def price_alerts(self) -> list[dict]:
         # the item's name and quality too: the Intel list showed the raw key (TAB-APPA-012)
-        return self.repo.query("SELECT a.*, i.name, i.quality FROM price_alert a "
+        rows = self.repo.query("SELECT a.*, i.name, i.quality FROM price_alert a "
                                "LEFT JOIN item i ON i.item_id = CAST(a.item_key AS INTEGER) "
                                "ORDER BY a.created_at DESC")
+        # freshness: an alert only fires on a live price (flipping/engine.check_alerts); say whether it has one now
+        now = self.clock()
+        for r in rows:
+            try:
+                pv = self.h.live_price(r["market_id"], r["item_key"], now)
+                r["data_live"], r["data_observed_at"] = bool(pv.is_live), pv.observed_at
+            except Exception:  # noqa: BLE001 - a missing price is "not live", never an error on the list
+                r["data_live"], r["data_observed_at"] = False, None
+        return rows
 
     def newest_snapshot_at(self, market_id: str) -> int | None:
         """The newest complete non-auctionhouse.fyi snapshot of a house (hour-of-day trust)."""

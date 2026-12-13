@@ -3167,16 +3167,21 @@ route("item", "Item market analysis", async (key) => {
   const add = async (kind) => {
     try {
       if (kind === "watch") { await post("/api/watchlist", { market_id: state.market, item_key: key }); toast("Added to your watchlist"); return; }
-      const hints = { below: "an amount, e.g. 12s 50c", pct_under_median: "a percent, e.g. 25%", supply_below: "a number of units, e.g. 5" };
+      const hints = { below: "an amount, e.g. 12s 50c", pct_under_median: "a percent, e.g. 25%", supply_below: "a number of units, e.g. 5", cross: "an amount, e.g. 2g" };
       const v = await askBox("Price alert: " + (a.name || m.name || "item " + key), [
-        { key: "direction", label: "Alert me when", value: "below", options: [["below", "the price is below…"], ["pct_under_median", "it's this far under its 30-day median…"], ["supply_below", "fewer than this many are listed…"]] },
-        { key: "threshold", label: "Value", placeholder: "12s 50c · 25% · 5", hint: "Below: an amount (12s 50c). Under median: a percent (25%). Listed: a number of units (5).",
+        { key: "direction", label: "Alert me when", value: "below", options: [["below", "the price is below…"], ["pct_under_median", "it's this far under its 30-day median…"], ["supply_below", "fewer than this many are listed…"], ["cross", "a cross-house flip from this house nets at least… (per unit)"]] },
+        { key: "threshold", label: "Value", placeholder: "12s 50c · 25% · 5 · 2g", hint: "Below: an amount (12s 50c). Under median: a percent (25%). Listed: a number of units (5). Cross-house flip: the net per unit after the cut (2g); it only fires on prices under 3 hours old.",
           check: (t, all) => !String(t).trim() ? "Enter " + hints[all.direction] + "."
-            : all.direction === "below" && !parseMoney(t) ? "Couldn't read that price. Use e.g. 1g 20s or 12000 (copper)."
+            : (all.direction === "below" || all.direction === "cross") && !parseMoney(t) ? "Couldn't read that amount. Use e.g. 1g 20s or 12000 (copper)."
             : all.direction === "pct_under_median" && !(/^\d+(\.\d+)?\s*%?$/.test(String(t).trim()) && +String(t).trim().replace(/\s*%$/, "") >= 1 && +String(t).trim().replace(/\s*%$/, "") <= 95) ? "Enter a percent from 1 to 95, e.g. 25%."
             : all.direction === "supply_below" && !/^\d+$/.test(String(t).trim()) ? "Enter a whole number of units, e.g. 5." : null }], "Save alert");
       if (!v) return;
       const t = v.threshold.trim();
+      if (v.direction === "cross") {
+        await post("/api/margin-alerts", { kind: "cross", market_id: state.market, target: key, floor: parseMoney(t) });
+        toast("Margin alert saved: see Market Intelligence → Margin alerts");
+        return;
+      }
       const threshold = v.direction === "pct_under_median" ? (t.endsWith("%") ? t : t + "%") : t;
       await post("/api/alerts", { market_id: state.market, item_key: key, direction: v.direction, threshold });
       toast("Alert saved");
@@ -4167,11 +4172,53 @@ route("intel", "Market Intelligence", async () => {
         { key: "market_id", label: "House", render: (r) => r.market_id === state.market ? "" : marketLabel(r.market_id) },
         { key: "direction", label: "When", render: (r) => ({ below: "price below", above: "price above", pct_under_median: "under 30-day median by", supply_below: "fewer listed than" })[r.direction] || r.direction },
         { key: "threshold", label: "Threshold", num: true, render: (r) => r.direction === "pct_under_median" ? r.threshold + "%" : r.direction === "supply_below" ? String(r.threshold) : money(r.threshold) },
+        { key: "data_live", label: "Data", tip: "An alert only fires on a current price. Waiting = the newest price here is too old to act on.",
+          render: (r) => r.data_live ? h("span", { title: r.data_observed_at ? "Price from " + new Date(r.data_observed_at).toLocaleString() : "" }, "current") : h("span", { class: "warn", title: r.data_observed_at ? "Newest price: " + new Date(r.data_observed_at).toLocaleString() : "No price here yet" }, "waiting: no current price") },
         { key: "last_triggered_at", label: "Last fired", render: (r) => r.last_triggered_at ? age(r.last_triggered_at) : "never" },
         { key: "alert_id", label: "", render: (r) => h("button", { "aria-label": "Delete this alert", onclick: async (e) => { e.stopPropagation(); try { await post(`/api/alerts/${r.alert_id}/delete`, {}); render({ quiet: true }); } catch (err) { toast("Couldn't delete: " + err.message); } } }, "Delete") }], alerts, { id: "alertlist", empty: "No alerts. Create one from an item page." }))),
+    marginAlertsCard(),
     marketSignals(),
     hoursCard("/api/hours", true));
 });
+
+// Margin alerts (alerts_margin.py): a cross-house flip or a craft whose net clears your floor. Each row says what the
+// last check found and how old its prices were: an alert never fires on prices older than its limit.
+const MARGIN_STATE = { fired: ["good", "fired"], under: ["", "under the floor"], stale: ["warn", "waiting: prices too old"], missing: ["warn", "nothing to price now"] };
+function marginAlertsCard() {
+  const body = h("div", {}, loading());
+  const load = async (note) => {
+    let d, recipes = null;
+    try { d = await api("/api/margin-alerts"); } catch (e) { body.replaceChildren(...retryBox(e, () => load())); return; }
+    const cols = [
+      { key: "name", label: "Alert", fixed: true, render: (r) => h("span", {}, r.kind === "cross" ? h("a", { href: "#/item/" + r.target }, r.name || "Item " + r.target) : (r.name || "Recipe " + r.target),
+        h("span", { class: "sub" }, r.kind === "cross" ? "cross-house flip from " + marketLabel(r.market_id) : "craft, sold at " + marketLabel(r.market_id))) },
+      { key: "floor", label: "Floor", num: true, tip: "Net per unit (flip) or profit per craft, after the cut", render: (r) => money(r.floor) },
+      { key: "last_value", label: "Last check", num: true, render: (r) => r.last_value == null ? h("span", { class: "muted" }, r.last_check_at ? "n/a" : "not checked yet") : money(r.last_value) },
+      { key: "last_state", label: "State", render: (r) => { const [c, t] = MARGIN_STATE[r.last_state] || ["muted", "not checked yet"]; return h("span", { class: c }, t); } },
+      { key: "last_age_s", label: "Prices", tip: "Age of the oldest price behind the last check; the limit is the alert's maximum age", render: (r) => r.last_age_s == null ? umbNum(null) : h("span", { class: r.last_age_s > r.max_age_s ? "warn" : "" }, `${Math.round(r.last_age_s / 60)} min old (limit ${Math.round(r.max_age_s / 3600 * 10) / 10} h)`) },
+      { key: "last_triggered_at", label: "Last fired", render: (r) => r.last_triggered_at ? age(r.last_triggered_at) : "never" },
+      { key: "alert_id", label: "", render: (r) => h("button", { "aria-label": "Delete this margin alert", onclick: async (e) => { e.stopPropagation(); try { await post("/api/margin-alerts/delete", { alert_id: r.alert_id }); load("Deleted."); } catch (err) { toast("Couldn't delete: " + err.message); } } }, "Delete") }];
+    const add = h("button", { type: "button" }, "Add a craft alert…");
+    add.addEventListener("click", async () => {
+      try { recipes = recipes || await api("/api/recipe-names"); } catch (e) { toast("Couldn't load your recipes: " + e.message); return; }
+      const list = (Array.isArray(recipes) ? recipes : recipes.recipes || []).slice(0, 2000);
+      if (!list.length) { toast("No recipes recorded yet: open your profession windows in game, then save."); return; }
+      const v = await askBox("Craft margin alert", [
+        { key: "recipe", label: "Recipe", value: String(list[0].recipe_id), options: list.map((r) => [String(r.recipe_id), r.name + (r.profession ? " (" + r.profession + ")" : "")]) },
+        { key: "floor", label: "Profit at least", placeholder: "2g", hint: "Profit per craft after the cut, materials and the expected deposit loss.", check: (t) => parseMoney(t) ? null : "Enter an amount, e.g. 2g or 50s." },
+        { key: "hours", label: "Prices no older than (hours)", value: "3", check: (t) => /^\d+(\.\d+)?$/.test(String(t).trim()) && +t > 0 && +t <= 168 ? null : "Enter hours from 0.1 to 168." }], "Save alert");
+      if (!v) return;
+      try { await post("/api/margin-alerts", { kind: "craft", market_id: state.market, target: v.recipe, floor: parseMoney(v.floor), max_age_h: +v.hours }); load("Saved."); }
+      catch (e) { toast("Couldn't save: " + e.message); }
+    });
+    body.replaceChildren(
+      h("div", { class: "row between wrap ai-c" }, h("p", { class: "note m-0", role: "status" }, note || ""), add),
+      table(cols, d.alerts, { id: "margin-alerts", limit: 100, empty: "No margin alerts. On an item's page, Alert… → \"a cross-house flip from this house nets at least…\"; for a craft, use the button above." }),
+      h("p", { class: "note" }, "Checked whenever new data arrives. An alert fires only when every price behind it is newer than its limit (3 hours unless you set another), and at most once a day. The net is an estimate after the cut, not a guaranteed profit."));
+  };
+  load();
+  return card(["Margin alerts", info("Cross-house flips and crafts whose net clears your floor, on fresh prices only.")], body);
+}
 
 // ── Market signals (Intel page): shortage watch, supply flow, dips. All estimates, basis shown. ──
 function lazyCard(title, load) {

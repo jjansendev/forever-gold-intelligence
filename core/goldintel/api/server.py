@@ -312,6 +312,9 @@ class App:
         r("POST", r"/api/watchlist/delete", self.del_watch)
         r("GET", r"/api/alerts", lambda s, q, b: s.price_alerts())
         r("POST", r"/api/alerts", self.add_alert)
+        r("GET", r"/api/margin-alerts", self.margin_alerts)
+        r("POST", r"/api/margin-alerts", self.add_margin_alert)
+        r("POST", r"/api/margin-alerts/delete", self.del_margin_alert)
         r("POST", r"/api/alerts/(?P<aid>\d+)/delete", self.del_alert)
         r("GET", r"/api/settings", self.get_settings)
         r("GET", r"/api/db-compact", self.db_compact_status)
@@ -2624,6 +2627,43 @@ class App:
             raise ApiError(400, "mode must be market or vendor")
         mk = s.repo.get_market(m)
         return fa.deals(s.repo, m, mode, s.clock(), cut_rate(getattr(mk, "house_type", None)))
+
+    # ── margin alerts (alerts_margin.py) ──
+    def margin_alerts(self, s, q, b):
+        """Every margin alert with its last check: state (fired / under / stale / missing), value and price age."""
+        from .. import alerts_margin as am
+        return {"alerts": am.listing(s.repo), "default_max_age_s": am.DEFAULT_MAX_AGE_S}
+
+    def add_margin_alert(self, s, q, b):
+        from .. import alerts_margin as am
+        from ..money import parse_money
+        d = _json(b)
+        floor = d.get("floor")
+        if isinstance(floor, str):
+            try:
+                floor = parse_money(floor)
+            except ValueError:
+                raise ApiError(400, "floor: write an amount like 2g or 50s", "floor") from None
+        mh = d.get("max_age_h")
+        if mh is not None and (isinstance(mh, bool) or not isinstance(mh, (int, float)) or not 0 < mh <= 168):
+            raise ApiError(400, "max_age_h must be a number of hours from 0.1 to 168", "max_age_h")
+        try:
+            with self.write_lock:
+                aid = am.add(s.repo, kind=str(d.get("kind") or ""), market_id=str(d.get("market_id") or ""),
+                             target=str(d.get("target") or ""), floor=floor,
+                             max_age_s=None if mh is None else int(mh * 3600), now=s.clock())
+        except am.BadAlert as e:
+            raise ApiError(400, str(e)) from None
+        return {"ok": True, "alert_id": aid}
+
+    def del_margin_alert(self, s, q, b):
+        from .. import alerts_margin as am
+        aid = _json(b).get("alert_id")
+        if isinstance(aid, bool) or not isinstance(aid, int):
+            raise ApiError(400, "alert_id must be a number", "alert_id")
+        with self.write_lock:
+            am.delete(s.repo, aid)
+        return {"ok": True}
 
     def umbral_item(self, s, q, b):
         """One item on Umbral Market's lists (sources/umbral_market.item_view): its latest numbers at every house you
