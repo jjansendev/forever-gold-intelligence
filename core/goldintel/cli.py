@@ -102,6 +102,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=int(os.environ.get("GOLDINTEL_PORT", "8765")))
     p.add_argument("--print", dest="print_only", action="store_true", help="print the link instead of opening it")
     p = sub.add_parser("backup"); p.add_argument("--reason", default="manual")
+    p = sub.add_parser("catch-up-prune", help="remove raw listings past the retention window in one go, with Gold "
+                                              "Intel closed (shows the plan; --yes applies)")
+    p.add_argument("--yes", action="store_true", help="apply it (without: only show what would happen)")
     p = sub.add_parser("archive-restore", help="put archived raw listings of your own scans back (idempotent)")
     p.add_argument("file", help="an archive file, <db>-archive/raw-YYYY-MM.csv.gz")
     p.add_argument("--db", dest="sub_db", default=None, help="the database (same as the global --db)")
@@ -130,6 +133,8 @@ def main(argv: list[str] | None = None) -> int:
         r = create_backup(a.db, a.reason)
         print(json.dumps(r, indent=2))
         return 0 if r.get("state") == "ok" else 1
+    if a.cmd == "catch-up-prune":
+        return catch_up_prune_cmd(a.db, a.yes)
     if a.cmd == "archive-restore":
         return archive_restore(a.db, a.file)
     if a.cmd in ("houses", "houses-confirm", "houses-undo"):
@@ -373,6 +378,34 @@ def open_check(db: str) -> dict | None:
             return None                                # another process is writing: not a damaged database
         return {"error": f"the database could not be updated to this version: {e}", "kind": "migration_failed"}
     return None
+
+
+def catch_up_prune_cmd(db: str, yes: bool) -> int:
+    """maintenance.catch_up_prune from the command line, only while no Gold Intel server uses the database."""
+    pid = other_server(db)
+    if pid is not None:
+        print(f"Gold Intel is running (pid {pid or 'unknown'}): quit it first, then run this again.")
+        return 2
+    from . import maintenance
+    from .db.repository import SQLiteRepository
+    repo = SQLiteRepository(db)
+    plan = maintenance.catch_up_plan(repo)
+    mrows = lambda n: f"{n / 1e6:,.1f} M"       # noqa: E731
+    print(f"Raw listings past the window (your scans {plan['retention_days']} days, Blizzard snapshots "
+          f"{plan['blizzard_retention_days']} days): about {mrows(plan['remove_rows_about'])} rows in "
+          f"{plan['remove_scans']:,} scans to remove; about {mrows(plan['keep_rows_about'])} rows in "
+          f"{plan['keep_scans']:,} scans kept.")
+    print("Daily price history, sales, your ledger and backups are not touched. Your own scans are archived first.")
+    if not yes:
+        print("Nothing changed. Run again with --yes to apply.")
+        return 0
+    print("Working: this copies the rows to keep into a fresh table and can take a while. Don't start Gold Intel "
+          "until it says done; if it stops part-way, the database is left exactly as it was.")
+    out = maintenance.catch_up_prune(repo)
+    print(f"Done in {out['seconds']:,.0f} s: removed {mrows(out['removed_rows'])} rows, kept "
+          f"{mrows(out['kept_rows'] or 0)}." + (f" {out['unarchived_kept']} of your scans couldn't be archived and "
+                                               "were kept." if out["unarchived_kept"] else ""))
+    return 0
 
 
 # ── one server per database (P6-06) ───────────────────────────────────────

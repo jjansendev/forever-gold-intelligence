@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import threading
 
 from .db import archive, health
@@ -624,3 +625,112 @@ class MaintenanceWorker:
                 w.sleep(min(self.every_s, self.upkeep_s), self._wake)
 
         return supervisor.spawn("maintenance", loop)
+
+
+# ── catch-up (0.26.x) ──────────────────────────────────────────────────────
+# When the hourly prune falls behind (it deletes DELETE_SLICE_ROWS rows per write turn, and each turn waits behind
+# Blizzard snapshot imports), raw listings pile up past the retention window: one database reached 196 M rows and
+# every page slowed to minutes. Deleting that backlog row by row would touch every index for every row; copying the
+# rows to keep into a fresh table is far quicker. catch_up_prune() does that while Gold Intel is closed
+# (cli: catch-up-prune). It removes exactly what prune() would (the same three rules and cutoffs), archives your
+# own scans first as prune() does, and runs in ONE transaction: it completes or leaves the database as it was.
+
+def _overdue_where(repo: SQLiteRepository, now: int) -> tuple[str, tuple, dict]:
+    """The batches prune() would delete now: a WHERE clause over ingest_batch, its parameters, and the cutoffs."""
+    ref = effective_now(repo, now)
+    cuts = {"ref": ref, "provisional_before": ref - PROVISIONAL_KEEP_MS,
+            "raw_before": ref - retention_days() * DAY_MS,
+            "blizzard_before": ref - blizzard_retention_days() * DAY_MS}
+    where = ("(market_id IN (SELECT market_id FROM market WHERE provisional=1) AND observed_at < ?) "
+             "OR observed_at < ? OR (source='blizzard_api' AND observed_at < ?)")
+    return where, (cuts["provisional_before"], cuts["raw_before"], cuts["blizzard_before"]), cuts
+
+
+def catch_up_plan(repo: SQLiteRepository, now: int | None = None) -> dict:
+    """What catch_up_prune would remove and keep (rows by the import log's counts: no scan of the big table)."""
+    now = now or now_ms()
+    where, params, cuts = _overdue_where(repo, now)
+    has_rows = "EXISTS (SELECT 1 FROM auction_observation o WHERE o.batch_id=b.batch_id)"
+    drop = repo.conn.execute(f"SELECT COUNT(*), COALESCE(SUM(rows_accepted),0) FROM ingest_batch b "
+                             f"WHERE ({where}) AND {has_rows}", params).fetchone()
+    keep = repo.conn.execute(f"SELECT COUNT(*), COALESCE(SUM(rows_accepted),0) FROM ingest_batch b "
+                             f"WHERE NOT ({where}) AND {has_rows}", params).fetchone()
+    return {"remove_scans": drop[0], "remove_rows_about": drop[1], "keep_scans": keep[0], "keep_rows_about": keep[1],
+            "retention_days": retention_days(), "blizzard_retention_days": blizzard_retention_days(), **cuts}
+
+
+def catch_up_prune(repo: SQLiteRepository, now: int | None = None) -> dict:
+    """Remove the overdue raw listings by copying the rows to keep into a fresh auction_observation (same rows,
+    same obs_id, same indexes) in one transaction. Your own scans among the removed are archived first; any that
+    can't be archived are kept. Gold Intel must be closed (the caller checks): writers would wait for the whole copy."""
+    import re
+    import time as _time
+    now = now or now_ms()
+    t0 = _time.time()
+    plan = catch_up_plan(repo, now)
+    where, params, cuts = _overdue_where(repo, now)
+    c = repo.conn
+    found = c.execute(f"SELECT batch_id, source FROM ingest_batch b WHERE ({where}) AND EXISTS "
+                      f"(SELECT 1 FROM auction_observation o WHERE o.batch_id=b.batch_id)", params).fetchall()
+    own = [r[0] for r in found if r[1] in archive.ARCHIVE_SOURCES]
+    safe = archive.archive_batches(repo, own) if own else set()
+    drop = [r[0] for r in found if r[1] not in archive.ARCHIVE_SOURCES or r[0] in safe]
+    unarchived = len(own) - len(safe)
+    if not drop:
+        return {**plan, "removed_rows": 0, "kept_rows": None, "unarchived_kept": unarchived, "seconds": 0.0}
+    cols = ", ".join(r[1] for r in c.execute("PRAGMA table_info(auction_observation)"))
+    seq = (c.execute("SELECT seq FROM sqlite_sequence WHERE name='auction_observation'").fetchone() or [0])[0]
+    ddl = c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='auction_observation'").fetchone()[0]
+    # the narrow layout (ux_obs_batch_ref) is what every database ends up with: the old wide UNIQUE goes here too
+    ddl = re.sub(r"--[^\n]*", "", ddl)                 # the schema's comments mention the old UNIQUE: not a constraint
+    new_ddl = re.sub(r",\s*UNIQUE\s*\(\s*source\s*,\s*market_id\s*,\s*auction_ref\s*,\s*observed_at\s*\)", "", ddl)
+    new_ddl = new_ddl.replace("auction_observation", "auction_observation_new", 1)
+    if "UNIQUE" in new_ddl.upper():
+        raise RuntimeError("unexpected auction_observation layout; not rebuilding")
+    total = c.execute("SELECT COUNT(*) FROM auction_observation").fetchone()[0]
+    repo.commit()
+    fk = c.execute("PRAGMA foreign_keys").fetchone()[0]
+    ts = c.execute("PRAGMA temp_store").fetchone()[0]
+    c.execute("PRAGMA foreign_keys = OFF")             # the copy keeps every row's batch and market as they are
+    c.execute("PRAGMA temp_store = FILE")              # building the indexes sorts tens of millions of rows: on disk
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        c.execute("CREATE TEMP TABLE catch_up_drop (batch_id INTEGER PRIMARY KEY)")
+        c.executemany("INSERT INTO catch_up_drop VALUES (?)", [(b,) for b in drop])
+        c.execute("DROP TABLE IF EXISTS auction_observation_new")
+        c.execute(new_ddl)
+        kept = c.execute(f"INSERT INTO auction_observation_new ({cols}) SELECT {cols} FROM auction_observation "
+                         f"WHERE batch_id NOT IN (SELECT batch_id FROM temp.catch_up_drop) ORDER BY obs_id").rowcount
+        c.execute("DROP TABLE auction_observation")
+        c.execute("ALTER TABLE auction_observation_new RENAME TO auction_observation")
+        c.execute("UPDATE sqlite_sequence SET seq=MAX(seq, ?) WHERE name='auction_observation'", (seq,))
+        c.execute("CREATE INDEX IF NOT EXISTS ix_obs_item_time ON auction_observation (market_id, item_key, observed_at)")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_obs_batch_ref ON auction_observation (batch_id, auction_ref)")
+        c.execute("DROP TABLE temp.catch_up_drop")
+        c.commit()
+    except BaseException:
+        c.rollback()
+        c.execute("DROP TABLE IF EXISTS temp.catch_up_drop")
+        raise
+    finally:
+        c.execute(f"PRAGMA foreign_keys = {'ON' if fk else 'OFF'}")
+        c.execute(f"PRAGMA temp_store = {int(ts)}")
+    last = repo.get_setting("maintenance") or {}
+    repo.set_setting("maintenance", {**last, "at": now, "pruned_until": cuts["ref"], "full_at": now,
+                                     "prov_done": True, "retention_days": retention_days(),
+                                     "removed_old": total - kept, "catch_up": True})
+    repo.set_setting(RAW_CHANGED, now)
+    repo.commit()
+    try:
+        analyze(repo)                                  # fresh statistics for the new table
+        repo.set_setting("db.analyzed_at", now)
+    except Exception as e:  # noqa: BLE001
+        log.warning("maintenance: statistics after catch-up: %s", e)
+    try:
+        c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    except sqlite3.Error as e:
+        log.warning("maintenance: checkpoint after catch-up: %s", e)
+    out = {**plan, "removed_rows": total - kept, "kept_rows": kept, "unarchived_kept": unarchived,
+           "seconds": round(_time.time() - t0, 1)}
+    log.info("maintenance: catch-up: %s", out)
+    return out
