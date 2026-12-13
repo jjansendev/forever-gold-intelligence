@@ -172,6 +172,12 @@ def file_markets(repo, today: int) -> list[tuple[str, str, dict | None]]:
     """[(kind, market id, unverified info or None)]: the markets GoldIntelData.lua carries, one per
     house kind. Verified markets (your addon's, or Blizzard houses matched to them) first
     (export_markets); a kind with none gets an unverified provisional house (unverified_houses)."""
+    from ..sources import umbral_market
+    if umbral_market.is_on(repo) and not repo.get_setting(umbral_market.ADDON_FILE, False):
+        # market.source = "umbral": prices built from Umbral Market's data stay in the app, where its credit and
+        # item links are shown; the game file then carries your own state only (in game, prices come from
+        # Auctionator). umbral.addon_file = true is the owner's explicit choice to include them.
+        return []
     markets = [r["market_id"] for r in repo.query(
         "SELECT DISTINCT market_id FROM price_daily WHERE day>=? AND market_id NOT LIKE '%.provisional%'", (today - 14,))]
     out: list[tuple[str, str, dict | None]] = []

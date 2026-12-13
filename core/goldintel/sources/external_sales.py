@@ -45,6 +45,7 @@ from .external_read import (_CACHE, CREDITS, DEMAND, MAX_AGE_DAYS, REALM_SLUG, R
                             TSM, TSM_HOME, UMBRAL, UMBRAL_HOME, config, credits_for, credits_table, figures, house_area,
                             market_house, market_region, realm_area, region_sale_rate)
 from .http import HttpClient, HttpError, RateLimited
+from . import umbral_market
 
 log = logging.getLogger("goldintel.external_sales")
 
@@ -506,6 +507,14 @@ def sync_umbral(repo: SQLiteRepository, http: HttpClient, now: int, force: bool 
                     raise Refused("the /houses index gave no updated/scanned time for this house")
                 n = store(repo, "umbral", "house", area, rows, int(src_at), now)
                 _save_attribution(repo, "umbral", doc, now)
+                if umbral_market.is_on(repo):          # the same download is also the house's price snapshot
+                    try:
+                        hs["market"] = umbral_market.import_house(repo, doc, market_id, int(src_at), now)
+                        done.setdefault("imported", []).append({"area": area, **{k: hs["market"].get(k) for k in
+                                                                                 ("batch_id", "accepted", "rejected")}})
+                    except Exception as e:  # noqa: BLE001 - recorded; the sales figures above are kept
+                        hs["market"] = {"error": str(e)[:300]}
+                        done["failed"].append(_fail(repo, "umbral", f"{area} prices", _cls(e), str(e), now))
                 hs.update(status="ok", ok_at=now, source_updated_at=src_at, blizzard_updated_at=h.get("updated_ms"),
                           set=h["set"], faction=h["faction"], stored=n, report=rep, error=None)
                 done["fetched"].append({"area": area, "stored": n, "bad": rep["bad"]})
@@ -519,11 +528,42 @@ def sync_umbral(repo: SQLiteRepository, http: HttpClient, now: int, force: bool 
         done["failed"].append(_fail(repo, "umbral", "rate limit", "rate_limited",
                                     f"429: retrying after {int(e.retry_after_s)} s", now))
         done["state"] = "rate_limited"
+    if umbral_market.is_on(repo) and done.get("state") != "rate_limited":
+        try:
+            done["history"] = sync_umbral_history(repo, http, now, want, index, us)
+        except RateLimited as e:
+            us["blocked_until"] = now + int(max(60.0, e.retry_after_s) * 1000)
+            done["state"] = "rate_limited"
     us["last_run"] = now
     us["message"] = None
     repo.set_setting(STATE, st)
     done.setdefault("state", "failed" if done["failed"] and not done["fetched"] else "ok")
     return done
+
+
+def sync_umbral_history(repo: SQLiteRepository, http: HttpClient, now: int, want: list, index: dict, us: dict) -> dict:
+    """Umbral's daily history of each wanted house (/history?house=, up to 90 days), into external_daily. One request
+    per house, at most every umbral_market.HISTORY_EVERY_MS (well inside the terms' one an hour)."""
+    out: dict[str, Any] = {"fetched": [], "failed": []}
+    for region, hid, market_id in want:
+        area = house_area(region, hid)
+        h = (index.get(region) or {}).get(hid)
+        hs = us["houses"].setdefault(area, {})
+        if h is None or h["empty"] or now - (hs.get("history_at") or 0) < umbral_market.HISTORY_EVERY_MS:
+            continue
+        hs["history_at"] = now                         # counted as a request whatever happens next
+        try:
+            doc = http.get_json(f"{UMBRAL_BASE}/history", {"region": region, "house": hid}, _headers())
+            points, rep = umbral_market.parse_history(doc)
+            n = umbral_market.store_history(repo, market_id, points, now)
+            hs["history"] = {"ok_at": now, "points": n, "report": rep}
+            out["fetched"].append({"area": area, "points": n})
+        except RateLimited:
+            raise
+        except Exception as e:  # noqa: BLE001
+            hs["history"] = {"error": str(e)[:300]}
+            out["failed"].append(_fail(repo, "umbral", f"{area} history", _cls(e), str(e), now))
+    return out
 
 
 def _tsm_files(repo: SQLiteRepository, slug: str, now: int | None = None) -> list[tuple[str, str, str, str]]:

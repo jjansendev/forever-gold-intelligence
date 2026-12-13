@@ -17,6 +17,7 @@ DAY_MS = 86_400_000
 # How old a snapshot may be and still be called "current", per source.
 STALE_AFTER_MS: dict[str, int] = {
     "blizzard_api": 2 * 3_600_000,
+    "umbral": 3 * 3_600_000,          # hourly at Umbral; one missed hour is not stale
     "addon": 6 * 3_600_000,
     "ahfyi": 6 * 3_600_000,
     "csv": 24 * 3_600_000,
@@ -286,8 +287,8 @@ class HistoryService:
         ext_t: Any = pf.external_daily(item_key, today - 60, today) if pf is not None else NOT_COVERED
         if ext_t is NOT_COVERED:
             ext_t = [(r["day"], r["last"]) for r in self.repo.query(
-                "SELECT day, last FROM external_daily WHERE source='ahfyi' AND market_id=? AND item_key=? "
-                "AND day BETWEEN ? AND ? AND last IS NOT NULL", (market_id, item_key, today - 60, today))]
+                "SELECT day, last FROM external_daily WHERE source IN ('ahfyi','umbral') AND market_id=? AND item_key=? "
+                "AND day BETWEEN ? AND ? AND last IS NOT NULL ORDER BY source", (market_id, item_key, today - 60, today))]
         ext = {d: last for d, last in ext_t if d not in own}
         merged = {**ext, **own}
         series = sorted(merged.items())

@@ -370,8 +370,8 @@ class HousePrefetch:
         todo = self._todo("ext", key)
         for ch in self._chunks(todo):
             for r in self._timed(
-                    self.repo.conn, f"SELECT item_key, day, last FROM external_daily WHERE source='ahfyi' AND market_id=? AND item_key IN "
-                    f"({','.join('?' * len(ch))}) AND day BETWEEN ? AND ? AND last IS NOT NULL",
+                    self.repo.conn, f"SELECT item_key, day, last FROM external_daily WHERE source IN ('ahfyi','umbral') AND market_id=? AND item_key IN "
+                    f"({','.join('?' * len(ch))}) AND day BETWEEN ? AND ? AND last IS NOT NULL ORDER BY source",
                     (self.market_id, *ch, day_from, day_to)):
                 self._ext.setdefault(r[0], []).append((r[1], r[2]))
         return self._ext.get(key, [])

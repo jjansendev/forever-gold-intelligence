@@ -96,6 +96,8 @@ def start_workers(app: "App", db_path: str, watch: bool = False) -> None:
     if worker_enabled("GOLDINTEL_EXTERNAL_SALES"):
         # third-party sales (sources/external_sales.py): makes no request while both sources are off (the default)
         from ..sources.external_sales import ExternalSalesWorker
+        from . import umbral_import
+        umbral_import.install()                    # market.source = "umbral": the price import (sources/umbral_market.py)
         App.external_sales_worker = ExternalSalesWorker(db_path)
         App.external_sales_worker.start()
     if watch:

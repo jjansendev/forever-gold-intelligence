@@ -24,6 +24,14 @@ PARSERS: dict[str, Callable[[bytes], ParsedBatch]] = {
 }
 
 
+def _umbral(raw: bytes) -> ParsedBatch:
+    from ..sources.umbral_market import parse_summary      # imported late: that module imports this package
+    return parse_summary(raw)
+
+
+PARSERS["umbral"] = _umbral
+
+
 def validate(o: ObservationIn, max_unit: int = DEFAULT_MAX_UNIT_COPPER) -> str | None:
     if o.item_id <= 0:
         return "item_id must be positive"

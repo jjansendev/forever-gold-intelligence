@@ -103,6 +103,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=int(os.environ.get("GOLDINTEL_PORT", "8765")))
     p.add_argument("--print", dest="print_only", action="store_true", help="print the link instead of opening it")
     p = sub.add_parser("backup"); p.add_argument("--reason", default="manual")
+    p = sub.add_parser("market-source", help="where market prices come from: blizzard (own snapshots, the default) "
+                                             "or umbral (Umbral Market's hourly summary; no listings are stored)")
+    p.add_argument("source", nargs="?", choices=["blizzard", "umbral"])
     p = sub.add_parser("fresh-db", help="start again with a small database: everything of yours is copied, raw "
                                         "listings are not; the old file is kept (shows the plan; --yes applies)")
     p.add_argument("--yes", action="store_true")
@@ -137,6 +140,8 @@ def main(argv: list[str] | None = None) -> int:
         r = create_backup(a.db, a.reason)
         print(json.dumps(r, indent=2))
         return 0 if r.get("state") == "ok" else 1
+    if a.cmd == "market-source":
+        return market_source_cmd(a.db, a.source)
     if a.cmd == "fresh-db":
         return fresh_db_cmd(a.db, a.yes)
     if a.cmd == "catch-up-prune":
@@ -386,6 +391,35 @@ def open_check(db: str) -> dict | None:
             return None                                # another process is writing: not a damaged database
         return {"error": f"the database could not be updated to this version: {e}", "kind": "migration_failed"}
     return None
+
+
+def market_source_cmd(db: str, source: str | None) -> int:
+    """Show or set market.source (sources/umbral_market.py). Takes effect at the next hourly cycle or restart."""
+    if db == "goldintel.db" and "GOLDINTEL_DB" not in os.environ:
+        db = _installed_db() or db
+    if db == ":memory:" or not os.path.exists(db):
+        print(f"No Gold Intel database at {db}. Pass it with --db.")
+        return 2
+    from .db.repository import SQLiteRepository
+    from .sources import umbral_market
+    repo = SQLiteRepository(db)
+    try:
+        if source is None:
+            print(f"market.source = {repo.get_setting(umbral_market.SETTING, 'blizzard')}")
+            return 0
+        repo.set_setting(umbral_market.SETTING, source)
+        repo.commit()
+    finally:
+        repo.close()
+    if source == "umbral":
+        print("Market prices now come from Umbral Market: one summary per house an hour; no Blizzard snapshots are "
+              "downloaded or stored. Sell speed uses TradeSkillMaster's figures relayed by Umbral.")
+        print("Not available in this mode: sales inferred from disappearing auctions, supply flow, hour-of-day "
+              "patterns and missed-deal replay. Prices built from Umbral's data stay out of the game file.")
+        print("Check that GOLDINTEL_EXTERNAL_SALES is not set to 0 in settings.env, then restart Gold Intel.")
+    else:
+        print("Market prices come from Gold Intel's own Blizzard snapshots again. Restart Gold Intel.")
+    return 0
 
 
 def fresh_db_cmd(db: str, yes: bool) -> int:

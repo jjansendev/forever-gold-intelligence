@@ -60,6 +60,9 @@ def own_only() -> Iterator[None]:
         _LOCAL.depth -= 1
 
 
+MARKET_SOURCE = "market.source"            # sources/umbral_market.SETTING (not imported: that module imports ingest)
+
+
 def suppressed() -> bool:
     """True inside own_only() on this thread."""
     return getattr(_LOCAL, "depth", 0) > 0
@@ -86,13 +89,16 @@ def config(repo: SQLiteRepository) -> dict:
         return memo[2]
     vals: dict[str, Any] = {}
     try:
-        for r in repo.query("SELECT key, value FROM user_setting WHERE key IN (?,?,?,?,?)",
-                            (UMBRAL, TSM, REALM_SLUG, DEMAND, STAMP)):
+        for r in repo.query("SELECT key, value FROM user_setting WHERE key IN (?,?,?,?,?,?)",
+                            (UMBRAL, TSM, REALM_SLUG, DEMAND, STAMP, MARKET_SOURCE)):
             vals[r["key"]] = json.loads(r["value"])
     except Exception:  # noqa: BLE001 - no settings table: everything off
         vals = {}
-    um, ts = vals.get(UMBRAL) is True, vals.get(TSM) is True
-    dem = vals.get(DEMAND)
+    # market.source = "umbral" (sources/umbral_market.py): Umbral is then the price source, so its download is on
+    # and its TSM sales figures are the sell-speed evidence (there are no listings to infer sales from)
+    as_market = vals.get(MARKET_SOURCE) == "umbral"
+    um, ts = vals.get(UMBRAL) is True or as_market, vals.get(TSM) is True
+    dem = True if as_market else vals.get(DEMAND)
     out: dict[str, Any] = {"umbral": um, "tsm": ts, "any": um or ts, "demand": (um or ts) and dem is not False,
                            "demand_setting": dem, "slug": vals.get(REALM_SLUG) or "", "stamp": vals.get(STAMP) or 0,
                            "_where": {}}           # market -> (house, region), for figures(): read once per memo

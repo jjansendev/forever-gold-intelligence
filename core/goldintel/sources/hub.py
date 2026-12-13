@@ -265,6 +265,10 @@ def _undeclared(e: dict, declared: set[int] | None) -> bool:
 
 def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, now=now_ms) -> dict:
     """Download snapshots not imported yet. Returns a summary; raises on an unusable manifest."""
+    from . import umbral_market
+    if umbral_market.is_on(repo):
+        # market.source = "umbral": no Blizzard snapshots or shared daily rows are imported (sources/umbral_market.py)
+        return {"skipped": "market prices come from Umbral Market (market.source = umbral)", "at": now()}
     http = http or HttpClient(retries=2)
     base = base_url(spec)
     flog = FailureLog(repo, now())
