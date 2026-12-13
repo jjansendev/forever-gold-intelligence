@@ -313,6 +313,7 @@ class App:
         r("GET", r"/api/alerts", lambda s, q, b: s.price_alerts())
         r("POST", r"/api/alerts", self.add_alert)
         r("GET", r"/api/margin-alerts", self.margin_alerts)
+        r("GET", r"/api/embed/item", self.embed_item)
         r("POST", r"/api/margin-alerts", self.add_margin_alert)
         r("POST", r"/api/margin-alerts/delete", self.del_margin_alert)
         r("POST", r"/api/alerts/(?P<aid>\d+)/delete", self.del_alert)
@@ -2627,6 +2628,18 @@ class App:
             raise ApiError(400, "mode must be market or vendor")
         mk = s.repo.get_market(m)
         return fa.deals(s.repo, m, mode, s.clock(), cut_rate(getattr(mk, "house_type", None)))
+
+    def embed_item(self, s, q, b):
+        """A shareable price card for one item at one house (embeds.py): text, Markdown and a JSON payload, each with
+        the source's credit and the price's age. Read-only."""
+        from .. import embeds
+        raw = str(q.get("item") or "")
+        if not re.fullmatch(r"[0-9]{1,9}(\|[\w:.;=,-]{1,60})?", raw):
+            raise ApiError(400, "item must be an item id")
+        try:
+            return embeds.item_card(s, self.market(s, q, True), raw, s.clock())
+        except embeds.NotFound as e:
+            raise ApiError(404, str(e)) from None
 
     # ── margin alerts (alerts_margin.py) ──
     def margin_alerts(self, s, q, b):

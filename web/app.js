@@ -1389,6 +1389,7 @@ function askBox(title, fields, ok = "Save", intro = null) {
   const els = {};
   const rows = fields.map((f) => {
     const el = f.options ? h("select", {}, f.options.map(([v, l]) => h("option", { value: v, selected: String(v) === String(f.value ?? "") }, l)))
+      : f.multiline ? h("textarea", { rows: 5, style: { width: "100%" }, readonly: true }, f.value ?? "")
       : h("input", { type: f.type || "text", value: f.value ?? "", placeholder: f.placeholder || "", style: { width: f.width || "220px" }, min: f.min });
     els[f.key] = el;
     return h("label", { class: "modal-field" }, h("span", {}, f.label), el, f.hint ? h("span", { class: "sub" }, f.hint) : null);
@@ -3246,7 +3247,8 @@ route("item", "Item market analysis", async (key) => {
   page.append(...[
     quoteHeader(d, key, { name: a.name || m.name,
       actions: [h("span", { class: "q-sig" }, h("span", { class: "q-label" }, "Signal"), h("span", { class: "sig " + d.signal.signal, title: d.signal.rule }, d.signal.signal.replace("_", " "))),
-        h("button", { type: "button", onclick: () => add("watch") }, "Watch"), h("button", { type: "button", onclick: () => add("alert"), title: "Below a price, a percent under the 30-day median, or fewer than N listed" }, "Alert…")],
+        h("button", { type: "button", onclick: () => add("watch") }, "Watch"), h("button", { type: "button", onclick: () => add("alert"), title: "Below a price, a percent under the 30-day median, fewer than N listed, or a cross-house flip netting at least…" }, "Alert…"),
+        h("button", { type: "button", title: "Copy this item's price here as text to paste (Discord, a note), with its age and the source's credit", onclick: () => copyPriceCard(key) }, "Copy price card")],
       verdict: h("p", { class: "note m-0 q-verdict", "data-item-verdict": "1" }, d.signal.explanation, " ", trustBadge(d.signal, { conf: d.signal.confidence, quote: d.sell_quote || null })) }),
     h("div", { class: "item-main" }, ticket, chart, depth),
     itemKeyStrip(d),
@@ -4180,6 +4182,16 @@ route("intel", "Market Intelligence", async () => {
     marketSignals(),
     hoursCard("/api/hours", true));
 });
+
+// A shareable price card (/api/embed/item, embeds.py): the item's price here with its age and the source's credit,
+// copied as Markdown (Discord and most forums render it); the plain text if Markdown can't be copied.
+async function copyPriceCard(key) {
+  try {
+    const c = await api("/api/embed/item?" + mq("&item=" + encodeURIComponent(key)));
+    try { await navigator.clipboard.writeText(c.markdown); toast(c.json.stale ? "Copied (the price is over 3 hours old: the card says so)" : "Price card copied, with the source's credit"); }
+    catch { await askBox("Price card", [{ key: "t", label: "Copy this text", value: c.text, multiline: true }], "Close"); }
+  } catch (e) { toast("Couldn't make the card: " + e.message); }
+}
 
 // Margin alerts (alerts_margin.py): a cross-house flip or a craft whose net clears your floor. Each row says what the
 // last check found and how old its prices were: an alert never fires on prices older than its limit.

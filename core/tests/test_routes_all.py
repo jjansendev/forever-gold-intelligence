@@ -297,6 +297,10 @@ CASES = [
     ("GET", "/api/umbral/item", {"item": "abc"}, None, 400, None),
     # Forever AH: off by default, nothing stored; turning it on validates its body; fetching while off is refused
     # margin alerts: listed with their last check; added only with a valid kind, house, target and floor
+    ("GET", "/api/embed/item", {**M, "item": "9000001"}, None, 200,
+     lambda r, e: r["json"]["credits"][0]["text"].startswith("Source data: Blizzard") and "Observed" in r["text"]),
+    ("GET", "/api/embed/item", {**M, "item": "x"}, None, 400, None),
+    ("GET", "/api/embed/item", {**M, "item": "424242"}, None, 404, None),
     ("GET", "/api/margin-alerts", M, None, 200, lambda r, e: r["alerts"] == [] and r["default_max_age_s"] == 10800),
     ("POST", "/api/margin-alerts", M, {"kind": "cross", "market_id": "nope", "target": "2589", "floor": "2g"}, 400, None),
     ("POST", "/api/margin-alerts", M, {"kind": "cross", "market_id": HORDE, "target": "2589", "floor": "x"}, 400, None),
