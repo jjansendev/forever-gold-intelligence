@@ -4203,7 +4203,7 @@ function marginAlertsCard() {
     try { d = await api("/api/margin-alerts"); } catch (e) { body.replaceChildren(...retryBox(e, () => load())); return; }
     const cols = [
       { key: "name", label: "Alert", fixed: true, render: (r) => h("span", {}, r.kind === "cross" ? h("a", { href: "#/item/" + r.target }, r.name || "Item " + r.target) : (r.name || "Recipe " + r.target),
-        h("span", { class: "sub" }, r.kind === "cross" ? "cross-house flip from " + marketLabel(r.market_id) : "craft, sold at " + marketLabel(r.market_id))) },
+        h("div", { class: "sub" }, r.kind === "cross" ? "cross-house flip from " + marketLabel(r.market_id) : "craft, sold at " + marketLabel(r.market_id))) },
       { key: "floor", label: "Floor", num: true, tip: "Net per unit (flip) or profit per craft, after the cut", render: (r) => money(r.floor) },
       { key: "last_value", label: "Last check", num: true, render: (r) => r.last_value == null ? h("span", { class: "muted" }, r.last_check_at ? "n/a" : "not checked yet") : money(r.last_value) },
       { key: "last_state", label: "State", render: (r) => { const [c, t] = MARGIN_STATE[r.last_state] || ["muted", "not checked yet"]; return h("span", { class: c }, t); } },
@@ -5916,13 +5916,13 @@ function trainerPaybackCard() {
       const d = await api("/api/crafting/trainer-payback?" + mq());
       body.replaceChildren(
         d.rows.length ? table([
-          { key: "name", label: "Recipe", fixed: true, render: (r) => h("span", {}, r.name, h("span", { class: "sub" }, r.profession + (r.req_skill ? ` · skill ${r.req_skill}` : ""))) },
+          { key: "name", label: "Recipe", fixed: true, render: (r) => h("span", {}, r.name, h("div", { class: "sub" }, r.profession + (r.req_skill ? ` · skill ${r.req_skill}` : ""))) },
           { key: "train_cost", label: "Training", num: true, render: (r) => money(r.train_cost) },
           { key: "profit", label: "Profit/craft*", num: true, tip: "Estimate here, if it sells: after the cut, materials and expected deposit loss", render: (r) => r.profit == null ? h("span", { class: "muted", title: r.why || "" }, "n/a") : pnl(r.profit) },
           { key: "payback_crafts", label: "Pays back in", num: true, render: (r) => r.payback_crafts == null ? h("span", { class: "muted" }, r.profit != null && r.profit <= 0 ? "never (loses money)" : "n/a") : `${r.payback_crafts} craft${r.payback_crafts === 1 ? "" : "s"}` },
           { key: "payback_days_est", label: "≈ days*", num: true, tip: "Crafts to pay back ÷ estimated sales a day here", render: (r) => r.payback_days_est == null ? umbNum(null) : umbNum(r.payback_days_est, 1) }],
           d.rows, { id: "trainer-payback", limit: 50, trust: true }) : emptyState(d.note || "Nothing to learn that the recipe database can price."),
-        h("p", { class: "note" }, "* ", d.basis || "", ". Not a guaranteed return."));
+        d.rows.length ? h("p", { class: "note" }, "* ", d.basis, ". Not a guaranteed return.") : null);
     } catch (e) { body.replaceChildren(errorBox(e)); }
   };
   return h("details", { class: "fold-sec", "data-fold": "trainer-payback", ontoggle: (e) => { if (e.currentTarget.open && !loaded) { loaded = true; load(); } } },
