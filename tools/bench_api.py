@@ -288,6 +288,9 @@ def main(argv: list[str] | None = None) -> list[dict]:
         time.sleep(2.0)                                  # let it start writing
     t0 = time.perf_counter()
     app = App(a.db)
+    # measure the whole Desk build: the live route answers 'building' after its 25 s budget, which made a longer
+    # build read as exactly 25.0 s here
+    app.OVERVIEW_BUDGET_S = 3600.0
     market = a.market or app.services().default_market() or "forever.us.pvp.horde"
     print(f"{(time.perf_counter() - t0) * 1000:9.0f} ms  (open the database and build the app); market {market}; "
           f"memo {'on' if _services.MEMO_ENABLED[0] else 'off'}; load {os.getloadavg()[0]:.2f}", flush=True)
