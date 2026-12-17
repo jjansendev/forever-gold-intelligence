@@ -190,6 +190,18 @@ test("Desk strip: net worth tip and a visible note say incomplete; legacy accoun
   assert.ok(!/incomplete|not counted/i.test(f({ gold: 1, gold_known: 1, net_worth: 5, net_worth_complete: true }).tip));
 });
 
+// ── The data repo while another price source is in charge ─────────────────────
+test("Shared data repo: skipped shows as standing by with the reason, not as a problem", async () => {
+  const c = fresh();
+  c.on("GET", "/api/hub", () => ({ json: { repo: "o/r", default_repo: "o/r", enabled: true, last: { state: "skipped", skipped: "market prices come from Umbral Market (market.source = umbral)", at: Date.now() } } }));
+  const el = mount(c, c.run("hubCard")());
+  await c.flush(40);
+  const t = c.text(el);
+  assert.match(t, /standing by/);
+  assert.match(t, /Not in use now: market prices come from Umbral Market/);
+  assert.ok(!/problem|undefined/.test(t), t.slice(0, 300));
+});
+
 // ── TAB-APPB-013: Swing "Beat naive by" sorts by what it shows ──────────────────
 test("Swing: Beat naive by sorts by the shown percent", async () => {
   const c = fresh();

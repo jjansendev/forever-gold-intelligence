@@ -303,8 +303,9 @@ def _import_failures(pipeline: dict | None) -> dict:
     if not pipeline or pipeline.get("status") == "off":
         return {"state": "off" if pipeline else "unknown", "integrity": [], "transport": [], "last_import": None,
                 "affects_recommendations": False,
-                "how": "the shared data repo is off: only your own scans feed the prices" if pipeline else
-                       "the pipeline report could not be read"}
+                "how": "the pipeline report could not be read" if not pipeline else
+                       "; ".join(pipeline["reasons"]) if pipeline.get("enabled") and pipeline.get("reasons") else
+                       "the shared data repo is off: only your own scans feed the prices"}
     integ = pipeline.get("integrity") or {}
     imp = pipeline.get("import") or {}
     ints, trans = integ.get("open") or [], integ.get("open_transport") or []
