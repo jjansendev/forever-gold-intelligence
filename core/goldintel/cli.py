@@ -214,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
             if not spec:
                 print("No data repo set. Use --repo owner/name or Settings -> Shared data repo."); return 2
             r = sync_hub(repo, spec)
-            svc.refresh_rollups(batch_ids=r.pop("batch_ids"))
+            svc.refresh_rollups(batch_ids=r.pop("batch_ids", []))      # none when skipped (another price source)
             print(json.dumps(r, indent=2))
         elif a.cmd == "rekey-variants":
             from .ingest.variants import rekey_history

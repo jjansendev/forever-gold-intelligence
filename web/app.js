@@ -8919,7 +8919,8 @@ function hubCard() {
     const pill = !st.enabled ? h("span", { class: "pill" }, "off")
       : stale ? h("span", { class: "pill warn", title: `The data repo's newest snapshots are ${repoAgeH.toFixed(1)} h old (its GitHub job runs late sometimes; Blizzard publishes every 1-10 h). Prices may be behind.` }, `data ${repoAgeH < 48 ? repoAgeH.toFixed(1) + " h" : Math.round(repoAgeH / 24) + " d"} old`)
       : last.state === "ok" ? h("span", { class: "pill ok" }, "working")
-      : last.state === "error" ? h("span", { class: "pill bad" }, "problem") : h("span", { class: "pill warn" }, "waiting");
+      : last.state === "error" ? h("span", { class: "pill bad" }, "problem")
+      : last.state === "skipped" ? h("span", { class: "pill" }, "standing by") : h("span", { class: "pill warn" }, "waiting");
     const act = async (payload, text) => {
       msg.textContent = text;
       try { const r = await post("/api/hub", payload); load(r.result); } catch (e) { msg.textContent = e.message; }
@@ -8929,7 +8930,8 @@ function hubCard() {
           last.items_updated ? ` · ${last.items_updated} item names` : "", last.remaining ? ` · ${last.remaining} more next check` : ""),
          (last.errors || []).length ? h("div", { class: "note" }, "Some files failed: " + last.errors.slice(0, 3).join("; ")) : null,
          (last.repo_errors || []).length ? h("div", { class: "note" }, "The data repo's last run reported: " + last.repo_errors.slice(0, 3).join("; ")) : null]
-      : last.state === "error" ? [h("div", { class: "note" }, last.error, " (", age(last.at), ")")] : [];
+      : last.state === "error" ? [h("div", { class: "note" }, last.error, " (", age(last.at), ")")]
+      : last.state === "skipped" ? [h("div", { class: "note" }, "Not in use now: ", last.skipped, " (checked ", age(last.at), ")")] : [];
     body.replaceChildren(
       stale ? h("div", { class: "note warn" }, `The shared data is ${age(last.manifest_at).replace(" ago", "")} old (over 2 h): the repo's last run is late. Prices on every page are from then; Check now looks again.`) : null,
       h("div", { class: "row gap-8 ai-c wrap" }, pill, input,

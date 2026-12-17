@@ -106,9 +106,11 @@ def health(repo: SQLiteRepository, now: int) -> dict:
         out["external_sales"] = health_section(repo, now)
     except Exception as xs_err:  # noqa: BLE001 - a report must never fail on an optional block
         out["external_sales"] = {"status": "unknown", "reasons": [f"unreadable: {str(xs_err)[:120]}"]}
+    only_source = False                                # Forever AH mode: the data repo never stands in
     try:
         from . import forever_ah, umbral_market
-        dv = forever_ah.delivery(repo, now) if forever_ah.mode_on(repo) else umbral_market.delivery(repo, now)
+        only_source = forever_ah.mode_on(repo)
+        dv = forever_ah.delivery(repo, now) if only_source else umbral_market.delivery(repo, now)
         out["umbral_delivery"] = dv                    # (the active price source's delivery, either provider)
         out["price_source_delivery"] = dv
     except Exception:  # noqa: BLE001 - optional block
@@ -116,6 +118,16 @@ def health(repo: SQLiteRepository, now: int) -> dict:
     if not cfg["enabled"]:
         out.update(status="off", reasons=["the shared data repo is turned off in Settings"])
         if dv.get("on") and not dv.get("delivering"):
+            out["status"] = "failing"
+            out["reasons"].insert(0, dv["why"])
+        return out
+    if dv.get("on") and (only_source or dv.get("delivering")):
+        # the sync skips the data repo now (hub.sync_hub, the same rule): its age and old failures say nothing
+        # about the prices in use
+        source = "Forever AH" if only_source else "Umbral Market"
+        out.update(status="off", reasons=[f"the shared data repo is not in use: market prices come from {source}"
+                                          + ("" if only_source else "; it takes over if Umbral stops delivering")])
+        if not dv.get("delivering"):
             out["status"] = "failing"
             out["reasons"].insert(0, dv["why"])
         return out

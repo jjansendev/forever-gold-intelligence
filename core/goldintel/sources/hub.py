@@ -264,7 +264,8 @@ def _undeclared(e: dict, declared: set[int] | None) -> bool:
 
 
 def sync_hub(repo: SQLiteRepository, spec: str, http: HttpClient | None = None, now=now_ms) -> dict:
-    """Download snapshots not imported yet. Returns a summary; raises on an unusable manifest."""
+    """Download snapshots not imported yet. Returns a summary, or {"skipped": why, "at"} when another price
+    source is in charge; raises on an unusable manifest."""
     from . import umbral_market
     from . import forever_ah
     if forever_ah.mode_on(repo):
@@ -720,6 +721,11 @@ def hub_sync_once(db_path: str, http: HttpClient | None = None, now=now_ms) -> d
         if not cfg["enabled"]:
             return {"state": "off"}
         r = sync_hub(repo, cfg["repo"], http, now)
+        if r.get("skipped"):
+            # another price source is in charge (market.source): nothing was checked, and nothing failed
+            out = {"state": "skipped", "skipped": r["skipped"], "at": r["at"]}
+            repo.set_setting("hub.last", out)
+            return out
         rolled = 0
         if r["batch_ids"]:
             match_houses(repo, now())
