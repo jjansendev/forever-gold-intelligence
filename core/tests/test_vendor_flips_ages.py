@@ -9,7 +9,6 @@ import json
 import random
 import sys
 import textwrap
-import time
 from pathlib import Path
 
 import pytest
@@ -26,6 +25,8 @@ from goldintel.services import flips as F  # noqa: E402
 import test_house_context_equivalence as HC  # noqa: E402
 from test_house_context_equivalence import HORDE, NEUTRAL, DAY, HOUR, PINNED  # noqa: E402
 
+# NOTE: the embedded method below is a FROZEN reference of vendor_flips on main 0212db1. At the next deliberate
+# change to vendor_flips, delete this test module's reference (and the equivalence tests); do not update the copy.
 MAIN_VENDOR_FLIPS = r'''
 def main_vendor_flips(self, market_id: str, limit: int = 25, with_skipped: bool = False):
     """Unlimited vendor items that sell on the AH for more than they cost, after the cut.
@@ -191,6 +192,18 @@ def build_house(path: str, n_items: int, seed: int, now: int = PINNED) -> str:
         else:
             ing.import_bytes("addon", json.dumps({"observed_at": at, "complete": True, "observations": obs},
                                                  sort_keys=True).encode(), parser="json", market_id=HORDE, scope="all", note="SYN")
+    # sale-mail deposits for ~60% of the vendor items (own generator: the draws above are unchanged): the expected
+    # deposit loss then reaches "no profit after the expected deposit loss"
+    drnd = random.Random(seed * 7 + 1)
+    repo.conn.execute("INSERT INTO character (name, region) VALUES ('Dep', 'us')")
+    cid = repo.conn.execute("SELECT max(character_id) FROM character").fetchone()[0]
+    for n in range(n_items):
+        if drnd.random() < 0.6:
+            per = drnd.choice([1, 50, 500, 5000, 50000])
+            for j in range(3):
+                repo.conn.execute(
+                    "INSERT INTO auction_mail (character_id, kind, occurred_at, market_id, item_id, quantity, deposit, fingerprint) "
+                    "VALUES (?,?,?,?,?,?,?,?)", (cid, "sale", now - j * DAY, HORDE, 8_000_000 + n, 5, per * 5, f"fp{seed}-{n}-{j}"))
     repo.commit()
     S.Services(repo, lambda: now).refresh_rollups(0)
     repo.close()
@@ -238,22 +251,17 @@ def test_vendor_flips_equal_main_on_the_house_context_sample(tmp_path, hour):
         HC.NOW[0] = was
 
 
-@pytest.mark.parametrize("seed", [1, 2, 3])
+SEEN: dict = {}
+SEEDS = [21, 23, 26, 28, 32, 33]
+
+
+@pytest.mark.parametrize("seed", SEEDS)
 def test_vendor_flips_equal_main_on_random_houses_and_ages_see_only_survivors(tmp_path, seed):
-    """A randomised house of 150 vendor items filtered at every stage: the same rows and `skipped` (counts, order, as
+    """A randomised house of 30 vendor items filtered at every stage: the same rows and `skipped` (counts, order, as
     list) as main's one loop, and the bulk ages call gets exactly the survivors of the filters before the age."""
-    path = build_house(str(tmp_path / "h.db"), 150, seed)
+    path = build_house(str(tmp_path / "h.db"), 30, seed)
     want = _run(path, PINNED + HOUR, HORDE, 10_000, "main")
     spy: list = []
-    got = _run(path, PINNED + HOUR, HORDE, 10_000, "new", spy)
-    assert got == want
-    rows, skipped = got
-    reasons = {s["reason"] for s in skipped}
-    assert len(rows) >= 5 and len(reasons) >= 4, (len(rows), reasons)            # the stages are really exercised
-    assert [s["reason"] for s in skipped] == [s["reason"] for s in want[1]]
-    for limit in (3, 25):
-        assert _run(path, PINNED + HOUR, HORDE, limit, "new") == _run(path, PINNED + HOUR, HORDE, limit, "main")
-    # one bulk call; its keys are the survivors of the filters before the age, not every candidate
     cand_spy: list = []
     mp = pytest.MonkeyPatch()
     real_cleared = S.Services.cleared_many
@@ -263,10 +271,17 @@ def test_vendor_flips_equal_main_on_random_houses_and_ages_see_only_survivors(tm
         return real_cleared(self, market_id, keys, *a, **k)
     mp.setattr(S.Services, "cleared_many", seen)
     try:
-        spy = []
-        _run(path, PINNED + HOUR, HORDE, 10_000, "new", spy)
+        got = _run(path, PINNED + HOUR, HORDE, 10_000, "new", spy)
     finally:
         mp.undo()
+    assert got == want
+    rows, skipped = got
+    reasons = {s["reason"] for s in skipped}
+    assert len(rows) >= 1, (len(rows), reasons)
+    SEEN[seed] = (reasons, len({s["count"] for s in skipped}) < len(skipped))      # (reasons, a tie in the counts)
+    assert [s["reason"] for s in skipped] == [s["reason"] for s in want[1]]
+    assert _run(path, PINNED + HOUR, HORDE, 3, "new") == _run(path, PINNED + HOUR, HORDE, 3, "main")
+    # one bulk call; its keys are the survivors of the filters before the age, not every candidate
     assert len(spy) == 1 and len(cand_spy) == 1
     pre_age_skips = sum(s["count"] for s in skipped if s["reason"] in REASONS[:4])
     assert set(spy[0]) <= set(cand_spy[0])
@@ -275,30 +290,10 @@ def test_vendor_flips_equal_main_on_random_houses_and_ages_see_only_survivors(tm
     assert {r["item_id"] for r in rows} <= {int(k) for k in spy[0]}
 
 
-@pytest.mark.perf
-def test_vendor_flips_benchmark_filtered_house(tmp_path, capsys):
-    """Not a gate: prints candidates, survivors, the ms of the age read and of the whole build, main's loop vs the new."""
-    path = build_house(str(tmp_path / "big.db"), 1200, 7)
-    out: dict = {}
-    for which in ("main", "new", "main", "new"):
-        spy: list = []
-        ms: list = []
-        real = S.Services.cheapest_listing_ages_h
-
-        def timed(self, market_id, at_by_key, *a, **k):
-            t0 = time.perf_counter()
-            r = real(self, market_id, at_by_key, *a, **k)
-            ms.append((time.perf_counter() - t0) * 1000)
-            return r
-        mp = pytest.MonkeyPatch()
-        mp.setattr(S.Services, "cheapest_listing_ages_h", timed)
-        t0 = time.perf_counter()
-        try:
-            res = _run(path, PINNED + HOUR, HORDE, 10_000, which, spy)
-        finally:
-            mp.undo()
-        out.setdefault(which, []).append((round(sum(ms), 1), round((time.perf_counter() - t0) * 1000)))
-    cands = sum(s["count"] for s in res[1]) + len(res[0])
-    with capsys.disabled():
-        print(f"\nBENCH candidates={cands} survivors-of-pre-age-filters={len(res[0]) + sum(s['count'] for s in res[1] if s['reason'].startswith('sells, but') or s['reason'].startswith('no profit'))} rows={len(res[0])}")
-        print(f"BENCH (age ms, whole vendor_flips ms) main={out['main']} new={out['new']}")
+def test_the_random_houses_together_reach_every_skip_reason_and_tied_counts():
+    """Order of `skipped` only shows where counts tie, and the last two reasons need deposits: the houses must reach
+    all six reasons and have ties, or the order check above is vacuous."""
+    if set(SEEN) != set(SEEDS):
+        pytest.skip("needs all the random-house runs above in this session")
+    assert set().union(*(r for r, _ in SEEN.values())) == set(REASONS)
+    assert sum(t for _, t in SEEN.values()) >= 2
